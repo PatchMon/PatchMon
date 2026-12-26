@@ -21,8 +21,9 @@ const PendingApplyBar = ({
 				</p>
 				<p className="text-sm text-secondary-600 dark:text-secondary-300">
 					{detail || `Integration changes are waiting for ${scope}.`} Apply
-					sends them: connected agents get the change now, and offline agents
-					get it at their next check-in.
+					sends them: connected agents get the change now, offline agents at
+					their next check-in, and hosts that are being patched or rebooted once
+					that has finished.
 				</p>
 				{result && (
 					<p

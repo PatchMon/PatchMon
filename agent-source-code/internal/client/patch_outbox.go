@@ -142,6 +142,9 @@ func (c *Client) sendDurablePatchBody(ctx context.Context, runID string, data js
 
 	patchOutboxMu.Lock()
 	saveErr := writePatchReceipt(dir, path, raw)
+	if saveErr == nil {
+		c.ForgetPatchRun(runID)
+	}
 	patchOutboxInflight[path]++
 	patchOutboxMu.Unlock()
 

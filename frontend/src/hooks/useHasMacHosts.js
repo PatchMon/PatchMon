@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { dashboardAPI } from "../utils/api";
-import { isMacOSHost } from "../utils/macosAgent";
+import { isMacOSHost } from "../utils/hostPlatform";
 
 export const useHasMacHosts = () => {
 	const { data } = useQuery({

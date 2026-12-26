@@ -1,5 +1,5 @@
+import { normaliseMacOSScope } from "../ee/macos/macosPatching";
 import api from "./api";
-import { normaliseMacOSScope } from "./macosPatching";
 import { skippedItemsSummary } from "./patchRun";
 
 const DRY_RUN_POLL_INTERVAL_MS = 2000;
@@ -149,6 +149,8 @@ export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
 			return {
 				status: "validated",
 				packages_affected: run.packages_affected || [],
+				packages_removed: run.packages_removed || [],
+				packages_removed_truncated: run.packages_removed_truncated === true,
 				shell_output: run.shell_output || "",
 				skip_note: skippedItemsSummary(run),
 				error: null,

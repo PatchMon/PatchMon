@@ -198,9 +198,41 @@ EOT
     esac
 }
 
+# True when only this user can create or replace anything on the way to $1
+root_only_dir() {
+    _ro=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+    while owned_entry d "$_ro"; do
+        if [ "$_ro" = / ]; then return 0; fi
+        _ro=${_ro%/*}
+        if [ -z "$_ro" ]; then _ro=/; fi
+    done
+    return 1
+}
+
+# Any user may hard link policy.yaml, so a second link counts only where others can add files
+owned_policy() {
+    _op_ls=$(ls -ldn -- "$1" 2>/dev/null) || return 1
+    read -r _op_mode _op_links _op_uid _op_rest <<EOT
+$_op_ls
+EOT
+    [ "$_op_uid" = "$(id -u)" ] || return 1
+    case $_op_mode in
+        -????-??-?*) ;;
+        *) return 1 ;;
+    esac
+    [ "$_op_links" = 1 ] || root_only_dir "${1%/*}"
+}
+
 refuse_symlink() {
     if [ -L "$1" ]; then
         error "$1 is a symlink; refusing to write through it. Remove it and run the installer again."
+    fi
+}
+
+require_owned_policy() {
+    refuse_symlink /etc/patchmon/policy.yaml
+    if [ -e /etc/patchmon/policy.yaml ] && ! owned_policy /etc/patchmon/policy.yaml; then
+        error "/etc/patchmon/policy.yaml is not a regular file owned by root, is writable by group or others, or has a second link in a folder others can write to, so it was left as it is. Check its settings, replace it with a copy only root can write, and run the installer again."
     fi
 }
 
@@ -236,10 +268,7 @@ apply_policy_env() {
         return 0
     fi
     _policy=/etc/patchmon/policy.yaml
-    refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
-        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
-    fi
+    require_owned_policy
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
     {
@@ -293,6 +322,11 @@ for _pv in "PATCHMON_ALLOW_REBOOT=${PATCHMON_ALLOW_REBOOT:-}" "PATCHMON_ALLOW_PA
         *) error "${_pv%%=*} must be 0 or 1" ;;
     esac
 done
+
+# Before anything is stopped or replaced, so that a refusal leaves the agent running
+if [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] || [ -n "${PATCHMON_ALLOW_REBOOT:-}${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}${PATCHMON_ALLOW_PACKAGE_PURGE:-}${PATCHMON_ALLOW_HOOKS:-}${PATCHMON_HOOKS_REMOTE_MANAGED:-}${PATCHMON_ALLOW_DOCKER:-}" ]; then
+    require_owned_policy
+fi
 
 install_darwin() {
     _label="net.patchmon.agent"
@@ -751,16 +785,6 @@ command_exists() {
     command -v "$1" >/dev/null 2>&1
 }
 
-run_logged() {
-    _log="$1"
-    shift
-    _rcfile=$(mktemp 2>/dev/null || echo "/tmp/patchmon_install_rc.$$")
-    { "$@" 2>&1 && _rc=0 || _rc=$?; echo "$_rc" > "$_rcfile"; } | tee "$_log"
-    _rc=$(cat "$_rcfile" 2>/dev/null || echo 1)
-    rm -f "$_rcfile"
-    return "${_rc:-1}"
-}
-
 # Function to install packages with error handling
 install_apt_packages() {
     # Space-separated list of packages
@@ -793,7 +817,7 @@ install_apt_packages() {
     fi
     
     # Try to install packages
-    if run_logged /tmp/patchmon_apt_install.log eval "$_apt_cmd"; then
+    if eval "$_apt_cmd" 2>&1; then
         success "Packages installed successfully"
         return 0
     else
@@ -930,7 +954,7 @@ install_apk_packages() {
     _apk_cmd="apk add --no-cache $_missing_packages"
     
     # Try to install packages
-    if run_logged /tmp/patchmon_apk_install.log eval "$_apk_cmd"; then
+    if eval "$_apk_cmd" 2>&1; then
         success "Packages installed successfully"
         return 0
     else
@@ -1229,12 +1253,18 @@ if [ -f "/usr/local/bin/patchmon-agent.sh" ]; then
     info "Removed old shell script agent"
 fi
 
+# Headers go to curl as a config file on stdin, so keys never show in ps. Not -H @-: curl before 7.55 (RHEL 7) sends that text as is.
+curl_headers() {
+    while [ $# -gt 1 ]; do
+        printf 'header = "%s: %s"\n' "$1" "$(printf '%s' "$2" | sed 's/[\\"]/\\&/g')"
+        shift 2
+    done
+}
+
 download_agent_binary() {
     _dl="/usr/local/bin/.patchmon-agent.download.$$"
     rm -f "$_dl"
-    if ! curl $CURL_FLAGS -fS \
-        -H "X-API-ID: $API_ID" \
-        -H "X-API-KEY: $API_KEY" \
+    if ! curl_headers X-API-ID "$API_ID" X-API-KEY "$API_KEY" | curl $CURL_FLAGS -fS -K - \
         "$PATCHMON_URL/api/v1/hosts/agent/download?arch=$ARCHITECTURE&os=$PATCHMON_OS&force=binary" \
         -o "$_dl"; then
         rm -f "$_dl"
@@ -1294,15 +1324,12 @@ fi
 
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
-    refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
-        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
-    fi
+    require_owned_policy
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
-    if owned_entry - "$_policy" && grep -q '^run_as_root:' "$_policy"; then
+    if owned_policy "$_policy" && grep -q '^run_as_root:' "$_policy"; then
         sed 's/^run_as_root:.*/run_as_root: true/' "$_policy" > "$_ptmp"
-    elif owned_entry - "$_policy"; then
+    elif owned_policy "$_policy"; then
         cat "$_policy" > "$_ptmp"
         printf '\nrun_as_root: true\n' >> "$_ptmp"
     else

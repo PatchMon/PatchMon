@@ -12,8 +12,9 @@ import (
 const configCacheTTL = 30 * time.Second
 
 type configCacheEntry struct {
-	cfg *config.ResolvedConfig
-	exp time.Time
+	cfg      *config.ResolvedConfig
+	exp      time.Time
+	identity string
 }
 
 // ConfigResolver resolves ResolvedConfig for the context a request belongs to.
@@ -48,12 +49,12 @@ func (r *ConfigResolver) Resolve(ctx stdctx.Context) *config.ResolvedConfig {
 	if r.getSettings == nil {
 		return r.startup
 	}
-	key := TenantHostKey(ctx)
+	key, identity := TenantHostKey(ctx), Identity(ctx)
 
 	r.mu.RLock()
 	e, ok := r.cache[key]
 	r.mu.RUnlock()
-	if ok && e.cfg != nil && time.Now().Before(e.exp) {
+	if ok && e.cfg != nil && e.identity == identity && time.Now().Before(e.exp) {
 		return e.cfg
 	}
 
@@ -67,7 +68,7 @@ func (r *ConfigResolver) Resolve(ctx stdctx.Context) *config.ResolvedConfig {
 	}
 
 	r.mu.Lock()
-	r.cache[key] = configCacheEntry{cfg: resolved, exp: time.Now().Add(configCacheTTL)}
+	r.cache[key] = configCacheEntry{cfg: resolved, exp: time.Now().Add(configCacheTTL), identity: identity}
 	r.mu.Unlock()
 	return resolved
 }

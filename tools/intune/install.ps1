@@ -14,25 +14,108 @@ $dataDir    = Join-Path $env:ProgramData "PatchMon"
 $credsFile  = Join-Path $dataDir "credentials.yml"
 $configFile = Join-Path $dataDir "config.yml"
 $hostIdFile = Join-Path $dataDir "intune-host-id"
+$stateKey   = "HKLM:\SOFTWARE\PatchMon"
 $setupDir   = $null
-$logDir     = Join-Path $env:ProgramData "Microsoft\IntuneManagementExtension\Logs"
+$adminSids  = "S-1-5-18", "S-1-5-32-544", "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+$logDir     = Join-Path $env:SystemRoot "Logs\PatchMon"
+$logging    = $false
 $retry      = 1618
 $failed     = 1
 
-if (Test-Path $logDir) { Start-Transcript -Path (Join-Path $logDir "PatchMonInstall.log") -Append | Out-Null }
+function New-PrivateDirectory($path) {
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
+    [System.IO.Directory]::CreateDirectory($path, $acl) | Out-Null
+}
 
 # Not $env:TEMP: as SYSTEM that is C:\Windows\Temp, where any local user can create files.
 function New-SetupDirectory {
-    $acl = New-Object System.Security.AccessControl.DirectorySecurity
-    $acl.SetSecurityDescriptorSddlForm("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)")
     $path = Join-Path ([Environment]::GetFolderPath("ProgramFiles")) ("PatchMon-setup-" + [guid]::NewGuid().ToString("N"))
-    [System.IO.Directory]::CreateDirectory($path, $acl) | Out-Null
+    New-PrivateDirectory $path
     return $path
+}
+
+function ConvertTo-Security($acl) {
+    $sid = [System.Security.Principal.SecurityIdentifier]
+    $write = 0x500D0156
+    $allowed = @($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq "Allow" })
+    return @{
+        Owner    = $acl.GetOwner($sid).Value
+        Accounts = @($allowed | ForEach-Object { $_.IdentityReference.Value })
+        Writers  = @($allowed | Where-Object { [int]$_.FileSystemRights -band $write } | ForEach-Object { $_.IdentityReference.Value })
+    }
+}
+
+function Get-FolderSecurity($path) { return (ConvertTo-Security (Get-Acl -LiteralPath $path)) }
+function Get-StreamSecurity($stream) { return (ConvertTo-Security $stream.GetAccessControl()) }
+
+function Test-AdminFolder($path, [switch]$NoOtherAccounts) {
+    $attributes = [System.IO.File]::GetAttributes($path)
+    if (-not ($attributes -band [System.IO.FileAttributes]::Directory) -or ($attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $false }
+    $security = Get-FolderSecurity $path
+    if ($NoOtherAccounts -and @($security.Accounts | Where-Object { $adminSids -notcontains $_ }).Count) { return $false }
+    return $adminSids -contains $security.Owner
+}
+
+function Start-Log {
+    try {
+        New-PrivateDirectory $logDir
+        if (-not (Test-AdminFolder $logDir -NoOtherAccounts)) { throw "an account other than SYSTEM or Administrators owns or can open the folder" }
+        Start-Transcript -Path (Join-Path $logDir "PatchMonInstall.log") -Append | Out-Null
+        $script:logging = $true
+    } catch {
+        Write-Host "Not writing a log to ${logDir}: $($_.Exception.Message)"
+    }
+}
+
+function Test-DataDirTrusted {
+    try {
+        if (-not (Test-Path -LiteralPath $dataDir)) { return $false }
+        if (Test-AdminFolder $dataDir) { return $true }
+        $reason = "SYSTEM or Administrators do not own it"
+    } catch {
+        $reason = $_.Exception.Message
+    }
+    Write-Host "Ignoring ${dataDir}: $reason. Installing as on a new device."
+    return $false
+}
+
+# The owner is checked on the open handle, so the file that is read is the file that was checked.
+function Read-TrustedFile($path) {
+    if (-not $dataDirTrusted) { return $null }
+    try {
+        $stream = [System.IO.File]::Open($path, "Open", "Read", "ReadWrite, Delete")
+    } catch {
+        if (Test-Path -LiteralPath $path) { Write-Host "Ignoring ${path}: $($_.Exception.Message)" }
+        return $null
+    }
+    try {
+        $security = Get-StreamSecurity $stream
+        if ($adminSids -notcontains $security.Owner -or @($security.Writers | Where-Object { $adminSids -notcontains $_ }).Count) {
+            Write-Host "Ignoring ${path}: an account other than SYSTEM or Administrators owns it or can change it."
+            return $null
+        }
+        return (New-Object System.IO.StreamReader($stream)).ReadToEnd()
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+# Kept in the registry because the installer moves an existing data folder aside on a first install.
+function Get-SavedHostId {
+    $saved = (Get-ItemProperty -Path $stateKey -Name IntuneHostId -ErrorAction SilentlyContinue).IntuneHostId
+    if (-not $saved) { $saved = Read-TrustedFile $hostIdFile }
+    if ("$saved".Trim() -match '^[A-Za-z0-9-]+$') { return "$saved".Trim() }
+}
+
+function Save-HostId($id) {
+    if (-not (Test-Path $stateKey)) { New-Item -Path $stateKey | Out-Null }
+    Set-ItemProperty -Path $stateKey -Name IntuneHostId -Value $id
 }
 
 function Exit-Install($code) {
     if ($setupDir) { Remove-Item -LiteralPath $setupDir -Recurse -Force -ErrorAction SilentlyContinue }
-    if (Test-Path $logDir) { Stop-Transcript | Out-Null }
+    if ($logging) { Stop-Transcript | Out-Null }
     exit $code
 }
 
@@ -65,6 +148,12 @@ function Get-Installer($apiId, $apiKey) {
     }
 }
 
+trap {
+    Write-Host "Install stopped: $($_.Exception.Message)"
+    Exit-Install $retry
+}
+
+Start-Log
 if (Wait-Running) { Exit-Install 0 }
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -72,8 +161,9 @@ if (Wait-Running) { Exit-Install 0 }
 $setupDir  = New-SetupDirectory
 $installer = Join-Path $setupDir "patchmon-install.ps1"
 $haveInstaller = $false
-if (Test-Path $credsFile) {
-    $yaml = Get-Content -Path $credsFile -Raw
+$dataDirTrusted = Test-DataDirTrusted
+$yaml = Read-TrustedFile $credsFile
+if ($yaml) {
     if ($yaml -match '(?m)^api_id:\s*(\S+)') { $savedId = $Matches[1].Trim("'`"") }
     if ($yaml -match '(?m)^api_key:\s*(\S+)') { $savedKey = $Matches[1].Trim("'`"") }
     if ($savedId -and $savedKey) {
@@ -88,9 +178,10 @@ if (-not $haveInstaller) {
     $machineId = $hklm.OpenSubKey("SOFTWARE\Microsoft\Cryptography").GetValue("MachineGuid").ToLower()
 
     $enrol = @{ friendly_name = $env:COMPUTERNAME; machine_id = $machineId }
-    if (Test-Path $hostIdFile) {
-        $enrol.host_id = (Get-Content -Path $hostIdFile -Raw).Trim()
-    } elseif ((Test-Path $configFile) -and ((Get-Content -Path $configFile -Raw) -match "(?m)^host_id:\s*[`"']?([A-Za-z0-9-]+)")) {
+    $savedHostId = Get-SavedHostId
+    if ($savedHostId) {
+        $enrol.host_id = $savedHostId
+    } elseif ((Read-TrustedFile $configFile) -match "(?m)^host_id:\s*[`"']?([A-Za-z0-9-]+)") {
         $enrol.host_id = $Matches[1]
     }
 
@@ -106,8 +197,7 @@ if (-not $haveInstaller) {
         Exit-Install $retry
     }
 
-    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-    Set-Content -Path $hostIdFile -Value $r.host.id -Encoding ASCII
+    Save-HostId $r.host.id
 
     if ((Get-Installer $r.host.api_id $r.host.api_key) -ne 200) { Exit-Install $retry }
 }
@@ -123,5 +213,6 @@ if ($code -ne 0) {
 
 if (-not (Wait-Running)) { Exit-Install $retry }
 
-Remove-Item -Path $hostIdFile -Force -ErrorAction SilentlyContinue
+Remove-Item -Path $stateKey -Force -ErrorAction SilentlyContinue
+if ($dataDirTrusted) { Remove-Item -LiteralPath $hostIdFile -Force -ErrorAction SilentlyContinue }
 Exit-Install 0

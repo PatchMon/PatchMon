@@ -198,7 +198,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Users | `/settings/users` | Create, edit, and disable accounts | `can_view_users` / `can_manage_users` |
 | Roles | `/settings/roles` | Create and edit custom RBAC roles | `can_manage_settings` |
 | My Profile | `/settings/profile` | Your own name, email, password, MFA, trusted devices | Any authenticated user |
-| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings` |
+| Discord Auth | `/settings/discord-auth` | Configure Discord OAuth sign-in | `can_manage_settings`, and `can_manage_superusers` for everything but the button text |
 | OIDC / SSO | `/settings/oidc-auth` | Configure OpenID Connect single sign-on; on PatchMon Cloud, also the **Continue with your PatchMon account** switch | `can_manage_settings` |
 | Host Groups | `/settings/host-groups` | Organise hosts into groups for policy and visibility | `can_manage_hosts` |
 | Agent Updates | `/settings/agent-config` | Global auto-update behaviour, update interval | `can_manage_settings` |
@@ -211,7 +211,7 @@ Some items only appear depending on your deployment. For example, **Server URL**
 | Environment | `/settings/environment` | Read and edit server environment variables from the UI | `can_manage_settings` |
 | Branding | `/settings/branding` | Upload custom logo and favicon | `can_manage_settings` |
 | Server Version | `/settings/server-version` | Show the running version; check for updates | `can_manage_settings` |
-| Metrics | `/settings/metrics` | Anonymous telemetry, on by default; switch it off here | `can_manage_settings` |
+| Metrics | `/settings/metrics` | Usage telemetry, on by default; switch it off here | `can_manage_settings` |
 | Licence | `/settings/licence` | Edition, licence status, limits and usage; add, renew or remove a licence | `can_manage_license`; on PatchMon Cloud also `can_manage_billing` |
 | Billing | `/settings/billing` | Your plan, with buttons that open packs, payment methods and invoices in the PatchMon client portal; on PatchMon Cloud also a summary of them, where connecting your PatchMon account is available | `can_manage_billing` |
 | Support | `/settings/support` | What support your plan includes, a button to raise a request in the client portal, or your tickets where that is available on PatchMon Cloud, documentation and Discord | `can_use_support` |
@@ -270,6 +270,8 @@ Password policy rules are live: you cannot save a password that fails the server
 
 Configure a Discord application as a sign-in provider. Each user can link their Discord identity from their profile page; once linked, they can sign in via the Discord button on the login page instead of typing a password. A user who has two-factor authentication on is asked for their code after Discord, unless they chose to remember the device.
 
+Turning Discord sign-in on or off, and changing the client ID, client secret or redirect URI, needs `can_manage_superusers` as well as `can_manage_settings`, because these settings decide who Discord can sign in. The button text needs only `can_manage_settings`. A refused change shows the reason and saves nothing.
+
 To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
 > Resetting a user's password does not remove a linked Discord account. After a suspected compromise, reset the password and then unlink Discord, as described in [Resetting a User's Password](#resetting-a-users-password).
@@ -313,7 +315,7 @@ Controls how and when PatchMon agents talk to the server and update themselves:
 
 - **Update interval**: how often agents perform a check-in (default: 60 minutes); hosts with the WebSocket channel open pick up interval changes live. From v2.0.3 each tick is a hash-gated check-in: the agent ships content hashes per section, and the server only requests full content for sections whose hash has changed. Steady-state cycles are a few KB instead of a few MB.
 - **Auto-update behaviour**: global on/off for automatic agent binary updates. Per-host overrides live on the host detail page.
-- **Disable apt download retries**: on by default. On apt-based hosts (Debian, Ubuntu and derivatives) running agent 2.1.8 or later, PatchMon patch runs call `apt-get upgrade` and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`, so apt does not retry a failed or redirected download. This protects patch runs against CVE-2026-109518; you still need to update `apt` itself. Turn it off only if your mirrors are unreliable: with retries off, a transient download failure fails the patch run instead of being retried. Connected agents receive a change straight away and every agent picks up the current value when it starts, replacing any per-host `apt.disable_retries` in `config.yml`. `apt-get update`, dry runs and manual or unattended-upgrades runs are not affected. The compliance scanner install always runs with retries off, whatever this setting says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
+- **Disable apt download retries**: on by default. On apt-based hosts (Debian, Ubuntu and derivatives) running agent 2.1.8 or later, PatchMon patch runs call `apt-get upgrade` (`apt-get dist-upgrade` on Proxmox) and `apt-get --only-upgrade install` with `-o Acquire::Retries=0`, so apt does not retry a failed or redirected download. This protects patch runs against CVE-2026-109518; you still need to update `apt` itself. Turn it off only if your mirrors are unreliable: with retries off, a transient download failure fails the patch run instead of being retried. Connected agents receive a change straight away and every agent picks up the current value when it starts, replacing any per-host `apt.disable_retries` in `config.yml`. `apt-get update`, dry runs and manual or unattended-upgrades runs are not affected. The compliance scanner install always runs with retries off, whatever this setting says. On Univention Corporate Server, **Patch all** runs `univention-upgrade`, which this setting does not cover; patching selected packages is covered.
 - **Signup enabled**: whether the first-time setup wizard still serves the initial-admin endpoint.
 
 #### Agent Version
@@ -437,7 +439,7 @@ The **Show GitHub Version / Release Notes on Login Screen** toggle controls the 
 **Path:** `/settings/metrics`
 **Hidden on:** PatchMon Cloud
 
-Anonymous telemetry, on by default. PatchMon sends a small heartbeat (server version, number of hosts and an anonymous instance ID) to the upstream metrics endpoint once a day. You can turn this off, regenerate your anonymous instance ID, or send a one-off payload immediately. See [Metrics and telemetry](#metrics-and-telemetry) for exactly what is sent.
+Usage telemetry, on by default. PatchMon sends a small heartbeat (server version, number of hosts and a random instance ID) to the upstream metrics endpoint once a day. You can turn this off, regenerate your instance ID, or send a one-off payload immediately. See [Metrics and telemetry](#metrics-and-telemetry) for exactly what is sent.
 
 #### Licence {#licence}
 
@@ -797,7 +799,7 @@ The wizard has four steps:
 
 | Step | What happens |
 |------|--------------|
-| **1. Choose OS** | Pick Linux, FreeBSD, Windows, or macOS |
+| **1. Choose OS** | Pick Linux, Proxmox, FreeBSD, Windows or macOS |
 | **2. Host details** | Name the host, pick groups, toggle integrations |
 | **3. Copy command** | Copy the install one-liner, run it on the host |
 | **4. Connection** | The wizard waits for the agent to connect and report |
@@ -806,9 +808,10 @@ Step indicators at the top highlight where you are. You can go **Back** at any p
 
 ### Step 1: Choose OS
 
-You pick one of four tiles:
+You pick one of five tiles:
 
 - **Linux**: Ubuntu, Debian, CentOS, RHEL, Rocky, Alma, Fedora, Alpine, etc.
+- **Proxmox**: Proxmox VE, Proxmox Backup Server and Proxmox Mail Gateway. The install command is the Linux one without `sudo`, which Proxmox does not install, so run it as root. See [Proxmox patching](#proxmox-patching).
 - **FreeBSD**: FreeBSD 13 / 14. The agent also recognises pfSense and reports it as pfSense. Patching pfSense through PatchMon has not been tested, so update it with pfSense's own updater.
 - **Windows**: Windows 10/11 (amd64 or ARM64) and Windows Server 2019 / 2022 / 2025.
 - **macOS**: macOS 13 Ventura or later. Apple silicon is tested; Intel Macs are untested. See [macOS hosts](#adding-a-macos-host).
@@ -1234,8 +1237,8 @@ A policy badge links to that policy. The tab has no switches of its own: change 
 
 Status rows sit above the values:
 
-- **Pending configuration changes**, with **Apply** for users with `can_manage_hosts`. Connected agents get the changes now; offline agents get them the next time they check in.
-- **Queued for the next check-in**, when Apply was pressed while the agent was offline, and **Settings will be sent again**, when a delivery failed and the host needs a re-apply.
+- **Pending configuration changes**, with **Apply** for users with `can_manage_hosts`. Connected agents get the changes now; offline agents get them the next time they check in, and hosts that are being patched when the run has finished.
+- **Queued for the next check-in**, when Apply was pressed while the agent was offline or a patch run was active, and **Settings will be sent again**, when a delivery failed and the host needs a re-apply.
 - **Docker** access as the agent reports it: **ready**, **unavailable**, or **blocked by policy.yaml on host** with the fix.
 - The compliance tools install state (Installing, Ready, Partial, Error) with per-component status.
 - On a Mac, a note that the App Store update lookup is on by default and is turned off with `lookup_enabled: false` under `app_store:` in `/etc/patchmon/config.yml`.
@@ -1322,11 +1325,11 @@ Each alert names the CVE and the hosts it is open on (up to 20, then a count). A
 
 ### Terminal
 
-Browser-based SSH session to the host, proxied through the agent. No inbound port is needed on the host; the connection is routed over the existing agent WebSocket. Typical workflow:
+Browser-based SSH session to the host. **Direct** is the default: the PatchMon server connects to the host's SSH port. **Proxy via Agent** goes through the agent's existing connection, so the host needs no inbound port. Typical workflow:
 
-1. Open the **Terminal** tab.
-2. PatchMon fetches a short-lived SSH ticket and opens a WebSocket to the agent.
-3. The agent connects to localhost SSH (or the configured target) and relays the session.
+1. Open the **Terminal** tab and choose **Direct** or **Proxy via Agent**.
+2. PatchMon fetches a short-lived SSH ticket and opens the session.
+3. In Proxy mode, the agent connects to SSH on its own host and relays the session.
 4. AI-assisted analysis is available within the terminal UI.
 
 On a Mac the connection form shows a **Connecting to a Mac** panel: turn on Remote Login, enable the agent's SSH proxy, and sign in with your macOS user name. See [Web SSH Terminal](#web-ssh-terminal).
@@ -1979,7 +1982,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `queued` | The execution task has been enqueued on the asynq queue, waiting for the worker to pick it up. |
 | `pending_validation` | A dry-run was queued for validation but has not completed yet (the host may be offline). |
 | `validated` | The dry-run finished successfully; the run is waiting for an operator to approve it. |
-| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). An approver needs to sign off before the run is queued. |
+| `pending_approval` | A patch run was submitted for approval without a dry-run (e.g. a `patch_all` that cannot be dry-run). Someone with `can_manage_patching` has to approve it before the run is queued: that can be the person who asked for it, unless the host's policy requires a [second person](#host-policies). |
 | `approved` | The original validation run after someone approved it. A new execution run (linked by `validation_run_id`) is created alongside this row and queued. |
 | `scheduled` | The run has been accepted but is waiting for its `run_at` timestamp (delayed or fixed-time policy). Scheduled runs do not block other runs on the host; when the window arrives the run moves to `queued`, or is cancelled if another run is still active on the host. |
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
@@ -1989,7 +1992,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `cancelled` | The run was stopped by an operator clicking **Stop Run** (or deleted before execution), or a scheduled run was skipped because another run was active on the host when its window arrived. The cancel is applied authoritatively in the database first; if the agent is connected the server also sends a courtesy `patch_run_stop` so the running subprocess is interrupted. With this ordering, an offline or unresponsive agent can't leave the row stuck in `running`. |
 | `timed_out` | The periodic patch-run cleanup found this run in `running` state with no progress from the agent for longer than the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out. Agents from 2.2.0 report every two minutes while a run is working, even when the package manager prints nothing, so a working run is not timed out; this status means the agent stopped reporting. The cleanup also marks a `scheduled`, `queued` or `pending_validation` run timed out when it was not dispatched within 24 hours of becoming due. The cleanup sweep runs every 10 minutes. |
 | `declined` | Someone with `can_manage_patching` declined a run that was waiting for approval (`pending_approval`, `validated` or `pending_validation`), with a reason. Nothing is installed and the run is kept, with who declined it, when and why, as a record. A declined run cannot be approved, retried or deleted. |
-| `agent_disconnected` | The agent's WebSocket dropped while this run was `running`. The server marks every in-flight run for that host as `agent_disconnected` so the row doesn't sit at `running` indefinitely. If the agent reconnects and posts a late `completed` / `failed` / `cancelled` for the same run, the server will update the row to that final state. An agent keeps a run's result on disk until the server has it, and from 2.1.56 that includes the per-update results of Windows and macOS runs, so they arrive with the late result if the server is reachable again within seven days. |
+| `agent_disconnected` | The agent's WebSocket dropped while this run was `running`. The server marks every in-flight run for that host as `agent_disconnected` so the row doesn't sit at `running` indefinitely. If the agent reconnects and posts a late `completed` / `failed` / `cancelled` for the same run, the server will update the row to that final state. An agent keeps a run's result on disk until the server has it, and from 2.1.56 that includes the per-update results of Windows and macOS runs, so they arrive with the late result if the server is reachable again within seven days. If the agent itself stopped during the run, because it crashed, was restarted or the host went down, there is no result: an agent from 2.2.0 reports that once it is back and nothing of the run can still be at work, and the run becomes `failed` with the output received so far. It can tell that after a restart of the host, and where systemd runs the agent's service also without one. Until one of these reports arrives, PatchMon does not reboot the host; see [Rebooting hosts](#rebooting-hosts) for how long. |
 
 #### 2. Patch Policy
 
@@ -2015,7 +2018,9 @@ A **dry-run** (also called a validation run) asks the agent to simulate the pack
 
 When the dry-run completes the run transitions to `validated` and shows you the list of packages that *would* be installed, including dependencies that were pulled in. If more packages would be installed than you originally asked for, the UI badges the run with **Extra deps** (Linux and FreeBSD `patch_package` runs only) and surfaces the full list in the run detail "Packages affected" panel so you can review before approving.
 
-**Approval** is the step that turns a validated dry-run into a real patching run. On approval:
+**Packages a run removes.** Updating one package can make apt remove another that conflicts with it. This can happen on any apt host with **Patch selected**, a security-only policy run or package clean-up. PatchMon does not block it, except for the packages it protects on [Proxmox hosts](#proxmox-patching). From agent 2.2.0 every apt run works out the removals first and names them in its output: `[patchmon] Packages to be removed: oldlib`. The same names appear in the wizard's **Validate** step, in **Review before approving** and in a notice on the run page. Package clean-up first names its plan (`[patchmon] Clean-up plans to remove: oldlib`) and lists the packages as removed only once it has succeeded. **Patch all** cannot be dry-run on Linux, so whoever approves one does not see its removals first: they are shown once the run has started.
+
+**Approval** is the step that turns a validated dry-run into a real patching run. By default the person who asked for a run may also approve it. Only a host policy with [four-eyes approval](#host-policies) on requires a second person. On approval:
 
 1. The validation run is marked `approved` (terminal) and preserved with its output for audit.
 2. A **new** patch run is created with `dry_run=false`, linked to the validation via `validation_run_id`.
@@ -2031,6 +2036,7 @@ The agent chooses the patching back-end by detecting the host's package manager.
 | Package manager | OSes | Supported for patching |
 |---|---|:---:|
 | `apt-get` | Debian, Ubuntu, Raspbian | Yes |
+| `apt-get` (full upgrade) | Proxmox VE, Proxmox Backup Server, Proxmox Mail Gateway | Yes, with agent 2.2.0 or later. See [Proxmox patching](#proxmox-patching). |
 | `dnf` | RHEL 8+, Rocky, AlmaLinux, Fedora | Yes |
 | `yum` | RHEL 7, CentOS 7 | Yes |
 | `pacman` | Arch Linux, Manjaro | **Patch all** only. See [Arch Linux patching](#arch-patching). |
@@ -2077,6 +2083,42 @@ If the installed version of a package breaks its own constraint in `/etc/apk/wor
 **Security updates** on Alpine come from the Alpine security database (`secdb.alpinelinux.org`). An update is marked as a security update when it moves the package past a version that fixed a published issue. The agent fetches the database for the branch in `/etc/apk/repositories` at most every 6 hours. If it cannot reach it, it tries again after an hour, and meanwhile the report still goes through, using the last copy it fetched or, without one, marking no updates as security updates. See `apk_secdb` in the Operator Guide to turn the lookup off.
 
 **Reboot required** is set when the installed kernel package (`linux-lts`, `linux-virt` and so on) is newer than the running kernel. Alpine containers (Docker or LXC) run the host's kernel, so they never report a reboot as required.
+
+#### Proxmox patching {#proxmox-patching}
+
+Proxmox VE, Proxmox Backup Server and Proxmox Mail Gateway are built on Debian. With server and agent 2.2.0 or later, PatchMon recognises them from the installed product package (`pve-manager`, `proxmox-backup-server` or `pmg-api`) and lists them under the product's name, version and logo. A Debian host with only `proxmox-backup-client` stays Debian. If Proxmox VE and Backup Server are on one host, it is listed as Proxmox VE.
+
+An existing host changes from Debian to its Proxmox name with the first report after its agent updates. It keeps its history, groups and policies. Until then its host page shows "Update the agent to use full upgrade on this host" under **Upgrade method**, and Patch all runs a standard upgrade. The operating system filter is exact, so a bookmarked **Debian GNU/Linux** filter no longer includes these hosts: choose the Proxmox name as well. Compliance scanning, vulnerability matching and rollout rings still treat the host as the Debian release it is built on.
+
+| Run | Command |
+|---|---|
+| **Update list** | `apt -s dist-upgrade`, so it shows every update Patch all installs |
+| **Patch all** | `apt-get dist-upgrade`, which Proxmox calls a full upgrade |
+| **Patch selected** | `apt-get --only-upgrade install <packages>`, as on Debian |
+
+**Why a full upgrade.** Proxmox updates sometimes replace one package with another. A standard upgrade never removes a package, so it leaves such updates behind and can leave the host partly upgraded. Proxmox's documentation says to use a full upgrade. PatchMon detects this on the host, and it is not a setting: the host page shows it under **Upgrade method**, and so does `patchmon-agent config show`.
+
+**Before anything changes**, Patch all works out the plan and names each package it would remove. It stops, with nothing changed, if:
+
+- the plan would remove a package the host needs: `proxmox-ve`, `pve-manager`, `qemu-server`, `pve-container`, `pve-cluster`, `corosync`, `proxmox-backup`, `proxmox-backup-server`, `pmg-api`, `pmg-gui`, `proxmox-mailgateway`, `proxmox-mailgateway-container`, `ifupdown2`, `zfsutils-linux`, `openssh-server` or a Ceph service (`ceph`, `ceph-base`, `ceph-exporter`, `ceph-immutable-object-cache`, `ceph-mds`, `ceph-mgr`, `ceph-mon`, `ceph-osd`, `ceph-volume`, `cephfs-mirror`, `libcephfs-daemon`, `radosgw`, `rbd-mirror`)
+- the plan would remove the kernel that is running
+- the plan cannot be read.
+
+apt then checks its final list of changes against the same rules just before it installs anything, in case the repository changed after the plan was made.
+
+The usual cause is a wrong or missing package repository. Check the repositories, then run `apt-get dist-upgrade` on the host to see the full plan. The same check applies to **Patch selected**, and package clean-up is skipped if it would remove one of these packages.
+
+**Patch selected and security-only policies** install only some updates, which Proxmox does not support as a way to keep a host up to date. PatchMon runs them, and says so in the patch wizard and in the output. Use **Patch all** for regular patching.
+
+**Rollout rings.** Only ring 1 runs Patch all. Later rings install selected versions, so a Proxmox host in ring 2 or later never gets a full upgrade from a rollout. Put Proxmox hosts in ring 1, or give them a policy without rings.
+
+**Holds.** Packages held with `apt-mark hold` are left alone, along with any update that needs them to change.
+
+**Without a subscription.** A new Proxmox installation uses the enterprise repository, which refuses hosts that have no subscription key. Runs then fail with "the Proxmox enterprise repository refused this host (401 Unauthorized)". Add a key, or open **Repositories** in the Proxmox web interface, disable the enterprise repositories (including Ceph) and add the no-subscription one. PatchMon never changes repository files.
+
+**Major upgrades**, such as Proxmox VE 8 to 9, are not done by PatchMon. Follow Proxmox's upgrade guide.
+
+**Reboots.** Rebooting a Proxmox VE host stops the virtual machines and containers running on it. The reboot dialog, the patch wizard and the policy editor say so.
 
 #### Univention Corporate Server patching {#ucs-patching}
 
@@ -2408,7 +2450,7 @@ The end-to-end flow for a single `patch_all` run is:
 3. The browser calls `POST /patching/trigger` with `patch_type=patch_all`. Because `patch_all` cannot be dry-run on Linux and FreeBSD, the run starts in `pending_approval` if you ticked "Submit for approval", or goes straight to `queued` otherwise.
 4. The server inserts a `patch_runs` row, snapshots the effective policy onto it, and enqueues a `run_patch` task on the `patching` asynq queue. If the policy introduces a delay, asynq schedules the task for the future and the run status shows `scheduled`.
 5. When the task dequeues, the server sends a `run_patch` WebSocket message to the agent connected for that host.
-6. The agent flips the run to `running`, calls `apt-get --with-new-pkgs upgrade -y` (or the equivalent for the OS), and streams stdout/stderr back over `POST /patching/runs/{id}/output` in short chunks. On Debian and Ubuntu, `--with-new-pkgs` lets the upgrade install packages it does not already have, which is what a kernel ABI bump needs. Without it apt holds those upgrades back and they would keep reappearing as outdated after every run.
+6. The agent flips the run to `running`, calls `apt-get --with-new-pkgs upgrade -y` (or the equivalent for the OS), and streams stdout/stderr back over `POST /patching/runs/{id}/output` in short chunks. On Debian and Ubuntu, `--with-new-pkgs` lets the upgrade install packages it does not already have, which is what a kernel ABI bump needs. Without it apt holds those upgrades back and they would keep reappearing as outdated after every run. Proxmox hosts use `apt-get dist-upgrade -y` instead; see [Proxmox patching](#proxmox-patching).
 7. The server fans each chunk out to any browsers subscribed to `GET /patching/runs/{id}/stream`, and persists the combined output to the database.
 8. On success the agent sends a final `completed` stage with the authoritative shell output. The server marks the run `completed`, emits a `patch_run_completed` notification, and flags the host as "awaiting post-patch report" so the next inventory sync can update the package status.
 9. The Run Detail page swaps the green **Live** pill for a subtle **Awaiting inventory report** pill, then for **New report received** once the agent sends its next scheduled inventory report and the system knows the on-host packages reflect reality.
@@ -2505,7 +2547,7 @@ What happens next on the server:
 - If the policy introduces a delay, the task is scheduled for the future and the run is shown as `scheduled` in Runs & History. Otherwise it goes straight to `queued`.
 - The browser deep-links into the **Run Detail** page so you can watch the live terminal.
 
-> **Note:** On Linux and FreeBSD, `patch_all` cannot be dry-run. The agent's bulk-upgrade path (`apt-get --with-new-pkgs upgrade`, `dnf upgrade`, `pkg upgrade`, `pacman -Syu`, `apk upgrade`) does not support a reliable simulation mode. On Alpine a real `patch_all` still runs `apk upgrade --simulate` first and stops before changing anything if the plan would downgrade or replace a package, or remove one listed in `/etc/apk/world`. If you want a dry-run, patch specific packages instead. Windows hosts can validate a Patch all; see [Windows patching](#windows-patching).
+> **Note:** On Linux and FreeBSD, `patch_all` cannot be dry-run, so there is no plan to approve beforehand. The agent's bulk-upgrade commands are (`apt-get --with-new-pkgs upgrade`, `dnf upgrade`, `pkg upgrade`, `pacman -Syu`, `apk upgrade`). On apt hosts a real `patch_all` simulates the upgrade first and names what it would remove, and [Proxmox hosts](#proxmox-patching) stop if a protected package is on the list. On Alpine a real `patch_all` still runs `apk upgrade --simulate` first and stops before changing anything if the plan would downgrade or replace a package, or remove one listed in `/etc/apk/world`. If you want a dry-run, patch specific packages instead. Windows hosts can validate a Patch all; see [Windows patching](#windows-patching).
 
 ---
 
@@ -2548,7 +2590,7 @@ Both options are available from the Runs & History table, from the Run Detail pa
 
 #### Submitting a patch_all run for approval
 
-`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching` can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
+`patch_all` can't be dry-run, but you can still route it through an approval gate. In the wizard's **Approval** step tick **Submit for approval**. The run is created in `pending_approval` status with no execution task enqueued. Anyone with `can_manage_patching`, including you, can then open Runs & History, click **Approve** on that row, and the server builds the real execution run the same way as a validated approval; on a four-eyes host that must be someone other than you. Until that happens the run sits in the DB and can also be deleted.
 
 #### Asking for approval when no one else can approve {#only-approver}
 
@@ -2616,6 +2658,8 @@ The **Reboot after patching** choice on the wizard's **Timing** step is stored o
 | **If the host requires it** | The host reboots only when it reports that a reboot is required once the run has finished, for example after a kernel update. |
 | **Always** | The host reboots after every successful run. |
 
+Rebooting a Proxmox VE host stops the virtual machines and containers running on it.
+
 The choice is saved when the run is created, including runs submitted for approval and validation runs, and an approval keeps it. If you validate hosts, then change the choice and pick **Submit for approval**, the hosts already validated keep the choice they were validated with; the wizard warns you, and you can re-run validation to change it. Picking **Approve now** applies your current choice.
 
 The reboot is requested one minute after the run completes successfully and shows up in the host's [Agent Activity](#agent-activity) as **After patching**. A failed or stopped run, and a dry run, never reboots the host. A host whose `policy.yaml` disallows reboots is not rebooted; the patch run itself is unaffected. See [Rebooting hosts](#rebooting-hosts) for what each reboot status means.
@@ -2640,7 +2684,9 @@ The reboot control is always shown: the **Reboot** icon in the Host Detail heade
 
 **Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** (now, a delay, or **At a scheduled time**, at least a minute ahead and up to 30 days) and, optionally, **Seconds between hosts** to reboot them one after another rather than all together, and a **Reason**. Hosts that cannot be rebooted are counted by reason before you confirm and are not sent. Hosts whose agent is offline are included only with **At a scheduled time**; with now or a delay they are skipped. After you confirm, PatchMon lists every host it skipped and why, including any the server refused, for example a host that already has a reboot or a patch run in progress.
 
-A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host.
+A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host. A run you stopped, or that ended as **Timed out** or **Agent disconnected**, counts as running until the agent has reported its end, because the package manager may still be at work. PatchMon stops waiting 6 hours after the run started, when the host has restarted, or when a later run on the host has completed. If the agent itself was stopped during the run, its report after the next start ends the wait as well; see `agent_disconnected` under [Run statuses](#run-statuses). Until then a new reboot is refused with that reason, and a scheduled or staggered one waits and shows the run it waits for. To reboot sooner, restart the host yourself, or complete another patch run on it. A dry run holds a reboot back only while it is active.
+
+The agent guards this on the host as well. A reboot that reaches it during a patch run waits for the run to end, for at most 10 minutes, and is then reported as failed with the reason. While a reboot is waiting or counting down, the agent refuses new patch runs: they end as failed, with nothing changed. Agent updates wait until the reboot has happened or was cancelled.
 
 A host whose agent is offline can still be given a reboot at a scheduled time (`reboot_schedulable` on the host is `true`): it is sent as soon as the agent is back online, up to about 55 minutes after the scheduled time. A scheduled time must be in the future (400 `scheduled_at_in_past`). Several hosts can be given a scheduled time too (`scheduled_at` on `POST /hosts/bulk/reboot`), and offline hosts are then included. With `stagger_seconds`, each host's reboot is scheduled that much later than the one before, and each host's reboot shows its own time. The last host's time must also fall within 30 days, or the request is refused with 400 `scheduled_at_too_far`. Each host the request skips is listed in `skipped` with its `reason` and, when the reboot is unavailable on that host, the same `code`, `reboot_unavailable_reason` and `reboot_unavailable_fix` a single-host request returns. A reboot of several hosts without a scheduled time fails for each host that is offline. Once a cancel of a sent reboot has reached the agent, its Agent Activity row shows `cancel_requested` until the agent confirms.
 
@@ -2652,11 +2698,11 @@ Each reboot records a reason, shown in Agent Activity. A reboot you request can 
 
 | Status | Meaning |
 |---|---|
-| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot. You can cancel it from its row in **Agent Activity**. |
-| **Sent** | Sent to the agent, which has not answered yet. You can still cancel it from **Agent Activity**. |
+| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot, or for a patch run on the host. When a patch run holds it back, the **Reboot** card and the badge say which run, how long PatchMon waits at most, and how to reboot sooner; the limit of 6 hours also applies to Windows, where a long run may take up to 8 hours. You can cancel it from its row in **Agent Activity**. |
+| **Sent** | Sent to the agent, which has not answered yet, or is waiting for a patch run to end. You can still cancel it from **Agent Activity**. |
 | **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then reboots the host. Until the reboot you can cancel it from **Agent Activity**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
 | **Completed** | The host came back with a new boot time. Its **Reboot pending** pill clears at the same time. |
-| **Failed** | The reboot could not be sent or run, for example because the host was offline. The reason is shown in **Details**. |
+| **Failed** | The reboot could not be sent or run, for example because the host was offline or a patch run did not end in time. The reason is shown in **Details**. |
 | **Refused** | The agent refused, because the host's `policy.yaml` does not allow reboots. |
 | **Timed out** | The host did not come back within 30 minutes of the reboot being sent. Check the host directly. |
 | **Cancelled** | Cancelled before the host rebooted. |
@@ -2715,6 +2761,7 @@ When a run fails, times out, loses its agent or is stopped, a panel above the sh
 | A package repository could not be verified (missing signing key, failed signature, refused credentials) | Check the repository's key or credentials |
 | A package's install script failed (names the package when the log does) | Read that package's error in the log and fix it |
 | The agent disconnected during the run | Check the host is up; the result is not known until it reports again |
+| The agent or the host stopped during the run | Check the packages on the host, then retry |
 | The host stopped reporting and the run timed out | Check the host is reachable, then retry |
 | The maintenance window closed before the run started | Start a new run in the next window |
 | The run was stopped | Retry when ready |
@@ -3096,7 +3143,7 @@ The same check applies when you create an auto-enrolment token, or change its de
 
 **Integrations come from policies.** A host's effective Docker, compliance mode, OpenSCAP and Docker Bench settings are what the host should have. Whenever a change alters them for a host (a policy created, edited, deleted or reordered, an assignment added or removed, an override set or cleared, rings changed, a host created, a host's groups changed, a group deleted, or the host's `policy.yaml` changing), PatchMon queues the new values as the host's pending configuration, only for hosts whose effective values changed and only for values the host does not already have. Any of those changes that alters a host's integrations needs `can_manage_hosts`, whichever route makes it; without it the change is refused with 403 and `integrations_permission_required`. A setting left unset by every policy leaves the host as it is. A value the host's `policy.yaml` forbids is always queued as off, never on, and is never sent on, whatever is pending.
 
-You then push the changes with **Apply**, which needs `can_manage_hosts`: on the host (the header **Apply** button, which works while the agent is offline and then reads **Apply queued** until it checks in); for the hosts you select on **Hosts** (**Apply pending changes**, labelled **Apply changes** in the selection bar between 640 and 1536 pixels wide and shown as an icon on a phone, which shows how many were sent, queued, had nothing pending, are applying in the background or failed); for a list of up to 1000 hosts (`POST /hosts/apply-pending` with `{"host_ids": [...]}`), which answers with the number of hosts `sent`, `queued_for_next_check_in`, `nothing_pending`, `failed` and `deferred` and the first 50 host IDs of each (it works on 8 hosts at a time and stops starting new ones after about 15 seconds; the rest are `deferred`, applied in the background straight after, and recorded in the audit log under a `job_id`. A host already waiting to be applied in the background is not queued a second time: its changes are recorded for the agent's next check-in instead, and it is counted as `queued_for_next_check_in`. If only part of the background work can be queued, only the hosts that could not be queued count as `failed`); or for a policy (`POST /policies/{id}/apply-pending`), which covers the hosts whose winning policy it is (for the Default policy, the hosts with pending changes that no other policy covers), answers 202 with a `job_id` and applies them in the background, recording the same counts in the audit log under that job ID (207, with `tasks_enqueued` and `hosts_enqueued`, when only part of the work could be queued). Hosts already waiting to be applied in the background are not queued again: they are counted in `hosts_already_queued`, and their changes are also recorded for the agent's next check-in. PatchMon applies changes to at most 8 hosts at a time per PatchMon instance, across every Apply running at once, and fewer when its database connection pool is small, so that two connections are always left free for other work. At most two pieces of background work run at a time per PatchMon instance; the rest wait their turn for up to about 10 minutes, then leave their hosts for each agent's next check-in. Background work stops starting new sends after about a minute, or as soon as it has to wait more than a second for a free slot, and leaves the rest for each agent's next check-in. An agent that stays connected gets those changes at its next regular check-in (the report it sends every update interval, hourly by default), or straight away if it reconnects first; when PatchMon is busy applying to other hosts at that moment, they wait for the check-in after. If sending to a connected agent timed out in the last 10 minutes, bulk and background Applies do not send to it again; its changes wait for its next check-in (`queued_for_next_check_in`). Connected agents get the changes at once. For an agent that is offline, Apply records what the host should have at that moment and sends exactly that when the agent next connects, once. A change made after the Apply waits for a new Apply; what you applied is still delivered. If a send fails, the change is kept and sent on the agent's next connect; if even that cannot be recorded, the host is marked as needing a re-apply (`needs_reapply` on `GET /hosts/{id}/integrations`) and its settings are sent again when the agent next connects or on the next Apply. Every Apply, each delivery on reconnect and each bulk apply is recorded in the audit log; a policy's Apply is also recorded when it is requested (`pending_config_apply_requested`, with the number of tasks queued and, on a partial failure, which chunks were not). A change that a host's `policy.yaml` forbids, such as turning Docker on where `allow_docker_socket` is false, is dropped when the Apply is delivered rather than left pending. `GET /hosts/{id}/integrations` shows `queued_for_next_check_in` and `apply_requested_at` for a host waiting to get its changes.
+You then push the changes with **Apply**, which needs `can_manage_hosts`: on the host (the header **Apply** button, which works while the agent is offline and then reads **Apply queued** until it checks in); for the hosts you select on **Hosts** (**Apply pending changes**, labelled **Apply changes** in the selection bar between 640 and 1536 pixels wide and shown as an icon on a phone, which shows how many were sent, queued, had nothing pending, are applying in the background or failed); for a list of up to 1000 hosts (`POST /hosts/apply-pending` with `{"host_ids": [...]}`), which answers with the number of hosts `sent`, `queued_for_next_check_in`, `nothing_pending`, `failed` and `deferred` and the first 50 host IDs of each (it works on 8 hosts at a time and stops starting new ones after about 15 seconds; the rest are `deferred`, applied in the background straight after, and recorded in the audit log under a `job_id`. A host already waiting to be applied in the background is not queued a second time: its changes are recorded for the agent's next check-in instead, and it is counted as `queued_for_next_check_in`. If only part of the background work can be queued, only the hosts that could not be queued count as `failed`); or for a policy (`POST /policies/{id}/apply-pending`), which covers the hosts whose winning policy it is (for the Default policy, the hosts with pending changes that no other policy covers), answers 202 with a `job_id` and applies them in the background, recording the same counts in the audit log under that job ID (207, with `tasks_enqueued` and `hosts_enqueued`, when only part of the work could be queued). Hosts already waiting to be applied in the background are not queued again: they are counted in `hosts_already_queued`, and their changes are also recorded for the agent's next check-in. PatchMon applies changes to at most 8 hosts at a time per PatchMon instance, across every Apply running at once, and fewer when its database connection pool is small, so that two connections are always left free for other work. At most two pieces of background work run at a time per PatchMon instance; the rest wait their turn for up to about 10 minutes, then leave their hosts for each agent's next check-in. Background work stops starting new sends after about a minute, or as soon as it has to wait more than a second for a free slot, and leaves the rest for each agent's next check-in. An agent that stays connected gets those changes at its next regular check-in (the report it sends every update interval, hourly by default), or straight away if it reconnects first; when PatchMon is busy applying to other hosts at that moment, they wait for the check-in after. If sending to a connected agent timed out in the last 10 minutes, bulk and background Applies do not send to it again; its changes wait for its next check-in (`queued_for_next_check_in`). Connected agents get the changes at once. The agent restarts to apply them, so on a host that is being patched they wait until the agent has reported the end of the run, and are sent straight after it. They also wait while a reboot is under way, and are sent when the host is back. A run whose end the agent has not reported counts as active, as it does for a reboot (see [Rebooting hosts](#rebooting-hosts)). For an agent that is offline or being patched, Apply records what the host should have at that moment and sends exactly that when the agent next connects or the run has ended, once. A change made after the Apply waits for a new Apply; what you applied is still delivered. If a send fails, the change is kept and sent on the agent's next connect; if even that cannot be recorded, the host is marked as needing a re-apply (`needs_reapply` on `GET /hosts/{id}/integrations`) and its settings are sent again when the agent next connects or on the next Apply. Every Apply, each delivery on reconnect and each bulk apply is recorded in the audit log; a policy's Apply is also recorded when it is requested (`pending_config_apply_requested`, with the number of tasks queued and, on a partial failure, which chunks were not). A change that a host's `policy.yaml` forbids, such as turning Docker on where `allow_docker_socket` is false, is dropped when the Apply is delivered rather than left pending. `GET /hosts/{id}/integrations` shows `queued_for_next_check_in` and `apply_requested_at` for a host waiting to get its changes.
 
 The host page no longer has integration switches; its **Policy** tab shows the effective values and links to **Policies**. The per-host integration routes (`POST /hosts/{id}/integrations/{docker|compliance}/toggle`, `/integrations/compliance/mode` and `/integrations/compliance/scanners`) keep working through the API with the same permission (`can_manage_hosts`) and responses, but they write the host's own policy override, so the host page and **Policies** never disagree; clear the override to return the host to its policy. Turning on an integration the host's `policy.yaml` forbids still saves the override, and the response adds `blocked_by_policy: true` and a message naming the `policy.yaml` key. When CVE scanning is turned on for a host whose agent is offline, or whose last inventory was refused, or when the host's `policy.yaml` stops forbidding it, the agent is asked to scan when it next connects or reports, at most once an hour, until it has sent an inventory.
 
@@ -3155,7 +3202,7 @@ Each host gets at most one run per window, and PatchMon only queues as many runs
 - A host goes into the first ring that includes it, directly or through a group. A host of the policy that is in no ring is not patched by this policy at all.
 - Ring 1 patches exactly as the policy says (scope, reboots, run options, batch limits). Once it passes, PatchMon records the versions every ring 1 host has installed, including hosts that had nothing to update, grouped by platform: package manager, operating system and major release (for example Rocky Linux 9, Ubuntu 24.04, Debian 12, Alpine 3.20, SLES 15 SP5, FreeBSD 14). A point release that patching brings in, such as Rocky 9.3 to 9.8, keeps the host on the same platform; the platform is recorded before the host's run. If two ring 1 hosts of one platform have different versions of a package, that package is left out. A winget app is recorded by its winget ID, so it is matched in later rings even when its display name carries its version and so changes when it is upgraded. Windows Updates are recorded from what the run reported (see below), never from the inventory, so an update still waiting to install on a ring 1 host is not taken as verified.
 - A ring passes once every host in it has finished its run successfully, is online, has sent an inventory report newer than the run, and has no reboot pending, and its soak has passed. Only reboots since the run started count, and the latest one decides, so a successful reboot after a failed one clears it. A host whose patch run said a reboot is needed to finish installing its updates holds the ring until it has rebooted, whatever the policy's `reboot_policy`, because its updates are not finished until then. With `reboot_policy` set to `never` nothing reboots it for you: reboot it with the host's reboot control, or use the rollout's skip or override. If the ring halts at the end of its wait for this reason, the halt reason says how many hosts are waiting for a reboot. Apart from that, a host reporting that it needs a reboot holds the ring only when `reboot_policy` is not `never`. While the rollout is running, each host of the current ring that is holding it shows why under its name in the rollout, for example offline, no inventory report since its patch run, a reboot is pending, waiting for a slot in the ring's batch, or waiting for the policy's next window. It is updated on each check, about once a minute.
-- Later rings install only recorded versions, and only where the host is offered exactly that version. A policy with `scope` set to `security` installs only security updates in every ring. A package offered in a newer version than ring 1 has is held back (`versions_held`), and one ring 1 does not have at all is not installed (`not_verified`); each is recorded once per host per ring. A host left with nothing to install for that reason counts as passed with "nothing verified" and the number of updates it did not get. On apt, dnf and yum the agent installs the exact version (on dnf and yum always with the epoch, `0:` when the package has none, so the version cannot match a different package); an agent or privileged helper too old to do that refuses the run rather than install unpinned. A version that cannot be pinned, such as an RPM snapshot version containing `^`, is left out and recorded as `not_verified`. After the run, the host's reported versions are compared with the ones it was to install, and a host with any other version fails. zypper, apk, FreeBSD and Windows hosts in later rings install without a pinned version: they rely on the offered version matching, and if the repository has moved on between the check and the install, the comparison fails the host and the rollout halts. FreeBSD base system updates are always held in later rings. Windows Update and macOS system updates disappear from the inventory once installed, so rings verify them from what the run reported. A Windows Update counts as verified when a ring 1 host's run reported it installed (or installed and waiting for a reboot), identified by its UpdateID and revision, not its KB number. A later ring installs that UpdateID only where the host is offered the same revision; another revision is held, and a newer update that replaces it (a new cumulative update has a new UpdateID) is `not_verified`, never installed in its place. A macOS system update counts as verified when the agent found it in `/Library/Receipts/InstallHistory.plist` after installing it and reported it as a confirmed item of the run, by its `softwareupdate` label and version, and only when the run set out to install that label in that version; lines in the run output never count. A later ring installs that label only, and holds it when Apple offers another version. An agent older than this release does not report confirmations: in ring 1 its system updates stay unverified, and in a later ring they are recorded as `not_verified` ("the agent did not report it can confirm system updates (older agent)") rather than installed, so a mix of agent versions never halts a rollout. A Mac in a later ring that is offline (asleep, for example) waits for its agent to reconnect instead, within the ring's wait. OS releases are matched by their install history name (`macOS <version>`), but the agent does not install updates that need a reboot, so in practice these are items such as Command Line Tools and Safari. After a later ring's run, the same results must show each update installed, or the host fails. Updates with no update identity, and browse-only Windows Updates, are recorded as `unverifiable`; a host whose only pending updates are of that kind is skipped. winget, Homebrew and App Store apps keep their installed versions and are verified normally. macOS major upgrades (to a new major macOS version) stay out of every ring, including ring 1, unless the policy, or a host's own override, sets `schedule.allow_major_os_upgrade` to `true`; they are recorded as `major_upgrade_excluded`. The agent does not install macOS updates that need a reboot in any case, so today this mainly matters for what ring 1 is allowed to try. At most 100 packages go into one run; the rest wait for the next rollout and the run records how many were left. A host on a platform that no ring 1 host covers is skipped, because nothing was verified for it: put at least one host of each platform in ring 1. A host that can never take a run of selected packages (Arch Linux and other pacman hosts, openSUSE Tumbleweed and Slowroll, and transactional-update systems) is skipped in later rings, with the reason recorded.
+- Later rings install only recorded versions, and only where the host is offered exactly that version. A policy with `scope` set to `security` installs only security updates in every ring. A package offered in a newer version than ring 1 has is held back (`versions_held`), and one ring 1 does not have at all is not installed (`not_verified`); each is recorded once per host per ring. A host left with nothing to install for that reason counts as passed with "nothing verified" and the number of updates it did not get. On apt, dnf and yum the agent installs the exact version (on dnf and yum always with the epoch, `0:` when the package has none, so the version cannot match a different package); an agent or privileged helper too old to do that refuses the run rather than install unpinned. A version that cannot be pinned, such as an RPM snapshot version containing `^`, is left out and recorded as `not_verified`. After the run, the host's reported versions are compared with the ones it was to install, and a host with any other version fails. zypper, apk, FreeBSD and Windows hosts in later rings install without a pinned version: they rely on the offered version matching, and if the repository has moved on between the check and the install, the comparison fails the host and the rollout halts. FreeBSD base system updates are always held in later rings. Windows Update and macOS system updates disappear from the inventory once installed, so rings verify them from what the run reported. A Windows Update counts as verified when a ring 1 host's run reported it installed (or installed and waiting for a reboot), identified by its UpdateID and revision, not its KB number. A later ring installs that UpdateID only where the host is offered the same revision; another revision is held, and a newer update that replaces it (a new cumulative update has a new UpdateID) is `not_verified`, never installed in its place. A macOS system update counts as verified when the agent found it in `/Library/Receipts/InstallHistory.plist` after installing it and reported it as a confirmed item of the run, by its `softwareupdate` label and version, and only when the run set out to install that label in that version; lines in the run output never count. A later ring installs that label only, and holds it when Apple offers another version. An agent older than this release does not report confirmations: in ring 1 its system updates stay unverified, and in a later ring they are recorded as `not_verified` ("the agent did not report it can confirm system updates (older agent)") rather than installed, so a mix of agent versions never halts a rollout. A Mac in a later ring that is offline (asleep, for example) waits for its agent to reconnect instead, within the ring's wait. OS releases are matched by their install history name (`macOS <version>`), but the agent does not install updates that need a reboot, so in practice these are items such as Command Line Tools and Safari. After a later ring's run, the same results must show each update installed, or the host fails. Updates with no update identity, and browse-only Windows Updates, are recorded as `unverifiable`; a host whose only pending updates are of that kind is skipped. winget, Homebrew and App Store apps keep their installed versions and are verified normally. macOS major upgrades (to a new major macOS version) stay out of every ring, including ring 1, unless the policy, or a host's own override, sets `schedule.allow_major_os_upgrade` to `true`; they are recorded as `major_upgrade_excluded`. The agent does not install macOS updates that need a reboot in any case, so today this mainly matters for what ring 1 is allowed to try. At most 100 packages go into one run; the rest wait for the next rollout and the run records how many were left. A host on a platform that no ring 1 host covers is skipped, because nothing was verified for it: put at least one host of each platform in ring 1. A Proxmox host counts as the Debian release it is built on. A host that can never take a run of selected packages (Arch Linux and other pacman hosts, openSUSE Tumbleweed and Slowroll, and transactional-update systems) is skipped in later rings, with the reason recorded.
 - With a recurring schedule, every ring runs inside the policy's windows and its runs must start before the window closes. Ring 1 runs in the window that started the rollout. A later ring waits for a window that opens after the ring before has passed and soaked, so even with no soak it starts in the next window, not the same one. A ring's `wait_minutes` counts from the window it runs in. A ring run that times out because the window closed before it started sends its host back to wait for the next window, as for a policy without rings, and does not halt the rollout. With an on-available schedule, the next ring starts as soon as the ring before has passed and soaked; `delay_minutes` of an `on_available_delay` policy applies to every ring's runs, and each run must start within the same time as any on-available run (see **When a run must start**).
 - With `approval` set to `approve_first`, each ring's runs wait for approval; once a run is approved, the ring follows the run the approval created.
 - A host whose agent disconnected during its run keeps the ring waiting until it is back online and has reported; if its run's result still has not arrived by then, the host counts as failed ("the agent disconnected during the run and its result never arrived"), so check the host, then resume or skip it. A host that never comes back halts the ring at the end of its wait, and if the run's result arrives late, PatchMon clears the failure by itself and, when that was the only reason for the halt, the rollout continues. Resuming retries the host with a new run and marks the lost run failed ("Superseded by a retry after the agent disconnected"), so a result the agent sends for it later is ignored.
@@ -3521,7 +3568,7 @@ See [Adding a Host](#adding-a-host).
 
 1. Open **Policies** and set **Docker** on in the policy that applies to the host, or in an override for this host. The host's **Policy** tab shows which policy that is.
 2. The host gets *Pending configuration changes*, shown on its **Policy** tab and as **Apply** in the Host Detail header.
-3. Click **Apply** (or select several hosts on **Hosts** and use **Apply pending changes**). A connected agent gets the change at once; an offline one gets it when it next checks in.
+3. Click **Apply** (or select several hosts on **Hosts** and use **Apply pending changes**). A connected agent gets the change at once; an offline one gets it when it next checks in, and a host that is being patched when the run has finished.
 
 On Linux the agent also needs `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` (install with `PATCHMON_ALLOW_DOCKER=1`). Without it the **Policy** tab shows Docker as **blocked by policy.yaml on host**.
 
@@ -3534,7 +3581,7 @@ The agent then:
 
 #### What "Pending configuration changes" means
 
-A policy change that alters a host's integrations writes the **desired** state to the PatchMon server as pending changes (see [Host Policies](#host-policies)). The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** still works: what is pending then is sent when the agent next connects, the message says so, and the button reads **Apply queued** until then. Through the API (`POST /hosts/{id}/integrations/apply-pending-config`, or the bulk routes in [Host Policies](#host-policies)) the response's `delivery` is `sent` or `queued_for_next_check_in`. A change made after the Apply, or without one, waits in pending state for the next Apply.
+A policy change that alters a host's integrations writes the **desired** state to the PatchMon server as pending changes (see [Host Policies](#host-policies)). The change is only actually sent to the agent when you click **Apply**, which broadcasts the new config over the WebSocket. If the agent is offline, **Apply** still works: what is pending then is sent when the agent next connects, the message says so, and the button reads **Apply queued** until then. Through the API (`POST /hosts/{id}/integrations/apply-pending-config`, or the bulk routes in [Host Policies](#host-policies)) the response's `delivery` is `sent` or `queued_for_next_check_in`. For a single host, `queued_reason` then says why: `offline`, `patch_run` when the changes wait for a queued or active patch run, or `reboot` when they wait for a reboot. A change made after the Apply, or without one, waits in pending state for the next Apply.
 
 You'll see `integrations.docker` change in the agent's `config.yml` shortly after **Apply** is clicked, without needing to restart the service (the update interval and integration toggles are synced at runtime).
 
@@ -3982,7 +4029,7 @@ Any host OS not listed has no SSG datastream available and OpenSCAP scans will b
 
 **Default per-host state:** OpenSCAP is **enabled by default** on every host that has compliance turned on. This is controlled by the `compliance_openscap_enabled` host flag, defaulted to `true` in 1.4.2 and preserved on upgrade.
 
-#### 2. Docker Bench for Security
+#### 2. Docker Bench for Security {#docker-bench}
 
 **What it is.** Docker Bench is the container-host security scanner from the Center for Internet Security. It evaluates the Docker daemon, its configuration files, running containers, images, and Swarm configuration against the [CIS Docker Benchmark](https://www.cisecurity.org/benchmark/docker). Rules are categorised into sections:
 
@@ -4001,7 +4048,11 @@ Results use a different status model from OpenSCAP: instead of pass/fail, most D
 1. The Docker integration is enabled on the host (the scanner reads the same Docker socket).
 2. Docker Bench is enabled on the per-host scanner toggle.
 
-If either is off, Docker Bench is skipped even if the binary is installed.
+If either is off, Docker Bench is skipped.
+
+**What it runs with.** The scanner is a third-party image, `jauderho/docker-bench-security` on Docker Hub. It is not part of the agent: the agent downloads it before the first scan and after an agent update that uses a newer image. Each agent release names one exact image by its digest, so a host never runs an image that release did not choose. The host needs access to Docker Hub for the download only.
+
+The container runs with the host's network and process list, reads `/etc` and `/var/lib`, and has the Docker socket, which is equivalent to root on the host. It gets the socket even when the host's `policy.yaml` has `allow_docker_socket: false`, because that key only covers the agent itself. To keep Docker Bench off a host whatever PatchMon asks for, set `allow_compliance: false` in its `policy.yaml`; this also turns OpenSCAP off there.
 
 **Default per-host state:** Docker Bench is disabled by default on every host (per 1.4.2). You must explicitly turn it on, in the host's policy or an override in **Policies**. Most hosts do not run Docker, and running Docker Bench on a host without Docker produces a long list of misleading "Docker daemon not running" failures.
 
@@ -4098,7 +4149,7 @@ A typical ad-hoc scan flows like this:
 1. An operator clicks **Run Scan** on a host (either from the Compliance Hosts tab or from the Host Detail page).
 2. The browser calls `POST /compliance/trigger/{hostId}`. The server clears any stale "cancel" flag for this host in Redis, enqueues a `run_scan` task on the `compliance` asynq queue, records in the database that the host has a scan queued (this record is what keeps the queued scan listed after a reload; it is removed when the scan starts, is cancelled or gives up), and returns the job ID. If a scan is already queued or running on the host it returns `409` with "A scan is already queued or running on this host".
 3. The task dequeues and sends a `run_scan` WebSocket command to the agent. The server updates the `compliance_scans` record to `running` status as soon as the agent confirms receipt.
-4. The agent runs one or both scanners in sequence. OpenSCAP calls `oscap xccdf eval` against the SSG datastream; Docker Bench calls `docker-bench-security` (bundled with the agent).
+4. The agent runs one or both scanners in sequence. OpenSCAP calls `oscap xccdf eval` against the SSG datastream; Docker Bench runs the `jauderho/docker-bench-security` image in a container (see [Docker Bench for Security](#docker-bench)).
 5. Each sub-scan produces structured rule results. The agent batches them into a `CompliancePayload` and submits via `POST /api/v1/compliance/scans`.
 6. The server's `ReceiveScans` handler validates API credentials, applies a 10-requests-per-minute rate limit, and writes the scan + results into the database in a single transaction. It honours the per-host `openscap_enabled` and `docker_bench_enabled` flags on the server side too, so accidental submissions from a scanner the host has disabled are rejected.
 7. On success, the server emits a `compliance_scan_completed` notification event (with per-profile summaries) and, if any scan errored, a separate `compliance_scan_failed` event. When every scan in the submission errored, only `compliance_scan_failed` is emitted. A scan that evaluated no rules at all is stored as failed with the message "No rules available for this OS", and each new submission replaces the host's previous completed or failed scan for that profile.
@@ -4963,13 +5014,13 @@ The generic JSON body also carries a top-level `text` key, alongside the structu
 
 Text that comes from people or hosts (titles, messages, host names, reasons, error output) is shown literally in chat. In Slack-compatible payloads `&`, `<` and `>` are escaped, so a mention such as `<!channel>` or a link such as `<https://…|label>` inside that text is displayed as typed instead of notifying anyone or becoming a link. Discord payloads set `allowed_mentions` to none, so `@everyone`, `@here`, user and role mentions in a notification never ping.
 
-> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver.
+> **Blocked destination addresses.** For security, PatchMon rejects webhook and ntfy server URLs that point at the server's own loopback interface (`127.0.0.1`, `::1`) or at cloud-metadata and link-local addresses (`169.254.169.254`, the rest of `169.254.0.0/16`, `fe80::/10`, and the name `metadata.google.internal`). The URL is checked when you save the destination and again at delivery, against the address the hostname actually resolves to. Private LAN addresses (for example `10.x`, `172.16.x`, `192.168.x`) stay allowed, so you can still send notifications to an internal ntfy, Gotify or webhook receiver, unless the server is started with `OUTBOUND_BLOCK_PRIVATE_ADDRESSES=true` (see the operator guide). Email destinations follow the same rules, except that a mail relay on the PatchMon server itself is allowed on ports 25, 465, 587 and 2525.
 
 #### Email (SMTP)
 
 | Field | Required | Notes |
 |-------|:--------:|-------|
-| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. |
+| **SMTP host** | Yes | e.g. `smtp.example.com`, `smtp.sendgrid.net`. A relay on the PatchMon server itself (`localhost`, `127.0.0.1`, `::1`) works on ports 25, 465, 587 and 2525. For any other port, use the server's LAN address and let the relay listen on it. In Docker, `localhost` is the PatchMon container, not the machine it runs on. |
 | **SMTP port** | No | Defaults to `587`. Use `465` for implicit TLS, `25` for unencrypted relay (avoid). |
 | **Username** | No | SMTP auth user. Leave blank if your relay does not require it. |
 | **Password** | No | SMTP auth password. Stored encrypted. |
@@ -5018,7 +5069,7 @@ Points worth knowing before you enable it:
 Saved email destinations have a **Send test email** button next to the standard **Test** action. Unlike **Test**, which enqueues a synthetic notification through the worker, **Send test email** performs a synchronous live SMTP probe directly from the API request and reports the result inline:
 
 - On success the toast confirms delivery and the recipients should receive a short test message.
-- On failure PatchMon reports which stage of the SMTP exchange failed: `validate` (the configuration is rejected before any network activity, for example a missing host, or a username set with TLS mode **None** without the cleartext credentials opt-in), `dial` (the TCP connection or implicit TLS handshake could not be established), `starttls` (the server did not advertise `STARTTLS` in the chosen mode), `auth` (the relay rejected the credentials, or offers neither PLAIN nor LOGIN), or `send` (the relay accepted the session but rejected the recipients or message). The toast includes the underlying error message returned by the relay.
+- On failure PatchMon reports which stage of the SMTP exchange failed: `validate` (the configuration is rejected before any network activity, for example a missing host, or a username set with TLS mode **None** without the cleartext credentials opt-in), `dial` (the TCP connection or implicit TLS handshake could not be established), `starttls` (the server did not advertise `STARTTLS` in the chosen mode, or its certificate was not accepted), `auth` (the relay rejected the credentials, or offers neither PLAIN nor LOGIN), or `send` (the relay accepted the session but rejected the recipients or message). The toast includes the relay's own reply, or says why its certificate was not accepted. For a network failure it gives a general reason, and the server log has the details.
 
 This is the fastest way to diagnose a TLS or auth misconfiguration without trawling through server logs. The probe respects the same `can_manage_notifications` permission as editing the destination.
 
@@ -5474,7 +5525,7 @@ In Direct mode, the PatchMon server dials the host directly:
 4. Browser sends the `connect` message with auth credentials, terminal size, and connection mode.
 5. Server dials `host.ip` (falling back to `host.hostname`) on the chosen port, authenticates with password or private key, and starts an interactive shell.
 
-**Host key verification (trust on first use)**: host keys are now always verified against a PatchMon-managed `known_hosts` file. The first time a host is contacted its key is recorded and the connection is accepted; on later connections a key that no longer matches is rejected as a possible man-in-the-middle and the session fails. The insecure "accept any key" behaviour has been removed. In the stock Docker image this file is not on a persistent volume, so recorded keys reset when the container is recreated and the next connection re-records them. To keep keys across upgrades, set `PATCHMON_SSH_KNOWN_HOSTS` to a path on a mounted volume.
+**Host key verification (trust on first use)**: host keys are now always verified against a PatchMon-managed `known_hosts` file. The first time a host is contacted its key is recorded and the connection is accepted; on later connections a key that no longer matches is rejected as a possible man-in-the-middle and the session fails. The key is recorded against the host's ID and the SSH port, not its address, so it still applies after the host's IP or hostname changes. Keys recorded by earlier releases are carried over once, after the upgrade. The insecure "accept any key" behaviour has been removed. In the stock Docker image this file is not on a persistent volume, so recorded keys reset when the container is recreated and the next connection re-records them. To keep keys across upgrades, set `PATCHMON_SSH_KNOWN_HOSTS` to a path on a mounted volume.
 
 **Use Direct mode when:**
 - The PatchMon server has network reach to the host on the SSH port.
@@ -5484,12 +5535,14 @@ In Direct mode, the PatchMon server dials the host directly:
 
 Proxy mode routes the SSH session through the host's existing agent WebSocket, avoiding the need to expose an SSH port inbound to PatchMon.
 
+> **Note:** Proxy mode sends your password, or your private key and passphrase, to the PatchMon agent on the host to sign in. Use it only with hosts you trust, and prefer a key that you do not use anywhere else. The connection form shows the same notice when you choose **Proxy via Agent**. In Direct mode the PatchMon server signs in itself and does not send them to the agent.
+
 Flow:
 
 1. Browser → ticket + WebSocket as in Direct mode.
 2. Server receives the `connect` message with `connection_mode: "proxy"`.
 3. Server generates a 16-byte session ID, stores a proxy session record, and sends `{ "type": "ssh_proxy", "session_id": …, "host": "localhost", "port": 22, "username": … }` over the agent's existing WebSocket.
-4. The agent dials `<proxy_host>:<proxy_port>` (defaults `localhost:22`) **on its own host** and pipes the stream back to the server over the WebSocket as `ssh_proxy_data` frames. For security, `proxy_host` is restricted to the host's own registered address (its IP, hostname or interface address) or `localhost`; it cannot be used to reach other machines through the agent.
+4. The agent dials `<proxy_host>:<proxy_port>` (defaults `localhost:22`) **on its own host** and pipes the stream back to the server over the WebSocket as `ssh_proxy_data` frames. For security, the agent resolves `proxy_host` and connects only if the result is a loopback address or an address on one of the host's own network interfaces; it cannot be used to reach other machines through the agent. A public address that NAT forwards to the host is not on its interfaces, so use `localhost`. With agents older than 2.2.0, the server accepts only `localhost` and the interface addresses the agent reported.
 5. The server forwards those frames to the browser as terminal `data` events.
 
 **Agent config requirement.** Proxy mode requires `integrations.ssh-proxy-enabled: true` in the agent's `/etc/patchmon/config.yml`. This setting is not pushed from the server. It has to be set manually and the agent service restarted. If the agent rejects the request, the terminal shows *"Agent not connected"* or an agent-supplied error.
@@ -5601,8 +5654,21 @@ Server logs also record each upgrade and ticket consumption under `ssh-terminal 
 | *"Failed to parse private key"* | Key is encrypted: add the passphrase. Or the key format is unsupported; use OpenSSH or PEM PKCS#8. |
 | Windows host: *"connection refused"* or a timeout | OpenSSH Server is not installed or `sshd` is stopped, or (Direct mode) port 22 is blocked by the Windows firewall. See [Windows hosts](#web-ssh-terminal-windows). |
 | Windows host: key is rejected but the password works | The account is a local administrator, so sshd reads `C:\ProgramData\ssh\administrators_authorized_keys`, not the user's own file. Check that file and its permissions. |
-| *"host key verification failed … (possible man-in-the-middle)"* | The host presented a different SSH key than the one recorded on first use. If the host was legitimately rebuilt or its key rotated, remove its line from the PatchMon-managed `known_hosts` file and reconnect to record the new key. |
-| *"Proxy host must be the host's own address or localhost"* | In Proxy mode the agent will only connect to the host's own registered address or `localhost`. Connecting to an unrelated address through the agent is blocked by design. |
+| *"host key verification failed: this host's SSH key has changed …"* | The host presented a different SSH key than the one recorded on first use. The message shows both fingerprints and the name of the saved key. Compare the new fingerprint with the host's own (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` on the host). If the host was rebuilt or its key replaced, a server administrator removes the saved key with `ssh-keygen -R '<name from the message>' -f <known_hosts path>`; then reconnect to record the new key. If nobody changed the key, do not connect. |
+| *"Failed to initialise host key verification"* or *"PatchMon could not use its file of saved SSH host keys …"* | The server cannot read or write its `known_hosts` file, or could not carry over the keys saved by an earlier release. See [Repairing the host key file](#repairing-the-host-key-file). |
+| *"This server does not open SSH connections to this host's address"* | The host's address is link-local or a cloud metadata address, or the server runs with private outbound addresses blocked. Use Proxy mode. |
+| *"No SSH server answered at the host's address"* | The port is closed, filtered or not an SSH server, or the server cannot reach the host. The server log gives the reason. |
+| *"Proxy host must be localhost or an address on one of the host's own network interfaces"*, or *"the target is not this machine"* | In Proxy mode the agent only connects to its own machine. Set **Proxy Target Host** to `localhost`. |
+
+#### Repairing the host key file {#repairing-the-host-key-file}
+
+When Direct mode shows *"Failed to initialise host key verification"* or *"PatchMon could not use its file of saved SSH host keys …"*, the server log has a line starting `ssh-terminal host key init failed`, `saved SSH host keys not carried over` or `ssh-terminal direct connection failed`, with the file's path and the `error`.
+
+1. **`permission denied` or `read-only file system`:** make the file and its folder writable for the user the server runs as. The folder matters: the server writes a new copy beside the file and swaps it in. If only the file is mounted into the container, mount its folder instead.
+2. **An error naming a line number:** that line is damaged. Copy the file somewhere safe, then delete that line. The host it belonged to is recorded again at its next connection, so compare the fingerprint first.
+3. **Nothing in the file is worth keeping:** stop using Direct mode, move the file away and connect again. Every host is then treated as new, so compare each fingerprint at its first connection.
+
+Connect again after each change; the server does not need a restart.
 
 ### Related pages
 
@@ -5755,6 +5821,9 @@ These values match the product defaults in `internal/ai/service.go` and are not 
 | *"Rate limit exceeded. Please wait a moment."* | 30 requests/minute cap hit for your user. Back off and retry. |
 | Test connection fails with `401` from provider | API key is wrong or revoked. Re-issue and re-enter. |
 | Test connection fails with `404 model not found` | The model listed in PatchMon is not available on your account. Switch to a different model in the dropdown. |
+| *"… could not be reached"* | The PatchMon server could not connect to the provider. Check its internet access, DNS and outbound proxy. The server log has the reason, on the line `AI provider call failed`. |
+| *"… took too long to answer"* | The provider did not answer within 55 seconds: try again, ask a narrower question or choose a faster model. If it happens every time, the connection itself may be timing out, for example because a firewall drops it. Check that the PatchMon server can reach the provider. |
+| *"… sent an answer that PatchMon could not read"* | Something other than the provider probably answered, such as an outbound proxy's sign-in page. The server log has the reason. |
 | Replies are truncated mid-sentence | Response hit the 1024-token cap. Ask a narrower follow-up or paste a smaller context. |
 
 ### Related pages
@@ -5849,8 +5918,8 @@ Organisation-wide control.
 |----------------|-------|--------------------------|
 | `can_view_users` | View Users | See the user list and account details |
 | `can_manage_users` | Manage Users | Create, edit and delete user accounts |
-| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping |
-| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO (the provider and role mapping also need `can_manage_superusers`), AI, alert config, enrollment tokens |
+| `can_manage_superusers` | Manage Superusers | Manage `superadmin` accounts and elevated privileges, and turn OIDC / SSO on or off or change its provider, client credentials, redirect URI, scopes, local login, the password fallback during an SSO outage, user auto-creation, email trust, role sync and role mapping. Also turn Discord sign-in on or off or change its client ID, client secret or redirect URI |
+| `can_manage_settings` | Manage Settings | System configuration, OIDC / SSO and Discord sign-in (the provider, scopes, role mapping and Discord application also need `can_manage_superusers`), AI, alert config, enrollment tokens |
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
@@ -5937,7 +6006,7 @@ PatchMon can also let users register themselves rather than having an admin invi
 
 1. Go to **Settings → Users**.
 2. Scroll to **User Registration Settings**.
-3. Turn on the **Enable user self-registration** switch.
+3. Turn on the **Enable user self-registration** switch. You can do this only if your own role may give new accounts the default role they would get, by the rule in step 4. Otherwise a message names that role and the switch goes back to off: ask a `superadmin` to turn it on.
 4. Pick a **Default role for new users**: the role that self-registered accounts are assigned. The same rule as assigning a role applies: only a `superadmin` can choose `admin` or `superadmin`, and anyone else can only choose a role whose permissions are all held by their own role. A change that breaks this rule is refused.
 
 Both changes save as soon as you make them; a confirmation message appears each time.
@@ -5982,7 +6051,7 @@ Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
-**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
+**Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**, which needs `can_manage_superusers`), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
 #### Deactivating a User
 
@@ -6006,11 +6075,12 @@ When a user signs in with OIDC / SSO, PatchMon binds their account to that ident
 1. Click the **Edit** (pencil) icon on the user's row.
 2. Under **SSO identity**, click **Unlink SSO identity** and confirm.
 
-Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in, applies only while the account's email address is the one it had at the unlink, is closed if the account is deactivated, and needs an email address the identity provider has verified (even if **Trust unverified email** is on). Once it has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
+Unlinking also opens a 24-hour window: the user's next SSO sign-in in that time, with a verified email address that matches the account, links the account to the new identity straight away, keeping their role and settings, without asking for the account's PatchMon password. The window is used up by that sign-in, applies only while the account's email address is the one it had at the unlink and only if PatchMon has recorded that the identity provider verified that address, is closed if the account is deactivated, and needs an email address the identity provider has verified (even if **Trust unverified email** is on). PatchMon records that from 2.2.0 onwards, at each SSO sign-in with a verified email that matches the account. An address typed in since by the user or an administrator does not count, and neither does an account that has not signed in with SSO since the upgrade: if such an account has a PatchMon password or two-factor authentication, its user confirms once. Once the window has expired, the account behaves like any other: if it has a PatchMon password or two-factor authentication, the next SSO sign-in shows the **Connect your SSO sign-in** page and the user confirms once with the password (and authenticator code, if set); see [First SSO sign-in to an existing account](#first-sso-sign-in-to-an-existing-account). The section only appears for accounts that are linked.
 
 - You can only unlink users whose role is strictly below yours (your role holds every permission theirs grants, and at least one more), and never your own account. A superadmin can unlink anyone except themselves. This is stricter than editing, because unlinking and then changing the email address would hand an SSO-only account to someone else.
 - Unlinking signs the user out everywhere: their sessions and remembered devices end, their AI assistant (MCP) connections are revoked and any open SSH terminals close.
 - Every unlink, and every refused attempt, is written to the `audit_logs` table (event `user_oidc_unlink`, with the end of the 24-hour window as `relink_allowed_until`). The sign-in that uses the window is recorded as `oidc_relink_allowance_used`.
+- **If the user cannot confirm:** reset their password (**Reset password** on their row) and ask them to sign in with SSO again and enter the new one. For an account with two-factor authentication and no password, [reset their two-factor authentication](#admin-resets-2fa) instead; the next SSO sign-in then links it by email. An account with neither needs no confirmation.
 - During the window, whoever signs in with SSO using the account's email address gets the account, so unlink only when you are ready for the user to sign in, and ask them to do it straight away.
 - Unlinking does not lock out the SSO identity that was linked: within the window it can sign in again and relink. To keep a suspected compromised identity out, deactivate the account instead (deactivation also removes the window).
 - If **Trust unverified email** is on in **Settings > OIDC / SSO**, the verified-email check is skipped for accounts with no PatchMon password and no two-factor authentication, so whoever next signs in with that address claims such an account. Ask the user to sign in straight after you unlink. While the setting is on, superadmins cannot be unlinked.
@@ -6120,10 +6190,10 @@ You can only assign, modify, delete, or reset the password of users whose role i
 
 ### When OIDC Role Sync Is Enabled
 
-If **Settings → OIDC / SSO → Sync roles from IdP** is on, PatchMon stops letting admins manage users and roles from the UI. Instead:
+If **Settings → OIDC / SSO → Sync roles from IdP** is on, each SSO sign-in sets the user's role from their groups at your identity provider:
 
-- The **Add User** and **Add Role** buttons disappear.
-- The Users tab shows a read-only list.
+- The **Add User** and **Add Role** buttons and the **User Registration Settings** disappear.
+- You can still edit users in the Users tab. A role you change there applies at once, but the user's next SSO sign-in sets it again from their groups, or to the default role if no group matches. A `superadmin` keeps that role while no superadmin group is set. To change a role for good, change the user's groups at your identity provider.
 - The Roles tab shows a banner reminding you that group membership in your IdP drives role assignment via environment variables: `OIDC_SUPERADMIN_GROUP`, `OIDC_ADMIN_GROUP`, `OIDC_HOST_MANAGER_GROUP`, `OIDC_USER_GROUP`, `OIDC_READONLY_GROUP`.
 - Users' roles are re-evaluated on every login based on their current IdP group membership. A login that would demote the last active `superadmin`, or the last active `admin` when there is no active `superadmin`, keeps that user's current role. Before removing the last `superadmin` from the IdP superadmin group, add another user to that group and have them sign in; do the same with the admin group for the last `admin`.
 
@@ -6475,8 +6545,9 @@ This was discussed with the community on Discord; the original conversation is p
 
 ### What we do **not** collect
 
-- **IP addresses.** IPs are not written to any log or stored when your instance reaches out to us.
 - **Host, user, or package data.** Only the three fields above, plus a random instance UUID that identifies your install across reports.
+
+Like any web server, ours sees the public IP address your instance connects from. We do not store it with your telemetry data, but it does appear in our server logs, which we use only for security and fault-finding.
 
 ---
 
@@ -6494,7 +6565,7 @@ Email <support@patchmon.net> with your UUID and we will remove your entry from t
 
 #### What happens if I regenerate my instance ID?
 
-A new instance ID appears in our reports and is counted as a new instance. We have no way to know which instance it replaced. Our website metric counts only instances active in the last 7 days, so old UUIDs drop out after a week.
+A new instance ID appears in our reports and is counted as a new instance. We have no way to know which instance it replaced. Our website metric counts only instances active in the last 7 days, so an old UUID drops out of that number after a week. Its record stays in our database until you ask us to delete it.
 
 #### Can I see the code for this?
 

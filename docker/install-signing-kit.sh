@@ -1,6 +1,6 @@
 #!/bin/bash -p
 # Installs the release signing kit from a reviewed commit on main: install-signing-kit.sh [--repo OWNER/REPO] <reviewed-sha>
-# Run it from a PatchMon PRO clone; once a kit is installed, only the kit's own copy of this script updates it.
+# Run it from a PatchMon clone; once a kit is installed, only the kit's own copy of this script updates it.
 # It shows the kit sources changed since the installed kit (all of them on a first install), then installs on confirmation.
 set -euo pipefail
 set +x
@@ -123,7 +123,7 @@ cleangit() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_ATTR_NOSYSTEM=1 /usr/bin/git -c core.attributesFile=/dev/null "$@"
 }
 
-git_dir="$(cleangit rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon PRO clone"
+git_dir="$(cleangit rev-parse --path-format=absolute --git-common-dir 2> /dev/null)" || die "run this from a PatchMon clone"
 remote=""
 for r in $(cleangit remote); do
   case "$(cleangit remote get-url "$r")" in

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"patchmon-agent/ee/vulninv"
 	"patchmon-agent/internal/harden"
 	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/logutil"
@@ -24,7 +25,6 @@ import (
 	"patchmon-agent/internal/privileged"
 	"patchmon-agent/internal/release"
 	"patchmon-agent/internal/system"
-	"patchmon-agent/internal/vulninv"
 	"patchmon-agent/pkg/models"
 )
 
@@ -57,7 +57,7 @@ func privRunner() privileged.Runner {
 	if useHelper() {
 		return privileged.Client{}
 	}
-	return privileged.Local{Handler: privilegedHandler}
+	return privileged.Local{Handler: privilegedHandler, Vet: vetLocalRequest}
 }
 
 func newPatchRequest(pkgManager, patchType string, packageNames []string, dryRun, aptDisableRetries bool) *privileged.Request {
@@ -101,6 +101,7 @@ func dnfUpgradeArgs(dryRun, security bool, skip string, packageNames []string) [
 	if skip != "" {
 		args = append(args, skip)
 	}
+	// No "--" before the names: dnf5 refuses it.
 	return append(args, packageNames...)
 }
 
@@ -281,6 +282,8 @@ func cacheRefreshConfig() packages.CacheRefreshConfig {
 			_, err := privileged.Client{}.Run(ctx, &privileged.Request{Op: privileged.OpPkgRefresh, Manager: manager}, nil, nil)
 			return err
 		}
+	} else if _, err := vetLocalRequest(&privileged.Request{Op: privileged.OpPkgRefresh}); err != nil {
+		c.Refresher = func(context.Context, string) error { return err }
 	}
 	return c
 }

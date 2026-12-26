@@ -32,8 +32,9 @@ func IsUserIdentityConflict(err error) bool {
 
 // UsersStore provides user access.
 type UsersStore struct {
-	db           database.DBProvider
-	signInPolicy SignInPolicyFunc
+	db            database.DBProvider
+	signInPolicy  SignInPolicyFunc
+	firstUserRule FirstUserRule
 }
 
 // NewUsersStore creates a new users store.
@@ -370,18 +371,6 @@ func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email,
 		DiscordLinkedAt: linkedTs,
 	}
 	return d.Queries.CreateDiscordUser(ctx, arg)
-}
-
-// AdoptDiscordByEmail links Discord only to a user with no other binding, password or 2FA, checked in the same statement.
-func (s *UsersStore) AdoptDiscordByEmail(ctx context.Context, userID, discordID, username string, avatar *string) (bool, error) {
-	n, err := s.db.DB(ctx).Queries.AdoptUserDiscordByEmail(ctx, db.AdoptUserDiscordByEmailParams{
-		ID:              userID,
-		DiscordID:       &discordID,
-		DiscordUsername: &username,
-		DiscordAvatar:   avatar,
-		DiscordLinkedAt: pgtime.From(time.Now()),
-	})
-	return n == 1, err
 }
 
 // UpdateDiscordUnlink removes Discord from a user.

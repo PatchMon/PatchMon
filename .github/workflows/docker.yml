@@ -146,16 +146,53 @@ jobs:
           name: agent-binaries
           path: agents-prebuilt/
 
-  # Release publish run (dispatched on the tag by docker/sign-release.sh). Reads the
-  # draft release, so it alone gets contents: write; it runs no repository code but the signer.
-  verify-release:
-    name: Verify the locally signed release
+  # Release publish run (dispatched on the tag by docker/sign-release.sh). GitHub shows a draft
+  # only to contents: write, so this job never checks out or runs repository code.
+  fetch-release:
+    name: Fetch the draft release
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
+      sums: ${{ steps.fetch.outputs.sums }}
+    steps:
+      - name: Download the files and notes of the draft
+        id: fetch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          draft="$RUNNER_TEMP/draft"
+          mkdir -p "$draft/files"
+          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$draft/files" \
+            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' -p 'patchmon-agent-darwin-*' \
+            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle \
+            -p PatchMonAgent.pkg -p PatchMonAgent.pkg.sig
+          TAG="$GITHUB_REF_NAME" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | select(.tag_name == env.TAG) | .body' > "$draft/RELEASE_NOTES.md"
+          {
+            echo "sums<<EOF"
+            (cd "$draft" && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the draft
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-draft
+          path: ${{ runner.temp }}/draft/
+          if-no-files-found: error
+
+  verify-release:
+    name: Verify the locally signed release
+    needs: fetch-release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
       ssg_version: ${{ steps.verify.outputs.ssg_version }}
+      sums: ${{ steps.verify.outputs.sums }}
     steps:
       - name: Check out the trusted verifier
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -172,23 +209,37 @@ jobs:
           go-version-file: '.ci-trusted-verify/agent-source-code/go.mod'
           cache: false
 
-      - name: Fetch and verify the draft release
+      - name: Download the draft
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-draft
+          path: ${{ runner.temp }}/draft/
+
+      # Any job of a run can replace an artefact, but not another job's output.
+      - name: Check the draft against its download
+        env:
+          FOLDER: draft
+          SUMS: ${{ needs.fetch-release.outputs.sums }}
+        run: &check-artefact |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/$FOLDER"
+          [ -n "$SUMS" ] && [ -z "$(find . ! -type d ! -type f)" ] \
+            && [ "$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)" = "$SUMS" ] \
+            || { echo "::error::${FOLDER} does not hold exactly the files that its job uploaded"; exit 1; }
+
+      - name: Verify the draft release
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          in="$RUNNER_TEMP/release"
+          in="$RUNNER_TEMP/draft/files"
           out="$RUNNER_TEMP/release-verified"
           mkdir -p "$in/sigs" "$in/ssg" "$out/agents" "$out/ssg" "$RUNNER_TEMP/release-notes"
           (cd .ci-trusted-verify/agent-source-code && CGO_ENABLED=0 go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/patchmon-sign" ./cmd/patchmon-sign)
           if [ -z "$("$RUNNER_TEMP/patchmon-sign" root-keys)" ]; then
             echo "::error::RootKeys is empty at ${GITHUB_SHA}; releases are refused until the root key is in the source"; exit 1
           fi
-          gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -D "$in" \
-            -p 'patchmon-agent-linux-*' -p 'patchmon-agent-freebsd-*' -p 'patchmon-agent-windows-*' -p 'patchmon-agent-darwin-*' \
-            -p "ssg-content-${GITHUB_REF_NAME}.tar.gz" -p "release-signatures-${GITHUB_REF_NAME}.tar.gz" -p keys.bundle \
-            -p PatchMonAgent.pkg -p PatchMonAgent.pkg.sig
           prev_tag="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
             --jq '.[] | select(.draft == false and any(.assets[]; .name == "keys.bundle")) | "\(.published_at) \(.tag_name)"' \
             | LC_ALL=C sort -r | head -n 1 | awk '{ print $2 }')"
@@ -244,9 +295,13 @@ jobs:
             cp "$f" "$in/sigs/ssg/$n.sig" "$out/ssg/"
           done
           "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" "$out"/ssg/ssg-*-ds.xml
-          echo "ssg_version=$ssg_version" >> "$GITHUB_OUTPUT"
-          TAG="$GITHUB_REF_NAME" gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-            --jq '.[] | select(.tag_name == env.TAG) | .body' > "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
+          {
+            echo "ssg_version=$ssg_version"
+            echo "sums<<EOF"
+            (cd "$out" && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+          cp "$RUNNER_TEMP/draft/RELEASE_NOTES.md" "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
           case "$GITHUB_REF_NAME" in
             *-*) ;;
             *) [ -n "$(tr -d '[:space:]' < "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md")" ] || { echo "::error::the draft release for ${GITHUB_REF_NAME} has no notes"; exit 1; } ;;
@@ -519,7 +574,7 @@ jobs:
           BINARIES_ONLY: "1"
         run: |
           set -euo pipefail
-          ./agent-source-code/packaging/macos/build-pkg.sh
+          ./agent-source-code/ee/packaging/macos/build-pkg.sh
           mkdir -p darwin-prebuilt
           cp agent-source-code/build/patchmon-agent-darwin-arm64 agent-source-code/build/patchmon-agent-darwin-amd64 darwin-prebuilt/
           codesign -dv darwin-prebuilt/* 2>&1 | grep -E '^(Executable|Identifier|Authority|Signature)='
@@ -543,7 +598,7 @@ jobs:
         env:
           VERSION: ${{ steps.ctx.outputs.version }}
           PREBUILT_MAS_DIR: ${{ runner.temp }}/mas
-        run: ./agent-source-code/packaging/macos/build-pkg.sh
+        run: ./agent-source-code/ee/packaging/macos/build-pkg.sh
 
       - name: Remove signing material
         if: always()
@@ -557,12 +612,12 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: agent-macos-pkg
-          path: agent-source-code/packaging/macos/build/PatchMonAgent.pkg
+          path: agent-source-code/ee/packaging/macos/build/PatchMonAgent.pkg
           if-no-files-found: error
 
   build-server-binaries:
     name: Build server binaries
-    needs: verify-release
+    needs: [fetch-release, verify-release]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -570,10 +625,12 @@ jobs:
     # event. This job runs `npm ci`, i.e. fork-controlled lifecycle scripts, so
     # it must stay read-only and secret-free.
     if: |
-      !cancelled() && needs.verify-release.result != 'failure' && (
+      !cancelled() && needs.fetch-release.result != 'failure' && needs.verify-release.result != 'failure' && (
       github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
       (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -658,6 +715,7 @@ jobs:
       # event only needs the two the image is built for, so PRs do not pay for
       # 386 and arm.
       - name: Build server binaries
+        id: build
         working-directory: server-source-code
         env:
           CGO_ENABLED: 0
@@ -668,7 +726,8 @@ jobs:
           LINKEDIN_FOLLOWERS: ${{ steps.social.outputs.linkedin }}
         run: |
           set -euo pipefail
-          mkdir -p ../server-prebuilt
+          rm -rf ../server-prebuilt
+          mkdir ../server-prebuilt
 
           SOCIAL_PKG="github.com/PatchMon/PatchMon/server-source-code/internal/social"
           LDFLAGS="-s -w -X github.com/PatchMon/PatchMon/server-source-code/internal/config.DefaultVersion=${VERSION}"
@@ -697,6 +756,11 @@ jobs:
               -o "../server-prebuilt/patchmon-server-linux-${arch}" ./cmd/server
           done
           ls -la ../server-prebuilt
+          {
+            echo "sums<<EOF"
+            (cd ../server-prebuilt && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload server binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -736,9 +800,7 @@ jobs:
       # and `push-to-registry: true` would then fail against a digest the
       # registry has never seen.
       PUSHED: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'workflow_dispatch' || inputs.push) }}
-      # GitHub attestations API is unavailable on private org repos below the
-      # plan that includes artifact attestations. PatchMon still pushes
-      # images to GHCR; skip registry attestations here.
+      # The attestations API is not available to every copy of this repository.
       ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
     steps:
       - name: Checkout repository
@@ -1121,8 +1183,8 @@ jobs:
   # environment, so no GITHUB_TOKEN in a publish run can write packages.
   release-image:
     name: Build release image
-    needs: [build-server-binaries, verify-release]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && inputs.push && needs.verify-release.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-server-binaries, smoke-test, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && inputs.push && needs.verify-release.result == 'success' && needs.build-server-binaries.result == 'success' && needs.smoke-test.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -1166,13 +1228,39 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: server-binaries
-          path: server-prebuilt/
+          path: ${{ runner.temp }}/server-binaries/
+
+      - name: Check the server binaries against their build
+        env:
+          FOLDER: server-binaries
+          SUMS: ${{ needs.build-server-binaries.outputs.sums }}
+        run: *check-artefact
+
+      - name: Stage the server binaries by exact name
+        env:
+          DEST: server-prebuilt
+        run: &stage-server |
+          set -euo pipefail
+          src="$RUNNER_TEMP/server-binaries"
+          mkdir -p "$DEST"
+          for arch in amd64 arm64 386 arm; do
+            n="patchmon-server-linux-${arch}"
+            [ -f "$src/$n" ] && [ ! -L "$src/$n" ] || { echo "::error::missing $n"; exit 1; }
+            cp "$src/$n" "$DEST/"
+          done
+          [ "$(find "$src" ! -type d | wc -l)" -eq 4 ] || { echo "::error::unexpected file in the server binaries"; ls -la "$src"; exit 1; }
 
       - name: Download the verified release
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: release-verified
           path: ${{ runner.temp }}/release-verified/
+
+      - name: Check the verified release
+        env:
+          FOLDER: release-verified
+          SUMS: ${{ needs.verify-release.outputs.sums }}
+        run: *check-artefact
 
       - name: Stage the verified release
         env:
@@ -1304,6 +1392,8 @@ jobs:
     permissions:
       contents: read
       packages: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -1340,6 +1430,16 @@ jobs:
           output-file: sbom-image.cdx.json
           upload-artifact: false
 
+      - name: Record the SBOM hashes
+        id: sums
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<EOF"
+            sha256sum ./sbom-image.cdx.json ./sbom-source.cdx.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload SBOMs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -1348,42 +1448,129 @@ jobs:
             sbom-image.cdx.json
             sbom-source.cdx.json
 
+  # Holds the id-token that signs for this repository, so it never checks out or runs repository code.
+  release-attest:
+    name: Attest release image
+    needs: [release-image, release-sbom]
+    if: ${{ !cancelled() && needs.release-image.result == 'success' && needs.release-sbom.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download the image digest
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-image-digest
+          path: ${{ runner.temp }}/image-digest/
+
+      - name: Download the SBOMs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: sbom-server-${{ github.ref_name }}
+          path: ${{ runner.temp }}/sbom/
+
+      - name: Check the SBOMs against their job
+        env:
+          FOLDER: sbom
+          SUMS: ${{ needs.release-sbom.outputs.sums }}
+        run: *check-artefact
+
+      - name: Check the digest and the SBOM
+        id: subject
+        env:
+          DIGEST: ${{ needs.release-image.outputs.digest }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$DIGEST" | grep -Eqx 'sha256:[0-9a-f]{64}' || { echo "::error::no image digest"; exit 1; }
+          [ "$(cat "$RUNNER_TEMP/image-digest/digest")" = "$DIGEST" ] || { echo "::error::the recorded digest is not ${DIGEST}"; exit 1; }
+          image="${REGISTRY}/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')-server"
+          jq -e --arg image "$image" --arg digest "$DIGEST" \
+            '.bomFormat == "CycloneDX" and .metadata.component.name == $image and .metadata.component.version == $digest' \
+            "$RUNNER_TEMP/sbom/sbom-image.cdx.json" > /dev/null \
+            || { echo "::error::sbom-image.cdx.json does not describe ${image}@${DIGEST}"; exit 1; }
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+
+      # The store only: push-to-registry would need a token that can write packages.
+      - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.subject.outputs.image }}
+          subject-digest: ${{ needs.release-image.outputs.digest }}
+          push-to-registry: false
+
+      - name: Attest image SBOM
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ steps.subject.outputs.image }}
+          subject-digest: ${{ needs.release-image.outputs.digest }}
+          sbom-path: ${{ runner.temp }}/sbom/sbom-image.cdx.json
+          push-to-registry: false
+
+      - name: Note the skipped attestations
+        if: ${{ github.event.repository.private }}
+        env:
+          SUBJECT: ${{ steps.subject.outputs.image }}@${{ needs.release-image.outputs.digest }}
+        run: echo "No provenance or SBOM attestation for \`${SUBJECT}\`, because this repository is private. The digest and SBOM checks passed." >> "$GITHUB_STEP_SUMMARY"
+
+  smoke-test:
+    name: Smoke-test the release agent
+    needs: verify-release
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Download the verified release
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-verified
+          path: ${{ runner.temp }}/release-verified/
+
+      - name: Check the verified release
+        env:
+          FOLDER: release-verified
+          SUMS: ${{ needs.verify-release.outputs.sums }}
+        run: *check-artefact
+
+      # Only the native arch can run on the runner.
+      - name: Run the native agent
+        run: |
+          set -euo pipefail
+          agent="$RUNNER_TEMP/release-verified/agents/patchmon-agent-linux-amd64"
+          chmod +x "$agent"
+          "$agent" --version
+          "$agent" --help > /dev/null
+
+  # Can change the release and sign for this repository, so it never runs repository code or a tool fetched at run time.
   release-assets:
     name: Publish release binaries, checksums and provenance
-    needs: [build-server-binaries, release-image, verify-release]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.release-image.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-server-binaries, release-image, release-sbom, smoke-test, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.release-image.result == 'success' && needs.build-server-binaries.result == 'success' && needs.release-sbom.result == 'success' && needs.smoke-test.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          persist-credentials: false
-
-      # Generated before the binaries land in dist/ so the scan covers the
-      # source tree only and does not re-catalogue the built artefacts.
-      - name: Generate source SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          path: .
-          format: cyclonedx-json
-          output-file: sbom-source.cdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
       - name: Download the verified agent binaries and signatures
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: release-verified
           path: ${{ runner.temp }}/release-verified/
 
+      - name: Check the verified release
+        env:
+          FOLDER: release-verified
+          SUMS: ${{ needs.verify-release.outputs.sums }}
+        run: *check-artefact
+
       - name: Stage the verified agents by exact name
         run: |
           set -euo pipefail
-          mkdir -p dist
+          mkdir dist
           for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
             n="patchmon-agent-${target}"
             for f in "$n" "$n.sig"; do
@@ -1402,7 +1589,18 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: server-binaries
-          path: dist/
+          path: ${{ runner.temp }}/server-binaries/
+
+      - name: Check the server binaries against their build
+        env:
+          FOLDER: server-binaries
+          SUMS: ${{ needs.build-server-binaries.outputs.sums }}
+        run: *check-artefact
+
+      - name: Stage the server binaries by exact name
+        env:
+          DEST: dist
+        run: *stage-server
 
       - name: Verify binaries
         working-directory: dist
@@ -1422,14 +1620,14 @@ jobs:
 
           for f in patchmon-*; do
             case "$f" in *.sig) continue ;; esac
-            chmod +x "$f"
             case "$f" in
-              *windows*) pattern="PE32|MS Windows" ;;
-              *darwin-arm64) pattern="Mach-O 64-bit.*arm64" ;;
-              *darwin-amd64) pattern="Mach-O 64-bit.*x86_64" ;;
-              *)         pattern="ELF" ;;
+              *windows*) magic=4d5a pattern="PE32|MS Windows" ;;
+              *darwin-arm64) magic=cffaedfe pattern="Mach-O 64-bit.*arm64" ;;
+              *darwin-amd64) magic=cffaedfe pattern="Mach-O 64-bit.*x86_64" ;;
+              *)         magic=7f454c46 pattern="ELF" ;;
             esac
-            if ! file "$f" | grep -qE "$pattern"; then
+            # `file` can print text taken from the file, so the first bytes decide the format.
+            if [ "$(head -c "$((${#magic} / 2))" "$f" | od -An -tx1 | tr -d ' \n')" != "$magic" ] || ! file "$f" | grep -qE "$pattern"; then
               echo "::error::${f} is not the expected binary format: $(file "$f")"
               exit 1
             fi
@@ -1444,16 +1642,6 @@ jobs:
           [ -f PatchMonAgent.pkg.sig ] || { echo "::error::PatchMonAgent.pkg has no release signature"; exit 1; }
           file PatchMonAgent.pkg | grep -q 'xar archive' || { echo "::error::PatchMonAgent.pkg is not a xar archive: $(file PatchMonAgent.pkg)"; exit 1; }
 
-      # Proves the binaries actually execute, not merely that they are the
-      # right shape. Only the native arch can run on the runner.
-      - name: Smoke-test the native binaries
-        working-directory: dist
-        run: |
-          set -euo pipefail
-          ./patchmon-agent-linux-amd64 --version
-          ./patchmon-agent-linux-amd64 --help > /dev/null
-          echo "agent linux/amd64 runs"
-
       - name: Generate SHA256SUMS
         working-directory: dist
         run: |
@@ -1464,57 +1652,29 @@ jobs:
         if: github.repository == 'PatchMon/PatchMon'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/patchmon-*
-            dist/PatchMonAgent.pkg
+          subject-checksums: dist/SHA256SUMS
+
+      - name: Download the SBOMs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: sbom-server-${{ github.ref_name }}
+          path: ${{ runner.temp }}/sbom/
+
+      - name: Check the SBOMs against their job
+        env:
+          FOLDER: sbom
+          SUMS: ${{ needs.release-sbom.outputs.sums }}
+        run: *check-artefact
 
       # Never publishes: docker/sign-release.sh publishes the draft with a user token so release workflows fire.
       - name: Upload binaries, checksums and SBOM to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig dist/SHA256SUMS sbom-source.cdx.json
-
-  deploy-pmon:
-    name: Deploy release (canary)
-    needs: [release-image, release-assets]
-    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && (github.event_name != 'workflow_dispatch' || inputs.push)
-    runs-on: ubuntu-latest
-    permissions: {}
-    environment: deploy-pmon
-    steps:
-      - name: Ask docker-updater to update the canary
-        env:
-          STACK: ${{ vars.DUP_STACK }}
-          RELAY_URL: ${{ vars.DUP_RELAY_URL }}
-          RELAY_TOKEN: ${{ secrets.DUP_RELAY_TOKEN }}
-        run: &deploy |
-          if [ -z "$RELAY_URL" ] || [ -z "$RELAY_TOKEN" ] || [ -z "$STACK" ]; then
-            echo "::warning::DUP_RELAY_URL, DUP_RELAY_TOKEN or DUP_STACK is not set, so this waits for docker-updater's own polling."
-            exit 0
-          fi
-          payload=$(jq -nc --arg stack "$STACK" --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" \
-            --arg run "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
-            '{stack: $stack, repo: $repo, sha: $sha, run: $run}')
-          code=$(curl -sS -o relay.json -w '%{http_code}' --max-time 60 -X POST "$RELAY_URL" \
-            -H "X-Relay-Token: $RELAY_TOKEN" -H 'Content-Type: application/json' -d "$payload") || code=000
-          echo "Relay answered HTTP $code: $(jq -c . relay.json 2>/dev/null || echo 'no JSON body')"
-          if [ "$code" != 202 ]; then
-            echo "::error::docker-updater did not accept the update of $STACK (HTTP $code)."
-            exit 1
-          fi
-          echo "docker-updater is updating $STACK; it posts the result to Discord." >> "$GITHUB_STEP_SUMMARY"
-
-  deploy-cloud:
-    name: Deploy release (Cloud)
-    needs: deploy-pmon
-    if: github.repository == 'PatchMon/PatchMon' && github.ref_type == 'tag' && !contains(github.ref_name, '-') && (github.event_name != 'workflow_dispatch' || inputs.push)
-    runs-on: ubuntu-latest
-    permissions: {}
-    environment: deploy-cloud
-    steps:
-      - name: Ask docker-updater to update Cloud
-        env:
-          STACK: ${{ vars.DUP_STACK }}
-          RELAY_URL: ${{ vars.DUP_RELAY_URL }}
-          RELAY_TOKEN: ${{ secrets.DUP_RELAY_TOKEN }}
-        run: *deploy
+        run: |
+          set -euo pipefail
+          files=(dist/SHA256SUMS dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig "$RUNNER_TEMP/sbom/sbom-source.cdx.json")
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
+            files+=("dist/patchmon-agent-${target}" "dist/patchmon-agent-${target}.sig")
+          done
+          for arch in amd64 arm64 386 arm; do files+=("dist/patchmon-server-linux-${arch}"); done
+          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber "${files[@]}"

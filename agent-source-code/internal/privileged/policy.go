@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -142,7 +143,7 @@ func LoadPolicy(path string) (Policy, []string) {
 	if why := untrustedPolicyFile(info); why != "" {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("%s %s; treating as report-only", path, why)}
 	}
-	if extraHardLinks(info) {
+	if extraHardLinks(info) && !rootOnlyDir(filepath.Dir(path)) {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("%s has more than one hard link; treating as report-only", path)}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 64<<10+1))

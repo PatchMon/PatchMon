@@ -204,12 +204,18 @@ func settingsToUpdateParams(s *models.Settings) db.UpdateSettingsParams {
 		AiModel:                   s.AiModel,
 		AiApiKey:                  s.AiAPIKey,
 		AlertsEnabled:             s.AlertsEnabled,
-		DiscordOauthEnabled:       s.DiscordOAuthEnabled,
-		DiscordClientID:           s.DiscordClientID,
-		DiscordClientSecret:       s.DiscordClientSecret,
-		DiscordRedirectUri:        s.DiscordRedirectURI,
-		DiscordButtonText:         s.DiscordButtonText,
 		ID:                        s.ID,
+	}
+}
+
+func settingsToDiscordParams(s *models.Settings) db.UpdateDiscordSettingsParams {
+	return db.UpdateDiscordSettingsParams{
+		DiscordOauthEnabled: s.DiscordOAuthEnabled,
+		DiscordClientID:     s.DiscordClientID,
+		DiscordClientSecret: s.DiscordClientSecret,
+		DiscordRedirectUri:  s.DiscordRedirectURI,
+		DiscordButtonText:   s.DiscordButtonText,
+		ID:                  s.ID,
 	}
 }
 

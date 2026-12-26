@@ -13,8 +13,9 @@ func TestAgentFinalReportsOnlyMoveRunsFromValidStates(t *testing.T) {
 		"failed":            {"queued": true, "running": true, "pending_validation": true, "agent_disconnected": true, "timed_out": true},
 		"cancelled":         {"queued": true, "running": true, "pending_validation": true, "agent_disconnected": true, "timed_out": true},
 		"dry_run_completed": {"pending_validation": true, "running": true, "agent_disconnected": true, "timed_out": true},
+		"interrupted":       {"running": true, "agent_disconnected": true, "timed_out": true},
 	}
-	want := map[string]string{"completed": "completed", "failed": "failed", "cancelled": "cancelled", "dry_run_completed": "validated"}
+	want := map[string]string{"completed": "completed", "failed": "failed", "cancelled": "cancelled", "dry_run_completed": "validated", "interrupted": "failed"}
 	statuses := []string{"scheduled", "queued", "running", "pending_validation", "pending_approval", "approved", "validated",
 		"completed", "failed", "cancelled", "timed_out", "agent_disconnected", "skipped"}
 	for stage, from := range allowed {

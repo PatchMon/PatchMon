@@ -260,8 +260,13 @@ const OidcSettings = () => {
 	});
 
 	const handleApply = () => {
+		// Without loaded values the form holds blanks, and a blank clears the setting.
+		if (!baseline) {
+			toast.error("The SSO settings have not loaded. Reload the page.");
+			return;
+		}
 		const next = toPayload(form);
-		const prev = baseline ? toPayload(baseline) : {};
+		const prev = toPayload(baseline);
 		const payload = Object.fromEntries(
 			Object.entries(next).filter(([key, value]) => prev[key] !== value),
 		);

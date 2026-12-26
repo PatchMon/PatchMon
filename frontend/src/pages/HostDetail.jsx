@@ -64,6 +64,7 @@ import HostStatusSentence from "../components/host/HostStatusSentence";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
+import UpgradeMethodField from "../components/host/UpgradeMethodField";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import PageHeader, {
@@ -84,9 +85,10 @@ import TableShell from "../components/ui/TableShell";
 import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
-import HostVulnerabilitiesTab from "../components/vulnerabilities/HostVulnerabilitiesTab";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import { MACOS_PATCH_ALL_TITLE } from "../ee/macos/macosAgent";
+import HostVulnerabilitiesTab from "../ee/vulnerabilities/HostVulnerabilitiesTab";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useTick } from "../hooks/useTick";
@@ -111,10 +113,10 @@ import { shortImageId } from "../utils/docker";
 import {
 	hostIsFreeBSD,
 	hostIsWindows,
+	isMacOSHost,
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
-import { isMacOSHost, MACOS_PATCH_ALL_TITLE } from "../utils/macosAgent";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
@@ -1704,7 +1706,7 @@ const HostDetail = () => {
 							<Tooltip
 								content={
 									applyState.queued
-										? "Apply is queued until the agent next checks in. Click to review the pending changes."
+										? "Apply is queued until the agent next checks in, or its patch run or reboot has finished. Click to review the pending changes."
 										: wsStatus?.connected
 											? "Apply pending configuration to agent"
 											: "The agent is offline. Apply queues the changes for its next check-in."
@@ -1716,7 +1718,7 @@ const HostDetail = () => {
 									onClick={() => setShowApplyConfigModal(true)}
 									aria-label={
 										applyState.queued
-											? "Apply pending configuration (queued for next check-in)"
+											? "Apply pending configuration (queued)"
 											: "Apply pending configuration to agent"
 									}
 									className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20"
@@ -2009,6 +2011,8 @@ const HostDetail = () => {
 										</p>
 									</div>
 								</div>
+
+								<UpgradeMethodField host={host} />
 
 								<div>
 									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
@@ -2935,6 +2939,8 @@ const HostDetail = () => {
 											</p>
 										</div>
 									</div>
+
+									<UpgradeMethodField host={host} />
 
 									<div>
 										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">

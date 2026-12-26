@@ -2,6 +2,7 @@ const UNKNOWN_FAMILY = "Unknown";
 const UNKNOWN_VERSION = "Unknown version";
 
 const FAMILY_HUES = [
+	["proxmox", 28],
 	["ubuntu", 20],
 	["debian", 335],
 	["red hat", 2],

@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"os"
 	"strings"
 )
@@ -17,16 +16,14 @@ func IsUCS() bool {
 // UCSRelease returns the installed UCS release as "<version>-<patchlevel>", such as "5.2-7",
 // or "" when it cannot be read.
 func UCSRelease() string {
-	f, err := os.Open(ucsBaseConf)
+	data, err := os.ReadFile(ucsBaseConf)
 	if err != nil {
 		return ""
 	}
-	defer func() { _ = f.Close() }()
 
 	var version, patchlevel string
-	scanner := bufio.NewScanner(f)
-	for scanner.Scan() {
-		key, value, ok := strings.Cut(scanner.Text(), ": ")
+	for line := range textLines(string(data)) {
+		key, value, ok := strings.Cut(line, ": ")
 		if !ok {
 			continue
 		}

@@ -26,6 +26,9 @@ describe("getRepoOsInfo", () => {
 		expect(
 			info("deb", { url: "http://archive.ubuntu.com/ubuntu" }).osType,
 		).toBe("ubuntu");
+		expect(
+			info("deb", { url: "https://enterprise.proxmox.com/debian/pve" }).osType,
+		).toBe("proxmox");
 		expect(info("deb", { url: "http://deb.debian.org/debian" }).osType).toBe(
 			"debian",
 		);

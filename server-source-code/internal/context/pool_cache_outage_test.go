@@ -59,16 +59,16 @@ func TestGetOrCreateCachesFailure(t *testing.T) {
 	}
 
 	pc.Evict("a.example")
-	if err := pc.recentFailure("a.example"); err != nil {
+	if err := pc.recentFailure("a.example", pc.Entry("a.example").Identity()); err != nil {
 		t.Fatalf("Evict must clear the cached failure, got %v", err)
 	}
 
 	boom := errors.New("boom")
 
 	pc.mu.Lock()
-	pc.failures["a.example"] = failedEntry{err: boom, until: time.Now().Add(-time.Second)}
+	pc.failures["a.example"] = failedEntry{err: boom, until: time.Now().Add(-time.Second), identity: pc.Entry("a.example").Identity()}
 	pc.mu.Unlock()
-	if err := pc.recentFailure("a.example"); err != nil {
+	if err := pc.recentFailure("a.example", pc.Entry("a.example").Identity()); err != nil {
 		t.Fatalf("expired failure still returned: %v", err)
 	}
 }

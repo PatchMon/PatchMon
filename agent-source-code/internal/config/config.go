@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/pkgversion"
+	"patchmon-agent/internal/proxmox"
 	"patchmon-agent/internal/winsec"
 	"patchmon-agent/pkg/models"
 
@@ -556,6 +557,15 @@ func (m *Manager) saveConfigLocked() error {
 	return writeConfigAtomically(configViper, m.configFile)
 }
 
+// upgradeNote is a comment, not a key, so that editing config.yml never changes what root runs.
+var upgradeNote = sync.OnceValue(func() string {
+	p, ok, err := proxmox.Detect()
+	if err != nil || !ok {
+		return ""
+	}
+	return "# Upgrade method: " + p.UpgradeMethod() + ".\n# Detected on this host. It is not a setting.\n"
+})
+
 // writeConfigAtomically stages the config to a sibling temp file and renames it
 // over the target.
 //
@@ -602,9 +612,15 @@ func writeConfigAtomically(v *viper.Viper, path string) error {
 		return fmt.Errorf("error writing config file: %w", err)
 	}
 
-	f, err := os.OpenFile(tmpName, os.O_RDWR, mode)
+	f, err := os.OpenFile(tmpName, os.O_RDWR|os.O_APPEND, mode)
 	if err != nil {
 		return fmt.Errorf("error reopening temp config file: %w", err)
+	}
+	if note := upgradeNote(); note != "" {
+		if _, err := f.WriteString(note); err != nil {
+			_ = f.Close()
+			return fmt.Errorf("error writing config file: %w", err)
+		}
 	}
 	if err := f.Sync(); err != nil {
 		_ = f.Close()

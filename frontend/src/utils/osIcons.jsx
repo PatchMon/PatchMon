@@ -21,6 +21,7 @@ import {
 	SiParrotsecurity,
 	SiPfsense,
 	SiPopos,
+	SiProxmox,
 	SiRedhat,
 	SiRockylinux,
 	SiSlackware,
@@ -30,6 +31,7 @@ import {
 	SiUbuntu,
 	SiZorin,
 } from "react-icons/si";
+import { isProxmox } from "./proxmox";
 
 /**
  * OS Icon mapping utility
@@ -40,6 +42,8 @@ export const getOSIcon = (osType) => {
 	if (!osType) return Monitor;
 
 	const os = osType.toLowerCase();
+
+	if (isProxmox(osType)) return SiProxmox;
 
 	// Ubuntu and Ubuntu variants
 	if (os.includes("ubuntu")) {
@@ -143,6 +147,8 @@ export const getOSDisplayName = (osType) => {
 	if (!osType) return "Unknown";
 
 	const os = osType.toLowerCase();
+
+	if (isProxmox(osType)) return osType;
 
 	// Ubuntu and variants
 	if (os.includes("ubuntu")) {

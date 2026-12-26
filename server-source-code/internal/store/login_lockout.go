@@ -4,28 +4,16 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"strconv"
 	"strings"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/redis/go-redis/v9"
 )
 
 const (
 	LoginLockoutPrefix = "login:lockout:"
 	LoginFailedPrefix  = "login:failed:"
 )
-
-// failedAttemptScript arms the TTL whenever it is missing, not only on the first
-// increment, so a lost EXPIRE cannot leave a counter that never expires.
-var failedAttemptScript = redis.NewScript(`
-local n = redis.call('INCR', KEYS[1])
-if redis.call('PTTL', KEYS[1]) < 0 then
-	redis.call('PEXPIRE', KEYS[1], ARGV[1])
-end
-return n
-`)
 
 // LoginLockoutStore manages login attempt tracking and lockout in Redis.
 // Uses identifier = IP + username to avoid cross-user lockout while still
@@ -91,34 +79,39 @@ func (s *LoginLockoutStore) IsLocked(ctx context.Context, identifier string) (lo
 	return true, int(ttl.Seconds())
 }
 
-// RecordFailedAttempt increments failed attempts. Returns attempts count and whether locked.
-func (s *LoginLockoutStore) RecordFailedAttempt(ctx context.Context, identifier string) (attempts int, locked bool) {
+// Reserve counts an attempt before its password is checked, so parallel requests cannot pass the limit together.
+// It is refused while the identifier is locked out or every attempt is taken. Without Redis it is allowed, as attempt 0.
+func (s *LoginLockoutStore) Reserve(ctx context.Context, identifier string) (attempt int, allowed bool) {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
-		return 0, false
+		return 0, true
 	}
-	key := hostctx.TenantKey(ctx, LoginFailedPrefix+identifier)
 	maxAttempts, lockoutDuration := s.limits(ctx)
-	attempts64, err := failedAttemptScript.Run(ctx, rdb, []string{key}, lockoutDuration.Milliseconds()).Int64()
-	if err != nil {
-		return 0, false
-	}
-	attempts = int(attempts64)
-	if attempts >= maxAttempts {
-		lockKey := hostctx.TenantKey(ctx, LoginLockoutPrefix+identifier)
-		_ = rdb.Set(ctx, lockKey, strconv.FormatInt(time.Now().UnixMilli(), 10), lockoutDuration).Err()
-		_ = rdb.Del(ctx, key).Err()
-		return attempts, true
-	}
-	return attempts, false
+	return reserveAttempt(ctx, rdb, s.keys(ctx, identifier), maxAttempts, lockoutDuration)
 }
 
-// ClearFailedAttempts removes failed attempt counter (call on success).
-func (s *LoginLockoutStore) ClearFailedAttempts(ctx context.Context, identifier string) {
+// Fail reports whether the reserved attempt was the last one allowed, and locks the identifier out when it was.
+// It does not when a sign-in has cleared the count since, as when a right password is sent twice.
+func (s *LoginLockoutStore) Fail(ctx context.Context, identifier string, attempt int) (locked bool) {
+	maxAttempts, lockoutDuration := s.limits(ctx)
 	rdb := s.rdb.RDB(ctx)
-	if rdb == nil {
-		return
+	return rdb != nil && failAttempt(ctx, rdb, s.keys(ctx, identifier), attempt, maxAttempts, lockoutDuration)
+}
+
+// Release gives a reserved attempt back when it did not guess a password wrongly.
+func (s *LoginLockoutStore) Release(ctx context.Context, identifier string) {
+	if rdb := s.rdb.RDB(ctx); rdb != nil {
+		releaseAttempt(ctx, rdb, s.keys(ctx, identifier))
 	}
-	key := hostctx.TenantKey(ctx, LoginFailedPrefix+identifier)
-	_ = rdb.Del(ctx, key).Err()
+}
+
+// ClearLockout removes the failed-attempt counter and any lockout, once the password is proven.
+func (s *LoginLockoutStore) ClearLockout(ctx context.Context, identifier string) {
+	if rdb := s.rdb.RDB(ctx); rdb != nil {
+		_ = rdb.Del(ctx, s.keys(ctx, identifier)...).Err()
+	}
+}
+
+func (s *LoginLockoutStore) keys(ctx context.Context, identifier string) []string {
+	return []string{hostctx.TenantKey(ctx, LoginFailedPrefix+identifier), hostctx.TenantKey(ctx, LoginLockoutPrefix+identifier)}
 }

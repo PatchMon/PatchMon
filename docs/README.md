@@ -57,9 +57,7 @@ modal works with no network access. That file is **never committed** and must
 not be hand-written. CI also drafts a matching entry at
 <https://feedback.patchmon.net/changelog> for you to publish.
 
-`patchmon.net/docs/patchmon-release-notes` redirects to the changelog. The
-full release procedure is in `docs/Internal documentation/technical/CI_CD.md`
-in the workspace.
+`patchmon.net/docs/patchmon-release-notes` redirects to the changelog.
 
 ## Why monolithic?
 

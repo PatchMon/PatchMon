@@ -221,7 +221,7 @@ export const applyResultMessage = (result) => {
 	}
 	return {
 		kind: "success",
-		text: `Applying to ${hostCount(hosts - already)}. Connected agents get the change now; offline agents get it at their next check-in.${alreadyNote(already)}`,
+		text: `Applying to ${hostCount(hosts - already)}. Connected agents get the change now, offline agents at their next check-in, and hosts that are being patched or rebooted once that has finished.${alreadyNote(already)}`,
 	};
 };
 

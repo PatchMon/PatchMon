@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { useQuery } from "@tanstack/react-query";
 import {
+	AlertTriangle,
 	Bot,
 	ChevronDown,
 	Copy,
@@ -20,7 +21,7 @@ import {
 // Note: Auth is handled via httpOnly cookies - no need for useAuth token
 import { useSidebar } from "../contexts/SidebarContext";
 import { aiAPI, settingsAPI } from "../utils/api";
-import { isMacOSHost } from "../utils/macosAgent";
+import { isMacOSHost } from "../utils/hostPlatform";
 import { isWindowsOs } from "../utils/windowsPatching";
 import ModalPortal from "./ui/ModalPortal";
 
@@ -48,6 +49,20 @@ const WindowsSshNote = () => (
 			>
 				How to enable OpenSSH Server
 			</a>
+		</p>
+	</div>
+);
+
+const ProxyModeNote = () => (
+	<div className="flex items-start gap-2 p-3 bg-warning-900/30 border border-warning-700 rounded text-warning-200 text-xs">
+		<AlertTriangle
+			className="h-4 w-4 flex-shrink-0 mt-0.5 text-warning-400"
+			aria-hidden="true"
+		/>
+		<p>
+			Proxy mode sends your password, or your private key and passphrase, to the
+			PatchMon agent on this host to sign in. Use it only with hosts you trust,
+			and prefer a key that you do not use anywhere else.
 		</p>
 	</div>
 );
@@ -1109,6 +1124,15 @@ const SshTerminal = ({ host, isOpen, onClose, embedded = false }) => {
 										<Info className="h-3.5 w-3.5" />
 									</a>
 								</label>
+							</div>
+
+							<div
+								role="status"
+								className={
+									sshConfig.connectionMode === "proxy" ? undefined : "sr-only"
+								}
+							>
+								{sshConfig.connectionMode === "proxy" && <ProxyModeNote />}
 							</div>
 
 							{/* Proxy Configuration (only shown when proxy mode selected) */}

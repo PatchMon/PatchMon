@@ -22,7 +22,7 @@ inputs:
     default: 'true'
   notes-file:
     description: >
-      Path to release notes another job already fetched (the PRO release
+      Path to release notes another job already fetched (the release
       publish run reads them from the draft release). Used instead of the API.
     required: false
     default: ''
@@ -139,8 +139,8 @@ runs:
           fi
         fi
 
-        # PatchMon and other repos may ship from main before their first v*
-        # tag exists on the remote. Edge builds still need a semver-shaped version.
+        # A repository may ship from main before its first v* tag exists on the
+        # remote. Edge builds still need a semver-shaped version.
         if [ -z "$VERSION" ] && [ "$REF_TYPE" != "tag" ]; then
           COMMITS="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
           VERSION="0.0.0-rc.${COMMITS}"

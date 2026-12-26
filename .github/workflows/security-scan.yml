@@ -24,7 +24,7 @@ permissions:
 
 jobs:
   codeql:
-    if: false
+    if: github.repository == 'PatchMon/PatchMon'
     name: CodeQL (${{ matrix.language }}${{ matrix.working-dir && format('/ {0}', matrix.working-dir) || '' }})
     runs-on: ubuntu-latest
     strategy:

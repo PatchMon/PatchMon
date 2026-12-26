@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -81,5 +82,34 @@ func TestRebootsEnabledFailsClosed(t *testing.T) {
 	d.Close()
 	if RebootsEnabledFunc(store.NewSettingsStore(d))(context.Background()) {
 		t.Error("a settings read error must count as reboots turned off")
+	}
+}
+
+func TestEnvironmentShowsThePrivateAddressSetting(t *testing.T) {
+	d := testDatabase(t)
+	for _, c := range []struct{ env, registry, effective, source, fallback string }{
+		{"yes", "", "true", "env", "false"},
+		{"", "", "false", "default", "false"},
+		{"", "postgres://registry", "true", "default", "true"},
+		{"false", "postgres://registry", "false", "env", "true"},
+	} {
+		t.Setenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES", c.env)
+		cfg := &config.Config{BlockPrivateOutbound: c.effective == "true", RegistryDatabaseURL: c.registry}
+		h := NewSettingsHandlerWithConfig(store.NewSettingsStore(d), nil, nil, nil, "", cfg, config.ResolveConfig(context.Background(), cfg, nil))
+		rec := httptest.NewRecorder()
+		h.GetEnvironmentConfig(rec, httptest.NewRequest(http.MethodGet, "/settings/environment", nil).WithContext(hostctx.WithDB(context.Background(), d)))
+		var body struct {
+			Variables []envVarMeta `json:"variables"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body.String())
+		}
+		i := slices.IndexFunc(body.Variables, func(v envVarMeta) bool { return v.Key == "OUTBOUND_BLOCK_PRIVATE_ADDRESSES" })
+		if i < 0 {
+			t.Fatal("the setting is not listed")
+		}
+		if v := body.Variables[i]; v.EffectiveValue != c.effective || v.EnvValue != c.env || v.EffectiveSource != c.source || v.DefaultValue != c.fallback || v.Editable {
+			t.Errorf("env %q, registry %q: %+v", c.env, c.registry, v)
+		}
 	}
 }
