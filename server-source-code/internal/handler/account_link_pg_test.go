@@ -69,9 +69,16 @@ func newLinkPGFixture(t *testing.T) *linkPGFixture {
 	f := &linkPGFixture{portalFixture: pf, portal: accountlinktest.New(t), proofs: &proofStub{cluster: "111"}, store: store.NewAccountLinkStore(resolver)}
 	audit := store.NewAuditLogsStore(resolver)
 	rr := &hostctx.RedisResolver{Default: f.redis()}
+	logs := &logBuffer{}
+	log := slog.New(slog.NewTextHandler(logs, nil))
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("calls to /meta %d, others %d, log:\n%s", f.portal.Count("/meta"), f.portal.Total(), logs)
+		}
+	})
 	f.links = accountlink.NewService(accountlink.Config{Enabled: true, MultiContext: true, HandoffReady: true, PortalOrigin: f.portal.URL(), ProductVersion: "2.2.0", HTTP: f.portal.Client()},
-		f.store, f.proofs, audit, f.enc, rr, nil)
-	f.h = NewAccountLinkHandler(f.links, f.ph, store.NewPortalHandoffStore(rr), store.NewUsersStore(resolver), store.NewSessionsStore(resolver), store.NewPermissionsStore(resolver), audit, true, nil)
+		f.store, f.proofs, audit, f.enc, rr, log)
+	f.h = NewAccountLinkHandler(f.links, f.ph, store.NewPortalHandoffStore(rr), store.NewUsersStore(resolver), store.NewSessionsStore(resolver), store.NewPermissionsStore(resolver), audit, true, log)
 	f.ph.WithAccountLink(f.h)
 	f.exec(`UPDATE role_permissions SET can_manage_billing = true WHERE role = 'user'`)
 	f.boss = f.create("boss", "boss@example.test", true, false, true)
@@ -109,12 +116,11 @@ func (f *linkPGFixture) link(id string) *store.AccountLinkUser {
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if ok() {
-			return
+	for deadline := time.Now().Add(accountlink.LinkLimit + 5*time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out: %s", what)
 		}
 	}
-	t.Fatalf("timed out: %s", what)
 }
 
 func (f *linkPGFixture) signIn(u *models.User, sub string) {
