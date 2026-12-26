@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
@@ -134,7 +136,7 @@ func RowToTokenListItem(r db.ListAutoEnrollmentTokensRow) TokenListItem {
 		MaxHostsPerDay:     r.MaxHostsPerDay,
 		HostsCreatedToday:  r.HostsCreatedToday,
 		LastUsedAt:         pgTimePtr(r.LastUsedAt),
-		ExpiresAt:          pgTimePtr(r.ExpiresAt),
+		ExpiresAt:          listedExpiry(r.ExpiresAt),
 		CreatedAt:          pgTime(r.CreatedAt),
 		DefaultHostGroupID: r.DefaultHostGroupID,
 		Metadata:           nullableJSON(r.Metadata),
@@ -171,7 +173,7 @@ func IDRowToTokenListItem(r db.GetAutoEnrollmentTokenByIDRow) TokenListItem {
 		MaxHostsPerDay:     r.MaxHostsPerDay,
 		HostsCreatedToday:  r.HostsCreatedToday,
 		LastUsedAt:         pgTimePtr(r.LastUsedAt),
-		ExpiresAt:          pgTimePtr(r.ExpiresAt),
+		ExpiresAt:          listedExpiry(r.ExpiresAt),
 		CreatedAt:          pgTime(r.CreatedAt),
 		DefaultHostGroupID: r.DefaultHostGroupID,
 		Metadata:           nullableJSON(r.Metadata),
@@ -196,6 +198,21 @@ func IDRowToTokenListItem(r db.GetAutoEnrollmentTokenByIDRow) TokenListItem {
 		}
 	}
 	return item
+}
+
+// listedExpiry keeps the year within what JSON can carry, so that one stored token cannot empty an answer about many.
+func listedExpiry(ts pgtype.Timestamp) *time.Time {
+	t := pgTimePtr(ts)
+	if t == nil {
+		return nil
+	}
+	if last := time.Date(9999, 12, 31, 23, 59, 59, 999e6, time.UTC); t.After(last) {
+		return &last
+	}
+	if t.Year() < 1 {
+		return &time.Time{}
+	}
+	return t
 }
 
 func nullableJSON(b []byte) json.RawMessage {

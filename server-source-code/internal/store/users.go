@@ -571,10 +571,7 @@ func (s *UsersStore) ActiveTokensCreatedBy(ctx context.Context, userID string) (
 		if len(r.Metadata) > 0 && json.Unmarshal(r.Metadata, &meta) == nil {
 			t.IntegrationType = meta.IntegrationType
 		}
-		if r.ExpiresAt.Valid {
-			e := r.ExpiresAt.Time
-			t.ExpiresAt = &e
-		}
+		t.ExpiresAt = listedExpiry(r.ExpiresAt)
 		out = append(out, t)
 	}
 	return out, nil

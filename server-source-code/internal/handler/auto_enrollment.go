@@ -288,6 +288,7 @@ func parseTokenExpiry(s string) (pgtype.Timestamp, error) {
 	if err != nil {
 		t, err = time.Parse("2006-01-02T15:04", s)
 	}
+	t = t.Truncate(time.Millisecond)
 	if year := t.UTC().Year(); err != nil || year < 1 || year > 9999 {
 		return pgtype.Timestamp{}, errors.New("expires_at must be a date and time such as 2026-12-31T23:59:00Z")
 	}

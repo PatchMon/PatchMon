@@ -116,6 +116,7 @@ func TestTheExpiryOfANewToken(t *testing.T) {
 		{"2099-06-15T12:30:45", 400, ""},
 		{"soon", 400, ""},
 		{"9999-12-31T23:59:59Z", 201, "9999-12-31 23:59:59"},
+		{"9999-12-31T23:59:59.9999999Z", 201, "9999-12-31 23:59:59"},
 		{"9999-12-31T23:59:59-05:00", 400, ""},
 		{"0000-01-01T00:00:00+01:00", 400, ""},
 	} {
@@ -133,7 +134,7 @@ func TestTheExpiryOfANewToken(t *testing.T) {
 	}
 	var listed []map[string]any
 	rec := boss.do(http.MethodGet, "/api/v1/auto-enrollment/tokens", nil)
-	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed) != 7 {
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed) != 8 {
 		t.Errorf("list: %d, %d tokens, %v", rec.Code, len(listed), err)
 	}
 }
@@ -177,5 +178,31 @@ func TestATokenEditKeepsWhatWasSavedMeanwhile(t *testing.T) {
 	}
 	if rec := boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/none", map[string]any{"token_name": "x"}); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown token: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAStoredExpiryOutsideJSONKeepsTheListReadable(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	id, boss := r.signedIn(account{name: "boss", role: "superadmin"})
+	for stored, shown := range map[string]string{"10000-01-01 00:00:00": "9999-12-31T23:59:59.999Z", "294276-12-31": "9999-12-31T23:59:59.999Z", "0044-03-15 BC": "0001-01-01T00:00:00Z"} {
+		tok, code, body := boss.issueToken("api", nil)
+		if code != http.StatusCreated {
+			t.Fatalf("create: %d %s", code, body)
+		}
+		r.exec(`UPDATE auto_enrollment_tokens SET expires_at = $2::text::timestamp WHERE id = $1`, tok.id, stored)
+		want := `"expires_at":"` + shown + `"`
+		answers := map[string]*httptest.ResponseRecorder{
+			"list": boss.do(http.MethodGet, "/api/v1/auto-enrollment/tokens", nil),
+			"one":  boss.do(http.MethodGet, "/api/v1/auto-enrollment/tokens/"+tok.id, nil),
+			"edit": boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, map[string]any{"token_name": "renamed"}),
+		}
+		if shown > "2" {
+			answers["user"] = boss.do(http.MethodGet, "/api/v1/auth/admin/users/"+id+"/api-tokens", nil)
+		}
+		for what, rec := range answers {
+			if rec.Code != http.StatusOK || !json.Valid(rec.Body.Bytes()) || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%s, %s: %d %s", stored, what, rec.Code, rec.Body)
+			}
+		}
 	}
 }
