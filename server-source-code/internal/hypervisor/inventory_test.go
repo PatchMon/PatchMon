@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 )
 
 func fixture(t *testing.T, name string) []byte {
@@ -19,9 +21,17 @@ func fixture(t *testing.T, name string) []byte {
 	return b
 }
 
+func parseInventory(raw []byte) (*Inventory, error) {
+	var m InventoryMessage
+	if err := InventoryShape.Decode(raw, &m); err != nil {
+		return nil, err
+	}
+	return m.Accept()
+}
+
 func TestParseInventoryFixtures(t *testing.T) {
 	for name, guests := range map[string]int{"inventory.json": 3, "inventory_snapshots_allowed.json": 3, "inventory_not_allowed.json": 0} {
-		inv, err := ParseInventory(fixture(t, name))
+		inv, err := parseInventory(fixture(t, name))
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
@@ -29,7 +39,7 @@ func TestParseInventoryFixtures(t *testing.T) {
 			t.Errorf("%s: %d guests, want %d", name, len(inv.Guests), guests)
 		}
 	}
-	inv, _ := ParseInventory(fixture(t, "inventory_snapshots_allowed.json"))
+	inv, _ := parseInventory(fixture(t, "inventory_snapshots_allowed.json"))
 	if s := inv.Guests[0].Snapshot; s == nil || !s.Supported || s.Storage[0].Name != "local-lvm" {
 		t.Errorf("snapshot = %+v", s)
 	}
@@ -73,23 +83,57 @@ func TestParseInventoryRefuses(t *testing.T) {
 		"too many macs":         setGuest("macs", macs),
 		"container with uuid":   setGuest("kind", "container"),
 	} {
-		if _, err := ParseInventory(raw); err == nil {
+		if _, err := parseInventory(raw); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
-	guests := make([]map[string]any, MaxGuests+1)
-	for i := range guests {
-		guests[i] = map[string]any{"external_id": fmt.Sprint(100 + i), "kind": "vm", "state": "running"}
+}
+
+func TestInventoryListsAreCountedBeforeTheyAreDecoded(t *testing.T) {
+	list := func(open, entry, end string, n int) string {
+		return open + strings.TrimSuffix(strings.Repeat(entry+",", n), ",") + end
 	}
-	if _, err := ParseInventory(set("guests", guests)); !errors.Is(err, ErrTooManyGuests) {
-		t.Errorf("2,001 guests: %v", err)
+	for _, entry := range []string{`{}`, `0`, `""`, `null`, `[]`} {
+		for _, tc := range []struct {
+			list, open, end string
+			most            int
+		}{
+			{"guests", `{"guests":[`, `]}`, 2000},
+			{"guests.macs", `{"guests":[{"macs":[`, `]}]}`, 64000},
+			{"guests.snapshot.storage", `{"guests":[{"snapshot":{"storage":[`, `]}}]}`, 16000},
+		} {
+			_, err := parseInventory([]byte(list(tc.open, entry, tc.end, tc.most+1)))
+			var limit *jsonlimit.LimitError
+			if !errors.As(err, &limit) || limit.List != tc.list || limit.Max != tc.most {
+				t.Errorf("%d entries %s in %s: %v", tc.most+1, entry, tc.list, err)
+			}
+			if _, err = parseInventory([]byte(list(tc.open, entry, tc.end, tc.most))); err == nil || errors.As(err, &limit) {
+				t.Errorf("%d entries %s in %s: %v", tc.most, entry, tc.list, err)
+			}
+		}
+	}
+}
+
+func TestTheLargestGuestListIsAccepted(t *testing.T) {
+	var inv map[string]any
+	if err := json.Unmarshal(fixture(t, "inventory_snapshots_allowed.json"), &inv); err != nil {
+		t.Fatal(err)
+	}
+	guests := make([]map[string]any, MaxGuests)
+	for i := range guests {
+		guests[i] = map[string]any{"external_id": fmt.Sprint(100 + i), "kind": "vm", "state": "running", "macs": []string{fmt.Sprintf("bc:24:11:00:%02x:%02x", i>>8, i&255)}}
+	}
+	inv["guests"] = guests
+	raw, _ := json.Marshal(inv)
+	if got, err := parseInventory(raw); err != nil || len(got.Guests) != MaxGuests {
+		t.Errorf("%d guests: %v", MaxGuests, err)
 	}
 }
 
 func TestParseInventoryCleans(t *testing.T) {
 	raw := strings.Replace(string(fixture(t, "inventory_snapshots_allowed.json")), `"allowed": true`, `"allowed": false`, 1)
 	raw = strings.Replace(raw, `"db-01"`, `"\u0000<b>db</b>\u001b\n`+strings.Repeat("x", 300)+`"`, 1)
-	inv, err := ParseInventory([]byte(raw))
+	inv, err := parseInventory([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +160,7 @@ func TestInventoryDropsRepeatedMACsAndInvisibleCharacters(t *testing.T) {
 	}
 	g["macs"] = same
 	raw, _ := json.Marshal(inv)
-	got, err := ParseInventory(raw)
+	got, err := parseInventory(raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,11 +173,11 @@ func TestInventoryDropsRepeatedMACsAndInvisibleCharacters(t *testing.T) {
 }
 
 func TestNoLongerAHypervisor(t *testing.T) {
-	if _, err := ParseInventory([]byte(`{"hypervisor": false}`)); !errors.Is(err, ErrNotAHypervisor) {
+	if _, err := parseInventory([]byte(`{"hypervisor": false}`)); !errors.Is(err, ErrNotAHypervisor) {
 		t.Errorf("the message: %v", err)
 	}
 	for _, raw := range []string{`{"hypervisor": true}`, strings.Replace(string(fixture(t, "inventory.json")), "{", `{"hypervisor": false,`, 1)} {
-		if _, err := ParseInventory([]byte(raw)); err == nil || errors.Is(err, ErrNotAHypervisor) {
+		if _, err := parseInventory([]byte(raw)); err == nil || errors.Is(err, ErrNotAHypervisor) {
 			t.Errorf("%.40s: %v", raw, err)
 		}
 	}

@@ -1126,13 +1126,17 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var interfaces []models.NetworkInterface
+	var interfacesErr error
+	if sections.Interfaces {
+		interfaces, interfacesErr = decodeNetworkInterfaces(payload.NetworkInterfaces)
+	}
 	if hash := payload.Hashes.InterfacesHash; sections.Interfaces && hash != "" {
-		ifaces, err := decodeNetworkInterfaces(payload.NetworkInterfaces)
-		if err != nil {
+		if interfacesErr != nil {
 			reject(http.StatusBadRequest, "invalid networkInterfaces")
 			return
 		}
-		got, err := CanonicalInterfacesHash(ifaces)
+		got, err := CanonicalInterfacesHash(interfaces)
 		if err != nil {
 			reject(http.StatusInternalServerError, "hash computation failed")
 			return
@@ -1166,7 +1170,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.matchHypervisorGuest(r.Context(), host, &payload, sections)
+	h.matchHypervisorGuest(r.Context(), host, &payload, sections, interfaces)
 
 	h.dropNodePermissions(r.Context(), host.ID, payload.HostPermissions)
 	if perms := payload.HostPermissions.Normalised(); perms != nil {

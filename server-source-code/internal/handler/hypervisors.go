@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -26,9 +28,10 @@ import (
 const (
 	guestsPageLimit = 500
 	pickerPageLimit = 200
-	// inventoryReadLimit keeps a slow node from holding a place that others wait for.
-	inventoryReadLimit = 10 * time.Second
 )
+
+// inventoryReadLimit keeps a slow node from holding a place that others wait for.
+var inventoryReadLimit = 10 * time.Second
 
 type agentOnlineSource interface {
 	IsConnected(apiID string) bool
@@ -54,6 +57,20 @@ func NewHypervisorsHandler(links *store.HypervisorsStore, hosts *store.HostsStor
 	return h
 }
 
+// endingBody calls ended once the whole body has arrived.
+type endingBody struct {
+	io.ReadCloser
+	ended func()
+}
+
+func (b *endingBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		b.ended()
+	}
+	return n, err
+}
+
 // ReceiveInventory handles POST /hosts/guests: a node's own guest list.
 func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Request) {
 	apiID, apiKey := r.Header.Get("X-API-ID"), r.Header.Get("X-API-KEY")
@@ -74,24 +91,30 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer leave()
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(inventoryReadLimit))
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, hypervisor.MaxInventoryBytes))
-	_ = http.NewResponseController(w).SetReadDeadline(time.Time{})
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			refuse(http.StatusRequestEntityTooLarge, "The guest list is larger than 1 MiB")
-			return
-		}
-		refuse(http.StatusBadRequest, "The guest list could not be read")
-		return
+	conn := http.NewResponseController(w)
+	_ = conn.SetReadDeadline(time.Now().Add(inventoryReadLimit))
+	r.Body = &endingBody{http.MaxBytesReader(w, r.Body, hypervisor.MaxInventoryBytes), func() { _ = conn.SetReadDeadline(time.Time{}) }}
+	var message hypervisor.InventoryMessage
+	done, err := decodeAgentBody(r, hypervisor.InventoryShape, &message)
+	defer done()
+	var inv *hypervisor.Inventory
+	if err == nil {
+		inv, err = message.Accept()
 	}
-	inv, err := hypervisor.ParseInventory(raw)
-	if errors.Is(err, hypervisor.ErrTooManyGuests) {
+	var tooLarge *http.MaxBytesError
+	var tooMany *jsonlimit.LimitError
+	switch {
+	case errors.Is(err, errServerBusy), errors.Is(err, os.ErrDeadlineExceeded):
+		status, reason := agentBodyRefusal(w, errServerBusy)
+		Error(w, status, reason)
+		return
+	case errors.As(err, &tooLarge):
+		refuse(http.StatusRequestEntityTooLarge, "The guest list is larger than 1 MiB")
+		return
+	case errors.As(err, &tooMany) && tooMany.List == "guests":
 		refuse(http.StatusRequestEntityTooLarge, "The guest list has more than 2,000 guests")
 		return
-	}
-	if errors.Is(err, hypervisor.ErrNotAHypervisor) {
+	case errors.Is(err, hypervisor.ErrNotAHypervisor):
 		match, err := h.links.ForgetNode(r.Context(), host.ID)
 		if err != nil {
 			h.inventoryFailed(w, host.ID, err)
@@ -102,8 +125,7 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 		}
 		JSON(w, http.StatusOK, map[string]bool{"ok": true})
 		return
-	}
-	if err != nil {
+	case err != nil:
 		slog.Warn("hypervisor: guest list refused", "host_id", host.ID, "error", truncateUTF8(err.Error(), 200))
 		refuse(http.StatusBadRequest, "The guest list is not valid")
 		return
@@ -374,15 +396,20 @@ func (h *InstallHandler) WithHypervisorLinks(s *store.HypervisorsStore, m *Hyper
 	return h
 }
 
-func (h *InstallHandler) matchHypervisorGuest(ctx context.Context, before *models.Host, payload *store.ReportPayload, sections store.ReportSections) {
+func (h *InstallHandler) matchHypervisorGuest(ctx context.Context, before *models.Host, payload *store.ReportPayload, sections store.ReportSections, interfaces []models.NetworkInterface) {
 	if h.hvLinks == nil {
 		return
 	}
-	var interfaces []byte
-	if sections.Interfaces {
-		interfaces = payload.NetworkInterfaces
+	var macs []string
+	if sections.Interfaces && len(payload.NetworkInterfaces) > 0 {
+		macs = make([]string, 0, len(interfaces))
+		for i := range interfaces {
+			if mac := interfaces[i].MACAddress; mac != "" {
+				macs = append(macs, strings.ToLower(mac))
+			}
+		}
 	}
-	match, err := h.hvLinks.ReportNeedsMatch(ctx, before, payload.MachineID, interfaces)
+	match, err := h.hvLinks.ReportNeedsMatch(ctx, before, payload.MachineID, macs)
 	if err != nil {
 		slog.Warn("hypervisor: could not check a report for guests", "host_id", before.ID, "error", err)
 		return

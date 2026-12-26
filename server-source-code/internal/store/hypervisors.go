@@ -420,47 +420,55 @@ func matchAfterHostDelete(ctx context.Context, d *database.DB) {
 	}
 }
 
-// ReportNeedsMatch reports whether a stored host report changed an identifier that a known guest has.
-func (s *HypervisorsStore) ReportNeedsMatch(ctx context.Context, before *models.Host, machineID string, interfaces []byte) (bool, error) {
-	ids := map[string]int{}
-	add := func(side int, machine string, raw []byte) {
-		if machine != "" {
-			ids["u"+strings.ToLower(machine)] |= side
-		}
-		for _, m := range interfaceMACs(raw) {
-			ids["m"+m] |= side
-		}
-	}
-	oldMachine := ""
-	if before.MachineID != nil {
-		oldMachine = *before.MachineID
-	}
-	if machineID == "" {
-		machineID = oldMachine
-	}
-	if len(interfaces) == 0 {
-		interfaces = before.NetworkInterfaces
-	}
+// ReportNeedsMatch reports whether a stored host report changed an identifier that a known guest has. macs is nil for a report
+// without network interfaces.
+func (s *HypervisorsStore) ReportNeedsMatch(ctx context.Context, before *models.Host, machineID string, macs []string) (bool, error) {
 	// The first report of a host: its machine ID may be known since enrolment, but was never matched.
-	if len(before.NetworkInterfaces) > 0 {
-		add(1, oldMachine, before.NetworkInterfaces)
+	first := len(before.NetworkInterfaces) == 0
+	old := ""
+	if before.MachineID != nil {
+		old = strings.ToLower(*before.MachineID)
 	}
-	add(2, machineID, interfaces)
-	uuids, macs := []string{}, []string{}
-	for id, sides := range ids {
-		if sides == 3 {
-			continue
+	machine := strings.ToLower(machineID)
+	if machine == "" {
+		machine = old
+	}
+	uuids := []string{}
+	if first || machine != old {
+		if machine != "" {
+			uuids = append(uuids, machine)
 		}
-		if id[0] == 'u' {
-			uuids = append(uuids, id[1:])
-		} else {
-			macs = append(macs, id[1:])
+		if !first && old != "" {
+			uuids = append(uuids, old)
 		}
 	}
-	if len(uuids)+len(macs) == 0 {
+	changed := []string{}
+	if macs != nil {
+		changed = inOnlyOne(interfaceMACs(before.NetworkInterfaces), macs)
+	}
+	if len(uuids)+len(changed) == 0 {
 		return false, nil
 	}
-	return s.db.DB(ctx).Queries.HypervisorGuestsHaveIdentity(ctx, db.HypervisorGuestsHaveIdentityParams{Uuids: uuids, Macs: macs})
+	return s.db.DB(ctx).Queries.HypervisorGuestsHaveIdentity(ctx, db.HypervisorGuestsHaveIdentityParams{Uuids: uuids, Macs: changed})
+}
+
+// inOnlyOne returns the values that just one of the lists has. It sorts both.
+func inOnlyOne(a, b []string) []string {
+	slices.Sort(a)
+	slices.Sort(b)
+	a, b = slices.Compact(a), slices.Compact(b)
+	out := []string{}
+	for len(a) > 0 && len(b) > 0 {
+		switch c := strings.Compare(a[0], b[0]); {
+		case c == 0:
+			a, b = a[1:], b[1:]
+		case c < 0:
+			out, a = append(out, a[0]), a[1:]
+		default:
+			out, b = append(out, b[0]), b[1:]
+		}
+	}
+	return append(append(out, a...), b...)
 }
 
 func interfaceMACs(raw []byte) []string {

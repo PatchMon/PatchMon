@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -67,5 +68,20 @@ func TestHypervisorWritesDoNotWaitForLong(t *testing.T) {
 	wg.Wait()
 	if took := time.Since(start); took < 4*time.Second || took > 15*time.Second {
 		t.Errorf("gave up after %s", took)
+	}
+}
+
+func TestOnlyChangedAddressesAreLookedUp(t *testing.T) {
+	for _, tc := range []struct{ before, now, want string }{
+		{"", "", ""},
+		{"a b", "b a a", ""},
+		{"", "b a", "a b"},
+		{"a b", "", "a b"},
+		{"a b c", "d b", "a c d"},
+		{"c", "a b", "a b c"},
+	} {
+		if got := strings.Join(inOnlyOne(strings.Fields(tc.before), strings.Fields(tc.now)), " "); got != tc.want {
+			t.Errorf("%q to %q: %q, want %q", tc.before, tc.now, got, tc.want)
+		}
 	}
 }

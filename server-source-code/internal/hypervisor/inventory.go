@@ -3,7 +3,6 @@
 package hypervisor
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -12,6 +11,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 )
 
 const (
@@ -53,9 +54,6 @@ const (
 	CodeInvalidInventory = "invalid_inventory"
 	CodeTooManyGuests    = "too_many_guests"
 )
-
-// ErrTooManyGuests is returned for a guest list with more than MaxGuests entries.
-var ErrTooManyGuests = errors.New("too many guests")
 
 var (
 	platformPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{1,31}$`)
@@ -126,31 +124,32 @@ type Storage struct {
 // ErrNotAHypervisor is returned for the message an agent sends when its host stopped being a hypervisor.
 var ErrNotAHypervisor = errors.New("the host is no longer a hypervisor")
 
-// ParseInventory decodes and checks a guest list.
-func ParseInventory(raw []byte) (*Inventory, error) {
-	var inv struct {
-		Inventory
-		Hypervisor *bool `json:"hypervisor"`
-	}
-	if err := json.Unmarshal(raw, &inv); err != nil {
-		return nil, fmt.Errorf("decode: %w", err)
-	}
-	if inv.Hypervisor != nil {
-		if !*inv.Hypervisor && len(inv.Guests) == 0 && inv.Platform == "" {
+// InventoryMessage is what a node sends: its guest list, or only that its host stopped being a hypervisor.
+type InventoryMessage struct {
+	Inventory
+	Hypervisor *bool `json:"hypervisor"`
+}
+
+// InventoryShape is the most entries a message may have in each of its lists, for all guests together.
+var InventoryShape = jsonlimit.For[InventoryMessage](map[string]int{
+	"guests": MaxGuests, "guests.macs": MaxGuests * MaxMACs, "guests.snapshot.storage": 8 * MaxGuests,
+})
+
+// Accept checks a decoded message and returns its guest list.
+func (m *InventoryMessage) Accept() (*Inventory, error) {
+	if m.Hypervisor != nil {
+		if !*m.Hypervisor && len(m.Guests) == 0 && m.Platform == "" {
 			return nil, ErrNotAHypervisor
 		}
 		return nil, errors.New("hypervisor is only sent as false and alone")
 	}
-	if err := inv.normalise(); err != nil {
+	if err := m.normalise(); err != nil {
 		return nil, err
 	}
-	return &inv.Inventory, nil
+	return &m.Inventory, nil
 }
 
 func (inv *Inventory) normalise() error {
-	if len(inv.Guests) > MaxGuests {
-		return ErrTooManyGuests
-	}
 	if !platformPattern.MatchString(inv.Platform) {
 		return errors.New("platform is not valid")
 	}
