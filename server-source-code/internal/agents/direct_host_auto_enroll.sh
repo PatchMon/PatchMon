@@ -565,12 +565,29 @@ installed_service_stopped() {
     return 0
 }
 
+agent_service_disabled() {
+    if [ -d /run/systemd/system ]; then
+        ! systemctl is-enabled --quiet patchmon-agent.service 2>/dev/null
+    else
+        ! rc-update show default 2>/dev/null | grep -q patchmon-agent
+    fi
+}
+
 if [ "$config_check" = "ping_success" ] && root_conversion_requested /etc/patchmon; then
     info "PATCHMON_RUN_AS_ROOT=1 on a host whose agent runs as patchmon: reinstalling to run it as root"
 elif [ "$config_check" = "ping_success" ] && installed_service_stopped; then
     installed_server=$(identity_value "$(patchmon_identity /etc/patchmon)" server)
     if [ -n "$installed_server" ] && ! same_server "$installed_server" "$PATCHMON_URL"; then
         success "The agent on this host belongs to another PatchMon server ($installed_server) - nothing to do"
+        exit 0
+    fi
+    if agent_service_disabled; then
+        warn "The agent's service on this host is disabled, so somebody switched it off - nothing to do"
+        if [ -d /run/systemd/system ]; then
+            info "To switch it on again: systemctl enable --now patchmon-agent.service"
+        else
+            info "To switch it on again: rc-update add patchmon-agent default && rc-service patchmon-agent start"
+        fi
         exit 0
     fi
     warn "This host is enrolled, but the agent's service is not running - reinstalling"
