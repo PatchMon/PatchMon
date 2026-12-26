@@ -10,4 +10,4 @@ func setOwnProcessGroup(*exec.Cmd) {}
 
 func signalProcessGroup(*exec.Cmd, bool) error { return nil }
 
-func endProcessGroup(*exec.Cmd) {}
+func processGroupLeft(*exec.Cmd) bool { return false }

@@ -15,6 +15,9 @@ func TestAStoppedStepWaitsForDpkgInASessionOfItsOwn(t *testing.T) {
 		t.Skip("no setsid")
 	}
 	shortStepWait(t)
+	uid := packageWorkUID
+	packageWorkUID = os.Getuid()
+	t.Cleanup(func() { packageWorkUID = uid })
 	dir := t.TempDir()
 	fakeTool(t, dir, "dpkg", `: > "$D/started"; sleep 1.5; : > "$D/finished"`)
 	tool := fakeTool(t, dir, "apt-get", `setsid "$D/dpkg" </dev/null >/dev/null 2>&1 &
@@ -58,5 +61,38 @@ func TestOnlyALostHelperLeavesTheWaitToTheAgent(t *testing.T) {
 	useHelper = func() bool { return false }
 	if helperGone(errors.New("exit status 100")) {
 		t.Error("an agent without the helper waited itself")
+	}
+}
+
+func TestOnlyWhatRootStartedForTheAgentIsItsWork(t *testing.T) {
+	const (
+		root, user, setuid = "Uid:\t0\t0\t0\t0\nNSpid:\t12\n", "Uid:\t1000\t1000\t1000\t1000\nNSpid:\t12\n", "Uid:\t1000\t0\t0\t0\nNSpid:\t12\n"
+		container          = "Uid:\t0\t0\t0\t0\nNSpid:\t12\t3\n"
+		agent, helper      = "0::/system.slice/patchmon-agent.service\n", "0::/system.slice/patchmon-helper.service\n"
+		agentV1            = "4:memory:/x\n1:name=systemd:/system.slice/patchmon-agent.service\n"
+		other, session     = "0::/system.slice/apt-daily-upgrade.service\n", "0::/user.slice/user-0.slice/session-3.scope\n"
+	)
+	for name, tc := range map[string]struct {
+		status, group, own string
+		want               bool
+	}{
+		"root agent's dpkg":              {root, agent, agent, true},
+		"the same with control groups 1": {root, agentV1, agentV1, true},
+		"the helper's, seen by itself":   {root, helper, helper, true},
+		"the helper's, seen by an agent": {root, helper, agent, true},
+		"a user's process":               {user, session, agent, false},
+		"a user's setuid program":        {setuid, session, agent, false},
+		"a user's process in the group":  {user, agent, agent, false},
+		"unattended upgrades":            {root, other, agent, false},
+		"an administrator's apt":         {root, session, agent, false},
+		"no service, root's dpkg":        {root, "", "", true},
+		"no service, a user's process":   {user, "", "", false},
+		"no service, a setuid program":   {setuid, "", "", false},
+		"no service, in a container":     {container, "", "", false},
+		"status cannot be read":          {"", agent, agent, false},
+	} {
+		if got := startedByAgent(tc.status, tc.group, root, tc.own); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
 	}
 }

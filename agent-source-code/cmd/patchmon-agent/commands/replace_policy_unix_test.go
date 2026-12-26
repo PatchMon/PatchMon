@@ -3,12 +3,14 @@
 package commands
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 func TestReplacingThePolicyNeverUsesAFileSomebodyElsePrepared(t *testing.T) {
@@ -28,15 +30,21 @@ func TestReplacingThePolicyNeverUsesAFileSomebodyElsePrepared(t *testing.T) {
 	if strings.Count(replacePolicyCommand, "cd /etc/patchmon ") != 1 {
 		t.Fatalf("command: %s", replacePolicyCommand)
 	}
-	// afterRemoval runs in the folder between the command's rm and its cat.
-	replace := func(t *testing.T, dir, afterRemoval string) (string, error) {
+	// prepared runs in the folder before the command, and once more after the command's first rm or mktemp.
+	replace := func(t *testing.T, dir, prepared string) (string, error) {
 		t.Helper()
-		bin := t.TempDir()
-		if err := os.WriteFile(filepath.Join(bin, "rm"), []byte("#!/bin/sh\n/bin/rm \"$@\" && "+afterRemoval+"\n"), 0o755); err != nil {
-			t.Fatal(err)
+		bin, path := t.TempDir(), os.Getenv("PATH")
+		for _, tool := range []string{"rm", "mktemp"} {
+			fakeTool(t, bin, tool, "PATH='"+path+"'; export PATH\nout=$("+tool+" \"$@\") || exit 1\nif mkdir '"+bin+"/once' 2>/dev/null; then { "+prepared+"; } >/dev/null 2>&1; fi\necho \"$out\"")
 		}
-		cmd := exec.Command("sh", "-c", "umask 077; "+strings.Replace(replacePolicyCommand, "cd /etc/patchmon ", "cd '\\''"+dir+"'\\'' ", 1))
-		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+		if out, err := exec.Command("sh", "-c", "cd '"+dir+"' && "+prepared).CombinedOutput(); err != nil {
+			t.Fatal(err, string(out))
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "sh", "-c", "umask 077; "+strings.Replace(replacePolicyCommand, "cd /etc/patchmon ", "cd '\\''"+dir+"'\\'' ", 1))
+		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+path)
+		cmd.WaitDelay = time.Second
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -54,71 +62,44 @@ func TestReplacingThePolicyNeverUsesAFileSomebodyElsePrepared(t *testing.T) {
 		if got, err := os.ReadFile(policy); err != nil || string(got) != settings {
 			t.Fatalf("settings = %q %v", got, err)
 		}
-		if _, err := os.Lstat(policy + ".new"); !os.IsNotExist(err) {
-			t.Fatalf("policy.yaml.new stays: %v", err)
+		if left, _ := filepath.Glob(filepath.Join(dir, ".policy.*")); len(left) != 0 {
+			t.Fatalf("the private folder stays: %v", left)
 		}
 	}
 
-	t.Run("nothing prepared", func(t *testing.T) {
-		dir := folder(t)
-		if out, err := replace(t, dir, "true"); err != nil {
-			t.Fatal(err, out)
-		}
-		check(t, dir)
-	})
-	t.Run("a file kept open", func(t *testing.T) {
-		dir := folder(t)
-		open, err := os.Create(filepath.Join(dir, "policy.yaml.new"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = open.Close() }()
-		if out, err := replace(t, dir, "true"); err != nil {
-			t.Fatal(err, out)
-		}
-		if _, err := open.WriteString("allow_docker_socket: true\n"); err != nil {
-			t.Fatal(err)
-		}
-		check(t, dir)
-	})
-	t.Run("a symlink", func(t *testing.T) {
-		dir, target := folder(t), filepath.Join(t.TempDir(), "secret")
-		if err := os.WriteFile(target, []byte("secret"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(target, filepath.Join(dir, "policy.yaml.new")); err != nil {
-			t.Fatal(err)
-		}
-		if out, err := replace(t, dir, "true"); err != nil {
-			t.Fatal(err, out)
-		}
-		check(t, dir)
-		if info, err := os.Stat(target); err != nil || info.Mode() != 0o600 || info.Size() != 6 {
-			t.Fatalf("the link's target was changed: %v %v", info, err)
-		}
-	})
-	for name, prepare := range map[string]string{"a file": ": > policy.yaml.new", "a symlink": "ln -s policy.yaml policy.yaml.new"} {
-		t.Run(name+" put back after the removal", func(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(target, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, prepared := range map[string]string{
+		"nothing":            "true",
+		"a file":             ": > policy.yaml.new",
+		"a file kept open":   "{ (sleep 1; echo allow_docker_socket: true) > policy.yaml.new 2>/dev/null & } </dev/null",
+		"a symlink":          "ln -sf '" + target + "' policy.yaml.new",
+		"a FIFO with reader": "rm -f policy.yaml.new; mkfifo policy.yaml.new && { sleep 2 <> policy.yaml.new >/dev/null 2>&1 & }",
+	} {
+		t.Run(name, func(t *testing.T) {
 			dir := folder(t)
-			policy := filepath.Join(dir, "policy.yaml")
-			before, err := os.Lstat(policy)
-			if err != nil {
-				t.Fatal(err)
+			if out, err := replace(t, dir, prepared); err != nil {
+				t.Fatal(err, out)
 			}
-			out, err := replace(t, dir, prepare)
-			if err == nil || !strings.Contains(out, "policy.yaml.new") {
-				t.Fatalf("the command must stop at the file that is in its way: %v %s", err, out)
-			}
-			if _, err := os.Lstat(policy + ".new"); err != nil {
-				t.Fatalf("the file was never put back, so this shows nothing: %v", err)
-			}
-			after, err := os.Lstat(policy)
-			if err != nil || !os.SameFile(before, after) || after.Mode() != 0o666 {
-				t.Fatalf("policy.yaml was touched: %v %v", after, err)
-			}
-			if got, err := os.ReadFile(policy); err != nil || string(got) != settings {
-				t.Fatalf("settings = %q %v", got, err)
+			check(t, dir)
+			if info, err := os.Stat(target); err != nil || info.Mode() != 0o600 || info.Size() != 6 {
+				t.Fatalf("the link's target was changed: %v %v", info, err)
 			}
 		})
 	}
+	t.Run("the settings cannot be read", func(t *testing.T) {
+		dir := folder(t)
+		policy := filepath.Join(dir, "policy.yaml")
+		if err := os.Remove(policy); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := replace(t, dir, "true"); err == nil {
+			t.Fatal("the command reported success without a policy")
+		}
+		if _, err := os.Lstat(policy); !os.IsNotExist(err) {
+			t.Fatalf("an empty policy was put in place: %v", err)
+		}
+	})
 }

@@ -2533,10 +2533,9 @@ func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string,
 
 	waitErr := cmd.Wait()
 	if cancelled.Load() || endedBySignal(waitErr) {
-		waitForPackageWork(before)
-	}
-	if cancelled.Load() && inOwnProcessGroup(cmd) {
-		endProcessGroup(cmd)
+		if !waitForLeftovers(before, cancelled.Load() && processGroupLeft(cmd), cmd) {
+			sink.WriteString("\n[patchmon] A process this step had started is still at work. The run ends without waiting for it any longer.\n")
+		}
 	}
 	// Only the pipes outlived the command, so the step has not failed, but the tail of its output is lost.
 	deadline := time.Now().Add(patchStepWaitDelay)
@@ -2644,29 +2643,64 @@ func endedBySignal(err error) bool {
 	return errors.As(err, &exit) && exit.ExitCode() == -1
 }
 
-// packageWorkEvery is how often an ended step looks for package managers that are still at work.
-var packageWorkEvery = time.Second
+var (
+	// packageWorkEvery is how often an ended step looks for package managers that are still at work.
+	packageWorkEvery = time.Second
+	// leftoverLimit is how long macOS waits for what is left in the process group. It may be an installer that Homebrew
+	// had started, so it is not killed. Elsewhere it is killed after patchStepWaitDelay.
+	leftoverLimit  = 10 * time.Minute
+	killsLeftovers = runtime.GOOS != "darwin"
+)
 
 // waitForPackageWork returns when no package manager is at work that was not in before.
-func waitForPackageWork(before map[string]string) {
-	said := false
+func waitForPackageWork(before map[string]string) { waitForLeftovers(before, false, nil) }
+
+// waitForLeftovers waits for the package managers that were not in before and, while groupLeft, for the command's
+// process group. It is false when it gave up on the group. Once the group has been empty it is not looked at again:
+// its number may belong to somebody else by then.
+func waitForLeftovers(before map[string]string, groupLeft bool, cmd *exec.Cmd) bool {
+	limit := patchStepWaitDelay
+	if !killsLeftovers {
+		limit = leftoverLimit
+	}
+	said, groupSince := false, time.Now()
 	for {
-		var left []string
-		for id, name := range packageWork() {
-			if _, old := before[id]; !old {
-				left = append(left, name)
+		work := packageWorkSince(before)
+		if len(work) > 0 {
+			groupSince = time.Now()
+			if !said {
+				said = true
+				logger.WithField("processes", strings.Join(work, " ")).Info("The patch step has ended; waiting for a package manager it had started")
 			}
 		}
-		if len(left) == 0 {
-			return
+		for next := time.Now().Add(packageWorkEvery); groupLeft && time.Now().Before(next); time.Sleep(min(packageWorkEvery, 100*time.Millisecond)) {
+			groupLeft = processGroupLeft(cmd)
+			if groupLeft && (procgroup.Stopping() || len(work) == 0 && time.Since(groupSince) >= limit) {
+				if killsLeftovers || procgroup.Stopping() {
+					_ = signalProcessGroup(cmd, true)
+					return true
+				}
+				return false
+			}
 		}
-		if !said {
-			said = true
-			slices.Sort(left)
-			logger.WithField("processes", strings.Join(slices.Compact(left), " ")).Info("The patch step has ended; waiting for a package manager it had started")
+		if len(work) == 0 && !groupLeft {
+			return true
 		}
-		time.Sleep(packageWorkEvery)
+		if !groupLeft {
+			time.Sleep(packageWorkEvery)
+		}
 	}
+}
+
+func packageWorkSince(before map[string]string) []string {
+	var left []string
+	for id, name := range packageWork() {
+		if _, old := before[id]; !old {
+			left = append(left, name)
+		}
+	}
+	slices.Sort(left)
+	return slices.Compact(left)
 }
 
 // stepStream tees one of a command's output streams into the shared sink and

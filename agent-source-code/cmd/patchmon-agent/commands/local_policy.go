@@ -30,8 +30,8 @@ func vetLocalRequest(req *privileged.Request) (privileged.Grant, error) {
 }
 
 // replacePolicyCommand is also in the operator guide. On a converted host the agent's own account can add files to the
-// folder, so the copy must never go into a file that already exists: set -C refuses one.
-const replacePolicyCommand = `sh -c 'cd /etc/patchmon && rm -f policy.yaml.new && umask 022 && set -C && cat policy.yaml > policy.yaml.new && mv policy.yaml.new policy.yaml'`
+// folder, so the copy is made in a private folder and never under a name that account could take first.
+const replacePolicyCommand = `sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'`
 
 var readHostPolicyFile = func() error {
 	f, err := os.Open(hostPolicyFile(runtime.GOOS))

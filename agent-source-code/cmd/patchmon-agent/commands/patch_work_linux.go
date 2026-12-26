@@ -3,27 +3,62 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"patchmon-agent/internal/privileged"
 )
 
-// packageWork returns the package managers at work on this host by process ID and start, with their names. A process
-// in a container on this host does not count.
+// packageWorkUID is the real user ID of the package managers a run can have started. The effective one would let any
+// user pass, by starting a setuid program under such a name.
+var packageWorkUID = 0
+
+// packageWork returns the package managers at work for the agent by process ID and start, with their names.
 func packageWork() map[string]string {
 	work := map[string]string{}
 	stats, _ := filepath.Glob("/proc/[0-9]*/stat")
-	own := pidNamespaces("self")
+	ownStatus, _ := os.ReadFile("/proc/self/status")
+	ownGroup, _ := os.ReadFile("/proc/self/cgroup")
 	for _, path := range stats {
-		raw, err := os.ReadFile(path)
+		stat, err := os.ReadFile(path)
 		if err != nil {
 			continue
 		}
-		pid := filepath.Base(filepath.Dir(path))
-		name, start, ok := packageProcess(string(raw))
-		if ok && pidNamespaces(pid) == own {
-			work[pid+" "+start] = name
+		name, start, ok := packageProcess(string(stat))
+		if !ok {
+			continue
+		}
+		dir := filepath.Dir(path)
+		status, _ := os.ReadFile(filepath.Join(dir, "status"))
+		group, _ := os.ReadFile(filepath.Join(dir, "cgroup"))
+		if startedByAgent(string(status), string(group), string(ownStatus), string(ownGroup)) {
+			work[filepath.Base(dir)+" "+start] = name
 		}
 	}
 	return work
+}
+
+// startedByAgent reports whether root runs the process in the control group of the agent's or the helper's service,
+// which no other user can enter. An agent that is in no such group (OpenRC, cron, started by hand) takes every package
+// manager root has started outside containers.
+func startedByAgent(status, group, ownStatus, ownGroup string) bool {
+	if uid := statusField(status, "Uid:"); len(uid) == 0 || uid[0] != strconv.Itoa(packageWorkUID) {
+		return false
+	}
+	services := []string{privileged.AgentService, privileged.HelperService}
+	if inServiceCgroup(ownGroup, services...) {
+		return inServiceCgroup(group, services...)
+	}
+	return len(statusField(status, "NSpid:")) == len(statusField(ownStatus, "NSpid:"))
+}
+
+func statusField(status, name string) []string {
+	for line := range strings.Lines(status) {
+		if v, ok := strings.CutPrefix(line, name); ok {
+			return strings.Fields(v)
+		}
+	}
+	return nil
 }
 
 // packageProcess parses /proc/<pid>/stat and reports whether it is a package manager that has not ended.
@@ -42,15 +77,4 @@ func packageProcess(stat string) (name, start string, ok bool) {
 		return name, fields[19], true
 	}
 	return "", "", false
-}
-
-// pidNamespaces is how many nested PID namespaces the process is in, 0 where the kernel does not say.
-func pidNamespaces(pid string) int {
-	status, _ := os.ReadFile("/proc/" + pid + "/status")
-	for line := range strings.Lines(string(status)) {
-		if ids, ok := strings.CutPrefix(line, "NSpid:"); ok {
-			return len(strings.Fields(ids))
-		}
-	}
-	return 0
 }

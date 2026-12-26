@@ -2822,7 +2822,7 @@ You can stop a run while it is in the `running` state. Stop keeps the next step 
 5. Until the agent reports the end, the run shows as **Stopping**, **Retry** is not offered, and PatchMon does not reboot the host or send it new settings. A run that the agent stops itself, because the package manager was silent for too long or the run reached 6 hours, shows as **Stopping** in the same way.
 6. The live stream closes and the run's final status is `cancelled`.
 
-If a package script hangs, the run stays **Stopping**. PatchMon stops waiting 6 hours after the run started, and the run then shows as **Cancelled**. The agent itself goes on refusing a reboot from PatchMon while the package manager is at work, and says so. Look at the host: end the hanging script there, or restart the host yourself.
+If a package script hangs, the run stays **Stopping**. PatchMon stops waiting 6 hours after the run started, and the run then shows as **Cancelled**. The agent itself goes on refusing a reboot from PatchMon while the package manager is at work, and says so. Look at the host: end the hanging script there, or restart the host yourself. On macOS the agent waits at most 10 minutes for what Homebrew has left at work after a stop, and the log of the run says so.
 
 #### When Stop Run is not available
 

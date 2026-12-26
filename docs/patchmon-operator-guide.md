@@ -335,7 +335,7 @@ The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as 
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write:
 
 ```bash
-sudo sh -c 'cd /etc/patchmon && rm -f policy.yaml.new && umask 022 && set -C && cat policy.yaml > policy.yaml.new && mv policy.yaml.new policy.yaml'
+sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
 
 Once an agent runs 2.2.0, it tells you itself what it makes of the file. `sudo patchmon-agent diagnostics` (on Windows, `& 'C:\Program Files\PatchMon\patchmon-agent.exe' diagnostics` as administrator) has a **Host Policy** section with the mode, whether patch runs are allowed, and the reason and the fix when they are not.
