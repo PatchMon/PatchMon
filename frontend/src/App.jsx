@@ -83,6 +83,7 @@ const Calendar = lazy(pageLoaders.Calendar);
 const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
 const Fleet = lazy(pageLoaders.Fleet);
 const MspClients = lazy(pageLoaders.MspClients);
+const MspWorkspaces = lazy(pageLoaders.MspWorkspaces);
 const MspClientRoutes = lazy(pageLoaders.MspClientRoutes);
 
 const SIGN_IN_PATH = /^\/login(\/|$)/;
@@ -458,6 +459,16 @@ export function AppRoutes() {
 								<ProtectedRoute requirePermission="can_view_users">
 									<ProtectedRoute requirePermission="can_view_hosts">
 										<MspClients />
+									</ProtectedRoute>
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="clients/workspaces/*"
+							element={
+								<ProtectedRoute requirePermission="can_view_users">
+									<ProtectedRoute requirePermission="can_view_hosts">
+										<MspWorkspaces />
 									</ProtectedRoute>
 								</ProtectedRoute>
 							}

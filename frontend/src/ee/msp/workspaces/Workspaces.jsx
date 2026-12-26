@@ -1,0 +1,32 @@
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { Navigate, Route, Routes } from "react-router-dom";
+import ErrorPanel from "../../../components/ErrorPanel";
+import UpgradeRequiredContent from "../../../components/UpgradeRequiredContent";
+import { licenseEntitlementsQuery } from "../../../queries/pageQueries";
+import { CLIENTS_PATH, clientsModuleState } from "../clientsModule";
+import { LoadingBlock } from "../vulnParts";
+import WorkspacePage from "./WorkspacePage";
+
+const Workspaces = () => {
+	const [first, setFirst] = useState(null);
+	const { data, error, isPending, refetch } = useQuery(
+		licenseEntitlementsQuery,
+	);
+	if (isPending) return <LoadingBlock />;
+	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	if (!clientsModuleState(data?.modules)) {
+		return <UpgradeRequiredContent module="msp_clients" />;
+	}
+	return (
+		<Routes>
+			<Route
+				path=":id"
+				element={<WorkspacePage first={first} onPassword={setFirst} />}
+			/>
+			<Route path="*" element={<Navigate to={CLIENTS_PATH} replace />} />
+		</Routes>
+	);
+};
+
+export default Workspaces;

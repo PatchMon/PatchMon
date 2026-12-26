@@ -71,6 +71,7 @@ export const pageLoaders = {
 	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
 	Fleet: () => import("../ee/msp/fleet/Fleet"),
 	MspClients: () => import("../ee/msp/manage/Clients"),
+	MspWorkspaces: () => import("../ee/msp/workspaces/Workspaces"),
 	MspClientRoutes: () => import("../ee/msp/client/ClientRoutes"),
 };
 

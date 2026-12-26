@@ -8,6 +8,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import { Fragment, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import ErrorPanel from "../../../components/ErrorPanel";
 import PageHeader from "../../../components/layout/PageHeader";
 import UpgradeRequiredContent from "../../../components/UpgradeRequiredContent";
@@ -30,6 +31,10 @@ import {
 	THEAD_CLASS,
 	useUrlSearch,
 } from "../vulnParts";
+import ChooseClientModal from "../workspaces/ChooseClientModal";
+import OwnWorkspaces from "../workspaces/OwnWorkspaces";
+import { useWorkspaces } from "../workspaces/useWorkspaces";
+import { isGone, WORKSPACES_PATH } from "../workspaces/workspaceText";
 import AddClientUserModal from "./AddClientUserModal";
 import ClientModal from "./ClientModal";
 import ClientUsers from "./ClientUsers";
@@ -124,6 +129,14 @@ const ClientsPage = () => {
 		done: "Client deleted",
 	});
 	const close = () => setModal(null);
+	const navigate = useNavigate();
+	const own = useWorkspaces();
+	const addClient = () =>
+		setModal({ kind: own.canManage ? "choose" : "client" });
+	const chooseClient = (choice) =>
+		choice === "own"
+			? navigate(`${WORKSPACES_PATH}/new`)
+			: setModal({ kind: "client" });
 
 	const header = (
 		<PageHeader
@@ -132,7 +145,7 @@ const ClientsPage = () => {
 				canManage && (
 					<button
 						type="button"
-						onClick={() => setModal({ kind: "client" })}
+						onClick={addClient}
 						className="btn-primary flex items-center gap-2"
 					>
 						<Plus className="h-4 w-4" />
@@ -225,12 +238,16 @@ const ClientsPage = () => {
 				<div className="card">
 					<EmptyState
 						icon={Building2}
-						title="No clients yet"
+						title={
+							own.workspaces.every(isGone)
+								? "No clients yet"
+								: "No clients in the shared workspace yet"
+						}
 						action={
 							canManage && (
 								<button
 									type="button"
-									onClick={() => setModal({ kind: "client" })}
+									onClick={addClient}
 									className="btn-primary min-h-[44px] gap-2"
 								>
 									<Plus className="h-4 w-4" />
@@ -349,6 +366,15 @@ const ClientsPage = () => {
 				</div>
 			)}
 
+			<OwnWorkspaces />
+
+			{modal?.kind === "choose" && (
+				<ChooseClientModal
+					server={own.server}
+					onChoose={chooseClient}
+					onClose={close}
+				/>
+			)}
 			{modal?.kind === "client" && (
 				<ClientModal client={modal.client} onClose={close} />
 			)}
