@@ -67,6 +67,9 @@ const OPEN_ROUTES = [
 	`GET /vulnerabilities/hosts/${ID}`,
 	"GET /vulnerabilities/findings",
 	"GET /msp/me",
+	"POST /patching/trigger",
+	`POST /patching/runs/${ID}/(approve|decline|retry|stop)`,
+	`POST /hosts/${ID}/reboot`,
 ].map((route) => new RegExp(`^${route}$`));
 
 // Outside the session group, so client users reach them too.
@@ -75,6 +78,11 @@ const PUBLIC_ROUTES = [
 	/^GET \/settings\/login-settings$/,
 	/^GET \/auth\/(signup-enabled|(oidc|discord|portal)\/config)$/,
 	/^GET \/community\/links$/,
+];
+
+const ACTION_PERMISSION_OF = [
+	[/^POST \/patching\//, "can_manage_patching"],
+	[/^POST \/hosts\//, "can_reboot_hosts"],
 ];
 
 const PERMISSION_OF = [
@@ -100,6 +108,11 @@ export const VIEW_ALL = {
 	can_view_dashboard: true,
 	can_view_hosts: true,
 	can_view_packages: true,
+};
+export const MAY_ACT = {
+	...VIEW_ALL,
+	can_manage_patching: true,
+	can_reboot_hosts: true,
 };
 
 const STAFF_TEXT = "STAFF ONLY TEXT";
@@ -403,10 +416,12 @@ export const createMspServer = (options = {}) => {
 			if (!state.licensed) {
 				return { status: 403, data: { code: "msp_not_licensed", error: "no" } };
 			}
-			const needed = PERMISSION_OF.find(([pattern]) => pattern.test(path))?.[1];
+			const needed =
+				ACTION_PERMISSION_OF.find(([pattern]) => pattern.test(route)) ??
+				PERMISSION_OF.find(([pattern]) => pattern.test(path));
 			if (
 				!OPEN_ROUTES.some((open) => open.test(route)) ||
-				(needed && state.permissions[needed] !== true)
+				(needed && state.permissions[needed[1]] !== true)
 			) {
 				refused.push(route);
 				return { status: 403, data: { code: "client_scope", error: "no" } };

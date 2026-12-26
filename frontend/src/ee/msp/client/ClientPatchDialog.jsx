@@ -1,0 +1,134 @@
+import { Wrench } from "lucide-react";
+import { useState } from "react";
+import { useNavigate } from "react-router-dom";
+import Toggle from "../../../components/ui/Toggle";
+import { useToast } from "../../../contexts/ToastContext";
+import { patchingAPI } from "../../../utils/patchingApi";
+import { RESTART_CHOICES } from "../../../utils/patchReview";
+import FleetDialog, { CancelButton, SubmitButton } from "../fleet/FleetDialog";
+import FleetNotice from "../fleet/FleetNotice";
+import ClientChoice from "./ClientChoice";
+import ClientPackagePicker from "./ClientPackagePicker";
+import ClientRefusal from "./ClientRefusal";
+import { useClientAction } from "./clientActions";
+import { patchSupport, pendingPackages, restartBlocked } from "./clientPatch";
+
+const Hint = ({ children }) => (
+	<p className="text-sm text-secondary-600 dark:text-secondary-300">
+		{children}
+	</p>
+);
+
+const ClientPatchDialog = ({ host, canReboot, onClose }) => {
+	const navigate = useNavigate();
+	const toast = useToast();
+	const [what, setWhat] = useState("all");
+	const [chosen, setChosen] = useState(() => new Set());
+	const [check, setCheck] = useState(true);
+	const [restart, setRestart] = useState("never");
+	const name = host.friendly_name || host.hostname;
+	const rows = pendingPackages(host);
+	const support = patchSupport(host);
+	const all = what === "all";
+	const names = rows
+		.map((row) => row.packages.name)
+		.filter((name) => chosen.has(name));
+	const canCheck = all
+		? support.canCheckAll
+		: names.length <= support.checkLimit;
+	const dryRun = canCheck && check;
+	const blocked = restartBlocked(host, canReboot);
+	const hint = all ? support.removalHint : support.partialHint;
+
+	const patch = useClientAction({
+		run: () =>
+			patchingAPI.trigger(
+				host.id,
+				all ? "patch_all" : "patch_package",
+				null,
+				all ? null : names,
+				{ dry_run: dryRun, reboot_policy: blocked ? "never" : restart },
+			),
+		onDone: (result) => {
+			toast.success(dryRun ? "Check started" : "Patch requested");
+			onClose();
+			navigate(`/patching/runs/${result.patch_run_id}`);
+		},
+	});
+	const ready = all || names.length > 0;
+
+	return (
+		<FleetDialog
+			title={`Patch ${name}`}
+			icon={Wrench}
+			onClose={onClose}
+			onSubmit={() => ready && !patch.isPending && patch.mutate()}
+			footer={
+				<>
+					<CancelButton onClick={onClose} />
+					<SubmitButton pending={patch.isPending} disabled={!ready}>
+						{dryRun ? "Start check" : "Patch"}
+					</SubmitButton>
+				</>
+			}
+		>
+			{support.canChoose ? (
+				<ClientChoice
+					legend="What to install"
+					value={what}
+					onChange={setWhat}
+					options={[
+						{
+							value: "all",
+							label: "All pending updates",
+							hint: support.allHint,
+						},
+						{ value: "some", label: "Only packages I choose" },
+					]}
+				/>
+			) : (
+				<Hint>
+					{support.allHint ||
+						"All pending updates on this host will be installed."}
+				</Hint>
+			)}
+			{!all && (
+				<ClientPackagePicker rows={rows} chosen={chosen} onChange={setChosen} />
+			)}
+			{hint && <FleetNotice>{hint}</FleetNotice>}
+
+			{canCheck ? (
+				<Toggle
+					checked={check}
+					onChange={setCheck}
+					label="Check first"
+					description="The host reports what would change. Nothing is installed until you approve it."
+				/>
+			) : (
+				<Hint>
+					{support.canChoose
+						? `This patch starts without a check first. A check is possible for up to ${support.checkLimit} chosen packages.`
+						: "This patch starts without a check first."}
+				</Hint>
+			)}
+
+			{blocked ? (
+				<Hint>This patch does not reboot the host. {blocked}</Hint>
+			) : (
+				<ClientChoice
+					legend="Afterwards"
+					value={restart}
+					onChange={setRestart}
+					options={RESTART_CHOICES}
+				/>
+			)}
+			<Hint>
+				The patch starts straight away, or at the time your provider has set for
+				this host.
+			</Hint>
+			<ClientRefusal error={patch.error} fallback="Could not start the patch" />
+		</FleetDialog>
+	);
+};
+
+export default ClientPatchDialog;
