@@ -80,15 +80,15 @@ func (h *AuthHandler) localAuthDecision(ctx context.Context) (disabled bool, fal
 			return disabled, fallback
 		}
 	}
-	return h.envDisablesLocalAuth(), ""
+	return h.envDisablesLocalAuth(ctx), ""
 }
 
-func (h *AuthHandler) envDisablesLocalAuth() bool {
-	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth
+func (h *AuthHandler) envDisablesLocalAuth(ctx context.Context) bool {
+	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth && !inWorkspace(ctx)
 }
 
 func (h *AuthHandler) localAuthConfiguredOff(ctx context.Context) bool {
-	return (h.localAuth != nil && h.localAuth.LocalAuthConfiguredOff(ctx)) || h.envDisablesLocalAuth()
+	return (h.localAuth != nil && h.localAuth.LocalAuthConfiguredOff(ctx)) || h.envDisablesLocalAuth(ctx)
 }
 
 // dummyPasswordHash must stay a valid hash at the cost used for real passwords,
@@ -1392,6 +1392,9 @@ func (h *AuthHandler) MeContext(w http.ResponseWriter, r *http.Request) {
 
 	// Resolve the multi-context entry (if any). Nil entry = single-context mode.
 	entry := hostctx.EntryFromContext(r.Context())
+	if inWorkspace(r.Context()) {
+		entry = nil
+	}
 	tenant := map[string]interface{}{
 		"multi_context": entry != nil,
 		"host":          "",
@@ -1434,7 +1437,7 @@ func (h *AuthHandler) MeContext(w http.ResponseWriter, r *http.Request) {
 	// alongside the can_manage_billing permission flag.
 	resp["admin_mode"] = h.cfg != nil && h.cfg.AdminMode
 
-	JSON(w, http.StatusOK, resp)
+	JSON(w, http.StatusOK, markWorkspace(r.Context(), resp))
 }
 
 // UpdateProfile handles PUT /auth/profile (update own profile: username, email, first_name, last_name).
@@ -1592,6 +1595,10 @@ func newsletterDisplayName(u *models.User) string {
 // Subscribes the authenticated user to the marketing newsletter via the public
 // Listmonk list, then stamps the local newsletter_subscribed flag on success.
 func (h *AuthHandler) SubscribeNewsletter(w http.ResponseWriter, r *http.Request) {
+	if inWorkspace(r.Context()) {
+		Error(w, http.StatusForbidden, newsletterUnavailable)
+		return
+	}
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
 	if userID == "" {
 		Error(w, http.StatusUnauthorized, "Unauthorized")
@@ -2104,7 +2111,7 @@ func (h *AuthHandler) SignupEnabled(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, map[string]bool{"signupEnabled": false})
 		return
 	}
-	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": s.SignupEnabled})
+	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": signupOpen(r.Context(), s)})
 }
 
 const (
@@ -2269,7 +2276,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		authfail.WriteUnavailable(w, "auth signup: settings", err)
 		return
 	}
-	if err != nil || s == nil || !s.SignupEnabled {
+	if err != nil || s == nil || !signupOpen(r.Context(), s) {
 		Error(w, http.StatusForbidden, "User signup is currently disabled")
 		return
 	}

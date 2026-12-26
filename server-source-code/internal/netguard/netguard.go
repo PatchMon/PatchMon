@@ -1,7 +1,8 @@
 // Package netguard validates and dials outbound destinations that a user can
 // choose (webhooks, ntfy, SMTP, OIDC, direct SSH), so they cannot be pointed at
 // cloud-metadata or loopback addresses. RFC-1918 and ULA ranges stay reachable
-// so self-hosters can target internal receivers, unless SetBlockPrivate is on.
+// so self-hosters can target internal receivers, unless SetBlockPrivate is on. A workspace is refused
+// them always: the network around the server is its operator's.
 package netguard
 
 import (
@@ -18,6 +19,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 )
 
 // ErrBlockedAddress is returned when a destination resolves to a denied address.
@@ -54,7 +57,9 @@ func BlockPrivate() bool { return blockPrivate.Load() }
 // non-http(s) schemes, embedded userinfo, and hosts that resolve to loopback,
 // link-local/cloud-metadata, or unspecified addresses. DNS resolution is
 // best-effort; the guarded client re-checks the connect-time IP.
-func ValidateOutboundURL(raw string) error { return validateURL(raw, ipBlocked, privateBlocked) }
+func ValidateOutboundURL(ctx context.Context, raw string) error {
+	return validateURL(raw, ipBlocked, privateRule(ctx))
+}
 
 func validateURL(raw string, refuse ...func(net.IP) bool) error {
 	u, err := url.Parse(strings.TrimSpace(raw))
@@ -78,7 +83,9 @@ func validateURL(raw string, refuse ...func(net.IP) bool) error {
 
 // ValidateOutboundHost rejects a host name or IP literal that a guarded dial would refuse.
 // DNS resolution is best-effort; the guarded dial re-checks the connect-time IP.
-func ValidateOutboundHost(host string) error { return validateHost(host, ipBlocked, privateBlocked) }
+func ValidateOutboundHost(ctx context.Context, host string) error {
+	return validateHost(host, ipBlocked, privateRule(ctx))
+}
 
 func validateHost(host string, refuse ...func(net.IP) bool) error {
 	return validateHostWith(host, func(ip net.IP) error {
@@ -133,7 +140,8 @@ func dialer(timeout time.Duration, refuse ...func(net.IP) bool) *net.Dialer {
 	return &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second, Control: guard(refuse...)}
 }
 
-// Dialer refuses, at connect time, every address a webhook may not reach.
+// Dialer refuses, at connect time, every address a webhook may not reach. It knows only the deployment's own rule, so it is not for
+// anything a workspace can choose.
 func Dialer(timeout time.Duration) *net.Dialer { return dialer(timeout, ipBlocked, privateBlocked) }
 
 var mailPorts = []int{25, 465, 587, 2525}
@@ -149,7 +157,10 @@ func (mailPortError) Is(target error) bool { return target == ErrBlockedAddress 
 // ErrMailPort refuses a loopback mail relay on a port that is not a mail port. It is also an ErrBlockedAddress.
 var ErrMailPort error = mailPortError{}
 
-func checkMail(ip net.IP, port int) error {
+func checkMail(ip net.IP, port int, workspace bool) error {
+	if workspace && notPublic(ip) {
+		return ErrBlockedAddress
+	}
 	if ip.IsLoopback() && loopbackMail.Load() && !blockPrivate.Load() {
 		if slices.Contains(mailPorts, port) {
 			return nil
@@ -163,7 +174,8 @@ func checkMail(ip net.IP, port int) error {
 }
 
 // MailDialer is Dialer for SMTP: it also reaches a relay on the server itself, see Configure.
-func MailDialer(timeout time.Duration) *net.Dialer {
+func MailDialer(ctx context.Context, timeout time.Duration) *net.Dialer {
+	workspace := inWorkspace(ctx)
 	d := dialer(timeout)
 	d.Control = func(_, address string, _ syscall.RawConn) error {
 		host, port, err := net.SplitHostPort(address)
@@ -176,26 +188,36 @@ func MailDialer(timeout time.Duration) *net.Dialer {
 		if ip == nil || err != nil {
 			return ErrBlockedAddress
 		}
-		return checkMail(ip, n)
+		return checkMail(ip, n, workspace)
 	}
 	return d
 }
 
 // ValidateMailServer rejects a mail server that MailDialer would refuse. DNS resolution is best-effort.
-func ValidateMailServer(host string, port int) error {
-	return validateHostWith(host, func(ip net.IP) error { return checkMail(ip, port) })
+func ValidateMailServer(ctx context.Context, host string, port int) error {
+	workspace := inWorkspace(ctx)
+	return validateHostWith(host, func(ip net.IP) error { return checkMail(ip, port, workspace) })
 }
 
 // DeploymentDialer is Dialer with loopback allowed while SetBlockPrivate is off. It is for destinations
 // that may be on the server itself in a self-hosted install: an OIDC provider, or direct SSH.
-func DeploymentDialer(timeout time.Duration) *net.Dialer {
-	return dialer(timeout, neverDialled, privateBlocked)
+func DeploymentDialer(ctx context.Context, timeout time.Duration) *net.Dialer {
+	return dialer(timeout, neverDialled, privateRule(ctx))
 }
 
-var deploymentTransport = newTransport(30*time.Second, neverDialled, privateBlocked)
+// The rules are checked when a connection opens, not when an idle one is used again, so workspaces have a pool of their own.
+var (
+	deploymentTransport = newTransport(30*time.Second, neverDialled, privateBlocked)
+	workspaceTransport  = newTransport(30*time.Second, neverDialled, notPublic)
+)
 
-// DeploymentClient is an http.Client over DeploymentDialer; every call shares one connection pool.
-func DeploymentClient() *http.Client { return &http.Client{Transport: deploymentTransport} }
+// DeploymentClient is an http.Client over DeploymentDialer; every call shares one connection pool, or that of the workspaces.
+func DeploymentClient(ctx context.Context) *http.Client {
+	if inWorkspace(ctx) {
+		return &http.Client{Transport: workspaceTransport}
+	}
+	return &http.Client{Transport: deploymentTransport}
+}
 
 // proxyChecked checks the destination itself when a request goes through an outbound proxy, whose
 // address is all the dialer sees. The proxy resolves the name itself, and its own rules apply.
@@ -234,8 +256,8 @@ func newTransport(timeout time.Duration, refuse ...func(net.IP) bool) *proxyChec
 // GuardedClient returns an http.Client that re-checks every resolved connect-time
 // IP against the deny rules (defeating DNS rebinding) and re-validates each
 // redirect hop.
-func GuardedClient(timeout time.Duration) *http.Client {
-	return guardedClient(timeout, ipBlocked, privateBlocked)
+func GuardedClient(ctx context.Context, timeout time.Duration) *http.Client {
+	return guardedClient(timeout, ipBlocked, privateRule(ctx))
 }
 
 // OperatorClient is GuardedClient for a URL only the deployment's operator can set, which may
@@ -272,12 +294,20 @@ func neverDialled(ip net.IP) bool {
 	return !ok || metadataAddrs[addr] || localNAT64Prefix.Contains(addr) || ip.IsLinkLocalUnicast() || ip.IsUnspecified()
 }
 
-func privateBlocked(ip net.IP) bool {
-	if !blockPrivate.Load() {
-		return false
-	}
+func privateBlocked(ip net.IP) bool { return blockPrivate.Load() && notPublic(ip) }
+
+func notPublic(ip net.IP) bool {
 	addr, ok := netip.AddrFromSlice(effectiveIP(ip))
 	return !ok || !IsPublicAddr(addr)
+}
+
+func inWorkspace(ctx context.Context) bool { return hostctx.KindOf(ctx) == hostctx.KindWorkspace }
+
+func privateRule(ctx context.Context) func(net.IP) bool {
+	if inWorkspace(ctx) {
+		return notPublic
+	}
+	return privateBlocked
 }
 
 // effectiveIP is the address a connection reaches: the IPv4 address inside a mapped or NAT64 one.

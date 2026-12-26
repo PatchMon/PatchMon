@@ -302,16 +302,16 @@ func NewPatchingHandler(
 // policy in the wrong zone.
 func (h *PatchingHandler) resolveOrgTimezone(ctx context.Context) string {
 	if h.settings == nil {
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
 	s, err := h.settings.GetFirst(ctx)
 	if err != nil || s == nil {
 		if err != nil {
 			h.log.Warn("patching: resolve org timezone settings load failed", "error", err)
 		}
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
-	return config.ResolveTimezone(s.Timezone, h.cfg)
+	return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, h.cfg))
 }
 
 func isValidPatchUUID(s string) bool {

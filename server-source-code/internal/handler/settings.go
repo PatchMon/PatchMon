@@ -321,13 +321,13 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		}
 		// In admin/multi-context mode, always hide GitHub version info on login.
 		showGithubVersionFallback := true
-		if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
+		if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "" || inWorkspace(r.Context())) {
 			showGithubVersionFallback = false
 		}
 		currentVersion := h.loginPageVersion(showGithubVersionFallback)
-		showNewsletter := h.cfg == nil || !h.cfg.AdminMode
+		showNewsletter := (h.cfg == nil || !h.cfg.AdminMode) && !inWorkspace(r.Context())
 		adminMode := h.cfg != nil && h.cfg.AdminMode
-		JSON(w, http.StatusOK, map[string]interface{}{
+		JSON(w, http.StatusOK, markWorkspace(r.Context(), map[string]interface{}{
 			"signup_enabled":               false,
 			"show_github_version_on_login": showGithubVersionFallback,
 			"current_version":              currentVersion,
@@ -345,7 +345,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 			},
 			"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 			"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), nil)),
-		})
+		}))
 		return
 	}
 	discordButtonText := "Login with Discord"
@@ -368,18 +368,18 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 	// In admin/multi-context mode, always hide GitHub version info on the login page —
 	// managed contexts should not see the upstream repo's release panel.
 	showGithubVersion := s.ShowGithubVersionOnLogin
-	if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
+	if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "" || inWorkspace(r.Context())) {
 		showGithubVersion = false
 	}
 	currentVersion := h.loginPageVersion(showGithubVersion)
 
-	showNewsletter := h.cfg == nil || !h.cfg.AdminMode
+	showNewsletter := (h.cfg == nil || !h.cfg.AdminMode) && !inWorkspace(r.Context())
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	signupEnabled := s.SignupEnabled
+	signupEnabled := signupOpen(r.Context(), s)
 	if h.cfg != nil && h.cfg.AdminMode {
 		signupEnabled = false
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	JSON(w, http.StatusOK, markWorkspace(r.Context(), map[string]interface{}{
 		"signup_enabled":               signupEnabled,
 		"show_github_version_on_login": showGithubVersion,
 		"current_version":              currentVersion,
@@ -401,12 +401,16 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		},
 		"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 		"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), s)),
-	})
+	}))
 }
 
 // GetEnvConfig handles GET /settings/env-config (environment config for settings page display).
 // Requires can_manage_settings permission. Matches Node backend for frontend compatibility.
 func (h *SettingsHandler) GetEnvConfig(w http.ResponseWriter, r *http.Request) {
+	if inWorkspace(r.Context()) {
+		Error(w, http.StatusForbidden, "Setting not available")
+		return
+	}
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load settings")
@@ -468,14 +472,15 @@ func (h *SettingsHandler) GetEnvironmentConfig(w http.ResponseWriter, r *http.Re
 	}
 	// Re-resolve config from fresh settings so EffectiveValue reflects current DB state
 	// (h.resolved is from server startup and would show stale values after DB updates)
-	resolved := config.ResolveConfig(r.Context(), h.cfg, s)
+	cfg := ContextConfig(r.Context(), h.cfg)
+	resolved := config.ResolveConfig(r.Context(), cfg, s)
 	dbTz := ""
 	if s.Timezone != nil {
 		dbTz = *s.Timezone
 	}
 	slog.Debug("env config get timezone", "db_raw", dbTz, "resolved", resolved.Timezone, "env_TZ", os.Getenv("TZ"), "env_TIMEZONE", os.Getenv("TIMEZONE"))
-	variables := buildEnvironmentVariables(h.cfg, resolved, s)
-	if h.cfg.AdminMode {
+	variables := buildEnvironmentVariables(cfg, resolved, s)
+	if h.cfg.AdminMode || inWorkspace(r.Context()) {
 		filtered := make([]envVarMeta, 0, 1)
 		for _, v := range variables {
 			if adminModeConfigKeys[v.Key] {
@@ -516,6 +521,7 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		}
 		return *p
 	}
+	envTZ := strings.TrimSpace(config.EnvTimezone(cfg))
 	corsEffective := resolved.CORSOrigin
 	corsSource := source(env("CORS_ORIGIN"), dbStr(s.CorsOrigin), "http://localhost:3000")
 	enableLoggingStr := boolStr(resolved.EnableLogging)
@@ -536,7 +542,7 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		{Category: "Server", Key: "OUTBOUND_BLOCK_PRIVATE_ADDRESSES", EffectiveValue: boolStr(cfg.BlockPrivateOutbound), EffectiveSource: source(env("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), "", blockPrivateDefault), EnvValue: env("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), DBValue: "", DefaultValue: blockPrivateDefault, Editable: false, Conflict: false, Description: "Refuse connections from the server to private addresses for webhooks, ntfy, email, OIDC and direct SSH. Env only, and deliberately not editable here: it limits what someone with access to these settings can reach."},
 		{Category: "Server", Key: "PORT", EffectiveValue: strconv.Itoa(cfg.Port), EffectiveSource: source(env("PORT"), "", "3001"), EnvValue: env("PORT"), DBValue: "", DefaultValue: "3001", Editable: false, Conflict: false, Description: "Backend API port; configure via .env"},
 		{Category: "Server", Key: "APP_ENV", EffectiveValue: cfg.Env, EffectiveSource: source(env("APP_ENV"), "", envDefault("NODE_ENV", "production")), EnvValue: env("APP_ENV"), DBValue: "", DefaultValue: "production", Editable: false, Conflict: false, Description: "Environment mode (production/development)"},
-		{Category: "Server", Key: "TIMEZONE", EffectiveValue: resolved.Timezone, EffectiveSource: source(envTzOrTimezone(), dbStr(s.Timezone), "UTC"), EnvValue: envTzOrTimezone(), DBValue: dbStr(s.Timezone), DefaultValue: "UTC", Editable: true, Conflict: envTzOrTimezone() != "" && s.Timezone != nil && *s.Timezone != "", Description: "IANA timezone (e.g. America/New_York, Europe/London)"},
+		{Category: "Server", Key: "TIMEZONE", EffectiveValue: resolved.Timezone, EffectiveSource: source(envTZ, dbStr(s.Timezone), "UTC"), EnvValue: envTZ, DBValue: dbStr(s.Timezone), DefaultValue: "UTC", Editable: true, Conflict: envTZ != "" && s.Timezone != nil && *s.Timezone != "", Description: "IANA timezone (e.g. America/New_York, Europe/London)"},
 		{Category: "Logging", Key: "ENABLE_LOGGING", EffectiveValue: enableLoggingStr, EffectiveSource: source(env("ENABLE_LOGGING"), dbBool(s.EnableLogging), "true"), EnvValue: env("ENABLE_LOGGING"), DBValue: dbBool(s.EnableLogging), DefaultValue: "true", Editable: true, Conflict: env("ENABLE_LOGGING") != "" && s.EnableLogging != nil, Description: "Enable backend logging to stdout"},
 		{Category: "Logging", Key: "LOG_LEVEL", EffectiveValue: logLevelEffective, EffectiveSource: source(env("LOG_LEVEL"), dbStr(s.LogLevel), "info"), EnvValue: env("LOG_LEVEL"), DBValue: dbStr(s.LogLevel), DefaultValue: "info", Editable: true, Conflict: env("LOG_LEVEL") != "" && s.LogLevel != nil && *s.LogLevel != "", Description: "Log level: debug, info, warn, error"},
 		{Category: "Authentication", Key: "MAX_LOGIN_ATTEMPTS", EffectiveValue: strconv.Itoa(resolved.MaxLoginAttempts), EffectiveSource: source(env("MAX_LOGIN_ATTEMPTS"), dbInt(s.MaxLoginAttempts), strconv.Itoa(cfg.MaxLoginAttempts)), EnvValue: env("MAX_LOGIN_ATTEMPTS"), DBValue: dbInt(s.MaxLoginAttempts), DefaultValue: "5", Editable: true, Conflict: env("MAX_LOGIN_ATTEMPTS") != "" && s.MaxLoginAttempts != nil, Description: "Max failed login attempts before lockout"},
@@ -588,13 +594,6 @@ func buildEnvironmentVariables(cfg *config.Config, resolved *config.ResolvedConf
 		{Category: "Deployment", Key: "AGENT_BINARIES_DIR", EffectiveValue: orEmpty(env("AGENT_BINARIES_DIR"), " -"), EffectiveSource: source(env("AGENT_BINARIES_DIR"), "", ""), EnvValue: env("AGENT_BINARIES_DIR"), DBValue: "", DefaultValue: "(empty)", Editable: false, Conflict: false, Description: "Agent binaries path; overrides AGENTS_DIR; configure via .env"},
 	}
 	return out
-}
-
-func envTzOrTimezone() string {
-	if v := os.Getenv("TZ"); v != "" {
-		return strings.TrimSpace(v)
-	}
-	return os.Getenv("TIMEZONE")
 }
 
 // maskDatabaseURL returns "hidden" when the URL is set (sensitive); " -" when empty.
@@ -656,7 +655,7 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		Error(w, http.StatusBadRequest, "Key required")
 		return
 	}
-	if h.cfg != nil && h.cfg.AdminMode && !adminModeConfigKeys[key] {
+	if (h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context())) && !adminModeConfigKeys[key] {
 		Error(w, http.StatusForbidden, "Setting not available")
 		return
 	}
@@ -773,7 +772,7 @@ func rebootsEnabledMeta(envVal, dbVal string, effective bool) envVarMeta {
 		Description: why + " Set to false to block every reboot PatchMon would send: manual, bulk, after a patch run and from policies. It can only block: false here or in the server environment wins over true anywhere else. Reboots already sent to an agent are not recalled."}
 }
 
-// adminModeConfigKeys are the settings a context admin may see and change under ADMIN_MODE. REBOOTS_ENABLED
+// adminModeConfigKeys are the settings a context admin may see and change under ADMIN_MODE or in a workspace. REBOOTS_ENABLED
 // is here because it can only block reboots in the admin's own context.
 var adminModeConfigKeys = map[string]bool{"TIMEZONE": true, "REBOOTS_ENABLED": true}
 
@@ -809,7 +808,12 @@ func (h *SettingsHandler) billingInPortal(r *http.Request) bool {
 	return entry.BillingSource == "sirius" || strings.TrimSpace(h.cfg.BillingServiceURL) == ""
 }
 
-func (h *SettingsHandler) clientPortalURL() string { return h.cfg.ClientPortalURL() }
+func (h *SettingsHandler) clientPortalURL(ctx context.Context) string {
+	if inWorkspace(ctx) {
+		return ""
+	}
+	return h.cfg.ClientPortalURL()
+}
 
 // GetPublic handles GET /settings/public (read-only settings for all authenticated users).
 func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
@@ -817,27 +821,27 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// No settings row — resolve timezone from env/config defaults (no DB value).
 		adminMode := h.cfg != nil && h.cfg.AdminMode
-		JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, map[string]interface{}{
+		JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, markWorkspace(r.Context(), map[string]interface{}{
 			"billing_portal":           h.billingInPortal(r),
-			"client_portal_url":        h.clientPortalURL(),
+			"client_portal_url":        h.clientPortalURL(r.Context()),
 			"auto_update":              false,
 			"alerts_enabled":           true,
-			"timezone":                 config.ResolveTimezone(nil, h.cfg),
+			"timezone":                 config.ResolveTimezone(nil, ContextConfig(r.Context(), h.cfg)),
 			"admin_mode":               adminMode,
 			"calendar_feeds_enabled":   true,
 			"calendar_feed_max_detail": store.CalendarDetailMinimal,
-		}))
+		})))
 		return
 	}
 
 	// Re-resolve timezone from this context's DB settings (not the startup-frozen h.resolved).
 	// This ensures each context gets its own timezone in multi-context mode.
-	timezone := config.ResolveTimezone(s.Timezone, h.cfg)
+	timezone := config.ResolveTimezone(s.Timezone, ContextConfig(r.Context(), h.cfg))
 
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, map[string]interface{}{
+	JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, markWorkspace(r.Context(), map[string]interface{}{
 		"billing_portal":    h.billingInPortal(r),
-		"client_portal_url": h.clientPortalURL(),
+		"client_portal_url": h.clientPortalURL(r.Context()),
 		"auto_update":       s.AutoUpdate,
 		"alerts_enabled":    s.AlertsEnabled,
 		"logo_dark":         s.LogoDark,
@@ -853,7 +857,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		"update_interval":          s.UpdateInterval,
 		"calendar_feeds_enabled":   s.CalendarFeedsEnabled,
 		"calendar_feed_max_detail": s.CalendarFeedMaxDetail,
-	}))
+	})))
 }
 
 // Update handles PATCH or PUT /settings.
@@ -865,7 +869,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// In managed/multi-context mode, prevent self-registration from being enabled.
-	if h.cfg != nil && h.cfg.AdminMode {
+	if h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context()) {
 		delete(req, "signupEnabled")
 		delete(req, "signup_enabled")
 	}

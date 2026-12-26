@@ -53,10 +53,10 @@ func (h *NotificationsHandler) q(ctx context.Context) *db.Queries {
 func (h *NotificationsHandler) timezoneForRequest(ctx context.Context) string {
 	if h.settings != nil {
 		if s, err := h.settings.GetFirst(ctx); err == nil {
-			return config.ResolveTimezone(s.Timezone, h.cfg)
+			return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, h.cfg))
 		}
 	}
-	if h.resolved != nil && h.resolved.Timezone != "" {
+	if h.resolved != nil && h.resolved.Timezone != "" && !inWorkspace(ctx) {
 		return h.resolved.Timezone
 	}
 	return "UTC"
@@ -100,7 +100,7 @@ func destinationConfigURL(channelType string, cfg map[string]interface{}) string
 }
 
 // validateDestinationOutbound rejects destinations the outbound guard would refuse to dial.
-func validateDestinationOutbound(channelType string, cfg map[string]interface{}) error {
+func validateDestinationOutbound(ctx context.Context, channelType string, cfg map[string]interface{}) error {
 	if isEmailChannel(channelType) {
 		host, _ := cfg["smtp_host"].(string)
 		if strings.TrimSpace(host) == "" {
@@ -110,13 +110,13 @@ func validateDestinationOutbound(channelType string, cfg map[string]interface{})
 		if port == 0 {
 			port = 587
 		}
-		return netguard.ValidateMailServer(host, int(port))
+		return netguard.ValidateMailServer(ctx, host, int(port))
 	}
 	raw := destinationConfigURL(channelType, cfg)
 	if strings.TrimSpace(raw) == "" {
 		return nil
 	}
-	return netguard.ValidateOutboundURL(raw)
+	return netguard.ValidateOutboundURL(ctx, raw)
 }
 
 func isEmailChannel(channelType string) bool {
@@ -135,7 +135,7 @@ func (h *NotificationsHandler) CreateDestination(w http.ResponseWriter, r *http.
 		Error(w, http.StatusBadRequest, "channel_type, display_name, and config required")
 		return
 	}
-	if err := validateDestinationOutbound(req.ChannelType, req.Config); err != nil {
+	if err := validateDestinationOutbound(r.Context(), req.ChannelType, req.Config); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -187,7 +187,7 @@ func (h *NotificationsHandler) UpdateDestination(w http.ResponseWriter, r *http.
 		return
 	}
 	if req.Config != nil {
-		if err := validateDestinationOutbound(existing.ChannelType, req.Config); err != nil {
+		if err := validateDestinationOutbound(r.Context(), existing.ChannelType, req.Config); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}

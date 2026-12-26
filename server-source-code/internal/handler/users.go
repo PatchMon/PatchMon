@@ -586,7 +586,7 @@ func (h *UsersHandler) oidcTrustUnverifiedEmail(ctx context.Context) bool {
 	if h.cfg == nil || h.settings == nil {
 		return false
 	}
-	resolved, _ := config.ResolveOidcConfig(ctx, h.cfg, h.settings.GetFirst)
+	resolved, _ := config.ResolveOidcConfig(ctx, ContextConfig(ctx, h.cfg), h.settings.GetFirst)
 	return resolved.TrustUnverifiedEmail
 }
 

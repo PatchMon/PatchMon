@@ -32,7 +32,7 @@ func SignInPolicy(cfg *config.Config, enc *util.Encryption) store.SignInPolicyFu
 		if portalHandoffEntry(ctx, cfg) == nil || s == nil {
 			return store.SignInPolicy{}
 		}
-		r, _ := config.ResolveOidcConfig(ctx, cfg, func(context.Context) (*models.Settings, error) { return s, nil })
+		r, _ := config.ResolveOidcConfig(ctx, ContextConfig(ctx, cfg), func(context.Context) (*models.Settings, error) { return s, nil })
 		secret, _ := OidcClientSecret(r, enc)
 		sso := r.Enabled && r.IssuerURL != "" && r.ClientID != "" && secret != "" && r.RedirectURI != ""
 		issuer := r.IssuerURL

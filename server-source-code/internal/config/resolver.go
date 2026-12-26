@@ -93,7 +93,7 @@ func ResolveConfig(ctx context.Context, cfg *Config, settings *models.Settings) 
 	// Unsuffixed values mean KiB here, matching AGENT_PING_BODY_LIMIT's env
 	// parsing. Sharing resolveBodyLimit would read a bare "8" as 8 MiB.
 	out.AgentPingBodyLimitBytes = resolveBodyLimitKB("AGENT_PING_BODY_LIMIT", settings.AgentPingBodyLimit, cfg.AgentPingBodyLimitBytes)
-	out.Timezone = resolveTimezone(settings.Timezone, cfg.Timezone)
+	out.Timezone = ResolveTimezone(settings.Timezone, cfg)
 	out.DefaultUserRole = resolveString("DEFAULT_USER_ROLE", strPtr(settings.DefaultUserRole), cfg.DefaultUserRole)
 	out.SessionInactivityTimeoutMin = resolveInt("SESSION_INACTIVITY_TIMEOUT_MINUTES", settings.SessionInactivityTimeoutMinutes, cfg.SessionInactivityTimeoutMin)
 	// Clamp to the same minimum the env-loader enforces (see config.Load).
@@ -348,28 +348,31 @@ func validateLogLevel(level string) string {
 	}
 }
 
-// ResolveTimezone resolves timezone from TZ env, TIMEZONE env, DB setting, or config default.
+// ResolveTimezone resolves timezone from TZ env, TIMEZONE env, DB setting, or config default. Validates via time.LoadLocation.
 // Exported so handlers can re-resolve per-request for multi-context isolation.
 func ResolveTimezone(dbVal *string, cfg *Config) string {
 	defaultVal := "UTC"
 	if cfg != nil {
 		defaultVal = cfg.Timezone
 	}
-	return resolveTimezone(dbVal, defaultVal)
-}
-
-// resolveTimezone resolves from TZ env, TIMEZONE env, DB, or default. Validates via time.LoadLocation.
-func resolveTimezone(dbVal *string, defaultVal string) string {
-	if v := os.Getenv("TZ"); v != "" {
-		return validateTimezone(strings.TrimSpace(v))
-	}
-	if v := os.Getenv("TIMEZONE"); v != "" {
+	if v := EnvTimezone(cfg); v != "" {
 		return validateTimezone(strings.TrimSpace(v))
 	}
 	if dbVal != nil && *dbVal != "" {
 		return validateTimezone(*dbVal)
 	}
 	return validateTimezone(defaultVal)
+}
+
+// EnvTimezone is the TZ or TIMEZONE setting of the server, which wins over the database everywhere except in a workspace.
+func EnvTimezone(cfg *Config) string {
+	if cfg.isWorkspace() {
+		return ""
+	}
+	if v := os.Getenv("TZ"); v != "" {
+		return v
+	}
+	return os.Getenv("TIMEZONE")
 }
 
 // validateTimezone ensures the timezone is valid via time.LoadLocation. Falls back to "UTC" if invalid.

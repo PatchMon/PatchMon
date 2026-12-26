@@ -64,6 +64,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	workspaces := poolCache.Workspaces()
 	if workspaces != nil {
 		normalDB = workspaces.NormalDB(db)
+		ctx = hostctx.WithMain(ctx, workspaces)
 	}
 
 	// Build a RedisResolver so stores always call .RDB(ctx) for per-context isolation.
@@ -1079,7 +1080,7 @@ func logPortalHandoffConfig(cfg *config.Config, registry bool, log *slog.Logger)
 
 func oidcConfigWithoutRedis(cfg *config.Config, settingsStore *store.SettingsStore, enc *util.Encryption) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		oidcResolved, _ := config.ResolveOidcConfig(r.Context(), cfg, settingsStore.GetFirst)
+		oidcResolved, _ := config.ResolveOidcConfig(r.Context(), handler.ContextConfig(r.Context(), cfg), settingsStore.GetFirst)
 		clientSecret, _ := handler.OidcClientSecret(oidcResolved, enc)
 		valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
 		buttonText := oidcResolved.ButtonText

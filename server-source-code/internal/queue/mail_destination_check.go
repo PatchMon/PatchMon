@@ -15,6 +15,16 @@ import (
 // WarnRefusedMailDestinations logs each saved email destination the outbound rules refuse, so an
 // operator learns of it at startup and not from a missing alert.
 func WarnRefusedMailDestinations(ctx context.Context, defaultDB *database.DB, poolCache *hostctx.PoolCache, enc *util.Encryption, log *slog.Logger) {
+	if poolCache.Workspaces() != nil {
+		for _, host := range append([]string{""}, poolCache.ListHosts()...) {
+			lctx, release := hostctx.LeasePools(ctx)
+			if jctx, d, err := resolveDBForHost(lctx, host, defaultDB, poolCache); err == nil && d != nil {
+				warnRefusedMail(jctx, d, host, enc, log)
+			}
+			release()
+		}
+		return
+	}
 	if defaultDB != nil {
 		warnRefusedMail(ctx, defaultDB, "", enc, log)
 	}
@@ -51,7 +61,7 @@ func warnRefusedMail(ctx context.Context, d *database.DB, contextHost string, en
 		if cfg.SMTPPort == 0 {
 			cfg.SMTPPort = 587
 		}
-		if err := netguard.ValidateMailServer(cfg.SMTPHost, cfg.SMTPPort); err != nil {
+		if err := netguard.ValidateMailServer(ctx, cfg.SMTPHost, cfg.SMTPPort); err != nil {
 			log.Warn("a saved email destination will not deliver", "context", contextHost, "destination_id", row.ID, "name", row.DisplayName,
 				"smtp_host", cfg.SMTPHost, "smtp_port", cfg.SMTPPort, "reason", err)
 		}

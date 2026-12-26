@@ -17,7 +17,7 @@ var newDialer = netguard.MailDialer
 // dialTCP connects through the outbound guard. The deadline covers the whole exchange, so a
 // server that accepts the connection and never answers cannot hold it open.
 func dialTCP(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
-	conn, err := newDialer(timeout).DialContext(ctx, "tcp", addr)
+	conn, err := newDialer(ctx, timeout).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}

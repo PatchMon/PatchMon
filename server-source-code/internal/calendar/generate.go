@@ -58,13 +58,13 @@ type RebuildStats struct {
 
 type Generator struct {
 	st        *store.CalendarStore
-	resolveTZ func(*string) string
+	resolveTZ func(context.Context, *string) string
 	now       func() time.Time
 	log       *slog.Logger
 	refusals  sync.Map
 }
 
-func NewGenerator(st *store.CalendarStore, resolveTZ func(*string) string, log *slog.Logger) *Generator {
+func NewGenerator(st *store.CalendarStore, resolveTZ func(context.Context, *string) string, log *slog.Logger) *Generator {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -137,7 +137,7 @@ func (g *Generator) rebuild(ctx context.Context, daily, onlyIfMissing bool) (Reb
 		if err != nil {
 			return err
 		}
-		tz := g.resolveTZ(raw)
+		tz := g.resolveTZ(ctx, raw)
 		scopes, err := tx.ChangeScopes(ctx)
 		if err != nil {
 			return err

@@ -185,7 +185,7 @@ func probe(ctx context.Context, link string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	client := netguard.GuardedClient(probeTimeout)
+	client := netguard.GuardedClient(ctx, probeTimeout)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
