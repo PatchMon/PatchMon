@@ -13,6 +13,7 @@ import { usePageRefresh } from "../../../hooks/usePageRefresh";
 import { useTick } from "../../../hooks/useTick";
 import { LICENCE_SETTINGS_PATH } from "../../../utils/license";
 import AddClientDialog from "./AddClientDialog";
+import AllClients, { hasClientTotals } from "./AllClients";
 import ConfirmClientDialog from "./ConfirmClientDialog";
 import FleetList from "./FleetList";
 import FleetNotice from "./FleetNotice";
@@ -284,6 +285,7 @@ const FleetPage = () => {
 							/>
 						</>
 					)}
+					{hasClientTotals(data) && <AllClients clients={data.clients} />}
 				</>
 			)}
 

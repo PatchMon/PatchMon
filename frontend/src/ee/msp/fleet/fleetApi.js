@@ -9,6 +9,9 @@ const clientPath = (id) => `${CLIENTS}/${encodeURIComponent(id)}`;
 
 export const fleetAPI = {
 	list: () => api.get(CLIENTS).then(body),
+	get: (id) => api.get(clientPath(id)).then(body),
+	clientTotals: (params) =>
+		api.get("/fleet/client-totals", { params }).then(body),
 	create: (data) => api.post(CLIENTS, data).then(body),
 	rename: (id, name) => api.put(clientPath(id), { name }).then(body),
 	newCode: (id, data) => api.post(`${clientPath(id)}/code`, data).then(body),
@@ -48,6 +51,19 @@ export const fleetClientsQuery = {
 	queryFn: fleetAPI.list,
 	staleTime: 10 * 1000,
 };
+
+// Under the list's key, so every refresh of the list renews them.
+export const serverClientsQuery = (id) => ({
+	queryKey: [...fleetClientsQuery.queryKey, "rows", id],
+	queryFn: () => fleetAPI.get(id),
+	staleTime: 30 * 1000,
+});
+
+export const clientTotalsQuery = (params) => ({
+	queryKey: [...fleetClientsQuery.queryKey, "totals", params],
+	queryFn: () => fleetAPI.clientTotals(params),
+	staleTime: 0,
+});
 
 export const fleetMembershipQuery = {
 	queryKey: ["fleet", "membership"],

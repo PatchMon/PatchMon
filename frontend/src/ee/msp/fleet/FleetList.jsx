@@ -1,21 +1,13 @@
-import { Edit2 } from "lucide-react";
+import { ChevronDown, Edit2 } from "lucide-react";
+import { Fragment, useState } from "react";
 import InfoTooltip from "../../../components/ui/InfoTooltip";
-import { statTone } from "../../../components/ui/StatPill";
 import TableShell from "../../../components/ui/TableShell";
 import { formatDate, formatRelativeTime } from "../../../utils/api";
 import ClientActions from "./ClientActions";
-import {
-	ACTIVE_HOSTS_TEXT,
-	clientStatus,
-	licenceText,
-	memberPlace,
-} from "./fleetText";
+import { ActiveHostsInfo, Count, MUTED, TD, TH } from "./fleetCells";
+import { clientStatus, licenceText, memberPlace } from "./fleetText";
 import { holdsLicence, providedLicence } from "./providedText";
-
-const TH =
-	"px-3 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
-const TD = "px-3 py-2 text-sm text-secondary-900 dark:text-white";
-const MUTED = "text-xs text-secondary-500 dark:text-secondary-400";
+import ServerClients from "./ServerClients";
 
 const When = ({ at }) => (
 	<span title={formatDate(at)}>{formatRelativeTime(at)}</span>
@@ -52,6 +44,26 @@ const ClientName = ({ client, canRename, onRename }) => {
 				</p>
 			)}
 		</div>
+	);
+};
+
+const ClientsToggle = ({ client, open, onToggle }) => {
+	const count = client.member?.client_count;
+	if (count == null) return null;
+	return (
+		<button
+			type="button"
+			onClick={() => onToggle(client.id)}
+			aria-expanded={open}
+			aria-label={`Clients on the server of ${client.name}`}
+			className="inline-flex min-h-[44px] w-fit items-center gap-1 text-xs font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 md:min-h-0"
+		>
+			<ChevronDown
+				className={`h-4 w-4 transition-transform motion-reduce:transition-none ${open ? "" : "-rotate-90"}`}
+				aria-hidden="true"
+			/>
+			{count === 1 ? "1 client" : `${count} clients`}
+		</button>
 	);
 };
 
@@ -101,17 +113,6 @@ const ClientStatus = ({ client }) => {
 		</div>
 	);
 };
-
-const Count = ({ value, tone }) =>
-	value == null ? (
-		<span className={MUTED}>-</span>
-	) : (
-		<span
-			className={`tabular-nums ${tone ? statTone(value > 0, tone).valueClass : ""}`}
-		>
-			{value}
-		</span>
-	);
 
 const HostCount = ({ client, summary }) => (
 	<>
@@ -170,13 +171,6 @@ const LicenceText = ({ client }) => {
 
 const Text = ({ value }) => value ?? <span className={MUTED}>-</span>;
 
-const ActiveHostsInfo = () => (
-	<InfoTooltip
-		content={ACTIVE_HOSTS_TEXT}
-		label="About hosts in the last 30 days"
-	/>
-);
-
 const COLUMNS = [
 	{ label: "Client" },
 	{ label: "Status" },
@@ -188,6 +182,16 @@ const COLUMNS = [
 
 const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 	const canRename = access.canManage && !access.ended;
+	const [openId, setOpenId] = useState(null);
+	const isOpen = (client) =>
+		openId === client.id && client.member?.client_count != null;
+	const clientsToggle = (client) => (
+		<ClientsToggle
+			client={client}
+			open={isOpen(client)}
+			onToggle={(id) => setOpenId((current) => (current === id ? null : id))}
+		/>
+	);
 	const actions = (client) => (
 		<ClientActions
 			client={client}
@@ -209,6 +213,8 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 								canRename={canRename}
 								onRename={onRename}
 							/>
+							{clientsToggle(client)}
+							{isOpen(client) && <ServerClients client={client} />}
 							<ClientStatus client={client} />
 							{client.member && (
 								<dl className="grid grid-cols-2 gap-3 text-sm text-secondary-900 dark:text-white">
@@ -297,44 +303,57 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 							{clients.map((client) => {
 								const summary = client.member?.summary;
 								return (
-									<tr
-										key={client.id}
-										className="transition-colors hover:bg-secondary-50 dark:hover:bg-secondary-700"
-									>
-										<td className={`${TD} min-w-[10.5rem] max-w-[18rem]`}>
-											<ClientName
-												client={client}
-												canRename={canRename}
-												onRename={onRename}
-											/>
-										</td>
-										<td className={`${TD} min-w-[9rem]`}>
-											<ClientStatus client={client} />
-										</td>
-										<td className={TD}>
-											<HostCount client={client} summary={summary} />
-										</td>
-										<td className={TD}>
-											<Count value={summary?.hosts?.outdated} tone="warning" />
-										</td>
-										<td className={TD}>
-											<SecurityCount summary={summary} />
-										</td>
-										<td className={`${TD} min-w-[8.5rem] max-w-[14rem]`}>
-											<LastReport client={client} />
-											{summary && (
-												<div className={`${MUTED} [overflow-wrap:anywhere]`}>
-													<p>Version: {summary.version ?? "-"}</p>
-													<p>
-														Licence: <LicenceText client={client} />
-													</p>
-												</div>
-											)}
-										</td>
-										<td className={`${TD} min-w-[13.5rem]`}>
-											{actions(client)}
-										</td>
-									</tr>
+									<Fragment key={client.id}>
+										<tr className="transition-colors hover:bg-secondary-50 dark:hover:bg-secondary-700">
+											<td className={`${TD} min-w-[10.5rem] max-w-[18rem]`}>
+												<ClientName
+													client={client}
+													canRename={canRename}
+													onRename={onRename}
+												/>
+												{clientsToggle(client)}
+											</td>
+											<td className={`${TD} min-w-[9rem]`}>
+												<ClientStatus client={client} />
+											</td>
+											<td className={TD}>
+												<HostCount client={client} summary={summary} />
+											</td>
+											<td className={TD}>
+												<Count
+													value={summary?.hosts?.outdated}
+													tone="warning"
+												/>
+											</td>
+											<td className={TD}>
+												<SecurityCount summary={summary} />
+											</td>
+											<td className={`${TD} min-w-[8.5rem] max-w-[14rem]`}>
+												<LastReport client={client} />
+												{summary && (
+													<div className={`${MUTED} [overflow-wrap:anywhere]`}>
+														<p>Version: {summary.version ?? "-"}</p>
+														<p>
+															Licence: <LicenceText client={client} />
+														</p>
+													</div>
+												)}
+											</td>
+											<td className={`${TD} min-w-[13.5rem]`}>
+												{actions(client)}
+											</td>
+										</tr>
+										{isOpen(client) && (
+											<tr>
+												<td
+													colSpan={COLUMNS.length + 1}
+													className="bg-secondary-50 px-6 py-4 dark:bg-secondary-900/40"
+												>
+													<ServerClients client={client} />
+												</td>
+											</tr>
+										)}
+									</Fragment>
 								);
 							})}
 						</tbody>
