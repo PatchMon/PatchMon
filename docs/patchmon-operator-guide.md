@@ -298,7 +298,20 @@ Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) 
 
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
-PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 4 while your current version is still running.
+PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 9 while your current version is still running. Agents with auto-update on follow by themselves within about 10 minutes of the server, so prepare the hosts first too. Steps that do not apply to you take a minute to rule out:
+
+| Step | Applies to |
+|------|------------|
+| 1 and 2: backup, duplicate accounts | Everyone |
+| 3: a way in besides SSO | Installs where administrators sign in with SSO |
+| 4: reverse proxy | Installs behind a proxy that replaces the `Host` header |
+| 5: mail relay on the server | Email destinations that use `localhost` |
+| 6: saved SSH host keys | Installs that set `PATCHMON_SSH_KNOWN_HOSTS` |
+| 7: own folder with agent files | Installs that set `AGENTS_DIR` or `AGENT_BINARIES_DIR` themselves |
+| 8: Linux agents and Docker | Linux hosts, above all those with Docker monitoring |
+| 9: `policy.yaml` | Hosts that have this file |
+| 10 and 11: `guacd`, first start | Everyone |
+| 12: after the upgrade | Everyone |
 
 **1. Back up the database**
 
@@ -341,21 +354,55 @@ FROM users a JOIN users b ON LOWER(b.email) = LOWER(a.username) AND b.id <> a.id
 
 All three must return no rows. If any returns rows, resolve them now, before upgrading, with steps 1 to 3 of [Fix: Duplicate Usernames or Emails Block Startup](#fix-duplicate-usernames-or-emails). Skip step 4 of that section: there is no migration marker to clear until an upgrade has failed.
 
-**3. Check mail relays on the PatchMon server itself**
+**3. Keep a way in besides SSO**
+
+Keep at least one active `superadmin` that is not linked to SSO, with a PatchMon password and two-factor authentication of its own, and sign in with it once before you upgrade. If SSO does not work straight after the upgrade, that account lets you correct the settings. If **Disable local auth** is on, such an account can sign in only while the identity provider is unreachable and **Superadmin password login if SSO is down** is on; see [Password Login When the SSO Provider Is Unreachable](#sso-provider-unreachable-password-login). For any other SSO fault there is the database step in [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
+
+**4. Check that your reverse proxy keeps the host name**
+
+From 2.2.0, changes made in the web interface (saving, deleting, starting a patch run, signing out) are accepted only from a page that PatchMon itself served or from an address listed in `CORS_ORIGIN`. If your proxy replaces the `Host` header and does not send the original name in `X-Forwarded-Host`, every save is refused with 403 `origin_mismatch`. The examples in [Reverse Proxy Examples](#reverse-proxy-examples) pass the name on and need no change. Otherwise make the proxy send it, or list the URL your users type in `CORS_ORIGIN`. A `*` there is not enough.
+
+**5. Check mail relays on the PatchMon server itself**
 
 If an email destination uses `localhost`, `127.0.0.1` or `::1` as its SMTP host, it keeps working on ports 25, 465, 587 and 2525. On any other port 2.2.0 refuses it: before you upgrade, move the relay to one of those ports, or use the server's LAN address as the SMTP host. When it starts, 2.2.0 logs `a saved email destination will not deliver` for each enabled destination it refuses.
 
-**4. Check where saved SSH host keys are kept**
+**6. Check where saved SSH host keys are kept**
 
 If you set `PATCHMON_SSH_KNOWN_HOSTS`, it must point to a file inside a mounted folder that the server can write to, for example `/data/ssh/known_hosts` with `/data/ssh` mounted. Do not mount the file on its own. 2.2.0 carries your saved keys over by writing a new file next to the old one and renaming it into place, and a file that is itself a mount cannot be replaced that way. Until the keys are carried over, the Web SSH Terminal does not connect in Direct mode, and the server logs `saved SSH host keys not carried over; direct SSH stays off until they are`.
 
-**5. Remove the `guacd` service**
+**7. Clean up your own folder of agent files**
 
-In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.1.55: in-browser RDP removed](#upgrading-to-2-1-55-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
+This applies only if you set `AGENTS_DIR` or `AGENT_BINARIES_DIR` to a folder of your own. Install and removal scripts in `AGENTS_DIR` replace the ones built into the server, so delete old copies of `patchmon_install.sh`, `patchmon_remove.sh`, `patchmon_install_windows.ps1` and `patchmon_remove_windows.ps1` there, or new hosts are set up with the old scripts. Agents from 2.2.0 also install an update only if its release signature (`<binary>.sig`) lies next to the binary. The simplest way is to unset both variables: the official image contains all of these files.
 
-**6. Let the first start finish**
+**8. Prepare Linux hosts, above all those with Docker**
 
-On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [the note on rollout rings](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
+On Linux hosts with systemd or OpenRC, the 2.2.0 agent runs as the user `patchmon` instead of root, and a small root helper does the work that needs root. The agent converts the host itself when it starts for the first time.
+
+**Docker monitoring stops on these hosts until you allow it**, because access to the Docker socket is equivalent to root. The host's Docker status then says that `policy.yaml` blocks it. To allow it, set this in `/etc/patchmon/policy.yaml`, as root, on each host whose containers you want to see:
+
+
+
+```yaml
+allow_docker_socket: true
+```
+
+You can do this before the upgrade. If the file does not exist yet, create it with that one line, owned by root and writable only by root (`0644`); every other setting keeps its default. After the upgrade it works as well: the agent notices the change within a minute.
+
+To keep an agent running as root instead, write `run_as_root: true` into the file before the agent updates. Such an agent reads the Docker socket itself. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
+
+**9. Check `policy.yaml` on hosts that already have it**
+
+The 2.2.0 agent follows this file. A file that is not owned by root, that others can write to, or that does not parse counts as `mode: report-only`. The settings are described under [Agent Privilege Separation (Linux)](#agent-privilege-separation).
+
+**10. Remove the `guacd` service and upgrade**
+
+In-browser RDP has been removed and the server no longer uses the `guacd` container. Follow [Upgrading to 2.2.0: in-browser RDP removed](#upgrading-to-2-2-0-rdp-removed), which ends with the `docker compose pull` and `docker compose up -d --remove-orphans` that perform the upgrade.
+
+If several PatchMon servers use the same database, stop all of them before you start the first one on 2.2.0. A server that is still on the old version signs people out once the database is upgraded.
+
+**11. Let the first start finish**
+
+On its first start the new server applies its database migrations before it listens for connections, so PatchMon is unavailable until they finish. They add new tables and columns, copy your existing patch policies and each host's integration settings into Host Policies (see [what the upgrade changes](#upgrading-rollout-rings)), and add the uniqueness rules checked in step 2. No existing table or column is removed.
 
 How long this takes depends mostly on how many patch runs the database holds. These figures were measured in a lab (Postgres 17 on a shared, busy server) and are examples, not guarantees:
 
@@ -369,15 +416,25 @@ Do not restart or stop the server while the migrations run. If the first start i
 
 The upgrade is complete when `docker compose logs server` shows a `[migrate]` line ending `applied successfully (version N)` and `curl http://localhost:3000/health` returns `healthy`.
 
-#### Upgrading to the release with policy rollout rings {#upgrading-rollout-rings}
+**12. After the upgrade**
 
-One of its database migrations adds a unique index to the `patch_runs` table, and the index is not built `CONCURRENTLY`. While it is being built, new patch runs and patch run output cannot be written, so the server finishes starting only once it is done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
+- **Backup codes.** If you ever regenerated your two-factor backup codes in an earlier version, do it again in **My Profile**. That page did not show the new codes, so the ones you wrote down no longer work.
+- **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
+- **Intune.** Download `install.ps1` and `uninstall.ps1` again, build the package again and upload it to the same app. A package built earlier keeps the old scripts. See *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
+- **Sign-in settings.** Changing the Discord sign-in settings or the SSO scopes now needs the **Manage Superusers** permission as well as **Manage Settings**. The built-in `admin` role does not have it; `superadmin` does.
+- **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
+- **Proxmox hosts.** Once their agent is updated, they are listed as Proxmox VE, Proxmox Backup Server or Proxmox Mail Gateway instead of Debian. Change saved filters and integrations that look for `Debian`.
+- **Log searches.** Server logs name an agent by `host_id` or by a short `agent_ref` instead of its API ID. See [Following One Agent in the Server Log](#following-one-agent-in-the-server-log).
 
-The same release copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. From 2.1.56 the **Host Policies** page lists these hosts in an upgrade-notes banner until they are acknowledged. See Host Policies in the admin guide.
+#### What the upgrade to 2.2.0 changes in the database and in Host Policies {#upgrading-rollout-rings}
 
-#### Upgrading to 2.1.55: in-browser RDP removed {#upgrading-to-2-1-55-rdp-removed}
+One of the database migrations adds a unique index to the `patch_runs` table, and the index is not built `CONCURRENTLY`. While it is being built, new patch runs and patch run output cannot be written, so the server finishes starting only once it is done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
 
-PatchMon 2.1.55 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
+The upgrade also copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. The **Host Policies** page lists these hosts in an upgrade-notes banner until they are acknowledged. See Host Policies in the admin guide.
+
+#### Upgrading to 2.2.0: in-browser RDP removed {#upgrading-to-2-2-0-rdp-removed}
+
+PatchMon 2.2.0 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
 
 `docker compose pull` does not change your compose file, so tidy it up by hand:
 
@@ -420,6 +477,7 @@ The script does **not** start the new stack, and it does **not** back up your da
   ```
 
   Check that the file is not empty before you continue.
+- You end up on the newest 2.x release, which has stricter rules for accounts. Run the three queries in step 2 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0) as well, and resolve any duplicates first.
 
 **Run the migration**
 
@@ -933,7 +991,13 @@ helm upgrade patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
 
 When the new pod starts, `golang-migrate` applies any pending schema migrations automatically. No manual Job is required.
 
-Before moving to 2.2.0, back up the database and run the duplicate username and email check described in [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0) against your PatchMon database. An earlier image will not start against a database that 2.2.0 has upgraded.
+Before moving to 2.2.0, work through [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and at least back up the database and run its duplicate username and email check against your PatchMon database. An earlier image will not start against a database that 2.2.0 has upgraded. Stop the old server first, so that both versions never run at the same time:
+
+```bash
+kubectl scale -n patchmon deploy/patchmon-server --replicas=0
+```
+
+The upgrade then starts the new version. If your chart or manifest does not set the number of replicas, scale it back to `1` afterwards.
 
 #### Pinning individual tags
 
@@ -3926,7 +3990,7 @@ If a user is a member of 200+ groups in Entra, the token switches to a `_claim_n
 
 #### "Session Expired" after clicking the SSO button
 
-The state cookie has a 10-minute TTL by default. If users take too long on the Microsoft login page (MFA, password reset), it expires. They just need to click the SSO button again and complete the login faster. If this happens often, the TTL is configurable via `OIDC_SESSION_TTL` in `.env` (this one is not yet in the UI).
+The state cookie has a 10-minute TTL by default. If users take too long on the Microsoft login page (MFA, password reset), it expires. They just need to click the SSO button again and complete the login faster. If this happens often, the TTL is configurable via `OIDC_SESSION_TTL` in `.env` (it is not in the UI).
 
 ---
 
@@ -4664,8 +4728,8 @@ allow_remote_scap_fetch: false  # let OpenSCAP fetch remote resources during a s
 allow_reboot: true          # let PatchMon reboot this host
 allow_package_cleanup: true # let policy runs remove unused packages and clean the package cache
 allow_package_purge: false  # let that removal also delete configuration files
-allow_hooks: false          # reserved for an upcoming feature
-hooks_remote_managed: false # reserved for an upcoming feature
+allow_hooks: false          # reserved, not used
+hooks_remote_managed: false # reserved, not used
 revocation_url: ""              # optional HTTPS URL for signing key revocations
 ```
 
@@ -4683,8 +4747,8 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `allow_reboot` | `true` | Lets PatchMon reboot the host, from the Reboot action or after a patch run whose reboot setting asks for it. It is `true` in `full` mode even when the key is not in the file, which includes every host installed before this key existed: set `allow_reboot: false` to stop PatchMon rebooting a host. In `security-only` mode it must be written in the file as `true`; `report-only` always refuses it. When it is `false`, the host's Reboot action is disabled and explains why |
 | `allow_package_cleanup` | `true` | Lets a host policy's run options tidy up after a successful patch run: `autoremove` removes packages that were installed only as dependencies and that nothing needs any more, and `clean_cache` empties the downloaded package cache. It is `true` in `full` mode even when the key is not in the file; in `security-only` mode it must be written as `true`; `report-only` always refuses it. A refused option is skipped with a line in the run output and the patch run goes ahead. It applies to agents that run as root when this file exists |
 | `allow_package_purge` | `false` | Lets the `purge` run option also delete the configuration files of the packages `autoremove` removes (apt, and pacman's `-Rns`). Because it deletes configuration, it is off unless written as `true` in this file, in every mode, and it also needs `allow_package_cleanup`. Without it, `autoremove` still runs and keeps the files |
-| `allow_hooks` | `false` | Reserved for upcoming patch-run hook scripts. Nothing uses it yet |
-| `hooks_remote_managed` | `false` | Reserved: when hook scripts arrive, `true` will be the only way to let PatchMon change `allow_hooks` from the web interface. Nothing uses it yet |
+| `allow_hooks` | `false` | Reserved. Nothing uses it |
+| `hooks_remote_managed` | `false` | Reserved. Nothing uses it |
 | `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
 If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys, except `allow_docker_socket`, also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon reboots the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.
@@ -5504,7 +5568,7 @@ patchmon-agent config show
 
 - **Service won't start.** Check the latest application-log entries: `Get-WinEvent -LogName Application -MaxEvents 20 | Where-Object ProviderName -like '*PatchMon*'`. Common causes: missing `credentials.yml`, stale `skip_ssl_verify` setting after a server cert change, firewall blocking outbound 443/WSS.
 - **ARM64 device showing x64 in `Get-ComputerInfo`.** If you ran an older (pre-2.0.0) installer the amd64 binary may be installed and running under x64 emulation. Re-run the latest install script; it detects `PROCESSOR_ARCHITEW6432=ARM64` and swaps in the native `patchmon-agent-windows-arm64.exe`.
-- **SmartScreen / Defender blocking the `.exe`.** The binary is unsigned as of v2.0.0, so real-time protection can quarantine it or hold it open while it scans. Use `Unblock-File 'C:\Program Files\PatchMon\patchmon-agent.exe'` or authorise it via Windows Security → Virus & threat protection → Allowed threats. Code-signing is planned for a future release.
+- **SmartScreen / Defender blocking the `.exe`.** The binary is unsigned as of v2.0.0, so real-time protection can quarantine it or hold it open while it scans. Use `Unblock-File 'C:\Program Files\PatchMon\patchmon-agent.exe'` or authorise it via Windows Security → Virus & threat protection → Allowed threats.
 - **Install fails with `Program 'patchmon-agent.exe' failed to run: Access is denied`.** Same cause as the bullet above, hit during installation rather than afterwards. Since v2.1.1 the installer clears the download marker itself, waits up to 10 seconds for a scanner to release the freshly written binary, and then prints the recovery steps rather than a bare PowerShell stack. If it still fails, work through them in order:
 
   ```powershell
@@ -8260,6 +8324,8 @@ sudo cat /etc/patchmon/credentials.yml
 #   Hosts -> <host> -> Show Credentials -> Regenerate
 sudo patchmon-agent config set-api <API_ID> <API_KEY> <SERVER_URL>
 ```
+
+A new file belongs to root. On a host where the agent runs as `patchmon`, hand it over with the `chown` below, then run `sudo systemctl restart patchmon-agent`.
 
 **If the file is present but permissions are wrong:**
 
