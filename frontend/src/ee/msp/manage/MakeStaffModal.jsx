@@ -23,7 +23,7 @@ const MakeStaffModal = ({ user, onClose }) => {
 	});
 	const save = useMspSave({
 		save: () => mspAPI.makeStaff(user.id, role),
-		done: `${user.username} is now a staff user`,
+		done: `${user.username} is now internal`,
 		onSaved: onClose,
 	});
 	const error = submitted && !role ? "Choose a role" : "";
@@ -36,7 +36,7 @@ const MakeStaffModal = ({ user, onClose }) => {
 
 	return (
 		<ModalShell
-			title={`Make ${user.username} staff`}
+			title={`Make ${user.username} internal`}
 			icon={UserCog}
 			onClose={onClose}
 			onSubmit={submit}
@@ -44,15 +44,15 @@ const MakeStaffModal = ({ user, onClose }) => {
 				<FormButtons
 					onClose={onClose}
 					saving={save.isPending}
-					label="Make staff"
+					label="Make internal"
 				/>
 			}
 		>
 			<p className="text-sm text-secondary-600 dark:text-secondary-300">
-				Staff users are not limited to one client: the role decides what they
+				Internal users are not limited to one client: the role decides what they
 				see and do on every host. The user is signed out everywhere.
 			</p>
-			<Field id={id} label="Staff role" required error={error}>
+			<Field id={id} label="Role" required error={error}>
 				<select
 					{...fieldProps(id, error)}
 					value={role}

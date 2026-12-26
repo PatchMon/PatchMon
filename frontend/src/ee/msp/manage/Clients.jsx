@@ -30,7 +30,7 @@ import {
 	THEAD_CLASS,
 	useUrlSearch,
 } from "../vulnParts";
-import AddClientUserModal from "./AddClientUserModal";
+import AddUserModal from "./AddUserModal";
 import ClientModal from "./ClientModal";
 import ClientUsers from "./ClientUsers";
 import EditClientUserModal from "./EditClientUserModal";
@@ -367,7 +367,7 @@ const ClientsPage = () => {
 				<ClientModal client={modal.client} onClose={close} />
 			)}
 			{modal?.kind === "add-user" && (
-				<AddClientUserModal client={modal.client} onClose={close} />
+				<AddUserModal clientId={modal.client.id} onClose={close} />
 			)}
 			{modal?.kind === "edit-user" && (
 				<EditClientUserModal
