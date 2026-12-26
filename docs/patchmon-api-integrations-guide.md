@@ -1,20 +1,20 @@
 ---
 title: "PatchMon API & Integrations Guide"
-description: "Discord, gethomepage, Ansible, Proxmox auto-enrollment, Microsoft Intune, plus the Auto-Enrollment and Integration REST APIs with an embedded OpenAPI browser."
+description: "Discord, gethomepage, Ansible, Proxmox auto-enrolment, Microsoft Intune, plus the Auto-Enrolment and Integration REST APIs with an embedded OpenAPI browser."
 ---
 
 # PatchMon API & Integrations Guide
 
-This guide covers PatchMon's third-party integrations (Discord, gethomepage, Ansible, Proxmox LXC auto-enrollment, Microsoft Intune) and the REST APIs exposed by the server (Auto-Enrollment API, Integration API). A live, interactive API browser rendered from the server's OpenAPI spec is embedded in the published version of this book on patchmon.net/docs.
+This guide covers PatchMon's third-party integrations (Discord, gethomepage, Ansible, Proxmox LXC auto-enrolment, Microsoft Intune) and the REST APIs exposed by the server (Auto-Enrolment API, Integration API). A live, interactive API browser rendered from the server's OpenAPI spec is embedded in the published version of this book on patchmon.net/docs.
 
 ## Table of Contents
 
 - [Chapter 1: Discord Notifications](#discord-notifications)
 - [Chapter 2: gethomepage Dashboard Card](#gethomepage-dashboard-card)
 - [Chapter 3: Ansible Dynamic Inventory](#ansible-dynamic-inventory)
-- [Chapter 4: Proxmox LXC Auto-Enrollment Guide](#proxmox-lxc-auto-enrollment-guide)
+- [Chapter 4: Proxmox LXC Auto-Enrolment Guide](#proxmox-lxc-auto-enrollment-guide)
 - [Chapter 5: Deploying the Windows Agent with Microsoft Intune](#deploying-the-windows-agent-with-microsoft-intune)
-- [Chapter 6: Auto-Enrollment API Documentation](#auto-enrolment-api-docs)
+- [Chapter 6: Auto-Enrolment API Documentation](#auto-enrolment-api-docs)
 - [Chapter 7: Integration API Documentation](#integration-api-documentation)
 - [Chapter 8: Connecting AI Assistants (MCP)](#connecting-ai-assistants-mcp)
 
@@ -25,7 +25,7 @@ This guide covers PatchMon's third-party integrations (Discord, gethomepage, Ans
 PatchMon integrates with Discord in two separate, independent ways:
 
 1. **Discord OAuth2 login**: let users sign in to PatchMon with their Discord account, or link an existing PatchMon account to a Discord identity. Configured under **Settings → Discord Auth**.
-2. **Discord as a notification / alert destination**: fire PatchMon alerts and scheduled reports into a Discord channel via an incoming webhook. Configured under **Settings → Alert Channels** as a `webhook` destination.
+2. **Discord as a notification / alert destination**: fire PatchMon alerts and scheduled reports into a Discord channel via an incoming webhook. Configured under **Reporting → Destinations** as a **Webhook** destination.
 
 You can enable either, both, or neither. They don't depend on each other.
 
@@ -39,7 +39,7 @@ You can enable either, both, or neither. They don't depend on each other.
 
 Let users authenticate to PatchMon with their Discord account. PatchMon supports three related flows:
 
-- **Sign in with Discord** (for users who don't yet exist): auto-creates a PatchMon account if self-registration is enabled.
+- **Sign in with Discord** (for users who don't yet exist): auto-creates a PatchMon account if self-registration is enabled. Not available on PatchMon Cloud.
 - **Sign in with Discord** (for users who have linked Discord): signs them in to the account they linked it to.
 - **Link Discord to an existing logged-in account**: from the Profile page, attach a Discord identity to your PatchMon account without changing your password.
 
@@ -48,7 +48,7 @@ Everything is configured through the Settings UI. No environment variables are r
 ### What you'll end up with
 
 - An additional **Login with Discord** button on the PatchMon login page.
-- Optional automatic account creation on first Discord login (driven by the PatchMon signup setting).
+- Optional automatic account creation on first Discord login (driven by the PatchMon signup setting). Not available on PatchMon Cloud.
 - A Discord avatar and username visible on each user's profile.
 
 ### Before you begin
@@ -64,13 +64,13 @@ You need:
 
 ### Step 1: Find your callback URL
 
-The callback is derived from PatchMon's configured server URL and is shown to you on the settings screen, but for reference the canonical path is:
+The callback URL is your PatchMon address followed by `/api/v1/auth/discord/callback`:
 
 ```
 https://patchmon.example.com/api/v1/auth/discord/callback
 ```
 
-If PatchMon is showing the wrong hostname (for example `http://localhost:3000` when you're running in production), fix your **Server URL** in **Settings → Server Config** first. The callback URL is read-only in the Discord settings panel and is rebuilt from the server URL whenever you save.
+PatchMon builds it from `CORS_ORIGIN`. If `CORS_ORIGIN` lists more than one address, or is not the address your users open, enter the full callback URL in **Redirect URI** in Step 3.
 
 ### Step 2: Create a Discord application
 
@@ -96,7 +96,7 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 3. Fill in the OAuth2 Configuration panel:
    - **Client ID**: the Application ID from Discord's app overview.
    - **Client Secret**: paste the secret from Step 2 into the field and click **Save**. The **Not set** badge should flip to **Set** (green tick). PatchMon encrypts the secret at rest using the server's encryption key (`AI_ENCRYPTION_KEY`; see the Operator Guide, *PatchMon Environment Variables Reference*, *14. Encryption Keys*).
-   - **Redirect URI**: usually leave blank. PatchMon derives the callback from the server URL automatically. Only override if you're behind a proxy that presents a different public URL.
+   - **Redirect URI**: leave blank if `CORS_ORIGIN` is one address and it is your public PatchMon address. Otherwise enter the full callback URL.
    - **Button Text**: customise the login button label, e.g. `Sign in with Discord`. Defaults to `Login with Discord`.
 4. Click **Apply** to save the text fields.
 5. At the top of the panel, flip **Enable Discord OAuth** to on.
@@ -112,11 +112,11 @@ If PatchMon is showing the wrong hostname (for example `http://localhost:3000` w
 #### First-login behaviour
 
 - **If a PatchMon user with the same email already exists** and the Discord email is **verified**, PatchMon does not link it or sign you in. It says "An account with this email already exists. Sign in and link Discord from Settings." Sign in as usual, then link Discord from your profile. An account with no other way in needs a password first: ask an administrator to reset it.
-- **If no PatchMon user exists and self-registration is on** (**Settings → Users → User Registration Settings → Enable User Self-Registration**), PatchMon creates a new account with:
+- **If no PatchMon user exists and self-registration is on** (**Settings → Users → User Registration Settings → Enable user self-registration**, not available on PatchMon Cloud), PatchMon creates a new account with:
   - Username: derived from the Discord username, stripped of unsafe characters, with a numeric suffix if the base name collides.
-  - Email: the Discord email (or `discord_<id>@discord.local` if Discord doesn't expose an email).
-  - Role: the **Default Role for New Users** setting.
-- **If no PatchMon user exists and self-registration is off**, the login flow redirects to `/login?error=User+not+found`. An admin must create the account first. The user then signs in with its password and links Discord from their profile.
+  - Email: the Discord email. Discord must report it as verified, or PatchMon refuses the sign-in.
+  - Role: the **Default role for new users** setting.
+- **If no PatchMon user exists and self-registration is off**, as it always is on PatchMon Cloud, PatchMon returns to the sign-in page with "Unable to sign in with this account". An admin must create the account first. The user then signs in with its password and links Discord from their profile.
 
 ### Linking Discord to an existing PatchMon account
 
@@ -124,12 +124,12 @@ This is how users who already have a PatchMon account start using Discord. It le
 
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
-3. Opens **Connected Accounts** and clicks **Link** next to Discord.
+3. Opens **Connected accounts** and clicks **Link** next to Discord.
 4. Confirms it is them: with their current password if the account has one, and with a code from their authenticator app if two-factor authentication is on. An account with both needs both. An account with neither goes straight to Discord.
 5. PatchMon redirects them to Discord to authorise, then back to the profile page.
 6. On success, the profile shows the Discord username and "Discord account linked successfully!". Otherwise it says why Discord was not linked.
 
-The sign-in must be less than 15 minutes old. If it is older, PatchMon shows **Sign in again**, which signs the user out and brings them back to **Connected Accounts** after they sign in. Signing out before Discord sends the browser back also stops the link.
+The sign-in must be less than 15 minutes old. If it is older, PatchMon shows **Sign in again**, which signs the user out and brings them back to **Connected accounts** after they sign in. Signing out before Discord sends the browser back also stops the link.
 
 A linked Discord account is never replaced. To use another one, unlink the current one first.
 
@@ -144,6 +144,7 @@ Same panel → **Unlink Discord**. PatchMon refuses to unlink if Discord is the 
 #### The "Login with Discord" button doesn't appear on the login page
 
 - **Toggle is off.** Check **Settings → Discord Auth → Enable Discord OAuth**.
+- **Password sign-in is turned off for SSO.** With **Disable local auth** on, Discord sign-in is off too.
 - **Client secret is missing.** The badge next to the field should say **Set**. If it says **Not set**, paste the secret and click **Save**.
 - **Client ID is blank.** Check the same panel; the Client ID field must be populated.
 
@@ -153,7 +154,7 @@ The URL Discord is being asked to redirect to doesn't match anything in the Disc
 
 - In Discord's Developer Portal, open your app → **OAuth2** → **Redirects** and make sure `https://patchmon.example.com/api/v1/auth/discord/callback` is listed **exactly**. The protocol (`https://`), host, port, and path must all match.
 - Don't include a trailing slash; don't include query strings.
-- If PatchMon is behind a reverse proxy, make sure PatchMon's **Server URL** reflects the public URL, not the internal one.
+- If PatchMon is behind a reverse proxy, make sure `CORS_ORIGIN` is the public address, or set **Redirect URI**.
 
 #### Error: "Discord is not fully configured"
 
@@ -165,7 +166,7 @@ Someone else in PatchMon is already linked to that Discord account. Only one Pat
 
 #### First-login auto-create didn't happen
 
-Auto-create only runs when **Settings → Users → User Registration Settings → Enable User Self-Registration** is on. If it's off, create the user first; they then sign in with their password and link Discord from their profile.
+Auto-create only runs when **Settings → Users → User Registration Settings → Enable user self-registration** is on. If it's off, create the user first; they then sign in with their password and link Discord from their profile. PatchMon Cloud has no self-registration, so Discord never creates an account there.
 
 ---
 
@@ -176,9 +177,9 @@ PatchMon can push alerts, events and scheduled reports to a Discord channel via 
 ### What you'll end up with
 
 - A Discord channel that receives rich embedded messages for every PatchMon event of the type(s) you've subscribed.
-- Colour-coded severity (critical = red, error = orange, warning = yellow, informational = blue).
-- Structured fields based on the event type (container stops, host down, user role changes, etc.).
-- Scheduled reports (daily / weekly / monthly summaries) also delivered as embeds, with a plain-text excerpt and CSV attached where supported.
+- Critical events are red. Other events are blue.
+- Extra fields for host, patching, compliance and update events. Other events show the severity.
+- Scheduled reports as embeds, with a text excerpt and a short CSV preview. Use an email destination if you need the whole report.
 
 ### Step 1: Create a Discord incoming webhook
 
@@ -196,9 +197,9 @@ PatchMon can push alerts, events and scheduled reports to a Discord channel via 
 ### Step 2: Add the webhook to PatchMon
 
 1. Sign in to PatchMon with a role that has `can_manage_notifications`.
-2. Go to **Settings → Alert Channels**.
-3. Click **Add Destination**.
-4. Pick **Webhook** as the channel type.
+2. Go to **Reporting → Destinations**.
+3. Click **Add destination**.
+4. Pick **Webhook** as the channel type and click **Next**.
 5. Fill in:
    - **Display Name**: e.g. `Ops Discord`. Any label that helps you identify the channel later.
    - **Webhook URL**: paste the Discord webhook URL from Step 1.
@@ -209,18 +210,12 @@ PatchMon can push alerts, events and scheduled reports to a Discord channel via 
 
 ### Step 3: Route alerts to the destination
 
-Creating the destination does not automatically route any events to it. You need at least one routing rule.
+Creating the destination does not automatically route any events to it. You need at least one event rule.
 
-1. Still on **Settings → Alert Channels**, scroll to the **Routing Rules** section.
-2. Click **Add Rule**.
+1. Go to **Reporting → Event Rules**.
+2. Click **Add event rule**.
 3. Pick the destination you just created from the dropdown.
-4. Choose the events / severities you want to send. The recommended starter set:
-   - `host_went_down`
-   - `host_came_up`
-   - `container_stopped`
-   - `security_updates_available`
-   - `user_tfa_disabled`
-   - `account_locked`
+4. Choose the events and severities you want to send. A good set to start with: **Host agent down**, **Host agent recovered**, **Container stopped**, **Security updates threshold exceeded**, **2FA disabled** and **Account locked**. The security updates event is off by default. Turn it on under **Reporting → Alert Lifecycle**, or no message is sent.
 5. Save the rule.
 
 Your Discord channel should start receiving notifications on the next matching event. To test quickly, simulate a host-down event by stopping the PatchMon agent on any non-critical host and waiting for the next check-in cycle.
@@ -229,11 +224,11 @@ Your Discord channel should start receiving notifications on the next matching e
 
 Alongside real-time alerts, PatchMon can send a periodic summary report to the same webhook.
 
-1. On the **Alert Channels** page, scroll to **Scheduled Reports**.
-2. Click **Add Schedule**.
+1. Go to **Reporting → Scheduled Reports**.
+2. Click **New report**.
 3. Configure:
    - **Destinations**: tick your Discord webhook.
-   - **Frequency**: daily, weekdays, weekly (pick days), or monthly (pick day or "last day").
+   - **Frequency**: daily, weekdays, weekly (pick days), or monthly (pick a day of the month).
    - **Delivery time**: hour and minute in your server's timezone.
    - **Sections**: which report sections to include (Open alerts, Hosts by outstanding updates, Top outdated security packages).
 4. Save.
@@ -242,8 +237,8 @@ For Discord delivery, scheduled reports are rendered as:
 
 - A title with the report subject.
 - A short plain-text excerpt of the HTML body (tags stripped).
-- A **PatchMon** footer.
-- If a CSV attachment is configured, it is posted as a separate file via Discord's multipart upload.
+- A short **CSV preview** field. No file is attached.
+- The footer **PatchMon · scheduled report**.
 
 ### Message format
 
@@ -253,15 +248,16 @@ Each event becomes a Discord embed:
 
 - **Title**: the event title (e.g. `Host Down: web01.example.com`).
 - **Description**: the full event message.
-- **Colour**: derived from severity (`critical` red, `error` orange, `warning` yellow, `informational` blue, everything else grey).
-- **Fields**: structured fields per event type (e.g. for `container_stopped`: host name, container name, image, old status, new status).
+- **Colour**: red for `critical`, blue for everything else.
+- **Fields**: extra fields for host, patching, compliance and update events; the severity for other events.
 - **Footer**: `PatchMon`.
 
 #### Scheduled reports
 
 - **Title**: report subject line.
 - **Description**: excerpt of the HTML body, with tags (including `<script>` blocks) stripped.
-- **Footer**: `PatchMon`.
+- **Fields**: a cut-off **CSV preview**.
+- **Footer**: `PatchMon · scheduled report`.
 
 ---
 
@@ -275,15 +271,15 @@ The form rejected an empty URL. Paste the full Discord webhook URL you copied in
 
 Walk through this list in order:
 
-1. **Did any matching event fire?** Check **Alerts → Notification Logs**. If the log shows no rows for your destination, no events matched your routing rules. Adjust the rules.
-2. **Does the log show a failure?** Filter the log by destination. If the delivery attempt failed, hover over the row to see the error Discord returned. Common ones:
+1. **Did any matching event fire?** Check **Reporting → Delivery Log**. If the log shows no rows for your destination, no events matched your event rules. Adjust the rules. Scheduled reports are not listed there.
+2. **Does the log show a failure?** Filter the log by destination. The **Error** column shows why a delivery failed. Common ones:
    - `401` or `404`: the webhook has been deleted in Discord. Re-create it and update the URL.
    - `429 Too Many Requests`: you're hitting Discord's rate limit. Reduce the event volume, or split across multiple webhooks / channels.
 3. **Did PatchMon even try?** Check the PatchMon server logs:
 
    ```bash
    # Docker
-   docker compose logs patchmon-server | grep -i notification
+   docker compose logs server | grep -i -E "notification|webhook"
    ```
 
 4. **Is the URL actually Discord?** PatchMon only formats as an embed when the URL hostname is `discord.com`, `discordapp.com`, or `www.discord.com` **and** the path contains `/api/webhooks/`. A typo in the URL (e.g. `discord.co` or no `/api/` segment) falls back to the generic JSON POST format, which Discord will reject. Confirm the URL contains `/api/webhooks/`.
@@ -298,7 +294,7 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 
 #### I want to remove the webhook cleanly
 
-1. In PatchMon, **Settings → Alert Channels**, find the destination, click **Delete**.
+1. In PatchMon, **Reporting → Destinations**, find the destination and delete it. Its event rules and its entries in the **Delivery Log** go with it.
 2. In Discord, server settings → **Integrations** → **Webhooks**, find the webhook, click **Delete Webhook**. This is the reliable way to revoke. Deleting only in PatchMon leaves the URL live; if anyone else captured the URL they can still post to your channel.
 
 ---
@@ -328,12 +324,12 @@ The webhook URL encodes the target channel. In Discord, go to server settings �
 | Create / edit Discord OAuth app | [Discord Developer Portal](https://discord.com/developers/applications) |
 | Enable Discord login in PatchMon | **Settings → Discord Auth** |
 | Sign in via Discord | Login page → **Login with Discord** button |
-| Link existing account to Discord | **Profile → Connected Accounts → Discord → Link** |
+| Link existing account to Discord | **Profile → Connected accounts → Discord → Link** |
 | Create Discord webhook | Server → Settings → Integrations → Webhooks |
-| Add webhook to PatchMon | **Settings → Alert Channels → Add Destination → Webhook** |
-| Route events to Discord | **Settings → Alert Channels → Routing Rules** |
-| Schedule summary reports to Discord | **Settings → Alert Channels → Scheduled Reports** |
-| Check delivery history | **Alerts → Notification Logs** |
+| Add webhook to PatchMon | **Reporting → Destinations → Add destination → Webhook** |
+| Route events to Discord | **Reporting → Event Rules** |
+| Schedule summary reports to Discord | **Reporting → Scheduled Reports** |
+| Check delivery history | **Reporting → Delivery Log** |
 
 ---
 
@@ -353,7 +349,7 @@ PatchMon exposes a dedicated read-only endpoint designed to be consumed by a [Ge
 - **Auth:** HTTP Basic, using a PatchMon-issued API key dedicated to the GetHomepage integration
 - **Widget type:** [`customapi`](https://gethomepage.dev/widgets/services/customapi/) in GetHomepage
 - **Fields available:** 8 core metrics + a top-3 OS breakdown + a full `os_distribution` array
-- **Rate limit:** shares the standard API rate limit; GetHomepage polls every 60 seconds, well within the limit
+
 
 #### Default widget
 
@@ -487,12 +483,12 @@ Each `mappings` entry has two parts:
 | `total_hosts` | Number | Total hosts in PatchMon, matching the Total Hosts card on the dashboard | Yes |
 | `hosts_needing_updates` | Number | Hosts with at least one outdated package | Yes |
 | `security_updates` | Number | Total security updates available across all hosts | Yes |
-| `up_to_date_hosts` | Number | Hosts with zero outdated packages | No |
+| `up_to_date_hosts` | Number | Hosts that have reported packages and have none outdated | No |
 | `total_outdated_packages` | Number | Sum of all outdated packages across hosts | No |
 | `hosts_with_security_updates` | Number | Hosts requiring at least one security patch | No |
 | `total_repos` | Number | Active repositories being monitored | No |
 | `recent_updates_24h` | Number | Successful updates in the last 24 hours | No |
-| `top_os_1_name` | String | Name of the most common OS (e.g. "Ubuntu") | No (use label instead, see below) |
+| `top_os_1_name` | String | Name and version of the most common OS (e.g. "Ubuntu 22.04"). Each version counts separately | No (use label instead, see below) |
 | `top_os_1_count` | Number | Count of the most common OS | No |
 | `top_os_2_name` | String | Name of the 2nd most common OS | No |
 | `top_os_2_count` | Number | Count of the 2nd most common OS | No |
@@ -675,11 +671,11 @@ Sample output:
 
 ```json
 {
-  "top_os_1_name": "Ubuntu",
+  "top_os_1_name": "Ubuntu 22.04",
   "top_os_1_count": 35,
-  "top_os_2_name": "Debian",
+  "top_os_2_name": "Debian 12",
   "top_os_2_count": 18,
-  "top_os_3_name": "Rocky Linux",
+  "top_os_3_name": "Rocky Linux 9",
   "top_os_3_count": 12
 }
 ```
@@ -691,11 +687,11 @@ mappings:
   - field: total_hosts
     label: Total Hosts
   - field: top_os_1_count
-    label: Ubuntu          # from top_os_1_name
+    label: Ubuntu 22.04    # from top_os_1_name
   - field: top_os_2_count
-    label: Debian          # from top_os_2_name
+    label: Debian 12       # from top_os_2_name
   - field: top_os_3_count
-    label: Rocky Linux     # from top_os_3_name
+    label: Rocky Linux 9   # from top_os_3_name
 ```
 
 #### Step 3: Restart GetHomepage
@@ -753,15 +749,15 @@ icon: /icons/patchmon.png
   "hosts_with_security_updates": 8,
   "recent_updates_24h": 34,
   "os_distribution": [
-    { "name": "Ubuntu",     "count": 20, "os_type": "linux", "os_version": "22.04" },
-    { "name": "Debian",     "count": 12, "os_type": "linux", "os_version": "12" },
-    { "name": "Rocky Linux", "count": 10, "os_type": "linux", "os_version": "9" }
+    { "name": "Ubuntu 22.04",  "count": 20, "os_type": "Ubuntu", "os_version": "22.04" },
+    { "name": "Debian 12",     "count": 12, "os_type": "Debian", "os_version": "12" },
+    { "name": "Rocky Linux 9", "count": 10, "os_type": "Rocky Linux", "os_version": "9" }
   ],
-  "top_os_1_name": "Ubuntu",
+  "top_os_1_name": "Ubuntu 22.04",
   "top_os_1_count": 20,
-  "top_os_2_name": "Debian",
+  "top_os_2_name": "Debian 12",
   "top_os_2_count": 12,
-  "top_os_3_name": "Rocky Linux",
+  "top_os_3_name": "Rocky Linux 9",
   "top_os_3_count": 10,
   "last_updated": "2026-04-24T12:34:56Z"
 }
@@ -905,7 +901,7 @@ Every numeric field in the response (including `top_os_*_count`) can be used in 
 
 ### Rate limiting
 
-The `/api/v1/gethomepage/*` endpoints are subject to PatchMon's general API rate limit of 100 requests per 15 minutes per IP by default. GetHomepage's default poll interval of 60 seconds sits well within this limit (15 requests per 15 minutes). If you lower GetHomepage's poll interval aggressively, you may start hitting `429 Too Many Requests`; stay above 10 seconds.
+Keep GetHomepage's default poll interval of 60 seconds. The figures come from the agents' reports, so polling faster shows nothing new.
 
 ---
 
@@ -994,13 +990,13 @@ pip install -r requirements.txt
 The plugin authenticates as an **integration API** credential (one of the scoped Basic-Auth tokens managed by PatchMon's integration API). It is **not** a normal user password.
 
 1. Sign in to PatchMon as a user with `can_manage_settings`, `can_view_hosts` and `can_view_packages`. You can give a credential only what your own role may do.
-2. Go to **Settings → Integrations** and select the **API** tab.
-3. Click **Create API Key** and fill in:
-   - **Name**: e.g. `Ansible inventory`
-   - **Scopes**: `host: get`, which covers the host list, host details and stats. See [Integration API Documentation](#integration-api-documentation) for the full scope list.
-   - **Allowed IP addresses** (optional): restrict the credential to the public IP of your Ansible controller.
-   - **Expiration** (optional): set a date if the credential is temporary.
-4. Click **Create**.
+2. Go to **Settings → API integrations** and open the **Scoped credentials** tab.
+3. Click **New Credential** and fill in:
+   - **Token Name**: for example `Ansible inventory`
+   - **Scopes**: tick **GET** under **Host Permissions**. See [Integration API Documentation](#integration-api-documentation) for the full list of scopes.
+   - **Allowed IP Addresses** (optional): the address PatchMon sees for your Ansible controller.
+   - **Expiration Date** (optional): set a date if the credential is temporary.
+4. Click **Create Token**.
 5. **Copy the secret immediately.** It is displayed only once. Save both the **Token Key** (the username) and **Token Secret** (the password).
 
 > The plugin's `api_key` config value is PatchMon's **Token Key**. The plugin's `api_secret` is PatchMon's **Token Secret**. The labels differ; the meaning is the same.
@@ -1014,7 +1010,7 @@ Create an inventory file, e.g. `patchmon_inventory.yml`:
 ```yaml
 ---
 plugin: patchmon.dynamic_inventory
-api_url: https://patchmon.example.com/api/v1/api/hosts/
+api_url: https://patchmon.example.com/api/v1/api/hosts
 api_key: your_token_key
 api_secret: your_token_secret
 verify_ssl: true
@@ -1025,7 +1021,7 @@ verify_ssl: true
 | Option | Required | Default | Description |
 |--------|----------|---------|-------------|
 | `plugin` | yes | (required) | Must be `patchmon.dynamic_inventory` |
-| `api_url` | yes | (required) | URL of the PatchMon scoped hosts endpoint. For PatchMon 2.x this is `https://<your-patchmon-host>/api/v1/api/hosts/` |
+| `api_url` | yes | (required) | URL of the PatchMon scoped hosts endpoint. For PatchMon 2.x this is `https://<your-patchmon-host>/api/v1/api/hosts`, without a slash at the end |
 | `api_key` | yes | (required) | The **Token Key** from the PatchMon API credential |
 | `api_secret` | yes | (required) | The **Token Secret** from the PatchMon API credential |
 | `verify_ssl` | no | `true` | Whether to verify the PatchMon server's TLS certificate. Only disable on internal dev setups with self-signed certs |
@@ -1037,7 +1033,7 @@ Hard-coding the secret into `patchmon_inventory.yml` is not recommended. Use Ans
 ```yaml
 ---
 plugin: patchmon.dynamic_inventory
-api_url: https://patchmon.example.com/api/v1/api/hosts/
+api_url: https://patchmon.example.com/api/v1/api/hosts
 api_key: "{{ lookup('env', 'PATCHMON_API_KEY') }}"
 api_secret: "{{ lookup('env', 'PATCHMON_API_SECRET') }}"
 verify_ssl: true
@@ -1178,7 +1174,7 @@ ansible-playbook -i patchmon_inventory.yml playbook.yml --limit production
 The scoped API `/api/v1/api/hosts` also accepts a `?hostgroup=` query parameter. If you want a plugin invocation that only returns, say, the `production` group, set:
 
 ```yaml
-api_url: https://patchmon.example.com/api/v1/api/hosts/?hostgroup=production
+api_url: https://patchmon.example.com/api/v1/api/hosts?hostgroup=production
 ```
 
 This reduces the payload size and is handy when you have thousands of hosts and only want Ansible to see a subset.
@@ -1221,7 +1217,7 @@ Look for 401 Unauthorized (wrong credentials) or 403 Forbidden (missing scope / 
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| `401 Unauthorized` | Token key or secret wrong | Regenerate the credential in **Settings → Integrations** |
+| `401 Unauthorized` | Token key or secret wrong | Create a new credential in **Settings → API integrations → Scoped credentials** |
 | `403 Forbidden` with "IP address not allowed" | Allowlist on the credential blocks the controller | Edit the credential and add the controller's public IP, or remove the allowlist |
 | `403 Forbidden` with "This API key does not have permission to get host" | Credential lacks `host: get` | Edit the credential and tick `get` under the host scope |
 | SSL cert error | Self-signed cert, or `verify_ssl: true` against an internal PKI | Install the CA chain on the controller, or temporarily set `verify_ssl: false` |
@@ -1247,41 +1243,40 @@ Pull requests are welcome on [PatchMon-ansible](https://github.com/PatchMon/Patc
 
 ---
 
-## Chapter 4: Proxmox LXC Auto-Enrollment Guide {#proxmox-lxc-auto-enrollment-guide}
+## Chapter 4: Proxmox LXC Auto-Enrolment Guide {#proxmox-lxc-auto-enrollment-guide}
 
 ### Overview
 
-PatchMon's Proxmox Auto-Enrollment feature enables you to automatically discover and enroll LXC containers from your Proxmox hosts into PatchMon for centralized patch management. This eliminates manual host registration and ensures comprehensive coverage of your Proxmox infrastructure.
+PatchMon's Proxmox Auto-Enrolment feature enables you to find the LXC containers on your Proxmox hosts and enrol them into PatchMon with one script, so you do not add each container by hand.
 
 #### What It Does
 
 - **Automatically discovers** running LXC containers on Proxmox hosts
-- **Enrolls** containers into PatchMon without manual intervention  
+- **Enrols** containers into PatchMon without manual intervention  
 - **Installs agents** inside each container automatically
 - **Assigns to host groups** based on token configuration
-- **Tracks enrollment** with full audit logging
+- **Logs each enrolment** in the server log
 
 #### Key Benefits
 
-- **Zero-Touch Enrollment** - Run once, enroll all containers
-- **Secure by Design** - Token-based authentication with hashed secrets
-- **Rate Limited** - Prevents abuse with per-day host limits
-- **IP Restricted** - Optional IP whitelisting for enhanced security
-- **Fully Auditable** - Tracks who enrolled what and when
+- **One run for all containers** - Every running container is enrolled
+- **Token-based** - The server stores only a hash of the token's secret
+- **Daily host limit** - Each token enrols at most the number of hosts per day you set
+- **IP restriction** - A token can be limited to the addresses you list
 - **Safe to Rerun** - Already-enrolled containers are automatically skipped
 
 ### Table of Contents
 
 - [How It Works](#how-it-works)
-- [Prerequisites](#prerequisites)
+- [Prerequisites](#proxmox-prerequisites)
 - [Quick Start](#quick-start)
 - [Step-by-Step Setup](#step-by-step-setup)
 - [Usage Examples](#usage-examples)
-- [Configuration Options](#configuration-options)
-- [Security Best Practices](#security-best-practices)
-- [Troubleshooting](#troubleshooting)
+- [Configuration Options](#proxmox-configuration-options)
+- [Security Best Practices](#proxmox-security-best-practices)
+- [Troubleshooting](#proxmox-troubleshooting)
 - [Advanced Usage](#advanced-usage)
-- [API Reference](#api-reference)
+- [API Reference](#proxmox-api-reference)
 
 ### How It Works
 
@@ -1316,14 +1311,14 @@ PatchMon's Proxmox Auto-Enrollment feature enables you to automatically discover
 └─────────────────────┘
 ```
 
-#### Enrollment Process (Step by Step)
+#### Enrolment Process (Step by Step)
 
-1. **Admin creates auto-enrollment token** in PatchMon UI
+1. **Admin creates auto-enrolment token** in PatchMon UI
    - Configures rate limits, IP restrictions, host group assignment
    - Receives `token_key` and `token_secret` (shown only once!)
 
-2. **Admin runs enrollment script** on Proxmox host
-   - Script authenticated with auto-enrollment token
+2. **Admin runs enrolment script** on Proxmox host
+   - Script authenticated with auto-enrolment token
    - Discovers all running LXC containers using `pct list`
 
 3. **For each container**, the script:
@@ -1364,7 +1359,7 @@ When the script enrols with a `host_id`, PatchMon answers in one of these ways:
 
 The token's daily host limit applies only when a host is created. Repairs and re-issues do not count towards it.
 
-**Saved copies of the script.** Containers enrolled by an older copy of the script, and copies saved to disk for cron, keep the old behaviour until you download the script again. Re-download any saved copy (see [Scheduled Enrollment (Cron)](#scheduled-enrollment-cron)) to get this behaviour. An updated script still works against an older PatchMon server: credential reuse works, and the server ignores `host_id`.
+**Saved copies of the script.** Containers enrolled by an older copy of the script, and copies saved to disk for cron, keep the old behaviour until you download the script again. Re-download any saved copy (see [Scheduled Enrolment (Cron)](#scheduled-enrolment-cron)) to get this behaviour. An updated script still works against an older PatchMon server: credential reuse works, and the server ignores `host_id`.
 
 **Splitting a cloned container.** If a container was cloned from one that already had the agent, both carry the same credentials and report as one host. Set `FORCE_NEW_HOST` to the clone's VMID (or a comma-separated list of VMIDs) to enrol it as a new host, even though its agent still works:
 
@@ -1376,9 +1371,9 @@ For each listed container the script first moves the container's `config.yml`, `
 
 #### Two-Tier Security Model
 
-**1. Auto-Enrollment Token** (Script → PatchMon)
+**1. Auto-Enrolment Token** (Script → PatchMon)
 - **Purpose**: Create new host entries
-- **Scope**: Limited to enrollment operations only
+- **Scope**: Limited to enrolment operations only
 - **Storage**: Secret is hashed in database
 - **Lifespan**: Reusable until revoked/expired
 - **Security**: Rate limits + IP restrictions
@@ -1391,16 +1386,16 @@ For each listed container the script first moves the container's `config.yml`, `
 - **Security**: Host-specific, can be regenerated
 
 **Why This Matters:**
-- Compromised enrollment token ≠ compromised hosts
-- Compromised host credential ≠ compromised enrollment
-- Revoked enrollment token = no new enrollments (existing hosts unaffected)
+- Compromised enrolment token ≠ compromised hosts
+- Compromised host credential ≠ compromised enrolment
+- Revoked enrolment token = no new enrolments (existing hosts unaffected)
 - Lost credentials = create new token, don't affect existing infrastructure
 
-### Prerequisites
+### Prerequisites {#proxmox-prerequisites}
 
 #### PatchMon Server Requirements
 
-- PatchMon version with auto-enrollment support
+- PatchMon version with auto-enrolment support
 - Admin user with "Manage Settings" permission
 - Network accessible from Proxmox hosts
 
@@ -1415,7 +1410,7 @@ For each listed container the script first moves the container's `config.yml`, `
 #### Container Requirements
 
 - Running state (stopped containers are skipped)
-- Debian-based or RPM-based Linux distribution
+- Debian-based or RPM-based Linux distribution, or Alpine
 - Network connectivity to PatchMon server
 - Package manager (apt/yum/dnf) functional
 
@@ -1423,7 +1418,7 @@ For each listed container the script first moves the container's `config.yml`, `
 
 | Source | Destination | Port | Protocol | Purpose |
 |--------|-------------|------|----------|---------|
-| Proxmox Host | PatchMon Server | 443 (HTTPS) | TCP | Enrollment API calls |
+| Proxmox Host | PatchMon Server | 443 (HTTPS) | TCP | Enrolment API calls |
 | LXC Containers | PatchMon Server | 443 (HTTPS) | TCP | Agent installation & reporting |
 
 **Firewall Notes:**
@@ -1435,7 +1430,7 @@ For each listed container the script first moves the container's `config.yml`, `
 
 #### 1. Create Token (In PatchMon UI)
 
-1. Go to **Settings → Integrations → Auto-Enrollment & API** tab
+1. Go to **Settings → API integrations → Proxmox**
 2. Click **"New Token"**
 3. Configure:
    - **Name**: "Production Proxmox"
@@ -1444,7 +1439,7 @@ For each listed container the script first moves the container's `config.yml`, `
    - **IP Restriction**: Your Proxmox host IP
 4. **Save credentials immediately** (shown only once!)
 
-#### 2. One-Line Enrollment (On Proxmox Host)
+#### 2. One-Line Enrolment (On Proxmox Host)
 
 ```bash
 curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lxc&token_key=YOUR_KEY&token_secret=YOUR_SECRET" | bash
@@ -1461,7 +1456,7 @@ That's it! All running LXC containers will be enrolled and the PatchMon agent in
 
 ### Step-by-Step Setup
 
-#### Step 1: Create Auto-Enrollment Token
+#### Step 1: Create Auto-Enrolment Token
 
 ##### Via PatchMon Web UI
 
@@ -1469,7 +1464,7 @@ That's it! All running LXC containers will be enrolled and the PatchMon agent in
 
 2. **Navigate to Settings**
    ```
-   Dashboard → Settings → Integrations → Auto-Enrollment & API tab
+   Settings → API integrations → Proxmox
    ```
 
 3. **Click "New Token"** button
@@ -1482,7 +1477,7 @@ That's it! All running LXC containers will be enrolled and the PatchMon agent in
    | **Max Hosts Per Day** | `100` | Yes | Rate limit (1-1000) |
    | **Default Host Group** | `Proxmox LXC` | No | Auto-assign enrolled hosts |
    | **Allowed IP Addresses** | `192.168.1.10` | No | Comma-separated IPs |
-   | **Expiration Date** | `2027-01-01` | No | Auto-disable after date |
+   | **Expiration Date** | `2028-01-01` | No | Auto-disable after date |
 
 5. **Click "Create Token"**
 
@@ -1514,7 +1509,7 @@ which pct jq curl
 # Should show paths for all three commands
 ```
 
-##### Download Enrollment Script
+##### Download Enrolment Script
 
 **Method A: Direct Download from PatchMon (Recommended)**
 
@@ -1531,7 +1526,7 @@ chmod +x /root/proxmox_auto_enroll.sh
 ```bash
 # Download script template
 cd /root
-wget https://raw.githubusercontent.com/PatchMon/PatchMon/main/agents/proxmox_auto_enroll.sh
+wget https://raw.githubusercontent.com/PatchMon/PatchMon/main/server-source-code/internal/agents/proxmox_auto_enroll.sh
 chmod +x proxmox_auto_enroll.sh
 
 # Edit configuration
@@ -1556,14 +1551,14 @@ Expected output:
 ```
 [INFO] Found 5 LXC container(s)
 [INFO] Processing LXC 100: webserver (status: running)
-[INFO]   [DRY RUN] Would enroll: proxmox-webserver
+[INFO]   [DRY RUN] Would enroll: webserver
 [INFO] Processing LXC 101: database (status: running)
-[INFO]   [DRY RUN] Would enroll: proxmox-database
+[INFO]   [DRY RUN] Would enroll: database
 ...
-[INFO] Successfully Enrolled:  5 (dry run)
+[INFO] Successfully Enrolled:  5
 ```
 
-#### Step 4: Run Actual Enrollment
+#### Step 4: Run Actual Enrolment
 
 ```bash
 # Enroll all containers
@@ -1571,16 +1566,16 @@ Expected output:
 ```
 
 Monitor the output:
-- Green `[SUCCESS]` = Container enrolled and agent installed
-- Yellow `[WARN]` = Container skipped (already enrolled or stopped)
-- Red `[ERROR]` = Failure (check troubleshooting section)
+- Green `[INFO]` with a tick: enrolled, repaired, or already working
+- Yellow `[WARN]`: skipped, or needs attention
+- Red `[ERROR]`: failed (check the troubleshooting section)
 
 The script carries on past a failed container. It finishes with a summary showing `Successfully Enrolled`, `Skipped` and `Failed` counts, and exits non-zero if any container failed. If a container fails because of an interrupted dpkg, the script offers to fix it and retry; the prompt works when the script is piped through `bash` and defaults to no when no terminal is available.
 
 #### Step 5: Verify in PatchMon
 
 1. **Go to Hosts page** in PatchMon UI
-2. **Look for newly enrolled containers** (names prefixed with "proxmox-")
+2. **Look for newly enrolled containers**
 3. **Initial status is "pending"** (normal!)
 4. **Agent connects automatically** after installation (usually within seconds)
 5. **Status changes to "active"** with package data populated
@@ -1589,7 +1584,7 @@ The script carries on past a failed container. It finishes with a summary showin
 
 ### Usage Examples
 
-#### Basic Enrollment
+#### Basic Enrolment
 
 ```bash
 # Enroll all running LXC containers
@@ -1621,26 +1616,19 @@ HOST_PREFIX="prod-" ./proxmox_auto_enroll.sh
 
 If containers have broken packages (CloudPanel, WHM, cPanel, etc.) that block `apt-get`:
 
-```bash
-# Bypass broken packages during agent installation
-FORCE_INSTALL=true ./proxmox_auto_enroll.sh
-```
-
-Or use the force parameter when downloading:
+Add `&force=true` when you download the script:
 
 ```bash
 curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lxc&token_key=KEY&token_secret=SECRET&force=true" | bash
 ```
 
 **What force mode does:**
-- Skips `apt-get update` if broken packages detected
-- Only installs missing critical tools (jq, curl, bc)
-- Uses `--fix-broken --yes` flags safely
-- Validates installations before proceeding
 
-#### Scheduled Enrollment (Cron)
+Force mode installs curl, if it is missing, without trying to repair broken packages, and keeps existing configuration files. It does not repair dpkg.
 
-Automatically enroll new containers on a schedule. Since cron runs with a minimal environment (limited `PATH`, no user variables), you need to ensure the crontab has the correct environment set up for the script to find required commands like `pct`, `curl`, and `jq`.
+#### Scheduled Enrolment (Cron)
+
+Automatically enrol new containers on a schedule. Since cron runs with a minimal environment (limited `PATH`, no user variables), you need to ensure the crontab has the correct environment set up for the script to find required commands like `pct`, `curl`, and `jq`.
 
 ##### Setting Up the Crontab
 
@@ -1754,26 +1742,22 @@ Already-enrolled containers are automatically skipped on each run. Containers wh
 
 #### Multi-Environment Setup
 
-```bash
-# Production environment (uses prod token)
-export PATCHMON_URL="https://patchmon.example.com"
-export AUTO_ENROLLMENT_KEY="patchmon_ae_prod_..."
-export AUTO_ENROLLMENT_SECRET="prod_secret..."
-export HOST_PREFIX="prod-"
-./proxmox_auto_enroll.sh
+A script downloaded from PatchMon contains its own server URL, token, curl flags and force setting. These win over environment variables. Download one script per environment:
 
-# Development environment (uses dev token with different host group)
-export AUTO_ENROLLMENT_KEY="patchmon_ae_dev_..."
-export AUTO_ENROLLMENT_SECRET="dev_secret..."
-export HOST_PREFIX="dev-"
-./proxmox_auto_enroll.sh
+```bash
+curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lxc&token_key=PROD_KEY&token_secret=PROD_SECRET" -o /root/enroll-prod.sh
+curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lxc&token_key=DEV_KEY&token_secret=DEV_SECRET" -o /root/enroll-dev.sh
+chmod 700 /root/enroll-prod.sh /root/enroll-dev.sh
+
+HOST_PREFIX="prod-" /root/enroll-prod.sh
+HOST_PREFIX="dev-" /root/enroll-dev.sh
 ```
 
-### Configuration Options
+### Configuration Options {#proxmox-configuration-options}
 
 #### Environment Variables
 
-All configuration can be set via environment variables:
+`DRY_RUN`, `HOST_PREFIX`, `FORCE_NEW_HOST`, `PATCHMON_RUN_AS_ROOT` and `DEBUG` always work as environment variables. `PATCHMON_URL`, `AUTO_ENROLLMENT_KEY`, `AUTO_ENROLLMENT_SECRET`, `CURL_FLAGS` and `FORCE_INSTALL` work only with the unmodified script from GitHub. In a script downloaded from PatchMon, edit the `export` lines at the top, or download it again. For force mode, add `&force=true` to the download address.
 
 | Variable | Default | Description | Example |
 |----------|---------|-------------|---------|
@@ -1785,6 +1769,7 @@ All configuration can be set via environment variables:
 | `HOST_PREFIX` | `""` | Prefix for host names | `proxmox-`, `prod-`, etc. |
 | `FORCE_INSTALL` | `false` | Bypass broken packages | `true`/`false` |
 | `FORCE_NEW_HOST` | `false` | Enrol containers as new hosts even if their agent works, after moving their old configuration and credentials into `/etc/patchmon/pre-force-new-<timestamp>/` (for splitting clones) | `true` (every container), or VMIDs such as `105` or `105,106` |
+| `PATCHMON_RUN_AS_ROOT` | `0` | Set to `1` to keep the agent running as root in the containers | `1` |
 | `DEBUG` | `false` | Enable debug logging | `true`/`false` |
 
 #### Script Configuration Section
@@ -1805,7 +1790,7 @@ FORCE_NEW_HOST="${FORCE_NEW_HOST:-false}"
 
 #### Token Configuration (PatchMon UI)
 
-Configure tokens in **Settings → Integrations → Auto-Enrollment & API**:
+Configure tokens in **Settings → API integrations → Proxmox**:
 
 **General Settings:**
 - **Token Name**: Descriptive identifier
@@ -1814,16 +1799,16 @@ Configure tokens in **Settings → Integrations → Auto-Enrollment & API**:
 
 **Security Settings:**
 - **Max Hosts Per Day**: Rate limit (resets daily at midnight UTC)
-- **Allowed IP Addresses**: Comma-separated IP whitelist
+- **Allowed IP Addresses**: Comma-separated list of allowed addresses
 - **Default Host Group**: Auto-assign enrolled hosts
 
 **Usage Statistics:**
 - **Hosts Created Today**: Current daily count
-- **Last Used**: Timestamp of most recent enrollment
+- **Last Used**: Timestamp of most recent enrolment
 - **Created By**: Admin user who created token
 - **Created At**: Token creation timestamp
 
-### Security Best Practices
+### Security Best Practices {#proxmox-security-best-practices}
 
 #### Token Management
 
@@ -1860,7 +1845,7 @@ Configure tokens in **Settings → Integrations → Auto-Enrollment & API**:
    - Self-signed OK for internal/testing environments
 
 2. **Network Segmentation**
-   - Run enrollment over private network if possible
+   - Run enrolment over private network if possible
    - Use proper firewall rules
    - Restrict PatchMon server access to known IPs
 
@@ -1872,31 +1857,29 @@ Configure tokens in **Settings → Integrations → Auto-Enrollment & API**:
    - Use role-based access control (RBAC)
 
 2. **Audit Logging**
-   - Monitor token creation/deletion in PatchMon logs
-   - Track enrollment activity per token
-   - Review host notes for enrollment source
+   - Search the server log for `Auto-enrolled host` to see which token enrolled which host
 
 3. **Container Security**
    - Ensure containers have minimal privileges
-   - Don't run enrollment as unprivileged user
-   - Use unprivileged containers where possible (enrollment still works)
+   - Don't run enrolment as unprivileged user
+   - Use unprivileged containers where possible (enrolment still works)
 
 #### Incident Response
 
 **If a token is compromised:**
 
 1. **Immediately disable** the token in PatchMon UI
-   - Settings → Integrations → Auto-Enrollment & API → Toggle "Disable"
+   - Settings → API integrations → Proxmox → Toggle "Disable"
 
 2. **Review recently enrolled hosts**
-   - Check host notes for token name and enrollment date
-   - Verify all recent enrollments are legitimate
+   - Search the server log for `Auto-enrolled host`. Each line has the host's name and ID and the token's name: `docker compose logs server | grep "Auto-enrolled host"`. Logs from before the container was last recreated are gone unless you keep them elsewhere
+   - Verify all recent enrolments are legitimate
    - Delete any suspicious hosts
 
 3. **Create new token**
    - Generate new credentials
    - Update Proxmox script with new credentials
-   - Test enrollment with dry run
+   - Test enrolment with dry run
 
 4. **Investigate root cause**
    - How were credentials exposed?
@@ -1907,7 +1890,7 @@ Configure tokens in **Settings → Integrations → Auto-Enrollment & API**:
    - After verifying new token works
    - Document incident in change log
 
-### Troubleshooting
+### Troubleshooting {#proxmox-troubleshooting}
 
 #### Common Errors and Solutions
 
@@ -1928,7 +1911,7 @@ cd /root
 ./proxmox_auto_enroll.sh
 ```
 
-##### Error: "Auto-enrollment credentials required"
+##### Error: "Auto-enrolment credentials required"
 
 **Symptom:**
 ```
@@ -2085,9 +2068,8 @@ curl https://patchmon.example.com/api/v1/hosts/install \
 - Manually install on other distributions
 
 **D. Broken packages (use force mode):**
-```bash
-FORCE_INSTALL=true ./proxmox_auto_enroll.sh
-```
+
+Download the script again with `&force=true`, see [Force Install Mode](#force-install-mode-broken-packages).
 
 ##### Error: SSL Certificate Problems
 
@@ -2099,11 +2081,7 @@ curl: (60) SSL certificate problem: self signed certificate
 **Cause:** Self-signed certificate on PatchMon server
 
 **Solution:**
-```bash
-# Use -k flag to skip certificate verification
-export CURL_FLAGS="-sk"
-./proxmox_auto_enroll.sh
-```
+Turn on **Ignore SSL Self-Signed Certificates** in **Settings → Server URL** and download the script again, or change the `CURL_FLAGS` line at the top of the script to `-sk`.
 
 **Better solution:** Install valid SSL certificate on PatchMon server using Let's Encrypt or corporate CA
 
@@ -2118,10 +2096,10 @@ export CURL_FLAGS="-sk"
 
 **This is normal!** The script safely skips already-enrolled hosts. No action needed.
 
-If you need to re-enroll:
+If you need to re-enrol:
 1. Delete host from PatchMon UI (Hosts page)
 2. Remove agent config inside the container: `pct exec <vmid> -- rm -rf /etc/patchmon/`
-3. Rerun enrollment script
+3. Rerun enrolment script
 
 ##### Warning: Container Already Reporting
 
@@ -2149,7 +2127,7 @@ If you need to re-enroll:
 
 #### Agent Not Reporting
 
-If containers show "pending" status after enrollment:
+If containers show "pending" status after enrolment:
 
 **1. Check agent service is running:**
 ```bash
@@ -2164,6 +2142,8 @@ rc-service patchmon-agent status
 # For containers without init systems (crontab fallback)
 ps aux | grep patchmon-agent
 ```
+
+If the status shows `status=226/NAMESPACE`, the container does not let the service set up its sandbox, and the agent cannot repair that itself. Run the enrolment script again on the Proxmox host. It finds that the service is not running and reinstalls the agent with the credentials it already has. See the troubleshooting list under [Agent Privilege Separation (Linux)](https://patchmon.net/docs/patchmon-operator-guide#agent-privilege-separation) in the operator guide.
 
 **2. Check agent files exist:**
 ```bash
@@ -2227,7 +2207,7 @@ If issues persist:
 
 1. **Check PatchMon server logs:**
    ```bash
-   tail -f /path/to/patchmon/backend/logs/error.log
+   docker compose logs --tail 200 server
    ```
 
 2. **Create GitHub issue** with:
@@ -2241,29 +2221,26 @@ If issues persist:
 
 ### Advanced Usage
 
-#### Selective Enrollment
+#### Selective Enrolment
 
-Enroll only specific containers:
+Enrol only specific containers:
 
 ```bash
-# Only enroll containers 100-199
-nano proxmox_auto_enroll.sh
-
-# Add after line "while IFS= read -r line; do"
-vmid=$(echo "$line" | awk '{print $1}')
-if [[ $vmid -lt 100 ]] || [[ $vmid -gt 199 ]]; then
+# Only containers 100 to 199: add after the line "while read -r vmid status; do"
+if [[ $vmid -lt 100 || $vmid -gt 199 ]]; then
     continue
 fi
 ```
 
-Or use container name filtering:
+To filter by name, add this after the line `[[ -n "$name" ]] || name="ct$vmid"`:
 
 ```bash
-# Only enroll containers with "prod" in name
 if [[ ! "$name" =~ prod ]]; then
     continue
 fi
 ```
+
+Run with `DRY_RUN=true` first and check the list.
 
 #### Custom Host Naming
 
@@ -2303,7 +2280,7 @@ HOST_PREFIX="node2-" ./proxmox_auto_enroll.sh
 - Node 1 → "Proxmox Node 1" group
 - Node 2 → "Proxmox Node 2" group
 
-**Option 3: Centralized automation**
+**Option 3: Centralised automation**
 
 ```bash
 #!/bin/bash
@@ -2376,24 +2353,7 @@ resource "null_resource" "patchmon_enrollment" {
 }
 ```
 
-#### Webhook-Triggered Enrollment
-
-Trigger enrollment from PatchMon webhook (requires custom setup):
-
-```bash
-#!/bin/bash
-# webhook_listener.sh
-
-# Simple webhook listener
-while true; do
-  # Listen for webhook on port 9000
-  nc -l -p 9000 -c 'echo -e "HTTP/1.1 200 OK\n\n"; /root/proxmox_auto_enroll.sh'
-done
-```
-
-Then configure PatchMon (or monitoring system) to call webhook when conditions are met.
-
-### API Reference
+### API Reference {#proxmox-api-reference}
 
 #### Admin Endpoints (Authentication Required)
 
@@ -2413,7 +2373,7 @@ Authorization: Bearer <jwt_token>
   "max_hosts_per_day": 100,
   "default_host_group_id": "uuid",
   "allowed_ip_ranges": ["192.168.1.10", "10.0.0.5"],
-  "expires_at": "2026-12-31T23:59:59Z",
+  "expires_at": "2027-12-31T23:59:59Z",
   "metadata": {
     "integration_type": "proxmox-lxc",
     "environment": "production"
@@ -2442,7 +2402,7 @@ Authorization: Bearer <jwt_token>
       "first_name": "John",
       "last_name": "Doe"
     },
-    "expires_at": "2026-12-31T23:59:59Z"
+    "expires_at": "2027-12-31T23:59:59Z"
   },
   "warning": "Save the token_secret now - it cannot be retrieved later!"
 }
@@ -2464,7 +2424,7 @@ Authorization: Bearer <jwt_token>
     "max_hosts_per_day": 100,
     "hosts_created_today": 15,
     "last_used_at": "2025-10-11T14:30:00Z",
-    "expires_at": "2026-12-31T23:59:59Z",
+    "expires_at": "2027-12-31T23:59:59Z",
     "created_at": "2025-10-01T10:00:00Z",
     "default_host_group_id": "uuid",
     "metadata": {"integration_type": "proxmox-lxc"},
@@ -2499,7 +2459,7 @@ Authorization: Bearer <jwt_token>
   "is_active": false,
   "max_hosts_per_day": 200,
   "allowed_ip_ranges": ["192.168.1.0/24"],
-  "expires_at": "2027-01-01T00:00:00Z"
+  "expires_at": "2028-01-01T00:00:00Z"
 }
 ```
 
@@ -2526,7 +2486,7 @@ Authorization: Bearer <jwt_token>
 }
 ```
 
-#### Enrollment Endpoints (Token Authentication)
+#### Enrolment Endpoints (Token Authentication)
 
 Authentication via headers:
 ```
@@ -2534,14 +2494,14 @@ X-Auto-Enrollment-Key: patchmon_ae_abc123...
 X-Auto-Enrollment-Secret: def456...
 ```
 
-##### Download Enrollment Script
+##### Download Enrolment Script
 
 **Endpoint:** `GET /api/v1/auto-enrollment/script`
 
 **Query Parameters:**
 - `type` (required): Script type (`proxmox-lxc` or `direct-host`)
-- `token_key` (required): Auto-enrollment token key
-- `token_secret` (required): Auto-enrollment token secret
+- `token_key` (required): Auto-enrolment token key
+- `token_secret` (required): Auto-enrolment token secret
 - `force` (optional): `true` to enable force install mode
 
 **Example:**
@@ -2551,7 +2511,7 @@ curl "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lx
 
 **Response:** `200 OK` (bash script with credentials injected)
 
-##### Enroll Single Host
+##### Enrol Single Host
 
 **Endpoint:** `POST /api/v1/auto-enrollment/enroll`
 
@@ -2626,79 +2586,76 @@ See [Running the Script Again](#running-the-script-again) for how the script han
 #### General Questions
 
 **Q: Can I use the same token for multiple Proxmox hosts?**  
-A: Yes, as long as the combined enrollment count stays within `max_hosts_per_day` limit. Rate limits are per-token, not per-host.
+A: Yes, as long as the combined enrolment count stays within `max_hosts_per_day` limit. Rate limits are per-token, not per-host.
 
 **Q: What happens if I run the script multiple times?**  
 A: Already-enrolled containers are automatically skipped. The script checks for existing agent configuration inside each container and skips those where the agent is already installed and responsive. Containers with a broken agent are repaired with their existing credentials, or given new credentials for the same host if it never reported. See [Running the Script Again](#running-the-script-again). Safe to rerun!
 
-**Q: Can I enroll stopped LXC containers?**  
+**Q: Can I enrol stopped LXC containers?**  
 A: No, containers must be running. The script needs to execute commands inside the container to install the agent. Start containers before enrolling.
 
 **Q: Does this work with Proxmox VMs (QEMU)?**  
-A: No, this script is LXC-specific and uses `pct exec` to enter containers. VMs require manual enrollment or a different automation approach (SSH-based).
+A: No, this script is LXC-specific and uses `pct exec` to enter containers. VMs require manual enrolment or a different automation approach (SSH-based).
 
-**Q: How do I unenroll a host?**  
+**Q: How do I unenrol a host?**  
 A: Go to PatchMon UI → Hosts → Select host → Delete. The agent will stop reporting and the host record is removed from the database.
 
-**Q: Can I change the host group after enrollment?**  
+**Q: Can I change the host group after enrolment?**  
 A: Yes! In PatchMon UI → Hosts → Select host → Edit → Change host group.
 
 **Q: Can I see which hosts were enrolled by which token?**  
-A: Yes, check the host "Notes" field in PatchMon. It includes the token name and enrollment timestamp.
+A: Yes, in the server log. Each enrolment writes an `Auto-enrolled host` line with the host and the token name. The host page does not show it.
 
 **Q: What if my Proxmox host IP address changes?**  
-A: Update the token's `allowed_ip_ranges` in PatchMon UI (Settings → Integrations → Edit Token).
+A: Update the token's `allowed_ip_ranges` in PatchMon UI (Settings → API integrations → Proxmox → edit the token).
 
 **Q: Can I have multiple tokens with different host groups?**  
 A: Yes! Create separate tokens for prod/dev/staging with different default host groups. Great for environment segregation.
 
-**Q: Is there a way to trigger enrollment from PatchMon GUI?**  
-A: Not currently (would require inbound network access). The script must run on the Proxmox host. Future versions may support webhooks or agent-initiated enrollment.
+**Q: Is there a way to trigger enrolment from PatchMon GUI?**  
+A: Not currently (would require inbound network access). The script must run on the Proxmox host.
 
 #### Security Questions
 
 **Q: Are token secrets stored securely?**  
 A: Yes, token secrets are hashed using bcrypt before storage. Only the hash is stored in the database, never the plain text.
 
-**Q: What happens if someone steals my auto-enrollment token?**  
+**Q: What happens if someone steals my auto-enrolment token?**  
 A: They can create new hosts up to the rate limit, and issue new credentials for hosts created by that same token that have never reported. They cannot take over a host that has reported, control existing hosts, or access host data. Immediately disable the token in PatchMon UI if compromised.
 
 **Q: Can I audit who created which tokens?**  
 A: Yes, each token stores the `created_by_user_id`. View in PatchMon UI or query the database.
 
-**Q: How does IP whitelisting work?**  
+**Q: How does the IP restriction work?**  
 A: PatchMon checks the client IP from the HTTP request. If `allowed_ip_ranges` is configured, the IP must match one of the allowed ranges using CIDR notation (e.g., `192.168.1.0/24`). Single IP addresses are also supported (e.g., `192.168.1.10`).
 
-**Q: Can I use the same credentials for enrollment and agent communication?**  
-A: No, they're separate. Auto-enrollment credentials create hosts. Each host gets unique API credentials for agent communication. This separation limits the blast radius of credential compromise.
+**Q: Can I use the same credentials for enrolment and agent communication?**  
+A: No, they're separate. Auto-enrolment credentials create hosts. Each host gets unique API credentials for agent communication. This separation limits the blast radius of credential compromise.
 
 #### Technical Questions
 
 **Q: Why does the agent require curl inside the container?**  
-A: The agent script uses curl to communicate with PatchMon. The enrollment script automatically installs curl if missing.
+A: The install script uses curl to download the agent. The enrolment script installs curl if it is missing.
 
 **Q: What Linux distributions are supported in containers?**  
 A: Ubuntu, Debian, CentOS, RHEL, Rocky Linux, AlmaLinux, Alpine Linux. Any distribution with apt/yum/dnf/apk package managers.
 
-**Q: How much bandwidth does enrollment use?**  
-A: Minimal. The script download is ~15KB, agent installation is ~50-100KB per container. Total: ~1-2MB for 10 containers.
-
-**Q: Can I run enrollment in parallel for faster processing?**  
+**Q: Can I run enrolment in parallel for faster processing?**  
 A: Not recommended. The script processes containers sequentially to avoid overwhelming the PatchMon server. For large estates, run the script on each Proxmox host in turn.
 
-**Q: Does enrollment restart containers?**  
+**Q: Does enrolment restart containers?**  
 A: No, containers remain running. The agent is installed without reboots or service disruptions.
 
 **Q: What if the container doesn't have a hostname?**  
 A: The script uses the container name from Proxmox as a fallback.
 
-**Q: Can I customize the agent installation?**  
-A: Yes, modify the `install_url` in the enrollment script or use the PatchMon agent installation API parameters.
+**Q: Can I customise the agent installation?**  
+A: Yes, modify the `install_url` in the enrolment script or use the PatchMon agent installation API parameters.
 
 #### Troubleshooting Questions
 
-**Q: Why does enrollment fail with "dpkg was interrupted"?**  
-A: Your container has broken packages. Use `FORCE_INSTALL=true` to bypass, or manually fix dpkg:
+**Q: Why does enrolment fail with "dpkg was interrupted"?**  
+A: Your container has broken packages. Download the script with `&force=true` to bypass them, or fix dpkg by hand:
 ```bash
 pct enter 100
 dpkg --configure -a
@@ -2711,7 +2668,7 @@ A: Agent likely can't reach PatchMon server. Check:
 2. Agent service running: `pct exec 100 -- systemctl status patchmon-agent.service`
 3. Agent logs: `pct exec 100 -- journalctl -u patchmon-agent.service`
 
-**Q: Can I test enrollment without actually creating hosts?**  
+**Q: Can I test enrolment without actually creating hosts?**  
 A: Yes, use dry run mode: `DRY_RUN=true ./proxmox_auto_enroll.sh`
 
 **Q: How do I get more verbose output?**  
@@ -2747,13 +2704,14 @@ For enterprise support, training, or custom integrations:
 
 ### Overview
 
-This chapter deploys the PatchMon agent to Windows devices as an Intune **Win32 app**. A single package, built from three scripts kept in the PatchMon repository, enrols every device with one auto-enrolment token, installs the agent and registers the `PatchMonAgent` service. You do not need to create hosts by hand or copy per-host install commands.
+This chapter deploys the PatchMon agent to Windows devices as an Intune **Win32 app**. A single package, built from three scripts and a settings file kept in the PatchMon repository, enrols every device with one auto-enrolment token, installs the agent and registers the `PatchMonAgent` service. You do not need to create hosts by hand or copy per-host install commands.
 
 The scripts live in [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune) on GitHub:
 
 | File | Used as | What it does |
 |------|---------|--------------|
-| `install.ps1` | Win32 app install command | Enrols the device through the [Auto-Enrollment API](#auto-enrolment-api-docs), downloads the server's Windows installer with the new host's credentials, runs it and checks the service is running |
+| `install.ps1` | Win32 app install command | Enrols the device through the [Auto-Enrolment API](#auto-enrolment-api-docs), downloads the server's Windows installer with the new host's credentials, runs it and checks the service is running |
+| `patchmon-settings.txt` | Settings for `install.ps1`, packed next to it | Holds your server's address and the enrolment token's key and secret |
 | `detect.ps1` | Custom detection script | Reports the app as installed when the `PatchMonAgent` service is running |
 | `uninstall.ps1` | Win32 app uninstall command | Downloads and runs the server's Windows removal script |
 
@@ -2802,38 +2760,40 @@ The agent binary is not code-signed yet, and real-time protection can quarantine
 
 ### Step 1: Create an Auto-Enrolment Token
 
-1. In PatchMon, go to **Settings → API integrations**, open the **Auto-Enrollment (Direct)** tab and select **New Token**.
+1. In PatchMon, go to **Settings → API integrations**, open the **Auto-Enrolment (Direct)** tab and select **New Token**.
 2. Fill in:
    - **Token Name:** for example `Intune - Windows`.
    - **Max Hosts Per Day:** at least the number of devices you expect to enrol in a day. When the limit is reached, further devices retry and then wait for Intune's next cycle.
    - **Default Host Group (Optional):** a group such as `Windows - Intune`, so new hosts are easy to find.
    - **Allowed IP Addresses (Optional):** leave empty unless every device reaches PatchMon from known public IPs. Remote and home-working devices are refused otherwise.
-   - **Expiration Date (Optional):** set one if you want the token to stop working after the rollout.
+   - **Expiration Date (Optional):** set the last day of the rollout. Until then, whoever has the key and secret can add hosts, up to the daily limit.
 3. Copy the **Token Key** and **Token Secret**. The secret is shown only once.
 
 ### Step 2: Prepare the Scripts
 
-1. Download `install.ps1`, `detect.ps1` and `uninstall.ps1` from [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune).
-2. In `install.ps1`, set the three values at the top:
+1. Download `install.ps1`, `patchmon-settings.txt`, `detect.ps1` and `uninstall.ps1` from [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune).
+2. In `patchmon-settings.txt`, set the three values:
 
-   ```powershell
-   $Server = "https://patchmon.example.com"
-   $Key    = "patchmon_ae_xxxxxxxx"
-   $Secret = "xxxxxxxx"
+   ```
+   Server = https://patchmon.example.com
+   Key = patchmon_ae_xxxxxxxx
+   Secret = xxxxxxxx
    ```
 
+   Do not write them into `install.ps1` or the install command: PowerShell can log the text of both. Earlier versions of `install.ps1` held the values themselves. When you update such a package, create a new token for it and delete the old one, instead of moving the old values.
+
 3. In `uninstall.ps1`, set `$Server` to the same URL.
-4. Put `install.ps1` and `uninstall.ps1` in an otherwise empty folder, for example `C:\IntunePackages\PatchMon\source`. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
+4. Put `install.ps1`, `patchmon-settings.txt` and `uninstall.ps1` in an otherwise empty folder, for example `PatchMon-Intune\source` in your own user profile. Other users of that PC cannot open your profile by default; in a new folder directly under `C:\` they may be able to read the secret or change the scripts, which run as SYSTEM on every device. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
 
 ### Step 3: Build the Package
 
 From the folder that holds `IntuneWinAppUtil.exe`:
 
 ```powershell
-.\IntuneWinAppUtil.exe -c C:\IntunePackages\PatchMon\source -s install.ps1 -o C:\IntunePackages\PatchMon\output -q
+.\IntuneWinAppUtil.exe -c "$env:USERPROFILE\PatchMon-Intune\source" -s install.ps1 -o "$env:USERPROFILE\PatchMon-Intune\output" -q
 ```
 
-This writes `install.intunewin` to the output folder.
+This writes `install.intunewin` to the output folder. After you have uploaded it, delete both folders, or at least the settings file and the package: both hold the secret.
 
 ### Step 4: Create the Win32 App
 
@@ -2871,10 +2831,10 @@ Assign the app to a small pilot group first, then widen it.
 - **PatchMon:** new hosts appear under **Hosts**, named after the computer and placed in the token's default host group. They turn active when the installer's connectivity test reaches the server.
 - **On a device:** `install.ps1` logs every run to `C:\Windows\Logs\PatchMon\PatchMonInstall.log`, which only SYSTEM and Administrators can open. If that folder already exists and any other account can open it, the script writes no log there. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
 
-To test the install script on one machine without Intune, run it as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated prompt, then check the exit code:
+To test the install script on one machine without Intune, copy the source folder, because a successful install deletes the settings file next to the script. Then run the copy as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated Command Prompt and check the exit code. Delete the copy afterwards: after a failed test it still holds the secret.
 
-```powershell
-psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\IntunePackages\PatchMon\source\install.ps1
+```
+psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\PatchMon-Intune\test\install.ps1"
 ```
 
 ### Uninstalling
@@ -2890,13 +2850,14 @@ Every message below is in `PatchMonInstall.log` on the device. If there is no lo
 | Message | Cause | Fix |
 |---------|-------|-----|
 | `HTTP 429` with `Rate limit exceeded` | The token's **Max Hosts Per Day** was reached | Raise the limit. Devices retry on their own |
-| `HTTP 401` with `Invalid or inactive token`, `Invalid token secret` or `Token expired` | Wrong key or secret in `install.ps1`, or the token was revoked or has expired | Fix the values, rebuild the package and upload the new `.intunewin` to the same app |
+| `HTTP 401` with `Invalid or inactive token`, `Invalid token secret` or `Token expired` | Wrong key or secret in `patchmon-settings.txt`, or the token was revoked or has expired | Fix the values, rebuild the package and upload the new `.intunewin` to the same app |
+| `patchmon-settings.txt must be there and set Server, Key and Secret` | The file was not packed next to `install.ps1`, or a value is missing | Add it, rebuild the package and upload the new `.intunewin` to the same app |
 | `HTTP 403` with `IP address not authorized for this token` | The device's public IP is outside **Allowed IP Addresses** | Widen or clear the allow list |
-| `HTTP 403` with `Host limit reached for this host's package` | Your plan's host allowance is used up | Remove hosts you no longer need, or raise the allowance |
+| `HTTP 402` with `Licence host limit reached` | Your plan's host allowance is used up | Remove hosts you no longer need, or raise the allowance. Devices retry on their own |
 | `HTTP 409` with `Host already enrolled` | PatchMon already has a host with this machine ID and computer name: the device was uninstalled and reassigned without deleting its host, or it had an earlier manual install | Delete that host in PatchMon. The device enrols on Intune's next cycle |
 | `HTTP 409` with code `host_not_reenrollable` | The device enrolled with a previous token and never finished, then the token was replaced | Delete the pending host in PatchMon. The device enrols as a new host on Intune's next cycle |
 | `HTTP 409` with code `host_reporting` | The saved host ID belongs to a host that has already reported, for example after its credentials were regenerated in PatchMon | Reinstall with the install command on the host's page, or delete the host in PatchMon |
-| `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open `$Server` in a browser, and deploy your CA if it is private |
+| `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open the `Server` address in a browser, and deploy your CA if it is private |
 | `PatchMon installer exited with 1`, agent binary missing from `C:\Program Files\PatchMon` | Defender quarantined it | Add the exclusion described in [Before You Start](#before-you-start), then let Intune retry |
 | `PatchMon installer exited with 1`, agent binary present | The installer stopped, or the `PatchMonAgent` service did not start within 30 seconds | Read the lines above the message in the log, fix the cause and let Intune retry |
 | Intune shows the app installed but no host appears in PatchMon | A running agent from an earlier install points at another server, or uses credentials that were deleted in PatchMon | Check `patchmon_server` in `C:\ProgramData\PatchMon\config.yml`. Uninstall the old agent, then let Intune install again |
@@ -2905,29 +2866,29 @@ Every message below is in `PatchMonInstall.log` on the device. If there is no lo
 
 ### Security Notes
 
-- The token secret is inside the package. Anyone who can download the app from Intune, and SYSTEM on a device while the install runs, can read it. Use a dedicated token for Intune, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
+- The token secret is inside the package, in `patchmon-settings.txt`. Anyone who can download the app from Intune can read it. On a device, `install.ps1` first limits the file to SYSTEM and Administrators and deletes it after a successful install, but someone who is signed in may still be able to read it while Intune unpacks and installs the app. The token's limits are the protection: use a dedicated token for Intune, set an **Expiration Date**, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
 - A leaked token lets someone add hosts to PatchMon, which can use up your host allowance and block new enrolments. With a pending host's ID and its machine's `MachineGuid` as well, it can re-issue that host's credentials. It gives no access to hosts that are already reporting, or to their credentials.
 - Both scripts keep what they download in a folder named `PatchMon-setup-<id>` under `C:\Program Files`, which only SYSTEM and Administrators can open, and delete it when they finish. If you packaged these scripts from an earlier release, download them again and rebuild the package.
 - The installer locks `C:\ProgramData\PatchMon` to SYSTEM and Administrators before it writes `credentials.yml`.
 
 ---
 
-## Chapter 6: Auto-Enrollment API Documentation {#auto-enrolment-api-docs}
+## Chapter 6: Auto-Enrolment API Documentation {#auto-enrolment-api-docs}
 
 ### Overview
 
-PatchMon's auto-enrollment API enables automated device onboarding using tools like Ansible, Terraform, or custom scripts. It covers token management, host enrollment, and agent installation endpoints.
+PatchMon's auto-enrolment API enables automated device onboarding using tools like Ansible, Terraform, or custom scripts. It covers token management, host enrolment, and agent installation endpoints.
 
 ### Table of Contents
 
 - [API Architecture](#api-architecture)
-- [Authentication](#authentication)
+- [Authentication](#enrolment-api-authentication)
 - [Admin Endpoints](#admin-endpoints)
-- [Enrollment Endpoints](#enrollment-endpoints)
+- [Enrolment Endpoints](#enrolment-endpoints)
 - [Host Management Endpoints](#host-management-endpoints)
 - [Ansible Integration Examples](#ansible-integration-examples)
 - [Error Handling](#error-handling)
-- [Rate Limiting](#rate-limiting)
+- [Rate Limiting](#enrolment-api-rate-limiting)
 - [Security Considerations](#security-considerations)
 
 ### API Architecture
@@ -2945,14 +2906,14 @@ The API version is `v1` and is fixed in the server.
 | Category | Path Prefix | Authentication | Purpose |
 |----------|-------------|----------------|---------|
 | **Admin** | `/auto-enrollment/tokens/*` | JWT (Bearer token) | Token management (CRUD) |
-| **Enrollment** | `/auto-enrollment/*` | Token key + secret (headers) | Host enrollment & script download |
+| **Enrolment** | `/auto-enrollment/*` | Token key + secret (headers) | Host enrolment & script download |
 | **Host** | `/hosts/*` | API ID + key (headers) | Agent installation & data reporting |
 
 #### Two-Tier Security Model
 
-**Tier 1: Auto-Enrollment Token**
-- **Purpose**: Create new host entries via enrollment
-- **Scope**: Limited to enrollment operations only
+**Tier 1: Auto-Enrolment Token**
+- **Purpose**: Create new host entries via enrolment
+- **Scope**: Limited to enrolment operations only
 - **Authentication**: `X-Auto-Enrollment-Key` + `X-Auto-Enrollment-Secret` headers
 - **Rate Limited**: Yes (configurable hosts per day per token)
 - **Storage**: Secret is hashed (bcrypt) in the database
@@ -2961,15 +2922,15 @@ The API version is `v1` and is fixed in the server.
 - **Purpose**: Agent communication (data reporting, updates, commands)
 - **Scope**: Per-host unique credentials
 - **Authentication**: `X-API-ID` + `X-API-KEY` headers
-- **Rate Limited**: No (per-host)
+- **Rate Limited**: the reporting endpoints share the agent limit, per IP address (`AGENT_RATE_LIMIT_MAX`, 1000 a minute by default)
 - **Storage**: API key is hashed (bcrypt) in the database
 
 **Why two tiers?**
-- Compromised enrollment token does not compromise existing hosts
-- Compromised host credential does not compromise enrollment
-- Revoking an enrollment token stops new enrollments without affecting existing hosts
+- Compromised enrolment token does not compromise existing hosts
+- Compromised host credential does not compromise enrolment
+- Revoking an enrolment token stops new enrolments without affecting existing hosts
 
-### Authentication
+### Authentication {#enrolment-api-authentication}
 
 #### Admin Endpoints (JWT)
 
@@ -2981,9 +2942,9 @@ curl -H "Authorization: Bearer <jwt_token>" \
      https://your-patchmon-server.com/api/v1/auto-enrollment/tokens
 ```
 
-#### Enrollment Endpoints (Token Key + Secret)
+#### Enrolment Endpoints (Token Key + Secret)
 
-Enrollment endpoints authenticate via custom headers:
+Enrolment endpoints authenticate via custom headers:
 
 ```bash
 curl -H "X-Auto-Enrollment-Key: patchmon_ae_abc123..." \
@@ -3006,7 +2967,7 @@ curl -H "X-API-ID: patchmon_abc123" \
 
 All admin endpoints require JWT authentication and "Manage Settings" permission.
 
-#### Create Auto-Enrollment Token
+#### Create Auto-Enrolment Token
 
 **Endpoint:** `POST /api/v1/auto-enrollment/tokens`
 
@@ -3017,8 +2978,8 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 | `token_name` | string | Yes | (required) | Descriptive name (max 255 chars) |
 | `max_hosts_per_day` | integer | No | `100` | Rate limit (1–1000) |
 | `default_host_group_id` | string | No | `null` | UUID of host group to auto-assign |
-| `allowed_ip_ranges` | string[] | No | `[]` | IP whitelist (exact IPs or CIDR notation) |
-| `expires_at` | string | No | `null` | When the token expires, in RFC 3339, for example `2026-12-31T23:59:59Z`. `2026-12-31T23:59`, without a time zone, is read as UTC. Any other format is refused with `400` |
+| `allowed_ip_ranges` | string[] | No | `[]` | list of allowed addresses (exact IPs or CIDR notation) |
+| `expires_at` | string | No | `null` | When the token expires, in RFC 3339, for example `2027-12-31T23:59:59Z`. `2027-12-31T23:59`, without a time zone, is read as UTC. Any other format is refused with `400` |
 | `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`). `integration_type` defaults to `proxmox-lxc`. Tokens of type `api` and `gethomepage` authenticate those integrations only and cannot enrol hosts |
 | `scopes` | object | No | `null` | Permission scopes (only for API integration type tokens) |
 
@@ -3029,7 +2990,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
   "max_hosts_per_day": 100,
   "default_host_group_id": "uuid-of-host-group",
   "allowed_ip_ranges": ["192.168.1.10", "10.0.0.0/24"],
-  "expires_at": "2026-12-31T23:59:59Z",
+  "expires_at": "2027-12-31T23:59:59Z",
   "metadata": {
     "integration_type": "proxmox-lxc",
     "environment": "production"
@@ -3058,7 +3019,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
       "first_name": "John",
       "last_name": "Doe"
     },
-    "expires_at": "2026-12-31T23:59:59Z",
+    "expires_at": "2027-12-31T23:59:59Z",
     "scopes": null
   },
   "warning": "Save the token_secret now - it cannot be retrieved later!"
@@ -3071,7 +3032,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 - `400 Bad Request`: Missing token name, host group not found, a wrong `expires_at`, or an unknown scope or action
 - `403 Forbidden`: Your role does not cover a requested scope, or the policy of the default host group
 
-#### List Auto-Enrollment Tokens
+#### List Auto-Enrolment Tokens
 
 **Endpoint:** `GET /api/v1/auto-enrollment/tokens`
 
@@ -3087,7 +3048,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
     "max_hosts_per_day": 100,
     "hosts_created_today": 15,
     "last_used_at": "2025-10-11T14:30:00Z",
-    "expires_at": "2026-12-31T23:59:59Z",
+    "expires_at": "2027-12-31T23:59:59Z",
     "created_at": "2025-10-01T10:00:00Z",
     "default_host_group_id": "uuid",
     "metadata": { "integration_type": "proxmox-lxc" },
@@ -3130,7 +3091,7 @@ All fields are optional. Only include fields you want to change.
 | `token_name` | string | Updated name (1–255 chars) |
 | `is_active` | boolean | Enable or disable the token |
 | `max_hosts_per_day` | integer | Updated rate limit (1–1000) |
-| `allowed_ip_ranges` | string[] | Updated IP whitelist |
+| `allowed_ip_ranges` | string[] | Updated list of allowed addresses |
 | `default_host_group_id` | string | Updated host group (set to empty string to clear) |
 | `expires_at` | string | Updated expiry, in the same formats as when you create a token (set to empty string for no expiry) |
 | `scopes` | object | Updated scopes (API integration type tokens only) |
@@ -3217,12 +3178,12 @@ The profile contains the token secret, which any local user on a Mac with the pr
 
 **Errors:**
 - `400 Bad Request`: `secret is required`, `Secret does not match this token`, `Token is inactive or expired`, or `macOS profiles can only be generated for direct-host auto-enrolment tokens`
-- `403 Forbidden`: macOS agents are not enabled on this server
+- `402 Payment Required`: the licence does not include the macOS module
 - `404 Not Found`: token does not exist
 
-### Enrollment Endpoints
+### Enrolment Endpoints
 
-#### Download Enrollment Script
+#### Download Enrolment Script
 
 **Endpoint:** `GET /api/v1/auto-enrollment/script`
 
@@ -3233,8 +3194,8 @@ This endpoint validates the token credentials, then serves a bash script with th
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `type` | Yes | Script type: `proxmox-lxc` or `direct-host` |
-| `token_key` | Yes | Auto-enrollment token key |
-| `token_secret` | Yes | Auto-enrollment token secret |
+| `token_key` | Yes | Auto-enrolment token key |
+| `token_secret` | Yes | Auto-enrolment token secret |
 | `force` | No | Set to `true` to enable force install mode (for broken packages) |
 
 **Example:**
@@ -3255,7 +3216,7 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=direct-
 - `401 Unauthorized`: Missing credentials, invalid/inactive token, a token of type `api` or `gethomepage`, invalid secret, or expired token
 - `404 Not Found`: Script file not found on server
 
-#### Enroll Single Host
+#### Enrol Single Host
 
 **Endpoint:** `POST /api/v1/auto-enrollment/enroll`
 
@@ -3372,7 +3333,7 @@ Responses from this path carry `code` and `host_id` alongside `error`, plus `fri
 
 ### Host Management Endpoints
 
-These endpoints are used by the PatchMon agent (not the enrollment script). They authenticate using the per-host `X-API-ID` and `X-API-KEY` credentials returned during enrollment.
+These endpoints are used by the PatchMon agent (not the enrolment script). They authenticate using the per-host `X-API-ID` and `X-API-KEY` credentials returned during enrolment.
 
 #### Download Agent Installation Script
 
@@ -3396,13 +3357,13 @@ X-API-KEY: def456ghi789
 
 **Response:** `200 OK`. Plain text shell script with bootstrap token injected.
 
-For `os=darwin` the script carries its own single-use bootstrap token (`ENROLL_TOKEN`, valid for 5 minutes), which it passes to `patchmon-agent enroll` on standard input. If macOS agents are not enabled on the server, the response is `403 Forbidden` with `{"error": "macOS agents are not enabled on this server"}`.
+For `os=darwin` the script carries its own single-use bootstrap token (`ENROLL_TOKEN`, valid for 5 minutes), which it passes to `patchmon-agent enroll` on standard input. Without a licence for the macOS module, the response is `402 Payment Required` with `"code": "module_not_available"`.
 
 #### Download Agent Binary/Script
 
 **Endpoint:** `GET /api/v1/hosts/agent/download`
 
-Downloads the PatchMon agent binary (Go binary for modern agents) or migration script (for legacy bash agents).
+Downloads the PatchMon agent binary. `arch` defaults to `amd64`.
 
 **Headers:**
 ```
@@ -3415,15 +3376,14 @@ X-API-KEY: def456ghi789
 | Parameter | Required | Description |
 |-----------|----------|-------------|
 | `arch` | No | Architecture (e.g. `amd64`, `arm64`) |
-| `force` | No | Set to `binary` to force binary download |
 | `os` | No | `linux`, `freebsd`, `windows` or `darwin` (macOS). Inferred from the host if omitted |
 | `format` | No | `pkg` returns the macOS installer package instead of a binary. Only valid with `os=darwin` |
 
-**Response:** `200 OK`. Binary file or shell script. With `os=darwin&format=pkg`, the response is `PatchMonAgent.pkg` (`application/octet-stream`, `Content-Disposition: attachment; filename="PatchMonAgent.pkg"`), and `arch` is ignored because the package is universal.
+**Response:** `200 OK`. Binary file. With `os=darwin&format=pkg`, the response is `PatchMonAgent.pkg` (`application/octet-stream`, `Content-Disposition: attachment; filename="PatchMonAgent.pkg"`), and `arch` is ignored because the package is universal.
 
 **Errors:**
 - `400 Bad Request`: invalid `os` or `arch`, or `format` other than `pkg`, or `format=pkg` without `os=darwin`
-- `403 Forbidden`: `os=darwin` when macOS agents are not enabled on the server
+- `402 Payment Required`: `os=darwin` when the licence does not include the macOS module
 - `404 Not Found`: `format=pkg` when the server has no `PatchMonAgent.pkg` in its agent binaries directory
 
 #### Host Data Update
@@ -3474,9 +3434,9 @@ Content-Type: application/json
 | `configVersion` | string | No | `config_version` from the agent's `config.yml` (agent 2.1.4+). Recorded only when it starts with `N.N.N` (optionally followed by a pre-release or build suffix) and is at most 64 bytes |
 | `needsReboot` | boolean | No | Whether a reboot is required |
 | `rebootReason` | string | No | Reason a reboot is required |
-| `host_permissions` | object | No | What the host's `policy.yaml` allows (agent 2.2.0+): `mode`, `privsep`, `allow_reboot`, `allow_package_cleanup`, `allow_hooks`, `hooks_remote_managed`, `forced`, `allow_compliance`, `allow_docker_socket`, `allow_vuln_inventory`. The agent enforces the policy. The server shows it on the host page, and when `allow_compliance`, `allow_docker_socket` or `allow_vuln_inventory` is `false` it treats the matching integration as off for that host (CVE scanning included), whatever a policy in PatchMon says. A key that changes from `true` to `false` is written to the audit log (`host_permission_withdrawn`). Also accepted on `POST /api/v1/hosts/ping` |
+| `host_permissions` | object | No | What the host's `policy.yaml` allows (agent 2.2.0+): `mode`, `privsep`, `allow_reboot`, `allow_package_cleanup`, `allow_hooks`, `hooks_remote_managed`, `forced`, `allow_compliance`, `allow_docker_socket`, `allow_vuln_inventory`, and on Proxmox VE nodes `allow_guest_inventory`, which is ignored from any other host. The agent enforces the policy. The server shows it on the host page, and when `allow_compliance`, `allow_docker_socket` or `allow_vuln_inventory` is `false` it treats the matching integration as off for that host (CVE scanning included), whatever a policy in PatchMon says. A key that changes from `true` to `false` is written to the audit log (`host_permission_withdrawn`). Also accepted on `POST /api/v1/hosts/ping` |
 | `repositories` | array | No | Configured package repositories |
-| `executionTime` | string | No | Time taken to gather data |
+| `executionTime` | float | No | Time taken to gather data, in seconds |
 
 **Example Request:**
 ```json
@@ -3497,11 +3457,9 @@ Content-Type: application/json
   "swapSize": 2.0,
   "diskDetails": [
     {
-      "device": "/dev/sda1",
-      "mountPoint": "/",
-      "size": "50GB",
-      "used": "25GB",
-      "available": "25GB"
+      "name": "/dev/sda1",
+      "size": "50G",
+      "mountpoint": "/"
     }
   ],
   "gatewayIp": "192.168.1.1",
@@ -3509,8 +3467,11 @@ Content-Type: application/json
   "networkInterfaces": [
     {
       "name": "eth0",
-      "ip": "192.168.1.10",
-      "mac": "00:11:22:33:44:55"
+      "type": "ethernet",
+      "macAddress": "00:11:22:33:44:55",
+      "addresses": [
+        { "address": "192.168.1.10", "family": "inet", "netmask": "/24" }
+      ]
     }
   ],
   "kernelVersion": "5.4.0-74-generic",
@@ -3538,7 +3499,7 @@ Content-Type: application/json
 
 ### Ansible Integration Examples
 
-#### Basic Playbook for Proxmox Enrollment
+#### Basic Playbook for Proxmox Enrolment
 
 ```yaml
 ---
@@ -3601,7 +3562,7 @@ Content-Type: application/json
           max_hosts_per_day: 200
           default_host_group_id: "{{ proxmox_host_group_id }}"
           allowed_ip_ranges: ["{{ proxmox_host_ip }}"]
-          expires_at: "2026-12-31T23:59:59Z"
+          expires_at: "2027-12-31T23:59:59Z"
           metadata:
             integration_type: "proxmox-lxc"
             environment: "{{ environment }}"
@@ -3613,11 +3574,6 @@ Content-Type: application/json
         enrollment_token_key: "{{ token_response.json.token.token_key }}"
         enrollment_token_secret: "{{ token_response.json.token.token_secret }}"
 
-    - name: Deploy enrollment script to Proxmox hosts
-      include_tasks: deploy_enrollment.yml
-      vars:
-        enrollment_token_key: "{{ enrollment_token_key }}"
-        enrollment_token_secret: "{{ enrollment_token_secret }}"
 ```
 
 #### Ansible Role
@@ -3754,11 +3710,13 @@ vault_patchmon_token_secret: "def456ghi789..."
 | `201` | Created | Token or host created successfully |
 | `400` | Bad Request | Validation errors, invalid host group, invalid script type |
 | `401` | Unauthorized | Missing, invalid, or expired credentials |
-| `403` | Forbidden | IP address not in token's whitelist |
+| `402` | Payment Required | The licence does not cover the request, for example its host limit is reached |
+| `403` | Forbidden | IP address not among the token's allowed addresses |
 | `404` | Not Found | Token or resource not found |
 | `409` | Conflict | Enrolment refused; see the `code` field |
 | `429` | Too Many Requests | Token's daily host creation limit exceeded, or enrolment re-issue cooldown (`reenrol_cooldown`) |
 | `500` | Internal Server Error | Unexpected server error |
+| `503` | Service Unavailable | The database or the licence check is not available; try again after `Retry-After` seconds |
 
 #### Error Response Formats
 
@@ -3787,24 +3745,11 @@ vault_patchmon_token_secret: "def456ghi789..."
 }
 ```
 
-**Validation errors (400):**
-```json
-{
-  "errors": [
-    {
-      "msg": "Token name is required (max 255 characters)",
-      "param": "token_name",
-      "location": "body"
-    }
-  ]
-}
-```
-
-### Rate Limiting
+### Rate Limiting {#enrolment-api-rate-limiting}
 
 #### Token-Based Rate Limits
 
-Each auto-enrollment token has a configurable `max_hosts_per_day` limit:
+Each auto-enrolment token has a configurable `max_hosts_per_day` limit:
 
 - **Default**: 100 hosts per day per token
 - **Range**: 1–1000 hosts per day
@@ -3829,7 +3774,7 @@ PatchMon re-issues credentials for a given host at most once every 60 seconds. A
 
 #### Global Rate Limiting
 
-The auto-enrollment endpoints are also subject to the server's global authentication rate limiter, which applies to all authentication-related endpoints.
+The enrolment endpoints also share the agent rate limit, per IP address: `AGENT_RATE_LIMIT_MAX` requests per `AGENT_RATE_LIMIT_WINDOW_MS`, 1000 a minute by default. Raise it if many hosts enrol from behind one address.
 
 ### Security Considerations
 
@@ -3842,7 +3787,7 @@ The auto-enrollment endpoints are also subject to the server's global authentica
 
 #### IP Restrictions
 
-Tokens support IP whitelisting with both exact IPs and CIDR notation:
+Tokens can be limited to exact IP addresses and CIDR ranges:
 
 ```json
 {
@@ -3866,15 +3811,15 @@ IPv4-mapped IPv6 addresses (e.g. `::ffff:192.168.1.10`) are automatically handle
 
 #### Audit Trail
 
-All enrollment activity is logged:
-- Token name included in host notes (e.g. "Auto-enrolled via Production Proxmox on 2025-10-11T14:30:00Z")
+All enrolment activity is logged:
+- The server log records each enrolment with the host's name and ID and the token name
 - Token creation tracks `created_by_user_id`
-- `last_used_at` timestamp updated on each enrollment
+- `last_used_at` timestamp updated on each enrolment
 - Credential re-issues and refused re-enrolments are written to the server log with the host ID, token name and client IP, and the time of the latest re-issue is shown on the host's page
 
 ### macOS Agent Endpoints
 
-These endpoints back the macOS install methods in the web UI. They use the same JWT authentication as the token management endpoints. Every macOS-specific endpoint returns `403 Forbidden` with `{"error": "macOS agents are not enabled on this server"}` when macOS agents are disabled.
+These endpoints back the macOS install methods in the web UI. The macOS agent needs a licence with the macOS module. Without it, these endpoints answer `402 Payment Required` with `"code": "module_not_available"` and `"module": "macos"`. Token, enrolment code and package requests use the same JWT authentication as the token management endpoints.
 
 #### Generate an Enrolment Code
 
@@ -3945,11 +3890,11 @@ The macOS agent calls this on its current server when an enrolled Mac is re-enro
 |---|---|---|
 | `new_server_url` | string | The server the Mac is re-enrolling with. The server keeps only the scheme and host (`https://patchmon-prod.example.com`); paths, query strings and user info are dropped, and anything that is not an `http` or `https` URL is discarded |
 | `same_server` | boolean | `true` when the new server is the one the Mac was already enrolled with. Sets the event severity to `informational`; otherwise it is `warning` |
-| `macos_user` | string | The user who ran `sudo`, otherwise the user logged in at the Mac's screen, otherwise `unknown`. Control characters are removed and it is cut to 64 characters |
+| `macos_user` | string | The user who ran `sudo`, otherwise the user logged in at the Mac's screen, otherwise `unknown`. A name with characters other than letters, digits, `.`, `_` and `-` is shown as "an unknown user" |
 | `agent_version` | string | The agent's version, cut to 64 characters |
 | `method` | string | `enrolment-code`, `bootstrap-token` or `auto-enrol`, cut to 32 characters |
 
-The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-enrolled to <new server host> by <user>`, and metadata `host_id`, `host_name`, `new_server`, `same_server`, `macos_user`, `agent_version` and `method`.
+The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-enrolled to <new server host> by <user>` (a server under the same parent domain is shown as "another PatchMon server"), and metadata `host_id`, `host_name`, `new_server`, `same_server`, `macos_user`, `agent_version` and `method`.
 
 **Response:** `200 OK`
 ```json
@@ -3977,12 +3922,12 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `POST` | `/api/v1/hosts/{hostId}/enrollment-code` | Generate a macOS enrolment code |
 | `GET` | `/api/v1/agent/macos-pkg` | Download the macOS installer package |
 
-#### Enrollment Endpoints (Token Authentication)
+#### Enrolment Endpoints (Token Authentication)
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/api/v1/auto-enrollment/script?type=...` | Download enrollment script |
-| `POST` | `/api/v1/auto-enrollment/enroll` | Enroll a host |
+| `GET` | `/api/v1/auto-enrollment/script?type=...` | Download enrolment script |
+| `POST` | `/api/v1/auto-enrollment/enroll` | Enrol a host |
 
 #### Host Endpoints (API Credentials)
 
@@ -3991,6 +3936,7 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `GET` | `/api/v1/hosts/install` | Download installation script |
 | `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
+| `POST` | `/api/v1/hosts/guests` | Send the guest list of a Proxmox VE node (agent 2.2.0+): at most 1 MiB and 2,000 guests, and at most one list every 10 seconds. `413` means that the list is too large. An answer with `left_out` says how many guests found no room, because one node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. `429` and `503` come with `Retry-After` |
 | `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled |
 
 #### Quick Reference: curl Examples
@@ -4009,12 +3955,12 @@ curl -X POST \
   https://patchmon.example.com/api/v1/auto-enrollment/tokens
 ```
 
-**Download and run enrollment script:**
+**Download and run enrolment script:**
 ```bash
 curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox-lxc&token_key=KEY&token_secret=SECRET" | bash
 ```
 
-**Enroll a host directly:**
+**Enrol a host directly:**
 ```bash
 curl -X POST \
   -H "X-Auto-Enrollment-Key: patchmon_ae_abc123..." \
@@ -4064,10 +4010,10 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox
 
 ### Table of Contents
 
-- [Overview](#overview)
+- [Overview](#integration-api-overview)
 - [Interactive API Reference (Swagger)](#interactive-api-reference-swagger)
 - [Creating API Credentials](#creating-api-credentials)
-- [Authentication](#authentication)
+- [Authentication](#integration-api-authentication)
 - [Available Scopes & Permissions](#available-scopes--permissions)
 - [API Endpoints](#api-endpoints)
   - [List Hosts](#list-hosts)
@@ -4081,13 +4027,13 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox
   - [Get Host Notes](#get-host-notes)
   - [Get Host Integrations](#get-host-integrations)
   - [Delete Host](#delete-host)
-- [Usage Examples](#usage-examples)
-- [Security Best Practices](#security-best-practices)
-- [Troubleshooting](#troubleshooting)
+- [Usage Examples](#integration-api-usage-examples)
+- [Security Best Practices](#integration-api-security)
+- [Troubleshooting](#integration-api-troubleshooting)
 
 ---
 
-### Overview
+### Overview {#integration-api-overview}
 
 PatchMon's Integration API provides programmatic access to your PatchMon instance, enabling automation, integration with third-party tools, and custom workflows. API credentials use **HTTP Basic Authentication** with scoped permissions to control access to specific resources and actions.
 
@@ -4097,7 +4043,6 @@ PatchMon's Integration API provides programmatic access to your PatchMon instanc
 - **IP Restrictions**: Optional IP allowlisting for enhanced security
 - **Expiration Dates**: Set automatic expiration for temporary access
 - **Basic Authentication**: Industry-standard authentication method (RFC 7617)
-- **Rate Limiting**: Built-in protection against abuse
 - **Audit Trail**: Track credential usage with last-used timestamps
 
 #### Use Cases
@@ -4122,7 +4067,7 @@ https://<your-patchmon-url>/api/v1/api-docs
 
 > **Note:** The Swagger UI requires you to be logged in to PatchMon (JWT authentication). Log in to your PatchMon dashboard first, then navigate to the URL above in the same browser session.
 
-The Swagger reference covers all internal and scoped API endpoints. This documentation page focuses specifically on the **scoped Integration API** that uses Basic Authentication with API credentials.
+Swagger covers the scoped API, GetHomepage, agent and enrolment endpoints. It does not cover the web UI's own API. This documentation page focuses specifically on the **scoped Integration API** that uses Basic Authentication with API credentials.
 
 ---
 
@@ -4133,18 +4078,9 @@ The Swagger reference covers all internal and scoped API endpoints. This documen
 ##### 1. Navigate to Settings
 
 1. Log in to your PatchMon instance as an administrator
-2. Go to **Settings** → **Integrations**
-3. You will see the **Auto-Enrollment & API** tab
+2. Go to **Settings → API integrations** and open **Scoped credentials**
 
-##### 2. Click "New Token"
-
-Click the **"New Token"** button. A modal will appear where you can select the credential type.
-
-##### 3. Select "API" as the Usage Type
-
-In the creation modal, select **"API"** as the usage type. This configures the credential for programmatic access via Basic Authentication.
-
-##### 4. Configure the Credential
+##### 2. Click "New Credential"
 
 Fill in the following fields:
 
@@ -4161,9 +4097,8 @@ Fill in the following fields:
 |-------|-------------|---------|
 | **Allowed IP Addresses** | Comma-separated list of IPs or CIDR ranges that can use this credential. Leave empty for unrestricted access. | `192.168.1.100, 10.0.0.0/24` |
 | **Expiration Date** | Date and time the credential expires, in your local time. You can change or clear it later with **Edit**. Leave empty for no expiration. | `31/12/2026, 23:59` |
-| **Default Host Group** | Optionally assign a default host group | `Production` |
 
-##### 5. Save Your Credentials
+##### 3. Save Your Credentials
 
 **CRITICAL: Save these credentials immediately. The secret cannot be retrieved later.**
 
@@ -4178,7 +4113,7 @@ Copy both the Token Key and Token Secret and store them securely before closing 
 
 ---
 
-### Authentication
+### Authentication {#integration-api-authentication}
 
 #### Basic Authentication
 
@@ -4284,7 +4219,7 @@ You can give a credential only what your own role may do. `get` needs `can_view_
 
 - Scopes are **explicit**: no inheritance or wildcards. Each action must be explicitly granted.
 - `get` does **not** automatically include `delete` or any other action.
-- At least one action must be granted for at least one resource. Credentials with no scopes will be rejected during creation.
+- Tick at least one action. A credential without scopes can be created, but every request with it is refused with `403`.
 
 ---
 
@@ -4578,8 +4513,11 @@ GET /api/v1/api/hosts/:id/network
   "network_interfaces": [
     {
       "name": "eth0",
-      "ip": "192.168.1.100",
-      "mac": "00:11:22:33:44:55"
+      "type": "ethernet",
+      "macAddress": "00:11:22:33:44:55",
+      "addresses": [
+        { "address": "192.168.1.100", "family": "inet", "netmask": "/24" }
+      ]
     }
   ]
 }
@@ -4611,22 +4549,11 @@ GET /api/v1/api/hosts/:id/system
   "system_uptime": "15 days, 3:22:10",
   "cpu_model": "Intel Xeon E5-2680 v4",
   "cpu_cores": 4,
-  "ram_installed": 8192,
-  "swap_size": 2048,
-  "load_average": {
-    "1min": 0.5,
-    "5min": 0.3,
-    "15min": 0.2
-  },
+  "ram_installed": 8,
+  "swap_size": 2,
+  "boot_time": "2026-02-01T07:08:00Z",
   "disk_details": [
-    {
-      "filesystem": "/dev/sda1",
-      "size": "50G",
-      "used": "22G",
-      "available": "28G",
-      "use_percent": "44%",
-      "mounted_on": "/"
-    }
+    { "name": "/dev/sda1", "size": "50G", "mountpoint": "/" }
   ],
   "needs_reboot": true,
   "reboot_reason": "Kernel update pending"
@@ -4713,7 +4640,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 | `packages` | array | Array of package objects |
 | `packages[].id` | string (UUID) | Host-package record identifier |
 | `packages[].name` | string | Package name |
-| `packages[].description` | string | Package description. One of more than 4 KB is shortened to its first 1,000 characters and ends with `[...]` |
+| `packages[].description` | string | Package description. One of more than 1,000 characters is shortened to its first 1,000 characters and ends with `[...]` |
 | `packages[].category` | string | Package category |
 | `packages[].current_version` | string | Currently installed version |
 | `packages[].available_version` | string \| null | Available update version (null if up to date) |
@@ -4742,7 +4669,7 @@ GET /api/v1/api/hosts/:id/package_reports
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `limit` | integer | No | 10 | Maximum number of reports to return |
+| `limit` | integer | No | 10 | Number of reports to return, 1 to 100. Any other value is treated as 10 |
 
 **Response (200 OK):**
 
@@ -4784,7 +4711,7 @@ GET /api/v1/api/hosts/:id/agent_queue
 
 | Parameter | Type | Required | Default | Description |
 |-----------|------|----------|---------|-------------|
-| `limit` | integer | No | 10 | Maximum number of jobs to return |
+| `limit` | integer | No | 10 | Number of jobs to return, 1 to 100. Any other value is treated as 10 |
 
 **Response (200 OK):**
 
@@ -4833,7 +4760,7 @@ GET /api/v1/api/hosts/:id/notes
 ```json
 {
   "host_id": "550e8400-e29b-41d4-a716-446655440000",
-  "notes": "Production web server. Enrolled via Proxmox auto-enrollment on 2026-01-15."
+  "notes": "Production web server"
 }
 ```
 
@@ -4953,11 +4880,11 @@ DELETE /api/v1/api/hosts/:id
 }
 ```
 
-See the [Troubleshooting](#troubleshooting) section for authentication and permission errors.
+See the [Troubleshooting](#integration-api-troubleshooting) section for authentication and permission errors.
 
 ---
 
-### Usage Examples
+### Usage Examples {#integration-api-usage-examples}
 
 #### cURL Examples
 
@@ -5283,7 +5210,7 @@ getHosts()
 
 ---
 
-#### Ansible Dynamic Inventory
+#### Ansible Dynamic Inventory {#ansible-dynamic-inventory-script}
 
 Save this as `patchmon_inventory.py` and make it executable (`chmod +x`):
 
@@ -5379,7 +5306,7 @@ ansible -i patchmon_inventory.py all -m ping
 
 ---
 
-### Security Best Practices
+### Security Best Practices {#integration-api-security}
 
 #### Credential Management
 
@@ -5430,7 +5357,7 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 
 ---
 
-### Troubleshooting
+### Troubleshooting {#integration-api-troubleshooting}
 
 #### Error Reference
 
@@ -5441,16 +5368,16 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 | `Invalid API key` | 401 | Token key not found in the database | Verify the credential exists in Settings → Integrations |
 | `API key is disabled` | 401 | Credential has been manually deactivated | Re-enable in Settings → Integrations, or create a new credential |
 | `API key has expired` | 401 | The expiration date has passed | Create a new credential to replace the expired one |
-| `Invalid API key type` | 401 | The credential's `integration_type` is not `"api"` | Ensure you created the credential with the "API" usage type |
+| `Invalid API key type` | 401 | The credential's `integration_type` is not `"api"` | Create the credential under **Scoped credentials** |
 | `Invalid API secret` | 401 | Secret doesn't match the stored bcrypt hash | Create a new credential (secrets cannot be retrieved) |
 | `IP address not allowed` | 403 | Client IP is not in the credential's `allowed_ip_ranges` | Add your IP: `curl https://ifconfig.me` to find it |
-| `Access denied: does not have permission to {action} {resource}` | 403 | Credential is missing the required scope | Edit the credential and add the required permission |
-| `Access denied: does not have access to {resource}` | 403 | The resource is not included in the credential's scopes at all | Edit the credential's scopes to include the resource |
+| `Access denied`, with the message `This API key does not have permission to {action} {resource}` | 403 | Credential is missing the required scope | Edit the credential and add the required permission |
+| `Access denied`, with the message `This API key does not have access to {resource}` | 403 | The resource is not included in the credential's scopes at all | Edit the credential's scopes to include the resource |
 | `Host not found` | 404 | The host UUID does not exist | Verify the UUID from the list hosts endpoint |
 | `Invalid host ID format` | 400 | The host ID is not a valid UUID (DELETE endpoint) | Ensure the ID is a valid UUID format |
 | `Failed to delete host` | 500 | Unexpected error during host deletion | Check PatchMon server logs for details |
 | `Failed to fetch hosts` | 500 | Unexpected server error | Check PatchMon server logs for details |
-| `Authentication failed` | 500 | Unexpected error during authentication processing | Check PatchMon server logs; may indicate a database issue |
+| `Temporarily unavailable, try again shortly` | 503 | The server cannot reach its database | Wait for the seconds in `Retry-After`, then try again; check the PatchMon server logs |
 
 #### Debug Tips
 
@@ -5482,7 +5409,7 @@ requests_log.propagate = True
 ```bash
 # Test basic connectivity
 ping patchmon.example.com
-curl -I https://patchmon.example.com/health
+curl -i https://patchmon.example.com/health
 ```
 
 ##### SSL certificate errors

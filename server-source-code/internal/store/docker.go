@@ -8,6 +8,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
+	"github.com/jackc/pgx/v5"
 )
 
 // DockerStore provides Docker inventory access.
@@ -526,9 +527,12 @@ func (s *DockerStore) ListHosts(ctx context.Context, page, limit int) ([]HostWit
 // GetHostDockerDetail returns host with containers, images, volumes, networks.
 func (s *DockerStore) GetHostDockerDetail(ctx context.Context, hostID string) (*HostDockerDetail, error) {
 	d := s.db.DB(ctx)
-	host, err := d.Queries.GetHostByID(ctx, hostID)
+	host, err := d.Queries.GetCompactHostsByIDs(ctx, []string{hostID})
 	if err != nil {
 		return nil, err
+	}
+	if len(host) == 0 {
+		return nil, pgx.ErrNoRows
 	}
 
 	containerRows, err := d.Queries.GetContainersByHostID(ctx, hostID)
@@ -566,7 +570,7 @@ func (s *DockerStore) GetHostDockerDetail(ctx context.Context, hostID string) (*
 	}
 
 	return &HostDockerDetail{
-		Host:       *dbHostToModel(host),
+		Host:       *dbHostToModel(db.Host(host[0])),
 		Containers: containers,
 		Images:     images,
 		Volumes:    convertVolumes(volumes),

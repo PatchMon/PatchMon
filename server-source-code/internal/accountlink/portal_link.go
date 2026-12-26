@@ -14,6 +14,8 @@ import (
 
 const (
 	ScopePortalLink = "portal_link"
+	// screenHome is the portal's start page. Older portals do not have it, so it is only asked for when /meta lists it.
+	screenHome = "home"
 
 	eventPortalOpened = "account_link_portal_opened"
 	limitPortalLinks  = "portal:"
@@ -42,6 +44,7 @@ var portalScreens = map[string]PortalScreen{
 	"support_plans":   {Uses: Uses{Billing: true}},
 	"raise_request":   {Uses: Uses{Support: true}},
 	"ticket":          {Uses: Uses{Support: true}, ref: ValidTicketReference},
+	screenHome:        {},
 }
 
 // PortalScreenFor returns the screen when it exists and ref is one it can take.
@@ -53,19 +56,28 @@ func PortalScreenFor(name, ref string) (PortalScreen, bool) {
 	return screen, true
 }
 
-// Allows reports whether somebody with these uses may open the screen.
+// Allows reports whether somebody with these uses may open the screen. Every screen needs at least one of them.
 func (p PortalScreen) Allows(u Uses) bool {
-	return (!p.Uses.Billing || u.Billing) && (!p.Uses.Support || u.Support)
+	return u.any() && (!p.Uses.Billing || u.Billing) && (!p.Uses.Support || u.Support)
 }
 
 func (s *Service) PortalLinks(ctx context.Context) bool { return s.Served(ctx) && s.cfg.PortalLinks }
 
-func (s *Service) offersPortalLinks(ctx context.Context) bool {
+func (s *Service) offersPortalLinks(ctx context.Context) bool { return len(s.offeredScreens(ctx)) > 0 }
+
+func (s *Service) offersPortalHome(ctx context.Context) bool {
+	return slices.Contains(s.offeredScreens(ctx), screenHome)
+}
+
+func (s *Service) offeredScreens(ctx context.Context) []string {
 	if !s.PortalLinks(ctx) {
-		return false
+		return nil
 	}
 	m, known := s.portalMeta(ctx)
-	return known && m.usable() && slices.Contains(m.Scopes, ScopePortalLink) && len(m.Screens) > 0
+	if !known || !m.usable() || !slices.Contains(m.Scopes, ScopePortalLink) {
+		return nil
+	}
+	return m.Screens
 }
 
 // withPortalLinks adds the portal link scope to what an exchange asks for. It is never shown as missing: nobody is sent to the
@@ -149,6 +161,9 @@ func (c *client) portalLink(ctx context.Context, access, screen, ref string) (po
 func (s *Service) PortalLink(ctx context.Context, who Person, screen, ref string) (string, error) {
 	if _, ok := PortalScreenFor(screen, ref); !ok {
 		return "", refuse(codeInvalidRequest)
+	}
+	if screen == screenHome && !s.offersPortalHome(ctx) {
+		return "", refuse(codeNotFound)
 	}
 	if _, _, err := s.linkFor(ctx, who, ScopePortalLink); err != nil {
 		return "", err

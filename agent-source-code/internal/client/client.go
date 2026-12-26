@@ -4,16 +4,19 @@ package client
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"patchmon-agent/internal/config"
+	"patchmon-agent/internal/hypervisor"
 	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/pkg/models"
 
@@ -527,6 +530,83 @@ func (c *Client) SendRebootStatus(ctx context.Context, rebootID, status, errorMe
 	}
 	url := fmt.Sprintf("%s/api/%s/hosts/reboots/%s/status", c.config.PatchmonServer, c.config.APIVersion, rebootID)
 	return c.postPatchJSON(ctx, url, body, "reboot status")
+}
+
+// GuestInventoryError is a non-200 answer to a guest inventory.
+type GuestInventoryError struct {
+	Status int
+	Body   string
+	// RetryAfter is how long the server asked this agent to wait; zero when it did not ask.
+	RetryAfter time.Duration
+}
+
+func (e *GuestInventoryError) Error() string {
+	return fmt.Sprintf("guest inventory failed with status %d: %s", e.Status, e.Body)
+}
+
+// NotSupported reports whether the server is too old for guest lists: /hosts/guests then matches the
+// path of a host and answers 405.
+func (e *GuestInventoryError) NotSupported() bool {
+	return e.Status == http.StatusNotFound || e.Status == http.StatusMethodNotAllowed
+}
+
+// SendGuestInventory posts the hypervisor's guest list to /hosts/guests.
+func (c *Client) SendGuestInventory(ctx context.Context, inv *hypervisor.Inventory) error {
+	if agentStopping() {
+		return procgroup.ErrStopping
+	}
+	body, err := json.Marshal(inv)
+	if err != nil {
+		return err
+	}
+	if len(inv.Guests) > hypervisor.MaxGuests || len(body) > hypervisor.MaxInventoryBytes {
+		return fmt.Errorf("the guest list has %d guests in %d bytes; the server takes at most %d guests in %d bytes", len(inv.Guests), len(body), hypervisor.MaxGuests, hypervisor.MaxInventoryBytes)
+	}
+	return c.postGuests(ctx, body)
+}
+
+// SendNotAHypervisor tells the server that this host no longer runs a hypervisor, so it can drop the guests.
+func (c *Client) SendNotAHypervisor(ctx context.Context) error {
+	if agentStopping() {
+		return procgroup.ErrStopping
+	}
+	return c.postGuests(ctx, []byte(`{"hypervisor":false}`))
+}
+
+func (c *Client) postGuests(ctx context.Context, body []byte) error {
+	resp, err := c.client.R().
+		SetContext(ctx).
+		SetHeader("Content-Type", "application/json").
+		SetHeader("X-API-ID", c.credentials.APIID).
+		SetHeader("X-API-KEY", c.credentials.APIKey).
+		SetBody(body).
+		Post(fmt.Sprintf("%s/api/%s/hosts/guests", c.config.PatchmonServer, c.config.APIVersion))
+	if err != nil {
+		return fmt.Errorf("guest inventory request failed: %w", err)
+	}
+	if e := licenceRefusalOf(resp); e != nil {
+		return e
+	}
+	if resp.StatusCode() != 200 {
+		return &GuestInventoryError{
+			Status:     resp.StatusCode(),
+			Body:       truncateResponse(resp.String(), 200),
+			RetryAfter: retryAfter(resp.StatusCode(), resp.Header()),
+		}
+	}
+	return nil
+}
+
+func retryAfter(status int, header http.Header) time.Duration {
+	if status != http.StatusTooManyRequests && status != http.StatusServiceUnavailable {
+		return 0
+	}
+	secs, err := strconv.ParseInt(strings.TrimSpace(header.Get("Retry-After")), 10, 64)
+	if (err != nil && !errors.Is(err, strconv.ErrRange)) || secs < 0 {
+		return 0
+	}
+	const day = 24 * 60 * 60
+	return time.Duration(min(max(secs, 1), day)) * time.Second
 }
 
 // SendPatchRunItems reports per-update and per-app results for a patch run. The items are kept and sent

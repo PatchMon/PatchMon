@@ -71,6 +71,13 @@ type PatchingHandler struct {
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
 	policies    effectivePolicies
+	onRunEnd    func(ctx context.Context, hostID, apiID string)
+}
+
+// WithRunEndHook runs fn once an agent has reported the end of a run and any reboot after it is recorded; it must not block.
+func (h *PatchingHandler) WithRunEndHook(fn func(ctx context.Context, hostID, apiID string)) *PatchingHandler {
+	h.onRunEnd = fn
+	return h
 }
 
 type effectivePolicies interface {
@@ -372,7 +379,7 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid patch run ID"})
 		return nil, false
 	}
-	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
+	run, err := h.patchRuns.GetWithoutOutput(r.Context(), patchRunID)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("agent patch run lookup failed", "patch_run_id", patchRunID, "error", err)
@@ -452,6 +459,16 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save patch output"})
 		return
 	}
+	if isAgentFinalStage(body.Stage) {
+		if err := h.patchRuns.MarkEndedByAgent(r.Context(), patchRunID); err != nil {
+			h.log.Error("patching: failed to record that the agent ended the run", "patch_run_id", patchRunID, "error", err)
+		}
+	}
+
+	cutOff := body.Stage == store.StageInterrupted
+	if cutOff {
+		body.Stage = "failed"
+	}
 
 	// Fan-out to any live subscribers on the in-process hub. Agent-facing
 	// stages translate into three kinds of events for the browser:
@@ -466,7 +483,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	//
 	// Everything else (e.g. scheduled / queued / pending_validation) is
 	// written by the server itself, not by the agent, so we don't emit here.
-	if h.hub != nil {
+	if h.hub != nil && (ended || !cutOff) {
 		switch body.Stage {
 		case "started", "running":
 			if startApplied {
@@ -496,7 +513,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 	rebootRequired := run.RebootRequired != nil && *run.RebootRequired
 	verdictPending := false
-	if ended && !run.DryRun && run.RebootRequired == nil {
+	if ended && !cutOff && !run.DryRun && run.RebootRequired == nil {
 		required := body.RebootRequired
 		if store.IsWindowsOSType(host.OSType) && (required == nil || !*required) {
 			need, err := h.patchRuns.ItemsNeedReboot(r.Context(), run.ID)
@@ -525,6 +542,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		if !verdictPending {
 			h.reboots.AfterPatchRun(r.Context(), hostFromRequest(r), host, run.ID, run.RebootPolicy, rebootRequired, run.PolicySnapshot)
 		}
+	}
+	if h.onRunEnd != nil && isAgentFinalStage(body.Stage) && !verdictPending {
+		h.onRunEnd(r.Context(), host.ID, host.ApiID)
 	}
 	// Emit patch_run_started when the agent begins execution.
 	if h.notify != nil && startApplied && (body.Stage == "started" || body.Stage == "running") {
@@ -654,7 +674,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 
 func isAgentFinalStage(stage string) bool {
 	switch stage {
-	case "completed", "failed", "cancelled", "dry_run_completed":
+	case "completed", "failed", "cancelled", "dry_run_completed", store.StageInterrupted:
 		return true
 	}
 	return false
@@ -2603,8 +2623,14 @@ func pgTimeToISO(t pgtype.Timestamp) string {
 	return ""
 }
 
+// runStopping reports whether a run was asked to stop and the agent has not reported yet that the package manager ended.
+func runStopping(status string, agentEndPending, dryRun bool) bool {
+	return agentEndPending && !dryRun && (status == "running" || status == "cancelled")
+}
+
 func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 	m := map[string]interface{}{
+		"stopping":              runStopping(r.Status, r.AgentEndPending, r.DryRun),
 		"id":                    r.ID,
 		"host_id":               r.HostID,
 		"job_id":                r.JobID,
@@ -2756,16 +2782,23 @@ func patchRunItemsToResponse(items []db.PatchRunItem) []map[string]interface{} {
 	return out
 }
 
+// setAffectedPackages adds the names a list has, which can be only the first of a long list, and how many there are.
+func setAffectedPackages(m map[string]interface{}, names []byte, count int32) {
+	m["packages_affected_count"] = count
+	if len(names) > 0 {
+		var pkgs []string
+		_ = json.Unmarshal(names, &pkgs)
+		m["packages_affected"] = pkgs
+	}
+}
+
 func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2776,11 +2809,8 @@ func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]in
 	for i, r := range rows {
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2791,16 +2821,13 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 	for i, r := range rows {
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
+		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
 		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage)
 		setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -37,6 +38,8 @@ type Policy struct {
 	MacOSAppStoreInstall bool
 	// AllowReboot lets the server restart the host.
 	AllowReboot bool
+	// AllowGuestInventory lets the helper list the hypervisor's guests.
+	AllowGuestInventory bool
 	// AllowPackageCleanup lets the server remove unused packages and clean the package cache.
 	AllowPackageCleanup bool
 	// AllowPackagePurge lets that removal also delete the packages' configuration files; it must be written as true.
@@ -52,7 +55,7 @@ type Policy struct {
 	// FromFile is set when a policy.yaml exists on the host, whether or not it could be trusted.
 	FromFile bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
-	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet, PackagePurgeSet bool
+	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet, PackagePurgeSet, GuestInventorySet bool
 }
 
 // DefaultPolicy applies when policy.yaml is missing.
@@ -64,6 +67,7 @@ func DefaultPolicy() Policy {
 		AllowVulnInventory:  true,
 		AllowReboot:         true,
 		AllowPackageCleanup: true,
+		AllowGuestInventory: true,
 	}
 }
 
@@ -81,6 +85,7 @@ allow_package_cleanup: true
 allow_package_purge: false
 allow_hooks: false
 hooks_remote_managed: false
+allow_guest_inventory: true
 `, runAsRoot, allowDockerSocket)
 }
 
@@ -129,7 +134,7 @@ func LoadPolicy(path string) (Policy, []string) {
 	if why := untrustedPolicyFile(info); why != "" {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("%s %s; treating as report-only", path, why)}
 	}
-	if extraHardLinks(info) {
+	if extraHardLinks(info) && !rootOnlyDir(filepath.Dir(path)) {
 		return reportOnlyPolicy(), []string{fmt.Sprintf("%s has more than one hard link; treating as report-only", path)}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, 64<<10+1))
@@ -174,7 +179,7 @@ func ParsePolicy(data []byte) (Policy, []string) {
 			}
 			p.RevocationURL = u
 		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install", "allow_vuln_inventory",
-			"allow_reboot", "allow_package_cleanup", "allow_package_purge", "allow_hooks", "hooks_remote_managed":
+			"allow_reboot", "allow_package_cleanup", "allow_package_purge", "allow_hooks", "hooks_remote_managed", "allow_guest_inventory":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -206,6 +211,8 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.AllowHooks = b
 			case "hooks_remote_managed":
 				p.HooksRemoteManaged = b
+			case "allow_guest_inventory":
+				p.AllowGuestInventory, p.GuestInventorySet = b, true
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))
@@ -222,6 +229,17 @@ func (p Policy) CheckVulnInventory() error {
 	}
 	if !p.AllowVulnInventory {
 		return fmt.Errorf("host policy sets allow_vuln_inventory: false in %s, so the vulnerability inventory was not collected", PolicyPath)
+	}
+	return nil
+}
+
+// CheckGuestInventory returns why the policy refuses listing guests, or nil; outside full mode it needs allow_guest_inventory: true.
+func (p Policy) CheckGuestInventory() error {
+	if p.Mode != ModeFull && !p.GuestInventorySet {
+		return fmt.Errorf("host policy is %s, so %s needs allow_guest_inventory: true written in %s", p.Mode, OpGuestList, PolicyPath)
+	}
+	if !p.AllowGuestInventory {
+		return fmt.Errorf("host policy sets allow_guest_inventory: false in %s, so the guests were not listed", PolicyPath)
 	}
 	return nil
 }
@@ -264,6 +282,9 @@ func (p Policy) CheckLocal(req *Request) error {
 func (p Policy) Check(req *Request) error {
 	switch req.Op {
 	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate, OpTrustUpdate:
+		return nil
+	case OpGuestList:
+		// The handler applies CheckGuestInventory: a refusal still has to reach the server, without any guest.
 		return nil
 	case OpVulnCollect:
 		return p.CheckVulnInventory()
@@ -332,6 +353,7 @@ type Permissions struct {
 	AllowCompliance     bool   `json:"allow_compliance"`
 	AllowDockerSocket   bool   `json:"allow_docker_socket"`
 	AllowVulnInventory  bool   `json:"allow_vuln_inventory"`
+	AllowGuestInventory bool   `json:"allow_guest_inventory"`
 }
 
 // Effective reports what the policy actually permits, after mode and explicit-key rules.
@@ -352,6 +374,7 @@ func (p Policy) Effective(privsep bool) Permissions {
 		AllowCompliance:     complianceAllowed,
 		AllowDockerSocket:   dockerAllowed,
 		AllowVulnInventory:  p.CheckVulnInventory() == nil,
+		AllowGuestInventory: p.CheckGuestInventory() == nil,
 	}
 }
 

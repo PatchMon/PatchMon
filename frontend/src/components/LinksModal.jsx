@@ -1,5 +1,6 @@
-import { ExternalLink, Link2, Star, X } from "lucide-react";
+import { ExternalLink, Link2, Scale, Star, X } from "lucide-react";
 import { Fragment, useRef } from "react";
+import { Link } from "react-router-dom";
 import { ICON_MAP, useCommunityLinks } from "./CommunityLinks";
 import ModalPortal from "./ui/ModalPortal";
 import { useDialogFocus } from "./ui/useDialogFocus";
@@ -64,6 +65,26 @@ const statText = (link) => {
 	return link.stat;
 };
 
+const ROW_CLASS =
+	"flex items-center gap-3 rounded-lg border border-secondary-200 bg-white px-3 py-2.5 min-h-[44px] transition-colors hover:bg-secondary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-secondary-600 dark:bg-secondary-800 dark:hover:bg-secondary-700";
+
+const LicencesRow = ({ onClick }) => (
+	<Link to="/licences" onClick={onClick} className={ROW_CLASS}>
+		<Scale
+			aria-hidden="true"
+			className="h-5 w-5 flex-shrink-0 text-violet-600 dark:text-violet-400"
+		/>
+		<span className="flex-1 min-w-0">
+			<span className="block text-sm font-medium text-secondary-900 dark:text-white break-words">
+				Licences and source code
+			</span>
+			<span className="block text-xs text-secondary-500 dark:text-white/70 break-words">
+				PatchMon and the software in it
+			</span>
+		</span>
+	</Link>
+);
+
 const LinkRow = ({ link, onDonate }) => {
 	const Icon = ICON_MAP[link.id] || ExternalLink;
 	const isMailto = link.url?.startsWith("mailto:");
@@ -81,7 +102,7 @@ const LinkRow = ({ link, onDonate }) => {
 			target={isMailto ? undefined : "_blank"}
 			rel={isMailto ? undefined : "noopener noreferrer"}
 			onClick={handleClick}
-			className="flex items-center gap-3 rounded-lg border border-secondary-200 bg-white px-3 py-2.5 min-h-[44px] transition-colors hover:bg-secondary-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500 dark:border-secondary-600 dark:bg-secondary-800 dark:hover:bg-secondary-700"
+			className={ROW_CLASS}
 		>
 			<span aria-hidden="true" className="flex flex-shrink-0">
 				<Icon
@@ -121,7 +142,7 @@ const LinksModal = ({ isOpen, onClose, onDonate }) => {
 		ids.map((id) => links.find((l) => l.id === id)).filter(Boolean);
 	const known = [...RESOURCE_IDS, ...COMMUNITY_IDS];
 	const sections = [
-		{ title: "Resources", items: pick(RESOURCE_IDS) },
+		{ title: "Resources", items: pick(RESOURCE_IDS), licences: true },
 		{
 			title: "Community",
 			items: [
@@ -129,7 +150,7 @@ const LinksModal = ({ isOpen, onClose, onDonate }) => {
 				...links.filter((l) => !known.includes(l.id)),
 			],
 		},
-	].filter((s) => s.items.length);
+	].filter((s) => s.items.length || s.licences);
 
 	return (
 		<ModalPortal>
@@ -166,9 +187,9 @@ const LinksModal = ({ isOpen, onClose, onDonate }) => {
 						</button>
 					</div>
 					<div className="flex-1 space-y-5 overflow-y-auto px-6 py-4">
-						{sections.length === 0 && (
+						{links.length === 0 && (
 							<p className="text-sm text-secondary-500 dark:text-white/70">
-								Links are unavailable right now.
+								The other links are unavailable right now.
 							</p>
 						)}
 						{sections.map((section) => (
@@ -180,6 +201,7 @@ const LinksModal = ({ isOpen, onClose, onDonate }) => {
 									{section.items.map((link) => (
 										<LinkRow key={link.id} link={link} onDonate={onDonate} />
 									))}
+									{section.licences && <LicencesRow onClick={onClose} />}
 								</div>
 							</div>
 						))}

@@ -146,6 +146,7 @@ func newSignInRig(t *testing.T, o signInRigOptions) *signInRig {
 	var reg *hostctx.Registry
 	var pools *hostctx.PoolCache
 	if o.contexts {
+		cfg.RegistryDatabaseURL = "postgres://registry"
 		reg = hostctxtest.Registry(t, &hostctx.Entry{ID: "c1", Slug: "acme", Host: pathsHost, DatabaseURL: "postgresql://u:p@127.0.0.1:1/acme", Aliases: []string{pathsAlias}})
 		pools = hostctxtest.PoolCache(reg, map[string]*database.DB{pathsHost: r.d})
 	}

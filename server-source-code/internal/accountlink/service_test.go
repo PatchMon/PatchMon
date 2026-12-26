@@ -606,7 +606,7 @@ func TestHangingLicenceServiceIsBounded(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 20 {
 		wg.Go(func() {
-			if _, err := f.s.serverLink(f.a); !errors.Is(err, ErrUnavailable) {
+			if _, err := f.s.serverLink(f.a, waitLimit); !errors.Is(err, ErrUnavailable) {
 				t.Errorf("err = %v", err)
 			}
 		})
@@ -676,4 +676,38 @@ func waitFor(t *testing.T, ok func() bool) {
 		}
 	}
 	t.Fatal("timed out waiting")
+}
+
+func TestTheLinkAfterASignInOutwaitsASlowPortal(t *testing.T) {
+	req := LinkRequest{UserID: "u1", Uses: bothUses, SessionID: "s", Email: "u@example.com", Contact: testContact, Assertion: "jwt"}
+	slow := func(path string, by time.Duration) *fixture {
+		f := newFixture(t)
+		time.AfterFunc(by, f.portal.Hold(path))
+		return f
+	}
+	meta, server := slow("/meta", 2*metaWaitLimit+time.Second/2), slow("/servers", waitLimit+time.Second/2)
+	page, down := newFixture(t), newFixture(t)
+	release := page.portal.Hold("/servers")
+	defer release()
+	down.portal.Refuse("/meta", http.StatusInternalServerError, "server_error", 1)
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		if needed, err := meta.s.NeedsLink(meta.a, "u1", bothUses); err != nil || !needed {
+			t.Errorf("a slow /meta: needed %v, %v", needed, err)
+		}
+	})
+	wg.Go(func() {
+		if err := server.s.Link(server.a, req); err != nil || server.row(server.a, "u1") == nil {
+			t.Errorf("a slow registration: %v", err)
+		}
+	})
+	wg.Go(func() {
+		if _, err := page.s.Connect(page.a, req, ""); !errors.Is(err, ErrUnavailable) {
+			t.Errorf("somebody who waits for the answer: %v", err)
+		}
+	})
+	if _, err := down.s.NeedsLink(down.a, "u1", bothUses); !errors.Is(err, ErrUnavailable) {
+		t.Errorf("no answer from /meta: %v", err)
+	}
+	wg.Wait()
 }

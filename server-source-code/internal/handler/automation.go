@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -462,7 +463,7 @@ func (h *AutomationHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 			if e != nil {
 				continue
 			}
-			if _, e := h.queueClient.Enqueue(t); e == nil {
+			if _, e := h.queueClient.Enqueue(t); e == nil || errors.Is(e, asynq.ErrDuplicateTask) {
 				enqueued++
 			}
 		}
@@ -518,21 +519,21 @@ func (h *AutomationHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err != nil {
+	if err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		Error(w, http.StatusInternalServerError, "Failed to trigger job: "+err.Error())
 		return
 	}
 
-	jobID := ""
+	jobID, message := "", "This job is already waiting or running"
 	if info != nil {
-		jobID = info.ID
+		jobID, message = info.ID, "Job triggered successfully"
 	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"data": map[string]interface{}{
 			"jobId":   jobID,
-			"message": "Job triggered successfully",
+			"message": message,
 		},
 	})
 }

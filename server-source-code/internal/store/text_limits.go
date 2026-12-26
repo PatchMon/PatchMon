@@ -28,6 +28,8 @@ const (
 
 	maxInstallEvents    = 500
 	maxInstallEventKeys = 16
+	// maxInstallEventsSize counts names and texts.
+	maxInstallEventsSize = 256 << 10
 )
 
 // CutText returns at most most bytes of s and never half a character.
@@ -94,14 +96,16 @@ func cleanFreeForm(v interface{}) interface{} {
 	return v
 }
 
-// CutInstallEvents keeps the last events of an integration's installation, with short texts and no nested values.
+// CutInstallEvents keeps the last events of an integration's installation, up to maxInstallEventsSize, with short texts and no nested values.
 func CutInstallEvents(events []map[string]interface{}) []map[string]interface{} {
 	if events == nil {
 		return nil
 	}
 	events = events[max(0, len(events)-maxInstallEvents):]
 	out := make([]map[string]interface{}, len(events))
-	for i, e := range events {
+	total := 0
+	for i := len(events) - 1; i >= 0; i-- {
+		e := events[i]
 		names := make([]string, 0, len(e))
 		for k := range e {
 			names = append(names, k)
@@ -111,10 +115,16 @@ func CutInstallEvents(events []map[string]interface{}) []map[string]interface{} 
 		for _, k := range names[:min(len(names), maxInstallEventKeys)] {
 			switch v := e[k].(type) {
 			case string:
-				out[i][CutText(k, maxHostnameText)] = cleanText(v, maxLineText)
+				text := cleanText(v, maxLineText)
+				total += len(text)
+				out[i][CutText(k, maxHostnameText)] = text
 			case nil, bool, float64:
 				out[i][CutText(k, maxHostnameText)] = v
 			}
+			total += min(len(k), maxHostnameText)
+		}
+		if total > maxInstallEventsSize {
+			return out[i+1:]
 		}
 	}
 	return out

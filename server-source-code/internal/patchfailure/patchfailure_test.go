@@ -46,6 +46,7 @@ func TestClassify(t *testing.T) {
 		{"timed out", "timed_out", "No progress from the agent for 30 minutes", "", TimedOut, "No progress from the agent for 30 minutes"},
 		{"window closed", "timed_out", "The maintenance window closed before the run could start", "", WindowClosed, "The maintenance window closed before the run could start"},
 		{"disconnected", "agent_disconnected", "Agent disconnected during the run", "", AgentDisconnected, "Agent disconnected during the run"},
+		{"cut off", Interrupted, "The agent or the host stopped during this patch run", "E: Could not get lock", Interrupted, "The agent or the host stopped during this patch run"},
 		{"cancelled", "cancelled", "Stopped by admin", "E: Could not get lock", Cancelled, "Stopped by admin"},
 		{"cancelled without message", "cancelled", "", "", Cancelled, ""},
 		{"completed", "completed", "", "No space left on device", "", ""},

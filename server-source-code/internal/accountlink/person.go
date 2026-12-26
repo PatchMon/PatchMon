@@ -304,13 +304,14 @@ type LinkRequest struct {
 }
 
 // Link exchanges the assertion and saves the person link. Errors from the store say why nothing was saved; the new grant is then revoked.
+// Nobody waits for it, so it has the whole LinkLimit for a server that still has to connect.
 func (s *Service) Link(ctx context.Context, req LinkRequest) error {
-	_, err := s.link(ctx, req, false)
+	_, err := s.link(ctx, req, false, LinkLimit)
 	return err
 }
 
 // link leaves a live link of the same contact alone unless there is something worth asking for: an exchange ends the grant before it.
-func (s *Service) link(ctx context.Context, req LinkRequest, asked bool) (browserKey string, err error) {
+func (s *Service) link(ctx context.Context, req LinkRequest, asked bool, wait time.Duration) (browserKey string, err error) {
 	limit := LinkLimit
 	if d, ok := ctx.Deadline(); ok {
 		limit = min(limit, time.Until(d))
@@ -338,7 +339,7 @@ func (s *Service) link(ctx context.Context, req LinkRequest, asked bool) (browse
 		return l.BrowserKey, nil
 	}
 	scopes = s.withPortalLinks(ctx, scopes)
-	a, srv, err := asServer(ctx, s, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
+	a, srv, err := asServerWithin(ctx, s, wait, func(ctx context.Context, srv *serverLink) (tokenAnswer, error) {
 		return s.client.exchange(ctx, srv.credential, req.Assertion, req.UserID, scopes)
 	})
 	if hasCode(err, codeInvalidScope) {
@@ -395,10 +396,14 @@ func (s *Service) record(ctx context.Context, e store.AuditEntry) {
 	}
 }
 
+// NeedsLink is for the link after a sign-in and, like Link, waits longer for the portal than a page does.
 func (s *Service) NeedsLink(ctx context.Context, userID string, uses Uses) (bool, error) {
 	reason, err := s.Unavailable(ctx)
 	if err != nil || reason != "" {
 		return false, err
+	}
+	if _, known := s.portalMetaWithin(ctx, LinkLimit); !known {
+		return false, ErrUnavailable
 	}
 	srv, err := s.store.Server(ctx)
 	if err != nil {

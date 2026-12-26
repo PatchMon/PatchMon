@@ -29,14 +29,52 @@ SELECT * FROM hosts WHERE id = $1;
 -- name: GetHostsByIDs :many
 SELECT * FROM hosts WHERE id = ANY($1::text[]);
 
+-- name: GetCompactHostsByIDs :many
+-- A host without what can be large: disks, interfaces, DNS servers and installation events. Every column of hosts must be here, in the order of
+-- the table, so that the row converts to db.Host. GetHostsByIDs has everything.
+SELECT
+    id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version,
+    auto_update, cpu_cores, cpu_model, NULL::jsonb AS disk_details, NULL::jsonb AS dns_servers, gateway_ip, hostname, kernel_version,
+    installed_kernel_version, load_average, NULL::jsonb AS network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time,
+    notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
+    compliance_openscap_enabled, compliance_docker_bench_enabled,
+    (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
+    compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
+    config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
+    identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
+    agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message,
+    read_only_at, read_only_released_at
+FROM hosts WHERE id = ANY($1::text[]);
+
+-- name: GetCompactHostByApiID :one
+-- The same columns, for the requests and connections of agents.
+SELECT
+    id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version,
+    auto_update, cpu_cores, cpu_model, NULL::jsonb AS disk_details, NULL::jsonb AS dns_servers, gateway_ip, hostname, kernel_version,
+    installed_kernel_version, load_average, NULL::jsonb AS network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time,
+    notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
+    compliance_openscap_enabled, compliance_docker_bench_enabled,
+    (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
+    compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
+    config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
+    identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
+    agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message,
+    read_only_at, read_only_released_at
+FROM hosts WHERE api_id = $1;
+
+-- name: GetHostPrimaryInterface :one
+SELECT primary_interface FROM hosts WHERE id = $1;
+
 -- name: DeleteHostsByIDs :exec
 DELETE FROM hosts WHERE id = ANY($1::text[]);
 
 -- name: GetHostByApiID :one
 SELECT * FROM hosts WHERE api_id = $1;
 
--- name: GetHostByMachineIDAndName :one
-SELECT * FROM hosts
+-- name: GetHostIDByMachineIDAndName :one
+SELECT id FROM hosts
 WHERE (lower(replace(enrolment_machine_id, '-', '')) = sqlc.arg('normalised_machine_id')::text
        OR lower(replace(machine_id, '-', '')) = sqlc.arg('normalised_machine_id')::text)
   AND lower(friendly_name) = lower(sqlc.arg('friendly_name'))

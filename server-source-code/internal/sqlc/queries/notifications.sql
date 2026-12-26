@@ -92,6 +92,14 @@ UPDATE scheduled_reports SET last_run_at = $2, next_run_at = $3, updated_at = NO
 -- name: DeleteScheduledReport :exec
 DELETE FROM scheduled_reports WHERE id = $1;
 
+-- name: ClaimScheduledReportRun :execrows
+INSERT INTO scheduled_report_runs (id, scheduled_report_id, run_at, status, summary_hash, created_at)
+VALUES ($1, $2, NOW(), 'sending', $3, NOW())
+ON CONFLICT (id) DO NOTHING;
+
+-- name: FinishScheduledReportRun :exec
+UPDATE scheduled_report_runs SET status = $2, error_message = $3 WHERE id = $1 AND status = 'sending';
+
 -- name: InsertScheduledReportRun :one
 INSERT INTO scheduled_report_runs (id, scheduled_report_id, run_at, status, error_message, summary_hash, created_at)
 VALUES ($1, $2, NOW(), $3, $4, $5, NOW())

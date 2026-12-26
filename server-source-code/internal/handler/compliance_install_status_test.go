@@ -3,6 +3,8 @@ package handler
 import (
 	"testing"
 	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 )
 
 func TestInstallStatusAwaitingAgent(t *testing.T) {
@@ -15,7 +17,7 @@ func TestInstallStatusAwaitingAgent(t *testing.T) {
 	}{
 		{name: "just dispatched", dispatched: now.Add(-5 * time.Second), want: "active"},
 		{name: "apt still running", dispatched: now.Add(-10 * time.Minute), want: "active"},
-		{name: "agent never reported", dispatched: now.Add(-installAgentReportWindow), want: "failed", wantErr: true},
+		{name: "agent never reported", dispatched: now.Add(-queue.InstallReportWindow), want: "failed", wantErr: true},
 		{name: "dispatch time unknown", want: "failed", wantErr: true},
 	}
 	for _, tt := range tests {

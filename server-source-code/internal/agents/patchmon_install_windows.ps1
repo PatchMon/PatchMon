@@ -1,6 +1,7 @@
 # PatchMon Agent Installation Script for Windows (Server-Provided Version)
 # The server injects PATCHMON_SERVER_URL, PATCHMON_BOOTSTRAP_TOKEN, PATCHMON_IGNORE_SSL
-# and PATCHMON_HOST_ID as env vars at the top of this script before serving it.
+# and PATCHMON_HOST_ID as env vars at the top of this script before serving it. The token is empty when the
+# command that runs this script sets PATCHMON_API_ID and PATCHMON_API_KEY itself.
 
 $ErrorActionPreference = "Stop"
 
@@ -551,6 +552,34 @@ function Initialize-ConfigDir {
     return $aside
 }
 
+# Read from the listing of the parent folder, because the entry itself may deny access.
+function Test-IsLinkEntry {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    $name = [System.IO.Path]::GetFileName($Path)
+    $parent = New-Object System.IO.DirectoryInfo ([System.IO.Path]::GetDirectoryName($Path))
+    foreach ($entry in $parent.GetFileSystemInfos($name)) {
+        if ($entry.Name -eq $name -and ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { return $true }
+    }
+    return $false
+}
+
+# Never /R or /T here, and always /L: without that the commands could act on what a link points to.
+function Get-ConfigDirFailure {
+    param([Parameter(Mandatory = $true)] $ErrorRecord, [Parameter(Mandatory = $true)] [string]$Path)
+    $cause = $ErrorRecord.Exception.GetBaseException()
+    if ($cause -isnot [System.ComponentModel.Win32Exception]) { return $ErrorRecord.Exception.Message }
+    $text = "Windows error $($cause.NativeErrorCode) at $($cause.Message)."
+    if ($cause.NativeErrorCode -ne 5) { return $text }
+    try { $isLink = Test-IsLinkEntry -Path $Path } catch { return $text }
+    $what = "The folder"
+    $move = "move it out of the way"
+    if ($isLink) {
+        $what = "It is a link (a junction or a symbolic link) that"
+        $move = "move the link out of the way, not the folder it points to"
+    }
+    return "$text $what denies access to SYSTEM and Administrators, so another account probably created it. To $move, run these three commands as administrator, then run the installer again:`n  takeown /F `"$Path`" /A`n  icacls `"$Path`" /reset /L`n  ren `"$Path`" PatchMon.old`nIf PatchMon.old already exists, use another free name."
+}
+
 function Remove-UntrustedLeftovers {
     param([Parameter(Mandatory = $true)] [string]$Path, [string]$Keep)
     $parent = [System.IO.Path]::GetDirectoryName($Path)
@@ -578,6 +607,7 @@ $ServerURL     = $env:PATCHMON_SERVER_URL
 $BootstrapToken = $env:PATCHMON_BOOTSTRAP_TOKEN
 $APIID         = $env:PATCHMON_API_ID
 $APIKey        = $env:PATCHMON_API_KEY
+$env:PATCHMON_API_KEY = $null
 $InstallPath   = "C:\Program Files\PatchMon"
 $ConfigPath    = "C:\ProgramData\PatchMon"
 $SkipSslVerify = ($env:PATCHMON_IGNORE_SSL -eq "true" -or $env:PATCHMON_IGNORE_SSL -eq "1")
@@ -709,7 +739,7 @@ try {
     $movedAside = Initialize-ConfigDir -Path $ConfigPath -FirstInstall $firstInstall -HaveCredentials ([bool]($APIID -and $APIKey))
 } catch {
     Remove-DownloadDirectory -Path $downloadDir
-    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $($_.Exception.Message) The PatchMon service, if installed, is stopped."
+    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $(Get-ConfigDirFailure -ErrorRecord $_ -Path $ConfigPath) The PatchMon service, if installed, is stopped."
     exit 1
 }
 try {

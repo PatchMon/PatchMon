@@ -161,6 +161,16 @@ func (s *HostsStore) Count(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
+// GetWithInventory returns a host with its disks, interfaces, DNS servers and installation events, which can take megabytes. The other
+// lookups leave them empty.
+func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.Host, error) {
+	rows, err := s.db.DB(ctx).Queries.GetHostsByIDs(ctx, []string{id})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return dbHostToModel(rows[0]), nil
+}
+
 // GetByID returns a host by ID.
 func (s *HostsStore) GetByID(ctx context.Context, id string) (*models.Host, error) {
 	hosts, err := s.GetByIDs(ctx, []string{id})
@@ -176,13 +186,13 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := d.Queries.GetHostsByIDs(ctx, ids)
+	rows, err := d.Queries.GetCompactHostsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	byID := make(map[string]models.Host)
 	for _, h := range rows {
-		byID[h.ID] = *dbHostToModel(h)
+		byID[h.ID] = *dbHostToModel(db.Host(h))
 	}
 	ordered := make([]models.Host, 0, len(ids))
 	for _, id := range ids {
@@ -196,11 +206,11 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 // GetByApiID returns a host by api_id.
 func (s *HostsStore) GetByApiID(ctx context.Context, apiID string) (*models.Host, error) {
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByApiID(ctx, apiID)
+	h, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return dbHostToModel(db.Host(h)), nil
 }
 
 // GetByMachineIDAndName returns the oldest host whose enrolment or reported
@@ -212,14 +222,14 @@ func (s *HostsStore) GetByMachineIDAndName(ctx context.Context, machineID, frien
 		return nil, nil
 	}
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByMachineIDAndName(ctx, db.GetHostByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
+	id, err := d.Queries.GetHostIDByMachineIDAndName(ctx, db.GetHostIDByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return s.GetByID(ctx, id)
 }
 
 // ListExistingApiIDs returns requested api_ids that exist in this database context.
@@ -523,6 +533,25 @@ func (s *HostsStore) UpdateComplianceScannerStatus(ctx context.Context, id strin
 // PatchRunInProgressMessage is returned when an agent update is refused because the host is patching.
 const PatchRunInProgressMessage = "A patch run is in progress on this host. Try again when it finishes."
 
+// Why a host's agent must not restart now.
+const (
+	AgentBusyPatching  = "patch_run"
+	AgentBusyRebooting = "reboot"
+)
+
+// AgentBusy is why the host's agent must not restart now, or empty: a restart ends a patch run and, on agents
+// before 2.2.0, the countdown of a reboot.
+func (s *HostsStore) AgentBusy(ctx context.Context, hostID string) (string, error) {
+	q := s.db.DB(ctx).Queries
+	if hold, err := runHold(ctx, q, hostID); err != nil || hold != nil {
+		return AgentBusyPatching, err
+	}
+	if rebooting, err := q.HostRebootUnderWay(ctx, hostID); err != nil || rebooting {
+		return AgentBusyRebooting, err
+	}
+	return "", nil
+}
+
 // HasActivePatchRun reports whether the host has a queued, validating or running patch run.
 func (s *HostsStore) HasActivePatchRun(ctx context.Context, hostID string) (bool, error) {
 	d := s.db.DB(ctx)
@@ -751,6 +780,7 @@ func (s *HostsStore) Delete(ctx context.Context, id string) error {
 	if err := d.Queries.DeleteHost(ctx, id); err != nil {
 		return err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}
@@ -766,6 +796,7 @@ func (s *HostsStore) DeleteMany(ctx context.Context, ids []string) (int64, error
 	if err := d.Queries.DeleteHostsByIDs(ctx, ids); err != nil {
 		return 0, err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}

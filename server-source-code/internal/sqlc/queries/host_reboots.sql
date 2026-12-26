@@ -30,6 +30,11 @@ UPDATE host_reboots
 SET status = 'sent', sent_at = NOW(), boot_time_before = COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time_before), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND status = 'queued';
 
+-- name: UndoHostRebootSent :execrows
+UPDATE host_reboots
+SET status = 'queued', sent_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'sent';
+
 -- name: MarkHostRebootRebooting :execrows
 UPDATE host_reboots
 SET status = 'rebooting', rebooting_at = NOW(), boot_time_before = COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time_before), updated_at = NOW()
@@ -82,6 +87,11 @@ RETURNING id, host_id, error_message;
 
 -- name: HostRebootInProgress :one
 SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND status IN ('sent', 'rebooting'));
+
+-- name: HostRebootUnderWay :one
+-- HostRebootInProgress, or a queued reboot that is due or follows a patch run and is about to be sent.
+SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND (status IN ('sent', 'rebooting')
+    OR (status = 'queued' AND (source = 'patch_run' OR scheduled_at IS NULL OR scheduled_at <= NOW()))));
 
 -- name: LockHostForDisruption :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.disrupt:' || sqlc.arg('host_id')::text, 0));

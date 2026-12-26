@@ -61,6 +61,7 @@ import {
 import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
+import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
@@ -92,6 +93,7 @@ import HostVulnerabilitiesTab from "../ee/vulnerabilities/HostVulnerabilitiesTab
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useTick } from "../hooks/useTick";
+import { hostFilterOptionsQuery } from "../queries/pageQueries";
 import {
 	adminHostsAPI,
 	alertsAPI,
@@ -117,6 +119,7 @@ import {
 	showsSELinuxStatus,
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
+import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
@@ -136,6 +139,7 @@ import { ssgContentBehind } from "../utils/ssgVersion";
 import AgentActivityTab from "./hostdetail/AgentActivityTab";
 import CredentialsModal from "./hostdetail/CredentialsModal";
 import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
+import GuestsTab from "./hostdetail/GuestsTab";
 import HostPatchActions, {
 	hostSecurityPackagesKey,
 } from "./hostdetail/HostPatchActions";
@@ -355,11 +359,31 @@ const HostDetail = () => {
 			["docker", "host", hostId],
 			["patching-runs", hostId],
 			hostSecurityPackagesKey(hostId),
+			hypervisorKeys.link(hostId),
+			hypervisorKeys.guests(hostId),
 		],
 		[hostId],
 	);
 	const { refresh: refreshHost, isRefreshing } =
 		usePageRefresh(hostRefreshKeys);
+
+	const { data: nodeSummary, isPending: nodeSummaryPending } = useQuery({
+		...nodeSummaryQuery(hostId),
+		enabled: !!hostId,
+	});
+	const isHypervisor = Boolean(nodeSummary?.reported_at);
+	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
+	const hypervisorPlatform = hostFilterOptions?.hypervisors?.find(
+		(h) => h.node_host_id === hostId,
+	)?.platform;
+	const mobileGuestsRef = useRef(null);
+	const openGuestsOnMobile =
+		!isDesktop && isHypervisor && activeTab === "guests" && Boolean(host);
+	useEffect(() => {
+		if (openGuestsOnMobile) {
+			mobileGuestsRef.current?.scrollIntoView?.({ block: "start" });
+		}
+	}, [openGuestsOnMobile]);
 
 	// Fetch global settings to check if auto-update master toggle is enabled
 	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
@@ -468,7 +492,7 @@ const HostDetail = () => {
 			: isWindowsHost
 				? "Install pending Windows updates and winget app upgrades on this host"
 				: isFreeBSDHost
-					? "Run FreeBSD base-system and pkg updates on this host"
+					? "Run pkg updates on this host"
 					: isMacOSHost(host)
 						? MACOS_PATCH_ALL_TITLE
 						: "Run system package updates on this host";
@@ -1599,6 +1623,10 @@ const HostDetail = () => {
 		{ id: "activity", label: "Agent Activity" },
 		{ id: "notes", label: "Notes" },
 		{ id: "policy", label: "Policy" },
+		isHypervisor && {
+			id: "guests",
+			label: nodeSummary.total > 0 ? `Guests (${nodeSummary.total})` : "Guests",
+		},
 		settings?.alerts_enabled !== false && {
 			id: "reporting",
 			label: "Reporting",
@@ -1706,7 +1734,7 @@ const HostDetail = () => {
 							<Tooltip
 								content={
 									applyState.queued
-										? "Apply is queued until the agent next checks in. Click to review the pending changes."
+										? "Apply is queued until the agent next checks in, or its patch run or reboot has finished. Click to review the pending changes."
 										: wsStatus?.connected
 											? "Apply pending configuration to agent"
 											: "The agent is offline. Apply queues the changes for its next check-in."
@@ -1718,7 +1746,7 @@ const HostDetail = () => {
 									onClick={() => setShowApplyConfigModal(true)}
 									aria-label={
 										applyState.queued
-											? "Apply pending configuration (queued for next check-in)"
+											? "Apply pending configuration (queued)"
 											: "Apply pending configuration to agent"
 									}
 									className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20"
@@ -2114,6 +2142,28 @@ const HostDetail = () => {
 						canReboot={canReboot}
 						onReboot={() => setShowRebootModal(true)}
 					/>
+
+					{!isDesktop && !nodeSummaryPending && (
+						<HypervisorCard
+							framed
+							hostId={hostId}
+							host={host}
+							isHypervisor={isHypervisor}
+						/>
+					)}
+
+					{!isDesktop && isHypervisor && (
+						<div ref={mobileGuestsRef} className="card p-4 scroll-mt-20">
+							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+								Guests
+							</h3>
+							<GuestsTab
+								hostId={hostId}
+								host={host}
+								platform={hypervisorPlatform}
+							/>
+						</div>
+					)}
 
 					{/* Network Card */}
 					{(host.dns_servers || host.network_interfaces) && (
@@ -3038,7 +3088,22 @@ const HostDetail = () => {
 									canReboot={canReboot}
 									onReboot={() => setShowRebootModal(true)}
 								/>
+								{isDesktop && !nodeSummaryPending && (
+									<HypervisorCard
+										hostId={hostId}
+										host={host}
+										isHypervisor={isHypervisor}
+									/>
+								)}
 							</div>
+						)}
+
+						{isDesktop && activeTab === "guests" && (
+							<GuestsTab
+								hostId={hostId}
+								host={host}
+								platform={hypervisorPlatform}
+							/>
 						)}
 
 						{/* Network Information */}

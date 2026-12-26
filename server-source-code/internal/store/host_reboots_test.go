@@ -51,11 +51,26 @@ func TestHostRebootLifecycle(t *testing.T) {
 	if ok, _ := s.Cancel(ctx, r.ID); ok {
 		t.Fatal("a sent reboot must not be cancellable")
 	}
+	if err := s.UndoSent(ctx, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Get(ctx, r.ID); err != nil || got.Status != RebootStatusQueued || got.SentAt.Valid {
+		t.Fatalf("after UndoSent: %+v (%v)", got, err)
+	}
+	if ok, err := s.MarkSent(ctx, r.ID, &boot); err != nil || !ok {
+		t.Fatalf("second MarkSent = %v %v", ok, err)
+	}
 	if ok, err := s.MarkRebooting(ctx, r.ID, uuid.NewString(), &boot); err != nil || ok {
 		t.Fatalf("another host's agent moved this reboot: %v %v", ok, err)
 	}
 	if ok, err := s.MarkRebooting(ctx, r.ID, hostID, &boot); err != nil || !ok {
 		t.Fatalf("MarkRebooting = %v %v", ok, err)
+	}
+	if err := s.UndoSent(ctx, r.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Get(ctx, r.ID); err != nil || got.Status != RebootStatusRebooting {
+		t.Fatalf("UndoSent moved a reboot the agent has begun: %+v (%v)", got, err)
 	}
 
 	jitter := boot.Add(20 * time.Second)

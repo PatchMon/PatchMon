@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -26,6 +27,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const (
@@ -33,7 +35,6 @@ const (
 	patchRunRebootDelay       = 60
 	rebootNotPermittedMessage = "Reboot is disabled on this host by policy.yaml. Set allow_reboot: true in /etc/patchmon/policy.yaml or re-run the installer with PATCHMON_ALLOW_REBOOT=1"
 	activeRebootMessage       = "This host already has a reboot queued or in progress"
-	rebootBusyPatchMessage    = "A patch run is queued or in progress on this host. Wait for it to finish before rebooting."
 	agentUpdateRequiredMsg    = "Update the agent on this host to use reboots"
 	maxRebootScheduleAhead    = 30 * 24 * time.Hour
 )
@@ -58,6 +59,13 @@ type HostRebootsHandler struct {
 	log     *slog.Logger
 	enabled func(context.Context) bool
 	tasks   rebootTaskRemover
+	onEnd   func(ctx context.Context, hostID, apiID string)
+}
+
+// WithRebootEndHook runs fn once a reboot has ended without a restart of the host; it must not block.
+func (h *HostRebootsHandler) WithRebootEndHook(fn func(ctx context.Context, hostID, apiID string)) *HostRebootsHandler {
+	h.onEnd = fn
+	return h
 }
 
 // rebootTaskRemover finds, runs and deletes queued reboot tasks; *asynq.Inspector satisfies it.
@@ -254,13 +262,13 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 		}}
 	}
 	if req.source != store.RebootSourcePatchRun {
-		busy, err := h.reboots.HostHasActivePatchRun(ctx, host.ID)
+		hold, err := h.reboots.PatchRunHold(ctx, host.ID)
 		if err != nil {
 			h.log.Error("reboot: active patch run lookup failed", "host_id", host.ID, "error", err)
 			return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to check the host's patch runs"}}
 		}
-		if busy {
-			return nil, rebootConflict(rebootBusyPatchMessage)
+		if hold != nil {
+			return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": hold.Message(), "held_by": runHoldToResponse(hold)}}
 		}
 	}
 	row, err := h.reboots.Create(ctx, store.NewHostReboot{
@@ -555,6 +563,12 @@ func (h *HostRebootsHandler) List(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to list reboots"})
 		return
 	}
+	var hold *store.RunHold
+	if slices.ContainsFunc(rows, func(row db.ListHostRebootsRow) bool { return rebootWaits(row.Status, row.ScheduledAt) }) {
+		if hold, err = h.reboots.PatchRunHold(r.Context(), host.ID); err != nil {
+			h.log.Warn("reboot: could not look up the patch run a queued reboot waits for", "host_id", host.ID, "error", err)
+		}
+	}
 	out := make([]map[string]interface{}, len(rows))
 	for i := range rows {
 		row := db.HostReboot{
@@ -566,6 +580,9 @@ func (h *HostRebootsHandler) List(w http.ResponseWriter, r *http.Request) {
 		}
 		out[i] = rebootToResponse(&row)
 		out[i]["requested_by_username"] = rows[i].RequestedByUsername
+		if hold != nil && rebootWaits(rows[i].Status, rows[i].ScheduledAt) {
+			out[i]["held_by"] = runHoldToResponse(hold)
+		}
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{"reboots": out})
 }
@@ -598,6 +615,9 @@ func (h *HostRebootsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 		if cancelled {
 			h.removeQueuedTasks(r.Context(), id)
 			row.Status = store.RebootStatusCancelled
+			if host, err := h.hosts.GetByID(r.Context(), row.HostID); err == nil && host != nil && h.onEnd != nil {
+				h.onEnd(r.Context(), host.ID, host.ApiID)
+			}
 			JSON(w, http.StatusOK, map[string]interface{}{"reboot": rebootToResponse(row)})
 			return
 		}
@@ -692,6 +712,9 @@ func (h *HostRebootsHandler) AgentStatus(w http.ResponseWriter, r *http.Request)
 	}
 	if body.Status == store.RebootStatusRefused || body.Status == store.RebootStatusFailed {
 		queue.EmitRebootEvent(r.Context(), h.notify, hostctx.DBFromContext(r.Context()), hostctx.TenantHostKey(r.Context()), host, id, body.Status, msg)
+	}
+	if h.onEnd != nil && body.Status != store.RebootStatusRebooting {
+		h.onEnd(r.Context(), host.ID, host.ApiID)
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -830,6 +853,15 @@ func uniqueHostIDs(in []string, limit int) ([]string, *runRequestError) {
 		return nil, badRunRequest("host_ids is limited to " + strconv.Itoa(limit) + " hosts")
 	}
 	return out, nil
+}
+
+// rebootWaits reports whether a reboot is queued and due, so that a patch run on the host can hold it back.
+func rebootWaits(status string, scheduledAt pgtype.Timestamp) bool {
+	return status == store.RebootStatusQueued && (!scheduledAt.Valid || !scheduledAt.Time.After(time.Now()))
+}
+
+func runHoldToResponse(hold *store.RunHold) map[string]interface{} {
+	return map[string]interface{}{"patch_run_id": hold.RunID, "status": hold.Status, "started_at": hold.StartedAt, "until": hold.Until}
 }
 
 func rebootToResponse(r *db.HostReboot) map[string]interface{} {

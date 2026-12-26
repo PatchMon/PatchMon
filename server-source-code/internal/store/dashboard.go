@@ -382,6 +382,8 @@ type HostsListParams struct {
 	Connection      string
 	Reporting       string
 	ConnectedAPIIDs []string
+	Hypervisor      string // node host ID
+	GuestKind       string // "vm" | "container" | "none"
 	Sort            string // whitelisted public sort key
 	Order           string // "asc" | "desc"
 	Limit           int    // page size (1..HostsListMaxLimit; default 100)
@@ -569,6 +571,8 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 	arg.LiveConnection, arg.LiveReporting = optionalString(params.Connection), optionalString(params.Reporting)
 	countArg.ConnectedApiIds, countArg.UpdateIntervalMinutes = arg.ConnectedApiIds, arg.UpdateIntervalMinutes
 	countArg.LiveConnection, countArg.LiveReporting = arg.LiveConnection, arg.LiveReporting
+	arg.Hypervisor, arg.GuestKind = optionalString(params.Hypervisor), optionalString(params.GuestKind)
+	countArg.Hypervisor, countArg.GuestKind = arg.Hypervisor, arg.GuestKind
 	pageArg := db.GetHostsWithPageCountsParams{
 		SelectedIds:           arg.SelectedIds,
 		StaleThreshold:        arg.StaleThreshold,
@@ -602,12 +606,15 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		ConnectedApiIds:       arg.ConnectedApiIds,
 		LiveReporting:         arg.LiveReporting,
 		UpdateIntervalMinutes: arg.UpdateIntervalMinutes,
+		Hypervisor:            arg.Hypervisor,
+		GuestKind:             arg.GuestKind,
 	}
 
 	var (
 		rows      []dashboardHostRow
 		total     int32
 		groupsMap = make(map[string][]map[string]interface{})
+		hvMap     map[string]*HostHypervisor
 	)
 	if err := withWorkMemTxRaw(ctx, s.db, func(q *db.Queries, tx pgx.Tx) error {
 		setCustomPlans(ctx, tx)
@@ -679,7 +686,8 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			}
 			groupsMap[r.HostID] = append(groupsMap[r.HostID], m)
 		}
-		return nil
+		hvMap, err = hostHypervisors(ctx, q, hostIDs)
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -738,6 +746,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			"report_rejected_at":     pgTimePtr(h.ReportRejectedAt),
 			"report_rejected_reason": h.ReportRejectedReason,
 			"read_only_at":           pgTimePtr(h.ReadOnlyAt),
+			"hypervisor":             hvMap[h.ID],
 		}
 	}
 	return &HostsListResult{
@@ -795,6 +804,8 @@ func (s *DashboardStore) GetHostColumnFacet(ctx context.Context, column, search 
 		UpdateIntervalMinutes: safeconv.ClampToInt32(updateIntervalMinutes),
 		LiveConnection:        optionalString(params.Connection),
 		LiveReporting:         optionalString(params.Reporting),
+		Hypervisor:            optionalString(params.Hypervisor),
+		GuestKind:             optionalString(params.GuestKind),
 		RebootOnly:            params.RebootOnly,
 		HideStale:             params.HideStale,
 		FOs:                   cf.OS,
@@ -894,7 +905,15 @@ func (s *DashboardStore) GetHostFilterOptions(ctx context.Context) (map[string]i
 			"os_version": r.OsVersion,
 		}
 	}
-	return map[string]interface{}{"osDistribution": osDistribution}, nil
+	nodes, err := d.Queries.ListHypervisorFilterOptions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hypervisors := make([]map[string]string, len(nodes))
+	for i, n := range nodes {
+		hypervisors[i] = map[string]string{"node_host_id": n.HostID, "node_name": n.NodeLabel, "platform": n.Platform}
+	}
+	return map[string]interface{}{"osDistribution": osDistribution, "hypervisors": hypervisors}, nil
 }
 
 // GetNavigationStats returns cheap sidebar/header counters without running
@@ -937,7 +956,7 @@ func UpdateIntervalMinutes(ctx context.Context, s *DashboardStore) int {
 func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, historyLimit, historyOffset int) (map[string]interface{}, error) {
 	d := s.db.DB(ctx)
 	hostsStore := NewHostsStore(s.db)
-	host, err := hostsStore.GetByID(ctx, hostID)
+	host, err := hostsStore.GetWithInventory(ctx, hostID)
 	if err != nil || host == nil {
 		return nil, err
 	}

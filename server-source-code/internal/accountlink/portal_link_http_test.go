@@ -17,6 +17,8 @@ import (
 
 const withLinks = `{"enabled":true,"contract":1,"scopes":["plan","billing","tickets","portal_link"],"screens":["payment_methods","invoices","invoice","add_packs","support_plans","raise_request","ticket"]}`
 
+var withHome = strings.Replace(withLinks, `"ticket"]`, `"ticket","home"]`, 1)
+
 func newLinkSite(t *testing.T) *site {
 	t.Helper()
 	s := newSite(t)
@@ -77,11 +79,58 @@ func TestPortalLinkOpensEveryScreen(t *testing.T) {
 	}
 }
 
+func TestPortalHomeOpensOnlyWhereThePortalHasIt(t *testing.T) {
+	const home = `{"screen":"home"}`
+	for name, may := range map[string]allowed{"billing and support": {}, "billing only": {noSupport: true}, "support only": {noBilling: true}} {
+		t.Run(name, func(t *testing.T) {
+			s := newLinkSite(t)
+			s.may = may
+			b, stranger := s.browser(), s.browser()
+			b.connect(hostA, "ana", "contact:1")
+			says := func() bool {
+				return strings.Contains(b.do(hostA, "ana", http.MethodGet, "/status", nil).Body.String(), `"portal_home":true`)
+			}
+			if says() {
+				t.Error("an old portal: the status offers the start page")
+			}
+			wantRefusal(t, "an old portal", b.open(hostA, "ana", home), http.StatusNotFound, "not_found")
+			if n := s.Portal.Count("/portal-links"); n != 0 {
+				t.Errorf("an old portal was asked %d times", n)
+			}
+
+			s.Portal.SetMeta(withHome)
+			s.Refresh()
+			if !says() {
+				t.Error("a new portal: the status does not offer the start page")
+			}
+			rec := b.open(hostA, "ana", home)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "/patchmon/link/open#pmlo1_") {
+				t.Fatalf("a new portal: %d %s", rec.Code, rec.Body)
+			}
+			if got := s.Portal.LinksAsked(); len(got) != 1 || len(got[0]) != 1 || got[0]["screen"] != "home" {
+				t.Errorf("asked %v", got)
+			}
+			wantRefusal(t, "another browser", stranger.open(hostA, "ana", home), http.StatusForbidden, "browser_unknown")
+			s.may = allowed{noBilling: true, noSupport: true}
+			wantRefusal(t, "neither permission", b.open(hostA, "ana", home), http.StatusForbidden, "forbidden")
+			if n := s.Portal.Count("/portal-links"); n != 1 {
+				t.Errorf("%d calls to the portal", n)
+			}
+			s.may = may
+
+			s.SwitchPortalLinks(false)
+			if says() {
+				t.Error("switched off here: the status offers the start page")
+			}
+		})
+	}
+}
+
 func TestPortalLinkRequestsAreChecked(t *testing.T) {
 	s := newLinkSite(t)
 	b := s.browser()
 	b.connect(hostA, "ana", "contact:1")
-	for _, body := range []string{``, `[]`, `{}`, `{"screen":"home"}`, `{"screen":"https://evil.example"}`, `{"screen":"payment_methods","ref":"1"}`, `{"screen":"invoice"}`,
+	for _, body := range []string{``, `[]`, `{}`, `{"screen":"start"}`, `{"screen":"home","ref":"1"}`, `{"screen":"https://evil.example"}`, `{"screen":"payment_methods","ref":"1"}`, `{"screen":"invoice"}`,
 		`{"screen":"invoice","ref":"0"}`, `{"screen":"invoice","ref":"1/../2"}`, `{"screen":"ticket"}`, `{"screen":"ticket","ref":"T-1"}`, `{"screen":"ticket","ref":"T-2652-0007\n"}`,
 		`{"screen":"payment_methods","user_id":"bob"}`, `{"screen":"payment_methods","user":"ana"}`, `{"screen":"payment_methods"}{"screen":"invoices"}`,
 		`{"screen":"payment_methods"}` + strings.Repeat(" ", 1100), strings.Repeat(" ", 1100) + `{"screen":"payment_methods"}`,

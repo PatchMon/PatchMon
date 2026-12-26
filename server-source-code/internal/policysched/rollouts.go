@@ -527,7 +527,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			return err
 		}
 		if ring == 1 && last > ring {
-			return s.halt(ctx, r, "ring 1 has no hosts"+noVerifiedVersions+"Add a host of this policy to ring 1 and choose Resume, or cancel the rollout.")
+			return s.halt(ctx, r, withoutSuccess(nil))
 		}
 		return s.nextRing(ctx, r, RolloutRunning, nil, false)
 	}
@@ -1121,6 +1121,9 @@ const (
 
 // withoutSuccess says why a finished ring 1 has no host that succeeded and what to do, or is empty when one did.
 func withoutSuccess(rows []db.ListRolloutRingHostsRow) string {
+	if len(rows) == 0 {
+		return "ring 1 has no hosts" + noVerifiedVersions + "Add a host of this policy to ring 1 and choose Resume, or cancel the rollout."
+	}
 	names, whys := make([]string, 0, len(rows)), make([]string, 0, len(rows))
 	manual := true
 	for _, h := range rows {
