@@ -2234,7 +2234,7 @@ Agent 2.2.0 and later also read the host's Microsoft Store update queue, so a St
 - If the Store has no update for the app, the item ends **Not applicable** with "No Microsoft Store update available".
 - If the Store reports an error, pauses the update (for example on a metered connection) or does not finish within 30 minutes, the item ends **Failed** with the Store's error code where there is one. A timed-out update may still finish later.
 
-On a host running an older agent, Store apps keep showing their available update with a **Microsoft Store app** badge and cannot be selected: "Microsoft Store app: update the PatchMon agent on this host to v2.1.9 or later to patch it".
+On a host running an older agent, Store apps keep showing their available update with a **Microsoft Store app** badge and cannot be selected: "Microsoft Store app: update the PatchMon agent on this host to v2.2.0 or later to patch it".
 
 **Pinned apps.** An app you have pinned on the host with `winget pin add` also keeps showing its update, with a **Pinned in winget** badge, and cannot be selected: "Pinned with winget pin; remove the pin on the host to update it". Pinned apps are left out of Patch all. Remove the pin (`winget pin remove`) and wait for the next report to patch it.
 
