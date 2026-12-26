@@ -130,10 +130,44 @@ func (s *HostRebootsStore) QueuedID(ctx context.Context, hostID string) (string,
 	return id, err
 }
 
-// HostMayBePatching reports whether the host has an active patch run, or a cancelled, disconnected or
-// stalled one whose end its agent has not reported.
-func (s *HostRebootsStore) HostMayBePatching(ctx context.Context, hostID string) (bool, error) {
-	return s.db.DB(ctx).Queries.HostMayBePatching(ctx, hostID)
+// RunHold is the patch run that keeps reboots and settings back on a host. Until is set when the run has ended for
+// the server but its agent has not reported that, and is when the server stops waiting for the report.
+type RunHold struct {
+	RunID, Status    string
+	StartedAt, Until *time.Time
+}
+
+// Message says what a reboot waits for, and how to get past a run whose end was never reported.
+func (h *RunHold) Message() string {
+	if h.Until == nil {
+		return "A patch run is queued or in progress on this host. Wait for it to finish before rebooting."
+	}
+	run := "The last patch run on this host"
+	if h.StartedAt != nil {
+		run = "The patch run that started on this host at " + h.StartedAt.UTC().Format("15:04 UTC on 2 Jan 2006")
+	}
+	ended := map[string]string{"cancelled": "was stopped", "timed_out": "timed out"}[h.Status]
+	if ended == "" {
+		ended = "lost its agent"
+	}
+	return run + " " + ended + ", and the agent has not reported its end, so packages may still be changing. PatchMon waits for that report until " +
+		h.Until.UTC().Format("15:04 UTC") + " at the latest. To reboot sooner, restart the host yourself, or complete another patch run on it."
+}
+
+func runHold(ctx context.Context, q *db.Queries, hostID string) (*RunHold, error) {
+	row, err := q.GetHoldingPatchRun(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &RunHold{RunID: row.ID, Status: row.Status, StartedAt: pgtime.Ptr(row.StartedAt), Until: pgtime.Ptr(row.HoldUntil)}, nil
+}
+
+// PatchRunHold is the patch run a reboot of the host has to wait for, or nil.
+func (s *HostRebootsStore) PatchRunHold(ctx context.Context, hostID string) (*RunHold, error) {
+	return runHold(ctx, s.db.DB(ctx).Queries, hostID)
 }
 
 // MarkSent moves a queued reboot to sent, recording the boot time it must move away from.

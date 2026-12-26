@@ -62,3 +62,12 @@ func PtrTz(ts pgtype.Timestamptz) *time.Time {
 	t := ts.Time.UTC()
 	return &t
 }
+
+// Ptr converts a pgtype.Timestamp to a UTC pointer, nil when it is NULL.
+func Ptr(ts pgtype.Timestamp) *time.Time {
+	if !ts.Valid {
+		return nil
+	}
+	t := ts.Time.UTC()
+	return &t
+}

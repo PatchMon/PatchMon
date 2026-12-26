@@ -66,8 +66,8 @@ func TestCleanupStopsWaitingForAnAgentThatNeverReportsTheEnd(t *testing.T) {
 		if err := d.RawQueryRow(ctx, `SELECT agent_end_pending FROM patch_runs WHERE id = $1`, c.runID).Scan(&flag); err != nil || flag != c.waiting {
 			t.Errorf("%s: flag = %v %v, want %v", name, flag, err, c.waiting)
 		}
-		if busy, err := reboots.HostMayBePatching(ctx, c.hostID); err != nil || busy != c.waiting {
-			t.Errorf("%s: blocked = %v %v, want %v", name, busy, err, c.waiting)
+		if hold, err := reboots.PatchRunHold(ctx, c.hostID); err != nil || (hold != nil) != c.waiting {
+			t.Errorf("%s: hold = %+v %v, want one: %v", name, hold, err, c.waiting)
 		}
 	}
 }

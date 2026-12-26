@@ -524,7 +524,7 @@ const (
 // before 2.2.0, the countdown of a reboot.
 func (s *HostsStore) AgentBusy(ctx context.Context, hostID string) (string, error) {
 	q := s.db.DB(ctx).Queries
-	if patching, err := q.HostMayBePatching(ctx, hostID); err != nil || patching {
+	if hold, err := runHold(ctx, q, hostID); err != nil || hold != nil {
 		return AgentBusyPatching, err
 	}
 	if rebooting, err := q.HostRebootUnderWay(ctx, hostID); err != nil || rebooting {

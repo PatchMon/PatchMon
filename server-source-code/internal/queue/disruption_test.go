@@ -10,8 +10,11 @@ import (
 
 type fakeDisruption struct{ activeRun, rebooting, batchFull bool }
 
-func (f fakeDisruption) HostMayBePatching(context.Context, string) (bool, error) {
-	return f.activeRun, nil
+func (f fakeDisruption) PatchRunHold(context.Context, string) (*store.RunHold, error) {
+	if f.activeRun {
+		return &store.RunHold{RunID: "run", Status: "running"}, nil
+	}
+	return nil, nil
 }
 func (f fakeDisruption) HostRebootInProgress(context.Context, string) (bool, error) {
 	return f.rebooting, nil

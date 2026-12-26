@@ -1329,7 +1329,7 @@ func (s *PatchRunsStore) UndoDispatch(ctx context.Context, id, status string) er
 
 // DisruptionTx is what a dispatch reads and changes while it holds a host's disruption lock.
 type DisruptionTx interface {
-	HostMayBePatching(ctx context.Context, hostID string) (bool, error)
+	PatchRunHold(ctx context.Context, hostID string) (*RunHold, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	BatchAtLimit(ctx context.Context, batchID string) (bool, error)
 	ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error)
@@ -1367,8 +1367,8 @@ func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(Dis
 	return tx.Commit(ctx)
 }
 
-func (t disruptionTx) HostMayBePatching(ctx context.Context, hostID string) (bool, error) {
-	return t.q.HostMayBePatching(ctx, hostID)
+func (t disruptionTx) PatchRunHold(ctx context.Context, hostID string) (*RunHold, error) {
+	return runHold(ctx, t.q, hostID)
 }
 
 func (t disruptionTx) HostRebootInProgress(ctx context.Context, hostID string) (bool, error) {

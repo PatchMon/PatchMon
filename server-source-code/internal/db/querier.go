@@ -391,7 +391,7 @@ type Querier interface {
 	ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsernameOrEmailParams) (bool, error)
 	ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatchPolicyExclusionParams) (bool, error)
 	ExpireAccountLinkUsers(ctx context.Context, now pgtype.Timestamp) error
-	// Keep the limit in step with HostMayBePatching.
+	// Keep the limit in step with GetHoldingPatchRun.
 	ExpirePatchRunAgentEnds(ctx context.Context) (int64, error)
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
@@ -459,6 +459,9 @@ type Querier interface {
 	GetFirstSettingsForUpdate(ctx context.Context) (Setting, error)
 	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
 	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
+	// The patch run that keeps reboots and settings back: an active one, or a cancelled, disconnected or stalled one whose
+	// end the agent has not reported. That one counts for 6 hours, until the host restarts or until a later run completes.
+	GetHoldingPatchRun(ctx context.Context, hostID string) (GetHoldingPatchRunRow, error)
 	// The host counters here must match GetDashboardStats, otherwise a widget and
 	// the dashboard card it mirrors report different numbers for the same fleet.
 	// They previously filtered on status = 'active', which silently dropped hosts
@@ -696,9 +699,6 @@ type Querier interface {
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
 	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
-	// HostHasActivePatchRun, or a cancelled, disconnected or stalled run whose end the agent has not reported: that one
-	// counts for 6 hours (the agent's own limit), until the host restarts or until a later run completes.
-	HostMayBePatching(ctx context.Context, hostID string) (bool, error)
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	// HostRebootInProgress, or a reboot after a patch run that is about to be sent.

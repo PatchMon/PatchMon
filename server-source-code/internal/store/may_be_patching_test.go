@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
-func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
+func TestAPatchRunHoldsTheHostUntilTheAgentReportsTheEnd(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	ctx := context.Background()
 	runs, reboots := NewPatchRunsStore(d), NewHostRebootsStore(d)
@@ -73,6 +74,15 @@ func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
 			}
 		}, false},
 		{"disconnected", func(t *testing.T, h string) { newRun(t, h, "running"); disconnect(t, h) }, true},
+		{"disconnected, then stopped", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			disconnect(t, h)
+			cancel(t, id)
+		}, true},
+		{"a disconnected dry run", func(t *testing.T, h string) {
+			exec(t, `UPDATE patch_runs SET dry_run = true WHERE id = $1`, newRun(t, h, "running"))
+			disconnect(t, h)
+		}, false},
 		{"disconnected, then completed", func(t *testing.T, h string) {
 			id := newRun(t, h, "running")
 			disconnect(t, h)
@@ -150,14 +160,14 @@ func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			hostID := insertRebootTestHost(t, d)
 			tc.prep(t, hostID)
-			got, err := reboots.HostMayBePatching(ctx, hostID)
-			if err != nil || got != tc.want {
-				t.Fatalf("HostMayBePatching = %v %v, want %v", got, err, tc.want)
+			hold, err := reboots.PatchRunHold(ctx, hostID)
+			if err != nil || (hold != nil) != tc.want {
+				t.Fatalf("hold = %+v %v, want one: %v", hold, err, tc.want)
 			}
 			err = runs.Disrupt(ctx, hostID, func(tx DisruptionTx) error {
-				busy, err := tx.HostMayBePatching(ctx, hostID)
-				if err == nil && busy != tc.want {
-					t.Errorf("the dispatch gate says %v, want %v", busy, tc.want)
+				hold, err := tx.PatchRunHold(ctx, hostID)
+				if err == nil && (hold != nil) != tc.want {
+					t.Errorf("the dispatch gate says %+v, want one: %v", hold, tc.want)
 				}
 				return err
 			})
@@ -165,5 +175,24 @@ func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestRunHoldMessage(t *testing.T) {
+	start := time.Date(2026, 12, 26, 3, 12, 0, 0, time.UTC)
+	until := start.Add(6 * time.Hour)
+	for want, hold := range map[string]RunHold{
+		"Wait for it to finish":                            {Status: "running", StartedAt: &start},
+		"at 03:12 UTC on 26 Dec 2026 was stopped, ":        {Status: "cancelled", StartedAt: &start, Until: &until},
+		"at 03:12 UTC on 26 Dec 2026 timed out, ":          {Status: "timed_out", StartedAt: &start, Until: &until},
+		"The last patch run on this host lost its agent, ": {Status: "agent_disconnected", Until: &until},
+	} {
+		got := hold.Message()
+		if !strings.Contains(got, want) {
+			t.Errorf("%q lacks %q", got, want)
+		}
+		if hold.Until != nil && (!strings.Contains(got, "until 09:12 UTC at the latest") || !strings.Contains(got, "restart the host yourself, or complete another patch run")) {
+			t.Errorf("%q does not say how long or what to do", got)
+		}
 	}
 }

@@ -314,22 +314,28 @@ WHERE (sqlc.arg('host_id')::text = '' OR host_id = sqlc.arg('host_id'))
 -- name: HostHasActivePatchRun :one
 SELECT EXISTS(SELECT 1 FROM patch_runs WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running'));
 
--- name: HostMayBePatching :one
--- HostHasActivePatchRun, or a cancelled, disconnected or stalled run whose end the agent has not reported: that one
--- counts for 6 hours (the agent's own limit), until the host restarts or until a later run completes.
-SELECT (EXISTS (SELECT 1 FROM patch_runs a WHERE a.host_id = sqlc.arg('host_id') AND a.status IN ('queued', 'pending_validation', 'running'))
-    OR EXISTS (SELECT 1 FROM patch_runs pr JOIN hosts h ON h.id = pr.host_id
-        WHERE pr.host_id = sqlc.arg('host_id') AND pr.agent_end_pending AND pr.status IN ('cancelled', 'agent_disconnected', 'timed_out')
-          AND COALESCE(pr.started_at, pr.completed_at) > NOW() - INTERVAL '6 hours'
-          AND (h.boot_time IS NULL OR h.boot_time <= COALESCE(pr.started_at, pr.completed_at))
-          AND NOT EXISTS (SELECT 1 FROM patch_runs later WHERE later.host_id = pr.host_id AND later.status = 'completed'
-              AND NOT later.dry_run AND later.started_at > COALESCE(pr.started_at, pr.completed_at))))::boolean AS may_be_patching;
+-- name: GetHoldingPatchRun :one
+-- The patch run that keeps reboots and settings back: an active one, or a cancelled, disconnected or stalled one whose
+-- end the agent has not reported. That one counts for 6 hours, until the host restarts or until a later run completes.
+SELECT pr.id, pr.status, pr.started_at,
+    (CASE WHEN pr.status IN ('queued', 'pending_validation', 'running') THEN NULL
+        ELSE COALESCE(pr.started_at, pr.completed_at) + INTERVAL '6 hours' END)::timestamp AS hold_until
+FROM patch_runs pr JOIN hosts h ON h.id = pr.host_id
+WHERE pr.host_id = sqlc.arg('host_id')
+  AND (pr.status IN ('queued', 'pending_validation', 'running')
+    OR (pr.agent_end_pending AND NOT pr.dry_run AND pr.status IN ('cancelled', 'agent_disconnected', 'timed_out')
+      AND COALESCE(pr.started_at, pr.completed_at) > NOW() - INTERVAL '6 hours'
+      AND (h.boot_time IS NULL OR h.boot_time <= COALESCE(pr.started_at, pr.completed_at))
+      AND NOT EXISTS (SELECT 1 FROM patch_runs later WHERE later.host_id = pr.host_id AND later.status = 'completed'
+          AND later.started_at > COALESCE(pr.started_at, pr.completed_at))))
+ORDER BY (pr.status IN ('queued', 'pending_validation', 'running')) DESC, pr.created_at DESC
+LIMIT 1;
 
 -- name: MarkPatchRunEndedByAgent :exec
 UPDATE patch_runs SET agent_end_pending = false WHERE id = $1 AND agent_end_pending;
 
 -- name: ExpirePatchRunAgentEnds :execrows
--- Keep the limit in step with HostMayBePatching.
+-- Keep the limit in step with GetHoldingPatchRun.
 UPDATE patch_runs SET agent_end_pending = false
 WHERE agent_end_pending AND COALESCE(started_at, completed_at, created_at) <= NOW() - INTERVAL '6 hours';
 

@@ -2684,7 +2684,7 @@ The reboot control is always shown: the **Reboot** icon in the Host Detail heade
 
 **Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** (now, a delay, or **At a scheduled time**, at least a minute ahead and up to 30 days) and, optionally, **Seconds between hosts** to reboot them one after another rather than all together, and a **Reason**. Hosts that cannot be rebooted are counted by reason before you confirm and are not sent. Hosts whose agent is offline are included only with **At a scheduled time**; with now or a delay they are skipped. After you confirm, PatchMon lists every host it skipped and why, including any the server refused, for example a host that already has a reboot or a patch run in progress.
 
-A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host. A run you stopped, or that ended as **Timed out** or **Agent disconnected**, counts as running until the agent has reported its end, because the package manager may still be at work. PatchMon stops waiting 6 hours after the run started, when the host has restarted, or when a later run on the host has completed. Until then a new reboot is refused with that reason, and a scheduled or staggered one waits.
+A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host. A run you stopped, or that ended as **Timed out** or **Agent disconnected**, counts as running until the agent has reported its end, because the package manager may still be at work. PatchMon stops waiting 6 hours after the run started, when the host has restarted, or when a later run on the host has completed. Until then a new reboot is refused with that reason, and a scheduled or staggered one waits and shows the run it waits for. To reboot sooner, restart the host yourself, or complete another patch run on it. A dry run holds a reboot back only while it is active.
 
 The agent guards this on the host as well. A reboot that reaches it during a patch run waits for the run to end, for at most 10 minutes, and is then reported as failed with the reason. While a reboot is waiting or counting down, the agent refuses new patch runs: they end as failed, with nothing changed. Agent updates wait until the reboot has happened or was cancelled.
 
@@ -2698,7 +2698,7 @@ Each reboot records a reason, shown in Agent Activity. A reboot you request can 
 
 | Status | Meaning |
 |---|---|
-| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot. You can cancel it from its row in **Agent Activity**. |
+| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot, or for a patch run on the host. When a patch run holds it back, the **Reboot** card and the badge say which run, how long PatchMon waits at most, and how to reboot sooner. You can cancel it from its row in **Agent Activity**. |
 | **Sent** | Sent to the agent, which has not answered yet, or is waiting for a patch run to end. You can still cancel it from **Agent Activity**. |
 | **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then reboots the host. Until the reboot you can cancel it from **Agent Activity**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
 | **Completed** | The host came back with a new boot time. Its **Reboot pending** pill clears at the same time. |
