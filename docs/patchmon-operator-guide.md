@@ -4013,7 +4013,7 @@ The state cookie has a 10-minute TTL by default. If users take too long on the M
 
 The PatchMon agent is enrolled through the web UI's **Add Host** wizard. The wizard provisions a host record in the database, issues a one-time bootstrap token, and builds a ready-to-paste one-liner. Running that command on the target host downloads the platform-specific agent binary over an authenticated HTTPS channel, writes config and credentials, registers a system service, and opens a persistent WebSocket connection back to the server.
 
-This page covers the UI-driven install flow end to end. For everything that happens after the first check-in (CLI commands, service management, logs, updates), see [Managing the PatchMon Agent](#managing-the-patchmon-agent). For bulk enrolment on container hosts, see Proxmox LXC Auto-Enrollment Guide. To deploy the Windows agent to devices managed by Microsoft Intune, see the Intune chapter of the **API & Integrations Guide**.
+This page covers the UI-driven install flow end to end. For everything that happens after the first check-in (CLI commands, service management, logs, updates), see [Managing the PatchMon Agent](#managing-the-patchmon-agent). For bulk enrolment on container hosts, see Proxmox LXC Auto-Enrolment Guide. To deploy the Windows agent to devices managed by Microsoft Intune, see the Intune chapter of the **API & Integrations Guide**.
 
 #### How it Works
 
@@ -4232,7 +4232,7 @@ The direct host auto-enrolment command from **Settings → Integrations** also w
 
 For many Macs, use an auto-enrolment token and a configuration profile:
 
-1. In **Settings → Integrations → Auto-Enrollment (Direct)**, create a token (or use an existing one) and download its **macOS profile**. See the Admin Guide for where the button is and why the token secret is needed.
+1. In **Settings → Integrations → Auto-Enrolment (Direct)**, create a token (or use an existing one) and download its **macOS profile**. See the Admin Guide for where the button is and why the token secret is needed.
 2. Deploy the profile (`.mobileconfig`) to the Macs through your MDM (Jamf, Intune, Kandji and similar).
 3. Deploy `PatchMonAgent.pkg` through the same MDM, or install it silently on each Mac:
 
@@ -4607,7 +4607,7 @@ A reinstall with the install command from the host's own page writes that host's
 
 - [Managing the PatchMon Agent](#managing-the-patchmon-agent): CLI commands, service control, logs, updates, removal.
 - [Agent Configuration Reference (config.yml)](#agent-config-yml-reference): every config parameter, with defaults.
-- Proxmox LXC Auto-Enrollment Guide: bulk-enrol containers via the auto-enrolment token API.
+- Proxmox LXC Auto-Enrolment Guide: bulk-enrol containers via the auto-enrolment token API.
 - [Uninstalling the PatchMon Agent](#uninstalling-the-patchmon-agent): remove the agent from a host.
 - [Agent Troubleshooting](#agent-troubleshooting): quick decision tree for common symptoms.
 
@@ -6170,7 +6170,7 @@ The agent is lightweight:
 **See Also:**
 
 - [Agent Configuration Reference (config.yml)](#agent-config-yml-reference): detailed documentation on every config parameter
-- Proxmox LXC Auto-Enrollment Guide: bulk agent deployment on Proxmox
+- Proxmox LXC Auto-Enrolment Guide: bulk agent deployment on Proxmox
 - Integration API Documentation: API endpoints used by the agent
 
 ---
@@ -6796,7 +6796,7 @@ The ID of this host's record in PatchMon, the same ID that appears in the host's
 - **Agent**: when `host_id` is empty, the agent records the ID the server returns on its next successful ping or report. Agents upgraded from an earlier release fill it in this way on their first start.
 - **Never overwritten automatically**: if `config.yml` already holds a different value, the agent keeps it, logs a warning once per run, and keeps reporting it, so PatchMon flags the host with a **Host ID mismatch**. Credentials still decide which host the data belongs to. To replace the value, run [`config sync-host-id`](#config-sync-host-id-adopt-the-servers-host-id) or `config set-api` with `--host-id`, or reinstall the agent.
 
-Enrolment scripts read `host_id` when they are run again on a machine whose agent is broken, so they can repair the existing host instead of creating a second one. See the Auto-Enrollment chapter of the API and integrations guide.
+Enrolment scripts read `host_id` when they are run again on a machine whose agent is broken, so they can repair the existing host instead of creating a second one. See the Auto-Enrolment chapter of the API and integrations guide.
 
 Valid values are 1 to 64 letters, digits or hyphens. An invalid value is discarded when the agent first loads the file after upgrading to 2.1.4.
 
@@ -8455,7 +8455,7 @@ This happens when a VM or container that already had the agent installed is clon
 **Fix:** give each copy its own host record.
 
 1. On each clone (not the original), remove the copied agent identity and enrol it as a new host:
-   - With an auto-enrolment script, rerun it with `FORCE_NEW_HOST=true` on the clone (for the Proxmox script, `FORCE_NEW_HOST=<vmid>`). This works even while the clone's agent is running: the script moves the copied `config.yml`, `credentials.yml` and their backups into `/etc/patchmon/pre-force-new-<timestamp>/`, then enrols and installs a new host. See the Auto-Enrollment chapter of the API and integrations guide.
+   - With an auto-enrolment script, rerun it with `FORCE_NEW_HOST=true` on the clone (for the Proxmox script, `FORCE_NEW_HOST=<vmid>`). This works even while the clone's agent is running: the script moves the copied `config.yml`, `credentials.yml` and their backups into `/etc/patchmon/pre-force-new-<timestamp>/`, then enrols and installs a new host. See the Auto-Enrolment chapter of the API and integrations guide.
    - Otherwise, add a new host in PatchMon, remove `/etc/patchmon/config.yml` and `/etc/patchmon/credentials.yml` on the clone, and run the new host's install command.
 2. On the original host's page, dismiss the warning (needs `can_manage_hosts`). Alternatively, regenerate the original host's credentials and apply them to the original machine; that also clears the warning and locks out any copy you missed.
 
