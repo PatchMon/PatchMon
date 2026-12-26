@@ -20,7 +20,7 @@ import (
 	eemigrations "github.com/PatchMon/PatchMon/server-source-code/ee/migrations"
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 )
@@ -301,16 +301,42 @@ func openSource(src migrationSource, databaseURL string) (*migrate.Migrate, erro
 	if err != nil {
 		return nil, fmt.Errorf("create embedded %s migrate source: %w", src.label, err)
 	}
-
-	m, err := migrate.NewWithSourceInstance("iofs", files, databaseURL)
+	driver, err := openDriver(databaseURL)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			return nil, errors.New("create migrate instance: invalid database URL")
-		}
+		return nil, fmt.Errorf("create %s migrate instance: %w", src.label, err)
+	}
+
+	m, err := migrate.NewWithInstance("iofs", files, "postgres", driver)
+	if err != nil {
+		_ = driver.Close()
 		return nil, fmt.Errorf("create %s migrate instance: %w", src.label, err)
 	}
 	return m, nil
+}
+
+// openDriver connects like golang-migrate's own postgres driver, but with Postgres's JIT compiler off. DatabaseName keeps
+// the leading slash of the path, as that driver does: it is part of the lock that keeps two servers apart.
+func openDriver(databaseURL string) (database.Driver, error) {
+	u, err := url.Parse(databaseURL)
+	if err != nil || u.Scheme == "" {
+		return nil, errors.New("invalid database URL")
+	}
+	pool, err := sql.Open("postgres", migrate.FilterCustomQuery(u).String())
+	if err != nil {
+		return nil, errors.New("invalid database URL")
+	}
+	pool.SetMaxOpenConns(1)
+	var refused interface{ SQLState() string }
+	if _, err := pool.Exec("SET jit = off"); err != nil && !errors.As(err, &refused) {
+		_ = pool.Close()
+		return nil, err
+	}
+	driver, err := postgres.WithInstance(pool, &postgres.Config{DatabaseName: u.Path, MigrationsTable: migrationsTableName(databaseURL)})
+	if err != nil {
+		_ = pool.Close()
+		return nil, err
+	}
+	return driver, nil
 }
 
 func withMigrationsTable(databaseURL, table string) (string, error) {
