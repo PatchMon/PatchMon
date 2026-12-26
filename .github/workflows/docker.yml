@@ -1621,12 +1621,13 @@ jobs:
           for f in patchmon-*; do
             case "$f" in *.sig) continue ;; esac
             case "$f" in
-              *windows*) pattern="PE32|MS Windows" ;;
-              *darwin-arm64) pattern="Mach-O 64-bit.*arm64" ;;
-              *darwin-amd64) pattern="Mach-O 64-bit.*x86_64" ;;
-              *)         pattern="ELF" ;;
+              *windows*) magic=4d5a pattern="PE32|MS Windows" ;;
+              *darwin-arm64) magic=cffaedfe pattern="Mach-O 64-bit.*arm64" ;;
+              *darwin-amd64) magic=cffaedfe pattern="Mach-O 64-bit.*x86_64" ;;
+              *)         magic=7f454c46 pattern="ELF" ;;
             esac
-            if ! file "$f" | grep -qE "$pattern"; then
+            # `file` can print text taken from the file, so the first bytes decide the format.
+            if [ "$(head -c "$((${#magic} / 2))" "$f" | od -An -tx1 | tr -d ' \n')" != "$magic" ] || ! file "$f" | grep -qE "$pattern"; then
               echo "::error::${f} is not the expected binary format: $(file "$f")"
               exit 1
             fi
