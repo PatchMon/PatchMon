@@ -114,9 +114,9 @@ When you do this, updating to a new version requires manually updating the image
 > [!TIP]
 > Check the [releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes.
 
-### Upgrading to 2.1.55: remove the guacd service
+### Upgrading to 2.2.0: remove the guacd service
 
-PatchMon 2.1.55 removes in-browser RDP, and the server no longer uses the `guacd` container. `docker compose pull` does not change your compose file, so after upgrading:
+PatchMon 2.2.0 removes in-browser RDP, and the server no longer uses the `guacd` container. `docker compose pull` does not change your compose file, so after upgrading:
 
 1. Delete the `guacd` service from your `docker-compose.yml`, and the `GUACD_ADDRESS` line from the `server` service's `environment:` block. Delete any `GUACD_ADDRESS` or `GUACD_PATH` line from `.env` too; the server ignores both.
 2. Recreate the stack, which also removes the orphaned `guacd` container:

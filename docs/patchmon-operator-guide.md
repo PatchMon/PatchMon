@@ -404,7 +404,7 @@ The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as 
 | Platform | Command | Ready for 2.2.0 when |
 |----------|---------|----------------------|
 | Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--` and names `root` as the owner, and `mode` is missing or is the one you want |
-| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also run the install command again in any case: the agent trusts the file only in a data folder that an installer from 2.1.51 or later has locked down, and this check does not show that |
+| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also run the install command again in any case, once your server runs 2.2.0: the agent trusts the file only in a data folder that the 2.2.0 installer has locked down, and this check does not show that |
 
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
 
