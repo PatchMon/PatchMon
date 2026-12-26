@@ -347,8 +347,9 @@ func TestEarlyRefusalDoesNotWaitForTheUpload(t *testing.T) {
 		for _, f := range ticketText {
 			_ = mw.WriteField(f.name, f.value)
 		}
-		dst, _ := mw.CreateFormFile("files[]", "a")
-		_, _ = dst.Write([]byte("x"))
+		if dst, err := mw.CreateFormFile("files[]", "a"); err == nil {
+			_, _ = dst.Write([]byte("x"))
+		}
 		<-stop
 		_ = pw.Close()
 	}()
@@ -374,8 +375,9 @@ func (w *web) stalledAs(host, user string) (cancel func(), done chan answer) {
 		for _, f := range ticketText {
 			_ = mw.WriteField(f.name, f.value)
 		}
-		dst, _ := mw.CreateFormFile("files[]", "a")
-		_, _ = dst.Write(bytes.Repeat([]byte("x"), 1<<16))
+		if dst, err := mw.CreateFormFile("files[]", "a"); err == nil {
+			_, _ = dst.Write(bytes.Repeat([]byte("x"), 1<<16))
+		}
 	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, w.srv.URL+"/tickets", pr)
 	if err != nil {
@@ -722,11 +724,9 @@ func TestATrickleLosesItsSlot(t *testing.T) {
 		for _, f := range ticketText {
 			_ = mw.WriteField(f.name, f.value)
 		}
-		dst, _ := mw.CreateFormFile("files[]", "a")
-		for {
-			if _, err := dst.Write([]byte("x")); err != nil {
-				return
-			}
+		dst, err := mw.CreateFormFile("files[]", "a")
+		for err == nil {
+			_, err = dst.Write([]byte("x"))
 			time.Sleep(20 * time.Millisecond)
 		}
 	}()
