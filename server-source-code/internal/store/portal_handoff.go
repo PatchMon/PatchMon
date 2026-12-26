@@ -82,7 +82,7 @@ func (s *UsersStore) portalLinkTx(ctx context.Context, audit *AuditEntry, link f
 
 // CreateFirstPortalUser is CreateFirstAdmin for the owner's first sign-in through the portal hand-off, bound to the portal subject.
 func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, subject string, audit AuditEntry) error {
-	return s.createFirst(ctx, u, audit, func(q *db.Queries) error {
+	return s.createFirst(ctx, u, true, audit, func(q *db.Queries) error {
 		if err := q.CreateUser(ctx, userParams(u, EmailSetByPortal)); err != nil {
 			return err
 		}
@@ -245,7 +245,7 @@ func (s *PortalHandoffStore) ConsumeAccountLinkState(ctx context.Context, state 
 	if rdb == nil {
 		return nil, errPortalNoRedis
 	}
-	b, err := rdb.GetDel(ctx, portalKey(ctx, accountLinkStatePrefix, state)).Bytes()
+	raw, err := takeOnce(ctx, rdb, portalKey(ctx, accountLinkStatePrefix, state))
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	}
@@ -253,7 +253,7 @@ func (s *PortalHandoffStore) ConsumeAccountLinkState(ctx context.Context, state 
 		return nil, err
 	}
 	var v AccountLinkState
-	if err := json.Unmarshal(b, &v); err != nil {
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return nil, err
 	}
 	return &v, nil

@@ -148,8 +148,8 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		if req.AiModel != nil {
 			s.AiModel = strOrNil(*req.AiModel)
 		}
-		if req.AiAPIKey != nil && *req.AiAPIKey != "" {
-			encrypted, err := encryptSecret(h.enc, "ai_api_key", *req.AiAPIKey)
+		if req.AiAPIKey != nil && strings.TrimSpace(*req.AiAPIKey) != "" {
+			encrypted, err := encryptSecret(h.enc, "ai_api_key", strings.TrimSpace(*req.AiAPIKey))
 			if err != nil {
 				return err
 			}
@@ -226,7 +226,7 @@ func (h *AIHandler) TestConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	response, err := h.aiSvc.GetAssistance(s, "Respond with exactly: 'Connection successful!' - nothing else.", "", nil)
+	response, err := h.aiSvc.GetAssistance(r.Context(), s, "Respond with exactly: 'Connection successful!' - nothing else.", "", nil)
 	if err != nil {
 		Error(w, http.StatusBadRequest, "Connection test failed: "+err.Error())
 		return
@@ -308,7 +308,7 @@ func (h *AIHandler) Assist(w http.ResponseWriter, r *http.Request) {
 		sanitized = append(sanitized, ai.Message{Role: role, Content: content})
 	}
 
-	response, err := h.aiSvc.GetAssistance(s, req.Question, req.Context, sanitized)
+	response, err := h.aiSvc.GetAssistance(r.Context(), s, req.Question, req.Context, sanitized)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "AI request failed: "+err.Error())
 		return
@@ -358,7 +358,7 @@ func (h *AIHandler) Complete(w http.ResponseWriter, r *http.Request) {
 		req.Context = req.Context[:5000]
 	}
 
-	completion, err := h.aiSvc.GetCompletion(s, req.Input, req.Context)
+	completion, err := h.aiSvc.GetCompletion(r.Context(), s, req.Input, req.Context)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Completion request failed: "+err.Error())
 		return

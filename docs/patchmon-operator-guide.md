@@ -2717,7 +2717,7 @@ When both are empty, the server serves binaries from the `static/` path embedded
 
 ### 16. Telemetry
 
-PatchMon can send anonymous usage heartbeats (server version, number of hosts and an anonymous instance ID) to the upstream metrics endpoint once a day. This is on by default; switch it off in **Settings → Metrics**. See Metrics and telemetry for what is sent.
+PatchMon can send usage heartbeats (server version, number of hosts and a random instance ID) to the upstream metrics endpoint once a day. This is on by default; switch it off in **Settings → Metrics**. See Metrics and telemetry for what is sent.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2766,6 +2766,8 @@ The removal settings apply to the whole server process, so in a deployment that 
 - **Offline.** Offline licence files are not available yet: this version ships no offline signing key, so **Upload licence file** refuses every offline licence file. Use an online licence key for now. The **Offline** tab in **Settings → Licence** already lets you download the licence request file.
 
 The request file names this server's **install ID** and includes the PatchMon version and usage counts (hosts active in the last 30 days, total hosts, active users, active hosts per platform, and macOS agents). The install ID is created once, when the database is first migrated to 2.2.0, and cannot be changed. Once offline licences are available, each will be issued for that install ID and refused by any other server, so a restored backup of the same database will keep its licence while a fresh database will need a new licence file. The install fingerprint sent with each activation and renewal also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint while the install ID stays the same.
+
+Licence dates are checked against this server's clock. A licence is accepted from 5 minutes before its start time, so a clock that is a little slow does not get in the way. When the clock is slower than that, activating a licence and **Refresh licence now** fail with a message that the server's clock is wrong: correct the clock, then try again. A claim code works only once, so after such a failure correct the clock, go back to the PatchMon portal and choose **Connect my server** again. Renewals in the background try again by themselves; the Licence page gives the reason once the licence has not renewed for more than 7 days.
 
 #### Supplying the licence file from the environment
 
@@ -4051,10 +4053,10 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; icacls.exe $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1" } finally { Remove-Item -LiteralPath $d -Recurse -Force }
+$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1"; $ok = $? } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon install did not finish." }
 ```
 
-The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM.
+The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM. If the install does not finish, or the PatchMon service does not start within about 30 seconds, the command ends with an error: a window you pasted it into stays open, and `powershell.exe` returns a non-zero exit code, both with `-Command` and with `-File` for a command saved as a script. The removal commands under **Settings → Agent Updates** do the same.
 
 Click **Copy command**. The wizard advances to **Step 5: Connection** automatically.
 
@@ -5861,11 +5863,17 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
+$ok = $false
 $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $d | Out-Null
-Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
-Remove-Item -LiteralPath $d -Recurse -Force
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
 
 `-OutFile` writes the script to disk byte for byte. Piping the response through `iex` makes Windows PowerShell 5.1 decode it as text first, which is a common source of parser errors.
@@ -6283,11 +6291,17 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
+$ok = $false
 $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $d | Out-Null
-Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
-Remove-Item -LiteralPath $d -Recurse -Force
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
 
 Or download first, inspect, then run:
@@ -6309,7 +6323,7 @@ irm "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -OutFile patch
 | `-InstallPath` | `C:\Program Files\PatchMon` | Override install location (rare). |
 | `-ConfigPath` | `C:\ProgramData\PatchMon` | Override config location (rare). |
 
-By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why.
+By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why. If any of these is still present, partly removed or left in place, the script ends with exit code `1`.
 
 ### Method 2: Manual Removal
 
@@ -8589,13 +8603,15 @@ You do not need any of this to run PatchMon. It matters if you are subject to su
 
 | Artefact | Where |
 |----------|-------|
-| Build provenance for the server image | Attached to the image in GHCR, and in the GitHub attestation store |
-| SBOM for the server image | Attached to the image in GHCR, and in the GitHub attestation store |
+| Build provenance for the server image | GitHub attestation store |
+| SBOM for the server image | GitHub attestation store |
 | Build provenance for release binaries | GitHub attestation store |
 | `SHA256SUMS` | Release assets on the GitHub release page |
 | `sbom-source.cdx.json` | Release assets on the GitHub release page |
 
 SBOMs are CycloneDX JSON.
+
+From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI finds them in the attestation store by the digest of the image. Tools that look for attestations in the registry, and `gh attestation verify --bundle-from-oci`, find none.
 
 ### Prerequisites
 
@@ -8607,24 +8623,35 @@ gh attestation verify --help
 
 If that command is not recognised, update the CLI.
 
-Verification does not require you to be signed in to anything, and does not require the image to be pulled first.
+The CLI must be signed in to GitHub, with `gh auth login` or with a token in `GH_TOKEN`. The attestations are public, so any GitHub account will do. You do not have to sign in to the registry or pull the image first.
 
 ### Verifying the container image
 
 ```bash
 gh attestation verify \
-  oci://ghcr.io/patchmon/patchmon-server:2.0.3 \
-  --repo PatchMon/PatchMon
+  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0
 ```
 
-Replace `2.0.3` with the version you are deploying. A successful run prints the source commit and the workflow that built the image. A failure means the image was not built by our pipeline from our repository, and you should not deploy it.
+Replace `2.2.0` with the version you are deploying, in both places. The command works for every release from 2.1.3.
+
+- `--signer-workflow` accepts only an attestation signed by the workflow that builds our release images.
+- `--source-ref` accepts only a build of that release tag. Without it, a development build of the main branch passes as well.
+
+A successful run ends with "Verification succeeded!" and shows the repository, the workflow and the release tag. In a script, check the exit code: `0` means verified, and the command prints nothing when its output is not a terminal.
+
+If the command finds no attestation for the image, or the attestation does not match, do not deploy the image. See Troubleshooting below for the cases that have another cause.
 
 To pin by digest instead of tag, which is what we recommend in production because a tag can be moved:
 
 ```bash
 gh attestation verify \
   oci://ghcr.io/patchmon/patchmon-server@sha256:<digest> \
-  --repo PatchMon/PatchMon
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0
 ```
 
 ### Verifying release binaries
@@ -8645,21 +8672,20 @@ The checksum check catches a truncated or corrupted download. The attestation ch
 
 The simplest route is the release page: download `sbom-source.cdx.json` from the release assets.
 
-To pull the image SBOM out of the registry instead:
+To get the image SBOM, verify its attestation and write the contents to a file:
 
 ```bash
-gh attestation download \
-  oci://ghcr.io/patchmon/patchmon-server:2.0.3 \
-  --repo PatchMon/PatchMon
+gh attestation verify \
+  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0 \
+  --predicate-type https://cyclonedx.org/bom \
+  --format json \
+  --jq '.[0].verificationResult.statement.predicate' > sbom-image.cdx.json
 ```
 
-That writes a Sigstore bundle. The SBOM is the `predicate` field inside the signed payload:
-
-```bash
-jq -r '.dsseEnvelope.payload' <bundle-file> | base64 -d | jq '.predicate' > sbom.cdx.json
-```
-
-Both SBOMs are also kept as build artefacts on the Actions run that produced the release, under the name `sbom-server-<version>`, for as long as GitHub retains them.
+Both SBOMs are also kept as build artefacts on the Actions run that produced the release, under the name `sbom-server-v<version>`, for as long as GitHub retains them.
 
 ### Why there are two SBOMs
 
@@ -8677,7 +8703,7 @@ One component is in neither file: the SCAP security policy content used for comp
 Verification works against a digest, so you can check an image that is already on the host:
 
 ```bash
-docker image inspect ghcr.io/patchmon/patchmon-server:2.0.3 \
+docker image inspect ghcr.io/patchmon/patchmon-server:2.2.0 \
   --format '{{index .RepoDigests 0}}'
 ```
 
@@ -8685,11 +8711,22 @@ Feed the resulting `name@sha256:...` value to `gh attestation verify` with the `
 
 ### Troubleshooting
 
-**"no attestations found"**
+**"HTTP 404: Not Found" or "no attestations found"**
 
-Attestations start with the release in which this chapter first appeared. Earlier releases have none, and this is expected rather than a sign of tampering. Check the release notes for the first version that carries them.
+GitHub has no attestation for that digest. This is expected in two cases:
 
-The `edge` tag is built from the main branch and does carry attestations, but the tag moves with every merge, so verify `edge` by digest rather than by tag.
+- Images of releases before 2.1.3 have no attestation.
+- The digest is that of one platform (`linux/amd64` or `linux/arm64`). The attestation belongs to the digest of the whole image, which is the one that `docker buildx imagetools inspect ghcr.io/patchmon/patchmon-server:2.2.0` shows at the top.
+
+In any other case, do not deploy the image.
+
+**"To get started with GitHub CLI, please run: gh auth login"**
+
+The CLI is not signed in, and nothing was checked. See Prerequisites above.
+
+**Verifying the `edge` image**
+
+`ghcr.io/patchmon/patchmon-server-edge:edge` is built from the main branch, so use `--source-ref refs/heads/main`. The tag moves with every merge, so verify it by digest rather than by tag.
 
 **Verification fails on an image from a mirror or a private registry**
 
@@ -8697,7 +8734,7 @@ The attestation is bound to the image digest, not to its location, so a straight
 
 **Verifying a copy held in your own registry**
 
-Attestations are recorded in the GitHub attestation store as well as being attached to the image, so verification does not depend on where the image is stored. A copy mirrored into your own registry verifies normally, provided it was copied by digest. Point `gh attestation verify` at your own reference with the `oci://` prefix.
+Attestations are kept in the GitHub attestation store, so verification does not depend on where the image is stored. A copy mirrored into your own registry verifies normally, provided it was copied by digest. Point `gh attestation verify` at your own reference with the `oci://` prefix.
 
 ### See also
 
