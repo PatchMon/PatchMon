@@ -21,7 +21,7 @@ const (
 	maxLabelsTotal     = 64 << 10
 
 	// MaxLiveOutput is the most of one live piece of a patch run's output. Agents send 256 KiB at most.
-	MaxLiveOutput = 512 << 10
+	MaxLiveOutput = 1 << 20
 	// MaxStoredOutput is the most a patch run keeps of its output. UpdatePatchRunProgress in patching.sql has the same number.
 	MaxStoredOutput = 2 << 20
 

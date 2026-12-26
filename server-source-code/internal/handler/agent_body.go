@@ -75,10 +75,12 @@ var (
 	// A patch result is one text and a few items. Older agents send it only once, so it must not wait for reports or scans.
 	patchLane = agentLane{newBodyBudget(memoryUnit()), newBodyBudget(2 * memoryUnit())}
 
-	// Agents give up after 30 seconds, and so does the API. Both waits of a request end agentBodyWork before that.
-	agentBodyWait = 20 * time.Second
-	agentBodyWork = 10 * time.Second
-	// A body that is still arriving after this time gives up its place when another request needs it.
+	// Agents give up after 30 seconds, and so does the API. Both waits of a request end agentBodyWork before that, but an upload that took
+	// long to arrive still gets agentBodyLeast.
+	agentBodyWait  = 20 * time.Second
+	agentBodyWork  = 10 * time.Second
+	agentBodyLeast = 5 * time.Second
+	// A body that is still arriving after this time gives up its place to a request that has waited as long.
 	agentBodySlow = 5 * time.Second
 )
 
@@ -94,11 +96,11 @@ func (b *countedBody) Read(p []byte) (int, error) {
 }
 
 func waitForMemory(r *http.Request, b *bodyBudget, size int64) (release func(), err error) {
-	until := time.Now().Add(agentBodyWait)
-	if end, ok := r.Context().Deadline(); ok && end.Add(-agentBodyWork).Before(until) {
-		until = end.Add(-agentBodyWork)
+	wait := agentBodyWait
+	if end, ok := r.Context().Deadline(); ok {
+		wait = min(wait, max(time.Until(end)-agentBodyWork, agentBodyLeast))
 	}
-	ctx, cancel := context.WithDeadline(r.Context(), until)
+	ctx, cancel := context.WithTimeout(r.Context(), wait)
 	defer cancel()
 	return b.acquire(ctx, hostctx.TenantHostKey(r.Context()), size)
 }

@@ -585,6 +585,61 @@ func TestASlowBodyGivesWay(t *testing.T) {
 	nothingLeftOver(t)
 }
 
+func TestASlowReportIsStoredNextToFastOnes(t *testing.T) {
+	d, hosts := identityDB(t)
+	install := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil)
+	report := hostReportOf(t, 1000)
+	shrinkBudgets(t, 2*int64(len(report)), 64*mib, 20*time.Second)
+	agentBodySlow = 1500 * time.Millisecond
+	a, b := inContext(t, "a", install.ServeUpdate), inContext(t, "b", install.ServeUpdate)
+
+	host := newTestHost(t, hosts, "active")
+	req, err := http.NewRequest(http.MethodPost, a.URL, &slowReader{b: report, pieces: 30, pause: 100 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = int64(len(report))
+	req.Header.Set("X-API-ID", host.ApiID)
+	req.Header.Set("X-API-KEY", host.ApiKey)
+	slow := make(chan error, 1)
+	go func() {
+		resp, err := http.DefaultClient.Do(req)
+		if err == nil {
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusOK {
+				err = fmt.Errorf("status %d", resp.StatusCode)
+			}
+		}
+		slow <- err
+	}()
+	fast := 0
+	for start := time.Now(); time.Since(start) < 2800*time.Millisecond; fast++ {
+		if status, out := postReport(t, b.URL, newTestHost(t, hosts, "active"), string(report)); status != http.StatusOK {
+			t.Fatalf("a fast report: %d %v", status, out)
+		}
+	}
+	if err := <-slow; err != nil {
+		t.Errorf("the slow report, next to %d fast ones: %v", fast, err)
+	}
+}
+
+type slowReader struct {
+	b      []byte
+	pieces int
+	pause  time.Duration
+	at     int
+}
+
+func (r *slowReader) Read(p []byte) (int, error) {
+	if r.at == len(r.b) {
+		return 0, io.EOF
+	}
+	time.Sleep(r.pause)
+	n := copy(p, r.b[r.at:min(len(r.b), r.at+len(r.b)/r.pieces+1)])
+	r.at += n
+	return n, nil
+}
+
 func TestScansDoNotHoldUpHostReports(t *testing.T) {
 	d, hosts := identityDB(t)
 	reports := store.NewReportStore(d)

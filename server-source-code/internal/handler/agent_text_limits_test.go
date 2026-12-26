@@ -81,20 +81,23 @@ func TestPatchOutputHasAnUpperEnd(t *testing.T) {
 
 func TestWaitsEndBeforeTheRequestDoes(t *testing.T) {
 	shrinkBudgets(t, mib, mib, 20*time.Second)
+	defer func(least time.Duration) { agentBodyLeast = least }(agentBodyLeast)
+	agentBodyLeast = 200 * time.Millisecond
 	mustAcquire(t, reportLane.decoded, "", mib)
 	for _, tc := range []struct {
 		name     string
 		deadline time.Duration
 		want     time.Duration
 	}{
-		{"time left", agentBodyWork + 300*time.Millisecond, 300 * time.Millisecond},
-		{"no time left", agentBodyWork - time.Second, 0},
+		{"time left", agentBodyWork + 600*time.Millisecond, 600 * time.Millisecond},
+		{"a slow upload took it", agentBodyWork - time.Second, 200 * time.Millisecond},
+		{"the request ends first", 50 * time.Millisecond, 0},
 	} {
 		ctx, cancel := context.WithTimeout(t.Context(), tc.deadline)
 		start := time.Now()
 		_, err := waitForMemory(httptest.NewRequest(http.MethodPost, "/", nil).WithContext(ctx), reportLane.decoded, 1)
 		cancel()
-		if took := time.Since(start); err == nil || took < tc.want || took > tc.want+2*time.Second {
+		if took := time.Since(start); err == nil || took < tc.want || took > tc.want+400*time.Millisecond {
 			t.Errorf("%s: %v after %v, want about %v", tc.name, err, took, tc.want)
 		}
 	}

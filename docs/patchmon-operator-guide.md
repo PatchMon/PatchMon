@@ -7884,7 +7884,7 @@ PatchMon caps JSON request bodies to protect against memory exhaustion. Four sep
 
 | Env var | Default | What it caps |
 |---------|---------|---------------|
-| `JSON_BODY_LIMIT` | `5` (MB) | Every non-agent JSON endpoint (UI API, settings, etc.). |
+| `JSON_BODY_LIMIT` | `5` (MB) | Every endpoint without a limit of its own: UI API and settings, and also Docker data and patch results from agents. Above 8 MB it changes nothing for the output of a patch run, which has a fixed limit of 8 MB. |
 | `AGENT_UPDATE_BODY_LIMIT` | `5` (MB) | `POST /api/v1/hosts/update` only: the agent report payload. |
 | `COMPLIANCE_BODY_LIMIT` | `20` (MB) | `POST /api/v1/compliance/scans` only: OpenSCAP and Docker Bench results. |
 | `AGENT_PING_BODY_LIMIT` | `64` (KB) | `POST /api/v1/hosts/ping` only. |
@@ -7956,7 +7956,7 @@ A refused host report shows on the host page (see [Package report refused as too
 
 #### Large Uploads at the Same Time
 
-The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after about 20 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 if another one waits for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
+The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after about 20 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 once another one has waited 5 seconds for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
 
 Host reports, compliance scans with Docker data, and patch results each have their own share of this memory, so that they do not hold up each other. Check-ins of up to 64 KB do not need any of it.
 
