@@ -2030,6 +2030,7 @@ CREATE TABLE IF NOT EXISTS msp_fleet_homes (
     failures INTEGER NOT NULL DEFAULT 0,
     cluster_id TEXT,
     home_told BOOLEAN NOT NULL DEFAULT true,
+    share_clients BOOLEAN NOT NULL DEFAULT false,
     CHECK (state = 'ended' OR token_enc IS NOT NULL),
     CHECK ((state = 'ended') = (ended_at IS NOT NULL AND ended_reason IS NOT NULL)),
     CHECK (state <> 'joined' OR (joined_at IS NOT NULL AND membership_id IS NOT NULL))

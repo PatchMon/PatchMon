@@ -104,6 +104,23 @@ func TestACopyOfTheHomeSendsNothing(t *testing.T) {
 	}
 }
 
+func TestAHomeAsksAgainSoonAfterItsKeyWasEntered(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, own := p.home()
+	home.addClient("Without a licence", false)
+	home.sync()
+	home.exec(`UPDATE msp_fleet_family SET cluster_id = 'the original', family_due_at = NOW() + INTERVAL '50 minutes', page_opened = true`)
+	home.sync()
+	if err := home.lic.Activate(context.Background(), "", own.Key); err != nil {
+		t.Fatal(err)
+	}
+	calls := p.portal.count()
+	home.sync()
+	if n := home.count(`SELECT COUNT(*) FROM msp_fleet_family WHERE notice IS NULL AND cluster_id = $1`, home.cluster()); n != 1 || p.portal.count() != calls+1 {
+		t.Fatalf("nobody opened the page: %d calls after the key was entered", p.portal.count()-calls)
+	}
+}
+
 func TestACopyOfAMemberLeavesOnlyHere(t *testing.T) {
 	for name, c := range map[string]struct {
 		cluster string

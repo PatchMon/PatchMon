@@ -888,6 +888,7 @@ type MspFleetHome struct {
 	Failures        int32            `json:"failures"`
 	ClusterID       *string          `json:"cluster_id"`
 	HomeTold        bool             `json:"home_told"`
+	ShareClients    bool             `json:"share_clients"`
 }
 
 type MspFleetLicence struct {

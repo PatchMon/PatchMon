@@ -392,7 +392,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		mcp.SetPatchExecutor(patchingHandler)
 		mcp.SetLicence(func(ctx context.Context) bool { return lic.Has(ctx, mcpserver.ModuleKey) == license.ModuleActive })
 		mcp.SetMultiContext(poolCache != nil)
-		browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
+		browserAuth := chi.Chain(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log), middleware.ClientScope(clientscope.Installed(), normalDB)).Handler
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.HSTS(resolved.EnableHSTS))
 			r.Use(middleware.Timeout(30 * time.Second))
@@ -426,7 +426,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		mountSupportTransfers(r, accountLinkHandler, redisResolver, permissionsStore,
 			middleware.HSTS(resolved.EnableHSTS),
 			middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral),
-			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log),
+			middleware.ClientScope(clientscope.Installed(), normalDB))
 	}
 	// Outside /api/v1 and its time limit, which a reasoning model can miss. Nothing is inherited here.
 	r.Group(func(r chi.Router) {
@@ -434,6 +435,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
 		r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+		r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 		r.Use(calendarRebuild.AfterWrite)
 		r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/api/v1/ai/test", aiHandler.TestConnection)
 		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/assist", aiHandler.Assist)

@@ -1061,6 +1061,21 @@ func TestALicenceAliveAtTheServiceIsNotDeadWhenItsActivationIsGone(t *testing.T)
 	}
 }
 
+func TestAnUnclearAnswerToAReactivationKeepsTheSuspension(t *testing.T) {
+	x := newProvidedFixture(t)
+	x.refused("suspended")
+	x.ls.With(func() {
+		x.ls.Refuse["/v1/refresh"] = licensetest.Refusal{Status: 401, Code: "activation_unknown"}
+		x.ls.Refuse["/v1/activate"] = licensetest.Refusal{Status: 403, Code: "licence_inactive", Reason: "added_later"}
+	})
+	if err := x.svc.Refresh(x.ctx); flowCode(err) != "licence_inactive" {
+		t.Fatalf("refresh: %v", err)
+	}
+	if got := x.state().LastRefreshError; got != "refused_renewal=suspended;licence_inactive:unknown" || x.verdict("") != ProvidedOwnSuspended {
+		t.Fatalf("stored %q, verdict %s", got, x.verdict(""))
+	}
+}
+
 func TestAProvidedLicenceIsNotReleasedOutsideItsFleet(t *testing.T) {
 	for _, localOnly := range []bool{false, true} {
 		x := newProvidedFixture(t)
