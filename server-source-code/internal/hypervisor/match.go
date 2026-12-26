@@ -86,7 +86,7 @@ func (l *Link) repin(g Guest) {
 }
 
 func (l *Link) differs(g Guest) bool {
-	return !equal(l.PinnedUUID, g.HardwareUUID) || (l.PinnedUID != nil && g.PlatformUID != nil && *l.PinnedUID != *g.PlatformUID)
+	return !equal(l.PinnedUUID, g.HardwareUUID) || !SameUID(l.PinnedUID, g.PlatformUID)
 }
 
 // Proven reports whether the guest itself has shown that it is the host.

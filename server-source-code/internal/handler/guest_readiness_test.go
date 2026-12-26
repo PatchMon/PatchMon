@@ -97,6 +97,11 @@ func TestReadinessReasons(t *testing.T) {
 		change, undo func()
 	}{
 		{hypervisor.LinkChanged, sql(`UPDATE host_hypervisor_links SET problem = 'changed'`), sql(`UPDATE host_hypervisor_links SET problem = NULL`)},
+		{hypervisor.LinkAmbiguous, sql(`UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, problem = 'ambiguous'`), sql(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = 'proof'`)},
+		{"", sql(`UPDATE host_hypervisor_links SET problem = 'ambiguous'`), sql(`UPDATE host_hypervisor_links SET verified_by = 'person'`)},
+		{hypervisor.LinkAmbiguous, func() {}, sql(`UPDATE host_hypervisor_links SET verified_by = 'proof', problem = NULL`)},
+		{"", sql(`UPDATE hypervisor_guests SET platform_uid = NULL WHERE external_id = '104'`), sql(`UPDATE hypervisor_guests SET platform_uid = 'k2v9x0q7m4c8b1z6t3ha' WHERE external_id = '104'`)},
+		{hypervisor.LinkChanged, sql(`UPDATE hypervisor_guests SET platform_uid = 'other' WHERE external_id = '104'`), sql(`UPDATE hypervisor_guests SET platform_uid = 'k2v9x0q7m4c8b1z6t3ha' WHERE external_id = '104'`)},
 		{hypervisor.LinkChanged, sql(`UPDATE host_hypervisor_links SET pinned_uuid = 'x'`), sql(`UPDATE host_hypervisor_links SET pinned_uuid = $1`, hvUUID)},
 		{hypervisor.GuestGone, sql(`UPDATE hypervisor_guests SET gone_at = NOW()`), sql(`UPDATE hypervisor_guests SET gone_at = NULL`)},
 		{hypervisor.NodeOffline, func() { l.registry.Unregister(l.node.apiID) }, func() { l.registry.Register(l.node.apiID, true, "") }},
@@ -414,6 +419,55 @@ func TestSavingAPolicyWithHostsThatAreNotReady(t *testing.T) {
 	ov := f.do(f.h.PutOverride, http.MethodPut, "/hosts/h4/policy-override", `{"settings":`+snapshotSettings+`}`, "hostId", "h4")
 	if ov.Code != http.StatusConflict || f.count(`SELECT count(*) FROM host_policy_overrides WHERE host_id = 'h4'`) != 0 {
 		t.Errorf("an override that needs a snapshot: %d", ov.Code)
+	}
+}
+
+func TestProofSettlesAClaimedLink(t *testing.T) {
+	l := newSnapLab(t, pgtest.OpenEmpty(t))
+	link := "/hosts/" + l.db01.id + "/hypervisor-link"
+	fake := l.host("pve9")
+	claim := func() {
+		l.inventory(fake, func(inv map[string]any) {
+			only("104")(inv)
+			g := inv["guests"].([]any)[0].(map[string]any)
+			inv["cluster_key"], g["external_id"], g["platform_uid"] = "ca:fake", "900", "fake"
+		})
+	}
+	claim()
+	if got := l.link(l.db01); got["trust"] != "linked" || got["problem"] != "ambiguous" || got["can_verify"] != true || got["can_confirm"] != false {
+		t.Fatalf("claimed: %v", got)
+	}
+	job := l.want(http.StatusAccepted, http.MethodPost, "/hosts/"+l.node.id+"/guests/verify-all", "")
+	if job["queued"] != 1.0 {
+		t.Errorf("verify all: %v", job)
+	}
+	id := l.want(http.StatusAccepted, http.MethodPost, link+"/verify", "")["job_id"].(string)
+	proof := l.send(id, store.GuestJobReadProof)
+	l.exec(`UPDATE hypervisor_guests SET platform_uid = NULL WHERE external_id = '104'`)
+	if code, out := l.result(l.node, id, map[string]any{"status": "succeeded", "result": map[string]any{"proof": proof}}); code != http.StatusOK {
+		t.Fatalf("proof: %d %v", code, out)
+	}
+	proven := func(when string) {
+		t.Helper()
+		if got := l.link(l.db01); got["trust"] != "verified" || got["problem"] != "ambiguous" || got["guest"].(map[string]any)["external_id"] != "104" {
+			t.Errorf("%s: %v", when, got)
+		}
+	}
+	proven("after the proof")
+	claim()
+	proven("after the claim came again")
+	var uid string
+	if err := l.d.RawQueryRow(context.Background(), `SELECT pinned_uid FROM host_hypervisor_links WHERE host_id = $1`, l.db01.id).Scan(&uid); err != nil || uid != "k2v9x0q7m4c8b1z6t3ha" {
+		t.Errorf("pinned uid = %q (%v)", uid, err)
+	}
+	if n := l.audits(store.AuditHypervisorLinkProblem, l.db01.id); n != 1 {
+		t.Errorf("%d problems audited", n)
+	}
+	id = l.want(http.StatusAccepted, http.MethodPost, link+"/verify", "")["job_id"].(string)
+	l.send(id, store.GuestJobReadProof)
+	l.result(l.node, id, map[string]any{"status": "failed", "code": hypervisor.ProofFailed, "error": "no"})
+	if got := l.link(l.db01); got["trust"] != "linked" || got["problem"] != "ambiguous" {
+		t.Errorf("after a failed proof beside a claim: %v", got)
 	}
 }
 

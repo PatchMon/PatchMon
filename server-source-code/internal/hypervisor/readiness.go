@@ -276,7 +276,9 @@ func notReady(r db.ListReadinessRowsRow, agents Agents, now time.Time) Reason {
 		return no(NotLinked)
 	case problem == ProblemGone || r.GoneAt.Valid:
 		return no(GuestGone)
-	case problem != "" || !pinsMatch(r):
+	case problem == ProblemAmbiguous && !proven(r):
+		return no(LinkAmbiguous)
+	case (problem != "" && problem != ProblemAmbiguous) || !pinsMatch(r):
 		return no(LinkChanged)
 	case !r.InventoryAllowed:
 		return no(InventoryNotAllowed)
@@ -335,5 +337,14 @@ func (s *GuestSnapshot) UsedPercent() float64 {
 }
 
 func pinsMatch(r db.ListReadinessRowsRow) bool {
-	return equal(r.PinnedExternalID, &r.ExternalID) && equal(r.PinnedUuid, r.HardwareUuid) && (r.PinnedUid == nil || equal(r.PinnedUid, r.PlatformUid))
+	return equal(r.PinnedExternalID, &r.ExternalID) && equal(r.PinnedUuid, r.HardwareUuid) && SameUID(r.PinnedUid, r.PlatformUid)
+}
+
+// SameUID reports whether two platform IDs can be of one guest. A missing one is unknown, not different.
+func SameUID(a, b *string) bool {
+	return a == nil || b == nil || *a == *b
+}
+
+func proven(r db.ListReadinessRowsRow) bool {
+	return r.Trust != nil && *r.Trust == TrustVerified && r.VerifiedBy != nil && *r.VerifiedBy == VerifiedByProof
 }

@@ -399,7 +399,8 @@ type Querier interface {
 	DisableTfa(ctx context.Context, id string) error
 	DismissHostIdentityConflict(ctx context.Context, id string) (int64, error)
 	DoubtAccountLinkEnrolmentWaits(ctx context.Context, arg DoubtAccountLinkEnrolmentWaitsParams) error
-	DropTrustAfterMove(ctx context.Context, arg DropTrustAfterMoveParams) (int64, error)
+	// A failed proof ends the trust only when there is a reason to doubt the guest: it moved, or another guest matches the host.
+	DropTrustInDoubt(ctx context.Context, arg DropTrustInDoubtParams) (*string, error)
 	EndHostReboot(ctx context.Context, arg EndHostRebootParams) (int64, error)
 	EndPatchRunBeforePatch(ctx context.Context, arg EndPatchRunBeforePatchParams) (int64, error)
 	EnsureLicenseStateRow(ctx context.Context) error

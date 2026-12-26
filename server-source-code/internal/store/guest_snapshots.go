@@ -615,12 +615,13 @@ func proofEnded(ctx context.Context, q *db.Queries, job db.GuestJob, status, cod
 			return err
 		}
 	case status == "failed" && code == hypervisor.ProofFailed:
-		n, err := q.DropTrustAfterMove(ctx, db.DropTrustAfterMoveParams{HostID: job.HostID, GuestID: guestID, Now: timestamptz(now)})
+		problem, err := q.DropTrustInDoubt(ctx, db.DropTrustInDoubtParams{HostID: job.HostID, GuestID: guestID, Now: timestamptz(now)})
+		dropped, err := nilIfNoRows(&problem, err)
 		if err != nil {
 			return err
 		}
-		if n > 0 {
-			if err := auditLinkProblem(ctx, q, job, code); err != nil {
+		if dropped != nil {
+			if err := auditLinkProblem(ctx, q, job, strDeref(problem), code); err != nil {
 				return err
 			}
 		}
@@ -673,12 +674,12 @@ func markLinkChanged(ctx context.Context, q *db.Queries, job db.GuestJob, now ti
 	if err != nil || n == 0 {
 		return err
 	}
-	return auditLinkProblem(ctx, q, job, hypervisor.IdentityChanged)
+	return auditLinkProblem(ctx, q, job, hypervisor.ProblemChanged, hypervisor.IdentityChanged)
 }
 
-func auditLinkProblem(ctx context.Context, q *db.Queries, job db.GuestJob, code string) error {
+func auditLinkProblem(ctx context.Context, q *db.Queries, job db.GuestJob, problem, code string) error {
 	return insertAuditLog(ctx, q, AuditEntry{Event: AuditHypervisorLinkProblem, Success: true,
-		Metadata: map[string]any{"host_id": job.HostID, "node_host_id": job.NodeHostID, "problem": hypervisor.ProblemChanged, "code": code, "automatic": true}})
+		Metadata: map[string]any{"host_id": job.HostID, "node_host_id": job.NodeHostID, "problem": problem, "code": code, "automatic": true}})
 }
 
 // verifyLink trusts the link a proof was asked for, unless the link has moved to another guest since.
@@ -701,7 +702,7 @@ func verifyLink(ctx context.Context, q *db.Queries, job db.GuestJob, now time.Ti
 }
 
 func sameIdentity(a, b hypervisor.Identity) bool {
-	return a.ExternalID == b.ExternalID && a.Kind == b.Kind && strDeref(a.HardwareUUID) == strDeref(b.HardwareUUID) && strDeref(a.PlatformUID) == strDeref(b.PlatformUID) && slices.Equal(a.MACs, b.MACs)
+	return a.ExternalID == b.ExternalID && a.Kind == b.Kind && strDeref(a.HardwareUUID) == strDeref(b.HardwareUUID) && hypervisor.SameUID(a.PlatformUID, b.PlatformUID) && slices.Equal(a.MACs, b.MACs)
 }
 
 func strDeref(s *string) string {

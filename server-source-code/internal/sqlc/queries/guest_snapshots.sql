@@ -38,7 +38,8 @@ LIMIT 500;
 UPDATE guest_jobs SET status = 'sent', sent_at = sqlc.arg('now')::timestamptz, deadline_at = sqlc.arg('deadline_at')::timestamptz
 WHERE guest_jobs.id = sqlc.arg('id') AND guest_jobs.status = 'queued' AND guest_jobs.deadline_at > sqlc.arg('now')::timestamptz
   AND (guest_jobs.op <> 'snapshot_create' OR EXISTS (SELECT 1 FROM host_hypervisor_links l
-      WHERE l.host_id = guest_jobs.host_id AND l.guest_id = guest_jobs.guest_id AND l.trust = 'verified' AND l.problem IS NULL AND NOT l.unlinked));
+      WHERE l.host_id = guest_jobs.host_id AND l.guest_id = guest_jobs.guest_id AND l.trust = 'verified' AND NOT l.unlinked
+      AND (l.problem IS NULL OR (l.problem = 'ambiguous' AND l.verified_by = 'proof'))));
 
 -- name: UnclaimGuestJob :execrows
 UPDATE guest_jobs SET status = 'queued' WHERE id = $1 AND status = 'sent';
@@ -271,7 +272,10 @@ SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g
 -- name: MarkLinkVerified :execrows
 UPDATE host_hypervisor_links SET trust = 'verified', verified_by = sqlc.arg('verified_by'), verified_by_user_id = sqlc.narg('verified_by_user_id'),
     verified_at = sqlc.arg('now')::timestamptz, pinned_cluster_key = sqlc.arg('pinned_cluster_key'), pinned_external_id = sqlc.arg('pinned_external_id'),
-    pinned_uuid = sqlc.narg('pinned_uuid'), pinned_uid = sqlc.narg('pinned_uid'), problem = NULL, updated_at = sqlc.arg('now')::timestamptz,
+    pinned_uuid = sqlc.narg('pinned_uuid'),
+    pinned_uid = CASE WHEN sqlc.narg('pinned_uid')::text IS NULL AND pinned_external_id = sqlc.arg('pinned_external_id') AND pinned_uuid IS NOT DISTINCT FROM sqlc.narg('pinned_uuid')
+        THEN pinned_uid ELSE sqlc.narg('pinned_uid') END,
+    problem = CASE WHEN problem = 'ambiguous' AND sqlc.arg('verified_by')::text = 'proof' THEN problem END, updated_at = sqlc.arg('now')::timestamptz,
     proved_guest_id = CASE sqlc.arg('verified_by')::text WHEN 'proof' THEN guest_id END
 WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id') AND NOT unlinked;
 
@@ -279,9 +283,13 @@ WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id') AND NOT 
 UPDATE host_hypervisor_links SET proved_guest_id = guest_id
 WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id')::text AND trust = 'verified' AND verified_by = 'proof';
 
--- name: DropTrustAfterMove :execrows
-UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL, problem = 'changed', updated_at = sqlc.arg('now')::timestamptz
-WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id')::text AND trust = 'verified' AND proved_guest_id IS DISTINCT FROM guest_id AND proved_guest_id IS NOT NULL;
+-- A failed proof ends the trust only when there is a reason to doubt the guest: it moved, or another guest matches the host.
+-- name: DropTrustInDoubt :one
+UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL,
+    problem = CASE WHEN problem = 'ambiguous' THEN problem ELSE 'changed' END, updated_at = sqlc.arg('now')::timestamptz
+WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id')::text AND trust = 'verified'
+  AND (problem = 'ambiguous' OR (proved_guest_id IS NOT NULL AND proved_guest_id <> guest_id))
+RETURNING problem;
 
 -- name: MarkLinkChanged :execrows
 UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL, problem = 'changed', updated_at = sqlc.arg('now')::timestamptz
@@ -294,7 +302,7 @@ SELECT EXISTS (SELECT 1 FROM patch_run_steps st JOIN patch_runs pr ON pr.id = st
 -- name: ListHostsToVerify :many
 SELECT l.host_id FROM host_hypervisor_links l
 JOIN hypervisor_guests g ON g.id = l.guest_id
-WHERE g.node_host_id = $1 AND g.gone_at IS NULL AND g.state = 'running' AND l.trust = 'linked' AND NOT l.unlinked AND l.problem IS NULL
+WHERE g.node_host_id = $1 AND g.gone_at IS NULL AND g.state = 'running' AND l.trust = 'linked' AND NOT l.unlinked AND (l.problem IS NULL OR l.problem = 'ambiguous')
 ORDER BY l.host_id LIMIT 2000;
 
 -- name: ListLiveGuestSnapshotsForHost :many

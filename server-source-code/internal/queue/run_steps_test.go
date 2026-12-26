@@ -1166,6 +1166,28 @@ func TestRunStepsACopiedNodeFailsTheProof(t *testing.T) {
 	}
 }
 
+func TestRunStepsAClaimedGuestIsStillSnapshotted(t *testing.T) {
+	l := newStepLab(t)
+	l.exec(`UPDATE host_hypervisor_links SET problem = 'ambiguous'`)
+	id := l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.tick(time.Second)
+	l.patched(id)
+	l.want(id, "running", "patch", "succeeded,succeeded,pending", "present")
+
+	l = newStepLab(t)
+	l.exec(`UPDATE host_hypervisor_links SET problem = 'ambiguous'`)
+	id = l.run(l.guest.id, blockAction)
+	l.tick(0)
+	l.guest.next()
+	l.refuse(l.job("read_proof"), hypervisor.ProofFailed)
+	l.tick(time.Second)
+	l.quiet()
+	if c, s := l.code(id), l.text(`SELECT trust || ' ' || problem FROM host_hypervisor_links`); c != hypervisor.ProofFailed || s != "linked ambiguous" {
+		t.Errorf("code %q, link %q", c, s)
+	}
+}
+
 func TestRunStepsAFailedProofWithoutAMoveKeepsTheTrust(t *testing.T) {
 	l := newStepLab(t)
 	l.run(l.guest.id, blockAction)

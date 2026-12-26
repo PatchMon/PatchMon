@@ -47,7 +47,8 @@ const claimGuestJob = `-- name: ClaimGuestJob :execrows
 UPDATE guest_jobs SET status = 'sent', sent_at = $1::timestamptz, deadline_at = $2::timestamptz
 WHERE guest_jobs.id = $3 AND guest_jobs.status = 'queued' AND guest_jobs.deadline_at > $1::timestamptz
   AND (guest_jobs.op <> 'snapshot_create' OR EXISTS (SELECT 1 FROM host_hypervisor_links l
-      WHERE l.host_id = guest_jobs.host_id AND l.guest_id = guest_jobs.guest_id AND l.trust = 'verified' AND l.problem IS NULL AND NOT l.unlinked))
+      WHERE l.host_id = guest_jobs.host_id AND l.guest_id = guest_jobs.guest_id AND l.trust = 'verified' AND NOT l.unlinked
+      AND (l.problem IS NULL OR (l.problem = 'ambiguous' AND l.verified_by = 'proof'))))
 `
 
 type ClaimGuestJobParams struct {
@@ -95,23 +96,26 @@ func (q *Queries) DeleteOldGuestJobs(ctx context.Context, before pgtype.Timestam
 	return err
 }
 
-const dropTrustAfterMove = `-- name: DropTrustAfterMove :execrows
-UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL, problem = 'changed', updated_at = $1::timestamptz
-WHERE host_id = $2 AND guest_id = $3::text AND trust = 'verified' AND proved_guest_id IS DISTINCT FROM guest_id AND proved_guest_id IS NOT NULL
+const dropTrustInDoubt = `-- name: DropTrustInDoubt :one
+UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL,
+    problem = CASE WHEN problem = 'ambiguous' THEN problem ELSE 'changed' END, updated_at = $1::timestamptz
+WHERE host_id = $2 AND guest_id = $3::text AND trust = 'verified'
+  AND (problem = 'ambiguous' OR (proved_guest_id IS NOT NULL AND proved_guest_id <> guest_id))
+RETURNING problem
 `
 
-type DropTrustAfterMoveParams struct {
+type DropTrustInDoubtParams struct {
 	Now     pgtype.Timestamptz `json:"now"`
 	HostID  string             `json:"host_id"`
 	GuestID string             `json:"guest_id"`
 }
 
-func (q *Queries) DropTrustAfterMove(ctx context.Context, arg DropTrustAfterMoveParams) (int64, error) {
-	result, err := q.db.Exec(ctx, dropTrustAfterMove, arg.Now, arg.HostID, arg.GuestID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+// A failed proof ends the trust only when there is a reason to doubt the guest: it moved, or another guest matches the host.
+func (q *Queries) DropTrustInDoubt(ctx context.Context, arg DropTrustInDoubtParams) (*string, error) {
+	row := q.db.QueryRow(ctx, dropTrustInDoubt, arg.Now, arg.HostID, arg.GuestID)
+	var problem *string
+	err := row.Scan(&problem)
+	return problem, err
 }
 
 const endPatchRunBeforePatch = `-- name: EndPatchRunBeforePatch :execrows
@@ -646,7 +650,7 @@ func (q *Queries) ListHostSnapshots(ctx context.Context, hostID string) ([]Guest
 const listHostsToVerify = `-- name: ListHostsToVerify :many
 SELECT l.host_id FROM host_hypervisor_links l
 JOIN hypervisor_guests g ON g.id = l.guest_id
-WHERE g.node_host_id = $1 AND g.gone_at IS NULL AND g.state = 'running' AND l.trust = 'linked' AND NOT l.unlinked AND l.problem IS NULL
+WHERE g.node_host_id = $1 AND g.gone_at IS NULL AND g.state = 'running' AND l.trust = 'linked' AND NOT l.unlinked AND (l.problem IS NULL OR l.problem = 'ambiguous')
 ORDER BY l.host_id LIMIT 2000
 `
 
@@ -1466,7 +1470,10 @@ func (q *Queries) MarkLinkChanged(ctx context.Context, arg MarkLinkChangedParams
 const markLinkVerified = `-- name: MarkLinkVerified :execrows
 UPDATE host_hypervisor_links SET trust = 'verified', verified_by = $1, verified_by_user_id = $2,
     verified_at = $3::timestamptz, pinned_cluster_key = $4, pinned_external_id = $5,
-    pinned_uuid = $6, pinned_uid = $7, problem = NULL, updated_at = $3::timestamptz,
+    pinned_uuid = $6,
+    pinned_uid = CASE WHEN $7::text IS NULL AND pinned_external_id = $5 AND pinned_uuid IS NOT DISTINCT FROM $6
+        THEN pinned_uid ELSE $7 END,
+    problem = CASE WHEN problem = 'ambiguous' AND $1::text = 'proof' THEN problem END, updated_at = $3::timestamptz,
     proved_guest_id = CASE $1::text WHEN 'proof' THEN guest_id END
 WHERE host_id = $8 AND guest_id = $9 AND NOT unlinked
 `

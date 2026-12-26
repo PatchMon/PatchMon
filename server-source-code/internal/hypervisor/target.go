@@ -107,13 +107,15 @@ func loadTarget(ctx context.Context, q *db.Queries, hostID string) (*db.ListRead
 }
 
 // VerifiedGuest returns the guest to act on for a host. It refuses anything but a verified link without a problem
-// whose guest is still the one that was verified, on a node that allows snapshots.
+// whose guest is still the one that was verified, on a node that allows snapshots. Another guest that matches the host too
+// is no problem for a link that was proved: the next action asks for a new proof.
 func VerifiedGuest(ctx context.Context, q *db.Queries, hostID string) (ActionGuest, error) {
 	r, t, err := loadTarget(ctx, q, hostID)
 	if err != nil {
 		return ActionGuest{}, err
 	}
-	if r.Trust == nil || *r.Trust != TrustVerified || t.verifiedBy == "" || r.Problem != nil || !pinsMatch(*r) {
+	onlyClaimed := r.Problem != nil && *r.Problem == ProblemAmbiguous && proven(*r)
+	if r.Trust == nil || *r.Trust != TrustVerified || t.verifiedBy == "" || (r.Problem != nil && !onlyClaimed) || !pinsMatch(*r) {
 		return ActionGuest{}, ErrNotVerified
 	}
 	return ActionGuest{*t}, nil
