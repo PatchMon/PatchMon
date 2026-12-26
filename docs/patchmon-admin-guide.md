@@ -560,7 +560,7 @@ PatchMon Cloud accounts still paid by card through our previous payment provider
 
 This applies only to PatchMon Cloud, and only where connecting your PatchMon account is switched on. If you see none of **Connect**, **Show that it's you** and your billing details on the page, it is not available to you at the moment: use the portal buttons. Self-hosted servers do not have it.
 
-**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. If the portal emails you a sign-in link, open it in the same browser within 20 minutes of pressing **Connect**; a new tab is fine. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** or **Continue to the portal**, whichever the page shows. Connecting does not change how you sign in to PatchMon. Each user connects their own account, and does so once in each browser: see [Once in each browser](#once-in-each-browser).
+**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. If the portal emails you a sign-in link, open it in the same browser within 20 minutes of pressing **Connect**; a new tab is fine. While you are not connected, the dashboard also offers **Connect** to users with `can_manage_billing`. Dismiss it with the **X** and it stays away for you in that browser; **Connect** on the Billing and Support pages stays. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** or **Continue to the portal**, whichever the page shows. Connecting does not change how you sign in to PatchMon. Each user connects their own account, and does so once in each browser: see [Once in each browser](#once-in-each-browser).
 
 If the email address of your PatchMon account is different from the one you use in PatchMon, the page asks **Connect as** that address before it goes on. Choose **Connect** only if that account is yours. If it belongs to another user of this PatchMon, it is refused: sign out of the client portal, then connect with your own account.
 
@@ -615,7 +615,7 @@ This applies only to PatchMon Cloud, and only where it is switched on. Then thes
 | Support | **Raise a request**, **See support plans** or **Add support**, and **Open in portal** on a ticket |
 | Licence | **Add packs** |
 
-The other portal buttons, such as **Open portal** at the top of the Billing and Support pages, open the portal as usual.
+**Open portal** at the top of the Billing and Support pages does the same, once the client portal supports it: it opens your workspace's PatchMon page there, or the form for a new request if you don't have access to billing. The other portal buttons open the portal as usual.
 
 It works only when all of these are true. Otherwise the same button opens the portal as usual, where you sign in yourself, so it always leads somewhere:
 

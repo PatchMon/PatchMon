@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { LOGGED_WORDS } from "../../utils/windowsLoggedWords";
 import {
 	windowsInstallCommand,
 	windowsRemoveCommand,
@@ -27,7 +28,74 @@ const commands = {
 	),
 };
 
+const loggedBy = (command) =>
+	LOGGED_WORDS.filter((word) =>
+		word === "type"
+			? /(?<![a-z-])type(?![a-z-])/i.test(command)
+			: command.toLowerCase().includes(word),
+	);
+
 describe("Windows commands", () => {
+	it.each(
+		Object.entries(commands).filter(([name]) => name.startsWith("install")),
+	)(
+		"%s holds the key and nothing that makes PowerShell log it",
+		(_name, command) => {
+			expect(command.match(/key1/g)).toHaveLength(1);
+			expect(LOGGED_WORDS.length).toBeGreaterThan(110);
+			expect(loggedBy(command)).toEqual([]);
+			expect(command).not.toMatch(/(\.|::)["(]?\$/);
+		},
+	);
+
+	it.each(LOGGED_WORDS)(
+		"breaks %s when the server's address holds it",
+		(word) => {
+			for (const name of [word, word.toUpperCase(), `x${word}y`, word + word]) {
+				for (const useCurl of [false, true]) {
+					const installUrl = `https://${name}.example.com/api/v1/hosts/install?os=windows`;
+					const command = windowsInstallCommand({
+						...host,
+						installUrl,
+						useCurl,
+					});
+					expect(loggedBy(command)).toEqual([]);
+					expect(command.replaceAll('" + "', "")).toContain(
+						`("${installUrl}")`,
+					);
+				}
+			}
+		},
+	);
+
+	it("survives cmd.exe, which reads the text inside the inner quotes as its own", () => {
+		for (const command of Object.values(commands)) {
+			const inside = command.split('"').filter((_, i) => i % 2 === 1);
+			expect(inside.join("")).not.toMatch(/[&|<>^%]/);
+		}
+	});
+
+	it("takes the key back also when the folder cannot be created", () => {
+		for (const command of Object.values(commands)) {
+			expect(command.indexOf("try { New-Item")).toBeGreaterThan(0);
+			const key = command.indexOf('$env:PATCHMON_API_KEY = "key1"');
+			expect(key === -1 || key > command.indexOf("try { New-Item")).toBe(true);
+		}
+	});
+
+	it("hands the key to the installer in the environment and takes it back", () => {
+		const { install } = commands;
+		expect(install).toContain('$env:PATCHMON_API_KEY = "key1"; ');
+		expect(install).toContain(
+			'-Uri "https://pm.example.com/api/v1/hosts/install?os=windows"',
+		);
+		expect(install).toContain("finally { $env:PATCHMON_API_KEY = $null; ");
+		expect(install).toContain('"X-PatchMon-Credentials"="env"}');
+		expect(commands["install with curl"]).toContain(
+			'-H "X-PatchMon-Credentials: env"',
+		);
+	});
+
 	it.each(Object.entries(commands))(
 		"%s runs its script from a new folder only SYSTEM and Administrators can open",
 		(_name, command) => {
@@ -40,7 +108,7 @@ describe("Windows commands", () => {
 				"/inheritance:r",
 				"if ($LASTEXITCODE -ne 0) { throw",
 				"https://pm.example.com/api/v1/hosts/",
-				"finally { Remove-Item -LiteralPath $d -Recurse -Force }",
+				"Remove-Item -LiteralPath $d -Recurse -Force }",
 			].map((step) => command.indexOf(step));
 			expect(order).not.toContain(-1);
 			expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -61,7 +129,7 @@ describe("Windows commands", () => {
 			expect(cleanUp).toBeGreaterThan(script);
 			expect(command.match(/\$ok = /g)).toHaveLength(2);
 			expect(command.slice(cleanUp)).toBe(
-				`} finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon ${action} did not finish." }`,
+				`} finally { ${action === "install" ? "$env:PATCHMON_API_KEY = $null; " : ""}if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }; if (-not $ok) { throw "The PatchMon ${action} did not finish." }`,
 			);
 			expect(command).not.toMatch(/\bexit\b(?! code)/i);
 		},
@@ -69,7 +137,7 @@ describe("Windows commands", () => {
 
 	it("takes no result from curl when the download fails", () => {
 		expect(commands["install with curl"]).toMatch(
-			/if \(\$LASTEXITCODE -eq 0\) \{ [^}]*; \$ok = \$\? \} else \{ Write-Error "curl failed with exit code \$LASTEXITCODE" \} \} finally/,
+			/if \(\$LASTEXITCODE -eq 0\) \{ Unblock-File .*; & "\$d\\patchmon-install\.ps1"; \$ok = \$\? \} else \{ Write-Error "curl failed with exit code \$LASTEXITCODE" \} \} finally/,
 		);
 	});
 
@@ -90,7 +158,7 @@ describe("Windows commands", () => {
 
 	it("passes the options through", () => {
 		expect(commands["install with curl"]).toContain(
-			'curl.exe -fsS -H "X-API-ID: id1" -H "X-API-KEY: key1" -o "$d\\patchmon-install.ps1"',
+			'curl.exe -fsS -H "X-API-ID: $env:PATCHMON_API_ID" -H "X-API-KEY: $env:PATCHMON_API_KEY" -H "X-PatchMon-Credentials: env" -o "$d\\patchmon-install.ps1"',
 		);
 		expect(commands["install with curl ignoring SSL"]).toContain(
 			"curl.exe -k -fsS",

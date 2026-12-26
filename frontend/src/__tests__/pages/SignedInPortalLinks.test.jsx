@@ -625,6 +625,46 @@ describe("every portal button, by plan and permission", () => {
 	);
 
 	it.each([
+		["Billing, billing only", SettingsBilling, [BILL], {}],
+		[
+			"Billing, no billing role at the portal",
+			SettingsBilling,
+			[BILL],
+			noBillingRole,
+		],
+		["Support, support only", SettingsSupport, [HELP], {}],
+		["Support, tickets not shown here", SettingsSupport, [HELP], noTickets],
+	])(
+		"opens the start page signed in where the portal has it: %s",
+		async (_, Page, may, me) => {
+			auth.permissions = may;
+			accountLinkAPI.getStatus.mockResolvedValue({
+				data: { ...status, portal_home: true, me: { ...status.me, ...me } },
+			});
+			show(Page, { plan: "cloud_free" });
+			await waitFor(() => expect(accountLinkAPI.getStatus).toHaveBeenCalled());
+			await settled();
+			expect(
+				screen.getByRole("link", { name: /^Open portal/ }),
+			).toHaveAttribute("href", PORTAL);
+			expect(await portalLinks()).toMatchObject({ "Open portal": "home" });
+		},
+	);
+
+	it.each([
+		["an unknown browser", unknown],
+		["the customer's own domain", otherAddress],
+		["joined with an emailed code", joinedByCode],
+		["nobody connected", notJoined],
+	])("keeps Open portal plain for %s", async (_, data) => {
+		accountLinkAPI.getStatus.mockResolvedValue({
+			data: { ...data, portal_home: true },
+		});
+		show(SettingsBilling);
+		expect(await portalLinks()).toMatchObject({ "Open portal": "plain" });
+	});
+
+	it.each([
 		["Billing", SettingsBilling],
 		["Licence", SettingsLicence],
 		["Support", SettingsSupport],

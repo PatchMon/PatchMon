@@ -113,7 +113,7 @@ const SettingsBilling = () => {
 			<div className="flex flex-col gap-6">
 				<PlanPageTitle title="Billing" account={account}>
 					{inPortal && (
-						<PortalButton href={portalBaseURL(settings)}>
+						<PortalButton href={portalBaseURL(settings)} screen="home">
 							Open portal
 						</PortalButton>
 					)}
