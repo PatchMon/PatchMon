@@ -12,15 +12,19 @@ import (
 )
 
 const answerFleetReport = `-- name: AnswerFleetReport :execrows
-UPDATE msp_fleet_homes SET report_number = report_number + 1, report_id = NULL, last_ok_at = $3, next_at = $4, failures = 0, last_error = NULL, last_error_at = NULL
+UPDATE msp_fleet_homes SET report_number = report_number + 1, report_id = NULL, last_ok_at = $3, next_at = $4, failures = 0, last_error = NULL, last_error_at = NULL,
+    cluster_id = $5, new_cluster_id = $6, new_cluster_since = $7
 WHERE id = $1 AND state = 'joined' AND report_id = $2
 `
 
 type AnswerFleetReportParams struct {
-	ID       string           `json:"id"`
-	ReportID *string          `json:"report_id"`
-	LastOkAt pgtype.Timestamp `json:"last_ok_at"`
-	NextAt   pgtype.Timestamp `json:"next_at"`
+	ID              string           `json:"id"`
+	ReportID        *string          `json:"report_id"`
+	LastOkAt        pgtype.Timestamp `json:"last_ok_at"`
+	NextAt          pgtype.Timestamp `json:"next_at"`
+	ClusterID       *string          `json:"cluster_id"`
+	NewClusterID    *string          `json:"new_cluster_id"`
+	NewClusterSince pgtype.Timestamp `json:"new_cluster_since"`
 }
 
 func (q *Queries) AnswerFleetReport(ctx context.Context, arg AnswerFleetReportParams) (int64, error) {
@@ -29,6 +33,9 @@ func (q *Queries) AnswerFleetReport(ctx context.Context, arg AnswerFleetReportPa
 		arg.ReportID,
 		arg.LastOkAt,
 		arg.NextAt,
+		arg.ClusterID,
+		arg.NewClusterID,
+		arg.NewClusterSince,
 	)
 	if err != nil {
 		return 0, err
@@ -354,6 +361,15 @@ func (q *Queries) FleetSyncDue(ctx context.Context, arg FleetSyncDueParams) (boo
 	return column_1, err
 }
 
+const forgetFleetClusterMove = `-- name: ForgetFleetClusterMove :exec
+UPDATE msp_fleet_homes SET new_cluster_id = NULL, new_cluster_since = NULL WHERE id = $1
+`
+
+func (q *Queries) ForgetFleetClusterMove(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, forgetFleetClusterMove, id)
+	return err
+}
+
 const forgetFleetHomeToken = `-- name: ForgetFleetHomeToken :exec
 UPDATE msp_fleet_homes SET token_enc = NULL, next_at = NULL WHERE id = $1 AND state = 'ended'
 `
@@ -364,7 +380,7 @@ func (q *Queries) ForgetFleetHomeToken(ctx context.Context, id string) error {
 }
 
 const getCurrentFleetHome = `-- name: GetCurrentFleetHome :one
-SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, home_told, share_clients FROM msp_fleet_homes WHERE state <> 'ended'
+SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, new_cluster_id, new_cluster_since, home_told, share_clients FROM msp_fleet_homes WHERE state <> 'ended'
 `
 
 func (q *Queries) GetCurrentFleetHome(ctx context.Context) (MspFleetHome, error) {
@@ -392,6 +408,8 @@ func (q *Queries) GetCurrentFleetHome(ctx context.Context) (MspFleetHome, error)
 		&i.LastErrorAt,
 		&i.Failures,
 		&i.ClusterID,
+		&i.NewClusterID,
+		&i.NewClusterSince,
 		&i.HomeTold,
 		&i.ShareClients,
 	)
@@ -457,7 +475,7 @@ func (q *Queries) GetFleetFamily(ctx context.Context) (MspFleetFamily, error) {
 }
 
 const getFleetHomeByCode = `-- name: GetFleetHomeByCode :one
-SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, home_told, share_clients FROM msp_fleet_homes WHERE code_hash = $1
+SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, new_cluster_id, new_cluster_since, home_told, share_clients FROM msp_fleet_homes WHERE code_hash = $1
 `
 
 func (q *Queries) GetFleetHomeByCode(ctx context.Context, codeHash string) (MspFleetHome, error) {
@@ -485,6 +503,8 @@ func (q *Queries) GetFleetHomeByCode(ctx context.Context, codeHash string) (MspF
 		&i.LastErrorAt,
 		&i.Failures,
 		&i.ClusterID,
+		&i.NewClusterID,
+		&i.NewClusterSince,
 		&i.HomeTold,
 		&i.ShareClients,
 	)
@@ -589,7 +609,7 @@ func (q *Queries) GetFleetMemberByCode(ctx context.Context, codeID string) (MspF
 }
 
 const getLastFleetHome = `-- name: GetLastFleetHome :one
-SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, home_told, share_clients FROM msp_fleet_homes WHERE state = 'ended' AND joined_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1
+SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, new_cluster_id, new_cluster_since, home_told, share_clients FROM msp_fleet_homes WHERE state = 'ended' AND joined_at IS NOT NULL ORDER BY ended_at DESC LIMIT 1
 `
 
 func (q *Queries) GetLastFleetHome(ctx context.Context) (MspFleetHome, error) {
@@ -617,6 +637,8 @@ func (q *Queries) GetLastFleetHome(ctx context.Context) (MspFleetHome, error) {
 		&i.LastErrorAt,
 		&i.Failures,
 		&i.ClusterID,
+		&i.NewClusterID,
+		&i.NewClusterSince,
 		&i.HomeTold,
 		&i.ShareClients,
 	)
@@ -624,7 +646,7 @@ func (q *Queries) GetLastFleetHome(ctx context.Context) (MspFleetHome, error) {
 }
 
 const getLastFleetJoin = `-- name: GetLastFleetJoin :one
-SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, home_told, share_clients FROM msp_fleet_homes ORDER BY started_at DESC, id LIMIT 1
+SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, new_cluster_id, new_cluster_since, home_told, share_clients FROM msp_fleet_homes ORDER BY started_at DESC, id LIMIT 1
 `
 
 func (q *Queries) GetLastFleetJoin(ctx context.Context) (MspFleetHome, error) {
@@ -652,6 +674,8 @@ func (q *Queries) GetLastFleetJoin(ctx context.Context) (MspFleetHome, error) {
 		&i.LastErrorAt,
 		&i.Failures,
 		&i.ClusterID,
+		&i.NewClusterID,
+		&i.NewClusterSince,
 		&i.HomeTold,
 		&i.ShareClients,
 	)
@@ -712,7 +736,7 @@ func (q *Queries) InsertFleetCode(ctx context.Context, arg InsertFleetCodeParams
 const insertFleetHome = `-- name: InsertFleetHome :one
 INSERT INTO msp_fleet_homes (id, state, code_hash, home_host, token_enc, joined_with, started_by_user_id, started_at, next_at)
 VALUES ($1, 'joining', $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, home_told, share_clients
+RETURNING id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, new_cluster_id, new_cluster_since, home_told, share_clients
 `
 
 type InsertFleetHomeParams struct {
@@ -760,6 +784,8 @@ func (q *Queries) InsertFleetHome(ctx context.Context, arg InsertFleetHomeParams
 		&i.LastErrorAt,
 		&i.Failures,
 		&i.ClusterID,
+		&i.NewClusterID,
+		&i.NewClusterSince,
 		&i.HomeTold,
 		&i.ShareClients,
 	)
@@ -930,7 +956,7 @@ func (q *Queries) InsertFleetMember(ctx context.Context, arg InsertFleetMemberPa
 }
 
 const listDueFleetHomes = `-- name: ListDueFleetHomes :many
-SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, home_told, share_clients FROM msp_fleet_homes WHERE (next_at <= $1 OR next_at > $1::timestamp + INTERVAL '2 hours') AND (state <> 'joining' OR joined_with = 'env') ORDER BY next_at LIMIT 10
+SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, new_cluster_id, new_cluster_since, home_told, share_clients FROM msp_fleet_homes WHERE (next_at <= $1 OR next_at > $1::timestamp + INTERVAL '2 hours') AND (state <> 'joining' OR joined_with = 'env') ORDER BY next_at LIMIT 10
 `
 
 // No wait is longer than about an hour, so a time further ahead comes from a clock that was wrong.
@@ -965,6 +991,8 @@ func (q *Queries) ListDueFleetHomes(ctx context.Context, nextAt pgtype.Timestamp
 			&i.LastErrorAt,
 			&i.Failures,
 			&i.ClusterID,
+			&i.NewClusterID,
+			&i.NewClusterSince,
 			&i.HomeTold,
 			&i.ShareClients,
 		); err != nil {
@@ -1267,7 +1295,7 @@ func (q *Queries) ListLatestFleetMembers(ctx context.Context, clientID *string) 
 }
 
 const lockCurrentFleetHome = `-- name: LockCurrentFleetHome :one
-SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, home_told, share_clients FROM msp_fleet_homes WHERE state <> 'ended' FOR UPDATE
+SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures, cluster_id, new_cluster_id, new_cluster_since, home_told, share_clients FROM msp_fleet_homes WHERE state <> 'ended' FOR UPDATE
 `
 
 func (q *Queries) LockCurrentFleetHome(ctx context.Context) (MspFleetHome, error) {
@@ -1295,6 +1323,8 @@ func (q *Queries) LockCurrentFleetHome(ctx context.Context) (MspFleetHome, error
 		&i.LastErrorAt,
 		&i.Failures,
 		&i.ClusterID,
+		&i.NewClusterID,
+		&i.NewClusterSince,
 		&i.HomeTold,
 		&i.ShareClients,
 	)

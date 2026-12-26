@@ -2044,6 +2044,8 @@ CREATE TABLE IF NOT EXISTS msp_fleet_homes (
     last_error_at TIMESTAMP(3),
     failures INTEGER NOT NULL DEFAULT 0,
     cluster_id TEXT,
+    new_cluster_id TEXT,
+    new_cluster_since TIMESTAMP(3),
     home_told BOOLEAN NOT NULL DEFAULT true,
     share_clients BOOLEAN NOT NULL DEFAULT false,
     CHECK (state = 'ended' OR token_enc IS NOT NULL),

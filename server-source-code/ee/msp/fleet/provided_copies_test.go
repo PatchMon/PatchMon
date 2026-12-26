@@ -2,10 +2,16 @@ package fleet
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
+	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licensetest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 )
 
 func (n *node) becomeACopy() {
@@ -111,5 +117,155 @@ func TestACopyThatLeavesDuringAClaimKeepsTheLicenceAlive(t *testing.T) {
 	licence := p.portal.row(home.membershipID(id)).licence
 	if client.heldLicence() != "" || p.ls.StatusOf(licence) != "active" || p.ls.Count("/v1/release") != 0 {
 		t.Fatalf("holds %q, licence %s, %d releases", client.heldLicence(), p.ls.StatusOf(licence), p.ls.Count("/v1/release"))
+	}
+}
+
+func TestSettleCluster(t *testing.T) {
+	now := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) pgtype.Timestamp { return pgtime.From(now.Add(-d)) }
+	row := func(next *string, since, last pgtype.Timestamp) db.MspFleetHome {
+		return db.MspFleetHome{ClusterID: textOrNil("old"), NewClusterID: next, NewClusterSince: since, LastOkAt: last}
+	}
+	moving, none, recent := textOrNil("new"), pgtype.Timestamp{}, ago(5*time.Minute)
+	for name, c := range map[string]struct {
+		row       db.MspFleetHome
+		cluster   string
+		own, next string
+		since     pgtype.Timestamp
+	}{
+		"same cluster":                     {row(nil, none, recent), "old", "old", "", none},
+		"back on the same cluster":         {row(moving, ago(time.Hour), recent), "old", "old", "", none},
+		"joined before this was saved":     {db.MspFleetHome{LastOkAt: recent}, "new", "", "", none},
+		"first report":                     {row(nil, none, recent), "new", "old", "new", ago(0)},
+		"almost a day":                     {row(moving, ago(movedAfter-time.Second), recent), "new", "old", "new", ago(movedAfter - time.Second)},
+		"a day":                            {row(moving, ago(movedAfter), recent), "new", "new", "", none},
+		"a day, last report just in time":  {row(moving, ago(movedAfter), ago(movedPause)), "new", "new", "", none},
+		"a day with a gap":                 {row(moving, ago(movedAfter), ago(movedPause+time.Second)), "new", "old", "new", ago(0)},
+		"a day, clock set back":            {row(moving, ago(movedAfter), ago(-time.Minute)), "new", "old", "new", ago(0)},
+		"a day, but on yet another":        {row(moving, ago(movedAfter), recent), "third", "old", "third", ago(0)},
+		"a day without a readable cluster": {row(textOrNil(""), ago(movedAfter), recent), "", "", "", none},
+	} {
+		own, next, since := settleCluster(c.row, c.cluster, now)
+		if deref(own) != c.own || deref(next) != c.next || since != c.since {
+			t.Errorf("%s: %q %q %v, want %q %q %v", name, deref(own), deref(next), since, c.own, c.next, c.since)
+		}
+	}
+}
+
+func (n *node) onItsOwnCluster() bool {
+	n.t.Helper()
+	return deref(n.current().ClusterID) == n.cluster()
+}
+
+func (n *node) reportHourly(hours int) {
+	n.t.Helper()
+	for range hours {
+		advance(n.t, time.Hour)
+		n.report()
+	}
+}
+
+func TestAMovedServerIsItselfAgainAfterADay(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	client := p.node("client")
+	id := p.provideTo(home, client, "Harbour Dental")
+	membership := home.membershipID(id)
+	client.becomeACopy()
+	client.report()
+	client.reportHourly(23)
+	if client.onItsOwnCluster() {
+		t.Fatal("moved after less than a day")
+	}
+	own := p.activate(client, licensetest.Licence{Plan: "pro", Grace: 30})
+	client.report()
+	home.sync()
+	if p.portal.row(membership).state != licenceIssued {
+		t.Fatal("the provided licence ended before the server counted as moved")
+	}
+	client.reportHourly(2)
+	home.sync()
+	if r := p.portal.row(membership); !client.onItsOwnCluster() || r.state != licenceEnded || r.reason != endOwnLicence || client.heldLicence() != own.ID {
+		t.Fatalf("on its own cluster %v, at the portal %s %s", client.onItsOwnCluster(), r.state, r.reason)
+	}
+	if out := client.must(200, "POST", "/fleet-membership/leave", nil); out.get("last.home_told") != true {
+		t.Fatalf("%s", out.body)
+	}
+	client.tellTheHome()
+	home.wantStatus(id, reasonLeft)
+}
+
+func TestTheDayOfAMovedServerStartsAgain(t *testing.T) {
+	for name, c := range map[string]struct {
+		disturb func(home, client *node)
+		again   bool
+	}{
+		"after a refusal": {func(home, client *node) {
+			home.intercept(func(w http.ResponseWriter, _ *http.Request, _ http.Handler) {
+				writeError(w, http.StatusForbidden, codeRefusedByHome, "Request refused")
+			})
+			client.report()
+			home.direct()
+		}, true},
+		"after four hours without a report": {func(_, client *node) { advance(client.t, 4*time.Hour) }, true},
+		"not when the home is away for an hour": {func(home, client *node) {
+			home.intercept(func(w http.ResponseWriter, _ *http.Request, _ http.Handler) { w.WriteHeader(http.StatusBadGateway) })
+			client.report()
+			home.direct()
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			home, client, _ := joined(t)
+			client.becomeACopy()
+			client.report()
+			client.reportHourly(20)
+			c.disturb(home, client)
+			client.reportHourly(5)
+			if got := client.onItsOwnCluster(); got == c.again {
+				t.Fatalf("25 hours after the first report on its own cluster: %v", got)
+			}
+			client.reportHourly(18)
+			if c.again && client.onItsOwnCluster() {
+				t.Fatal("moved less than a day after the disturbance")
+			}
+			client.reportHourly(3)
+			if !client.onItsOwnCluster() {
+				t.Fatal("never moved")
+			}
+		})
+	}
+}
+
+func TestACopyBesideTheOriginalNeverCountsAsMoved(t *testing.T) {
+	for name, copyFirst := range map[string]bool{"the copy reports first": true, "the original reports first": false} {
+		t.Run(name, func(t *testing.T) {
+			home, client, id := joined(t)
+			client.report()
+			client.becomeACopy()
+			token, number := client.secretOf(), client.current().ReportNumber
+			original := func() {
+				if out := home.public(reportPath, token, reportRequest{Number: number + 1, ID: randomText(reportIDBytes), Summary: testSummary()}); out.status == 200 {
+					number++
+				}
+			}
+			for hour := range 30 {
+				advance(t, time.Hour)
+				for range 2 {
+					if copyFirst {
+						client.report()
+						original()
+					} else {
+						original()
+						client.report()
+					}
+				}
+				if v := home.clientView(id); v.get("client.status") == statusPaused {
+					home.must(200, "POST", "/fleet/clients/"+id+"/resume", map[string]any{"membership_id": home.membershipID(id)})
+				}
+				if client.onItsOwnCluster() {
+					t.Fatalf("the copy counts as moved after %d hours", hour+1)
+				}
+			}
+		})
 	}
 }

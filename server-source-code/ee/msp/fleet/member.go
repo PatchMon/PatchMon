@@ -345,7 +345,8 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 		sum.Licence = *held
 	}
 	// The home ends a provided licence for good when a member says that it has its own. A copy must not say that for the original.
-	if sum.Licence.Owner == ownerOwn && copied(row, m.lic.ClusterIdentifier(ctx)) {
+	cluster := m.lic.ClusterIdentifier(ctx)
+	if sum.Licence.Owner == ownerOwn && copied(row, cluster) {
 		sum.Licence.Owner = unknown
 	}
 	open, err := m.d.Queries.OpenFleetReport(ctx, db.OpenFleetReportParams{ID: row.ID, NewID: randomText(reportIDBytes)})
@@ -365,7 +366,7 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 	case isBusy:
 		return m.noteFailure(ctx, row, failBusy, spread(busy.after))
 	case errors.Is(err, errHomeRefused):
-		return m.noteFailure(ctx, row, failRefused, backoff(reportEvery, row.Failures+1))
+		return errors.Join(m.noteFailure(ctx, row, failRefused, backoff(reportEvery, row.Failures+1)), m.d.Queries.ForgetFleetClusterMove(ctx, row.ID))
 	case err != nil:
 		m.log.Warn("fleet: report not delivered", "home", row.HomeHost, "error", err)
 		return m.noteFailure(ctx, row, failUnreachable, backoff(reportEvery, row.Failures+1))
@@ -373,8 +374,12 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 		return m.removedByHome(ctx, row)
 	}
 	now := m.now()
+	own, next, since := settleCluster(row, cluster, now)
+	if copied(row, deref(own)) {
+		m.log.Info("fleet: the home has accepted this server on its new database cluster", "home", row.HomeHost)
+	}
 	n, err := m.d.Queries.AnswerFleetReport(ctx, db.AnswerFleetReportParams{ID: row.ID, ReportID: &open.ReportID, LastOkAt: pgtime.From(now),
-		NextAt: pgtime.From(now.Add(reportWait(answer.ReportInterval)))})
+		NextAt: pgtime.From(now.Add(reportWait(answer.ReportInterval))), ClusterID: own, NewClusterID: next, NewClusterSince: since})
 	if err == nil && n == 1 && ask != nil && ask.Claim && validRandomText(answer.Claim, secretBytes) {
 		return m.installLicence(ctx, row, answer.Claim)
 	}

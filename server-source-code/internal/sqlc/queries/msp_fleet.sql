@@ -125,8 +125,12 @@ WHERE id = $1 AND state = 'joined'
 RETURNING report_number + 1 AS number, report_id::text AS report_id;
 
 -- name: AnswerFleetReport :execrows
-UPDATE msp_fleet_homes SET report_number = report_number + 1, report_id = NULL, last_ok_at = $3, next_at = $4, failures = 0, last_error = NULL, last_error_at = NULL
+UPDATE msp_fleet_homes SET report_number = report_number + 1, report_id = NULL, last_ok_at = $3, next_at = $4, failures = 0, last_error = NULL, last_error_at = NULL,
+    cluster_id = $5, new_cluster_id = $6, new_cluster_since = $7
 WHERE id = $1 AND state = 'joined' AND report_id = $2;
+
+-- name: ForgetFleetClusterMove :exec
+UPDATE msp_fleet_homes SET new_cluster_id = NULL, new_cluster_since = NULL WHERE id = $1;
 
 -- name: ListDueFleetHomes :many
 -- No wait is longer than about an hour, so a time further ahead comes from a clock that was wrong.

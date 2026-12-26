@@ -887,6 +887,8 @@ type MspFleetHome struct {
 	LastErrorAt     pgtype.Timestamp `json:"last_error_at"`
 	Failures        int32            `json:"failures"`
 	ClusterID       *string          `json:"cluster_id"`
+	NewClusterID    *string          `json:"new_cluster_id"`
+	NewClusterSince pgtype.Timestamp `json:"new_cluster_since"`
 	HomeTold        bool             `json:"home_told"`
 	ShareClients    bool             `json:"share_clients"`
 }

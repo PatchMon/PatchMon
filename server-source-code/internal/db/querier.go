@@ -419,6 +419,7 @@ type Querier interface {
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	FleetReleaseDone(ctx context.Context, homeID string) error
 	FleetSyncDue(ctx context.Context, arg FleetSyncDueParams) (bool, error)
+	ForgetFleetClusterMove(ctx context.Context, id string) error
 	ForgetFleetHomeToken(ctx context.Context, id string) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
 	GetAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)

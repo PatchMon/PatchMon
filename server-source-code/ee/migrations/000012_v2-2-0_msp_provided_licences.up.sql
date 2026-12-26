@@ -3,6 +3,8 @@ ALTER TABLE msp_fleet_codes ADD COLUMN IF NOT EXISTS licence_included BOOLEAN NO
 ALTER TABLE msp_fleet_members ADD COLUMN IF NOT EXISTS licence_included BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE msp_fleet_members ADD COLUMN IF NOT EXISTS licence_secret_hash TEXT;
 ALTER TABLE msp_fleet_homes ADD COLUMN IF NOT EXISTS cluster_id TEXT;
+ALTER TABLE msp_fleet_homes ADD COLUMN IF NOT EXISTS new_cluster_id TEXT;
+ALTER TABLE msp_fleet_homes ADD COLUMN IF NOT EXISTS new_cluster_since TIMESTAMP(3);
 ALTER TABLE msp_fleet_homes ADD COLUMN IF NOT EXISTS home_told BOOLEAN NOT NULL DEFAULT true;
 ALTER TABLE msp_fleet_homes ADD COLUMN IF NOT EXISTS share_clients BOOLEAN NOT NULL DEFAULT false;
 

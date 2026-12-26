@@ -25,6 +25,10 @@ const (
 	releaseNow    = 15 * time.Second
 	busyTries     = 3
 	busyPause     = 2 * time.Second
+
+	// movedAfter is how long a home has to accept reports from another cluster until this server counts as moved. After a gap of movedPause it starts again.
+	movedAfter = 24 * time.Hour
+	movedPause = 3 * maxReportEvery
 )
 
 func licenceOf(v license.Verified) licenceInfo {
@@ -165,6 +169,22 @@ func joinedOn(ctx context.Context, d *database.DB, activationID string) (cluster
 // copied counts a cluster that cannot be read any more as another one.
 func copied(row db.MspFleetHome, cluster string) bool {
 	return row.ClusterID != nil && *row.ClusterID != cluster
+}
+
+// settleCluster says which cluster counts for row after the home has accepted a report from cluster at now. A copy cannot stay accepted for movedAfter
+// beside the original: both use the same report numbers, so the home pauses them.
+func settleCluster(row db.MspFleetHome, cluster string, now time.Time) (own, next *string, since pgtype.Timestamp) {
+	if !copied(row, cluster) {
+		return row.ClusterID, nil, pgtype.Timestamp{}
+	}
+	pause := now.Sub(row.LastOkAt.Time)
+	if !row.NewClusterSince.Valid || deref(row.NewClusterID) != cluster || pause < 0 || pause > movedPause {
+		return row.ClusterID, &cluster, pgtime.From(now)
+	}
+	if now.Sub(row.NewClusterSince.Time) < movedAfter {
+		return row.ClusterID, &cluster, row.NewClusterSince
+	}
+	return textOrNil(cluster), nil, pgtype.Timestamp{}
 }
 
 // finishReleases gives back what this server installed for a membership it has left. A mark stays until it is done, also over a restart.
