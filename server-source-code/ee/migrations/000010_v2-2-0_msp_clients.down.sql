@@ -10,3 +10,4 @@ DROP FUNCTION IF EXISTS public.auto_enrollment_tokens_refuse_msp_client();
 DROP FUNCTION IF EXISTS public.users_keep_msp_client_role();
 DROP FUNCTION IF EXISTS public.msp_client_users_require_role();
 ALTER TABLE role_permissions DROP CONSTRAINT IF EXISTS role_permissions_msp_client_reserved;
+DROP TYPE IF EXISTS public.patchmon_client_views CASCADE;

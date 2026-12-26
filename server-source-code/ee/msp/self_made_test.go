@@ -20,7 +20,7 @@ func TestSignUpOnAServerWithClientsWaitsForStaff(t *testing.T) {
 	}
 	marks := []string{"alphamark", "betamark", "sharedmark", "unmappedmark"}
 	seen := func(token string) (out []string) {
-		body := r.do(token, http.MethodGet, "/api/v1/hosts", "").Body.String()
+		body := r.do(token, http.MethodGet, "/api/v1/dashboard/hosts", "").Body.String()
 		for _, m := range marks {
 			if strings.Contains(body, m) {
 				out = append(out, m)
