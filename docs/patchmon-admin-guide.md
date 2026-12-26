@@ -6044,7 +6044,7 @@ Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
-> Your own row has no **Reset password**. Set or change your own password in **My Profile**, which asks who you are. An `admin` or `superadmin` who signs in only with SSO or Discord can set a first password there within 15 minutes of signing in. Anybody else who has no password and uses SSO or Discord needs an administrator to set one.
+> Your own row has no **Reset password**. Set or change your own password in **My Profile**, which asks who you are. An `admin` or `superadmin` who signs in only with SSO or Discord can set a first password there within 15 minutes of signing in. Removing that person at the identity provider does not end this password: deactivate them in **Settings → Users** as well. Anybody else who has no password and uses SSO or Discord needs an administrator to set one.
 
 **Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**, which needs `can_manage_superusers`), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 

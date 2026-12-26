@@ -990,6 +990,8 @@ const Profile = () => {
 										signs you out on your other devices and removes your
 										remembered devices, AI assistant connections and calendar
 										feeds.
+										{(isOIDCUser || user?.discord_id) &&
+											" It keeps working if your sign-in provider removes your access. To end it, deactivate the account in PatchMon."}
 									</p>
 								)}
 								<div className="space-y-4">
