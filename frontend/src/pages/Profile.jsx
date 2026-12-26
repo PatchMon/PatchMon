@@ -1839,7 +1839,7 @@ const TfaTab = () => {
 										})}
 								value={newCodesSecret}
 								onChange={(e) => setNewCodesSecret(e.target.value)}
-								className={`input ${
+								className={`input min-h-[44px] md:min-h-0 ${
 									newCodesField === "password"
 										? "max-w-md"
 										: "w-40 text-center font-mono tracking-widest"
