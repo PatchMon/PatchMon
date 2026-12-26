@@ -271,13 +271,15 @@ func (h *UpdateThresholdMonitorHandler) ProcessTask(ctx context.Context, t *asyn
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			hctx, db, _ := resolveDBForHost(ctx, host, nil, h.poolCache)
-			if db == nil {
-				return
-			}
-			if n, err := alerts.ProcessUpdateThresholdMonitor(hctx, db, host, h.emit, h.log); err == nil {
-				totalCreated.Add(int64(n))
-			}
+			guarded(TypeUpdateThresholdMonitor, host, h.log, func() {
+				hctx, db, _ := resolveDBForHost(ctx, host, nil, h.poolCache)
+				if db == nil {
+					return
+				}
+				if n, err := alerts.ProcessUpdateThresholdMonitor(hctx, db, host, h.emit, h.log); err == nil {
+					totalCreated.Add(int64(n))
+				}
+			})
 		}()
 	}
 	wg.Wait()

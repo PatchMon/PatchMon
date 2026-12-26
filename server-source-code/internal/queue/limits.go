@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -38,6 +39,17 @@ func limitCriticalJobs(next asynq.Handler) asynq.Handler {
 	})
 }
 
+// guarded runs one context's part of a job. A panic in it is logged as that context's failure, so it ends neither the
+// server nor the part of another context.
+func guarded(job, host string, log *slog.Logger, fn func()) {
+	defer func() {
+		if p := recover(); p != nil && log != nil {
+			log.Error("a context's part of a job panicked", "job", job, "context", host, "panic", p, "stack", string(debug.Stack()))
+		}
+	}()
+	fn()
+}
+
 // sweepContexts runs fn for the default database and then for every context, sweepConcurrency at a time and each within
 // sweepContextLimit, so a context with a busy database holds up nobody else.
 func sweepContexts(ctx context.Context, name string, defaultDB *database.DB, poolCache *hostctx.PoolCache, log *slog.Logger, fn func(context.Context, *database.DB, string)) int {
@@ -45,15 +57,19 @@ func sweepContexts(ctx context.Context, name string, defaultDB *database.DB, poo
 		fn(ctx, defaultDB, "")
 		return 1
 	}
-	one := func(ctx context.Context, d *database.DB, host string) {
+	one := func(host string) {
 		ctx, cancel := context.WithTimeout(ctx, sweepContextLimit)
 		defer cancel()
-		fn(ctx, d, host)
+		guarded(name, host, log, func() {
+			if hctx, d, _ := resolveDBForHost(ctx, host, defaultDB, poolCache); d != nil {
+				fn(hctx, d, host)
+			}
+		})
 		if ctx.Err() != nil && log != nil {
 			log.Warn("sweep: a context ran out of time", "sweep", name, "context", host)
 		}
 	}
-	one(ctx, defaultDB, "")
+	one("")
 	hosts := poolCache.ListHosts()
 	turns := make(chan struct{}, sweepConcurrency)
 	var wg sync.WaitGroup
@@ -61,11 +77,8 @@ func sweepContexts(ctx context.Context, name string, defaultDB *database.DB, poo
 		turns <- struct{}{}
 		wg.Go(func() {
 			defer func() { <-turns }()
-			if ctx.Err() != nil {
-				return
-			}
-			if hctx, d, _ := resolveDBForHost(ctx, host, nil, poolCache); d != nil {
-				one(hctx, d, host)
+			if ctx.Err() == nil {
+				one(host)
 			}
 		})
 	}

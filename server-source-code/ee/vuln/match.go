@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -477,6 +478,25 @@ func (m *matcher) storeEnriched(ctx context.Context, q cveStore, ids []string, d
 	}
 }
 
+func (m *matcher) enrichOne(ctx context.Context, cred credential, id string) (doc json.RawMessage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			m.log.Error("vuln: cve enrichment panicked", "cve", id, "panic", p, "stack", string(debug.Stack()))
+			err = fmt.Errorf("enrich %s: %v", id, p)
+		}
+	}()
+	doc, err = m.api.searchID(ctx, cred, id)
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests {
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		doc, err = m.api.searchID(ctx, cred, id)
+	}
+	return doc, err
+}
+
 // enrichEach is the per-id fallback for a cveapi without the ids filter.
 func (m *matcher) enrichEach(ctx context.Context, q cveStore, cred credential, ids []string) {
 	type res struct {
@@ -494,15 +514,7 @@ func (m *matcher) enrichEach(ctx context.Context, q cveStore, cred credential, i
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
-				doc, err := m.api.searchID(ctx, cred, id)
-				var ae *apiError
-				if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests {
-					select {
-					case <-ctx.Done():
-					case <-time.After(5 * time.Second):
-					}
-					doc, err = m.api.searchID(ctx, cred, id)
-				}
+				doc, err := m.enrichOne(ctx, cred, id)
 				if err != nil {
 					failed.Add(1)
 					continue

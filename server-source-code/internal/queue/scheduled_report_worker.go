@@ -37,12 +37,13 @@ type ScheduledReportsDispatchHandler struct {
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
 	qc        *asynq.Client
+	tasks     *asynq.Inspector
 	log       *slog.Logger
 }
 
 // NewScheduledReportsDispatchHandler creates the handler.
-func NewScheduledReportsDispatchHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, qc *asynq.Client, log *slog.Logger) *ScheduledReportsDispatchHandler {
-	return &ScheduledReportsDispatchHandler{defaultDB: defaultDB, poolCache: poolCache, qc: qc, log: log}
+func NewScheduledReportsDispatchHandler(defaultDB *database.DB, poolCache *hostctx.PoolCache, qc *asynq.Client, tasks *asynq.Inspector, log *slog.Logger) *ScheduledReportsDispatchHandler {
+	return &ScheduledReportsDispatchHandler{defaultDB: defaultDB, poolCache: poolCache, qc: qc, tasks: tasks, log: log}
 }
 
 func (h *ScheduledReportsDispatchHandler) resolveDB(ctx context.Context, payload []byte) (context.Context, *database.DB, error) {
@@ -50,8 +51,7 @@ func (h *ScheduledReportsDispatchHandler) resolveDB(ctx context.Context, payload
 }
 
 func (h *ScheduledReportsDispatchHandler) processDB(ctx context.Context, d *database.DB, tenantHost string) {
-	now := time.Now()
-	rows, err := d.Queries.ListScheduledReportsDue(ctx, pgtime.From(now))
+	rows, err := d.Queries.ListScheduledReportsDue(ctx, pgtime.From(time.Now()))
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("scheduled_reports_dispatch: list due", "error", err)
@@ -59,14 +59,24 @@ func (h *ScheduledReportsDispatchHandler) processDB(ctx context.Context, d *data
 		return
 	}
 	for _, r := range rows {
-		// Use the same enqueue path as the event-driven chain so TaskIDs
-		// are consistent and duplicate runs are prevented.
-		if err := EnqueueScheduledReportAt(h.qc, r.ID, tenantHost, now); err != nil {
-			if h.log != nil {
-				h.log.Debug("scheduled_reports_dispatch: enqueue skipped", "report_id", r.ID, "error", err)
-			}
+		if err := h.queueDue(r, tenantHost); err != nil && h.log != nil {
+			h.log.Debug("scheduled_reports_dispatch: enqueue skipped", "report_id", r.ID, "error", err)
 		}
 	}
+}
+
+// queueDue uses the task ID the run was planned with, so a run that still waits is not queued twice. One that gave up
+// keeps its ID in the archive and is started again from there.
+func (h *ScheduledReportsDispatchHandler) queueDue(r db.ScheduledReport, host string) error {
+	task, err := NewScheduledReportRunTask(ScheduledReportRunPayload{ReportID: r.ID, Host: host}, r.NextRunAt.Time)
+	if err != nil {
+		return err
+	}
+	_, err = h.qc.Enqueue(task)
+	if errors.Is(err, asynq.ErrTaskIDConflict) && h.tasks != nil {
+		return h.tasks.RunTask(QueueScheduledReports, scheduledReportTaskID(r.ID, r.NextRunAt.Time))
+	}
+	return err
 }
 
 // ProcessTask implements asynq.Handler.
@@ -116,13 +126,16 @@ func NewScheduledReportRunTask(p ScheduledReportRunPayload, runAt time.Time) (*a
 	if err != nil {
 		return nil, err
 	}
-	taskID := fmt.Sprintf("scheduled-report-run-%s-%d", p.ReportID, runAt.Unix()/60)
 	return asynq.NewTask(TypeScheduledReportRun, b,
 		asynq.Queue(QueueScheduledReports),
 		asynq.MaxRetry(3),
-		asynq.TaskID(taskID),
+		asynq.TaskID(scheduledReportTaskID(p.ReportID, runAt)),
 		asynq.Timeout(scheduledReportTimeout),
 	), nil
+}
+
+func scheduledReportTaskID(reportID string, runAt time.Time) string {
+	return fmt.Sprintf("scheduled-report-run-%s-%d", reportID, runAt.Unix()/60)
 }
 
 // EnqueueScheduledReportAt enqueues a scheduled report run to fire at a specific time.

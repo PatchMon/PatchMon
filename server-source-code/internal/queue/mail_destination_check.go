@@ -16,7 +16,7 @@ import (
 // operator learns of it at startup and not from a missing alert.
 func WarnRefusedMailDestinations(ctx context.Context, defaultDB *database.DB, poolCache *hostctx.PoolCache, enc *util.Encryption, log *slog.Logger) {
 	if defaultDB != nil {
-		warnRefusedMail(ctx, defaultDB, "", enc, log)
+		guarded("mail destination check", "", log, func() { warnRefusedMail(ctx, defaultDB, "", enc, log) })
 	}
 	if poolCache == nil {
 		return
@@ -24,7 +24,7 @@ func WarnRefusedMailDestinations(ctx context.Context, defaultDB *database.DB, po
 	for _, host := range poolCache.ListHosts() {
 		lctx, release := hostctx.LeasePools(ctx)
 		if d, err := poolCache.GetOrCreate(lctx, host); err == nil && d != nil {
-			warnRefusedMail(lctx, d, host, enc, log)
+			guarded("mail destination check", host, log, func() { warnRefusedMail(lctx, d, host, enc, log) })
 		}
 		release()
 	}

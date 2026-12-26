@@ -1137,6 +1137,7 @@ type Querier interface {
 	TryLicenseProvisionLock(ctx context.Context) (bool, error)
 	TryLockVulnEnrich(ctx context.Context) (bool, error)
 	TryLockVulnFetch(ctx context.Context) (bool, error)
+	UndoHostRebootSent(ctx context.Context, id string) (int64, error)
 	UndoPatchRunDispatch(ctx context.Context, arg UndoPatchRunDispatchParams) (int64, error)
 	UpdateAlert(ctx context.Context, id string) error
 	UpdateAlertAssignment(ctx context.Context, arg UpdateAlertAssignmentParams) error

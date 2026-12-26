@@ -87,14 +87,20 @@ func PoolQueues(pool Pool) map[string]int {
 // Workers runs every pool on the same handlers.
 type Workers struct {
 	servers map[Pool]*asynq.Server
+	closing chan struct{}
+	close   sync.Once
 }
 
 // NewWorkers creates the pools; register module tasks first.
 func NewWorkers(opts asynq.RedisClientOpt) *Workers {
-	w := &Workers{servers: map[Pool]*asynq.Server{}}
+	w := &Workers{servers: map[Pool]*asynq.Server{}, closing: make(chan struct{})}
+	places := 0
+	if multiContextEnabled() {
+		places = waitingPlaces + sparePlaces
+	}
 	for pool, workers := range poolWorkers {
 		w.servers[pool] = asynq.NewServer(opts, asynq.Config{
-			Concurrency:              workers,
+			Concurrency:              workers + places,
 			RetryDelayFunc:           retryDelay,
 			IsFailure:                isFailure,
 			DelayedTaskCheckInterval: time.Second,
@@ -112,7 +118,7 @@ func (w *Workers) Start(h asynq.Handler) error {
 		if pool == PoolCritical {
 			handler = limitCriticalJobs(h)
 		}
-		errs = append(errs, srv.Start(shareWorkers(handler)))
+		errs = append(errs, srv.Start(shareWorkers(newPoolLine(poolWorkers[pool], w.closing), handler)))
 	}
 	return errors.Join(errs...)
 }
@@ -120,6 +126,7 @@ func (w *Workers) Start(h asynq.Handler) error {
 // Shutdown stops every pool taking jobs and waits for running ones at the same time in all of them; a job that
 // does not end in time goes back to its queue.
 func (w *Workers) Shutdown() {
+	w.close.Do(func() { close(w.closing) })
 	var wg sync.WaitGroup
 	for _, srv := range w.servers {
 		wg.Go(srv.Shutdown)

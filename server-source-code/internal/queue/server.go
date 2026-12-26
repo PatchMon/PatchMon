@@ -39,7 +39,10 @@ func (h *loggingHandlerImpl) ProcessTask(ctx context.Context, t *asynq.Task) err
 		h.log.Debug("async task started", "type", h.taskType, "payload", loggedPayload(t))
 	}
 	err := h.inner.ProcessTask(ctx, t)
-	if errors.Is(err, ErrRetryLater) {
+	var wait *waitError
+	if errors.As(err, &wait) {
+		h.log.Debug("async task waits", "type", h.taskType, "reason", err)
+	} else if errors.Is(err, ErrRetryLater) {
 		h.log.Info("async task will retry", "type", h.taskType, "reason", err)
 	} else if err != nil {
 		h.log.Error("async task failed", "type", h.taskType, "error", err, "payload", loggedPayload(t))
@@ -58,8 +61,9 @@ func loggedPayload(t *asynq.Task) string {
 }
 
 func retryDelay(n int, err error, t *asynq.Task) time.Duration {
-	if errors.Is(err, errContextBusy) {
-		return contextBusyDelay
+	var wait *waitError
+	if errors.As(err, &wait) {
+		return wait.after
 	}
 	switch t.Type() {
 	case TypeRunScan:
@@ -132,11 +136,15 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))
+	var tasks *asynq.Inspector
+	if opts.RDB != nil {
+		tasks = asynq.NewInspectorFromRedisClient(opts.RDB)
+	}
 	dbResolver := &hostctx.DBResolver{Default: db}
 	mux.Handle(TypeHostStatusMonitor, wrap(TypeHostStatusMonitor, NewHostStatusMonitorHandler(db, opts.PoolCache, registry, opts.Emit, log)))
 	mux.Handle(TypeUpdateThresholdMonitor, wrap(TypeUpdateThresholdMonitor, NewUpdateThresholdMonitorHandler(db, opts.PoolCache, opts.Emit, log)))
 	mux.Handle(notifications.TypeNotificationDeliver, wrap(notifications.TypeNotificationDeliver, NewNotificationDeliverHandler(db, opts.PoolCache, opts.Enc, opts.RDB, log)))
-	mux.Handle(TypeScheduledReportsDispatch, wrap(TypeScheduledReportsDispatch, NewScheduledReportsDispatchHandler(db, opts.PoolCache, opts.QueueClient, log)))
+	mux.Handle(TypeScheduledReportsDispatch, wrap(TypeScheduledReportsDispatch, NewScheduledReportsDispatchHandler(db, opts.PoolCache, opts.QueueClient, tasks, log)))
 	mux.Handle(TypeScheduledReportRun, wrap(TypeScheduledReportRun, NewScheduledReportRunHandler(db, opts.PoolCache, opts.QueueClient, opts.Enc, log)))
 	mux.Handle(TypeAlertCleanup, wrap(TypeAlertCleanup, NewAlertCleanupHandler(db, opts.PoolCache, store.NewAlertConfigStore(dbResolver), log)))
 	mux.Handle(TypeSessionCleanup, wrap(TypeSessionCleanup, NewSessionCleanupHandler(db, opts.PoolCache, log)))
@@ -403,14 +411,14 @@ func RehydrateScheduledReports(qc *asynq.Client, defaultDB *database.DB, poolCac
 			log.Info("rehydrate scheduled reports", "host", host, "count", len(rows))
 		}
 	}
-	rehydrateDB(defaultDB, "")
+	guarded("rehydrate scheduled reports", "", log, func() { rehydrateDB(defaultDB, "") })
 	if poolCache != nil {
 		for _, host := range poolCache.ListHosts() {
 			d, err := poolCache.GetOrCreate(ctx, host)
 			if err != nil || d == nil {
 				continue
 			}
-			rehydrateDB(d, host)
+			guarded("rehydrate scheduled reports", host, log, func() { rehydrateDB(d, host) })
 		}
 	}
 }
