@@ -35,6 +35,9 @@ var ErrNoClient = errors.New("client user belongs to no client")
 // QueryRow reads one row, from a connection or inside a transaction.
 type QueryRow func(ctx context.Context, sql string, args ...any) pgx.Row
 
+// ErrBusy is returned when a client already has too many requests waiting.
+var ErrBusy = errors.New("client has too many requests waiting")
+
 // Hook is filled by the Enterprise code. Without one, client users can reach nothing.
 type Hook interface {
 	// Licensed reports whether client users may sign in under the licence of the request's context.
@@ -49,6 +52,8 @@ type Hook interface {
 	HasClients(ctx context.Context, query QueryRow) (bool, error)
 	// BelongsToClient reports whether a user is assigned to a client.
 	BelongsToClient(ctx context.Context, query QueryRow, userID string) (bool, error)
+	// Enter waits for a turn of the client in ctx. Call leave when the request ends.
+	Enter(ctx context.Context, normal *database.DB) (leave func(), err error)
 }
 
 var installed Hook
@@ -59,11 +64,23 @@ func Install(h Hook) { installed = h }
 // Installed returns the hook, or nil in a build without one.
 func Installed() Hook { return installed }
 
+// Every client view depends on ViewAnchor, and a session with client views holds SessionLock shared.
+const (
+	ViewAnchor        = "public.patchmon_client_views"
+	SessionLock int64 = 0x6d73705f76696577
+)
+
 type contextKey struct{}
 
 // With returns ctx limited to s.
 func With(ctx context.Context, s Scope) context.Context {
 	return context.WithValue(ctx, contextKey{}, s)
+}
+
+// IsClient reports whether ctx is a client user's request.
+func IsClient(ctx context.Context) bool {
+	_, ok := From(ctx)
+	return ok
 }
 
 // From returns the scope of a client user's request; ok is false for staff.

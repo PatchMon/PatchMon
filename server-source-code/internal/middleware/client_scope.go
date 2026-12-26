@@ -19,6 +19,12 @@ const ClientScopeCode = "client_scope"
 // ClientUnlicensedCode marks a 403 for a client user while client logins are not licensed.
 const ClientUnlicensedCode = "msp_not_licensed"
 
+// ClientUnassignedCode marks a 403 for an account that holds the client role and belongs to no client.
+const ClientUnassignedCode = "msp_not_assigned"
+
+// ClientBusyCode marks a 429 for a client with too many requests at once.
+const ClientBusyCode = "client_busy"
+
 // ClientScope limits client users to the routes and hosts of their client. It must run directly after
 // AuthWithSessionCheck, because everything later reads the role and database it sets.
 func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Handler) http.Handler {
@@ -30,16 +36,17 @@ func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Ha
 			reserved := role == models.RoleMSPClient
 
 			var scope *clientscope.Scope
+			unassigned := false
 			if hook != nil {
 				var err error
 				scope, err = hook.Lookup(ctx, normal.DB(ctx), userID)
-				if err != nil && !errors.Is(err, clientscope.ErrNoClient) {
+				unassigned = errors.Is(err, clientscope.ErrNoClient)
+				if err != nil && !unassigned {
 					authfail.WriteUnavailable(w, "auth: client scope", err, "user_id", userID)
 					return
 				}
-				reserved = reserved || err != nil
 			}
-			if scope == nil {
+			if scope == nil && !unassigned {
 				if reserved {
 					refuseClient(w, ClientScopeCode)
 					return
@@ -49,6 +56,10 @@ func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Ha
 			}
 			if !hook.Licensed(ctx) {
 				refuseClient(w, ClientUnlicensedCode)
+				return
+			}
+			if unassigned {
+				refuseClient(w, ClientUnassignedCode)
 				return
 			}
 			access := hook.Access(clientRoute(r))
@@ -66,6 +77,17 @@ func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Ha
 					authfail.WriteUnavailable(w, "auth: client database", err, "user_id", userID)
 					return
 				}
+				leave, err := hook.Enter(ctx, normal.DB(ctx))
+				if errors.Is(err, clientscope.ErrBusy) {
+					w.Header().Set("Retry-After", "1")
+					writeCodedError(w, http.StatusTooManyRequests, ClientBusyCode, "Too many requests at once. Try again in a moment.")
+					return
+				}
+				if err != nil {
+					authfail.WriteUnavailable(w, "auth: client turn", err, "user_id", userID)
+					return
+				}
+				defer leave()
 				ctx = hostctx.WithDB(ctx, d)
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
@@ -88,8 +110,11 @@ func clientRoute(r *http.Request) (method, pattern string) {
 
 func refuseClient(w http.ResponseWriter, code string) {
 	msg := "This page is not available to your account"
-	if code == ClientUnlicensedCode {
+	switch code {
+	case ClientUnlicensedCode:
 		msg = "Client sign-in is turned off on this server. Contact your provider."
+	case ClientUnassignedCode:
+		msg = "This account has no access yet"
 	}
-	writeAccountSetupRequired(w, code, msg)
+	writeCodedError(w, http.StatusForbidden, code, msg)
 }

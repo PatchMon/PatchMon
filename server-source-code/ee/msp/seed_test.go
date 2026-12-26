@@ -91,15 +91,15 @@ func (w *world) host(r *rig, o *owner, groups ...string) {
 
 	if o.pkgID == "" {
 		o.pkgID, o.repoID, o.cve = uuid.NewString(), uuid.NewString(), "CVE-2026-"+m
-		r.insert("packages", map[string]any{"id": o.pkgID, "name": m + "-pkg", "description": m, "category": m + "-cat", "latest_version": "9-" + m, "created_at": now, "updated_at": now})
+		r.insert("packages", map[string]any{"id": o.pkgID, "name": m + "-pkg", "description": m, "category": m + "-cat", "latest_version": "2-" + m, "created_at": now, "updated_at": now})
 		r.insert("repositories", map[string]any{"id": o.repoID, "name": m + "-repo", "url": "https://" + private + ":x@repo.example/" + m, "distribution": "noble", "components": "main",
 			"repo_type": "deb", "is_active": true, "is_secure": true, "description": private, "created_at": now, "updated_at": now})
 		r.insert("vuln_cves", map[string]any{"id": strings.ToUpper(o.cve), "severity": "high", "summary": m, "doc": json, "fetched_at": now, "full_doc": json, "cvss": 7.5})
 	}
 	r.insert("host_repositories", map[string]any{"id": uuid.NewString(), "host_id": id, "repository_id": o.repoID, "is_enabled": true, "last_checked": now})
 	for _, p := range []string{o.pkgID, w.common} {
-		r.insert("host_packages", map[string]any{"id": uuid.NewString(), "host_id": id, "package_id": p, "current_version": "1-" + m, "available_version": "2-" + m, "needs_update": true,
-			"is_security_update": true, "last_checked": now, "source_repository_id": o.repoID, "category": m + "-hpcat", "wua_guid": m, "wua_kb": m, "homepage": m, "deprecated": true})
+		r.insert("host_packages", map[string]any{"id": uuid.NewString(), "host_id": id, "package_id": p, "current_version": "1-" + m, "available_version": "2-" + m, "needs_update": p == o.pkgID || w.seq%2 == 1,
+			"is_security_update": p == o.pkgID, "last_checked": now, "source_repository_id": o.repoID, "category": m + "-hpcat", "wua_guid": m, "wua_kb": m, "homepage": m, "deprecated": true})
 	}
 	by := w.staffID
 	if len(o.runs) == 0 && o.userID != "" {
@@ -159,5 +159,6 @@ func seedOthers(r *rig, w *world) (shared, unmapped *owner) {
 	unmapped = &owner{mark: "unmappedmark"}
 	w.group(r, unmapped)
 	w.host(r, unmapped, unmapped.groupID)
+	r.exec(`UPDATE packages SET latest_version = '2-betamark', description = 'betamark', category = 'betamark', created_at = '2025-01-02' WHERE id = $1`, w.common)
 	return shared, unmapped
 }

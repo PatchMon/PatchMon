@@ -93,7 +93,7 @@ func TestOneConnectionServesClientsInTurn(t *testing.T) {
 		}
 		h := miniRouter(r, r.alpha, panics)
 		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hosts", nil))
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/hosts/options", nil))
 		if rec.Code != http.StatusInternalServerError {
 			t.Fatalf("panic answered %d", rec.Code)
 		}
@@ -122,7 +122,7 @@ func miniRouter(r *rig, o *owner, h http.HandlerFunc) http.Handler {
 			})
 		})
 		g.Use(middleware.ClientScope(r.hook, r.d))
-		g.Get("/api/v1/hosts", h)
+		g.Get("/api/v1/hosts/options", h)
 	})
 	return m
 }
@@ -139,7 +139,7 @@ func TestClientsAtTheSameTimeSeeOnlyTheirOwn(t *testing.T) {
 				if _, names, err := seen(t.Context(), d, o); err != nil || names != o.mark+"-host" {
 					t.Errorf("%s sees %q (%v)", o.mark, names, err)
 				}
-				body := r.do(o.token, http.MethodGet, "/api/v1/hosts", "").Body.String()
+				body := r.do(o.token, http.MethodGet, "/api/v1/hosts/options", "").Body.String()
 				if !strings.Contains(body, o.mark) || leaks(body, []string{"alphamark", "betamark"}) != leaks(body, []string{o.mark}) {
 					t.Errorf("%s got %s", o.mark, body)
 				}
@@ -174,7 +174,7 @@ func TestClientConnectionReachesNothingButItsViews(t *testing.T) {
 	if err != nil || n != 0 {
 		t.Errorf("%d SECURITY DEFINER functions are callable by client users (%v)", n, err)
 	}
-	if got := r.do(r.alpha.token, http.MethodGet, "/api/v1/hosts", "").Body.String(); !strings.Contains(got, "alphamark-host") {
+	if got := r.do(r.alpha.token, http.MethodGet, "/api/v1/hosts/options", "").Body.String(); !strings.Contains(got, "alphamark-host") {
 		t.Errorf("the client's own page stopped working: %s", got)
 	}
 }
@@ -216,7 +216,7 @@ func TestRemovedColumnClosesClientLogins(t *testing.T) {
 	r := newRig(t, rigOptions{modules: allModules})
 	seedAll(r)
 	r.exec(`ALTER TABLE hosts DROP COLUMN selinux_status`)
-	if rec := r.do(r.alpha.token, http.MethodGet, "/api/v1/hosts", ""); rec.Code != http.StatusServiceUnavailable {
+	if rec := r.do(r.alpha.token, http.MethodGet, "/api/v1/hosts/options", ""); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("a view that cannot be built answered %d, want 503", rec.Code)
 	}
 }

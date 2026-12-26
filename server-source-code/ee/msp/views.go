@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -15,11 +16,11 @@ const (
 	ownGroup      = `EXISTS (SELECT 1 FROM public.msp_client_groups g WHERE g.host_group_id = %s AND g.client_id = ` + currentClient + `)`
 	ownUser       = `EXISTS (SELECT 1 FROM public.msp_client_users c WHERE c.user_id = %s AND c.client_id = ` + currentClient + `)`
 	// A host in the groups of two clients is hidden from both.
-	ownHost = `(EXISTS (SELECT 1 FROM public.host_group_memberships m JOIN public.msp_client_groups g ON g.host_group_id = m.host_group_id
-		WHERE m.host_id = %[1]s AND g.client_id = ` + currentClient + `)
-	AND NOT EXISTS (SELECT 1 FROM public.host_group_memberships m JOIN public.msp_client_groups g ON g.host_group_id = m.host_group_id
-		WHERE m.host_id = %[1]s AND g.client_id <> ` + currentClient + `))`
+	ownHost = `%[1]s IN (SELECT m.host_id FROM public.host_group_memberships m JOIN public.msp_client_groups g ON g.host_group_id = m.host_group_id
+		GROUP BY m.host_id HAVING bool_and(g.client_id = ` + currentClient + `))`
 	hidden = `FALSE`
+	// anchored is always true. It makes every view depend on ViewAnchor.
+	anchored = `NULL::` + clientscope.ViewAnchor + ` IS NULL`
 
 	// clientPermissions are the only permissions a client user can hold; every other one reads as false.
 	clientPermissions = `can_view_dashboard can_view_hosts can_view_packages`
@@ -35,6 +36,8 @@ type clientView struct {
 	name string
 	// where limits the rows of the table, which is called t.
 	where string
+	// with is a second source next to t, for where and computed.
+	with string
 	// show lists the columns with their real value. Every other column is blank, so a column added later stays hidden.
 	show string
 	// computed gives a column a value made from t instead of its own.
@@ -52,7 +55,7 @@ func ownUserID(column string) string {
 var clientViews = []clientView{
 	{name: "hosts", where: on(ownHost, "t.id"), show: `id friendly_name hostname ip gateway_ip dns_servers network_interfaces primary_interface
 		os_type os_version architecture kernel_version installed_kernel_version selinux_status cpu_cores cpu_model ram_installed swap_size
-		load_average disk_details system_uptime boot_time needs_reboot reboot_reason status last_update last_full_report_at created_at updated_at
+		load_average disk_details system_uptime boot_time needs_reboot reboot_reason status last_update last_full_report_at read_only_at report_rejected_at created_at updated_at
 		api_id agent_version config_version auto_update agent_permissions agent_permissions_updated_at expected_platform package_manager
 		awaiting_post_patch_report_run_id`},
 	{name: "host_groups", where: on(ownGroup, "t.id"), show: "id name color created_at updated_at"},
@@ -61,13 +64,19 @@ var clientViews = []clientView{
 		last_checked wua_guid wua_kb wua_severity wua_categories wua_description wua_support_url wua_revision_number wua_date_installed
 		source_repository_id winget_id winget_pinned winget_store_app wua_browse_only wua_update_type homepage deprecated disabled
 		deprecation_reason auto_updates installed_on_request category`},
-	{name: "packages", where: `EXISTS (SELECT 1 FROM public.host_packages hp WHERE hp.package_id = t.id AND ` + on(ownHost, "hp.host_id") + `)`,
-		show: "id name description category latest_version created_at updated_at"},
+	// Every host writes to the same package and repository rows, so what one client's machine reports must not show to
+	// another: these columns come from the client's own installs.
+	{name: "packages", where: "own.id = t.id", show: "id name",
+		with: `(SELECT hp.package_id AS id, min(hp.last_checked) AS first_seen, max(hp.last_checked) AS last_seen,
+			(array_agg(COALESCE(NULLIF(hp.available_version, ''), hp.current_version) ORDER BY hp.needs_update DESC, hp.last_checked DESC, hp.id))[1] AS version,
+			CASE WHEN bool_or(hp.wua_guid IS NOT NULL) THEN 'Windows Update' WHEN bool_or(h.os_type ILIKE '%windows%') THEN 'Application' END AS category
+			FROM public.host_packages hp JOIN public.hosts h ON h.id = hp.host_id WHERE ` + on(ownHost, "hp.host_id") + ` GROUP BY hp.package_id) own`,
+		computed: map[string]string{"category": "own.category", "latest_version": "own.version", "created_at": "own.first_seen", "updated_at": "own.last_seen"}},
 	{name: "mv_package_stats", query: `SELECT hp.package_id, count(*)::integer AS total_installs, count(*) FILTER (WHERE hp.needs_update)::integer AS updates_needed,
 		count(*) FILTER (WHERE hp.needs_update AND hp.is_security_update)::integer AS security_updates
-		FROM public.host_packages hp WHERE ` + on(ownHost, "hp.host_id") + ` GROUP BY hp.package_id`},
+		FROM public.host_packages hp WHERE ` + anchored + ` AND ` + on(ownHost, "hp.host_id") + ` GROUP BY hp.package_id`},
 	{name: "repositories", where: `EXISTS (SELECT 1 FROM public.host_repositories r WHERE r.repository_id = t.id AND ` + on(ownHost, "r.host_id") + `)`,
-		show: "id name distribution components repo_type is_active is_secure priority created_at updated_at"},
+		show: "id"},
 	{name: "patch_runs", where: on(ownHost, "t.host_id"), show: `id host_id job_id patch_type package_name package_names packages_affected package_versions
 		status dry_run started_at completed_at scheduled_at dispatch_deadline created_at updated_at validation_run_id retried_as_run_id
 		reboot_required reboot_policy windows_include_updates windows_include_apps macos_scope failure_cause declined_at approval_required_by_policy`,
@@ -88,9 +97,6 @@ var clientViews = []clientView{
 	{name: "msp_clients", where: "t.id = " + currentClient, show: "id name created_at updated_at"},
 	{name: "msp_client_users", where: on(ownUser, "t.user_id") + " AND t.user_id = " + currentUser, show: "user_id client_id role created_at updated_at"},
 	{name: "system_statistics", where: hidden},
-	{name: "policies", where: hidden},
-	{name: "policy_assignments", where: hidden},
-	{name: "host_policy_overrides", where: hidden},
 
 	{name: "host_vulnerabilities", where: on(ownHost, "t.host_id"), show: `host_id cve_id package_name source_package installed_version fixed_version
 		candidate_version source status exposed first_seen last_seen`},
@@ -105,21 +111,27 @@ var clientViews = []clientView{
 			"findings": `(SELECT count(*) FROM public.host_security_findings f WHERE f.host_id = t.host_id AND f.kind IN ` + shownFindings + `)`,
 		}},
 	{name: "vuln_cves", where: `EXISTS (SELECT 1 FROM public.host_vulnerabilities hv WHERE hv.cve_id = t.id AND ` + on(ownHost, "hv.host_id") + `)`,
-		show: `id severity cvss cvss_vector epss epss_percentile kev kev_ransomware has_exploit remote published summary doc full_doc full_fetched_at fetched_at`},
+		show: `id severity cvss cvss_vector epss epss_percentile kev kev_ransomware has_exploit remote published summary doc full_doc`},
 	{name: "vuln_risk_history", where: on(ownHost, "t.host_id"), show: "day host_id risk critical high"},
 	{name: "vuln_scan_requests", where: on(ownHost, "t.host_id"), show: "host_id day count"},
 	{name: "vuln_inventories", where: on(ownHost, "t.host_id"), show: "host_id collected_at received_at agent_version",
 		computed: map[string]string{
-			// Accounts, firewall rule text and process owners can name the provider's staff.
+			// Accounts, firewall rule text, process owners and error text can name the provider's staff.
 			"inventory": `jsonb_build_object('os', t.inventory->'os', 'kernel', t.inventory->'kernel', 'listening', t.inventory->'listening',
 				'websites', t.inventory->'websites', 'firewall', CASE WHEN jsonb_typeof(t.inventory->'firewall') = 'object'
-				THEN (t.inventory->'firewall') || '{"rules": []}'::jsonb END)`,
+				THEN (t.inventory->'firewall') - 'rules' END, 'collector_errors', CASE WHEN jsonb_typeof(t.inventory->'collector_errors') = 'array'
+				AND t.inventory->'collector_errors' <> '[]'::jsonb THEN '[{}]'::jsonb END)`,
 		}},
 
 	{name: "hypervisors", where: hidden, optional: true},
 	{name: "hypervisor_guests", where: hidden, optional: true},
 	{name: "host_hypervisor_links", where: hidden, optional: true},
 }
+
+const createAnchorSQL = `DO $$ BEGIN
+	PERFORM pg_advisory_xact_lock(hashtextextended('` + clientscope.ViewAnchor + `', 0));
+	IF to_regtype('` + clientscope.ViewAnchor + `') IS NULL THEN CREATE TYPE ` + clientscope.ViewAnchor + ` AS ENUM (); END IF;
+END $$`
 
 type tableColumn struct {
 	name, typ, category string
@@ -178,8 +190,12 @@ func (v clientView) sql(columns []tableColumn) (string, error) {
 	for c := range shown {
 		return "", fmt.Errorf("client view %s: no column %s", v.name, c)
 	}
-	sql := "CREATE TEMP VIEW " + name + " WITH (security_barrier) AS SELECT " + strings.Join(out, ", ") + " FROM public." + name + " t WHERE " + v.where
-	if v.show != "" {
+	sql := "CREATE TEMP VIEW " + name + " WITH (security_barrier) AS SELECT " + strings.Join(out, ", ") + " FROM public." + name + " t"
+	if v.with != "" {
+		sql += ", " + v.with
+	}
+	sql += " WHERE " + anchored + " AND " + v.where
+	if v.show != "" && v.with == "" {
 		sql += " WITH CHECK OPTION"
 	}
 	return sql, nil
@@ -213,8 +229,15 @@ func readColumns(ctx context.Context, conn *pgx.Conn) (map[string][]tableColumn,
 	return out, rows.Err()
 }
 
-// createViews builds the views on a fresh connection. They are temporary, so no migration ever has to work around them.
+// createViews builds the views on a fresh connection. They end with it, unless the database crashes: the migration runner
+// then drops them, which it only does while no session holds SessionLock.
 func createViews(ctx context.Context, conn *pgx.Conn) error {
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock_shared($1)`, clientscope.SessionLock); err != nil {
+		return fmt.Errorf("take the client session lock: %w", err)
+	}
+	if _, err := conn.Exec(ctx, createAnchorSQL); err != nil {
+		return fmt.Errorf("create the client view anchor: %w", err)
+	}
 	columns, err := readColumns(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("read table columns: %w", err)
