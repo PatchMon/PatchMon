@@ -3143,7 +3143,7 @@ Create a `Delayed 30min` policy with `patch_delay_type=delayed`, `delay_minutes=
 
 Host Policies are part of every edition, including Community, and are replacing the patch policies above. A host policy holds a patch schedule, reboot behaviour, package manager options and integration settings (Docker, compliance and CVE scanning) in one place. You manage them on the **Host Policies** page in the sidebar (`/policies`), which has three tabs: **Policies** (create, edit, order and assign policies, with their rings and Apply), **Coordination** (rules that limit how many hosts patch or reboot at once) and **Host overrides** (per-host settings). The API described below does the same for automation. The patch policies above stay readable for one release but can no longer be edited. When you upgrade, every patch policy is copied into a host policy with the same name, timing and assignments. The upgrade also gives every existing host an override that keeps its Docker, compliance mode, OpenSCAP and Docker Bench settings exactly as they were, so nothing changes on a host until someone changes it. Because an override comes first, a policy's integration settings do not reach those hosts while the override sets them: to let a host follow its policy, remove those settings from its override, or remove the override, in **Host Policies > Host overrides** (the host's **Policy** tab shows them with the **Host override** badge). Upgrade notes are listed in a banner on the **Policies** tab until someone with `can_manage_policies` acknowledges them: one note per host whose patch timing the upgrade changed (hosts in several groups with different patch policies, kind `multi_group`), and one per host whose upgrade copy still sets integration settings (kind `legacy_integrations`, added by the 2.1.56 upgrade for hosts whose override is still the unedited upgrade copy). A `legacy_integrations` note is acknowledged automatically when the host's override is removed or saved without integration settings, so it does not come back if integration settings are added to the override later.
 
-**The policy editor.** Opening a policy shows all of it on one page, with a section list on the left (a strip along the top on small screens): **Schedule**, **Reboots**, **Run options**, **Integrations**, **Approval**, **Coordination**, **Assignments** and **Rings and rollouts**. A policy you have just created opens at the top, with its name and **Schedule**; assign it to groups or hosts in **Assignments** once its settings are right. Each choice is a row of buttons showing every option; **Inherit** takes the value from the Default policy (on the Default policy the button is **Not set**, which uses the built-in value), and the line under the buttons says what that value is. Change the name or description with the pencil next to them, then **Save** the policy. **Assignments** are not part of **Save**: adding or removing a group or host applies at once. Removing one asks first. Adding one to a policy that patches on its own (any trigger but **Manual**, including one inherited from the Default policy) also asks first, naming the policy, its schedule (with the time zone its window opens in: the policy's own, or "organisation time zone" and its name when the policy does not set one), what it installs and how many hosts the group holds; a policy with the **Manual** trigger is assigned straight away. The Default policy's name and description cannot be changed. A host override in **Host Policies > Host overrides** uses the same layout, where **Inherit** takes the value from the host's policy.
+**The policy editor.** Opening a policy shows all of it on one page, with a section list on the left (a strip along the top on small screens): **Schedule**, **Snapshot** (see [Snapshot before Patching](#snapshot-before-patching)), **Reboots**, **Run options**, **Integrations**, **Approval**, **Coordination**, **Assignments** and **Rings and rollouts**. A policy you have just created opens at the top, with its name and **Schedule**; assign it to groups or hosts in **Assignments** once its settings are right. Each choice is a row of buttons showing every option; **Inherit** takes the value from the Default policy (on the Default policy the button is **Not set**, which uses the built-in value), and the line under the buttons says what that value is. Change the name or description with the pencil next to them, then **Save** the policy. **Assignments** are not part of **Save**: adding or removing a group or host applies at once. Removing one asks first. Adding one to a policy that patches on its own (any trigger but **Manual**, including one inherited from the Default policy) also asks first, naming the policy, its schedule (with the time zone its window opens in: the policy's own, or "organisation time zone" and its name when the policy does not set one), what it installs and how many hosts the group holds; a policy with the **Manual** trigger is assigned straight away. The Default policy's name and description cannot be changed. A host override in **Host Policies > Host overrides** uses the same layout, where **Inherit** takes the value from the host's policy.
 
 **Priority.** A policy's priority is set by its place in the **Policies** list: drag a row, or use its up and down arrows, and the list is renumbered 10, 20, 30 and so on. The editor has no priority field; its header shows the current number. The Default policy always comes last.
 
@@ -3274,6 +3274,118 @@ Every window that starts runs, and every check that starts on-available runs, is
 **Turning reboots off.** `REBOOTS_ENABLED=false`, in the server environment or in **Settings > Environment**, stops PatchMon sending any reboot: manual and bulk reboots are refused (`reboots_disabled`), reboots after a patch run are recorded as refused with the reason, a reboot already queued is failed instead of sent, and scheduled runs are created with reboot after patching set to never. `false`, `0`, `no` and `off` all turn reboots off, and if PatchMon cannot read the setting it treats reboots as off. It can only block: `false` in either place wins over `true` in the other, and **Settings > Environment** shows which side is blocking. Every change made in **Settings > Environment** is written to the audit log as `environment_setting_changed`. On managed installs where **Settings > Environment** shows only a few settings, `REBOOTS_ENABLED` is one of them, so an administrator can still turn reboots off for their own organisation.
 
 When a change turns CVE scanning on for a host, including adding the host to a group, taking it out of one or deleting a group, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan. A host that was asked to scan in the last hour, by a change like this or by **Scan now**, is not asked again. Each batch is written to the audit log (`policy_vuln_scans_started`). A newly added host needs nothing extra: its agent runs its first scan 10 to 30 minutes after it starts.
+
+### Snapshot before Patching {#snapshot-before-patching}
+
+A host policy can take a snapshot of a virtual machine or container on its Proxmox VE node just before PatchMon installs updates on it. It applies to every real run on the host: scheduled, in a rollout, started by hand and in bulk. Dry runs never take one. On a cluster with more than one node, treat this as beta.
+
+**Turn it on**
+
+1. As root on each Proxmox VE node, set this line in `/etc/patchmon/policy.yaml`. PatchMon cannot change it from the server.
+
+   ```yaml
+   allow_guest_snapshots: true
+   ```
+
+2. Verify the link of each host (needs `can_manage_hosts`): **Verify** in the [Linked hypervisor](#linked-hypervisor) card, or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
+3. In the host policy, open **Snapshot** and turn on **Take a snapshot first**.
+
+A link you confirmed by hand must be confirmed again after the guest moves to another node. For a link PatchMon verified itself, it repeats the check before every snapshot.
+
+**What can be snapshotted**
+
+| Guest | Snapshot |
+|---|---|
+| All disks on LVM-thin or local ZFS | Yes |
+| Any disk on other storage, or passed through from the node | No |
+| Container with a bind mount (`mp0: /srv/data,mp=/data`) | No. Proxmox VE refuses it, whatever its disks are on |
+| Container with a folder added by a raw `lxc.mount.entry` line | Yes, but the folder is not part of the snapshot. The patch run says how many there are |
+| Guest that uses high availability or replication | No |
+| Virtual machine without a UUID in its settings (`smbios1`) | No |
+
+PatchMon takes no snapshot when the storage is 85% full or more. You can change that limit on the node, see `guest_snapshot_max_used_percent` in the Operator Guide. Memory is not included. With the QEMU guest agent, Proxmox VE pauses the file systems of a virtual machine for a moment, so the files are consistent. Without it, a machine starts after going back as it would after a power cut.
+
+#### Hosts that are not ready for a snapshot
+
+**If a snapshot cannot be taken** decides what happens to a host:
+
+- **Do not patch** (the default): nothing is installed on that host until it is ready.
+- **Patch anyway**: updates are installed with no snapshot to go back to. The run, its notification and the audit log say so.
+
+With either choice, PatchMon never patches while a snapshot is still being taken or its state is not known.
+
+When you save a policy, an assignment or a host override, PatchMon lists the hosts that are not ready, why, and what to do. Nothing has changed at that point. You can fix them and check again, go on as they are, or tick hosts to patch without a snapshot. Ticked hosts get a host override that turns the snapshot off. The policy page and each host's **Policy** tab keep showing hosts that are not ready.
+
+#### Keeping a snapshot and going back
+
+PatchMon deletes a snapshot after 3 days, or after the number of days you set (1 to 14). If the run fails, or the host is not healthy within 30 minutes after it, PatchMon keeps the snapshot for 7 days. Healthy means that the host is online, has sent a new report and has no reboot outstanding under its policy.
+
+To go back, open the patch run and follow **How to go back to this snapshot**. PatchMon does not roll back for you. Everything written to the guest since the snapshot is lost. The next scheduled run installs the updates again, so change the policy first if you do not want that.
+
+**Delete snapshot** on the patch run or the host page deletes it sooner (needs `can_manage_patching`).
+
+- **If you deleted the guest in Proxmox VE,** its snapshot went with it, but PatchMon keeps the record and an alert. Select **Delete snapshot** in PatchMon too. It then closes the record, unless a node of the cluster may still have the guest.
+- **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. Their names start with `patchmon-`, so you can also delete them in Proxmox VE.
+
+#### If a snapshot task was interrupted {#if-a-snapshot-task-was-interrupted}
+
+If a snapshot task on the node ends halfway, for example because of a power cut or because someone stopped it, the guest can stay locked, and a virtual machine can stay paused. PatchMon then stops the run without patching, patches nothing on that host, and sends the critical alert **Guest left locked or paused**, which names the guest. It repeats the alert every hour until the guest is neither locked nor paused. PatchMon never repairs the guest itself.
+
+Check this in Proxmox VE first:
+
+- The guest's **Task History** shows no snapshot task that is still running. If one is, wait for it.
+- `qm status 104` shows the real state of a virtual machine. `save-vm` means that the snapshot paused it, although the web interface can show it as running.
+- A virtual machine can also run while its file systems are frozen, so that everything that writes to a disk waits. `qm agent 104 fsfreeze-status` then says `frozen`.
+
+Then run these steps as root on the node, in this order, with your guest's ID and the snapshot's name. The patch run shows both.
+
+> **Do not unlock a virtual machine first.** Once it is neither locked nor paused, PatchMon closes the alert, even if its file systems are still frozen.
+
+**Virtual machine**
+
+1. If `qm status 104` says `save-vm`, wake it while it is still locked:
+
+   ```bash
+   pvesh create /nodes/$(hostname)/qemu/104/monitor --command savevm-end
+   ```
+
+   The answer `VM snapshot not started` does no harm. Go on with the next step. Do not use `qm resume` instead: after it, the next snapshot of that machine failed in our tests.
+
+2. If it runs the QEMU guest agent, let its file systems write again:
+
+   ```bash
+   qm agent 104 fsfreeze-thaw
+   ```
+
+3. Unlock it:
+
+   ```bash
+   qm unlock 104
+   ```
+
+4. Delete the unfinished snapshot:
+
+   ```bash
+   qm delsnapshot 104 <snapshot name>
+   ```
+
+**Container**
+
+```bash
+pct unlock 112
+pct delsnapshot 112 <snapshot name>
+```
+
+**Only if deleting fails because the snapshot's volume does not exist.** Proxmox VE then says `Failed to find logical volume` (LVM-thin) or `could not find any snapshots to destroy` (ZFS), and locks the guest again. The volume was never created, so only the entry in the guest's settings is left. Unlock the guest once more and remove that entry:
+
+```bash
+qm unlock 104
+qm delsnapshot 104 <snapshot name> --force 1
+```
+
+For a container, use `pct` instead of `qm`. Do not use `--force 1` in any other case: it removes the entry even if deleting the volume failed, and the volume then stays on the storage.
+
+Then patch the host again. PatchMon takes a new snapshot first.
 
 ---
 
@@ -4760,6 +4872,9 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `host_reboot_completed` | patching | A reboot finished and the host reported a new boot time. Displayed as **Reboot completed** |
 | `host_reboot_failed` | patching | A reboot failed, was refused by the agent, or the host did not come back within 30 minutes. Displayed as **Reboot failed**, with the agent's reason. On by default and routed to Internal Alerts. See [Failures on the Alerts page](#failures-on-the-alerts-page) |
 | `rollout_halted` | patching | A policy rollout halts because a ring host failed or a ring did not pass within its wait. Displayed as **Policy rollout halted**. On by default and routed to Internal Alerts; add a route in **Settings → Alert Channels** (event type **Policy rollout halted**) to send it to email, chat or other destinations. An upgrade adds the Internal Alerts rule unless one of your Internal Alerts rules already covers this event |
+| `guest_snapshot_overdue` | patching | PatchMon could not delete a snapshot it took within 24 hours after it was due. Repeated at most once a day. Displayed as **Snapshot could not be deleted**. On by default and routed to Internal Alerts |
+| `guest_snapshot_stuck` | patching | An interrupted snapshot task left a guest locked or paused, so its host is not patched. Repeated every hour until the guest is normal. Displayed as **Guest left locked or paused**. On by default and routed to Internal Alerts. See [If a snapshot task was interrupted](#if-a-snapshot-task-was-interrupted). |
+| `guest_storage_high` | patching | A storage that holds a PatchMon snapshot is 90% full or more. Cleared below 88%. Displayed as **Hypervisor storage nearly full**. On by default and routed to Internal Alerts |
 | `vuln_cve_escalated` | security | CVE live updates report that a CVE open on at least one host got worse: added to the CISA Known Exploited Vulnerabilities catalogue or known ransomware use (critical), a public exploit or a new exploit source (error), or severity raised to high (warning) or critical (error). Displayed as **CVE risk raised**, naming the CVE and the hosts it is open on. Needs CVE scanning with live updates on the licence. On by default and routed to Internal Alerts |
 | `vuln_fix_available` | security | CVE live updates report a first fix for a CVE open on at least one host. Displayed as **CVE fix available**; the affected hosts are rescanned. Informational. On by default and routed to Internal Alerts |
 | `compliance_scan_completed` | compliance | An OpenSCAP compliance scan finishes |
