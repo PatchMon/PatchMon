@@ -644,6 +644,7 @@ func TestClosingTheSnapshotOfADestroyedGuest(t *testing.T) {
 		t.Run("node removed from PatchMon while it was "+stored, func(t *testing.T) {
 			l := start(t, hypervisor.SnapshotFailed)
 			l.exec(`UPDATE guest_snapshots SET state = $1`, stored)
+			l.exec(`UPDATE hypervisors SET clustered = true WHERE host_id = $1`, l.node.id)
 			if got := l.want(http.StatusOK, http.MethodGet, "/hosts/"+l.db01.id+"/guest-snapshots", "")["snapshots"].([]any)[0].(map[string]any); got["clustered"] != true {
 				t.Errorf("clustered = %v", got["clustered"])
 			}
