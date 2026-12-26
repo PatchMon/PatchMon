@@ -115,7 +115,6 @@ const FREQUENCY_OPTIONS = [
 const MONTH_DAY_PRESETS = [
 	{ value: "1", label: "1st" },
 	{ value: "15", label: "15th" },
-	{ value: "L", label: "Last day" },
 ];
 
 const DAY_LABELS = [
