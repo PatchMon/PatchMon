@@ -734,13 +734,22 @@ func (h *HostsHandler) FetchReport(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to create fetch report task")
 		return
 	}
-	if _, err := h.queueClient.Enqueue(task); err != nil {
+	if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		Error(w, http.StatusInternalServerError, "Failed to enqueue fetch report")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Fetch report requested",
 		"success": true,
+	})
+}
+
+func eachOnce(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		dup := seen[id]
+		seen[id] = true
+		return dup
 	})
 }
 
@@ -762,7 +771,7 @@ func (h *HostsHandler) FetchReportBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	enqueued := 0
-	for _, hostID := range req.HostIDs {
+	for _, hostID := range eachOnce(req.HostIDs) {
 		host, err := h.hosts.GetByID(r.Context(), hostID)
 		if err != nil || host == nil {
 			continue
@@ -771,7 +780,7 @@ func (h *HostsHandler) FetchReportBulk(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if _, err := h.queueClient.Enqueue(task); err != nil {
+		if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 			continue
 		}
 		enqueued++

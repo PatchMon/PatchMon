@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -362,4 +363,51 @@ func TestTimedSendsGiveUpWaitingForABusyConnection(t *testing.T) {
 			t.Errorf("%s still waits for the connection", name)
 		}
 	}
+}
+
+func TestASendThatTimesOutClosesTheConnection(t *testing.T) {
+	t.Parallel()
+	for name, hold := range map[string]bool{"while another write holds it": true, "while writing": false} {
+		t.Run(name, func(t *testing.T) {
+			r := New()
+			conn := newStalledSocket(t)
+			r.Register("api-1", true, "")
+			r.SetConnection("api-1", conn)
+			if hold {
+				e := r.getEntry("api-1")
+				e.writeMu.Lock()
+				defer e.writeMu.Unlock()
+			}
+			err := r.SendMessageWithTimeout("api-1", websocket.TextMessage, make([]byte, 16<<20), 100*time.Millisecond)
+			if !IsSendTimeout(err) {
+				t.Fatalf("send: %v, want a timeout", err)
+			}
+			if _, _, err := conn.ReadMessage(); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("the connection is still open: %v", err)
+			}
+		})
+	}
+	if IsSendTimeout(ErrNotConnected) || IsSendTimeout(nil) {
+		t.Fatal("an offline agent counts as a timeout")
+	}
+}
+
+func newStalledSocket(t *testing.T) *websocket.Conn {
+	t.Helper()
+	quit := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		<-quit
+		_ = c.Close()
+	}))
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	t.Cleanup(func() { close(quit); _ = conn.Close(); srv.Close() })
+	return conn
 }

@@ -58,6 +58,9 @@ func loggedPayload(t *asynq.Task) string {
 }
 
 func retryDelay(n int, err error, t *asynq.Task) time.Duration {
+	if errors.Is(err, errContextBusy) {
+		return contextBusyDelay
+	}
 	switch t.Type() {
 	case TypeRunScan:
 		return complianceScanRetryDelay

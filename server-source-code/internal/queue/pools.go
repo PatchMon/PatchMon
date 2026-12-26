@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"sync"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/hibiken/asynq"
@@ -93,19 +94,21 @@ func NewWorkers(opts asynq.RedisClientOpt) *Workers {
 	w := &Workers{}
 	for pool, workers := range poolWorkers {
 		w.servers = append(w.servers, asynq.NewServer(opts, asynq.Config{
-			Concurrency:    workers,
-			RetryDelayFunc: retryDelay,
-			Queues:         PoolQueues(pool),
+			Concurrency:              workers,
+			RetryDelayFunc:           retryDelay,
+			IsFailure:                isFailure,
+			DelayedTaskCheckInterval: time.Second,
+			Queues:                   PoolQueues(pool),
 		}))
 	}
 	return w
 }
 
-// Start starts every pool. It does not listen for signals: the caller must call Shutdown before the process ends.
+// Start starts every pool, with the share of a context counted in each. It does not listen for signals: the caller must call Shutdown before the process ends.
 func (w *Workers) Start(h asynq.Handler) error {
 	var errs []error
 	for _, srv := range w.servers {
-		errs = append(errs, srv.Start(h))
+		errs = append(errs, srv.Start(shareWorkers(h)))
 	}
 	return errors.Join(errs...)
 }

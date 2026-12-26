@@ -8,7 +8,8 @@ import (
 
 func TestSendJSONWithTimeoutGivesUpOnABusyConnection(t *testing.T) {
 	r := New()
-	e := &agentConn{}
+	conn, _ := newAgentSocket(t)
+	e := &agentConn{ws: conn}
 	r.mu.Lock()
 	r.conns["api"] = e
 	r.mu.Unlock()

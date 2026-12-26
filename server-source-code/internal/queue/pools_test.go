@@ -296,8 +296,8 @@ func TestACriticalJobStartsWhileSlowJobsFillTheirPool(t *testing.T) {
 		return nil
 	}))
 	defer close(release)
-	for range 3 * poolWorkers[PoolSlow] {
-		if _, err := client.Enqueue(asynq.NewTask(TypeRunScan, []byte(`{"host":"ctx-a.example.com"}`)), asynq.Queue(QueueCompliance)); err != nil {
+	for i := range 3 * poolWorkers[PoolSlow] {
+		if _, err := client.Enqueue(asynq.NewTask(TypeRunScan, fmt.Appendf(nil, `{"host":"ctx-%d.example.com"}`, i)), asynq.Queue(QueueCompliance)); err != nil {
 			t.Fatal(err)
 		}
 	}

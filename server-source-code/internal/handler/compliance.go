@@ -1204,7 +1204,7 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 	enqueued := 0
 	skipped := 0
 	skipErrors := make([]map[string]string, 0)
-	for _, hostID := range req.HostIDs {
+	for _, hostID := range eachOnce(req.HostIDs) {
 		host := hostByID[hostID]
 		if host == nil {
 			skipped++

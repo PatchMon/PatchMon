@@ -28,8 +28,12 @@ type taskMessageSender interface {
 	SendMessageScopedWithTimeout(apiID, scope string, messageType int, data []byte, timeout time.Duration) error
 }
 
-// taskSendTimeout bounds one send from a job, so an agent that stops reading cannot hold a worker.
-var taskSendTimeout = 10 * time.Second
+// taskSendTimeout bounds one send from a job, so an agent that stops reading cannot hold a worker. It must stay below
+// asynq's shutdown wait of 8 seconds, or a stop returns the job to its queue while the send still goes on.
+var taskSendTimeout = 5 * time.Second
+
+// agentStalledMessage is the outcome of a job whose agent let taskSendTimeout pass.
+const agentStalledMessage = "The agent did not take the message in time, so its connection was closed"
 
 var multiContextEnabled = hostctx.MultiContextEnabled
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -208,6 +209,12 @@ func (r *Registry) SendJSON(apiID string, v any) error {
 // ErrSendTimeout is returned when another write to the agent held the connection past the timeout.
 var ErrSendTimeout = errors.New("agent connection busy past the send timeout")
 
+// IsSendTimeout reports whether a timed send ran out of time. The connection is closed by then, and the agent reconnects.
+func IsSendTimeout(err error) bool {
+	var ne net.Error
+	return errors.Is(err, ErrSendTimeout) || (errors.As(err, &ne) && ne.Timeout())
+}
+
 // SendJSONWithTimeout is SendJSON bounded by timeout, both waiting for the connection and writing, for
 // callers that must not wait on a stalled agent.
 func (r *Registry) SendJSONWithTimeout(apiID string, v any, timeout time.Duration) error {
@@ -237,11 +244,13 @@ func (r *Registry) SendMessage(apiID string, messageType int, data []byte) error
 }
 
 // writeWithin runs write under the agent's write lock, bounded by timeout both waiting for the lock and writing.
-// The deadline is cleared afterwards: Gorilla deadlines are sticky and the connection is shared.
+// The deadline is cleared afterwards: Gorilla deadlines are sticky and the connection is shared. A connection that
+// lets the timeout pass is closed, or every later send would wait for it too.
 func (e *agentConn) writeWithin(timeout time.Duration, write func() error) error {
 	deadline := time.Now().Add(timeout)
 	for !e.writeMu.TryLock() {
 		if !time.Now().Before(deadline) {
+			_ = e.ws.Close()
 			return ErrSendTimeout
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -251,7 +260,11 @@ func (e *agentConn) writeWithin(timeout time.Duration, write func() error) error
 		return err
 	}
 	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
-	return write()
+	err := write()
+	if IsSendTimeout(err) {
+		_ = e.ws.Close()
+	}
+	return err
 }
 
 // SendMessageWithTimeout is SendMessage bounded by timeout.
