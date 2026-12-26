@@ -387,7 +387,7 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 				s.res.Failures++
 			}
 		}
-		if err := s.advanceRollouts(ctx, ringPolicies); err != nil {
+		if err := s.advanceRollouts(ctx, ringPolicies, def); err != nil {
 			return s.res, err
 		}
 	}

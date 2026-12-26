@@ -35,6 +35,9 @@ SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at
 -- name: ListProgressingRollouts :many
 SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at;
 
+-- name: ListActiveRollouts :many
+SELECT id, policy_id, current_ring FROM rollouts WHERE status IN ('running', 'soaking', 'halted') ORDER BY created_at;
+
 -- name: GetRolloutPackageSet :one
 SELECT package_set FROM rollouts WHERE id = @id;
 
@@ -118,6 +121,23 @@ WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
   AND (rh.status = 'failed'
        OR (rh.status = 'skipped' AND rh.detail = ANY(@retry_skipped::TEXT[]))
        OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected', 'declined'))));
+
+-- Takes ring 1's hosts as the policy has them now, as long as no ring 1 host of the rollout was patched or failed.
+-- name: RereadRolloutRingOne :execrows
+INSERT INTO rollout_ring_hosts (id, rollout_id, ring_ordinal, ring_id, host_id, status)
+SELECT gen_random_uuid()::TEXT, ro.id, 1, x.ring_id, x.host_id, 'pending'
+FROM rollouts ro
+CROSS JOIN LATERAL (
+    SELECT DISTINCT h.id AS host_id, r.id AS ring_id
+    FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
+    LEFT JOIN host_group_memberships m ON t.value ->> 'type' = 'group' AND m.host_group_id = t.value ->> 'id'
+    JOIN hosts h ON h.id = CASE WHEN t.value ->> 'type' = 'host' THEN t.value ->> 'id' ELSE m.host_id END
+    WHERE r.policy_id = ro.policy_id AND r.ordinal = 1
+) x
+WHERE ro.id = @rollout_id AND ro.current_ring = 1
+  AND NOT EXISTS (SELECT 1 FROM rollout_ring_hosts d WHERE d.rollout_id = ro.id AND d.ring_ordinal = 1 AND d.status <> 'skipped')
+ON CONFLICT (rollout_id, host_id) DO UPDATE SET ring_ordinal = 1, ring_id = EXCLUDED.ring_id, status = 'pending', detail = NULL, updated_at = NOW()
+WHERE rollout_ring_hosts.ring_ordinal > 1;
 
 -- name: SkipRolloutHost :execrows
 UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()

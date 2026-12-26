@@ -293,7 +293,11 @@ func ringFingerprint(t target, u db.ListHostUpdateFingerprintsRow) string {
 }
 
 // advanceRollouts moves every running or soaking rollout of this context one step.
-func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPolicy) error {
+func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPolicy, def *policy.Settings) error {
+	if err := s.endRollouts(ctx, def); err != nil {
+		s.log.Warn("policy scheduler: could not end the rollouts of a policy that no longer patches", "error", err)
+		s.res.Failures++
+	}
 	if err := s.healDisconnected(ctx); err != nil {
 		s.log.Warn("policy scheduler: could not recheck ring hosts whose agent disconnected", "error", err)
 		s.res.Failures++
@@ -316,6 +320,74 @@ func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPoli
 			s.res.Failures++
 		}
 	}
+	return nil
+}
+
+// endRollouts cancels every rollout, halted ones too, whose policy was deleted or has the Manual trigger.
+func (s *sweep) endRollouts(ctx context.Context, def *policy.Settings) error {
+	active, err := s.q.ListActiveRollouts(ctx)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, r := range active {
+		why, err := s.policyStopped(ctx, r.PolicyID, def)
+		if err == nil && why != "" {
+			err = s.cancelRollout(ctx, r, why)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("rollout %s: %w", r.ID, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// policyStopped is why a policy's rollouts end, or empty.
+func (s *sweep) policyStopped(ctx context.Context, policyID *string, def *policy.Settings) (string, error) {
+	const deleted = "the policy was deleted"
+	if policyID == nil {
+		return deleted, nil
+	}
+	row, err := s.q.GetPolicySettings(ctx, *policyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return deleted, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	own, err := policy.Parse(row.Settings)
+	if err != nil {
+		return "", err
+	}
+	if policy.Combine(policy.HostLayers{Assigned: &own, Default: def}).Schedule.Trigger == "manual" {
+		return "the policy's trigger was set to Manual", nil
+	}
+	return "", nil
+}
+
+func (s *sweep) cancelRollout(ctx context.Context, r db.ListActiveRolloutsRow, why string) error {
+	tx, err := s.d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := s.q.WithTx(tx)
+	n, err := q.CancelRollout(ctx, db.CancelRolloutParams{ID: r.ID, Now: pgtime.From(s.now)})
+	if err != nil || n == 0 {
+		return err
+	}
+	detail := "the rollout ended: " + why
+	skipped, err := q.SkipPendingRolloutHosts(ctx, db.SkipPendingRolloutHostsParams{RolloutID: r.ID, Detail: &detail})
+	if err != nil {
+		return err
+	}
+	if err := insertEvent(ctx, q, r.ID, "cancelled", nil, map[string]any{"ring": r.CurrentRing, "reason": why, "hosts_skipped": skipped}); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	s.auditEvent(ctx, auditEventRolloutAdvanced, map[string]any{"rollout_id": r.ID, "policy_id": deref(r.PolicyID), "cancelled": why})
 	return nil
 }
 
@@ -413,7 +485,7 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			return err
 		}
 		if ring == 1 && last > ring {
-			return s.halt(ctx, r, "ring 1 cannot verify anything for the later rings: it has no hosts")
+			return s.halt(ctx, r, "ring 1 has no hosts, so there are no verified versions for the later rings")
 		}
 		return s.nextRing(ctx, r, RolloutRunning, nil, false)
 	}
@@ -466,6 +538,11 @@ func (s *sweep) advance(ctx context.Context, r db.Rollout, rp *ringPolicy) error
 			failed = append(failed, fmt.Sprintf("%s: %s", hostID, deref(h.Detail)))
 			continue
 		case RingHostSucceeded:
+			// recordWaiting leaves no reason on a host that has passed the gate; it does not have to pass again.
+			if h.WaitingReason == nil {
+				done++
+				continue
+			}
 			ok, why, err := s.settled(ctx, r, h, rebootPolicy)
 			if err != nil {
 				return err
@@ -958,25 +1035,23 @@ func (s *sweep) finishWithout(ctx context.Context, r db.Rollout, h db.ListRollou
 	return ringRunDone, nil
 }
 
-// ringPassed soaks before the next ring, or completes the rollout after the last one. A ring before the
-// last without one host that succeeded halts. Ring 1 also records the versions its hosts have installed.
+// ringPassed soaks before the next ring, or completes the rollout after the last one. Ring 1 records the
+// versions its hosts have installed, and halts when none succeeded and later rings need them.
 func (s *sweep) ringPassed(ctx context.Context, r db.Rollout) error {
 	ring := r.CurrentRing
-	rows, err := s.q.ListRolloutRingHosts(ctx, db.ListRolloutRingHostsParams{RolloutID: r.ID, RingOrdinal: &ring})
-	if err != nil {
-		return err
-	}
 	last, err := s.q.MaxRolloutRing(ctx, r.ID)
 	if err != nil {
 		return err
 	}
-	if ring < last {
-		if why := withoutSuccess(rows); why != "" {
-			return s.halt(ctx, r, fmt.Sprintf("no host in ring %d was patched, so the later rings do not start: %s", ring, why))
-		}
-	}
 	var setJSON []byte
 	if ring == 1 {
+		rows, err := s.q.ListRolloutRingHosts(ctx, db.ListRolloutRingHostsParams{RolloutID: r.ID, RingOrdinal: &ring})
+		if err != nil {
+			return err
+		}
+		if why := withoutSuccess(rows); why != "" && ring < last {
+			return s.halt(ctx, r, "no host in ring 1 succeeded, so there are no verified versions for the later rings: "+why)
+		}
 		set, err := s.packageSet(ctx, r, rows)
 		if err != nil {
 			return err

@@ -756,6 +756,7 @@ type Querier interface {
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
+	ListActiveRollouts(ctx context.Context) ([]ListActiveRolloutsRow, error)
 	ListActiveSuperadminSignIns(ctx context.Context) ([]ListActiveSuperadminSignInsRow, error)
 	ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
@@ -1042,6 +1043,8 @@ type Querier interface {
 	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
+	// Takes ring 1's hosts as the policy has them now, as long as no ring 1 host of the rollout was patched or failed.
+	RereadRolloutRingOne(ctx context.Context, rolloutID string) (int64, error)
 	ReserveAutoEnrollmentHost(ctx context.Context, id string) (int64, error)
 	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)

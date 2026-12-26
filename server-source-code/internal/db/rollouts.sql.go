@@ -402,6 +402,36 @@ func (q *Queries) InsertRolloutHost(ctx context.Context, arg InsertRolloutHostPa
 	return err
 }
 
+const listActiveRollouts = `-- name: ListActiveRollouts :many
+SELECT id, policy_id, current_ring FROM rollouts WHERE status IN ('running', 'soaking', 'halted') ORDER BY created_at
+`
+
+type ListActiveRolloutsRow struct {
+	ID          string  `json:"id"`
+	PolicyID    *string `json:"policy_id"`
+	CurrentRing int32   `json:"current_ring"`
+}
+
+func (q *Queries) ListActiveRollouts(ctx context.Context) ([]ListActiveRolloutsRow, error) {
+	rows, err := q.db.Query(ctx, listActiveRollouts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveRolloutsRow
+	for rows.Next() {
+		var i ListActiveRolloutsRow
+		if err := rows.Scan(&i.ID, &i.PolicyID, &i.CurrentRing); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostInstalledVersions = `-- name: ListHostInstalledVersions :many
 SELECT p.name, hp.current_version, COALESCE(hp.winget_id, '')::TEXT AS winget_id
 FROM host_packages hp JOIN packages p ON p.id = hp.package_id
@@ -1128,6 +1158,32 @@ type RequeueRolloutHostParams struct {
 // A run timed out because its window closed sends its host back for the next window.
 func (q *Queries) RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error) {
 	result, err := q.db.Exec(ctx, requeueRolloutHost, arg.ID, arg.PatchRunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const rereadRolloutRingOne = `-- name: RereadRolloutRingOne :execrows
+INSERT INTO rollout_ring_hosts (id, rollout_id, ring_ordinal, ring_id, host_id, status)
+SELECT gen_random_uuid()::TEXT, ro.id, 1, x.ring_id, x.host_id, 'pending'
+FROM rollouts ro
+CROSS JOIN LATERAL (
+    SELECT DISTINCT h.id AS host_id, r.id AS ring_id
+    FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
+    LEFT JOIN host_group_memberships m ON t.value ->> 'type' = 'group' AND m.host_group_id = t.value ->> 'id'
+    JOIN hosts h ON h.id = CASE WHEN t.value ->> 'type' = 'host' THEN t.value ->> 'id' ELSE m.host_id END
+    WHERE r.policy_id = ro.policy_id AND r.ordinal = 1
+) x
+WHERE ro.id = $1 AND ro.current_ring = 1
+  AND NOT EXISTS (SELECT 1 FROM rollout_ring_hosts d WHERE d.rollout_id = ro.id AND d.ring_ordinal = 1 AND d.status <> 'skipped')
+ON CONFLICT (rollout_id, host_id) DO UPDATE SET ring_ordinal = 1, ring_id = EXCLUDED.ring_id, status = 'pending', detail = NULL, updated_at = NOW()
+WHERE rollout_ring_hosts.ring_ordinal > 1
+`
+
+// Takes ring 1's hosts as the policy has them now, as long as no ring 1 host of the rollout was patched or failed.
+func (q *Queries) RereadRolloutRingOne(ctx context.Context, rolloutID string) (int64, error) {
+	result, err := q.db.Exec(ctx, rereadRolloutRingOne, rolloutID)
 	if err != nil {
 		return 0, err
 	}

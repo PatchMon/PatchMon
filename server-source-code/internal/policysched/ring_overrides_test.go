@@ -276,7 +276,7 @@ func (f *fixture) sweepWatchingHalts(at time.Time, halted *[]string, offline ...
 	}
 }
 
-func TestARingWithoutASuccessHaltsTheRollout(t *testing.T) {
+func TestRingOneWithoutASuccessHaltsTheRollout(t *testing.T) {
 	for name, tc := range map[string]struct {
 		setup func(f *fixture)
 		ring  int
@@ -288,8 +288,7 @@ func TestARingWithoutASuccessHaltsTheRollout(t *testing.T) {
 		}, 1, "a: the host has never reported"},
 		"ring 1 is empty": {func(f *fixture) {
 			f.exec(`UPDATE rollout_rings SET targets = '[]' WHERE ordinal = 1`)
-		}, 1, "it has no hosts"},
-		"ring 2 has only a manual host": {func(f *fixture) { f.override("b", manualTrigger) }, 2, "b: its trigger is set to Manual"},
+		}, 1, "ring 1 has no hosts"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t)
@@ -463,5 +462,247 @@ func TestTheUpgradeKeepsAnExcludedRingOneHostPatching(t *testing.T) {
 	}
 	if n := f.count(`SELECT count(*) FROM policy_upgrade_notes WHERE host_id = 'canary' AND outcome = 'ring'`); n != 1 {
 		t.Error("no note for the ring host")
+	}
+}
+
+func (f *fixture) ringed(hosts ...string) {
+	f.t.Helper()
+	for _, h := range hosts {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.policy("nightly", ringedNightly, hosts...)
+	for i, h := range hosts {
+		f.ring("nightly", i+1, 0, `[{"type":"host","id":"`+h+`"}]`)
+	}
+}
+
+func (f *fixture) nights(from, to int, halted *[]string, failing ...string) {
+	f.t.Helper()
+	for d := from; d <= to; d++ {
+		for m := range 4 {
+			f.sweepWatchingHalts(window.Add(time.Duration(d)*24*time.Hour+time.Duration(m)*time.Minute), halted)
+			for _, r := range f.take() {
+				if slices.Contains(failing, r.HostID) {
+					f.finishRuns("failed", r.HostID)
+					continue
+				}
+				f.finishRuns("completed", r.HostID)
+				f.pkg(r.HostID, "openssl", "2", "2")
+			}
+		}
+	}
+}
+
+func TestALaterRingWithoutASuccessIsPassed(t *testing.T) {
+	for name, setup := range map[string]func(f *fixture){
+		"a manual host": func(f *fixture) { f.override("b", manualTrigger) },
+		"a platform ring 1 does not have": func(f *fixture) {
+			f.os("a", "apt", "Debian", "12")
+			f.os("b", "dnf", "Rocky Linux", "9.3")
+			f.os("c", "apt", "Debian", "12")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.ringed("a", "b", "c")
+			setup(f)
+			var halted []string
+			f.nights(0, 3, &halted)
+			if f.hostRuns("a") != 1 || f.hostRuns("b") != 0 || f.hostRuns("c") != 1 || len(halted) != 0 {
+				t.Errorf("runs a %d b %d c %d, halts %q", f.hostRuns("a"), f.hostRuns("b"), f.hostRuns("c"), halted)
+			}
+			var status, detail string
+			if err := f.d.RawQueryRow(f.ctx, `SELECT status, detail FROM rollout_ring_hosts WHERE host_id = 'b' ORDER BY updated_at LIMIT 1`).Scan(&status, &detail); err != nil || status != policysched.RingHostSkipped || detail == "" {
+				t.Errorf("the page shows b as %s %q %v", status, detail, err)
+			}
+		})
+	}
+}
+
+func TestSkippingTheOnlyFailedHostOfALaterRingGoesOn(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b", "c")
+	var halted []string
+	f.nights(0, 1, &halted, "b")
+	id, status, ring, _ := f.rollout("nightly")
+	if status != policysched.RolloutHalted || ring != 2 {
+		t.Fatalf("%s ring %d", status, ring)
+	}
+	if err := store.NewPoliciesStore(f.d).SkipRolloutHost(f.ctx, id, "b", 2, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	f.nights(2, 3, &halted)
+	if f.hostRuns("c") != 1 || len(halted) != 1 {
+		t.Errorf("runs for c %d, halts %q", f.hostRuns("c"), halted)
+	}
+}
+
+func TestARolloutEndsWithItsPolicy(t *testing.T) {
+	remove := func(f *fixture) error { return store.NewPoliciesStore(f.d).DeletePolicy(f.ctx, "nightly", nil) }
+	manual := func(f *fixture) error {
+		_, err := f.d.Exec(f.ctx, `UPDATE policies SET settings = '{"version":1,"schedule":{"trigger":"manual"}}' WHERE id = 'nightly'`)
+		return err
+	}
+	inherited := func(f *fixture) error {
+		_, err := f.d.Exec(f.ctx, `UPDATE policies SET settings = '{"version":1}' WHERE id = 'nightly'`)
+		return err
+	}
+	for name, tc := range map[string]struct {
+		stop       func(f *fixture) error
+		inRingOne  bool
+		haltedNow  bool
+		unassigned bool
+		why        string
+	}{
+		"deleted in ring 2":                  {stop: remove, why: "the policy was deleted"},
+		"deleted in ring 1":                  {stop: remove, inRingOne: true, why: "the policy was deleted"},
+		"manual in ring 2":                   {stop: manual, why: "Manual"},
+		"manual in ring 1":                   {stop: manual, inRingOne: true, why: "Manual"},
+		"manual from the default policy":     {stop: inherited, why: "Manual"},
+		"manual while halted":                {stop: manual, haltedNow: true, why: "Manual"},
+		"deleted while halted":               {stop: remove, haltedNow: true, why: "the policy was deleted"},
+		"manual and no host has it any more": {stop: manual, unassigned: true, why: "Manual"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.ringed("a", "b", "c")
+			var halted []string
+			switch {
+			case tc.inRingOne:
+				f.sweepWatchingHalts(window, &halted)
+				f.finishRuns("running", "a")
+				f.take()
+			case tc.haltedNow:
+				f.nights(0, 0, &halted, "a")
+			default:
+				f.nights(0, 0, &halted)
+			}
+			before := len(halted)
+			id, _, _, _ := f.rollout("nightly")
+			if tc.unassigned {
+				f.exec(`DELETE FROM policy_assignments`)
+			}
+			if err := tc.stop(f); err != nil {
+				t.Fatal(err)
+			}
+			f.sweepWatchingHalts(window.Add(30*time.Minute), &halted)
+			var status string
+			if err := f.d.RawQueryRow(f.ctx, `SELECT status FROM rollouts WHERE id = $1`, id).Scan(&status); err != nil {
+				t.Fatal(err)
+			}
+			if status != policysched.RolloutCancelled || len(halted) != before || !strings.Contains(f.ringDetail(id, "c"), tc.why) || f.events(id, "cancelled") != 1 {
+				t.Errorf("rollout %s, c %q, halts %q", status, f.ringDetail(id, "c"), halted)
+			}
+			if n := f.hostRuns("b") + f.hostRuns("c"); n != 0 {
+				t.Errorf("later rings got %d runs", n)
+			}
+		})
+	}
+}
+
+func TestAPolicyThatWasManualForAWhileStartsNewRollouts(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b", "c")
+	var halted []string
+	f.nights(0, 0, &halted)
+	f.exec(`UPDATE policies SET settings = '{"version":1,"schedule":{"trigger":"manual"}}' WHERE id = 'nightly'`)
+	f.nights(1, 9, &halted)
+	f.exec(`UPDATE policies SET settings = $1 WHERE id = 'nightly'`, ringedNightly)
+	f.nights(10, 14, &halted)
+	if f.hostRuns("b") != 1 || f.hostRuns("c") != 1 || len(halted) != 0 {
+		t.Errorf("runs b %d c %d, halts %q", f.hostRuns("b"), f.hostRuns("c"), halted)
+	}
+}
+
+func TestAHostThatHasPassedIsNotAskedAgain(t *testing.T) {
+	f := newFixture(t)
+	for _, h := range []string{"a", "c", "z"} {
+		f.host(h, "")
+		f.pkg(h, "openssl", "1", "2")
+	}
+	f.override("z", `"schedule":{"recurrence":"monthly","monthday":28,"window_start":"22:00","window_minutes":30}`)
+	f.policy("nightly", ringedNightly, "a", "c", "z")
+	f.ring("nightly", 1, 0, `[{"type":"host","id":"a"},{"type":"host","id":"z"}]`)
+	f.ring("nightly", 2, 0, `[{"type":"host","id":"c"}]`)
+	var halted []string
+	f.sweepWatchingHalts(window, &halted)
+	f.take()
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	f.sweepWatchingHalts(window.Add(time.Minute), &halted, "a")
+	id, _, _, _ := f.rollout("nightly")
+	f.sweepWatchingHalts(window.Add(2*time.Minute), &halted)
+	f.sweepWatchingHalts(window.Add(4*24*time.Hour), &halted, "a")
+	if _, status, _, reason := f.rollout("nightly"); status != policysched.RolloutRunning {
+		t.Fatalf("one missed check: %s %q", status, reason)
+	}
+	f.sweepWatchingHalts(time.Date(2026, 6, 28, 22, 5, 0, 0, time.UTC), &halted, "a")
+	if runs := f.take(); hostsOf(runs) != "z" {
+		t.Errorf("z in its own window: %q", hostsOf(runs))
+	}
+	if st, _ := f.ringHost(id, "a"); st != policysched.RingHostSucceeded || len(halted) != 0 {
+		t.Errorf("a %s, halts %q", st, halted)
+	}
+}
+
+func TestResumeTakesInHostsAddedToRingOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		ringOne string
+		empty   bool
+		want    string
+	}{
+		"a new host in an empty ring":        {ringOne: `[{"type":"host","id":"n"}]`, empty: true, want: "n"},
+		"a host moved from ring 2":           {ringOne: `[{"type":"host","id":"b"}]`, empty: true, want: "b"},
+		"a group beside a host left out":     {ringOne: `[{"type":"host","id":"a"},{"type":"group","id":"more"}]`, want: "n"},
+		"a host that no longer exists stays": {ringOne: `[{"type":"host","id":"gone"},{"type":"host","id":"n"}]`, empty: true, want: "n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.ringed("a", "b", "c")
+			f.host("n", "")
+			f.pkg("n", "openssl", "1", "2")
+			f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('nightly', 'host', 'n')`)
+			f.group("more", "n")
+			f.override("a", manualTrigger)
+			if tc.empty {
+				f.exec(`UPDATE rollout_rings SET targets = '[]' WHERE ordinal = 1`)
+			}
+			var halted []string
+			f.nights(0, 0, &halted)
+			id, status, _, _ := f.rollout("nightly")
+			if status != policysched.RolloutHalted {
+				t.Fatalf("rollout %s", status)
+			}
+			f.exec(`UPDATE rollout_rings SET targets = $1::jsonb WHERE ordinal = 1`, tc.ringOne)
+			if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			f.sweepWatchingHalts(nextDay, &halted)
+			if runs := f.take(); hostsOf(runs) != tc.want {
+				t.Fatalf("ring 1 after the resume: %q, want %s", hostsOf(runs), tc.want)
+			}
+			f.finishRuns("completed", tc.want)
+			f.pkg(tc.want, "openssl", "2", "2")
+			f.nights(2, 4, &halted)
+			if f.hostRuns("c") != 1 || len(halted) != 1 {
+				t.Errorf("runs for c %d, halts %q", f.hostRuns("c"), halted)
+			}
+		})
+	}
+}
+
+func TestResumeAfterAFailureKeepsRingOneAsItWas(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b")
+	var halted []string
+	f.nights(0, 0, &halted, "a")
+	id, _, _, _ := f.rollout("nightly")
+	f.exec(`UPDATE rollout_rings SET targets = '[{"type":"host","id":"a"},{"type":"host","id":"b"}]' WHERE ordinal = 1`)
+	if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ring := f.ringHost(id, "b"); ring != 2 {
+		t.Errorf("b moved to ring %d", ring)
 	}
 }
