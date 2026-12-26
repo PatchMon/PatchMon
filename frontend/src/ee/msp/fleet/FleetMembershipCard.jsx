@@ -12,6 +12,7 @@ import {
 	endedText,
 	joinErrorText,
 	lastJoinText,
+	notToldText,
 	reportErrorText,
 } from "./fleetText";
 import JoinFleetDialog, { ShareList } from "./JoinFleetDialog";
@@ -236,6 +237,9 @@ const FleetMembershipCard = () => {
 				</FleetNotice>
 			)}
 			{last && state === "none" && <p className={MUTED}>{endedText(last)}</p>}
+			{state === "none" && notToldText(last) && (
+				<FleetNotice>{notToldText(last)}</FleetNotice>
+			)}
 			{state === "joined" && <Joined membership={membership} />}
 			{entering && <JoinFleetDialog onClose={() => setEntering(false)} />}
 		</div>

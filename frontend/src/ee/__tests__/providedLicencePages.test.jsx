@@ -32,6 +32,7 @@ import SettingsLicence from "../../pages/settings/SettingsLicence";
 import SettingsSupport from "../../pages/settings/SettingsSupport";
 import { planName } from "../../utils/edition";
 import { formatLicenceDate } from "../../utils/licenceDisplay";
+import { licenseErrorMessage } from "../../utils/license";
 
 const MSP = "Example MSP Ltd";
 const END = "2027-01-21T12:00:00Z";
@@ -159,6 +160,15 @@ describe("a provided licence on the Licence page", () => {
 		expect(screen.getByText(/Licence term ends/)).toBeInTheDocument();
 		expect(screen.getByText("Compare plans")).toBeInTheDocument();
 		expect(screen.queryByText(/Licence provided by/)).toBeNull();
+	});
+
+	it("says how to remove it when the server refuses", () => {
+		expect(
+			licenseErrorMessage(
+				{ response: { data: { code: "leave_fleet_instead", error: "x" } } },
+				"Could not remove the licence",
+			),
+		).toBe("Leave the fleet to remove this licence.");
 	});
 
 	it("calls the plan PRO", () => {

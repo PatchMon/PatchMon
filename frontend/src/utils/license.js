@@ -62,6 +62,7 @@ const ERROR_TEXT = {
 	license_server_unreachable:
 		"Could not reach the PatchMon licence service. Check this server's outbound connection.",
 	license_managed: "Your licence is managed by PatchMon Cloud.",
+	leave_fleet_instead: "Leave the fleet to remove this licence.",
 	license_env_managed:
 		"The licence is supplied by PATCHMON_LICENSE_FILE and cannot be changed here.",
 	license_online_disabled: "Online activation is turned off on this server.",

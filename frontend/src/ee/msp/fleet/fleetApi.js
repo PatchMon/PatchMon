@@ -29,8 +29,14 @@ export const membershipAPI = {
 	get: () => api.get(MEMBERSHIP).then(body),
 	lookup: (code) =>
 		api.post(`${MEMBERSHIP}/lookup`, { code }, CONTACTS_HOME).then(body),
-	join: (code) =>
-		api.post(`${MEMBERSHIP}/join`, { code }, CONTACTS_HOME).then(body),
+	join: ({ code, licenceIncluded }) =>
+		api
+			.post(
+				`${MEMBERSHIP}/join`,
+				{ code, licence_included: licenceIncluded },
+				CONTACTS_HOME,
+			)
+			.then(body),
 	leave: () =>
 		api.post(`${MEMBERSHIP}/leave`, undefined, CONTACTS_HOME).then(body),
 };

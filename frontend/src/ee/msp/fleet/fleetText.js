@@ -121,6 +121,7 @@ export const memberPlace = (member) =>
 
 const SHARES = {
 	address: "The address of this server",
+	install_id: "Installation ID",
 	version: "Its PatchMon version",
 	licence: "The state of its licence, and whose licence it is",
 	host_counts: "How many hosts it has, in total and in the last 30 days",
@@ -238,6 +239,11 @@ export const reportErrorText = (code, host) => {
 	}
 	return `${host} is not accepting reports from this server. Your provider may have paused it, so ask them.`;
 };
+
+export const notToldText = (last) =>
+	last?.home_told === false
+		? `This server was moved or restored from a backup, so ${last.home?.host} was not told. Ask them to remove it from their fleet.`
+		: null;
 
 export const endedText = ({ home, ended_at: endedAt, reason }) =>
 	reason === "removed"
