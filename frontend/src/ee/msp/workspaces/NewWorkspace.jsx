@@ -163,8 +163,8 @@ const NewWorkspaceForm = ({ server, onPassword }) => {
 			<Part title="First administrator">
 				<p className="text-sm text-secondary-600 dark:text-secondary-300">
 					This person runs the workspace and adds everybody else. You get a
-					first password for them. You have no access of your own to the
-					workspace, unless they give you an account.
+					first password for them. You cannot sign in to the workspace yourself
+					unless they give you an account.
 				</p>
 				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
 					<TextField

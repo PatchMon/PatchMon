@@ -714,32 +714,50 @@ describe("making an own workspace", () => {
 		expect(screen.getByText("https://acme.example.com")).toBeInTheDocument();
 	});
 
-	it("lists the terms to pass on, and opens the licence text", async () => {
-		const app = setUp();
-		await open(app);
-		const terms = within(
-			screen.getByRole("region", { name: "Tell your client" }),
-		);
-		expect(
-			terms.getByText(
-				"Your client does not see the terms for the paid features, so please tell your client about them.",
-			),
-		).toBeInTheDocument();
-		expect(terms.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
-			expect.stringMatching(/^About once a day, this server tells PatchMon/),
-			"If CVE scanning is on, package names and versions are sent too.",
-			"Their contract for this licence is with you. They ask you for support.",
-		]);
-		fireEvent.click(
-			terms.getByRole("button", { name: "PatchMon Enterprise Licence" }),
-		);
-		const text = await screen.findByRole("dialog", {
-			name: "PatchMon Enterprise Licence",
-		});
-		fireEvent.submit(text.querySelector("form"));
-		expect(screen.queryByText("Enter the name of the client")).toBeNull();
-		expect(app.sent).toEqual([]);
-	});
+	it.each([
+		[
+			"Northgate IT",
+			"Northgate IT",
+			{ licence: { customer: " Northgate IT " } },
+		],
+		["Your provider", "your provider", { licence: null }],
+	])(
+		"lists the terms to pass on in the name of %s, and opens the licence text",
+		async (first, name, status) => {
+			const app = setUp({
+				writes: { "GET /license/status": { status: 200, data: status } },
+			});
+			await open(app);
+			const terms = within(
+				screen.getByRole("region", { name: "Tell your client" }),
+			);
+			expect(
+				terms.getByText(
+					"Your client does not see the terms for the paid features, so please tell your client about them.",
+				),
+			).toBeInTheDocument();
+			await terms.findByText(new RegExp(`^${first} runs this server`));
+			expect(
+				terms.getAllByRole("listitem").map((li) => li.textContent),
+			).toEqual([
+				expect.stringMatching(/^About once a day, this server tells PatchMon/),
+				"If CVE scanning is on, package names and versions are sent too.",
+				`${first} runs this server and its database, so it can see and change everything in your workspace. Your agreement on data protection is with ${name}.`,
+				`If ${name} suspends the workspace, you cannot sign in and your hosts are no longer patched from it. If ${name} deletes it, your data is gone. Ask for a copy first.`,
+				`If ${name}'s licence ends, PRO features stop for your workspace too.`,
+				`Your contract for this licence is with ${name}. Ask them for support.`,
+			]);
+			fireEvent.click(
+				terms.getByRole("button", { name: "PatchMon Enterprise Licence" }),
+			);
+			const text = await screen.findByRole("dialog", {
+				name: "PatchMon Enterprise Licence",
+			});
+			fireEvent.submit(text.querySelector("form"));
+			expect(screen.queryByText("Enter the name of the client")).toBeNull();
+			expect(app.sent).toEqual([]);
+		},
+	);
 
 	it("goes straight to the form when client logins are not possible here", async () => {
 		const app = setUp({ logins: "unsupported" });
