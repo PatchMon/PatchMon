@@ -27,8 +27,8 @@ const STATUSES = {
 		label: "Paused",
 		badge: "badge-danger",
 		about:
-			"Two servers report as this client, or it was restored from a backup. Stop the copy, then choose Resume. If both still run, it pauses again.",
-		actions: ["resume", "remove"],
+			"Two servers report as this client. One of them may be a copy, a restored backup or an attacker. If you know which is which, stop the wrong one and choose Resume. If not, make a new code for the right one.",
+		actions: ["resume", "new_code", "remove"],
 	},
 	not_answering: {
 		label: "Not answering",
@@ -76,6 +76,14 @@ export const clientStatus = (client) =>
 		actions: ["remove"],
 	};
 
+export const clientActions = (client) => {
+	const { actions } = clientStatus(client);
+	if (!client.code || actions.includes("cancel_code")) return actions;
+	return [...actions, "cancel_code"].sort(
+		(a, b) => (a === "remove") - (b === "remove"),
+	);
+};
+
 export const canConfirm = (client) =>
 	Boolean(client?.member) && clientStatus(client).actions.includes("confirm");
 
@@ -90,6 +98,8 @@ export const openableAddress = (address) => {
 	}
 };
 
+const LICENCE_OWNERS = { own: "Client's own", provided: "Provided by you" };
+
 const LICENCE_STATES = {
 	grace: "in its grace period",
 	read_only: "read-only",
@@ -100,10 +110,10 @@ export const licenceText = (licence) => {
 	if (!licence) return null;
 	const { state, owner } = licence;
 	if (owner === "none" || state === "unlicensed") return "None";
-	const whose =
-		owner === "own" ? "Client's own" : humaniseIdentifier(owner) || "Unknown";
+	const whose = pick(LICENCE_OWNERS, owner);
+	if (!whose) return "Unknown";
 	if (state === "active") return whose;
-	return `${whose}, ${pick(LICENCE_STATES, state) ?? humaniseIdentifier(state)}`;
+	return `${whose}, ${pick(LICENCE_STATES, state) ?? "state not known"}`;
 };
 
 export const memberPlace = (member) =>
@@ -210,15 +220,18 @@ export const lastJoinText = ({ code, home_host: host, at }) => {
 };
 
 export const homeAddressText = (address) => {
-	if (!address) return "This server has no URL set.";
-	return address.startsWith("https://")
-		? `This server's URL is ${address}, but it is not listed in CORS_ORIGIN, so clients would be refused there.`
-		: `This server's URL is ${address}, and it has to start with https://.`;
+	if (!address) {
+		return "This server's URL in Settings is missing, or it does not start with https://.";
+	}
+	return `This server's URL is ${address}, but it is not listed in CORS_ORIGIN, so clients would be refused there.`;
 };
 
 export const reportErrorText = (code, host) => {
 	if (code === "home_unreachable") {
 		return `Could not reach ${host}. This server keeps trying.`;
+	}
+	if (code === "token_unreadable") {
+		return "This server can no longer read its fleet token. Leave the fleet and join again.";
 	}
 	if (code === "rate_limited") {
 		return `${host} is getting too many requests. This server tries again by itself.`;

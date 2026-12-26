@@ -83,6 +83,20 @@ export const client = (status, over = {}) => ({
 	code: null,
 	member: null,
 	ended: null,
+	provide_licence: false,
+	reference: null,
+	licence: null,
+	...over,
+});
+
+export const family = (over = {}) => ({
+	read_at: null,
+	hosts: null,
+	home_hosts: null,
+	min_hosts: null,
+	billed_hosts: null,
+	pool: null,
+	notice: null,
 	...over,
 });
 
@@ -99,6 +113,7 @@ export const fleet = (clients, over = {}) => ({
 		security: 7,
 	},
 	home: { address: "https://patchmon.example-msp.example", usable: true },
+	family: family(),
 	...over,
 });
 
@@ -127,6 +142,7 @@ export const membership = (over = {}) => ({
 	shares: SHARES,
 	join_error: null,
 	last: null,
+	licence: null,
 	...over,
 });
 

@@ -72,6 +72,7 @@ const JoinCodeDialog = ({ issued, onClose }) => {
 				{client.code?.confirms_itself
 					? "The server that uses it is confirmed at once."
 					: "You confirm the server that uses it."}
+				{client.provide_licence && " It then gets a licence from you."}
 			</p>
 		</FleetDialog>
 	);

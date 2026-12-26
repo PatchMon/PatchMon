@@ -7,6 +7,7 @@ import FleetDialog, { CancelButton, SubmitButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
 import { fleetMembershipQuery, membershipAPI } from "./fleetApi";
 import { errorCode, joinErrorText, shareText } from "./fleetText";
+import ProvidedTerms from "./ProvidedTerms";
 
 const DEAD_CODE = ["code_invalid", "code_used", "code_refused"];
 
@@ -128,8 +129,13 @@ const JoinFleetDialog = ({ onClose }) => {
 							in here or change your hosts.
 						</p>
 					</div>
+					{found.licence_included && (
+						<ProvidedTerms name={found.home.name || found.home.host} />
+					)}
 					<p className="text-sm text-secondary-600 dark:text-secondary-300">
-						{!found.licence_included && "Your licence stays as it is. "}
+						{found.licence_included
+							? "If this server has a working licence of its own, it keeps that one. "
+							: "Your licence stays as it is. "}
 						{found.confirms_itself
 							? "This server is in the fleet as soon as you join."
 							: "Your provider checks and confirms this server after you join."}{" "}

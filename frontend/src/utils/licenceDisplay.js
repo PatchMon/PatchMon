@@ -105,7 +105,7 @@ export const licenceDates = (status) => {
 	const licence = status?.licence;
 	const lines = [];
 	const end = termEndTime(licence);
-	if (end !== null && licence.plan !== "community") {
+	if (end !== null && licence.plan !== "community" && !status.provided_by) {
 		const date = formatLicenceDate(end);
 		const left = status.days_left?.term;
 		lines.push(

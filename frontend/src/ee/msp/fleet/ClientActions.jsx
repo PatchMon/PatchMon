@@ -1,5 +1,5 @@
 import { ExternalLink } from "lucide-react";
-import { clientStatus, openableAddress } from "./fleetText";
+import { clientActions, openableAddress } from "./fleetText";
 
 const SMALL = "min-h-[44px] gap-1.5 px-2.5 py-1 md:min-h-0";
 const OUTLINE = `btn-outline ${SMALL}`;
@@ -32,7 +32,7 @@ const ClientActions = ({
 }) => {
 	const address = openableAddress(client.member?.address);
 	const actions = canManage
-		? clientStatus(client).actions.filter(
+		? clientActions(client).filter(
 				(key) => !(ended && ACTIONS[key].needsLicence),
 			)
 		: [];
