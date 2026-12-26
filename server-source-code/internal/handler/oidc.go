@@ -718,6 +718,11 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 		if h.log != nil {
 			h.log.Error("oidc user not found and auto-create disabled", "email", userInfo.Email)
 		}
+		if errors.Is(h.users.MayCreateFirst(ctx, false), store.ErrFirstUserPortalOnly) {
+			if done, err := h.users.SetupCompleted(ctx); err == nil && !done {
+				return nil, "/login?error=" + url.QueryEscape(portalMsgSetupOnly)
+			}
+		}
 		return nil, "/login?error=Unable+to+sign+in+with+this+account"
 	}
 	if !user.IsActive {
