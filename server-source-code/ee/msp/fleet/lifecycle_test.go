@@ -772,7 +772,7 @@ func TestOnlyTwoJoinsWaitAtOnce(t *testing.T) {
 		arrived <- struct{}{}
 		<-release
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"name":"x"}`))
+		_, _ = w.Write([]byte(`{"name":"x","expires_at":"2027-01-01T00:00:00Z"}`))
 	}), nil)
 	done := make(chan int, joinsAtOnce)
 	for range joinsAtOnce {
@@ -867,7 +867,7 @@ func TestTokenIsTiedToItsHome(t *testing.T) {
 	if got.Load() != 0 {
 		t.Fatal("the token went to a home it was not made for")
 	}
-	if row := client.current(); deref(row.LastError) != failRefused {
+	if row := client.current(); deref(row.LastError) != failToken {
 		t.Errorf("%+v", row)
 	}
 }
