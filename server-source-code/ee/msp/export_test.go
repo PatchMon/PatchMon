@@ -51,15 +51,12 @@ func OneConnection(h clientscope.Hook) { h.(*scopeHook).pools.hooks.maxConns = 1
 // BreakReset makes clearing a returned connection fail.
 func BreakReset(h clientscope.Hook) { h.(*scopeHook).pools.hooks.reset = "SELECT 1/0" }
 
-type View struct {
-	Name, Where, Query string
-	Optional           bool
-}
+type View struct{ Name, Where, Query string }
 
 func Views() []View {
 	var out []View
 	for _, v := range clientViews {
-		out = append(out, View{v.name, v.where, v.query, v.optional})
+		out = append(out, View{v.name, v.where, v.query})
 	}
 	return out
 }
