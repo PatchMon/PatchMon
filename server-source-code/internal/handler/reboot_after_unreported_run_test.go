@@ -140,7 +140,7 @@ func TestAnInterruptedRunKeepsItsOutputAndFails(t *testing.T) {
 			if run.Status != tc.want || run.ShellOutput != "Setting up libc6" || run.ErrorMessage == nil || *run.ErrorMessage != wantError || run.AgentEndPending {
 				t.Fatalf("status %s, output %q, error %v, still waiting %v", run.Status, run.ShellOutput, run.ErrorMessage, run.AgentEndPending)
 			}
-			if tc.event && (run.FailureCause == nil || *run.FailureCause != "agent_disconnected" || run.RebootRequired != nil || !run.CompletedAt.Valid) {
+			if tc.event && (run.FailureCause == nil || *run.FailureCause != "interrupted" || run.FailureEvidence == nil || *run.FailureEvidence != wantError || run.RebootRequired != nil || !run.CompletedAt.Valid) {
 				t.Fatalf("cause %v, reboot required %v, completed %v", run.FailureCause, run.RebootRequired, run.CompletedAt)
 			}
 			if tc.status != "running" && tc.status != "queued" && !run.CompletedAt.Time.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {

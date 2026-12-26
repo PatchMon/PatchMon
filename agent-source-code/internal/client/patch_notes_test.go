@@ -27,10 +27,10 @@ func leftRunIDs(t *testing.T, c *Client) []string {
 	return ids
 }
 
-func TestPatchNoteHoldsOnlyTheRunAndItsStart(t *testing.T) {
+func TestPatchNoteHoldsOnlyTheRunItsStartAndItsService(t *testing.T) {
 	c := newTestClient(t, "http://127.0.0.1:1")
 	start := time.Now().Add(-time.Hour).Truncate(time.Second)
-	if err := c.NotePatchRun("run-1", start); err != nil {
+	if err := c.NotePatchRun("run-1", start, true); err != nil {
 		t.Fatal(err)
 	}
 	path := c.patchNotePath("run-1")
@@ -38,8 +38,8 @@ func TestPatchNoteHoldsOnlyTheRunAndItsStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var fields map[string]string
-	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 2 || fields["run_id"] != "run-1" || fields["started_at"] != start.UTC().Format(time.RFC3339) {
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil || len(fields) != 3 || fields["service"] != true || fields["run_id"] != "run-1" || fields["started_at"] != start.UTC().Format(time.RFC3339) {
 		t.Fatalf("note = %s (%v)", raw, err)
 	}
 	if info, err := os.Lstat(path); err != nil || runtime.GOOS != "windows" && info.Mode() != 0600 {
@@ -57,10 +57,10 @@ func TestPatchNoteHoldsOnlyTheRunAndItsStart(t *testing.T) {
 
 func TestUnusablePatchNotesAreRemoved(t *testing.T) {
 	c := newTestClient(t, "http://127.0.0.1:1")
-	if err := c.NotePatchRun("good", time.Now()); err != nil {
+	if err := c.NotePatchRun("good", time.Now(), true); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.NotePatchRun("old", time.Now().Add(-patchReceiptMaxAge-time.Hour)); err != nil {
+	if err := c.NotePatchRun("old", time.Now().Add(-patchReceiptMaxAge-time.Hour), true); err != nil {
 		t.Fatal(err)
 	}
 	dir := c.patchOutboxDir()
@@ -103,7 +103,7 @@ func TestAResultOnDiskReplacesTheNote(t *testing.T) {
 	c.client.SetRetryCount(0)
 	note := func() {
 		t.Helper()
-		if err := c.NotePatchRun("run-1", time.Now()); err != nil {
+		if err := c.NotePatchRun("run-1", time.Now(), true); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -142,7 +142,7 @@ func TestCutOffReportKeepsTheNoteUntilTheServerAnswers(t *testing.T) {
 		http.StatusServiceUnavailable: false, http.StatusUnauthorized: false, http.StatusForbidden: false,
 		http.StatusOK: true, http.StatusNotFound: true, http.StatusBadRequest: true,
 	} {
-		if err := c.NotePatchRun("run-1", time.Now()); err != nil {
+		if err := c.NotePatchRun("run-1", time.Now(), true); err != nil {
 			t.Fatal(err)
 		}
 		status.Store(int32(code))

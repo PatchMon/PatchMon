@@ -13,6 +13,7 @@ const (
 	RepoAuth             = "repo_auth"
 	InstallScriptFailed  = "install_script_failed"
 	AgentDisconnected    = "agent_disconnected"
+	Interrupted          = "interrupted"
 	TimedOut             = "timed_out"
 	WindowClosed         = "window_closed"
 	Cancelled            = "cancelled"
@@ -77,6 +78,8 @@ func Classify(status, errorMessage, shellOutput string) (cause, evidence string)
 		return TimedOut, firstLine(errorMessage)
 	case "agent_disconnected":
 		return AgentDisconnected, firstLine(errorMessage)
+	case Interrupted: // not a status: a failed run whose agent or host stopped during it
+		return Interrupted, firstLine(errorMessage)
 	case "cancelled":
 		return Cancelled, firstLine(errorMessage)
 	}

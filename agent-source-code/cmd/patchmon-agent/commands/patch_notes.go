@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
@@ -22,9 +23,11 @@ var (
 
 	leftRunsReport sync.Mutex
 	leftRunsEvery  = 30 * time.Second
+	leftRunsSlowly = 10 * time.Minute
 	leftRunsBoot   = currentBootTime
 )
 
+// leftRunsChecks is after how many checks the agent goes on more slowly.
 const leftRunsChecks = 20
 
 var startPatch = func(msg wsMsg) error {
@@ -48,7 +51,7 @@ func runNotedPatch(msg wsMsg) error {
 	dropLeftRun(msg.patchRunID)
 	leftRunsMu.Unlock()
 	c := client.New(cfgManager, logger)
-	if err := c.NotePatchRun(msg.patchRunID, time.Now()); err != nil {
+	if err := c.NotePatchRun(msg.patchRunID, time.Now(), runsInAgentService()); err != nil {
 		logger.WithError(err).Warn("No note was written about the patch run; if the agent stops during it, the server waits up to 6 hours for its end")
 	}
 	err := startPatch(msg)
@@ -73,64 +76,92 @@ func loadLeftRuns(c *client.Client) {
 	leftRunsMu.Unlock()
 }
 
-// reportLeftRuns reports the runs that were cut off, each once per connection and only when nothing they started can
-// still be at work: after a restart of the host, or when systemd has ended it all.
+// reportLeftRuns reports the runs that were cut off once nothing they started can still be at work: after a restart of
+// the host, or when systemd has ended it all. It keeps trying, more slowly after a while, until the connection ends.
 func reportLeftRuns(done <-chan struct{}) {
 	leftRunsReport.Lock()
 	defer leftRunsReport.Unlock()
-	select {
-	case <-done:
-		return
-	default:
-	}
-	tried := map[string]bool{}
-	for range leftRunsChecks {
+	for check := 1; ; check++ {
+		select {
+		case <-done:
+			return
+		default:
+		}
 		leftRunsMu.Lock()
-		left := slices.DeleteFunc(slices.Clone(leftRuns), func(n client.PatchNote) bool { return tried[n.RunID] })
+		left := slices.Clone(leftRuns)
 		leftRunsMu.Unlock()
 		if len(left) == 0 {
 			return
 		}
 		boot := leftRunsBoot()
 		ended, later := patchProcessesEnded()
-		waiting := false
+		again := false
 		for _, n := range left {
-			if !ended && (boot == nil || !boot.After(n.StartedAt)) {
-				waiting = true
-				continue
+			switch {
+			case boot != nil && boot.After(n.StartedAt), n.Service && ended:
+				again = !reportLeftRun(n.RunID) || again
+			case n.Service && later:
+				again = true
 			}
-			tried[n.RunID] = true
-			reportLeftRun(n.RunID)
 		}
-		if !waiting || !later {
+		if !again {
 			return
+		}
+		wait := leftRunsEvery
+		if check >= leftRunsChecks {
+			wait = leftRunsSlowly
 		}
 		select {
 		case <-done:
 			return
-		case <-time.After(leftRunsEvery):
+		case <-time.After(wait):
 		}
 	}
 }
 
-func reportLeftRun(runID string) {
+// reportLeftRun is false when the server gave no answer and the run must be reported again.
+func reportLeftRun(runID string) bool {
 	leftRunsMu.Lock()
 	left := slices.ContainsFunc(leftRuns, func(n client.PatchNote) bool { return n.RunID == runID })
 	leftRunsMu.Unlock()
 	if !left {
-		return
+		return true
 	}
 	log := logger.WithField("patch_run_id", logutil.Sanitize(runID))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if err := client.New(cfgManager, logger).SendPatchCutOff(ctx, runID); err != nil {
-		log.WithError(err).Warn("A patch run that was cut off could not be reported; trying again at the next connection")
-		return
+		log.WithError(err).Warn("A patch run that was cut off could not be reported yet")
+		return false
 	}
 	log.Warn("Reported a patch run that was cut off when the agent or the host stopped")
 	leftRunsMu.Lock()
 	dropLeftRun(runID)
 	leftRunsMu.Unlock()
+	return true
+}
+
+// runsInAgentService reports whether systemd started this process as the agent's service. It does not end what an
+// agent started by hand leaves behind.
+var runsInAgentService = func() bool {
+	cgroup, _ := os.ReadFile("/proc/self/cgroup")
+	return inAgentServiceCgroup(string(cgroup))
+}
+
+// inAgentServiceCgroup reads systemd's own cgroup line, so systemd before 232 (no INVOCATION_ID) is still detected.
+func inAgentServiceCgroup(cgroup string) bool {
+	for _, line := range strings.Split(cgroup, "\n") {
+		f := strings.SplitN(line, ":", 3)
+		if len(f) != 3 {
+			continue
+		}
+		if f[1] == "name=systemd" || (f[0] == "0" && f[1] == "") {
+			if strings.HasSuffix(f[2], "/"+privileged.AgentService+".service") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // patchProcessesEnded reports whether everything an earlier agent process had started is gone, and if not, whether
@@ -144,7 +175,7 @@ var patchProcessesEnded = func() (ended, later bool) {
 	out, err := exec.CommandContext(ctx, "systemctl", "show", "--property=MainPID,ActiveState,ExecMainStartTimestampMonotonic,KillMode,SendSIGKILL",
 		privileged.AgentService+".service", privileged.HelperService+".service").Output()
 	if err != nil {
-		return false, false
+		return false, !errors.Is(err, exec.ErrNotFound)
 	}
 	return endedWithServices(string(out), os.Getpid())
 }

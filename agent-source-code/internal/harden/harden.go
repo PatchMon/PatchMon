@@ -453,6 +453,27 @@ func (o *Options) applyLayout(uid, gid int) error {
 			return err
 		}
 	}
+	return o.applyPatchResults(uid, gid)
+}
+
+// applyPatchResults hands the kept patch results and run notes to the agent: one folder per enrolment, with files in it.
+func (o *Options) applyPatchResults(uid, gid int) error {
+	const name = "pending-patch-results"
+	if err := o.applyDir("/etc", []string{"patchmon", name}, uid, gid, 0o700, false, uid); err != nil {
+		return err
+	}
+	entries, err := os.ReadDir(o.path(filepath.Join(privileged.ConfigDir, name)))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if err := o.applyDir("/etc", []string{"patchmon", name, e.Name()}, uid, gid, 0o700, true, uid); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 

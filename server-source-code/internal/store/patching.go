@@ -1119,7 +1119,7 @@ const StageInterrupted = "interrupted"
 // The bool is true when this report moved a real run into completed, failed or cancelled.
 func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, output, errorMessage string) (bool, error) {
 	if stage == StageInterrupted {
-		cause, evidence := failureCause("agent_disconnected", &errorMessage, "")
+		cause, evidence := failureCause(patchfailure.Interrupted, &errorMessage, "")
 		rows, err := s.db.DB(ctx).Queries.UpdatePatchRunCutOff(ctx, db.UpdatePatchRunCutOffParams{ID: id, ErrorMessage: &errorMessage, FailureCause: cause, FailureEvidence: evidence})
 		return rows > 0, err
 	}

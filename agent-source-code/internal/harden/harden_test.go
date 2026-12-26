@@ -717,3 +717,39 @@ func TestHardenGivesAPolicyWithASecondLinkAFileOfItsOwn(t *testing.T) {
 		}
 	}
 }
+
+func TestHardenHandsThePatchResultsToTheAgent(t *testing.T) {
+	const results = "/etc/patchmon/pending-patch-results"
+	agent := [2]int{990, 990}
+	h := newFakeHost(t, InitSystemd)
+	h.write(t, results+"/enrolment/run.json", "{}", 0o600)
+	h.write(t, results+"/enrolment/run.run", "{}", 0o600)
+	h.write(t, "/etc/shadow", "secret", 0o600)
+	if err := os.Symlink(h.path("/etc/shadow"), h.path(results+"/enrolment/link.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(h.path("/etc"), h.path(results+"/elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := Run(h.options()); err != nil || !res.Converted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	for _, p := range []string{results, results + "/enrolment", results + "/enrolment/run.json", results + "/enrolment/run.run"} {
+		if h.owners[p] != agent {
+			t.Errorf("%s owned by %v, want %v", p, h.owners[p], agent)
+		}
+	}
+	for p, mode := range map[string]os.FileMode{results: 0o700, results + "/enrolment": 0o700, results + "/enrolment/run.run": 0o600} {
+		if info, err := os.Lstat(h.path(p)); err != nil || info.Mode().Perm() != mode {
+			t.Errorf("%s: %v %v, want %v", p, info, err, mode)
+		}
+	}
+	if _, ok := h.owners["/etc/shadow"]; ok {
+		t.Error("a symlink was followed")
+	}
+
+	fresh := newFakeHost(t, InitSystemd)
+	if _, err := Run(fresh.options()); err != nil || fresh.owners[results] != agent {
+		t.Fatalf("a host without results: owner %v, %v", fresh.owners[results], err)
+	}
+}

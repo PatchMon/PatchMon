@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -47,16 +51,17 @@ func newNoteFixture(t *testing.T) *noteFixture {
 	}))
 	t.Cleanup(srv.Close)
 	cfgManager.GetConfig().PatchmonServer = srv.URL
-	prevStart, prevEnded, prevEvery, prevBoot := startPatch, patchProcessesEnded, leftRunsEvery, leftRunsBoot
+	prevStart, prevEnded, prevEvery, prevSlowly, prevBoot, prevService := startPatch, patchProcessesEnded, leftRunsEvery, leftRunsSlowly, leftRunsBoot, runsInAgentService
 	t.Cleanup(func() {
 		leftRunsReport.Lock()
 		defer leftRunsReport.Unlock()
 		leftRunsMu.Lock()
 		defer leftRunsMu.Unlock()
-		startPatch, patchProcessesEnded, leftRunsEvery, leftRunsBoot = prevStart, prevEnded, prevEvery, prevBoot
+		startPatch, patchProcessesEnded, leftRunsEvery, leftRunsSlowly, leftRunsBoot, runsInAgentService = prevStart, prevEnded, prevEvery, prevSlowly, prevBoot, prevService
 		leftRuns = nil
 	})
 	leftRunsEvery = time.Millisecond
+	runsInAgentService = func() bool { return true }
 	f.host(nil, false, false)
 	return f
 }
@@ -103,6 +108,28 @@ func (f *noteFixture) killedDuringRun() {
 
 func (f *noteFixture) restart() {
 	loadLeftRuns(client.New(cfgManager, logger))
+}
+
+// stayConnected reports in the background until the returned func ends the connection.
+func (f *noteFixture) stayConnected() (end func()) {
+	done, returned := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(returned)
+		reportLeftRuns(done)
+	}()
+	return func() {
+		close(done)
+		<-returned
+	}
+}
+
+func (f *noteFixture) eventually(what string, ok func() bool) {
+	f.t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			f.t.Fatalf("%s did not happen; sent %v with %d notes left", what, f.sent(), f.notes())
+		}
+	}
 }
 
 func (f *noteFixture) connect() { reportLeftRuns(make(chan struct{})) }
@@ -180,30 +207,59 @@ func TestAReportWaitsUntilTheHelperHasEnded(t *testing.T) {
 	f.killedDuringRun()
 	checks := 0
 	patchProcessesEnded = func() (bool, bool) {
-		if checks++; checks < 4 {
+		if checks++; checks < 2*leftRunsChecks {
 			return false, true
 		}
 		return true, false
 	}
+	leftRunsSlowly = time.Millisecond
 	f.connect()
-	if got := f.sent(); checks != 4 || len(got) != 1 || f.notes() != 0 {
-		t.Fatalf("%d checks, sent %v", checks, got)
+	if got := f.sent(); checks != 2*leftRunsChecks || len(got) != 1 || f.notes() != 0 {
+		t.Fatalf("%d checks, sent %v: a long wait must not end the checks", checks, got)
 	}
+}
 
+func TestTheChecksGetSlowerAndEndWithTheConnection(t *testing.T) {
+	f := newNoteFixture(t)
 	f.killedDuringRun()
-	checks = 0
-	patchProcessesEnded = func() (bool, bool) { checks++; return false, true }
-	f.connect()
-	if checks != leftRunsChecks || len(f.sent()) != 1 || f.notes() != 1 {
-		t.Fatalf("%d checks, sent %v: the checks must end and the note must stay", checks, f.sent())
+	var checks atomic.Int32
+	patchProcessesEnded = func() (bool, bool) { checks.Add(1); return false, true }
+	leftRunsSlowly = time.Hour
+	end := f.stayConnected()
+	f.eventually("the quick checks", func() bool { return checks.Load() == leftRunsChecks })
+	time.Sleep(50 * time.Millisecond)
+	if n := checks.Load(); n != leftRunsChecks {
+		t.Fatalf("%d checks, want a pause after %d", n, leftRunsChecks)
 	}
-
+	end()
+	end = f.stayConnected()
+	end()
+	if len(f.sent()) != 0 || f.notes() != 1 {
+		t.Fatalf("sent %v with %d notes left", f.sent(), f.notes())
+	}
 	gone := make(chan struct{})
 	close(gone)
-	checks = 0
+	before := checks.Load()
 	reportLeftRuns(gone)
-	if checks != 0 {
+	if checks.Load() != before {
 		t.Fatal("a lost connection must end the checks")
+	}
+}
+
+func TestARunOfAnAgentStartedByHandWaitsForANewBoot(t *testing.T) {
+	f := newNoteFixture(t)
+	runsInAgentService = func() bool { return false }
+	f.killedDuringRun()
+	before, after := time.Now().Add(-time.Hour), time.Now().Add(time.Minute)
+	f.host(&before, true, true)
+	f.connect()
+	if len(f.sent()) != 0 || f.notes() != 1 {
+		t.Fatalf("sent %v: systemd ends nothing that an agent started by hand left behind", f.sent())
+	}
+	f.host(&after, false, false)
+	f.connect()
+	if got := f.sent(); len(got) != 1 || f.notes() != 0 {
+		t.Fatalf("after a new boot: sent %v", got)
 	}
 }
 
@@ -224,15 +280,27 @@ func TestARunThatIsActiveAgainIsNotReported(t *testing.T) {
 	}
 }
 
-func TestAReportThatCannotBeDeliveredWaitsForTheNextConnection(t *testing.T) {
+func TestAReportThatCannotBeDeliveredIsTriedAgain(t *testing.T) {
 	f := newNoteFixture(t)
 	f.killedDuringRun()
-	f.host(nil, true, true)
+	f.host(nil, true, false)
 	f.answer(http.StatusServiceUnavailable)
-	f.connect()
-	if got := f.sent(); len(got) != 1 || f.notes() != 1 {
-		t.Fatalf("sent %v with %d notes left, want one try and the note", got, f.notes())
+	end := f.stayConnected()
+	f.eventually("a second try", func() bool { return len(f.sent()) > 1 })
+	f.answer(http.StatusOK)
+	f.eventually("the report", func() bool { return f.notes() == 0 })
+	end()
+
+	f.killedDuringRun()
+	f.answer(http.StatusServiceUnavailable)
+	tries := len(f.sent())
+	end = f.stayConnected()
+	f.eventually("a try", func() bool { return len(f.sent()) > tries })
+	end()
+	if f.notes() != 1 {
+		t.Fatal("the note must stay for the next connection")
 	}
+	tries = len(f.sent())
 	f.restart()
 	f.answer(http.StatusOK)
 	backoff := time.Millisecond
@@ -241,26 +309,8 @@ func TestAReportThatCannotBeDeliveredWaitsForTheNextConnection(t *testing.T) {
 	for f.notes() != 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if got := f.sent(); len(got) != 2 || f.notes() != 0 {
+	if got := f.sent(); len(got) != tries+1 || f.notes() != 0 {
 		t.Fatalf("sent %v with %d notes left after the next connection", got, f.notes())
-	}
-}
-
-func TestAFailedReportIsNotRepeatedWhileAnotherRunWaits(t *testing.T) {
-	f := newNoteFixture(t)
-	c := client.New(cfgManager, logger)
-	boot := time.Now().Add(-time.Hour)
-	for id, start := range map[string]time.Time{testRunID: boot.Add(-time.Minute), "22222222-2222-4222-8222-222222222222": boot.Add(time.Minute)} {
-		if err := c.NotePatchRun(id, start); err != nil {
-			t.Fatal(err)
-		}
-	}
-	f.restart()
-	f.host(&boot, false, true)
-	f.answer(http.StatusServiceUnavailable)
-	f.connect()
-	if got := f.sent(); len(got) != 1 || got[0] != "interrupted "+testRunID || f.notes() != 2 {
-		t.Fatalf("sent %v with %d notes left, want one try for the run from before the restart", got, f.notes())
 	}
 }
 
@@ -314,6 +364,48 @@ func TestEndedWithServices(t *testing.T) {
 	} {
 		if ended, later := endedWithServices(tc.show, tc.pid); ended != tc.ended || later != tc.later {
 			t.Errorf("%s: %v %v, want %v %v", name, ended, later, tc.ended, tc.later)
+		}
+	}
+}
+
+// The service loop itself cannot run in a test: it starts collectors that call this machine's package managers.
+func TestTheServiceLoopReadsAndWritesTheNotes(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "serve.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string][]token.Pos{}
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != "runServiceLoop" {
+			continue
+		}
+		ast.Inspect(fn, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				switch f := call.Fun.(type) {
+				case *ast.Ident:
+					calls[f.Name] = append(calls[f.Name], call.Pos())
+				case *ast.SelectorExpr:
+					calls[f.Sel.Name] = append(calls[f.Sel.Name], call.Pos())
+				}
+			}
+			return true
+		})
+	}
+	for _, name := range []string{"loadLeftRuns", "FlushPatchResults", "wsLoop", "beginPatchRun", "runNotedPatch"} {
+		if len(calls[name]) != 1 {
+			t.Fatalf("runServiceLoop calls %s %d times, want once", name, len(calls[name]))
+		}
+	}
+	if load := calls["loadLeftRuns"][0]; load > calls["FlushPatchResults"][0] || load > calls["wsLoop"][0] {
+		t.Error("the notes must be read before results are replayed and before the agent connects")
+	}
+	if calls["runNotedPatch"][0] < calls["beginPatchRun"][0] {
+		t.Error("the note must be written only for a run that may start")
+	}
+	for _, name := range []string{"startPatch", "runPatch", "runPatchWindows", "runPatchMacOS"} {
+		if len(calls[name]) != 0 {
+			t.Errorf("runServiceLoop calls %s without a note", name)
 		}
 	}
 }
