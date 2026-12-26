@@ -39,16 +39,37 @@ const Row = ({ label, children }) => (
 	</div>
 );
 
+const deleteDialog = (snapshot) => {
+	if (nodeIsGone(snapshot)) {
+		return {
+			title: "Delete this snapshot from PatchMon",
+			message: `${snapshot.node_name} is no longer in PatchMon, so nothing is deleted there. Remove ${snapshot.name} on ${snapshot.node_name} by hand first. PatchMon then only closes its record.`,
+		};
+	}
+	if (guestLeft(snapshot)) {
+		return {
+			title: "Delete this snapshot",
+			message: `PatchMon looks for the guest of ${snapshot.name} first. If that guest was deleted, only the record of the snapshot is closed.${snapshot.clustered ? " Check nodes that PatchMon does not manage first." : ""}`,
+		};
+	}
+	return {
+		title: "Delete this snapshot",
+		message: `Delete ${snapshot.name}? You can then no longer go back to how the guest was before this run. The guest itself is not changed.`,
+	};
+};
+
 export const useDeleteSnapshot = (onDeleted) => {
 	const confirm = useConfirm();
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const mutation = useMutation({
 		mutationFn: (snapshot) => hypervisorAPI.deleteSnapshot(snapshot.id),
-		onSuccess: (res) => {
+		onSuccess: (res, snapshot) => {
 			if (res?.data?.state === "missing") {
 				toast.info(
-					"The guest no longer exists, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
+					nodeIsGone(snapshot)
+						? `PatchMon closed the record of this snapshot. Nothing was deleted on ${snapshot.node_name}. If the snapshot is still there, remove it by hand.`
+						: "The guest no longer exists, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
 				);
 			} else {
 				toast.success("The snapshot is being deleted");
@@ -65,10 +86,7 @@ export const useDeleteSnapshot = (onDeleted) => {
 	});
 	const ask = async (snapshot) => {
 		const ok = await confirm({
-			title: "Delete this snapshot",
-			message: guestLeft(snapshot)
-				? `PatchMon looks for the guest of ${snapshot.name} first. If that guest was deleted, only the record of the snapshot is closed.`
-				: `Delete ${snapshot.name}? You can then no longer go back to how the guest was before this run. The guest itself is not changed.`,
+			...deleteDialog(snapshot),
 			confirmLabel: "Delete snapshot",
 		});
 		if (ok) mutation.mutate(snapshot);
@@ -138,7 +156,7 @@ export const SnapshotDetails = ({
 	const stuck = stuckCode(snapshot);
 	const state = snapshotState(stuck ? "interrupted" : snapshot.state);
 	const present = snapshot.state === "present" && !stuck;
-	const orphan = present && nodeIsGone(snapshot);
+	const orphan = UNSETTLED.has(snapshot.state) && nodeIsGone(snapshot);
 	const mounts = snapshot.uncovered_mounts ?? 0;
 	const problem = stuck
 		? reasonInfo(stuck, {
@@ -214,7 +232,8 @@ export const SnapshotDetails = ({
 			{orphan ? (
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
 					{snapshot.node_name} is no longer in PatchMon, so PatchMon cannot
-					delete this snapshot. Delete it there by hand.
+					delete this snapshot. Remove it there by hand
+					{canManage && ", then delete it here to close its record"}.
 				</p>
 			) : (
 				present &&
@@ -236,8 +255,7 @@ export const SnapshotDetails = ({
 				</p>
 			)}
 			{present && !unused && <RollbackHelp snapshot={snapshot} />}
-			{present &&
-				!orphan &&
+			{(present || orphan) &&
 				snapshot.id &&
 				(canManage ? (
 					<button
@@ -256,7 +274,8 @@ export const SnapshotDetails = ({
 					</button>
 				) : (
 					<p className="text-xs text-secondary-600 dark:text-secondary-300">
-						Deleting it sooner needs the "Manage Patching" permission.
+						{orphan ? "Closing its record" : "Deleting it sooner"} needs the
+						"Manage Patching" permission.
 					</p>
 				))}
 		</div>
