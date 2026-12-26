@@ -59,7 +59,7 @@ jobs:
           printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "::error::not a release tag"; exit 1; }
           image="${REGISTRY}/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')-server"
           version="${TAG#v}"
-          args="-t ${image}:${version}"
+          args=""
           published="$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
             | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
@@ -72,7 +72,7 @@ jobs:
               if [ "$(highest_in "${major}\.")" = "$version" ]; then args="$args -t ${image}:${major}"; fi
               if [ "$(highest_in "")" = "$version" ]; then args="$args -t ${image}:latest"; fi ;;
           esac
-          echo "Tags: $args"
+          echo "Tags: -t ${image}:${version}${args}"
           {
             echo "image=$image"
             echo "args=$args"
@@ -98,11 +98,12 @@ jobs:
           DIGEST: ${{ inputs.digest }}
         run: |
           set -euo pipefail
-          # shellcheck disable=SC2086
-          docker buildx imagetools create $ARGS "${IMAGE}@${DIGEST}"
+          docker buildx imagetools create -t "${IMAGE}:${GITHUB_REF_NAME#v}" "${IMAGE}@${DIGEST}"
           docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME#v}"
           [ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:${GITHUB_REF_NAME#v}")" = "$DIGEST" ] \
             || { echo "::error::${IMAGE}:${GITHUB_REF_NAME#v} is not ${DIGEST}"; exit 1; }
+          # shellcheck disable=SC2086
+          if [ -n "$ARGS" ]; then docker buildx imagetools create $ARGS "${IMAGE}@${DIGEST}"; fi
 
       - name: Log out of GHCR
         if: always()
