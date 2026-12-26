@@ -42,6 +42,7 @@ import { useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
 import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
+import OpenSnapshotsWarning from "../components/host/OpenSnapshotsWarning";
 import BulkApplyModal from "../components/hosts/BulkApplyModal";
 import HostsGroupSection from "../components/hosts/HostsGroupSection";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
@@ -2905,6 +2906,8 @@ const BulkDeleteModal = ({
 							))}
 						</div>
 					</div>
+
+					<OpenSnapshotsWarning hostIds={selectedHosts} />
 
 					<form onSubmit={handleSubmit} className="space-y-4">
 						<div className="flex justify-end gap-3 pt-4">

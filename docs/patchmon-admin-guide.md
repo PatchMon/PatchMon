@@ -3365,7 +3365,7 @@ To go back, open the patch run and follow **How to go back to this snapshot**. P
 **Delete snapshot** on the patch run or the host page deletes it sooner (needs `can_manage_patching`).
 
 - **If you deleted the guest in Proxmox VE,** its snapshot went with it, but PatchMon keeps the record and an alert. Select **Delete snapshot** in PatchMon too. It then closes the record, unless a node of the cluster may still have the guest. PatchMon only knows the nodes that run its agent, so check the other nodes of the cluster first.
-- **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. Their names start with `patchmon-`, so you can also delete them in Proxmox VE. If the node is already gone from PatchMon, delete the snapshot in Proxmox VE by hand first, then select **Delete snapshot** in PatchMon to close its record.
+- **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. When you delete a node, PatchMon lists the snapshots it still has there. Their names start with `patchmon-`, so you can also delete them in Proxmox VE. If the node is already gone from PatchMon, delete the snapshot in Proxmox VE by hand first, then select **Delete snapshot** in PatchMon to close its record.
 - **If you deleted the host from PatchMon,** its snapshot is still deleted when it is due. Until then you find it on the node's **Guests** tab.
 - **If you go back to an older PatchMon version** that does not know snapshots, they stay in Proxmox VE. Delete them there by hand.
 
@@ -3454,6 +3454,8 @@ cat /sys/fs/cgroup/lxc/112/cgroup.events
 ```
 
 `lxc-unfreeze -n 112` thaws it. We have not tested this on Proxmox VE yet.
+
+If the node cannot tell whether the guest is running again, for example a virtual machine without a working guest agent, PatchMon keeps the alert open. Check that programs in the guest can write to its disks. Then select **The guest is running again** on the patch run or the host page (needs `can_manage_patching`). That closes the alert.
 
 ##### A snapshot task that does not end {#snapshot-task-hanging}
 

@@ -34,6 +34,8 @@ export const hypervisorAPI = {
 		api
 			.get(`/hosts/${id(hostId)}/guest-snapshots`)
 			.then((res) => res.data?.snapshots ?? []),
+	confirmThawed: (snapshotId) =>
+		api.post(`/guest-snapshots/${id(snapshotId)}/confirm-thawed`),
 	deleteSnapshot: (snapshotId) =>
 		api.delete(`/guest-snapshots/${id(snapshotId)}`),
 };
@@ -69,6 +71,15 @@ export const invalidateHypervisor = (queryClient) =>
 			["hosts"],
 		].map((queryKey) => queryClient.invalidateQueries({ queryKey })),
 	);
+
+export const openSnapshotsQuery = (nodeId) => ({
+	queryKey: [...hypervisorKeys.snapshots(nodeId), "open-on-node"],
+	queryFn: () =>
+		api
+			.get(`/hosts/${id(nodeId)}/guest-snapshots`)
+			.then((res) => res.data?.open_on_node ?? []),
+	staleTime: 0,
+});
 
 export const readinessQuery = (request) => ({
 	queryKey: hypervisorKeys.readiness(request),

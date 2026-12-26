@@ -94,6 +94,40 @@ export const useDeleteSnapshot = (onDeleted) => {
 	return { ask, pending: mutation.isPending };
 };
 
+const ConfirmThawed = ({ snapshot }) => {
+	const confirm = useConfirm();
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const mutation = useMutation({
+		mutationFn: () => hypervisorAPI.confirmThawed(snapshot.id),
+		onSuccess: () => toast.success("Saved that the guest is running again"),
+		onError: (err) =>
+			toast.error(apiErrorText(err, "Could not save your confirmation")),
+		onSettled: () => {
+			queryClient.invalidateQueries({ queryKey: ["guest-snapshots"] });
+			queryClient.invalidateQueries({ queryKey: ["patching-run"] });
+		},
+	});
+	const ask = async () => {
+		const ok = await confirm({
+			title: "Confirm that the guest is running again",
+			message: `Check first that programs in ${snapshot.host_name || guestTitle(snapshot)} can write to its disks. PatchMon then closes the alert and may patch this host again. It changes nothing on the guest.`,
+			confirmLabel: "The guest is running again",
+		});
+		if (ok) mutation.mutate();
+	};
+	return (
+		<button
+			type="button"
+			onClick={ask}
+			disabled={mutation.isPending}
+			className="btn-outline w-fit min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+		>
+			The guest is running again
+		</button>
+	);
+};
+
 export const RollbackHelp = ({ snapshot }) => {
 	const { steps, command } = rollbackHelp(snapshot);
 	return (
@@ -247,6 +281,11 @@ export const SnapshotDetails = ({
 					</div>
 				</div>
 			)}
+			{live &&
+				canManage &&
+				snapshot.id &&
+				snapshot.stuck_code === "guest_frozen" &&
+				snapshot.thawed !== false && <ConfirmThawed snapshot={snapshot} />}
 			{orphan ? (
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
 					{snapshot.node_name} is no longer in PatchMon, so PatchMon cannot

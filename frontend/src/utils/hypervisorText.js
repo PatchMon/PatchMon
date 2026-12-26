@@ -180,6 +180,8 @@ const ERROR_TEXT = {
 		"This link cannot be confirmed by hand, because this host matches more than one guest. Use Verify instead.",
 	confirm_other_host:
 		"This link cannot be confirmed by hand, because another host matches this guest too. Use Verify instead.",
+	thaw_not_confirmable:
+		"There is nothing to confirm, or the hypervisor says that the file systems of this guest are still frozen.",
 	snapshot_in_use:
 		"This snapshot cannot be deleted now. A patch run is using it, its guest needs attention first, or it is already gone.",
 };
