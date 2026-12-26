@@ -24,8 +24,9 @@ func TestInstallerWaitsForAServiceThatKeepsRunning(t *testing.T) {
 	}{
 		"runs":                        {"yyyyy", 0},
 		"restarts once":               {"yynnnnnnnnnnyyyyy", 0},
-		"never starts":                {strings.Repeat("n", 30), 1},
-		"active for a moment, always": {strings.Repeat("ynnnnnnnnn", 3), 1},
+		"starts after 40 seconds":     {strings.Repeat("n", 40) + "yyyyy", 0},
+		"never starts":                {strings.Repeat("n", 60), 1},
+		"active for a moment, always": {strings.Repeat("ynnnnnnnnn", 6), 1},
 	} {
 		for _, ini := range []string{"systemd", "openrc"} {
 			for _, sh := range shells(t)[:1] {

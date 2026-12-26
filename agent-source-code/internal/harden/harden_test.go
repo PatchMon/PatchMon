@@ -238,6 +238,7 @@ func (h *fakeHost) options() Options {
 			return privileged.ParsePolicy(data)
 		},
 		WaitReady: func(Init) error { return nil },
+		rootOwns:  func(info os.FileInfo) bool { return int(info.Sys().(*syscall.Stat_t).Uid) == os.Getuid() },
 	}
 }
 
@@ -792,7 +793,8 @@ func TestHardenChecksTheSandboxBeforeTheSwitch(t *testing.T) {
 		if strings.HasPrefix(line, "Type=") || strings.HasPrefix(line, "ExecStart=") || strings.HasPrefix(line, "Restart") {
 			continue
 		}
-		if !strings.Contains(h.checked[0], strings.TrimSpace(line)+"\n") {
+		want := strings.Replace(strings.TrimSpace(line), "WorkingDirectory=/etc/patchmon", "WorkingDirectory=/", 1)
+		if !strings.Contains(h.checked[0], "\n"+want+"\n") {
 			t.Errorf("the check leaves out %q", line)
 		}
 	}
@@ -861,6 +863,9 @@ func TestHardenKeepsTheServiceWhenNoAgentUnitCanStart(t *testing.T) {
 	}
 	if h.read(t, agentUnitPath) != before || exists(h.path(checkUnitPath)) || exists(h.path(privileged.MarkerPath)) || exists(h.path(helperSocketPath)) {
 		t.Error("the refused conversion changed the services")
+	}
+	if len(h.owners) != 0 || exists(h.path(privileged.MachineIDPath)) || exists(h.path("/var/lib/patchmon")) {
+		t.Errorf("a host that keeps its root service lost files to the agent's account: %v", h.owners)
 	}
 	if slices.Contains(h.cmds, "restart") || len(h.checked) != 1 {
 		t.Errorf("commands %v, checks %d", h.cmds, len(h.checked))
@@ -1067,4 +1072,75 @@ func TestHardenCutAtAnyPointLeavesAServiceThatStarts(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestSeparatePolicyCopiesOnlyRootsFile(t *testing.T) {
+	setup := func(t *testing.T, mode os.FileMode) (*fakeHost, Options, string) {
+		h := newFakeHost(t, InitSystemd)
+		h.write(t, privileged.PolicyPath, "mode: report-only\n", mode)
+		if err := os.Chmod(h.path(privileged.PolicyPath), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(h.path(privileged.PolicyPath), h.path("/etc/second")); err != nil {
+			t.Fatal(err)
+		}
+		o := h.options()
+		o.defaults()
+		return h, o, h.path(privileged.PolicyPath)
+	}
+	linked := func(t *testing.T, p string) bool {
+		info, err := os.Lstat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info.Sys().(*syscall.Stat_t).Nlink != 1
+	}
+	for name, tc := range map[string]struct {
+		owned bool
+		mode  os.FileMode
+		left  bool
+	}{"root's file": {true, 0o644, false}, "another owner": {false, 0o644, true}, "others can write": {true, 0o664, true}} {
+		t.Run(name, func(t *testing.T) {
+			_, o, p := setup(t, tc.mode)
+			o.rootOwns = func(os.FileInfo) bool { return tc.owned }
+			if err := o.separatePolicy(); err != nil {
+				t.Fatal(err)
+			}
+			if got := linked(t, p); got != tc.left {
+				t.Errorf("second link left = %v, want %v", got, tc.left)
+			}
+		})
+	}
+	t.Run("swapped after the check", func(t *testing.T) {
+		h, o, p := setup(t, 0o644)
+		o.rootOwns = func(os.FileInfo) bool {
+			h.write(t, "/etc/patchmon/planted", "allow_docker_socket: true\n", 0o644)
+			if err := os.Rename(h.path("/etc/patchmon/planted"), p); err != nil {
+				t.Error(err)
+			}
+			return true
+		}
+		if err := o.separatePolicy(); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.read(t, privileged.PolicyPath); got != "mode: report-only\n" {
+			t.Errorf("the planted file became the policy: %q", got)
+		}
+	})
+	t.Run("a link", func(t *testing.T) {
+		h, o, p := setup(t, 0o644)
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(h.path("/etc/second"), p); err != nil {
+			t.Fatal(err)
+		}
+		o.rootOwns = func(os.FileInfo) bool { return true }
+		if err := o.separatePolicy(); err != nil {
+			t.Fatal(err)
+		}
+		if info, err := os.Lstat(p); err != nil || info.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("a link was replaced: %v %v", info, err)
+		}
+	})
 }

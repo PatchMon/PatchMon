@@ -43,6 +43,8 @@ var notInCheck = []string{
 func checkUnitFor(unit string, dropIns []string) string {
 	var b strings.Builder
 	b.WriteString("[Unit]\nDescription=PatchMon agent sandbox check\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/patchmon-agent --version\nTimeoutStartSec=90\n")
+	// The agent's account may not get into its folder yet. A drop-in's own WorkingDirectory still counts.
+	unit = strings.Replace(unit, "WorkingDirectory=/etc/patchmon\n", "WorkingDirectory=/\n", 1)
 	for _, text := range append([]string{unit}, dropIns...) {
 		inService := false
 		for _, line := range unitLines(text) {

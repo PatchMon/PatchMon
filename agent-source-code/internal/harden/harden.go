@@ -66,6 +66,8 @@ type Options struct {
 	Restart      func(Init) error
 	LoadPolicy   func(path string) (privileged.Policy, []string)
 	WaitReady    func(Init) error
+
+	rootOwns func(os.FileInfo) bool
 }
 
 // Result reports what Run did.
@@ -105,6 +107,12 @@ func (o *Options) defaults() {
 	}
 	if o.LoadPolicy == nil {
 		o.LoadPolicy = privileged.LoadPolicy
+	}
+	if o.rootOwns == nil {
+		o.rootOwns = func(info os.FileInfo) bool {
+			st, ok := info.Sys().(*syscall.Stat_t)
+			return ok && st.Uid == 0
+		}
 	}
 	if o.WaitReady == nil {
 		o.WaitReady = o.waitHelper
@@ -185,6 +193,13 @@ func Run(o Options) (Result, error) {
 	if err != nil {
 		return res, fmt.Errorf("creating the patchmon user: %w", err)
 	}
+	// Before anything else changes hands: a host that keeps its root service keeps root's files too.
+	agentService := agentInitScript
+	if ini == InitSystemd {
+		if agentService, res.ReducedSandbox, err = o.startableAgentUnit(); err != nil {
+			return res, err
+		}
+	}
 	if err := o.captureMachineID(gid); err != nil {
 		return res, fmt.Errorf("recording the machine ID: %w", err)
 	}
@@ -198,12 +213,6 @@ func Run(o Options) (Result, error) {
 	log.Info("harden: applying file ownership and modes")
 	if err := o.applyLayout(uid, gid); err != nil {
 		return res, fmt.Errorf("applying file ownership: %w", err)
-	}
-	agentService := agentInitScript
-	if ini == InitSystemd {
-		if agentService, res.ReducedSandbox, err = o.startableAgentUnit(); err != nil {
-			return res, err
-		}
 	}
 	log.WithField("init", string(ini)).Info("harden: installing the privileged helper")
 	if err := o.installHelper(ini); err != nil {
@@ -242,17 +251,27 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 }
 
 // separatePolicy replaces a policy.yaml that has a second hard link with a copy. The link is harmless only until
-// applyLayout lets the agent's account add files to the folder.
+// applyLayout lets the agent's account add files to the folder. That account can already do so on a converted host,
+// so the copy is made from the open file, and only when root owns it and nobody else can write to it.
 func (o *Options) separatePolicy() error {
 	p := o.path(privileged.PolicyPath)
-	info, err := os.Lstat(p)
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) || errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
-	if st, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || ok && st.Nlink == 1 {
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || st.Nlink == 1 || !o.rootOwns(info) || info.Mode().Perm()&0o022 != 0 {
 		return nil
 	}
-	data, err := os.ReadFile(p)
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return err
 	}

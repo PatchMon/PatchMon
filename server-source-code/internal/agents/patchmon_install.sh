@@ -1085,7 +1085,7 @@ agent_service_running() {
 wait_for_agent_service() {
     info "Checking that the PatchMon Agent service keeps running..."
     _wf_ok=0
-    _wf_left=30
+    _wf_left=60
     while [ "$_wf_left" -gt 0 ]; do
         sleep 1
         _wf_left=$((_wf_left - 1))
@@ -1545,7 +1545,7 @@ revert_privsep() {
         chmod 0755 /etc/patchmon
     fi
     stop_patchmon_processes
-    reown_root /etc/patchmon 1
+    reown_root /etc/patchmon 2
     reown_root /var/lib/patchmon 2
     reown_root /var/cache/patchmon 1
     rm -f /etc/patchmon/.privsep

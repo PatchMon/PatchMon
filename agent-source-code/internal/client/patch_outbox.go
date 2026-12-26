@@ -141,7 +141,10 @@ func (c *Client) sendDurablePatchBody(ctx context.Context, runID string, data js
 	path := filepath.Join(dir, patchReceiptName(runID))
 
 	patchOutboxMu.Lock()
-	saveErr := writePatchReceipt(dir, path, raw)
+	saveErr := c.checkPatchDir()
+	if saveErr == nil {
+		saveErr = writePatchReceipt(dir, path, raw)
+	}
 	if saveErr == nil {
 		c.ForgetPatchRun(runID)
 	}
@@ -391,6 +394,10 @@ func settlePatchReplay(p pendingPatchReceipt, postErr error, now time.Time) (boo
 
 // FlushPatchResults replays due terminal patch receipts and returns how many the server acknowledged.
 func (c *Client) FlushPatchResults(ctx context.Context) (int, error) {
+	// Quiet: this runs every 30 seconds, and LeftPatchRuns and NotePatchRun report it.
+	if c.checkPatchDir() != nil {
+		return 0, nil
+	}
 	dir := c.patchOutboxDir()
 	now := patchOutboxNow()
 

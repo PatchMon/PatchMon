@@ -133,7 +133,7 @@ func TestAutoEnrolScriptConvertsWorkingPrivsepHostToRoot(t *testing.T) {
 func TestRevertPrivsepStopsHelper(t *testing.T) {
 	fn := extractShellFunc(t, PatchmonInstallScript, "revert_privsep")
 	stubs := logStubs + "chown() { :; }\nchmod() { :; }\nrm() { :; }\n"
-	after := "stop\nreown /etc/patchmon 1\nreown /var/lib/patchmon 2\nreown /var/cache/patchmon 1\n"
+	after := "stop\nreown /etc/patchmon 2\nreown /var/lib/patchmon 2\nreown /var/cache/patchmon 1\n"
 	stub := filepath.Join(t.TempDir(), "stub")
 	if err := os.WriteFile(stub, []byte("#!/bin/sh\necho \"${0##*/} $*\" >> \"${0%/*}/calls.log\"\n"), 0o755); err != nil {
 		t.Fatal(err)
