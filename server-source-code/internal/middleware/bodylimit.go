@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -24,6 +25,27 @@ func BodyLimit(limit int64) func(http.Handler) http.Handler {
 }
 
 type unlimitedBodyKey struct{}
+
+type bodyLimitKey struct{}
+
+type bodyLimit struct {
+	bytes int64
+	w     http.ResponseWriter
+}
+
+// BodyLimitOf is the limit BodyLimitFor set for the request, or 0.
+func BodyLimitOf(ctx context.Context) int64 {
+	limit, _ := ctx.Value(bodyLimitKey{}).(bodyLimit)
+	return limit.bytes
+}
+
+// CutBody ends a read of the request body that waits for more. Only a request that went through BodyLimitFor can be cut, and it cannot be
+// used after that except to answer it.
+func CutBody(ctx context.Context) {
+	if limit, ok := ctx.Value(bodyLimitKey{}).(bodyLimit); ok {
+		_ = http.NewResponseController(limit.w).SetReadDeadline(time.Now())
+	}
+}
 
 // BodyLimitFor limits the request body using the calling context's setting.
 // MaxBytesReader composes rather than replaces, so rewrapping the stashed
@@ -47,6 +69,7 @@ func BodyLimitFor(cfgResolver *hostctx.ConfigResolver, pick func(*config.Resolve
 			} else {
 				r = r.WithContext(context.WithValue(r.Context(), unlimitedBodyKey{}, body))
 			}
+			r = r.WithContext(context.WithValue(r.Context(), bodyLimitKey{}, bodyLimit{limit, w}))
 			r.Body = http.MaxBytesReader(w, body, limit)
 			next.ServeHTTP(w, r)
 		})

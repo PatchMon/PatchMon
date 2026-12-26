@@ -73,7 +73,7 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 	}
 	reportCadenceThreshold := time.Now().Add(-time.Duration(updateIntervalMin*reportCadenceStaleMultiplier) * time.Minute)
 
-	hostRows, err := d.Queries.ListHosts(ctx)
+	hostRows, err := d.Queries.ListHosts(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -452,7 +452,7 @@ func formatHostDownThreshold(seconds int) string {
 	return fmt.Sprintf("%d minutes", minutes)
 }
 
-func hostDisplayName(host db.Host) string {
+func hostDisplayName(host db.ListHostsRow) string {
 	if host.FriendlyName != "" {
 		return host.FriendlyName
 	}
@@ -463,7 +463,7 @@ func hostDisplayName(host db.Host) string {
 }
 
 func hostDisplayNameFromRow(host db.Host) string {
-	return hostDisplayName(host)
+	return hostDisplayName(db.ListHostsRow{FriendlyName: host.FriendlyName, Hostname: host.Hostname, ApiID: host.ApiID})
 }
 
 // hostDownSince is the report the outage was judged on, so a later report counts as recovery even if the delayed alert row was written after it.

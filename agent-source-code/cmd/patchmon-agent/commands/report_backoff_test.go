@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -64,6 +65,33 @@ func TestOversizedPartialIsSentOnceAndHeldNextTick(t *testing.T) {
 	}
 	if uploads.Load() != 2 {
 		t.Fatalf("uploads = %d after the hold expired, want 2", uploads.Load())
+	}
+}
+
+func TestBusyServerGetsThePartialReportOnce(t *testing.T) {
+	var uploads atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		uploads.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Retry-After", "30")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = w.Write([]byte(`{"error":"The server is busy with other large requests. Try again later."}`))
+	}))
+	defer srv.Close()
+
+	m, _ := newHostIDFixture(t, "", nil)
+	m.GetConfig().PatchmonServer = srv.URL
+	if err := m.LoadCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	withFreshReportBackoff(t, time.Now)
+	payload := &models.ReportPayload{Packages: []models.Package{{Name: "a", CurrentVersion: "1"}}}
+	for tick := int32(1); tick <= 2; tick++ {
+		fullSent, err := sendMainSections(context.Background(), client.New(m, logger), payload, []string{models.SectionPackages})
+		if !errors.Is(err, client.ErrServerBusy) || !strings.Contains(err.Error(), "The server is busy") || fullSent || uploads.Load() != tick {
+			t.Fatalf("tick %d: err = %v, fullSent = %v, %d uploads", tick, err, fullSent, uploads.Load())
+		}
 	}
 }
 

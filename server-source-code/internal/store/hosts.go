@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -44,18 +45,26 @@ func NewHostsStore(db database.DBProvider) *HostsStore {
 	return &HostsStore{db: db}
 }
 
-// List returns all hosts.
-func (s *HostsStore) List(ctx context.Context) ([]models.Host, error) {
+// List returns all hosts, or those in ids, with only the fields ListHosts reads.
+func (s *HostsStore) List(ctx context.Context, ids ...string) ([]models.Host, error) {
 	d := s.db.DB(ctx)
-	rows, err := d.Queries.ListHosts(ctx)
+	rows, err := d.Queries.ListHosts(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]models.Host, len(rows))
 	for i, h := range rows {
-		out[i] = *dbHostToModel(h)
+		out[i] = listedHost(h)
 	}
 	return out, nil
+}
+
+func listedHost(h db.ListHostsRow) models.Host {
+	return models.Host{
+		ID: h.ID, FriendlyName: h.FriendlyName, Hostname: h.Hostname, IP: h.Ip, OSType: h.OsType, OSVersion: h.OsVersion, Architecture: h.Architecture,
+		Status: h.Status, LastUpdate: pgTime(h.LastUpdate), AgentVersion: h.AgentVersion, DockerEnabled: h.DockerEnabled, NeedsReboot: h.NeedsReboot,
+		ApiID: h.ApiID, HostDownAlertsEnabled: h.HostDownAlertsEnabled, ReadOnlyAt: pgTimePtr(h.ReadOnlyAt),
+	}
 }
 
 // ListPaginated returns hosts with pagination.
@@ -675,16 +684,16 @@ func (s *HostsStore) UpdateMetrics(ctx context.Context, id string, m HostMetrics
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateHostMetrics(ctx, db.UpdateHostMetricsParams{
 		CpuCores:         m.CPUCores,
-		CpuModel:         m.CPUModel,
+		CpuModel:         cutCopy(m.CPUModel, maxShortText),
 		RamInstalled:     m.RAMInstalled,
 		SwapSize:         m.SwapSize,
 		DiskDetails:      m.DiskDetails,
-		SystemUptime:     m.SystemUptime,
+		SystemUptime:     cutCopy(m.SystemUptime, maxShortText),
 		BootTime:         pgtime.FromPtrTz(m.BootTime),
 		LoadAverage:      m.LoadAverage,
 		NeedsReboot:      m.NeedsReboot,
-		RebootReason:     m.RebootReason,
-		AgentVersion:     m.AgentVersion,
+		RebootReason:     cutCopy(m.RebootReason, maxLineText),
+		AgentVersion:     cutCopy(m.AgentVersion, maxShortText),
 		ConfigVersion:    m.ConfigVersion,
 		ReportedHostID:   m.ReportedHostID,
 		AgentPermissions: m.AgentPermissions,
@@ -854,10 +863,15 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 		if len(hostIDs) == 0 {
 			return []models.Host{}, make(map[string][]models.HostGroup), nil, nil
 		}
-		hosts, err = s.GetByIDs(ctx, hostIDs)
+		hosts, err = s.List(ctx, hostIDs...)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		place := make(map[string]int, len(hostIDs))
+		for i, id := range hostIDs {
+			place[id] = i
+		}
+		slices.SortFunc(hosts, func(a, b models.Host) int { return place[a.ID] - place[b.ID] })
 	}
 
 	groupsMap, err = s.GetHostGroupsForHosts(ctx, hostIDs)
@@ -896,6 +910,8 @@ func (s *HostsStore) SetLicenseRefused(ctx context.Context, id, platform string)
 const (
 	ReportRejectedBodyTooLarge    = "report_body_too_large"
 	ReportRejectedTooManyPackages = "report_too_many_packages"
+	ReportRejectedTooManyEntries  = "report_too_many_entries"
+	ReportRejectedTextTooLong     = "report_text_too_long"
 )
 
 // MarkReportRejected flags a refused report, keeping the first refusal time; true means newly flagged.

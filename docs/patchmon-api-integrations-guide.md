@@ -3531,6 +3531,11 @@ Content-Type: application/json
 
 `hostId` (2.1.4+) is the ID of the host the credentials belong to. Agents record it in `config.yml` as `host_id` when they have none.
 
+**Errors:**
+- `400 Bad Request`: the body is not valid JSON, or its sections and contents do not match
+- `413 Request Entity Too Large`: the report is refused and the host is marked. `code` is `report_body_too_large` (over `AGENT_UPDATE_BODY_LIMIT`), `report_too_many_packages` (more than 10,000 packages), `report_too_many_entries` (another list is too long; `list` and `max_entries` say which) or `report_text_too_long` (a text has more than 1 MB; `text` names the field)
+- `503 Service Unavailable`: the server is busy with other large requests, or the licence check failed. Send the report again after the number of seconds in `Retry-After`, if there is one
+
 ### Ansible Integration Examples
 
 #### Basic Playbook for Proxmox Enrollment

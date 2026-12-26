@@ -747,7 +747,9 @@ SELECT id, username, email, first_name, last_name, role, last_login, created_at,
 FROM users WHERE last_login IS NOT NULL ORDER BY last_login DESC LIMIT $1;
 
 -- name: GetRecentHosts :many
-SELECT * FROM hosts ORDER BY last_update DESC LIMIT $1;
+SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, status, last_update, agent_version, docker_enabled, needs_reboot,
+    api_id, host_down_alerts_enabled, read_only_at
+FROM hosts ORDER BY last_update DESC LIMIT $1;
 
 -- name: GetUpdateTrends :many
 SELECT DATE(timestamp) as ts, COUNT(*)::int as cnt,

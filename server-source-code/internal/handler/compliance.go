@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -131,10 +131,6 @@ func (rl *scanRateLimiter) allow(key string) bool {
 
 var scanSubmitLimiter = newScanRateLimiter(10, time.Minute)
 
-// A body limit cannot bound this: complianceResultItem is 192 bytes of struct
-// per 3 bytes of "{}," on the wire, so 20 MB decodes to over 1 GB.
-const maxComplianceObjects = 50000
-
 const noRulesAvailableMessage = "No rules available for this OS. The scan evaluated no rules: the benchmark content for this release may not include the selected profile yet."
 
 func scanOutcome(s complianceScanItem, resultCount int) (status, errMsg string) {
@@ -151,23 +147,6 @@ func allScansFailed(scans []store.SubmittedScan) bool {
 		}
 	}
 	return len(scans) > 0
-}
-
-func countJSONObjects(b []byte) int {
-	n, inString, escaped := 0, false, false
-	for _, c := range b {
-		switch {
-		case escaped:
-			escaped = false
-		case inString && c == '\\':
-			escaped = true
-		case c == '"':
-			inString = !inString
-		case !inString && c == '{':
-			n++
-		}
-	}
-	return n
 }
 
 // Agent scan payload (matches agent CompliancePayload / nested scans)
@@ -331,30 +310,24 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			slog.Warn("compliance: body exceeded COMPLIANCE_BODY_LIMIT", "host_id", host.ID, "limit_bytes", tooLarge.Limit)
-			JSON(w, http.StatusRequestEntityTooLarge, map[string]string{
-				"error": fmt.Sprintf("Scan results exceed the %s COMPLIANCE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit)),
-			})
-			return
-		}
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Could not read request body"})
-		return
-	}
-
-	if n := countJSONObjects(raw); n > maxComplianceObjects {
-		JSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("Scan payload contains %d JSON objects, above the %d limit. A single scan should carry one result per rule.", n, maxComplianceObjects),
-		})
-		return
-	}
-
 	var payload complianceScanPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	done, err := decodeInLane(r, scanLane, complianceShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		var tooLarge *http.MaxBytesError
+		var tooMany *jsonlimit.LimitError
+		switch {
+		case errors.As(err, &tooLarge):
+			message = fmt.Sprintf("Scan results exceed the %s COMPLIANCE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit))
+		case errors.As(err, &tooMany):
+			message = fmt.Sprintf("Scan results hold more than %d entries in %s, the most one upload can hold. A scan carries one result per rule.", tooMany.Max, tooMany.List)
+		}
+		if status != http.StatusBadRequest {
+			slog.Warn("compliance: scan results refused", "host_id", host.ID, "error", err)
+			recordRejectedActivity(h.reports, r, host.ID, "compliance", nil, message, scanStart)
+		}
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 

@@ -8,6 +8,8 @@ import (
 	"regexp"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 )
 
 // Inventory is the agent payload posted to /api/v1/hosts/vuln-inventory (schema 1).
@@ -145,10 +147,9 @@ const (
 	maxCVEsPerUpdate = 5000
 	maxCVEsTotal     = 40000
 	maxPURLsTotal    = 20000
-	maxShapeDepth    = 16
 )
 
-// inventoryArrays caps the total elements of each array path across the payload; checkShape enforces it before decoding.
+// inventoryArrays caps the total elements of each array path across the payload, counted before decoding.
 var inventoryArrays = map[string]int{
 	"packages": 50000, "pending_fix_cves": 20000, "pending_fix_cves.cves": 2 * maxCVEsTotal,
 	"unmanaged": 2000, "unmanaged.purls": 2 * maxPURLsTotal, "listening": 20000, "users": 20000,
@@ -156,38 +157,18 @@ var inventoryArrays = map[string]int{
 	"firewall.rules": 20000, "collector_errors": 200, "kernel.installed": 100,
 }
 
-var inventoryChildren = map[string]map[string]string{
-	"": {
-		"packages": "packages", "pending_fix_cves": "pending_fix_cves", "unmanaged": "unmanaged", "listening": "listening",
-		"users": "users", "websites": "websites", "firewall": "firewall", "collector_errors": "collector_errors", "kernel": "kernel",
-	},
-	"pending_fix_cves": {"cves": "pending_fix_cves.cves"},
-	"unmanaged":        {"purls": "unmanaged.purls"},
-	"websites":         {"server_names": "websites.server_names", "listen": "websites.listen"},
-	"firewall":         {"rules": "firewall.rules"},
-	"kernel":           {"installed": "kernel.installed"},
-}
+var inventoryShape = jsonlimit.For[Inventory](inventoryArrays)
 
-// unmarshalInventory bounds the payload's arrays before decoding and sizes each slice once from the counts.
 func unmarshalInventory(raw []byte) (*Inventory, error) {
-	if !json.Valid(raw) {
-		return nil, errors.New("not valid JSON")
-	}
-	counts, err := checkShape(raw)
-	if err != nil {
-		return nil, err
-	}
 	inv := &Inventory{
-		Packages:        make([]Package, 0, counts["packages"]),
-		PendingFixCVEs:  make([]PendingFix, 0, counts["pending_fix_cves"]),
-		Unmanaged:       make([]Unmanaged, 0, counts["unmanaged"]),
-		Listening:       make([]Listener, 0, counts["listening"]),
-		Users:           make([]User, 0, counts["users"]),
-		Websites:        make([]Website, 0, counts["websites"]),
-		CollectorErrors: make([]CollectorError, 0, counts["collector_errors"]+1),
-		Firewall:        Firewall{Rules: make([]FirewallRule, 0, counts["firewall.rules"])},
+		Packages: []Package{}, PendingFixCVEs: []PendingFix{}, Unmanaged: []Unmanaged{}, Listening: []Listener{}, Users: []User{},
+		Websites: []Website{}, CollectorErrors: []CollectorError{}, Firewall: Firewall{Rules: []FirewallRule{}},
 	}
-	if err := json.Unmarshal(raw, inv); err != nil {
+	if err := inventoryShape.Decode(raw, inv); err != nil {
+		var limit *jsonlimit.LimitError
+		if errors.Is(err, jsonlimit.ErrInvalid) || errors.Is(err, jsonlimit.ErrDepth) || errors.As(err, &limit) {
+			return nil, err
+		}
 		return nil, errors.New("not an inventory")
 	}
 	return inv, nil
@@ -222,118 +203,6 @@ func decodeInventory(raw []byte) (*Inventory, []byte, error) {
 		return nil, nil, err
 	}
 	return inv, bytes.TrimSpace(buf.Bytes()), nil
-}
-
-// checkShape walks valid JSON without decoding it, rejects any capped array path whose total element count passes its limit,
-// and returns the counts so the decoder can size its slices once.
-func checkShape(raw []byte) (map[string]int, error) {
-	type frame struct {
-		arr     bool
-		path    string
-		key     []byte
-		wantKey bool
-	}
-	stack := make([]frame, 0, maxShapeDepth)
-	counts := map[string]int{}
-	childPath := func() (string, error) {
-		if len(stack) == 0 {
-			return "", nil
-		}
-		top := &stack[len(stack)-1]
-		if top.arr {
-			if lim, ok := inventoryArrays[top.path]; ok {
-				counts[top.path]++
-				if counts[top.path] > lim {
-					return "", fmt.Errorf("too many entries in %s", top.path)
-				}
-			}
-			return top.path, nil
-		}
-		return foldChild(top.path, top.key), nil
-	}
-	for i := 0; i < len(raw); {
-		c := raw[i]
-		switch c {
-		case ' ', '\t', '\n', '\r', ':':
-			i++
-		case ',':
-			if n := len(stack); n > 0 && !stack[n-1].arr {
-				stack[n-1].wantKey = true
-			}
-			i++
-		case '}', ']':
-			stack = stack[:len(stack)-1]
-			i++
-		case '"':
-			end := skipString(raw, i)
-			if n := len(stack); n > 0 && !stack[n-1].arr && stack[n-1].wantKey {
-				stack[n-1].key, stack[n-1].wantKey = raw[i:end], false
-			} else if _, err := childPath(); err != nil {
-				return nil, err
-			}
-			i = end
-		case '{', '[':
-			p, err := childPath()
-			if err != nil {
-				return nil, err
-			}
-			if len(stack) >= maxShapeDepth {
-				return nil, errors.New("inventory is nested too deeply")
-			}
-			stack = append(stack, frame{arr: c == '[', path: p, wantKey: c == '{'})
-			i++
-		default:
-			if _, err := childPath(); err != nil {
-				return nil, err
-			}
-			for i < len(raw) && !literalEnd(raw[i]) {
-				i++
-			}
-		}
-	}
-	return counts, nil
-}
-
-func literalEnd(c byte) bool {
-	switch c {
-	case ' ', '\t', '\n', '\r', ',', ']', '}':
-		return true
-	}
-	return false
-}
-
-func skipString(raw []byte, i int) int {
-	for j := i + 1; j < len(raw); j++ {
-		switch raw[j] {
-		case '\\':
-			j++
-		case '"':
-			return j + 1
-		}
-	}
-	return len(raw)
-}
-
-// foldChild matches a quoted key the way encoding/json does (unescaped, case-insensitive); "?" marks an uncapped subtree.
-func foldChild(parent string, quoted []byte) string {
-	kids, ok := inventoryChildren[parent]
-	if !ok {
-		return "?"
-	}
-	key := quoted[1 : len(quoted)-1]
-	if bytes.IndexByte(key, '\\') >= 0 {
-		var s string
-		if json.Unmarshal(quoted, &s) != nil {
-			return "?"
-		}
-		key = []byte(s)
-	}
-	for name, path := range kids {
-		if strings.EqualFold(string(key), name) {
-			return path
-		}
-	}
-	return "?"
 }
 
 func cut(s *string, limit int) bool {

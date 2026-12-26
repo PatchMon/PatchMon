@@ -7881,6 +7881,7 @@ docker compose exec server env | grep REDIS_
 - Agent reports fail with HTTP 413 `Request Entity Too Large`.
 - A host shows a red **Report rejected** badge in the Hosts list and a **Package data is out of date** warning on its page, while its Reporting status stays green.
 - Web UI pages showing very large tables (huge Docker inventory, thousands of packages) return 413 on save.
+- Agent uploads fail with HTTP 503 and `The server is busy with other large requests`.
 
 #### Cause
 
@@ -7888,7 +7889,7 @@ PatchMon caps JSON request bodies to protect against memory exhaustion. Four sep
 
 | Env var | Default | What it caps |
 |---------|---------|---------------|
-| `JSON_BODY_LIMIT` | `5` (MB) | Every non-agent JSON endpoint (UI API, settings, etc.). |
+| `JSON_BODY_LIMIT` | `5` (MB) | Every endpoint without a limit of its own: UI API and settings, and also Docker data and patch results from agents. Above 8 MB it changes nothing for the output of a patch run, which has a fixed limit of 8 MB. |
 | `AGENT_UPDATE_BODY_LIMIT` | `5` (MB) | `POST /api/v1/hosts/update` only: the agent report payload. |
 | `COMPLIANCE_BODY_LIMIT` | `20` (MB) | `POST /api/v1/compliance/scans` only: OpenSCAP and Docker Bench results. |
 | `AGENT_PING_BODY_LIMIT` | `64` (KB) | `POST /api/v1/hosts/ping` only. |
@@ -7917,7 +7918,7 @@ COMPLIANCE_BODY_LIMIT=32
 
 `32` is the highest value accepted. All four are also editable from **Settings > Environment** in the web UI, which takes effect without a restart.
 
-After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages; no limit change fixes that one.
+After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists or texts is too long; no limit change fixes those.
 
 Restart:
 
@@ -7930,6 +7931,55 @@ If you are fronting PatchMon with Nginx, also raise its limit, otherwise Nginx 4
 ```nginx
 client_max_body_size 40m;
 ```
+
+#### Limits on List Entries and Texts
+
+The server counts the entries of every list in an agent's upload before it reads the upload. Above a limit it answers 413 with the name of the list. The limits are fixed, and well above what large hosts send:
+
+| Upload | Most entries |
+|--------|--------------|
+| Host report | 10,000 packages, 10,000 repositories, 1,000 DNS servers. Network interfaces: 300,000 values, which is about 15,000 interfaces with one address each. Disks: 100,000 values |
+| Check-in | 20,000 disks |
+| Compliance scan | 5,000 scans and 50,000 rule results in one upload |
+| Docker | 10,000 containers, 20,000 images, 20,000 volumes, 10,000 networks, 200,000 container labels |
+| Patch results | 200 updates. The server leaves the updates out of a longer final result and keeps the rest of it. Above 5,000 it refuses the upload |
+
+One text in an upload can have 1 MB, and the output of a patch run 8 MB. The longest rule text in the OpenSCAP content that ships with PatchMon has about 55 KB.
+
+What the server stores is shorter still. It cuts a longer text and does not refuse the upload:
+
+| Text | Most it keeps |
+|------|---------------|
+| Host details such as CPU model, kernel and uptime, package and repository names, versions, image names | 512 bytes |
+| Host name | 255 bytes |
+| Web addresses, reboot reason | 1 KB |
+| Package description | 128 KB |
+| Rule description, finding, expected and actual value | 64 KB |
+| Rule remediation | 256 KB |
+| Labels of one container, volume or network | 64 KB together, 8 KB for one value |
+| Output of a patch run | 2 MB: the start and the end, with a line where the middle was left out |
+
+A refused host report shows on the host page (see [Package report refused as too large](patchmon-admin-guide.md#package-report-refused-as-too-large) in the Admin Guide). Refused check-ins, Docker data and compliance scans appear as an error in the host's Agent Activity. Refused patch results are only in the agent's log. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
+
+#### Large Uploads at the Same Time
+
+The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after about 20 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 once another one has waited 5 seconds for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
+
+Host reports, compliance scans with Docker data, and patch results each have their own share of this memory, so that they do not hold up each other. Check-ins of up to 64 KB do not need any of it.
+
+If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
+
+#### Limiting the Memory of the Server Container
+
+`GOMEMLIMIT` (`256MiB` in the image) is the size the server tries to stay under. It is not a hard limit. To make sure that the server cannot take memory from the database on the same machine, set a limit on the container in a `docker-compose.override.yml` next to your `docker-compose.yml`:
+
+```yaml
+services:
+  server:
+    mem_limit: 1g
+```
+
+Use at least 1 GB, and at least three times `GOMEMLIMIT` if you raised it. Docker stops a container that goes over its limit and the restart policy starts it again, so a limit that is too low causes restarts. Watch `docker stats` for a few days before you lower it.
 
 ### 8. Slow Queries / Database Pressure
 
