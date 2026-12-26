@@ -166,18 +166,63 @@ describe("Linking Discord asks for what the account has", () => {
 		await send("Current Password", SECRET);
 		await waitFor(() => expect(location.href).toBe(DISCORD_URL));
 		expect(mocks.link.mock.calls).toEqual([[{ currentPassword: SECRET }]]);
-		expect(field).toHaveValue("");
+		await waitFor(() => expect(field).toHaveValue(""));
 		expect(sessionStorage.getItem(STARTED)).not.toBeNull();
 		expect(
 			JSON.stringify({ ...sessionStorage, ...localStorage }),
 		).not.toContain(SECRET);
 	});
 
+	it("asks for the password and the 2FA code when the account has both", async () => {
+		signedInAs({ password: true, twoFactor: true });
+		renderAt();
+		await clickLink();
+		const password = await screen.findByLabelText("Current Password");
+		const code = screen.getByLabelText("Authenticator code");
+		expect(password).toHaveFocus();
+		expect(
+			screen.getByText(
+				/^Enter your PatchMon password and your two-factor authentication code to link Discord\./,
+			),
+		).toBeVisible();
+		const go = screen.getByRole("button", { name: "Continue to Discord" });
+		fireEvent.change(password, { target: { value: SECRET } });
+		expect(go).toBeDisabled();
+		fireEvent.change(code, { target: { value: CODE } });
+		fireEvent.click(go);
+		await waitFor(() => expect(location.href).toBe(DISCORD_URL));
+		expect(mocks.link.mock.calls).toEqual([
+			[{ currentPassword: SECRET, token: CODE }],
+		]);
+		await waitFor(() => expect(password).toHaveValue(""));
+		expect(code).toHaveValue("");
+	});
+
 	it.each([
-		["with a password", { password: true, twoFactor: true }],
-		["with SSO only", { oidc_sub: "s1", twoFactor: true }],
-	])("asks only for the 2FA code when 2FA is on, %s", async (_name, user) => {
-		signedInAs(user);
+		["invalid_password", "Current Password", "Authenticator code", CODE],
+		["invalid_tfa_code", "Authenticator code", "Current Password", SECRET],
+	])(
+		"after %s only the wrong one has to be typed again",
+		async (code, wrong, right, kept) => {
+			signedInAs({ password: true, twoFactor: true });
+			mocks.link.mockRejectedValueOnce(refusal(400, { code }));
+			renderAt();
+			await clickLink();
+			fireEvent.change(await screen.findByLabelText("Current Password"), {
+				target: { value: SECRET },
+			});
+			await send("Authenticator code", CODE);
+			await screen.findByRole("alert");
+			await waitFor(() => expect(screen.getByLabelText(wrong)).toHaveValue(""));
+			expect(screen.getByLabelText(wrong)).toBeInvalid();
+			expect(screen.getByLabelText(wrong)).toHaveFocus();
+			expect(screen.getByLabelText(right)).toHaveValue(kept);
+			expect(screen.getByLabelText(right)).toBeValid();
+		},
+	);
+
+	it("asks only for the 2FA code when the account has no password", async () => {
+		signedInAs({ oidc_sub: "s1", twoFactor: true });
 		renderAt();
 		await clickLink();
 		const field = await screen.findByLabelText("Authenticator code");
@@ -187,7 +232,7 @@ describe("Linking Discord asks for what the account has", () => {
 		await send("Authenticator code", ` ${CODE} `);
 		await waitFor(() => expect(location.href).toBe(DISCORD_URL));
 		expect(mocks.link.mock.calls).toEqual([[{ token: CODE }]]);
-		expect(field).toHaveValue("");
+		await waitFor(() => expect(field).toHaveValue(""));
 	});
 
 	it("goes straight to Discord when the account has neither", async () => {
@@ -212,6 +257,9 @@ describe("Linking Discord asks for what the account has", () => {
 		const field = await screen.findByLabelText(label);
 		await waitFor(() => expect(field).toHaveFocus());
 		expect(field).toHaveValue("");
+		if (user.password) {
+			expect(screen.getByLabelText("Current Password")).toHaveValue(SECRET);
+		}
 	});
 
 	it("gives focus back to Link on Escape, and forgets what was typed", async () => {
@@ -274,7 +322,7 @@ describe("Linking Discord refused before Discord", () => {
 			await send(label, CODE);
 			expect(await screen.findByRole("alert")).toHaveTextContent(text);
 			const field = screen.getByLabelText(label);
-			expect(field).toHaveValue("");
+			await waitFor(() => expect(field).toHaveValue(""));
 			expect(field).toBeInvalid();
 			expect(field).toHaveAccessibleDescription(expect.stringContaining(text));
 			await waitFor(() => expect(field).toHaveFocus());
@@ -347,7 +395,9 @@ describe("Linking Discord refused before Discord", () => {
 		await clickLink();
 		await send("Current Password", SECRET);
 		expect(await screen.findByRole("alert")).toHaveTextContent(text);
-		expect(screen.getByLabelText("Current Password")).toHaveValue("");
+		await waitFor(() =>
+			expect(screen.getByLabelText("Current Password")).toHaveValue(""),
+		);
 		expect(sessionStorage.getItem(STARTED) !== null).toBe(
 			error.response?.status === 401,
 		);

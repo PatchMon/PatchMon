@@ -352,10 +352,15 @@ func (b *browser) discord(id, mail string) *httptest.ResponseRecorder {
 
 func (b *browser) portal(sub, mail string, owner bool) *httptest.ResponseRecorder {
 	b.r.t.Helper()
+	return b.backFromPortal(b.provider("/api/v1/auth/portal/login"), sub, mail, owner)
+}
+
+func (b *browser) backFromPortal(nonce, sub, mail string, owner bool) *httptest.ResponseRecorder {
+	b.r.t.Helper()
 	now := time.Now().Unix()
 	head, _ := json.Marshal(map[string]string{"alg": portalhandoff.Algorithm, "kid": "k1", "typ": portalhandoff.TokenType})
 	claims, _ := json.Marshal(portalhandoff.Claims{Issuer: pathsIssuer, Audience: "acme", Subject: sub, Email: mail, GivenName: "Ada", FamilyName: "Lovelace",
-		Nonce: b.provider("/api/v1/auth/portal/login"), ID: "jti-" + uuid.NewString(), IssuedAt: now, Expiry: now + 60, Owner: owner})
+		Nonce: nonce, ID: "jti-" + uuid.NewString(), IssuedAt: now, Expiry: now + 60, Owner: owner})
 	input := base64.RawURLEncoding.EncodeToString(head) + "." + base64.RawURLEncoding.EncodeToString(claims)
 	return b.do(http.MethodPost, "/api/v1/auth/portal/callback", map[string]any{"assertion": input + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(b.r.portal, []byte(input)))})
 }

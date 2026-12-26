@@ -1,10 +1,10 @@
 export const gethomepageConfig = (server_url, credentials) => `- PatchMon:
-    href: ${server_url}
+    href: "${server_url}"
     description: PatchMon Statistics
-    icon: ${server_url}/assets/logo_square_default.svg
+    icon: "${server_url}/assets/logo_square_default.svg"
     widget:
       type: customapi
-      url: ${server_url}/api/v1/gethomepage/stats
+      url: "${server_url}/api/v1/gethomepage/stats"
       headers:
         Authorization: Basic ${credentials}
       mappings:
