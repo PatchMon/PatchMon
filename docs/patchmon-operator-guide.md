@@ -7904,6 +7904,8 @@ No limit can be set above **32 MB**. A larger value is reduced to 32 MB rather t
 
 A request from a signed-in user can also hold at most 100,000 values (entries of lists and objects) and 100 levels of nesting. The 413 then says `it holds more than 100,000 values` or `it is nested more than 100 levels deep`. Raising a limit does not change that; send the request in smaller parts.
 
+Some endpoints accept less, and raising `JSON_BODY_LIMIT` does not change that: 64 KB for signing in, the first set-up, enrolment and calls from AI assistants (`/mcp`, which also takes at most 1,000 values per call), and 256 KB for PatchMon's own AI features.
+
 A host with thousands of packages + Docker can breach the 5 MB agent report default. Compliance is the more common cause of a breach: a 900-rule OpenSCAP profile carries roughly 14 KB of description and remediation text per rule, so results comfortably exceed 10 MB, and one submission can carry an OpenSCAP scan and a Docker Bench scan together. When the compliance limit is the one being hit, the agent log names it:
 
 ```

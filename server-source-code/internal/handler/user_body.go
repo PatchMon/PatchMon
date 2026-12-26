@@ -31,7 +31,8 @@ func userBudget(limit int64) *bodyBudget {
 // DecodeJSON reads the body of a request that is not from an agent into v, within the limits for JSON. A body over 64 KB needs a place in
 // userLane, which the request keeps until its handler has returned.
 func DecodeJSON(r *http.Request, v any) error {
-	if r.ContentLength >= 0 && r.ContentLength <= freeBody {
+	limit := middleware.BodyLimitOf(r.Context())
+	if (r.ContentLength >= 0 && r.ContentLength <= freeBody) || (limit > 0 && limit <= freeBody) {
 		return jsonlimit.Decode(r, v)
 	}
 	raw, release, err := readAgentBody(r, userLane.bodies)

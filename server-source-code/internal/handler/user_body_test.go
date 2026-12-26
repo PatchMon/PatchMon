@@ -309,3 +309,25 @@ func TestUserRequestsHoldALimitedAmountOfMemory(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestASmallLimitNeedsNoPlace(t *testing.T) {
+	shrinkUserLane(t, 8*mib, 8*mib, 5*time.Second, time.Minute)
+	release, err := userLane.bodies.acquire(context.Background(), "", 8*mib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	res := hostctx.NewConfigResolver(&config.Config{}, &config.ResolvedConfig{}, nil)
+	h := middleware.BodyLimitFor(res, func(*config.ResolvedConfig) int64 { return freeBody })(decodeAny(func() {}))
+	for size, want := range map[int]int{freeBody: http.StatusOK, freeBody + 1: http.StatusBadRequest, 2 * mib: http.StatusBadRequest} {
+		for _, length := range []int64{int64(size), -1} {
+			r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(text(size)))
+			r.ContentLength = length
+			rec, began := httptest.NewRecorder(), time.Now()
+			h.ServeHTTP(rec, r)
+			if took := time.Since(began); rec.Code != want || took > time.Second {
+				t.Errorf("%d bytes, length %d: %d after %s, want %d", size, length, rec.Code, took, want)
+			}
+		}
+	}
+}
