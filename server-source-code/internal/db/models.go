@@ -961,6 +961,11 @@ type MspFleetMember struct {
 	LicenceSecretHash *string          `json:"licence_secret_hash"`
 }
 
+type MspHadClient struct {
+	Singleton bool               `json:"singleton"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
 type MvPackageStat struct {
 	PackageID       string `json:"package_id"`
 	TotalInstalls   int32  `json:"total_installs"`

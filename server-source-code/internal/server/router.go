@@ -205,7 +205,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 
 	permissionsHandler := handler.NewPermissionsHandler(permissionsStore).WithAudit(auditLogsStore)
-	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
+	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log).WithUsers(usersStore)
 	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay).WithPasswordChecks(authHandler)
 	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
 	agentRefusals := store.NewAgentRefusalStore(redisResolver)

@@ -110,7 +110,7 @@ func (f roleFacts) needsAdmin() LoginState {
 // loginState changes nothing.
 func loginState(ctx context.Context, d *database.DB) (LoginState, error) {
 	if !clientLoginsAllowed(ctx) {
-		return LoginState{State: stateUnsupported, Message: "Client logins are not available on this server."}, nil
+		return LoginState{State: stateUnsupported, Message: notAvailableHere}, nil
 	}
 	tx, err := d.Begin(ctx)
 	if err != nil {

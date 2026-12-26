@@ -193,6 +193,10 @@ func mayEditClients(c store.RoleCheck) bool {
 }
 
 func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
+	if !clientLoginsAllowed(r.Context()) {
+		refuse(w, http.StatusConflict, "logins_not_available", notAvailableHere)
+		return
+	}
 	name, groups, ok := readClient(w, r, false)
 	if !ok {
 		return

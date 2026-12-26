@@ -159,23 +159,28 @@ func (s *UsersStore) CreateSelfMadeOidcUser(ctx context.Context, u *models.User,
 	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
 }
 
-// selfMadeRole takes the default role from an account nobody assigned once the database has clients, so that it is never staff.
+// selfMadeRole takes the default role from an account nobody assigned once the database has had a client, so that it is never staff.
 func (s *UsersStore) selfMadeRole(ctx context.Context, role *string) error {
 	if *role == models.RoleMSPClient {
 		return ErrReservedRole
 	}
-	hook := clientscope.Installed()
-	if hook == nil {
-		return nil
-	}
-	has, err := hook.HasClients(ctx, s.db.DB(ctx).RawQueryRow)
+	had, err := s.HadClients(ctx)
 	if err != nil {
 		return err
 	}
-	if has {
+	if had {
 		*role = models.RoleMSPClient
 	}
 	return nil
+}
+
+// HadClients reports whether the database has or ever had a client of client logins.
+func (s *UsersStore) HadClients(ctx context.Context) (bool, error) {
+	hook := clientscope.Installed()
+	if hook == nil {
+		return false, nil
+	}
+	return hook.HasClients(ctx, s.db.DB(ctx).RawQueryRow)
 }
 
 func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *string) db.CreateOidcUserParams {

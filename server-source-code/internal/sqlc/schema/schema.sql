@@ -1871,6 +1871,21 @@ CREATE TABLE IF NOT EXISTS msp_clients (
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_clients_name_key ON msp_clients (lower(btrim(name)));
 
+-- Its row stays when the last client goes: from then on nobody who makes their own account is staff.
+CREATE TABLE IF NOT EXISTS msp_had_clients (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CONSTRAINT msp_had_clients_one_row CHECK (singleton),
+    since TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE OR REPLACE FUNCTION public.msp_clients_remember() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO public.msp_had_clients DEFAULT VALUES ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER msp_clients_remember AFTER INSERT ON msp_clients
+    FOR EACH ROW EXECUTE FUNCTION public.msp_clients_remember();
+
 CREATE TABLE IF NOT EXISTS msp_client_groups (
     host_group_id TEXT PRIMARY KEY REFERENCES host_groups(id) ON DELETE CASCADE,
     client_id TEXT NOT NULL REFERENCES msp_clients(id) ON DELETE CASCADE,
@@ -2151,3 +2166,13 @@ END $$;
 
 CREATE TRIGGER host_group_memberships_audit_client AFTER INSERT OR DELETE ON host_group_memberships
     FOR EACH ROW EXECUTE FUNCTION public.host_group_memberships_audit_client();
+
+-- The hosts leave before the group goes: once the delete has cascaded, the entry finds neither the group nor its client.
+CREATE OR REPLACE FUNCTION public.host_groups_empty_client_group() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM public.host_group_memberships m USING public.msp_client_groups g WHERE g.host_group_id = OLD.id AND m.host_group_id = OLD.id;
+    RETURN OLD;
+END $$;
+
+CREATE TRIGGER host_groups_empty_client_group BEFORE DELETE ON host_groups
+    FOR EACH ROW EXECUTE FUNCTION public.host_groups_empty_client_group();

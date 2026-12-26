@@ -31,6 +31,7 @@ export const connectServer = (server) => {
 			config.method,
 			`/api/v1${config.url}`,
 			config.data && JSON.parse(config.data),
+			config.params,
 		);
 		const response = { status, data, headers: {}, config, statusText: "" };
 		if (status < 400) return response;
