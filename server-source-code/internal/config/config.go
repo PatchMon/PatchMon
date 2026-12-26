@@ -28,6 +28,8 @@ var DefaultVersion = "0.0.0"
 // Config holds application configuration loaded from environment.
 // Uses same variable names as PatchMon/server for compatibility.
 type Config struct {
+	workspace bool
+
 	MCPEnabled             bool
 	MCPIssuerURL           string
 	MCPSecret              string

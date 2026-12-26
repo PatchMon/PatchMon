@@ -7,14 +7,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -109,4 +113,73 @@ func TestOnlyWhoRunsTheServerSeesANewerAgent(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPrivateDestinationsInEachContext(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	t.Setenv("PATCHMON_SSH_KNOWN_HOSTS", filepath.Join(t.TempDir(), "known_hosts"))
+	sshPort := startTestSSHServer(t, make(chan ptySize, 8))
+	netguard.Configure(false, false)
+	defer netguard.Configure(false, true)
+	inEveryKind(t, func(t *testing.T, kind hostctx.Kind, ctx context.Context) {
+		allowed := kind != hostctx.KindWorkspace
+		h := NewNotificationsHandler(d, testEncryption(t), nil, nil, nil, nil, nil)
+		call := func(fn http.HandlerFunc, id, body string) (int, string) {
+			rctx := chi.NewRouteContext()
+			rctx.URLParams.Add("id", id)
+			rec := httptest.NewRecorder()
+			fn(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body)).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx)))
+			return rec.Code, rec.Body.String()
+		}
+		destination := func(channel, config string) string {
+			return `{"channel_type":"` + channel + `","display_name":"d","config":` + config + `}`
+		}
+		saved := map[string]string{}
+		for channel, config := range map[string]string{
+			"webhook": `{"url":"https://93.184.216.34/x"}`, "ntfy": `{"server_url":"https://93.184.216.34","topic":"t"}`, "email": `{"smtp_host":"93.184.216.34","from":"a@example.test","to":"b@example.test"}`,
+		} {
+			code, body := call(h.CreateDestination, "", destination(channel, config))
+			var out struct{ ID string }
+			if err := json.Unmarshal([]byte(body), &out); code != http.StatusCreated || err != nil {
+				t.Fatalf("public %s: %d %s", channel, code, body)
+			}
+			saved[channel] = out.ID
+			private := destination(channel, strings.Replace(config, "93.184.216.34", "10.0.0.5", 1))
+			if code, body := call(h.CreateDestination, "", private); (code == http.StatusCreated) != allowed || !allowed && code != http.StatusBadRequest {
+				t.Errorf("new private %s: %d %s", channel, code, body)
+			}
+			if code, body := call(h.UpdateDestination, out.ID, private); (code == http.StatusOK) != allowed || !allowed && code != http.StatusBadRequest {
+				t.Errorf("changed to a private %s: %d %s", channel, code, body)
+			}
+		}
+		const relay = `{"smtp_host":"127.0.0.1","smtp_port":2525,"from":"a@example.test","to":"b@example.test","tls_mode":"none"}`
+		if code, body := call(h.TestSMTP, saved["email"], relay); code != http.StatusOK || strings.Contains(body, "does not connect to this address") == allowed {
+			t.Errorf("mail test to the server itself: %d %s", code, body)
+		}
+		ip := "127.0.0.1"
+		if typ, msg := directConnectIn(ctx, t, &models.Host{ID: "host-1", IP: &ip}, sshPort); (typ == "connected") != allowed || !allowed && msg != sshBlockedMessage {
+			t.Errorf("SSH to the server itself: %s %s", typ, msg)
+		}
+	})
+}
+
+func TestSettingsThatEndPasswordSignIn(t *testing.T) {
+	inEveryKind(t, func(t *testing.T, kind hostctx.Kind, ctx context.Context) {
+		h := &AuthHandler{cfg: &config.Config{OidcEnabled: true, OidcDisableLocalAuth: true}}
+		off, _ := h.localAuthDecision(ctx)
+		if want := kind != hostctx.KindWorkspace; off != want || h.localAuthConfiguredOff(ctx) != want {
+			t.Errorf("password sign-in is off: %v %v", off, h.localAuthConfiguredOff(ctx))
+		}
+	})
+}
+
+func TestAWorkspaceHasNoPortalSignIn(t *testing.T) {
+	cfg := &config.Config{PortalHandoffPublicKeys: "k", PortalHandoffIssuer: "https://portal.example.test", PortalHandoffURL: "https://portal.example.test/x"}
+	entry, err := hostctxtest.Workspaces(t, hostctxtest.NewSource(hostctx.Workspace{ID: "a", Address: "acme.example.test", State: hostctx.WorkspaceActive, DatabaseURL: "postgresql://u:p@db/a"}), nil).JobEntry("acme.example.test")
+	if err != nil || entry == nil {
+		t.Fatal(err)
+	}
+	if portalHandoffEntry(hostctx.WithEntry(context.Background(), entry), cfg) != nil {
+		t.Error("a workspace accepts people from the client portal")
+	}
 }

@@ -271,7 +271,9 @@ func main() {
 	if queueClient != nil {
 		applyHosts.WithApplyQueue(queueClient)
 	}
-	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(tz *string) string { return config.ResolveTimezone(tz, cfg) }, slog)
+	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(ctx context.Context, tz *string) string {
+		return config.ResolveTimezone(tz, handler.ContextConfig(ctx, cfg))
+	}, slog)
 	calendarRebuild := func(ctx context.Context, _ *database.DB, full, ifMissing bool) error {
 		rebuild := calendarGen.Rebuild
 		if ifMissing {

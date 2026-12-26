@@ -80,15 +80,15 @@ func (h *AuthHandler) localAuthDecision(ctx context.Context) (disabled bool, fal
 			return disabled, fallback
 		}
 	}
-	return h.envDisablesLocalAuth(), ""
+	return h.envDisablesLocalAuth(ctx), ""
 }
 
-func (h *AuthHandler) envDisablesLocalAuth() bool {
-	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth
+func (h *AuthHandler) envDisablesLocalAuth(ctx context.Context) bool {
+	return h.cfg != nil && h.cfg.OidcEnabled && h.cfg.OidcDisableLocalAuth && !inWorkspace(ctx)
 }
 
 func (h *AuthHandler) localAuthConfiguredOff(ctx context.Context) bool {
-	return (h.localAuth != nil && h.localAuth.LocalAuthConfiguredOff(ctx)) || h.envDisablesLocalAuth()
+	return (h.localAuth != nil && h.localAuth.LocalAuthConfiguredOff(ctx)) || h.envDisablesLocalAuth(ctx)
 }
 
 // dummyPasswordHash must stay a valid hash at the cost used for real passwords,

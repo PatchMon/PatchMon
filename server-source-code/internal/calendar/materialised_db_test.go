@@ -65,7 +65,7 @@ func (f *matFixture) policy(id, settings string, priority int) {
 }
 
 func (f *matFixture) generator(now time.Time) *Generator {
-	return NewGenerator(f.store, func(*string) string { return "UTC" }, nil).WithClock(func() time.Time { return now })
+	return NewGenerator(f.store, func(context.Context, *string) string { return "UTC" }, nil).WithClock(func() time.Time { return now })
 }
 
 func (f *matFixture) rebuild(now time.Time, full bool) RebuildStats {
@@ -1102,13 +1102,13 @@ func TestTimezoneRebuildIsNotCharged(t *testing.T) {
 	f.rebuild(testNow, true)
 	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,window_minutes}', '90')`)
 	f.rebuild(testNow.Add(time.Minute), false)
-	gen := NewGenerator(f.store, func(*string) string { return "Europe/Paris" }, nil).WithClock(func() time.Time { return testNow.Add(2 * time.Minute) })
+	gen := NewGenerator(f.store, func(context.Context, *string) string { return "Europe/Paris" }, nil).WithClock(func() time.Time { return testNow.Add(2 * time.Minute) })
 	stats, err := gen.Rebuild(f.ctx, false)
 	if err != nil || !stats.Full || stats.Sets == 0 {
 		t.Fatalf("an org time zone change must rebuild even in debt: %+v %v", stats, err)
 	}
 	zone := func(name string, at time.Time) *Generator {
-		return NewGenerator(f.store, func(*string) string { return name }, nil).WithClock(func() time.Time { return at })
+		return NewGenerator(f.store, func(context.Context, *string) string { return name }, nil).WithClock(func() time.Time { return at })
 	}
 	_, err = zone("Asia/Tokyo", testNow.Add(3*time.Minute)).Rebuild(f.ctx, false)
 	if _, ok := errors.AsType[*RebuildCooldownError](err); !ok {

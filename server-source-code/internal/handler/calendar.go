@@ -199,9 +199,9 @@ func (h *CalendarHandler) env(r *http.Request, s *models.Settings) calendar.Env 
 	}
 	if s != nil {
 		env.AlertsEnabled = s.AlertsEnabled
-		env.OrgTimezone = config.ResolveTimezone(s.Timezone, h.cfg)
+		env.OrgTimezone = config.ResolveTimezone(s.Timezone, ContextConfig(r.Context(), h.cfg))
 	} else {
-		env.OrgTimezone = config.ResolveTimezone(nil, h.cfg)
+		env.OrgTimezone = config.ResolveTimezone(nil, ContextConfig(r.Context(), h.cfg))
 	}
 	return env
 }
