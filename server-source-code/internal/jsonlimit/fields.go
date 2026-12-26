@@ -78,20 +78,20 @@ func over(name string, v reflect.Value, limit int) *FieldError {
 		}
 		return nil
 	}
-	if size(v) > limit {
+	if jsonSize(v) > limit {
 		return &FieldError{name, limit, false}
 	}
 	return nil
 }
 
-// size is about how long v is as JSON.
-func size(v reflect.Value) int {
+// jsonSize is about how long v is as JSON.
+func jsonSize(v reflect.Value) int {
 	n := 2
 	switch v.Kind() {
 	case reflect.Invalid:
 		return 0
 	case reflect.Pointer, reflect.Interface:
-		return size(v.Elem())
+		return jsonSize(v.Elem())
 	case reflect.String:
 		return n + v.Len()
 	case reflect.Slice:
@@ -99,15 +99,15 @@ func size(v reflect.Value) int {
 			return v.Len()
 		}
 		for i := range v.Len() {
-			n += size(v.Index(i)) + 1
+			n += jsonSize(v.Index(i)) + 1
 		}
 	case reflect.Map:
 		for it := v.MapRange(); it.Next(); {
-			n += size(it.Key()) + size(it.Value()) + 2
+			n += jsonSize(it.Key()) + jsonSize(it.Value()) + 2
 		}
 	case reflect.Struct:
 		for i := range v.NumField() {
-			n += len(v.Type().Field(i).Name) + size(v.Field(i)) + 4
+			n += len(v.Type().Field(i).Name) + jsonSize(v.Field(i)) + 4
 		}
 	default:
 		return 4
