@@ -33,7 +33,7 @@ func (s *Server) licensed(ctx context.Context) bool {
 }
 
 func (s *Server) contextResolved(ctx context.Context) bool {
-	return !s.gate.multiContext || hostctx.EntryFromContext(ctx) != nil
+	return !s.gate.multiContext || hostctx.EntryFromContext(ctx) != nil || hostctx.KindOf(ctx) == hostctx.KindMain
 }
 
 func (s *Server) contextSettings(ctx context.Context) (ContextSettings, error) {

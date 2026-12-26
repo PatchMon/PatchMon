@@ -195,7 +195,7 @@ func (h *CalendarHandler) settingsFor(ctx context.Context) (*models.Settings, er
 func (h *CalendarHandler) env(r *http.Request, s *models.Settings) calendar.Env {
 	env := calendar.Env{ContextHost: contextHostName(r)}
 	if h.cfg != nil {
-		env.AdminMode = h.cfg.AdminMode
+		env.AdminMode = h.cfg.AdminMode || inWorkspace(r.Context())
 	}
 	if s != nil {
 		env.AlertsEnabled = s.AlertsEnabled

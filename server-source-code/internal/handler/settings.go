@@ -317,13 +317,13 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		}
 		// In admin/multi-context mode, always hide GitHub version info on login.
 		showGithubVersionFallback := true
-		if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
+		if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "" || inWorkspace(r.Context())) {
 			showGithubVersionFallback = false
 		}
 		currentVersion := h.loginPageVersion(showGithubVersionFallback)
-		showNewsletter := h.cfg == nil || !h.cfg.AdminMode
+		showNewsletter := (h.cfg == nil || !h.cfg.AdminMode) && !inWorkspace(r.Context())
 		adminMode := h.cfg != nil && h.cfg.AdminMode
-		JSON(w, http.StatusOK, map[string]interface{}{
+		JSON(w, http.StatusOK, markWorkspace(r.Context(), map[string]interface{}{
 			"signup_enabled":               false,
 			"show_github_version_on_login": showGithubVersionFallback,
 			"current_version":              currentVersion,
@@ -341,7 +341,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 			},
 			"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 			"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), nil)),
-		})
+		}))
 		return
 	}
 	discordButtonText := "Login with Discord"
@@ -364,18 +364,18 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 	// In admin/multi-context mode, always hide GitHub version info on the login page —
 	// managed contexts should not see the upstream repo's release panel.
 	showGithubVersion := s.ShowGithubVersionOnLogin
-	if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "") {
+	if h.cfg != nil && (h.cfg.AdminMode || h.cfg.RegistryDatabaseURL != "" || inWorkspace(r.Context())) {
 		showGithubVersion = false
 	}
 	currentVersion := h.loginPageVersion(showGithubVersion)
 
-	showNewsletter := h.cfg == nil || !h.cfg.AdminMode
+	showNewsletter := (h.cfg == nil || !h.cfg.AdminMode) && !inWorkspace(r.Context())
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	signupEnabled := s.SignupEnabled
+	signupEnabled := signupOpen(r.Context(), s)
 	if h.cfg != nil && h.cfg.AdminMode {
 		signupEnabled = false
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	JSON(w, http.StatusOK, markWorkspace(r.Context(), map[string]interface{}{
 		"signup_enabled":               signupEnabled,
 		"show_github_version_on_login": showGithubVersion,
 		"current_version":              currentVersion,
@@ -397,12 +397,16 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 		},
 		"portal":          map[string]interface{}{"canBypassWelcome": portalBypass},
 		"password_policy": resolvePasswordPolicy(h.resolvedConfigFor(r.Context(), s)),
-	})
+	}))
 }
 
 // GetEnvConfig handles GET /settings/env-config (environment config for settings page display).
 // Requires can_manage_settings permission. Matches Node backend for frontend compatibility.
 func (h *SettingsHandler) GetEnvConfig(w http.ResponseWriter, r *http.Request) {
+	if inWorkspace(r.Context()) {
+		Error(w, http.StatusForbidden, "Setting not available")
+		return
+	}
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load settings")
@@ -471,7 +475,7 @@ func (h *SettingsHandler) GetEnvironmentConfig(w http.ResponseWriter, r *http.Re
 	}
 	slog.Debug("env config get timezone", "db_raw", dbTz, "resolved", resolved.Timezone, "env_TZ", os.Getenv("TZ"), "env_TIMEZONE", os.Getenv("TIMEZONE"))
 	variables := buildEnvironmentVariables(h.cfg, resolved, s)
-	if h.cfg.AdminMode {
+	if h.cfg.AdminMode || inWorkspace(r.Context()) {
 		filtered := make([]envVarMeta, 0, 1)
 		for _, v := range variables {
 			if adminModeConfigKeys[v.Key] {
@@ -652,7 +656,7 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		Error(w, http.StatusBadRequest, "Key required")
 		return
 	}
-	if h.cfg != nil && h.cfg.AdminMode && !adminModeConfigKeys[key] {
+	if (h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context())) && !adminModeConfigKeys[key] {
 		Error(w, http.StatusForbidden, "Setting not available")
 		return
 	}
@@ -761,7 +765,7 @@ func rebootsEnabledMeta(envVal, dbVal string, effective bool) envVarMeta {
 		Description: why + " Set to false to block every reboot PatchMon would send: manual, bulk, after a patch run and from policies. It can only block: false here or in the server environment wins over true anywhere else. Reboots already sent to an agent are not recalled."}
 }
 
-// adminModeConfigKeys are the settings a context admin may see and change under ADMIN_MODE. REBOOTS_ENABLED
+// adminModeConfigKeys are the settings a context admin may see and change under ADMIN_MODE or in a workspace. REBOOTS_ENABLED
 // is here because it can only block reboots in the admin's own context.
 var adminModeConfigKeys = map[string]bool{"TIMEZONE": true, "REBOOTS_ENABLED": true}
 
@@ -805,7 +809,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// No settings row — resolve timezone from env/config defaults (no DB value).
 		adminMode := h.cfg != nil && h.cfg.AdminMode
-		JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, map[string]interface{}{
+		JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, markWorkspace(r.Context(), map[string]interface{}{
 			"billing_portal":           h.billingInPortal(r),
 			"client_portal_url":        h.clientPortalURL(),
 			"auto_update":              false,
@@ -814,7 +818,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 			"admin_mode":               adminMode,
 			"calendar_feeds_enabled":   true,
 			"calendar_feed_max_detail": store.CalendarDetailMinimal,
-		}))
+		})))
 		return
 	}
 
@@ -823,7 +827,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 	timezone := config.ResolveTimezone(s.Timezone, h.cfg)
 
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, map[string]interface{}{
+	JSON(w, http.StatusOK, addPortalLinks(h.cfg, r, markWorkspace(r.Context(), map[string]interface{}{
 		"billing_portal":    h.billingInPortal(r),
 		"client_portal_url": h.clientPortalURL(),
 		"auto_update":       s.AutoUpdate,
@@ -841,7 +845,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		"update_interval":          s.UpdateInterval,
 		"calendar_feeds_enabled":   s.CalendarFeedsEnabled,
 		"calendar_feed_max_detail": s.CalendarFeedMaxDetail,
-	}))
+	})))
 }
 
 // Update handles PATCH or PUT /settings.
@@ -853,7 +857,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// In managed/multi-context mode, prevent self-registration from being enabled.
-	if h.cfg != nil && h.cfg.AdminMode {
+	if h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context()) {
 		delete(req, "signupEnabled")
 		delete(req, "signup_enabled")
 	}
