@@ -224,3 +224,27 @@ func TestSelfHostedFirstSetUpIsOpenToTheFirstVisitor(t *testing.T) {
 		}
 	}
 }
+
+func TestSignUpSignsTheBrowserIn(t *testing.T) {
+	for name, contexts := range map[string]bool{"contexts": true, "self-hosted": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newSignInRig(t, signInRigOptions{contexts: contexts, link: "off"})
+			r.account(account{name: "boss", role: "superadmin"})
+			b := r.browser("d1")
+			rec := b.signUp("ana")
+			if rec.Code != http.StatusCreated || !isSignedIn(rec) {
+				t.Fatalf("sign-up: %d %s", rec.Code, rec.Body)
+			}
+			if rec := b.do(http.MethodGet, "/api/v1/auth/profile", nil); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"username":"ana"`) {
+				t.Errorf("the next request: %d %s", rec.Code, rec.Body)
+			}
+			delete(b.cookies, "token")
+			if rec := b.do(http.MethodPost, "/api/v1/auth/refresh", nil); !isSignedIn(rec) {
+				t.Errorf("refresh: %d %s", rec.Code, rec.Body)
+			}
+			if rec := r.browser("d2").signUp("ana"); rec.Code != http.StatusConflict || isSignedIn(rec) {
+				t.Errorf("a taken name: %d %s", rec.Code, rec.Body)
+			}
+		})
+	}
+}
