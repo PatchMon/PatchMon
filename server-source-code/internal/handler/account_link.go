@@ -2,6 +2,8 @@ package handler
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -189,8 +191,14 @@ func (h *AccountLinkHandler) ready(w http.ResponseWriter, r *http.Request) bool 
 	return true
 }
 
-func setAccountLinkCookie(w http.ResponseWriter, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: accountLinkCookie, Value: value, Path: accountLinkCookiePath, MaxAge: maxAge,
+// accountLinkCookieName gives every attempt a cookie of its own, so that two tabs do not take each other's.
+func accountLinkCookieName(state string) string {
+	sum := sha256.Sum256([]byte(state))
+	return accountLinkCookie + "_" + hex.EncodeToString(sum[:8])
+}
+
+func setAccountLinkCookie(w http.ResponseWriter, state, value string, maxAge int) {
+	http.SetCookie(w, &http.Cookie{Name: accountLinkCookieName(state), Value: value, Path: accountLinkCookiePath, MaxAge: maxAge,
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode})
 }
 
@@ -251,7 +259,7 @@ func (h *AccountLinkHandler) CloudStart(w http.ResponseWriter, r *http.Request) 
 		h.unavailable(w, r, err)
 		return
 	}
-	setAccountLinkCookie(w, state, int(accountLinkStateTTL.Seconds()))
+	setAccountLinkCookie(w, state, state, int(accountLinkStateTTL.Seconds()))
 	JSON(w, http.StatusOK, map[string]string{"url": target})
 }
 
@@ -279,14 +287,15 @@ func (h *AccountLinkHandler) CloudComplete(w http.ResponseWriter, r *http.Reques
 	}
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
 	sessionID, _ := ctx.Value(middleware.SessionIDKey).(string)
-	cookie, err := r.Cookie(accountLinkCookie)
-	setAccountLinkCookie(w, "", -1)
-	if err != nil || cookie.Value == "" {
+	state := portalhandoff.PeekNonce(req.Assertion)
+	cookie, err := r.Cookie(accountLinkCookieName(state))
+	if err != nil || state == "" || cookie.Value != state {
 		h.refuse(r, userID, "missing_state_cookie")
 		linkError(w, http.StatusBadRequest, "state_invalid", accountLinkStartAgain)
 		return
 	}
-	pending, err := h.states.ConsumeAccountLinkState(ctx, cookie.Value)
+	setAccountLinkCookie(w, state, "", -1)
+	pending, err := h.states.ConsumeAccountLinkState(ctx, state)
 	if err != nil {
 		h.unavailable(w, r, err)
 		return
@@ -300,7 +309,7 @@ func (h *AccountLinkHandler) CloudComplete(w http.ResponseWriter, r *http.Reques
 		linkError(w, http.StatusBadRequest, "state_invalid", accountLinkStartAgain)
 		return
 	}
-	claims, err := h.portal.verifier.Verify(req.Assertion, portalhandoff.Expect{Audience: h.portal.audience(ctx), Nonce: cookie.Value})
+	claims, err := h.portal.verifier.Verify(req.Assertion, portalhandoff.Expect{Audience: h.portal.audience(ctx), Nonce: state})
 	if err != nil {
 		reason := "invalid_assertion"
 		var e *portalhandoff.Error

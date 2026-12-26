@@ -2747,13 +2747,14 @@ For enterprise support, training, or custom integrations:
 
 ### Overview
 
-This chapter deploys the PatchMon agent to Windows devices as an Intune **Win32 app**. A single package, built from three scripts kept in the PatchMon repository, enrols every device with one auto-enrolment token, installs the agent and registers the `PatchMonAgent` service. You do not need to create hosts by hand or copy per-host install commands.
+This chapter deploys the PatchMon agent to Windows devices as an Intune **Win32 app**. A single package, built from three scripts and a settings file kept in the PatchMon repository, enrols every device with one auto-enrolment token, installs the agent and registers the `PatchMonAgent` service. You do not need to create hosts by hand or copy per-host install commands.
 
 The scripts live in [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune) on GitHub:
 
 | File | Used as | What it does |
 |------|---------|--------------|
 | `install.ps1` | Win32 app install command | Enrols the device through the [Auto-Enrollment API](#auto-enrolment-api-docs), downloads the server's Windows installer with the new host's credentials, runs it and checks the service is running |
+| `patchmon-settings.txt` | Settings for `install.ps1`, packed next to it | Holds your server's address and the enrolment token's key and secret |
 | `detect.ps1` | Custom detection script | Reports the app as installed when the `PatchMonAgent` service is running |
 | `uninstall.ps1` | Win32 app uninstall command | Downloads and runs the server's Windows removal script |
 
@@ -2808,32 +2809,34 @@ The agent binary is not code-signed yet, and real-time protection can quarantine
    - **Max Hosts Per Day:** at least the number of devices you expect to enrol in a day. When the limit is reached, further devices retry and then wait for Intune's next cycle.
    - **Default Host Group (Optional):** a group such as `Windows - Intune`, so new hosts are easy to find.
    - **Allowed IP Addresses (Optional):** leave empty unless every device reaches PatchMon from known public IPs. Remote and home-working devices are refused otherwise.
-   - **Expiration Date (Optional):** set one if you want the token to stop working after the rollout.
+   - **Expiration Date (Optional):** set the last day of the rollout. Until then, whoever has the key and secret can add hosts, up to the daily limit.
 3. Copy the **Token Key** and **Token Secret**. The secret is shown only once.
 
 ### Step 2: Prepare the Scripts
 
-1. Download `install.ps1`, `detect.ps1` and `uninstall.ps1` from [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune).
-2. In `install.ps1`, set the three values at the top:
+1. Download `install.ps1`, `patchmon-settings.txt`, `detect.ps1` and `uninstall.ps1` from [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune).
+2. In `patchmon-settings.txt`, set the three values:
 
-   ```powershell
-   $Server = "https://patchmon.example.com"
-   $Key    = "patchmon_ae_xxxxxxxx"
-   $Secret = "xxxxxxxx"
+   ```
+   Server = https://patchmon.example.com
+   Key = patchmon_ae_xxxxxxxx
+   Secret = xxxxxxxx
    ```
 
+   Do not write them into `install.ps1` or the install command: PowerShell can log the text of both. Earlier versions of `install.ps1` held the values themselves. When you update such a package, create a new token for it and delete the old one, instead of moving the old values.
+
 3. In `uninstall.ps1`, set `$Server` to the same URL.
-4. Put `install.ps1` and `uninstall.ps1` in an otherwise empty folder, for example `C:\IntunePackages\PatchMon\source`. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
+4. Put `install.ps1`, `patchmon-settings.txt` and `uninstall.ps1` in an otherwise empty folder, for example `PatchMon-Intune\source` in your own user profile. Other users of that PC cannot open your profile by default; in a new folder directly under `C:\` they may be able to read the secret or change the scripts, which run as SYSTEM on every device. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
 
 ### Step 3: Build the Package
 
 From the folder that holds `IntuneWinAppUtil.exe`:
 
 ```powershell
-.\IntuneWinAppUtil.exe -c C:\IntunePackages\PatchMon\source -s install.ps1 -o C:\IntunePackages\PatchMon\output -q
+.\IntuneWinAppUtil.exe -c "$env:USERPROFILE\PatchMon-Intune\source" -s install.ps1 -o "$env:USERPROFILE\PatchMon-Intune\output" -q
 ```
 
-This writes `install.intunewin` to the output folder.
+This writes `install.intunewin` to the output folder. After you have uploaded it, delete both folders, or at least the settings file and the package: both hold the secret.
 
 ### Step 4: Create the Win32 App
 
@@ -2871,10 +2874,10 @@ Assign the app to a small pilot group first, then widen it.
 - **PatchMon:** new hosts appear under **Hosts**, named after the computer and placed in the token's default host group. They turn active when the installer's connectivity test reaches the server.
 - **On a device:** `install.ps1` logs every run to `C:\Windows\Logs\PatchMon\PatchMonInstall.log`, which only SYSTEM and Administrators can open. If that folder already exists and any other account can open it, the script writes no log there. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
 
-To test the install script on one machine without Intune, run it as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated prompt, then check the exit code:
+To test the install script on one machine without Intune, copy the source folder, because a successful install deletes the settings file next to the script. Then run the copy as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated Command Prompt and check the exit code. Delete the copy afterwards: after a failed test it still holds the secret.
 
-```powershell
-psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\IntunePackages\PatchMon\source\install.ps1
+```
+psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\PatchMon-Intune\test\install.ps1"
 ```
 
 ### Uninstalling
@@ -2890,13 +2893,14 @@ Every message below is in `PatchMonInstall.log` on the device. If there is no lo
 | Message | Cause | Fix |
 |---------|-------|-----|
 | `HTTP 429` with `Rate limit exceeded` | The token's **Max Hosts Per Day** was reached | Raise the limit. Devices retry on their own |
-| `HTTP 401` with `Invalid or inactive token`, `Invalid token secret` or `Token expired` | Wrong key or secret in `install.ps1`, or the token was revoked or has expired | Fix the values, rebuild the package and upload the new `.intunewin` to the same app |
+| `HTTP 401` with `Invalid or inactive token`, `Invalid token secret` or `Token expired` | Wrong key or secret in `patchmon-settings.txt`, or the token was revoked or has expired | Fix the values, rebuild the package and upload the new `.intunewin` to the same app |
+| `patchmon-settings.txt must be there and set Server, Key and Secret` | The file was not packed next to `install.ps1`, or a value is missing | Add it, rebuild the package and upload the new `.intunewin` to the same app |
 | `HTTP 403` with `IP address not authorized for this token` | The device's public IP is outside **Allowed IP Addresses** | Widen or clear the allow list |
 | `HTTP 403` with `Host limit reached for this host's package` | Your plan's host allowance is used up | Remove hosts you no longer need, or raise the allowance |
 | `HTTP 409` with `Host already enrolled` | PatchMon already has a host with this machine ID and computer name: the device was uninstalled and reassigned without deleting its host, or it had an earlier manual install | Delete that host in PatchMon. The device enrols on Intune's next cycle |
 | `HTTP 409` with code `host_not_reenrollable` | The device enrolled with a previous token and never finished, then the token was replaced | Delete the pending host in PatchMon. The device enrols as a new host on Intune's next cycle |
 | `HTTP 409` with code `host_reporting` | The saved host ID belongs to a host that has already reported, for example after its credentials were regenerated in PatchMon | Reinstall with the install command on the host's page, or delete the host in PatchMon |
-| `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open `$Server` in a browser, and deploy your CA if it is private |
+| `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open the `Server` address in a browser, and deploy your CA if it is private |
 | `PatchMon installer exited with 1`, agent binary missing from `C:\Program Files\PatchMon` | Defender quarantined it | Add the exclusion described in [Before You Start](#before-you-start), then let Intune retry |
 | `PatchMon installer exited with 1`, agent binary present | The installer stopped, or the `PatchMonAgent` service did not start within 30 seconds | Read the lines above the message in the log, fix the cause and let Intune retry |
 | Intune shows the app installed but no host appears in PatchMon | A running agent from an earlier install points at another server, or uses credentials that were deleted in PatchMon | Check `patchmon_server` in `C:\ProgramData\PatchMon\config.yml`. Uninstall the old agent, then let Intune install again |
@@ -2905,7 +2909,7 @@ Every message below is in `PatchMonInstall.log` on the device. If there is no lo
 
 ### Security Notes
 
-- The token secret is inside the package. Anyone who can download the app from Intune, and SYSTEM on a device while the install runs, can read it. Use a dedicated token for Intune, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
+- The token secret is inside the package, in `patchmon-settings.txt`. Anyone who can download the app from Intune can read it. On a device, `install.ps1` first limits the file to SYSTEM and Administrators and deletes it after a successful install, but someone who is signed in may still be able to read it while Intune unpacks and installs the app. The token's limits are the protection: use a dedicated token for Intune, set an **Expiration Date**, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
 - A leaked token lets someone add hosts to PatchMon, which can use up your host allowance and block new enrolments. With a pending host's ID and its machine's `MachineGuid` as well, it can re-issue that host's credentials. It gives no access to hosts that are already reporting, or to their credentials.
 - Both scripts keep what they download in a folder named `PatchMon-setup-<id>` under `C:\Program Files`, which only SYSTEM and Administrators can open, and delete it when they finish. If you packaged these scripts from an earlier release, download them again and rebuild the package.
 - The installer locks `C:\ProgramData\PatchMon` to SYSTEM and Administrators before it writes `credentials.yml`.

@@ -176,7 +176,10 @@ const SettingsSupport = () => {
 					{account.cloud &&
 						account.canUseSupport &&
 						!account.settingsLoading && (
-							<PortalButton href={portalBaseURL(account.settings)}>
+							<PortalButton
+								href={portalBaseURL(account.settings)}
+								screen="home"
+							>
 								Open portal
 							</PortalButton>
 						)}

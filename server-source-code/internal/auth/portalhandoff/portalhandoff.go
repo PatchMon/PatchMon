@@ -156,6 +156,25 @@ func (v *Verifier) WithClock(now func() time.Time) *Verifier {
 
 func (v *Verifier) Issuer() string { return v.issuer }
 
+// PeekNonce reads the nonce of an unchecked token, or "". It only tells which attempt a token answers: Verify decides.
+func PeekNonce(token string) string {
+	parts := strings.Split(token, ".")
+	if len(token) > MaxTokenLen || len(parts) != 3 {
+		return ""
+	}
+	raw, err := decodeSegment(parts[1])
+	if err != nil {
+		return ""
+	}
+	var c struct {
+		Nonce string `json:"nonce"`
+	}
+	if json.Unmarshal(raw, &c) != nil {
+		return ""
+	}
+	return c.Nonce
+}
+
 // Verify checks the signature before reading any claim.
 func (v *Verifier) Verify(token string, want Expect) (*Claims, error) {
 	if v == nil {
