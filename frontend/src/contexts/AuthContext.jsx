@@ -89,7 +89,8 @@ export const AuthProvider = ({ children }) => {
 		(next) => {
 			const previous = cacheOwner.current;
 			cacheOwner.current = next;
-			if (!previous || previous.id === next?.id) return;
+			if (!previous) return;
+			if (previous.id === next?.id && previous.role === next?.role) return;
 			if (isClientUser(previous) || isClientUser(next)) queryClient.clear();
 		},
 		[queryClient],

@@ -422,6 +422,7 @@ const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 			{showDeleteModal && groupToDelete && (
 				<DeleteHostGroupModal
 					group={groupToDelete}
+					warning={groupClients.deleteWarning?.(groupToDelete.id)}
 					onClose={() => {
 						setShowDeleteModal(false);
 						setGroupToDelete(null);
@@ -722,7 +723,13 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 };
 
 // Delete Confirmation Modal
-const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
+const DeleteHostGroupModal = ({
+	group,
+	warning,
+	onClose,
+	onConfirm,
+	isLoading,
+}) => {
 	// Fetch hosts for this group
 	const { data: hostsData } = useQuery({
 		queryKey: ["hostGroupHosts", group?.id],
@@ -772,6 +779,11 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 						Are you sure you want to delete the host group{" "}
 						<span className="font-semibold">"{group.name}"</span>?
 					</p>
+					{warning && (
+						<p className="mt-3 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
+							{warning}
+						</p>
+					)}
 					{group._count?.hosts > 0 && (
 						<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-md">
 							<p className="text-sm text-blue-800 mb-2">

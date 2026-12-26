@@ -1,10 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
-import { Edit, UserPlus } from "lucide-react";
+import { Edit, UserCog, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { humaniseIdentifier } from "../../../utils/humanise";
 import { mspClientUsersQuery, usersQuery } from "../mspApi";
 
-const ClientUsers = ({ client, canAdd, canEdit, onAdd, onEdit }) => {
+const ClientUsers = ({
+	client,
+	canAdd,
+	canEdit,
+	canRelease,
+	onAdd,
+	onEdit,
+	onRelease,
+}) => {
 	const navigate = useNavigate();
 	const { data: entries, isPending } = useQuery(mspClientUsersQuery);
 	const { data: users } = useQuery(usersQuery);
@@ -33,7 +41,7 @@ const ClientUsers = ({ client, canAdd, canEdit, onAdd, onEdit }) => {
 							key={user.id}
 							className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 text-sm"
 						>
-							<div className="min-w-0 flex-1">
+							<div className="w-full min-w-0 sm:w-auto sm:flex-1">
 								<p className="truncate font-medium text-secondary-900 dark:text-white">
 									{user.username}
 								</p>
@@ -55,6 +63,17 @@ const ClientUsers = ({ client, canAdd, canEdit, onAdd, onEdit }) => {
 									className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-secondary-500 hover:bg-secondary-100 hover:text-secondary-900 dark:text-secondary-300 dark:hover:bg-secondary-700 dark:hover:text-white md:h-8 md:min-h-0 md:w-8 md:min-w-0"
 								>
 									<Edit className="h-4 w-4" />
+								</button>
+							)}
+							{canRelease && !canEdit && (
+								<button
+									type="button"
+									onClick={() => onRelease(user)}
+									aria-label={`Make ${user.username} staff`}
+									className="btn-outline min-h-[44px] gap-2 md:min-h-0"
+								>
+									<UserCog className="h-4 w-4" />
+									Make staff
 								</button>
 							)}
 						</li>

@@ -6,12 +6,20 @@ import { useClientsAccess } from "../useClientsAccess";
 export const useGroupClients = () => {
 	const { canView } = useClientsAccess();
 	const { data } = useQuery({ ...mspClientsQuery, enabled: canView });
+	const nameOf = (groupId) =>
+		data?.clients?.find((client) =>
+			client.host_groups?.some((group) => group.id === groupId),
+		)?.name;
 	return {
 		shown: canView,
-		nameOf: (groupId) =>
-			data?.clients?.find((client) =>
-				client.host_groups?.some((group) => group.id === groupId),
-			)?.name,
+		nameOf,
+		deleteWarning: (groupId) => {
+			const name = nameOf(groupId);
+			return (
+				name &&
+				`This group belongs to ${name}. Its hosts disappear for this client, and hosts that another client shares become visible to that client.`
+			);
+		},
 	};
 };
 
@@ -19,6 +27,12 @@ export const useHasClients = () => {
 	const { canView } = useClientsAccess();
 	const { data } = useQuery({ ...mspClientsQuery, enabled: canView });
 	return canView && data?.clients?.length > 0;
+};
+
+export const useNewAccountsWait = () => {
+	const { hadClients } = useClientsAccess();
+	const hasClients = useHasClients();
+	return hadClients || hasClients;
 };
 
 export const useUserClients = () => {

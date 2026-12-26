@@ -6,7 +6,7 @@ import {
 
 const ID = "[^/]+";
 
-// The routes a client user may call. A call outside this list fails the test that made it.
+// The server's list is clientRoutes in ee/msp/routes.go. A call outside this list fails the test that made it.
 const OPEN_ROUTES = [
 	"GET /auth/profile",
 	"PUT /auth/profile",
@@ -40,12 +40,8 @@ const OPEN_ROUTES = [
 	"GET /dashboard/hosts/facets",
 	"GET /dashboard/host-counts",
 	`GET /dashboard/hosts/${ID}`,
-	"GET /dashboard/packages",
-	"GET /dashboard/package-trends",
 	"GET /dashboard/recent-collection",
-	"GET /hosts",
 	"GET /hosts/options",
-	`GET /hosts/${ID}`,
 	"GET /ws/status",
 	`GET /ws/status/(?!summary$)${ID}`,
 	"GET /host-groups",
@@ -56,9 +52,7 @@ const OPEN_ROUTES = [
 	`GET /packages/${ID}/activity`,
 	"GET /patching/dashboard",
 	"GET /patching/runs",
-	"GET /patching/runs/active",
-	`GET /patching/runs/(?!needs-you$)${ID}`,
-	`GET /patching/windows-updates/${ID}`,
+	`GET /patching/runs/(?!(active|needs-you)$)${ID}`,
 	"GET /vulnerabilities/summary",
 	"GET /vulnerabilities/cves",
 	`GET /vulnerabilities/cves/${ID}`,
@@ -189,7 +183,8 @@ export const pkg = {
 	latest_version: "3.0.2",
 	stats: { totalInstalls: 1, updatesNeeded: 1, securityUpdates: 1 },
 	packageHosts: [{ hostId: "h1", needsUpdate: true, currentVersion: "3.0.1" }],
-	sourceRepos: [{ repoId: "repo1", repoName: "noble-security", repoUrl: "x" }],
+	description: null,
+	sourceRepos: [{ repoId: "repo1", repoName: "", repoUrl: "", repoType: "" }],
 };
 
 const cards = [
