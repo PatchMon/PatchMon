@@ -53,20 +53,23 @@ if ($fns.ContainsKey("Wait-AgentService")) {
         param([string]$Name)
         if ($script:svc -eq "Missing") { throw "no service" }
         $s = [pscustomobject]@{ Status = $script:svc }
-        $s | Add-Member -MemberType ScriptMethod -Name WaitForStatus -Value { param($want, $limit) $script:waited = "$want $limit"; if ($script:svc -ne $want) { throw "timeout" } } -PassThru
+        $s | Add-Member -MemberType ScriptMethod -Name WaitForStatus -Value { param($want, $limit) $script:waited = "$want $limit"; if ($script:svc -ne $want) { throw "timeout" }; $this.Status = $want }
+        $s | Add-Member -MemberType ScriptMethod -Name Refresh -Value { $this.Status = $script:svc } -PassThru
     }
+    function Start-Sleep { param([int]$Seconds) $script:slept += $Seconds; if ($script:dies) { $script:svc = "Stopped" } }
     function Start-Service { param([string]$Name) $script:starts++; if ($script:startThrows) { throw "marked for deletion" }; if (-not $script:slow) { $script:svc = "Running" } }
     foreach ($c in @(
         @{ What = "a service that is already running"; Svc = "Running"; Want = $true; Starts = 0 },
         @{ What = "a service that starts at the second attempt"; Svc = "Stopped"; Want = $true; Starts = 1 },
+        @{ What = "a service that starts and stops again"; Svc = "Stopped"; Dies = $true; Want = $false; Starts = 1 },
         @{ What = "a service that does not reach Running in time"; Svc = "StartPending"; Slow = $true; Want = $false; Starts = 1 },
         @{ What = "a service that cannot start"; Svc = "Stopped"; Throws = $true; Want = $false; Starts = 1 },
         @{ What = "a service that was not created"; Svc = "Missing"; Want = $false; Starts = 0 })) {
-        $script:svc = $c.Svc; $script:slow = [bool]$c.Slow; $script:startThrows = [bool]$c.Throws; $script:starts = 0; $script:waited = ""
+        $script:svc = $c.Svc; $script:slow = [bool]$c.Slow; $script:startThrows = [bool]$c.Throws; $script:dies = [bool]$c.Dies; $script:starts = 0; $script:slept = 0; $script:waited = ""
         $r = Wait-AgentService -Name "PatchMonAgent"
-        Check ($r -is [bool] -and $r -eq $c.Want -and $script:starts -eq $c.Starts -and (-not $r -or $script:waited -eq "Running 00:00:30")) "$($c.What): $($c.Want) (got: $r, starts: $($script:starts))"
+        Check ($r -is [bool] -and $r -eq $c.Want -and $script:starts -eq $c.Starts -and (-not $r -or ($script:waited -eq "Running 00:00:30" -and $script:slept -ge 3))) "$($c.What): $($c.Want) (got: $r, starts: $($script:starts))"
     }
-    foreach ($f in "Get-Service", "Start-Service") { Remove-Item -Path "function:$f" }
+    foreach ($f in "Get-Service", "Start-Service", "Start-Sleep") { Remove-Item -Path "function:$f" }
 } else { Check $false "the installer does not wait for its service" }
 $itext = Get-Content -Path $Installer -Raw
 $iWait = $itext.IndexOf('$serviceStarted = Wait-AgentService'); $iDone = $itext.IndexOf('installation completed successfully!')

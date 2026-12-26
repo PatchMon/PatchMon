@@ -70,14 +70,14 @@ func (s *SshTicketStore) CreateTicket(ctx context.Context, userID, sessionID, ho
 }
 
 // ConsumeTicket validates and consumes a one-time ticket, returning the user and the session that minted it.
-// GETDEL makes read and delete one command, so concurrent consumers cannot both win.
+// takeOnce reads and deletes in one step, so concurrent consumers cannot both win.
 func (s *SshTicketStore) ConsumeTicket(ctx context.Context, ticket, expectedHostID string) (userID, sessionID string, err error) {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
 		return "", "", ErrInvalidTicket
 	}
 	key := hostctx.TenantKey(ctx, sshTicketPrefix+ticket)
-	raw, err := rdb.GetDel(ctx, key).Result()
+	raw, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return "", "", ErrInvalidTicket

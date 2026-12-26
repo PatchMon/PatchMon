@@ -15,6 +15,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -75,6 +76,17 @@ func TestOneTimeValuesAreTakenOnce(t *testing.T) {
 		"portal state": {
 			func(i string) (string, error) { return i, pending.CreateState(ctx, i, time.Minute) },
 			func(v string) bool { won, err := pending.ConsumeState(ctx, v); return err == nil && won },
+		},
+		"SSH ticket": {
+			func(string) (string, error) { return NewSshTicketStore(rdb).CreateTicket(ctx, "u", "s", "h") },
+			func(v string) bool { _, _, err := NewSshTicketStore(rdb).ConsumeTicket(ctx, v, "h"); return err == nil },
+		},
+		"pending sign-in": {
+			func(string) (string, error) { return NewPendingLoginStore(rdb).Create(ctx, &models.User{ID: "u"}) },
+			func(v string) bool {
+				p, err := NewPendingLoginStore(rdb).Consume(ctx, v)
+				return err == nil && p.UserID == "u"
+			},
 		},
 		"account link state": {
 			func(i string) (string, error) {

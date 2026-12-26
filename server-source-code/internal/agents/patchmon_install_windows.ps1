@@ -439,14 +439,16 @@ function New-DownloadDirectory {
     return $path
 }
 
-# A slow first start, for example during an antivirus scan, is not a failed install.
+# A slow first start is not a failed install. The agent reports Running before its start checks finish, so look again.
 function Wait-AgentService {
     param([Parameter(Mandatory = $true)] [string]$Name)
     try {
         $svc = Get-Service -Name $Name -ErrorAction Stop
         if ($svc.Status -ne "Running") { Start-Service -Name $Name -ErrorAction Stop }
         $svc.WaitForStatus("Running", "00:00:30")
-        return $true
+        Start-Sleep -Seconds 3
+        $svc.Refresh()
+        return $svc.Status -eq "Running"
     } catch {
         return $false
     }
