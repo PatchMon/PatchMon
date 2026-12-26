@@ -71,6 +71,13 @@ type PatchingHandler struct {
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
 	policies    effectivePolicies
+	onRunEnd    func(ctx context.Context, hostID, apiID string)
+}
+
+// WithRunEndHook runs fn once an agent has reported the end of a run and any reboot after it is recorded; it must not block.
+func (h *PatchingHandler) WithRunEndHook(fn func(ctx context.Context, hostID, apiID string)) *PatchingHandler {
+	h.onRunEnd = fn
+	return h
 }
 
 type effectivePolicies interface {
@@ -440,6 +447,16 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to save patch output"})
 		return
 	}
+	if isAgentFinalStage(body.Stage) {
+		if err := h.patchRuns.MarkEndedByAgent(r.Context(), patchRunID); err != nil {
+			h.log.Error("patching: failed to record that the agent ended the run", "patch_run_id", patchRunID, "error", err)
+		}
+	}
+
+	cutOff := body.Stage == store.StageInterrupted
+	if cutOff {
+		body.Stage = "failed"
+	}
 
 	// Fan-out to any live subscribers on the in-process hub. Agent-facing
 	// stages translate into three kinds of events for the browser:
@@ -454,7 +471,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	//
 	// Everything else (e.g. scheduled / queued / pending_validation) is
 	// written by the server itself, not by the agent, so we don't emit here.
-	if h.hub != nil {
+	if h.hub != nil && (ended || !cutOff) {
 		switch body.Stage {
 		case "started", "running":
 			if startApplied {
@@ -484,7 +501,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 	rebootRequired := run.RebootRequired != nil && *run.RebootRequired
 	verdictPending := false
-	if ended && !run.DryRun && run.RebootRequired == nil {
+	if ended && !cutOff && !run.DryRun && run.RebootRequired == nil {
 		required := body.RebootRequired
 		if store.IsWindowsOSType(host.OSType) && (required == nil || !*required) {
 			need, err := h.patchRuns.ItemsNeedReboot(r.Context(), run.ID)
@@ -513,6 +530,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		if !verdictPending {
 			h.reboots.AfterPatchRun(r.Context(), hostFromRequest(r), host, run.ID, run.RebootPolicy, rebootRequired, run.PolicySnapshot)
 		}
+	}
+	if h.onRunEnd != nil && isAgentFinalStage(body.Stage) && !verdictPending {
+		h.onRunEnd(r.Context(), host.ID, host.ApiID)
 	}
 	// Emit patch_run_started when the agent begins execution.
 	if h.notify != nil && startApplied && (body.Stage == "started" || body.Stage == "running") {
@@ -642,7 +662,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 
 func isAgentFinalStage(stage string) bool {
 	switch stage {
-	case "completed", "failed", "cancelled", "dry_run_completed":
+	case "completed", "failed", "cancelled", "dry_run_completed", store.StageInterrupted:
 		return true
 	}
 	return false

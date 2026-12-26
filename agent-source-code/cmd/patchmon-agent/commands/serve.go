@@ -123,6 +123,10 @@ func appendAgentKnownHost(path, hostname string, key ssh.PublicKey) error {
 	return err
 }
 
+// syncedIntegrations are the integrations the server may switch. Every other key under integrations,
+// ssh-proxy-enabled above all, is set on the host only.
+var syncedIntegrations = map[string]bool{"docker": true, "compliance": true}
+
 // syncIntegrationStatus reconciles config.yml with the integration state the
 // server reports at startup.
 //
@@ -139,6 +143,10 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 	}
 
 	for integrationName, serverEnabled := range integrationResp.Integrations {
+		if !syncedIntegrations[integrationName] {
+			logger.WithField("integration", logutil.Sanitize(integrationName)).Warn("Ignored an integration the server may not change")
+			continue
+		}
 		// The boolean cannot express on-demand, so compliance is left to the
 		// mode whenever the server sends one. A mode that failed to parse is
 		// skipped here too: falling back to the boolean would write the
@@ -282,6 +290,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	}
 
 	httpClient := client.New(cfgManager, logger)
+	loadLeftRuns(httpClient)
 	ctx := context.Background()
 	recoveryCtx, stopRecovery := context.WithCancel(ctx)
 	defer stopRecovery()
@@ -572,20 +581,12 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 			case "run_patch":
 				endPatchRun, ok := beginPatchRun()
 				if !ok {
-					go rejectPatchRun(m.patchRunID, msgAgentUpdating)
+					go rejectPatchRun(m.patchRunID, patchRunRefusal())
 					break
 				}
 				go func(msg wsMsg) {
 					defer endPatchRun()
-					var err error
-					switch runtime.GOOS {
-					case "windows":
-						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
-					case "darwin":
-						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.macosScope)
-					default:
-						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.runOptions, msg.packageVersions)
-					}
+					err := runNotedPatch(msg)
 					switch {
 					case errors.Is(err, errPatchRunStopped):
 						logger.Info("Patch run stopped by user")
@@ -765,7 +766,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				if err := applyConfig(m.applyConfig); err != nil {
 					logger.WithError(err).Warn("apply_config failed")
 				} else {
-					logger.Info("apply_config completed, service will restart")
+					logger.Info("apply_config completed")
 				}
 			case "ssh_proxy":
 				logger.WithField("session_id", logutil.Sanitize(m.sshProxySessionID)).Info("Handling SSH proxy connection request")
@@ -1917,6 +1918,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
+	go reportLeftRuns(done)
 	if vulnscan.Supported() {
 		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() { _ = conn.Close() }, done)
 	}
@@ -2664,6 +2666,9 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	pkgManager := packageMgr.DetectPackageManager()
 	req := newPatchRequest(pkgManager, patchType, packageNames, dryRun, cfgManager.GetAptDisableRetries())
 	opts.apply(req)
+	if err := refusedPatchRun(patchRunID, req); err != nil {
+		return err
+	}
 
 	wd := newPatchWatchdog(patchIdleLimit(time.Duration(req.AptLockWaitSeconds)*time.Second), patchMaxDuration)
 	defer wd.Stop()
@@ -3178,6 +3183,9 @@ var (
 // runPatchWindows runs a Windows patch run. A stop cancels searches and downloads between
 // items but never an install in progress.
 func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseErr string) error {
+	if err := refusedPatchRun(patchRunID, &privileged.Request{Op: privileged.OpPkgPatch, Manager: "Windows", DryRun: req.DryRun}); err != nil {
+		return err
+	}
 	runCtx, runCancel := context.WithTimeout(context.Background(), packages.WindowsRunLimit(req))
 	defer runCancel()
 	stopCtx, stopCancel := context.WithCancel(runCtx)
@@ -3271,7 +3279,7 @@ func runPatchWindows(patchRunID string, req packages.WindowsPatchRequest, parseE
 	return finalErr
 }
 
-// applyConfig applies a full config update from the server and restarts the service.
+// applyConfig applies a full config update from the server and restarts the service once no patch run needs it.
 func applyConfig(cfg map[string]interface{}) error {
 	if cfg == nil {
 		return fmt.Errorf("config is nil")
@@ -3356,7 +3364,8 @@ func applyConfig(cfg map[string]interface{}) error {
 	logger.WithFields(logutil.SanitizeMap(map[string]interface{}{"openscap": openscap, "docker_bench": dockerBench})).Info("Compliance scanner toggles updated")
 
 	logger.Info("Config updated, restarting patchmon-agent service...")
-	return restartService("", "")
+	restartWhenIdle()
+	return nil
 }
 
 // sendComplianceProgress sends a progress update via the global channel

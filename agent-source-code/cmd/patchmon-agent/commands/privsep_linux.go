@@ -195,22 +195,6 @@ func conversionDecision(ini harden.Init, getenv func(string) string, cgroup, par
 	return false, ""
 }
 
-// inAgentServiceCgroup reads systemd's own cgroup line, so systemd before 232 (no INVOCATION_ID) is still detected.
-func inAgentServiceCgroup(cgroup string) bool {
-	for _, line := range strings.Split(cgroup, "\n") {
-		f := strings.SplitN(line, ":", 3)
-		if len(f) != 3 {
-			continue
-		}
-		if f[1] == "name=systemd" || (f[0] == "0" && f[1] == "") {
-			if strings.HasSuffix(f[2], "/"+privileged.AgentService+".service") {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // refuseRootOnConvertedHost stops a root run of commands that would act as the agent on a
 // converted host. A service-manager start of serve is let through so it re-applies the conversion.
 func refuseRootOnConvertedHost(serviceStartAllowed bool) error {

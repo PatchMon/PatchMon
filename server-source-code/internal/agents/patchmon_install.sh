@@ -198,9 +198,41 @@ EOT
     esac
 }
 
+# True when only this user can create or replace anything on the way to $1
+root_only_dir() {
+    _ro=$(cd -P -- "$1" 2>/dev/null && pwd -P) || return 1
+    while owned_entry d "$_ro"; do
+        if [ "$_ro" = / ]; then return 0; fi
+        _ro=${_ro%/*}
+        if [ -z "$_ro" ]; then _ro=/; fi
+    done
+    return 1
+}
+
+# Any user may hard link policy.yaml, so a second link counts only where others can add files
+owned_policy() {
+    _op_ls=$(ls -ldn -- "$1" 2>/dev/null) || return 1
+    read -r _op_mode _op_links _op_uid _op_rest <<EOT
+$_op_ls
+EOT
+    [ "$_op_uid" = "$(id -u)" ] || return 1
+    case $_op_mode in
+        -????-??-?*) ;;
+        *) return 1 ;;
+    esac
+    [ "$_op_links" = 1 ] || root_only_dir "${1%/*}"
+}
+
 refuse_symlink() {
     if [ -L "$1" ]; then
         error "$1 is a symlink; refusing to write through it. Remove it and run the installer again."
+    fi
+}
+
+require_owned_policy() {
+    refuse_symlink /etc/patchmon/policy.yaml
+    if [ -e /etc/patchmon/policy.yaml ] && ! owned_policy /etc/patchmon/policy.yaml; then
+        error "/etc/patchmon/policy.yaml is not a regular file owned by root, is writable by group or others, or has a second link in a folder others can write to, so it was left as it is. Check its settings, replace it with a copy only root can write, and run the installer again."
     fi
 }
 
@@ -236,10 +268,7 @@ apply_policy_env() {
         return 0
     fi
     _policy=/etc/patchmon/policy.yaml
-    refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
-        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
-    fi
+    require_owned_policy
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
     {
@@ -293,6 +322,11 @@ for _pv in "PATCHMON_ALLOW_REBOOT=${PATCHMON_ALLOW_REBOOT:-}" "PATCHMON_ALLOW_PA
         *) error "${_pv%%=*} must be 0 or 1" ;;
     esac
 done
+
+# Before anything is stopped or replaced, so that a refusal leaves the agent running
+if [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] || [ -n "${PATCHMON_ALLOW_REBOOT:-}${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}${PATCHMON_ALLOW_PACKAGE_PURGE:-}${PATCHMON_ALLOW_HOOKS:-}${PATCHMON_HOOKS_REMOTE_MANAGED:-}${PATCHMON_ALLOW_DOCKER:-}" ]; then
+    require_owned_policy
+fi
 
 install_darwin() {
     _label="net.patchmon.agent"
@@ -1037,6 +1071,82 @@ root_conversion_requested() {
     [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] && [ -f "$1/.privsep" ] && [ ! -L "$1/.privsep" ]
 }
 
+# OpenRC reports its supervisor as started even while the agent keeps failing, so look for the agent itself.
+agent_service_running() {
+    if [ "$1" = "systemd" ]; then
+        systemctl is-active --quiet patchmon-agent.service 2>/dev/null
+    else
+        rc-service patchmon-agent status >/dev/null 2>&1 &&
+            { ! command -v pgrep >/dev/null 2>&1 || pgrep -f '^/usr/local/bin/patchmon-agent serve' >/dev/null 2>&1; }
+    fi
+}
+
+# Five seconds in a row: a failing service is active for a moment at each restart, and the agent restarts itself once when it gets Docker access.
+wait_for_agent_service() {
+    info "Checking that the PatchMon Agent service keeps running..."
+    _wf_ok=0
+    _wf_left=60
+    while [ "$_wf_left" -gt 0 ]; do
+        sleep 1
+        _wf_left=$((_wf_left - 1))
+        if agent_service_running "$1"; then
+            _wf_ok=$((_wf_ok + 1))
+            if [ "$_wf_ok" -ge 5 ]; then
+                return 0
+            fi
+        else
+            _wf_ok=0
+        fi
+    done
+    return 1
+}
+
+agent_service_failed() {
+    warning "The PatchMon Agent service does not keep running. Its last log lines:"
+    if [ "$1" = "systemd" ]; then
+        journalctl -u patchmon-agent.service -n 15 --no-pager 2>/dev/null | sed 's/^/   /'
+        _sf_how="systemctl status patchmon-agent"
+    else
+        tail -n 15 /etc/patchmon/logs/patchmon-agent.log 2>/dev/null | sed 's/^/   /'
+        _sf_how="rc-service patchmon-agent status"
+    fi
+    error "The agent is installed, but its service does not run, so this host is not monitored. Fix the cause shown above (see also: $_sf_how) and run the installer again. To run the agent as root instead, run the installer with PATCHMON_RUN_AS_ROOT=1."
+}
+
+# Looks for up to 15 seconds: a service that restarts is down for 10, and a failing one is up for a moment.
+installed_service_stopped() {
+    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
+        _is_init=systemd
+    elif [ -f /etc/init.d/patchmon-agent ] && command -v rc-service >/dev/null 2>&1; then
+        _is_init=openrc
+    else
+        return 1
+    fi
+    _is_ok=0
+    _is_left=15
+    while [ "$_is_left" -gt 0 ]; do
+        if agent_service_running "$_is_init"; then
+            _is_ok=$((_is_ok + 1))
+            if [ "$_is_ok" -ge 3 ]; then
+                return 1
+            fi
+        else
+            _is_ok=0
+        fi
+        _is_left=$((_is_left - 1))
+        sleep 1
+    done
+    return 0
+}
+
+installed_for_this_server() {
+    if [ -L /etc/patchmon/config.yml ]; then
+        return 0
+    fi
+    _if_server=$(sed -n 's/^patchmon_server:[[:space:]]*//p' /etc/patchmon/config.yml | head -n 1 | tr -d "\"' \r")
+    [ -z "$_if_server" ] || [ "${_if_server%/}" = "${PATCHMON_URL%/}" ]
+}
+
 # A host whose agent already runs as patchmon keeps that unless PATCHMON_RUN_AS_ROOT=1 is given
 PRIVSEP_HOST=0
 if [ -f /etc/patchmon/.privsep ] && [ ! -L /etc/patchmon/.privsep ] && [ "${PATCHMON_RUN_AS_ROOT:-0}" != "1" ]; then
@@ -1073,6 +1183,9 @@ if [ -f /etc/patchmon/config.yml ] && [ -f /etc/patchmon/credentials.yml ]; then
             success "Agent is already configured and ping successful"
             if root_conversion_requested /etc/patchmon; then
                 info "PATCHMON_RUN_AS_ROOT=1 on a host whose agent runs as patchmon: reinstalling to run it as root"
+                echo ""
+            elif installed_for_this_server && installed_service_stopped; then
+                warning "The PatchMon Agent service is not running: reinstalling"
                 echo ""
             else
                 info "Existing configuration is working - skipping installation"
@@ -1290,15 +1403,12 @@ fi
 
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
-    refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_entry - "$_policy"; then
-        error "$_policy is not a regular file owned by root with a single link, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
-    fi
+    require_owned_policy
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
-    if owned_entry - "$_policy" && grep -q '^run_as_root:' "$_policy"; then
+    if owned_policy "$_policy" && grep -q '^run_as_root:' "$_policy"; then
         sed 's/^run_as_root:.*/run_as_root: true/' "$_policy" > "$_ptmp"
-    elif owned_entry - "$_policy"; then
+    elif owned_policy "$_policy"; then
         cat "$_policy" > "$_ptmp"
         printf '\nrun_as_root: true\n' >> "$_ptmp"
     else
@@ -1459,7 +1569,7 @@ revert_privsep() {
         chmod 0755 /etc/patchmon
     fi
     stop_patchmon_processes
-    reown_root /etc/patchmon 1
+    reown_root /etc/patchmon 2
     reown_root /var/lib/patchmon 2
     reown_root /var/cache/patchmon 1
     rm -f /etc/patchmon/.privsep
@@ -1567,14 +1677,13 @@ EOF
     # Reload systemd and enable/start the service
     systemctl daemon-reload
     systemctl enable patchmon-agent.service
-    systemctl start patchmon-agent.service
-    
-    # Check if service started successfully
-    if systemctl is-active --quiet patchmon-agent.service; then
+    systemctl start patchmon-agent.service || true
+
+    if wait_for_agent_service systemd; then
         success "PatchMon Agent service started successfully"
         info "WebSocket connection established"
     else
-        warning "Service may have failed to start. Check status with: systemctl status patchmon-agent"
+        agent_service_failed systemd
     fi
     
     SERVICE_TYPE="systemd"
@@ -1636,14 +1745,13 @@ EOF
     
     # Enable and start the service
     rc-update add patchmon-agent default
-    rc-service patchmon-agent start
-    
-    # Check if service started successfully
-    if rc-service patchmon-agent status >/dev/null 2>&1; then
+    rc-service patchmon-agent start || true
+
+    if wait_for_agent_service openrc; then
         success "PatchMon Agent service started successfully"
         info "WebSocket connection established"
     else
-        warning "Service may have failed to start. Check status with: rc-service patchmon-agent status"
+        agent_service_failed openrc
     fi
     
     SERVICE_TYPE="openrc"

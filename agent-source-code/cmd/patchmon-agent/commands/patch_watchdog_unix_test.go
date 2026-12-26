@@ -8,22 +8,38 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 )
 
 func TestActivePatchStepRunsPastTheIdleLimit(t *testing.T) {
+	const idle, betweenLines = 150 * time.Millisecond, 100 * time.Millisecond
+	var elapsed atomic.Int64
+	start, now := time.Now(), patchWatchNow
+	patchWatchNow = func() time.Time { return start.Add(time.Duration(elapsed.Load())) }
+	t.Cleanup(func() { patchWatchNow = now })
 	setWatchEvery(t, 10*time.Millisecond)
-	wd := newPatchWatchdog(150*time.Millisecond, time.Minute)
+	wd := newPatchWatchdog(idle, time.Minute)
 	defer wd.Stop()
+	acks := t.TempDir()
+	lines := 0
 	var full strings.Builder
 	sink := newStreamSink(nil, "run", &full)
-	sink.activity = wd.Touch
-	start := time.Now()
-	_, err := runStreamingPatchStep(wd.ctx, sink, os.Environ(), "sh", "-c", `i=0; while [ $i -lt 25 ]; do echo line $i; sleep 0.03; i=$((i+1)); done`)
+	sink.activity = func() {
+		wd.Touch()
+		elapsed.Add(int64(betweenLines))
+		_ = os.WriteFile(filepath.Join(acks, strconv.Itoa(lines)), nil, 0o600)
+		lines++
+	}
+	_, err := runStreamingPatchStep(wd.ctx, sink, os.Environ(), "sh", "-c",
+		`i=0; while [ $i -lt 25 ]; do echo line $i; while [ ! -e "$1/$i" ]; do sleep 0.01; done; i=$((i+1)); done`, "sh", acks)
 	if err != nil {
-		t.Fatalf("an active step failed after %v: %v (cause %v)", time.Since(start), err, wd.TimeoutErr())
+		t.Fatalf("an active step failed after %v: %v (cause %v)", time.Duration(elapsed.Load()), err, wd.TimeoutErr())
+	}
+	if got := time.Duration(elapsed.Load()); got <= idle {
+		t.Fatalf("the step ran for %v, not past the idle limit", got)
 	}
 	if !strings.Contains(full.String(), "line 24") {
 		t.Fatalf("output incomplete: %q", full.String())
