@@ -98,7 +98,11 @@ func TestAStepThatInstallsRunsToItsEnd(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			tool := fakeTool(t, dir, tc.tool, `: > "$D/started"; sleep 1; : > "$D/finished"`)
+			tool := fakeTool(t, dir, tc.tool, `trap 'exit 130' INT
+: > "$D/started"
+sleep 1 &
+wait
+: > "$D/finished"`)
 			took, err := stopOnceStarted(t, dir, tool, tc.arg)
 			if !errors.Is(err, context.Canceled) && tc.finishes || err == nil {
 				t.Fatalf("a stopped step returned %v", err)
@@ -184,6 +188,38 @@ func TestTheServerHearsOnceThatARunIsStopping(t *testing.T) {
 		ended()
 		if got := stages(); len(got) != tc.want || tc.want == 1 && (got[0] != "stopping" || !strings.Contains(full.String(), "Stopping.")) {
 			t.Errorf("%s: sent %v, output %q", name, got, full.String())
+		}
+	}
+}
+
+func TestDNF4IsToldApartByTheProgramThatRuns(t *testing.T) {
+	for name, tc := range map[string]struct {
+		tool, target string
+		want         stopSignal
+	}{
+		"dnf 4":                    {"dnf", "dnf-3", interruptAlone},
+		"dnf 4 as yum":             {"yum", "dnf-3", interruptAlone},
+		"dnf 5":                    {"dnf", "dnf5", noInterrupt},
+		"dnf 5 as yum":             {"yum", "dnf5", noInterrupt},
+		"yum 3":                    {"yum", "", noInterrupt},
+		"a dnf that is no symlink": {"dnf", "", noInterrupt},
+		"another tool":             {"apt-get", "dnf-3", noInterrupt},
+	} {
+		dir := t.TempDir()
+		tool := filepath.Join(dir, tc.tool)
+		if tc.target == "" {
+			fakeTool(t, dir, tc.tool, "")
+		} else {
+			fakeTool(t, dir, tc.target, "")
+			if err := os.Symlink(tc.target, tool); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := stopSignalFor(exec.Command(tool, "upgrade", "-y")); got != tc.want {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+		if got := stopSignalFor(exec.Command(tool, "upgrade", "--assumeno")); tc.tool != "apt-get" && got != interruptGroup {
+			t.Errorf("%s, simulated: %v, want %v", name, got, interruptGroup)
 		}
 	}
 }
