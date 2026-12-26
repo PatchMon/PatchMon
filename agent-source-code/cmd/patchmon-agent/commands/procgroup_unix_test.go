@@ -65,7 +65,7 @@ func TestAGroupThatWasEmptyIsNeverSignalled(t *testing.T) {
 	ended := make(chan struct{})
 	go func() { defer close(ended); _ = other.Wait() }()
 	t.Cleanup(func() { _ = other.Process.Kill(); <-ended })
-	if !waitForLeftovers(packageWork(), false, other) {
+	if !waitForLeftovers(packageWork(), false, other, newStreamSink(nil, "run", new(strings.Builder))) {
 		t.Fatal("gave up on nothing")
 	}
 	select {

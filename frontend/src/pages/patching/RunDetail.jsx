@@ -1037,10 +1037,10 @@ const RunDetail = () => {
 							</div>
 							<div className="px-6 py-4 space-y-3">
 								<p className="text-sm text-secondary-600 dark:text-white/80">
-									Stop keeps the next step from starting. A step that installs
-									packages runs to its end, and the run shows as stopping until
-									then. After that the agent sends its final output and an
-									updated inventory.
+									Stop keeps the next step from starting. While packages are
+									being changed, the package manager runs to its end and the run
+									shows as stopping. After that the agent sends its final output
+									and an updated inventory.
 								</p>
 								<div className="p-3 bg-danger-50 dark:bg-danger-900/40 border border-danger-200 dark:border-danger-700 rounded-md">
 									<p className="text-sm text-danger-700 dark:text-danger-300">

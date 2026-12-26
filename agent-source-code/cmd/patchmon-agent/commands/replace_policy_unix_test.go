@@ -30,23 +30,22 @@ func TestReplacingThePolicyNeverUsesAFileSomebodyElsePrepared(t *testing.T) {
 	if strings.Count(replacePolicyCommand, "cd /etc/patchmon ") != 1 {
 		t.Fatalf("command: %s", replacePolicyCommand)
 	}
-	// prepared runs in the folder before the command, and once more after the command's first rm or mktemp.
+	// prepared runs in the folder before the command, and once more after the command's first rm or mktemp. The tools are
+	// called by their full path: a fake that finds itself starts processes without end.
 	replace := func(t *testing.T, dir, prepared string) (string, error) {
 		t.Helper()
 		bin, path := t.TempDir(), os.Getenv("PATH")
 		for _, tool := range []string{"rm", "mktemp"} {
-			fakeTool(t, bin, tool, "PATH='"+path+"'; export PATH\nout=$("+tool+" \"$@\") || exit 1\nif mkdir '"+bin+"/once' 2>/dev/null; then { "+prepared+"; } >/dev/null 2>&1; fi\necho \"$out\"")
+			full, err := exec.LookPath(tool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fakeTool(t, bin, tool, "PATH='"+path+"'; export PATH\nout=$("+full+" \"$@\") || exit 1\nif mkdir '"+bin+"/once' 2>/dev/null; then { "+prepared+"; } >/dev/null 2>&1; fi\necho \"$out\"")
 		}
-		if out, err := exec.Command("sh", "-c", "cd '"+dir+"' && "+prepared).CombinedOutput(); err != nil {
-			t.Fatal(err, string(out))
+		if out, err := shellInOwnGroup(t, path, "cd '"+dir+"' && "+prepared); err != nil {
+			t.Fatal(err, out)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "sh", "-c", "umask 077; "+strings.Replace(replacePolicyCommand, "cd /etc/patchmon ", "cd '\\''"+dir+"'\\'' ", 1))
-		cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+path)
-		cmd.WaitDelay = time.Second
-		out, err := cmd.CombinedOutput()
-		return string(out), err
+		return shellInOwnGroup(t, bin+string(os.PathListSeparator)+path, "umask 077; "+strings.Replace(replacePolicyCommand, "cd /etc/patchmon ", "cd '\\''"+dir+"'\\'' ", 1))
 	}
 	check := func(t *testing.T, dir string) {
 		t.Helper()
@@ -102,4 +101,21 @@ func TestReplacingThePolicyNeverUsesAFileSomebodyElsePrepared(t *testing.T) {
 			t.Fatalf("an empty policy was put in place: %v", err)
 		}
 	})
+}
+
+// shellInOwnGroup runs the script for at most 20 seconds. What it has left behind ends with the test.
+func shellInOwnGroup(t *testing.T, path, script string) (string, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "sh", "-c", script)
+	cmd.Env = append(os.Environ(), "PATH="+path)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = time.Second
+	out, err := cmd.CombinedOutput()
+	if cmd.Process != nil {
+		t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	}
+	return string(out), err
 }

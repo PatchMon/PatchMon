@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -89,9 +90,6 @@ func TestAStepThatInstallsRunsToItsEnd(t *testing.T) {
 		finishes  bool
 	}{
 		"apk upgrade":            {"apk", "upgrade", true},
-		"yum 3":                  {"yum", "upgrade", true},
-		"dnf 5":                  {"dnf5", "upgrade", true},
-		"apt-get upgrade":        {"apt-get", "upgrade", true},
 		"freebsd-update install": {"freebsd-update", "install", true},
 		"apk update":             {"apk", "update", false},
 		"freebsd-update fetch":   {"freebsd-update", "fetch", false},
@@ -120,13 +118,13 @@ func TestOnlyStepsThatChangeNothingAreInterrupted(t *testing.T) {
 		"apt-get -o DPkg::Lock::Timeout=60 update":             interruptGroup,
 		"apt-get -s dist-upgrade":                              interruptGroup,
 		"apt-get -o DPkg::Lock::Timeout=60 clean":              interruptGroup,
-		"apt-get -o DPkg::Lock::Timeout=60 dist-upgrade -y":    noInterrupt,
-		"apt-get --only-upgrade install -y -- update":          noInterrupt,
-		"apt-get autoremove -y":                                noInterrupt,
+		"apt-get -o DPkg::Lock::Timeout=60 dist-upgrade -y":    interruptUntil,
+		"apt-get --only-upgrade install -y -- update":          interruptUntil,
+		"apt-get autoremove -y":                                interruptUntil,
 		"dnf makecache -q -y":                                  interruptGroup,
 		"dnf upgrade --assumeno":                               interruptGroup,
-		"dnf upgrade -y clean":                                 noInterrupt,
-		"yum update -y":                                        noInterrupt,
+		"dnf upgrade -y clean":                                 interruptUntil,
+		"yum update -y":                                        interruptUntil,
 		"zypper --non-interactive refresh":                     interruptGroup,
 		"zypper --non-interactive patch --dry-run":             interruptGroup,
 		"zypper --non-interactive update":                      noInterrupt,
@@ -143,11 +141,11 @@ func TestOnlyStepsThatChangeNothingAreInterrupted(t *testing.T) {
 		"freebsd-update fetch --not-running-from-cron":         interruptGroup,
 		"freebsd-update install":                               noInterrupt,
 		"univention-upgrade --noninteractive":                  noInterrupt,
-		"brew upgrade --cask x":                                noInterrupt,
-		"softwareupdate --install x":                           noInterrupt,
+		"brew upgrade --cask x":                                interruptGroup,
+		"softwareupdate --install x":                           interruptGroup,
 	} {
 		args := strings.Fields(line)
-		if got := stopSignalFor(&exec.Cmd{Path: "/no/such/folder/" + args[0], Args: args}); got != want {
+		if got := stopRuleFor(&exec.Cmd{Path: "/no/such/folder/" + args[0], Args: args}).signal; got != want {
 			t.Errorf("%s: %v, want %v", line, got, want)
 		}
 	}
@@ -192,6 +190,136 @@ func TestTheServerHearsOnceThatARunIsStopping(t *testing.T) {
 	}
 }
 
+func TestAStopWorksUntilTheFirstPackageChanges(t *testing.T) {
+	shortStepWait(t)
+	const work = `
+sleep 1 &
+wait
+: > "$D/finished"`
+	for name, tc := range map[string]struct {
+		tool, prints string
+		finishes     bool
+	}{
+		"apt waits for the lock": {"apt-get", `echo "Waiting for cache lock: Could not get lock /var/lib/dpkg/lock-frontend"`, false},
+		"apt downloads":          {"apt-get", `echo "Get:1 http://x Setting up "`, false},
+		"apt unpacks":            {"apt-get", `echo "Fetched 1 B"; echo "Unpacking libc6 (2) over (1) ..."`, true},
+		"apt configures":         {"apt-get", `echo "Setting up libc6 (2) ..."; echo "Progress"`, true},
+		"dpkg reads":             {"apt-get", `printf '(Reading '; printf 'database ... 5%%\r'`, true},
+		"yum 3 resolves":         {"yum", `echo "--> Running transaction check"; echo "Downloading packages:"`, false},
+		"yum 3 checks":           {"yum", `echo "--> Running transaction check"; echo "Running transaction check"`, true},
+		"dnf5 downloads":         {"dnf5", `echo "[90/90] Total"`, false},
+		"dnf5 begins":            {"dnf5", `echo "[90/90] Total"; echo "Running transaction" >&2`, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			tool := fakeTool(t, dir, tc.tool, "trap 'exit 130' INT\n"+tc.prints+"\nsleep 0.1\n: > \"$D/started\""+work)
+			took, err := stopOnceStarted(t, dir, tool, "upgrade")
+			if err == nil {
+				t.Fatal("a stopped step reported success")
+			}
+			if _, err := os.Stat(filepath.Join(dir, "finished")); (err == nil) != tc.finishes {
+				t.Fatalf("after %v: finished = %v, want %v", took, err == nil, tc.finishes)
+			}
+		})
+	}
+}
+
+func TestAStopNeverHitsATransactionThatJustBegins(t *testing.T) {
+	shortStepWait(t)
+	for _, pause := range []string{"0", "0.02", "0.05", "0.1", "0.15", "0.19", "0.21", "0.25", "0.3", "0.4"} {
+		t.Run(pause, func(t *testing.T) {
+			dir := t.TempDir()
+			tool := fakeTool(t, dir, "dnf5", `trap 'exit 130' INT
+: > "$D/started"
+sleep `+pause+`
+echo "Running transaction"
+: > "$D/changing"
+sleep 0.5 &
+wait
+: > "$D/finished"`)
+			if _, err := stopOnceStarted(t, dir, tool, "upgrade"); err == nil {
+				t.Fatal("a stopped step reported success")
+			}
+			_, changing := os.Stat(filepath.Join(dir, "changing"))
+			_, finished := os.Stat(filepath.Join(dir, "finished"))
+			if changing == nil && finished != nil {
+				t.Fatal("the package manager was interrupted after it had begun to change packages")
+			}
+		})
+	}
+}
+
+func TestWithoutEnglishMessagesNothingIsInterrupted(t *testing.T) {
+	for env, want := range map[string]bool{
+		"":                                 true,
+		"LANG=de_DE.UTF-8":                 false,
+		"LANG=de_DE.UTF-8 LC_MESSAGES=C":   true,
+		"LC_ALL=de_DE.UTF-8 LC_MESSAGES=C": false,
+		"LC_ALL= LANG=en_GB.UTF-8":         true,
+		"LC_ALL=C.UTF-8":                   true,
+		"LANG=C LANG=fr_FR.UTF-8":          false,
+	} {
+		cmd := exec.Command("/no/such/folder/yum", "update", "-y")
+		cmd.Env = strings.Fields(env)
+		if cmd.Env == nil {
+			cmd.Env = []string{}
+		}
+		if got := stopRuleFor(cmd).signal == interruptUntil; got != want {
+			t.Errorf("%q: %v, want %v", env, got, want)
+		}
+	}
+}
+
+func TestAStoppedStepSaysWhatItWaitsFor(t *testing.T) {
+	shortStepWait(t)
+	after, every := stopNoteAfter, stopNoteEvery
+	stopNoteAfter, stopNoteEvery = 50*time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { stopNoteAfter, stopNoteEvery = after, every })
+	dir := t.TempDir()
+	fakeTool(t, dir, "postinst", `echo $$ > "$D/pid"; : > "$D/started"; sleep 1.5; :`)
+	tool := fakeTool(t, dir, "apk", `"$D/postinst"; exit 1`)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	go func() {
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+				break
+			}
+		}
+		stop()
+	}()
+	var full strings.Builder
+	if _, err := runStreamingPatchStep(ctx, newStreamSink(nil, "run", &full), append(os.Environ(), "D="+dir), tool, "upgrade"); err == nil {
+		t.Fatal("a stopped step reported success")
+	}
+	pid, err := os.ReadFile(filepath.Join(dir, "pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(full.String(), "[patchmon] Waiting for ") || !strings.Contains(full.String(), "(PID "+strings.TrimSpace(string(pid))+")") {
+		t.Fatalf("output = %q, want the script with PID %s", full.String(), pid)
+	}
+	if n := strings.Count(full.String(), "Waiting for"); n > 4 {
+		t.Fatalf("the same processes are named %d times", n)
+	}
+}
+
+func TestTheTreeOfAStepNamesItsLatestProcesses(t *testing.T) {
+	all := []processInfo{{"1", "0", "init"}, {"9", "1", "other"}, {"5", "1", "apt-get"}, {"6", "5", "dpkg"}, {"7", "6", "foo.postinst"}}
+	if got := strings.Join(treeOf("5", all), ", "); got != "apt-get (PID 5), dpkg (PID 6), foo.postinst (PID 7)" {
+		t.Errorf("tree = %q", got)
+	}
+	if got := treeOf("99", all); len(got) != 0 {
+		t.Errorf("an ended command has the tree %v", got)
+	}
+	for i := range 20 {
+		all = append(all, processInfo{strconv.Itoa(100 + i), "7", "child"})
+	}
+	if got := treeOf("5", all); len(got) != maxTreeNames || got[0] != "apt-get (PID 5)" || got[maxTreeNames-1] != "child (PID 119)" {
+		t.Errorf("a large tree = %v", got)
+	}
+}
+
 func TestDNF4IsToldApartByTheProgramThatRuns(t *testing.T) {
 	for name, tc := range map[string]struct {
 		tool, target string
@@ -199,11 +327,11 @@ func TestDNF4IsToldApartByTheProgramThatRuns(t *testing.T) {
 	}{
 		"dnf 4":                    {"dnf", "dnf-3", interruptAlone},
 		"dnf 4 as yum":             {"yum", "dnf-3", interruptAlone},
-		"dnf 5":                    {"dnf", "dnf5", noInterrupt},
-		"dnf 5 as yum":             {"yum", "dnf5", noInterrupt},
-		"yum 3":                    {"yum", "", noInterrupt},
-		"a dnf that is no symlink": {"dnf", "", noInterrupt},
-		"another tool":             {"apt-get", "dnf-3", noInterrupt},
+		"dnf 5":                    {"dnf", "dnf5", interruptUntil},
+		"dnf 5 as yum":             {"yum", "dnf5", interruptUntil},
+		"yum 3":                    {"yum", "", interruptUntil},
+		"a dnf that is no symlink": {"dnf", "", interruptUntil},
+		"another tool":             {"zypper", "dnf-3", noInterrupt},
 	} {
 		dir := t.TempDir()
 		tool := filepath.Join(dir, tc.tool)
@@ -215,10 +343,10 @@ func TestDNF4IsToldApartByTheProgramThatRuns(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if got := stopSignalFor(exec.Command(tool, "upgrade", "-y")); got != tc.want {
+		if got := stopRuleFor(exec.Command(tool, "upgrade", "-y")).signal; got != tc.want {
 			t.Errorf("%s: %v, want %v", name, got, tc.want)
 		}
-		if got := stopSignalFor(exec.Command(tool, "upgrade", "--assumeno")); tc.tool != "apt-get" && got != interruptGroup {
+		if got := stopRuleFor(exec.Command(tool, "upgrade", "--assumeno")).signal; tc.tool != "zypper" && got != interruptGroup {
 			t.Errorf("%s, simulated: %v, want %v", name, got, interruptGroup)
 		}
 	}
@@ -238,14 +366,14 @@ func TestTheCommandsTheAgentBuildsAreToldApart(t *testing.T) {
 		{"zypper", packages.ZypperTransactionArgs(false, nil, false, false), noInterrupt},
 		{"zypper", packages.ZypperTransactionArgs(true, nil, false, false), noInterrupt},
 		{"apt-get", aptUpgradeArgs(true, true, true), interruptGroup},
-		{"apt-get", aptUpgradeArgs(false, true, false), noInterrupt},
+		{"apt-get", aptUpgradeArgs(false, true, false), interruptUntil},
 		{"apt-get", aptOnlyUpgradeArgs(true, true, false, []string{"clean"}), interruptGroup},
-		{"apt-get", aptOnlyUpgradeArgs(false, true, false, []string{"clean"}), noInterrupt},
+		{"apt-get", aptOnlyUpgradeArgs(false, true, false, []string{"clean"}), interruptUntil},
 		{"dnf", dnfUpgradeArgs(true, true, "", []string{"clean"}), interruptGroup},
-		{"dnf", dnfUpgradeArgs(false, true, "", []string{"clean"}), noInterrupt},
+		{"dnf", dnfUpgradeArgs(false, true, "", []string{"clean"}), interruptUntil},
 	} {
 		cmd := &exec.Cmd{Path: "/no/such/folder/" + tc.tool, Args: append([]string{tc.tool}, tc.args...)}
-		if got := stopSignalFor(cmd); got != tc.want {
+		if got := stopRuleFor(cmd).signal; got != tc.want {
 			t.Errorf("%s %v: %v, want %v", tc.tool, tc.args, got, tc.want)
 		}
 	}

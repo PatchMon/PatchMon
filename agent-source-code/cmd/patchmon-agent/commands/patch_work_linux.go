@@ -3,6 +3,7 @@ package commands
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -63,13 +64,8 @@ func statusField(status, name string) []string {
 
 // packageProcess parses /proc/<pid>/stat and reports whether it is a package manager that has not ended.
 func packageProcess(stat string) (name, start string, ok bool) {
-	open, end := strings.Index(stat, "("), strings.LastIndex(stat, ")")
-	if open < 0 || end < open {
-		return "", "", false
-	}
-	name = stat[open+1 : end]
-	fields := strings.Fields(stat[end+1:])
-	if len(fields) < 20 || fields[0] == "Z" || fields[0] == "X" {
+	name, fields, ok := parseStat(stat)
+	if !ok || fields[0] == "Z" || fields[0] == "X" {
 		return "", "", false
 	}
 	switch name {
@@ -77,4 +73,36 @@ func packageProcess(stat string) (name, start string, ok bool) {
 		return name, fields[19], true
 	}
 	return "", "", false
+}
+
+// parseStat returns the name and the fields after it: state, parent and, at 19, the start.
+func parseStat(stat string) (name string, fields []string, ok bool) {
+	open, end := strings.Index(stat, "("), strings.LastIndex(stat, ")")
+	if open < 0 || end < open {
+		return "", nil, false
+	}
+	fields = strings.Fields(stat[end+1:])
+	return stat[open+1 : end], fields, len(fields) >= 20
+}
+
+func allProcesses() []processInfo {
+	var all []processInfo
+	stats, _ := filepath.Glob("/proc/[0-9]*/stat")
+	for _, path := range stats {
+		raw, _ := os.ReadFile(path)
+		if name, fields, ok := parseStat(string(raw)); ok {
+			all = append(all, processInfo{pid: filepath.Base(filepath.Dir(path)), parent: fields[1], name: name})
+		}
+	}
+	return all
+}
+
+func processTree(pid int) []string { return treeOf(strconv.Itoa(pid), allProcesses()) }
+
+// startsPackageWork reports whether apt-get has a dpkg, or a child that has not become another program yet. A dpkg that
+// has just ended still counts: apt has not passed on its output.
+func startsPackageWork(pid int) bool {
+	return slices.ContainsFunc(allProcesses(), func(p processInfo) bool {
+		return p.parent == strconv.Itoa(pid) && (p.name == "dpkg" || p.name == "apt-get")
+	})
 }

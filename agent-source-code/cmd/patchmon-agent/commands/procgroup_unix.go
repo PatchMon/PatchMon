@@ -41,3 +41,7 @@ func signalProcessGroup(cmd *exec.Cmd, kill bool) error {
 func processGroupLeft(cmd *exec.Cmd) bool {
 	return inOwnProcessGroup(cmd) && syscall.Kill(-cmd.Process.Pid, 0) == nil
 }
+
+func freezeProcess(p *os.Process) error { return p.Signal(syscall.SIGSTOP) }
+
+func thawProcess(p *os.Process) error { return p.Signal(syscall.SIGCONT) }

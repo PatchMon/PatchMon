@@ -233,7 +233,7 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 			tone: "neutral",
 			headline: `The patch on ${host} is stopping.`,
 			detail:
-				"No further step starts, and a step that installs packages runs to its end. PatchMon does not reboot the host before that.",
+				"Once packages are being changed, the package manager runs to its end. PatchMon does not reboot the host before that. The output says what it waits for.",
 		};
 	}
 	switch (run.status) {
