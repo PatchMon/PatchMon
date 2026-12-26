@@ -26,6 +26,9 @@ type fakeHost struct {
 	fail          string
 	tools         []string
 	systemd       string
+	// refuses makes the check service fail when its unit contains one of these.
+	refuses []string
+	checked []string
 }
 
 func newFakeHost(t *testing.T, ini Init) *fakeHost {
@@ -76,6 +79,18 @@ func (h *fakeHost) run(name string, args ...string) error {
 	h.cmds = append(h.cmds, cmd)
 	if h.fail != "" && strings.HasPrefix(cmd, h.fail) {
 		return errors.New("simulated failure: " + cmd)
+	}
+	if cmd == "systemctl start "+checkUnitName {
+		unit, err := os.ReadFile(h.path(checkUnitPath))
+		if err != nil {
+			return err
+		}
+		h.checked = append(h.checked, string(unit))
+		for _, r := range h.refuses {
+			if strings.Contains(string(unit), r) {
+				return errors.New("Failed at step NAMESPACE spawning /usr/local/bin/patchmon-agent: Permission denied")
+			}
+		}
 	}
 	switch name {
 	case "groupadd":
@@ -303,11 +318,9 @@ func TestHardenRestoresAgentUnitWhenReloadFails(t *testing.T) {
 	h := newFakeHost(t, InitSystemd)
 	before := h.read(t, agentUnitPath)
 	opts := h.options()
-	reloads := 0
 	opts.Run = func(name string, args ...string) error {
 		if name == "systemctl" && len(args) == 1 && args[0] == "daemon-reload" {
-			reloads++
-			if reloads == 2 {
+			if strings.Contains(h.read(t, agentUnitPath), "User=patchmon") {
 				return errors.New("reload failed")
 			}
 		}
@@ -715,5 +728,118 @@ func TestHardenGivesAPolicyWithASecondLinkAFileOfItsOwn(t *testing.T) {
 		if !opened {
 			t.Fatal("the folder's rights were never set")
 		}
+	}
+}
+
+func TestHardenChecksTheSandboxBeforeTheSwitch(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	o := h.options()
+	o.Run = func(name string, args ...string) error {
+		if name == "systemctl" && args[0] == "start" && !strings.Contains(h.read(t, agentUnitPath), "User=root") {
+			t.Error("the agent unit was switched before the check")
+		}
+		return h.run(name, args...)
+	}
+	res, err := Run(o)
+	if err != nil || !res.Converted || res.ReducedSandbox || len(h.checked) != 1 {
+		t.Fatalf("res=%+v err=%v checks=%d", res, err, len(h.checked))
+	}
+	_, service, _ := strings.Cut(h.read(t, agentUnitPath), "[Service]\n")
+	service, _, _ = strings.Cut(service, "\n[Install]")
+	for line := range strings.Lines(service) {
+		if strings.HasPrefix(line, "Type=") || strings.HasPrefix(line, "ExecStart=") || strings.HasPrefix(line, "Restart") {
+			continue
+		}
+		if !strings.Contains(h.checked[0], strings.TrimSpace(line)+"\n") {
+			t.Errorf("the check leaves out %q", line)
+		}
+	}
+	if strings.Contains(h.checked[0], "Restart") || !strings.Contains(h.checked[0], "Type=oneshot\nExecStart=/usr/local/bin/patchmon-agent --version\nTimeoutStartSec=30\n") {
+		t.Errorf("check unit:\n%s", h.checked[0])
+	}
+	if exists(h.path(checkUnitPath)) {
+		t.Error("the check unit was left behind")
+	}
+	if got := Sandbox(h.options()); got != "full" {
+		t.Errorf("sandbox = %q", got)
+	}
+}
+
+func TestHardenFallsBackToTheReducedSandbox(t *testing.T) {
+	for _, systemd := range []string{"systemd 257 (257.9-1)\n", "systemd 219\n"} {
+		t.Run(strings.Fields(systemd)[1], func(t *testing.T) {
+			h := newFakeHost(t, InitSystemd)
+			h.systemd = systemd
+			h.refuses = []string{"ProtectSystem=", "PrivateTmp="}
+			o := h.options()
+			logger, hook := logtest.NewNullLogger()
+			o.Logger = logger
+			res, err := Run(o)
+			if err != nil || !res.Converted || !res.ReducedSandbox {
+				t.Fatalf("res=%+v err=%v", res, err)
+			}
+			unit := h.read(t, agentUnitPath)
+			for _, key := range mountOptions {
+				if strings.Contains(unit, "\n"+key+"=") {
+					t.Errorf("the reduced unit still sets %s", key)
+				}
+			}
+			for _, want := range []string{"User=patchmon", "NoNewPrivileges=yes", "CapabilityBoundingSet=\n", "RestrictNamespaces=yes", "Restart=always", "[Install]\nWantedBy=multi-user.target"} {
+				if !strings.Contains(unit, want) {
+					t.Errorf("the reduced unit lacks %q", want)
+				}
+			}
+			warnings := 0
+			for _, e := range hook.AllEntries() {
+				if strings.Contains(e.Message, "reduced sandbox") {
+					warnings++
+				}
+			}
+			if warnings != 1 {
+				t.Errorf("%d warnings about the reduced sandbox, want 1", warnings)
+			}
+			if !strings.HasPrefix(Sandbox(h.options()), "reduced: ") || !strings.Contains(Status(h.options()), "Sandbox:         reduced: ") {
+				t.Errorf("sandbox = %q", Sandbox(h.options()))
+			}
+			h.refuses = nil
+			if res, err := Run(h.options()); err != nil || res.ReducedSandbox || !strings.Contains(h.read(t, agentUnitPath), "PrivateTmp=yes") || Sandbox(h.options()) != "full" {
+				t.Errorf("the next conversion did not go back to the full sandbox: %+v %v", res, err)
+			}
+		})
+	}
+}
+
+func TestHardenKeepsTheServiceWhenNoAgentUnitCanStart(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	before := h.read(t, agentUnitPath)
+	h.refuses = []string{"User=patchmon"}
+	res, err := Run(h.options())
+	if err == nil || !strings.Contains(err.Error(), checkUnitName) || res.Converted {
+		t.Fatalf("res=%+v err=%v", res, err)
+	}
+	if h.read(t, agentUnitPath) != before || exists(h.path(checkUnitPath)) || exists(h.path(privileged.MarkerPath)) || exists(h.path(helperSocketPath)) {
+		t.Error("the refused conversion changed the services")
+	}
+	if slices.Contains(h.cmds, "restart") || len(h.checked) != 2 {
+		t.Errorf("commands %v, checks %d", h.cmds, len(h.checked))
+	}
+	if got := Sandbox(h.options()); got != "none, the service runs as root" {
+		t.Errorf("sandbox = %q", got)
+	}
+
+	h.refuses = nil
+	if _, err := Run(h.options()); err != nil {
+		t.Fatal(err)
+	}
+	converted := h.read(t, agentUnitPath)
+	h.refuses = []string{"User=patchmon"}
+	if _, err := Run(h.options()); err == nil || h.read(t, agentUnitPath) != converted || !exists(h.path(privileged.MarkerPath)) {
+		t.Errorf("a converted host lost its agent unit or marker: %v", err)
+	}
+}
+
+func TestSandboxIsOnlyDescribedOnSystemd(t *testing.T) {
+	if got := Sandbox(newFakeHost(t, InitOpenRC).options()); got != "" {
+		t.Errorf("sandbox on OpenRC = %q", got)
 	}
 }

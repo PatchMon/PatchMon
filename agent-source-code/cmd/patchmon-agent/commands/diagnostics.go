@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"patchmon-agent/internal/harden"
 	"patchmon-agent/internal/pkgversion"
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/utils"
@@ -66,6 +67,9 @@ func showDiagnostics() error {
 	fmt.Printf("  Credentials File: %s\n", cfg.CredentialsFile)
 	fmt.Printf("  Log File: %s\n", cfg.LogFile)
 	fmt.Printf("  Log Level: %s\n", cfg.LogLevel)
+	if s := harden.Sandbox(hardenOptions(true)); s != "" {
+		fmt.Printf("  Service Sandbox: %s\n", s)
+	}
 	fmt.Printf("\n")
 
 	// Configuration Status

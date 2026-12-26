@@ -41,6 +41,8 @@ const (
 	agentUnitPath     = systemdDir + "/patchmon-agent.service"
 	helperSocketPath  = systemdDir + "/patchmon-helper.socket"
 	helperServicePath = systemdDir + "/patchmon-helper.service"
+	checkUnitName     = "patchmon-agent-check.service"
+	checkUnitPath     = systemdDir + "/" + checkUnitName
 	agentInitPath     = "/etc/init.d/patchmon-agent"
 	helperInitPath    = "/etc/init.d/patchmon-helper"
 	helperRunlevel    = "/etc/runlevels/default/patchmon-helper"
@@ -70,6 +72,8 @@ type Result struct {
 	Converted bool
 	Skipped   string
 	Init      Init
+	// ReducedSandbox is set when the agent unit was written without the options that need a mount namespace.
+	ReducedSandbox bool
 }
 
 func (o *Options) defaults() {
@@ -194,6 +198,12 @@ func Run(o Options) (Result, error) {
 	if err := o.applyLayout(uid, gid); err != nil {
 		return res, fmt.Errorf("applying file ownership: %w", err)
 	}
+	agentService := agentInitScript
+	if ini == InitSystemd {
+		if agentService, res.ReducedSandbox, err = o.startableAgentUnit(); err != nil {
+			return res, err
+		}
+	}
 	log.WithField("init", string(ini)).Info("harden: installing the privileged helper")
 	if err := o.installHelper(ini); err != nil {
 		return res, fmt.Errorf("installing the privileged helper: %w", err)
@@ -208,7 +218,7 @@ func Run(o Options) (Result, error) {
 	if err := o.writeMarker(); err != nil {
 		return res, fmt.Errorf("writing %s: %w", privileged.MarkerPath, err)
 	}
-	if err := o.installAgent(ini); err != nil {
+	if err := o.installAgent(ini, agentService); err != nil {
 		if !wasMarked {
 			_ = os.Remove(o.path(privileged.MarkerPath))
 		}
@@ -639,10 +649,60 @@ func (o *Options) waitHelper(ini Init) error {
 	}
 }
 
-func (o *Options) installAgent(ini Init) error {
-	p, content, mode := o.path(agentUnitPath), agentUnitFor(o.systemdVersion()), os.FileMode(0o644)
+// startableAgentUnit returns the first agent unit this host can start: the full one, or the one without
+// mount options (reduced). A unit systemd cannot start would leave the host without an agent.
+func (o *Options) startableAgentUnit() (unit string, reduced bool, err error) {
+	defer func() {
+		_ = o.Run("systemctl", "reset-failed", checkUnitName)
+		_ = os.Remove(o.path(checkUnitPath))
+		_ = o.Run("systemctl", "daemon-reload")
+	}()
+	full := agentUnitFor(o.systemdVersion())
+	fullErr := o.tryUnit(full)
+	if fullErr == nil {
+		return full, false, nil
+	}
+	without := withoutMounts(full)
+	if err := o.tryUnit(without); err != nil {
+		return "", false, fmt.Errorf("this host cannot start a service as the patchmon user, see journalctl -u %s: %w", checkUnitName, err)
+	}
+	o.Logger.WithError(fullErr).Warn("harden: this host does not let a service set up its own mounts, so the agent runs as patchmon with a reduced sandbox. In an LXC container, nesting is usually off. After changing that, run patchmon-agent harden as root")
+	return without, true, nil
+}
+
+func (o *Options) tryUnit(unit string) error {
+	if err := o.writeFile(o.path(checkUnitPath), []byte(checkUnitFor(unit)), 0o644, 0, 0); err != nil {
+		return err
+	}
+	if err := o.Run("systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	return o.Run("systemctl", "start", checkUnitName)
+}
+
+// Sandbox describes the sandbox of the agent's systemd service, or returns "" on a host without one.
+func Sandbox(o Options) string {
+	o.defaults()
+	if o.DetectInit() != InitSystemd {
+		return ""
+	}
+	switch o.agentUser(InitSystemd) {
+	case "unknown":
+		return "unknown"
+	case privileged.User:
+	default:
+		return "none, the service runs as root"
+	}
+	if data, err := os.ReadFile(o.path(agentUnitPath)); err == nil && strings.Contains(string(data), reducedSandboxNote) {
+		return "reduced: this host does not let a service set up its own mounts (in an LXC container, nesting is usually off). After changing that, run patchmon-agent harden as root"
+	}
+	return "full"
+}
+
+func (o *Options) installAgent(ini Init, content string) error {
+	p, mode := o.path(agentUnitPath), os.FileMode(0o644)
 	if ini == InitOpenRC {
-		p, content, mode = o.path(agentInitPath), agentInitScript, 0o755
+		p, mode = o.path(agentInitPath), 0o755
 	}
 	old, readErr := os.ReadFile(p)
 	if err := o.writeFile(p, []byte(content), mode, 0, 0); err != nil {
@@ -840,6 +900,9 @@ func Status(o Options) string {
 		fmt.Fprintf(&b, "Converted by:    not converted\n")
 	}
 	fmt.Fprintf(&b, "Agent runs as:   %s\n", o.agentUser(ini))
+	if s := Sandbox(o); s != "" {
+		fmt.Fprintf(&b, "Sandbox:         %s\n", s)
+	}
 	if info, err := os.Lstat(o.path(privileged.SocketPath)); err == nil && info.Mode()&os.ModeSocket != 0 {
 		fmt.Fprintf(&b, "Helper socket:   %s (%s)\n", privileged.SocketPath, info.Mode().Perm())
 	} else {

@@ -2,7 +2,10 @@
 
 package harden
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 const (
 	strictSandbox = "ProtectSystem=strict\nReadWritePaths=-/etc/patchmon -/var/lib/patchmon -/var/cache/patchmon\n"
@@ -15,6 +18,36 @@ func agentUnitFor(systemdVersion int) string {
 		return strings.Replace(agentUnit, strictSandbox, legacySandbox, 1)
 	}
 	return agentUnit
+}
+
+const reducedSandboxNote = "# Reduced sandbox: this host does not let a service set up its own mounts. Once it does, run: patchmon-agent harden\n"
+
+var mountOptions = []string{
+	"ProtectSystem", "ReadWritePaths", "ReadWriteDirectories", "ProtectHome", "PrivateTmp",
+	"ProtectKernelTunables", "ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups",
+}
+
+// withoutMounts drops the options for which systemd gives the service a mount namespace of its own.
+func withoutMounts(unit string) string {
+	return reducedSandboxNote + dropOptions(unit, mountOptions)
+}
+
+// checkUnitFor turns the agent unit into a one-off service with the same account and sandbox.
+func checkUnitFor(unit string) string {
+	_, service, _ := strings.Cut(unit, "[Service]\n")
+	service, _, _ = strings.Cut(service, "\n[Install]")
+	return "[Unit]\nDescription=PatchMon agent sandbox check\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/patchmon-agent --version\nTimeoutStartSec=30\n" +
+		dropOptions(service, []string{"Type", "ExecStart", "Restart", "RestartSec", "RestartPreventExitStatus"})
+}
+
+func dropOptions(unit string, keys []string) string {
+	var b strings.Builder
+	for line := range strings.Lines(unit) {
+		if key, _, ok := strings.Cut(line, "="); !ok || !slices.Contains(keys, key) {
+			b.WriteString(line)
+		}
+	}
+	return b.String()
 }
 
 const agentUnit = `[Unit]

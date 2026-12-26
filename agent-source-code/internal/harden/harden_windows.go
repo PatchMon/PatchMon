@@ -26,6 +26,8 @@ type Result struct {
 	Converted bool
 	Skipped   string
 	Init      Init
+	// ReducedSandbox is never set on Windows.
+	ReducedSandbox bool
 }
 
 // Run does nothing on Windows.
@@ -37,6 +39,9 @@ func Run(Options) (Result, error) {
 func Status(Options) string {
 	return "Privilege separation is only available on Linux.\n"
 }
+
+// Sandbox is always empty on Windows.
+func Sandbox(Options) string { return "" }
 
 // Marked is always false on Windows.
 func Marked(Options) bool { return false }
