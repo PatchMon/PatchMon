@@ -12,6 +12,28 @@ import (
 	"patchmon-agent/internal/privileged"
 )
 
+// refuseDuringGuestTask returns why work on the node must not start now, or nil. refusal is the text for a running task.
+func refuseDuringGuestTask(ctx context.Context, refusal string) error {
+	switch busy, err := guestTaskRunning(ctx); {
+	case err != nil:
+		return fmt.Errorf("PatchMon could not check whether a snapshot of a guest is under way, so nothing was started: %w", err)
+	case busy:
+		return errors.New(refusal)
+	}
+	return nil
+}
+
+func patchBesideNoSnapshot(ctx context.Context, dryRun bool, patch func() error) error {
+	if !dryRun {
+		nodeWorkUnderWay.Add(1)
+		defer nodeWorkUnderWay.Add(-1)
+		if err := refuseDuringGuestTask(ctx, msgNoPatchSnapshot); err != nil {
+			return err
+		}
+	}
+	return patch()
+}
+
 var guestOpLimits = map[string]time.Duration{
 	privileged.OpGuestReadProof:      45 * time.Second,
 	privileged.OpGuestCheck:          60 * time.Second,
@@ -21,8 +43,9 @@ var guestOpLimits = map[string]time.Duration{
 }
 
 var (
-	guestMutating    atomic.Bool
-	restartsUnderWay atomic.Int32
+	guestMutating atomic.Bool
+	// nodeWorkUnderWay counts the patch runs and restarts of this node where root is, also after their agent has gone.
+	nodeWorkUnderWay atomic.Int32
 )
 
 // guestTaskRunning runs where root is, and also sees a snapshot task that outlived the process that started it.
@@ -55,8 +78,8 @@ func runGuestOperation(ctx context.Context, req *privileged.Request, policyPath 
 			return nil, hypervisor.Errorf(hypervisor.CodeProviderBusy, "another snapshot is being taken or removed on this node")
 		}
 		defer guestMutating.Store(false)
-		if restartsUnderWay.Load() > 0 {
-			return nil, hypervisor.Errorf(hypervisor.CodeProviderBusy, "this node is about to restart")
+		if nodeWorkUnderWay.Load() > 0 {
+			return nil, hypervisor.Errorf(hypervisor.CodeProviderBusy, "this node is being patched or is about to restart")
 		}
 		ctx = context.WithoutCancel(ctx)
 	}

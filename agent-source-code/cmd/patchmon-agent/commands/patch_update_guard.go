@@ -76,6 +76,7 @@ const (
 	msgRebootPending    = "This host is about to restart, so the patch run was not started. Nothing was changed. Start it again once the host is back"
 	msgPatchRunWaitEnd  = "a patch run is still active on this host. Reboot it again once the run has finished"
 	msgSnapshotUnderWay = "a snapshot of a guest is still being taken or removed on this host. Reboot it again once that has finished"
+	msgNoPatchSnapshot  = "a snapshot of a guest is still being taken or removed on this host, so nothing was patched. Start the run again once that has finished"
 )
 
 // rebootHolds reports whether a reboot is pending or under way. The caller holds patchUpdateMu.
