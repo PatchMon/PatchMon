@@ -202,3 +202,33 @@ func TestFailedAbortKeepsPatchRunsOut(t *testing.T) {
 		t.Fatalf("err=%v sleeps=%d, want the guard held until the restart that could not be stopped", err, sleeps)
 	}
 }
+
+type silentRunner struct{ release chan struct{} }
+
+func (r silentRunner) Run(context.Context, *privileged.Request, io.Writer, io.Writer) (json.RawMessage, error) {
+	<-r.release
+	return nil, nil
+}
+
+func TestAnUnansweredRebootEndsAsFailedAndFreesTheHost(t *testing.T) {
+	resetPatchGuard(t)
+	rebootHarness(t, nil)
+	prev := rebootAnswerLimit
+	rebootAnswerLimit = -5*time.Second + 20*time.Millisecond
+	t.Cleanup(func() { rebootAnswerLimit = prev })
+	runner := silentRunner{make(chan struct{})}
+	defer close(runner.release)
+	var reports []rebootReport
+	err := runRebootHost(t.Context(), 5, privileged.DefaultPolicy(), runner, func(status, message string, _ *time.Time) error {
+		reports = append(reports, rebootReport{status, message})
+		return nil
+	})
+	if err == nil || len(reports) != 2 || reports[1].status != rebootFailed || !strings.Contains(reports[1].message, "gave no answer") {
+		t.Fatalf("err=%v reports=%+v, want the reboot reported failed", err, reports)
+	}
+	end, ok := beginPatchRun()
+	if !ok {
+		t.Fatal("patch runs are still refused after the reboot was given up")
+	}
+	end()
+}

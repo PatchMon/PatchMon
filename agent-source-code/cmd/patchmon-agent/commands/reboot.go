@@ -119,7 +119,7 @@ func runRebootHost(ctx context.Context, delaySeconds int, pol privileged.Policy,
 	if err := report("rebooting", "", currentBootTime()); err != nil {
 		logger.WithError(err).Warn("reboot: could not report rebooting to the server; restarting anyway")
 	}
-	_, err = runner.Run(ctx, req, nil, nil)
+	err = askForRestart(ctx, runner, req)
 	if err == nil && countdownInAgent {
 		if err := waitOutCountdown(ctx, delay, report); err != nil {
 			return err
@@ -142,6 +142,33 @@ func runRebootHost(ctx context.Context, delaySeconds int, pol privileged.Policy,
 		return err
 	}
 	return reportRebootEnd(report, rebootFailed, err)
+}
+
+// rebootCommandLimit is how long the restart command may take; rebootAnswerLimit is how long after the countdown
+// the agent waits for the answer, so a command or a helper that never returns does not block the host for good.
+var (
+	rebootCommandLimit = 2 * time.Minute
+	rebootAnswerLimit  = 5 * time.Minute
+)
+
+// askForRestart runs the reboot request and gives up on it when it outlasts its countdown.
+func askForRestart(ctx context.Context, runner privileged.Runner, req *privileged.Request) error {
+	limit := time.Duration(req.DelaySeconds)*time.Second + rebootAnswerLimit
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := runner.Run(runCtx, req, nil, nil)
+		done <- err
+	}()
+	giveUp := time.NewTimer(limit)
+	defer giveUp.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-giveUp.C:
+		return fmt.Errorf("the host did not restart and the restart command gave no answer within %s", humanDuration(limit))
+	}
 }
 
 // windowsPolicyRecheckLead is how long before the Windows countdown ends the agent checks policy.yaml again.
@@ -244,7 +271,14 @@ var rebootSleep = func(ctx context.Context, d time.Duration) error {
 }
 
 var runRebootCommand = func(ctx context.Context, argv []string) error {
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(ctx, rebootCommandLimit)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.WaitDelay = 5 * time.Second
+	out, err := cmd.CombinedOutput()
+	if err != nil && ctx.Err() != nil {
+		return fmt.Errorf("%s did not finish within %s", filepath.Base(argv[0]), humanDuration(rebootCommandLimit))
+	}
 	if err != nil {
 		return fmt.Errorf("%s failed: %w: %s", filepath.Base(argv[0]), err, logutil.Sanitize(string(out)))
 	}
