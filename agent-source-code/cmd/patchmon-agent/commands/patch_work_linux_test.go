@@ -96,3 +96,25 @@ func TestOnlyWhatRootStartedForTheAgentIsItsWork(t *testing.T) {
 		}
 	}
 }
+
+func TestAptIsNotInterruptedWhileItsDpkgIsAtWork(t *testing.T) {
+	shortStepWait(t)
+	dir := t.TempDir()
+	fakeTool(t, dir, "dpkg", `: > "$D/started"; sleep 1; : > "$D/finished"`)
+	tool := fakeTool(t, dir, "apt-get", `trap '[ -e "$D/finished" ] || : > "$D/early"; exit 130' INT
+"$D/dpkg" &
+wait
+sleep 5 &
+wait
+: > "$D/end"`)
+	took, err := stopOnceStarted(t, dir, tool, "upgrade")
+	if err == nil {
+		t.Fatal("a stopped step reported success")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "early")); err == nil {
+		t.Fatalf("interrupted after %v, while dpkg was at work", took)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "end")); err == nil {
+		t.Fatal("not interrupted after dpkg had ended without a change")
+	}
+}

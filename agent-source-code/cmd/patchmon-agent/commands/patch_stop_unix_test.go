@@ -249,6 +249,40 @@ wait
 	}
 }
 
+func TestOutputReadWhileTheCommandIsHeldPreventsTheInterrupt(t *testing.T) {
+	for name, tc := range map[string]struct {
+		announcedAt int
+		interrupted bool
+	}{"nothing announced": {0, true}, "announced before": {1, false}, "announced while held": {2, false}} {
+		dir := t.TempDir()
+		cmd := exec.Command(fakeTool(t, dir, "yum", `trap ': > "$D/interrupted"; exit 130' INT
+: > "$D/started"
+sleep 1 &
+wait
+: > "$D/finished"`))
+		cmd.Env = append(os.Environ(), "D="+dir)
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+			if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+				break
+			}
+		}
+		looks := 0
+		stopStep(cmd, stopRule{signal: interruptUntil}, func() bool {
+			looks++
+			return tc.announcedAt > 0 && looks >= tc.announcedAt
+		}, nil)
+		_ = cmd.Wait()
+		_, interrupted := os.Stat(filepath.Join(dir, "interrupted"))
+		_, finished := os.Stat(filepath.Join(dir, "finished"))
+		if (interrupted == nil) != tc.interrupted || (finished == nil) == tc.interrupted {
+			t.Errorf("%s: interrupted = %v, finished = %v", name, interrupted == nil, finished == nil)
+		}
+	}
+}
+
 func TestWithoutEnglishMessagesNothingIsInterrupted(t *testing.T) {
 	for env, want := range map[string]bool{
 		"":                                 true,
