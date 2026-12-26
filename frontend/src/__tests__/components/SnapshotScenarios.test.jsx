@@ -307,7 +307,7 @@ describe("a snapshot that cannot be deleted", () => {
 				"pve1 is no longer in PatchMon, so PatchMon cannot delete this snapshot. Remove it there by hand, then delete it here to close its record.",
 			);
 			expect(card).not.toHaveTextContent(
-				/tries again|Being taken|Being deleted/,
+				/tries again|Being taken|Being deleted|Deleted automatically/,
 			);
 			await userEvent.click(
 				screen.getByRole("button", { name: /^Delete snapshot/ }),
@@ -328,6 +328,12 @@ describe("a snapshot that cannot be deleted", () => {
 			).toBeVisible();
 		},
 	);
+
+	it("shows no recovery steps once its record is closed", () => {
+		const card = text(due({ state: "missing", stuck_code: "guest_locked" }));
+		expect(card).toHaveTextContent("No longer there");
+		expect(card).not.toHaveTextContent(/Needs attention|recover/);
+	});
 
 	it.each([
 		[true, true],

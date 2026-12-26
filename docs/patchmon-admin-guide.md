@@ -3356,7 +3356,7 @@ When you save a policy, an assignment or a host override, PatchMon lists the hos
 
 #### Keeping a snapshot and going back
 
-PatchMon deletes a snapshot after 3 days, or after the number of days you set (1 to 14). If the run fails, or the host is not healthy within 30 minutes after it, PatchMon keeps the snapshot for 7 days. Healthy means that the host is online, has sent a new report and has no reboot outstanding under its policy.
+PatchMon deletes a snapshot after 3 days, or after the number of days you set (1 to 14). If the run fails, or the host is not healthy within 30 minutes after it, PatchMon keeps the snapshot for at least 7 days. Healthy means that the host is online, has sent a new report and has no reboot outstanding under its policy.
 
 To go back, open the patch run and follow **How to go back to this snapshot**. PatchMon does not roll back for you. Everything written to the guest since the snapshot is lost. The next scheduled run installs the updates again, so change the policy first if you do not want that.
 
@@ -3364,10 +3364,18 @@ To go back, open the patch run and follow **How to go back to this snapshot**. P
 
 - **If you deleted the guest in Proxmox VE,** its snapshot went with it, but PatchMon keeps the record and an alert. Select **Delete snapshot** in PatchMon too. It then closes the record, unless a node of the cluster may still have the guest. PatchMon only knows the nodes that run its agent, so check the other nodes of the cluster first.
 - **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. Their names start with `patchmon-`, so you can also delete them in Proxmox VE. If the node is already gone from PatchMon, delete the snapshot in Proxmox VE by hand first, then select **Delete snapshot** in PatchMon to close its record.
+- **If you deleted the host from PatchMon,** its snapshot is still deleted when it is due. Until then you find it on the node's **Guests** tab.
+- **If you go back to an older PatchMon version** that does not know snapshots, they stay in Proxmox VE. Delete them there by hand.
 
 #### If a snapshot task was interrupted {#if-a-snapshot-task-was-interrupted}
 
-If a snapshot task on the node ends halfway, for example because of a power cut or because someone stopped it, the guest can stay locked, and a virtual machine can stay paused. PatchMon then stops the run without patching, patches nothing on that host, and sends the critical alert **Guest left locked or paused**, which names the guest. It repeats the alert every hour until the guest is neither locked nor paused. PatchMon never repairs the guest itself.
+If a snapshot task on the node ends halfway, for example because of a power cut or because someone stopped it, the guest can stay locked, and a virtual machine can stay paused. PatchMon then stops the run without patching, patches nothing on that host, and sends the critical alert **Guest stuck after a snapshot**, which names the guest and repeats every hour until the guest is back to normal. PatchMon never repairs the guest itself.
+
+| The alert says | What it means | Where to start |
+|---|---|---|
+| The guest is locked, or paused | A snapshot task ended halfway | "Check this in Proxmox VE first", below |
+| The file systems may still be frozen | The snapshot is taken, but nobody could confirm that the guest can write to its disks again. It may stand still | [File systems that may be frozen](#guest-frozen) |
+| A snapshot task does not end | It has been running for more than 10 minutes. The guest may stand still, and the node takes no other snapshot, patch run or reboot from PatchMon | [A snapshot task that does not end](#snapshot-task-hanging) |
 
 Check this in Proxmox VE first:
 
@@ -3424,6 +3432,34 @@ qm delsnapshot 104 <snapshot name> --force 1
 For a container, use `pct` instead of `qm`. Do not use `--force 1` in any other case: it removes the entry even if deleting the volume failed, and the volume then stays on the storage.
 
 Then patch the host again. PatchMon takes a new snapshot first.
+
+##### File systems that may be frozen {#guest-frozen}
+
+Programs in the guest wait as soon as they write to a disk. Do this as root on the node.
+
+**Virtual machine:** `qm agent 104 fsfreeze-status` says `frozen` or `thawed`. If it is frozen:
+
+```bash
+qm agent 104 fsfreeze-thaw
+```
+
+If the guest agent does not answer, the last resort is `qm reset 104`, which works like the reset button: data that was not yet written to disk is lost. We have not tested this case.
+
+**Container:** `frozen 1` in this file means that the container is frozen:
+
+```bash
+cat /sys/fs/cgroup/lxc/112/cgroup.events
+```
+
+`lxc-unfreeze -n 112` thaws it. We have not tested this on Proxmox VE yet.
+
+##### A snapshot task that does not end {#snapshot-task-hanging}
+
+PatchMon does not stop the task, because that can leave the guest locked, paused or frozen.
+
+1. In Proxmox VE, open the guest's **Task History** and read the log of the snapshot task. Usual causes are a QEMU guest agent that does not answer, or a FUSE or network mount in a container that no longer responds.
+2. Fix the cause if you can. The task should then end by itself; we have not tested this.
+3. Only if that does not help, stop the task in Proxmox VE. Then check the guest: first for [frozen file systems](#guest-frozen), then follow the steps for a locked or paused guest above.
 
 ---
 
@@ -4915,7 +4951,7 @@ The following alert types fire from the server code in 2.0. Each can be individu
 | `host_reboot_failed` | patching | A reboot failed, was refused by the agent, or the host did not come back within 30 minutes. Displayed as **Reboot failed**, with the agent's reason. On by default and routed to Internal Alerts. See [Failures on the Alerts page](#failures-on-the-alerts-page) |
 | `rollout_halted` | patching | A policy rollout halts because a ring host failed or a ring did not pass within its wait. Displayed as **Policy rollout halted**. On by default and routed to Internal Alerts; add a route in **Settings → Alert Channels** (event type **Policy rollout halted**) to send it to email, chat or other destinations. An upgrade adds the Internal Alerts rule unless one of your Internal Alerts rules already covers this event |
 | `guest_snapshot_overdue` | patching | PatchMon could not delete a snapshot it took within 24 hours after it was due. Repeated at most once a day. Displayed as **Snapshot could not be deleted**. On by default and routed to Internal Alerts |
-| `guest_snapshot_stuck` | patching | An interrupted snapshot task left a guest locked or paused, so its host is not patched. Repeated every hour until the guest is normal. Displayed as **Guest left locked or paused**. On by default and routed to Internal Alerts. See [If a snapshot task was interrupted](#if-a-snapshot-task-was-interrupted). |
+| `guest_snapshot_stuck` | patching | A snapshot task left a guest locked, paused or possibly frozen, or does not end, so its host is not patched. Repeated every hour until the guest is normal. Displayed as **Guest stuck after a snapshot**. On by default and routed to Internal Alerts. See [If a snapshot task was interrupted](#if-a-snapshot-task-was-interrupted). |
 | `guest_storage_high` | patching | A storage that holds a PatchMon snapshot is 90% full or more. Cleared below 88%. Displayed as **Hypervisor storage nearly full**. On by default and routed to Internal Alerts |
 | `vuln_cve_escalated` | security | CVE live updates report that a CVE open on at least one host got worse: added to the CISA Known Exploited Vulnerabilities catalogue or known ransomware use (critical), a public exploit or a new exploit source (error), or severity raised to high (warning) or critical (error). Displayed as **CVE risk raised**, naming the CVE and the hosts it is open on. Needs CVE scanning with live updates on the licence. On by default and routed to Internal Alerts |
 | `vuln_fix_available` | security | CVE live updates report a first fix for a CVE open on at least one host. Displayed as **CVE fix available**; the affected hosts are rescanned. Informational. On by default and routed to Internal Alerts |

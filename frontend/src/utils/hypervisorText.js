@@ -18,7 +18,7 @@ const PLATFORM_TEXT = {
 		frozenFix:
 			"In Proxmox VE, check whether its file systems are frozen and thaw them. The guide has the steps.",
 		hangingFix:
-			"In Proxmox VE, open the guest's task history and read the log of the snapshot task to see what it waits for. The guide says what to do then. PatchMon does not stop the task.",
+			"In Proxmox VE, open the guest's task history and read the log of the snapshot task to see what it waits for. The guide says what to do then.",
 		rollback: ({ guest, node, name }) => ({
 			steps: [
 				`Open the Proxmox VE web interface for ${node}.`,
@@ -36,8 +36,7 @@ const NEUTRAL_TEXT = {
 	storageFix: null,
 	frozenFix:
 		"Check in the hypervisor whether the file systems of this guest are frozen, and thaw them.",
-	hangingFix:
-		"Check in the hypervisor what the snapshot task waits for. PatchMon does not stop the task.",
+	hangingFix: "Check in the hypervisor what the snapshot task waits for.",
 	stuckFix:
 		"Check in the hypervisor that no snapshot task is still running for this guest. Then follow the recovery steps in the guide.",
 	rollback: ({ guest, node, name }) => ({
@@ -192,6 +191,9 @@ export const apiErrorText = (error, fallback) => {
 	);
 };
 
+const hostAsGuest = ({ host, node, label, id }) =>
+	id ? `${host} (${label} ${id} on ${node})` : `${host} on ${node}`;
+
 const REASONS = {
 	not_linked: ({ host }) => ({
 		text: `${host} is not linked to a hypervisor.`,
@@ -284,13 +286,13 @@ const REASONS = {
 		text: `${id ? `${label} ${id}` : "The guest"} is no longer on ${node}.`,
 		fix: "Find out which hypervisor has the guest now. If its link there cannot be verified, delete the snapshot in that hypervisor.",
 	}),
-	guest_frozen: ({ host, node, platform }) => ({
-		text: `The file systems of ${host} may still be frozen after a snapshot task on ${node}, so the guest can stand still.`,
+	guest_frozen: ({ platform, ...at }) => ({
+		text: `After a snapshot, the file systems of ${hostAsGuest(at)} may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed.`,
 		fix: platformText(platform).frozenFix,
 		guide: STUCK_GUEST_GUIDE,
 	}),
-	task_hanging: ({ host, node, platform }) => ({
-		text: `A snapshot task for ${host} on ${node} has been running for more than 10 minutes. The guest can stand still until it ends.`,
+	task_hanging: ({ platform, since, ...at }) => ({
+		text: `A snapshot task for ${hostAsGuest(at)} has been running ${since ? `since ${since}` : "for more than 10 minutes"} and does not end. The guest may be frozen. PatchMon does not stop the task and patches nothing on this host until it has ended.`,
 		fix: platformText(platform).hangingFix,
 		guide: STUCK_GUEST_GUIDE,
 	}),
@@ -401,6 +403,7 @@ const VERIFY_REASONS = {
 const VERIFY_CODES = new Set([
 	"guest_offline",
 	"host_agent_too_old",
+	"node_agent_too_old",
 	"node_offline",
 ]);
 
@@ -434,6 +437,7 @@ export const reasonInfo = (code, params = {}, message = null) => {
 		node: params.node || "the hypervisor",
 		label: params.label || "Guest",
 		id: params.id,
+		since: params.since,
 		platform: params.platform,
 		canConfirm: params.canConfirm !== false,
 		used: params.n,

@@ -226,12 +226,12 @@ describe("RunSteps", () => {
 	it.each([
 		[
 			"guest_frozen",
-			"The file systems of db-01 may still be frozen after a snapshot task on pve1, so the guest can stand still.",
+			"After a snapshot, the file systems of db-01 (VMID 104 on pve1) may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed.",
 			/may still be frozen after a snapshot, so nothing was installed/,
 		],
 		[
 			"task_hanging",
-			"A snapshot task for db-01 on pve1 has been running for more than 10 minutes. The guest can stand still until it ends.",
+			"A snapshot task for db-01 (VMID 104 on pve1) has been running for more than 10 minutes and does not end. The guest may be frozen. PatchMon does not stop the task and patches nothing on this host until it has ended.",
 			/does not end, so nothing was installed/,
 		],
 	])("says what a person has to look at: %s", (code, text, outcome) => {

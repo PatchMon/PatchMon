@@ -69,7 +69,7 @@ export const useDeleteSnapshot = (onDeleted) => {
 				toast.info(
 					nodeIsGone(snapshot)
 						? `PatchMon closed the record of this snapshot. Nothing was deleted on ${snapshot.node_name}. If the snapshot is still there, remove it by hand.`
-						: "The guest no longer exists, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
+						: "The guest is not on that hypervisor any more, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
 				);
 			} else {
 				toast.success("The snapshot is being deleted");
@@ -154,8 +154,8 @@ export const SnapshotDetails = ({
 	unused = false,
 	earlier = false,
 }) => {
-	const stuck = stuckCode(snapshot);
 	const live = UNSETTLED.has(snapshot.state);
+	const stuck = live ? stuckCode(snapshot) : null;
 	const orphan = live && nodeIsGone(snapshot);
 	const known = stuck ? "stuck" : snapshot.state;
 	const state = snapshotState(
@@ -165,7 +165,11 @@ export const SnapshotDetails = ({
 	const mounts = snapshot.uncovered_mounts ?? 0;
 	const problem = stuck
 		? reasonInfo(stuck, {
+				host: snapshot.host_name,
 				node: snapshot.node_name,
+				label: snapshot.id_label,
+				id: snapshot.external_id,
+				since: snapshot.stuck_at && formatDate(snapshot.stuck_at),
 				platform: snapshot.platform,
 			})
 		: null;
@@ -183,7 +187,7 @@ export const SnapshotDetails = ({
 				{snapshot.taken_at && (
 					<Row label="Taken">{formatDate(snapshot.taken_at)}</Row>
 				)}
-				{present && !unused && snapshot.delete_after && (
+				{present && !unused && !orphan && snapshot.delete_after && (
 					<Row label="Deleted automatically">
 						<span title={formatDate(snapshot.delete_after)}>
 							{Date.parse(snapshot.delete_after) > Date.now()
@@ -203,7 +207,7 @@ export const SnapshotDetails = ({
 					Nothing was patched, so PatchMon deletes this snapshot.
 				</p>
 			)}
-			{present && snapshot.healthy === false && (
+			{present && !orphan && snapshot.healthy === false && (
 				<p className="text-sm text-warning-700 dark:text-warning-300">
 					{keptReason(runStatus)} PatchMon keeps the snapshot
 					{snapshot.delete_after
@@ -320,7 +324,9 @@ const SnapshotCard = ({ run, canManage }) => {
 				{
 					host: run.hosts?.friendly_name || run.hosts?.hostname,
 					node: snapshot?.node_name,
+					label: snapshot?.id_label,
 					id: snapshot?.external_id,
+					since: snapshot?.stuck_at && formatDate(snapshot.stuck_at),
 					platform,
 					...problem.params,
 				},

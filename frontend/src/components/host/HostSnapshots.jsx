@@ -7,7 +7,7 @@ import { SnapshotDetails, useDeleteSnapshot } from "../patching/RunSteps";
 
 const SHOWN = new Set(["creating", "present", "deleting"]);
 
-const HostSnapshots = ({ hostId }) => {
+const HostSnapshots = ({ hostId, ofDeletedHosts = false }) => {
 	const { canManagePatching } = useAuth();
 	const { ask, pending } = useDeleteSnapshot();
 	const { data, isError } = useQuery({
@@ -29,16 +29,23 @@ const HostSnapshots = ({ hostId }) => {
 		);
 	}
 	const current = (data ?? []).filter(
-		(s) => SHOWN.has(s.state) || s.stuck_code,
+		(s) => SHOWN.has(s.state) && (s.host_id === null) === ofDeletedHosts,
 	);
 	if (current.length === 0) return null;
 	return (
 		<div className="mt-2 pt-4 border-t border-secondary-200 dark:border-secondary-600 flex flex-col gap-4">
 			<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
-				PatchMon snapshot of this host
+				{ofDeletedHosts
+					? "Snapshots of hosts that were deleted from PatchMon"
+					: "PatchMon snapshot of this host"}
 			</h4>
 			{current.map((snapshot) => (
 				<div key={snapshot.id} className="flex flex-col gap-3">
+					{ofDeletedHosts && snapshot.host_name && (
+						<bdi className="text-sm font-semibold text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
+							{snapshot.host_name}
+						</bdi>
+					)}
 					<SnapshotDetails
 						snapshot={snapshot}
 						canManage={canManagePatching()}
