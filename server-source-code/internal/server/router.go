@@ -445,6 +445,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	})
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
+		r.Use(middleware.ShortAgentID)
 		r.Use(middleware.Timeout(apiTimeout))
 		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
 		notInternal := func(w http.ResponseWriter, _ *http.Request) {
@@ -474,7 +475,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Post("/hosts/bootstrap/exchange", installHandler.BootstrapExchange)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentPingBodyLimitBytes })).Post("/hosts/reenrolment-notice", hostsHandler.ReenrolmentNotice)
 		r.With(agentGate).Get("/hosts/integrations", integrationsHandler.AgentGetIntegrationStatus)
-		r.With(agentGate).Post("/integrations/docker", integrationsHandler.ReceiveDockerData)
+		// Per host, not per address: many hosts behind one address may send at the same time.
+		r.With(middleware.RateLimitByKey(redisResolver, "docker-data-ip", 3000, time.Minute, middleware.ClientIPKey), middleware.RateLimitByKey(redisResolver, "docker-data", 30, time.Minute, agentHostRateKey), agentGate).Post("/integrations/docker", integrationsHandler.ReceiveDockerData)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentUpdateBodyLimitBytes })).Post("/integrations/docker/image-checks", integrationsHandler.ReceiveDockerImageChecks)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Post("/hosts/integration-status", integrationsHandler.ReceiveIntegrationStatus)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
@@ -1029,6 +1031,11 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		}
 		return middleware.EffectiveOrigin(r, host), true
 	}
+}
+
+func agentHostRateKey(r *http.Request) string {
+	sum := sha256.Sum256([]byte(r.Header.Get("X-API-ID") + " " + middleware.ClientIPKey(r)))
+	return hex.EncodeToString(sum[:16])
 }
 
 func calendarFeedRateKey(r *http.Request) string {

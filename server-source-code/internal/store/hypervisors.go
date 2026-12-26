@@ -443,11 +443,23 @@ func matchAfterHostDelete(ctx context.Context, d *database.DB) {
 	}
 }
 
+// ReportedInterfaces is what a host had reported before the report that is being stored.
+type ReportedInterfaces struct {
+	Any  bool
+	MACs []string
+}
+
+// InterfacesBefore reads what ReportNeedsMatch compares a report with. Call it before the report is stored.
+func (s *HypervisorsStore) InterfacesBefore(ctx context.Context, hostID string, withMACs bool) (ReportedInterfaces, error) {
+	row, err := s.db.DB(ctx).Queries.GetHostReportedInterfaces(ctx, db.GetHostReportedInterfacesParams{HostID: hostID, WithMacs: withMACs})
+	return ReportedInterfaces{Any: row.Reported, MACs: row.Macs}, err
+}
+
 // ReportNeedsMatch reports whether a stored host report changed an identifier that a known guest has. macs is nil for a report
 // without network interfaces.
-func (s *HypervisorsStore) ReportNeedsMatch(ctx context.Context, before *models.Host, machineID string, macs []string) (bool, error) {
+func (s *HypervisorsStore) ReportNeedsMatch(ctx context.Context, before *models.Host, had ReportedInterfaces, machineID string, macs []string) (bool, error) {
 	// The first report of a host: its machine ID may be known since enrolment, but was never matched.
-	first := len(before.NetworkInterfaces) == 0
+	first := !had.Any
 	old := ""
 	if before.MachineID != nil {
 		old = strings.ToLower(*before.MachineID)
@@ -467,7 +479,7 @@ func (s *HypervisorsStore) ReportNeedsMatch(ctx context.Context, before *models.
 	}
 	changed := []string{}
 	if macs != nil {
-		changed = inOnlyOne(interfaceMACs(before.NetworkInterfaces), macs)
+		changed = inOnlyOne(had.MACs, macs)
 	}
 	if len(uuids)+len(changed) == 0 {
 		return false, nil
@@ -492,22 +504,6 @@ func inOnlyOne(a, b []string) []string {
 		}
 	}
 	return append(append(out, a...), b...)
-}
-
-func interfaceMACs(raw []byte) []string {
-	var ifaces []struct {
-		MACAddress string `json:"macAddress"`
-	}
-	if len(raw) == 0 || json.Unmarshal(raw, &ifaces) != nil {
-		return nil
-	}
-	out := make([]string, 0, len(ifaces))
-	for _, i := range ifaces {
-		if i.MACAddress != "" {
-			out = append(out, strings.ToLower(i.MACAddress))
-		}
-	}
-	return out
 }
 
 // matching is everything matching looks at, as one transaction sees it.

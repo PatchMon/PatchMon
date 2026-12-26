@@ -296,17 +296,12 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	key := apiID
-	if key == "" {
-		key = r.RemoteAddr
-	}
-	if !scanSubmitLimiter.allow(key) {
-		JSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many scan submissions, please try again later"})
-		return
-	}
-
 	host := AuthenticateAgentKey(r.Context(), w, h.hostsStore, apiID, apiKey)
 	if host == nil {
+		return
+	}
+	if !scanSubmitLimiter.allow(host.ID) {
+		JSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many scan submissions, please try again later"})
 		return
 	}
 

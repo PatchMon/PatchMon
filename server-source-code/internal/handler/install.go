@@ -1174,6 +1174,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	// (serialization) errors are automatically retried with backoff. Each
 	// retry reruns the whole transaction from scratch — see the comment near
 	// InsertUpdateHistory for why this is safe.
+	had := h.interfacesBefore(r.Context(), host.ID, &payload, sections)
 	var result *store.ProcessReportResult
 	err = database.WithRetry(r.Context(), "process_report", database.RetryConfig{}, func(ctx context.Context) error {
 		var procErr error
@@ -1186,7 +1187,7 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.matchHypervisorGuest(r.Context(), host, &payload, sections, interfaces)
+	h.matchHypervisorGuest(r.Context(), host, had, &payload, sections, interfaces)
 
 	h.dropNodePermissions(r.Context(), host.ID, payload.HostPermissions)
 	if perms := payload.HostPermissions.Normalised(); perms != nil {

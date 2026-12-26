@@ -125,7 +125,7 @@ func ProcessUpdateThresholdMonitor(ctx context.Context, d *database.DB, tenantHo
 		countByHost[c.HostID] = c
 	}
 
-	hostRows, err := d.Queries.ListHosts(ctx)
+	hostRows, err := d.Queries.ListHosts(ctx, nil)
 	if err != nil {
 		release()
 		return 0, err
@@ -164,7 +164,7 @@ func decideThreshold(count, threshold int, hasAlert, silenced, entered, reminder
 	}
 }
 
-func exceededHostIDs(hostRows []db.Host, countByHost map[string]db.GetPendingUpdateCountsPerHostRow, count func(db.GetPendingUpdateCountsPerHostRow) int, threshold int) []string {
+func exceededHostIDs(hostRows []db.ListHostsRow, countByHost map[string]db.GetPendingUpdateCountsPerHostRow, count func(db.GetPendingUpdateCountsPerHostRow) int, threshold int) []string {
 	ids := make([]string, 0)
 	for _, host := range hostRows {
 		if host.Status == "active" && count(countByHost[host.ID]) > threshold {
@@ -174,7 +174,7 @@ func exceededHostIDs(hostRows []db.Host, countByHost map[string]db.GetPendingUpd
 	return ids
 }
 
-func evaluateThreshold(ctx context.Context, d *database.DB, tenantHost string, emit *notifications.Emitter, chk dueThresholdCheck, hostRows []db.Host, countByHost map[string]db.GetPendingUpdateCountsPerHostRow, now time.Time) (int, bool, error) {
+func evaluateThreshold(ctx context.Context, d *database.DB, tenantHost string, emit *notifications.Emitter, chk dueThresholdCheck, hostRows []db.ListHostsRow, countByHost map[string]db.GetPendingUpdateCountsPerHostRow, now time.Time) (int, bool, error) {
 	threshold := parseThreshold(chk.cfg, chk.defaultThreshold)
 	alertsByHostID, err := activeAlertsByHostID(ctx, d, chk.alertType)
 	if err != nil {

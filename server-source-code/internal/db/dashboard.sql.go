@@ -704,7 +704,7 @@ func (q *Queries) GetHostPackageStats(ctx context.Context, hostID string) (GetHo
 const getHostPackagesForScopedApi = `-- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name, p.description as pkg_description, p.category as pkg_category
+    p.name as pkg_name, COALESCE((CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END), '')::text AS pkg_description, p.category as pkg_category
 FROM host_packages hp
 JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1
@@ -721,7 +721,7 @@ type GetHostPackagesForScopedApiRow struct {
 	IsSecurityUpdate bool             `json:"is_security_update"`
 	LastChecked      pgtype.Timestamp `json:"last_checked"`
 	PkgName          string           `json:"pkg_name"`
-	PkgDescription   *string          `json:"pkg_description"`
+	PkgDescription   string           `json:"pkg_description"`
 	PkgCategory      *string          `json:"pkg_category"`
 }
 
@@ -1660,93 +1660,54 @@ func (q *Queries) GetOSDistributionByTypeAndVersion(ctx context.Context) ([]GetO
 }
 
 const getRecentHosts = `-- name: GetRecentHosts :many
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts ORDER BY last_update DESC LIMIT $1
+SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, status, last_update, agent_version, docker_enabled, needs_reboot,
+    api_id, host_down_alerts_enabled, read_only_at
+FROM hosts ORDER BY last_update DESC LIMIT $1
 `
 
-func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]Host, error) {
+type GetRecentHostsRow struct {
+	ID                    string           `json:"id"`
+	FriendlyName          string           `json:"friendly_name"`
+	Hostname              *string          `json:"hostname"`
+	Ip                    *string          `json:"ip"`
+	OsType                string           `json:"os_type"`
+	OsVersion             string           `json:"os_version"`
+	Architecture          *string          `json:"architecture"`
+	Status                string           `json:"status"`
+	LastUpdate            pgtype.Timestamp `json:"last_update"`
+	AgentVersion          *string          `json:"agent_version"`
+	DockerEnabled         bool             `json:"docker_enabled"`
+	NeedsReboot           *bool            `json:"needs_reboot"`
+	ApiID                 string           `json:"api_id"`
+	HostDownAlertsEnabled *bool            `json:"host_down_alerts_enabled"`
+	ReadOnlyAt            pgtype.Timestamp `json:"read_only_at"`
+}
+
+func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]GetRecentHostsRow, error) {
 	rows, err := q.db.Query(ctx, getRecentHosts, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Host
+	var items []GetRecentHostsRow
 	for rows.Next() {
-		var i Host
+		var i GetRecentHostsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.MachineID,
 			&i.FriendlyName,
+			&i.Hostname,
 			&i.Ip,
 			&i.OsType,
 			&i.OsVersion,
 			&i.Architecture,
-			&i.LastUpdate,
 			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ApiID,
-			&i.ApiKey,
+			&i.LastUpdate,
 			&i.AgentVersion,
-			&i.AutoUpdate,
-			&i.CpuCores,
-			&i.CpuModel,
-			&i.DiskDetails,
-			&i.DnsServers,
-			&i.GatewayIp,
-			&i.Hostname,
-			&i.KernelVersion,
-			&i.InstalledKernelVersion,
-			&i.LoadAverage,
-			&i.NetworkInterfaces,
-			&i.RamInstalled,
-			&i.SelinuxStatus,
-			&i.SwapSize,
-			&i.SystemUptime,
-			&i.BootTime,
-			&i.Notes,
-			&i.NeedsReboot,
-			&i.RebootReason,
-			&i.PatchRebootPendingBootTime,
 			&i.DockerEnabled,
-			&i.ComplianceEnabled,
-			&i.ComplianceOnDemandOnly,
-			&i.ComplianceOpenscapEnabled,
-			&i.ComplianceDockerBenchEnabled,
-			&i.ComplianceScannerStatus,
-			&i.ComplianceScannerUpdatedAt,
-			&i.ComplianceDefaultProfileID,
+			&i.NeedsReboot,
+			&i.ApiID,
 			&i.HostDownAlertsEnabled,
-			&i.ExpectedPlatform,
-			&i.PackageManager,
-			&i.PrimaryInterface,
-			&i.AwaitingPostPatchReportRunID,
-			&i.PackagesHash,
-			&i.ReposHash,
-			&i.InterfacesHash,
-			&i.HostnameHash,
-			&i.DockerHash,
-			&i.ComplianceHash,
-			&i.LastFullReportAt,
-			&i.ConfigVersion,
-			&i.ReportedHostID,
-			&i.EnrolmentTokenID,
-			&i.CredentialsReissuedAt,
-			&i.IdentityFingerprint,
-			&i.IdentityPrevFingerprint,
-			&i.IdentityFingerprintChangedAt,
-			&i.IdentityConflictAt,
-			&i.EnrolmentMachineID,
-			&i.InstallWarning,
-			&i.LicenseRefusedPlatform,
-			&i.AgentPermissions,
-			&i.AgentPermissionsUpdatedAt,
-			&i.VulnScanEnabledAt,
-			&i.IntegrationsReapplyAt,
-			&i.ReportRejectedAt,
-			&i.ReportRejectedReason,
-			&i.ReportRejectedMessage,
 			&i.ReadOnlyAt,
-			&i.ReadOnlyReleasedAt,
 		); err != nil {
 			return nil, err
 		}

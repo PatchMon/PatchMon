@@ -3377,7 +3377,7 @@ There is no server-side export endpoint for runs. You cannot download a run's lo
 - For a single run: use **Copy output** on the Run Detail page and paste into a file yourself.
 - For bulk analysis: hit the API directly (`GET /api/v1/patching/runs?limit=200&offset=0`) and write the JSON to disk. The API is paginated to 200 rows max per request, and authenticates with the same JWT bearer token as the web UI.
 
-> **Note:** Each run in the `GET /patching/runs` response includes its full `shell_output`, so a page of 200 runs can be large.
+> **Note:** The listed `GET /patching/runs` response includes the run metadata (status, timestamps, host info, package list) but no shell output: since 2.2.0 it has no `shell_output` field. To get shell output in bulk, iterate over run IDs and fetch each with `GET /patching/runs/{id}`.
 
 ---
 

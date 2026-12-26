@@ -422,11 +422,7 @@ func (h *OrphanedPkgCleanupHandler) cleanupDB(ctx context.Context, d *database.D
 	if len(orphaned) == 0 {
 		return nil
 	}
-	ids := make([]string, len(orphaned))
-	for i, pkg := range orphaned {
-		ids[i] = pkg.ID
-	}
-	return d.Queries.DeletePackagesByIDs(ctx, ids)
+	return d.Queries.DeletePackagesByIDs(ctx, orphaned)
 }
 
 // DockerInvCleanupHandler handles docker-inventory-cleanup jobs.

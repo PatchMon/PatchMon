@@ -38,6 +38,7 @@ type bodyUse struct {
 type bodyWaiter struct {
 	key     string
 	size    int64
+	since   time.Time
 	granted chan struct{}
 }
 
@@ -69,7 +70,7 @@ func (b *bodyBudget) fitsShare(w *bodyWaiter) bool {
 
 // acquire waits until size bytes are free for the context, or returns errServerBusy when ctx ends first.
 func (b *bodyBudget) acquire(ctx context.Context, key string, size int64) (release func(), err error) {
-	w := &bodyWaiter{key: key, size: min(size, max(b.share(key), b.limit*3/4)), granted: make(chan struct{})}
+	w := &bodyWaiter{key: key, size: min(size, max(b.share(key), b.limit*3/4)), since: time.Now(), granted: make(chan struct{})}
 	b.mu.Lock()
 	use := b.contexts[key]
 	if use == nil {
@@ -146,16 +147,17 @@ func (b *bodyBudget) grant() {
 	}
 }
 
-// wanted says whether a request could use what the context holds.
-func (b *bodyBudget) wanted(key string) bool {
+// wanted says whether a request that could use what the context holds has waited for that long already.
+func (b *bodyBudget) wanted(key string, waited time.Duration) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.ContainsFunc(b.waiting, func(w *bodyWaiter) bool {
-		return w.key == key || b.fitsShare(w)
+		return time.Since(w.since) >= waited && (w.key == key || b.fitsShare(w))
 	})
 }
 
-// giveWay calls cut once the context's memory is wanted, but not before after has passed. stop ends that and says whether cut was called.
+// giveWay calls cut once both the holder and a request that could use its place have taken that long. stop ends that and says whether cut
+// was called.
 func (b *bodyBudget) giveWay(key string, after time.Duration, cut func()) (stop func() bool) {
 	var mu sync.Mutex
 	var stopped, wasCut bool
@@ -167,7 +169,7 @@ func (b *bodyBudget) giveWay(key string, after time.Duration, cut func()) (stop 
 		defer mu.Unlock()
 		switch {
 		case stopped:
-		case b.wanted(key):
+		case b.wanted(key, after):
 			wasCut = true
 			cut()
 		default:

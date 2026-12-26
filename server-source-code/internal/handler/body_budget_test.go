@@ -270,9 +270,10 @@ func TestBodyBudgetGiveWay(t *testing.T) {
 			}
 			start := time.Now()
 			var cutAfter time.Duration
+			time.Sleep(time.Second)
 			stop := b.giveWay("a", 5*time.Second, func() { cutAfter = time.Since(start) })
 			time.Sleep(20 * time.Second)
-			if was := stop(); was != tc.cut || tc.cut && cutAfter != 5*time.Second {
+			if was := stop(); was != tc.cut || tc.cut && cutAfter != 6*time.Second {
 				t.Errorf("%s: cut %v after %v, want %v", tc.name, was, cutAfter, tc.cut)
 			}
 			cancel()
@@ -281,6 +282,32 @@ func TestBodyBudgetGiveWay(t *testing.T) {
 			full()
 		})
 	}
+	synctest.Test(t, func(t *testing.T) {
+		b := newBodyBudget(100)
+		release := mustAcquire(t, b, "a", 50)
+		start := time.Now()
+		var cut atomic.Int64
+		stop := b.giveWay("a", 5*time.Second, func() { cut.Store(int64(time.Since(start))) })
+		time.Sleep(6 * time.Second)
+		for range 3 {
+			ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+			if _, err := b.acquire(ctx, "a", 10); err == nil {
+				t.Error("a full context let another request in")
+			}
+			cancel()
+		}
+		if cut.Load() != 0 {
+			t.Errorf("cut after %v for requests that waited 4 seconds each", time.Duration(cut.Load()))
+		}
+		waited := time.Since(start)
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		defer cancel()
+		_, _ = b.acquire(ctx, "a", 10)
+		if late := time.Duration(cut.Load()) - waited; !stop() || late < 5*time.Second || late > 5200*time.Millisecond {
+			t.Errorf("cut %v after a request began to wait, want 5 seconds", late)
+		}
+		release()
+	})
 	synctest.Test(t, func(t *testing.T) {
 		b := newBodyBudget(100)
 		release := mustAcquire(t, b, "a", 50)

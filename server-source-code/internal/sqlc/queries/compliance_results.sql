@@ -97,8 +97,17 @@ WHERE cr.scan_id = ANY($1::text[])
   AND (sqlc.narg('severity_filter')::text IS NULL OR crules.severity = sqlc.narg('severity_filter'))
 ORDER BY cr.rule_id;
 
+-- name: CountComplianceWarningsBySection :many
+SELECT COALESCE(crules.section, 'Unknown')::text AS section, COUNT(*)::int AS count
+FROM compliance_results cr
+JOIN compliance_rules crules ON crules.id = cr.rule_id
+WHERE cr.scan_id = $1 AND cr.status = 'warn'
+GROUP BY 1;
+
 -- name: GetComplianceResultsForRuleFromScans :many
-SELECT cr.status, cr.finding, cr.actual, cr.expected, cr.remediation,
+-- One row for each host, so the texts are cut here. The results of a scan have them whole.
+SELECT cr.status, COALESCE(left(cr.finding, 4000), '')::text AS finding, COALESCE(left(cr.actual, 4000), '')::text AS actual,
+       COALESCE(left(cr.expected, 4000), '')::text AS expected,
        cs.host_id, cs.completed_at,
        h.hostname, h.friendly_name, h.ip
 FROM compliance_results cr
