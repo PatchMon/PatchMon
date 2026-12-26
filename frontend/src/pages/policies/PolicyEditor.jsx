@@ -46,7 +46,7 @@ import { useUnsavedChangesGuard } from "../../components/policies/useUnsavedChan
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
-import { useReadinessNotice } from "../../hooks/useReadinessNotice";
+import { useReadinessChange } from "../../hooks/useReadinessNotice";
 import { policiesListQuery } from "../../queries/pageQueries";
 import { isHostsNotReady } from "../../utils/hypervisorApi";
 import { notReadySentences } from "../../utils/hypervisorText";
@@ -135,7 +135,7 @@ const PolicyEditor = ({ id }) => {
 	const [form, setForm] = useState(() => formFrom(policy));
 	const once = useSingleFlight();
 	const gate = useNotReadyGate();
-	const noticeReadiness = useReadinessNotice();
+	const withReadiness = useReadinessChange();
 	const [dirty, setDirty] = useState(false);
 	const [errors, setErrors] = useState({});
 	const [saveError, setSaveError] = useState(null);
@@ -305,9 +305,9 @@ const PolicyEditor = ({ id }) => {
 	});
 
 	const remove = useMutation({
-		mutationFn: () => policiesAPI.delete(id),
+		mutationFn: () =>
+			withReadiness(() => policiesAPI.delete(id), { deletes: id }),
 		onSuccess: () => {
-			noticeReadiness({});
 			toast.success(`Policy "${policy.name}" deleted`);
 			queryClient.removeQueries({ queryKey: policyKeys.detail(id) });
 			navigate("/policies");

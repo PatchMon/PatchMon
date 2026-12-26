@@ -9,7 +9,7 @@ import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
-import { useReadinessNotice } from "../../hooks/useReadinessNotice";
+import { useReadinessChange } from "../../hooks/useReadinessNotice";
 import { getGlobalTimezone } from "../../utils/api";
 import { isHostsNotReady } from "../../utils/hypervisorApi";
 import { notReadySentences } from "../../utils/hypervisorText";
@@ -229,7 +229,7 @@ const AssignmentsPanel = ({
 	const { hostName, nameOf, groups } = useTargetNames();
 	const [preview, setPreview] = useState(false);
 	const gate = useNotReadyGate();
-	const noticeReadiness = useReadinessNotice();
+	const withReadiness = useReadinessChange();
 	const { data: assignments, isLoading } = useQuery({
 		queryKey: policyKeys.assignments(policy.id),
 		queryFn: () => policiesAPI.listAssignments(policy.id),
@@ -281,11 +281,9 @@ const AssignmentsPanel = ({
 			}),
 		});
 	const remove = useMutation({
-		mutationFn: (a) => policiesAPI.removeAssignment(policy.id, a.id),
-		onSuccess: () => {
-			toast.success("Assignment removed");
-			noticeReadiness({});
-		},
+		mutationFn: (a) =>
+			withReadiness(() => policiesAPI.removeAssignment(policy.id, a.id)),
+		onSuccess: () => toast.success("Assignment removed"),
 		onError: (err) =>
 			toast.error(
 				refusalWithHosts(err, hostName, "Could not remove the assignment"),
