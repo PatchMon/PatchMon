@@ -292,7 +292,7 @@ func TestManagementAPIAnswers(t *testing.T) {
 		t.Errorf("me: %d %s", a.status, a.body)
 	}
 	clientToken := x.token(staff)
-	if u := x.must(http.StatusOK, http.MethodDelete, "/client-users/"+staff, map[string]any{"role": "host_manager"}); u.body != `{"message":"User is now a staff user","role":"host_manager"}` {
+	if u := x.must(http.StatusOK, http.MethodDelete, "/client-users/"+staff, map[string]any{"role": "host_manager"}); u.body != `{"message":"User is now an internal user","role":"host_manager"}` {
 		t.Errorf("client to staff: %s", u.body)
 	}
 	if fmt.Sprint(x.terminals) != "["+staff+" "+staff+"]" {

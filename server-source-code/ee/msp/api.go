@@ -382,7 +382,7 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if wasStaff {
 		a.live.CloseLiveConnections(r, u.ID)
-		a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from the staff role "+u.Role+" to a user of client "+out.ClientName+" with role "+role+".",
+		a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from the internal role "+u.Role+" to a user of client "+out.ClientName+" with role "+role+".",
 			map[string]any{"old_role": u.Role, "new_role": role, "client_id": out.ClientID, "changed_by": callerID(r)})
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"user": out})
@@ -405,7 +405,7 @@ func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 	}
 	role := strings.TrimSpace(req.Role)
 	if role == "" || role == models.RoleMSPClient {
-		refuse(w, http.StatusBadRequest, "invalid_role", "Choose the staff role this user will have")
+		refuse(w, http.StatusBadRequest, "invalid_role", "Choose the internal role this user will have")
 		return
 	}
 	if !a.mayGrant(w, r, role) || !a.mayChange(w, r, u) {
@@ -416,9 +416,9 @@ func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.live.CloseLiveConnections(r, u.ID)
-	a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from a client user to the staff role "+role+".",
+	a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from a client user to the internal role "+role+".",
 		map[string]any{"old_role": u.Role, "new_role": role, "changed_by": callerID(r)})
-	handler.JSON(w, http.StatusOK, map[string]string{"message": "User is now a staff user", "role": role})
+	handler.JSON(w, http.StatusOK, map[string]string{"message": "User is now an internal user", "role": role})
 }
 
 func (a *api) notify(r *http.Request, event, severity, title string, u *models.User, msg string, meta map[string]any) {
