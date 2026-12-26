@@ -854,6 +854,12 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		delete(req, "signupEnabled")
 		delete(req, "signup_enabled")
 	}
+	provider, _ := getReqString(req, "ai_provider", "aiProvider")
+	aiKey, _ := getReqString(req, "ai_api_key", "aiApiKey")
+	if msg := aiProviderRefusal(provider, aiKey); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
+		return
+	}
 
 	var before models.Settings
 	s, err := h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
@@ -1193,10 +1199,9 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "ai_enabled", "aiEnabled"); ok {
 		s.AiEnabled = v
 	}
-	if v, ok := getReqString(req, "ai_provider", "aiProvider"); ok {
-		if v == "openrouter" || v == "anthropic" || v == "openai" || v == "gemini" {
-			s.AiProvider = v
-		}
+	newAIKey, _ := getReqString(req, "ai_api_key", "aiApiKey")
+	if v, ok := getReqString(req, "ai_provider", "aiProvider"); ok && allowedProviders[v] {
+		setAIProvider(s, v, strings.TrimSpace(newAIKey) != "")
 	}
 	if v, ok := getReqString(req, "ai_model", "aiModel"); ok {
 		s.AiModel = &v
@@ -1204,8 +1209,8 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 			s.AiModel = nil
 		}
 	}
-	if v, ok := getReqString(req, "ai_api_key", "aiApiKey"); ok && v != "" {
-		encrypted, err := encryptSecret(enc, "ai_api_key", v)
+	if newAIKey != "" {
+		encrypted, err := encryptSecret(enc, "ai_api_key", newAIKey)
 		if err != nil {
 			return err
 		}
