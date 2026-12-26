@@ -1316,7 +1316,7 @@ WHERE s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creati
 ORDER BY s.stuck_at, s.id LIMIT 500
 `
 
-// One answer can catch a person who is removing the snapshot at that moment, so a guest counts as stuck after two.
+// A guest counts as stuck from two answers.
 func (q *Queries) ListStuckSnapshots(ctx context.Context) ([]GuestSnapshot, error) {
 	rows, err := q.db.Query(ctx, listStuckSnapshots)
 	if err != nil {
@@ -1751,23 +1751,25 @@ func (q *Queries) MarkSnapshotPresent(ctx context.Context, arg MarkSnapshotPrese
 }
 
 const markSnapshotStuck = `-- name: MarkSnapshotStuck :execrows
-UPDATE guest_snapshots SET stuck_code = $1, stuck_at = COALESCE(stuck_at, $2::timestamptz), stuck_answers = stuck_answers + 1,
-    next_attempt_at = CASE state WHEN 'creating' THEN $3::timestamptz ELSE next_attempt_at END,
-    ask_at = CASE state WHEN 'present' THEN $3::timestamptz END
-WHERE id = $4 AND state IN ('creating', 'present')
+UPDATE guest_snapshots SET stuck_code = $1, stuck_at = $2::timestamptz, stuck_answers = $3,
+    next_attempt_at = CASE state WHEN 'creating' THEN $4::timestamptz ELSE next_attempt_at END,
+    ask_at = CASE state WHEN 'present' THEN $4::timestamptz END
+WHERE id = $5 AND state IN ('creating', 'present')
 `
 
 type MarkSnapshotStuckParams struct {
-	Code  *string            `json:"code"`
-	Now   pgtype.Timestamptz `json:"now"`
-	AskAt pgtype.Timestamptz `json:"ask_at"`
-	ID    string             `json:"id"`
+	Code    *string            `json:"code"`
+	At      pgtype.Timestamptz `json:"at"`
+	Answers int32              `json:"answers"`
+	AskAt   pgtype.Timestamptz `json:"ask_at"`
+	ID      string             `json:"id"`
 }
 
 func (q *Queries) MarkSnapshotStuck(ctx context.Context, arg MarkSnapshotStuckParams) (int64, error) {
 	result, err := q.db.Exec(ctx, markSnapshotStuck,
 		arg.Code,
-		arg.Now,
+		arg.At,
+		arg.Answers,
 		arg.AskAt,
 		arg.ID,
 	)

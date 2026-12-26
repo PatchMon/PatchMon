@@ -998,7 +998,7 @@ type Querier interface {
 	ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
 	ListStalledComplianceScans(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansRow, error)
 	ListStalledComplianceScansWithDetails(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansWithDetailsRow, error)
-	// One answer can catch a person who is removing the snapshot at that moment, so a guest counts as stuck after two.
+	// A guest counts as stuck from two answers.
 	ListStuckSnapshots(ctx context.Context) ([]GuestSnapshot, error)
 	ListSystemStatisticsByDateRange(ctx context.Context, arg ListSystemStatisticsByDateRangeParams) ([]SystemStatistic, error)
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)

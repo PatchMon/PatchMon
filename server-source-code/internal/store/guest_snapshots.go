@@ -33,6 +33,10 @@ const (
 	guestJobSlack                  = time.Minute
 	guestJobQueueWait              = 2 * time.Hour
 	snapshotAskEvery               = time.Minute
+	snapshotAskLater               = 10 * time.Minute
+	snapshotAskOftenFor            = 30 * time.Minute
+	stuckFrom                      = 2
+	nodeClockSkew                  = 5 * time.Minute
 	unhealthySnapshotKeep          = 7 * 24 * time.Hour
 	maxGuestJobError               = 2000
 	guestJobKeep                   = 30 * 24 * time.Hour
@@ -380,6 +384,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		Mounts  *int32     `json:"uncovered_mounts"`
 		State   string     `json:"state"`
 		Problem *string    `json:"problem"`
+		Since   *time.Time `json:"since"`
 		Deleted bool       `json:"deleted"`
 	}
 	succeeded := r.Status == "succeeded"
@@ -445,7 +450,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		if err != nil || snap == nil || strDeref(snap.NodeHostID) != job.NodeHostID {
 			return err
 		}
-		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, now: now}
+		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, since: res.Since, now: now}
 		switch job.Op {
 		case GuestJobSnapshotCreate:
 			return change.created(ctx, q, succeeded, !job.SentAt.Valid || neverStarted(code))
@@ -469,11 +474,7 @@ func neverStarted(code string) bool {
 }
 
 func mayBeStuck(code string) bool {
-	switch code {
-	case hypervisor.SnapshotFailed, hypervisor.SnapshotTimeout, hypervisor.GuestLocked, hypervisor.GuestPaused:
-		return true
-	}
-	return false
+	return code == hypervisor.SnapshotFailed || code == hypervisor.SnapshotTimeout || hypervisor.LeavesStuck(code)
 }
 
 type snapshotChange struct {
@@ -484,7 +485,17 @@ type snapshotChange struct {
 	takenAt *time.Time
 	frozen  *bool
 	mounts  *int32
+	since   *time.Time
 	now     time.Time
+}
+
+// askAt is when to ask about the snapshot again. A node remembers a limited number of jobs, so a state that lasts is asked
+// for less often.
+func (c snapshotChange) askAt(from time.Time) pgtype.Timestamptz {
+	if c.now.Sub(from) < snapshotAskOftenFor {
+		return timestamptz(c.now.Add(snapshotAskEvery))
+	}
+	return timestamptz(c.now.Add(snapshotAskLater))
 }
 
 func snapshotAuditMeta(s db.GuestSnapshot) map[string]any {
@@ -523,8 +534,39 @@ func (c snapshotChange) failed(ctx context.Context, q *db.Queries) error {
 }
 
 func (c snapshotChange) askAgain(ctx context.Context, q *db.Queries) error {
-	_, err := q.AskSnapshotAgain(ctx, db.AskSnapshotAgainParams{ID: c.snap.ID, At: timestamptz(c.now.Add(snapshotAskEvery))})
+	from := c.snap.CreatedAt.Time
+	row, err := q.GetSnapshotCreateJob(ctx, c.snap.ID)
+	if job, err := nilIfNoRows(&row, err); err != nil {
+		return err
+	} else if job != nil && job.SentAt.Valid {
+		from = job.SentAt.Time
+	}
+	_, err = q.AskSnapshotAgain(ctx, db.AskSnapshotAgainParams{ID: c.snap.ID, At: c.askAt(from)})
 	return err
+}
+
+// stuck records that the snapshot may have left its guest locked, paused or frozen. One answer can catch a person who is
+// removing the snapshot at that moment, so a lock or a pause counts from the second one. The others count at once.
+func (c snapshotChange) stuck(ctx context.Context, q *db.Queries, problem string) error {
+	c.code = problem
+	at, answers := c.now, c.snap.StuckAnswers+1
+	if strDeref(c.snap.StuckCode) == problem && c.snap.StuckAt.Valid {
+		at = c.snap.StuckAt.Time
+	}
+	switch problem {
+	case hypervisor.TaskHanging:
+		if c.since != nil && !c.since.After(c.now) && !c.since.Before(c.snap.CreatedAt.Time.Add(-nodeClockSkew)) {
+			at = *c.since
+		}
+		answers = max(answers, stuckFrom)
+	case hypervisor.GuestFrozen:
+		answers = max(answers, stuckFrom)
+	}
+	n, err := q.MarkSnapshotStuck(ctx, db.MarkSnapshotStuckParams{ID: c.snap.ID, Code: &problem, At: timestamptz(at), Answers: answers, AskAt: c.askAt(at)})
+	if err != nil || n == 0 || answers < stuckFrom || c.snap.StuckAnswers >= stuckFrom {
+		return err
+	}
+	return c.audit(ctx, q, AuditGuestSnapshotFailed, false)
 }
 
 func (c snapshotChange) created(ctx context.Context, q *db.Queries, succeeded, notMade bool) error {
@@ -538,28 +580,25 @@ func (c snapshotChange) created(ctx context.Context, q *db.Queries, succeeded, n
 		return c.failed(ctx, q)
 	}
 	_, err := q.AskSnapshotAgain(ctx, db.AskSnapshotAgainParams{ID: c.snap.ID, At: timestamptz(c.now), Code: &c.code})
+	if err == nil && (c.code == hypervisor.GuestFrozen || c.code == hypervisor.TaskHanging) {
+		err = c.stuck(ctx, q, c.code)
+	}
 	return err
 }
 
-// status applies what a node says about a snapshot and its guest. While an interrupted snapshot has left the guest locked or
-// paused, nothing else about the snapshot is settled, and the node is asked until the guest is normal again.
+// status applies what a node says about a snapshot and its guest. While the guest is locked, paused or frozen, nothing else
+// about the snapshot is settled, and the node is asked until the guest is normal again.
 func (c snapshotChange) status(ctx context.Context, q *db.Queries, succeeded bool, state, problem string) error {
-	again := timestamptz(c.now.Add(snapshotAskEvery))
 	present := c.snap.State == "present"
 	switch {
-	case succeeded && (problem == hypervisor.GuestLocked || problem == hypervisor.GuestPaused):
-		c.code = problem
-		n, err := q.MarkSnapshotStuck(ctx, db.MarkSnapshotStuckParams{ID: c.snap.ID, Code: &problem, Now: timestamptz(c.now), AskAt: again})
-		if err != nil || n == 0 || c.snap.StuckAnswers != 1 {
-			return err
-		}
-		return c.audit(ctx, q, AuditGuestSnapshotFailed, false)
+	case succeeded && hypervisor.LeavesStuck(problem):
+		return c.stuck(ctx, q, problem)
 	case succeeded, c.code == hypervisor.GuestNotHere:
 		if err := q.ClearSnapshotStuck(ctx, c.snap.ID); err != nil {
 			return err
 		}
 	case present:
-		return q.AskAboutStuckSnapshotAgain(ctx, db.AskAboutStuckSnapshotAgainParams{ID: c.snap.ID, At: again})
+		return q.AskAboutStuckSnapshotAgain(ctx, db.AskAboutStuckSnapshotAgainParams{ID: c.snap.ID, At: c.askAt(c.snap.StuckAt.Time)})
 	}
 	switch {
 	case !succeeded && present:

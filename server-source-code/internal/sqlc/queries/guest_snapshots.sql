@@ -147,7 +147,7 @@ WHERE l.host_id = sqlc.arg('host_id')::text AND l.trust = 'verified' AND l.pinne
 UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL WHERE id = $1 AND state = 'present';
 
 -- name: MarkSnapshotStuck :execrows
-UPDATE guest_snapshots SET stuck_code = sqlc.arg('code'), stuck_at = COALESCE(stuck_at, sqlc.arg('now')::timestamptz), stuck_answers = stuck_answers + 1,
+UPDATE guest_snapshots SET stuck_code = sqlc.arg('code'), stuck_at = sqlc.arg('at')::timestamptz, stuck_answers = sqlc.arg('answers'),
     next_attempt_at = CASE state WHEN 'creating' THEN sqlc.arg('ask_at')::timestamptz ELSE next_attempt_at END,
     ask_at = CASE state WHEN 'present' THEN sqlc.arg('ask_at')::timestamptz END
 WHERE id = sqlc.arg('id') AND state IN ('creating', 'present');
@@ -164,7 +164,7 @@ WHERE s.state = 'present' AND s.ask_at <= sqlc.arg('now')::timestamptz AND s.nod
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.ask_at, s.id LIMIT 500;
 
--- One answer can catch a person who is removing the snapshot at that moment, so a guest counts as stuck after two.
+-- A guest counts as stuck from two answers.
 -- name: ListStuckSnapshots :many
 SELECT s.* FROM guest_snapshots s
 WHERE s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
