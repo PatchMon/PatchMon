@@ -4882,6 +4882,7 @@ patchmon-agent [command] [flags]
 | `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only). Refused on an enrolled Mac while [enrolment is locked](#macos-enrolment-lock) | Yes |
 | `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only). `service uninstall` is refused while enrolment is locked | Yes |
 | `service status` | Print the launchd service state as JSON, including `enrolment_locked` (macOS only) | No |
+| `licences` | Print the licence of the agent and the licences of the third-party software in it | No |
 | `--version` | Print the agent version. A flag, not a subcommand | No |
 
 `enroll` reads secrets from standard input, never from arguments. It takes exactly one of `--bootstrap-token-stdin` (with `--url`), `--auto-enroll-key <key> --auto-enroll-secret-stdin` (with `--url`), `--enrollment-code-stdin` (a code from the PatchMon UI) or `--from-managed-prefs` (the MDM profile). It refuses to replace existing credentials unless you pass `--force`, and restarts the service afterwards unless you pass `--no-restart`. For example:
@@ -8673,6 +8674,24 @@ You do not need any of this to run PatchMon. It matters if you are subject to su
 SBOMs are CycloneDX JSON.
 
 From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI finds them in the attestation store by the digest of the image. Tools that look for attestations in the registry, and `gh attestation verify --bundle-from-oci`, find none.
+
+### Licence texts
+
+The licence of PatchMon and the licences of the third-party software in it are handed out with it:
+
+| What you have | Where the texts are |
+|---------------|---------------------|
+| Server image | `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
+| Agent, any operating system | `patchmon-agent licences` prints all of them |
+| Agent installed with `PatchMonAgent.pkg` | Also as files in `/usr/local/libexec/patchmon/` |
+
+To copy them out of an image without starting it:
+
+```bash
+cid=$(docker create ghcr.io/patchmon/patchmon-server:2.2.0)
+docker cp "$cid:/app/licences" .
+docker rm "$cid"
+```
 
 ### Prerequisites
 

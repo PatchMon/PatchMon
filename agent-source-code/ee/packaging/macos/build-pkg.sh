@@ -140,6 +140,11 @@ AGENT_ROOT="$WORK/agent-root"
 mkdir -p "$AGENT_ROOT"
 chmod 0755 "$AGENT_ROOT"
 install -m 0755 "$BIN" "$AGENT_ROOT/patchmon-agent"
+install -m 0644 "$AGENT_DIR/LICENSE" "$AGENT_ROOT/LICENSE"
+install -m 0644 "$AGENT_DIR/THIRD-PARTY-NOTICES" "$AGENT_ROOT/THIRD-PARTY-NOTICES"
+if [ -f "$AGENT_DIR/ee/LICENSE" ]; then
+    install -m 0644 "$AGENT_DIR/ee/LICENSE" "$AGENT_ROOT/LICENSE-ENTERPRISE"
+fi
 if [ "$SKIP_MAS" = "1" ]; then
     echo "==> SKIP_MAS=1: building without mas"
 else
