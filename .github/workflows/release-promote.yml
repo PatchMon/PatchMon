@@ -28,6 +28,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      attestations: read
     steps:
       - name: Check the digest against the publish run
         env:
@@ -59,7 +60,7 @@ jobs:
           printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?' || { echo "::error::not a release tag"; exit 1; }
           image="${REGISTRY}/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')-server"
           version="${TAG#v}"
-          args=""
+          tags=""
           published="$(gh api --paginate "repos/${REPO}/releases?per_page=100" \
             --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
             | sed -n 's/^v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')"
@@ -68,15 +69,46 @@ jobs:
             *-*) ;;
             *)
               major="${version%%.*}"; rest="${version#*.}"; minor="${rest%%.*}"
-              if [ "$(highest_in "${major}\.${minor}\.")" = "$version" ]; then args="$args -t ${image}:${major}.${minor}"; fi
-              if [ "$(highest_in "${major}\.")" = "$version" ]; then args="$args -t ${image}:${major}"; fi
-              if [ "$(highest_in "")" = "$version" ]; then args="$args -t ${image}:latest"; fi ;;
+              if [ "$(highest_in "${major}\.${minor}\.")" = "$version" ]; then tags="$tags ${major}.${minor}"; fi
+              if [ "$(highest_in "${major}\.")" = "$version" ]; then tags="$tags ${major}"; fi
+              if [ "$(highest_in "")" = "$version" ]; then tags="$tags latest"; fi ;;
           esac
-          echo "Tags: -t ${image}:${version}${args}"
+          echo "Tags: ${version}${tags}"
           {
             echo "image=$image"
-            echo "args=$args"
+            echo "tags=$tags"
           } >> "$GITHUB_OUTPUT"
+
+      - name: Verify the attestations
+        if: ${{ !github.event.repository.private }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE: ${{ steps.tags.outputs.image }}
+          DIGEST: ${{ inputs.digest }}
+        run: |
+          set -euo pipefail
+          verify() {
+            local n
+            for n in 1 2 3; do
+              if gh attestation verify "oci://${IMAGE}@${DIGEST}" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/docker.yml" \
+                --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --predicate-type "$1"; then
+                echo "Verified $1 for ${IMAGE}@${DIGEST}"
+                return 0
+              fi
+              [ "$n" -lt 3 ] && sleep 10
+            done
+            echo "::error::${IMAGE}@${DIGEST} has no valid $1 attestation from ${GITHUB_REF} at ${GITHUB_SHA}"
+            return 1
+          }
+          verify https://slsa.dev/provenance/v1
+          verify https://cyclonedx.org/bom
+
+      - name: Note the skipped verification
+        if: ${{ github.event.repository.private }}
+        env:
+          SUBJECT: ${{ steps.tags.outputs.image }}@${{ inputs.digest }}
+        run: echo "The attestations of \`${SUBJECT}\` were not verified, because this repository is private and makes none." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Require the release registry token
         env:
@@ -94,16 +126,23 @@ jobs:
       - name: Tag the digest
         env:
           IMAGE: ${{ steps.tags.outputs.image }}
-          ARGS: ${{ steps.tags.outputs.args }}
+          TAGS: ${{ steps.tags.outputs.tags }}
           DIGEST: ${{ inputs.digest }}
         run: |
           set -euo pipefail
-          docker buildx imagetools create -t "${IMAGE}:${GITHUB_REF_NAME#v}" "${IMAGE}@${DIGEST}"
-          docker buildx imagetools inspect "${IMAGE}:${GITHUB_REF_NAME#v}"
-          [ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:${GITHUB_REF_NAME#v}")" = "$DIGEST" ] \
-            || { echo "::error::${IMAGE}:${GITHUB_REF_NAME#v} is not ${DIGEST}"; exit 1; }
-          # shellcheck disable=SC2086
-          if [ -n "$ARGS" ]; then docker buildx imagetools create $ARGS "${IMAGE}@${DIGEST}"; fi
+          version="${GITHUB_REF_NAME#v}"
+          check() {
+            [ "$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "${IMAGE}:$1")" = "$DIGEST" ] \
+              || { echo "::error::${IMAGE}:$1 is not ${DIGEST}"; exit 1; }
+            echo "${IMAGE}:$1 is ${DIGEST}"
+          }
+          docker buildx imagetools create -t "${IMAGE}:${version}" "${IMAGE}@${DIGEST}"
+          check "$version"
+          args=()
+          for t in $TAGS; do args+=(-t "${IMAGE}:${t}"); done
+          if [ "${#args[@]}" -gt 0 ]; then docker buildx imagetools create "${args[@]}" "${IMAGE}@${DIGEST}"; fi
+          for t in "$version" $TAGS; do check "$t"; done
+          docker buildx imagetools inspect "${IMAGE}:${version}"
 
       - name: Log out of GHCR
         if: always()
