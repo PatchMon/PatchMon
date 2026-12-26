@@ -84,7 +84,7 @@ func TestGuestInventoryIsSentAsTheContractSays(t *testing.T) {
 	local := privileged.Local{Handler: privilegedHandler}
 
 	useHypervisor(t, fakeHypervisor{guests: 2}, "mode: full\n")
-	if err := sendGuestInventory(context.Background(), local, c); err != nil {
+	if _, err := sendGuestInventory(context.Background(), local, c); err != nil {
 		t.Fatal(err)
 	}
 	if g, _ := body["guests"].([]any); len(g) != 2 || body["inventory_allowed"] != true {
@@ -93,14 +93,14 @@ func TestGuestInventoryIsSentAsTheContractSays(t *testing.T) {
 
 	status = http.StatusNotFound
 	var refused *client.GuestInventoryError
-	if err := sendGuestInventory(context.Background(), local, c); !errors.As(err, &refused) || refused.Status != http.StatusNotFound {
+	if _, err := sendGuestInventory(context.Background(), local, c); !errors.As(err, &refused) || refused.Status != http.StatusNotFound {
 		t.Errorf("an older server: %v", err)
 	}
 	status = http.StatusOK
 
 	for _, policy := range []string{"allow_guest_inventory: false\n", "mode: report-only\n", "mode: security-only\n", "allow_guest_inventory: 3\n"} {
 		useHypervisor(t, fakeHypervisor{guests: 2, err: errors.New("must not list")}, policy)
-		if err := sendGuestInventory(context.Background(), local, c); err != nil {
+		if _, err := sendGuestInventory(context.Background(), local, c); err != nil {
 			t.Fatalf("%q: %v", policy, err)
 		}
 		if g, ok := body["guests"].([]any); !ok || len(g) != 0 || body["inventory_allowed"] != false {
@@ -111,7 +111,7 @@ func TestGuestInventoryIsSentAsTheContractSays(t *testing.T) {
 	before := posts
 	for _, p := range []hypervisor.Provider{nil, fakeHypervisor{err: errors.New("boom")}, fakeHypervisor{guests: hypervisor.MaxGuests + 1}} {
 		useHypervisor(t, p, "mode: full\n")
-		if err := sendGuestInventory(context.Background(), local, c); err == nil {
+		if _, err := sendGuestInventory(context.Background(), local, c); err == nil {
 			t.Errorf("%v: expected an error", p)
 		}
 	}
@@ -222,7 +222,7 @@ func TestABusyServerGetsAFreshListAfterItsWait(t *testing.T) {
 		return &guestReporter{
 			marker: marker,
 			isNode: func() bool { return isNode },
-			send: func(ctx context.Context) error {
+			send: func(ctx context.Context) (*hypervisor.Inventory, error) {
 				return sendGuestInventory(ctx, privileged.Local{Handler: privilegedHandler}, c)
 			},
 			sendGone: c.SendNotAHypervisor,
@@ -315,7 +315,7 @@ func TestGuestReporter(t *testing.T) {
 	r := &guestReporter{
 		marker: filepath.Join(t.TempDir(), "guest-list-sent"),
 		isNode: func() bool { return isNode },
-		send: func(ctx context.Context) error {
+		send: func(ctx context.Context) (*hypervisor.Inventory, error) {
 			return sendGuestInventory(ctx, privileged.Local{Handler: privilegedHandler}, c)
 		},
 		sendGone: c.SendNotAHypervisor,
@@ -357,6 +357,64 @@ func TestGuestReporter(t *testing.T) {
 	}
 	if posts(false) != 0 {
 		t.Error("the removal is sent until the server has it, then never again")
+	}
+}
+
+func TestAListWithUnknownStatesIsSentAgainAFewTimes(t *testing.T) {
+	var states []string
+	var sendErr error
+	asked := 0
+	r := &guestReporter{
+		marker: filepath.Join(t.TempDir(), "guest-list-sent"),
+		isNode: func() bool { return true },
+		send: func(context.Context) (*hypervisor.Inventory, error) {
+			if sendErr != nil {
+				return nil, sendErr
+			}
+			inv := &hypervisor.Inventory{}
+			for _, s := range states {
+				inv.Guests = append(inv.Guests, hypervisor.Guest{State: s})
+			}
+			return inv, nil
+		},
+		sendAgain: func(after time.Duration) {
+			asked++
+			if after < time.Minute || after > 2*time.Minute {
+				t.Errorf("sent again after %s", after)
+			}
+		},
+	}
+	report := func() bool {
+		before := asked
+		if wait := r.report(false); wait != 0 {
+			t.Errorf("held back for %s", wait)
+		}
+		return asked > before
+	}
+	afterBoot, settled := []string{"unknown", "unknown"}, []string{"running", "stopped", "paused"}
+	for round := range 2 {
+		states = afterBoot
+		for i, want := range []bool{true, true, true, false, false} {
+			if got := report(); got != want {
+				t.Errorf("round %d, list %d: sent again %t, want %t", round, i+1, got, want)
+			}
+		}
+		states = settled
+		if report() {
+			t.Errorf("round %d: every state is known", round)
+		}
+	}
+	states = []string{"running", "unknown"}
+	if !report() {
+		t.Error("one unknown state is enough")
+	}
+	states = nil
+	if report() {
+		t.Error("a list without guests has nothing to wait for")
+	}
+	states, sendErr = afterBoot, errors.New("boom")
+	if report() {
+		t.Error("a list that was not sent is not followed by another")
 	}
 }
 
