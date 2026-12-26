@@ -58,6 +58,13 @@ func (f *deadlineFixture) run(batchID *string, deadline *time.Time) (string, str
 	return hostID, runID
 }
 
+func (f *deadlineFixture) followsAPolicy(hostID string) {
+	f.t.Helper()
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"version":1,"schedule":{"trigger":"on_available"}}')`, hostID); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func (f *deadlineFixture) process(hostID, runID string) {
 	f.t.Helper()
 	payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
@@ -255,6 +262,7 @@ func TestRunOptionsGoOnlyToAgentsThatApplyThem(t *testing.T) {
 			VALUES ($1, $1, 'Ubuntu', '24.04', 'active', $1, $1, NOW(), NOW())`, hostID); err != nil {
 			t.Fatal(err)
 		}
+		f.followsAPolicy(hostID)
 		if _, err := f.runs.CreateRun(f.ctx, runID, hostID, runID, "patch_all", nil, nil, nil, false, nil, nil, nil, []byte(snapshot),
 			&store.CreateRunOpts{RunOptions: opts}); err != nil {
 			t.Fatal(err)
@@ -312,6 +320,7 @@ func TestPinnedVersionsGoOnlyToAgentsThatPin(t *testing.T) {
 			VALUES ($1, $1, 'Ubuntu', '24.04', 'active', $1, $1, NOW(), NOW())`, hostID); err != nil {
 			t.Fatal(err)
 		}
+		f.followsAPolicy(hostID)
 		if _, err := f.runs.CreateRun(f.ctx, runID, hostID, runID, "patch_package", nil, []string{"openssl"}, nil, false, nil, nil, nil, []byte(`{"source":"policy"}`),
 			&store.CreateRunOpts{PackageVersions: versions}); err != nil {
 			t.Fatal(err)

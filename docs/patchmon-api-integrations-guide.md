@@ -3887,9 +3887,12 @@ Returns a one-time code to paste into the PatchMon Agent menu bar app on a Mac (
 **Request Body:**
 ```json
 {
-  "api_key": "the host's plaintext API key"
+  "api_key": "the host's plaintext API key",
+  "mac_tools": true
 }
 ```
+
+`mac_tools` is optional and defaults to `false`. With `true`, the agent installs Homebrew if it is missing (the **Install Homebrew** option in the web UI).
 
 **Response:** `200 OK`, `Cache-Control: no-store`
 ```json
@@ -3899,7 +3902,7 @@ Returns a one-time code to paste into the PatchMon Agent menu bar app on a Mac (
 }
 ```
 
-`code` is unpadded base64url-encoded JSON: `{"url": "<server URL>", "token": "<bootstrap token>", "skip_ssl_verify": <bool>}`. The bootstrap token is single-use and expires after 5 minutes (`expires_at`). The agent exchanges it at `POST /api/v1/hosts/bootstrap/exchange`. The web UI also offers the code as a `patchmon-agent://enrol?code=<code>` link, which opens the menu bar app when the page is viewed on the Mac.
+`code` is unpadded base64url-encoded JSON: `{"url": "<server URL>", "token": "<bootstrap token>", "skip_ssl_verify": <bool>, "mac_tools": <bool>}`. The bootstrap token is single-use and expires after 5 minutes (`expires_at`). The agent exchanges it at `POST /api/v1/hosts/bootstrap/exchange`. The web UI also offers the code as a `patchmon-agent://enrol?code=<code>` link, which opens the menu bar app when the page is viewed on the Mac.
 
 **Errors:**
 - `400 Bad Request`: `api_key is required`, or `API key does not match this host`
@@ -4710,7 +4713,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 | `packages` | array | Array of package objects |
 | `packages[].id` | string (UUID) | Host-package record identifier |
 | `packages[].name` | string | Package name |
-| `packages[].description` | string | Package description |
+| `packages[].description` | string | Package description. One of more than 4 KB is shortened to its first 1,000 characters and ends with `[...]` |
 | `packages[].category` | string | Package category |
 | `packages[].current_version` | string | Currently installed version |
 | `packages[].available_version` | string \| null | Available update version (null if up to date) |

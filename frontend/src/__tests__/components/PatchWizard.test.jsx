@@ -1214,6 +1214,190 @@ describe("PatchWizard validation lifecycle", () => {
 		expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
 	});
 
+	describe("hosts without a passed dry run", () => {
+		const failedResult = {
+			status: "failed",
+			packages_affected: [],
+			shell_output: "",
+			error: "Not enough disk space",
+		};
+
+		const validateThenConfirmStep = async (results, presetHosts = WIN2) => {
+			pollDryRunUntilDone.mockImplementation(async (runId) => results[runId]);
+			renderOpen(props({ presetHosts }));
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Run validation" }),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: /Re-run validation/ }),
+				).toBeInTheDocument(),
+			);
+			await nextUntilConfirm();
+		};
+
+		it("names the host and the reason, and leaves it out", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			expect(screen.getByRole("status")).toHaveTextContent(
+				/1 of 2 hosts did not pass the dry run: win-b\. It is left out/,
+			);
+			expect(screen.getByText("Not enough disk space")).toBeInTheDocument();
+			const confirm = screen.getByRole("button", { name: /Queue & patch/ });
+			expect(confirm).toHaveTextContent("Queue & patch 1 host");
+			await clickAndSettle(confirm);
+			await waitFor(() => expect(approvedRunIds()).toEqual(["v-w1"]));
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
+			expect(patchingAPI.triggerBulk).not.toHaveBeenCalled();
+		});
+
+		it("patches the host when it is ticked", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Patch win-b anyway" }),
+			);
+			const confirm = screen.getByRole("button", { name: /Queue & patch/ });
+			expect(confirm).toHaveTextContent("Queue & patch 2 hosts");
+			await clickAndSettle(confirm);
+			await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(3));
+			const [hostId, , , , opts] = patchingAPI.trigger.mock.calls[2];
+			expect(hostId).toBe("w2");
+			expect(opts.dry_run).toBeUndefined();
+		});
+
+		it("cannot submit when no host passed and none is ticked", async () => {
+			await validateThenConfirmStep({
+				"v-w1": failedResult,
+				"v-w2": failedResult,
+			});
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toBeDisabled();
+		});
+
+		it("forgets the tick when validation runs again", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Patch win-b anyway" }),
+			);
+			for (let i = 0; i < 3; i++) {
+				await clickAndSettle(screen.getByRole("button", { name: /Back/ }));
+			}
+			await clickAndSettle(
+				screen.getByRole("button", { name: /Re-run validation/ }),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: /Re-run validation/ }),
+				).toBeInTheDocument(),
+			);
+			await nextUntilConfirm();
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toHaveTextContent("Queue & patch 1 host");
+		});
+
+		it("still leaves it out after the scope was changed", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Patch win-b anyway" }),
+			);
+			for (let i = 0; i < 3; i++) {
+				await clickAndSettle(screen.getByRole("button", { name: /Back/ }));
+			}
+			for (let i = 0; i < 2; i++) {
+				await clickAndSettle(
+					screen.getByRole("button", { name: /Applications \(winget\)/ }),
+				);
+			}
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Skip validation" }),
+			);
+			await nextUntilConfirm();
+			expect(
+				screen.getByText(
+					"Its last dry run did not pass: Not enough disk space",
+				),
+			).toBeInTheDocument();
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toHaveTextContent("Queue & patch 1 host");
+		});
+
+		it("leaves out a host whose dry run could not be started", async () => {
+			patchingAPI.trigger.mockImplementation(async (hostId) => {
+				if (hostId === "w2") throw new Error("Agent too old");
+				return { patch_run_id: `v-${hostId}` };
+			});
+			await validateThenConfirmStep({ "v-w1": validated });
+			await clickAndSettle(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			);
+			await waitFor(() => expect(approvedRunIds()).toEqual(["v-w1"]));
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
+		});
+
+		it("does not submit it for approval either", async () => {
+			pollDryRunUntilDone.mockImplementation(async (runId) =>
+				runId === "v-w1" ? validated : failedResult,
+			);
+			renderOpen(props());
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Run validation" }),
+			);
+			await waitFor(() =>
+				expect(
+					screen.getByRole("button", { name: /Re-run validation/ }),
+				).toBeInTheDocument(),
+			);
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			await clickAndSettle(
+				screen.getByRole("button", { name: /^Submit for approval/ }),
+			);
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Submit for approval" }),
+			);
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(2);
+			expect(patchingAPI.triggerBulk).not.toHaveBeenCalled();
+		});
+
+		it("leaves out hosts whose dry run had not started when the user moved on", async () => {
+			const six = ["a", "b", "c", "d", "e", "f"].map((id) => ({
+				id,
+				friendly_name: `win-${id}`,
+				hostname: `win-${id}`,
+				os_type: "Windows 11",
+			}));
+			pollDryRunUntilDone.mockImplementation(hangUntilAborted());
+			renderOpen(props({ presetHosts: six }));
+			await startValidation();
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Continue without waiting" }),
+			);
+			await nextUntilConfirm();
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toBeDisabled();
+			expect(
+				screen.getByRole("button", { name: "Patch win-f anyway" }),
+			).toBeInTheDocument();
+			expect(patchingAPI.trigger).toHaveBeenCalledTimes(5);
+		});
+	});
+
 	it("approves an offline host's pending validation instead of re-triggering", async () => {
 		pollDryRunUntilDone.mockResolvedValue({
 			status: "timeout",

@@ -3,6 +3,7 @@ package context
 import (
 	stdctx "context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -45,6 +46,8 @@ type failedEntry struct {
 	err      error
 	until    time.Time
 	identity string
+	upgrades int    // failed upgrades in a row
+	logged   string // the upgrade failure that is in the log
 }
 
 // A replaced pool closes once nothing holds it, but no sooner than retireGrace, for work a request
@@ -55,6 +58,12 @@ const (
 )
 
 const failureBackoff = 15 * time.Second
+
+// A failed upgrade is tried again after upgradeBackoff, then twice as long each time, up to upgradeBackoffMax.
+const (
+	upgradeBackoff    = 30 * time.Second
+	upgradeBackoffMax = 15 * time.Minute
+)
 
 // PoolCache maintains a cache of host -> *database.DB with lazy initialization.
 // On first access: runs migrations, creates pool, caches.
@@ -67,10 +76,11 @@ type PoolCache struct {
 	failures map[string]failedEntry
 	hostMu   sync.Map // per-host chan struct{} (capacity 1) for migration/pool creation
 	open     func(stdctx.Context, *Entry) (*database.DB, error)
-	recheck  func(*Entry) error // run on an expired pool before it is used again
+	recheck  func(stdctx.Context, *Entry) error // run on an expired pool before it is used again
 	replaced func(old *Entry)
 	last     map[string]*Entry // what each hostname last served; survives Evict
 	log      *slog.Logger
+	upgrades *upgradeQueue
 
 	grace, limit time.Duration
 	closePool    func(*database.DB)
@@ -95,6 +105,13 @@ func NewPoolCache(registry *Registry, cfg *config.Config, ttlMin int, log *slog.
 		closePool: (*database.DB).Close,
 	}
 	c.recheck = c.migrate
+	c.upgrades = newUpgradeQueue(migrationLimit(cfg), c.upgrade)
+	c.upgrades.slow = func(u *upgrade) {
+		c.logger().Warn("a context database upgrade takes long, perhaps because another session holds a lock; other contexts go on", "upgrade", u.String(), "after", slowUpgrade.String())
+	}
+	c.upgrades.panicked = func(u *upgrade, p any) error {
+		return c.recordUpgradeFailure(poolKey(u.entry), u.entry.Identity(), fmt.Errorf("panic: %v", p))
+	}
 	return c
 }
 
@@ -117,7 +134,12 @@ func (c *PoolCache) recentFailure(key, identity string) error {
 
 func (c *PoolCache) recordFailure(key, identity string, err error) error {
 	c.mu.Lock()
-	c.failures[key] = failedEntry{err: err, until: time.Now().Add(failureBackoff), identity: identity}
+	f := c.failures[key]
+	if f.identity != identity {
+		f = failedEntry{identity: identity}
+	}
+	f.err, f.until = err, time.Now().Add(failureBackoff)
+	c.failures[key] = f
 	c.mu.Unlock()
 	return err
 }
@@ -213,8 +235,31 @@ func (c *PoolCache) cached(key string, entry *Entry) (*database.DB, func()) {
 	return nil, nil
 }
 
-// acquire returns entry's pool and a function that says the caller is done with it.
+// acquire returns entry's pool and a function that says the caller is done with it. It waits for an upgrade without
+// holding the host lock, so each caller waits only as long as its own patience allows.
 func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, func(), error) {
+	for {
+		db, release, err := c.acquireUpgraded(ctx, entry)
+		var pending pendingUpgrade
+		if !errors.As(err, &pending) {
+			return db, release, err
+		}
+		began := time.Now()
+		err = pending.wait(ctx)
+		if errors.Is(err, errOtherServer) {
+			if p, ok := patienceLeft(ctx, time.Since(began)); ok {
+				ctx = withPatience(ctx, p)
+				continue
+			}
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+}
+
+// acquireUpgraded is acquire for a context that needs no upgrade; for any other it returns a pendingUpgrade.
+func (c *PoolCache) acquireUpgraded(ctx stdctx.Context, entry *Entry) (*database.DB, func(), error) {
 	if entry == nil || entry.DatabaseURL == "" {
 		return nil, nil, nil
 	}
@@ -232,6 +277,10 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 		return nil, nil, err
 	}
 
+	if u := c.upgrades.find(ctx, entry); u != nil {
+		return nil, nil, pendingUpgrade{u}
+	}
+
 	// Slow path: per-host lock for migration/pool creation so that only requests
 	// for the same host block each other, not all hosts.
 	hostLock := c.hostLock(key)
@@ -247,6 +296,9 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	}
 	if db, release := c.cached(key, entry); db != nil {
 		return db, release, nil
+	}
+	if u := c.upgrades.find(ctx, entry); u != nil {
+		return nil, nil, pendingUpgrade{u}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
@@ -267,8 +319,8 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	c.mu.RUnlock()
 	if old.serves(entry) {
 		if c.recheck != nil {
-			if err := c.recheck(entry); err != nil {
-				return nil, nil, c.recordFailure(key, identity, err)
+			if err := c.recheck(ctx, entry); err != nil {
+				return nil, nil, c.failed(ctx, key, identity, err)
 			}
 		}
 		// Evict does not wait for the host lock, so old may have been retired during the recheck.
@@ -289,11 +341,7 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	}
 	db, err := open(ctx, entry)
 	if err != nil {
-		var me migrateError
-		if ctx.Err() != nil && !errors.As(err, &me) {
-			return nil, nil, err
-		}
-		return nil, nil, c.recordFailure(key, identity, err)
+		return nil, nil, c.failed(ctx, key, identity, err)
 	}
 	if db == nil {
 		return nil, nil, nil
@@ -344,6 +392,29 @@ type migrateError struct{ err error }
 func (e migrateError) Error() string { return "migrate: " + e.err.Error() }
 func (e migrateError) Unwrap() error { return e.err }
 
+// upgradeError is a failed upgrade.
+type upgradeError struct{ err error }
+
+func (e upgradeError) Error() string { return "upgrade: " + e.err.Error() }
+func (e upgradeError) Unwrap() error { return e.err }
+
+// failed returns err after storing it, unless it says that an upgrade is under way or that the caller stopped waiting.
+func (c *PoolCache) failed(ctx stdctx.Context, key, identity string, err error) error {
+	var me migrateError
+	var pending pendingUpgrade
+	if errors.Is(err, ErrUpgrading) || errors.As(err, &pending) || (ctx.Err() != nil && !errors.As(err, &me)) {
+		return err
+	}
+	return c.recordFailure(key, identity, err)
+}
+
+func migrationLimit(cfg *config.Config) int {
+	if cfg == nil || cfg.ContextMigrationLimit < 1 {
+		return config.DefaultContextMigrations
+	}
+	return min(cfg.ContextMigrationLimit, config.MaxContextMigrations)
+}
+
 func (c *PoolCache) logger() *slog.Logger {
 	if c.log == nil {
 		return slog.Default()
@@ -351,16 +422,86 @@ func (c *PoolCache) logger() *slog.Logger {
 	return c.log
 }
 
-// Migrations run outside the global lock - only the per-host lock is held.
-func (c *PoolCache) migrate(entry *Entry) error {
+const (
+	migrationCheckTimeout = 15 * time.Second
+	upgradeLockWait       = 10 * time.Second // then the context queues again and leaves its place to others
+)
+
+func (c *PoolCache) migrationDSN(entry *Entry) string {
 	connectTimeout := c.cfg.DBConnectTimeout
 	if connectTimeout <= 0 {
 		connectTimeout = 10
 	}
-	if err := migrate.Run(withConnectTimeout(entry.DatabaseURL, connectTimeout), c.logger()); err != nil {
+	return withConnectTimeout(entry.DatabaseURL, connectTimeout)
+}
+
+// migrate returns nil when entry's database is up to date. If it is not, it queues the upgrade and returns a pendingUpgrade.
+func (c *PoolCache) migrate(ctx stdctx.Context, entry *Entry) error {
+	checkCtx, cancel := stdctx.WithTimeout(ctx, migrationCheckTimeout)
+	current, err := migrate.UpToDate(checkCtx, c.migrationDSN(entry))
+	cancel()
+	switch {
+	case current:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
 		return migrateError{err}
 	}
+	u, err := c.upgrades.add(ctx, entry)
+	if err != nil {
+		return err
+	}
+	return pendingUpgrade{u}
+}
+
+// upgrade runs entry's migrations; the upgrade queue calls it.
+func (c *PoolCache) upgrade(ctx stdctx.Context, u *upgrade) error {
+	entry := u.entry
+	key, identity := poolKey(entry), entry.Identity()
+	if c.registry != nil && c.registry.GetByHost(entry.Host).Identity() != identity {
+		return errContextMoved
+	}
+	started := time.Now()
+	from, to, err := migrate.Upgrade(ctx, c.migrationDSN(entry), u.options(upgradeLockWait))
+	switch {
+	case errors.Is(err, migrate.ErrBusy):
+		return errOtherServer
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+		return ErrUpgrading
+	case err != nil:
+		return c.recordUpgradeFailure(key, identity, err)
+	}
+	c.mu.Lock()
+	delete(c.failures, key)
+	c.mu.Unlock()
+	c.logger().Info("context database upgraded", "host", key, "from", from, "to", to, "took_ms", time.Since(started).Milliseconds())
 	return nil
+}
+
+func (c *PoolCache) recordUpgradeFailure(key, identity string, cause error) error {
+	err := upgradeError{cause}
+	c.mu.Lock()
+	f := c.failures[key]
+	if f.identity != identity {
+		f = failedEntry{identity: identity}
+	}
+	known := f.logged == cause.Error() || (f.logged != "" && migrate.IsDirty(cause))
+	pause := min(upgradeBackoff<<min(f.upgrades, 10), upgradeBackoffMax)
+	f.err, f.until = err, time.Now().Add(pause)
+	if !known {
+		f.logged = cause.Error()
+	}
+	f.upgrades++
+	c.failures[key] = f
+	c.mu.Unlock()
+	level := slog.LevelError
+	if known {
+		level = slog.LevelDebug
+	}
+	c.logger().Log(stdctx.Background(), level, "context database upgrade failed; it is tried again after a pause that grows to 15 minutes",
+		"host", key, "failures", f.upgrades, "retry_in", pause.String(), "error", cause)
+	return err
 }
 
 func (c *PoolCache) openPool(ctx stdctx.Context, entry *Entry) (*database.DB, error) {
@@ -379,7 +520,7 @@ func (c *PoolCache) openPool(ctx stdctx.Context, entry *Entry) (*database.DB, er
 		minConns = *entry.MinConnections
 	}
 
-	if err := c.migrate(entry); err != nil {
+	if err := c.migrate(ctx, entry); err != nil {
 		return nil, err
 	}
 

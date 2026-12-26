@@ -424,10 +424,6 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		if row.LastChecked.Valid {
 			lastChecked = row.LastChecked.Time.Format(time.RFC3339)
 		}
-		desc := ""
-		if row.PkgDescription != nil {
-			desc = *row.PkgDescription
-		}
 		category := ""
 		if row.PkgCategory != nil {
 			category = *row.PkgCategory
@@ -435,7 +431,7 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		packages = append(packages, map[string]interface{}{
 			"id":                 row.ID,
 			"name":               row.PkgName,
-			"description":        desc,
+			"description":        row.PkgDescription,
 			"category":           category,
 			"current_version":    row.CurrentVersion,
 			"available_version":  row.AvailableVersion,

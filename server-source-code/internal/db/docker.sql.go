@@ -1246,7 +1246,12 @@ func (q *Queries) InsertDockerImageFromContainer(ctx context.Context, arg Insert
 }
 
 const listContainers = `-- name: ListContainers :many
-SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, ports, labels, created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest FROM docker_containers
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 4096 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 4096 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
+    END)::jsonb AS labels,
+    created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
+FROM docker_containers
 WHERE ($1::text IS NULL OR status = $1)
 AND ($2::text IS NULL OR host_id = $2)
 AND ($3::text IS NULL OR image_id = $3)
@@ -1264,7 +1269,29 @@ type ListContainersParams struct {
 	Limit   int32   `json:"limit"`
 }
 
-func (q *Queries) ListContainers(ctx context.Context, arg ListContainersParams) ([]DockerContainer, error) {
+type ListContainersRow struct {
+	ID           string           `json:"id"`
+	HostID       string           `json:"host_id"`
+	ContainerID  string           `json:"container_id"`
+	Name         string           `json:"name"`
+	ImageID      *string          `json:"image_id"`
+	ImageName    string           `json:"image_name"`
+	ImageTag     string           `json:"image_tag"`
+	Status       string           `json:"status"`
+	State        *string          `json:"state"`
+	Ports        []byte           `json:"ports"`
+	Labels       []byte           `json:"labels"`
+	CreatedAt    pgtype.Timestamp `json:"created_at"`
+	StartedAt    pgtype.Timestamp `json:"started_at"`
+	UpdatedAt    pgtype.Timestamp `json:"updated_at"`
+	LastChecked  pgtype.Timestamp `json:"last_checked"`
+	ImageStale   bool             `json:"image_stale"`
+	RestartCount int32            `json:"restart_count"`
+	ImageDigest  *string          `json:"image_digest"`
+}
+
+// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+func (q *Queries) ListContainers(ctx context.Context, arg ListContainersParams) ([]ListContainersRow, error) {
 	rows, err := q.db.Query(ctx, listContainers,
 		arg.Status,
 		arg.HostID,
@@ -1277,9 +1304,9 @@ func (q *Queries) ListContainers(ctx context.Context, arg ListContainersParams) 
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DockerContainer
+	var items []ListContainersRow
 	for rows.Next() {
-		var i DockerContainer
+		var i ListContainersRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,
@@ -1495,7 +1522,10 @@ func (q *Queries) ListImages(ctx context.Context, arg ListImagesParams) ([]Docke
 }
 
 const listNetworks = `-- name: ListNetworks :many
-SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, labels, ipam, container_count, created_at, updated_at, last_checked FROM docker_networks
+SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, (CASE WHEN octet_length(labels::text) <= 4096 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(ipam::text) <= 4096 THEN ipam END)::jsonb AS ipam,
+    container_count, created_at, updated_at, last_checked
+FROM docker_networks
 WHERE ($1::text IS NULL OR driver = $1)
 AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
 ORDER BY updated_at DESC
@@ -1509,7 +1539,28 @@ type ListNetworksParams struct {
 	Limit  int32   `json:"limit"`
 }
 
-func (q *Queries) ListNetworks(ctx context.Context, arg ListNetworksParams) ([]DockerNetwork, error) {
+type ListNetworksRow struct {
+	ID             string           `json:"id"`
+	HostID         string           `json:"host_id"`
+	NetworkID      string           `json:"network_id"`
+	Name           string           `json:"name"`
+	Driver         string           `json:"driver"`
+	Scope          string           `json:"scope"`
+	Ipv6Enabled    bool             `json:"ipv6_enabled"`
+	Internal       bool             `json:"internal"`
+	Attachable     bool             `json:"attachable"`
+	Ingress        bool             `json:"ingress"`
+	ConfigOnly     bool             `json:"config_only"`
+	Labels         []byte           `json:"labels"`
+	Ipam           []byte           `json:"ipam"`
+	ContainerCount int32            `json:"container_count"`
+	CreatedAt      pgtype.Timestamp `json:"created_at"`
+	UpdatedAt      pgtype.Timestamp `json:"updated_at"`
+	LastChecked    pgtype.Timestamp `json:"last_checked"`
+}
+
+// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+func (q *Queries) ListNetworks(ctx context.Context, arg ListNetworksParams) ([]ListNetworksRow, error) {
 	rows, err := q.db.Query(ctx, listNetworks,
 		arg.Driver,
 		arg.Search,
@@ -1520,9 +1571,9 @@ func (q *Queries) ListNetworks(ctx context.Context, arg ListNetworksParams) ([]D
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DockerNetwork
+	var items []ListNetworksRow
 	for rows.Next() {
-		var i DockerNetwork
+		var i ListNetworksRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,
@@ -1630,7 +1681,10 @@ func (q *Queries) ListOrphanedImages(ctx context.Context) ([]ListOrphanedImagesR
 }
 
 const listVolumes = `-- name: ListVolumes :many
-SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, labels, options, size_bytes, ref_count, created_at, updated_at, last_checked FROM docker_volumes
+SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, (CASE WHEN octet_length(labels::text) <= 4096 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(options::text) <= 4096 THEN options END)::jsonb AS options,
+    size_bytes, ref_count, created_at, updated_at, last_checked
+FROM docker_volumes
 WHERE ($1::text IS NULL OR driver = $1)
 AND ($2::text IS NULL OR name ILIKE '%' || $2 || '%')
 ORDER BY updated_at DESC
@@ -1644,7 +1698,26 @@ type ListVolumesParams struct {
 	Limit  int32   `json:"limit"`
 }
 
-func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]DockerVolume, error) {
+type ListVolumesRow struct {
+	ID          string           `json:"id"`
+	HostID      string           `json:"host_id"`
+	VolumeID    string           `json:"volume_id"`
+	Name        string           `json:"name"`
+	Driver      string           `json:"driver"`
+	Mountpoint  *string          `json:"mountpoint"`
+	Renderer    *string          `json:"renderer"`
+	Scope       string           `json:"scope"`
+	Labels      []byte           `json:"labels"`
+	Options     []byte           `json:"options"`
+	SizeBytes   *int64           `json:"size_bytes"`
+	RefCount    int32            `json:"ref_count"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+	LastChecked pgtype.Timestamp `json:"last_checked"`
+}
+
+// Up to 10,000 rows, so large label sets are left out. The detail query has them.
+func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]ListVolumesRow, error) {
 	rows, err := q.db.Query(ctx, listVolumes,
 		arg.Driver,
 		arg.Search,
@@ -1655,9 +1728,9 @@ func (q *Queries) ListVolumes(ctx context.Context, arg ListVolumesParams) ([]Doc
 		return nil, err
 	}
 	defer rows.Close()
-	var items []DockerVolume
+	var items []ListVolumesRow
 	for rows.Next() {
-		var i DockerVolume
+		var i ListVolumesRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,

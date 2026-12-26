@@ -161,3 +161,16 @@ func TestCutInstallEvents(t *testing.T) {
 		t.Error("absent events became an empty list")
 	}
 }
+
+func TestCutNames(t *testing.T) {
+	names := make([]string, 20000)
+	for i := range names {
+		names[i] = "libexample-dev"
+	}
+	if got := cutNames(names[:4000]); len(got) != 4000 {
+		t.Errorf("%d of 4,000 names kept", len(got))
+	}
+	if b, _ := json.Marshal(cutNames(names)); len(b) > maxNamesTotal+2 || len(b) < maxNamesTotal-100 {
+		t.Errorf("%d bytes of names", len(b))
+	}
+}

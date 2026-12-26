@@ -5,16 +5,31 @@ vi.mock("../../utils/sessionRefresh", () => ({ requestTokenRefresh: refresh }));
 
 import golden from "../../../../server-source-code/internal/auth/portalhandoff/testdata/golden_assertion.json";
 import {
-	answersAccountLink,
 	formatBillingDate,
 	formatMinorUnits,
+	takeAccountLinkMarker,
 } from "../../utils/accountLink";
 import api, { accountLinkAPI } from "../../utils/api";
+import { memoryStorage } from "../memoryStorage";
 
-it("reads the nonce of the hand-off's golden assertion", () => {
-	expect(answersAccountLink(golden.token, { state: golden.nonce })).toBe(true);
-	expect(answersAccountLink(golden.token, { state: "other" })).toBe(false);
-	expect(answersAccountLink(golden.token, null)).toBe(false);
+it("finds the marker of the hand-off's golden assertion, once", () => {
+	vi.stubGlobal("localStorage", memoryStorage());
+	const mark = (state) =>
+		localStorage.setItem(
+			`patchmon.account_link.${state}`,
+			JSON.stringify({ userId: "u1", returnPath: "/hosts", at: Date.now() }),
+		);
+	mark("other");
+	expect(takeAccountLinkMarker(golden.token)).toBeNull();
+	mark(golden.nonce);
+	expect(takeAccountLinkMarker(golden.token)).toEqual({
+		userId: "u1",
+		returnPath: "/settings/billing",
+		expired: false,
+	});
+	expect(takeAccountLinkMarker(golden.token)).toBeNull();
+	expect(localStorage.length).toBe(1);
+	vi.unstubAllGlobals();
 });
 
 const money = (value, currency) =>

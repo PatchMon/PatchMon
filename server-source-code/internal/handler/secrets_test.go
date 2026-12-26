@@ -170,7 +170,7 @@ func TestSettingsSecretWritesFailClosed(t *testing.T) {
 		send   func(*util.Encryption) int
 	}{
 		{"PUT /settings ai_api_key", "ai_api_key", "sk-settings", func(e *util.Encryption) int {
-			return send((&SettingsHandler{settings: settings, enc: e}).Update, http.MethodPut, `{"ai_api_key":"sk-settings"}`)
+			return send((&SettingsHandler{settings: settings, enc: e}).Update, http.MethodPut, `{"ai_provider":"openai","ai_api_key":"sk-settings"}`)
 		}},
 		{"PUT /settings discord_client_secret", "discord_client_secret", "disc-settings", func(e *util.Encryption) int {
 			return send((&SettingsHandler{settings: settings, enc: e}).Update, http.MethodPut, `{"discord_client_secret":"disc-settings"}`)
@@ -185,10 +185,10 @@ func TestSettingsSecretWritesFailClosed(t *testing.T) {
 			return send((&OidcHandler{cfg: envCfg, settings: settings, enc: e}).ImportFromEnv, http.MethodPost, "")
 		}},
 		{"PUT /ai/settings", "ai_api_key", "sk-ai", func(e *util.Encryption) int {
-			return send((&AIHandler{settings: settings, enc: e}).UpdateSettings, http.MethodPut, `{"ai_api_key":"sk-ai"}`)
+			return send((&AIHandler{settings: settings, enc: e}).UpdateSettings, http.MethodPut, `{"ai_provider":"openai","ai_api_key":"sk-ai"}`)
 		}},
 		{"PUT /ai/settings with ciphertext input", "ai_api_key", submitted, func(e *util.Encryption) int {
-			return send((&AIHandler{settings: settings, enc: e}).UpdateSettings, http.MethodPut, `{"ai_api_key":"`+submitted+`"}`)
+			return send((&AIHandler{settings: settings, enc: e}).UpdateSettings, http.MethodPut, `{"ai_provider":"openai","ai_api_key":"`+submitted+`"}`)
 		}},
 	}
 	for _, w := range writes {

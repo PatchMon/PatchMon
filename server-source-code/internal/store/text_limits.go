@@ -19,6 +19,7 @@ const (
 	maxErrorText       = 16 << 10
 	maxLabelText       = 8 << 10
 	maxLabelsTotal     = 64 << 10
+	maxNamesTotal      = 128 << 10
 
 	// MaxLiveOutput is the most of one live piece of a patch run's output. Agents send 256 KiB at most.
 	MaxLiveOutput = 1 << 20
@@ -117,6 +118,17 @@ func CutInstallEvents(events []map[string]interface{}) []map[string]interface{} 
 		}
 	}
 	return out
+}
+
+// cutNames keeps the first names of a list, up to maxNamesTotal.
+func cutNames(names []string) []string {
+	total := 0
+	for i, n := range names {
+		if total += len(n) + 3; total > maxNamesTotal {
+			return names[:i]
+		}
+	}
+	return names
 }
 
 const outputCutNote = "\n[PatchMon keeps 2 MB of a run's output. The part in the middle was left out here.]\n"

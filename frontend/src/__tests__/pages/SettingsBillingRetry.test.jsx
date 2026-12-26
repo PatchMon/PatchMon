@@ -31,7 +31,7 @@ import { licenseAPI, settingsAPI } from "../../utils/api";
 beforeEach(() => vi.clearAllMocks());
 
 it.each([
-	["cloud_paid", true, "link", /^Open in portal/],
+	["cloud_paid", true, "link", /^Open portal/],
 	["cloud_free", true, "link", /^Add packs/],
 	["cloud_paid", false, "button", "Manage payment details"],
 ])(

@@ -27,7 +27,13 @@ GROUP BY source;
 SELECT * FROM docker_containers WHERE id = $1;
 
 -- name: ListContainers :many
-SELECT * FROM docker_containers
+-- Up to 10,000 rows, so large label sets are left out. The detail query has them.
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 4096 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 4096 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
+    END)::jsonb AS labels,
+    created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
+FROM docker_containers
 WHERE (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status'))
 AND (sqlc.narg('host_id')::text IS NULL OR host_id = sqlc.narg('host_id'))
 AND (sqlc.narg('image_id')::text IS NULL OR image_id = sqlc.narg('image_id'))
@@ -198,7 +204,11 @@ ORDER BY id;
 SELECT * FROM docker_volumes WHERE id = $1;
 
 -- name: ListVolumes :many
-SELECT * FROM docker_volumes
+-- Up to 10,000 rows, so large label sets are left out. The detail query has them.
+SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, (CASE WHEN octet_length(labels::text) <= 4096 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(options::text) <= 4096 THEN options END)::jsonb AS options,
+    size_bytes, ref_count, created_at, updated_at, last_checked
+FROM docker_volumes
 WHERE (sqlc.narg('driver')::text IS NULL OR driver = sqlc.narg('driver'))
 AND (sqlc.narg('search')::text IS NULL OR name ILIKE '%' || sqlc.narg('search') || '%')
 ORDER BY updated_at DESC
@@ -227,7 +237,11 @@ SELECT COUNT(*)::int FROM docker_volumes WHERE host_id = $1;
 SELECT * FROM docker_networks WHERE id = $1;
 
 -- name: ListNetworks :many
-SELECT * FROM docker_networks
+-- Up to 10,000 rows, so large label sets are left out. The detail query has them.
+SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, (CASE WHEN octet_length(labels::text) <= 4096 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(ipam::text) <= 4096 THEN ipam END)::jsonb AS ipam,
+    container_count, created_at, updated_at, last_checked
+FROM docker_networks
 WHERE (sqlc.narg('driver')::text IS NULL OR driver = sqlc.narg('driver'))
 AND (sqlc.narg('search')::text IS NULL OR name ILIKE '%' || sqlc.narg('search') || '%')
 ORDER BY updated_at DESC

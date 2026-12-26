@@ -26,3 +26,5 @@ UPDATE docker_networks SET ipam = NULL WHERE pg_column_size(ipam) > 2048 AND oct
 
 UPDATE patch_runs SET shell_output = left(shell_output, 1048576) || E'\n[PatchMon keeps 2 MB of a run''s output. The rest was left out here.]\n'
 WHERE octet_length(shell_output) > 8388608;
+
+UPDATE patch_runs SET error_message = left(error_message, 16384) WHERE char_length(error_message) > 16384;
