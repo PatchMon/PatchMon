@@ -4155,7 +4155,9 @@ Best for a single Mac where someone is sitting at it.
    Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
 5. The app asks for an administrator password, enrols the Mac, and restarts the agent. The wizard moves on when the agent connects.
 
-An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, and your **Ignore SSL self-signed** setting. It does not contain the API key.
+If **Install Homebrew** was ticked when you generated the code, the enrolment window says "Homebrew will be installed if it is missing." The agent starts the installation within 30 minutes of enrolling. An administrator must be logged in at the Mac; if not, the agent tries again every 6 hours.
+
+An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on **Host Detail → Deploy Agent → API Credentials**. Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
 
 If the server has no installer package, the download fails with "The macOS installer package is not available on this server yet". Use the Terminal method instead.
 
