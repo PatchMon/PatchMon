@@ -54,6 +54,29 @@ func newStatusProcess(service bool) {
 	currentStatus, statusFromService, statusRestored = agentStatus{}, service, false
 }
 
+func TestStatusOnlyOnMacOS(t *testing.T) {
+	if runtime.GOOS == "darwin" {
+		t.Skip("covers the other systems")
+	}
+	origPath, origAuto := statusFilePath, appStoreAutoUpdate
+	t.Cleanup(func() { statusFilePath, appStoreAutoUpdate = origPath, origAuto })
+	statusFilePath = filepath.Join(t.TempDir(), "status.json")
+	appStoreAutoUpdate = func() (bool, bool) {
+		t.Error("a macOS tool ran")
+		return false, false
+	}
+	statusRecordCollection(&models.ReportPayload{Packages: []models.Package{{Name: "a"}}})
+	statusRecordCompliance()
+	statusRecordReport(nil)
+	statusSetEnrolled(true, nil)
+	statusSetConnected(true)
+	statusSetConnected(false)
+	statusRecordLinkDown(true, errConfigUnreadable)
+	if _, err := os.Stat(statusFilePath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("status.json was written: %v", err)
+	}
+}
+
 func mustReadStatus(t *testing.T) agentStatus {
 	t.Helper()
 	st, ok := readStatusFile(statusFilePath)
@@ -213,6 +236,15 @@ func TestStatusSurvivesARestart(t *testing.T) {
 	statusSetEnrolled(true, nil)
 	if st = mustReadStatus(t); st.LastReportAt != nil || st.DisconnectedSince != nil || !st.Enrolled {
 		t.Errorf("the previous server's data was kept: %+v", st)
+	}
+
+	setupStatusTest(t, true)
+	writeStatus(t, agentStatus{Enrolled: true, DisconnectedSince: &since})
+	storeAgentStatus(markConnectOverdue)
+	cfgManager.GetConfig().PatchmonServer = "http://other.test"
+	storeAgentStatus(markConnectOverdue)
+	if st = mustReadStatus(t); st.DisconnectedSince != nil || st.ConnectingSince == nil {
+		t.Errorf("the move has no start time: %+v", st)
 	}
 }
 

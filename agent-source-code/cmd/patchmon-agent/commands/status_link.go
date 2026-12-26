@@ -112,7 +112,7 @@ func withReport(s, report agentStatus) agentStatus {
 }
 
 func statusSetConnected(connected bool) {
-	updateAgentStatus(func(s *agentStatus) {
+	storeAgentStatus(func(s *agentStatus) {
 		s.Connected = connected
 		s.ConnectingSince = nil
 		if connected {
@@ -135,7 +135,7 @@ func statusRecordLinkDown(wasConnected bool, err error) {
 		since = since.Add(-wsPongWait)
 	}
 	reason := linkDownReason(err)
-	updateAgentStatus(func(s *agentStatus) {
+	storeAgentStatus(func(s *agentStatus) {
 		switch {
 		case silent:
 			s.DisconnectedSince = &since

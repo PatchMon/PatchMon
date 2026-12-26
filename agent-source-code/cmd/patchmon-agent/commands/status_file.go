@@ -153,6 +153,9 @@ func updateAgentStatus(fn func(*agentStatus)) {
 // storeAgentStatus runs fn with statusMu held, so fn must not start processes
 // or wait: the service's heartbeat needs the same lock.
 func storeAgentStatus(fn func(*agentStatus)) {
+	if runtime.GOOS != "darwin" {
+		return
+	}
 	var server, logFile string
 	if cfgManager != nil {
 		server, logFile = cfgManager.ServerAndLogFile()
@@ -167,6 +170,10 @@ func storeAgentStatus(fn func(*agentStatus)) {
 		currentStatus = agentStatus{
 			Enrolled: currentStatus.Enrolled, Connected: currentStatus.Connected,
 			EnrolmentLock: currentStatus.EnrolmentLock, MacTools: currentStatus.MacTools,
+		}
+		if currentStatus.Enrolled && !currentStatus.Connected {
+			now := time.Now().UTC()
+			currentStatus.ConnectingSince = &now
 		}
 	}
 	fn(&currentStatus)
@@ -236,13 +243,15 @@ func statusCountPackages(pkgs []models.Package) statusPackageCounts {
 	return c
 }
 
+var appStoreAutoUpdate = macos.AppStoreAutoUpdate
+
 func statusRecordCollection(p *models.ReportPayload) {
-	if p == nil {
+	if p == nil || runtime.GOOS != "darwin" {
 		return
 	}
 	appStore := statusAppStore{LookupEnabled: cfgManager != nil && cfgManager.GetAppStoreLookupEnabled()}
 	appStore.Apps, appStore.Outdated = statusCountAppStore(p.Packages)
-	if on, known := macos.AppStoreAutoUpdate(); known {
+	if on, known := appStoreAutoUpdate(); known {
 		appStore.AutoUpdate = &on
 	}
 	compliance := complianceStatus(mscp.LastScanSummary())
@@ -255,6 +264,9 @@ func statusRecordCollection(p *models.ReportPayload) {
 }
 
 func statusRecordCompliance() {
+	if runtime.GOOS != "darwin" {
+		return
+	}
 	compliance := complianceStatus(mscp.LastScanSummary())
 	updateAgentStatus(func(s *agentStatus) { s.Compliance = compliance })
 }
