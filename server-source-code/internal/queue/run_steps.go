@@ -531,6 +531,15 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 		if w, notReady := why[r.HostID]; notReady {
 			return r.fail(ctx, s, w, nil, true)
 		}
+		if g, lost, err := r.guest(ctx); err != nil {
+			return false, err
+		} else if lost == nil {
+			if busy, err := r.q.HostIsPatchingOrRebooting(ctx, g.NodeID()); err != nil {
+				return false, err
+			} else if busy {
+				return r.failCode(ctx, s, hypervisor.NodeBusy, nil, true)
+			}
+		}
 		if err := r.start(ctx, &s, pgtype.Timestamptz{}); err != nil {
 			return false, err
 		}
@@ -715,7 +724,7 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 			if !g.ByProof() {
 				continue
 			}
-			if here, err := store.MoveSnapshot(ctx, r.q, &snap, g); err != nil {
+			if here, err := store.MoveSnapshot(ctx, r.q, &snap, g, r.now); err != nil {
 				return false, err
 			} else if !here {
 				continue

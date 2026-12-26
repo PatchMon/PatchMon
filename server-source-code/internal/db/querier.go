@@ -686,6 +686,7 @@ type Querier interface {
 	GetSnapshotCreateJob(ctx context.Context, snapshotID string) (GuestJob, error)
 	GetSourceReposByPackageIDs(ctx context.Context, arg GetSourceReposByPackageIDsParams) ([]GetSourceReposByPackageIDsRow, error)
 	GetStaleContainerCountsByImageIDs(ctx context.Context, dollar_1 []string) ([]GetStaleContainerCountsByImageIDsRow, error)
+	// A node that no longer has the guest must not be able to keep it from being patched.
 	GetStuckSnapshotOfHost(ctx context.Context, hostID *string) (GuestSnapshot, error)
 	GetSystemStatisticsDaily(ctx context.Context, arg GetSystemStatisticsDailyParams) ([]GetSystemStatisticsDailyRow, error)
 	GetSystemStatsForInsert(ctx context.Context) (GetSystemStatsForInsertRow, error)
@@ -721,6 +722,7 @@ type Querier interface {
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
 	GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error)
+	GuestIsProved(ctx context.Context, hostID string) (bool, error)
 	// Node and guest wait for each other only over a verified link, and for a run of at most 6 hours, as in GetHoldingPatchRun: a host
 	// can claim to be a guest, and can keep a run going.
 	GuestOfHostIsPatching(ctx context.Context, nodeHostID string) (bool, error)
@@ -1233,6 +1235,7 @@ type Querier interface {
 	SetSkippedStepReason(ctx context.Context, arg SetSkippedStepReasonParams) (int64, error)
 	SetSnapshotDeleteAfter(ctx context.Context, arg SetSnapshotDeleteAfterParams) (int64, error)
 	SetSnapshotHealthy(ctx context.Context, arg SetSnapshotHealthyParams) (int64, error)
+	SetSnapshotIdentity(ctx context.Context, arg SetSnapshotIdentityParams) error
 	SetTemporaryPassword(ctx context.Context, arg SetTemporaryPasswordParams) error
 	SetVulnCveFullDoc(ctx context.Context, arg SetVulnCveFullDocParams) error
 	SetVulnFeedCursor(ctx context.Context, cursor *string) error
@@ -1249,11 +1252,13 @@ type Querier interface {
 	SkipRolloutHostOfRun(ctx context.Context, arg SkipRolloutHostOfRunParams) ([]SkipRolloutHostOfRunRow, error)
 	SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error)
 	SnapshotHasOpenJob(ctx context.Context, snapshotID string) (bool, error)
+	SnapshotIsChanging(ctx context.Context, snapshotID string) (bool, error)
 	SnapshotIsInUse(ctx context.Context, snapshotID string) (bool, error)
+	SnapshotOfGuestOnNode(ctx context.Context, arg SnapshotOfGuestOnNodeParams) (bool, error)
 	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)
 	StartGuestJob(ctx context.Context, arg StartGuestJobParams) (int64, error)
 	// The conditions are the guard: no patch while a step is open, a snapshot of the host is being made, removed or unknown, or
-	// the guest may be locked or paused by one.
+	// the guest may be locked or paused by one. A node the guest has provably left does not count.
 	StartPatchPhase(ctx context.Context, id string) (int64, error)
 	StartPatchRunActions(ctx context.Context, id string) (int64, error)
 	StartPatchRunStep(ctx context.Context, arg StartPatchRunStepParams) (int64, error)

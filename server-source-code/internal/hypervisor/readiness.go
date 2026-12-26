@@ -47,6 +47,7 @@ const (
 	GuestLeftPaused  = "guest_left_paused"
 	ProofFailed      = "proof_failed"
 	ProviderBusy     = "provider_busy"
+	NodeBusy         = "node_busy"
 	SnapshotExists   = "snapshot_exists"
 	SnapshotFailed   = "snapshot_failed"
 	SnapshotTimeout  = "snapshot_timeout"
@@ -203,6 +204,8 @@ func (r Reason) message(names bool) string {
 		return node + " could not confirm that guest " + r.ExternalID + " is " + host + "."
 	case ProviderBusy:
 		return node + " is busy with another snapshot."
+	case NodeBusy:
+		return node + " is still being patched or restarted. PatchMon takes no snapshot there until that has ended."
 	case SnapshotExists:
 		return host + " already has a PatchMon snapshot."
 	case SnapshotFailed:
@@ -222,7 +225,7 @@ func (r Reason) message(names bool) string {
 // KnownCode returns code when it is one this server knows, else fallback. Codes come from agents.
 func KnownCode(code, fallback string) string {
 	switch code {
-	case NotLinked, LinkAmbiguous, LinkNotVerified, LinkChanged, GuestGone, NodeOffline, InventoryStale, NodeAgentTooOld, HostAgentTooOld,
+	case NotLinked, LinkAmbiguous, LinkNotVerified, LinkChanged, LinkMismatch, GuestGone, NodeOffline, InventoryStale, NodeAgentTooOld, HostAgentTooOld,
 		InventoryNotAllowed, SnapshotsNotAllowed, SnapshotsNotSupported, StorageUnsupported, StorageTooFull, GuestProtected, GuestLocked,
 		IdentityChanged, GuestNotHere, GuestPaused, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
 		return code
