@@ -3,7 +3,9 @@
 package migrate
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
@@ -19,6 +21,7 @@ import (
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 )
 
@@ -59,6 +62,53 @@ func Run(databaseURL string, log *slog.Logger) error {
 		}
 	}
 	return nil
+}
+
+func (s migrationSource) latest() (int64, error) {
+	files, err := fs.ReadDir(s.fsys, s.dir)
+	if err != nil {
+		return 0, err
+	}
+	var newest int64
+	for _, f := range files {
+		if m, err := source.Parse(f.Name()); err == nil {
+			newest = max(newest, int64(m.Version))
+		}
+	}
+	return newest, nil
+}
+
+// UpToDate reports whether Run would change nothing. It takes no lock and holds one connection for two small reads.
+func UpToDate(ctx context.Context, databaseURL string) (bool, error) {
+	conn, err := sql.Open("postgres", EnsureSSLMode(databaseURL))
+	if err != nil {
+		return false, errors.New("check migrations: invalid database URL")
+	}
+	defer func() { _ = conn.Close() }()
+	conn.SetMaxOpenConns(1)
+	for _, src := range []migrationSource{coreSource, eeSource} {
+		newest, err := src.latest()
+		if err != nil {
+			return false, err
+		}
+		table := src.table
+		if table == "" {
+			table = "schema_migrations"
+		}
+		var version int64
+		var dirty bool
+		err = conn.QueryRowContext(ctx, `SELECT version, dirty FROM "`+table+`" LIMIT 1`).Scan(&version, &dirty)
+		var state interface{ SQLState() string }
+		switch {
+		case errors.Is(err, sql.ErrNoRows), errors.As(err, &state) && state.SQLState() == "42P01":
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("check migrations: %w", err)
+		case dirty || version != newest:
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func runSource(src migrationSource, databaseURL string, log *slog.Logger) error {
@@ -168,12 +218,12 @@ func openSource(src migrationSource, databaseURL string) (*migrate.Migrate, erro
 		return nil, err
 	}
 
-	source, err := iofs.New(src.fsys, src.dir)
+	files, err := iofs.New(src.fsys, src.dir)
 	if err != nil {
 		return nil, fmt.Errorf("create embedded %s migrate source: %w", src.label, err)
 	}
 
-	m, err := migrate.NewWithSourceInstance("iofs", source, databaseURL)
+	m, err := migrate.NewWithSourceInstance("iofs", files, databaseURL)
 	if err != nil {
 		var ue *url.Error
 		if errors.As(err, &ue) {

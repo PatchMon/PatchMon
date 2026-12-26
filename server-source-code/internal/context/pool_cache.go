@@ -67,10 +67,11 @@ type PoolCache struct {
 	failures map[string]failedEntry
 	hostMu   sync.Map // per-host chan struct{} (capacity 1) for migration/pool creation
 	open     func(stdctx.Context, *Entry) (*database.DB, error)
-	recheck  func(*Entry) error // run on an expired pool before it is used again
+	recheck  func(stdctx.Context, *Entry) error // run on an expired pool before it is used again
 	replaced func(old *Entry)
 	last     map[string]*Entry // what each hostname last served; survives Evict
 	log      *slog.Logger
+	upgrades chan struct{} // one place per context migration running in this process
 
 	grace, limit time.Duration
 	closePool    func(*database.DB)
@@ -90,6 +91,7 @@ func NewPoolCache(registry *Registry, cfg *config.Config, ttlMin int, log *slog.
 		failures: make(map[string]failedEntry),
 		last:     make(map[string]*Entry),
 		log:      log,
+		upgrades: make(chan struct{}, migrationLimit(cfg)),
 
 		grace: retireGrace, limit: retireLimit,
 		closePool: (*database.DB).Close,
@@ -267,7 +269,10 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	c.mu.RUnlock()
 	if old.serves(entry) {
 		if c.recheck != nil {
-			if err := c.recheck(entry); err != nil {
+			if err := c.recheck(ctx, entry); err != nil {
+				if gaveUp(ctx, err) {
+					return nil, nil, err
+				}
 				return nil, nil, c.recordFailure(key, identity, err)
 			}
 		}
@@ -289,8 +294,7 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	}
 	db, err := open(ctx, entry)
 	if err != nil {
-		var me migrateError
-		if ctx.Err() != nil && !errors.As(err, &me) {
+		if gaveUp(ctx, err) {
 			return nil, nil, err
 		}
 		return nil, nil, c.recordFailure(key, identity, err)
@@ -344,6 +348,19 @@ type migrateError struct{ err error }
 func (e migrateError) Error() string { return "migrate: " + e.err.Error() }
 func (e migrateError) Unwrap() error { return e.err }
 
+// gaveUp reports whether err only says that the caller stopped waiting.
+func gaveUp(ctx stdctx.Context, err error) bool {
+	var me migrateError
+	return ctx.Err() != nil && !errors.As(err, &me)
+}
+
+func migrationLimit(cfg *config.Config) int {
+	if cfg == nil || cfg.ContextMigrationLimit < 1 {
+		return config.DefaultContextMigrations
+	}
+	return min(cfg.ContextMigrationLimit, config.MaxContextMigrations)
+}
+
 func (c *PoolCache) logger() *slog.Logger {
 	if c.log == nil {
 		return slog.Default()
@@ -351,15 +368,40 @@ func (c *PoolCache) logger() *slog.Logger {
 	return c.log
 }
 
-// Migrations run outside the global lock - only the per-host lock is held.
-func (c *PoolCache) migrate(entry *Entry) error {
+const migrationCheckTimeout = 15 * time.Second
+
+// migrate brings entry's database up to date. It runs outside the global lock, and waits for a place without a connection.
+func (c *PoolCache) migrate(ctx stdctx.Context, entry *Entry) error {
 	connectTimeout := c.cfg.DBConnectTimeout
 	if connectTimeout <= 0 {
 		connectTimeout = 10
 	}
-	if err := migrate.Run(withConnectTimeout(entry.DatabaseURL, connectTimeout), c.logger()); err != nil {
+	dsn := withConnectTimeout(entry.DatabaseURL, connectTimeout)
+	checkCtx, cancel := stdctx.WithTimeout(ctx, migrationCheckTimeout)
+	current, err := migrate.UpToDate(checkCtx, dsn)
+	cancel()
+	switch {
+	case current:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err != nil:
 		return migrateError{err}
 	}
+
+	queued := time.Now()
+	select {
+	case c.upgrades <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-c.upgrades }()
+	started := time.Now()
+	if err := migrate.Run(dsn, c.logger()); err != nil {
+		return migrateError{err}
+	}
+	c.logger().Info("context database upgraded", "host", poolKey(entry),
+		"waited_ms", started.Sub(queued).Milliseconds(), "took_ms", time.Since(started).Milliseconds())
 	return nil
 }
 
@@ -379,7 +421,7 @@ func (c *PoolCache) openPool(ctx stdctx.Context, entry *Entry) (*database.DB, er
 		minConns = *entry.MinConnections
 	}
 
-	if err := c.migrate(entry); err != nil {
+	if err := c.migrate(ctx, entry); err != nil {
 		return nil, err
 	}
 
