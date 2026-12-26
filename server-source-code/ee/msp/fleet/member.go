@@ -306,11 +306,11 @@ func (m *member) leave(ctx context.Context, w who) error {
 		if row.State == stateJoining {
 			reason = reasonCancelled
 		}
-		copied := row.ClusterID != nil && *row.ClusterID != cluster
-		if err := endHomeOn(ctx, q, row, reason, copied, m.now()); err != nil {
+		here := copied(row, cluster)
+		if err := endHomeOn(ctx, q, row, reason, here, m.now()); err != nil {
 			return err
 		}
-		return audit(ctx, q, auditFleetLeft, w, true, map[string]any{"home": row.HomeHost, "membership_id": deref(row.MembershipID), "reason": reason, "home_told": !copied})
+		return audit(ctx, q, auditFleetLeft, w, true, map[string]any{"home": row.HomeHost, "membership_id": deref(row.MembershipID), "reason": reason, "home_told": !here})
 	})
 	if err != nil {
 		return err
@@ -339,6 +339,10 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 	}
 	if held != nil {
 		sum.Licence = *held
+	}
+	// The home ends a provided licence for good when a member says that it has its own. A copy must not say that for the original.
+	if sum.Licence.Owner == ownerOwn && copied(row, m.lic.ClusterIdentifier(ctx)) {
+		sum.Licence.Owner = unknown
 	}
 	open, err := m.d.Queries.OpenFleetReport(ctx, db.OpenFleetReportParams{ID: row.ID, NewID: randomText(reportIDBytes)})
 	if errors.Is(err, pgx.ErrNoRows) {

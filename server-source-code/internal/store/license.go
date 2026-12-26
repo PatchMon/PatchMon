@@ -126,6 +126,9 @@ func (s *LicenseStore) InstallIdentity(ctx context.Context) (*InstallIdentity, e
 	return &InstallIdentity{InstallID: uuidString(row.InstallID.Bytes), FirstSeenAt: row.FirstSeenAt.Time.UTC()}, nil
 }
 
+// Database returns the database that holds this context's licence.
+func (s *LicenseStore) Database(ctx context.Context) *database.DB { return s.db.DB(ctx) }
+
 // ClusterIdentifier returns the Postgres cluster's system identifier, or "" when the role may not read it.
 func (s *LicenseStore) ClusterIdentifier(ctx context.Context) string {
 	d := s.db.DB(ctx)

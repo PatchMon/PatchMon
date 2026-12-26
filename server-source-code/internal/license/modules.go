@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -47,10 +48,11 @@ var coreModules = []ModuleInfo{
 }
 
 type registry struct {
-	mu      sync.RWMutex
-	modules []ModuleInfo
-	limits  []LimitInfo
-	uiFlags map[string]func(Entitlements) string
+	mu       sync.RWMutex
+	modules  []ModuleInfo
+	limits   []LimitInfo
+	uiFlags  map[string]func(Entitlements) string
+	joinedOn JoinedOn
 }
 
 var reg = &registry{}
@@ -76,6 +78,22 @@ func RegisterModule(key, label, description string) {
 		return
 	}
 	reg.modules = append(reg.modules, ModuleInfo{Key: key, Label: label, Description: description, EE: true})
+}
+
+// JoinedOn returns the database cluster on which this server joined the fleet that a provided licence came from, or "" when that is not known.
+type JoinedOn func(ctx context.Context, d *database.DB, activationID string) (cluster string, err error)
+
+// RegisterJoinedOn sets the lookup that keeps a copied server from ending the licence of the original; only ee.Register calls it.
+func RegisterJoinedOn(fn JoinedOn) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.joinedOn = fn
+}
+
+func registeredJoinedOn() JoinedOn {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.joinedOn
 }
 
 // RegisterLimit adds a licence limit key; only ee.Register calls it.

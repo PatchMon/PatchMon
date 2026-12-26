@@ -416,6 +416,18 @@ func (q *Queries) GetFleetClient(ctx context.Context, id string) (MspFleetClient
 	return i, err
 }
 
+const getFleetClusterOfActivation = `-- name: GetFleetClusterOfActivation :one
+SELECT COALESCE(h.cluster_id, '')::text AS cluster_id FROM msp_fleet_licence_requests r JOIN msp_fleet_homes h ON h.id = r.home_id
+WHERE r.activation_id = $1 ORDER BY r.created_at DESC LIMIT 1
+`
+
+func (q *Queries) GetFleetClusterOfActivation(ctx context.Context, activationID *string) (string, error) {
+	row := q.db.QueryRow(ctx, getFleetClusterOfActivation, activationID)
+	var cluster_id string
+	err := row.Scan(&cluster_id)
+	return cluster_id, err
+}
+
 const getFleetFamily = `-- name: GetFleetFamily :one
 SELECT id, hosts, home_hosts, min_hosts, billed_hosts, pool, read_at, family_due_at, not_before, asked_at, answered_at, page_opened, notice, failures, cluster_id, activation_id FROM msp_fleet_family
 `

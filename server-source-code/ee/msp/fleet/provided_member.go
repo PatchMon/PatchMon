@@ -88,7 +88,7 @@ func (m *member) installLicence(ctx context.Context, row db.MspFleetHome, code s
 		m.log.Error("fleet: the stored licence secret cannot be read; leave the fleet and join again", "home", row.HomeHost)
 		return m.noteTry(ctx, r, tryClaimRefused, refusalsShown, waitClaims)
 	}
-	claim := license.ProvidedClaim{Code: code, Secret: secret, InstalledID: deref(r.LicenceID),
+	claim := license.ProvidedClaim{Code: code, Secret: secret, InstalledID: deref(r.LicenceID), JoinedOn: deref(row.ClusterID),
 		Active: func(ctx context.Context) (bool, error) {
 			cur, err := m.d.Queries.GetFleetLicenceRequest(ctx, row.ID)
 			return cur.SecretEnc != nil, err
@@ -152,6 +152,19 @@ func (m *member) noteTry(ctx context.Context, r db.MspFleetLicenceRequest, why s
 		next = pgtime.From(m.now().Add(wait))
 	}
 	return m.d.Queries.NoteFleetLicenceTry(context.WithoutCancel(ctx), db.NoteFleetLicenceTryParams{HomeID: r.HomeID, LastError: textOrNil(why), Refusals: refusals, NextTryAt: next})
+}
+
+func joinedOn(ctx context.Context, d *database.DB, activationID string) (cluster string, err error) {
+	cluster, err = d.Queries.GetFleetClusterOfActivation(ctx, &activationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return cluster, err
+}
+
+// copied counts a cluster that cannot be read any more as another one.
+func copied(row db.MspFleetHome, cluster string) bool {
+	return row.ClusterID != nil && *row.ClusterID != cluster
 }
 
 // finishReleases gives back what this server installed for a membership it has left. A mark stays until it is done, also over a restart.

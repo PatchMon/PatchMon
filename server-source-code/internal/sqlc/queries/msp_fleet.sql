@@ -239,6 +239,10 @@ UPDATE msp_fleet_licence_requests SET last_error = $2, refusals = $3, next_try_a
 -- name: DropFleetLicenceRequest :exec
 UPDATE msp_fleet_licence_requests SET secret_enc = NULL, last_error = NULL, next_try_at = NULL, release_due = (sqlc.arg(release)::boolean AND licence_id IS NOT NULL) WHERE home_id = $1;
 
+-- name: GetFleetClusterOfActivation :one
+SELECT COALESCE(h.cluster_id, '')::text AS cluster_id FROM msp_fleet_licence_requests r JOIN msp_fleet_homes h ON h.id = r.home_id
+WHERE r.activation_id = $1 ORDER BY r.created_at DESC LIMIT 1;
+
 -- name: ListFleetReleases :many
 SELECT * FROM msp_fleet_licence_requests WHERE release_due ORDER BY created_at LIMIT 10;
 

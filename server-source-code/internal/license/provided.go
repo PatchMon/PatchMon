@@ -176,6 +176,8 @@ type ProvidedClaim struct {
 	Secret string
 	// InstalledID is the licence this membership installed before, or "".
 	InstalledID string
+	// JoinedOn is the database cluster on which this membership was joined, or "".
+	JoinedOn string
 	// Active reports whether the membership still exists. It is asked before the code is spent.
 	Active func(ctx context.Context) (bool, error)
 	// Installing records what is about to be stored and reports whether the membership still exists. It can run more than once.
@@ -250,7 +252,7 @@ func (s *Service) redeemProvided(ctx context.Context, c ProvidedClaim) (Provided
 	}
 	rejected := flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot use")
 	if v.Reason == string(licfmt.CodeWrongInstall) || (v.Payload != nil && (!v.Provided() || slices.Contains(v.Payload.Modules, mspModule))) {
-		s.releaseActivation(ctx, resp.ActivationToken)
+		s.releaseActivation(ctx, resp.ActivationToken, c.JoinedOn)
 		return none, rejected
 	}
 	// Releasing ends a provided licence for good, so a document that only this server cannot use now is left for the next claim to replace.
@@ -324,7 +326,7 @@ func (s *Service) storeProvided(ctx context.Context, c ProvidedClaim, st *store.
 	for range providedTries {
 		if err := whileMember(c.Installing(ctx, in)); err != nil {
 			if errors.Is(err, errMembershipEnded) {
-				s.releaseActivation(ctx, resp.ActivationToken)
+				s.releaseActivation(ctx, resp.ActivationToken, c.JoinedOn)
 			}
 			return nil, err
 		}
@@ -352,7 +354,7 @@ func (s *Service) storeProvided(ctx context.Context, c ProvidedClaim, st *store.
 		}
 		if verdict := s.judgeProvided(st, held, c.InstalledID); verdict != ProvidedAsk {
 			if verdict == ProvidedOwn {
-				s.releaseActivation(ctx, resp.ActivationToken)
+				s.releaseActivation(ctx, resp.ActivationToken, c.JoinedOn)
 			}
 			return nil, verdict.refusal()
 		}

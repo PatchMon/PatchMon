@@ -478,6 +478,7 @@ type Querier interface {
 	GetFirstSettings(ctx context.Context) (Setting, error)
 	GetFirstSettingsForUpdate(ctx context.Context) (Setting, error)
 	GetFleetClient(ctx context.Context, id string) (MspFleetClient, error)
+	GetFleetClusterOfActivation(ctx context.Context, activationID *string) (string, error)
 	GetFleetFamily(ctx context.Context) (MspFleetFamily, error)
 	GetFleetHomeByCode(ctx context.Context, codeHash string) (MspFleetHome, error)
 	GetFleetLicence(ctx context.Context, membershipID string) (MspFleetLicence, error)

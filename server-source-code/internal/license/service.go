@@ -648,7 +648,7 @@ func (s *Service) settleStaleClaim(ctx context.Context, stale *staleActivation) 
 		return Verified{}, err
 	}
 	if cur.Source != stale.doc.Source || !s.holdsLicence(ctx, cur, stale.key, stale.licenceID) {
-		s.releaseActivation(ctx, stale.token)
+		s.releaseActivation(ctx, stale.token, "")
 		return Verified{}, changed
 	}
 	if err := s.saveDocumentAt(ctx, stale.doc, &cur.Revision); err != nil {
@@ -927,7 +927,7 @@ func (s *Service) settleStaleReactivation(ctx context.Context, stale *staleActiv
 		return
 	}
 	if cur.Source != stale.doc.Source || !s.holdsLicence(ctx, cur, stale.key, stale.licenceID) {
-		s.releaseActivation(ctx, stale.token)
+		s.releaseActivation(ctx, stale.token, "")
 		return
 	}
 	if err := s.saveDocumentAt(ctx, stale.doc, &cur.Revision); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
@@ -942,8 +942,13 @@ func (s *Service) holdsLicence(ctx context.Context, st *store.LicenseState, key,
 	return licenceID != "" && s.heldLicenceID(ctx, st) == licenceID
 }
 
-func (s *Service) releaseActivation(ctx context.Context, token string) {
+// releaseActivation gives an activation back. A provided licence ends for good with that, so a copy of the server that joined a fleet, which is on another cluster than joinedOn, leaves it alone.
+func (s *Service) releaseActivation(ctx context.Context, token, joinedOn string) {
 	if token == "" {
+		return
+	}
+	if joinedOn != "" && joinedOn != s.store.ClusterIdentifier(ctx) {
+		s.log.Info("a provided licence was not released, because this database is not on the cluster that joined the fleet")
 		return
 	}
 	id, err := s.installIdentity(ctx)
