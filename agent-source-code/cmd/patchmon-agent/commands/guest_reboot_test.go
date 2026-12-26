@@ -5,12 +5,14 @@ package commands
 import (
 	"context"
 	"errors"
+	"io"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"patchmon-agent/internal/hypervisor"
+	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/privileged"
 )
 
@@ -177,5 +179,59 @@ func TestNoSnapshotDuringTheCountdownOfARestart(t *testing.T) {
 	req, _ := contractJob(t, "job_snapshot_create.json").request()
 	if _, err := runGuestOperation(t.Context(), req, ""); err != nil {
 		t.Errorf("after a restart that did not happen: %v", err)
+	}
+}
+
+func TestNoPatchOfTheNodeWhileASnapshotTaskOutlivesItsAgent(t *testing.T) {
+	resetPatchGuard(t)
+	hv := &snapshotHypervisor{}
+	useHypervisor(t, hv, allowed)
+	prev := guestTaskRunning
+	t.Cleanup(func() { guestTaskRunning = prev })
+	for name, c := range map[string]struct {
+		busy, dryRun bool
+		err          error
+		wants        string
+	}{
+		"task running":          {busy: true, wants: "so nothing was patched"},
+		"no answer":             {err: errors.New("no answer from systemd"), wants: "no answer from systemd"},
+		"nothing at all":        {},
+		"dry run beside a task": {busy: true, dryRun: true},
+	} {
+		guestTaskRunning = func(context.Context) (bool, error) { return c.busy, c.err }
+		patched := false
+		err := patchBesideNoSnapshot(t.Context(), c.dryRun, func() error { patched = true; return nil })
+		if patched != (c.wants == "") || patched != (err == nil) || err != nil && !strings.Contains(err.Error(), c.wants) {
+			t.Errorf("%s: patched %t, %v", name, patched, err)
+		}
+	}
+	guestTaskRunning = prev
+
+	req, err := contractJob(t, "job_snapshot_create.json").request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := patchBesideNoSnapshot(t.Context(), false, func() error {
+		if _, err := runGuestOperation(t.Context(), req, ""); hypervisor.CodeOf(err, "") != hypervisor.CodeProviderBusy {
+			t.Errorf("a snapshot during the patch run: %v", err)
+		}
+		return nil
+	}); err != nil || hv.count() != 0 {
+		t.Errorf("%v, %d calls", err, hv.count())
+	}
+	if _, err := runGuestOperation(t.Context(), req, ""); err != nil {
+		t.Errorf("after the patch run: %v", err)
+	}
+}
+
+func TestThePatchRequestGoesThroughTheSnapshotCheck(t *testing.T) {
+	resetPatchGuard(t)
+	prev := guestTaskRunning
+	t.Cleanup(func() { guestTaskRunning = prev })
+	guestTaskRunning = func(context.Context) (bool, error) { return true, nil }
+	manager := packages.New(logger, packages.CacheRefreshConfig{}).DetectPackageManager()
+	_, err := privilegedHandler(t.Context(), &privileged.Request{Op: privileged.OpPkgPatch, Manager: manager, Kind: privileged.KindNamed, Packages: []string{"pmt-none"}}, privileged.Grant{}, io.Discard, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "so nothing was patched") {
+		t.Errorf("%s: %v", manager, err)
 	}
 }
