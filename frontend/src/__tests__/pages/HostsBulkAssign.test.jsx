@@ -88,7 +88,7 @@ afterEach(() => {
 });
 
 describe("bulk Assign to Group", () => {
-	it("adds the ticked groups and needs at least one", async () => {
+	it("needs a group, says why the server refused, and adds the ticked groups", async () => {
 		render(
 			<QueryClientProvider
 				client={
@@ -127,6 +127,14 @@ describe("bulk Assign to Group", () => {
 
 		fireEvent.click(linux);
 		expect(submit).toBeEnabled();
+		const busy = "The server is busy with other large requests.";
+		api.post.mockRejectedValueOnce({
+			response: { status: 503, data: { error: busy } },
+		});
+		fireEvent.click(submit);
+		expect(await screen.findByText(busy)).toBeInTheDocument();
+		await waitFor(() => expect(submit).toBeEnabled());
+		api.post.mockClear();
 		fireEvent.click(submit);
 		await waitFor(() =>
 			expect(api.post).toHaveBeenCalledWith("/hosts/bulk/groups/add", {
