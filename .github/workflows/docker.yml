@@ -574,6 +574,8 @@ jobs:
       github.event_name != 'pull_request_target' ||
       github.event.pull_request.head.repo.full_name == github.repository ||
       (github.event.action == 'labeled' && github.event.label.name == 'approved-for-build'))
+    outputs:
+      sums: ${{ steps.build.outputs.sums }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -658,6 +660,7 @@ jobs:
       # event only needs the two the image is built for, so PRs do not pay for
       # 386 and arm.
       - name: Build server binaries
+        id: build
         working-directory: server-source-code
         env:
           CGO_ENABLED: 0
@@ -697,6 +700,11 @@ jobs:
               -o "../server-prebuilt/patchmon-server-linux-${arch}" ./cmd/server
           done
           ls -la ../server-prebuilt
+          {
+            echo "sums<<EOF"
+            (cd ../server-prebuilt && sha256sum patchmon-server-linux-*)
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
 
       - name: Upload server binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -1409,32 +1417,38 @@ jobs:
           SUBJECT: ${{ steps.subject.outputs.image }}@${{ needs.release-image.outputs.digest }}
         run: echo "No provenance or SBOM attestation for \`${SUBJECT}\`, because this repository is private. The digest and SBOM checks passed." >> "$GITHUB_STEP_SUMMARY"
 
+  smoke-test:
+    name: Smoke-test the release agent
+    needs: verify-release
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Download the verified release
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-verified
+          path: ${{ runner.temp }}/release-verified/
+
+      # Only the native arch can run on the runner.
+      - name: Run the native agent
+        run: |
+          set -euo pipefail
+          agent="$RUNNER_TEMP/release-verified/agents/patchmon-agent-linux-amd64"
+          chmod +x "$agent"
+          "$agent" --version
+          "$agent" --help > /dev/null
+
+  # Can change the release and sign for this repository, so it never runs repository code or a tool fetched at run time.
   release-assets:
     name: Publish release binaries, checksums and provenance
-    needs: [build-server-binaries, release-image, verify-release]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.release-image.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-server-binaries, release-image, release-sbom, smoke-test, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && needs.release-image.result == 'success' && needs.build-server-binaries.result == 'success' && needs.release-sbom.result == 'success' && needs.smoke-test.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
-        with:
-          persist-credentials: false
-
-      # Generated before the binaries land in dist/ so the scan covers the
-      # source tree only and does not re-catalogue the built artefacts.
-      - name: Generate source SBOM
-        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
-        with:
-          path: .
-          format: cyclonedx-json
-          output-file: sbom-source.cdx.json
-          upload-artifact: false
-          upload-release-assets: false
-
       - name: Download the verified agent binaries and signatures
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
@@ -1465,6 +1479,17 @@ jobs:
           name: server-binaries
           path: dist/
 
+      # Another job of this run can replace an artefact, but not a job output.
+      - name: Check the server binaries against their build
+        working-directory: dist
+        env:
+          SUMS: ${{ needs.build-server-binaries.outputs.sums }}
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64 386 arm; do
+            printf '%s\n' "$SUMS" | grep -E "^[0-9a-f]{64} [ *]patchmon-server-linux-${arch}\$" | sha256sum -c --strict -
+          done
+
       - name: Verify binaries
         working-directory: dist
         run: |
@@ -1483,7 +1508,6 @@ jobs:
 
           for f in patchmon-*; do
             case "$f" in *.sig) continue ;; esac
-            chmod +x "$f"
             case "$f" in
               *windows*) pattern="PE32|MS Windows" ;;
               *darwin-arm64) pattern="Mach-O 64-bit.*arm64" ;;
@@ -1505,16 +1529,6 @@ jobs:
           [ -f PatchMonAgent.pkg.sig ] || { echo "::error::PatchMonAgent.pkg has no release signature"; exit 1; }
           file PatchMonAgent.pkg | grep -q 'xar archive' || { echo "::error::PatchMonAgent.pkg is not a xar archive: $(file PatchMonAgent.pkg)"; exit 1; }
 
-      # Proves the binaries actually execute, not merely that they are the
-      # right shape. Only the native arch can run on the runner.
-      - name: Smoke-test the native binaries
-        working-directory: dist
-        run: |
-          set -euo pipefail
-          ./patchmon-agent-linux-amd64 --version
-          ./patchmon-agent-linux-amd64 --help > /dev/null
-          echo "agent linux/amd64 runs"
-
       - name: Generate SHA256SUMS
         working-directory: dist
         run: |
@@ -1529,8 +1543,14 @@ jobs:
             dist/patchmon-*
             dist/PatchMonAgent.pkg
 
+      - name: Download the SBOMs
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: sbom-server-${{ github.ref_name }}
+          path: ${{ runner.temp }}/sbom/
+
       # Never publishes: docker/sign-release.sh publishes the draft with a user token so release workflows fire.
       - name: Upload binaries, checksums and SBOM to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig dist/SHA256SUMS sbom-source.cdx.json
+        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig dist/SHA256SUMS "$RUNNER_TEMP/sbom/sbom-source.cdx.json"
