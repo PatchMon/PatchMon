@@ -58,7 +58,7 @@ func (h *InstallHandler) WithNotifier(emit *notifications.Emitter, db database.D
 	return h
 }
 
-// WithCheckinHook runs after each authenticated ping, the agent's regular check-in; it must not block.
+// WithCheckinHook runs after each authenticated ping and each report; it must not block.
 func (h *InstallHandler) WithCheckinHook(fn func(ctx context.Context, hostID, apiID string)) *InstallHandler {
 	h.onCheckin = fn
 	return h
@@ -1173,6 +1173,9 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 		} else {
 			h.postPatch.ResolvePostPatchReport(r.Context(), hostFromRequest(r), host, payload.NeedsReboot, reportAge(updateStart, &payload))
 		}
+	}
+	if h.onCheckin != nil {
+		h.onCheckin(r.Context(), host.ID, host.ApiID)
 	}
 
 	if h.schedQueue != nil {

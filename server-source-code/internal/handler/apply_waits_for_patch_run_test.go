@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
@@ -109,6 +110,51 @@ func TestSettingsGoOutWhenTheRunEndsWhileTheApplyIsRecorded(t *testing.T) {
 	}
 }
 
+func TestSettingsWaitUntilARebootIsOver(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	reboots := store.NewHostRebootsStore(d)
+	on := true
+	for _, status := range []string{store.RebootStatusSent, store.RebootStatusRebooting} {
+		t.Run(status, func(t *testing.T) {
+			f.t = t
+			hostID := "reboot-" + status
+			f.host(hostID)
+			f.pend(hostID, store.PendingConfigFields{DockerEnabled: &on})
+			got := connectRecordingAgent(t, f.reg, "api-"+hostID, "")
+			row, err := reboots.Create(f.ctx, store.NewHostReboot{HostID: hostID, Source: store.RebootSourceManual, Status: status, DelaySeconds: 60})
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := f.post(f.h.ApplyPendingConfig, "", "hostId", hostID)
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"queued_reason":"reboot"`) {
+				t.Fatalf("apply during the countdown: %d %s", rec.Code, rec.Body.String())
+			}
+			f.h.DeliverOnCheckin(f.ctx, hostID, "api-"+hostID)
+			f.h.DeliverOnReconnect(f.ctx, "api-"+hostID)
+			if msgs := received(got); len(msgs) != 0 {
+				t.Fatalf("sent %v during the countdown", msgs)
+			}
+			if ok, err := reboots.End(f.ctx, row.ID, hostID, store.RebootStatusCompleted, ""); err != nil || !ok {
+				t.Fatalf("end: %v %v", ok, err)
+			}
+			f.h.DeliverOnReconnect(f.ctx, "api-"+hostID)
+			if msgs := received(got); len(msgs) != 1 || msgs[0]["type"] != "apply_config" {
+				t.Fatalf("after the reboot: %v", msgs)
+			}
+		})
+	}
+	hostID := "reboot-later"
+	f.host(hostID)
+	later := time.Now().Add(time.Hour)
+	if _, err := reboots.Create(f.ctx, store.NewHostReboot{HostID: hostID, Source: store.RebootSourceManual, ScheduledAt: &later}); err != nil {
+		t.Fatal(err)
+	}
+	if busy, err := f.h.hosts.AgentBusy(f.ctx, hostID); err != nil || busy != "" {
+		t.Fatalf("a reboot scheduled for later holds the settings: %q %v", busy, err)
+	}
+}
+
 func TestTheEndOfARunCallsTheHook(t *testing.T) {
 	f := newPostPatchFixture(t)
 	var ended []string
@@ -123,9 +169,19 @@ func TestTheEndOfARunCallsTheHook(t *testing.T) {
 	if len(ended) != 1 || ended[0] != hostID+" "+hostID {
 		t.Fatalf("hook calls = %v", ended)
 	}
-	runID = f.runningRun(hostID, store.RebootPolicyAlways)
+	runID = f.runningRun(hostID, store.RebootPolicyIfRequired)
 	f.complete(hostID, runID, `{"stage":"completed","output":"done"}`)
 	if len(ended) != 1 {
-		t.Fatal("the hook restarts the agent, so it must not run while a reboot is on its way")
+		t.Fatal("whether a reboot follows is not known until the next report")
+	}
+	f.h.WithRunEndHook(func(ctx context.Context, hostID, _ string) {
+		busy, err := store.NewHostsStore(f.d).AgentBusy(ctx, hostID)
+		ended = append(ended, fmt.Sprint(busy, err))
+	})
+	hostID = newAgentHost(t, f.d)
+	runID = f.runningRun(hostID, store.RebootPolicyAlways)
+	f.complete(hostID, runID, `{"stage":"completed","output":"done"}`)
+	if len(ended) != 2 || ended[1] != "reboot<nil>" {
+		t.Fatalf("the hook must see the reboot that follows the run: %v", ended)
 	}
 }

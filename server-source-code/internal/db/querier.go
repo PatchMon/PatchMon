@@ -701,6 +701,8 @@ type Querier interface {
 	HostMayBePatching(ctx context.Context, hostID string) (bool, error)
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
+	// HostRebootInProgress, or a reboot after a patch run that is about to be sent.
+	HostRebootUnderWay(ctx context.Context, hostID string) (bool, error)
 	HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error)
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)

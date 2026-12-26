@@ -83,6 +83,10 @@ RETURNING id, host_id, error_message;
 -- name: HostRebootInProgress :one
 SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND status IN ('sent', 'rebooting'));
 
+-- name: HostRebootUnderWay :one
+-- HostRebootInProgress, or a reboot after a patch run that is about to be sent.
+SELECT EXISTS(SELECT 1 FROM host_reboots WHERE host_id = $1 AND (status IN ('sent', 'rebooting') OR (status = 'queued' AND source = 'patch_run')));
+
 -- name: LockHostForDisruption :exec
 SELECT pg_advisory_xact_lock(hashtextextended('patchmon.disrupt:' || sqlc.arg('host_id')::text, 0));
 

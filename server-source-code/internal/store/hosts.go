@@ -514,10 +514,23 @@ func (s *HostsStore) UpdateComplianceScannerStatus(ctx context.Context, id strin
 // PatchRunInProgressMessage is returned when an agent update is refused because the host is patching.
 const PatchRunInProgressMessage = "A patch run is in progress on this host. Try again when it finishes."
 
-// MayBePatching reports whether the host has an active patch run, or a cancelled, disconnected or stalled
-// one whose end its agent has not reported.
-func (s *HostsStore) MayBePatching(ctx context.Context, hostID string) (bool, error) {
-	return s.db.DB(ctx).Queries.HostMayBePatching(ctx, hostID)
+// Why a host's agent must not restart now.
+const (
+	AgentBusyPatching  = "patch_run"
+	AgentBusyRebooting = "reboot"
+)
+
+// AgentBusy is why the host's agent must not restart now, or empty: a restart ends a patch run and, on agents
+// before 2.2.0, the countdown of a reboot.
+func (s *HostsStore) AgentBusy(ctx context.Context, hostID string) (string, error) {
+	q := s.db.DB(ctx).Queries
+	if patching, err := q.HostMayBePatching(ctx, hostID); err != nil || patching {
+		return AgentBusyPatching, err
+	}
+	if rebooting, err := q.HostRebootUnderWay(ctx, hostID); err != nil || rebooting {
+		return AgentBusyRebooting, err
+	}
+	return "", nil
 }
 
 // HasActivePatchRun reports whether the host has a queued, validating or running patch run.

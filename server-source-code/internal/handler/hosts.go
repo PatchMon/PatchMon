@@ -1532,7 +1532,6 @@ const (
 	applyNothing       = "nothing_pending"
 	applyFailed        = "failed"
 	queuedOffline      = "offline"
-	queuedPatching     = "patch_run"
 	maxBulkApplyHosts  = 1000
 	bulkApplyListLimit = 50
 )
@@ -1647,33 +1646,34 @@ type applyOpts struct {
 	backoff  bool
 }
 
-// applyPending sends the host's pending config now when its agent is connected here and not patching, since the
-// agent restarts to apply it. Otherwise it marks the config for the run's end or the agent's next check-in.
-func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o applyOpts) (string, bool, error) {
+// applyPending sends the host's pending config now when its agent is connected here and not busy, since the agent
+// restarts to apply it. Otherwise it marks the config for later and says why the agent is busy.
+func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o applyOpts) (outcome string, installQueued bool, busy string, err error) {
 	backedOff := o.backoff && h.sendBackedOff(ctx, host.ID)
-	patching := false
-	trySend := func(onlyRequested bool) (outcome string, installQueued, tried bool, err error) {
+	trySend := func(onlyRequested bool) (tried bool) {
 		if backedOff || !h.agentHere(ctx, host) {
-			return "", false, false, nil
+			return false
 		}
 		if !o.slotHeld {
 			release, ok := h.acquireSendSlot(ctx, time.Time{})
 			if !ok {
-				return applyFailed, false, true, ctx.Err()
+				outcome, err = applyFailed, ctx.Err()
+				return true
 			}
 			defer release()
 		}
-		if patching, err = h.hosts.MayBePatching(ctx, host.ID); err != nil {
-			return applyFailed, false, true, err
+		if busy, err = h.hosts.AgentBusy(ctx, host.ID); err != nil {
+			outcome = applyFailed
+			return true
 		}
-		if patching {
-			return "", false, false, nil
+		if busy != "" {
+			return false
 		}
 		outcome, _, installQueued, err = h.deliverPending(ctx, host, onlyRequested)
-		return outcome, installQueued, true, err
+		return true
 	}
-	if outcome, installQueued, tried, err := trySend(false); tried {
-		return outcome, installQueued, err
+	if trySend(false) {
+		return outcome, installQueued, "", err
 	}
 	beforeApplyRequested()
 	queued, err := h.pendingConfig.RequestApply(ctx, host.ID)
@@ -1682,16 +1682,17 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o ap
 	}
 	switch {
 	case err != nil:
-		return applyFailed, false, err
-	case !queued && (backedOff || patching):
-		return h.awaitingCheckIn(ctx, host.ID)
+		return applyFailed, false, "", err
+	case !queued && (backedOff || busy != ""):
+		outcome, _, err = h.awaitingCheckIn(ctx, host.ID)
+		return outcome, false, busy, err
 	case !queued:
-		return applyNothing, false, nil
+		return applyNothing, false, "", nil
 	}
-	if outcome, installQueued, tried, err := trySend(true); tried && err == nil && outcome == applySent {
-		return outcome, installQueued, nil
+	if trySend(true) && err == nil && outcome == applySent {
+		return outcome, installQueued, "", nil
 	}
-	return applyQueued, false, nil
+	return applyQueued, false, busy, nil
 }
 
 // awaitingCheckIn reports a host with nothing newly pending as queued when a failed send already left its
@@ -1769,8 +1770,8 @@ func (h *HostsHandler) deliverRequested(ctx context.Context, apiID, trigger stri
 		}
 		return
 	}
-	if patching, err := h.hosts.MayBePatching(ctx, host.ID); err != nil || patching {
-		slog.Info("pending config: held until the host's patch run ends", "host_id", host.ID, "trigger", trigger, "error", err)
+	if busy, err := h.hosts.AgentBusy(ctx, host.ID); err != nil || busy != "" {
+		slog.Info("pending config: held while the agent must not restart", "host_id", host.ID, "trigger", trigger, "busy", busy, "error", err)
 		return
 	}
 	outcome, d, _, err := h.deliverPending(ctx, host, true)
@@ -1798,7 +1799,7 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	outcome, installQueued, err := h.applyPending(r.Context(), host, applyOpts{})
+	outcome, installQueued, busy, err := h.applyPending(r.Context(), host, applyOpts{})
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
 	if outcome != applyNothing {
 		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed, map[string]any{"host_id": host.ID, "outcome": outcome}))
@@ -1814,9 +1815,13 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 	}
 	message, queuedReason := "Configuration applied successfully", ""
 	if outcome == applyQueued {
-		message, queuedReason = "The agent is offline; the configuration will be applied when it next connects", queuedOffline
-		if h.agentHere(r.Context(), host) {
-			message, queuedReason = "A patch run is active on this host; the configuration will be applied when it has finished", queuedPatching
+		switch busy {
+		case store.AgentBusyPatching:
+			message, queuedReason = "A patch run is queued or active on this host; the configuration will be applied when it has finished", busy
+		case store.AgentBusyRebooting:
+			message, queuedReason = "This host is about to reboot; the configuration will be applied when its agent is back", busy
+		default:
+			message, queuedReason = "The agent is offline; the configuration will be applied when it next connects", queuedOffline
 		}
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -1940,7 +1945,7 @@ func (h *HostsHandler) applyPendingFor(ctx context.Context, hostIDs []string, o 
 		case host == nil:
 			return applyNothing
 		}
-		res, _, err := h.applyPending(ctx, host, applyOpts{slotHeld: true, backoff: true})
+		res, _, _, err := h.applyPending(ctx, host, applyOpts{slotHeld: true, backoff: true})
 		if err != nil {
 			slog.Warn("bulk apply: failed for a host", "host_id", id, "error", err)
 		}
