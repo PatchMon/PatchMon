@@ -37,6 +37,8 @@ export const membershipAPI = {
 				CONTACTS_HOME,
 			)
 			.then(body),
+	shareClientTotals: (enabled) =>
+		api.put(`${MEMBERSHIP}/client-totals`, { enabled }).then(body),
 	leave: () =>
 		api.post(`${MEMBERSHIP}/leave`, undefined, CONTACTS_HOME).then(body),
 };

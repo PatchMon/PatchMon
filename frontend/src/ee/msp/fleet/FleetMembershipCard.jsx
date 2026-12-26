@@ -18,6 +18,7 @@ import {
 import JoinFleetDialog, { ShareList } from "./JoinFleetDialog";
 import ProvidedTerms from "./ProvidedTerms";
 import { clockIsExplained, memberLicenceText } from "./providedText";
+import ShareClientTotals from "./ShareClientTotals";
 
 const REFRESH_MS = { joining: 5 * 1000, joined: 60 * 1000 };
 
@@ -83,6 +84,7 @@ const Joined = ({ membership }) => {
 					</Fact>
 				)}
 			</dl>
+			<ShareClientTotals membership={membership} />
 			<details className="text-sm">
 				<summary className="cursor-pointer py-3 font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 md:py-0">
 					What is shared

@@ -133,6 +133,13 @@ const SHARES = [
 	"security_updates",
 ];
 
+export const clientTotals = (over = {}) => ({
+	enabled: false,
+	clients: 3,
+	problem: null,
+	...over,
+});
+
 export const membership = (over = {}) => ({
 	available: true,
 	state: "none",
@@ -144,6 +151,7 @@ export const membership = (over = {}) => ({
 	join_error: null,
 	last: null,
 	licence: null,
+	client_totals: null,
 	...over,
 });
 
@@ -159,7 +167,14 @@ export const joined = (over = {}) =>
 			failures: 0,
 			last_error: null,
 		},
+		client_totals: clientTotals(),
 		...over,
+	});
+
+export const sharing = (over = {}) =>
+	joined({
+		shares: [...SHARES, "client_totals"],
+		client_totals: clientTotals({ enabled: true, ...over }),
 	});
 
 export const lookupAnswer = (over = {}) => ({
