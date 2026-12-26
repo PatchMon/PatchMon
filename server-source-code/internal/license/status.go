@@ -308,6 +308,8 @@ type EntitlementsView struct {
 	Plan      string                 `json:"plan,omitempty"`
 	LicenceID string                 `json:"licence_id,omitempty"`
 	Cloud     bool                   `json:"cloud"`
+	// HadClients is for staff who may see users. The way out of client logins stays on their pages without the module.
+	HadClients bool `json:"had_clients,omitempty"`
 }
 
 // View builds the entitlements body; the banner is only computed for licence managers.

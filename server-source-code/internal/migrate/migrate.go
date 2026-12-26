@@ -54,7 +54,7 @@ func Run(databaseURL string, log *slog.Logger) error {
 	log.Info("running migrations", "path", "embedded")
 
 	if dropped, err := DropLeftoverClientViews(databaseURL); err != nil {
-		log.Warn("migrations: could not remove client views left by a database crash", "error", err)
+		log.Warn("migrations: old client views were not removed", "error", err)
 	} else if dropped {
 		log.Info("migrations: removed client views left by a database crash")
 	}

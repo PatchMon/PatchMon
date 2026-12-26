@@ -56,6 +56,9 @@ func (h *scopeHook) ClientDB(ctx context.Context, normal *database.DB) (*databas
 }
 
 func (h *scopeHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
+	if !clientLoginsAllowed(ctx) {
+		return false, nil
+	}
 	err = query(ctx, clientscope.HasClientsSQL).Scan(&has)
 	return has, err
 }

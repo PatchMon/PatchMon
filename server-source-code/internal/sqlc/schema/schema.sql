@@ -2099,7 +2099,7 @@ END $$;
 CREATE TRIGGER host_group_memberships_audit_client AFTER INSERT OR DELETE ON host_group_memberships
     FOR EACH ROW EXECUTE FUNCTION public.host_group_memberships_audit_client();
 
--- The hosts leave before the group goes: the cascades run in no fixed order, and the entry needs the group and its client.
+-- The hosts leave before the group goes: once the delete has cascaded, the entry finds neither the group nor its client.
 CREATE OR REPLACE FUNCTION public.host_groups_empty_client_group() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     DELETE FROM public.host_group_memberships m USING public.msp_client_groups g WHERE g.host_group_id = OLD.id AND m.host_group_id = OLD.id;

@@ -512,3 +512,16 @@ func TestABrokenViewIsNoticed(t *testing.T) {
 	}
 	msp.ResetPools(r.hook)
 }
+
+func TestAClientUserSeesOnlyTheirOwnMembership(t *testing.T) {
+	r := newRig(t, rigOptions{modules: allModules})
+	seedAll(r)
+	mate := r.user("mate", "readonly", r.alpha.clientID)
+	rows := viewRows(t, r, r.alpha)
+	if got := rows["msp_client_users"]; len(got) != 1 || !strings.Contains(got[0], r.alpha.userID) {
+		t.Errorf("memberships: %v, want only that of %s", got, r.alpha.userID)
+	}
+	if got := strings.Join(rows["users"], " "); !strings.Contains(got, mate) {
+		t.Errorf("the colleague is not in the users view, so the check above proves nothing: %s", got)
+	}
+}

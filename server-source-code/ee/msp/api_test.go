@@ -597,6 +597,27 @@ func TestEitherModuleLicensesClientLogins(t *testing.T) {
 	}
 }
 
+func TestNoClientIsMadeWhereClientLoginsAreNotAvailable(t *testing.T) {
+	x := newAPIRig(t, Module)
+	create := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/msp/clients", strings.NewReader(`{"name":"Acme"}`)).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+x.token(x.boss))
+		rec := httptest.NewRecorder()
+		x.h.ServeHTTP(rec, req)
+		return rec
+	}
+	inContext := hostctx.WithEntry(hostctx.WithDB(t.Context(), x.d), &hostctx.Entry{Host: "a.example.com"})
+	if rec := create(inContext); rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"code":"logins_not_available","error":"Client logins are not available on this server."}` {
+		t.Errorf("in a context: %d %s", rec.Code, rec.Body)
+	}
+	if n := x.text(`SELECT (SELECT COUNT(*) FROM msp_clients) + (SELECT COUNT(*) FROM msp_had_clients)`); n != "0" {
+		t.Errorf("%s rows were written", n)
+	}
+	if rec := create(t.Context()); rec.Code != http.StatusCreated {
+		t.Errorf("on its own: %d %s", rec.Code, rec.Body)
+	}
+}
+
 func TestALapsedLicenceIsNamedInTheRefusal(t *testing.T) {
 	for _, module := range []string{"msp", "msp_clients"} {
 		t.Run(module, func(t *testing.T) {
