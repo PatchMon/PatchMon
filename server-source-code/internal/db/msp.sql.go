@@ -91,7 +91,7 @@ func (q *Queries) GetMSPClientForUpdate(ctx context.Context, id string) (GetMSPC
 }
 
 const getMSPClientUser = `-- name: GetMSPClientUser :one
-SELECT u.user_id, u.client_id, c.name AS client_name, u.role
+SELECT u.user_id, u.client_id, c.name AS client_name, u.role, u.may_act
 FROM msp_client_users u JOIN msp_clients c ON c.id = u.client_id
 WHERE u.user_id = $1
 `
@@ -101,6 +101,7 @@ type GetMSPClientUserRow struct {
 	ClientID   string `json:"client_id"`
 	ClientName string `json:"client_name"`
 	Role       string `json:"role"`
+	MayAct     bool   `json:"may_act"`
 }
 
 func (q *Queries) GetMSPClientUser(ctx context.Context, userID string) (GetMSPClientUserRow, error) {
@@ -111,6 +112,7 @@ func (q *Queries) GetMSPClientUser(ctx context.Context, userID string) (GetMSPCl
 		&i.ClientID,
 		&i.ClientName,
 		&i.Role,
+		&i.MayAct,
 	)
 	return i, err
 }
@@ -180,7 +182,7 @@ func (q *Queries) ListMSPClientGroups(ctx context.Context, onlyID *string) ([]Li
 }
 
 const listMSPClientUsers = `-- name: ListMSPClientUsers :many
-SELECT a.id AS user_id, u.client_id, c.name AS client_name, u.role
+SELECT a.id AS user_id, u.client_id, c.name AS client_name, u.role, COALESCE(u.may_act, false)::boolean AS may_act
 FROM users a LEFT JOIN msp_client_users u ON u.user_id = a.id LEFT JOIN msp_clients c ON c.id = u.client_id
 WHERE a.role = 'patchmon_msp_client'
 ORDER BY LOWER(c.name) NULLS FIRST, a.id
@@ -191,6 +193,7 @@ type ListMSPClientUsersRow struct {
 	ClientID   *string `json:"client_id"`
 	ClientName *string `json:"client_name"`
 	Role       *string `json:"role"`
+	MayAct     bool    `json:"may_act"`
 }
 
 func (q *Queries) ListMSPClientUsers(ctx context.Context) ([]ListMSPClientUsersRow, error) {
@@ -207,6 +210,7 @@ func (q *Queries) ListMSPClientUsers(ctx context.Context) ([]ListMSPClientUsersR
 			&i.ClientID,
 			&i.ClientName,
 			&i.Role,
+			&i.MayAct,
 		); err != nil {
 			return nil, err
 		}
@@ -335,17 +339,23 @@ func (q *Queries) RenameMSPClient(ctx context.Context, arg RenameMSPClientParams
 }
 
 const saveMSPClientUser = `-- name: SaveMSPClientUser :exec
-INSERT INTO msp_client_users (user_id, client_id, role) VALUES ($1, $2, $3)
-ON CONFLICT (user_id) DO UPDATE SET client_id = EXCLUDED.client_id, role = EXCLUDED.role, updated_at = NOW()
+INSERT INTO msp_client_users (user_id, client_id, role, may_act) VALUES ($1, $2, $3, COALESCE($4::boolean, false))
+ON CONFLICT (user_id) DO UPDATE SET client_id = EXCLUDED.client_id, role = EXCLUDED.role, may_act = COALESCE($4::boolean, msp_client_users.may_act), updated_at = NOW()
 `
 
 type SaveMSPClientUserParams struct {
 	UserID   string `json:"user_id"`
 	ClientID string `json:"client_id"`
 	Role     string `json:"role"`
+	MayAct   *bool  `json:"may_act"`
 }
 
 func (q *Queries) SaveMSPClientUser(ctx context.Context, arg SaveMSPClientUserParams) error {
-	_, err := q.db.Exec(ctx, saveMSPClientUser, arg.UserID, arg.ClientID, arg.Role)
+	_, err := q.db.Exec(ctx, saveMSPClientUser,
+		arg.UserID,
+		arg.ClientID,
+		arg.Role,
+		arg.MayAct,
+	)
 	return err
 }

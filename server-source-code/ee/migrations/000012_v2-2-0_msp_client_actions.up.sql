@@ -1,0 +1,1 @@
+ALTER TABLE msp_client_users ADD COLUMN IF NOT EXISTS may_act BOOLEAN NOT NULL DEFAULT false;

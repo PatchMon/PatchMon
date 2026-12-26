@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchfailure"
@@ -881,13 +882,14 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return "", err
 	}
 	d := s.db.DB(ctx)
-	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil && opts.Audit == nil) {
+	params.PolicySnapshot = clientSnapshot(ctx, params.PolicySnapshot)
+	if !clientscope.IsClient(ctx) && (opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil && opts.Audit == nil)) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
 		return params.ID, nil
 	}
-	tx, err := d.Begin(ctx)
+	tx, err := clientscope.Begin(ctx, d.Begin)
 	if err != nil {
 		return params.ID, err
 	}
@@ -958,7 +960,8 @@ func (s *PatchRunsStore) ApproveAndCreateRun(ctx context.Context, validationRunI
 		return err
 	}
 	d := s.db.DB(ctx)
-	tx, err := d.Begin(ctx)
+	params.PolicySnapshot = clientSnapshot(ctx, params.PolicySnapshot)
+	tx, err := clientscope.Begin(ctx, d.Begin)
 	if err != nil {
 		return err
 	}
@@ -1521,10 +1524,41 @@ func (s *PatchRunsStore) Cancel(ctx context.Context, id, errorMessage string) (i
 	if errorMessage != "" {
 		errPtr = &errorMessage
 	}
-	return d.Queries.MarkPatchRunCancelledByUser(ctx, db.MarkPatchRunCancelledByUserParams{
-		ID:           id,
-		ErrorMessage: errPtr,
-	})
+	params := db.MarkPatchRunCancelledByUserParams{ID: id, ErrorMessage: errPtr}
+	if !clientscope.IsClient(ctx) {
+		return d.Queries.MarkPatchRunCancelledByUser(ctx, params)
+	}
+	tx, err := clientscope.Begin(ctx, d.Begin)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	n, err := d.Queries.WithTx(tx).MarkPatchRunCancelledByUser(ctx, params)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit(ctx)
+}
+
+// QueryRow reads one row from the request's database.
+func (s *PatchRunsStore) QueryRow(ctx context.Context) clientscope.QueryRow {
+	return s.db.DB(ctx).RawQueryRow
+}
+
+// clientSnapshot notes in a run's policy snapshot which client asked for it, so the queue can check again before it starts.
+func clientSnapshot(ctx context.Context, snapshot []byte) []byte {
+	s, ok := clientscope.From(ctx)
+	if !ok {
+		return snapshot
+	}
+	m := map[string]json.RawMessage{}
+	_ = json.Unmarshal(snapshot, &m)
+	if m == nil {
+		m = map[string]json.RawMessage{}
+	}
+	m["client_id"], _ = json.Marshal(s.ClientID)
+	out, _ := json.Marshal(m)
+	return out
 }
 
 // CancelOrphanedRetry cancels a retry whose task never reached the queue and frees the run it retried,
@@ -2186,7 +2220,7 @@ var ErrRunNotAwaitingApproval = errors.New("patch run is no longer waiting for a
 // transaction, and returns the status it had. Returns ErrRunNotAwaitingApproval when it was not waiting.
 func (s *PatchRunsStore) Decline(ctx context.Context, id string, declinedBy *string, reason string, audit *AuditEntry) (*db.DeclinePatchRunRow, error) {
 	d := s.db.DB(ctx)
-	tx, err := d.Begin(ctx)
+	tx, err := clientscope.Begin(ctx, d.Begin)
 	if err != nil {
 		return nil, err
 	}

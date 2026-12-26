@@ -45,7 +45,11 @@ func (h *scopeHook) Lookup(ctx context.Context, normal *database.DB, userID stri
 }
 
 func (h *scopeHook) Access(method, pattern string) clientscope.Access {
-	return clientRoutes[route{method, pattern}]
+	r := route{method, pattern}
+	if _, ok := clientActions[r]; ok {
+		return clientscope.ClientAction
+	}
+	return clientRoutes[r]
 }
 
 func (h *scopeHook) ClientDB(ctx context.Context, normal *database.DB) (*database.DB, error) {

@@ -53,6 +53,8 @@ type clientUser struct {
 	ClientID   string `json:"client_id"`
 	ClientName string `json:"client_name"`
 	Role       string `json:"role"`
+	// MayAct lets the user patch and reboot as far as their role allows.
+	MayAct bool `json:"may_act"`
 }
 
 // listedUser is a client user, or an account that no one has assigned yet when ClientID is nil.
@@ -61,6 +63,7 @@ type listedUser struct {
 	ClientID   *string `json:"client_id"`
 	ClientName *string `json:"client_name"`
 	Role       *string `json:"role"`
+	MayAct     bool    `json:"may_act"`
 }
 
 type clientStore struct {

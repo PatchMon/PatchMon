@@ -822,6 +822,7 @@ type MspClientUser struct {
 	Role      string             `json:"role"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	MayAct    bool               `json:"may_act"`
 }
 
 type MspFleetClient struct {

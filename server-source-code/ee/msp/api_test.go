@@ -259,7 +259,7 @@ func TestManagementAPIAnswers(t *testing.T) {
 	x.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m1', 'h1', $1), ('m2', 'h1', $2), ('m3', 'h2', $1)`, g1, g2)
 	made := x.must(http.StatusCreated, http.MethodPost, "/clients/"+acme+"/users", newUserBody("alice", "readonly"))
 	alice := made.json["user"].(map[string]any)["user_id"].(string)
-	if want := fmt.Sprintf(`{"user":{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly"}}`, alice, acme); made.body != want {
+	if want := fmt.Sprintf(`{"user":{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly","may_act":false}}`, alice, acme); made.body != want {
 		t.Errorf("new user: %s\nwant %s", made.body, want)
 	}
 	list := x.must(http.StatusOK, http.MethodGet, "/clients", nil)
@@ -267,7 +267,7 @@ func TestManagementAPIAnswers(t *testing.T) {
 	if list.body != want {
 		t.Errorf("list: %s\nwant %s", list.body, want)
 	}
-	if u := x.must(http.StatusOK, http.MethodGet, "/client-users", nil); u.body != fmt.Sprintf(`{"users":[{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly"}]}`, alice, acme) {
+	if u := x.must(http.StatusOK, http.MethodGet, "/client-users", nil); u.body != fmt.Sprintf(`{"users":[{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly","may_act":false}]}`, alice, acme) {
 		t.Errorf("users: %s", u.body)
 	}
 	if u := x.must(http.StatusOK, http.MethodPut, "/clients/"+beta, map[string]any{"name": "Beta Ltd", "host_group_ids": []string{}}); u.body != fmt.Sprintf(`{"client":{"id":%q,"name":"Beta Ltd","host_groups":[],"host_count":0,"conflict_count":0,"user_count":0}}`, beta) {
@@ -275,7 +275,7 @@ func TestManagementAPIAnswers(t *testing.T) {
 	}
 	staff := x.user("user")
 	old := x.token(staff)
-	if u := x.must(http.StatusOK, http.MethodPut, "/client-users/"+staff, map[string]any{"client_id": beta, "role": "readonly"}); u.body != fmt.Sprintf(`{"user":{"user_id":%q,"client_id":%q,"client_name":"Beta Ltd","role":"readonly"}}`, staff, beta) {
+	if u := x.must(http.StatusOK, http.MethodPut, "/client-users/"+staff, map[string]any{"client_id": beta, "role": "readonly"}); u.body != fmt.Sprintf(`{"user":{"user_id":%q,"client_id":%q,"client_name":"Beta Ltd","role":"readonly","may_act":false}}`, staff, beta) {
 		t.Errorf("staff to client: %s", u.body)
 	}
 	if fmt.Sprint(x.terminals) != "["+staff+"]" {
@@ -714,6 +714,41 @@ func TestARoleThatChangesMeanwhileIsNotHandedOut(t *testing.T) {
 	}
 }
 
+func TestMayActIsOffUntilStaffTickIt(t *testing.T) {
+	x := newAPIRig(t, Module)
+	c := x.newClient("Acme")
+	body := newUserBody("alice", "readonly")
+	alice := x.must(http.StatusCreated, http.MethodPost, "/clients/"+c+"/users", body).json["user"].(map[string]any)["user_id"].(string)
+	put := func(more map[string]any) map[string]any {
+		b := map[string]any{"client_id": c, "role": "readonly"}
+		for k, v := range more {
+			b[k] = v
+		}
+		return x.must(http.StatusOK, http.MethodPut, "/client-users/"+alice, b).json["user"].(map[string]any)
+	}
+	for i, step := range []struct {
+		send map[string]any
+		want bool
+	}{{nil, false}, {map[string]any{"may_act": true}, true}, {nil, true}, {map[string]any{"may_act": false}, false}} {
+		if got := put(step.send)["may_act"]; got != step.want {
+			t.Errorf("step %d: may_act %v, want %v", i, got, step.want)
+		}
+	}
+	bob := newUserBody("bob", "readonly")
+	bob["may_act"] = true
+	if a := x.must(http.StatusCreated, http.MethodPost, "/clients/"+c+"/users", bob); a.json["user"].(map[string]any)["may_act"] != true {
+		t.Errorf("created with the tick: %s", a.body)
+	}
+	if got := x.text(`SELECT details::jsonb->>'may_act' FROM audit_logs WHERE event = 'msp_client_user_created' AND details LIKE '%bob%'`); got != "true" {
+		t.Errorf("audit: %q", got)
+	}
+	x.exec(`INSERT INTO users (id, username, email, role, is_active, created_at, updated_at) VALUES ('old', 'old', 'old@example.com', 'patchmon_msp_client', true, NOW(), NOW())`)
+	x.exec(`INSERT INTO msp_client_users (user_id, client_id, role) VALUES ('old', $1, 'host_manager')`, c)
+	if got := x.text(`SELECT may_act FROM msp_client_users WHERE user_id = 'old'`); got != "false" {
+		t.Errorf("a mapping from before the update may act: %s", got)
+	}
+}
+
 func TestAccountsNobodyAssigned(t *testing.T) {
 	x := newAPIRig(t, Module)
 	c := x.newClient("Acme")
@@ -721,8 +756,8 @@ func TestAccountsNobodyAssigned(t *testing.T) {
 	x.must(http.StatusCreated, http.MethodPost, "/clients/"+c+"/users", newUserBody("alice", "readonly"))
 	alice := x.text(`SELECT id FROM users WHERE username = 'alice'`)
 	list := x.must(http.StatusOK, http.MethodGet, "/client-users", nil)
-	for _, want := range []string{fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null}`, first), fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null}`, second),
-		fmt.Sprintf(`{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly"}`, alice, c)} {
+	for _, want := range []string{fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null,"may_act":false}`, first), fmt.Sprintf(`{"user_id":%q,"client_id":null,"client_name":null,"role":null,"may_act":false}`, second),
+		fmt.Sprintf(`{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly","may_act":false}`, alice, c)} {
 		if !strings.Contains(list.body, want) {
 			t.Errorf("list %s\nmisses %s", list.body, want)
 		}

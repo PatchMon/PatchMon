@@ -27,6 +27,8 @@ const (
 	OwnAccount
 	// ClientPool routes use the connection that sees only the client's hosts.
 	ClientPool
+	// ClientAction routes change something of the client's own. Act decides per request.
+	ClientAction
 )
 
 // ErrNoClient is returned for a user who holds the reserved client role and belongs to no client.
@@ -52,6 +54,14 @@ type Hook interface {
 	HasClients(ctx context.Context, query QueryRow) (bool, error)
 	// BelongsToClient reports whether a user is assigned to a client.
 	BelongsToClient(ctx context.Context, query QueryRow, userID string) (bool, error)
+	// Act decides about a request to a ClientAction route. client reads only what the client sees, normal reads everything.
+	Act(ctx context.Context, client, normal QueryRow, r ActionRequest) (Verdict, error)
+	// StillMay repeats the decision for a in the transaction that does the work, under the locks that changes to it take, and records a.
+	StillMay(ctx context.Context, tx pgx.Tx, s Scope, a Action) (bool, error)
+	// RunRefusal says why a client user's waiting patch run may no longer start, or "".
+	RunRefusal(ctx context.Context, query QueryRow, runID string) (string, error)
+	// RebootRefusal is RunRefusal for a reboot.
+	RebootRefusal(ctx context.Context, query QueryRow, rebootID string) (string, error)
 	// Enter waits for a turn of the client in ctx. Call leave when the request ends.
 	Enter(ctx context.Context, normal *database.DB) (leave func(), err error)
 }

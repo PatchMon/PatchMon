@@ -2,10 +2,12 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
@@ -188,6 +190,10 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 	// (sweeper, agent disconnect handler, late agent message) already
 	// terminated this run since we read it above.
 	rows, err := h.patchRuns.Cancel(r.Context(), patchRunID, "Cancelled by user")
+	if errors.Is(err, clientscope.ErrAccessChanged) {
+		writeRunRequestError(w, accessChanged())
+		return
+	}
 	if err != nil {
 		h.log.Error("patching: failed to mark run cancelled", "patch_run_id", patchRunID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to cancel run"})

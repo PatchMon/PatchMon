@@ -111,7 +111,7 @@ func (x *mspRig) client(name string, groups ...string) *client {
 func (x *mspRig) clientUser(c *client, role string) *models.User {
 	x.t.Helper()
 	u := &models.User{Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", IsActive: true}
-	if _, err := createClientUser(context.Background(), x.users, u, c.ID, role, nil, x.caller(), store.AuditEntry{Event: "cu", ActorUserID: x.boss.ID, Success: true}); err != nil {
+	if _, err := createClientUser(context.Background(), x.users, u, c.ID, role, nil, nil, x.caller(), store.AuditEntry{Event: "cu", ActorUserID: x.boss.ID, Success: true}); err != nil {
 		x.t.Fatal(err)
 	}
 	return u
@@ -122,7 +122,7 @@ func actOn(u *models.User, caller store.CallerExpect) store.AdminAct {
 }
 
 func (x *mspRig) toClient(u *models.User, c *client, role string, caller store.CallerExpect) error {
-	_, err := setClientUser(context.Background(), x.users, u.ID, actOn(u, caller), c.ID, role, store.AuditEntry{Event: "set", ActorUserID: caller.ID, Success: true})
+	_, err := setClientUser(context.Background(), x.users, u.ID, actOn(u, caller), c.ID, role, nil, store.AuditEntry{Event: "set", ActorUserID: caller.ID, Success: true})
 	return err
 }
 
@@ -285,12 +285,12 @@ func TestCreateClientUserStoresTheReservedRoleAndTheMapping(t *testing.T) {
 		"name in use":   {strings.ToUpper(u.Username), c.ID, "readonly", store.ErrUsernameOrEmailTaken},
 	} {
 		n := &models.User{Username: tc.username, Email: "new@example.com", IsActive: true}
-		if _, err := createClientUser(ctx, x.users, n, tc.client, tc.role, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, tc.want) {
+		if _, err := createClientUser(ctx, x.users, n, tc.client, tc.role, nil, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		}
 	}
 	n := &models.User{Username: "new-user", Email: "new@example.com", IsActive: true}
-	if _, err := createClientUser(ctx, x.users, n, c.ID, "admin", nil, x.caller(), store.AuditEntry{}); err == nil {
+	if _, err := createClientUser(ctx, x.users, n, c.ID, "admin", nil, nil, x.caller(), store.AuditEntry{}); err == nil {
 		t.Error("a client user was given admin")
 	}
 	if after := x.text(`SELECT COUNT(*) FROM users`); after != before {
@@ -702,7 +702,7 @@ func TestClientUsersCountTowardsTheUserLimit(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			u := &models.User{Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", IsActive: true}
-			_, errs[i] = createClientUser(ctx, x.users, u, c.ID, "readonly", &limit, caller, store.AuditEntry{})
+			_, errs[i] = createClientUser(ctx, x.users, u, c.ID, "readonly", nil, &limit, caller, store.AuditEntry{})
 		}()
 	}
 	wg.Wait()

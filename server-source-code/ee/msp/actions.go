@@ -1,0 +1,198 @@
+package msp
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
+)
+
+type actionRoute struct {
+	name, permission string
+	// run or host names the path parameter; without both the host is host_id in the body.
+	run, host string
+}
+
+// clientActions are the routes with which a client user changes something.
+var clientActions = map[route]actionRoute{
+	{http.MethodPost, "/api/v1/patching/trigger"}:           {name: "patch", permission: "can_manage_patching"},
+	{http.MethodPost, "/api/v1/patching/runs/{id}/approve"}: {name: "approve", permission: "can_manage_patching", run: "id"},
+	{http.MethodPost, "/api/v1/patching/runs/{id}/decline"}: {name: "decline", permission: "can_manage_patching", run: "id"},
+	{http.MethodPost, "/api/v1/patching/runs/{id}/retry"}:   {name: "retry", permission: "can_manage_patching", run: "id"},
+	{http.MethodPost, "/api/v1/patching/runs/{id}/stop"}:    {name: "stop", permission: "can_manage_patching", run: "id"},
+	{http.MethodPost, "/api/v1/hosts/{hostId}/reboot"}:      {name: "reboot", permission: "can_reboot_hosts", host: "hostId"},
+}
+
+const (
+	auditClientAction = "msp_client_action"
+	accessEnded       = "The client user who asked for this no longer has access to the host"
+
+	// rightsSQL has a row only for an active user of client $2 who may act.
+	rightsSQL = `SELECT concat_ws(' ', m.role, p.can_manage_patching, p.can_reboot_hosts, p.can_manage_hosts), p.can_manage_patching, p.can_reboot_hosts
+		FROM public.users u JOIN public.msp_client_users m ON m.user_id = u.id JOIN public.role_permissions p ON p.role = m.role
+		WHERE u.id = $1 AND u.is_active AND u.role = 'patchmon_msp_client' AND m.client_id = $2 AND m.may_act`
+)
+
+// hostOfClient is ownHost for the client in a query's parameter instead of the connection's setting.
+func hostOfClient(column, client string) string {
+	return strings.ReplaceAll(on(ownHost, column), currentClient, client+"::text")
+}
+
+type rights struct {
+	all           string
+	patch, reboot bool
+}
+
+func (r rights) has(permission string) bool {
+	switch permission {
+	case "can_manage_patching":
+		return r.patch
+	case "can_reboot_hosts":
+		return r.reboot
+	}
+	return false
+}
+
+func readRights(ctx context.Context, query clientscope.QueryRow, userID, clientID string) (r rights, err error) {
+	err = query(ctx, rightsSQL, userID, clientID).Scan(&r.all, &r.patch, &r.reboot)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return rights{}, nil
+	}
+	return r, err
+}
+
+func bodyHostID(r *http.Request) (string, error) {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		return "", err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	var body struct {
+		HostID string `json:"host_id"`
+	}
+	if json.NewDecoder(bytes.NewReader(b)).Decode(&body) != nil {
+		return "", nil
+	}
+	return body.HostID, nil
+}
+
+func (h *scopeHook) Act(ctx context.Context, client, normal clientscope.QueryRow, r clientscope.ActionRequest) (clientscope.Verdict, error) {
+	var v clientscope.Verdict
+	s, ok := clientscope.From(ctx)
+	act, known := clientActions[route{r.Method, r.Pattern}]
+	if !ok || !known {
+		return v, nil
+	}
+	may, err := readRights(ctx, normal, s.UserID, s.ClientID)
+	if err != nil || !may.has(act.permission) {
+		return v, err
+	}
+	a := clientscope.Action{Name: act.name, Rights: may.all, IP: r.IP, UserAgent: r.UserAgent()}
+	if act.run != "" {
+		a.RunID = r.Param(act.run)
+		var own bool
+		err := client(ctx, `SELECT host_id, COALESCE(triggered_by_user_id, requested_by_user_id_snapshot) IS NOT NULL FROM patch_runs WHERE id = $1`, a.RunID).Scan(&a.HostID, &own)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return v, nil
+		}
+		if err != nil {
+			return v, err
+		}
+		if !own {
+			v.Refusal = &clientscope.Refusal{Code: "not_your_run", Message: "Your provider started this run, so only they can change it"}
+			return v, nil
+		}
+		v.Action = &a
+		return v, nil
+	}
+	if act.host != "" {
+		a.HostID = r.Param(act.host)
+	} else if a.HostID, err = bodyHostID(r.Request); err != nil {
+		return v, err
+	}
+	var visible bool
+	if err := client(ctx, `SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1)`, a.HostID).Scan(&visible); err != nil {
+		return v, err
+	}
+	if visible {
+		v.Action = &a
+	}
+	return v, nil
+}
+
+func (h *scopeHook) StillMay(ctx context.Context, tx pgx.Tx, s clientscope.Scope, a clientscope.Action) (bool, error) {
+	// Mapping, role and user changes hold the first lock, host group changes the second.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock_shared(7262616101), pg_advisory_xact_lock_shared(hashtext('policies_write'))`); err != nil {
+		return false, err
+	}
+	now, err := readRights(ctx, tx.QueryRow, s.UserID, s.ClientID)
+	if err != nil || now.all == "" || now.all != a.Rights {
+		return false, err
+	}
+	var own bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM public.hosts t WHERE t.id = $1 AND `+hostOfClient("t.id", "$2")+`)`, a.HostID, s.ClientID).Scan(&own); err != nil || !own {
+		return false, err
+	}
+	details, err := json.Marshal(map[string]string{"action": a.Name, "client_id": s.ClientID, "host_id": a.HostID, "patch_run_id": a.RunID})
+	if err != nil {
+		return false, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO public.audit_logs (id, event, user_id, ip_address, user_agent, details, success) VALUES ($1, $2, $3, NULLIF($4, ''), NULLIF(LEFT($5, 512), ''), $6, true)`,
+		uuid.NewString(), auditClientAction, s.UserID, a.IP, strings.ToValidUTF8(strings.ReplaceAll(a.UserAgent, "\x00", ""), ""), string(details))
+	return err == nil, err
+}
+
+func (h *scopeHook) stillAllowed(ctx context.Context, query clientscope.QueryRow, userID, clientID, hostID string, patch, reboot bool) (string, error) {
+	if !h.Licensed(ctx) {
+		return "Client logins are not licensed at the moment", nil
+	}
+	now, err := readRights(ctx, query, userID, clientID)
+	if err != nil {
+		return "", err
+	}
+	if patch && !now.patch || reboot && !now.reboot {
+		return accessEnded, nil
+	}
+	var own bool
+	if err := query(ctx, `SELECT EXISTS (SELECT 1 FROM public.hosts t WHERE t.id = $1 AND `+hostOfClient("t.id", "$2")+`)`, hostID, clientID).Scan(&own); err != nil {
+		return "", err
+	}
+	if !own {
+		return accessEnded, nil
+	}
+	return "", nil
+}
+
+func (h *scopeHook) RunRefusal(ctx context.Context, query clientscope.QueryRow, runID string) (string, error) {
+	var clientID, hostID, userID, reboots string
+	err := query(ctx, `SELECT COALESCE(policy_snapshot->>'client_id', ''), host_id, COALESCE(triggered_by_user_id, requested_by_user_id_snapshot, ''), reboot_policy FROM public.patch_runs WHERE id = $1`, runID).
+		Scan(&clientID, &hostID, &userID, &reboots)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && clientID == "" {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return h.stillAllowed(ctx, query, userID, clientID, hostID, true, reboots != "never")
+}
+
+func (h *scopeHook) RebootRefusal(ctx context.Context, query clientscope.QueryRow, rebootID string) (string, error) {
+	var userID, hostID, clientID string
+	err := query(ctx, `SELECT u.id, r.host_id, COALESCE(m.client_id, '') FROM public.host_reboots r JOIN public.users u ON u.id = r.requested_by_user_id
+		LEFT JOIN public.msp_client_users m ON m.user_id = u.id WHERE r.id = $1 AND r.source = 'manual' AND u.role = 'patchmon_msp_client'`, rebootID).Scan(&userID, &hostID, &clientID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return h.stillAllowed(ctx, query, userID, clientID, hostID, false, true)
+}
