@@ -12,6 +12,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -213,10 +214,27 @@ func (b *browser) do(host, user, method, path string, body io.Reader) *httptest.
 	return rec
 }
 
+func (b *browser) attempt(host string) *http.Cookie {
+	b.s.t.Helper()
+	for name, c := range b.cookies[host] {
+		if strings.HasPrefix(name, "pm_account_link_state_") {
+			return c
+		}
+	}
+	b.s.t.Fatal("no attempt cookie")
+	return nil
+}
+
 func (b *browser) assertion(host, user, contact string) string {
 	b.s.t.Helper()
-	if rec := b.do(host, user, http.MethodPost, "/start", strings.NewReader(`{"return_path":"/settings/billing"}`)); rec.Code != http.StatusOK {
+	rec := b.do(host, user, http.MethodPost, "/start", strings.NewReader(`{"return_path":"/settings/billing"}`))
+	var out struct{ URL string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
 		b.s.t.Fatalf("start: %d %s", rec.Code, rec.Body)
+	}
+	target, err := url.Parse(out.URL)
+	if err != nil {
+		b.s.t.Fatal(err)
 	}
 	slug, now := "a", time.Now().Unix()
 	if host == accountlink.TestHostB {
@@ -231,7 +249,7 @@ func (b *browser) assertion(host, user, contact string) string {
 	}
 	input := part(map[string]string{"alg": portalhandoff.Algorithm, "kid": "k1", "typ": portalhandoff.TokenType}) + "." +
 		part(portalhandoff.Claims{Issuer: testIssuer, Audience: slug, Subject: contact, Email: user + "@example.com", GivenName: "Ana", FamilyName: "Ruiz",
-			Nonce: b.cookies[host]["pm_account_link_state"].Value, ID: "jti-" + uuid.NewString(), IssuedAt: now, Expiry: now + 60})
+			Nonce: target.Query().Get("state"), ID: "jti-" + uuid.NewString(), IssuedAt: now, Expiry: now + 60})
 	return input + "." + base64.RawURLEncoding.EncodeToString(ed25519.Sign(b.s.priv, []byte(input)))
 }
 
@@ -310,7 +328,7 @@ func TestASecondBrowserLeavesTheFirstKnown(t *testing.T) {
 	laptop.connect(hostA, "ana", "contact:1")
 	exchanges := s.Portal.Count("/oauth/token")
 	assertion := phone.assertion(hostA, "ana", "contact:1")
-	state := *phone.cookies[hostA]["pm_account_link_state"]
+	state := *phone.attempt(hostA)
 	if rec := phone.complete(hostA, "ana", assertion); rec.Code != http.StatusOK {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}

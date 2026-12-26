@@ -24,7 +24,7 @@ import (
 const (
 	portalStateCookie = "pm_portal_state"
 	portalCookiePath  = "/api/v1/auth/portal"
-	portalStateTTL    = 5 * time.Minute
+	portalStateTTL    = 20 * time.Minute
 	portalBodyLimit   = 16 << 10
 	portalButtonText  = "Continue with your PatchMon account"
 	portalSuccessPath = "/?portal=success"

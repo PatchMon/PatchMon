@@ -128,8 +128,8 @@ func TestPoliciesCopyKeepsLegacyTiming(t *testing.T) {
 	if err := conn.QueryRow(ctx, `SELECT settings -> 'schedule' FROM host_policy_overrides WHERE host_id = 'h1'`).Scan(&pin); err != nil {
 		t.Fatal(err)
 	}
-	if string(pin) != `{"patch_delay_type": "immediate"}` {
-		t.Errorf("h1's pin = %s, want only an immediate patch_delay_type", pin)
+	if string(pin) != `{"trigger": "manual", "patch_delay_type": "immediate"}` {
+		t.Errorf("h1's pin = %s, want an immediate patch_delay_type and the Manual trigger of an excluded host", pin)
 	}
 	assertValidSettings(t, conn)
 }
