@@ -855,7 +855,7 @@ type MspFleetFamily struct {
 	ReadAt      pgtype.Timestamp `json:"read_at"`
 	FamilyDueAt pgtype.Timestamp `json:"family_due_at"`
 	NotBefore   pgtype.Timestamp `json:"not_before"`
-	CalledAt    pgtype.Timestamp `json:"called_at"`
+	AskedAt     pgtype.Timestamp `json:"asked_at"`
 	AnsweredAt  pgtype.Timestamp `json:"answered_at"`
 	PageOpened  bool             `json:"page_opened"`
 	Notice      *string          `json:"notice"`
@@ -951,6 +951,7 @@ type MspFleetMember struct {
 	HostsSecurity     int32            `json:"hosts_security"`
 	SecurityUpdates   int32            `json:"security_updates"`
 	Labels            []byte           `json:"labels"`
+	LicenceIncluded   bool             `json:"licence_included"`
 	LicenceSecretHash *string          `json:"licence_secret_hash"`
 }
 

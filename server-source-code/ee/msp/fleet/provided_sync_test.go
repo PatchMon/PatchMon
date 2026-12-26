@@ -11,7 +11,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licensetest"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 
@@ -244,7 +243,7 @@ func TestFamilyTotal(t *testing.T) {
 	id := p.provideTo(home, client, "Harbour Dental")
 	membership := home.membershipID(id)
 	p.portal.with(func() { p.portal.hosts[membership] = 118 })
-	home.exec(`UPDATE msp_fleet_family SET called_at = NOW() - INTERVAL '11 minutes'`)
+	home.exec(`UPDATE msp_fleet_family SET asked_at = NOW() - INTERVAL '11 minutes', read_at = NOW() - INTERVAL '11 minutes'`)
 	home.must(200, "GET", "/fleet/clients", nil)
 	home.sync()
 	v := home.must(200, "GET", "/fleet/clients", nil)
@@ -402,7 +401,7 @@ func TestSweepQueuesASyncOnlyWhenDue(t *testing.T) {
 	p := newProvidedWorld(t)
 	home, _ := p.home()
 	now := func() bool {
-		due, err := home.d.Queries.FleetSyncDue(t.Context(), pgtime.From(testUnit.now()))
+		due, err := syncDue(t.Context(), home.d, testUnit.now())
 		if err != nil {
 			t.Fatal(err)
 		}

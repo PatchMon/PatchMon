@@ -417,7 +417,7 @@ type Querier interface {
 	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
 	FleetReleaseDone(ctx context.Context, homeID string) error
-	FleetSyncDue(ctx context.Context, now pgtype.Timestamp) (bool, error)
+	FleetSyncDue(ctx context.Context, arg FleetSyncDueParams) (bool, error)
 	ForgetFleetHomeToken(ctx context.Context, id string) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
 	GetAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)
@@ -741,6 +741,7 @@ type Querier interface {
 	InsertFleetCode(ctx context.Context, arg InsertFleetCodeParams) error
 	InsertFleetHome(ctx context.Context, arg InsertFleetHomeParams) (MspFleetHome, error)
 	InsertFleetLicence(ctx context.Context, arg InsertFleetLicenceParams) (int64, error)
+	InsertFleetLicenceEnd(ctx context.Context, arg InsertFleetLicenceEndParams) error
 	InsertFleetLicenceRequest(ctx context.Context, arg InsertFleetLicenceRequestParams) error
 	InsertFleetMember(ctx context.Context, arg InsertFleetMemberParams) (MspFleetMember, error)
 	// ON CONFLICT: a group the host is already in, or the same id passed twice, is left as it is.
@@ -1054,7 +1055,7 @@ type Querier interface {
 	NoteFleetHomeFailure(ctx context.Context, arg NoteFleetHomeFailureParams) error
 	NoteFleetLicenceInstall(ctx context.Context, arg NoteFleetLicenceInstallParams) (int64, error)
 	NoteFleetLicenceTry(ctx context.Context, arg NoteFleetLicenceTryParams) error
-	OpenFleetPage(ctx context.Context, calledBefore pgtype.Timestamp) error
+	OpenFleetPage(ctx context.Context, arg OpenFleetPageParams) error
 	OpenFleetReport(ctx context.Context, arg OpenFleetReportParams) (OpenFleetReportRow, error)
 	// Who else could approve a run: an active user whose role can view hosts and manage patching, and for a run
 	// that may reboot its host also reboot hosts, as ApproveRun requires.

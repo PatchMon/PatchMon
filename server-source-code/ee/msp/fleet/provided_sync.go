@@ -30,6 +30,7 @@ const (
 	familyKept = 10 * time.Minute
 
 	waitRefused  = time.Hour
+	waitMismatch = 24 * time.Hour
 	waitBug      = 6 * time.Hour
 	waitClaims   = time.Hour
 	maxSyncPause = 30 * time.Minute
@@ -77,28 +78,36 @@ func (s *syncer) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	return s.syncLicences(ctx, d, p.Host)
 }
 
+func syncDue(ctx context.Context, d *database.DB, now time.Time) (bool, error) {
+	return d.Queries.FleetSyncDue(ctx, db.FleetSyncDueParams{Now: pgtime.From(now), TooFar: pgtime.From(now.Add(longestPause)), FamilyTooFar: pgtime.From(now.Add(familyEvery + time.Minute))})
+}
+
 func (w *worker) syncLicences(ctx context.Context, d *database.DB, host string) error {
 	ctx, cancel := context.WithTimeout(ctx, syncTimeout)
 	defer cancel()
 	now := w.m.now()
-	if due, err := d.Queries.FleetSyncDue(ctx, pgtime.From(now)); err != nil || !due {
+	if due, err := syncDue(ctx, d, now); err != nil || !due {
 		return err
 	}
-	f, err := d.Queries.BeginFleetSync(ctx, db.BeginFleetSyncParams{Until: pgtime.From(now.Add(syncLease)), Now: pgtime.From(now)})
+	tooFar := pgtime.From(now.Add(longestPause))
+	f, err := d.Queries.BeginFleetSync(ctx, db.BeginFleetSyncParams{Until: pgtime.From(now.Add(syncLease)), Now: pgtime.From(now), TooFar: tooFar})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	rows, err := d.Queries.ListDueFleetLicences(ctx, db.ListDueFleetLicencesParams{Limit: syncAtMost, AskedSince: pgtime.From(now.Add(-claimAskFresh)), CodeSince: pgtime.From(now.Add(-claimKept)), Now: pgtime.From(now)})
+	rows, err := d.Queries.ListDueFleetLicences(ctx, db.ListDueFleetLicencesParams{Limit: syncAtMost, AskedSince: pgtime.From(now.Add(-claimAskFresh)), CodeSince: pgtime.From(now.Add(-claimKept)), Now: pgtime.From(now), TooFar: tooFar})
 	if err != nil {
 		return err
 	}
-	end := db.EndFleetSyncParams{NotBefore: pgtime.From(now.Add(syncEvery)), Notice: f.Notice, FamilyDueAt: f.FamilyDueAt, AnsweredAt: f.AnsweredAt}
-	family := f.PageOpened || !f.FamilyDueAt.Valid || !f.FamilyDueAt.Time.After(now)
+	end := db.EndFleetSyncParams{NotBefore: pgtime.From(now.Add(syncEvery)), Notice: f.Notice, FamilyDueAt: f.FamilyDueAt, AnsweredAt: f.AnsweredAt, AskedAt: f.AskedAt}
+	family := f.PageOpened || over(f.FamilyDueAt, familyEvery+time.Minute, now)
 	if family && w.lic.ForHost(ctx, host).Module(Module) != license.ModuleActive {
 		family, end.FamilyDueAt = false, pgtime.From(now.Add(familyEvery))
+	}
+	if family {
+		end.AskedAt = pgtime.From(now)
 	}
 	if len(rows) > 0 || family {
 		answer, err := w.askPortal(ctx, rows, family)
@@ -160,7 +169,7 @@ func judgeSyncError(err error, before db.MspFleetFamily) (notice *string, wait t
 		case "validation_failed":
 			return is(noticeSwitchedOff, waitBug)
 		case "rate_limited":
-			return before.Notice, max(pe.RetryAfter, defaultRetryAfter), 0
+			return before.Notice, min(max(pe.RetryAfter, defaultRetryAfter), maxRetryAfter), 0
 		}
 	}
 	if pe, ok := errors.AsType[*portalError](err); ok {
@@ -192,10 +201,8 @@ func applyAnswer(ctx context.Context, d *database.DB, rows []db.ListDueFleetLice
 	}
 	return inTx(ctx, d, func(q *db.Queries) error {
 		for _, r := range rows {
-			a, ok := answers[r.MspFleetLicence.MembershipID]
-			if !ok {
-				continue
-			}
+			// A member that is missing in the answer has no state here, which judgeAnswer takes for a failure.
+			a := answers[r.MspFleetLicence.MembershipID]
 			l, err := q.LockFleetLicence(ctx, r.MspFleetLicence.MembershipID)
 			if err != nil {
 				return err
@@ -237,13 +244,15 @@ func judgeAnswer(l db.MspFleetLicence, a memberAnswer, claimed bool, asked time.
 	switch {
 	case a.State == "not_handled":
 		return p, false
-	case l.Want == wantEnd && (a.State == licenceEnded || why == whyMismatch):
+	case l.Want == wantEnd && a.State == licenceEnded:
 		finish(why)
+	case l.Want == wantEnd && why == whyMismatch:
+		p.State, p.Reason, p.NextSyncAt = l.State, a.Reason, pgtime.From(asked.Add(waitRefused))
 	case l.Want == wantEnd:
 		p.State, p.Reason = l.State, l.Reason
 		tryAgain()
 	case why == whyMismatch:
-		p.State, p.Reason, p.ClaimCode, p.ClaimReceivedAt = l.State, a.Reason, nil, pgtype.Timestamp{}
+		p.State, p.Reason, p.ClaimCode, p.ClaimReceivedAt, p.NextSyncAt = l.State, a.Reason, nil, pgtype.Timestamp{}, pgtime.From(asked.Add(waitMismatch))
 	case a.State == licenceEnded:
 		finish(why)
 	case a.State == licenceWaiting && why == "unavailable":
@@ -268,7 +277,7 @@ func judgeAnswer(l db.MspFleetLicence, a memberAnswer, claimed bool, asked time.
 }
 
 func auditAnswer(ctx context.Context, q *db.Queries, l db.MspFleetLicence, p db.SaveFleetLicenceAnswerParams) error {
-	if l.State == p.State && deref(l.Reason) == deref(p.Reason) {
+	if l.State == p.State && (p.State != licenceWaiting || deref(l.Reason) == deref(p.Reason) || deref(p.Reason) == whyMismatch) {
 		return nil
 	}
 	extra := map[string]any{}
@@ -313,7 +322,8 @@ func (a *api) pageOpened(ctx context.Context, d *database.DB) {
 	if a.d.License.Has(ctx, Module) != license.ModuleActive {
 		return
 	}
-	if err := d.Queries.OpenFleetPage(ctx, pgtime.From(a.m.now().Add(-familyKept))); err != nil {
+	now := a.m.now()
+	if err := d.Queries.OpenFleetPage(ctx, db.OpenFleetPageParams{Old: pgtime.From(now.Add(-familyKept)), Now: pgtime.From(now.Add(time.Minute))}); err != nil {
 		a.d.Log.Warn("fleet: the total is not refreshed", "error", err)
 	}
 	a.syncSoon(ctx)
@@ -321,7 +331,7 @@ func (a *api) pageOpened(ctx context.Context, d *database.DB) {
 
 // syncSoon asks for a sync now when one is due; otherwise the next sweep finds it.
 func (a *api) syncSoon(ctx context.Context) {
-	due, err := a.d.DB.DB(ctx).Queries.FleetSyncDue(ctx, pgtime.From(a.m.now()))
+	due, err := syncDue(ctx, a.d.DB.DB(ctx), a.m.now())
 	if err == nil && due {
 		err = enqueueSync(ctx, a.d.Queue, hostctx.TenantHostKey(ctx))
 	}

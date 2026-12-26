@@ -66,7 +66,7 @@ func (m *member) askForLicence(ctx context.Context, row db.MspFleetHome) (*licen
 	if verdict != license.ProvidedAsk {
 		return &held, nil, nil
 	}
-	ask := &licenceRequest{SecretHash: r.SecretHash, LastError: r.LastError, Claim: !r.NextTryAt.Valid || !r.NextTryAt.Time.After(m.now())}
+	ask := &licenceRequest{SecretHash: r.SecretHash, LastError: r.LastError, Claim: over(r.NextTryAt, longestPause, m.now())}
 	if !m.lic.OnlineAvailable() {
 		offline := tryOffline
 		ask.Claim, ask.LastError = false, &offline

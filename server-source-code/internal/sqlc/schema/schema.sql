@@ -1997,6 +1997,7 @@ CREATE TABLE IF NOT EXISTS msp_fleet_members (
     hosts_security INTEGER NOT NULL,
     security_updates INTEGER NOT NULL,
     labels JSONB,
+    licence_included BOOLEAN NOT NULL DEFAULT false,
     licence_secret_hash TEXT,
     CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
 );
@@ -2071,7 +2072,7 @@ CREATE TABLE IF NOT EXISTS msp_fleet_family (
     read_at TIMESTAMP(3),
     family_due_at TIMESTAMP(3),
     not_before TIMESTAMP(3),
-    called_at TIMESTAMP(3),
+    asked_at TIMESTAMP(3),
     answered_at TIMESTAMP(3),
     page_opened BOOLEAN NOT NULL DEFAULT false,
     notice TEXT,

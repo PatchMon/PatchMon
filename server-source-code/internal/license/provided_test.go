@@ -988,3 +988,47 @@ func TestEntitlementsSayThatALicenceIsProvidedInEveryState(t *testing.T) {
 	x.at(time.Now().Add(60 * 24 * time.Hour))
 	in(StateReadOnly, nil)
 }
+
+func TestALicenceRenewedAtTheServiceStaysWhenTheAnswerIsDropped(t *testing.T) {
+	for name, c := range map[string]struct {
+		prepare func(x *providedFixture) *licensetest.Licence
+		code    string
+	}{
+		"paid, lapsed here": {func(x *providedFixture) *licensetest.Licence {
+			return x.lapsed(time.Now().Add(-90*24*time.Hour), func(*licensetest.Licence) {})
+		}, string(ProvidedOwn)},
+		"Community, paid since": {func(x *providedFixture) *licensetest.Licence {
+			l := x.own(licensetest.Licence{Plan: "community"})
+			x.ls.With(func() { l.Plan = "pro" })
+			return l
+		}, "license_state_changed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newProvidedFixture(t)
+			own := c.prepare(x)
+			claim := x.claimFor(x.provided(), "")
+			x.ls.After["/v1/refresh"] = func() {
+				x.must(x.st.RecordRefreshFailure(x.ctx, x.state().Revision, store.RefreshFailure{Error: "unreachable", CountFailure: true, NextRefreshAt: time.Now().Add(time.Hour)}))
+			}
+			if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != c.code || x.ls.Spent(claim.Code) || x.heldID() != own.ID || len(x.ls.Releases) != 0 {
+				t.Fatalf("redeem: %v, code spent %v, holds %q, released %v", err, x.ls.Spent(claim.Code), x.heldID(), x.ls.Releases)
+			}
+			x.ls.With(func() { delete(x.ls.After, "/v1/refresh") })
+			if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != string(ProvidedOwn) {
+				t.Fatalf("the next try: %v", err)
+			}
+			x.inUse(own)
+		})
+	}
+}
+
+func TestALicenceWithoutAKeyIsDeadWhenItsActivationIsGone(t *testing.T) {
+	x := newProvidedFixture(t)
+	x.lapsed(time.Now().Add(-90*24*time.Hour), func(l *licensetest.Licence) { l.Token = "" })
+	exec(t, x.d, `UPDATE license_state SET licence_key_enc = NULL, licence_key_hint = NULL`)
+	l := x.provided()
+	if _, err := x.svc.RedeemProvidedClaim(x.ctx, x.claimFor(l, "")); err != nil {
+		t.Fatal(err)
+	}
+	x.inUse(l)
+}

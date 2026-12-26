@@ -122,16 +122,16 @@ func (a *api) serveJoin(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	m, client, err := acceptJoin(r.Context(), a.db(r), req, own, whoIs(r), a.m.now())
+	m, err := acceptJoin(r.Context(), a.db(r), req, own, whoIs(r), a.m.now())
 	if err != nil {
 		return nil, err
 	}
 	a.syncSoon(r.Context())
 	every := reportEvery
-	if client.ProvideLicence {
+	if m.LicenceIncluded {
 		every = minReportEvery
 	}
-	return joinAnswer{MembershipID: m.ID, Name: a.homeName(r.Context()), ReportInterval: seconds(every), LicenceIncluded: client.ProvideLicence}, nil
+	return joinAnswer{MembershipID: m.ID, Name: a.homeName(r.Context()), ReportInterval: seconds(every), LicenceIncluded: m.LicenceIncluded}, nil
 }
 
 func seconds(d time.Duration) int { return int(d / time.Second) }

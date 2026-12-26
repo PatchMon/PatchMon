@@ -92,17 +92,17 @@ func labelsJSON(s summary) []byte {
 	return b
 }
 
-func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstallID string, w who, now time.Time) (member db.MspFleetMember, client db.MspFleetClient, err error) {
+func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstallID string, w who, now time.Time) (member db.MspFleetMember, err error) {
 	if !req.valid() || req.InstallID == ownInstallID {
-		return member, client, errRefused
+		return member, errRefused
 	}
 	found, err := findCode(ctx, d.Queries, req.Secret)
 	if err != nil {
-		return member, client, err
+		return member, err
 	}
 	err = inTx(ctx, d, func(q *db.Queries) error {
-		var err error
-		if client, err = q.LockFleetClient(ctx, found.ClientID); err != nil {
+		client, err := q.LockFleetClient(ctx, found.ClientID)
+		if err != nil {
 			return refuseMissing(err)
 		}
 		code, err := q.LockFleetCode(ctx, found.ID)
@@ -140,7 +140,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 			ID: uuid.NewString(), ClientID: client.ID, CodeID: code.ID, TokenHash: req.TokenHash, InstallID: req.InstallID, JoinedAt: pgtime.From(now), LastIp: w.ip,
 			ProductVersion: req.Summary.Version, LicenceState: knownOr(req.Summary.Licence.State, licenceStates), LicenceOwner: knownOr(req.Summary.Licence.Owner, licenceOwners),
 			HostsTotal: req.Summary.Hosts.Total, HostsActive30d: req.Summary.Hosts.Active30d, HostsOutdated: req.Summary.Hosts.Outdated, HostsSecurity: req.Summary.Hosts.Security,
-			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary),
+			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary), LicenceIncluded: client.ProvideLicence,
 		}
 		if code.ConfirmsItself {
 			p.Address, p.ConfirmedAt, p.ConfirmedByCode = req.Address, pgtime.From(now), true
@@ -159,16 +159,16 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 		return audit(ctx, q, auditMemberJoined, w, true, meta)
 	})
 	if err != nil {
-		return db.MspFleetMember{}, db.MspFleetClient{}, err
+		return db.MspFleetMember{}, err
 	}
-	return member, client, nil
+	return member, nil
 }
 
 func endMember(ctx context.Context, q *db.Queries, client db.MspFleetClient, m db.MspFleetMember, reason string, w who, now time.Time) error {
 	if err := q.EndFleetMember(ctx, db.EndFleetMemberParams{ID: m.ID, EndedAt: pgtime.From(now), EndedReason: &reason}); err != nil {
 		return err
 	}
-	if err := endLicence(ctx, q, m.ID, reason, now); err != nil {
+	if err := endLicence(ctx, q, m, reason, now); err != nil {
 		return err
 	}
 	meta := memberMeta(client, m.ID)

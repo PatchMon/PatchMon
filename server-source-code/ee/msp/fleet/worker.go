@@ -118,7 +118,7 @@ func (s *sweeper) ProcessTask(ctx context.Context, _ *asynq.Task) error {
 			err = enqueueSend(hctx, s.queue, host, in)
 		}
 		if err == nil {
-			if due, err = d.Queries.FleetSyncDue(hctx, pgtime.From(s.m.now())); err == nil && due {
+			if due, err = syncDue(hctx, d, s.m.now()); err == nil && due {
 				err = enqueueSync(hctx, s.queue, host)
 			}
 		}
