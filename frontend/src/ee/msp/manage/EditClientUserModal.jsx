@@ -12,6 +12,7 @@ import FormButtons from "./FormButtons";
 import FormError from "./FormError";
 import LoginsState from "./LoginsState";
 import MakeStaffModal from "./MakeStaffModal";
+import MayActField from "./MayActField";
 import { mspErrorText, useMspSave } from "./useMspSave";
 
 const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
@@ -28,8 +29,15 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 	const [submitted, setSubmitted] = useState(false);
 	const clientId = chosen.clientId ?? current?.client_id ?? "";
 	const role = chosen.role ?? current?.role ?? "";
+	const savedMayAct = current?.may_act === true;
+	const mayAct = chosen.mayAct ?? savedMayAct;
 	const save = useMspSave({
-		save: () => mspAPI.setClientUser(user.id, { client_id: clientId, role }),
+		save: () =>
+			mspAPI.setClientUser(user.id, {
+				client_id: clientId,
+				role,
+				...(mayAct !== savedMayAct && { may_act: mayAct }),
+			}),
 		done: assigned ? `${user.username} saved` : `${user.username} assigned`,
 		onSaved: onClose,
 	});
@@ -81,8 +89,13 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 			</Field>
 			<ClientRoleField
 				value={role}
+				mayAct={mayAct}
 				onChange={(next) => setChosen((prev) => ({ ...prev, role: next }))}
 				error={roleError}
+			/>
+			<MayActField
+				checked={mayAct}
+				onChange={(next) => setChosen((prev) => ({ ...prev, mayAct: next }))}
 			/>
 			<div className="flex flex-wrap gap-2 border-t border-secondary-200 pt-4 dark:border-secondary-600">
 				{onAccountDetails && (
