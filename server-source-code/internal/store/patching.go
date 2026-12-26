@@ -1508,6 +1508,15 @@ func (s *PatchRunsStore) MarkEndedByAgent(ctx context.Context, id string) error 
 	return s.db.DB(ctx).Queries.MarkPatchRunEndedByAgent(ctx, id)
 }
 
+// ReleaseUnnamedRuns stops waiting for the end of the host's runs that its agent, when it connected, did not name
+// as active. It changes no run otherwise.
+func (s *PatchRunsStore) ReleaseUnnamedRuns(ctx context.Context, hostID string, active []string) (int64, error) {
+	if active == nil {
+		active = []string{}
+	}
+	return s.db.DB(ctx).Queries.ReleaseUnnamedPatchRuns(ctx, db.ReleaseUnnamedPatchRunsParams{HostID: hostID, ActiveRunIds: active})
+}
+
 // MarkDispatched moves a run to running only if it is still awaiting dispatch.
 func (s *PatchRunsStore) MarkDispatched(ctx context.Context, id string) error {
 	d := s.db.DB(ctx)

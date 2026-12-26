@@ -580,8 +580,10 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					go rejectPatchRun(m.patchRunID, patchRunRefusal())
 					break
 				}
+				activeRunIDs.Store(m.patchRunID, struct{}{})
 				go func(msg wsMsg) {
 					defer endPatchRun()
+					defer activeRunIDs.Delete(msg.patchRunID)
 					var err error
 					switch runtime.GOOS {
 					case "windows":
@@ -1895,6 +1897,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		caps = append(caps, "vuln-inventory")
 	}
 	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
+	if runs := activeRunsValue(); runs != "" {
+		header.Set(activeRunsHeader, runs)
+	}
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
 	if skipSSLVerify {

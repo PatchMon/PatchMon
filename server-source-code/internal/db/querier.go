@@ -1034,6 +1034,7 @@ type Querier interface {
 	ReleasePolicyFireHost(ctx context.Context, arg ReleasePolicyFireHostParams) error
 	ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePolicySchedulerLeaseParams) error
 	ReleaseRolloutHost(ctx context.Context, arg ReleaseRolloutHostParams) error
+	ReleaseUnnamedPatchRuns(ctx context.Context, arg ReleaseUnnamedPatchRunsParams) (int64, error)
 	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)

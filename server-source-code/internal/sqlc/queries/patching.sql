@@ -334,6 +334,10 @@ LIMIT 1;
 -- name: MarkPatchRunEndedByAgent :exec
 UPDATE patch_runs SET agent_end_pending = false WHERE id = $1 AND agent_end_pending;
 
+-- name: ReleaseUnnamedPatchRuns :execrows
+UPDATE patch_runs SET agent_end_pending = false
+WHERE host_id = sqlc.arg('host_id') AND agent_end_pending AND NOT (id = ANY(sqlc.arg('active_run_ids')::text[]));
+
 -- name: ExpirePatchRunAgentEnds :execrows
 -- Keep the limit in step with GetHoldingPatchRun.
 UPDATE patch_runs SET agent_end_pending = false

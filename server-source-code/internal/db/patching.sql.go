@@ -2967,6 +2967,24 @@ func (q *Queries) ReleasePatchRunRetry(ctx context.Context, arg ReleasePatchRunR
 	return result.RowsAffected(), nil
 }
 
+const releaseUnnamedPatchRuns = `-- name: ReleaseUnnamedPatchRuns :execrows
+UPDATE patch_runs SET agent_end_pending = false
+WHERE host_id = $1 AND agent_end_pending AND NOT (id = ANY($2::text[]))
+`
+
+type ReleaseUnnamedPatchRunsParams struct {
+	HostID       string   `json:"host_id"`
+	ActiveRunIds []string `json:"active_run_ids"`
+}
+
+func (q *Queries) ReleaseUnnamedPatchRuns(ctx context.Context, arg ReleaseUnnamedPatchRunsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, releaseUnnamedPatchRuns, arg.HostID, arg.ActiveRunIds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const requeuePatchRun = `-- name: RequeuePatchRun :execrows
 UPDATE patch_runs SET status = $2, updated_at = NOW()
 WHERE id = $1 AND status IN ('queued', 'pending_validation')

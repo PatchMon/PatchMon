@@ -34,7 +34,15 @@ type AgentWSHandler struct {
 	onDisconnect      OnAgentDisconnect
 	onConnect         OnAgentConnect
 	current           func(context.Context) bool
+	releaseRuns       func(ctx context.Context, hostID string, active []string) (int64, error)
 	upgrader          websocket.Upgrader
+}
+
+// WithRunRelease sets what is called with the active patch runs an agent names when it connects.
+func WithRunRelease(f func(ctx context.Context, hostID string, active []string) (int64, error)) AgentWSHandlerOption {
+	return func(h *AgentWSHandler) {
+		h.releaseRuns = f
+	}
 }
 
 // AgentWSHandlerOption configures AgentWSHandler.
@@ -129,6 +137,9 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if active, ok := activeRunsHeader(r.Header.Get("X-Agent-Active-Runs")); ok && h.releaseRuns != nil {
+		h.releaseUnnamedRuns(connCtx, host.ID, active)
+	}
 	if h.onConnect != nil {
 		h.onConnect(connCtx, apiID)
 	}
@@ -215,6 +226,32 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	slog.Info("agent ws disconnected", "host_id", host.ID)
+}
+
+func (h *AgentWSHandler) releaseUnnamedRuns(ctx context.Context, hostID string, active []string) {
+	ctx, cancel := context.WithTimeout(ctx, agentDisconnectDBTimeout)
+	defer cancel()
+	switch n, err := h.releaseRuns(ctx, hostID, active); {
+	case err != nil:
+		slog.Warn("agent ws: could not release the patch runs the agent no longer has", "host_id", hostID, "error", err)
+	case n > 0:
+		slog.Info("agent ws: the agent no longer has patch runs the server waited for", "host_id", hostID, "runs", n)
+	}
+}
+
+const maxNamedRuns = 32
+
+// activeRunsHeader parses the active patch runs an agent names when it connects; "none" is an empty list. An agent
+// that cannot tell sends nothing, and anything unexpected counts as nothing.
+func activeRunsHeader(v string) ([]string, bool) {
+	if v == "none" {
+		return nil, true
+	}
+	ids := strings.Split(v, ",")
+	if len(ids) > maxNamedRuns || slices.ContainsFunc(ids, func(id string) bool { return !isValidPatchUUID(id) }) {
+		return nil, false
+	}
+	return ids, true
 }
 
 var agentCapabilityRe = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
