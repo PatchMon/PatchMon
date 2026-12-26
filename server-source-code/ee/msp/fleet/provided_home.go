@@ -249,16 +249,20 @@ type familyView struct {
 }
 
 // serverID is what a copied database has in common with the original (the activation), and what it has not (the cluster).
-type serverID struct{ cluster, activation string }
+type serverID struct {
+	cluster, activation string
+	// byPerson is false when this server activated its licence by itself, which a copy does too.
+	byPerson bool
+}
 
 func identify(ctx context.Context, lic *license.Service) (serverID, error) {
-	activation, err := lic.ActivationID(ctx)
-	return serverID{cluster: lic.ClusterIdentifier(ctx), activation: activation}, err
+	activation, byPerson, err := lic.Activation(ctx)
+	return serverID{cluster: lic.ClusterIdentifier(ctx), activation: activation, byPerson: byPerson}, err
 }
 
 // copied counts a cluster that cannot be read any more as another one, because a licence that was ended by mistake does not come back.
 func (s serverID) copied(f db.MspFleetFamily) bool {
-	return f.ClusterID != nil && *f.ClusterID != s.cluster && deref(f.ActivationID) == s.activation
+	return f.ClusterID != nil && *f.ClusterID != s.cluster && (!s.byPerson || deref(f.ActivationID) == s.activation)
 }
 
 // currentNotice is why licences cannot be provided at the moment, or nil. Without a good answer in the last day nobody knows whether they can.
