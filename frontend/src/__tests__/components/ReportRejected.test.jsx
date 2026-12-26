@@ -48,6 +48,12 @@ describe("rejected report helpers", () => {
 				() => "1 hour ago",
 			),
 		).toContain("one of its lists is longer than a report can hold");
+		expect(
+			rejectedReportTooltip(
+				{ ...rejected, report_rejected_reason: "report_text_too_long" },
+				() => "1 hour ago",
+			),
+		).toContain("one of its texts is longer than a report can hold");
 		expect(rejectedReportTooltip(healthy, () => "x")).toBe("");
 	});
 
@@ -73,25 +79,26 @@ describe("ReportRejectedBanner", () => {
 		expect(alert).toHaveTextContent("Fetch Report");
 	});
 
-	it.each(["report_too_many_packages", "report_too_many_entries"])(
-		"does not suggest raising a limit for %s",
-		(reason) => {
-			render(
-				<ReportRejectedBanner
-					host={{
-						...rejected,
-						report_rejected_reason: reason,
-						report_rejected_message:
-							"Report holds more than 100000 entries in networkInterfaces, the most one report can hold.",
-					}}
-				/>,
-			);
-			const alert = screen.getByRole("alert");
-			expect(alert).toHaveTextContent("100000 entries in networkInterfaces");
-			expect(alert).toHaveTextContent("retries the report at longer intervals");
-			expect(alert).not.toHaveTextContent("After raising the limit");
-		},
-	);
+	it.each([
+		"report_too_many_packages",
+		"report_too_many_entries",
+		"report_text_too_long",
+	])("does not suggest raising a limit for %s", (reason) => {
+		render(
+			<ReportRejectedBanner
+				host={{
+					...rejected,
+					report_rejected_reason: reason,
+					report_rejected_message:
+						"Report holds more than 100000 entries in networkInterfaces, the most one report can hold.",
+				}}
+			/>,
+		);
+		const alert = screen.getByRole("alert");
+		expect(alert).toHaveTextContent("100000 entries in networkInterfaces");
+		expect(alert).toHaveTextContent("retries the report at longer intervals");
+		expect(alert).not.toHaveTextContent("After raising the limit");
+	});
 });
 
 describe("rejected report indicator", () => {

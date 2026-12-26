@@ -110,12 +110,37 @@ func TestBodyBudgetGivesUpInTime(t *testing.T) {
 }
 
 func TestBodyBudgetLargerThanTheShare(t *testing.T) {
-	b := newBodyBudget(100)
-	mustAcquire(t, b, "a", 1000)()
-	mustAcquire(t, b, "", 100)()
-	if b.used != 0 {
-		t.Fatalf("%d bytes left over", b.used)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		b := newBodyBudget(100)
+		mustAcquire(t, b, "", 1000)()
+		small := mustAcquire(t, b, "a", 10)
+		large, releaseLarge := waitsFor(b, "a", 1000)
+		if large.Load() {
+			t.Fatal("a request over the share came in beside another of its context")
+		}
+		small()
+		synctest.Wait()
+		if !large.Load() || b.used != 75 {
+			t.Fatalf("a request over the share, alone: in %v, %d used, want 75", large.Load(), b.used)
+		}
+		other := mustAcquire(t, b, "b", 25)
+		second, releaseSecond := waitsFor(b, "a", 1)
+		third, releaseThird := waitsFor(b, "c", 60)
+		if second.Load() || third.Load() {
+			t.Fatal("the budget went over its limit")
+		}
+		releaseLarge()
+		synctest.Wait()
+		if !second.Load() || !third.Load() {
+			t.Fatalf("after it left: %v, %v", second.Load(), third.Load())
+		}
+		other()
+		releaseSecond()
+		releaseThird()
+		if b.used != 0 || len(b.contexts) != 0 {
+			t.Fatalf("%d bytes left over", b.used)
+		}
+	})
 }
 
 func TestBodyBudgetLimitsHowManyWait(t *testing.T) {

@@ -19,7 +19,8 @@ const (
 )
 
 // bodyBudget bounds the memory that agent requests hold at once, for the process and for each context, so that one context can take half of it
-// at most. Requests that do not fit wait their turn: the context that holds least goes first, and its oldest request.
+// at most. A single request may take more, up to three quarters, when its context holds nothing else. Requests that do not fit wait their
+// turn: the context that holds least goes first, and its oldest request.
 type bodyBudget struct {
 	limit int64
 
@@ -61,9 +62,14 @@ func (b *bodyBudget) share(key string) int64 {
 	return b.limit / 2
 }
 
+func (b *bodyBudget) fitsShare(w *bodyWaiter) bool {
+	used := b.contexts[w.key].used
+	return used == 0 || used+w.size <= b.share(w.key)
+}
+
 // acquire waits until size bytes are free for the context, or returns errServerBusy when ctx ends first.
 func (b *bodyBudget) acquire(ctx context.Context, key string, size int64) (release func(), err error) {
-	w := &bodyWaiter{key: key, size: min(size, b.share(key)), granted: make(chan struct{})}
+	w := &bodyWaiter{key: key, size: min(size, max(b.share(key), b.limit*3/4)), granted: make(chan struct{})}
 	b.mu.Lock()
 	use := b.contexts[key]
 	if use == nil {
@@ -123,7 +129,7 @@ func (b *bodyBudget) grant() {
 				continue
 			}
 			seen[w.key] = true
-			if used := b.contexts[w.key].used; used+w.size <= b.share(w.key) && (next < 0 || used < least) {
+			if used := b.contexts[w.key].used; b.fitsShare(w) && (next < 0 || used < least) {
 				next, least = i, used
 			}
 		}
@@ -145,7 +151,7 @@ func (b *bodyBudget) wanted(key string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.ContainsFunc(b.waiting, func(w *bodyWaiter) bool {
-		return w.key == key || b.contexts[w.key].used+w.size <= b.share(w.key)
+		return w.key == key || b.fitsShare(w)
 	})
 }
 

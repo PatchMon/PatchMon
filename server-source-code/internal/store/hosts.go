@@ -897,6 +897,7 @@ const (
 	ReportRejectedBodyTooLarge    = "report_body_too_large"
 	ReportRejectedTooManyPackages = "report_too_many_packages"
 	ReportRejectedTooManyEntries  = "report_too_many_entries"
+	ReportRejectedTextTooLong     = "report_text_too_long"
 )
 
 // MarkReportRejected flags a refused report, keeping the first refusal time; true means newly flagged.

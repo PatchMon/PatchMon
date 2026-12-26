@@ -3528,7 +3528,7 @@ Content-Type: application/json
 
 **Errors:**
 - `400 Bad Request`: the body is not valid JSON, or its sections and contents do not match
-- `413 Request Entity Too Large`: the report is refused and the host is marked. `code` is `report_body_too_large` (over `AGENT_UPDATE_BODY_LIMIT`), `report_too_many_packages` (more than 10,000 packages) or `report_too_many_entries` (another list is too long; `list` and `max_entries` say which)
+- `413 Request Entity Too Large`: the report is refused and the host is marked. `code` is `report_body_too_large` (over `AGENT_UPDATE_BODY_LIMIT`), `report_too_many_packages` (more than 10,000 packages), `report_too_many_entries` (another list is too long; `list` and `max_entries` say which) or `report_text_too_long` (a text has more than 1 MB; `text` names the field)
 - `503 Service Unavailable`: the server is busy with other large requests, or the licence check failed. Send the report again after the number of seconds in `Retry-After`, if there is one
 
 ### Ansible Integration Examples

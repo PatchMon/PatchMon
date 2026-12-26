@@ -1,6 +1,7 @@
 package jsonlimit
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"runtime"
@@ -234,8 +235,8 @@ func TestARefusedBodyIsNotDecoded(t *testing.T) {
 }
 
 // decodedCounts is what encoding/json put into the lists of v, by path.
-func decodedCounts(v *body) Counts {
-	n := Counts{"items": len(v.Items), "settings.rules": len(v.Settings.Rules), "extra": len(v.Extra), "Events": len(v.Events), "Times": len(v.Times)}
+func decodedCounts(v *body) map[string]int {
+	n := map[string]int{"items": len(v.Items), "settings.rules": len(v.Settings.Rules), "extra": len(v.Extra), "Events": len(v.Events), "Times": len(v.Times)}
 	for _, l := range []struct {
 		path  string
 		items []item
@@ -290,9 +291,68 @@ func TestCountIsWhatIsDecoded(t *testing.T) {
 		var v body
 		_ = json.Unmarshal(raw, &v)
 		for path, decoded := range decodedCounts(&v) {
-			if counts[path] < decoded || !tc.more && counts[path] != decoded {
-				t.Errorf("%s: %s counted %d, decoded %d", tc.name, path, counts[path], decoded)
+			if counts.Lists[path] < decoded || !tc.more && counts.Lists[path] != decoded {
+				t.Errorf("%s: %s counted %d, decoded %d", tc.name, path, counts.Lists[path], decoded)
 			}
+		}
+	}
+}
+
+func TestTextLimit(t *testing.T) {
+	shape := For[body](limits).Text(10)
+	long := strings.Repeat("x", 11)
+	for _, tc := range []struct{ name, body, text string }{
+		{"at the limit", `{"items":[{"name":"0123456789"}],"later":"0123456789"}`, "-"},
+		{"field", `{"items":[{"name":"` + long + `"}]}`, "items.name"},
+		{"field of a struct", `{"plain":{"name":"` + long + `"}}`, "-"},
+		{"list of texts", `{"items":[{"tags":["","` + long + `"]}]}`, "items.tags"},
+		{"map value", `{"items":[{"labels":{"key":"` + long + `"}}]}`, "items.labels.key"},
+		{"map key", `{"items":[{"labels":{"` + long + `":""}}]}`, "items.labels"},
+		{"free-form", `{"any":{"a":["` + long + `"]}}`, "any"},
+		{"name of a field", `{"` + long + `":1}`, ""},
+		{"value of the whole body", `"` + long + `"`, ""},
+		{"a text where a list belongs", `{"items":"` + long + `"}`, "items"},
+		{"a name nobody should print", `{"a<b":"` + long + `"}`, ""},
+		{"escapes count as sent", `{"items":[{"name":"\u0041\u0041"}]}`, "items.name"},
+		{"what is not decoded", `{"later":{"a":"` + long + `","b":["` + long + `"]}}`, "-"},
+	} {
+		_, err := shape.Count([]byte(tc.body))
+		var text *TextError
+		switch {
+		case tc.text == "-" && err != nil:
+			t.Errorf("%s: refused: %v", tc.name, err)
+		case tc.text != "-" && (!errors.As(err, &text) || text.Text != tc.text || text.Max != 10):
+			t.Errorf("%s: err = %v, want a text in %q", tc.name, err, tc.text)
+		}
+	}
+	if _, err := For[body](limits).Count([]byte(`{"items":[{"name":"` + strings.Repeat("x", MaxText+1) + `"}]}`)); err == nil {
+		t.Error("the default limit does not apply")
+	}
+	if _, err := For[body](limits).Count([]byte(`{"items":[{"name":"` + strings.Repeat("x", MaxText) + `"}]}`)); err != nil {
+		t.Errorf("a text at the default limit: %v", err)
+	}
+}
+
+func TestGrowthIsWhatDecodingAndWritingAdds(t *testing.T) {
+	shape := unlimited()
+	for _, text := range []string{"", "plain", "é日本🙂", "\xff", "\xe2\x80", "\u2028\u2029", "\xf0\x9f\x98a\xff\u2028", "\x80\x80\x80\x80\x80", "\ufffd"} {
+		raw := []byte(`{"items":[{"name":"` + text + `"}],"plain":{"name":""}}`)
+		counts, err := shape.Count(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var v body
+		if err := json.Unmarshal(raw, &v); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		enc := json.NewEncoder(&out)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v.Items[0].Name); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := counts.Growth, int64(out.Len()-len(text)-3); got != want {
+			t.Errorf("%q: growth %d, want %d", text, got, want)
 		}
 	}
 }
@@ -313,8 +373,8 @@ func FuzzCount(f *testing.F) {
 		var v body
 		_ = json.Unmarshal(raw, &v)
 		for path, decoded := range decodedCounts(&v) {
-			if counts[path] < decoded {
-				t.Fatalf("%q: %s counted %d, decoded %d", raw, path, counts[path], decoded)
+			if counts.Lists[path] < decoded {
+				t.Fatalf("%q: %s counted %d, decoded %d", raw, path, counts.Lists[path], decoded)
 			}
 		}
 	})

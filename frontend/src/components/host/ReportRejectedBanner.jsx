@@ -7,6 +7,7 @@ const ReportRejectedBanner = ({ host }) => {
 	const limitIsFixed = [
 		"report_too_many_packages",
 		"report_too_many_entries",
+		"report_text_too_long",
 	].includes(host.report_rejected_reason);
 	const lastInventory = host.last_full_report_at
 		? formatRelativeTime(host.last_full_report_at)

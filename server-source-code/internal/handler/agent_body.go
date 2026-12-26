@@ -46,7 +46,8 @@ var (
 	integrationStatusShape = jsonlimit.For[integrationStatusReq](map[string]int{
 		"components": 5000, "scanner_info": 20000, "install_events": 20000,
 	})
-	patchOutputShape = jsonlimit.For[patchOutputReq](map[string]int{"items": maxAgentItemEntries})
+	// The final result of a patch run carries its whole output as one text.
+	patchOutputShape = jsonlimit.For[patchOutputReq](map[string]int{"items": maxAgentItemEntries}).Text(8 << 20)
 	patchItemsShape  = jsonlimit.For[patchItemsReq](map[string]int{"items": maxAgentItemEntries})
 )
 
@@ -77,6 +78,17 @@ var (
 	agentBodySlow = 5 * time.Second
 )
 
+type countedBody struct {
+	io.ReadCloser
+	n int64
+}
+
+func (b *countedBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	b.n += int64(n)
+	return n, err
+}
+
 func waitForMemory(r *http.Request, b *bodyBudget, size int64) (release func(), err error) {
 	ctx, cancel := context.WithTimeout(r.Context(), agentBodyWait)
 	defer cancel()
@@ -103,7 +115,7 @@ func decodeInLane[T any](r *http.Request, lane agentLane, shape *jsonlimit.Shape
 		return func() {}, err
 	}
 	done = func() {}
-	if size := textCopies*int64(len(raw)) + listCopies*shape.Size(counts); size > freeDecoded {
+	if size := textCopies*(int64(len(raw))+counts.Growth) + listCopies*shape.Size(counts); size > freeDecoded {
 		if done, err = waitForMemory(r, lane.decoded, size); err != nil {
 			return func() {}, err
 		}
@@ -151,6 +163,7 @@ const agentBusyRetryAfter = 30
 func agentBodyRefusal(w http.ResponseWriter, err error) (status int, message string) {
 	var size *http.MaxBytesError
 	var list *jsonlimit.LimitError
+	var text *jsonlimit.TextError
 	switch {
 	case errors.Is(err, errServerBusy):
 		w.Header().Set("Retry-After", strconv.Itoa(agentBusyRetryAfter))
@@ -159,6 +172,12 @@ func agentBodyRefusal(w http.ResponseWriter, err error) (status int, message str
 		return http.StatusRequestEntityTooLarge, fmt.Sprintf("The request is larger than %s, the most the server accepts here.", formatBytesEnv(size.Limit))
 	case errors.As(err, &list):
 		return http.StatusRequestEntityTooLarge, fmt.Sprintf("The request holds more than %d entries in %s, the most the server accepts.", list.Max, list.List)
+	case errors.As(err, &text):
+		where := ""
+		if text.Text != "" {
+			where = " in " + text.Text
+		}
+		return http.StatusRequestEntityTooLarge, fmt.Sprintf("The request holds a text%s that is longer than %s, the most the server accepts.", where, formatBytesEnv(int64(text.Max)))
 	default:
 		return http.StatusBadRequest, "Invalid JSON body"
 	}

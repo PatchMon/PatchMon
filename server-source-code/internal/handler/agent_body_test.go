@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -305,6 +306,113 @@ func TestRefusedListsShowOnTheHost(t *testing.T) {
 	}
 }
 
+func TestLongTextsAreRefused(t *testing.T) {
+	d, hosts := identityDB(t)
+	reports := store.NewReportStore(d)
+	install := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, reports, nil)
+	docker := NewIntegrationsHandler(hosts, store.NewDockerStore(d), nil, d, nil, reports, nil)
+	compliance := NewComplianceHandler(store.NewComplianceStore(d), hosts, nil, nil, nil, nil, "", nil, reports)
+	longest, longer := strings.Repeat("<", jsonlimit.MaxText), strings.Repeat("<", jsonlimit.MaxText+1)
+	for _, tc := range []struct {
+		name, open, end, kind, text string
+		serve                       http.HandlerFunc
+	}{
+		{"report", `{"osType":"debian","packages":[{"name":"a","description":"`, `"}]}`, "full", "packages.description", install.ServeUpdate},
+		{"docker", `{"containers":[{"container_id":"a","labels":{"b":"`, `"}}]}`, "docker", "containers.labels.b", docker.ReceiveDockerData},
+		{"compliance", `{"scans":[{"profile_name":"cis","profile_type":"openscap","results":[{"rule_ref":"r","status":"fail","remediation":"`, `"}]}]}`, "compliance", "scans.results.remediation", compliance.ReceiveScans},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.serve)
+			defer srv.Close()
+			host := newTestHost(t, hosts, "active")
+			if status, out := postReport(t, srv.URL, host, tc.open+longest+tc.end); status != http.StatusOK {
+				t.Fatalf("a text at the limit: %d %v", status, out)
+			}
+			status, out := postReport(t, srv.URL, host, tc.open+longer+tc.end)
+			want := "a text in " + tc.text + " that is longer than 1mb"
+			if text, _ := out["error"].(string); status != http.StatusRequestEntityTooLarge || !strings.Contains(text, want) {
+				t.Fatalf("got %d %v", status, out)
+			}
+			if state, kind, message := lastActivity(t, d, host.ID); state != "error" || kind != tc.kind || !strings.Contains(message, want) {
+				t.Errorf("activity row = (%s, %s, %q)", state, kind, message)
+			}
+			got := reportRejection(t, d, host.ID)
+			if flagged := got.at != nil; flagged != (tc.kind == "full") || flagged && (*got.reason != store.ReportRejectedTextTooLong || out["code"] != *got.reason) {
+				t.Errorf("host flag %+v, code %v", got, out["code"])
+			}
+		})
+	}
+	patch := func(n int) error {
+		return decodeText(patchOutputShape, `{"stage":"completed","output":"`+strings.Repeat("x", n)+`"}`)
+	}
+	if err := patch(8 * mib); err != nil {
+		t.Errorf("a patch result of 8 MiB: %v", err)
+	}
+	var text *jsonlimit.TextError
+	if err := patch(8*mib + 1); !errors.As(err, &text) || text.Text != "output" {
+		t.Errorf("a longer patch result: %v", err)
+	}
+}
+
+func TestReportSizeIsTheSizeOfTheRequest(t *testing.T) {
+	d, hosts := identityDB(t)
+	srv := httptest.NewServer(http.HandlerFunc(NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil).ServeUpdate))
+	defer srv.Close()
+	host := newTestHost(t, hosts, "active")
+	body := `{"osType":"debian","packages":[{"name":"a","currentVersion":"1","description":"` + strings.Repeat("<", 200<<10) + `"}]}`
+	if status, out := postReport(t, srv.URL, host, body); status != http.StatusOK {
+		t.Fatalf("%d %v", status, out)
+	}
+	var kb float64
+	if err := d.RawQueryRow(context.Background(), `SELECT payload_size_kb FROM update_history WHERE host_id = $1`, host.ID).Scan(&kb); err != nil || kb != float64(len(body))/1024 {
+		t.Errorf("recorded %v KB, want %v, err %v", kb, float64(len(body))/1024, err)
+	}
+	var description string
+	if err := d.RawQueryRow(context.Background(), `SELECT description FROM packages WHERE name = 'a'`).Scan(&description); err != nil || description != strings.Repeat("<", 200<<10) {
+		t.Errorf("stored a description of %d bytes, err %v", len(description), err)
+	}
+}
+
+// Text that grows when it is decoded, normalised or written again must not take more than its budget counts.
+func TestAwkwardTextStaysNearItsBudget(t *testing.T) {
+	d, hosts := identityDB(t)
+	reports := store.NewReportStore(d)
+	install := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, reports, nil)
+	compliance := NewComplianceHandler(store.NewComplianceStore(d), hosts, nil, nil, nil, nil, "", nil, reports)
+	docker := NewIntegrationsHandler(hosts, store.NewDockerStore(d), nil, d, nil, reports, nil)
+	row := func(format string, n int) string {
+		rows := make([]string, n)
+		for i := range rows {
+			rows[i] = fmt.Sprintf(format, i)
+		}
+		return strings.Join(rows, ",")
+	}
+	const text = 1000 << 10
+	for _, el := range []string{"a", "<", "\xff", "\u2028"} {
+		fill := strings.Repeat(el, text/len(el))
+		for _, tc := range []struct {
+			name, body string
+			most       uint64
+			serve      http.HandlerFunc
+		}{
+			{"report", `{"osType":"debian","packages":[` + strings.ReplaceAll(row(`{"name":"awkward%d","currentVersion":"1","description":"#"}`, 5), "#", fill) + `]}`, 90 * mib, install.ServeUpdate},
+			{"scan", `{"scans":[{"profile_name":"x","profile_type":"openscap","results":[` + strings.ReplaceAll(row(`{"rule_ref":"r%d","status":"fail","finding":"#"}`, 10), "#", fill) + `]}]}`, 90 * mib, compliance.ReceiveScans},
+			{"status", `{"integration":"compliance","status":"installing","install_events":[` + strings.ReplaceAll(row(`{"step":"s%d","message":"#"}`, 5), "#", fill) + `]}`, 110 * mib, docker.ReceiveIntegrationStatus},
+		} {
+			srv := httptest.NewServer(tc.serve)
+			host := newTestHost(t, hosts, "active")
+			var status int
+			var out map[string]any
+			live := peakHeap(func() { status, out = postReport(t, srv.URL, host, tc.body) })
+			srv.Close()
+			t.Logf("%s of %q: %d MiB sent, %d MiB more heap at most", tc.name, el, len(tc.body)/mib, live/mib)
+			if status != http.StatusOK || live > tc.most {
+				t.Errorf("%s of %q: %d %v, %d MiB more heap, want at most %d", tc.name, el, status, out, live/mib, tc.most/mib)
+			}
+		}
+	}
+}
+
 func TestPatchResultWithManyItemsStillCounts(t *testing.T) {
 	var body patchOutputReq
 	raw := []byte(listBody(`{"stage":"completed","output":"done","items":[`, `{"kind":"wua","id":"x","status":"installed"}`, `]}`, 10*store.MaxItemsPerReport))
@@ -485,8 +593,8 @@ func TestScansDoNotHoldUpHostReports(t *testing.T) {
 	report, scan := string(hostReportOf(t, 1000)), string(scanUploadOf(t, 1))
 	containers := listBody(`{"containers":[`, `{"container_id":"0123456789abcdef","name":"web"}`, `]}`, 2000)
 
-	mustAcquire(t, scanLane.bodies, "x.example.test", 32*mib)
-	mustAcquire(t, scanLane.bodies, "y.example.test", 32*mib)
+	mustAcquire(t, scanLane.bodies, "x.example.test", 16*mib)
+	mustAcquire(t, scanLane.bodies, "y.example.test", 16*mib)
 	if status, _ := postReport(t, inContext(t, "a", compliance.ReceiveScans).URL, host, scan[:4*mib]); status != http.StatusServiceUnavailable {
 		t.Errorf("a scan upload with the scan memory full: %d", status)
 	}
@@ -563,4 +671,31 @@ func TestALargeBodyReservesNoMoreThanItsRouteAllows(t *testing.T) {
 			t.Errorf("%s: %d bytes reserved, want %d; err = %v; %d left over", tc.name, body.most, tc.want, err, reportLane.bodies.used)
 		}
 	}
+}
+
+// peakHeap is how much more heap fn holds at its highest, with garbage collected often.
+func peakHeap(fn func()) uint64 {
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	base, peak := m.HeapAlloc, m.HeapAlloc
+	stop, done := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(time.Millisecond):
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				peak = max(peak, m.HeapAlloc)
+			}
+		}
+	}()
+	fn()
+	close(stop)
+	<-done
+	return peak - base
 }
