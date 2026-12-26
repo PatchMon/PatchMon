@@ -224,3 +224,84 @@ func TestNewBackupCodesAreForTheAccountAsItWasChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAdministratorSetsAFirstPasswordAfterAFreshSignIn(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	for name, contexts := range map[string]bool{"contexts": true, "self-hosted": false} {
+		t.Run(name, func(t *testing.T) {
+			r := newSignInRig(t, signInRigOptions{contexts: contexts, link: "off"})
+			for i, c := range []struct {
+				account
+				allowed bool
+			}{
+				{account{role: "superadmin", sso: "sub"}, true},
+				{account{role: "admin", sso: "sub"}, true},
+				{account{role: "superadmin", discord: "7"}, true},
+				{account{role: "superadmin", sso: "sub", twoFactor: true}, true},
+				{account{role: "user", sso: "sub"}, false},
+				{account{role: "host_manager", discord: "7"}, false},
+			} {
+				a, n := c.account, string(rune('a'+i))
+				a.name, a.noPassword = "first"+n, true
+				b := r.browser("d1")
+				signIn := func() {
+					t.Helper()
+					rec := b.discord(a.discord, a.mail())
+					if a.sso != "" {
+						rec = b.sso(a.sso, a.mail())
+					}
+					if !isSignedIn(rec) {
+						t.Fatalf("%s sign-in: %d %s", a.name, rec.Code, rec.Header().Get("Location"))
+					}
+				}
+				if a.sso != "" {
+					a.sso += n
+				} else {
+					a.discord += string(rune('0' + i))
+				}
+				id := r.account(a)
+				signIn()
+				set := func(token string) *httptest.ResponseRecorder {
+					return b.do(http.MethodPut, "/api/v1/auth/change-password", map[string]any{"newPassword": pathsNew, "token": token})
+				}
+				has := func() bool { return r.value(`SELECT password_hash FROM users WHERE id = $1`, id) != "" }
+				if shown := strings.Contains(b.do(http.MethodGet, "/api/v1/auth/profile", nil).Body.String(), `"can_set_first_password":true`); shown != c.allowed {
+					t.Errorf("%s, %s: offered %v", a.name, a.role, shown)
+				}
+				if !c.allowed {
+					if rec := set(""); rec.Code != http.StatusBadRequest || has() {
+						t.Errorf("%s, %s: %d %s", a.name, a.role, rec.Code, rec.Body)
+					}
+					continue
+				}
+				r.exec(`UPDATE user_sessions SET authenticated_at = NOW() - interval '16 minutes' WHERE user_id = $1`, id)
+				if rec := set(""); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "reauth_required") || has() {
+					t.Errorf("%s, sign-in 16 minutes old: %d %s", a.name, rec.Code, rec.Body)
+				}
+				signIn()
+				code := ""
+				if a.twoFactor {
+					if rec := set(""); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "tfa_required") || has() {
+						t.Errorf("%s, without the code: %d %s", a.name, rec.Code, rec.Body)
+					}
+					code = pathsBackup
+				}
+				if rec := set(code); rec.Code != http.StatusOK || !has() {
+					t.Errorf("%s: %d %s", a.name, rec.Code, rec.Body)
+				}
+				if rec := set(code); rec.Code != http.StatusBadRequest {
+					t.Errorf("%s, a second time without the current one: %d %s", a.name, rec.Code, rec.Body)
+				}
+				other := r.browser("d2")
+				rec := other.login(a.name, pathsNew)
+				if a.twoFactor {
+					rec = other.verify(rec, r.code(), false)
+				}
+				if !isSignedIn(rec) {
+					t.Errorf("%s, sign-in with it: %d %s", a.name, rec.Code, rec.Body)
+				}
+				signIn()
+			}
+		})
+	}
+}

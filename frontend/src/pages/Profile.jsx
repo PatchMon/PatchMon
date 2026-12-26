@@ -146,7 +146,8 @@ const Profile = () => {
 	const currentPasswordId = useId();
 	const newPasswordId = useId();
 	const confirmPasswordId = useId();
-	const { user, updateProfile, changePassword, refetchUser } = useAuth();
+	const { user, updateProfile, changePassword, refetchUser, logout } =
+		useAuth();
 	const {
 		toggleTheme,
 		isDark,
@@ -1131,21 +1132,34 @@ const Profile = () => {
 										For your security, sign in again before you set a password.
 										You come back to this page afterwards.
 									</p>
-									<button
-										type="button"
-										onClick={() => {
-											markPortalReauth();
-											window.location.href = PORTAL_LOGIN_URL;
-										}}
-										className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"
-									>
-										<img
-											src="/assets/logo_square_default.svg"
-											alt=""
-											className="h-5 w-5"
-										/>
-										{PORTAL_BUTTON_TEXT}
-									</button>
+									{isOIDCUser || user?.discord_id ? (
+										<button
+											type="button"
+											onClick={async () => {
+												await logout();
+												markPortalReauth();
+											}}
+											className="btn-outline mt-3 min-h-[44px] md:min-h-0"
+										>
+											Sign in again
+										</button>
+									) : (
+										<button
+											type="button"
+											onClick={() => {
+												markPortalReauth();
+												window.location.href = PORTAL_LOGIN_URL;
+											}}
+											className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"
+										>
+											<img
+												src="/assets/logo_square_default.svg"
+												alt=""
+												className="h-5 w-5"
+											/>
+											{PORTAL_BUTTON_TEXT}
+										</button>
+									)}
 								</div>
 							)}
 

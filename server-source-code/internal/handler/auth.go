@@ -1649,7 +1649,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.PasswordHash == nil {
-		if hasOtherSignIn(user) {
+		if !canSetFirstPassword(user) {
 			Error(w, http.StatusBadRequest, "Cannot change password for accounts that sign in with SSO or Discord")
 			return
 		}

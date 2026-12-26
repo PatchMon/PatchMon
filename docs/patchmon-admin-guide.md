@@ -6044,7 +6044,7 @@ Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
-> Your own row has no **Reset password**. Set or change your own password in **My Profile**, which asks who you are. If you sign in only with SSO, another administrator can set a password for you.
+> Your own row has no **Reset password**. Set or change your own password in **My Profile**, which asks who you are. An `admin` or `superadmin` who signs in only with SSO or Discord can set a first password there within 15 minutes of signing in. Anybody else who has no password and uses SSO or Discord needs an administrator to set one.
 
 **Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**, which needs `can_manage_superusers`), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
@@ -6677,7 +6677,7 @@ PatchMon revokes all of a user's AI assistant connections when:
 | Two-factor authentication is turned on or off, or backup codes are regenerated | **My Profile → Multi-Factor Authentication** |
 | An administrator resets the user's two-factor authentication | **Settings → Users**, **Reset 2FA** |
 | The user signs out of all other sessions | **My Profile**, **Revoke All Other Sessions** |
-| The user sets a first password (PatchMon Cloud, accounts that sign in only through the client portal) | **My Profile**, **Set a Password** |
+| The user sets a first password (accounts that sign in only through the client portal, and administrators who use SSO or Discord) | **My Profile**, **Set a Password** |
 | A superadmin unlinks the user's client portal sign-in | **Settings → Users**, edit the user, **Unlink client portal sign-in** |
 
 The change and the revocation are saved together: if the connections cannot be revoked, the change itself (for example the new password, or the two-factor setting) is not saved either, and the user sees an error. Deactivation and a role change made in **Settings → Users** also sign the user out of every session in the same step. A role change from SSO role sync signs the user out of their other sessions; the sign-in that changed the role stays signed in.
