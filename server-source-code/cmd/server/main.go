@@ -203,6 +203,7 @@ func main() {
 	queueOpts := queue.RedisOpts()
 	queueClient := queue.NewClient(queueOpts)
 	defer func() { _ = queueClient.Close() }()
+	licSvc.SetHostsRemovedHook(queue.NewHypervisorMatchRequest(rdb, redisCache, queueClient, slog))
 
 	queueInspector := asynq.NewInspector(queueOpts)
 	defer func() { _ = queueInspector.Close() }()

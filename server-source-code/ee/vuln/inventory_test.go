@@ -64,7 +64,19 @@ func TestDecodeInventoryTrimsAndReencodes(t *testing.T) {
 	}
 }
 
-func TestCheckShape(t *testing.T) {
+func TestTrimmedInventoryStoresAbsentListsAsEmpty(t *testing.T) {
+	_, stored, err := decodeInventory([]byte(`{"schema":1,"pending_fix_cves":[{"package":"openssl","cves":["not-a-cve"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range []string{`"packages":[]`, `"unmanaged":[]`, `"listening":[]`, `"rules":[]`, `"users":[]`, `"websites":[]`} {
+		if !bytes.Contains(stored, []byte(list)) {
+			t.Errorf("stored inventory has no %s: %s", list, stored)
+		}
+	}
+}
+
+func TestInventoryShape(t *testing.T) {
 	elems := func(n int, v string) string { return strings.TrimSuffix(strings.Repeat(v+",", n), ",") }
 	cases := []struct {
 		name string
@@ -81,7 +93,7 @@ func TestCheckShape(t *testing.T) {
 		{"too deep", `{"schema":1,"x":` + strings.Repeat("[", 40) + strings.Repeat("]", 40) + `}`, false},
 	}
 	for _, c := range cases {
-		if _, err := checkShape([]byte(c.body)); (err == nil) != c.ok {
+		if _, err := inventoryShape.Count([]byte(c.body)); (err == nil) != c.ok {
 			t.Errorf("%s: err = %v", c.name, err)
 		}
 	}

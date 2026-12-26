@@ -469,6 +469,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 		effectiveStopCh = make(chan struct{}) // never closed
 	}
 	vulnScanner().Start(effectiveStopCh, apiID)
+	startGuestInventory(effectiveStopCh)
 
 	for {
 		select {
@@ -1889,6 +1890,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	if vulnAnnounced {
 		caps = append(caps, "vuln-inventory")
 	}
+	if isHypervisorNode() {
+		caps = append(caps, capabilityGuestInventory)
+	}
 	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
@@ -1931,6 +1935,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	conn.SetReadLimit(64 * 1024)
 
 	logger.WithField("url", logutil.Sanitize(wsURL)).Info("WebSocket connected")
+	requestGuestInventory()
 
 	// Store connection globally for SSH proxy handlers
 	globalWsConnMu.Lock()

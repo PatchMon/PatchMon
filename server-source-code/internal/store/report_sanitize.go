@@ -3,6 +3,7 @@ package store
 import (
 	"bytes"
 	"encoding/json"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"strings"
 	"unicode/utf8"
 )
@@ -84,7 +85,7 @@ func sanitizeRawJSON(raw json.RawMessage) json.RawMessage {
 	if err := dec.Decode(&v); err != nil {
 		return raw
 	}
-	cleaned, err := json.Marshal(scrubJSONValue(v))
+	cleaned, err := util.MarshalPlain(scrubJSONValue(v))
 	if err != nil {
 		return raw
 	}

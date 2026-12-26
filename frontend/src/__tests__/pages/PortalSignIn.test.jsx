@@ -3,6 +3,11 @@ import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PortalSignIn from "../../pages/PortalSignIn";
+import {
+	markPortalReauth,
+	takePortalReauth,
+} from "../../utils/portalAssertion";
+import { memoryStorage } from "../memoryStorage";
 
 const mocks = vi.hoisted(() => ({
 	callback: vi.fn(),
@@ -89,33 +94,29 @@ describe("PortalSignIn", () => {
 		expect(sessionStorage.getItem("explicit_logout")).toBeNull();
 	});
 
-	it("goes back to My Profile when the sign-in was asked for by Set a Password", async () => {
-		sessionStorage.setItem("portal_reauth_at", String(Date.now()));
-		mocks.callback.mockResolvedValue({
-			data: { redirect: "/?portal=success" },
-		});
-		renderPage();
-		await waitFor(() =>
-			expect(mocks.replace).toHaveBeenCalledWith(
-				"/settings/profile?tab=password",
-			),
-		);
-		expect(sessionStorage.getItem("portal_reauth_at")).toBeNull();
-	});
-
-	it("ignores a stale request to go back to My Profile", async () => {
-		sessionStorage.setItem(
-			"portal_reauth_at",
-			String(Date.now() - 11 * 60 * 1000),
-		);
-		mocks.callback.mockResolvedValue({
-			data: { redirect: "/?portal=success" },
-		});
-		renderPage();
-		await waitFor(() =>
-			expect(mocks.replace).toHaveBeenCalledWith("/?portal=success"),
-		);
-	});
+	it.each([
+		["the session starts", { redirect: "/?portal=success" }],
+		[
+			"the authenticator code is asked for",
+			{ requiresTfa: true, username: "owner", tfaTicket: "ticket-1" },
+		],
+	])(
+		"keeps the way back to Set a Password in a new tab when %s",
+		async (_name, data) => {
+			vi.stubGlobal("localStorage", memoryStorage());
+			markPortalReauth("u1");
+			sessionStorage.clear();
+			mocks.callback.mockResolvedValue({ data });
+			renderPage();
+			await waitFor(() =>
+				data.requiresTfa
+					? expect(screen.getByTestId("login")).toBeInTheDocument()
+					: expect(mocks.replace).toHaveBeenCalledWith("/?portal=success"),
+			);
+			expect(takePortalReauth("u1")).toBe(true);
+			vi.unstubAllGlobals();
+		},
+	);
 
 	it.each(["//evil.example/", "/\t/evil.example/", "https://evil.example/"])(
 		"never follows the redirect %j off the site",
