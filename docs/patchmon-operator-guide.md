@@ -2787,27 +2787,46 @@ To replace the licence, replace the file; the server picks it up within 15 minut
 
 #### Joining your IT provider's fleet {#fleet-join-code}
 
-If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server. You do not need a licence to join.
+If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join.
 
-**Whoever controls `.env` agrees to the join.** The server does not ask again. When it joins, it gives the provider its install ID. After that it regularly sends its address, PatchMon version, licence state, host counts, and how many hosts and packages have updates waiting. It does not send host names, users or package names. To see the fleet or leave it, go to **Settings → Licence**.
+**Whoever controls `.env` agrees to the join.** The server does not ask again. It gives the provider its install ID when it joins, and from then on regularly sends its address, PatchMon version, licence state, host counts, and how many hosts and packages have updates waiting. It does not send host names, users or package names. To see the fleet or leave it, go to **Settings → Licence**.
 
 **One server**
 
 - **New server:** the setup script asks for the code and saves it in `.env`. If you set up by hand, add `PATCHMON_FLEET_JOIN=pmjoin1_...` to `.env` before the first start.
 - **Running server:** go to **Settings → Licence** and click **Join a fleet**. Or add the line to `.env` and run `docker compose up -d`; `docker compose restart` does not read `.env` again.
 
-A used code can stay in `.env`. It does nothing.
+A used code can stay in `.env`. It does nothing. Remove a code that was never used: if the server leaves its fleet, it tries that code.
 
 **Many servers, with Ansible or a similar tool**
 
-Ask your provider for one code per server. Before you install, write `/opt/patchmon/.env` on each server, owned by root with mode `600`:
+Ask your provider for one code per server. Before you install, create the folder `/opt/patchmon` on each server and write `/opt/patchmon/.env`, owned by root with mode `600`:
 
 ```env
 CORS_ORIGIN=https://patchmon.client.example
 PATCHMON_FLEET_JOIN=pmjoin1_...
 ```
 
-Then run `setup-docker.sh` as root. It keeps these lines, adds the other settings and generates the secrets. Write the file with your tool's copy or template module. Do not put the code in a command or in Ansible's `environment:`, because other users on the server can see it there in the process list.
+Write it only if it does not exist yet: the setup script adds the secrets to this file, and a second run of your tool must not remove them. Then run `setup-docker.sh` as root and without a terminal, or it waits for answers. Ansible opens a terminal unless pipelining is on, so switch it on for that task:
+
+```yaml
+- name: Write .env once
+  ansible.builtin.template:
+    src: patchmon.env.j2
+    dest: /opt/patchmon/.env
+    owner: root
+    mode: "600"
+    force: false
+
+- name: Install PatchMon
+  ansible.builtin.command:
+    cmd: bash /root/setup-docker.sh
+    creates: /opt/patchmon/docker-compose.yml
+  vars:
+    ansible_pipelining: true
+```
+
+The script keeps the two lines, adds the other settings and generates the secrets. Do not put the code in a command or in Ansible's `environment:`, because other users on the server can see it there in the process list.
 
 **Compose files from before 2.2.0**
 
@@ -2818,7 +2837,7 @@ An older `docker-compose.yml` also passes the code to the database and Redis con
       PATCHMON_FLEET_JOIN: ""
 ```
 
-> **Moving the server to a new machine:** stop the old server first (`docker compose stop server`), then copy the database, and do not start the old one again. If two servers report as one, or the new one starts from a backup older than the last report, the provider's server pauses it until the provider resumes it.
+> **Moving the server to a new machine:** stop the old server first (`docker compose stop server`), then copy the database and `.env`, and do not start the old one again. The server cannot read its fleet membership without the keys in `.env`. If two servers report as one, or the new one starts from a backup older than the last report, the provider's server pauses it until the provider resumes it.
 
 #### CVE scanning
 

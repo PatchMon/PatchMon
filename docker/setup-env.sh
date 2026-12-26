@@ -82,16 +82,27 @@ append_missing_keys() {
   done < env.example
 }
 
-take_join_code() {
-  local LC_ALL=C
-  [[ "$1" =~ ^[[:space:]]*(pmjoin1_[A-Za-z0-9_-]{50,})[[:space:]]*$ ]] || return 1
-  [ "${#BASH_REMATCH[1]}" -le 512 ] || return 1
-  FLEET_JOIN="${BASH_REMATCH[1]}"
+join_code_bytes() {
+  local text pad=""
+  text="$(printf '%s' "${1#pmjoin1_}" | tr '_-' '/+')"
+  while [ $(((${#text} + ${#pad}) % 4)) -ne 0 ]; do pad="$pad="; done
+  printf '%s' "$text$pad" | openssl base64 -d -A 2>/dev/null
 }
 
-save_join_code() {
-  env_set PATCHMON_FLEET_JOIN "$FLEET_JOIN"
-  echo "The fleet join code is saved in .env. PatchMon joins the fleet after it starts."
+# A join code ends in 4 bytes: the start of the SHA-256 of "pmjoin1_" and all bytes before them.
+join_code_whole() {
+  local size=$(((${#1} - 8) * 3 / 4)) want got
+  want="$(join_code_bytes "$1" | tail -c 4 | od -An -tx1)"
+  got="$({ printf 'pmjoin1_'; join_code_bytes "$1" | head -c $((size - 4)); } | openssl dgst -sha256 -binary | head -c 4 | od -An -tx1)"
+  [ -n "$want" ] && [ "$want" = "$got" ]
+}
+
+take_join_code() {
+  local LC_ALL=C code
+  [[ "$1" =~ ^[[:space:]]*(pmjoin1_[A-Za-z0-9_-]{50,})[[:space:]]*$ ]] || return 1
+  code="${BASH_REMATCH[1]}"
+  [ "${#code}" -le 512 ] && join_code_whole "$code" || return 1
+  FLEET_JOIN="$code"
 }
 
 join_later() {
@@ -99,24 +110,43 @@ join_later() {
 }
 
 ask_join_code() {
-  local answer more
+  local answer more refused=""
   for _ in 1 2 3; do
     ask "Fleet join code (only if your IT provider gave you one, otherwise press Enter): " answer
     # The rest of a paste with several lines must not reach the next prompt or the shell.
-    more=""
-    while read -r -t 1 -n 1000 -u "$PROMPT_FD" more; do
-      answer="$answer$more"
+    for _ in {1..20}; do
       more=""
+      if ! read -r -t 1 -n 1000 -u "$PROMPT_FD" more; then
+        answer="$answer$more"
+        break
+      fi
+      answer="$answer$more"
     done
-    answer="$answer$more"
-    [ -n "${answer//[[:space:]]/}" ] || return 0
-    if take_join_code "$answer"; then
-      save_join_code
+    if [ -z "${answer//[[:space:]]/}" ]; then
+      [ -z "$refused" ] || join_later
       return 0
     fi
-    echo "That is not a fleet join code. It starts with pmjoin1_. Copy the whole code."
+    if take_join_code "$answer"; then
+      return 0
+    fi
+    refused=1
+    echo "That is not a complete fleet join code. It starts with pmjoin1_. Copy the whole code, once."
   done
   join_later
+}
+
+get_join_code() {
+  if [ -n "${PATCHMON_FLEET_JOIN:-}" ]; then
+    if take_join_code "$PATCHMON_FLEET_JOIN"; then
+      return 0
+    fi
+    echo "PATCHMON_FLEET_JOIN does not hold a complete fleet join code."
+  fi
+  if [ -n "$PROMPT_FD" ]; then
+    ask_join_code
+  elif [ -n "${PATCHMON_FLEET_JOIN:-}" ]; then
+    join_later
+  fi
 }
 
 if [ ! -f "./docker-compose.yml" ]; then
@@ -137,16 +167,23 @@ if [ ! -f "./env.example" ]; then
   echo "env.example downloaded."
 fi
 
-FLEET_JOIN=""
-NEW_ENV=true
 if [ -f .env ]; then
-  NEW_ENV=false
   echo "Updating existing .env, secrets preserved"
   append_missing_keys
+  if [ -n "${PATCHMON_FLEET_JOIN:-}" ] && [ "$PATCHMON_FLEET_JOIN" != "$(env_get PATCHMON_FLEET_JOIN)" ]; then
+    echo "PATCHMON_FLEET_JOIN was not added, because .env already exists. You can enter the code in PatchMon: Settings, Licence, Join a fleet."
+  fi
 else
+  # Asked before .env exists, so a run stopped at the question asks again.
+  FLEET_JOIN=""
+  get_join_code
   echo "Creating .env from env.example"
   cp env.example .env
   chmod 600 .env
+  if [ -n "$FLEET_JOIN" ]; then
+    env_set PATCHMON_FLEET_JOIN "$FLEET_JOIN"
+    echo "The fleet join code is saved in .env. After it starts, PatchMon tries to join: see Settings, Licence."
+  fi
 fi
 
 ensure_secret POSTGRES_PASSWORD 32
@@ -154,17 +191,6 @@ ensure_secret REDIS_PASSWORD 32
 ensure_secret JWT_SECRET 64
 ensure_secret SESSION_SECRET 64
 ensure_secret AI_ENCRYPTION_KEY 64
-
-if [ -n "${PATCHMON_FLEET_JOIN:-}" ]; then
-  if [ "$NEW_ENV" = false ]; then
-    echo "PATCHMON_FLEET_JOIN was not added, because .env already exists. You can enter the code in PatchMon: Settings, Licence, Join a fleet."
-  elif take_join_code "$PATCHMON_FLEET_JOIN"; then
-    save_join_code
-  else
-    echo "PATCHMON_FLEET_JOIN does not hold a fleet join code."
-    [ -n "$PROMPT_FD" ] || join_later
-  fi
-fi
 
 echo "Done. .env is ready."
 echo ""
@@ -287,11 +313,6 @@ if [ ${#cors_origins[@]} -gt 0 ]; then
   echo ""
   echo "CORS_ORIGIN will be set to: $CORS_VALUE"
   env_set CORS_ORIGIN "$CORS_VALUE"
-fi
-
-if [ "$NEW_ENV" = true ] && [ -z "$FLEET_JOIN" ]; then
-  echo ""
-  ask_join_code
 fi
 
 echo ""
