@@ -453,6 +453,11 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
+	cutOff := body.Stage == store.StageInterrupted
+	if cutOff {
+		body.Stage = "failed"
+	}
+
 	// Fan-out to any live subscribers on the in-process hub. Agent-facing
 	// stages translate into three kinds of events for the browser:
 	//   started /     -> started   (run has begun on the agent)
@@ -466,7 +471,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	//
 	// Everything else (e.g. scheduled / queued / pending_validation) is
 	// written by the server itself, not by the agent, so we don't emit here.
-	if h.hub != nil {
+	if h.hub != nil && (ended || !cutOff) {
 		switch body.Stage {
 		case "started", "running":
 			if startApplied {
@@ -496,7 +501,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 	rebootRequired := run.RebootRequired != nil && *run.RebootRequired
 	verdictPending := false
-	if ended && !run.DryRun && run.RebootRequired == nil {
+	if ended && !cutOff && !run.DryRun && run.RebootRequired == nil {
 		required := body.RebootRequired
 		if store.IsWindowsOSType(host.OSType) && (required == nil || !*required) {
 			need, err := h.patchRuns.ItemsNeedReboot(r.Context(), run.ID)
@@ -657,7 +662,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 
 func isAgentFinalStage(stage string) bool {
 	switch stage {
-	case "completed", "failed", "cancelled", "dry_run_completed":
+	case "completed", "failed", "cancelled", "dry_run_completed", store.StageInterrupted:
 		return true
 	}
 	return false

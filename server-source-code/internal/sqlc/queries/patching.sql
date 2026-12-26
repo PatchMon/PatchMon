@@ -122,6 +122,14 @@ UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, 
 WHERE id = $1
   AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
 
+-- name: UpdatePatchRunCutOff :execrows
+-- The agent found after a start that the run had been cut off, and never got its result. The output streamed so far
+-- stays. A queued run is not cut off: it will be sent again.
+UPDATE patch_runs SET status = 'failed', error_message = $2, failure_cause = $3, failure_evidence = $4,
+    completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
+WHERE id = $1
+  AND status IN ('running','agent_disconnected','timed_out');
+
 -- name: UpdatePatchRunCancelled :execrows
 -- Terminal cancelled state set by the agent's late "cancelled" stage report.
 -- Replaces shell_output with the full captured output so rollback/cleanup text is preserved.
@@ -333,10 +341,6 @@ LIMIT 1;
 
 -- name: MarkPatchRunEndedByAgent :exec
 UPDATE patch_runs SET agent_end_pending = false WHERE id = $1 AND agent_end_pending;
-
--- name: ReleaseUnnamedPatchRuns :execrows
-UPDATE patch_runs SET agent_end_pending = false
-WHERE host_id = sqlc.arg('host_id') AND agent_end_pending AND NOT (id = ANY(sqlc.arg('active_run_ids')::text[]));
 
 -- name: ExpirePatchRunAgentEnds :execrows
 -- Keep the limit in step with GetHoldingPatchRun.

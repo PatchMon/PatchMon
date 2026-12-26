@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -70,7 +72,7 @@ func TestRebootWaitsUntilTheAgentReportsTheEndOfARun(t *testing.T) {
 		return err
 	}
 	for status, prep := range leave {
-		for _, stage := range []string{"completed", "failed", "cancelled"} {
+		for _, stage := range []string{"completed", "failed", "cancelled", "interrupted"} {
 			t.Run(status+", then "+stage, func(t *testing.T) {
 				hostID := newAgentHost(t, f.d)
 				runID := f.runningRun(hostID, store.RebootPolicyNever)
@@ -88,5 +90,75 @@ func TestRebootWaitsUntilTheAgentReportsTheEndOfARun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAnInterruptedRunKeepsItsOutputAndFails(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hub := patchstream.NewHub()
+	f.h.hub = hub
+	var ended []string
+	f.h.onRunEnd = func(_ context.Context, hostID, _ string) { ended = append(ended, hostID) }
+	const report = `{"stage":"interrupted","error_message":"The agent or the host stopped during this patch run."}`
+	for name, tc := range map[string]struct {
+		osType, status, want string
+		event                bool
+	}{
+		"disconnected":         {"linux", "agent_disconnected", "failed", true},
+		"stalled":              {"linux", "timed_out", "failed", true},
+		"still running":        {"linux", "running", "failed", true},
+		"on Windows":           {"windows", "agent_disconnected", "failed", true},
+		"stopped by a user":    {"linux", "cancelled", "cancelled", false},
+		"completed before":     {"linux", "completed", "completed", false},
+		"failed before":        {"linux", "failed", "failed", false},
+		"waiting to be resent": {"linux", "queued", "queued", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostID := newAgentHost(t, f.d)
+			runID := f.runningRun(hostID, store.RebootPolicyIfRequired)
+			if _, err := f.d.Exec(f.ctx, `UPDATE hosts SET os_type = $2 WHERE id = $1`, hostID, tc.osType); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET status = $2, shell_output = 'Setting up libc6', error_message = 'earlier', agent_end_pending = true,
+				completed_at = CASE WHEN $2 IN ('running', 'queued') THEN NULL ELSE TIMESTAMP '2026-01-02 03:04:05' END WHERE id = $1`, runID, tc.status); err != nil {
+				t.Fatal(err)
+			}
+			events, stop := hub.Subscribe(runID)
+			defer stop()
+			ended = nil
+
+			f.complete(hostID, runID, report)
+
+			run, err := f.runs.GetByID(f.ctx, runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wantError := "earlier"
+			if tc.event {
+				wantError = "The agent or the host stopped during this patch run."
+			}
+			if run.Status != tc.want || run.ShellOutput != "Setting up libc6" || run.ErrorMessage == nil || *run.ErrorMessage != wantError || run.AgentEndPending {
+				t.Fatalf("status %s, output %q, error %v, still waiting %v", run.Status, run.ShellOutput, run.ErrorMessage, run.AgentEndPending)
+			}
+			if tc.event && (run.FailureCause == nil || *run.FailureCause != "agent_disconnected" || run.RebootRequired != nil || !run.CompletedAt.Valid) {
+				t.Fatalf("cause %v, reboot required %v, completed %v", run.FailureCause, run.RebootRequired, run.CompletedAt)
+			}
+			if tc.status != "running" && tc.status != "queued" && !run.CompletedAt.Time.Equal(time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)) {
+				t.Fatalf("the time it ended became %v", run.CompletedAt.Time)
+			}
+			if len(ended) != 1 || ended[0] != hostID {
+				t.Fatalf("waiting settings: %v", ended)
+			}
+			select {
+			case e := <-events:
+				if !tc.event || e.Type != patchstream.EventDone || e.Stage != "failed" {
+					t.Fatalf("event %+v", e)
+				}
+			default:
+				if tc.event {
+					t.Fatal("an open run page was not told")
+				}
+			}
+		})
 	}
 }

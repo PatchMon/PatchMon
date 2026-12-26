@@ -288,6 +288,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	}
 
 	httpClient := client.New(cfgManager, logger)
+	loadLeftRuns(httpClient)
 	ctx := context.Background()
 	recoveryCtx, stopRecovery := context.WithCancel(ctx)
 	defer stopRecovery()
@@ -580,19 +581,9 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 					go rejectPatchRun(m.patchRunID, patchRunRefusal())
 					break
 				}
-				activeRunIDs.Store(m.patchRunID, struct{}{})
 				go func(msg wsMsg) {
 					defer endPatchRun()
-					defer activeRunIDs.Delete(msg.patchRunID)
-					var err error
-					switch runtime.GOOS {
-					case "windows":
-						err = runPatchWindows(msg.patchRunID, msg.windowsPatch, msg.patchParseError)
-					case "darwin":
-						err = runPatchMacOS(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.macosScope)
-					default:
-						err = runPatch(msg.patchRunID, msg.patchType, msg.packageNames, msg.dryRun, msg.runOptions, msg.packageVersions)
-					}
+					err := runNotedPatch(msg)
 					switch {
 					case errors.Is(err, errPatchRunStopped):
 						logger.Info("Patch run stopped by user")
@@ -1897,9 +1888,6 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		caps = append(caps, "vuln-inventory")
 	}
 	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
-	if runs := activeRunsValue(); runs != "" {
-		header.Set(activeRunsHeader, runs)
-	}
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
 	if skipSSLVerify {
@@ -1928,6 +1916,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	}()
 
 	go runWSPingLoop(conn, wsPingPeriod, done)
+	go reportLeftRuns(done)
 	if vulnscan.Supported() {
 		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() { _ = conn.Close() }, done)
 	}

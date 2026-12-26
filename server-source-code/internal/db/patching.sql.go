@@ -2967,24 +2967,6 @@ func (q *Queries) ReleasePatchRunRetry(ctx context.Context, arg ReleasePatchRunR
 	return result.RowsAffected(), nil
 }
 
-const releaseUnnamedPatchRuns = `-- name: ReleaseUnnamedPatchRuns :execrows
-UPDATE patch_runs SET agent_end_pending = false
-WHERE host_id = $1 AND agent_end_pending AND NOT (id = ANY($2::text[]))
-`
-
-type ReleaseUnnamedPatchRunsParams struct {
-	HostID       string   `json:"host_id"`
-	ActiveRunIds []string `json:"active_run_ids"`
-}
-
-func (q *Queries) ReleaseUnnamedPatchRuns(ctx context.Context, arg ReleaseUnnamedPatchRunsParams) (int64, error) {
-	result, err := q.db.Exec(ctx, releaseUnnamedPatchRuns, arg.HostID, arg.ActiveRunIds)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const requeuePatchRun = `-- name: RequeuePatchRun :execrows
 UPDATE patch_runs SET status = $2, updated_at = NOW()
 WHERE id = $1 AND status IN ('queued', 'pending_validation')
@@ -3265,6 +3247,35 @@ type UpdatePatchRunCompletedParams struct {
 // genuine "completed" must be able to unwedge the row and deliver the real output.
 func (q *Queries) UpdatePatchRunCompleted(ctx context.Context, arg UpdatePatchRunCompletedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updatePatchRunCompleted, arg.ShellOutput, arg.ErrorMessage, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updatePatchRunCutOff = `-- name: UpdatePatchRunCutOff :execrows
+UPDATE patch_runs SET status = 'failed', error_message = $2, failure_cause = $3, failure_evidence = $4,
+    completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
+WHERE id = $1
+  AND status IN ('running','agent_disconnected','timed_out')
+`
+
+type UpdatePatchRunCutOffParams struct {
+	ID              string  `json:"id"`
+	ErrorMessage    *string `json:"error_message"`
+	FailureCause    *string `json:"failure_cause"`
+	FailureEvidence *string `json:"failure_evidence"`
+}
+
+// The agent found after a start that the run had been cut off, and never got its result. The output streamed so far
+// stays. A queued run is not cut off: it will be sent again.
+func (q *Queries) UpdatePatchRunCutOff(ctx context.Context, arg UpdatePatchRunCutOffParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updatePatchRunCutOff,
+		arg.ID,
+		arg.ErrorMessage,
+		arg.FailureCause,
+		arg.FailureEvidence,
+	)
 	if err != nil {
 		return 0, err
 	}
