@@ -59,12 +59,12 @@ func (s *DiscordSessionStore) GetAndDelete(ctx context.Context, state string) (*
 		return nil, redis.Nil
 	}
 	key := hostctx.TenantKey(ctx, discordSessionPrefix+state)
-	b, err := rdb.GetDel(ctx, key).Bytes()
+	raw, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		return nil, err
 	}
 	var data DiscordSessionData
-	if err := json.Unmarshal(b, &data); err != nil {
+	if err := json.Unmarshal([]byte(raw), &data); err != nil {
 		return nil, err
 	}
 	return &data, nil

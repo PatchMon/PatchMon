@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"os"
 	"strings"
 	"sync"
@@ -101,10 +102,21 @@ func TestOneTimeValuesAreTakenOnce(t *testing.T) {
 				}
 				close(start)
 				wg.Wait()
+				if tc.take(v) {
+					t.Fatal("the value was still there afterwards")
+				}
 				if n := wins.Load(); n != 1 {
 					t.Fatalf("%d of 10 parallel requests got the value, want exactly 1", n)
 				}
 			}
 		})
+	}
+}
+
+func TestTakeOnceMissingKeyIsNil(t *testing.T) {
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	if v, err := takeOnce(context.Background(), client, "none"); v != "" || !errors.Is(err, redis.Nil) {
+		t.Errorf("got %q, %v, want redis.Nil", v, err)
 	}
 }

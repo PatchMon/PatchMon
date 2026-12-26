@@ -67,7 +67,7 @@ func (s *BootstrapStore) GenerateToken(ctx context.Context, apiID, apiKey string
 	return token, nil
 }
 
-// ConsumeToken takes the bootstrap token with GETDEL, so it works once also for exchanges sent at the same time.
+// ConsumeToken takes the bootstrap token, which works once also for exchanges sent at the same time.
 // Returns apiID, apiKey and true if valid; empty strings and false otherwise.
 func (s *BootstrapStore) ConsumeToken(ctx context.Context, token string) (apiID, apiKey string, ok bool) {
 	if token == "" {
@@ -78,7 +78,7 @@ func (s *BootstrapStore) ConsumeToken(ctx context.Context, token string) (apiID,
 		return "", "", false
 	}
 	key := hostctx.TenantKey(ctx, bootstrapPrefix+token)
-	encrypted, err := rdb.GetDel(ctx, key).Result()
+	encrypted, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		return "", "", false
 	}
