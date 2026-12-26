@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -1459,6 +1460,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	if err := jsonlimit.CheckMap(req, map[string]int{"username": 255, "email": 255, "first_name": 255, "firstName": 255, "last_name": 255, "lastName": 255}); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	extractStr := func(keys ...string) *string {
 		for _, k := range keys {
 			if v, ok := req[k]; ok && v != nil {
@@ -2150,10 +2155,10 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-		Username  string `json:"username"`
-		Email     string `json:"email"`
+		FirstName string `json:"firstName" max:"255"`
+		LastName  string `json:"lastName" max:"255"`
+		Username  string `json:"username" max:"255"`
+		Email     string `json:"email" max:"255"`
 		Password  string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -2267,10 +2272,10 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-		Username  string `json:"username"`
-		Email     string `json:"email"`
+		FirstName string `json:"firstName" max:"255"`
+		LastName  string `json:"lastName" max:"255"`
+		Username  string `json:"username" max:"255"`
+		Email     string `json:"email" max:"255"`
 		Password  string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {

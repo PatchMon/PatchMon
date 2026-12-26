@@ -91,9 +91,9 @@ func (h *HostGroupsHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 // Create handles POST /host-groups.
 func (h *HostGroupsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name        string  `json:"name"`
-		Description *string `json:"description"`
-		Color       *string `json:"color"`
+		Name        string  `json:"name" max:"255"`
+		Description *string `json:"description" max:"2000"`
+		Color       *string `json:"color" max:"50"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -128,9 +128,9 @@ func (h *HostGroupsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Name        *string `json:"name"`
-		Description *string `json:"description"`
-		Color       *string `json:"color"`
+		Name        *string `json:"name" max:"255"`
+		Description *string `json:"description" max:"2000"`
+		Color       *string `json:"color" max:"50"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")

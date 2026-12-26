@@ -157,12 +157,12 @@ func (h *UsersHandler) ListForAssignment(w http.ResponseWriter, r *http.Request)
 // Create creates a new user.
 func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username  string  `json:"username"`
-		Email     string  `json:"email"`
+		Username  string  `json:"username" max:"255"`
+		Email     string  `json:"email" max:"255"`
 		Password  string  `json:"password"`
-		FirstName *string `json:"first_name"`
-		LastName  *string `json:"last_name"`
-		Role      string  `json:"role"`
+		FirstName *string `json:"first_name" max:"255"`
+		LastName  *string `json:"last_name" max:"255"`
+		Role      string  `json:"role" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -309,11 +309,11 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Username  *string `json:"username"`
-		Email     *string `json:"email"`
-		FirstName *string `json:"first_name"`
-		LastName  *string `json:"last_name"`
-		Role      *string `json:"role"`
+		Username  *string `json:"username" max:"255"`
+		Email     *string `json:"email" max:"255"`
+		FirstName *string `json:"first_name" max:"255"`
+		LastName  *string `json:"last_name" max:"255"`
+		Role      *string `json:"role" max:"255"`
 		IsActive  *bool   `json:"is_active"`
 	}
 	if err := decodeJSON(r, &req); err != nil {

@@ -130,8 +130,8 @@ func (h *RepositoriesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Name          *string     `json:"name"`
-		Description   *string     `json:"description"`
+		Name          *string     `json:"name" max:"1000"`
+		Description   *string     `json:"description" max:"2000"`
 		IsActive      *bool       `json:"isActive"`
 		IsActiveSnake *bool       `json:"is_active"`
 		Priority      optionalInt `json:"priority"`

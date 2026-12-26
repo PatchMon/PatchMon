@@ -16,6 +16,12 @@ const (
 type RequestError struct{ text string }
 
 func (e *RequestError) Error() string { return e.text }
+func (e *RequestError) status() int   { return http.StatusRequestEntityTooLarge }
+
+type refusal interface {
+	error
+	status() int
+}
 
 var (
 	errRequestValues = &RequestError{"The request is too large: it holds more than 100,000 values"}
@@ -40,10 +46,7 @@ func (c *counter) Read(p []byte) (int, error) {
 	n, err := c.r.Body.Read(p)
 	for i, b := range p[:n] {
 		if c.count(b); c.err != nil {
-			if a, ok := c.r.Context().Value(answerKey{}).(*answer); ok {
-				a.err = c.err
-			}
-			return i, c.err
+			return i, refuse(c.r, c.err)
 		}
 	}
 	return n, err
@@ -82,15 +85,22 @@ func (c *counter) count(b byte) {
 	}
 }
 
+func refuse(r *http.Request, err refusal) error {
+	if a, ok := r.Context().Value(answerKey{}).(*answer); ok {
+		a.err = err
+	}
+	return err
+}
+
 type answerKey struct{}
 
 type answer struct {
 	http.ResponseWriter
-	err            *RequestError
+	err            refusal
 	begun, refused bool
 }
 
-// Answer turns whatever a handler answers to a refused body into a 413 that says what is too large.
+// Answer turns whatever a handler answers to a refused body into a 413 that says what is too large, or a 400 that names the field.
 func Answer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -117,13 +127,13 @@ func (a *answer) WriteHeader(code int) {
 	a.refused = true
 	a.Header().Del("Content-Length")
 	a.Header().Set("Content-Type", "application/json")
-	a.ResponseWriter.WriteHeader(http.StatusRequestEntityTooLarge)
+	a.ResponseWriter.WriteHeader(a.err.status())
 	_ = json.NewEncoder(a.ResponseWriter).Encode(map[string]string{"error": a.err.Error()})
 }
 
 func (a *answer) Write(b []byte) (int, error) {
 	if a.err != nil && !a.begun {
-		a.WriteHeader(http.StatusRequestEntityTooLarge)
+		a.WriteHeader(a.err.status())
 	}
 	if a.refused {
 		return len(b), nil

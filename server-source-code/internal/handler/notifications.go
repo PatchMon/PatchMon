@@ -126,9 +126,9 @@ func isEmailChannel(channelType string) bool {
 // CreateDestination POST /notifications/destinations
 func (h *NotificationsHandler) CreateDestination(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ChannelType string                 `json:"channel_type"`
-		DisplayName string                 `json:"display_name"`
-		Config      map[string]interface{} `json:"config"`
+		ChannelType string                 `json:"channel_type" max:"50"`
+		DisplayName string                 `json:"display_name" max:"255"`
+		Config      map[string]interface{} `json:"config" max:"65536"`
 		Enabled     *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.ChannelType == "" || req.DisplayName == "" {
@@ -173,8 +173,8 @@ func (h *NotificationsHandler) UpdateDestination(w http.ResponseWriter, r *http.
 		return
 	}
 	var req struct {
-		DisplayName string                 `json:"display_name"`
-		Config      map[string]interface{} `json:"config"`
+		DisplayName string                 `json:"display_name" max:"255"`
+		Config      map[string]interface{} `json:"config" max:"65536"`
 		Enabled     *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -302,11 +302,11 @@ func jsonOrEmpty(b []byte) json.RawMessage {
 func (h *NotificationsHandler) CreateRoute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		DestinationID string                 `json:"destination_id"`
-		EventTypes    []string               `json:"event_types"`
-		MinSeverity   string                 `json:"min_severity"`
-		HostGroupIDs  []string               `json:"host_group_ids"`
-		HostIDs       []string               `json:"host_ids"`
-		MatchRules    map[string]interface{} `json:"match_rules"`
+		EventTypes    []string               `json:"event_types" max:"16384"`
+		MinSeverity   string                 `json:"min_severity" max:"50"`
+		HostGroupIDs  []string               `json:"host_group_ids" max:"1048576"`
+		HostIDs       []string               `json:"host_ids" max:"1048576"`
+		MatchRules    map[string]interface{} `json:"match_rules" max:"16384"`
 		Enabled       *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.DestinationID == "" {
@@ -359,11 +359,11 @@ func (h *NotificationsHandler) UpdateRoute(w http.ResponseWriter, r *http.Reques
 	id := chi.URLParam(r, "id")
 	var req struct {
 		DestinationID string                 `json:"destination_id"`
-		EventTypes    []string               `json:"event_types"`
-		MinSeverity   string                 `json:"min_severity"`
-		HostGroupIDs  []string               `json:"host_group_ids"`
-		HostIDs       []string               `json:"host_ids"`
-		MatchRules    map[string]interface{} `json:"match_rules"`
+		EventTypes    []string               `json:"event_types" max:"16384"`
+		MinSeverity   string                 `json:"min_severity" max:"50"`
+		HostGroupIDs  []string               `json:"host_group_ids" max:"1048576"`
+		HostIDs       []string               `json:"host_ids" max:"1048576"`
+		MatchRules    map[string]interface{} `json:"match_rules" max:"16384"`
 		Enabled       *bool                  `json:"enabled"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -705,11 +705,11 @@ func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *ht
 // CreateScheduledReport POST /notifications/scheduled-reports
 func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Name           string                 `json:"name"`
-		CronExpr       string                 `json:"cron_expr"`
+		Name           string                 `json:"name" max:"255"`
+		CronExpr       string                 `json:"cron_expr" max:"255"`
 		Enabled        *bool                  `json:"enabled"`
-		Definition     map[string]interface{} `json:"definition"`
-		DestinationIDs []string               `json:"destination_ids"`
+		Definition     map[string]interface{} `json:"definition" max:"524288"`
+		DestinationIDs []string               `json:"destination_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Name == "" {
 		Error(w, http.StatusBadRequest, "name required")
@@ -761,11 +761,11 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	var req struct {
-		Name           string                 `json:"name"`
-		CronExpr       string                 `json:"cron_expr"`
+		Name           string                 `json:"name" max:"255"`
+		CronExpr       string                 `json:"cron_expr" max:"255"`
 		Enabled        *bool                  `json:"enabled"`
-		Definition     map[string]interface{} `json:"definition"`
-		DestinationIDs []string               `json:"destination_ids"`
+		Definition     map[string]interface{} `json:"definition" max:"524288"`
+		DestinationIDs []string               `json:"destination_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid JSON")
