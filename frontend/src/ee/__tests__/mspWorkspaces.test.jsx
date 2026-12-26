@@ -17,6 +17,7 @@ import {
 import { settingsActiveHref } from "../../components/settings/settingsNav";
 import { copyText } from "../../utils/clipboard";
 import { pageLoaders } from "../../utils/routePrefetch";
+import { fleet } from "./fleetServer";
 import { address, openApp, pageText } from "./mspApp";
 import { createWorkspaceServer, creating, workspace } from "./workspaceServer";
 
@@ -46,7 +47,11 @@ const actionNames = () =>
 const dialog = () => within(document.querySelector('[role="dialog"]'));
 
 beforeAll(() =>
-	Promise.all([pageLoaders.MspClients(), pageLoaders.MspWorkspaces()]),
+	Promise.all([
+		pageLoaders.MspClients(),
+		pageLoaders.MspWorkspaces(),
+		pageLoaders.Fleet(),
+	]),
 );
 beforeEach(() => copyText.mockClear());
 afterEach(() => {
@@ -140,6 +145,57 @@ describe("own workspaces on the Clients page", () => {
 		expect(screen.queryByText(/Check your backup/)).toBeNull();
 		fireEvent.click(screen.getAllByRole("button", { name: "Add client" })[0]);
 		expect(dialog().getByLabelText(/^Name/)).toBeInTheDocument();
+	});
+});
+
+describe("the choice on the Fleet page", () => {
+	const ask = async (over = {}) => {
+		const { mock } = createWorkspaceServer({
+			permissions: {
+				can_view_hosts: true,
+				can_view_users: true,
+				can_view_fleet: true,
+				can_manage_fleet: true,
+			},
+			...over,
+			writes: { "GET /fleet/clients": { status: 200, data: fleet([]) } },
+		});
+		openApp(mock, "/fleet");
+		fireEvent.click(
+			(await screen.findAllByRole("button", { name: "Add client" }))[0],
+		);
+		await waitFor(() => expect(mock.calls).toContain("GET /msp/workspaces"));
+		await act(async () => {
+			await new Promise((done) => setTimeout(done, 50));
+		});
+		return dialog()
+			.getAllByRole("radio")
+			.map((radio) => radio.getAttribute("aria-label"));
+	};
+
+	it("offers an own workspace on this server and opens the form", async () => {
+		expect(await ask()).toEqual([
+			"Shared workspace",
+			"Own workspace",
+			"Own server",
+		]);
+		fireEvent.click(dialog().getByRole("radio", { name: "Own workspace" }));
+		fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
+		expect(
+			await screen.findByLabelText(/^Name of the client/),
+		).toBeInTheDocument();
+		expect(address()).toBe("/settings/clients/workspaces/new");
+	});
+
+	it.each([
+		["the server has no such page", { workspaces: null }],
+		[
+			"they are switched off",
+			{ server: { state: "off", message: "Switched off.", room: 0 } },
+		],
+		["the person is no superadmin", { canManage: false }],
+	])("does not offer it when %s", async (_, over) => {
+		expect(await ask(over)).toEqual(["Shared workspace", "Own server"]);
 	});
 });
 
