@@ -2813,12 +2813,12 @@ The terminal normalises carriage returns. `apt-get` and `dpkg` use `\r` to overw
 
 ### Stopping a Running Patch
 
-You can stop a run while it is in the `running` state. The package manager finishes what it has begun and starts nothing new.
+You can stop a run while it is in the `running` state. Stop keeps the next step from starting; a step that installs packages runs to its end.
 
 1. On the Run Detail page, click **Stop Run** in the header.
 2. Confirm in the dialog.
 3. The browser calls `POST /patching/runs/{id}/stop`. The server looks up the agent in the `agentregistry`, sends a `patch_run_stop` WebSocket message, and returns `202 Accepted`.
-4. On Linux, FreeBSD and macOS the agent (from 2.2.0) sends `SIGINT` to the package manager and waits until it has ended. It never kills it, because that could leave a package half installed. During a download it ends at once. During an installation `zypper` and `pacman` finish the package they are on, `apt` the step it is on, and `dnf`, `yum`, `apk`, `pkg` and `freebsd-update` the whole installation. A package script always runs to its end. Agents before 2.2.0 end the package manager after 30 seconds. Windows runs stop between items instead (see the Windows patching section).
+4. On Linux, FreeBSD and macOS the agent (from 2.2.0) interrupts a step that changes nothing, such as refreshing the package lists or a simulation. A step that installs packages runs to its end, including the downloads that belong to it, because most package managers leave a broken package database when they are interrupted. So a run stopped during an upgrade can still install everything it was started with. `dnf` 4 is the exception: it is interrupted, stops during the downloads, and otherwise finishes its transaction. The agent never kills a package manager. Agents before 2.2.0 end it after 30 seconds. Windows runs stop between items instead (see the Windows patching section).
 5. Until the agent reports the end, the run shows as **Stopping**, **Retry** is not offered, and PatchMon does not reboot the host or send it new settings. A run that the agent stops itself, because the package manager was silent for too long or the run reached 6 hours, shows as **Stopping** in the same way.
 6. The live stream closes and the run's final status is `cancelled`.
 

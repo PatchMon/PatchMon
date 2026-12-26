@@ -17,9 +17,9 @@ func TestAStoppedStepWaitsForDpkgInASessionOfItsOwn(t *testing.T) {
 	shortStepWait(t)
 	dir := t.TempDir()
 	fakeTool(t, dir, "dpkg", `: > "$D/started"; sleep 1.5; : > "$D/finished"`)
-	tool := fakeTool(t, dir, "wrapper", `setsid "$D/dpkg" </dev/null >/dev/null 2>&1 &
+	tool := fakeTool(t, dir, "apt-get", `setsid "$D/dpkg" </dev/null >/dev/null 2>&1 &
 wait`)
-	took, err := stopOnceStarted(t, dir, tool)
+	took, err := stopOnceStarted(t, dir, tool, "update")
 	if err == nil {
 		t.Fatal("a stopped step reported success")
 	}

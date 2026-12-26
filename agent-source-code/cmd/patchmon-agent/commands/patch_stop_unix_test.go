@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/client"
+	"patchmon-agent/internal/packages"
 )
 
 func fakeTool(t *testing.T, dir, name, script string) string {
@@ -54,16 +55,20 @@ func shortStepWait(t *testing.T) {
 
 func TestAStoppedStepWaitsForThePackageScript(t *testing.T) {
 	shortStepWait(t)
-	for _, manager := range []string{"apt-get", "dnf", "yum", "zypper", "pacman"} {
-		t.Run(manager, func(t *testing.T) {
+	for _, name := range []string{"dnf", "yum"} {
+		t.Run(name+" is dnf 4", func(t *testing.T) {
 			t.Parallel()
 			dir := t.TempDir()
 			fakeTool(t, dir, "postinst", `: > "$D/started"; sleep 1.5; : > "$D/finished"`)
-			tool := fakeTool(t, dir, manager, `trap 'stop=1' INT
+			fakeTool(t, dir, "dnf-3", `trap 'stop=1' INT
 "$D/postinst"
 [ -z "$stop" ] && : > "$D/next"
 exit 100`)
-			took, err := stopOnceStarted(t, dir, tool)
+			tool := filepath.Join(dir, name)
+			if err := os.Symlink("dnf-3", tool); err != nil {
+				t.Fatal(err)
+			}
+			took, err := stopOnceStarted(t, dir, tool, "upgrade", "-y")
 			if err == nil {
 				t.Fatal("a stopped step reported success")
 			}
@@ -77,14 +82,16 @@ exit 100`)
 	}
 }
 
-func TestAPackageManagerThatDiesOfAnInterruptGetsNone(t *testing.T) {
+func TestAStepThatInstallsRunsToItsEnd(t *testing.T) {
 	shortStepWait(t)
 	for name, tc := range map[string]struct {
 		tool, arg string
 		finishes  bool
 	}{
 		"apk upgrade":            {"apk", "upgrade", true},
-		"pkg upgrade":            {"pkg", "upgrade", true},
+		"yum 3":                  {"yum", "upgrade", true},
+		"dnf 5":                  {"dnf5", "upgrade", true},
+		"apt-get upgrade":        {"apt-get", "upgrade", true},
 		"freebsd-update install": {"freebsd-update", "install", true},
 		"apk update":             {"apk", "update", false},
 		"freebsd-update fetch":   {"freebsd-update", "fetch", false},
@@ -101,8 +108,44 @@ func TestAPackageManagerThatDiesOfAnInterruptGetsNone(t *testing.T) {
 			}
 		})
 	}
-	if got := stopSignalFor(exec.Command("pkg", "upgrade", "-n")); got != interruptGroup {
-		t.Errorf("a dry run changes nothing and can be interrupted: %v", got)
+}
+
+func TestOnlyStepsThatChangeNothingAreInterrupted(t *testing.T) {
+	for line, want := range map[string]stopSignal{
+		"apt-get update -qq":                                   interruptGroup,
+		"apt-get -o DPkg::Lock::Timeout=60 update":             interruptGroup,
+		"apt-get -s dist-upgrade":                              interruptGroup,
+		"apt-get -o DPkg::Lock::Timeout=60 clean":              interruptGroup,
+		"apt-get -o DPkg::Lock::Timeout=60 dist-upgrade -y":    noInterrupt,
+		"apt-get --only-upgrade install -y -- update":          noInterrupt,
+		"apt-get autoremove -y":                                noInterrupt,
+		"dnf makecache -q -y":                                  interruptGroup,
+		"dnf upgrade --assumeno":                               interruptGroup,
+		"dnf upgrade -y clean":                                 noInterrupt,
+		"yum update -y":                                        noInterrupt,
+		"zypper --non-interactive refresh":                     interruptGroup,
+		"zypper --non-interactive patch --dry-run":             interruptGroup,
+		"zypper --non-interactive update":                      noInterrupt,
+		"zypper --non-interactive --no-refresh remove -- curl": noInterrupt,
+		"pacman -Syu --noconfirm":                              noInterrupt,
+		"pacman -Rns --noconfirm -- x":                         noInterrupt,
+		"pacman -Sc --noconfirm":                               interruptGroup,
+		"apk update":                                           interruptGroup,
+		"apk upgrade --simulate":                               interruptGroup,
+		"apk upgrade":                                          noInterrupt,
+		"pkg update":                                           interruptGroup,
+		"pkg upgrade -n":                                       interruptGroup,
+		"pkg upgrade -y":                                       noInterrupt,
+		"freebsd-update fetch --not-running-from-cron":         interruptGroup,
+		"freebsd-update install":                               noInterrupt,
+		"univention-upgrade --noninteractive":                  noInterrupt,
+		"brew upgrade --cask x":                                noInterrupt,
+		"softwareupdate --install x":                           noInterrupt,
+	} {
+		args := strings.Fields(line)
+		if got := stopSignalFor(&exec.Cmd{Path: "/no/such/folder/" + args[0], Args: args}); got != want {
+			t.Errorf("%s: %v, want %v", line, got, want)
+		}
 	}
 }
 
@@ -141,6 +184,33 @@ func TestTheServerHearsOnceThatARunIsStopping(t *testing.T) {
 		ended()
 		if got := stages(); len(got) != tc.want || tc.want == 1 && (got[0] != "stopping" || !strings.Contains(full.String(), "Stopping.")) {
 			t.Errorf("%s: sent %v, output %q", name, got, full.String())
+		}
+	}
+}
+
+func TestTheCommandsTheAgentBuildsAreToldApart(t *testing.T) {
+	for _, tc := range []struct {
+		tool string
+		args []string
+		want stopSignal
+	}{
+		{"apk", packages.APKUpdateArgs(), interruptGroup},
+		{"apk", packages.APKUpgradeArgs(true, []string{"curl"}), interruptGroup},
+		{"apk", packages.APKUpgradeArgs(false, []string{"curl"}), noInterrupt},
+		{"zypper", packages.ZypperRefreshArgs(), interruptGroup},
+		{"zypper", packages.ZypperTransactionArgs(false, nil, true, false), interruptGroup},
+		{"zypper", packages.ZypperTransactionArgs(false, nil, false, false), noInterrupt},
+		{"zypper", packages.ZypperTransactionArgs(true, nil, false, false), noInterrupt},
+		{"apt-get", aptUpgradeArgs(true, true, true), interruptGroup},
+		{"apt-get", aptUpgradeArgs(false, true, false), noInterrupt},
+		{"apt-get", aptOnlyUpgradeArgs(true, true, false, []string{"clean"}), interruptGroup},
+		{"apt-get", aptOnlyUpgradeArgs(false, true, false, []string{"clean"}), noInterrupt},
+		{"dnf", dnfUpgradeArgs(true, true, "", []string{"clean"}), interruptGroup},
+		{"dnf", dnfUpgradeArgs(false, true, "", []string{"clean"}), noInterrupt},
+	} {
+		cmd := &exec.Cmd{Path: "/no/such/folder/" + tc.tool, Args: append([]string{tc.tool}, tc.args...)}
+		if got := stopSignalFor(cmd); got != tc.want {
+			t.Errorf("%s %v: %v, want %v", tc.tool, tc.args, got, tc.want)
 		}
 	}
 }

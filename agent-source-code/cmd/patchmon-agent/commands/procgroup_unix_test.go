@@ -21,9 +21,16 @@ func TestAnInterruptedCommandLeavesNoChildBehind(t *testing.T) {
 	t.Cleanup(func() { patchStepWaitDelay, killsLeftovers = restore, kills })
 
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait`, "sh", pidFile)
+	go func() {
+		for b, _ := os.ReadFile(pidFile); len(b) == 0 && ctx.Err() == nil; b, _ = os.ReadFile(pidFile) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	cmd := exec.CommandContext(ctx, fakeTool(t, t.TempDir(), "apt-get", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$PID"; wait`), "update")
+	cmd.Env = append(os.Environ(), "PID="+pidFile)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	var full strings.Builder

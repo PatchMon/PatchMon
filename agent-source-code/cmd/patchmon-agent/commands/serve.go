@@ -2585,24 +2585,58 @@ func (p *stepPipe) finish(deadline time.Time) (held bool) {
 type stopSignal int
 
 const (
-	interruptGroup stopSignal = iota // the command and everything it had started
-	interruptAlone                   // only the command: it finishes what it has begun, and its package script is left alone
-	noInterrupt                      // it would end in the middle of a package, so it runs to its end
+	noInterrupt    stopSignal = iota // the step changes packages and runs to its end
+	interruptGroup                   // nothing is changed, so everything the step has started may end
+	interruptAlone                   // only the command: it finishes its transaction, and the package script is left alone
 )
 
+// stopSignalFor is what a stop sends to a step. Most package managers end in the middle of an interrupted transaction
+// and leave the package database broken, so a step that changes packages gets nothing. dnf 4 is the exception.
 func stopSignalFor(cmd *exec.Cmd) stopSignal {
 	name := filepath.Base(cmd.Path)
-	switch name {
-	case "apt-get", "dnf", "dnf-3", "dnf5", "yum", "zypper", "pacman":
+	if changesNothing(name, cmd.Args) {
+		return interruptGroup
+	}
+	if path, err := filepath.EvalSymlinks(cmd.Path); err == nil && (name == "dnf" || name == "yum") && strings.HasPrefix(filepath.Base(path), "dnf-") {
 		return interruptAlone
-	case "apk", "pkg", "freebsd-update":
-		changes := slices.ContainsFunc(cmd.Args, func(a string) bool { return a == "upgrade" || a == "add" || a == "install" || a == "autoremove" })
-		dry := slices.ContainsFunc(cmd.Args, func(a string) bool { return a == "-n" || a == "-s" || a == "--simulate" })
-		if changes && !dry {
-			return noInterrupt
+	}
+	return noInterrupt
+}
+
+// changesNothing reports whether the command only refreshes, lists, cleans caches, downloads or simulates.
+func changesNothing(name string, args []string) bool {
+	simulates := map[string][]string{
+		"apt-get": {"-s"},
+		"dnf":     {"--assumeno"},
+		"yum":     {"--assumeno"},
+		"zypper":  {"--dry-run"},
+		"apk":     {"-s", "--simulate"},
+		"pkg":     {"-n"},
+		"brew":    {"--dry-run"},
+	}
+	var command string
+	for i, a := range args {
+		switch {
+		case i == 0 || args[i-1] == "-o":
+		case a == "--":
+			return false
+		case slices.Contains(simulates[name], a):
+			return true
+		case command == "" && !strings.HasPrefix(a, "-"):
+			command = a
 		}
 	}
-	return interruptGroup
+	harmless := map[string][]string{
+		"apt-get":        {"update", "clean"},
+		"dnf":            {"makecache", "clean"},
+		"yum":            {"makecache", "clean"},
+		"zypper":         {"refresh", "packages", "clean"},
+		"apk":            {"update", "cache"},
+		"pkg":            {"update", "clean"},
+		"freebsd-update": {"fetch"},
+		"brew":           {"update"},
+	}
+	return command != "" && slices.Contains(harmless[name], command) || name == "pacman" && len(args) > 1 && (args[1] == "-Qdtq" || args[1] == "-Sc")
 }
 
 func endedBySignal(err error) bool {
@@ -2897,7 +2931,7 @@ func announceStop(ctx context.Context, httpClient *client.Client, patchRunID str
 	sent := make(chan struct{})
 	cancel := context.AfterFunc(ctx, func() {
 		defer close(sent)
-		sink.WriteString("\n[patchmon] Stopping. The package manager finishes what it has begun, and the run ends after that.\n")
+		sink.WriteString("\n[patchmon] Stopping. No further step starts, and a step that installs packages runs to its end.\n")
 		sink.Flush()
 		sendCtx, done := context.WithTimeout(context.Background(), 30*time.Second)
 		defer done()

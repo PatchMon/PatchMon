@@ -118,7 +118,7 @@ describe("a run that is stopping", () => {
 			const run = { status, stopping: true, hosts: host, started_at: "x" };
 			const o = runOutcome(run, null, NOW);
 			expect(o.headline).toBe("The patch on web-01 is stopping.");
-			expect(o.detail).toMatch(/finishes what it has begun/);
+			expect(o.detail).toMatch(/runs to its end/);
 			expect(canRetryRun(run)).toBe(false);
 		}
 		expect(canRetryRun({ status: "cancelled", stopping: false })).toBe(true);

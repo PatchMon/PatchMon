@@ -52,13 +52,22 @@ func TestSilentPatchStepIsStoppedWithItsChildren(t *testing.T) {
 	patchStepWaitDelay, killsLeftovers = 300*time.Millisecond, true
 	t.Cleanup(func() { patchStepWaitDelay, killsLeftovers = restore, kills })
 
+	pidFile := filepath.Join(t.TempDir(), "child.pid")
+	start, now := time.Now(), patchWatchNow
+	patchWatchNow = func() time.Time {
+		if b, _ := os.ReadFile(pidFile); len(b) == 0 {
+			return start
+		}
+		return start.Add(time.Hour)
+	}
+	t.Cleanup(func() { patchWatchNow = now })
 	wd := newPatchWatchdog(150*time.Millisecond, time.Minute)
 	defer wd.Stop()
-	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	var full strings.Builder
 	sink := newStreamSink(nil, "run", &full)
 	sink.activity = wd.Touch
-	_, err := runStreamingPatchStep(wd.ctx, sink, os.Environ(), "sh", "-c", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait`, "sh", pidFile)
+	_, err := runStreamingPatchStep(wd.ctx, sink, append(os.Environ(), "PID="+pidFile),
+		fakeTool(t, t.TempDir(), "apt-get", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$PID"; wait`), "update")
 	if err == nil {
 		t.Fatal("a silent step reported success")
 	}
