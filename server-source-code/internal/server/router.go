@@ -23,6 +23,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mcpserver"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -287,7 +288,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
 	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
-		WithCoordinationLoops(loopNotes)
+		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore)
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore
@@ -462,6 +463,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 		r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 		r.Use(calendarRebuild.AfterWrite)
+		r.Use(jsonlimit.Answer)
 		r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/api/v1/ai/test", aiHandler.TestConnection)
 		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/assist", aiHandler.Assist)
 		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/complete", aiHandler.Complete)
@@ -535,10 +537,10 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		// cookie, and the caller reaches it precisely because its access token has
 		// expired.
 		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/refresh", authHandler.Refresh)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/setup-admin", authHandler.SetupAdmin)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), jsonlimit.Answer).Post("/auth/setup-admin", authHandler.SetupAdmin)
 		// Reachable with an expired access token: Logout falls back to the refresh_token cookie.
 		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), middleware.OptionalAuth(cfg)).Post("/auth/logout", authHandler.Logout)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/signup", authHandler.Signup)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), jsonlimit.Answer).Post("/auth/signup", authHandler.Signup)
 		if oidcHandler != nil {
 			r.Get("/auth/oidc/config", oidcHandler.Config)
 			r.Get("/auth/oidc/login", oidcHandler.Login)
@@ -598,6 +600,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 			r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 			r.Use(calendarRebuild.AfterWrite)
+			r.Use(jsonlimit.Answer)
 			// Swagger UI - JWT protected, documents integration API endpoints only
 			r.Get("/api-docs", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
@@ -659,7 +662,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Post("/tfa/verify-setup", tfaHandler.VerifySetup)
 			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/disable", tfaHandler.Disable)
 			r.Get("/tfa/status", tfaHandler.Status)
-			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {
 				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
 			}

@@ -14,6 +14,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
@@ -172,7 +173,10 @@ func (a *api) answer(w http.ResponseWriter, r *http.Request, status int, out any
 var errInvalidRequest = &apiError{status: http.StatusBadRequest, code: "invalid_request", text: "Invalid request body"}
 
 func readBody(w http.ResponseWriter, r *http.Request, v any) error {
-	if decodeStrict(http.MaxBytesReader(w, r.Body, smallBodyLimit), v) != nil {
+	r.Body = http.MaxBytesReader(w, r.Body, smallBodyLimit)
+	dec := jsonlimit.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if decodeOne(dec, v) != nil {
 		return errInvalidRequest
 	}
 	return nil

@@ -17,7 +17,7 @@ func linkRefused(w http.ResponseWriter, status int, code, message string) {
 	JSON(w, status, map[string]string{"error": message, "code": code})
 }
 
-// mayLink lets a user add Discord, a lasting way in, only after a recent sign-in and with their 2FA code or password if they have one.
+// mayLink lets a user add Discord, a lasting way in, only after a recent sign-in, with their password if they have one and their code if 2FA is on.
 // It answers the request itself when they may not.
 func (h *DiscordHandler) mayLink(w http.ResponseWriter, r *http.Request, userID string) bool {
 	ctx := r.Context()
@@ -57,10 +57,10 @@ func (h *DiscordHandler) mayLink(w http.ResponseWriter, r *http.Request, userID 
 			return false
 		}
 	}
-	if user.TfaEnabled {
-		return h.linkCodeFits(w, r, user, strings.TrimSpace(req.Token))
+	if user.PasswordHash != nil && !h.linkPasswordFits(w, r, user, strings.TrimSpace(req.CurrentPassword)) {
+		return false
 	}
-	return user.PasswordHash == nil || h.linkPasswordFits(w, r, user, strings.TrimSpace(req.CurrentPassword))
+	return !user.TfaEnabled || h.linkCodeFits(w, r, user, strings.TrimSpace(req.Token))
 }
 
 func (h *DiscordHandler) linkUnavailable(w http.ResponseWriter, err error) {
@@ -96,32 +96,15 @@ func (h *DiscordHandler) linkCodeFits(w http.ResponseWriter, r *http.Request, us
 }
 
 func (h *DiscordHandler) linkPasswordFits(w http.ResponseWriter, r *http.Request, user *models.User, password string) bool {
-	ctx, a := r.Context(), h.auth
 	if password == "" {
 		linkRefused(w, http.StatusBadRequest, "password_required", "Enter your current password")
 		return false
 	}
-	attempt := a.loginAttempt(r, user.Username)
-	if allowed, retryAfter := attempt.reserve(); !allowed {
-		writeLoginLockedResponse(w, retryAfter)
-		return false
+	right, answered := h.auth.checkOwnPassword(w, r, user, password)
+	if !right && !answered {
+		linkRefused(w, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
 	}
-	err := loginBcrypt.compare(ctx, strings.TrimSpace(*user.PasswordHash), password)
-	if errors.Is(err, errLoginBusy) {
-		attempt.release()
-		a.writeLoginBusy(w, r, user.Username)
-		return false
-	}
-	if err == nil {
-		attempt.succeed()
-		return true
-	}
-	a.logLoginFailure(r, "discord_link_invalid_password", user.Username, user.ID)
-	if attempt.fail(w) {
-		return false
-	}
-	linkRefused(w, http.StatusBadRequest, "invalid_password", "Current password is incorrect")
-	return false
+	return right
 }
 
 // linkResult is where the browser goes after Discord.

@@ -54,12 +54,12 @@ func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Ha
 				next.ServeHTTP(w, r)
 				return
 			}
-			if !hook.Licensed(ctx) {
-				refuseClient(w, ClientUnlicensedCode)
-				return
-			}
 			if unassigned {
 				refuseClient(w, ClientUnassignedCode)
+				return
+			}
+			if !hook.Licensed(ctx) {
+				refuseClient(w, ClientUnlicensedCode)
 				return
 			}
 			access := hook.Access(clientRoute(r))

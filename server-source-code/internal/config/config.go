@@ -151,6 +151,7 @@ type Config struct {
 	HostPoolMaxConns      int
 	HostPoolMinConns      int
 	HostCacheTTLMin       int
+	ContextMigrationLimit int
 	BlockPrivateOutbound  bool
 	MSPWorkspacesEnabled  bool
 
@@ -352,6 +353,7 @@ func Load() (*Config, error) {
 		HostPoolMinConns:      getEnvInt("HOST_POOL_MIN_CONNS", 1),
 		HostCacheTTLMin:       getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
 		MSPWorkspacesEnabled:  getEnv("MSP_WORKSPACES_ENABLED", "") == "true",
+		ContextMigrationLimit: clampContextMigrations(getEnvInt("CONTEXT_MIGRATION_LIMIT", DefaultContextMigrations)),
 	}
 	cfg.BlockPrivateOutbound = blockPrivateOutbound(os.Getenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), cfg.RegistryDatabaseURL != "")
 
@@ -466,6 +468,19 @@ func blockPrivateOutbound(v string, multiContext bool) bool {
 		slog.Warn("OUTBOUND_BLOCK_PRIVATE_ADDRESSES is not true or false; private addresses are refused")
 	}
 	return true
+}
+
+// How many contexts one server upgrades at the same time.
+const (
+	DefaultContextMigrations = 2
+	MaxContextMigrations     = 8
+)
+
+func clampContextMigrations(n int) int {
+	if n < 1 {
+		return DefaultContextMigrations
+	}
+	return min(n, MaxContextMigrations)
 }
 
 func getEnvInt(key string, defaultVal int) int {

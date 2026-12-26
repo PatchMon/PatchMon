@@ -804,7 +804,7 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 		}
 	})
 
-	t.Run("the target's account link ends, the caller's own is kept", func(t *testing.T) {
+	t.Run("only the target's account link ends", func(t *testing.T) {
 		peer := x.mkUser(ctx, "admin", false)
 		linked := func(id string) (n int) {
 			t.Helper()
@@ -818,10 +818,8 @@ func TestResetPasswordDuringTfaResetWindow(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		for _, target := range []string{peer.ID, adminy.ID} {
-			if got := resetPassword(adminy, target); got != http.StatusOK {
-				t.Fatalf("reset: %d", got)
-			}
+		if got := resetPassword(adminy, peer.ID); got != http.StatusOK {
+			t.Fatalf("reset: %d", got)
 		}
 		if linked(peer.ID) != 0 || linked(adminy.ID) != 1 {
 			t.Errorf("linked: target %d, caller %d", linked(peer.ID), linked(adminy.ID))

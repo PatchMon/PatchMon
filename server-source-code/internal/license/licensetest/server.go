@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 )
 
@@ -309,7 +310,7 @@ func (f *Server) answer(path, bearer string, body map[string]any) (map[string]an
 // ServeHTTP implements http.Handler.
 func (f *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
-	_ = json.NewDecoder(r.Body).Decode(&body)
+	_ = jsonlimit.NewDecoder(r).Decode(&body)
 	f.mu.Lock()
 	f.calls[r.URL.Path]++
 	out, refusal := f.answer(r.URL.Path, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), body)

@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -115,7 +115,7 @@ func pathParam(r *http.Request, name string) (string, bool) {
 }
 
 func decodeBody(r *http.Request, v any) error {
-	d := json.NewDecoder(r.Body)
+	d := jsonlimit.NewDecoder(r)
 	d.DisallowUnknownFields()
 	return d.Decode(v)
 }

@@ -120,6 +120,7 @@ func NewRegistry(ctx stdctx.Context, databaseURL string, pollInterval time.Durat
 	if err != nil {
 		return nil, err
 	}
+	database.WithoutJIT(cfg)
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return nil, err

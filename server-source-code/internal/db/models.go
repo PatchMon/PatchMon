@@ -1212,6 +1212,7 @@ type PolicyUpgradeNote struct {
 	Kind             string           `json:"kind"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	AcknowledgedAt   pgtype.Timestamp `json:"acknowledged_at"`
+	Outcome          *string          `json:"outcome"`
 }
 
 type ReleaseNotesAcceptance struct {

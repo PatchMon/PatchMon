@@ -58,6 +58,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "account-link" {
 		os.Exit(accountLinkCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "upgrade-contexts" {
+		os.Exit(upgradeContextsCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	warnIgnoredArgument(os.Args[1:], os.Stderr)
 	cfg, err := config.Load()
 	if err != nil {
@@ -450,6 +453,16 @@ func main() {
 
 	slog.Info("shutting down")
 
+	upgradesStopped := make(chan struct{})
+	go func() {
+		defer close(upgradesStopped)
+		stopCtx, cancel := context.WithTimeout(context.Background(), 9*time.Second)
+		defer cancel()
+		if err := poolCache.StopUpgrades(stopCtx); err != nil {
+			slog.Error("a context database upgrade is still running", "error", err)
+		}
+	}()
+
 	// Stop accepting new jobs and wait for in-flight jobs to finish.
 	// Shutdown before HTTP server so agents can still report results during drain.
 	if scheduler != nil {
@@ -487,6 +500,7 @@ func main() {
 	if internalDone != nil {
 		<-internalDone
 	}
+	<-upgradesStopped
 	slog.Info("server stopped")
 }
 

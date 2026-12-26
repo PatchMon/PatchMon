@@ -47,10 +47,13 @@ func TestAnAccountNobodyAssignedIsToldSoAndReachesNothing(t *testing.T) {
 	if rec := r.do(token, http.MethodPost, "/api/v1/auth/logout", ""); rec.Code != http.StatusOK {
 		t.Errorf("sign-out: %d %s", rec.Code, rec.Body.String())
 	}
-	t.Run("the licence is named first", func(t *testing.T) {
+	t.Run("also without a licence", func(t *testing.T) {
 		r := newRig(t, rigOptions{modules: []string{"pmvas"}})
 		r.user("lostmark", models.RoleMSPClient, "")
-		r.want(r.login("lostmark"), "auth/profile", 403, `"code":"msp_not_licensed"`)
+		r.want(r.login("lostmark"), "auth/profile", 403, `"code":"msp_not_assigned"`)
+		r.insert("msp_clients", map[string]any{"id": "c", "name": "Acme"})
+		r.user("assignedmark", "readonly", "c")
+		r.want(r.login("assignedmark"), "auth/profile", 403, `"code":"msp_not_licensed"`)
 	})
 	t.Run("also when the token still names a staff role", func(t *testing.T) {
 		id := r.user("exstaffmark", "superadmin", "")

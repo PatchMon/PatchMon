@@ -375,12 +375,8 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 
 	showNewsletter := (h.cfg == nil || !h.cfg.AdminMode) && !inWorkspace(r.Context())
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	signupEnabled := signupOpen(r.Context(), s)
-	if h.cfg != nil && h.cfg.AdminMode {
-		signupEnabled = false
-	}
 	JSON(w, http.StatusOK, markWorkspace(r.Context(), map[string]interface{}{
-		"signup_enabled":               signupEnabled,
+		"signup_enabled":               signUpOpen(r.Context(), h.cfg, s),
 		"show_github_version_on_login": showGithubVersion,
 		"current_version":              currentVersion,
 		"show_newsletter":              showNewsletter,
@@ -828,6 +824,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 			"alerts_enabled":           true,
 			"timezone":                 config.ResolveTimezone(nil, ContextConfig(r.Context(), h.cfg)),
 			"admin_mode":               adminMode,
+			"signup_available":         !managedServer(r.Context(), h.cfg),
 			"calendar_feeds_enabled":   true,
 			"calendar_feed_max_detail": store.CalendarDetailMinimal,
 		})))
@@ -850,6 +847,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		"updated_at":        s.UpdatedAt,
 		"timezone":          timezone,
 		"admin_mode":        adminMode,
+		"signup_available":  !managedServer(r.Context(), h.cfg),
 		// Exposed publicly so every authenticated user viewing hosts can render
 		// the Reporting pill correctly (green/amber/red boundary is computed as
 		// multiples of update_interval). Non-sensitive — just the agent
@@ -868,10 +866,15 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// In managed/multi-context mode, prevent self-registration from being enabled.
-	if h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context()) {
+	if managedServer(r.Context(), h.cfg) {
 		delete(req, "signupEnabled")
 		delete(req, "signup_enabled")
+	}
+	provider, _ := getReqString(req, "ai_provider", "aiProvider")
+	aiKey, _ := getReqString(req, "ai_api_key", "aiApiKey")
+	if msg := aiProviderRefusal(provider, aiKey); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
+		return
 	}
 
 	var before models.Settings
@@ -1212,10 +1215,9 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	if v, ok := getReqBool(req, "ai_enabled", "aiEnabled"); ok {
 		s.AiEnabled = v
 	}
-	if v, ok := getReqString(req, "ai_provider", "aiProvider"); ok {
-		if v == "openrouter" || v == "anthropic" || v == "openai" || v == "gemini" {
-			s.AiProvider = v
-		}
+	newAIKey, _ := getReqString(req, "ai_api_key", "aiApiKey")
+	if v, ok := getReqString(req, "ai_provider", "aiProvider"); ok && allowedProviders[v] {
+		setAIProvider(s, v, strings.TrimSpace(newAIKey) != "")
 	}
 	if v, ok := getReqString(req, "ai_model", "aiModel"); ok {
 		s.AiModel = &v
@@ -1223,8 +1225,8 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 			s.AiModel = nil
 		}
 	}
-	if v, ok := getReqString(req, "ai_api_key", "aiApiKey"); ok && v != "" {
-		encrypted, err := encryptSecret(enc, "ai_api_key", v)
+	if newAIKey != "" {
+		encrypted, err := encryptSecret(enc, "ai_api_key", newAIKey)
 		if err != nil {
 			return err
 		}

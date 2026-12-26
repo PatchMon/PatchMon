@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -109,8 +108,10 @@ func TestLinkingDiscordAsksWhoIsThere(t *testing.T) {
 				r.discord.as("57", "elsewhere@example.test")
 				id, b := r.signedIn(account{name: "tfa", twoFactor: true})
 				b.wantCode(http.StatusBadRequest, "tfa_required", withPassword)
-				b.wantCode(http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": "000000"})
-				if to := b.backFromDiscord(b.startLink(map[string]any{"token": r.code()})); to != discordLinkedPage || r.discordOf(id) != "57" {
+				b.wantCode(http.StatusBadRequest, "password_required", map[string]any{"token": r.code()})
+				b.wantCode(http.StatusBadRequest, "invalid_password", map[string]any{"token": r.code(), "currentPassword": "guess"})
+				b.wantCode(http.StatusBadRequest, "invalid_tfa_code", map[string]any{"token": "000000", "currentPassword": pathsPassword})
+				if to := b.backFromDiscord(b.startLink(map[string]any{"token": r.code(), "currentPassword": pathsPassword})); to != discordLinkedPage || r.discordOf(id) != "57" {
 					t.Errorf("%s, linked %q", to, r.discordOf(id))
 				}
 			})
@@ -261,49 +262,20 @@ func TestOvertakenDiscordSignInLeavesTheProfile(t *testing.T) {
 	}
 }
 
-// The user row is held until the unlink and then the sign-in are both waiting for it, and they get it in that order.
 func TestADiscordSignInOvertakenByAnUnlinkGetsNoSession(t *testing.T) {
 	for name, o := range map[string]signInRigOptions{"contexts": {contexts: true, link: "off"}, "self-hosted": {link: "off"}} {
 		t.Run(name, func(t *testing.T) {
 			r := newSignInRig(t, o)
 			_, admin := r.signedIn(account{name: "boss", role: "superadmin"})
 			id, b := r.account(account{name: "overtaken", discord: "95"}), r.browser("d2")
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			tx, err := r.d.Begin(ctx)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-			if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE`, id); err != nil {
-				t.Fatal(err)
-			}
-			queue := func(waiting string, request func() *httptest.ResponseRecorder) <-chan *httptest.ResponseRecorder {
-				done := make(chan *httptest.ResponseRecorder, 1)
-				go func() { done <- request() }()
-				for r.value(`SELECT COUNT(*)::text FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`) != waiting {
-					select {
-					case rec := <-done:
-						t.Fatalf("did not wait for the user row: %d %s", rec.Code, rec.Body)
-					case <-ctx.Done():
-						t.Fatal("never reached the user row")
-					case <-time.After(10 * time.Millisecond):
-					}
-				}
-				return done
-			}
-			unlinked := queue("1", func() *httptest.ResponseRecorder {
+			unlink, signIn := r.inOrder(id, func() *httptest.ResponseRecorder {
 				return admin.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/unlink-discord", nil)
-			})
-			signIn := queue("2", func() *httptest.ResponseRecorder { return b.discord("95", "overtaken@example.test") })
-			if err := tx.Commit(ctx); err != nil {
-				t.Fatal(err)
+			}, func() *httptest.ResponseRecorder { return b.discord("95", "overtaken@example.test") })
+			if unlink.Code != http.StatusOK {
+				t.Errorf("unlink: %d %s", unlink.Code, unlink.Body)
 			}
-			if rec := r.finished(ctx, unlinked); rec.Code != http.StatusOK {
-				t.Errorf("unlink: %d %s", rec.Code, rec.Body)
-			}
-			if rec := r.finished(ctx, signIn); isSignedIn(rec) || r.live(id) != "0" {
-				t.Errorf("sign-in: %d %s, %s live sessions", rec.Code, rec.Header().Get("Location"), r.live(id))
+			if isSignedIn(signIn) || r.live(id) != "0" {
+				t.Errorf("sign-in: %d %s, %s live sessions", signIn.Code, signIn.Header().Get("Location"), r.live(id))
 			}
 			if got := r.value(`SELECT concat_ws(' ', discord_id, discord_username, discord_avatar, last_login) FROM users WHERE id = $1`, id); got != "" {
 				t.Errorf("written back: %q", got)

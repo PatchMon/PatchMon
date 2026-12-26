@@ -23,7 +23,7 @@ const (
 	clientQueryTimeout = 15 * time.Second
 
 	setSessionSQL = `SELECT set_config('search_path', 'pg_temp', false), set_config('patchmon.client_id', $1, false),
-	set_config('patchmon.client_role', $2, false), set_config('patchmon.user_id', $3, false), set_config('role', $4, false)`
+	set_config('patchmon.client_role', $2, false), set_config('patchmon.user_id', $3, false), set_config('jit', 'off', false), set_config('role', $4, false)`
 	resetSessionSQL = `RESET ROLE; RESET ALL`
 )
 
@@ -109,7 +109,11 @@ func (p *clientPool) configure(c *pgxpool.Config) {
 	}
 	c.MaxConnIdleTime = 2 * time.Minute
 	c.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(clientQueryTimeout.Milliseconds(), 10)
+	withoutJIT := c.AfterConnect
 	c.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		if err := withoutJIT(ctx, conn); err != nil {
+			return err
+		}
 		err := prepareSession(ctx, conn)
 		if err != nil {
 			p.usable.Store(false)

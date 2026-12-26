@@ -10,6 +10,10 @@ import {
 	peekLicenceClaim,
 	stashLicenceClaim,
 } from "../utils/licenceClaimHandoff";
+import {
+	PORTAL_REAUTH_RETURN,
+	takePortalReauth,
+} from "../utils/portalAssertion";
 
 const ProtectedRoute = ({
 	children,
@@ -27,9 +31,11 @@ const ProtectedRoute = ({
 		wasSignedIn.current = true;
 		const openClients = takeClientsReturn();
 		const linkDiscord = takeDiscordReauth();
+		const setPassword = takePortalReauth();
 		const pending = peekLicenceClaim();
 		if (!pending) {
 			if (linkDiscord) navigate(CONNECTIONS_PATH, { replace: true });
+			else if (setPassword) navigate(PORTAL_REAUTH_RETURN, { replace: true });
 			else if (openClients) navigate(CLIENTS_PATH, { replace: true });
 			return;
 		}
