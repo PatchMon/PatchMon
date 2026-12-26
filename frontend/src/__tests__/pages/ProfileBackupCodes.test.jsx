@@ -144,6 +144,21 @@ describe("Regenerating backup codes", () => {
 		expect(await screen.findByText("AAAAA1")).toBeVisible();
 	});
 
+	it("says how long to wait after too many attempts", async () => {
+		mocks.regenerate.mockRejectedValueOnce({
+			response: {
+				status: 429,
+				data: { message: "Too many requests. Try again later." },
+				headers: { "retry-after": "540" },
+			},
+		});
+		await open({ has_password: true });
+		submit(await screen.findByLabelText("Current Password"), "guess");
+		expect(
+			await screen.findByText("Too many attempts. Try again in 9 minutes."),
+		).toBeVisible();
+	});
+
 	it("keeps the current codes on Cancel", async () => {
 		await open({ has_password: true });
 		fireEvent.change(await screen.findByLabelText("Current Password"), {

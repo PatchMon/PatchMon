@@ -45,6 +45,7 @@ import { useSettings } from "../contexts/SettingsContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
 import { mcpStatusQuery } from "../queries/pageQueries";
+import { rateLimitText, retryAfterSeconds } from "../utils/accountLink";
 import {
 	authAPI,
 	discordAPI,
@@ -1304,6 +1305,9 @@ const Profile = () => {
 	);
 };
 
+const limitText = (error) =>
+	error.response?.status === 429 && rateLimitText(retryAfterSeconds(error));
+
 // TFA Tab Component
 const TfaTab = () => {
 	const { user } = useAuth();
@@ -1377,7 +1381,10 @@ const TfaTab = () => {
 		onError: (error) => {
 			setMessage({
 				type: "error",
-				text: error.response?.data?.error || "Failed to disable TFA",
+				text:
+					limitText(error) ||
+					error.response?.data?.error ||
+					"Failed to disable TFA",
 			});
 		},
 	});
@@ -1399,7 +1406,9 @@ const TfaTab = () => {
 			setMessage({
 				type: "error",
 				text:
-					error.response?.data?.error || "Failed to regenerate backup codes",
+					limitText(error) ||
+					error.response?.data?.error ||
+					"Failed to regenerate backup codes",
 			});
 		},
 	});

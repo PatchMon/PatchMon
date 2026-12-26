@@ -993,11 +993,11 @@ pip install -r requirements.txt
 
 The plugin authenticates as an **integration API** credential (one of the scoped Basic-Auth tokens managed by PatchMon's integration API). It is **not** a normal user password.
 
-1. Sign in to PatchMon as a user with `can_manage_settings`.
+1. Sign in to PatchMon as a user with `can_manage_settings`, `can_view_hosts` and `can_view_packages`. You can give a credential only what your own role may do.
 2. Go to **Settings → Integrations** and select the **API** tab.
 3. Click **Create API Key** and fill in:
    - **Name**: e.g. `Ansible inventory`
-   - **Scopes**: at minimum, `host:read`. If you want the plugin to read host stats as well, add the other read scopes. See [Integration API Documentation](#integration-api-documentation) for the full scope list.
+   - **Scopes**: `host: get`, which covers the host list, host details and stats. See [Integration API Documentation](#integration-api-documentation) for the full scope list.
    - **Allowed IP addresses** (optional): restrict the credential to the public IP of your Ansible controller.
    - **Expiration** (optional): set a date if the credential is temporary.
 4. Click **Create**.
@@ -1205,7 +1205,7 @@ You should get a JSON document with a `hosts` array. If not, double-check:
 
 - The URL. PatchMon 2.x exposes the endpoint under `/api/v1/api/hosts` (note the double `/api/`).
 - The credential. Ensure you're using the **Token Key** as the username and the **Token Secret** as the password, not a normal PatchMon user login.
-- That the credential has the `host:read` scope (or is unscoped).
+- That the credential has the scope `host: get`.
 - That any IP allowlist on the credential includes the IP Ansible is calling from.
 
 #### Debug the inventory
@@ -1223,7 +1223,7 @@ Look for 401 Unauthorized (wrong credentials) or 403 Forbidden (missing scope / 
 |---------|--------------|-----|
 | `401 Unauthorized` | Token key or secret wrong | Regenerate the credential in **Settings → Integrations** |
 | `403 Forbidden` with "IP address not allowed" | Allowlist on the credential blocks the controller | Edit the credential and add the controller's public IP, or remove the allowlist |
-| `403 Forbidden` with "Insufficient scope" | Credential lacks `host:read` | Edit the credential and tick the `host:read` scope |
+| `403 Forbidden` with "This API key does not have permission to get host" | Credential lacks `host: get` | Edit the credential and tick `get` under the host scope |
 | SSL cert error | Self-signed cert, or `verify_ssl: true` against an internal PKI | Install the CA chain on the controller, or temporarily set `verify_ssl: false` |
 | Empty inventory | No hosts in PatchMon, or `?hostgroup=` filter matches nothing | Test with `curl` first; verify the group name spelling |
 | JSON parsing errors | API URL points at the wrong path (e.g. `/api/v1/hosts` instead of `/api/v1/api/hosts`) | Correct the URL. The scoped API is under `/api/v1/api/` |
@@ -1233,7 +1233,7 @@ Look for 401 Unauthorized (wrong credentials) or 403 Forbidden (missing scope / 
 ### Security best practices
 
 - **Create a dedicated credential for Ansible.** Don't reuse the same API key across multiple tools. If one is compromised, you want to revoke just that one.
-- **Scope it tightly.** `host:read` is enough for inventory; grant no more.
+- **Scope it tightly.** `host: get` is enough for inventory; grant no more.
 - **IP-restrict the credential** to your Ansible controller(s).
 - **Set an expiration** on the credential and rotate it as part of your normal key rotation.
 - **Vault the secret.** Use `ansible-vault encrypt_string` or an environment variable. Never commit plaintext secrets to git.
@@ -3067,6 +3067,10 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 
 > **Important:** The `token_secret` is only returned in this response. It is hashed before storage and cannot be retrieved again.
 
+**Errors:**
+- `400 Bad Request`: Missing token name, host group not found, a wrong `expires_at`, or an unknown scope or action
+- `403 Forbidden`: Your role does not cover a requested scope, or the policy of the default host group
+
 #### List Auto-Enrollment Tokens
 
 **Endpoint:** `GET /api/v1/auto-enrollment/tokens`
@@ -3159,7 +3163,8 @@ All fields are optional. Only include fields you want to change.
 
 **Errors:**
 - `404 Not Found`: Token does not exist
-- `400 Bad Request`: Host group not found, or scopes update attempted on a non-API token
+- `400 Bad Request`: Host group not found, a wrong `expires_at`, an unknown scope or action, or scopes update attempted on a non-API token
+- `403 Forbidden`: Your role does not cover an added scope, or the policy of the default host group
 
 #### Delete Token
 
@@ -4255,7 +4260,7 @@ API credentials use a **resource–action** scope model:
 | `get` | Read host data (list hosts, view details, stats, packages, network, system, reports, notes, integrations) |
 | `delete` | Delete hosts |
 
-You can give a credential only what your own role may do. `get` needs `can_view_hosts` and `can_view_packages`, and every other action needs `can_manage_hosts`; otherwise PatchMon answers `403` and saves nothing. The same applies to a scope you add when you edit a credential. Scopes it already has are kept.
+You can give a credential only what your own role may do. `get` needs `can_view_hosts` and `can_view_packages`, and every other action needs `can_manage_hosts`; otherwise PatchMon answers `403` and saves nothing. The same applies to a scope you add when you edit a credential. Scopes it already has are kept. The actions are `get`, `put`, `patch`, `update` and `delete`; any other scope or action name is answered with `400`.
 
 **Example scope configurations:**
 
