@@ -111,6 +111,55 @@ func UpToDate(ctx context.Context, databaseURL string) (bool, error) {
 	return true, nil
 }
 
+// Upgrade does what Run does without printing its progress, and returns the core schema version before and after. When
+// ctx ends it finishes the migration it is in and returns ctx's error.
+func Upgrade(ctx context.Context, databaseURL string) (from, to uint, err error) {
+	for _, src := range []migrationSource{coreSource, eeSource} {
+		before, after, err := applySource(ctx, src, databaseURL)
+		if src.table == "" {
+			from, to = before, after
+		}
+		if err != nil {
+			return from, to, fmt.Errorf("migration up (%s): %w", src.label, err)
+		}
+	}
+	return from, to, nil
+}
+
+// IsDirty reports whether err says that an earlier migration did not complete.
+func IsDirty(err error) bool {
+	var dirty migrate.ErrDirty
+	return errors.As(err, &dirty)
+}
+
+func applySource(ctx context.Context, src migrationSource, databaseURL string) (before, after uint, err error) {
+	m, err := openSource(src, databaseURL)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _, _ = m.Close() }()
+	databaseURL, _ = withMigrationsTable(EnsureSSLMode(databaseURL), src.table)
+	defer context.AfterFunc(ctx, func() { m.GracefulStop <- true })()
+
+	before, _, _ = m.Version()
+	err = m.Up()
+	after, _, _ = m.Version()
+	if err != nil && !errors.Is(err, migrate.ErrNoChange) {
+		if brief, ok := WithoutStatement(err); ok {
+			err = brief
+		}
+		var dirty migrate.ErrDirty
+		if errors.As(err, &dirty) {
+			reportDirtyRecovery(os.Stderr, databaseURL, dirty.Version)
+		} else {
+			forgetDirtyRecovery(databaseURL)
+		}
+		return before, after, err
+	}
+	forgetDirtyRecovery(databaseURL)
+	return before, after, ctx.Err()
+}
+
 func runSource(src migrationSource, databaseURL string, log *slog.Logger) error {
 	m, err := openSource(src, databaseURL)
 	if err != nil {

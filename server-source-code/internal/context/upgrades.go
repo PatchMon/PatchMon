@@ -1,0 +1,194 @@
+package context
+
+import (
+	stdctx "context"
+	"errors"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// ErrUpgrading means that the context's database waits for its migrations or is running them.
+var ErrUpgrading = errors.New("the database of this context is being upgraded")
+
+// patience is how long a caller of acquire waits for an upgrade: once it runs, and while it is still in the queue.
+// Background jobs carry none and skip the context at once.
+type patience struct {
+	running, queued time.Duration
+	first           bool // move the context to the front of the queue
+}
+
+type patienceKey struct{}
+
+func withPatience(ctx stdctx.Context, p patience) stdctx.Context {
+	return stdctx.WithValue(ctx, patienceKey{}, p)
+}
+
+// maxHeldRequests bounds how many requests wait for upgrades to end; the ones above it are answered at once.
+const maxHeldRequests = 500
+
+var heldRequests atomic.Int64
+
+type upgrade struct {
+	entry   *Entry
+	first   bool
+	started chan struct{}
+	done    chan struct{}
+	err     error // set before done closes
+}
+
+// wait returns the upgrade's result, or ErrUpgrading once ctx's patience ends.
+func (u *upgrade) wait(ctx stdctx.Context) error {
+	p, _ := ctx.Value(patienceKey{}).(patience)
+	select {
+	case <-u.done:
+		return u.err
+	default:
+	}
+	if p.first {
+		defer heldRequests.Add(-1)
+		if heldRequests.Add(1) > maxHeldRequests {
+			return ErrUpgrading
+		}
+	}
+	queued := time.NewTimer(p.queued)
+	defer queued.Stop()
+	select {
+	case <-u.done:
+		return u.err
+	case <-u.started:
+	case <-queued.C:
+		select {
+		case <-u.started:
+		default:
+			return ErrUpgrading
+		}
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	running := time.NewTimer(p.running)
+	defer running.Stop()
+	select {
+	case <-u.done:
+		return u.err
+	case <-running.C:
+		return ErrUpgrading
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// upgradeQueue runs context migrations in the background, at most limit at a time. A waiting context costs one
+// entry in a slice: no goroutine and no connection.
+type upgradeQueue struct {
+	run func(stdctx.Context, *Entry) error
+
+	mu      sync.Mutex
+	limit   int
+	running int
+	waiting []*upgrade
+	byKey   map[string]*upgrade
+	ended   sync.WaitGroup
+	ctx     stdctx.Context
+	stop    stdctx.CancelFunc
+}
+
+func newUpgradeQueue(limit int, run func(stdctx.Context, *Entry) error) *upgradeQueue {
+	q := &upgradeQueue{limit: limit, run: run, byKey: map[string]*upgrade{}}
+	q.ctx, q.stop = stdctx.WithCancel(stdctx.Background())
+	return q
+}
+
+// find returns the upgrade entry waits for, or nil.
+func (q *upgradeQueue) find(ctx stdctx.Context, entry *Entry) *upgrade {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	u := q.byKey[poolKey(entry)]
+	if u == nil || u.entry.Identity() != entry.Identity() {
+		return nil
+	}
+	q.hurry(ctx, u)
+	return u
+}
+
+// add queues entry's upgrade, or returns the one that is already there.
+func (q *upgradeQueue) add(ctx stdctx.Context, entry *Entry) (*upgrade, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.ctx.Err() != nil {
+		return nil, ErrUpgrading
+	}
+	key := poolKey(entry)
+	u := q.byKey[key]
+	if u != nil && u.entry.Identity() != entry.Identity() {
+		return nil, ErrUpgrading
+	}
+	if u == nil {
+		u = &upgrade{entry: entry, started: make(chan struct{}), done: make(chan struct{})}
+		q.byKey[key] = u
+		q.waiting = append(q.waiting, u)
+	}
+	q.hurry(ctx, u)
+	q.next()
+	return u, nil
+}
+
+// hurry moves u behind the other contexts that go first. q.mu is held.
+func (q *upgradeQueue) hurry(ctx stdctx.Context, u *upgrade) {
+	if p, _ := ctx.Value(patienceKey{}).(patience); !p.first || u.first {
+		return
+	}
+	u.first = true
+	at := slices.Index(q.waiting, u)
+	if at < 0 {
+		return
+	}
+	q.waiting = slices.Delete(q.waiting, at, at+1)
+	to := slices.IndexFunc(q.waiting, func(w *upgrade) bool { return !w.first })
+	if to < 0 {
+		to = len(q.waiting)
+	}
+	q.waiting = slices.Insert(q.waiting, to, u)
+}
+
+// next starts waiting upgrades while there is room. q.mu is held.
+func (q *upgradeQueue) next() {
+	for q.running < q.limit && len(q.waiting) > 0 && q.ctx.Err() == nil {
+		u := q.waiting[0]
+		q.waiting = slices.Delete(q.waiting, 0, 1)
+		q.running++
+		q.ended.Add(1)
+		close(u.started)
+		go func() {
+			defer q.ended.Done()
+			err := q.run(q.ctx, u.entry)
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			u.err = err
+			delete(q.byKey, poolKey(u.entry))
+			close(u.done)
+			q.running--
+			q.next()
+		}()
+	}
+}
+
+// StopUpgrades starts no further context upgrade and lets the running ones finish the migration they are in. A server
+// that ends without it can leave a database marked dirty.
+func (c *PoolCache) StopUpgrades(ctx stdctx.Context) error {
+	if c == nil {
+		return nil
+	}
+	c.upgrades.mu.Lock()
+	c.upgrades.stop()
+	c.upgrades.mu.Unlock()
+	done := make(chan struct{})
+	go func() { c.upgrades.ended.Wait(); close(done) }()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}

@@ -1,6 +1,7 @@
 package context
 
 import (
+	"bytes"
 	stdctx "context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,9 +9,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,60 +146,218 @@ func (f *upgradeFleet) upToDate(host string) bool {
 	return ok
 }
 
+func (f *upgradeFleet) get(ctx stdctx.Context, h http.Handler, host, method, path, accept string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, nil).WithContext(ctx)
+	req.Header.Set("X-Forwarded-Host", host)
+	if accept != "" {
+		req.Header.Set("Accept", accept)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (f *upgradeFleet) handler(c *PoolCache) http.Handler {
+	return Middleware(f.reg, c, nil, nil, nil, "")(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := DBFromContext(r.Context()).Queries.GetFirstSettings(r.Context()); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	}))
+}
+
 func TestContextsUpgradeAFewAtATime(t *testing.T) {
 	f := newUpgradeFleet(t, 30)
+	const broken = "ctx-15.example.com"
+	conn, err := pgx.Connect(stdctx.Background(), f.reg.byHost[broken].DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(stdctx.Background(), `DROP TABLE hosts CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close(stdctx.Background())
+
 	c := f.cache(2)
+	var log syncBuffer
+	c.log = slog.New(slog.NewTextHandler(&log, nil))
+	h := f.handler(c)
 	peak := f.watchMigrations()
 	var wg sync.WaitGroup
-	for _, host := range f.hosts {
-		for range 3 {
+	var slow atomic.Int64
+	deadline := time.Now().Add(2 * time.Minute)
+	for i, host := range f.hosts {
+		for range 2 {
 			wg.Go(func() {
-				if d, err := c.GetOrCreate(stdctx.Background(), host); err != nil || d == nil {
-					t.Errorf("%s: %v", host, err)
+				for time.Now().Before(deadline) {
+					began := time.Now()
+					rec := f.get(stdctx.Background(), h, host, http.MethodPost, "/api/v1/hosts/ping", "")
+					if time.Since(began) > requestUpgradeWait+2*time.Second {
+						slow.Add(1)
+					}
+					switch {
+					case rec.Code == http.StatusOK, host == broken && strings.Contains(rec.Body.String(), "db_error"):
+						return
+					case rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "":
+						t.Errorf("%s: %d %s", host, rec.Code, rec.Body.String())
+						return
+					}
+					time.Sleep(20 * time.Millisecond)
 				}
+				t.Errorf("%s never became ready", host)
 			})
 		}
+		wg.Go(func() {
+			began := time.Now()
+			if _, err := c.GetOrCreate(stdctx.Background(), host); err != nil && !errors.Is(err, ErrUpgrading) && host != broken {
+				t.Errorf("job in context %d: %v", i, err)
+			}
+			if took := time.Since(began); took > 3*time.Second {
+				t.Errorf("a job waited %s for context %d", took, i)
+			}
+		})
 	}
 	wg.Wait()
 	if n := peak(); n < 1 || n > 2 {
 		t.Errorf("%d contexts migrated at the same time, want at most 2", n)
 	}
+	if n := slow.Load(); n > 0 {
+		t.Errorf("%d requests waited longer than they should", n)
+	}
 	for _, host := range f.hosts {
-		if !f.upToDate(host) {
-			t.Errorf("%s is not at the newest schema", host)
+		if got := f.upToDate(host); got != (host != broken) {
+			t.Errorf("%s at the newest schema: %v", host, got)
 		}
+	}
+
+	c.mu.Lock()
+	first := c.failures[broken]
+	first.until = time.Now()
+	c.failures[broken] = first
+	c.mu.Unlock()
+	if _, err := c.GetOrCreate(withPatience(stdctx.Background(), patience{running: time.Minute, queued: time.Minute}), broken); err == nil {
+		t.Error("the broken context upgraded")
+	}
+	c.mu.Lock()
+	second := c.failures[broken]
+	c.mu.Unlock()
+	if first.upgrades != 1 || second.upgrades != 2 || time.Until(second.until) < 50*time.Second {
+		t.Errorf("failures %d then %d, next try in %s; want 1, 2 and a minute", first.upgrades, second.upgrades, time.Until(second.until))
+	}
+	if n := strings.Count(log.String(), "context database upgrade failed"); n != 1 || !strings.Contains(log.String(), "host="+broken) {
+		t.Errorf("%d log lines about the broken context, want 1:\n%s", n, log.String())
 	}
 }
 
-func TestAnUpToDateContextNeedsNoPlace(t *testing.T) {
-	f := newUpgradeFleet(t, 2)
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func TestRequestsWhileAContextWaitsForItsUpgrade(t *testing.T) {
+	f := newUpgradeFleet(t, 3)
 	if err := migrate.Run(f.reg.byHost[f.hosts[0]].DatabaseURL, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
 	c := f.cache(1)
-	c.upgrades <- struct{}{}
-
-	ctx, cancel := stdctx.WithTimeout(stdctx.Background(), 5*time.Second)
-	defer cancel()
-	if d, err := c.GetOrCreate(ctx, f.hosts[0]); err != nil || d == nil {
-		t.Fatalf("an up to date context while every place is taken: %v", err)
+	release := make(chan struct{})
+	run := c.upgrades.run
+	c.upgrades.run = func(ctx stdctx.Context, e *Entry) error { <-release; return run(ctx, e) }
+	h := f.handler(c)
+	bg := stdctx.Background()
+	if _, err := c.GetOrCreate(bg, f.hosts[1]); !errors.Is(err, ErrUpgrading) {
+		t.Fatalf("a job in a context that needs an upgrade: %v", err)
 	}
-	if err := c.recheck(ctx, f.reg.byHost[f.hosts[0]]); err != nil {
-		t.Fatalf("re-check of an up to date context: %v", err)
+	if rec := f.get(bg, h, f.hosts[0], http.MethodGet, "/api/v1/hosts", ""); rec.Code != http.StatusOK {
+		t.Errorf("an up to date context while others wait: %d %s", rec.Code, rec.Body.String())
 	}
 
-	short, stop := stdctx.WithTimeout(stdctx.Background(), 500*time.Millisecond)
-	defer stop()
-	if _, err := c.GetOrCreate(short, f.hosts[1]); !errors.Is(err, stdctx.DeadlineExceeded) {
-		t.Fatalf("a context that waits for a place: %v, want its caller's deadline", err)
+	waiting := f.hosts[2]
+	began := time.Now()
+	rec := f.get(bg, h, waiting, http.MethodGet, "/api/v1/agents/ws", "")
+	if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "15" || !strings.Contains(rec.Body.String(), `"code":"upgrading"`) || time.Since(began) > 2*time.Second {
+		t.Errorf("agent request: %d %v %s after %s", rec.Code, rec.Header(), rec.Body.String(), time.Since(began))
+	}
+	if rec := f.get(bg, h, waiting, http.MethodGet, "/", "text/html,*/*"); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "<h1>Upgrade in progress</h1>") {
+		t.Errorf("browser: %d %s", rec.Code, rec.Body.String())
 	}
 	var open int
-	if err := f.admin.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = $1`, f.prefix+"01").Scan(&open); err != nil || open != 0 {
+	if err := f.admin.QueryRow(bg, `SELECT count(*) FROM pg_stat_activity WHERE datname = $1`, f.prefix+"02").Scan(&open); err != nil || open != 0 {
 		t.Errorf("a waiting context holds %d connections (%v), want none", open, err)
 	}
+	health := Middleware(f.reg, c, nil, nil, nil, "")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	if rec := f.get(bg, health, waiting, http.MethodGet, "/health", ""); rec.Code != http.StatusOK {
+		t.Errorf("health check: %d", rec.Code)
+	}
 
-	<-c.upgrades
-	if d, err := c.GetOrCreate(ctx, f.hosts[1]); err != nil || d == nil || !f.upToDate(f.hosts[1]) {
-		t.Fatalf("the waiting context after a place is free: %v", err)
+	answered := make(chan int, 1)
+	go func() {
+		answered <- f.get(bg, h, waiting, http.MethodPost, "/api/v1/patching/runs/r1/output", "").Code
+	}()
+	select {
+	case code := <-answered:
+		t.Fatalf("an agent's result was answered with %d before the upgrade ended", code)
+	case <-time.After(500 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case code := <-answered:
+		if code != http.StatusOK {
+			t.Errorf("agent result after the upgrade: %d", code)
+		}
+	case <-time.After(30 * time.Second):
+		t.Error("the agent's result is still waiting")
+	}
+}
+
+func TestStoppingFinishesTheRunningMigration(t *testing.T) {
+	f := newUpgradeFleet(t, 3)
+	c := f.cache(1)
+	for _, host := range f.hosts {
+		if _, err := c.GetOrCreate(stdctx.Background(), host); !errors.Is(err, ErrUpgrading) {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(100 * time.Millisecond)
+	ctx, cancel := stdctx.WithTimeout(stdctx.Background(), 8*time.Second)
+	defer cancel()
+	if err := c.StopUpgrades(ctx); err != nil {
+		t.Fatal(err)
+	}
+	ready := 0
+	for i, host := range f.hosts {
+		conn, err := pgx.Connect(ctx, f.reg.byHost[host].DatabaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var version int
+		var dirty bool
+		if err := conn.QueryRow(ctx, `SELECT version, dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil || dirty {
+			t.Errorf("%s: version %d, dirty %v (%v)", host, version, dirty, err)
+		}
+		_ = conn.Close(ctx)
+		if i > 0 && version != publicSchema {
+			t.Errorf("%s was started after the stop: version %d", host, version)
+		}
+		if f.upToDate(host) {
+			ready++
+		}
+	}
+	if ready == len(f.hosts) {
+		t.Error("nothing was left to do, so the stop was not tested")
+	}
+	if _, err := f.cache(2).GetOrCreate(withPatience(stdctx.Background(), patience{running: time.Minute, queued: time.Minute}), f.hosts[0]); err != nil || !f.upToDate(f.hosts[0]) {
+		t.Errorf("the next server did not finish the upgrade: %v", err)
 	}
 }
