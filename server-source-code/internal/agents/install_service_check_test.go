@@ -70,3 +70,14 @@ func TestInstallerSaysSuccessOnlyAfterTheServiceCheck(t *testing.T) {
 		t.Error("an installed agent whose service is stopped is reported as working")
 	}
 }
+
+func TestServiceCheckMatchesBetweenScripts(t *testing.T) {
+	for _, name := range []string{"agent_service_running", "installed_service_stopped"} {
+		want := extractShellFunc(t, PatchmonInstallScript, name)
+		for script, body := range map[string][]byte{"direct_host_auto_enroll.sh": DirectHostAutoEnrollScript, "proxmox_auto_enroll.sh": ProxmoxAutoEnrollScript} {
+			if extractShellFunc(t, body, name) != want {
+				t.Errorf("%s in %s differs from patchmon_install.sh", name, script)
+			}
+		}
+	}
+}

@@ -529,8 +529,30 @@ root_conversion_requested() {
     [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] && [ -f "$1/.privsep" ] && [ ! -L "$1/.privsep" ]
 }
 
+# OpenRC reports its supervisor as started even while the agent keeps failing, so look for the agent itself.
+agent_service_running() {
+    if [ "$1" = "systemd" ]; then
+        systemctl is-active --quiet patchmon-agent.service 2>/dev/null
+    else
+        rc-service patchmon-agent status >/dev/null 2>&1 &&
+            { ! command -v pgrep >/dev/null 2>&1 || pgrep -f '^/usr/local/bin/patchmon-agent serve' >/dev/null 2>&1; }
+    fi
+}
+
+installed_service_stopped() {
+    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
+        ! agent_service_running systemd
+    elif [ -f /etc/init.d/patchmon-agent ] && command -v rc-service >/dev/null 2>&1; then
+        ! agent_service_running openrc
+    else
+        return 1
+    fi
+}
+
 if [ "$config_check" = "ping_success" ] && root_conversion_requested /etc/patchmon; then
     info "PATCHMON_RUN_AS_ROOT=1 on a host whose agent runs as patchmon: reinstalling to run it as root"
+elif [ "$config_check" = "ping_success" ] && installed_service_stopped; then
+    warn "This host is enrolled, but the agent's service is not running - reinstalling"
 elif [ "$config_check" = "ping_success" ]; then
     success "Host already enrolled and agent ping successful - nothing to do"
     exit 0
@@ -559,6 +581,9 @@ run_install() {
     rm -f "$1"
     if [ "$install_exit_code" -eq 0 ] || echo "$install_output" | grep -q "PatchMon Agent installation completed successfully"; then
         success "Agent installed successfully"
+    elif echo "$install_output" | grep -q "its service does not run"; then
+        echo "$install_output" | tail -n 17
+        error "The agent is installed on $friendly_name, but its service does not run, so this host is not monitored"
     else
         error "Failed to install agent (exit: $install_exit_code)"
     fi

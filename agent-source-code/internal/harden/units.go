@@ -32,12 +32,49 @@ func withoutMounts(unit string) string {
 	return reducedSandboxNote + dropOptions(unit, mountOptions)
 }
 
-// checkUnitFor turns the agent unit into a one-off service with the same account and sandbox.
-func checkUnitFor(unit string) string {
-	_, service, _ := strings.Cut(unit, "[Service]\n")
-	service, _, _ = strings.Cut(service, "\n[Install]")
-	return "[Unit]\nDescription=PatchMon agent sandbox check\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/patchmon-agent --version\nTimeoutStartSec=30\n" +
-		dropOptions(service, []string{"Type", "ExecStart", "Restart", "RestartSec", "RestartPreventExitStatus"})
+// notInCheck are the settings of a long-running service. ExecStartPre and the like stay: they must work as patchmon too.
+var notInCheck = []string{
+	"Type", "ExecStart", "ExecReload", "ExecStop", "ExecStopPost", "Restart", "RestartSec", "RestartSteps", "RestartMaxDelaySec",
+	"RestartPreventExitStatus", "RestartForceExitStatus", "RemainAfterExit", "PIDFile", "BusName", "NotifyAccess", "WatchdogSec",
+	"TimeoutSec", "TimeoutStartSec", "RuntimeMaxSec", "RuntimeDirectory",
+}
+
+// checkUnitFor turns the agent unit and its drop-ins into a one-off service with the same account and sandbox.
+func checkUnitFor(unit string, dropIns []string) string {
+	var b strings.Builder
+	b.WriteString("[Unit]\nDescription=PatchMon agent sandbox check\n\n[Service]\nType=oneshot\nExecStart=/usr/local/bin/patchmon-agent --version\nTimeoutStartSec=90\n")
+	for _, text := range append([]string{unit}, dropIns...) {
+		inService := false
+		for _, line := range unitLines(text) {
+			if strings.HasPrefix(line, "[") {
+				inService = line == "[Service]"
+				continue
+			}
+			key, _, ok := strings.Cut(line, "=")
+			if inService && ok && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, ";") && !slices.Contains(notInCheck, strings.TrimSpace(key)) {
+				b.WriteString(line + "\n")
+			}
+		}
+	}
+	return b.String()
+}
+
+// unitLines returns the lines of a unit file with continued lines joined.
+func unitLines(text string) []string {
+	var lines []string
+	cur := ""
+	for raw := range strings.SplitSeq(text, "\n") {
+		if strings.HasSuffix(raw, "\\") {
+			cur += strings.TrimSuffix(raw, "\\") + " "
+			continue
+		}
+		lines = append(lines, strings.TrimSpace(cur+raw))
+		cur = ""
+	}
+	if cur != "" {
+		lines = append(lines, strings.TrimSpace(cur))
+	}
+	return lines
 }
 
 func dropOptions(unit string, keys []string) string {

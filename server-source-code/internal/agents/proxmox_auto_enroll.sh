@@ -347,6 +347,26 @@ restore_identity() {
     return 0
 }
 
+# OpenRC reports its supervisor as started even while the agent keeps failing, so look for the agent itself.
+agent_service_running() {
+    if [ "$1" = "systemd" ]; then
+        systemctl is-active --quiet patchmon-agent.service 2>/dev/null
+    else
+        rc-service patchmon-agent status >/dev/null 2>&1 &&
+            { ! command -v pgrep >/dev/null 2>&1 || pgrep -f '^/usr/local/bin/patchmon-agent serve' >/dev/null 2>&1; }
+    fi
+}
+
+installed_service_stopped() {
+    if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
+        ! agent_service_running systemd
+    elif [ -f /etc/init.d/patchmon-agent ] && command -v rc-service >/dev/null 2>&1; then
+        ! agent_service_running openrc
+    else
+        return 1
+    fi
+}
+
 write_stub_config() {
     if [ -e "$1/config.yml" ] || [ -L "$1/config.yml" ]; then
         return 0
@@ -482,10 +502,16 @@ while read -r vmid status; do
     " 2>/dev/null </dev/null || echo "error")
 
     if [[ "$config_check" == "ping_success" ]]; then
+        config_check=$(timeout 10 pct exec "$vmid" -- sh -c "$(declare -f agent_service_running installed_service_stopped); if installed_service_stopped; then echo service_down; else echo ping_success; fi" 2>/dev/null </dev/null || echo "ping_success")
+    fi
+
+    if [[ "$config_check" == "ping_success" ]]; then
         info "  ✓ Host already enrolled and agent ping successful - skipping enrollment"
         ((skipped_count++)) || true
         echo ""
         continue
+    elif [[ "$config_check" == "service_down" ]]; then
+        warn "  ⚠ Host is enrolled, but the agent's service is not running - reinstalling"
     elif [[ "$config_check" == "ping_failed" ]]; then
         warn "  ⚠ Agent configuration exists but ping failed - repairing"
     elif [[ "$config_check" == "binary_missing" ]]; then
@@ -724,6 +750,9 @@ while read -r vmid status; do
             dpkg_error_containers["$vmid"]="$friendly_name:$api_id:$api_key"
             # Store failure details
             failed_containers["$vmid"]="$friendly_name|dpkg error|$install_output"
+        elif [[ "$install_output" == *"its service does not run"* ]]; then
+            warn "  ✗ The agent is installed in $friendly_name, but its service does not run"
+            failed_containers["$vmid"]="$friendly_name|Agent installed, but its service does not run|$install_output"
         else
             warn "  ✗ Failed to install agent in $friendly_name (exit: $install_exit_code)"
             # Store failure details
