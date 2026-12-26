@@ -81,6 +81,34 @@ func TestSettingsWaitUntilThePatchRunEnds(t *testing.T) {
 	}
 }
 
+func TestSettingsGoOutWhenTheRunEndsWhileTheApplyIsRecorded(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	f := newApplyFixture(t, d, d)
+	runs := store.NewPatchRunsStore(d)
+	on := true
+	f.host("ending")
+	f.pend("ending", store.PendingConfigFields{DockerEnabled: &on})
+	got := connectRecordingAgent(t, f.reg, "api-ending", "")
+	runID := uuid.NewString()
+	if _, err := runs.CreateRun(f.ctx, runID, "ending", runID, "patch_all", nil, nil, nil, false, nil, nil, nil, nil, &store.CreateRunOpts{InitialStatus: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	prev := beforeApplyRequested
+	t.Cleanup(func() { beforeApplyRequested = prev })
+	beforeApplyRequested = func() {
+		if _, err := runs.UpdateOutput(f.ctx, runID, "linux", "completed", "done", ""); err != nil {
+			t.Error(err)
+		}
+	}
+	rec := f.post(f.h.ApplyPendingConfig, "", "hostId", "ending")
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"delivery":"sent"`) {
+		t.Fatalf("apply: %d %s", rec.Code, rec.Body.String())
+	}
+	if msgs := received(got); len(msgs) != 1 || msgs[0]["type"] != "apply_config" {
+		t.Fatalf("sent %v", msgs)
+	}
+}
+
 func TestTheEndOfARunCallsTheHook(t *testing.T) {
 	f := newPostPatchFixture(t)
 	var ended []string

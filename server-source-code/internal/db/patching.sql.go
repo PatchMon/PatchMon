@@ -909,14 +909,14 @@ func (q *Queries) HostHasActivePatchRun(ctx context.Context, hostID string) (boo
 const hostMayBePatching = `-- name: HostMayBePatching :one
 SELECT (EXISTS (SELECT 1 FROM patch_runs a WHERE a.host_id = $1 AND a.status IN ('queued', 'pending_validation', 'running'))
     OR EXISTS (SELECT 1 FROM patch_runs pr JOIN hosts h ON h.id = pr.host_id
-        WHERE pr.host_id = $1 AND pr.agent_end_pending AND pr.status IN ('cancelled', 'agent_disconnected')
+        WHERE pr.host_id = $1 AND pr.agent_end_pending AND pr.status IN ('cancelled', 'agent_disconnected', 'timed_out')
           AND COALESCE(pr.started_at, pr.completed_at) > NOW() - INTERVAL '6 hours'
           AND (h.boot_time IS NULL OR h.boot_time <= COALESCE(pr.started_at, pr.completed_at))
           AND NOT EXISTS (SELECT 1 FROM patch_runs later WHERE later.host_id = pr.host_id AND later.status = 'completed'
               AND NOT later.dry_run AND later.started_at > COALESCE(pr.started_at, pr.completed_at))))::boolean AS may_be_patching
 `
 
-// HostHasActivePatchRun, or a cancelled or disconnected run whose end the agent has not reported: that one
+// HostHasActivePatchRun, or a cancelled, disconnected or stalled run whose end the agent has not reported: that one
 // counts for 6 hours (the agent's own limit), until the host restarts or until a later run completes.
 func (q *Queries) HostMayBePatching(ctx context.Context, hostID string) (bool, error) {
 	row := q.db.QueryRow(ctx, hostMayBePatching, hostID)
@@ -2763,7 +2763,7 @@ func (q *Queries) MarkPatchRunsAgentDisconnected(ctx context.Context, arg MarkPa
 
 const markPatchRunsTimedOut = `-- name: MarkPatchRunsTimedOut :many
 UPDATE patch_runs
-SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW()
+SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW(), agent_end_pending = true
 WHERE patch_runs.status = 'running'
   AND patch_runs.updated_at < $2
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name

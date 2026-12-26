@@ -696,7 +696,7 @@ type Querier interface {
 	HostHasJobHistory(ctx context.Context, arg HostHasJobHistoryParams) (bool, error)
 	HostHasRecentCompletedJob(ctx context.Context, arg HostHasRecentCompletedJobParams) (bool, error)
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
-	// HostHasActivePatchRun, or a cancelled or disconnected run whose end the agent has not reported: that one
+	// HostHasActivePatchRun, or a cancelled, disconnected or stalled run whose end the agent has not reported: that one
 	// counts for 6 hours (the agent's own limit), until the host restarts or until a later run completes.
 	HostMayBePatching(ctx context.Context, hostID string) (bool, error)
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)

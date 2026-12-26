@@ -3,8 +3,11 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/google/uuid"
 )
 
@@ -43,6 +46,15 @@ func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
 		}
 	}
 
+	stall := func(t *testing.T, id string) {
+		t.Helper()
+		exec(t, `UPDATE patch_runs SET updated_at = NOW() - INTERVAL '31 minutes' WHERE id = $1`, id)
+		rows, err := d.Queries.MarkPatchRunsTimedOut(ctx, db.MarkPatchRunsTimedOutParams{StaleBefore: pgtime.From(time.Now().Add(-30 * time.Minute))})
+		if err != nil || len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("stall sweep: %v %v", rows, err)
+		}
+	}
+
 	for _, tc := range []struct {
 		name string
 		prep func(t *testing.T, hostID string)
@@ -66,6 +78,21 @@ func TestHostMayBePatchingUntilTheAgentReportsTheEnd(t *testing.T) {
 			disconnect(t, h)
 			if ended, err := runs.UpdateOutput(ctx, id, "ubuntu", "completed", "done", ""); err != nil || !ended {
 				t.Fatalf("late report: %v %v", ended, err)
+			}
+		}, false},
+		{"stalled", func(t *testing.T, h string) { stall(t, newRun(t, h, "running")) }, true},
+		{"stalled, then completed", func(t *testing.T, h string) {
+			id := newRun(t, h, "running")
+			stall(t, id)
+			if ended, err := runs.UpdateOutput(ctx, id, "ubuntu", "completed", "done", ""); err != nil || !ended {
+				t.Fatalf("late report: %v %v", ended, err)
+			}
+		}, false},
+		{"never sent, its window closed", func(t *testing.T, h string) {
+			id := newRun(t, h, "queued")
+			exec(t, `UPDATE patch_runs SET dispatch_deadline = NOW() - INTERVAL '1 minute' WHERE id = $1`, id)
+			if row, err := runs.CloseWindow(ctx, id); err != nil || row == nil {
+				t.Fatalf("close window: %v %v", row, err)
 			}
 		}, false},
 		{"disconnected and older than 6 hours", func(t *testing.T, h string) {

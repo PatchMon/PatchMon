@@ -55,7 +55,8 @@ func TestCleanupStopsWaitingForAnAgentThatNeverReportsTheEnd(t *testing.T) {
 	add("cancelled, started over 6 hours ago", "6 hours 1 minute", "cancelled", false)
 	add("disconnected 5 hours in", "5 hours", "agent_disconnected", true)
 	add("disconnected, started over 6 hours ago", "6 hours 1 minute", "agent_disconnected", false)
-	add("connected but silent for over 30 minutes", "31 minutes", "", false)
+	add("silent for over 30 minutes", "31 minutes", "", true)
+	add("silent, started over 6 hours ago", "6 hours 1 minute", "", false)
 
 	if err := NewPatchRunCleanupHandler(d, nil, slog.Default(), func() int { return 30 }).cleanupDB(ctx, d, 30, ""); err != nil {
 		t.Fatal(err)

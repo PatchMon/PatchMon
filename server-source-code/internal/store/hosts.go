@@ -514,8 +514,8 @@ func (s *HostsStore) UpdateComplianceScannerStatus(ctx context.Context, id strin
 // PatchRunInProgressMessage is returned when an agent update is refused because the host is patching.
 const PatchRunInProgressMessage = "A patch run is in progress on this host. Try again when it finishes."
 
-// MayBePatching reports whether the host has an active patch run, or a cancelled or disconnected one whose
-// end its agent has not reported.
+// MayBePatching reports whether the host has an active patch run, or a cancelled, disconnected or stalled
+// one whose end its agent has not reported.
 func (s *HostsStore) MayBePatching(ctx context.Context, hostID string) (bool, error) {
 	return s.db.DB(ctx).Queries.HostMayBePatching(ctx, hostID)
 }

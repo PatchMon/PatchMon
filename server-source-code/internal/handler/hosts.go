@@ -1650,20 +1650,29 @@ type applyOpts struct {
 // applyPending sends the host's pending config now when its agent is connected here and not patching, since the
 // agent restarts to apply it. Otherwise it marks the config for the run's end or the agent's next check-in.
 func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o applyOpts) (string, bool, error) {
-	patching, err := h.hosts.MayBePatching(ctx, host.ID)
-	if err != nil {
-		return applyFailed, false, err
-	}
-	wait := patching || o.backoff && h.sendBackedOff(ctx, host.ID)
-	if !wait && h.agentHere(ctx, host) {
+	backedOff := o.backoff && h.sendBackedOff(ctx, host.ID)
+	patching := false
+	trySend := func(onlyRequested bool) (outcome string, installQueued, tried bool, err error) {
+		if backedOff || !h.agentHere(ctx, host) {
+			return "", false, false, nil
+		}
 		if !o.slotHeld {
 			release, ok := h.acquireSendSlot(ctx, time.Time{})
 			if !ok {
-				return applyFailed, false, ctx.Err()
+				return applyFailed, false, true, ctx.Err()
 			}
 			defer release()
 		}
-		outcome, _, installQueued, err := h.deliverPending(ctx, host, false)
+		if patching, err = h.hosts.MayBePatching(ctx, host.ID); err != nil {
+			return applyFailed, false, true, err
+		}
+		if patching {
+			return "", false, false, nil
+		}
+		outcome, _, installQueued, err = h.deliverPending(ctx, host, onlyRequested)
+		return outcome, installQueued, true, err
+	}
+	if outcome, installQueued, tried, err := trySend(false); tried {
 		return outcome, installQueued, err
 	}
 	beforeApplyRequested()
@@ -1674,23 +1683,13 @@ func (h *HostsHandler) applyPending(ctx context.Context, host *models.Host, o ap
 	switch {
 	case err != nil:
 		return applyFailed, false, err
-	case !queued && wait:
+	case !queued && (backedOff || patching):
 		return h.awaitingCheckIn(ctx, host.ID)
 	case !queued:
 		return applyNothing, false, nil
 	}
-	if !wait && h.agentHere(ctx, host) {
-		release, ok := func() {}, true
-		if !o.slotHeld {
-			release, ok = h.acquireSendSlot(ctx, time.Time{})
-		}
-		if ok {
-			outcome, _, installQueued, err := h.deliverPending(ctx, host, true)
-			release()
-			if err == nil && outcome == applySent {
-				return outcome, installQueued, nil
-			}
-		}
+	if outcome, installQueued, tried, err := trySend(true); tried && err == nil && outcome == applySent {
+		return outcome, installQueued, nil
 	}
 	return applyQueued, false, nil
 }

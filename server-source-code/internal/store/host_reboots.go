@@ -130,8 +130,8 @@ func (s *HostRebootsStore) QueuedID(ctx context.Context, hostID string) (string,
 	return id, err
 }
 
-// HostMayBePatching reports whether the host has an active patch run, or a cancelled or disconnected one
-// whose end its agent has not reported.
+// HostMayBePatching reports whether the host has an active patch run, or a cancelled, disconnected or
+// stalled one whose end its agent has not reported.
 func (s *HostRebootsStore) HostMayBePatching(ctx context.Context, hostID string) (bool, error) {
 	return s.db.DB(ctx).Queries.HostMayBePatching(ctx, hostID)
 }

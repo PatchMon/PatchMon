@@ -315,11 +315,11 @@ WHERE (sqlc.arg('host_id')::text = '' OR host_id = sqlc.arg('host_id'))
 SELECT EXISTS(SELECT 1 FROM patch_runs WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running'));
 
 -- name: HostMayBePatching :one
--- HostHasActivePatchRun, or a cancelled or disconnected run whose end the agent has not reported: that one
+-- HostHasActivePatchRun, or a cancelled, disconnected or stalled run whose end the agent has not reported: that one
 -- counts for 6 hours (the agent's own limit), until the host restarts or until a later run completes.
 SELECT (EXISTS (SELECT 1 FROM patch_runs a WHERE a.host_id = sqlc.arg('host_id') AND a.status IN ('queued', 'pending_validation', 'running'))
     OR EXISTS (SELECT 1 FROM patch_runs pr JOIN hosts h ON h.id = pr.host_id
-        WHERE pr.host_id = sqlc.arg('host_id') AND pr.agent_end_pending AND pr.status IN ('cancelled', 'agent_disconnected')
+        WHERE pr.host_id = sqlc.arg('host_id') AND pr.agent_end_pending AND pr.status IN ('cancelled', 'agent_disconnected', 'timed_out')
           AND COALESCE(pr.started_at, pr.completed_at) > NOW() - INTERVAL '6 hours'
           AND (h.boot_time IS NULL OR h.boot_time <= COALESCE(pr.started_at, pr.completed_at))
           AND NOT EXISTS (SELECT 1 FROM patch_runs later WHERE later.host_id = pr.host_id AND later.status = 'completed'
@@ -533,7 +533,7 @@ RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
 -- every long run timed_out while it was still working and discard the real
 -- outcome the agent later reports.
 UPDATE patch_runs
-SET status = 'timed_out', error_message = sqlc.narg('error_message'), completed_at = NOW(), updated_at = NOW()
+SET status = 'timed_out', error_message = sqlc.narg('error_message'), completed_at = NOW(), updated_at = NOW(), agent_end_pending = true
 WHERE patch_runs.status = 'running'
   AND patch_runs.updated_at < sqlc.arg('stale_before')
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
