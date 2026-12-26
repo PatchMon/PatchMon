@@ -44,6 +44,9 @@ func TestRouterHandsModulesANonNilVulnScanGate(t *testing.T) {
 	if agentDeps.VulnScanGate == nil || userDeps.VulnScanGate == nil {
 		t.Fatal("modules received a nil VulnScanGate")
 	}
+	if userDeps.Users == nil || userDeps.Users.Store() == nil {
+		t.Fatal("modules received no users handler")
+	}
 	ok, err := userDeps.VulnScanGate.VulnScanningEnabled(context.Background(), "no-such-host")
 	if err != nil || ok {
 		t.Fatalf("unknown host: got %v, %v; want false, nil", ok, err)

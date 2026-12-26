@@ -21,12 +21,19 @@ type LicenseHandler struct {
 	svc         *license.Service
 	settings    *store.SettingsStore
 	permissions *store.PermissionsStore
+	users       *store.UsersStore
 	log         *slog.Logger
 }
 
 // NewLicenseHandler creates the licence handler.
 func NewLicenseHandler(svc *license.Service, settings *store.SettingsStore, permissions *store.PermissionsStore, log *slog.Logger) *LicenseHandler {
 	return &LicenseHandler{svc: svc, settings: settings, permissions: permissions, log: log}
+}
+
+// WithUsers lets the entitlements tell staff that client logins were once in use.
+func (h *LicenseHandler) WithUsers(users *store.UsersStore) *LicenseHandler {
+	h.users = users
+	return h
 }
 
 func (h *LicenseHandler) writeErr(w http.ResponseWriter, err error) {
@@ -59,7 +66,7 @@ func userID(r *http.Request) string {
 	return v
 }
 
-func (h *LicenseHandler) canManage(r *http.Request) bool {
+func (h *LicenseHandler) can(r *http.Request, permission string) bool {
 	role, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	if role == "" || h.permissions == nil {
 		return false
@@ -68,12 +75,20 @@ func (h *LicenseHandler) canManage(r *http.Request) bool {
 	if err != nil || p == nil {
 		return role == "admin" || role == "superadmin"
 	}
-	return p.CanManageLicense
+	return middleware.HasPermission(p, permission)
 }
 
 // Entitlements handles GET /license/entitlements.
 func (h *LicenseHandler) Entitlements(w http.ResponseWriter, r *http.Request) {
-	JSON(w, http.StatusOK, h.svc.View(r.Context(), h.canManage(r)))
+	out := h.svc.View(r.Context(), h.can(r, "can_manage_license"))
+	if h.users != nil && h.can(r, "can_view_users") {
+		had, err := h.users.HadClients(r.Context())
+		if err != nil && h.log != nil {
+			h.log.Warn("licence: could not tell whether client logins were in use", "error", err)
+		}
+		out.HadClients = had
+	}
+	JSON(w, http.StatusOK, out)
 }
 
 func (h *LicenseHandler) Support(w http.ResponseWriter, r *http.Request) {

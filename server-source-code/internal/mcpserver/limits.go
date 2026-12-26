@@ -10,12 +10,63 @@ import (
 	"net/url"
 	"strings"
 	"unicode"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 )
 
 const (
 	maxOAuthBody      = 16 << 10
 	maxOAuthJSONDepth = 32
+
+	// The largest call names one host and 100 packages.
+	maxCallBody   = 64 << 10
+	maxCallValues = 1000
 )
+
+func readCall(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxCallBody))
+	if err != nil {
+		refuseCall(w, body, "The request is too large: the server accepts at most 64 KB per call")
+		return nil, false
+	}
+	switch values, err := jsonlimit.Values(r, body); {
+	case err != nil:
+		refuseCall(w, body, err.Error())
+	case values > maxCallValues:
+		refuseCall(w, body, "The request is too large: it holds more than 1,000 values")
+	default:
+		return body, true
+	}
+	return nil, false
+}
+
+// refuseCall answers with a JSON-RPC error. Clients show its text only when it carries the ID of the call.
+func refuseCall(w http.ResponseWriter, body []byte, text string) {
+	writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+		"jsonrpc": "2.0", "id": callID(body), "error": map[string]any{"code": jsonrpc.CodeInvalidRequest, "message": text},
+	})
+}
+
+// callID finds the ID of a call that may be cut off, or returns nil.
+func callID(body []byte) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return nil
+	}
+	for dec.More() {
+		var value json.RawMessage
+		key, err := dec.Token()
+		if err != nil || dec.Decode(&value) != nil {
+			return nil
+		}
+		if key == "id" {
+			return value
+		}
+	}
+	return nil
+}
 
 func BoundOAuthInput(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

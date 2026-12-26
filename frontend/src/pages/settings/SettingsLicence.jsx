@@ -46,6 +46,8 @@ import { useConfirm } from "../../contexts/ConfirmContext";
 import { PortalLinks } from "../../contexts/PortalLinksContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import FleetMembershipCard from "../../ee/msp/fleet/FleetMembershipCard";
+import { providedByText } from "../../ee/msp/fleet/providedText";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseEntitlementsQuery } from "../../queries/pageQueries";
@@ -319,11 +321,13 @@ const StatusDetails = ({
 				status.support_tier,
 			).text
 		: null;
-	const planLine = licence
-		? [licence.plan && `${planName(licence.plan)} plan`, licence.customer]
-				.filter(Boolean)
-				.join(" · ")
-		: "";
+	const planLine = status.provided_by
+		? providedByText(status.provided_by)
+		: licence
+			? [licence.plan && `${planName(licence.plan)} plan`, licence.customer]
+					.filter(Boolean)
+					.join(" · ")
+			: "";
 
 	return (
 		<div className="flex flex-col gap-1 text-sm text-secondary-700 dark:text-secondary-200">
@@ -355,7 +359,11 @@ const StatusDetails = ({
 			{withExtras && status.days_left?.grace != null && (
 				<p>Grace left: {daysText(status.days_left.grace)}</p>
 			)}
-			{supportText && <p>{supportText}</p>}
+			{status.provided_by ? (
+				<p>Ask them for support.</p>
+			) : (
+				supportText && <p>{supportText}</p>
+			)}
 			{withExtras && licence?.key_hint && (
 				<p>Licence key ending {licence.key_hint}</p>
 			)}
@@ -684,7 +692,7 @@ const StatusBar = ({
 							Pay or renew
 						</PortalButton>
 					)}
-					{licensed && (
+					{licensed && !status.provided_by && (
 						<a
 							href={portalBase}
 							target="_blank"
@@ -1598,12 +1606,16 @@ const SettingsLicence = () => {
 				</SecurityCard>
 			)}
 
-			<PlanComparison
-				current={plan}
-				notes={planUsage(status)}
-				currentCells={planCells(status)}
-				actions={planActions}
-			/>
+			<FleetMembershipCard />
+
+			{!account.provided && (
+				<PlanComparison
+					current={plan}
+					notes={planUsage(status)}
+					currentCells={planCells(status)}
+					actions={planActions}
+				/>
+			)}
 
 			{otherPools.length > 0 && <PoolsCard pools={otherPools} />}
 

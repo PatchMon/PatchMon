@@ -55,6 +55,12 @@ func Run(databaseURL string, log *slog.Logger) error {
 	_, _ = fmt.Fprintln(os.Stdout, "[migrate] running migrations from embedded binary")
 	log.Info("running migrations", "path", "embedded")
 
+	if dropped, err := DropLeftoverClientViews(databaseURL); err != nil {
+		log.Warn("migrations: old client views were not removed", "error", err)
+	} else if dropped {
+		log.Info("migrations: removed client views left by a database crash")
+	}
+
 	for _, src := range []migrationSource{coreSource, eeSource} {
 		if err := runSource(src, databaseURL, log); err != nil {
 			return err

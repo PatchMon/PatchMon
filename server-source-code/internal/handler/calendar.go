@@ -832,6 +832,9 @@ func feedOwnerCovered(ctx context.Context, perms *store.PermissionsStore, caller
 	if err != nil || caller == nil {
 		return false
 	}
+	if ownerRole == models.RoleMSPClient {
+		return coversClientUsers(caller)
+	}
 	owner, err := perms.GetByRole(ctx, ownerRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ownerRole != "admin" && ownerRole != "superadmin"

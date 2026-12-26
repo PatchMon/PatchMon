@@ -14,6 +14,7 @@ import {
 	LayoutDashboard,
 	LifeBuoy,
 	MailCheck,
+	Network,
 	Package,
 	PackageSearch,
 	PencilRuler,
@@ -194,7 +195,7 @@ export const PERMISSION_GROUPS = [
 		id: "administration",
 		name: "Administration",
 		description:
-			"Organisation-level control: users, settings, licence, billing, notifications, data export",
+			"Organisation-level control: users, settings, licence, billing, notifications, fleet, data export",
 		riskLevel: RISK_LEVELS.HIGH,
 		icon: Crown,
 		permissions: [
@@ -241,6 +242,20 @@ export const PERMISSION_GROUPS = [
 				description:
 					"Open Settings > Billing. On PatchMon Cloud, also see the billing summary and payment details",
 				icon: CreditCard,
+			},
+			{
+				key: "can_view_fleet",
+				label: "View Fleet",
+				description:
+					"Open the Fleet page: every client's name, address, status and counts",
+				icon: Network,
+			},
+			{
+				key: "can_manage_fleet",
+				label: "Manage Fleet",
+				description:
+					"Add clients to the fleet, confirm the servers that join, and remove them",
+				icon: Network,
 			},
 			{
 				key: "can_export_data",

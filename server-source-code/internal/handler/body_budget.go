@@ -23,6 +23,8 @@ const (
 // turn: the context that holds least goes first, and its oldest request.
 type bodyBudget struct {
 	limit int64
+	// wait and slow replace agentBodyWait and agentBodySlow when they are set.
+	wait, slow time.Duration
 
 	mu       sync.Mutex
 	used     int64
