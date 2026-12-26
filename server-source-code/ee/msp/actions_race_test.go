@@ -80,6 +80,7 @@ func TestAChangeThatIsCommittedFirstWinsOverAnAction(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			t.Cleanup(func() { _ = tx.Rollback(ctx) })
 			if _, err := tx.Exec(ctx, ch.lock); err != nil {
 				t.Fatal(err)
 			}

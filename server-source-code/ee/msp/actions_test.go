@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 )
@@ -185,7 +186,7 @@ func TestAClientPatchesAndRebootsItsOwnHost(t *testing.T) {
 	if code, _, body := x.post(x.me, "/patching/runs/"+again+"/decline", `{"reason":"not today"}`); code != http.StatusOK || x.value(`SELECT status FROM patch_runs WHERE id = $1`, again) != "declined" {
 		t.Errorf("decline: %d %s", code, body)
 	}
-	if code, _, body := x.post(x.me, "/hosts/"+x.host+"/reboot", `{"scheduled_at":"2027-06-01T00:00:00Z"}`); code != http.StatusBadRequest {
+	if code, out, body := x.post(x.me, "/hosts/"+x.host+"/reboot", `{"scheduled_at":"`+time.Now().Add(time.Hour).UTC().Format(time.RFC3339)+`"}`); code != http.StatusBadRequest || out["code"] != "schedule_not_available" {
 		t.Errorf("a planned reboot: %d %s", code, body)
 	}
 	if code, _, body := x.post(x.me, "/hosts/"+x.host+"/reboot", `{"reason":"updates"}`); code != http.StatusAccepted || x.value(`SELECT u.username FROM host_reboots b JOIN users u ON u.id = b.requested_by_user_id WHERE b.host_id = $1`, x.host) != "me" {
@@ -351,6 +352,9 @@ func TestTheSecondPersonIsStaffAndStaffRunsAreReadOnly(t *testing.T) {
 		})
 	}
 	x.r.exec(`UPDATE patch_runs SET status = 'pending_approval', triggered_by_user_id = NULL, requested_by_user_id_snapshot = NULL WHERE id = $1`, theirs)
+	if seen := x.r.do(x.me, http.MethodGet, "/api/v1/patching/runs/"+theirs, "").Body.String(); !strings.Contains(seen, `"reason":"not_your_run"`) || !strings.Contains(seen, `"can_approve":false`) {
+		t.Errorf("a run nobody of the client asked for: %s", seen)
+	}
 	if code, out, body := x.post(x.me, "/patching/runs/"+theirs+"/approve", `{}`); code != http.StatusForbidden || out["code"] != "not_your_run" {
 		t.Errorf("a policy's run: %d %s", code, body)
 	}
