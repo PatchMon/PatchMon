@@ -5,10 +5,15 @@ import ConfirmsItselfToggle from "./ConfirmsItselfToggle";
 import FleetDialog, { CancelButton, SubmitButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
 import { fleetAPI } from "./fleetApi";
-import { clientErrorText, memberPlace } from "./fleetText";
+import { memberPlace } from "./fleetText";
 import JoinCodeDialog from "./JoinCodeDialog";
 import ProvideLicenceToggle from "./ProvideLicenceToggle";
-import { canProvide, holdsLicence, provideField } from "./providedText";
+import {
+	canProvide,
+	holdsLicence,
+	issueErrorText,
+	provideField,
+} from "./providedText";
 import { useFleetSave } from "./useFleetSave";
 
 const NewCodeDialog = ({ client, family, onClose }) => {
@@ -67,7 +72,7 @@ const NewCodeDialog = ({ client, family, onClose }) => {
 			/>
 			{save.error && (
 				<FleetNotice tone="danger" role="alert">
-					{clientErrorText(save.error, "Could not create a code.")}
+					{issueErrorText(save.error, family, "Could not create a code.")}
 				</FleetNotice>
 			)}
 			<CodeConsent />

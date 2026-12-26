@@ -16,6 +16,7 @@ import {
 	fleet,
 	member,
 	openCode,
+	refuse,
 	serve,
 	unconfirmed,
 } from "./fleetServer";
@@ -198,6 +199,70 @@ describe("Provide the licence on Add client", () => {
 	it("stays possible while the portal does not answer", async () => {
 		open({ [LIST]: fleet([], { family: family({ notice: "unreachable" }) }) });
 		expect(provideSwitch(await addForm())).toBeEnabled();
+	});
+});
+
+describe("a licence that is refused at the last moment", () => {
+	const CHECKING = "Checking whether licences can be provided...";
+	const NOTICES = {
+		offline_licence: /^This server has an offline licence\./,
+		no_msp_licence: /^This server's licence does not include licences/,
+		licence_inactive: /^This server's licence is not active/,
+		copy_suspected: /^This server's licence seems to be in use on two servers/,
+	};
+	const ROWS = [
+		["licences_unknown", "unknown", CHECKING],
+		["licences_switched_off", "switched_off", OFF],
+		...Object.entries(NOTICES).map(([notice, text]) => [
+			"licences_unavailable",
+			notice,
+			text,
+		]),
+	];
+
+	it.each(ROWS)(
+		"%s with %s: same words, then a code without one",
+		async (code, notice, text) => {
+			let now = null;
+			let answer = refuse(409, code);
+			const entry = client("left", { provide_licence: true });
+			const server = open({
+				[LIST]: () => fleet([entry], { family: family({ notice: now }) }),
+				[CODE]: () => answer,
+			});
+			click(/^New code/, within(await row()));
+			const box = await dialog();
+			now = notice;
+			click("Create join code", box);
+			const alert = await box.findByRole("alert");
+			await waitFor(() => expect(alert).toHaveTextContent(text));
+			expect(alert).toHaveTextContent(
+				"You can create the code without a licence.",
+			);
+			await waitFor(() => expect(provideSwitch(box)).toBeDisabled());
+			answer = issuedTo(entry);
+			click("Create join code", box);
+			await screen.findByTestId("join-code");
+			expect(server.sent(CODE).map((sent) => sent.provide_licence)).toEqual([
+				true,
+				false,
+			]);
+		},
+	);
+
+	it("explains it on Add client too, also before the notice is known", async () => {
+		open({
+			[LIST]: fleet([]),
+			[CREATE]: refuse(409, "licences_unavailable"),
+		});
+		const box = await addForm();
+		fireEvent.change(box.getByLabelText("Client name"), {
+			target: { value: "Riverside Vets" },
+		});
+		click("Create join code", box);
+		expect(await box.findByRole("alert")).toHaveTextContent(
+			"This server cannot provide licences for clients at the moment. You can create the code without a licence.",
+		);
 	});
 });
 

@@ -163,10 +163,6 @@ const CLIENT_ERRORS = {
 		"This client changed while you were looking. Check it again before you go on.",
 	nothing_to_confirm: "This client is already confirmed.",
 	not_paused: "This client is not paused any more.",
-	licences_unknown:
-		"PatchMon is still checking whether licences can be provided. Try again in a moment, or go on without one.",
-	licences_switched_off:
-		"Licences for clients were just switched off. Go on without one, or try again later.",
 };
 
 const JOIN_ERRORS = {

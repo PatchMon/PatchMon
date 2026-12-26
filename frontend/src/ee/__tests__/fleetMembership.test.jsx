@@ -275,10 +275,12 @@ describe("a join that brings a licence", () => {
 			/Example MSP sees this server's address, version, licence state, and how many hosts and updates it has\./,
 			/If you leave the fleet, PRO features stop straight away\. If Example MSP ends the licence, they stop within 37 days\. PatchMon and your data stay\./,
 			/Your contract for this licence is with Example MSP\. Ask them for support\./,
-			/By joining you accept the PatchMon Enterprise Licence for the PRO features\./,
 		]) {
 			expect(terms.getByText(text)).toBeInTheDocument();
 		}
+		expect(terms.getByText(/By joining you accept the/)).toHaveTextContent(
+			"By joining you accept the PatchMon Enterprise Licence for the PRO features.",
+		);
 		expect(terms.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute(
 			"href",
 			"https://patchmon.net/legal/privacy-policy",

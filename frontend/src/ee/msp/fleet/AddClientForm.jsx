@@ -5,10 +5,10 @@ import ConfirmsItselfToggle from "./ConfirmsItselfToggle";
 import FleetDialog, { CancelButton, SubmitButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
 import { fleetAPI } from "./fleetApi";
-import { clientErrorText, errorCode } from "./fleetText";
+import { errorCode } from "./fleetText";
 import NameField, { NAME_ERRORS } from "./NameField";
 import ProvideLicenceToggle from "./ProvideLicenceToggle";
-import { canProvide, provideField } from "./providedText";
+import { canProvide, issueErrorText, provideField } from "./providedText";
 import { useFleetSave } from "./useFleetSave";
 
 const AddClientForm = ({ family, onClose, onBack, onIssued }) => {
@@ -19,7 +19,8 @@ const AddClientForm = ({ family, onClose, onBack, onIssued }) => {
 	const withLicence = provide && canProvide(family);
 	const save = useFleetSave(fleetAPI.create, { onSuccess: onIssued });
 	const failure =
-		save.error && clientErrorText(save.error, "Could not add the client.");
+		save.error &&
+		issueErrorText(save.error, family, "Could not add the client.");
 	const nameFailed = NAME_ERRORS.includes(errorCode(save.error));
 
 	const close = () => {

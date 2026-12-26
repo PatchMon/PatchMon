@@ -1,4 +1,5 @@
 import { formatLicenceDate } from "../../../utils/licenceDisplay";
+import { clientErrorText, errorCode } from "./fleetText";
 
 const pick = (table, key) =>
 	Object.hasOwn(table, key ?? "") ? table[key] : undefined;
@@ -21,6 +22,21 @@ const FAMILY_NOTICES = {
 
 export const familyNoticeText = (family) =>
 	pick(FAMILY_NOTICES, family?.notice);
+
+const LICENCE_REFUSALS = {
+	licences_unknown: () => FAMILY_NOTICES.unknown,
+	licences_switched_off: () => FAMILY_NOTICES.switched_off,
+	licences_unavailable: (family) =>
+		(!canProvide(family) && familyNoticeText(family)) ||
+		"This server cannot provide licences for clients at the moment.",
+};
+
+export const issueErrorText = (error, family, fallback) => {
+	const why = pick(LICENCE_REFUSALS, errorCode(error))?.(family);
+	return why
+		? `${why} You can create the code without a licence.`
+		: clientErrorText(error, fallback);
+};
 
 export const canProvide = (family) =>
 	Boolean(family) && (!family.notice || family.notice === "unreachable");

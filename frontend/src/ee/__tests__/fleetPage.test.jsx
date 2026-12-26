@@ -550,8 +550,6 @@ describe("adding a client", () => {
 		[refuse(400, "name_invalid"), "up to 100 characters"],
 		[refuse(409, "name_taken"), "already has this name"],
 		[refuse(409, "home_address_unusable"), "list it in CORS_ORIGIN first"],
-		[refuse(409, "licences_unknown"), "still checking whether licences"],
-		[refuse(409, "licences_switched_off"), "were just switched off"],
 		[LICENCE_ENDED, "needs an active licence"],
 		[refuse(403, "origin_mismatch"), "open at another address"],
 		[refuse(404, "fleet_unavailable"), "not available on this server"],
