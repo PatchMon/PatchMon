@@ -272,7 +272,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
 	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
-		WithCoordinationLoops(loopNotes)
+		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore)
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore
@@ -627,7 +627,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Post("/tfa/verify-setup", tfaHandler.VerifySetup)
 			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/disable", tfaHandler.Disable)
 			r.Get("/tfa/status", tfaHandler.Status)
-			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {
 				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
 			}
