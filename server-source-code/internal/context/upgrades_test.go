@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 )
 
 func TestUpgradesRunInOrderOfRankAndArrival(t *testing.T) {
@@ -108,5 +109,40 @@ func TestAFailedUpgradePausesLongerEachTime(t *testing.T) {
 	_ = c.recordUpgradeFailure("b", "another context", errors.New("boom"))
 	if n := c.failures["b"].upgrades; n != 1 {
 		t.Errorf("another context on the hostname starts at %d failures, want 1", n)
+	}
+}
+
+func TestAPatientCallerDoesNotHoldUpAJob(t *testing.T) {
+	entry := &Entry{ID: "a", Host: "a.example.test", DatabaseURL: "a"}
+	reg := &Registry{byHost: map[string]*Entry{entry.Host: entry}}
+	c := NewPoolCache(reg, &config.Config{}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	never := make(chan struct{})
+	defer close(never)
+	c.upgrades.run = func(stdctx.Context, *Entry) error { <-never; return nil }
+	opening, gate := make(chan struct{}, 2), make(chan struct{})
+	c.open = func(ctx stdctx.Context, e *Entry) (*database.DB, error) {
+		opening <- struct{}{}
+		<-gate
+		u, err := c.upgrades.add(ctx, e)
+		if err != nil {
+			return nil, err
+		}
+		return nil, pendingUpgrade{u}
+	}
+	patient, cancel := stdctx.WithCancel(withPatience(stdctx.Background(), patience{running: time.Minute, queued: time.Minute}))
+	defer cancel()
+	go func() { _, _ = c.GetOrCreate(patient, entry.Host) }()
+	<-opening
+	job := make(chan error, 1)
+	go func() { _, err := c.GetOrCreate(stdctx.Background(), entry.Host); job <- err }()
+	time.Sleep(100 * time.Millisecond)
+	close(gate)
+	select {
+	case err := <-job:
+		if !errors.Is(err, ErrUpgrading) {
+			t.Errorf("job: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the job waits as long as the patient caller")
 	}
 }

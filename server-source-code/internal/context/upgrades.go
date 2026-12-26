@@ -45,6 +45,11 @@ type upgrade struct {
 	err     error // set before done closes
 }
 
+// pendingUpgrade tells acquire which upgrade to wait for; it never leaves this package.
+type pendingUpgrade struct{ *upgrade }
+
+func (pendingUpgrade) Error() string { return ErrUpgrading.Error() }
+
 // wait returns the upgrade's result, or ErrUpgrading once ctx's patience ends.
 func (u *upgrade) wait(ctx stdctx.Context) error {
 	p, _ := ctx.Value(patienceKey{}).(patience)

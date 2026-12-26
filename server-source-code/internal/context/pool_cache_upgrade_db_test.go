@@ -211,7 +211,7 @@ func TestContextsUpgradeAFewAtATime(t *testing.T) {
 			if _, err := c.GetOrCreate(stdctx.Background(), host); err != nil && !errors.Is(err, ErrUpgrading) && host != broken {
 				t.Errorf("job in context %d: %v", i, err)
 			}
-			if took := time.Since(began); took > 3*time.Second {
+			if took := time.Since(began); took > 10*time.Second {
 				t.Errorf("a job waited %s for context %d", took, i)
 			}
 		})

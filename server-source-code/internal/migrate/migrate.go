@@ -80,7 +80,11 @@ func (s migrationSource) latest() (int64, error) {
 
 // UpToDate reports whether Run would change nothing. It takes no lock and holds one connection for two small reads.
 func UpToDate(ctx context.Context, databaseURL string) (bool, error) {
-	conn, err := sql.Open("postgres", EnsureSSLMode(databaseURL))
+	databaseURL = EnsureSSLMode(databaseURL)
+	if _, err := url.Parse(databaseURL); err != nil {
+		return false, errors.New("check migrations: invalid database URL")
+	}
+	conn, err := sql.Open("postgres", databaseURL)
 	if err != nil {
 		return false, errors.New("check migrations: invalid database URL")
 	}
@@ -139,12 +143,13 @@ func applySource(ctx context.Context, src migrationSource, databaseURL string) (
 	}
 	defer func() { _, _ = m.Close() }()
 	databaseURL, _ = withMigrationsTable(EnsureSSLMode(databaseURL), src.table)
-	defer context.AfterFunc(ctx, func() { m.GracefulStop <- true })()
 
 	before, _, _ = m.Version()
-	err = m.Up()
-	after, _, _ = m.Version()
-	if err != nil && !errors.Is(err, migrate.ErrNoChange) {
+	after, err = stepUp(ctx, src, m)
+	if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
+		return before, after, err
+	}
+	if err != nil {
 		if brief, ok := WithoutStatement(err); ok {
 			err = brief
 		}
@@ -157,7 +162,32 @@ func applySource(ctx context.Context, src migrationSource, databaseURL string) (
 		return before, after, err
 	}
 	forgetDirtyRecovery(databaseURL)
-	return before, after, ctx.Err()
+	return before, after, nil
+}
+
+// stepUp applies src's migrations one by one until ctx ends or none is left, and returns the version it reached. It does
+// not use golang-migrate's GracefulStop, which has a data race.
+func stepUp(ctx context.Context, src migrationSource, m *migrate.Migrate) (uint, error) {
+	newest, err := src.latest()
+	if err != nil {
+		return 0, err
+	}
+	for {
+		version, dirty, err := m.Version()
+		switch {
+		case err != nil && !errors.Is(err, migrate.ErrNilVersion):
+			return version, err
+		case dirty:
+			return version, migrate.ErrDirty{Version: int(version)}
+		case err == nil && int64(version) == newest:
+			return version, nil
+		case ctx.Err() != nil:
+			return version, ctx.Err()
+		}
+		if err := m.Steps(1); err != nil {
+			return version, err
+		}
+	}
 }
 
 func runSource(src migrationSource, databaseURL string, log *slog.Logger) error {

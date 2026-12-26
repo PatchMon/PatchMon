@@ -228,8 +228,23 @@ func (c *PoolCache) cached(key string, entry *Entry) (*database.DB, func()) {
 	return nil, nil
 }
 
-// acquire returns entry's pool and a function that says the caller is done with it.
+// acquire returns entry's pool and a function that says the caller is done with it. It waits for an upgrade without
+// holding the host lock, so each caller waits only as long as its own patience allows.
 func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, func(), error) {
+	for {
+		db, release, err := c.acquireUpgraded(ctx, entry)
+		var pending pendingUpgrade
+		if !errors.As(err, &pending) {
+			return db, release, err
+		}
+		if err := pending.wait(ctx); err != nil {
+			return nil, nil, err
+		}
+	}
+}
+
+// acquireUpgraded is acquire for a context that needs no upgrade; for any other it returns a pendingUpgrade.
+func (c *PoolCache) acquireUpgraded(ctx stdctx.Context, entry *Entry) (*database.DB, func(), error) {
 	if entry == nil || entry.DatabaseURL == "" {
 		return nil, nil, nil
 	}
@@ -248,9 +263,7 @@ func (c *PoolCache) acquire(ctx stdctx.Context, entry *Entry) (*database.DB, fun
 	}
 
 	if u := c.upgrades.find(ctx, entry); u != nil {
-		if err := u.wait(ctx); err != nil {
-			return nil, nil, err
-		}
+		return nil, nil, pendingUpgrade{u}
 	}
 
 	// Slow path: per-host lock for migration/pool creation so that only requests
@@ -361,17 +374,17 @@ type migrateError struct{ err error }
 func (e migrateError) Error() string { return "migrate: " + e.err.Error() }
 func (e migrateError) Unwrap() error { return e.err }
 
-// upgradeError is a failed upgrade; recordUpgradeFailure has already stored it.
+// upgradeError is a failed upgrade.
 type upgradeError struct{ err error }
 
 func (e upgradeError) Error() string { return "upgrade: " + e.err.Error() }
 func (e upgradeError) Unwrap() error { return e.err }
 
-// failed returns err after storing it, unless it is stored already or only says that the caller stopped waiting.
+// failed returns err after storing it, unless it says that an upgrade is under way or that the caller stopped waiting.
 func (c *PoolCache) failed(ctx stdctx.Context, key, identity string, err error) error {
 	var me migrateError
-	var ue upgradeError
-	if errors.Is(err, ErrUpgrading) || errors.Is(err, errContextMoved) || errors.As(err, &ue) || (ctx.Err() != nil && !errors.As(err, &me)) {
+	var pending pendingUpgrade
+	if errors.Is(err, ErrUpgrading) || errors.As(err, &pending) || (ctx.Err() != nil && !errors.As(err, &me)) {
 		return err
 	}
 	return c.recordFailure(key, identity, err)
@@ -401,8 +414,7 @@ func (c *PoolCache) migrationDSN(entry *Entry) string {
 	return withConnectTimeout(entry.DatabaseURL, connectTimeout)
 }
 
-// migrate returns nil when entry's database is up to date. If it is not, it queues the upgrade and waits for as long as
-// ctx's patience allows.
+// migrate returns nil when entry's database is up to date. If it is not, it queues the upgrade and returns a pendingUpgrade.
 func (c *PoolCache) migrate(ctx stdctx.Context, entry *Entry) error {
 	checkCtx, cancel := stdctx.WithTimeout(ctx, migrationCheckTimeout)
 	current, err := migrate.UpToDate(checkCtx, c.migrationDSN(entry))
@@ -419,7 +431,7 @@ func (c *PoolCache) migrate(ctx stdctx.Context, entry *Entry) error {
 	if err != nil {
 		return err
 	}
-	return u.wait(ctx)
+	return pendingUpgrade{u}
 }
 
 // upgrade runs entry's migrations; the upgrade queue calls it.
