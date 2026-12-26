@@ -19,6 +19,17 @@ type TfaLockoutStore struct {
 	cfgResolver     *hostctx.ConfigResolver
 	maxAttempts     int
 	lockoutDuration time.Duration
+	apart           string
+}
+
+// Apart counts under a key of its own with the same limits, so that wrong codes there do not lock the sign-in.
+func (s *TfaLockoutStore) Apart(name string) *TfaLockoutStore {
+	if s == nil {
+		return nil
+	}
+	own := *s
+	own.apart = name + "|"
+	return &own
 }
 
 // NewTfaLockoutStore creates a TFA lockout store. cfgResolver supplies the
@@ -54,8 +65,7 @@ func (s *TfaLockoutStore) IsTFALocked(ctx context.Context, userID string) (locke
 	if rdb == nil {
 		return false, 0
 	}
-	key := hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)
-	ttl, err := rdb.TTL(ctx, key).Result()
+	ttl, err := rdb.TTL(ctx, s.keys(ctx, userID)[1]).Result()
 	if err != nil || ttl <= 0 {
 		return false, 0
 	}
@@ -89,6 +99,7 @@ func (s *TfaLockoutStore) Release(ctx context.Context, userID string) {
 }
 
 func (s *TfaLockoutStore) keys(ctx context.Context, userID string) []string {
+	userID = s.apart + userID
 	return []string{hostctx.TenantKey(ctx, TfaFailedPrefix+userID), hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)}
 }
 
@@ -98,5 +109,5 @@ func (s *TfaLockoutStore) ClearLockout(ctx context.Context, userID string) {
 	if rdb == nil {
 		return
 	}
-	_ = rdb.Del(ctx, hostctx.TenantKey(ctx, TfaFailedPrefix+userID), hostctx.TenantKey(ctx, TfaLockoutPrefix+userID)).Err()
+	_ = rdb.Del(ctx, s.keys(ctx, userID)...).Err()
 }

@@ -96,7 +96,7 @@ export const isRunningTrial = (status) =>
 	isUsableState(status.state);
 
 // The server sends a missing term end as year 1.
-const termEndTime = (licence) => {
+export const termEndTime = (licence) => {
 	const end = Date.parse(licence?.term_end);
 	return end > 0 ? end : null;
 };

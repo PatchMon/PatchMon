@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	changePassword: vi.fn(),
 	updateProfile: vi.fn(),
 	refetchUser: vi.fn(),
+	logout: vi.fn(),
 	discordUnlink: vi.fn(),
 }));
 
@@ -19,6 +20,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		updateProfile: mocks.updateProfile,
 		changePassword: mocks.changePassword,
 		refetchUser: mocks.refetchUser,
+		logout: mocks.logout,
 	}),
 }));
 vi.mock("../../contexts/ThemeContext", () => ({
@@ -201,6 +203,41 @@ describe("Profile password for an account without one", () => {
 		expect(mocks.refetchUser).not.toHaveBeenCalled();
 	});
 
+	it("says what a password needs, and leaves the rules to the server", async () => {
+		mocks.user = { ...baseUser, has_password: true };
+		mocks.changePassword.mockResolvedValue({
+			success: false,
+			error: "password must be at least 8 characters",
+		});
+		renderAt("password");
+		const box = await screen.findByLabelText("New Password");
+		expect(box).toHaveAccessibleDescription(
+			"At least 8 characters, with an uppercase letter, a lowercase letter, a number and a special character.",
+		);
+		fill("Current Password", "old-pass-123");
+		fill("New Password", "short");
+		fill("Confirm New Password", "short");
+		expect(box).toBeValid();
+		fireEvent.click(screen.getByRole("button", { name: "Change Password" }));
+		expect(
+			await screen.findByText("password must be at least 8 characters"),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/6 characters/)).toBeNull();
+	});
+
+	it("names the button that shows a password", async () => {
+		mocks.user = { ...baseUser, has_password: true };
+		renderAt("password");
+		const box = await screen.findByLabelText("New Password");
+		const show = screen.getAllByRole("button", { name: "Show password" });
+		expect(show).toHaveLength(3);
+		expect(box).toHaveAttribute("type", "password");
+		fireEvent.click(show[1]);
+		expect(box).toHaveAttribute("type", "text");
+		fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+		expect(box).toHaveAttribute("type", "password");
+	});
+
 	it("shows the server's refusal", async () => {
 		mocks.user = {
 			...baseUser,
@@ -266,6 +303,38 @@ describe("Profile first password safeguards", () => {
 			0,
 		);
 	});
+
+	it.each([
+		["SSO", { oidc_sub: "s1" }],
+		["Discord", { discord_id: "7" }],
+	])(
+		"asks an administrator who uses %s to sign in again",
+		async (_name, link) => {
+			mocks.user = { ...firstPasswordUser, ...link };
+			mocks.changePassword.mockResolvedValue({
+				success: false,
+				code: "reauth_required",
+				error: "Sign in again to set a password",
+			});
+			renderAt("password");
+			await submit();
+			fireEvent.click(screen.getByRole("button", { name: "Set Password" }));
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Sign in again" }),
+			);
+			await waitFor(() =>
+				expect(
+					Number(sessionStorage.getItem("portal_reauth_at")),
+				).toBeGreaterThan(0),
+			);
+			expect(mocks.logout).toHaveBeenCalledTimes(1);
+			expect(
+				screen.queryByRole("button", {
+					name: "Continue with your PatchMon account",
+				}),
+			).toBeNull();
+		},
+	);
 
 	it("asks for the authenticator code when 2FA is on", async () => {
 		mocks.user = firstPasswordUser;

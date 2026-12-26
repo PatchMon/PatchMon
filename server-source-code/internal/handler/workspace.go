@@ -5,7 +5,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
 // inWorkspace reports whether ctx belongs to a workspace, whose administrators do not run this server.
@@ -27,8 +26,4 @@ func ContextConfig(ctx context.Context, cfg *config.Config) *config.Config {
 		return cfg
 	}
 	return cfg.ForWorkspace(workspaceOrigin(ctx))
-}
-
-func signupOpen(ctx context.Context, s *models.Settings) bool {
-	return s.SignupEnabled && !inWorkspace(ctx)
 }

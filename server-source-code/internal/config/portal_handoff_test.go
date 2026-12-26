@@ -25,6 +25,16 @@ func TestValidatePortalHandoff(t *testing.T) {
 	if got := ok.PortalHandoffKeys(); len(got) != 1 || !got["k1"].Equal(pub) {
 		t.Fatalf("keys %v", got)
 	}
+	selfHosted := base()
+	selfHosted.OidcDisableLocalAuth = true
+	if err := selfHosted.Validate(); err != nil {
+		t.Fatalf("local sign-in off without the hand-off: %v", err)
+	}
+	both := *ok
+	both.OidcDisableLocalAuth = true
+	if err := both.Validate(); err == nil || err.Error() != "OIDC_DISABLE_LOCAL_AUTH=true and the PORTAL_HANDOFF_* settings exclude each other: remove one of them" {
+		t.Fatalf("local sign-in off with the hand-off: %v", err)
+	}
 	if base().PortalHandoffKeys() != nil {
 		t.Fatal("keys returned while unconfigured")
 	}

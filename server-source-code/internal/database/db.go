@@ -46,6 +46,7 @@ func NewDB(ctx context.Context, cfg *config.Config) (*DB, error) {
 	// Force UTC session time zone so NOW()/CURRENT_TIMESTAMP stored into tz-naive
 	// TIMESTAMP columns are UTC wall-clock, matching pgx's UTC assumption on read.
 	setUTCTimeZone(poolCfg)
+	WithoutJIT(poolCfg)
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)
@@ -85,7 +86,9 @@ func NewFromURL(ctx context.Context, databaseURL string, maxConns, minConns int,
 	poolCfg.MinConns = safeconv.ClampToInt32(minConns)
 	poolCfg.ConnConfig.ConnectTimeout = time.Duration(cfg.DBConnectTimeout) * time.Second
 	poolCfg.HealthCheckPeriod = 30 * time.Second
+	limitContextConns(poolCfg, cfg)
 	setUTCTimeZone(poolCfg)
+	WithoutJIT(poolCfg)
 	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
 	if err != nil {
 		return nil, fmt.Errorf("create pgx pool: %w", err)

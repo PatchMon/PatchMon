@@ -109,7 +109,7 @@ func (f *portalFixture) create(username, email string, password, twoFactor, acti
 		h := hardeningHash()
 		u.PasswordHash = &h
 	}
-	if err := f.users.Create(f.ctx, u); err != nil {
+	if err := store.NewUsersStore(f.d).Create(f.ctx, u); err != nil {
 		f.t.Fatal(err)
 	}
 	if twoFactor {

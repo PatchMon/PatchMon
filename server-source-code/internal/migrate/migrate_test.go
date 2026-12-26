@@ -37,7 +37,7 @@ func TestDirtyRecoveryMessage(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := dirtyRecoveryMessage("postgres://u:p@host:5432/patchmon_db?sslmode=disable", tt.version)
+			got := dirtyRecoveryMessage("postgres://u:p@host:5432/patchmon_db?sslmode=disable", tt.version, againStart)
 			if !strings.Contains(got, tt.wantSQL) {
 				t.Errorf("message missing recovery SQL %q:\n%s", tt.wantSQL, got)
 			}
@@ -110,7 +110,7 @@ func TestReportDirtyRecoveryDedup(t *testing.T) {
 	})
 
 	var buf strings.Builder
-	if !reportDirtyRecovery(&buf, dsnA, 42) {
+	if !reportDirtyRecovery(&buf, dsnA, 42, againStart) {
 		t.Fatal("first report for a database must print")
 	}
 	if !strings.Contains(buf.String(), "ctx_a") {
@@ -119,14 +119,14 @@ func TestReportDirtyRecoveryDedup(t *testing.T) {
 
 	// A server that retries migrations per request must not reprint per request.
 	for i := 0; i < 3; i++ {
-		if reportDirtyRecovery(io.Discard, dsnA, 42) {
+		if reportDirtyRecovery(io.Discard, dsnA, 42, againStart) {
 			t.Fatalf("repeat report %d for the same database and version must be suppressed", i+1)
 		}
 	}
 
 	// Dedup must not be global: another context is a different database.
 	var bufB strings.Builder
-	if !reportDirtyRecovery(&bufB, dsnB, 42) {
+	if !reportDirtyRecovery(&bufB, dsnB, 42, againStart) {
 		t.Error("a different database must still print while another is deduped")
 	}
 	if strings.Contains(bufB.String(), "ctx_a") {
@@ -134,7 +134,7 @@ func TestReportDirtyRecoveryDedup(t *testing.T) {
 	}
 
 	// A different dirty version is new information, so it prints.
-	if !reportDirtyRecovery(io.Discard, dsnA, 43) {
+	if !reportDirtyRecovery(io.Discard, dsnA, 43, againStart) {
 		t.Error("a new dirty version for the same database must print")
 	}
 }
@@ -145,16 +145,16 @@ func TestForgetDirtyRecoveryRestoresReporting(t *testing.T) {
 	const dsn = "postgres://u:p@host/ctx_retry?sslmode=disable"
 	t.Cleanup(func() { forgetDirtyRecovery(dsn) })
 
-	if !reportDirtyRecovery(io.Discard, dsn, 42) {
+	if !reportDirtyRecovery(io.Discard, dsn, 42, againStart) {
 		t.Fatal("first report must print")
 	}
-	if reportDirtyRecovery(io.Discard, dsn, 42) {
+	if reportDirtyRecovery(io.Discard, dsn, 42, againStart) {
 		t.Fatal("second report must be suppressed before forgetting")
 	}
 
 	forgetDirtyRecovery(dsn)
 
-	if !reportDirtyRecovery(io.Discard, dsn, 42) {
+	if !reportDirtyRecovery(io.Discard, dsn, 42, againStart) {
 		t.Error("report must print again after the database is forgotten")
 	}
 }
@@ -163,7 +163,7 @@ func TestForgetDirtyRecoveryRestoresReporting(t *testing.T) {
 // and version 0 has no migration to rewind to either.
 func TestDirtyRecoveryMessageNonPositiveVersions(t *testing.T) {
 	for _, version := range []int{0, -1} {
-		got := dirtyRecoveryMessage("postgres://u:p@host/db", version)
+		got := dirtyRecoveryMessage("postgres://u:p@host/db", version, againStart)
 		if !strings.Contains(got, "DELETE FROM schema_migrations;") {
 			t.Errorf("version %d: want the clearing form, got:\n%s", version, got)
 		}

@@ -12,6 +12,7 @@ struct MenuContent: View {
         if store.state == .notInstalled {
             Text("Install PatchMonAgent.pkg first")
         }
+        ForEach(StatusSummary.connection(store.state, store.status, now: store.now), id: \.self) { Text($0) }
         if store.status?.enrolmentLocked == true {
             Text(EnrolPolicy.lockedMessage)
         }

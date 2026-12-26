@@ -406,7 +406,8 @@ const UsersTab = () => {
 	});
 	const showMcp = mayManageUsers && mcpStatus?.configured === true;
 	const { settings: publicSettings } = useSettings();
-	const isAdminMode = publicSettings?.admin_mode;
+	const signupHidden =
+		publicSettings?.admin_mode || publicSettings?.signup_available === false;
 	const defaultRoleId = useId();
 	const [signupFormData, setSignupFormData] = useState({
 		signupEnabled: false,
@@ -817,20 +818,22 @@ const UsersTab = () => {
 												<Edit className="h-4 w-4" />
 												Edit
 											</button>
-											<button
-												type="button"
-												onClick={() => handleResetPassword(user)}
-												disabled={!user.is_active}
-												aria-label={unavailableName(
-													`Reset password for ${user.username}`,
-													!user.is_active,
-													"Cannot reset password for inactive user",
-												)}
-												className={`${MOBILE_ACTION} ${ACTION_TONES.primary}`}
-											>
-												<Key className="h-4 w-4" />
-												Password
-											</button>
+											{user.id !== currentUser?.id && (
+												<button
+													type="button"
+													onClick={() => handleResetPassword(user)}
+													disabled={!user.is_active}
+													aria-label={unavailableName(
+														`Reset password for ${user.username}`,
+														!user.is_active,
+														"Cannot reset password for inactive user",
+													)}
+													className={`${MOBILE_ACTION} ${ACTION_TONES.primary}`}
+												>
+													<Key className="h-4 w-4" />
+													Password
+												</button>
+											)}
 											{user.tfa_enabled &&
 												outranksUser(roles, currentUser, user) && (
 													<button
@@ -980,14 +983,16 @@ const UsersTab = () => {
 															onClick={() => handleEditUser(user)}
 															tone="neutral"
 														/>
-														<RowAction
-															icon={Key}
-															label={`Reset password for ${user.username}`}
-															reason="Cannot reset password for inactive user"
-															onClick={() => handleResetPassword(user)}
-															disabled={!user.is_active}
-															tone="primary"
-														/>
+														{user.id !== currentUser?.id && (
+															<RowAction
+																icon={Key}
+																label={`Reset password for ${user.username}`}
+																reason="Cannot reset password for inactive user"
+																onClick={() => handleResetPassword(user)}
+																disabled={!user.is_active}
+																tone="primary"
+															/>
+														)}
 														{user.tfa_enabled &&
 															outranksUser(roles, currentUser, user) && (
 																<RowAction
@@ -1144,7 +1149,7 @@ const UsersTab = () => {
 			)}
 
 			{/* User Registration Settings - hidden in managed/multi-context mode or when OIDC sync roles is active */}
-			{!isAdminMode && !isOIDCSyncRoles && (
+			{!signupHidden && !isOIDCSyncRoles && (
 				<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
 					<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">

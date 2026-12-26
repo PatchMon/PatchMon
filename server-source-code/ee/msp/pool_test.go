@@ -111,6 +111,27 @@ func TestOneConnectionServesClientsInTurn(t *testing.T) {
 	})
 }
 
+func TestClientConnectionsRunWithoutJIT(t *testing.T) {
+	r := newRig(t, rigOptions{modules: allModules})
+	seedAll(r)
+	r.exec(`DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET jit = on', current_database()); END $$`)
+	msp.OneConnection(r.hook)
+	d, backend := clientDB(t, r, r.alpha), 0
+	for use, o := range []*owner{r.alpha, r.beta} {
+		var pid int
+		var now, byDefault string
+		if err := d.RawQueryRow(o.scoped(t.Context()), `SELECT pg_backend_pid(), setting, reset_val FROM pg_catalog.pg_settings WHERE name = 'jit'`).Scan(&pid, &now, &byDefault); err != nil {
+			t.Fatal(err)
+		}
+		if use == 1 && pid != backend || byDefault != "on" {
+			t.Fatalf("use %d: backend %d after %d, jit is %s by default, so this test proves nothing", use+1, pid, backend, byDefault)
+		}
+		if backend = pid; now != "off" {
+			t.Errorf("use %d: jit is %s", use+1, now)
+		}
+	}
+}
+
 func miniRouter(r *rig, o *owner, h http.HandlerFunc) http.Handler {
 	m := chi.NewRouter()
 	m.Use(middleware.Recovery(slog.New(slog.NewTextHandler(io.Discard, nil))))

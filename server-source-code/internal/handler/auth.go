@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -1259,11 +1260,11 @@ const (
 
 // sessionID is mandatory: the middleware gates its whole session-validity
 // block on the claim being present, so a token without one is unrevocable.
-func (h *AuthHandler) createAccessToken(userID, role, sessionID string, expSec int64) (string, error) {
+func (h *AuthHandler) createAccessToken(userID, role, sessionID string, expSec int64, flags ...string) (string, error) {
 	if sessionID == "" {
 		return "", errors.New("refusing to mint a session-less access token")
 	}
-	return h.createToken(userID, role, expSec, sessionID, tokenTypeAccess)
+	return h.createToken(userID, role, expSec, sessionID, tokenTypeAccess, flags...)
 }
 
 func (h *AuthHandler) createRefreshToken(userID, role string, expSec int64) (string, error) {
@@ -1311,7 +1312,7 @@ func (h *AuthHandler) issueSessionTokens(r *http.Request, u *models.User, expire
 }
 
 // jti keeps refresh tokens unique; user_sessions.refresh_token is UNIQUE.
-func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, tokenType string) (string, error) {
+func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, tokenType string, flags ...string) (string, error) {
 	var jti [16]byte
 	if _, err := rand.Read(jti[:]); err != nil {
 		return "", err
@@ -1326,6 +1327,9 @@ func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, 
 	}
 	if sessionID != "" {
 		claims["sessionId"] = sessionID
+	}
+	for _, f := range flags {
+		claims[f] = true
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(h.cfg.JWTSecret))
@@ -1460,6 +1464,10 @@ func (h *AuthHandler) UpdateProfile(w http.ResponseWriter, r *http.Request) {
 	var req map[string]interface{}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if err := jsonlimit.CheckMap(req, map[string]int{"username": 255, "email": 255, "first_name": 255, "firstName": 255, "last_name": 255, "lastName": 255}); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	extractStr := func(keys ...string) *string {
@@ -1664,7 +1672,7 @@ func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.PasswordHash == nil {
-		if hasOtherSignIn(user) {
+		if !canSetFirstPassword(user) {
 			Error(w, http.StatusBadRequest, "Cannot change password for accounts that sign in with SSO or Discord")
 			return
 		}
@@ -1737,7 +1745,7 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the code from your authenticator app", "code": "tfa_required"})
 			return
 		}
-		check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout, user, token)
+		check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout.Apart("first-password"), user, token)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
 			return
@@ -1941,7 +1949,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	// Role comes from the database, not the refresh token, so a demotion takes
 	// effect on the next refresh rather than at the end of the refresh window.
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn)
+	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn, middleware.RefreshedClaim)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to refresh session")
 		return
@@ -2111,7 +2119,7 @@ func (h *AuthHandler) SignupEnabled(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, map[string]bool{"signupEnabled": false})
 		return
 	}
-	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": signupOpen(r.Context(), s)})
+	JSON(w, http.StatusOK, map[string]bool{"signupEnabled": signUpOpen(r.Context(), h.cfg, s)})
 }
 
 const (
@@ -2157,18 +2165,15 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 		if h.log != nil {
 			h.log.Warn("setup-admin refused", "reason", err, "host", hostctx.TenantHostKey(r.Context()), "ip", h.clientIP(r))
 		}
-		msg := portalMsgSetupOnly
-		if errors.Is(err, store.ErrFirstUserNoContext) {
-			msg = "No context matches this host"
-		}
+		msg, _ := firstUserRefusal(err)
 		Error(w, http.StatusForbidden, msg)
 		return
 	}
 	var req struct {
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-		Username  string `json:"username"`
-		Email     string `json:"email"`
+		FirstName string `json:"firstName" max:"255"`
+		LastName  string `json:"lastName" max:"255"`
+		Username  string `json:"username" max:"255"`
+		Email     string `json:"email" max:"255"`
 		Password  string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -2276,16 +2281,16 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		authfail.WriteUnavailable(w, "auth signup: settings", err)
 		return
 	}
-	if err != nil || s == nil || !signupOpen(r.Context(), s) {
+	if err != nil || !signUpOpen(r.Context(), h.cfg, s) {
 		Error(w, http.StatusForbidden, "User signup is currently disabled")
 		return
 	}
 
 	var req struct {
-		FirstName string `json:"firstName"`
-		LastName  string `json:"lastName"`
-		Username  string `json:"username"`
-		Email     string `json:"email"`
+		FirstName string `json:"firstName" max:"255"`
+		LastName  string `json:"lastName" max:"255"`
+		Username  string `json:"username" max:"255"`
+		Email     string `json:"email" max:"255"`
 		Password  string `json:"password"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -2344,12 +2349,17 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusConflict, "Username or email already exists")
 			return
 		}
+		if msg, refused := firstUserRefusal(err); refused {
+			Error(w, http.StatusForbidden, msg)
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create account")
 		return
 	}
 	AutoSubscribeIfHosted(r.Context(), h.cfg != nil && h.cfg.AdminMode, h.users, h.log, u)
 
-	accessToken, _, err := h.issueSessionTokens(r, u, h.getJwtExpiresInSeconds(r.Context()), 7*24*3600)
+	expiresIn := h.getJwtExpiresInSeconds(r.Context())
+	accessToken, refreshToken, err := h.issueSessionTokens(r, u, expiresIn, 7*24*3600)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("signup session creation failed", "user_id", u.ID, "error", err)
@@ -2357,6 +2367,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to create session")
 		return
 	}
+	setAuthCookiesWithRemember(w, r, accessToken, refreshToken, expiresIn, false, h.cfg.Env, false, h.authBrowserSessionCookies(r.Context()))
 
 	JSON(w, http.StatusCreated, map[string]interface{}{
 		"message": "Account created successfully",

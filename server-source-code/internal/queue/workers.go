@@ -155,12 +155,19 @@ func forEachDB(ctx context.Context, defaultDB *database.DB, poolCache *hostctx.P
 	if poolCache == nil {
 		return
 	}
+	upgrading := 0
 	for _, host := range poolCache.ListHosts() {
-		hctx, d, _ := resolveDBForHost(ctx, host, nil, poolCache)
+		hctx, d, err := resolveDBForHost(ctx, host, nil, poolCache)
+		if errors.Is(err, hostctx.ErrUpgrading) {
+			upgrading++
+		}
 		if d == nil {
 			continue
 		}
 		fn(hctx, d, host)
+	}
+	if upgrading > 0 {
+		slog.Info("a background job left out contexts that are being upgraded; its next round includes them", "contexts", upgrading)
 	}
 }
 

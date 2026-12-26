@@ -28,16 +28,7 @@ func WarnRefusedMailDestinations(ctx context.Context, defaultDB *database.DB, po
 	if defaultDB != nil {
 		warnRefusedMail(ctx, defaultDB, "", enc, log)
 	}
-	if poolCache == nil {
-		return
-	}
-	for _, host := range poolCache.ListHosts() {
-		lctx, release := hostctx.LeasePools(ctx)
-		if d, err := poolCache.GetOrCreate(lctx, host); err == nil && d != nil {
-			warnRefusedMail(lctx, d, host, enc, log)
-		}
-		release()
-	}
+	onceForEachContext(ctx, poolCache, func(ctx context.Context, d *database.DB, host string) { warnRefusedMail(ctx, d, host, enc, log) })
 }
 
 func warnRefusedMail(ctx context.Context, d *database.DB, contextHost string, enc *util.Encryption, log *slog.Logger) {
