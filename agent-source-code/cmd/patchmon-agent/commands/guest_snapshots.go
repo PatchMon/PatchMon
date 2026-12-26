@@ -25,8 +25,8 @@ func refuseDuringGuestTask(ctx context.Context, refusal string) error {
 
 func patchBesideNoSnapshot(ctx context.Context, dryRun bool, patch func() error) error {
 	if !dryRun {
-		nodeWorkUnderWay.Add(1)
-		defer nodeWorkUnderWay.Add(-1)
+		patchesUnderWay.Add(1)
+		defer patchesUnderWay.Add(-1)
 		if err := refuseDuringGuestTask(ctx, msgNoPatchSnapshot); err != nil {
 			return err
 		}
@@ -44,8 +44,8 @@ var guestOpLimits = map[string]time.Duration{
 
 var (
 	guestMutating atomic.Bool
-	// nodeWorkUnderWay counts the patch runs and restarts of this node where root is, also after their agent has gone.
-	nodeWorkUnderWay atomic.Int32
+	// These count where root is, so also when their agent has gone.
+	patchesUnderWay, restartsUnderWay atomic.Int32
 )
 
 // guestTaskRunning runs where root is, and also sees a snapshot task that outlived the process that started it.
@@ -78,7 +78,7 @@ func runGuestOperation(ctx context.Context, req *privileged.Request, policyPath 
 			return nil, hypervisor.Errorf(hypervisor.CodeProviderBusy, "another snapshot is being taken or removed on this node")
 		}
 		defer guestMutating.Store(false)
-		if nodeWorkUnderWay.Load() > 0 {
+		if patchesUnderWay.Load() > 0 || restartsUnderWay.Load() > 0 {
 			return nil, hypervisor.Errorf(hypervisor.CodeProviderBusy, "this node is being patched or is about to restart")
 		}
 		ctx = context.WithoutCancel(ctx)

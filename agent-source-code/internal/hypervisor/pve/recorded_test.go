@@ -29,9 +29,12 @@ func recorded(t *testing.T) *Driver {
 		files["/nodes/pve1/"+g+"/snapshot"] = name + "-snapshots"
 		files["/nodes/pve1/"+g+"/feature"] = name + "-feature-snapshot"
 	}
-	d := &Driver{root: t.TempDir(), poll: time.Millisecond, maxUsedPercent: 85, run: func(_ context.Context, _ int, argv ...string) ([]byte, error) {
+	d := &Driver{root: t.TempDir(), poll: time.Millisecond, now: time.Now, cgroups: t.TempDir(), maxUsedPercent: 85, run: func(_ context.Context, _ int, argv ...string) ([]byte, error) {
 		if argv[0] == systemctlPath {
-			return []byte("inactive\n"), nil
+			return scopeAnswer("inactive", "", time.Time{}), nil
+		}
+		if argv[2] == "/nodes/pve1/qemu/101/agent/fsfreeze-status" {
+			return []byte(`{"result":"thawed"}`), nil
 		}
 		f, ok := files[argv[2]]
 		if !ok {

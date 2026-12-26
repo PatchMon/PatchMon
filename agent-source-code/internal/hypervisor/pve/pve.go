@@ -52,7 +52,9 @@ type Driver struct {
 	run  func(ctx context.Context, limit int, argv ...string) ([]byte, error)
 	task func(argv ...string) (string, error)
 	poll time.Duration
+	now  func() time.Time
 
+	cgroups        string
 	maxUsedPercent int
 }
 
@@ -60,7 +62,7 @@ var _ hypervisor.Provider = (*Driver)(nil)
 
 // New returns the driver for this host. It takes no snapshot on a storage used to maxUsedPercent or more.
 func New(maxUsedPercent int) *Driver {
-	return &Driver{root: configRoot, run: run, task: runTask, poll: 2 * time.Second, maxUsedPercent: maxUsedPercent}
+	return &Driver{root: configRoot, run: run, task: runTask, poll: 2 * time.Second, now: time.Now, cgroups: "/sys/fs/cgroup", maxUsedPercent: maxUsedPercent}
 }
 
 // Installed reports whether this host runs Proxmox VE. It needs no privileges and never touches /etc/pve,
@@ -74,9 +76,13 @@ func Installed() bool {
 }
 
 func (d *Driver) get(ctx context.Context, into any, path string, options ...string) error {
+	return d.pvesh(ctx, "get", into, path, options...)
+}
+
+func (d *Driver) pvesh(ctx context.Context, verb string, into any, path string, options ...string) error {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
-	argv := append([]string{pveshPath, "get", path}, options...)
+	argv := append([]string{pveshPath, verb, path}, options...)
 	out, err := d.run(ctx, maxOutput, append(argv, "--output-format", "json")...)
 	if err != nil {
 		return fmt.Errorf("reading %s from Proxmox: %w", path, err)
