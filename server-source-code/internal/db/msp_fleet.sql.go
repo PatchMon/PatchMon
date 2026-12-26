@@ -254,7 +254,7 @@ func (q *Queries) EndFleetLicence(ctx context.Context, arg EndFleetLicenceParams
 }
 
 const endFleetMember = `-- name: EndFleetMember :exec
-UPDATE msp_fleet_members SET ended_at = $2, ended_reason = $3 WHERE id = $1 AND ended_at IS NULL
+UPDATE msp_fleet_members SET ended_at = $2, ended_reason = $3, labels = NULL WHERE id = $1 AND ended_at IS NULL
 `
 
 type EndFleetMemberParams struct {
@@ -1229,7 +1229,9 @@ func (q *Queries) ListLatestFleetCodes(ctx context.Context, clientID *string) ([
 }
 
 const listLatestFleetMembers = `-- name: ListLatestFleetMembers :many
-SELECT DISTINCT ON (m.client_id) m.id, m.client_id, m.code_id, m.token_hash, m.install_id, m.joined_at, m.address, m.new_address, m.confirmed_at, m.confirmed_by_user_id, m.confirmed_by_code, m.ended_at, m.ended_reason, m.report_number, m.report_ids, m.renumber, m.last_report_at, m.last_ip, m.paused_at, m.paused_ip, m.product_version, m.licence_state, m.licence_owner, m.hosts_total, m.hosts_active_30d, m.hosts_outdated, m.hosts_security, m.security_updates, m.labels, m.licence_included, m.licence_secret_hash,
+SELECT DISTINCT ON (m.client_id) m.id, m.client_id, m.joined_at, m.address, m.new_address, m.confirmed_at, m.confirmed_by_code, m.ended_at, m.ended_reason, m.last_report_at, m.last_ip,
+    m.paused_at, m.paused_ip, m.product_version, m.licence_state, m.licence_owner, m.hosts_total, m.hosts_active_30d, m.hosts_outdated, m.hosts_security, m.security_updates,
+    COALESCE(CASE WHEN m.confirmed_at IS NOT NULL THEN jsonb_array_length(m.labels) - (NOT COALESCE(jsonb_exists(m.labels->-1, 'label'), true))::int END, -1)::int AS client_count,
     (m.ended_at IS NULL AND EXISTS (SELECT 1 FROM msp_fleet_members o WHERE o.install_id = m.install_id AND o.ended_at IS NULL AND o.id <> m.id))::boolean AS same_server
 FROM msp_fleet_members m JOIN msp_fleet_clients c ON c.id = m.client_id
 WHERE c.removed_at IS NULL AND ($1::text IS NULL OR m.client_id = $1)
@@ -1237,10 +1239,32 @@ ORDER BY m.client_id, (m.ended_at IS NULL) DESC, m.joined_at DESC
 `
 
 type ListLatestFleetMembersRow struct {
-	MspFleetMember MspFleetMember `json:"msp_fleet_member"`
-	SameServer     bool           `json:"same_server"`
+	ID              string           `json:"id"`
+	ClientID        string           `json:"client_id"`
+	JoinedAt        pgtype.Timestamp `json:"joined_at"`
+	Address         *string          `json:"address"`
+	NewAddress      *string          `json:"new_address"`
+	ConfirmedAt     pgtype.Timestamp `json:"confirmed_at"`
+	ConfirmedByCode bool             `json:"confirmed_by_code"`
+	EndedAt         pgtype.Timestamp `json:"ended_at"`
+	EndedReason     *string          `json:"ended_reason"`
+	LastReportAt    pgtype.Timestamp `json:"last_report_at"`
+	LastIp          string           `json:"last_ip"`
+	PausedAt        pgtype.Timestamp `json:"paused_at"`
+	PausedIp        *string          `json:"paused_ip"`
+	ProductVersion  string           `json:"product_version"`
+	LicenceState    string           `json:"licence_state"`
+	LicenceOwner    string           `json:"licence_owner"`
+	HostsTotal      int32            `json:"hosts_total"`
+	HostsActive30d  int32            `json:"hosts_active_30d"`
+	HostsOutdated   int32            `json:"hosts_outdated"`
+	HostsSecurity   int32            `json:"hosts_security"`
+	SecurityUpdates int32            `json:"security_updates"`
+	ClientCount     int32            `json:"client_count"`
+	SameServer      bool             `json:"same_server"`
 }
 
+// Without labels: they can be 60 MB for a large fleet. client_count is -1 when the member shares none.
 func (q *Queries) ListLatestFleetMembers(ctx context.Context, clientID *string) ([]ListLatestFleetMembersRow, error) {
 	rows, err := q.db.Query(ctx, listLatestFleetMembers, clientID)
 	if err != nil {
@@ -1251,37 +1275,28 @@ func (q *Queries) ListLatestFleetMembers(ctx context.Context, clientID *string) 
 	for rows.Next() {
 		var i ListLatestFleetMembersRow
 		if err := rows.Scan(
-			&i.MspFleetMember.ID,
-			&i.MspFleetMember.ClientID,
-			&i.MspFleetMember.CodeID,
-			&i.MspFleetMember.TokenHash,
-			&i.MspFleetMember.InstallID,
-			&i.MspFleetMember.JoinedAt,
-			&i.MspFleetMember.Address,
-			&i.MspFleetMember.NewAddress,
-			&i.MspFleetMember.ConfirmedAt,
-			&i.MspFleetMember.ConfirmedByUserID,
-			&i.MspFleetMember.ConfirmedByCode,
-			&i.MspFleetMember.EndedAt,
-			&i.MspFleetMember.EndedReason,
-			&i.MspFleetMember.ReportNumber,
-			&i.MspFleetMember.ReportIds,
-			&i.MspFleetMember.Renumber,
-			&i.MspFleetMember.LastReportAt,
-			&i.MspFleetMember.LastIp,
-			&i.MspFleetMember.PausedAt,
-			&i.MspFleetMember.PausedIp,
-			&i.MspFleetMember.ProductVersion,
-			&i.MspFleetMember.LicenceState,
-			&i.MspFleetMember.LicenceOwner,
-			&i.MspFleetMember.HostsTotal,
-			&i.MspFleetMember.HostsActive30d,
-			&i.MspFleetMember.HostsOutdated,
-			&i.MspFleetMember.HostsSecurity,
-			&i.MspFleetMember.SecurityUpdates,
-			&i.MspFleetMember.Labels,
-			&i.MspFleetMember.LicenceIncluded,
-			&i.MspFleetMember.LicenceSecretHash,
+			&i.ID,
+			&i.ClientID,
+			&i.JoinedAt,
+			&i.Address,
+			&i.NewAddress,
+			&i.ConfirmedAt,
+			&i.ConfirmedByCode,
+			&i.EndedAt,
+			&i.EndedReason,
+			&i.LastReportAt,
+			&i.LastIp,
+			&i.PausedAt,
+			&i.PausedIp,
+			&i.ProductVersion,
+			&i.LicenceState,
+			&i.LicenceOwner,
+			&i.HostsTotal,
+			&i.HostsActive30d,
+			&i.HostsOutdated,
+			&i.HostsSecurity,
+			&i.SecurityUpdates,
+			&i.ClientCount,
 			&i.SameServer,
 		); err != nil {
 			return nil, err

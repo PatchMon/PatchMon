@@ -220,7 +220,10 @@ type Querier interface {
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
 	// Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
 	CountFailedRolloutRingHosts(ctx context.Context, arg CountFailedRolloutRingHostsParams) (int32, error)
+	CountFleetClients(ctx context.Context) (int32, error)
 	CountFleetHosts(ctx context.Context) (CountFleetHostsRow, error)
+	// Every client, also without hosts. A host in the groups of two clients counts for neither. The 30-day rule is the one of CountLicenseSeats.
+	CountFleetHostsPerClient(ctx context.Context, most int64) ([]CountFleetHostsPerClientRow, error)
 	CountHostPolicyOverrides(ctx context.Context) (int32, error)
 	CountHostWindowsUpdateRows(ctx context.Context, hostID string) (CountHostWindowsUpdateRowsRow, error)
 	CountHosts(ctx context.Context) (int64, error)
@@ -485,6 +488,7 @@ type Querier interface {
 	GetFleetLicence(ctx context.Context, membershipID string) (MspFleetLicence, error)
 	GetFleetLicenceRequest(ctx context.Context, homeID string) (MspFleetLicenceRequest, error)
 	GetFleetMemberByCode(ctx context.Context, codeID string) (MspFleetMember, error)
+	GetFleetMemberRows(ctx context.Context, id string) ([]byte, error)
 	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
 	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
 	// The host counters here must match GetDashboardStats, otherwise a widget and
@@ -842,9 +846,12 @@ type Querier interface {
 	ListDueFleetLicences(ctx context.Context, arg ListDueFleetLicencesParams) ([]ListDueFleetLicencesRow, error)
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
+	// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name.
+	ListFleetClientRows(ctx context.Context, arg ListFleetClientRowsParams) ([]ListFleetClientRowsRow, error)
 	ListFleetClients(ctx context.Context, id *string) ([]MspFleetClient, error)
 	ListFleetLicences(ctx context.Context, clientID *string) ([]MspFleetLicence, error)
 	ListFleetReleases(ctx context.Context) ([]MspFleetLicenceRequest, error)
+	ListFleetServersForCSV(ctx context.Context) ([]ListFleetServersForCSVRow, error)
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
 	ListGroupsOfOtherMSPClients(ctx context.Context, arg ListGroupsOfOtherMSPClientsParams) ([]string, error)
 	ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHeldVulnCvesRow, error)
@@ -875,6 +882,7 @@ type Querier interface {
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
 	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
 	ListLatestFleetCodes(ctx context.Context, clientID *string) ([]MspFleetCode, error)
+	// Without labels: they can be 60 MB for a large fleet. client_count is -1 when the member shares none.
 	ListLatestFleetMembers(ctx context.Context, clientID *string) ([]ListLatestFleetMembersRow, error)
 	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListMCPAdminClients(ctx context.Context) ([]ListMCPAdminClientsRow, error)
@@ -1191,6 +1199,7 @@ type Querier interface {
 	// held off, are cleared.
 	SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error
 	SetupCompleted(ctx context.Context) (*bool, error)
+	ShareFleetClients(ctx context.Context, arg ShareFleetClientsParams) error
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
 	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
 	SkipRolloutHost(ctx context.Context, arg SkipRolloutHostParams) (int64, error)
