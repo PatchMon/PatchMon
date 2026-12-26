@@ -43,6 +43,17 @@ func fatal(log *slog.Logger, msg string, err error) {
 	os.Exit(1)
 }
 
+func licenceDatabase(db *database.DB, ctxRegistry *hostctx.Registry, workspaces *hostctx.Workspaces) database.DBProvider {
+	var licDB database.DBProvider = db
+	if ctxRegistry != nil {
+		licDB = &hostctx.DBResolver{Default: db}
+	}
+	if workspaces != nil {
+		licDB = workspaces.NormalDB(db)
+	}
+	return licDB
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "account-link" {
 		os.Exit(accountLinkCommand(os.Args[2:], os.Stdout, os.Stderr))
@@ -143,7 +154,7 @@ func main() {
 		redisCache = hostctx.NewRedisCache(ctxRegistry, rdb, cfg.HostCacheTTLMin, slog)
 		slog.Info("multi-host mode enabled", "registry_poll_interval", "60s")
 	}
-	workspaces, err := hostctx.StartWorkspaces(ctx, cfg, ee.WorkspaceSource(db), slog)
+	workspaces, err := hostctx.StartWorkspaces(ctx, cfg, hostctx.Main{DB: db, Origins: resolved.CORSOrigin}, ee.WorkspaceSource(db), slog)
 	if err != nil {
 		fatal(slog, "workspaces", err)
 	}
@@ -167,19 +178,13 @@ func main() {
 	if licErr != nil {
 		fatal(slog, "licence keyring", licErr)
 	}
-	var licDB database.DBProvider = db
-	if ctxRegistry != nil {
-		licDB = &hostctx.DBResolver{Default: db}
-	}
-	if workspaces != nil {
-		licDB = workspaces.NormalDB(db)
-	}
+	licDB := licenceDatabase(db, ctxRegistry, workspaces)
 	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
 	ee.Register(licSvc)
 	if ctxRegistry == nil {
 		go handler.CarryOverHostKeys(ctx, store.NewHostsStore(db), "", slog)
-		go licSvc.LoadEnvFile(hostctx.WithDB(ctx, db))
+		go licSvc.LoadEnvFile(hostctx.WithDB(hostctx.WithMain(ctx, workspaces), db))
 	}
 
 	linkSvc := accountlink.NewService(accountlink.ConfigFrom(cfg, ctxRegistry), store.NewAccountLinkStore(licDB), licSvc, store.NewAuditLogsStore(licDB), enc,

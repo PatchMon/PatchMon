@@ -84,7 +84,7 @@ func (s *Source) Fail(err error) {
 // Workspaces loads src, serves dbs by address and opens nothing else. A real database needs an administrator, a zero one does not. The process is a server with workspaces until the test ends.
 func Workspaces(t testing.TB, src *Source, dbs map[string]*database.DB) *hostctx.Workspaces {
 	t.Helper()
-	ws, err := hostctx.NewWorkspaces(context.Background(), src, &config.Config{}, nil)
+	ws, err := hostctx.NewWorkspaces(context.Background(), src, &config.Config{}, hostctx.Main{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
