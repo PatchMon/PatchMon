@@ -14,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
@@ -131,9 +132,9 @@ type approvalView struct {
 	h         *PatchingHandler
 	userID    string
 	canManage bool
-	// policyUnknown is set for client users, whose connection has no policies.
-	policyUnknown bool
-	must          map[string]mustDiffer
+	// policies is set for client users, whose connection has no policies.
+	policies *database.DB
+	must     map[string]mustDiffer
 }
 
 type mustDiffer struct {
@@ -156,7 +157,7 @@ func (h *PatchingHandler) roleHas(r *http.Request, perm string) bool {
 
 func (h *PatchingHandler) newApprovalView(r *http.Request) *approvalView {
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"), policyUnknown: clientscope.IsClient(r.Context()), must: map[string]mustDiffer{}}
+	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"), policies: clientscope.Normal(r.Context()), must: map[string]mustDiffer{}}
 }
 
 type batchApprovalPolicies interface {
@@ -166,9 +167,10 @@ type batchApprovalPolicies interface {
 // prefetch resolves approval.approver_must_differ for the hosts of the awaiting runs in one batch.
 func (v *approvalView) prefetch(ctx context.Context, runs []*db.GetPatchRunByIDRow) {
 	b, ok := v.h.policies.(batchApprovalPolicies)
-	if !ok || v.policyUnknown {
+	if !ok {
 		return
 	}
+	ctx = v.policyContext(ctx)
 	var ids []string
 	for _, run := range runs {
 		pinned := run.ApprovalRequiredByPolicy != nil && *run.ApprovalRequiredByPolicy
@@ -191,30 +193,33 @@ func (v *approvalView) prefetch(ctx context.Context, runs []*db.GetPatchRunByIDR
 	}
 }
 
+func (v *approvalView) policyContext(ctx context.Context) context.Context {
+	if v.policies == nil {
+		return ctx
+	}
+	return hostctx.WithDB(ctx, v.policies)
+}
+
 func (v *approvalView) mustNow(ctx context.Context, hostID string) (bool, error) {
 	if m, ok := v.must[hostID]; ok {
 		return m.on, m.err
 	}
-	on, err := v.h.approverMustDiffer(ctx, hostID)
+	on, err := v.h.approverMustDiffer(v.policyContext(ctx), hostID)
 	v.must[hostID] = mustDiffer{on: on, err: err}
 	return on, err
 }
 
-func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow) map[string]interface{} {
+// forRun says whether the caller can approve run. own only counts for client users, who are not shown every requester.
+func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow, own bool) map[string]interface{} {
 	if !awaitingApprovalStatuses[run.Status] {
 		return nil
-	}
-	pinned := run.ApprovalRequiredByPolicy != nil && *run.ApprovalRequiredByPolicy
-	if v.policyUnknown && !pinned {
-		reason := "unknown"
-		if !v.canManage {
-			reason = "no_permission"
-		}
-		return map[string]interface{}{"can_approve": false, "reason": reason, "second_person_required": nil}
 	}
 	outcome, err := v.h.fourEyesWith(ctx, run, v.userID, v.mustNow)
 	if err != nil {
 		v.h.log.Error("patching: could not resolve the host policy for an approval check", "patch_run_id", run.ID, "error", err)
+	}
+	if own && outcome == fourEyesNoRequester {
+		outcome = fourEyesPassed
 	}
 	var reason interface{}
 	switch {
@@ -224,8 +229,12 @@ func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow) m
 		reason = "window_closed"
 	case err != nil:
 		reason = "unknown"
+	case v.policies != nil && !own:
+		reason = notYourRun
 	case outcome == fourEyesRefused:
 		reason = "approver_is_requester"
+	case v.policies != nil && outcome == fourEyesPassed:
+		reason = staffApprovalRequired
 	}
 	return map[string]interface{}{
 		"can_approve":            reason == nil,
@@ -330,6 +339,10 @@ func (h *PatchingHandler) DeclineRun(w http.ResponseWriter, r *http.Request) {
 		"requested_by": runRequester(run), "requested_by_username": run.RequestedByUsernameSnapshot}
 	entry := newAuditEntry(r, auditEventPatchRunDeclined, stringPtrValue(userID), "", true, meta)
 	declined, err := h.patchRuns.Decline(r.Context(), id, userID, reason, &entry)
+	if errors.Is(err, clientscope.ErrAccessChanged) {
+		writeRunRequestError(w, accessChanged())
+		return
+	}
 	if errors.Is(err, store.ErrRunNotAwaitingApproval) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "This run is no longer waiting for approval", "code": "not_awaiting_approval"})
 		return

@@ -274,6 +274,7 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 		FirstName *string `json:"first_name"`
 		LastName  *string `json:"last_name"`
 		Role      string  `json:"role"`
+		MayAct    *bool   `json:"may_act"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -300,7 +301,7 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 	if entry := hostctx.EntryFromContext(r.Context()); entry != nil {
 		maxUsers = entry.MaxUsers
 	}
-	out, err := createClientUser(r.Context(), a.d.Users.Store(), u, chi.URLParam(r, "id"), role, maxUsers, handler.CallerExpect(r, mayManageClients), handler.NewAuditEntry(r, auditUserCreated))
+	out, err := createClientUser(r.Context(), a.d.Users.Store(), u, chi.URLParam(r, "id"), role, req.MayAct, maxUsers, handler.CallerExpect(r, mayManageClients), handler.NewAuditEntry(r, auditUserCreated))
 	if err != nil {
 		a.writeError(w, "create the user", err)
 		return
@@ -348,6 +349,7 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ClientID string `json:"client_id"`
 		Role     string `json:"role"`
+		MayAct   *bool  `json:"may_act"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -369,7 +371,7 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 	if current == nil && !a.loginsReady(w, r) {
 		return
 	}
-	out, err := setClientUser(r.Context(), a.d.Users.Store(), u.ID, adminAct(r, u), req.ClientID, role, handler.NewAuditEntry(r, auditUserSet))
+	out, err := setClientUser(r.Context(), a.d.Users.Store(), u.ID, adminAct(r, u), req.ClientID, role, req.MayAct, handler.NewAuditEntry(r, auditUserSet))
 	if err != nil {
 		a.writeError(w, "change the user", err)
 		return

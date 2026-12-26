@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -929,6 +930,20 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 				return err
 			}
 			h.log.Info("run_patch: refused by the licence", "patch_run_id", p.PatchRunID, "reason", reason)
+			return nil
+		}
+	}
+
+	if hook := clientscope.Installed(); hook != nil {
+		reason, err := hook.RunRefusal(ctx, h.patchRuns.QueryRow(ctx), p.PatchRunID)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			if _, err := h.patchRuns.Cancel(ctx, p.PatchRunID, reason); err != nil {
+				return err
+			}
+			h.log.Info("run_patch: the client user who asked for it may no longer do this", "patch_run_id", p.PatchRunID)
 			return nil
 		}
 	}

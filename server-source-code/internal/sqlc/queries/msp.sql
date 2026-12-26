@@ -60,19 +60,19 @@ WHERE host_group_id = ANY(sqlc.arg(group_ids)::text[]) AND client_id <> sqlc.arg
 ORDER BY host_group_id;
 
 -- name: ListMSPClientUsers :many
-SELECT a.id AS user_id, u.client_id, c.name AS client_name, u.role
+SELECT a.id AS user_id, u.client_id, c.name AS client_name, u.role, COALESCE(u.may_act, false)::boolean AS may_act
 FROM users a LEFT JOIN msp_client_users u ON u.user_id = a.id LEFT JOIN msp_clients c ON c.id = u.client_id
 WHERE a.role = 'patchmon_msp_client'
 ORDER BY LOWER(c.name) NULLS FIRST, a.id;
 
 -- name: GetMSPClientUser :one
-SELECT u.user_id, u.client_id, c.name AS client_name, u.role
+SELECT u.user_id, u.client_id, c.name AS client_name, u.role, u.may_act
 FROM msp_client_users u JOIN msp_clients c ON c.id = u.client_id
 WHERE u.user_id = $1;
 
 -- name: SaveMSPClientUser :exec
-INSERT INTO msp_client_users (user_id, client_id, role) VALUES (sqlc.arg(user_id), sqlc.arg(client_id), sqlc.arg(role))
-ON CONFLICT (user_id) DO UPDATE SET client_id = EXCLUDED.client_id, role = EXCLUDED.role, updated_at = NOW();
+INSERT INTO msp_client_users (user_id, client_id, role, may_act) VALUES (sqlc.arg(user_id), sqlc.arg(client_id), sqlc.arg(role), COALESCE(sqlc.narg(may_act)::boolean, false))
+ON CONFLICT (user_id) DO UPDATE SET client_id = EXCLUDED.client_id, role = EXCLUDED.role, may_act = COALESCE(sqlc.narg(may_act)::boolean, msp_client_users.may_act), updated_at = NOW();
 
 -- name: DeleteMSPClientUser :exec
 DELETE FROM msp_client_users WHERE user_id = $1;

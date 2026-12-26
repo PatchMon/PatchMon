@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -170,6 +171,15 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	if host == nil {
 		_, err := h.reboots.End(ctx, r.ID, r.HostID, store.RebootStatusFailed, "Host not found")
 		return err
+	}
+	if hook := clientscope.Installed(); hook != nil && d != nil && r.RequestedByUserID != nil {
+		reason, err := hook.RebootRefusal(ctx, d.RawQueryRow, r.ID)
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			return h.fail(ctx, d, p, r, host, reason)
+		}
 	}
 	if h.enabled != nil {
 		ok, err := h.enabled(ctx)

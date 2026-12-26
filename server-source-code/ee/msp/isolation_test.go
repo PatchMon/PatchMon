@@ -39,7 +39,9 @@ GET:dashboard/recent-collection GET:hosts/options GET:ws/status GET:ws/status/{a
 GET:packages GET:packages/categories/list GET:packages/{packageId} GET:packages/{packageId}/activity GET:packages/{packageId}/hosts
 GET:patching/dashboard GET:patching/runs GET:patching/runs/{id}
 GET:vulnerabilities/summary GET:vulnerabilities/cves GET:vulnerabilities/cves/{id} GET:vulnerabilities/packages GET:vulnerabilities/hosts
-GET:vulnerabilities/hosts/{hostId} GET:vulnerabilities/findings`)
+GET:vulnerabilities/hosts/{hostId} GET:vulnerabilities/findings
+POST:patching/trigger POST:patching/runs/{id}/approve POST:patching/runs/{id}/decline POST:patching/runs/{id}/retry POST:patching/runs/{id}/stop
+POST:hosts/{hostId}/reboot`)
 
 type routeKey = [2]string
 
@@ -125,7 +127,7 @@ func TestAllowListMatchesTheContractAndTheRouter(t *testing.T) {
 		if !want[k] {
 			t.Errorf("%v is open to client users but not in the contract", k)
 		}
-		if access != clientscope.OwnAccount && access != clientscope.ClientPool {
+		if action := strings.HasPrefix(k[1], "/api/v1/patching/") && k[0] == http.MethodPost || strings.HasSuffix(k[1], "/reboot"); action != (access == clientscope.ClientAction) || access == clientscope.Refused {
 			t.Errorf("%v has access %d", k, access)
 		}
 		if !registered[k] && (mspMounted || k[1] != "/api/v1/msp/me") {

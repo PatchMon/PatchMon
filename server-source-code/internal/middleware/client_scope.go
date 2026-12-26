@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -62,13 +63,14 @@ func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Ha
 				refuseClient(w, ClientUnassignedCode)
 				return
 			}
-			access := hook.Access(clientRoute(r))
-			if access != clientscope.OwnAccount && access != clientscope.ClientPool {
+			method, pattern, param := clientRoute(r)
+			access := hook.Access(method, pattern)
+			if access != clientscope.OwnAccount && access != clientscope.ClientPool && access != clientscope.ClientAction {
 				refuseClient(w, ClientScopeCode)
 				return
 			}
 			ctx = clientscope.With(context.WithValue(ctx, UserRoleKey, scope.Role), *scope)
-			if access == clientscope.ClientPool {
+			if access != clientscope.OwnAccount {
 				d, err := hook.ClientDB(ctx, normal.DB(ctx))
 				if err == nil && d == nil {
 					err = errors.New("no client database")
@@ -88,24 +90,41 @@ func ClientScope(hook clientscope.Hook, normal database.DBProvider) func(http.Ha
 					return
 				}
 				defer leave()
-				ctx = hostctx.WithDB(ctx, d)
+				all := normal.DB(ctx)
+				ctx = clientscope.WithNormal(hostctx.WithDB(ctx, d), all)
+				if access == clientscope.ClientAction {
+					v, err := hook.Act(ctx, d.RawQueryRow, all.RawQueryRow, clientscope.ActionRequest{Request: r, Pattern: pattern, Param: param, IP: clientip.FromRequest(r)})
+					if err != nil {
+						authfail.WriteUnavailable(w, "auth: client action", err, "user_id", userID)
+						return
+					}
+					if v.Refusal != nil {
+						writeCodedError(w, http.StatusForbidden, v.Refusal.Code, v.Refusal.Message)
+						return
+					}
+					if v.Action != nil {
+						ctx = clientscope.WithAction(hostctx.WithDB(ctx, all), *v.Action)
+					}
+				}
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
 }
 
-// clientRoute returns the method and full pattern chi serves the request with, or an empty pattern.
-func clientRoute(r *http.Request) (method, pattern string) {
+// clientRoute returns the method and full pattern chi serves the request with, or an empty pattern, and the pattern's parameters.
+func clientRoute(r *http.Request) (method, pattern string, param func(string) string) {
+	found := chi.NewRouteContext()
 	rctx := chi.RouteContext(r.Context())
 	if rctx == nil || rctx.Routes == nil {
-		return r.Method, ""
+		return r.Method, "", found.URLParam
 	}
 	path := r.URL.RawPath
 	if path == "" {
 		path = r.URL.Path
 	}
-	return rctx.RouteMethod, rctx.Routes.Find(chi.NewRouteContext(), rctx.RouteMethod, path)
+	pattern = rctx.Routes.Find(found, rctx.RouteMethod, path)
+	return rctx.RouteMethod, pattern, found.URLParam
 }
 
 func refuseClient(w http.ResponseWriter, code string) {

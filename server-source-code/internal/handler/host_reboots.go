@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -276,6 +277,9 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 	if errors.Is(err, store.ErrHostHasActiveReboot) {
 		return nil, rebootConflict(activeRebootMessage)
 	}
+	if errors.Is(err, clientscope.ErrAccessChanged) {
+		return nil, accessChanged()
+	}
 	if err != nil {
 		h.log.Error("reboot: create failed", "host_id", host.ID, "error", err)
 		return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to record the reboot"}}
@@ -414,6 +418,10 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 	}
 	scheduledAt, ok := parseRebootSchedule(w, body.ScheduledAt)
 	if !ok {
+		return
+	}
+	if scheduledAt != nil && clientscope.IsClient(r.Context()) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "A reboot cannot be planned for later from this account", "code": "schedule_not_available"})
 		return
 	}
 	host, ok := loadHost(w, r, h.hosts, chi.URLParam(r, "hostId"))
