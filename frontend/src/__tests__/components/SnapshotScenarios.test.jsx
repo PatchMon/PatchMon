@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
@@ -11,6 +12,7 @@ vi.mock("../../utils/hypervisorApi", async (importOriginal) => ({
 import RunSteps, { SnapshotDetails } from "../../components/patching/RunSteps";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
+import { hypervisorAPI } from "../../utils/hypervisorApi";
 import { runOutcome } from "../../utils/runOutcome";
 import { runPhases } from "../../utils/runPhases";
 
@@ -252,12 +254,76 @@ describe("a snapshot that cannot be deleted", () => {
 		expect(card).not.toHaveTextContent(/tries again/);
 	});
 
-	it("offers no delete once the node is no longer in PatchMon", () => {
-		const card = text(due({ node_host_id: null, last_code: "node_offline" }));
-		expect(card).toHaveTextContent(
-			"pve1 is no longer in PatchMon, so PatchMon cannot delete this snapshot. Delete it there by hand.",
-		);
-		expect(card).not.toHaveTextContent(/tries again/);
-		expect(screen.queryByRole("button", { name: /Delete/ })).toBeNull();
-	});
+	const orphan = (changes) =>
+		due({
+			node_host_id: null,
+			clustered: null,
+			last_code: "node_offline",
+			...changes,
+		});
+
+	it.each(["creating", "present", "deleting"])(
+		"closes only the record once the node is no longer in PatchMon (%s)",
+		async (state) => {
+			hypervisorAPI.deleteSnapshot.mockResolvedValue({
+				status: 200,
+				data: { id: "s1", state: "missing" },
+			});
+			const card = show(
+				run({
+					status: "completed",
+					phase: "post",
+					steps: [step("guest_snapshot", "succeeded")],
+					guest_snapshot: orphan({ state }),
+				}),
+			);
+			expect(card).toHaveTextContent(
+				"pve1 is no longer in PatchMon, so PatchMon cannot delete this snapshot. Remove it there by hand, then delete it here to close its record.",
+			);
+			expect(card).not.toHaveTextContent(/tries again/);
+			await userEvent.click(
+				screen.getByRole("button", { name: /^Delete snapshot/ }),
+			);
+			const dialog = await screen.findByRole("dialog", {
+				name: "Delete this snapshot from PatchMon",
+			});
+			expect(dialog).toHaveTextContent(
+				`pve1 is no longer in PatchMon, so nothing is deleted there. Remove ${SNAPSHOT.name} on pve1 by hand first.`,
+			);
+			await userEvent.click(
+				within(dialog).getByRole("button", { name: "Delete snapshot" }),
+			);
+			expect(
+				await screen.findByText(
+					"PatchMon closed the record of this snapshot. Nothing was deleted on pve1. If the snapshot is still there, remove it by hand.",
+				),
+			).toBeVisible();
+		},
+	);
+
+	it.each([
+		[true, true],
+		[false, false],
+		[null, false],
+	])(
+		"warns about other nodes only in a cluster (clustered: %s)",
+		async (clustered, warned) => {
+			show(
+				run({
+					status: "completed",
+					phase: "post",
+					steps: [step("guest_snapshot", "succeeded")],
+					guest_snapshot: due({ clustered, last_code: "guest_not_here" }),
+				}),
+			);
+			await userEvent.click(
+				screen.getByRole("button", { name: /^Delete snapshot/ }),
+			);
+			const dialog = await screen.findByRole("dialog");
+			expect(dialog).toHaveTextContent(/looks for the guest/);
+			const text = "Check nodes that PatchMon does not manage first.";
+			if (warned) expect(dialog).toHaveTextContent(text);
+			else expect(dialog).not.toHaveTextContent(text);
+		},
+	);
 });
