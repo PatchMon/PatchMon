@@ -5,7 +5,12 @@ import { ENTERPRISE_LICENCE, PRIVACY_POLICY_URL } from "./legalDocuments";
 const LINK = "font-medium text-primary-600 underline dark:text-primary-400";
 const NAME = "PatchMon Enterprise Licence";
 
-const EnterpriseLicence = () => {
+export const SENT_TO_PATCHMON = [
+	"About once a day, this server tells PatchMon (9 Technology Group Ltd) its installation ID, version, number of hosts and number of active users. PatchMon also sees its IP address. No host names or user names are sent.",
+	"If CVE scanning is on, package names and versions are sent too.",
+];
+
+export const EnterpriseLicence = () => {
 	const [reading, setReading] = useState(false);
 	if (!ENTERPRISE_LICENCE.load) return NAME;
 	return (
@@ -27,13 +32,9 @@ const ProvidedTerms = ({ name }) => (
 			{name} provides a PRO licence for this server.
 		</p>
 		<ul className="list-disc space-y-1 pl-5">
-			<li>
-				About once a day, this server tells PatchMon (9 Technology Group Ltd)
-				its installation ID, version, number of hosts and number of active
-				users. PatchMon also sees its IP address. No host names or user names
-				are sent.
-			</li>
-			<li>If CVE scanning is on, package names and versions are sent too.</li>
+			{SENT_TO_PATCHMON.map((point) => (
+				<li key={point}>{point}</li>
+			))}
 			<li>
 				{name} sees this server's address, installation ID, version, licence
 				state, why a licence could not be installed, and how many hosts and

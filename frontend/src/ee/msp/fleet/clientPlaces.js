@@ -8,9 +8,19 @@ export const CLIENT_PLACES = [
 		next: "Choose the client install and host groups, then add users.",
 	},
 	{
+		key: "own_workspace",
+		name: "Own workspace",
+		text: "Its own database, look and sign-in, on this PatchMon server.",
+		login:
+			"Everything their role allows, at their own address, with their own single sign-on if they want it.",
+		note: "You run and back up one server for all of them.",
+		next: "Name the client, check its address and choose its first administrator.",
+		needsWorkspaces: true,
+	},
+	{
 		key: "own_server",
 		name: "Own server",
-		text: "Best for clients who want their own database. They get a PatchMon of their own, and it shows on your Fleet page.",
+		text: "Best for clients who want their own server, location or updates. They get a PatchMon of their own, and it shows on your Fleet page.",
 		login:
 			"Everything their role allows, at their own address, with their own single sign-on if they want it.",
 		note: "One more server to run and update.",

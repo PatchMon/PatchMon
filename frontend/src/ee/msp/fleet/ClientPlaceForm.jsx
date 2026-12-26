@@ -56,11 +56,15 @@ const PlaceCard = ({ place, group, checked, disabled, onChoose }) => (
 const ClientPlaceForm = ({
 	place,
 	homeUsable,
+	workspaces,
 	onChoose,
 	onContinue,
 	onClose,
 }) => {
 	const group = useId();
+	const places = CLIENT_PLACES.filter(
+		(option) => workspaces || !option.needsWorkspaces,
+	);
 	return (
 		<FleetDialog
 			title="Add client"
@@ -80,7 +84,7 @@ const ClientPlaceForm = ({
 					Where should this client live?
 				</legend>
 				<div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
-					{CLIENT_PLACES.map((option) => (
+					{places.map((option) => (
 						<PlaceCard
 							key={option.key}
 							place={option}

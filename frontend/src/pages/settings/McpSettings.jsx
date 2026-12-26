@@ -19,6 +19,7 @@ import McpClients from "../../components/mcp/McpClients";
 import McpOverview from "../../components/mcp/McpOverview";
 import RegisterClientModal from "../../components/mcp/RegisterClientModal";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { useTabParam } from "../../hooks/useTabParam";
 import {
 	mcpActivityQuery,
@@ -37,6 +38,7 @@ const tabFrom = (value) =>
 
 const NotConfigured = () => {
 	const { settings } = useSettings();
+	const inWorkspace = useInWorkspace();
 	return (
 		<div className="text-center py-12">
 			<Unplug className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
@@ -44,9 +46,11 @@ const NotConfigured = () => {
 				AI assistant access is not set up on this server
 			</h3>
 			<p className="text-secondary-600 dark:text-white max-w-xl mx-auto">
-				{settings?.admin_mode
-					? "Contact support to have it switched on."
-					: "Set MCP_ENABLED and the related MCP_* environment variables on the server, then restart it."}
+				{inWorkspace
+					? "Ask your provider to switch it on."
+					: settings?.admin_mode
+						? "Contact support to have it switched on."
+						: "Set MCP_ENABLED and the related MCP_* environment variables on the server, then restart it."}
 			</p>
 		</div>
 	);

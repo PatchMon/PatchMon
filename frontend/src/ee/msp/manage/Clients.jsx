@@ -8,6 +8,7 @@ import {
 	Trash2,
 } from "lucide-react";
 import { Fragment, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import ErrorPanel from "../../../components/ErrorPanel";
 import PageHeader from "../../../components/layout/PageHeader";
 import UpgradeRequiredContent from "../../../components/UpgradeRequiredContent";
@@ -30,6 +31,10 @@ import {
 	THEAD_CLASS,
 	useUrlSearch,
 } from "../vulnParts";
+import ChooseClientModal from "../workspaces/ChooseClientModal";
+import OwnWorkspaces from "../workspaces/OwnWorkspaces";
+import { useWorkspaces } from "../workspaces/useWorkspaces";
+import { isGone, WORKSPACES_PATH } from "../workspaces/workspaceText";
 import AddClientUserModal from "./AddClientUserModal";
 import ClientModal from "./ClientModal";
 import ClientUsers from "./ClientUsers";
@@ -131,15 +136,27 @@ const ClientsPage = () => {
 	const loginState = data?.logins?.state;
 	const loginsPossible = licensed && loginState !== "unsupported";
 	const canAddClients = canManage && loginsPossible && !isPending;
+	const navigate = useNavigate();
+	const own = useWorkspaces();
+	const canAddWorkspaces = own.canManage && own.server.state === "ready";
+	const chooseClient = (choice) =>
+		choice === "own"
+			? navigate(`${WORKSPACES_PATH}/new`)
+			: setModal({ kind: "client" });
+	const addClient = () => {
+		if (!canAddClients) chooseClient("own");
+		else setModal({ kind: own.canManage ? "choose" : "client" });
+	};
+	const canAdd = canAddClients || canAddWorkspaces;
 
 	const header = (
 		<PageHeader
 			title="Clients"
 			actions={
-				canAddClients && (
+				canAdd && (
 					<button
 						type="button"
-						onClick={() => setModal({ kind: "client" })}
+						onClick={addClient}
 						className="btn-primary flex items-center gap-2"
 					>
 						<Plus className="h-4 w-4" />
@@ -239,12 +256,18 @@ const ClientsPage = () => {
 				<div className="card">
 					<EmptyState
 						icon={Building2}
-						title={loginsPossible ? "No clients yet" : "No clients"}
+						title={
+							own.workspaces.every(isGone)
+								? loginsPossible
+									? "No clients yet"
+									: "No clients"
+								: "No clients in the shared workspace"
+						}
 						action={
-							canAddClients && (
+							canAdd && (
 								<button
 									type="button"
-									onClick={() => setModal({ kind: "client" })}
+									onClick={addClient}
 									className="btn-primary min-h-[44px] gap-2"
 								>
 									<Plus className="h-4 w-4" />
@@ -363,6 +386,15 @@ const ClientsPage = () => {
 				</div>
 			)}
 
+			<OwnWorkspaces />
+
+			{modal?.kind === "choose" && (
+				<ChooseClientModal
+					server={own.server}
+					onChoose={chooseClient}
+					onClose={close}
+				/>
+			)}
 			{modal?.kind === "client" && (
 				<ClientModal client={modal.client} onClose={close} />
 			)}
@@ -389,11 +421,16 @@ const Clients = () => {
 	);
 	if (isPending) return <LoadingBlock />;
 	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
-	return clientsPageOpens(data) ? (
-		<ClientsPage />
-	) : (
-		<UpgradeRequiredContent module="msp_clients" />
-	);
+	if (clientsPageOpens(data)) return <ClientsPage />;
+	if (data?.has_workspaces) {
+		return (
+			<div className="flex flex-col gap-4 sm:gap-6">
+				<PageHeader title="Clients" />
+				<OwnWorkspaces />
+			</div>
+		);
+	}
+	return <UpgradeRequiredContent module="msp_clients" />;
 };
 
 export default Clients;

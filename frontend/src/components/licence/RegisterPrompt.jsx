@@ -3,6 +3,7 @@ import { Gift, X } from "lucide-react";
 import { useState } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { licenseStatusQuery } from "../../queries/pageQueries";
 import {
 	COMMUNITY_OFFER_TEXT,
@@ -50,12 +51,14 @@ const RegisterButton = ({ portalBase, status }) => (
 export const RegisterBanner = () => {
 	const { canManageLicense, entitlements, user } = useAuth();
 	const { settings } = useSettings();
+	const inWorkspace = useInWorkspace();
 	const eligible =
 		typeof canManageLicense === "function" &&
 		canManageLicense() &&
 		entitlements?.state === "unlicensed" &&
 		entitlements?.cloud !== true &&
-		settings?.admin_mode !== true;
+		settings?.admin_mode !== true &&
+		!inWorkspace;
 	const { data: status } = useQuery({
 		...licenseStatusQuery,
 		enabled: eligible,
