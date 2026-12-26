@@ -571,9 +571,10 @@ func (q *Queries) InsertFleetMember(ctx context.Context, arg InsertFleetMemberPa
 }
 
 const listDueFleetHomes = `-- name: ListDueFleetHomes :many
-SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures FROM msp_fleet_homes WHERE next_at <= $1 AND (state <> 'joining' OR joined_with = 'env') ORDER BY next_at LIMIT 10
+SELECT id, state, code_hash, home_host, home_name, token_enc, membership_id, joined_with, started_by_user_id, started_at, joined_at, ended_at, ended_reason, report_number, report_id, next_at, last_ok_at, last_error, last_error_at, failures FROM msp_fleet_homes WHERE (next_at <= $1 OR next_at > $1::timestamp + INTERVAL '2 hours') AND (state <> 'joining' OR joined_with = 'env') ORDER BY next_at LIMIT 10
 `
 
+// No wait is longer than about an hour, so a time further ahead comes from a clock that was wrong.
 func (q *Queries) ListDueFleetHomes(ctx context.Context, nextAt pgtype.Timestamp) ([]MspFleetHome, error) {
 	rows, err := q.db.Query(ctx, listDueFleetHomes, nextAt)
 	if err != nil {
@@ -926,7 +927,9 @@ func (q *Queries) MarkFleetHomeJoined(ctx context.Context, arg MarkFleetHomeJoin
 }
 
 const noteFleetHomeFailure = `-- name: NoteFleetHomeFailure :exec
-UPDATE msp_fleet_homes SET failures = failures + 1, last_error = $2, last_error_at = $3, next_at = $4 WHERE id = $1 AND state = $5
+UPDATE msp_fleet_homes SET failures = failures + 1, next_at = $4,
+    last_error = CASE WHEN state = 'ended' THEN last_error ELSE $2 END, last_error_at = CASE WHEN state = 'ended' THEN last_error_at ELSE $3 END
+WHERE id = $1 AND state = $5
 `
 
 type NoteFleetHomeFailureParams struct {
@@ -937,6 +940,7 @@ type NoteFleetHomeFailureParams struct {
 	State       string           `json:"state"`
 }
 
+// An ended row keeps the error it ended with: a notice that fails later is not why the join failed.
 func (q *Queries) NoteFleetHomeFailure(ctx context.Context, arg NoteFleetHomeFailureParams) error {
 	_, err := q.db.Exec(ctx, noteFleetHomeFailure,
 		arg.ID,

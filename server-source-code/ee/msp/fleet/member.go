@@ -107,6 +107,10 @@ func clampInterval(seconds int) time.Duration {
 	return min(max(time.Duration(min(max(seconds, 0), 86400))*time.Second, minReportEvery), maxReportEvery)
 }
 
+func reportWait(seconds int) time.Duration {
+	return min(max(spread(clampInterval(seconds)), minReportEvery), maxReportEvery)
+}
+
 func ownVersion() string {
 	if v := strings.TrimPrefix(config.DefaultVersion, "v"); reVersion.MatchString(v) {
 		return v
@@ -256,7 +260,7 @@ func (m *member) join(ctx context.Context, code joinCode, with string, w who) er
 	return inTx(ctx, m.d, func(q *db.Queries) error {
 		now := m.now()
 		n, err := q.MarkFleetHomeJoined(ctx, db.MarkFleetHomeJoinedParams{ID: row.ID, MembershipID: &answer.MembershipID, HomeName: textOrNil(cleanText(answer.Name, maxNameRunes)),
-			JoinedAt: pgtime.From(now), NextAt: pgtime.From(now.Add(spread(clampInterval(answer.ReportInterval))))})
+			JoinedAt: pgtime.From(now), NextAt: pgtime.From(now.Add(reportWait(answer.ReportInterval)))})
 		if err != nil {
 			return err
 		}
@@ -329,7 +333,7 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 	}
 	now := m.now()
 	n, err := m.d.Queries.AnswerFleetReport(ctx, db.AnswerFleetReportParams{ID: row.ID, ReportID: &open.ReportID, LastOkAt: pgtime.From(now),
-		NextAt: pgtime.From(now.Add(spread(clampInterval(answer.ReportInterval))))})
+		NextAt: pgtime.From(now.Add(reportWait(answer.ReportInterval)))})
 	if err == nil && n == 1 && answer.Claim != "" {
 		receiveClaim(ctx, m, row, answer.Claim)
 	}
