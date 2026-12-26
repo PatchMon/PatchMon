@@ -421,3 +421,50 @@ func TestOnlyOurOwnNamesReachAStatement(t *testing.T) {
 		}
 	}
 }
+
+func TestAServerKilledInsideAMigration(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	ctx := context.Background()
+	r.api.svc.after = func(step string) error {
+		if step == stepMigrations {
+			return errors.New("the process ended")
+		}
+		return nil
+	}
+	id := r.create("Acme Ltd", acmeHost).Workspace.ID
+	r.settled(id)
+	r.api.svc.after = nil
+	own, err := pgx.Connect(ctx, r.urlOf(id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := own.Exec(ctx, `UPDATE schema_migrations SET dirty = true`); err != nil {
+		t.Fatal(err)
+	}
+	_ = own.Close(ctx)
+	r.want(r.as("root", http.MethodPost, "/"+id+"/continue", nil), http.StatusAccepted, "")
+	if w := r.settled(id); w.State != creating || w.Creation.Error == nil || !strings.Contains(*w.Creation.Error, "Delete the workspace and create it again") {
+		t.Fatalf("continued: %+v %+v", w, w.Creation)
+	}
+	r.want(r.as("root", http.MethodDelete, "/"+id, map[string]string{"confirm": "Acme Ltd"}), http.StatusOK, "")
+	r.active("Acme Ltd", acmeHost)
+}
+
+func TestACreationWhoseLastStepIsNotInForce(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.api.svc.before = func(step string) error {
+		r.src.fails.Store(step == stepOpen)
+		return nil
+	}
+	id := r.create("Acme Ltd", acmeHost).Workspace.ID
+	if w := r.settled(id); w.State != active || w.Served || w.LastError == nil {
+		t.Fatalf("stored but not in force: %+v", w)
+	}
+	if rec := r.send(acmeHost, "", http.MethodGet, loginPage, nil); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("the address answers %d", rec.Code)
+	}
+	r.src.fails.Store(false)
+	if w := r.want(r.as("root", http.MethodPost, "/"+id+"/resume", nil), http.StatusOK, "").Workspace; w.State != active || !w.Served || w.LastError != nil {
+		t.Errorf("in force: %+v", w)
+	}
+}
