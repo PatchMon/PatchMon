@@ -1,12 +1,23 @@
+# The key and secret stay out of this script, because PowerShell can log its text. Limiting their file comes first: Intune
+# may have unpacked it where every user can read it.
+$settingsFile = Join-Path $PSScriptRoot "patchmon-settings.txt"
+$settingsNote = $null
+if ([System.IO.File]::Exists($settingsFile)) {
+    try {
+        $acl = New-Object System.Security.AccessControl.FileSecurity
+        $acl.SetSecurityDescriptorSddlForm("D:P(A;;FA;;;SY)(A;;FA;;;BA)")
+        [System.IO.File]::SetAccessControl($settingsFile, $acl)
+    } catch {
+        $settingsNote = "Could not restrict ${settingsFile}: $($_.Exception.Message)"
+    }
+}
+
 if ($env:PROCESSOR_ARCHITEW6432) {
     & "$env:SystemRoot\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
     exit $LASTEXITCODE
 }
 
 $ErrorActionPreference = "Stop"
-# The key and secret stay out of this file: PowerShell writes its text to a log that every user can read.
-$settingsFile = Join-Path $PSScriptRoot "patchmon-settings.txt"
-
 $svcName    = "PatchMonAgent"
 $dataDir    = Join-Path $env:ProgramData "PatchMon"
 $credsFile  = Join-Path $dataDir "credentials.yml"
@@ -112,6 +123,8 @@ function Save-HostId($id) {
 }
 
 function Exit-Install($code) {
+    # Kept after a failure: Intune tries again from the same folder.
+    if ($code -eq 0) { Remove-Item -LiteralPath $settingsFile -Force -ErrorAction SilentlyContinue }
     if ($setupDir) { Remove-Item -LiteralPath $setupDir -Recurse -Force -ErrorAction SilentlyContinue }
     if ($logging) { Stop-Transcript | Out-Null }
     exit $code
@@ -146,8 +159,8 @@ function Get-StatusCode($err) {
 
 function Get-Installer($apiId, $apiKey) {
     try {
-        Invoke-WebRequest -Uri "$Server/api/v1/hosts/install?os=windows&credentials=env" -UseBasicParsing -OutFile $installer `
-            -Headers @{ "X-API-ID" = $apiId; "X-API-KEY" = $apiKey }
+        Invoke-WebRequest -Uri "$Server/api/v1/hosts/install?os=windows" -UseBasicParsing -OutFile $installer `
+            -Headers @{ "X-API-ID" = $apiId; "X-API-KEY" = $apiKey; "X-PatchMon-Credentials" = "env" }
         $env:PATCHMON_API_ID = $apiId
         $env:PATCHMON_API_KEY = $apiKey
         return 200
@@ -163,6 +176,7 @@ trap {
 }
 
 Start-Log
+if ($settingsNote) { Write-Host $settingsNote }
 if (Wait-Running) { Exit-Install 0 }
 
 $settings = if ([System.IO.File]::Exists($settingsFile)) { Read-Settings } else { @{} }

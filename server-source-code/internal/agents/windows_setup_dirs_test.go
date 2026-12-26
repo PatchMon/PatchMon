@@ -90,6 +90,10 @@ func TestIntuneScriptHoldsNoKey(t *testing.T) {
 	if m := regexp.MustCompile(`(?im)^\s*\$(Key|Secret)\s*=|patchmon_ae_`).FindString(script); m != "" {
 		t.Errorf("install.ps1 holds a key, and PowerShell logs its text where every user can read it: %s", m)
 	}
+	limited, relaunch := strings.Index(script, "[System.IO.File]::SetAccessControl($settingsFile, $acl)"), strings.Index(script, "PROCESSOR_ARCHITEW6432")
+	if !strings.Contains(script, `SetSecurityDescriptorSddlForm("D:P(A;;FA;;;SY)(A;;FA;;;BA)")`) || limited < 0 || limited > relaunch {
+		t.Error("install.ps1 does not limit its settings file before anything else")
+	}
 	settings := readScript(t, intuneDir+"patchmon-settings.txt")
 	for _, name := range []string{"Server", "Key", "Secret"} {
 		if !regexp.MustCompile(`(?m)^` + name + ` = \S+$`).MatchString(settings) {

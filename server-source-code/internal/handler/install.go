@@ -367,7 +367,7 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		// PowerShell writes the text of this script to a log that every user of the machine can read, so a caller that
 		// hands the script its credentials in the environment gets no token in it.
 		token := ""
-		if r.URL.Query().Get("credentials") != "env" {
+		if r.Header.Get("X-PatchMon-Credentials") != "env" {
 			if h.bootstrap == nil {
 				JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Bootstrap service unavailable"})
 				return

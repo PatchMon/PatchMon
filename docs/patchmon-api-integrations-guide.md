@@ -2823,20 +2823,20 @@ The agent binary is not code-signed yet, and real-time protection can quarantine
    Secret = xxxxxxxx
    ```
 
-   Do not write them into `install.ps1` or the install command: PowerShell can log the text of both. Earlier versions of `install.ps1` held the values themselves; move them to this file when you update the package.
+   Do not write them into `install.ps1` or the install command: PowerShell can log the text of both. Earlier versions of `install.ps1` held the values themselves. When you update such a package, create a new token for it and delete the old one, instead of moving the old values.
 
 3. In `uninstall.ps1`, set `$Server` to the same URL.
-4. Put `install.ps1`, `patchmon-settings.txt` and `uninstall.ps1` in an otherwise empty folder, for example `C:\IntunePackages\PatchMon\source`. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
+4. Put `install.ps1`, `patchmon-settings.txt` and `uninstall.ps1` in an otherwise empty folder, for example `PatchMon-Intune\source` in your own user profile. Other users of that PC cannot open your profile by default; in a new folder directly under `C:\` they may be able to read the secret or change the scripts, which run as SYSTEM on every device. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
 
 ### Step 3: Build the Package
 
 From the folder that holds `IntuneWinAppUtil.exe`:
 
 ```powershell
-.\IntuneWinAppUtil.exe -c C:\IntunePackages\PatchMon\source -s install.ps1 -o C:\IntunePackages\PatchMon\output -q
+.\IntuneWinAppUtil.exe -c "$env:USERPROFILE\PatchMon-Intune\source" -s install.ps1 -o "$env:USERPROFILE\PatchMon-Intune\output" -q
 ```
 
-This writes `install.intunewin` to the output folder.
+This writes `install.intunewin` to the output folder. After you have uploaded it, delete both folders, or at least the settings file and the package: both hold the secret.
 
 ### Step 4: Create the Win32 App
 
@@ -2874,10 +2874,10 @@ Assign the app to a small pilot group first, then widen it.
 - **PatchMon:** new hosts appear under **Hosts**, named after the computer and placed in the token's default host group. They turn active when the installer's connectivity test reaches the server.
 - **On a device:** `install.ps1` logs every run to `C:\Windows\Logs\PatchMon\PatchMonInstall.log`, which only SYSTEM and Administrators can open. If that folder already exists and any other account can open it, the script writes no log there. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
 
-To test the install script on one machine without Intune, run it as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated prompt, then check the exit code:
+To test the install script on one machine without Intune, copy the source folder, because a successful install deletes the settings file next to the script. Then run the copy as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated Command Prompt and check the exit code:
 
-```powershell
-psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\IntunePackages\PatchMon\source\install.ps1
+```
+psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\PatchMon-Intune\test\install.ps1"
 ```
 
 ### Uninstalling
@@ -2909,7 +2909,7 @@ Every message below is in `PatchMonInstall.log` on the device. If there is no lo
 
 ### Security Notes
 
-- The token secret is inside the package. Anyone who can download the app from Intune, and SYSTEM on a device while the install runs, can read it. Use a dedicated token for Intune, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
+- The token secret is inside the package, in `patchmon-settings.txt`. Anyone who can download the app from Intune can read it. On a device, `install.ps1` first limits the file to SYSTEM and Administrators and deletes it after a successful install, but someone who is signed in may still catch it in the moment before. The token's limits are the protection: use a dedicated token for Intune, set an **Expiration Date**, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
 - A leaked token lets someone add hosts to PatchMon, which can use up your host allowance and block new enrolments. With a pending host's ID and its machine's `MachineGuid` as well, it can re-issue that host's credentials. It gives no access to hosts that are already reporting, or to their credentials.
 - Both scripts keep what they download in a folder named `PatchMon-setup-<id>` under `C:\Program Files`, which only SYSTEM and Administrators can open, and delete it when they finish. If you packaged these scripts from an earlier release, download them again and rebuild the package.
 - The installer locks `C:\ProgramData\PatchMon` to SYSTEM and Administrators before it writes `credentials.yml`.

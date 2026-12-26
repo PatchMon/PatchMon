@@ -1,3 +1,6 @@
+# Intune unpacks the settings file of install.ps1 here too, and nothing below needs it.
+Remove-Item -LiteralPath (Join-Path $PSScriptRoot "patchmon-settings.txt") -Force -ErrorAction SilentlyContinue
+
 if ($env:PROCESSOR_ARCHITEW6432) {
     & "$env:SystemRoot\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath
     exit $LASTEXITCODE

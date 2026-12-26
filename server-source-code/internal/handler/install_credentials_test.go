@@ -42,21 +42,24 @@ func TestWindowsInstallerHoldsATokenOnlyWhenAsked(t *testing.T) {
 	h := NewInstallHandler(hosts, store.NewSettingsStore(d), store.NewBootstrapStore(&hostctx.RedisResolver{Default: rdb}, enc), nil, nil)
 
 	token := regexp.MustCompile(`(?m)^\$env:PATCHMON_BOOTSTRAP_TOKEN = "([^"]*)"$`)
-	for query, want := range map[string]bool{"?os=windows": true, "?os=windows&credentials=env": false} {
-		r := httptest.NewRequest(http.MethodGet, "/api/v1/hosts/install"+query, nil)
+	for credentials, want := range map[string]bool{"": true, "env": false} {
+		r := httptest.NewRequest(http.MethodGet, "/api/v1/hosts/install?os=windows", nil)
 		r.Header.Set("X-API-ID", host.ApiID)
 		r.Header.Set("X-API-KEY", key)
+		if credentials != "" {
+			r.Header.Set("X-PatchMon-Credentials", credentials)
+		}
 		w := httptest.NewRecorder()
 		h.ServeInstall(w, r)
 		m := token.FindStringSubmatch(w.Body.String())
 		if w.Code != http.StatusOK || m == nil || (m[1] != "") != want {
-			t.Errorf("%s: status %d, token line %v, want a token: %v", query, w.Code, m, want)
+			t.Errorf("%q: status %d, token line %v, want a token: %v", credentials, w.Code, m, want)
 		}
 		if strings.Contains(w.Body.String(), key) {
-			t.Errorf("%s: the script holds the host's key", query)
+			t.Errorf("%q: the script holds the host's key", credentials)
 		}
 		if n, err := rdb.DBSize(context.Background()).Result(); err != nil || (!want && n != 0) {
-			t.Errorf("%s: %d tokens stored (%v)", query, n, err)
+			t.Errorf("%q: %d tokens stored (%v)", credentials, n, err)
 		}
 		rdb.FlushAll(context.Background())
 	}

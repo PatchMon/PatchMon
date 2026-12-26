@@ -121,7 +121,7 @@ function Invoke-Intune([string]$Path, [string]$Failure, [scriptblock]$Prepare) {
     Set-Content -Path "$case/script.ps1" -Value ($prelude + $text)
     $env:PM_ROOT = $case; $env:PM_PWSH = $Pwsh; $env:PM_FAIL = $Failure; $env:ProgramData = "$case/data"; $env:SystemRoot = "$case/windows"; $env:TEMP = "$case/temp"
     $out = & $Pwsh -NoProfile -NonInteractive -File "$case/script.ps1" 2>&1 | Out-String
-    return @{ Code = $LASTEXITCODE; Out = $out; Log = @(Get-Content -Path "$case/log" -ErrorAction SilentlyContinue); Calls = @(Get-Content -Path "$case/calls" -ErrorAction SilentlyContinue) -join "; "; Left = @(Get-ChildItem -Path $case -Filter "setup-*").Count; Case = $case }
+    return @{ Code = $LASTEXITCODE; Out = $out; Log = @(Get-Content -Path "$case/log" -ErrorAction SilentlyContinue); Calls = @(Get-Content -Path "$case/calls" -ErrorAction SilentlyContinue) -join "; "; Left = @(Get-ChildItem -Path $case -Filter "setup-*").Count; Settings = Test-Path "$case/patchmon-settings.txt"; Case = $case }
 }
 
 foreach ($c in @(
@@ -131,6 +131,8 @@ foreach ($c in @(
     $name = "$(Split-Path $c.Path -Leaf) (failure: '$($c.Failure)')"
     $inSetup = $r.Log.Count -gt 0 -and @($r.Log | Where-Object { $_ -notlike "*$($r.Case)/setup-*" }).Count -eq 0
     $ranIt = [bool]($r.Log -like "ran *") -eq ($c.Failure -ne "download")
+    $keeps = $c.Path -eq $IntuneInstall -and $c.Code -ne 0
+    Check ($r.Settings -eq $keeps) "$name leaves the settings file only for another try (there: $($r.Settings))"
     # Unix keeps only the low byte of an exit code.
     Check ($r.Code -eq ($c.Code -band 255) -and $inSetup -and $ranIt -and $r.Left -eq 0) "$name downloads to and runs from its own directory, then removes it (exit $($r.Code), left $($r.Left), log: $($r.Log -join '; ')) $(if ($r.Code -ne ($c.Code -band 255)) { $r.Out })"
 }
