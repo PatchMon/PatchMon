@@ -1,6 +1,7 @@
 package msp_test
 
 import (
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -75,8 +76,15 @@ func TestViewsOfALiveSessionStay(t *testing.T) {
 	seedAll(r)
 	d := clientDB(t, r, r.alpha)
 	mustSee(t, d, r.alpha)
-	if dropped, err := migrate.DropLeftoverClientViews(connString(t, r.d)); err != nil || dropped {
-		t.Errorf("views in use were dropped: %v %v", dropped, err)
+	if dropped, err := migrate.DropLeftoverClientViews(connString(t, r.d)); !errors.Is(err, migrate.ErrClientViewsInUse) || dropped {
+		t.Errorf("views in use: dropped %v, %v", dropped, err)
+	}
+	var out strings.Builder
+	if err := migrate.Run(connString(t, r.d), slog.New(slog.NewTextHandler(&out, nil))); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(out.String(), "level=WARN"); n != 1 || !strings.Contains(out.String(), "another server still uses client logins") {
+		t.Errorf("the start-up log has %d warnings: %s", n, out.String())
 	}
 	mustSee(t, d, r.alpha)
 }

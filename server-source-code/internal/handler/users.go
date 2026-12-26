@@ -432,9 +432,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if roleChanged || (before.IsActive && !after.IsActive) {
-		if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-			h.log.Info("closed SSH terminals after a user's role or status changed", "user_id", userID, "terminals", n)
-		}
+		h.CloseLiveConnections(r, userID)
 	}
 
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -495,9 +493,7 @@ func (h *UsersHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-		h.log.Info("closed SSH terminals of a deleted user", "user_id", userID, "terminals", n)
-	}
+	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]string{"message": "User deleted successfully"})
 }
@@ -559,9 +555,7 @@ func (h *UsersHandler) UnlinkOidc(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to unlink SSO identity")
 		return
 	}
-	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-		h.log.Info("closed SSH terminals after an SSO unlink", "user_id", userID, "terminals", n)
-	}
+	h.CloseLiveConnections(r, userID)
 
 	if h.log != nil {
 		h.log.Warn("oidc identity unlinked by admin",
@@ -692,9 +686,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	if actorID != userID {
 		h.passwords.clearOwnPasswordCount(r.Context(), userID)
 	}
-	if n := h.terminals.CloseUser(r.Context(), userID, TerminalCloseAccountChanged); n > 0 && h.log != nil {
-		h.log.Info("closed SSH terminals after a password reset", "user_id", userID, "terminals", n)
-	}
+	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Password reset successfully",

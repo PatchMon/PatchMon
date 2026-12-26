@@ -4,7 +4,7 @@ import {
 	viewRange,
 } from "../components/calendar/calendarModel";
 import { clientPrefetchQueries } from "../ee/msp/client/clientPrefetch";
-import { clientsModuleState } from "../ee/msp/clientsModule";
+import { clientsPageOpens } from "../ee/msp/clientsModule";
 import { fleetClientsQuery } from "../ee/msp/fleet/fleetApi";
 import { mspClientsQuery } from "../ee/msp/mspApi";
 import {
@@ -163,9 +163,8 @@ const pagePrefetchers = {
 		];
 	},
 	"/settings/clients": (qc) =>
-		clientsModuleState(
-			qc.getQueryData(licenseEntitlementsQuery.queryKey)?.modules,
-		) && permissions?.can_view_hosts === true
+		clientsPageOpens(qc.getQueryData(licenseEntitlementsQuery.queryKey)) &&
+		permissions?.can_view_hosts === true
 			? [qc.prefetchQuery(mspClientsQuery)]
 			: [],
 	"/settings/licence": licencePrefetch,

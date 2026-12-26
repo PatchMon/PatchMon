@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/google/uuid"
 )
 
@@ -81,21 +80,26 @@ func TestHomeThatCannotReadItsLicenceDoesNotRefuse(t *testing.T) {
 	client.mustJoin(code)
 }
 
-func TestConfirmedHookGetsTheStoredRow(t *testing.T) {
-	var got []db.MspFleetMember
-	setHooks(t, licenceHooks{confirmed: func(_ context.Context, m db.MspFleetMember) { got = append(got, m) }})
-	home, byClick, byCode := newNode(t, "home", "core", "msp"), newNode(t, "click"), newNode(t, "code")
-	click, clickCode := home.addClient("Click", false)
-	_, selfCode := home.addClient("Code", true)
+func TestTheLicenceRequestFollowsTheConfirmation(t *testing.T) {
+	p := newProvidedWorld(t)
+	home, _ := p.home()
+	byClick, byCode := p.node("click"), p.node("code")
+	click, clickCode := home.addProvided("Click", false)
+	_, selfCode := home.addProvided("Code", true)
 	byClick.mustJoin(clickCode)
+	byClick.report()
+	if n := home.count(`SELECT COUNT(*) FROM msp_fleet_licences`); n != 0 {
+		t.Fatalf("%d licences before anybody confirmed", n)
+	}
 	home.confirm(click)
 	byCode.mustJoin(selfCode)
-	if len(got) != 2 {
-		t.Fatalf("%d calls", len(got))
-	}
-	for i, n := range []*node{byClick, byCode} {
-		if m := got[i]; !m.ConfirmedAt.Valid || deref(m.Address) != "https://"+n.host || m.NewAddress != nil {
-			t.Errorf("%s: confirmed %v, address %q, new address %q", n.host, m.ConfirmedAt.Valid, deref(m.Address), deref(m.NewAddress))
+	byCode.report()
+	for _, n := range []*node{byClick, byCode} {
+		install, _ := n.lic.InstallID(t.Context())
+		hash, _ := n.request1()
+		if home.count(`SELECT COUNT(*) FROM msp_fleet_licences l JOIN msp_fleet_members m ON m.id = l.membership_id
+			WHERE m.install_id = $1 AND l.install_id = $1 AND l.secret_hash = $3 AND m.confirmed_at IS NOT NULL AND m.address = $2 AND m.new_address IS NULL`, install, "https://"+n.host, hash) != 1 {
+			t.Errorf("%s: no licence asked for on the confirmed row", n.host)
 		}
 	}
 }

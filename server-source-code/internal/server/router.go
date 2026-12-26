@@ -41,6 +41,9 @@ import (
 	httpSwagger "github.com/swaggo/http-swagger"
 )
 
+// apiTimeout is a var so a test can shorten it.
+var apiTimeout = 30 * time.Second
+
 // NewRouter creates the HTTP router with all routes and middleware.
 // frontendFS is the embedded frontend static files (static/frontend/dist); pass nil to disable SPA serving.
 func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service) http.Handler {
@@ -202,7 +205,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 
 	permissionsHandler := handler.NewPermissionsHandler(permissionsStore).WithAudit(auditLogsStore)
-	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
+	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log).WithUsers(usersStore)
 	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay).WithPasswordChecks(authHandler)
 	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
 	agentRefusals := store.NewAgentRefusalStore(redisResolver)
@@ -389,7 +392,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		mcp.SetPatchExecutor(patchingHandler)
 		mcp.SetLicence(func(ctx context.Context) bool { return lic.Has(ctx, mcpserver.ModuleKey) == license.ModuleActive })
 		mcp.SetMultiContext(poolCache != nil)
-		browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
+		browserAuth := chi.Chain(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log), middleware.ClientScope(clientscope.Installed(), normalDB)).Handler
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.HSTS(resolved.EnableHSTS))
 			r.Use(middleware.Timeout(30 * time.Second))
@@ -423,11 +426,24 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		mountSupportTransfers(r, accountLinkHandler, redisResolver, permissionsStore,
 			middleware.HSTS(resolved.EnableHSTS),
 			middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral),
-			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log),
+			middleware.ClientScope(clientscope.Installed(), normalDB))
 	}
+	// Outside /api/v1 and its time limit, which a reasoning model can miss. Nothing is inherited here.
+	r.Group(func(r chi.Router) {
+		r.Use(middleware.HSTS(resolved.EnableHSTS))
+		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
+		r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
+		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+		r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
+		r.Use(calendarRebuild.AfterWrite)
+		r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/api/v1/ai/test", aiHandler.TestConnection)
+		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/assist", aiHandler.Assist)
+		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/complete", aiHandler.Complete)
+	})
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
-		r.Use(middleware.Timeout(30 * time.Second))
+		r.Use(middleware.Timeout(apiTimeout))
 		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
 		notInternal := func(w http.ResponseWriter, _ *http.Request) {
 			handler.JSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
@@ -655,9 +671,6 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/settings", aiHandler.GetSettings)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/ai/settings", aiHandler.UpdateSettings)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/ai/debug", aiHandler.GetDebug)
-			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/ai/test", aiHandler.TestConnection)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/ai/assist", aiHandler.Assist)
-			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/ai/complete", aiHandler.Complete)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/search", searchHandler.HandleGlobalSearch)
 			r.Get("/dashboard-preferences/defaults", dashboardPrefsHandler.GetDefaults)
 			r.Get("/dashboard-preferences/layout", dashboardPrefsHandler.GetLayout)

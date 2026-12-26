@@ -532,7 +532,23 @@ func TestReadsWorkWithoutTheModuleAndWritesDoNot(t *testing.T) {
 	x.a.routes(r)
 	x.h = r
 	x.ready = func() { t.Error("the database was asked about client logins without a licence") }
+	x.role("no_hosts", without(keeperFlags, "can_manage_hosts")...)
+	x.role("keeper", keeperFlags...)
+	noHosts, keeper := x.user("no_hosts"), x.user("keeper")
+	wayOut := map[string]write{"delete client": writes["delete client"], "client to staff": writes["client to staff"]}
 	before := x.snapshot()
+	for name, w := range wayOut {
+		delete(writes, name)
+		if a := x.as(noHosts, w.method, w.path, w.body); a.status != http.StatusForbidden {
+			t.Errorf("%s without can_manage_hosts: %d %s", name, a.status, a.body)
+		}
+	}
+	if a := x.as(keeper, http.MethodDelete, wayOut["client to staff"].path, map[string]any{"role": "admin"}); a.status != http.StatusForbidden || a.code() != "role_not_allowed" {
+		t.Errorf("a role above the caller: %d %s", a.status, a.body)
+	}
+	if len(writes) != 5 {
+		t.Fatalf("%d writes left", len(writes))
+	}
 	for name, w := range writes {
 		if a := x.as(x.boss, w.method, w.path, w.body); a.status != http.StatusPaymentRequired || a.code() != "module_not_available" {
 			t.Errorf("%s: %d %s, want 402", name, a.status, a.body)
@@ -548,6 +564,16 @@ func TestReadsWorkWithoutTheModuleAndWritesDoNot(t *testing.T) {
 	x.must(http.StatusOK, http.MethodGet, "/client-users", nil)
 	if a := x.as(client, http.MethodGet, "/me", nil); a.status != http.StatusOK {
 		t.Errorf("me: %d %s", a.status, a.body)
+	}
+	for name, w := range wayOut {
+		x.must(http.StatusOK, w.method, w.path, w.body)
+		if x.snapshot() == before {
+			t.Errorf("%s changed nothing", name)
+		}
+		before = x.snapshot()
+	}
+	if got := x.text(`SELECT role FROM users WHERE id = $1`, client); got != "readonly" {
+		t.Errorf("the released user is %s", got)
 	}
 }
 
@@ -568,6 +594,27 @@ func TestEitherModuleLicensesClientLogins(t *testing.T) {
 	}
 	if ClientLoginsLicensed(context.Background(), nil) {
 		t.Error("licensed without a licence service")
+	}
+}
+
+func TestNoClientIsMadeWhereClientLoginsAreNotAvailable(t *testing.T) {
+	x := newAPIRig(t, Module)
+	create := func(ctx context.Context) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/msp/clients", strings.NewReader(`{"name":"Acme"}`)).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+x.token(x.boss))
+		rec := httptest.NewRecorder()
+		x.h.ServeHTTP(rec, req)
+		return rec
+	}
+	inContext := hostctx.WithEntry(hostctx.WithDB(t.Context(), x.d), &hostctx.Entry{Host: "a.example.com"})
+	if rec := create(inContext); rec.Code != http.StatusConflict || strings.TrimSpace(rec.Body.String()) != `{"code":"logins_not_available","error":"Client logins are not available on this server."}` {
+		t.Errorf("in a context: %d %s", rec.Code, rec.Body)
+	}
+	if n := x.text(`SELECT (SELECT COUNT(*) FROM msp_clients) + (SELECT COUNT(*) FROM msp_had_clients)`); n != "0" {
+		t.Errorf("%s rows were written", n)
+	}
+	if rec := create(t.Context()); rec.Code != http.StatusCreated {
+		t.Errorf("on its own: %d %s", rec.Code, rec.Body)
 	}
 }
 

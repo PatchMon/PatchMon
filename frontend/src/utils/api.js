@@ -14,6 +14,9 @@ export const LARGE_DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
 
 const ACCOUNT_LINK_TIMEOUT_MS = 30 * 1000;
 
+// Longer than the server's own limit of 55 seconds, so its message arrives.
+const AI_TIMEOUT_MS = 60 * 1000;
+
 // Create axios instance with default config
 // Uses httpOnly cookies for authentication (credentials: include)
 const api = axios.create({
@@ -822,8 +825,9 @@ export const aiAPI = {
 	getProviders: () => api.get("/ai/providers"),
 	getSettings: () => api.get("/ai/settings"), // Admin only
 	updateSettings: (data) => api.put("/ai/settings", data),
-	testConnection: () => api.post("/ai/test"),
-	assist: (data) => api.post("/ai/assist", data),
+	testConnection: () =>
+		api.post("/ai/test", undefined, { timeout: AI_TIMEOUT_MS }),
+	assist: (data) => api.post("/ai/assist", data, { timeout: AI_TIMEOUT_MS }),
 	complete: (data) => api.post("/ai/complete", data),
 };
 

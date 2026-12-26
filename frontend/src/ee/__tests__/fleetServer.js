@@ -125,6 +125,7 @@ export const HOME = {
 
 const SHARES = [
 	"address",
+	"install_id",
 	"version",
 	"licence",
 	"host_counts",

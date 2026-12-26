@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
@@ -20,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 type licensedHook struct{ clientscope.Hook }
@@ -143,6 +145,24 @@ func TestAContextFromARegistryIsRefusedForNow(t *testing.T) {
 	}
 	if s, err := r.hook.Lookup(ctx, nil, r.alpha.userID); s != nil || err != nil {
 		t.Errorf("lookup in a context: %+v %v", s, err)
+	}
+	for _, tc := range []struct {
+		where string
+		ctx   context.Context
+		has   bool
+		role  string
+	}{{"in a context", ctx, false, "user"}, {"on its own", t.Context(), true, models.RoleMSPClient}} {
+		if has, err := r.hook.HasClients(tc.ctx, r.d.RawQueryRow); err != nil || has != tc.has {
+			t.Errorf("clients %s: %v %v, want %v", tc.where, has, err, tc.has)
+		}
+		u := &models.User{ID: uuid.NewString(), Username: "new " + tc.where, Email: uuid.NewString() + "@example.com", Role: "user", IsActive: true}
+		if err := store.NewUsersStore(r.d).Create(tc.ctx, u); err != nil {
+			t.Fatal(err)
+		}
+		var role string
+		if err := r.d.RawQueryRow(t.Context(), `SELECT role FROM users WHERE id = $1`, u.ID).Scan(&role); err != nil || role != tc.role {
+			t.Errorf("a self-made account %s is %q %v, want %q", tc.where, role, err, tc.role)
+		}
 	}
 	for name, f := range map[string]func(context.Context, *database.DB) (msp.LoginState, error){"loginState": msp.GetLoginState, "ensureRole": msp.EnsureRole} {
 		if st, err := f(ctx, r.d); err != nil || st.State != "unsupported" {

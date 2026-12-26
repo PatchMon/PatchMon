@@ -235,3 +235,53 @@ func TestMovingAThousandHostsAtOnce(t *testing.T) {
 		t.Errorf("the move took %s", mapped)
 	}
 }
+
+func TestDeletingAClientsGroupIsRecordedForEveryHost(t *testing.T) {
+	ctx := context.Background()
+	for _, first := range []string{"host_group_memberships", "msp_client_groups"} {
+		t.Run(first+" first", func(t *testing.T) {
+			x := newMSPRig(t)
+			hosts, groups := store.NewHostsStore(x.d), store.NewHostGroupsStore(x.d)
+			alpha, beta, plain := x.group("alpha"), x.group("beta"), x.group("plain")
+			acme := x.client("Acme", alpha)
+			x.client("Beta", beta)
+			h := x.hosts(3)
+			for host, in := range map[string][]string{h[0]: {alpha, beta}, h[1]: {beta, plain}, h[2]: {alpha, plain}} {
+				if err := hosts.SetHostGroupsChecked(ctx, []string{host}, in, actorCheck{x.boss.ID}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			x.hostEntries()
+			x.exec(`ALTER TRIGGER "` + x.text(`SELECT tgname FROM pg_trigger WHERE tgrelid = 'host_groups'::regclass AND tgconstrrelid = $1::regclass AND tgfoid = '"RI_FKey_cascade_del"'::regproc`, first) + `" ON host_groups RENAME TO "A_first"`)
+
+			before := x.visibleHosts(acme.ID)
+			if err := groups.DeleteChecked(ctx, beta, actorCheck{x.boss.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if after := x.visibleHosts(acme.ID); before != 1 || after != 2 {
+				t.Fatalf("the other client saw %d hosts and sees %d, want 1 and 2", before, after)
+			}
+			if n := x.text(`SELECT COUNT(*) FROM audit_logs WHERE event = 'msp_client_hosts_changed' AND details::jsonb->'removed'->0->>'host_group_name' = 'beta' AND details::jsonb->'removed'->0->>'client_name' = 'Beta'`); n != "2" {
+				t.Errorf("%s entries name the group and its client, want 2", n)
+			}
+			got := map[string]hostEntry{}
+			for _, e := range x.hostEntries() {
+				got[e.HostID] = e
+			}
+			for _, host := range h[:2] {
+				if e := got[host]; e.moves() != "-"+beta || e.user != x.boss.ID || e.Source != "user" {
+					t.Errorf("entry %+v, want beta removed by %s", e, x.boss.ID)
+				}
+			}
+			if len(got) != 2 {
+				t.Errorf("%d hosts recorded, want 2", len(got))
+			}
+			if err := groups.DeleteChecked(ctx, plain, actorCheck{x.boss.ID}); err != nil {
+				t.Fatal(err)
+			}
+			if got := x.hostEntries(); len(got) != 0 || x.text(`SELECT COUNT(*) FROM host_group_memberships WHERE host_group_id = $1`, plain) != "0" {
+				t.Errorf("a group without a client: %+v", got)
+			}
+		})
+	}
+}

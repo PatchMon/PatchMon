@@ -45,7 +45,7 @@ var (
 	licenceOwners = []string{ownerOwn, ownerNone, ownerProvided}
 
 	// shared is what a member sends, as named to the person who joins it. Change it with summary and joinRequest.
-	shared = []string{"address", "version", "licence", "host_counts", "outdated_hosts", "security_updates"}
+	shared = []string{"address", "install_id", "version", "licence", "host_counts", "outdated_hosts", "security_updates"}
 )
 
 type licenceInfo struct {
@@ -136,10 +136,12 @@ type reportRequest struct {
 	ID      string  `json:"id"`
 	Address *string `json:"address"`
 	Summary summary `json:"summary"`
+
+	LicenceRequest *licenceRequest `json:"licence_request,omitempty"`
 }
 
 func (r reportRequest) valid() bool {
-	return r.Number > 0 && validRandomText(r.ID, reportIDBytes) && validAddress(r.Address) && r.Summary.valid()
+	return r.Number > 0 && validRandomText(r.ID, reportIDBytes) && validAddress(r.Address) && r.Summary.valid() && r.LicenceRequest.valid()
 }
 
 // reportAnswer is all a home can say to a member. Adding a field here gives a broken-into home more to say.

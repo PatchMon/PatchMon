@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
 func TestSignUpOnAServerWithClientsWaitsForStaff(t *testing.T) {
@@ -77,4 +79,81 @@ func TestMovingAHostOnItsPageNamesTheStaffUser(t *testing.T) {
 			t.Errorf("%s: %d entries by %q, want one by %s", req[1], n, who, staff)
 		}
 	}
+}
+
+func TestStaffCanLetAnAccountInWithoutALicence(t *testing.T) {
+	r := newRig(t, rigOptions{modules: nil})
+	r.exec(`UPDATE settings SET signup_enabled = true`)
+	r.insert("msp_clients", map[string]any{"id": "old", "name": "old client"})
+	r.user("chief", "superadmin", "")
+	chief := r.login("chief")
+	arrive := func(name string) (id, token string) {
+		t.Helper()
+		rec := r.do("", http.MethodPost, "/api/v1/auth/signup", `{"firstName":"A","lastName":"B","username":"`+name+`","email":"`+name+`@example.com","password":"`+testPassword+`"}`)
+		var resp struct{ Token string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Token == "" {
+			t.Fatalf("sign-up: %d %s", rec.Code, rec.Body)
+		}
+		if err := r.d.RawQueryRow(t.Context(), `SELECT id FROM users WHERE username = $1 AND role = 'patchmon_msp_client'`, name).Scan(&id); err != nil {
+			t.Fatalf("%s is staff at once: %v", name, err)
+		}
+		return id, resp.Token
+	}
+	release := func(when, id string) {
+		t.Helper()
+		if rec := r.do(chief, http.MethodDelete, "/api/v1/msp/client-users/"+id, `{"role":"user"}`); rec.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", when, rec.Code, rec.Body)
+		}
+	}
+	id, token := arrive("first-hire")
+	release("with a client", id)
+	if rec := r.do(token, http.MethodGet, "/api/v1/hosts", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the old session: %d", rec.Code)
+	}
+	if rec := r.do(r.login("first-hire"), http.MethodGet, "/api/v1/hosts", ""); rec.Code != http.StatusOK {
+		t.Errorf("hosts as staff: %d %s", rec.Code, rec.Body)
+	}
+	if rec := r.do(chief, http.MethodDelete, "/api/v1/msp/clients/old", ""); rec.Code != http.StatusOK {
+		t.Errorf("delete the client: %d %s", rec.Code, rec.Body)
+	}
+	id, _ = arrive("second-hire")
+	release("after the last client was deleted", id)
+}
+
+func TestStaffAreToldThatThereWereClients(t *testing.T) {
+	r := newRig(t, rigOptions{modules: nil})
+	r.exec(`INSERT INTO role_permissions (id, role, can_view_hosts, can_view_users, created_at, updated_at) VALUES ('viewer', 'viewer', true, true, NOW(), NOW()), ('no_users', 'no_users', true, false, NOW(), NOW())`)
+	r.user("viewer", "viewer", "")
+	r.user("no-users", "no_users", "")
+	viewer, noUsers := r.login("viewer"), r.login("no-users")
+	told := func(token string) (int, any) {
+		t.Helper()
+		rec := r.do(token, http.MethodGet, "/api/v1/license/entitlements", "")
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		return rec.Code, out["had_clients"]
+	}
+	want := func(when, token string, status int, had any) {
+		t.Helper()
+		if code, got := told(token); code != status || got != had {
+			t.Errorf("%s: %d %v, want %d %v", when, code, got, status, had)
+		}
+	}
+	want("never a client", viewer, http.StatusOK, nil)
+	r.insert("msp_clients", map[string]any{"id": "c", "name": "Acme"})
+	want("with a client", viewer, http.StatusOK, true)
+	r.exec(`DELETE FROM msp_clients`)
+	want("after the last client was deleted", viewer, http.StatusOK, true)
+	want("without can_view_users", noUsers, http.StatusOK, nil)
+	r.user("waiting", models.RoleMSPClient, "")
+	want("an account nobody assigned", r.login("waiting"), http.StatusForbidden, nil)
+	r.exec(`ALTER TABLE msp_had_clients RENAME TO msp_had_clients_gone`)
+	want("when nobody can tell", viewer, http.StatusOK, nil)
+
+	r = newRig(t, rigOptions{modules: allModules})
+	seedAll(r)
+	r.exec(`UPDATE role_permissions SET can_view_users = true WHERE role = 'readonly'`)
+	want("a client user", r.alpha.token, http.StatusForbidden, nil)
 }

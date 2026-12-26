@@ -1871,6 +1871,21 @@ CREATE TABLE IF NOT EXISTS msp_clients (
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_clients_name_key ON msp_clients (lower(btrim(name)));
 
+-- Its row stays when the last client goes: from then on nobody who makes their own account is staff.
+CREATE TABLE IF NOT EXISTS msp_had_clients (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CONSTRAINT msp_had_clients_one_row CHECK (singleton),
+    since TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE OR REPLACE FUNCTION public.msp_clients_remember() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO public.msp_had_clients DEFAULT VALUES ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER msp_clients_remember AFTER INSERT ON msp_clients
+    FOR EACH ROW EXECUTE FUNCTION public.msp_clients_remember();
+
 CREATE TABLE IF NOT EXISTS msp_client_groups (
     host_group_id TEXT PRIMARY KEY REFERENCES host_groups(id) ON DELETE CASCADE,
     client_id TEXT NOT NULL REFERENCES msp_clients(id) ON DELETE CASCADE,
@@ -1946,7 +1961,8 @@ CREATE TABLE IF NOT EXISTS msp_fleet_clients (
     name TEXT NOT NULL,
     created_by_user_id TEXT,
     created_at TIMESTAMP(3) NOT NULL,
-    removed_at TIMESTAMP(3)
+    removed_at TIMESTAMP(3),
+    provide_licence BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_clients_name ON msp_fleet_clients (LOWER(name)) WHERE removed_at IS NULL;
@@ -1960,7 +1976,8 @@ CREATE TABLE IF NOT EXISTS msp_fleet_codes (
     created_at TIMESTAMP(3) NOT NULL,
     expires_at TIMESTAMP(3) NOT NULL,
     used_at TIMESTAMP(3),
-    cancelled_at TIMESTAMP(3)
+    cancelled_at TIMESTAMP(3),
+    licence_included BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_codes_open ON msp_fleet_codes (client_id) WHERE used_at IS NULL AND cancelled_at IS NULL;
@@ -1996,6 +2013,8 @@ CREATE TABLE IF NOT EXISTS msp_fleet_members (
     hosts_security INTEGER NOT NULL,
     security_updates INTEGER NOT NULL,
     labels JSONB,
+    licence_included BOOLEAN NOT NULL DEFAULT false,
+    licence_secret_hash TEXT,
     CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
 );
 
@@ -2024,6 +2043,11 @@ CREATE TABLE IF NOT EXISTS msp_fleet_homes (
     last_error TEXT,
     last_error_at TIMESTAMP(3),
     failures INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    new_cluster_id TEXT,
+    new_cluster_since TIMESTAMP(3),
+    home_told BOOLEAN NOT NULL DEFAULT true,
+    share_clients BOOLEAN NOT NULL DEFAULT false,
     CHECK (state = 'ended' OR token_enc IS NOT NULL),
     CHECK ((state = 'ended') = (ended_at IS NOT NULL AND ended_reason IS NOT NULL)),
     CHECK (state <> 'joined' OR (joined_at IS NOT NULL AND membership_id IS NOT NULL))
@@ -2031,6 +2055,67 @@ CREATE TABLE IF NOT EXISTS msp_fleet_homes (
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_homes_current ON msp_fleet_homes ((true)) WHERE state <> 'ended';
 
+CREATE TABLE IF NOT EXISTS msp_fleet_licences (
+    membership_id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    install_id TEXT NOT NULL,
+    secret_hash TEXT NOT NULL,
+    want TEXT NOT NULL DEFAULT 'licence' CHECK (want IN ('licence', 'end')),
+    end_reason TEXT CHECK (end_reason IN ('removed', 'left', 'own_licence', 'replaced')),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'waiting', 'issued', 'ended')),
+    reason TEXT,
+    install_error TEXT,
+    claim_code TEXT,
+    claim_received_at TIMESTAMP(3),
+    claim_wanted_at TIMESTAMP(3),
+    no_claim_before TIMESTAMP(3),
+    next_sync_at TIMESTAMP(3),
+    failures INTEGER NOT NULL DEFAULT 0,
+    hosts INTEGER,
+    hosts_reported_at TIMESTAMP(3),
+    suspended BOOLEAN NOT NULL DEFAULT false,
+    synced_at TIMESTAMP(3),
+    created_at TIMESTAMP(3) NOT NULL,
+    CHECK ((want = 'end') = (end_reason IS NOT NULL)),
+    CHECK ((claim_code IS NULL) = (claim_received_at IS NULL)),
+    CHECK (claim_code IS NULL OR want = 'licence')
+);
+
+CREATE INDEX IF NOT EXISTS msp_fleet_licences_due ON msp_fleet_licences (next_sync_at) WHERE next_sync_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS msp_fleet_family (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    hosts INTEGER,
+    home_hosts INTEGER,
+    min_hosts INTEGER,
+    billed_hosts INTEGER,
+    pool INTEGER,
+    read_at TIMESTAMP(3),
+    family_due_at TIMESTAMP(3),
+    not_before TIMESTAMP(3),
+    asked_at TIMESTAMP(3),
+    answered_at TIMESTAMP(3),
+    page_opened BOOLEAN NOT NULL DEFAULT false,
+    notice TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    activation_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS msp_fleet_licence_requests (
+    home_id TEXT PRIMARY KEY REFERENCES msp_fleet_homes(id) ON DELETE CASCADE,
+    secret_enc TEXT,
+    secret_hash TEXT NOT NULL,
+    licence_id TEXT,
+    activation_id TEXT,
+    last_error TEXT,
+    refusals INTEGER NOT NULL DEFAULT 0,
+    next_try_at TIMESTAMP(3),
+    release_due BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMP(3) NOT NULL,
+    CHECK ((licence_id IS NULL) = (activation_id IS NULL)),
+    CHECK (NOT release_due OR (licence_id IS NOT NULL AND secret_enc IS NULL))
+);
 CREATE OR REPLACE FUNCTION public.host_group_memberships_audit_client() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     moved public.host_group_memberships;
@@ -2083,3 +2168,13 @@ END $$;
 
 CREATE TRIGGER host_group_memberships_audit_client AFTER INSERT OR DELETE ON host_group_memberships
     FOR EACH ROW EXECUTE FUNCTION public.host_group_memberships_audit_client();
+
+-- The hosts leave before the group goes: once the delete has cascaded, the entry finds neither the group nor its client.
+CREATE OR REPLACE FUNCTION public.host_groups_empty_client_group() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM public.host_group_memberships m USING public.msp_client_groups g WHERE g.host_group_id = OLD.id AND m.host_group_id = OLD.id;
+    RETURN OLD;
+END $$;
+
+CREATE TRIGGER host_groups_empty_client_group BEFORE DELETE ON host_groups
+    FOR EACH ROW EXECUTE FUNCTION public.host_groups_empty_client_group();

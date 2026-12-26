@@ -230,7 +230,7 @@ func (h *clientsHook) HasClients(ctx context.Context, query clientscope.QueryRow
 	if h.fail != nil {
 		return false, h.fail
 	}
-	return has, query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+	return has, query(ctx, clientscope.HasClientsSQL).Scan(&has)
 }
 
 func (h *clientsHook) BelongsToClient(ctx context.Context, query clientscope.QueryRow, userID string) (belongs bool, err error) {
@@ -282,6 +282,8 @@ func TestSelfMadeAccountsAreNotStaffOnceThereAreClients(t *testing.T) {
 	}
 	execSQL(t, d, `INSERT INTO msp_clients (id, name) VALUES ('c', 'Acme')`)
 	check("with a client", models.RoleMSPClient)
+	execSQL(t, d, `DELETE FROM msp_clients`)
+	check("after the last client was deleted", models.RoleMSPClient)
 
 	u := fresh()
 	if err := users.CreateOidcUser(ctx, u, "grouped", "idp", nil); err != nil || clientMapping(t, d, u.ID) != "user|none" {

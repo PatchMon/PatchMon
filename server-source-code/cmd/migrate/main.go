@@ -59,7 +59,7 @@ func main() {
 
 	if args[0] == "up" || args[0] == "down" {
 		if _, err := ourmigrate.DropLeftoverClientViews(dbURL); err != nil {
-			fmt.Fprintln(os.Stderr, "could not remove client views left by a database crash:", err)
+			fmt.Fprintln(os.Stderr, "old client views were not removed:", err)
 		}
 	}
 	for _, s := range seqs {

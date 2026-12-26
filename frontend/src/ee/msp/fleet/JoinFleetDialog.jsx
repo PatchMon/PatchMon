@@ -53,7 +53,14 @@ const JoinFleetDialog = ({ onClose }) => {
 		onMutate: () => setFailure(null),
 		onSuccess: (membership) => {
 			queryClient.setQueryData(fleetMembershipQuery.queryKey, membership);
-			toast.success(`Joined the fleet at ${found.home.host}`);
+			if (found.licence_included && !membership.licence) {
+				toast.warning(
+					`You joined the fleet, but ${found.home.host} does not provide a licence with this code.`,
+					0,
+				);
+			} else {
+				toast.success(`Joined the fleet at ${found.home.host}`);
+			}
 			onClose();
 		},
 		onError: fail("Could not join the fleet. Try again."),
@@ -65,8 +72,9 @@ const JoinFleetDialog = ({ onClose }) => {
 	};
 	const submit = () => {
 		if (pending) return;
-		if (found) join.mutate(code);
-		else if (code) lookup.mutate(code);
+		if (found) {
+			join.mutate({ code, licenceIncluded: found.licence_included });
+		} else if (code) lookup.mutate(code);
 		else setFailure("Paste the join code first.");
 	};
 

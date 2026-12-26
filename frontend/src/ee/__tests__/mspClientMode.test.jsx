@@ -375,7 +375,10 @@ describe("client access refused", () => {
 });
 
 describe("changing user in one tab", () => {
-	it("a client never starts with what staff had loaded", async () => {
+	it.each([
+		["somebody else", CLIENT_USER],
+		["the same person, now a client user", { ...CLIENT_USER, id: STAFF.id }],
+	])("%s never starts with what staff had loaded", async (_, next) => {
 		const server = createMspServer({ user: STAFF });
 		const { client } = openApp(server, "/");
 		const signOut = await screen.findAllByTitle("Sign out");
@@ -384,7 +387,7 @@ describe("changing user in one tab", () => {
 		await waitFor(() => expect(address()).toBe("/login"));
 		expect(client.getQueryData(["hostGroups"])).toBeDefined();
 
-		server.state.user = CLIENT_USER;
+		server.state.user = next;
 		fireEvent.change(await screen.findByLabelText(/username or email/i), {
 			target: { value: "sam" },
 		});

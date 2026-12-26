@@ -59,12 +59,17 @@ type Auditor interface {
 type Deps struct {
 	Enc   *util.Encryption
 	Audit Auditor
+	// HTTP replaces the client for the licence service.
+	HTTP *http.Client
 }
 
 // SetDeps wires encryption and auditing.
 func (s *Service) SetDeps(d Deps) {
 	s.enc = d.Enc
 	s.audit = d.Audit
+	if d.HTTP != nil {
+		s.client.http = d.HTTP
+	}
 }
 
 func (s *Service) record(ctx context.Context, userID, event string, ok bool, meta map[string]any) {
@@ -222,6 +227,36 @@ func uploadRefusal(v Verified) *FlowError {
 		code = string(licfmt.CodeExpired)
 	}
 	return flowErr(http.StatusUnprocessableEntity, code, uploadMessage(code))
+}
+
+const (
+	documentRejected = "activation_document_rejected"
+	clockSlowText    = "This server's clock is wrong: it is more than 5 minutes slow. Correct the clock, then "
+)
+
+func rejectedDocument(v Verified) *FlowError {
+	fe := flowErr(http.StatusBadGateway, documentRejected, "The licence service returned a document this server cannot verify")
+	if v.Reason == string(licfmt.CodeNotYetValid) {
+		fe.notYetValid = true
+		fe.Message = clockSlowText + "try again."
+	}
+	return fe
+}
+
+// afterSpentCode words a refusal for a claim or trial code, which the licence service has already used up.
+func afterSpentCode(err error) error {
+	var fe *FlowError
+	if errors.As(err, &fe) && fe.notYetValid {
+		fe.Message = clockSlowText + "go back to the PatchMon portal and choose Connect my server again."
+	}
+	return err
+}
+
+func rejectedRenewal(fe *FlowError) string {
+	if fe.notYetValid {
+		return "clock_slow"
+	}
+	return "refresh_document_rejected"
 }
 
 func uploadMessage(code string) string {
@@ -455,7 +490,7 @@ func (s *Service) storeActivation(ctx context.Context, userID, key, source strin
 		return Verified{}, err
 	}
 	if !v.Usable() {
-		return Verified{}, flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		return Verified{}, rejectedDocument(v)
 	}
 	keyEnc, err := s.encrypt(key)
 	if err != nil {
@@ -597,7 +632,7 @@ func (s *Service) redeemClaim(ctx context.Context, userID, code string) error {
 		v, err = s.settleStaleClaim(ctx, stale)
 	}
 	if err != nil {
-		return err
+		return afterSpentCode(err)
 	}
 	s.record(ctx, userID, "license.claimed", true, mergeMeta(docMeta(v, SourceOnline), map[string]any{"key_hint": keyHint(key)}))
 	if !s.sameHeldLicence(ctx, held) {
@@ -613,7 +648,7 @@ func (s *Service) settleStaleClaim(ctx context.Context, stale *staleActivation) 
 		return Verified{}, err
 	}
 	if cur.Source != stale.doc.Source || !s.holdsLicence(ctx, cur, stale.key, stale.licenceID) {
-		s.releaseActivation(ctx, stale.token)
+		s.releaseActivation(ctx, stale.token, "")
 		return Verified{}, changed
 	}
 	if err := s.saveDocumentAt(ctx, stale.doc, &cur.Revision); err != nil {
@@ -723,14 +758,24 @@ func (s *Service) Refresh(ctx context.Context) error {
 }
 
 func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
+	_, err := s.renew(ctx, st)
+	return err
+}
+
+// renew renews the licence in st. kept is false when what the licence service said could not be stored, for example because something else changed the stored state meanwhile.
+func (s *Service) renew(ctx context.Context, st *store.LicenseState) (kept bool, err error) {
+	kept = true
 	now := s.now().UTC()
 	refused, _ := splitRefreshError(st.LastRefreshError)
 	fail := func(msg string, count bool, blocked string, next time.Time) {
 		if count && st.RefreshFailures == 0 {
 			s.record(ctx, "", "license.refresh_failing", false, map[string]any{"error": msg})
 		}
-		if err := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: joinRefreshError(refused, msg), CountFailure: count, BlockedReason: blocked, NextRefreshAt: next}); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
-			s.log.Warn("could not record licence refresh failure", "error", err)
+		if err := s.store.RecordRefreshFailure(ctx, st.Revision, store.RefreshFailure{Error: joinRefreshError(refused, msg), CountFailure: count, BlockedReason: blocked, NextRefreshAt: next}); err != nil {
+			kept = false
+			if !errors.Is(err, store.ErrLicenseRevisionChanged) {
+				s.log.Warn("could not record licence refresh failure", "error", err)
+			}
 		}
 		s.EvictHost(hostctx.TenantHostKey(ctx))
 	}
@@ -740,11 +785,11 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 			return s.reactivate(ctx, st)
 		}
 		fail("activation token unavailable", false, "", now.Add(24*time.Hour))
-		return flowErr(http.StatusConflict, "license_not_online", "This licence can no longer renew online")
+		return kept, flowErr(http.StatusConflict, "license_not_online", "This licence can no longer renew online")
 	}
 	d, _, err := s.descriptor(ctx)
 	if err != nil {
-		return err
+		return kept, err
 	}
 	resp, err := s.client.refresh(ctx, token, d)
 	if err != nil {
@@ -772,17 +817,16 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 		default:
 			fail("unreachable", true, "", now.Add(backoff(st.RefreshFailures+1)))
 		}
-		return mapServerError(err)
+		return kept, mapServerError(err)
 	}
 	v, err := s.verifyNew(ctx, resp.Licence.Token)
 	if err != nil {
-		return err
+		return kept, err
 	}
 	if !v.Usable() {
-		fail("refresh_document_rejected", true, "", now.Add(backoff(st.RefreshFailures+1)))
-		fe := flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
-		fe.notYetValid = v.Reason == string(licfmt.CodeNotYetValid)
-		return fe
+		fe := rejectedDocument(v)
+		fail(rejectedRenewal(fe), true, "", now.Add(backoff(st.RefreshFailures+1)))
+		return kept, fe
 	}
 	next := clampRefresh(resp.RefreshAfter, now)
 	doc := storedFrom(v, resp.Licence.Token, st.Source)
@@ -792,16 +836,16 @@ func (s *Service) refresh(ctx context.Context, st *store.LicenseState) error {
 	prev := s.verified(ctx, hostctx.TenantHostKey(ctx))
 	if err := s.store.StoreRefreshed(ctx, st.Revision, doc); err != nil {
 		if errors.Is(err, store.ErrLicenseRevisionChanged) {
-			return nil
+			return false, nil
 		}
-		return err
+		return false, err
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
 	if termsChanged(prev.Payload, v.Payload) {
 		s.record(ctx, "", "license.refreshed", true, docMeta(v, st.Source))
 		s.HostsChanged(ctx)
 	}
-	return nil
+	return kept, nil
 }
 
 func termsChanged(a, b *licfmt.Payload) bool {
@@ -819,50 +863,60 @@ func capEqual(a, b *int) bool {
 	return *a == *b
 }
 
-func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) error {
+func (s *Service) reactivate(ctx context.Context, st *store.LicenseState) (kept bool, err error) {
 	key, err := s.decrypt(st.LicenceKeyEnc)
 	if err != nil || key == "" {
-		return flowErr(http.StatusConflict, "license_not_online", "The stored licence key cannot be read. Enter it again.")
+		return true, flowErr(http.StatusConflict, "license_not_online", "The stored licence key cannot be read. Enter it again.")
 	}
 	err = s.activateWith(ctx, "", key, st.Source, &st.Revision)
 	var stale *staleActivation
 	if errors.As(err, &stale) {
 		s.settleStaleReactivation(ctx, stale)
-		return nil
+		return false, nil
 	}
 	var fe *FlowError
 	if errors.As(err, &fe) && fe.Code == "licence_inactive" && fe.Extra["reason"] == "revoked" && st.Source == SourceProvisioned {
 		s.clearRevoked(ctx, st)
-		return err
+		return true, err
 	}
 	if fe == nil {
-		return err
+		return true, err
 	}
 	refused, _ := splitRefreshError(st.LastRefreshError)
+	if fe.refused != "" || fe.rulesOutRefusal {
+		refused = fe.refused
+	}
 	failure := store.RefreshFailure{BlockedReason: st.RefreshBlockedReason}
 	if st.NextRefreshAt != nil {
 		failure.NextRefreshAt = *st.NextRefreshAt
 	}
-	switch {
-	case fe.Code == "licence_bound_elsewhere" && fe.rulesOutRefusal:
-		failure = store.RefreshFailure{Error: fe.Code, BlockedReason: blockedElsewhere, NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
-	case fe.Code == "licence_bound_elsewhere":
+	switch fe.Code {
+	case "licence_bound_elsewhere":
 		failure = store.RefreshFailure{Error: joinRefreshError(refused, fe.Code), BlockedReason: blockedElsewhere, NextRefreshAt: s.now().UTC().Add(24 * time.Hour)}
-	case fe.refused != "" && fe.refused != refused:
-		failure.Error = joinRefreshError(fe.refused, inactiveError(fe.refused))
-	case fe.rulesOutRefusal && refused != "" && fe.Code == "licence_inactive":
-		reason, _ := fe.Extra["reason"].(string)
-		failure.Error = inactiveError(reason)
-	case fe.rulesOutRefusal && refused != "":
-		failure.Error = renewalUpgradeRequired
+	case documentRejected:
+		msg := rejectedRenewal(fe)
+		if st.RefreshFailures == 0 {
+			s.record(ctx, "", "license.refresh_failing", false, map[string]any{"error": msg})
+		}
+		failure = store.RefreshFailure{Error: joinRefreshError(refused, msg), CountFailure: true, NextRefreshAt: s.now().UTC().Add(backoff(st.RefreshFailures + 1))}
+	case "licence_inactive", "no_acceptable_key":
+		msg := renewalUpgradeRequired
+		if fe.Code == "licence_inactive" {
+			reason, _ := fe.Extra["reason"].(string)
+			msg = inactiveError(reason)
+		}
+		if failure.Error = joinRefreshError(refused, msg); failure.Error == st.LastRefreshError {
+			return true, err
+		}
 	default:
-		return err
+		return true, err
 	}
-	if ferr := s.store.RecordRefreshFailure(ctx, st.Revision, failure); ferr != nil && !errors.Is(ferr, store.ErrLicenseRevisionChanged) {
+	ferr := s.store.RecordRefreshFailure(ctx, st.Revision, failure)
+	if ferr != nil && !errors.Is(ferr, store.ErrLicenseRevisionChanged) {
 		s.log.Warn("could not record licence refresh failure", "error", ferr)
 	}
 	s.EvictHost(hostctx.TenantHostKey(ctx))
-	return err
+	return ferr == nil, err
 }
 
 // settleStaleReactivation keeps a reactivation that lost a race when the context still holds the same licence,
@@ -873,7 +927,7 @@ func (s *Service) settleStaleReactivation(ctx context.Context, stale *staleActiv
 		return
 	}
 	if cur.Source != stale.doc.Source || !s.holdsLicence(ctx, cur, stale.key, stale.licenceID) {
-		s.releaseActivation(ctx, stale.token)
+		s.releaseActivation(ctx, stale.token, "")
 		return
 	}
 	if err := s.saveDocumentAt(ctx, stale.doc, &cur.Revision); err != nil && !errors.Is(err, store.ErrLicenseRevisionChanged) {
@@ -888,8 +942,13 @@ func (s *Service) holdsLicence(ctx context.Context, st *store.LicenseState, key,
 	return licenceID != "" && s.heldLicenceID(ctx, st) == licenceID
 }
 
-func (s *Service) releaseActivation(ctx context.Context, token string) {
+// releaseActivation gives an activation back. A provided licence ends for good with that, so a copy of the server that joined a fleet, which is on another cluster than joinedOn, leaves it alone.
+func (s *Service) releaseActivation(ctx context.Context, token, joinedOn string) {
 	if token == "" {
+		return
+	}
+	if joinedOn != "" && joinedOn != s.store.ClusterIdentifier(ctx) {
+		s.log.Info("a provided licence was not released, because this database is not on the cluster that joined the fleet")
 		return
 	}
 	id, err := s.installIdentity(ctx)
@@ -953,6 +1012,11 @@ func (s *Service) Release(ctx context.Context, userID string, localOnly bool) er
 	}
 	if st.Source == SourceProvisioned {
 		return flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
+	}
+	if _, held, err := s.heldLicence(ctx); err != nil {
+		return err
+	} else if held.Provided() {
+		return flowErr(http.StatusConflict, "leave_fleet_instead", "This licence is provided through a fleet. Leave the fleet instead.")
 	}
 	if st.ActivationTokenEnc != "" && !localOnly && s.cfg.OnlineAvailable() {
 		token, _ := s.decrypt(st.ActivationTokenEnc)
@@ -1069,7 +1133,7 @@ func (s *Service) VerifyTrial(ctx context.Context, userID, code string) error {
 		return err
 	}
 	if !v.Usable() {
-		return flowErr(http.StatusBadGateway, "activation_document_rejected", "The licence service returned a document this server cannot verify")
+		return afterSpentCode(rejectedDocument(v))
 	}
 	tokEnc, err := s.encrypt(resp.ActivationToken)
 	if err != nil {

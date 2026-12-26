@@ -9,3 +9,8 @@ export const clientsModuleState = (modules) => {
 	const states = CLIENT_LOGIN_MODULES.map((key) => modules?.[key]);
 	return states.includes("active") ? "active" : states.find(moduleStatePresent);
 };
+
+// A server that ever had clients keeps the page: new accounts there wait for staff for good.
+export const clientsPageOpens = (entitlements) =>
+	Boolean(clientsModuleState(entitlements?.modules)) ||
+	entitlements?.had_clients === true;

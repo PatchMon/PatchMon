@@ -281,7 +281,7 @@ func TestCloseLiveConnectionsClosesOnlyThatUsersTerminals(t *testing.T) {
 type clientsHook struct{ clientscope.Hook }
 
 func (clientsHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
-	return has, query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+	return has, query(ctx, clientscope.HasClientsSQL).Scan(&has)
 }
 
 func (clientsHook) BelongsToClient(ctx context.Context, query clientscope.QueryRow, userID string) (belongs bool, err error) {

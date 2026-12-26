@@ -17,7 +17,7 @@ import Tooltip from "../../../components/ui/Tooltip";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { licenseEntitlementsQuery } from "../../../queries/pageQueries";
-import { clientsModuleState } from "../clientsModule";
+import { clientsPageOpens } from "../clientsModule";
 import { mspAPI, mspClientsQuery } from "../mspApi";
 import { useClientsAccess } from "../useClientsAccess";
 import {
@@ -41,6 +41,7 @@ import ClientUsers from "./ClientUsers";
 import EditClientUserModal from "./EditClientUserModal";
 import HostConflicts from "./HostConflicts";
 import LoginsState from "./LoginsState";
+import MakeStaffModal from "./MakeStaffModal";
 import { mspErrorText, useMspSave } from "./useMspSave";
 import WaitingAccounts from "./WaitingAccounts";
 
@@ -62,11 +63,14 @@ const IconButton = ({ icon: Icon, label, tone = "", ...props }) => (
 	</button>
 );
 
-const DeleteButton = ({ client, onDelete }) => {
+const deleteBlock = (users, canMove) =>
+	canMove
+		? `Move its ${plural(users, "user")} or make them staff first`
+		: `Make its ${plural(users, "user")} staff first`;
+
+const DeleteButton = ({ client, canMove, onDelete }) => {
 	const blocked =
-		client.user_count > 0
-			? `Move its ${plural(client.user_count, "user")} or make them staff first`
-			: null;
+		client.user_count > 0 ? deleteBlock(client.user_count, canMove) : null;
 	const button = (
 		<IconButton
 			icon={Trash2}
@@ -116,7 +120,7 @@ const NameToggle = ({ client, open, onToggle }) => (
 const ClientsPage = () => {
 	const confirm = useConfirm();
 	const toast = useToast();
-	const { canView, canManage } = useClientsAccess();
+	const { canView, canManage, canRelease, licensed } = useClientsAccess();
 	const [search, setSearch, urlSearch] = useUrlSearch("search");
 	const [openId, setOpenId] = useState(null);
 	const [modal, setModal] = useState(null);
@@ -129,20 +133,27 @@ const ClientsPage = () => {
 		done: "Client deleted",
 	});
 	const close = () => setModal(null);
+	const loginState = data?.logins?.state;
+	const loginsPossible = licensed && loginState !== "unsupported";
+	const canAddClients = canManage && loginsPossible && !isPending;
 	const navigate = useNavigate();
 	const own = useWorkspaces();
-	const addClient = () =>
-		setModal({ kind: own.canManage ? "choose" : "client" });
+	const canAddWorkspaces = own.canManage && own.server.state === "ready";
 	const chooseClient = (choice) =>
 		choice === "own"
 			? navigate(`${WORKSPACES_PATH}/new`)
 			: setModal({ kind: "client" });
+	const addClient = () => {
+		if (!canAddClients) chooseClient("own");
+		else setModal({ kind: own.canManage ? "choose" : "client" });
+	};
+	const canAdd = canAddClients || canAddWorkspaces;
 
 	const header = (
 		<PageHeader
 			title="Clients"
 			actions={
-				canManage && (
+				canAdd && (
 					<button
 						type="button"
 						onClick={addClient}
@@ -178,7 +189,6 @@ const ClientsPage = () => {
 	}
 
 	const clients = data.clients ?? [];
-	const loginState = data.logins?.state;
 	const canAddUsers =
 		canManage && !["unsupported", "unlicensed"].includes(loginState);
 	const term = urlSearch.toLowerCase();
@@ -205,6 +215,8 @@ const ClientsPage = () => {
 			client={client}
 			canAdd={canAddUsers}
 			canEdit={canManage}
+			canRelease={canRelease}
+			onRelease={(user) => setModal({ kind: "staff", user })}
 			onAdd={(target) => setModal({ kind: "add-user", client: target })}
 			onEdit={(user, onAccountDetails) =>
 				setModal({ kind: "edit-user", user, onAccountDetails })
@@ -212,14 +224,20 @@ const ClientsPage = () => {
 		/>
 	);
 	const actions = (client) =>
-		canManage && (
+		canRelease && (
 			<>
-				<IconButton
-					icon={Edit}
-					label={`Edit ${client.name}`}
-					onClick={() => setModal({ kind: "client", client })}
+				{canManage && (
+					<IconButton
+						icon={Edit}
+						label={`Edit ${client.name}`}
+						onClick={() => setModal({ kind: "client", client })}
+					/>
+				)}
+				<DeleteButton
+					client={client}
+					canMove={canManage}
+					onDelete={deleteClient}
 				/>
-				<DeleteButton client={client} onDelete={deleteClient} />
 			</>
 		);
 
@@ -240,11 +258,13 @@ const ClientsPage = () => {
 						icon={Building2}
 						title={
 							own.workspaces.every(isGone)
-								? "No clients yet"
-								: "No clients in the shared workspace yet"
+								? loginsPossible
+									? "No clients yet"
+									: "No clients"
+								: "No clients in the shared workspace"
 						}
 						action={
-							canManage && (
+							canAdd && (
 								<button
 									type="button"
 									onClick={addClient}
@@ -256,8 +276,8 @@ const ClientsPage = () => {
 							)
 						}
 					>
-						Add the clients of this shared workspace and choose their host
-						groups. Their users then sign in here and see only those hosts.
+						{loginsPossible &&
+							"Add the clients of this shared workspace and choose their host groups. Their users then sign in here and see only those hosts."}
 					</EmptyState>
 				</div>
 			) : (
@@ -283,7 +303,7 @@ const ClientsPage = () => {
 											<th className={TH_CLASS}>Host groups</th>
 											<th className={TH_CLASS}>Hosts</th>
 											<th className={TH_CLASS}>Users</th>
-											{canManage && <th className={TH_CLASS}>Actions</th>}
+											{canRelease && <th className={TH_CLASS}>Actions</th>}
 										</tr>
 									</thead>
 									<tbody className={TBODY_CLASS}>
@@ -309,7 +329,7 @@ const ClientsPage = () => {
 														<td className={`${TD_CLASS} tabular-nums`}>
 															{client.user_count}
 														</td>
-														{canManage && (
+														{canRelease && (
 															<td className={TD_CLASS}>
 																<div className="flex items-center gap-1">
 																	{actions(client)}
@@ -320,7 +340,7 @@ const ClientsPage = () => {
 													{open && (
 														<tr>
 															<td
-																colSpan={canManage ? 5 : 4}
+																colSpan={canRelease ? 5 : 4}
 																className="bg-secondary-50 px-4 py-4 dark:bg-secondary-900/40 sm:px-10"
 															>
 																{users(client)}
@@ -388,6 +408,9 @@ const ClientsPage = () => {
 					onAccountDetails={modal.onAccountDetails}
 				/>
 			)}
+			{modal?.kind === "staff" && (
+				<MakeStaffModal user={modal.user} onClose={close} />
+			)}
 		</div>
 	);
 };
@@ -398,11 +421,16 @@ const Clients = () => {
 	);
 	if (isPending) return <LoadingBlock />;
 	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
-	return clientsModuleState(data?.modules) ? (
-		<ClientsPage />
-	) : (
-		<UpgradeRequiredContent module="msp_clients" />
-	);
+	if (clientsPageOpens(data)) return <ClientsPage />;
+	if (data?.has_workspaces) {
+		return (
+			<div className="flex flex-col gap-4 sm:gap-6">
+				<PageHeader title="Clients" />
+				<OwnWorkspaces />
+			</div>
+		);
+	}
+	return <UpgradeRequiredContent module="msp_clients" />;
 };
 
 export default Clients;

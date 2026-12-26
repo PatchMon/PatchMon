@@ -426,6 +426,17 @@ function Get-RemovalResult {
     return "Partly removed: could not delete $names"
 }
 
+function Test-LeftBehind {
+    param([string[]]$Results)
+    return @($Results -match "^(Still present|Left in place|Partly removed):").Count -gt 0
+}
+
+function Get-FinalResult {
+    param([string]$Result, [bool]$StillThere)
+    if (-not $StillThere -and (Test-LeftBehind @($Result))) { return "Removed" }
+    return $Result
+}
+
 function Remove-AgentService {
     try {
         $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
@@ -468,16 +479,18 @@ function Remove-AgentService {
     }
 }
 
+function Get-AgentBinaries {
+    param([Parameter(Mandatory = $true)] [string]$Dir)
+    $binaryPath = Join-Path $Dir "patchmon-agent.exe"
+    if (Test-Path -LiteralPath $binaryPath) { $binaryPath }
+    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Filter "patchmon-agent*.backup.*" -ErrorAction SilentlyContinue)) { $f.FullName }
+}
+
 function Remove-AgentBinaries {
     param([Parameter(Mandatory = $true)] [string]$Dir)
-    $targets = [System.Collections.Generic.List[string]]::new()
+    $targets = @(Get-AgentBinaries -Dir $Dir)
     $binaryPath = Join-Path $Dir "patchmon-agent.exe"
-    if (Test-Path -LiteralPath $binaryPath) {
-        $targets.Add($binaryPath)
-    } else {
-        Write-Info "Agent binary not found at: $binaryPath"
-    }
-    foreach ($f in @(Get-ChildItem -LiteralPath $Dir -Filter "patchmon-agent*.backup.*" -ErrorAction SilentlyContinue)) { $targets.Add($f.FullName) }
+    if ($targets -notcontains $binaryPath) { Write-Info "Agent binary not found at: $binaryPath" }
     if ($targets.Count -eq 0) {
         Write-Info "No agent binaries found to remove"
         return "Not found"
@@ -587,8 +600,10 @@ function Remove-ConfigAndLogs {
         Write-Info "Removing configuration files..."
         if ($HelperLoaded) {
             $configResult = Invoke-ConfigRemoval -Path $Path
-        } else {
+        } elseif (Test-Path -LiteralPath $Path) {
             $configResult = "Left in place: the helper that deletes without following links could not be loaded"
+        } else {
+            $configResult = "Not found"
         }
     } else {
         Write-Info "Configuration files preserved (use -RemoveConfig to remove)"
@@ -718,6 +733,10 @@ if (($RemoveConfig -or $RemoveAll) -and $configDirTrusted) {
     }
 }
 
+# A later step can finish what an earlier one could not
+$serviceResult = Get-FinalResult -Result $serviceResult -StillThere ([bool](Get-Service -Name $serviceName -ErrorAction SilentlyContinue))
+$binaryResult = Get-FinalResult -Result $binaryResult -StillThere (@(Get-AgentBinaries -Dir $InstallPath).Count -gt 0)
+
 # Final summary
 Write-Host ""
 Write-Success "Removal process complete!"
@@ -736,3 +755,4 @@ if (-not $RemoveAll) {
 }
 
 Write-Host ""
+if (Test-LeftBehind @($serviceResult, $binaryResult, $pathResult, $configResult, $logsResult)) { exit 1 }

@@ -33,13 +33,16 @@ func (a *api) routes(r chi.Router) {
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RequirePermission("can_manage_users", a.d.Permissions))
 			r.Use(middleware.RequirePermission("can_manage_hosts", a.d.Permissions))
-			r.Use(a.requireLicence)
-			r.With(viewUsers, viewHosts).Post("/clients", a.createClient)
-			r.With(viewUsers, viewHosts).Put("/clients/{id}", a.updateClient)
+			// The way out works without a licence: self-made accounts wait for staff as long as the server runs.
 			r.Delete("/clients/{id}", a.deleteClient)
-			r.Post("/clients/{id}/users", a.createUser)
-			r.Put("/client-users/{userId}", a.setUser)
 			r.Delete("/client-users/{userId}", a.releaseUser)
+			r.Group(func(r chi.Router) {
+				r.Use(a.requireLicence)
+				r.With(viewUsers, viewHosts).Post("/clients", a.createClient)
+				r.With(viewUsers, viewHosts).Put("/clients/{id}", a.updateClient)
+				r.Post("/clients/{id}/users", a.createUser)
+				r.Put("/client-users/{userId}", a.setUser)
+			})
 		})
 	})
 }

@@ -141,7 +141,9 @@ describe("joining", () => {
 		expect(
 			await screen.findByText(`Joined the fleet at ${HOME.host}`),
 		).toBeInTheDocument();
-		expect(server.sent(JOIN)).toEqual([{ code: CODE }]);
+		expect(server.sent(JOIN)).toEqual([
+			{ code: CODE, licence_included: false },
+		]);
 		expect(screen.queryByRole("dialog")).toBeNull();
 		expect(
 			await screen.findByRole("button", { name: "Leave fleet" }),
@@ -251,7 +253,10 @@ describe("joining", () => {
 		);
 		click("Join this fleet");
 		await waitFor(() =>
-			expect(server.sent(JOIN)).toEqual([{ code: CODE }, { code: CODE }]),
+			expect(server.sent(JOIN)).toEqual([
+				{ code: CODE, licence_included: false },
+				{ code: CODE, licence_included: false },
+			]),
 		);
 	});
 });
@@ -272,7 +277,7 @@ describe("a join that brings a licence", () => {
 		for (const text of [
 			/About once a day, this server tells PatchMon \(9 Technology Group Ltd\) its installation ID, version, number of hosts and number of active users\. PatchMon also sees its IP address\. No host names or user names are sent\./,
 			/If CVE scanning is on, package names and versions are sent too\./,
-			/Example MSP sees this server's address, version, licence state, and how many hosts and updates it has\./,
+			/Example MSP sees this server's address, installation ID, version, licence state, why a licence could not be installed, and how many hosts and updates it has\./,
 			/If you leave the fleet, PRO features stop straight away\. If Example MSP ends the licence, they stop within 37 days\. PatchMon and your data stay\./,
 			/Your contract for this licence is with Example MSP\. Ask them for support\./,
 		]) {
@@ -287,6 +292,48 @@ describe("a join that brings a licence", () => {
 		);
 		expect(screen.queryByText(/Your licence stays as it is/)).toBeNull();
 		expect(screen.getByText(/it keeps that one/)).toBeInTheDocument();
+	});
+
+	it("sends back what the screen said about the licence", async () => {
+		const { server } = open({
+			[GET]: membership(),
+			[LOOKUP]: found(),
+			[JOIN]: joined(),
+		});
+		await reachConfirm();
+		click("Join this fleet");
+		await waitFor(() =>
+			expect(server.sent(JOIN)).toEqual([
+				{ code: CODE, licence_included: true },
+			]),
+		);
+	});
+
+	it.each([
+		[
+			"promised and coming",
+			true,
+			{ state: "on_its_way", last_error: null },
+			false,
+		],
+		["promised and not coming", true, null, true],
+		["never promised", false, null, false],
+	])("a licence that was %s", async (_what, promised, licence, warned) => {
+		open({
+			[GET]: membership(),
+			[LOOKUP]: found({ licence_included: promised }),
+			[JOIN]: joined({ licence }),
+		});
+		await reachConfirm();
+		click("Join this fleet");
+		expect(
+			await screen.findByText(
+				warned
+					? `You joined the fleet, but ${HOME.host} does not provide a licence with this code.`
+					: `Joined the fleet at ${HOME.host}`,
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("uses the host when the provider has no name", async () => {
@@ -450,7 +497,17 @@ describe("the states of the card", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText(/with PATCHMON_FLEET_JOIN/)).toBeInTheDocument();
 		expect(screen.getByText("Last report")).toBeInTheDocument();
-		expect(screen.getAllByRole("listitem")).toHaveLength(6);
+		expect(
+			screen.getAllByRole("listitem").map((item) => item.textContent),
+		).toEqual([
+			"The address of this server",
+			"Installation ID",
+			"Its PatchMon version",
+			"The state of its licence, and whose licence it is",
+			"How many hosts it has, in total and in the last 30 days",
+			"How many hosts have updates waiting",
+			"How many security updates are waiting, and on how many hosts",
+		]);
 		expect(screen.queryByRole("button", { name: "Join a fleet" })).toBeNull();
 	});
 
@@ -513,6 +570,32 @@ describe("the states of the card", () => {
 			await screen.findByText("This server is not in a fleet."),
 		).toBeInTheDocument();
 	});
+
+	it.each([
+		[false, true],
+		[true, false],
+		[undefined, false],
+	])(
+		"asks to tell the provider when home_told is %s: %s",
+		async (told, shown) => {
+			open({
+				[GET]: membership({
+					last: {
+						home: HOME,
+						ended_at: "2026-12-25T20:00:00Z",
+						reason: "left",
+						home_told: told,
+					},
+				}),
+			});
+			await screen.findByText(/This server left the fleet at/);
+			expect(
+				screen.queryAllByText(
+					`This server was moved or restored from a backup, so ${HOME.host} was not told. Ask them to remove it from their fleet.`,
+				),
+			).toHaveLength(shown ? 1 : 0);
+		},
+	);
 
 	it("says when the provider removed this server", async () => {
 		open({
