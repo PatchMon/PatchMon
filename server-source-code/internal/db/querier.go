@@ -895,6 +895,7 @@ type Querier interface {
 	ListMCPOAuthAudit(ctx context.Context) ([]ListMCPOAuthAuditRow, error)
 	ListMCPPatchRequestsNamed(ctx context.Context) ([]ListMCPPatchRequestsNamedRow, error)
 	ListMCPUserConnections(ctx context.Context, userID string) ([]ListMCPUserConnectionsRow, error)
+	// Only one row of a package has its description.
 	ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error)
 	// Up to 10,000 rows, so large label sets are left out. The detail query has them.
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]ListNetworksRow, error)

@@ -2782,17 +2782,23 @@ func patchRunItemsToResponse(items []db.PatchRunItem) []map[string]interface{} {
 	return out
 }
 
+// setAffectedPackages adds the names a list has, which can be only the first of a long list, and how many there are.
+func setAffectedPackages(m map[string]interface{}, names []byte, count int32) {
+	m["packages_affected_count"] = count
+	if len(names) > 0 {
+		var pkgs []string
+		_ = json.Unmarshal(names, &pkgs)
+		m["packages_affected"] = pkgs
+	}
+}
+
 func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2804,11 +2810,7 @@ func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]in
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2825,11 +2827,7 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
 		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage)
 		setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
