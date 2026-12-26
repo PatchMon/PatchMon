@@ -45,6 +45,8 @@ const (
 	GuestPaused      = "guest_paused"
 	GuestLeftLocked  = "guest_left_locked"
 	GuestLeftPaused  = "guest_left_paused"
+	GuestFrozen      = "guest_frozen"
+	TaskHanging      = "task_hanging"
 	ProofFailed      = "proof_failed"
 	ProviderBusy     = "provider_busy"
 	NodeBusy         = "node_busy"
@@ -81,6 +83,8 @@ type Reason struct {
 	ExternalID  string
 	UsedPercent int
 	MaxPercent  int
+	// Since is when the task began that a TaskHanging is about.
+	Since *time.Time
 	// Outcome says what happens to the host while the reason lasts.
 	Outcome string
 }
@@ -98,6 +102,8 @@ type Params struct {
 	Label *string `json:"label"`
 	N     *int    `json:"n"`
 	M     *int    `json:"m"`
+
+	Since *time.Time `json:"since,omitempty"`
 }
 
 // Params returns the reason's values. With names off the node is left out.
@@ -112,6 +118,7 @@ func (r Reason) Params(names bool) Params {
 	if r.UsedPercent > 0 {
 		p.N, p.M = &r.UsedPercent, &r.MaxPercent
 	}
+	p.Since = r.Since
 	return p
 }
 
@@ -200,6 +207,10 @@ func (r Reason) message(names bool) string {
 		return "An interrupted snapshot left " + host + " locked on " + node + "."
 	case GuestLeftPaused:
 		return "An interrupted snapshot left " + host + " paused on " + node + "."
+	case GuestFrozen:
+		return "After a snapshot on " + node + ", the file systems of " + host + " may still be frozen."
+	case TaskHanging:
+		return "A snapshot task for " + host + " on " + node + " does not end."
 	case ProofFailed:
 		return node + " could not confirm that guest " + r.ExternalID + " is " + host + "."
 	case ProviderBusy:
@@ -222,12 +233,21 @@ func (r Reason) message(names bool) string {
 	return "The snapshot check for " + host + " failed."
 }
 
+// LeavesStuck reports whether a node says with this code that a snapshot may have left its guest unable to work.
+func LeavesStuck(code string) bool {
+	switch code {
+	case GuestLocked, GuestPaused, GuestFrozen, TaskHanging:
+		return true
+	}
+	return false
+}
+
 // KnownCode returns code when it is one this server knows, else fallback. Codes come from agents.
 func KnownCode(code, fallback string) string {
 	switch code {
 	case NotLinked, LinkAmbiguous, LinkNotVerified, LinkChanged, LinkMismatch, GuestGone, NodeOffline, InventoryStale, NodeAgentTooOld, HostAgentTooOld,
 		InventoryNotAllowed, SnapshotsNotAllowed, SnapshotsNotSupported, StorageUnsupported, StorageTooFull, GuestProtected, GuestLocked,
-		IdentityChanged, GuestNotHere, GuestPaused, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
+		IdentityChanged, GuestNotHere, GuestPaused, GuestFrozen, TaskHanging, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
 		return code
 	}
 	return fallback

@@ -287,6 +287,11 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 		if stuck, err := store.StuckSnapshotOf(ctx, r.q, r.HostID); err != nil {
 			return false, err
 		} else if stuck != nil {
+			if follows, err := r.followsGuest(ctx, *stuck); err != nil {
+				return false, err
+			} else if follows {
+				return r.guestCheck(ctx, r.steps[store.StepGuestCheck])
+			}
 			return false, r.end(ctx, "failed", stuckReason(*stuck), stuckText(*stuck))
 		}
 		if s := r.steps[store.StepGuestCheck]; open(s) {
@@ -309,20 +314,44 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 	return false, nil
 }
 
-func stuckReason(s db.GuestSnapshot) hypervisor.Reason {
-	code := hypervisor.GuestLeftLocked
-	if deref(s.StuckCode) == hypervisor.GuestPaused {
-		code = hypervisor.GuestLeftPaused
+// followsGuest reports whether the run is about to prove the guest on another node than the one that reported it stuck.
+func (r *stepRun) followsGuest(ctx context.Context, s db.GuestSnapshot) (bool, error) {
+	if !open(r.steps[store.StepGuestCheck]) {
+		return false, nil
 	}
-	return hypervisor.Reason{Code: code, HostID: deref(s.HostID), HostName: s.HostName, NodeID: deref(s.NodeHostID), NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}
+	g, err := hypervisor.VerifiedGuest(ctx, r.q, r.HostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) {
+		return false, nil
+	}
+	return err == nil && g.ByProof() && g.NodeID() != deref(s.NodeHostID), err
+}
+
+func stuckReason(s db.GuestSnapshot) hypervisor.Reason {
+	why := hypervisor.Reason{Code: deref(s.StuckCode), HostID: deref(s.HostID), HostName: s.HostName, NodeID: deref(s.NodeHostID), NodeName: s.NodeName, IDLabel: s.IDLabel, ExternalID: s.ExternalID}
+	switch why.Code {
+	case hypervisor.GuestLocked:
+		why.Code = hypervisor.GuestLeftLocked
+	case hypervisor.GuestPaused:
+		why.Code = hypervisor.GuestLeftPaused
+	case hypervisor.TaskHanging:
+		since := s.StuckAt.Time.UTC()
+		why.Since = &since
+	}
+	return why
 }
 
 func stuckText(s db.GuestSnapshot) string {
-	left := "locked"
-	if deref(s.StuckCode) == hypervisor.GuestPaused {
+	guest, left := fmt.Sprintf("%s (%s %s on %s)", s.HostName, s.IDLabel, s.ExternalID, s.NodeName), "locked"
+	switch deref(s.StuckCode) {
+	case hypervisor.TaskHanging:
+		return fmt.Sprintf("A snapshot task for %s has been running since %s and does not end. The guest may be frozen. PatchMon does not stop the task and patches nothing on this host until it has ended.",
+			guest, s.StuckAt.Time.UTC().Format("2 Jan 2006, 15:04 UTC"))
+	case hypervisor.GuestFrozen:
+		return "After a snapshot, the file systems of " + guest + " may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed."
+	case hypervisor.GuestPaused:
 		left = "paused"
 	}
-	return fmt.Sprintf("An interrupted snapshot left %s (%s %s on %s) %s. PatchMon does not repair this itself and will not patch the host until someone has.", s.HostName, s.IDLabel, s.ExternalID, s.NodeName, left)
+	return "An interrupted snapshot left " + guest + " " + left + ". PatchMon does not repair this itself and will not patch the host until someone has."
 }
 
 func tz(t time.Time) pgtype.Timestamptz { return pgtime.FromPtrTz(&t) }
@@ -519,7 +548,7 @@ func (r *stepRun) jobFailed(ctx context.Context, s db.PatchRunStep, job *db.Gues
 	case code == hypervisor.IdentityChanged:
 		code = hypervisor.LinkChanged
 	}
-	return r.failCode(ctx, s, code, job.Error, code != hypervisor.GuestPaused)
+	return r.failCode(ctx, s, code, job.Error, code == hypervisor.GuestLocked || !hypervisor.LeavesStuck(code))
 }
 
 func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, error) {
@@ -531,10 +560,12 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 		if w, notReady := why[r.HostID]; notReady {
 			return r.fail(ctx, s, w, nil, true)
 		}
-		if g, lost, err := r.guest(ctx); err != nil {
+		node, err := r.q.GetLinkedNodeID(ctx, r.HostID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
-		} else if lost == nil {
-			if busy, err := r.q.HostIsPatchingOrRebooting(ctx, g.NodeID()); err != nil {
+		}
+		if err == nil {
+			if busy, err := r.q.HostIsPatchingOrRebooting(ctx, node); err != nil {
 				return false, err
 			} else if busy {
 				return r.failCode(ctx, s, hypervisor.NodeBusy, nil, true)

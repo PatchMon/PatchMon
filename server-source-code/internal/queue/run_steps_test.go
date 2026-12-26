@@ -487,9 +487,15 @@ func TestRunStepsNeverPatchWhileUnknown(t *testing.T) {
 	l.want(id, "failed", "pre", "succeeded,failed,skipped", "creating")
 	for m := l.node.next(); m != nil; m = l.node.next() {
 	}
-	l.tick(2 * time.Minute)
-	l.tick(2 * time.Minute)
-	l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now})
+	var status map[string]any
+	for tries := 0; status == nil && tries < 3; tries++ {
+		l.tick(12 * time.Minute)
+		status = l.node.next()
+	}
+	if status == nil || status["op"] != "snapshot_status" {
+		t.Fatalf("node got %v, want to be asked again", status)
+	}
+	l.ok(status, map[string]any{"state": "ready", "taken_at": l.now})
 	l.tick(time.Second)
 	l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
 	l.want(id, "failed", "pre", "succeeded,failed,skipped", "deleted")
@@ -1693,7 +1699,7 @@ func TestRunStepsEndWhenTheNodeIsRemoved(t *testing.T) {
 }
 
 func TestSnapshotStatusFixtures(t *testing.T) {
-	for file, stuck := range map[string]string{"result_snapshot_status.json": "", "result_snapshot_status_stuck.json": "guest_locked guest_paused guest_locked"} {
+	for file, stuck := range map[string]string{"result_snapshot_status.json": "", "result_snapshot_status_stuck.json": "guest_locked guest_paused guest_locked task_hanging guest_frozen"} {
 		raw, err := os.ReadFile("../hypervisor/testdata/" + file)
 		if err != nil {
 			t.Fatal(err)
@@ -1885,11 +1891,14 @@ func TestRunStepsAFormerNodeCannotStopTheGuest(t *testing.T) {
 				t.Fatalf("before the move: %d alerts, stops %v", n, stops)
 			}
 			a := l.migrate(b)
-			if n, stops := l.stuckNow(); n != 0 || stops {
-				t.Errorf("after the move: %d alerts, stops %v", n, stops)
+			if n, stops := l.stuckNow(); n != 1 || !stops {
+				t.Errorf("before a proof on pve2: %d alerts, stops %v", n, stops)
 			}
 			id := l.run(l.guest.id, action)
 			l.prove()
+			if n, stops := l.stuckNow(); n != 0 || stops {
+				t.Errorf("after the proof: %d alerts, stops %v", n, stops)
+			}
 			if s := l.text(`SELECT node_name || COALESCE(stuck_code, '-') || (ask_at IS NOT NULL)::text FROM guest_snapshots`); s != "pve2-true" {
 				t.Errorf("the snapshot after the proof on pve2: %s", s)
 			}
@@ -1926,7 +1935,7 @@ func TestRunStepsTheOldNodesLateAnswerIsNotUsed(t *testing.T) {
 }
 
 func TestRunStepsStuckGuestWithAnUnverifiedLink(t *testing.T) {
-	for state, want := range map[string]string{"present": "running patch", "creating": "failed pre", "deleting": "failed pre"} {
+	for state, want := range map[string]string{"present": "failed pre", "creating": "failed pre", "deleting": "failed pre"} {
 		t.Run(state, func(t *testing.T) {
 			l := newStepLab(t)
 			l.lockedOnA()
@@ -1984,4 +1993,200 @@ func TestSnapshotOfAGuestThatIsProvedElsewhere(t *testing.T) {
 			t.Errorf("audited %s times", n)
 		}
 	})
+}
+
+func (l *stepLab) stuckIs(want string) {
+	l.t.Helper()
+	if s := l.text(`SELECT state || ' ' || COALESCE(stuck_code, '-') || ' ' || stuck_answers FROM guest_snapshots`); s != want {
+		l.t.Errorf("snapshot is %q, want %q", s, want)
+	}
+}
+
+func TestRunStepsAFrozenGuestIsNotPatched(t *testing.T) {
+	frozen := map[string]any{"state": "ready", "taken_at": time.Now().UTC(), "problem": hypervisor.GuestFrozen, "since": nil}
+	for _, action := range []string{blockAction, continueAction} {
+		for name, freeze := range map[string]func(l *stepLab) string{
+			"the snapshot is refused": func(l *stepLab) string {
+				id := l.run(l.guest.id, action)
+				l.refuse(l.toCreate(), hypervisor.GuestFrozen)
+				return id
+			},
+			"the snapshot timed out": func(l *stepLab) string {
+				id := l.run(l.guest.id, action)
+				l.refuse(l.toCreate(), hypervisor.SnapshotTimeout)
+				l.tick(time.Second)
+				l.ok(l.job("snapshot_status"), frozen)
+				return id
+			},
+			"an older snapshot is reused": func(l *stepLab) string {
+				l.patchedOnce("failed")
+				id := l.run(l.guest.id, action)
+				l.prove()
+				l.tick(time.Second)
+				l.ok(l.job("check"), map[string]any{"ready": true})
+				l.tick(time.Second)
+				l.ok(l.job("snapshot_status"), frozen)
+				return id
+			},
+		} {
+			t.Run(strings.Split(action, `"`)[11]+" "+name, func(t *testing.T) {
+				l := newStepLab(t)
+				l.alertsTo("guest_snapshot_stuck")
+				id := freeze(l)
+				l.tick(time.Second)
+				l.noPatch()
+				if s := l.text(`SELECT status || ' ' || phase FROM patch_runs WHERE id = $1`, id); s != "failed pre" {
+					t.Errorf("the run is %q", s)
+				}
+				if c := l.code(id); c != hypervisor.GuestFrozen {
+					t.Errorf("code = %q", c)
+				}
+				l.noNames(id)
+				if n := l.sentText("the file systems of db-01 (ID 104 on pve1) may still be frozen"); n != 1 || l.sentText(`"severity":"critical"`) != 1 {
+					t.Errorf("%d alerts, %d critical", n, l.sentText(`"severity":"critical"`))
+				}
+				if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, store.AuditGuestSnapshotFailed); n != "1" {
+					t.Errorf("audited %s times", n)
+				}
+				for range 5 {
+					l.tick(11 * time.Minute)
+					l.ok(l.job("snapshot_status"), frozen)
+					l.quiet()
+				}
+				again := l.run(l.guest.id, continueAction)
+				l.tick(0)
+				l.quiet()
+				if c := l.code(again); c != hypervisor.GuestFrozen {
+					t.Errorf("a new run an hour later says %q", c)
+				}
+				l.tick(11 * time.Minute)
+				l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "problem": nil, "since": nil})
+				l.stuckIs("present - 0")
+				if n, stops := l.stuckNow(); n != 0 || stops {
+					t.Errorf("after the thaw: %d alerts, stops %v", n, stops)
+				}
+			})
+		}
+	}
+}
+
+func TestRunStepsAHangingTaskIsAnAlertAtOnce(t *testing.T) {
+	for name, c := range map[string]struct {
+		since func(now time.Time) any
+		at    func(now time.Time) time.Time
+	}{
+		"its own start":       {func(now time.Time) any { return now.Add(-2 * time.Minute) }, func(now time.Time) time.Time { return now.Add(-2 * time.Minute) }},
+		"no start":            {func(time.Time) any { return nil }, func(now time.Time) time.Time { return now }},
+		"in the future":       {func(now time.Time) any { return now.Add(time.Hour) }, func(now time.Time) time.Time { return now }},
+		"before the snapshot": {func(now time.Time) any { return now.Add(-24 * time.Hour) }, func(now time.Time) time.Time { return now }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			l.now = l.now.Truncate(time.Second)
+			l.alertsTo("guest_snapshot_stuck")
+			id := l.run(l.guest.id, continueAction)
+			l.toCreate()
+			l.tick(12 * time.Minute)
+			at := c.at(l.now)
+			since := at.UTC().Format("2 Jan 2006, 15:04 UTC")
+			l.ok(l.job("snapshot_status"), map[string]any{"state": "creating", "taken_at": nil, "problem": hypervisor.TaskHanging, "since": c.since(l.now)})
+			l.stuckIs("creating task_hanging 2")
+			l.tick(time.Second)
+			l.quiet()
+			l.want(id, "failed", "pre", "succeeded,failed,skipped", "creating")
+			if c := l.code(id); c != hypervisor.TaskHanging {
+				t.Errorf("code = %q", c)
+			}
+			if s := l.text(`SELECT params->>'since' FROM patch_run_steps WHERE patch_run_id = $1 AND status = 'failed'`, id); s != at.Format(time.RFC3339Nano) {
+				t.Errorf("since = %s, want %s", s, at.Format(time.RFC3339Nano))
+			}
+			if n := l.sentText("A snapshot task for db-01 (ID 104 on pve1) has been running since " + since); n != 1 {
+				t.Errorf("%d alerts with the start of the task", n)
+			}
+		})
+	}
+}
+
+func TestRunStepsCodesOfANewerNode(t *testing.T) {
+	l := newStepLab(t)
+	l.alertsTo("guest_snapshot_stuck")
+	id := l.run(l.guest.id, blockAction)
+	l.refuse(l.toCreate(), "something_new")
+	l.tick(time.Second)
+	l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "problem": "something_new"})
+	l.tick(time.Second)
+	l.patched(id)
+	if n := l.sent("guest_snapshot_stuck"); n != 0 {
+		t.Errorf("%d alerts", n)
+	}
+}
+
+func TestRunStepsAsksLessOftenAboutALastingState(t *testing.T) {
+	for problem, name := range map[any]string{nil: "unknown", hypervisor.GuestPaused: "paused"} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			l.run(l.guest.id, blockAction)
+			l.refuse(l.toCreate(), hypervisor.SnapshotTimeout)
+			l.now = l.now.Add(time.Second)
+			asked := 0
+			for range 120 {
+				l.tick(time.Minute)
+				for m := l.node.next(); m != nil; m = l.node.next() {
+					asked++
+					l.ok(m, map[string]any{"state": "creating", "taken_at": nil, "problem": problem})
+				}
+			}
+			if asked < 35 || asked > 42 {
+				t.Errorf("asked %d times in two hours", asked)
+			}
+		})
+	}
+}
+
+func TestRunStepsAMoveWithoutAProofFreesNobody(t *testing.T) {
+	for _, state := range []string{"creating", "locked"} {
+		t.Run(state, func(t *testing.T) {
+			l := newStepLab(t)
+			b := l.secondNode()
+			if state == "locked" {
+				l.lockedOnA()
+			} else {
+				first := l.run(l.guest.id, blockAction)
+				l.refuse(l.toCreate(), hypervisor.SnapshotTimeout)
+				if _, err := store.NewPatchRunsStore(l.d).Cancel(l.ctx, first, "x"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.migrate(b)
+			l.run(l.guest.id, continueAction)
+			for range 40 {
+				l.tick(time.Minute)
+				l.node.next()
+				l.noPatch()
+			}
+			if state == "locked" {
+				if n, stops := l.stuckNow(); n != 1 || !stops {
+					t.Errorf("%d alerts, stops %v", n, stops)
+				}
+			}
+		})
+	}
+}
+
+func TestRunStepsAPersonsWordCountsOnlyWhereItWasGiven(t *testing.T) {
+	l := newStepLab(t)
+	b := l.secondNode()
+	l.lockedOnA()
+	l.exec(`UPDATE host_hypervisor_links SET verified_by = 'person'`)
+	l.migrate(b)
+	if n, stops := l.stuckNow(); n != 1 || !stops {
+		t.Errorf("after the move: %d alerts, stops %v", n, stops)
+	}
+	l.exec(`UPDATE hosts SET machine_id = '5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10' WHERE id = $1`, l.guest.id)
+	if err := l.guests().Confirm(l.ctx, l.guest.id, l.text(`SELECT guest_id FROM host_hypervisor_links`), "104", store.AuditEntry{}, l.now); err != nil {
+		t.Fatal(err)
+	}
+	if n, stops := l.stuckNow(); n != 0 || stops {
+		t.Errorf("after confirming it on pve2: %d alerts, stops %v", n, stops)
+	}
 }

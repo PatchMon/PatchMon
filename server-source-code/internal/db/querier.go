@@ -686,7 +686,7 @@ type Querier interface {
 	GetSnapshotCreateJob(ctx context.Context, snapshotID string) (GuestJob, error)
 	GetSourceReposByPackageIDs(ctx context.Context, arg GetSourceReposByPackageIDsParams) ([]GetSourceReposByPackageIDsRow, error)
 	GetStaleContainerCountsByImageIDs(ctx context.Context, dollar_1 []string) ([]GetStaleContainerCountsByImageIDsRow, error)
-	// A node that no longer has the guest must not be able to keep it from being patched.
+	// Only a guest that was proved or confirmed on another node is free of what this node says: a link keeps its trust when it follows.
 	GetStuckSnapshotOfHost(ctx context.Context, hostID *string) (GuestSnapshot, error)
 	GetSystemStatisticsDaily(ctx context.Context, arg GetSystemStatisticsDailyParams) ([]GetSystemStatisticsDailyRow, error)
 	GetSystemStatsForInsert(ctx context.Context) (GetSystemStatsForInsertRow, error)
@@ -998,7 +998,7 @@ type Querier interface {
 	ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
 	ListStalledComplianceScans(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansRow, error)
 	ListStalledComplianceScansWithDetails(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansWithDetailsRow, error)
-	// One answer can catch a person who is removing the snapshot at that moment, so a guest counts as stuck after two.
+	// A guest counts as stuck from two answers.
 	ListStuckSnapshots(ctx context.Context) ([]GuestSnapshot, error)
 	ListSystemStatisticsByDateRange(ctx context.Context, arg ListSystemStatisticsByDateRangeParams) ([]SystemStatistic, error)
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
@@ -1258,7 +1258,7 @@ type Querier interface {
 	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)
 	StartGuestJob(ctx context.Context, arg StartGuestJobParams) (int64, error)
 	// The conditions are the guard: no patch while a step is open, a snapshot of the host is being made, removed or unknown, or
-	// the guest may be locked or paused by one. A node the guest has provably left does not count.
+	// the guest may be stuck after one. A node the guest has provably left does not count.
 	StartPatchPhase(ctx context.Context, id string) (int64, error)
 	StartPatchRunActions(ctx context.Context, id string) (int64, error)
 	StartPatchRunStep(ctx context.Context, arg StartPatchRunStepParams) (int64, error)

@@ -265,7 +265,7 @@ func (h *HypervisorsHandler) DeleteSnapshot(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if errors.Is(err, store.ErrSnapshotInUse) {
-		JSON(w, http.StatusConflict, map[string]string{"error": "This snapshot is not there, a patch run is using it, or it has left its guest locked or paused", "code": "snapshot_in_use"})
+		JSON(w, http.StatusConflict, map[string]string{"error": "This snapshot is not there, a patch run is using it, or its guest is still locked, paused or frozen", "code": "snapshot_in_use"})
 		return
 	}
 	if err != nil {
