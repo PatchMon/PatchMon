@@ -50,7 +50,7 @@ func TestUsersCannotSendTooMuchJSON(t *testing.T) {
 }
 
 func TestTextsOfUsersHaveALimit(t *testing.T) {
-	r := newSignInRig(t, signInRigOptions{contexts: true})
+	r := newSignInRig(t, signInRigOptions{})
 	userID, admin := r.signedIn(account{name: "text-admin", role: "superadmin", cost: bcrypt.MinCost})
 	host, group, repo := uuid.NewString(), uuid.NewString(), uuid.NewString()
 	r.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, notes, created_at, updated_at)

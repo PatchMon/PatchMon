@@ -24,6 +24,25 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 	return result.RowsAffected(), nil
 }
 
+const cancelUnapprovedPolicyRun = `-- name: CancelUnapprovedPolicyRun :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = $1, completed_at = NOW(), updated_at = NOW()
+WHERE id = $2 AND status IN ('queued', 'scheduled') AND NOT dry_run
+  AND policy_snapshot ->> 'source' = 'policy' AND validation_run_id IS NULL AND approved_by_user_id IS NULL
+`
+
+type CancelUnapprovedPolicyRunParams struct {
+	ErrorMessage *string `json:"error_message"`
+	ID           string  `json:"id"`
+}
+
+func (q *Queries) CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelUnapprovedPolicyRun, arg.ErrorMessage, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const claimPatchRunRetry = `-- name: ClaimPatchRunRetry :execrows
 UPDATE patch_runs SET retried_as_run_id = $1, updated_at = NOW()
 WHERE id = $2 AND retried_as_run_id IS NULL
@@ -887,6 +906,20 @@ func (q *Queries) HostHasActivePatchRun(ctx context.Context, hostID string) (boo
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const isUnapprovedPolicyRun = `-- name: IsUnapprovedPolicyRun :one
+SELECT EXISTS (SELECT 1 FROM patch_runs
+    WHERE id = $1 AND status IN ('queued', 'scheduled') AND NOT dry_run
+      AND policy_snapshot ->> 'source' = 'policy' AND validation_run_id IS NULL AND approved_by_user_id IS NULL)::BOOLEAN
+`
+
+// Keep the conditions in step with CancelUnapprovedPolicyRun.
+func (q *Queries) IsUnapprovedPolicyRun(ctx context.Context, id string) (bool, error) {
+	row := q.db.QueryRow(ctx, isUnapprovedPolicyRun, id)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const listActivePatchRuns = `-- name: ListActivePatchRuns :many
@@ -2601,6 +2634,18 @@ func (q *Queries) ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit 
 		return nil, err
 	}
 	return items, nil
+}
+
+const lockDeletablePatchRun = `-- name: LockDeletablePatchRun :one
+SELECT id FROM patch_runs
+WHERE id = $1 AND status IN ('queued', 'pending_validation', 'pending_approval', 'validated', 'approved', 'scheduled')
+FOR UPDATE
+`
+
+func (q *Queries) LockDeletablePatchRun(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockDeletablePatchRun, id)
+	err := row.Scan(&id)
+	return id, err
 }
 
 const lockHostForPatchRunWrite = `-- name: LockHostForPatchRunWrite :one

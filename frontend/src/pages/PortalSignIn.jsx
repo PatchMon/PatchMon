@@ -3,11 +3,9 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import AmbientBackground from "../components/glass/AmbientBackground";
 import AccountLinkConnecting from "../components/licence/AccountLinkConnecting";
+import { useAuth } from "../contexts/AuthContext";
 import { useForcedDark, useTheme } from "../contexts/ThemeContext";
-import {
-	answersAccountLink,
-	takeAccountLinkMarker,
-} from "../utils/accountLink";
+import { takeAccountLinkMarker } from "../utils/accountLink";
 import { accountLinkAPI, portalAPI } from "../utils/api";
 import {
 	isSameOriginPath,
@@ -72,32 +70,44 @@ const Shell = ({ title, children }) => {
 	);
 };
 
-const begin = () => {
+const answer = (res) => res.data ?? {};
+
+const begin = (userId) => {
 	const assertion = takePortalAssertion();
-	const marker = takeAccountLinkMarker();
 	if (!assertion) return { request: Promise.reject(MISSING) };
-	const link = answersAccountLink(assertion, marker);
-	const post = link ? accountLinkAPI.cloudComplete : portalAPI.callback;
+	const marker = takeAccountLinkMarker(assertion);
+	if (!marker) return { request: portalAPI.callback(assertion).then(answer) };
+	const { returnPath } = marker;
+	const stopped =
+		(!userId && "signed_out") ||
+		(userId !== marker.userId && "other_user") ||
+		(marker.expired && "expired");
 	return {
-		request: post(assertion).then((res) => res.data ?? {}),
-		returnPath: link ? marker.returnPath : null,
+		link: stopped
+			? { returnPath, stopped }
+			: {
+					returnPath,
+					request: accountLinkAPI.cloudComplete(assertion).then(answer),
+				},
 	};
 };
 
 const PortalSignIn = () => {
 	useForcedDark();
 	const navigate = useNavigate();
+	const { user } = useAuth();
+	const userId = user?.id;
 	const started = useRef(null);
 	const [link, setLink] = useState(null);
 	const [error, setError] = useState("");
 
 	useLayoutEffect(() => {
-		if (!started.current) started.current = begin();
-		const { request, returnPath } = started.current;
+		if (!started.current) started.current = begin(userId);
+		const { request, link: connecting } = started.current;
 		let cancelled = false;
-		if (returnPath) {
-			request.catch(() => {});
-			setLink({ request, returnPath });
+		if (connecting) {
+			connecting.request?.catch(() => {});
+			setLink(connecting);
 			return undefined;
 		}
 		request.then(
@@ -130,7 +140,7 @@ const PortalSignIn = () => {
 		return () => {
 			cancelled = true;
 		};
-	}, [navigate]);
+	}, [navigate, userId]);
 
 	if (link) return <AccountLinkConnecting {...link} Shell={Shell} />;
 

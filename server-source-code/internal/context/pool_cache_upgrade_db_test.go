@@ -524,7 +524,7 @@ func TestContextsWithAForeignLockHoldUpNobodyElse(t *testing.T) {
 				return
 			}
 			if len(r.Waiting) > 0 {
-				if waiting == nil {
+				if waiting == nil && len(r.Waiting) <= len(locks) {
 					waiting = r.Waiting
 					for _, conn := range locks {
 						_, _ = conn.Exec(ctx, `COMMIT`)

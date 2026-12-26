@@ -74,6 +74,23 @@ func FromScheduleLayers(row db.ListPolicyScheduleLayersRow, def *Settings, defSr
 	return Combine(l), policyID, policyName, nil
 }
 
+// TriggerFor returns the host's effective trigger, or "" when the host does not exist.
+func TriggerFor(ctx context.Context, q *db.Queries, hostID string) (string, error) {
+	rows, err := q.ListPolicyScheduleLayers(ctx, []string{hostID})
+	if err != nil || len(rows) == 0 {
+		return "", err
+	}
+	def, defSrc, err := DefaultLayer(ctx, q)
+	if err != nil {
+		return "", err
+	}
+	e, _, _, err := FromScheduleLayers(rows[0], def, defSrc)
+	if err != nil {
+		return "", err
+	}
+	return e.Schedule.Trigger, nil
+}
+
 // AutomationFor returns the effective automation of the hosts (every host when hostIDs is nil), read
 // through q so a caller inside a transaction sees its own uncommitted changes.
 func AutomationFor(ctx context.Context, q *db.Queries, hostIDs []string) (map[string]Automation, error) {

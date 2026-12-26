@@ -756,6 +756,21 @@ func (s *PatchRunsStore) MarkRunOptionsIgnored(ctx context.Context, id, reason s
 	return s.db.DB(ctx).Queries.MarkRunOptionsIgnored(ctx, db.MarkRunOptionsIgnoredParams{ID: id, Reason: reason})
 }
 
+// ManualTriggerMessage is why a run its policy queued is cancelled once the host's trigger is Manual.
+const ManualTriggerMessage = "Cancelled before it started: this host's trigger is now Manual, so its policy no longer patches it"
+
+// UnapprovedPolicyRun reports whether a policy queued the run and nobody approved it.
+func (s *PatchRunsStore) UnapprovedPolicyRun(ctx context.Context, id string) (bool, error) {
+	return s.db.DB(ctx).Queries.IsUnapprovedPolicyRun(ctx, id)
+}
+
+// CancelUnapprovedPolicyRun cancels a run a policy queued, unless somebody approved it or it has started.
+func (s *PatchRunsStore) CancelUnapprovedPolicyRun(ctx context.Context, id string) (bool, error) {
+	msg := ManualTriggerMessage
+	n, err := s.db.DB(ctx).Queries.CancelUnapprovedPolicyRun(ctx, db.CancelUnapprovedPolicyRunParams{ID: id, ErrorMessage: &msg})
+	return n > 0, err
+}
+
 // WindowClosedMessage is the error a run gets when its dispatch deadline passes before it starts.
 const WindowClosedMessage = "The maintenance window closed before the run could start"
 
@@ -1595,10 +1610,56 @@ func (s *PatchRunsStore) ClearScheduledAt(ctx context.Context, id string) error 
 	return d.Queries.ClearScheduledAt(ctx, id)
 }
 
-// Delete removes a patch run by ID.
-func (s *PatchRunsStore) Delete(ctx context.Context, id string) error {
+// ErrRunNotDeletable means the run has started, ended or gone since it was read.
+var ErrRunNotDeletable = errors.New("patch run can no longer be deleted")
+
+// Delete removes a run someone decided against. When a host policy started it, its host is not patched
+// again in the same window or rollout.
+func (s *PatchRunsStore) Delete(ctx context.Context, id, hostID string, userID *string) error {
 	d := s.db.DB(ctx)
-	return d.Queries.DeletePatchRun(ctx, id)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+	}()
+	q := d.Queries.WithTx(tx)
+	if err := lockRunHost(ctx, q, hostID); err != nil {
+		if errors.Is(err, ErrPatchRunHostNotFound) {
+			return nil
+		}
+		return err
+	}
+	if _, err := q.LockDeletablePatchRun(ctx, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrRunNotDeletable
+		}
+		return err
+	}
+	reason := "its patch run was deleted before it started"
+	if err := q.RefusePolicyFireOfRun(ctx, db.RefusePolicyFireOfRunParams{Refusal: &reason, RunID: id}); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM rollouts ro JOIN patch_runs r ON ro.id = r.policy_snapshot ->> 'rollout_id' WHERE r.id = $1 FOR KEY SHARE OF ro`, id); err != nil {
+		return err
+	}
+	if err := q.MoveRolloutHostToApprovedRun(ctx, &id); err != nil {
+		return err
+	}
+	skipped, err := q.SkipRolloutHostOfRun(ctx, db.SkipRolloutHostOfRunParams{Detail: &reason, RunID: id})
+	if err != nil {
+		return err
+	}
+	for _, h := range skipped {
+		if err := rolloutEvent(ctx, q, h.RolloutID, "host_skipped", &h.HostID, userID, map[string]any{"ring": h.RingOrdinal, "reason": reason}); err != nil {
+			return err
+		}
+	}
+	if err := q.DeletePatchRun(ctx, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // List returns paginated patch runs with optional filters and sort.
