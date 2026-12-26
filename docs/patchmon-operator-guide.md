@@ -7929,7 +7929,7 @@ COMPLIANCE_BODY_LIMIT=32
 
 `32` is the highest value accepted. All four are also editable from **Settings > Environment** in the web UI, which takes effect without a restart.
 
-After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists is too long; no limit change fixes those.
+After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists or texts is too long; no limit change fixes those.
 
 Restart:
 
@@ -7943,7 +7943,7 @@ If you are fronting PatchMon with Nginx, also raise its limit, otherwise Nginx 4
 client_max_body_size 40m;
 ```
 
-#### Limits on List Entries
+#### Limits on List Entries and Texts
 
 The server counts the entries of every list in an agent's upload before it reads the upload. Above a limit it answers 413 with the name of the list. The limits are fixed, and well above what large hosts send:
 
@@ -7954,6 +7954,8 @@ The server counts the entries of every list in an agent's upload before it reads
 | Compliance scan | 5,000 scans and 50,000 rule results in one upload |
 | Docker | 10,000 containers, 20,000 images, 20,000 volumes, 10,000 networks, 200,000 container labels |
 | Patch results | 5,000 updates |
+
+One text in an upload can have 1 MB, and the output of a patch run 8 MB. The longest rule text in the OpenSCAP content that ships with PatchMon has about 55 KB.
 
 A refused host report shows on the host page (see [Package report refused as too large](patchmon-admin-guide.md#package-report-refused-as-too-large) in the Admin Guide). The others appear as an error in the host's Agent Activity. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
 

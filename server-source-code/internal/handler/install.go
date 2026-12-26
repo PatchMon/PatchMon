@@ -975,8 +975,11 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var payload store.ReportPayload
+	body := &countedBody{ReadCloser: r.Body}
+	r.Body = body
 	done, err := decodeAgentBody(r, reportShape, &payload)
 	defer done()
+	payload.SizeBytes = body.n
 	if err != nil {
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) {
@@ -996,6 +999,14 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 				extra = map[string]any{"max_packages": maxReportPackages}
 			}
 			h.rejectOversizedReport(w, r, host, "full", nil, code, message, updateStart, extra)
+			return
+		}
+		var longText *jsonlimit.TextError
+		if errors.As(err, &longText) {
+			slog.Warn("update: text too long", "host_id", host.ID, "text", longText.Text, "limit_bytes", longText.Max)
+			_, message := agentBodyRefusal(w, err)
+			h.rejectOversizedReport(w, r, host, "full", nil, store.ReportRejectedTextTooLong, message, updateStart,
+				map[string]any{"text": longText.Text, "limit_bytes": longText.Max})
 			return
 		}
 		if errors.Is(err, errServerBusy) {

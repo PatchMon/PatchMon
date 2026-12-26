@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -36,12 +38,37 @@ func (e *LimitError) Error() string {
 	return fmt.Sprintf("too many entries in %s (at most %d)", e.List, e.Max)
 }
 
-// Counts is the number of entries in each list of a body, by the path of the list.
-type Counts map[string]int
+// MaxText is the most bytes one text may have unless the shape says otherwise.
+const MaxText = 1 << 20
+
+// TextError is a text longer than its limit. Text is empty for one outside every named field.
+type TextError struct {
+	Text string
+	Max  int
+}
+
+func (e *TextError) Error() string {
+	return fmt.Sprintf("a text in %q is longer than %d bytes", e.Text, e.Max)
+}
+
+// Counts is what a body holds.
+type Counts struct {
+	// Lists is the number of entries in each list, by its path.
+	Lists map[string]int
+	// Growth is how many bytes the texts gain when they are decoded and written as JSON again: a byte that is not UTF-8 becomes three, and
+	// U+2028 and U+2029 are written with an escape.
+	Growth int64
+}
 
 // Shape is the lists of T and the most entries each may hold.
 type Shape[T any] struct {
 	root *node
+	text int
+}
+
+// Text returns the shape with another limit for each text, in bytes as sent.
+func (s *Shape[T]) Text(most int) *Shape[T] {
+	return &Shape[T]{root: s.root, text: most}
 }
 
 type node struct {
@@ -70,7 +97,7 @@ func For[T any](limits map[string]int) *Shape[T] {
 		sort.Strings(b.problems)
 		panic(fmt.Sprintf("jsonlimit: %s: %s", reflect.TypeFor[T](), strings.Join(b.problems, ", ")))
 	}
-	return &Shape[T]{root: root}
+	return &Shape[T]{root: root, text: MaxText}
 }
 
 // names are the JSON names in one struct, those of its embedded structs included.
@@ -196,7 +223,7 @@ func (s *Shape[T]) Size(counts Counts) int64 {
 }
 
 func (n *node) total(counts Counts) int64 {
-	sum := int64(counts[n.path]) * n.size
+	sum := int64(counts.Lists[n.path]) * n.size
 	for _, kid := range n.kids {
 		sum += kid.total(counts)
 	}
@@ -209,8 +236,8 @@ func size(parent *node, v reflect.Value, counts Counts) {
 		n := parent.kids[name]
 		switch {
 		case n == nil || !fv.CanSet():
-		case n.list && fv.Kind() == reflect.Slice && counts[n.path] > 0:
-			fv.Set(reflect.MakeSlice(fv.Type(), 0, counts[n.path]))
+		case n.list && fv.Kind() == reflect.Slice && counts.Lists[n.path] > 0:
+			fv.Set(reflect.MakeSlice(fv.Type(), 0, counts.Lists[n.path]))
 		case !n.list && !n.open && fv.Kind() == reflect.Struct:
 			size(n, fv, counts)
 		}
@@ -224,13 +251,27 @@ type frame struct {
 	wantKey bool
 }
 
-// Count walks raw without decoding it and returns the entries at each path, or a LimitError at the first list above its limit.
+var plainName = regexp.MustCompile(`^"[A-Za-z0-9_-]{1,64}"$`)
+
+func textPath(stack []frame) string {
+	if len(stack) == 0 {
+		return ""
+	}
+	top := stack[len(stack)-1]
+	if top.arr || top.wantKey || !plainName.Match(top.key) {
+		return top.n.path
+	}
+	return strings.TrimPrefix(top.n.path+"."+string(top.key[1:len(top.key)-1]), ".")
+}
+
+// Count walks raw without decoding it and returns the entries at each path, or a LimitError at the first list above its limit, or a TextError
+// at the first text that is too long. What T has no field for is not checked, because it is not decoded either.
 func (s *Shape[T]) Count(raw []byte) (Counts, error) {
 	if !json.Valid(raw) {
-		return nil, ErrInvalid
+		return Counts{}, ErrInvalid
 	}
 	stack := make([]frame, 0, maxDepth)
-	counts := Counts{}
+	counts := Counts{Lists: map[string]int{}}
 	enter := func() (*node, error) {
 		if len(stack) == 0 {
 			return s.root, nil
@@ -240,8 +281,8 @@ func (s *Shape[T]) Count(raw []byte) (Counts, error) {
 			return nil, nil
 		}
 		if top.n.open || (top.arr && top.n.list) {
-			counts[top.n.path]++
-			if counts[top.n.path] > top.n.limit {
+			counts.Lists[top.n.path]++
+			if counts.Lists[top.n.path] > top.n.limit {
 				return nil, &LimitError{List: top.n.path, Max: top.n.limit}
 			}
 		}
@@ -263,26 +304,32 @@ func (s *Shape[T]) Count(raw []byte) (Counts, error) {
 			stack = stack[:len(stack)-1]
 			i++
 		case '"':
-			end := skipString(raw, i)
+			end, growth := skipString(raw, i)
+			if len(stack) == 0 || stack[len(stack)-1].n != nil {
+				if end-i-2 > s.text {
+					return Counts{}, &TextError{Text: textPath(stack), Max: s.text}
+				}
+				counts.Growth += growth
+			}
 			if n := len(stack); n > 0 && !stack[n-1].arr && stack[n-1].wantKey {
 				stack[n-1].key, stack[n-1].wantKey = raw[i:end], false
 			} else if _, err := enter(); err != nil {
-				return nil, err
+				return Counts{}, err
 			}
 			i = end
 		case '{', '[':
 			n, err := enter()
 			if err != nil {
-				return nil, err
+				return Counts{}, err
 			}
 			if len(stack) >= maxDepth {
-				return nil, ErrDepth
+				return Counts{}, ErrDepth
 			}
 			stack = append(stack, frame{n: n, arr: c == '[', wantKey: c == '{'})
 			i++
 		default:
 			if _, err := enter(); err != nil {
-				return nil, err
+				return Counts{}, err
 			}
 			for i < len(raw) && !literalEnd(raw[i]) {
 				i++
@@ -300,16 +347,25 @@ func literalEnd(c byte) bool {
 	return false
 }
 
-func skipString(raw []byte, i int) int {
+func skipString(raw []byte, i int) (end int, growth int64) {
 	for j := i + 1; j < len(raw); j++ {
-		switch raw[j] {
-		case '\\':
+		switch c := raw[j]; {
+		case c == '\\':
 			j++
-		case '"':
-			return j + 1
+		case c == '"':
+			return j + 1, growth
+		case c >= utf8.RuneSelf:
+			r, size := utf8.DecodeRune(raw[j:])
+			switch {
+			case r == utf8.RuneError && size == 1:
+				growth += 2
+			case r == '\u2028' || r == '\u2029':
+				growth += 3
+			}
+			j += size - 1
 		}
 	}
-	return len(raw)
+	return len(raw), growth
 }
 
 // child matches a quoted key the way encoding/json does: unescaped, and case-insensitive when no name is the same.

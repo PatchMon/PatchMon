@@ -44,14 +44,6 @@ func nfc(s string) string {
 	return strings.TrimSpace(norm.NFC.String(s))
 }
 
-// canonicalEncode returns the deterministic JSON encoding of v. Uses
-// json.Marshal which has stable key ordering for struct fields (in source
-// order) — we only ever pass it slices of typed structs, never maps, so the
-// output is fully determined by the input slice.
-func canonicalEncode(v any) ([]byte, error) {
-	return json.Marshal(v)
-}
-
 // hashHex hashes bytes and returns lowercase hex.
 func hashHex(b []byte) string {
 	sum := sha256.Sum256(b)
@@ -151,11 +143,7 @@ func CanonicalPackagesHash(pkgs []store.ReportPackage) (string, error) {
 			rows = deduped
 		}
 	}
-	b, err := canonicalEncode(rows)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(rows)
 }
 
 // ----- repositories ----------------------------------------------------------
@@ -215,11 +203,7 @@ func CanonicalReposHash(repos []store.ReportRepository) (string, error) {
 			rows = deduped
 		}
 	}
-	b, err := canonicalEncode(rows)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(rows)
 }
 
 // ----- network interfaces ----------------------------------------------------
@@ -292,11 +276,7 @@ func CanonicalInterfacesHash(ifaces []models.NetworkInterface) (string, error) {
 		})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].Name < rows[j].Name })
-	b, err := canonicalEncode(rows)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(rows)
 }
 
 // ----- hostname --------------------------------------------------------------
@@ -536,11 +516,7 @@ func CanonicalDockerHash(in DockerHashInput) (string, error) {
 		Networks:   networks,
 		Updates:    updates,
 	}
-	b, err := canonicalEncode(env)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(env)
 }
 
 // ----- compliance ------------------------------------------------------------
@@ -690,9 +666,5 @@ func CanonicalComplianceHash(in ComplianceHashInput) (string, error) {
 		return scans[i].ProfileType < scans[j].ProfileType
 	})
 	env := ComplianceHashEnvelope{Scans: scans}
-	b, err := canonicalEncode(env)
-	if err != nil {
-		return "", err
-	}
-	return hashHex(b), nil
+	return canonicalHash(env)
 }

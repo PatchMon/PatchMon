@@ -15,6 +15,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/hibiken/asynq"
 )
 
@@ -553,7 +554,7 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 	}
 
 	if payload.Integration == "compliance" {
-		statusJSON, _ := json.Marshal(statusData)
+		statusJSON, _ := util.MarshalPlain(statusData)
 		_ = h.hosts.UpdateComplianceScannerStatus(r.Context(), host.ID, statusJSON, time.Now())
 		if payload.Status == "ready" {
 			_ = h.hosts.UpdateComplianceEnabled(r.Context(), host.ID, payload.Enabled)
@@ -612,7 +613,7 @@ func (h *IntegrationsHandler) recordInstallOutcome(ctx context.Context, hostID, 
 	if err != nil || jobID == "" {
 		return
 	}
-	raw, err := json.Marshal(map[string]interface{}{"install_job_id": eventsJobID, "install_events": events})
+	raw, err := util.MarshalPlain(map[string]interface{}{"install_job_id": eventsJobID, "install_events": events})
 	if err != nil {
 		return
 	}
