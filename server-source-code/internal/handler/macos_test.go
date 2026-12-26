@@ -72,14 +72,17 @@ func TestMacOSComplianceRefusal(t *testing.T) {
 	mac := &models.Host{PackageManager: pm("macos"), OSType: "macOS"}
 	linux := &models.Host{PackageManager: pm("apt"), OSType: "Ubuntu"}
 	for _, a := range []complianceAction{complianceActionInstallScanner, complianceActionUpgradeSSG, complianceActionRemediate} {
-		if macOSComplianceRefusal(mac, a) == "" {
+		if builtInScannerRefusal(mac, a) == "" {
 			t.Errorf("action %d allowed on macOS", a)
 		}
-		if msg := macOSComplianceRefusal(linux, a); msg != "" {
+		if got := builtInScannerRefusal(&models.Host{OSType: "Windows Server 2022"}, a); !strings.Contains(got, "Windows") {
+			t.Errorf("action %d on Windows: %q", a, got)
+		}
+		if msg := builtInScannerRefusal(linux, a); msg != "" {
 			t.Errorf("action %d refused on Linux: %s", a, msg)
 		}
 	}
-	if got := macOSComplianceRefusal(mac, complianceActionRemediate); !strings.Contains(got, "not supported for macOS in this release") {
+	if got := builtInScannerRefusal(mac, complianceActionRemediate); !strings.Contains(got, "not supported for macOS in this release") {
 		t.Errorf("remediation message = %q", got)
 	}
 }

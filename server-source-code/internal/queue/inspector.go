@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/hibiken/asynq"
 )
 
@@ -214,6 +215,8 @@ func RunScanProfileName(profileType string) string {
 		return "Docker Bench"
 	case "mscp":
 		return "mSCP (macOS)"
+	case store.BenchmarkWindows:
+		return "Microsoft security baseline"
 	default:
 		return profileType
 	}

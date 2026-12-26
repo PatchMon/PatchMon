@@ -5,7 +5,7 @@ import "testing"
 func TestValidateComplianceScanReadinessBlocksFailedOpenSCAP(t *testing.T) {
 	status := []byte(`{"components":{"openscap":"failed","docker-bench":"ready"}}`)
 
-	err := ValidateComplianceScanReadiness(status, "openscap", nil, true, true, false)
+	err := ValidateComplianceScanReadiness(status, "openscap", nil, true, true, "openscap")
 
 	if err == nil {
 		t.Fatal("expected failed OpenSCAP scanner to block the scan")
@@ -18,7 +18,7 @@ func TestValidateComplianceScanReadinessBlocksFailedOpenSCAP(t *testing.T) {
 func TestValidateComplianceScanReadinessAllowsReadyDockerBenchWhenOpenSCAPFailed(t *testing.T) {
 	status := []byte(`{"components":{"openscap":"failed","docker-bench":"ready"}}`)
 
-	err := ValidateComplianceScanReadiness(status, "docker-bench", nil, true, true, false)
+	err := ValidateComplianceScanReadiness(status, "docker-bench", nil, true, true, "openscap")
 
 	if err != nil {
 		t.Fatalf("expected Docker Bench scan to be allowed: %v", err)
@@ -28,7 +28,7 @@ func TestValidateComplianceScanReadinessAllowsReadyDockerBenchWhenOpenSCAPFailed
 func TestValidateComplianceScanReadinessBlocksDefaultScanWhenEnabledScannerFailed(t *testing.T) {
 	status := []byte(`{"components":{"openscap":"failed","docker-bench":"unavailable"}}`)
 
-	err := ValidateComplianceScanReadiness(status, "all", nil, true, false, false)
+	err := ValidateComplianceScanReadiness(status, "all", nil, true, false, "openscap")
 
 	if err == nil {
 		t.Fatal("expected failed enabled scanner to block default scan")
@@ -39,7 +39,7 @@ func TestValidateComplianceScanReadinessBlocksDefaultScanWhenEnabledScannerFaile
 }
 
 func TestValidateComplianceScanReadinessAllowsUnknownStatusForOlderAgents(t *testing.T) {
-	err := ValidateComplianceScanReadiness(nil, "openscap", nil, true, false, false)
+	err := ValidateComplianceScanReadiness(nil, "openscap", nil, true, false, "openscap")
 
 	if err != nil {
 		t.Fatalf("expected missing scanner status to be allowed: %v", err)
@@ -47,7 +47,7 @@ func TestValidateComplianceScanReadinessAllowsUnknownStatusForOlderAgents(t *tes
 }
 
 func TestValidateComplianceScanReadinessBlocksDisabledExplicitScanner(t *testing.T) {
-	err := ValidateComplianceScanReadiness(nil, "docker-bench", nil, true, false, false)
+	err := ValidateComplianceScanReadiness(nil, "docker-bench", nil, true, false, "openscap")
 
 	if err == nil {
 		t.Fatal("expected disabled Docker Bench scanner to block explicit scan")
@@ -60,7 +60,7 @@ func TestValidateComplianceScanReadinessBlocksDisabledExplicitScanner(t *testing
 func TestValidateComplianceScanReadinessUsesScannerInfoWhenComponentsMissing(t *testing.T) {
 	status := []byte(`{"scanner_info":{"openscap_available":false}}`)
 
-	err := ValidateComplianceScanReadiness(status, "openscap", nil, true, false, false)
+	err := ValidateComplianceScanReadiness(status, "openscap", nil, true, false, "openscap")
 
 	if err == nil {
 		t.Fatal("expected unavailable OpenSCAP scanner to block the scan")
@@ -90,7 +90,42 @@ func TestValidateComplianceScanReadinessMacOS(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateComplianceScanReadiness(tt.status, tt.profileType, nil, tt.openscap, tt.dockerBench, true)
+			err := ValidateComplianceScanReadiness(tt.status, tt.profileType, nil, tt.openscap, tt.dockerBench, "mscp")
+			got := ""
+			if err != nil {
+				got = err.Error()
+			}
+			if got != tt.wantErr {
+				t.Fatalf("got %q, want %q", got, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestValidateComplianceScanReadinessWindows(t *testing.T) {
+	ready := []byte(`{"components":{"windows-baseline":"ready","docker-bench":"unavailable"}}`)
+	desktop := []byte(`{"components":{"windows-baseline":"unavailable"}}`)
+	oldAgent := []byte(`{"components":{"openscap":"failed"}}`)
+	tests := []struct {
+		name        string
+		status      []byte
+		profileType string
+		openscap    bool
+		dockerBench bool
+		wantErr     string
+	}{
+		{name: "default scan", status: ready, profileType: "all", openscap: true},
+		{name: "openscap request maps to the baseline", status: ready, profileType: "openscap", openscap: true},
+		{name: "docker bench toggle ignored on default scan", status: ready, profileType: "all", openscap: true, dockerBench: true},
+		{name: "docker bench refused", status: ready, profileType: "docker-bench", openscap: true, dockerBench: true, wantErr: "docker-bench scanner is not supported on Windows"},
+		{name: "toggle off", status: ready, profileType: "windows-baseline", wantErr: "Microsoft security baseline scanner is disabled for this host"},
+		{name: "desktop", status: desktop, profileType: "all", openscap: true, wantErr: "Microsoft security baseline scanner is unavailable"},
+		{name: "old agent", status: oldAgent, profileType: "all", openscap: true, wantErr: errWindowsScannerNotReported.Error()},
+		{name: "nothing reported", profileType: "all", openscap: true, wantErr: errWindowsScannerNotReported.Error()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateComplianceScanReadiness(tt.status, tt.profileType, nil, tt.openscap, tt.dockerBench, "windows-baseline")
 			got := ""
 			if err != nil {
 				got = err.Error()
@@ -104,10 +139,10 @@ func TestValidateComplianceScanReadinessMacOS(t *testing.T) {
 
 func TestRequestedComplianceScannersNeverDefaultsMacOSToOpenSCAP(t *testing.T) {
 	for _, pt := range []string{"openscap", "mscp", "cis_lvl1"} {
-		if got := requestedComplianceScanners(pt, nil, true); len(got) != 1 || got[0] != "mscp" {
+		if got := requestedComplianceScanners(pt, nil, "mscp"); len(got) != 1 || got[0] != "mscp" {
 			t.Errorf("macOS %q -> %v", pt, got)
 		}
-		if got := requestedComplianceScanners(pt, nil, false); len(got) != 1 || got[0] != "openscap" {
+		if got := requestedComplianceScanners(pt, nil, "openscap"); len(got) != 1 || got[0] != "openscap" {
 			t.Errorf("linux %q -> %v", pt, got)
 		}
 	}

@@ -44,7 +44,7 @@ func TestInstallScannerRefusedOnWindows(t *testing.T) {
 	}
 
 	code, body := install("Windows Server 2022")
-	if code != http.StatusBadRequest || !strings.Contains(body, "OpenSCAP compliance scanning is not available on Windows") {
+	if code != http.StatusBadRequest || !strings.Contains(body, "Windows hosts need no scanner install") {
 		t.Errorf("Windows: %d %s", code, body)
 	}
 	if n := queued(); n != 0 {

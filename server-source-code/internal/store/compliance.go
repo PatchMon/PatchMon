@@ -30,13 +30,13 @@ func NewComplianceStore(db database.DBProvider) *ComplianceStore {
 var (
 	ValidResultStatuses = []string{"pass", "fail", "warn", "skip", "notapplicable", "skipped", "error"}
 	ValidSeverities     = []string{"low", "medium", "high", "critical", "unknown"}
-	ValidProfileTypes   = []string{"openscap", "docker-bench", "oscap-docker", "mscp", "all"}
+	ValidProfileTypes   = []string{"openscap", "docker-bench", "oscap-docker", BenchmarkMSCP, BenchmarkWindows, "all"}
 )
 
 // IsOSBenchmarkProfileType reports whether scans of this type are governed by the
-// compliance_openscap_enabled toggle, which on macOS hosts means mSCP.
+// compliance_openscap_enabled toggle.
 func IsOSBenchmarkProfileType(t string) bool {
-	return t == "openscap" || t == "mscp"
+	return t == BenchmarkOpenSCAP || t == BenchmarkMSCP || t == BenchmarkWindows
 }
 
 // Status priority for deduplication: fail > warn > pass > skip > notapplicable > error
