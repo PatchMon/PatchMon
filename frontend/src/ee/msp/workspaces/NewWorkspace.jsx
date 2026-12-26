@@ -156,7 +156,7 @@ const NewWorkspaceForm = ({ server, onPassword }) => {
 					check={check}
 					onCheck={updateCheck}
 					start={startCheck}
-					error={shown("address")}
+					error={startCheck.error ? "" : shown("address")}
 				/>
 			</Part>
 

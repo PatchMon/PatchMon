@@ -9,6 +9,7 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import {
 	agentFileAPI,
 	agentVersionAPI,
@@ -17,6 +18,7 @@ import {
 import { blobErrorMessage, saveBlobResponse } from "../../utils/saveBlob";
 
 const AgentManagementTab = () => {
+	const inWorkspace = useInWorkspace();
 	const [toasts, setToasts] = useState([]);
 
 	// Auto-hide toasts after 5 seconds
@@ -382,8 +384,10 @@ const AgentManagementTab = () => {
 					Agent Binaries
 				</h3>
 				<p className="text-sm md:text-base text-secondary-700 dark:text-white mb-4">
-					Agent binaries are included in the server image. Deploy or pull a new
-					image to update.
+					Agent binaries are included in the server image.{" "}
+					{inWorkspace
+						? "Your provider keeps them up to date."
+						: "Deploy or pull a new image to update."}
 				</p>
 				<a
 					href="https://github.com/PatchMon/PatchMon"

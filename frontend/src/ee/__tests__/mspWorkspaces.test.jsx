@@ -834,6 +834,23 @@ describe("making an own workspace", () => {
 		).toEqual([]);
 	});
 
+	it("shows one reason when an address is refused after an empty form", async () => {
+		const app = setUp({
+			writes: {
+				"POST /msp/workspaces/address-checks": {
+					status: 409,
+					data: { code: "address_is_main", error: "This server uses it" },
+				},
+			},
+		});
+		await open(app);
+		create();
+		type(/^Address/, "main.example.com");
+		fireEvent.click(button("Check address"));
+		expect(await screen.findByText("This server uses it")).toBeInTheDocument();
+		expect(screen.queryByText(/until it is green/)).toBeNull();
+	});
+
 	it("offers no link when the proxy has to be put right first", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const message =
