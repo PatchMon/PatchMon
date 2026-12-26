@@ -55,7 +55,7 @@ func ownUserID(column string) string {
 var clientViews = []clientView{
 	{name: "hosts", where: on(ownHost, "t.id"), show: `id friendly_name hostname ip gateway_ip dns_servers network_interfaces primary_interface
 		os_type os_version architecture kernel_version installed_kernel_version selinux_status cpu_cores cpu_model ram_installed swap_size
-		load_average disk_details system_uptime boot_time needs_reboot reboot_reason status last_update last_full_report_at read_only_at created_at updated_at
+		load_average disk_details system_uptime boot_time needs_reboot reboot_reason status last_update last_full_report_at read_only_at report_rejected_at created_at updated_at
 		api_id agent_version config_version auto_update agent_permissions agent_permissions_updated_at expected_platform package_manager
 		awaiting_post_patch_report_run_id`},
 	{name: "host_groups", where: on(ownGroup, "t.id"), show: "id name color created_at updated_at"},
@@ -64,16 +64,19 @@ var clientViews = []clientView{
 		last_checked wua_guid wua_kb wua_severity wua_categories wua_description wua_support_url wua_revision_number wua_date_installed
 		source_repository_id winget_id winget_pinned winget_store_app wua_browse_only wua_update_type homepage deprecated disabled
 		deprecation_reason auto_updates installed_on_request category`},
-	// The table keeps the newest version seen on any host, so another client's version could show here.
-	{name: "packages", where: "own.id = t.id", show: "id name description category created_at updated_at",
-		with: `(SELECT p.id, bool_or(p.latest_version IN (hp.current_version, hp.available_version)) AS has_latest FROM public.host_packages hp
-			JOIN public.packages p ON p.id = hp.package_id WHERE ` + on(ownHost, "hp.host_id") + ` GROUP BY p.id) own`,
-		computed: map[string]string{"latest_version": "CASE WHEN own.has_latest THEN t.latest_version END"}},
+	// Every host writes to the same package and repository rows, so what one client's machine reports must not show to
+	// another: these columns come from the client's own installs.
+	{name: "packages", where: "own.id = t.id", show: "id name",
+		with: `(SELECT hp.package_id AS id, min(hp.last_checked) AS first_seen, max(hp.last_checked) AS last_seen,
+			(array_agg(COALESCE(NULLIF(hp.available_version, ''), hp.current_version) ORDER BY hp.needs_update DESC, hp.last_checked DESC, hp.id))[1] AS version,
+			CASE WHEN bool_or(hp.wua_guid IS NOT NULL) THEN 'Windows Update' WHEN bool_or(h.os_type ILIKE '%windows%') THEN 'Application' END AS category
+			FROM public.host_packages hp JOIN public.hosts h ON h.id = hp.host_id WHERE ` + on(ownHost, "hp.host_id") + ` GROUP BY hp.package_id) own`,
+		computed: map[string]string{"category": "own.category", "latest_version": "own.version", "created_at": "own.first_seen", "updated_at": "own.last_seen"}},
 	{name: "mv_package_stats", query: `SELECT hp.package_id, count(*)::integer AS total_installs, count(*) FILTER (WHERE hp.needs_update)::integer AS updates_needed,
 		count(*) FILTER (WHERE hp.needs_update AND hp.is_security_update)::integer AS security_updates
 		FROM public.host_packages hp WHERE ` + anchored + ` AND ` + on(ownHost, "hp.host_id") + ` GROUP BY hp.package_id`},
 	{name: "repositories", where: `EXISTS (SELECT 1 FROM public.host_repositories r WHERE r.repository_id = t.id AND ` + on(ownHost, "r.host_id") + `)`,
-		show: "id name distribution components repo_type is_active is_secure priority created_at updated_at"},
+		show: "id"},
 	{name: "patch_runs", where: on(ownHost, "t.host_id"), show: `id host_id job_id patch_type package_name package_names packages_affected package_versions
 		status dry_run started_at completed_at scheduled_at dispatch_deadline created_at updated_at validation_run_id retried_as_run_id
 		reboot_required reboot_policy windows_include_updates windows_include_apps macos_scope failure_cause declined_at approval_required_by_policy`,
@@ -108,7 +111,7 @@ var clientViews = []clientView{
 			"findings": `(SELECT count(*) FROM public.host_security_findings f WHERE f.host_id = t.host_id AND f.kind IN ` + shownFindings + `)`,
 		}},
 	{name: "vuln_cves", where: `EXISTS (SELECT 1 FROM public.host_vulnerabilities hv WHERE hv.cve_id = t.id AND ` + on(ownHost, "hv.host_id") + `)`,
-		show: `id severity cvss cvss_vector epss epss_percentile kev kev_ransomware has_exploit remote published summary doc full_doc full_fetched_at fetched_at`},
+		show: `id severity cvss cvss_vector epss epss_percentile kev kev_ransomware has_exploit remote published summary doc full_doc`},
 	{name: "vuln_risk_history", where: on(ownHost, "t.host_id"), show: "day host_id risk critical high"},
 	{name: "vuln_scan_requests", where: on(ownHost, "t.host_id"), show: "host_id day count"},
 	{name: "vuln_inventories", where: on(ownHost, "t.host_id"), show: "host_id collected_at received_at agent_version",

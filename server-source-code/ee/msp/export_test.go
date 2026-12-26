@@ -82,7 +82,7 @@ func ShowEveryRow(t testing.TB, name string) {
 	changeView(t, name, func(v *clientView) {
 		v.where = "TRUE"
 		if v.with != "" {
-			v.with, v.computed, v.show = "", nil, v.show+" latest_version"
+			v.with, v.computed, v.show = "", nil, "id name description category latest_version created_at updated_at"
 		}
 		if v.query != "" {
 			v.query = "SELECT * FROM public." + v.name

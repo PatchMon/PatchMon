@@ -30,6 +30,9 @@ const (
 // ErrNoClient is returned for a user who holds the reserved client role and belongs to no client.
 var ErrNoClient = errors.New("client user belongs to no client")
 
+// ErrBusy is returned when a client already has too many requests waiting.
+var ErrBusy = errors.New("client has too many requests waiting")
+
 // Hook is filled by the Enterprise code. Without one, client users can reach nothing.
 type Hook interface {
 	// Licensed reports whether client users may sign in under the licence of the request's context.
@@ -40,6 +43,8 @@ type Hook interface {
 	Access(method, pattern string) Access
 	// ClientDB returns the connection that sees only the client in ctx.
 	ClientDB(ctx context.Context, normal *database.DB) (*database.DB, error)
+	// Enter waits for a turn of the client in ctx. Call leave when the request ends.
+	Enter(ctx context.Context, normal *database.DB) (leave func(), err error)
 }
 
 var installed Hook

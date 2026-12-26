@@ -11,7 +11,7 @@ import (
 
 // DropLeftoverClientViews removes client views that outlived a crash of the database, which would stop a migration from
 // changing a column they show. It goes through ViewAnchor because only a superuser may name a view of another session.
-// Views of a live session stay.
+// Views of a live session stay, so a second server that still runs can hold up such a migration until it is stopped.
 func DropLeftoverClientViews(databaseURL string) (dropped bool, err error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

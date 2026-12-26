@@ -80,12 +80,12 @@ func fillEmpty(t *testing.T, r *rig) {
 var changedColumns = map[string]string{
 	"hosts": `api_key machine_id notes install_warning license_refused_platform host_down_alerts_enabled vuln_scan_enabled_at integrations_reapply_at read_only_released_at
 		patch_reboot_pending_boot_time enrolment_token_id enrolment_machine_id credentials_reissued_at reported_host_id identity_conflict_at identity_fingerprint
-		identity_fingerprint_changed_at identity_prev_fingerprint report_rejected_at report_rejected_message report_rejected_reason
+		identity_fingerprint_changed_at identity_prev_fingerprint report_rejected_message report_rejected_reason
 		docker_enabled compliance_enabled compliance_on_demand_only compliance_openscap_enabled compliance_docker_bench_enabled compliance_scanner_status
 		compliance_scanner_updated_at compliance_default_profile_id packages_hash repos_hash interfaces_hash hostname_hash docker_hash compliance_hash`,
 	"host_groups":  "description",
-	"packages":     "latest_version",
-	"repositories": "url description",
+	"packages":     "description category latest_version created_at updated_at",
+	"repositories": "all but id",
 	"patch_runs": `shell_output error_message failure_evidence run_options batch_id policy_id policy_name policy_snapshot decline_reason
 		triggered_by_user_id approved_by_user_id declined_by_user_id requested_by_user_id_snapshot requested_by_username_snapshot`,
 	"patch_run_items":        "message",
@@ -95,7 +95,7 @@ var changedColumns = map[string]string{
 	"settings":               "all but id update_interval reboots_enabled created_at updated_at",
 	"host_security_findings": "data",
 	"vuln_host_state":        "findings",
-	"vuln_cves":              "rejected exploit_sources fixed_in_count windows_fixes_count",
+	"vuln_cves":              "rejected exploit_sources fixed_in_count windows_fixes_count fetched_at full_fetched_at",
 	"vuln_inventories":       "inventory",
 }
 
@@ -170,7 +170,7 @@ func TestEveryOtherColumnHoldsItsRealValue(t *testing.T) {
 		}
 		got := sortedKeys(changed)
 		want := strings.Fields(changedColumns[v.Name])
-		if len(want) > 2 && want[0] == "all" {
+		if len(want) > 1 && want[0] == "all" {
 			real := want[2:]
 			want = nil
 			for _, c := range columnsOf(t, r, v.Name) {
@@ -208,17 +208,18 @@ func sortedKeys(m map[string]bool) []string {
 // allowedDifferences are the fields that a client gets differently from staff on the same data, on any page.
 var allowedDifferences = strings.Fields(`
 	notes machine_id install_warning host_down_alerts_enabled credentials_reissued_at reported_host_id host_id_mismatch identity_conflict_at
-	report_rejected_at report_rejected_reason report_rejected_message docker_enabled compliance_enabled compliance_on_demand_only
+	report_rejected_reason report_rejected_message docker_enabled compliance_enabled compliance_on_demand_only
 	reboot_available reboot_schedulable reboot_unavailable_reason reboot_unavailable_message reboot_unavailable_fix
 	shell_output error_message evidence message decline_reason policy_name policy_snapshot
 	triggered_by_username approved_by_username declined_by_username can_approve second_person_required
-	latest_version repoUrl collector_errors collector_failed`)
+	latest_version description category repoUrl repoName repoType sourceRepoName source_repo_name`)
 
 // allowedOnOnePage are differences that would hide a mistake if they were allowed everywhere.
 var allowedOnOnePage = []string{
 	"patching/runs .runs[].approval.reason",
 	"patching/runs/{id} .approval.reason",
 	"host-groups ",
+	"packages/categories/list ",
 	"dashboard/stats .cards.totalUsers",
 	"dashboard/stats .cards.totalHostGroups",
 	"dashboard/hosts/facets .values",
@@ -228,6 +229,8 @@ var allowedOnOnePage = []string{
 	"vulnerabilities/hosts/{id} .findings",
 	"vulnerabilities/hosts/{id} .users",
 	"vulnerabilities/hosts/{id} .unmanaged",
+	"vulnerabilities/hosts/{id} .collector_errors[].collector",
+	"vulnerabilities/hosts/{id} .collector_errors[].error",
 	"vulnerabilities/hosts/{id} .firewall.rules",
 	"vulnerabilities/findings .items",
 }

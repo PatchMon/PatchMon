@@ -54,3 +54,15 @@ func (h *scopeHook) ClientDB(ctx context.Context, normal *database.DB) (*databas
 	}
 	return h.pools.get(ctx, normal)
 }
+
+func (h *scopeHook) Enter(ctx context.Context, normal *database.DB) (func(), error) {
+	s, ok := clientscope.From(ctx)
+	if !ok {
+		return nil, errNoScope
+	}
+	p, err := h.pools.open(normal)
+	if err != nil {
+		return nil, err
+	}
+	return p.turns.enter(ctx, s.ClientID)
+}

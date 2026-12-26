@@ -697,8 +697,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if clientscope.IsClient(ctx) {
-		failed, _ := resp["collector_errors"].([]CollectorError)
-		resp["users"], resp["unmanaged"], resp["collector_errors"], resp["collector_failed"] = nil, nil, nil, len(failed) > 0
+		resp["users"], resp["unmanaged"] = nil, nil
 	}
 	vulns, err := q.ListHostVulnerabilities(ctx, hostID)
 	if err == nil {

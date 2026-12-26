@@ -32,20 +32,32 @@ func TestStaffAreUnchanged(t *testing.T) {
 	r.want(admin, "settings", 200, private)
 }
 
-func TestReservedRoleWithoutAClientReachesNothing(t *testing.T) {
+func TestAnAccountNobodyAssignedIsToldSoAndReachesNothing(t *testing.T) {
+	const answer = `{"code":"msp_not_assigned","error":"This account has no access yet"}`
+	pages := []string{"auth/profile", "hosts/options", "settings", "permissions/user-permissions", "msp/me"}
 	r := newRig(t, rigOptions{modules: allModules})
 	seedAll(r)
 	r.user("lostmark", models.RoleMSPClient, "")
 	token := r.login("lostmark")
-	for _, p := range []string{"auth/profile", "hosts/options", "settings", "permissions/user-permissions"} {
-		r.want(token, p, 403, `"code":"client_scope"`)
+	for _, p := range pages {
+		if rec := r.do(token, http.MethodGet, "/api/v1/"+p, ""); rec.Code != http.StatusForbidden || strings.TrimSpace(rec.Body.String()) != answer {
+			t.Errorf("%s: %d %s", p, rec.Code, rec.Body.String())
+		}
 	}
+	if rec := r.do(token, http.MethodPost, "/api/v1/auth/logout", ""); rec.Code != http.StatusOK {
+		t.Errorf("sign-out: %d %s", rec.Code, rec.Body.String())
+	}
+	t.Run("the licence is named first", func(t *testing.T) {
+		r := newRig(t, rigOptions{modules: []string{"pmvas"}})
+		r.user("lostmark", models.RoleMSPClient, "")
+		r.want(r.login("lostmark"), "auth/profile", 403, `"code":"msp_not_licensed"`)
+	})
 	t.Run("also when the token still names a staff role", func(t *testing.T) {
 		id := r.user("exstaffmark", "superadmin", "")
 		old := r.login("exstaffmark")
 		r.want(old, "hosts/options", 200, "unmappedmark-host")
 		r.exec(`UPDATE users SET role = $1 WHERE id = $2`, models.RoleMSPClient, id)
-		r.want(old, "hosts/options", 403, `"code":"client_scope"`)
+		r.want(old, "hosts/options", 403, `"code":"msp_not_assigned"`)
 		r.insert("msp_client_users", map[string]any{"user_id": id, "client_id": r.beta.clientID, "role": "readonly"})
 		r.want(old, "hosts/options", 200, "betamark-host")
 		r.want(old, "settings", 403, `"code":"client_scope"`)
@@ -220,8 +232,23 @@ func TestLatestVersionComesOnlyFromTheClientsHosts(t *testing.T) {
 	r := newRig(t, rigOptions{modules: allModules})
 	w, _, _ := seedAll(r)
 	common := "packages/" + w.common
-	r.want(r.alpha.token, common, 200, `"latest_version":null`)
+	r.want(r.alpha.token, common, 200, `"latest_version":"2-alphamark"`)
 	r.want(r.beta.token, common, 200, `"latest_version":"2-betamark"`)
-	r.exec(`UPDATE host_packages SET available_version = '2-betamark' WHERE host_id = $1 AND package_id = $2`, r.alpha.hosts[0], w.common)
-	r.want(r.alpha.token, common, 200, `"latest_version":"2-betamark"`)
+	r.exec(`UPDATE host_packages SET needs_update = FALSE, available_version = NULL, current_version = '3-alphamark' WHERE package_id = $1 AND host_id = ANY($2)`, w.common, r.alpha.hosts)
+	r.want(r.alpha.token, common, 200, `"latest_version":"3-alphamark"`)
+}
+
+func TestWindowsCategoriesComeFromTheClientsOwnRows(t *testing.T) {
+	r := newRig(t, rigOptions{modules: allModules})
+	w, _, _ := seedAll(r)
+	category := func(want string) {
+		t.Helper()
+		r.want(r.alpha.token, "packages/"+w.common, 200, `"category":`+want)
+	}
+	category(`"Windows Update"`)
+	r.exec(`UPDATE host_packages SET wua_guid = NULL`)
+	category("null")
+	r.exec(`UPDATE hosts SET os_type = 'Windows Server' WHERE id = $1`, r.alpha.hosts[0])
+	category(`"Application"`)
+	r.want(r.alpha.token, "packages?category=Application", 200, "common-pkg")
 }

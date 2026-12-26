@@ -228,7 +228,7 @@ func pageRequests(o *owner) []string {
 		"vulnerabilities/hosts/"+host, "vulnerabilities/cves/"+strings.ToUpper(o.cve),
 		"vulnerabilities/cves?host_id="+host, "vulnerabilities/cves?search="+q, "vulnerabilities/findings?host_id="+host,
 		"packages/"+o.pkgID, "packages/"+o.mark+"-pkg", "packages/"+o.pkgID+"/hosts", "packages/"+o.pkgID+"/activity", "packages/"+o.mark+"-pkg/activity",
-		"packages/"+o.pkgID+"/hosts?search="+q, "packages/common-pkg/hosts?search="+q, "packages?search="+q, "packages?host="+host, "packages?repository="+o.repoID, "packages?category="+q+"-cat",
+		"packages/"+o.pkgID+"/hosts?search="+q, "packages/common-pkg/hosts?search="+q, "packages?search="+q, "packages?host="+host, "packages?repository="+o.repoID, "packages?category=Application",
 		"hosts/options?search="+q, "dashboard/hosts?limit=50&search="+q, "dashboard/hosts?limit=50&group="+o.groupID, "dashboard/hosts?limit=50&osVersion=24.04-"+q,
 		"dashboard/hosts?limit=50&filter=selected&selected="+strings.Join(o.hosts, ","), "patching/runs?host_id="+host)
 	for _, run := range o.runs[:4] {
@@ -342,7 +342,7 @@ func TestClientPagesAnswerWithTheClientsOwnData(t *testing.T) {
 		"host-groups":                         `"_count":{"hosts":2}`,
 		"packages":                            "alphamark-pkg",
 		"packages/common-pkg/hosts?limit=50":  `"total":2`,
-		"packages/categories/list":            "alphamark-cat",
+		"packages/categories/list":            "alphamark-hpcat",
 		"patching/runs":                       `"total":8`,
 		"patching/runs/" + r.alpha.runs[0]:    `"triggered_by_username":"alphamark-user"`,
 		"patching/runs/" + r.alpha.runs[1]:    `"cause":"network"`,

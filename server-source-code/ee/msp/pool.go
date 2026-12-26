@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,6 +20,7 @@ import (
 const (
 	clientPoolMaxConns = 5
 	clientConnTimeout  = 5 * time.Second
+	clientQueryTimeout = 15 * time.Second
 
 	setSessionSQL = `SELECT set_config('search_path', 'pg_temp', false), set_config('patchmon.client_id', $1, false),
 	set_config('patchmon.client_role', $2, false), set_config('patchmon.user_id', $3, false), set_config('role', $4, false)`
@@ -44,6 +46,7 @@ type clientPools struct {
 
 type clientPool struct {
 	db     *database.DB
+	turns  turns
 	usable atomic.Bool
 	hooks  testHooks
 }
@@ -103,6 +106,7 @@ func (p *clientPool) configure(c *pgxpool.Config) {
 		c.MaxConns = p.hooks.maxConns
 	}
 	c.MaxConnIdleTime = 2 * time.Minute
+	c.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(clientQueryTimeout.Milliseconds(), 10)
 	c.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		err := prepareSession(ctx, conn)
 		if err != nil {
