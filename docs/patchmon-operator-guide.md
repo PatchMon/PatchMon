@@ -389,7 +389,7 @@ sudo sh -c 'cd /etc/patchmon && umask 022 && if [ -e policy.yaml ] || [ -L polic
 It sets `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`. This gives the agent's account, `patchmon`, access to the Docker socket, which is equivalent to root on that host.
 
 - **Before the upgrade:** Docker data carries on without a gap.
-- **After the upgrade:** Docker data stops until you run the command, and is back in under a minute. The agent restarts itself.
+- **After the upgrade:** Docker data stops until you run the command, and is back within about two minutes. The agent restarts itself.
 
 The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 below, and run this one again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
 
@@ -404,7 +404,7 @@ The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as 
 | Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--` and names `root` as the owner, and `mode` is missing or is the one you want |
 | Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also run the install command again in any case: the agent trusts the file only in a data folder that an installer from 2.1.51 or later has locked down, and this check does not show that |
 
-On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write:
+On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
 
 ```bash
 sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
@@ -454,7 +454,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 
 #### What the upgrade to 2.2.0 changes in the database and in Host Policies {#upgrading-rollout-rings}
 
-One of the database migrations adds a unique index to the `patch_runs` table, and the index is not built `CONCURRENTLY`. While it is being built, new patch runs and patch run output cannot be written, so the server finishes starting only once it is done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
+Some of the database migrations add indexes to the `patch_runs` table, and these are not built `CONCURRENTLY`. While they are being built, new patch runs and patch run output cannot be written, so the server finishes starting only once they are done. How long that takes depends on how many patch runs the database holds. On an install with a large patch history, upgrade outside a patching window.
 
 The upgrade also copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. The **Host Policies** page lists these hosts in an upgrade-notes banner until they are acknowledged. See Host Policies in the admin guide.
 
@@ -4708,7 +4708,7 @@ This guide covers everything you need to manage the agent after installation: CL
 | **Primary mode** | `patchmon-agent serve` (long-lived service) |
 | **Architectures** | amd64, arm64 (Surface Pro X / Copilot+ PCs). 32-bit Windows is not supported. |
 
-> **Data directory permissions (Windows).** The installer locks `C:\ProgramData\PatchMon\` and everything in it to `SYSTEM` and the local `Administrators` group, with inheritance disabled, so `config.yml` and `credentials.yml` cannot be read by other local users. The service re-applies this lock on every start, so an older install that was left world-readable is repaired automatically the next time the service runs.
+> **Data directory permissions (Windows).** The installer locks `C:\ProgramData\PatchMon\` and everything in it to `SYSTEM` and the local `Administrators` group, with inheritance disabled, so `config.yml` and `credentials.yml` cannot be read by other local users. The service re-applies this lock on every start.
 >
 > **Upgrading an older agent.** The first start of the new agent applies this lock. If other people can sign in to the machine, also run the install command again, which re-applies the directory and file permissions, and [renew the host's key](#renewing-the-key-of-a-windows-host).
 
