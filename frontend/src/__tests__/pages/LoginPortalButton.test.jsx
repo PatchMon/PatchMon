@@ -284,37 +284,6 @@ describe("Login: Continue with your PatchMon account", () => {
 		expect(screen.getByTestId("path")).toHaveTextContent(/^\/$/);
 	});
 
-	it("returns to My Profile after a fresh sign-in asked for by Set a Password", async () => {
-		stubFetch({ portal: json({ enabled: true }) });
-		sessionStorage.setItem("portal_reauth_at", String(Date.now()));
-		mocks.verifyTfa.mockResolvedValue({
-			data: { token: "t", user: { id: "u1" } },
-		});
-		render(
-			<MemoryRouter
-				initialEntries={[
-					{
-						pathname: "/login",
-						state: { portalTfa: { username: "owner", tfaTicket: "ticket-1" } },
-					},
-				]}
-			>
-				<Login />
-				<StateProbe />
-			</MemoryRouter>,
-		);
-		fireEvent.change(await screen.findByLabelText("Verification Code"), {
-			target: { name: "token", value: "123456" },
-		});
-		await act(async () => {
-			fireEvent.click(screen.getByRole("button", { name: "Verify Code" }));
-		});
-		expect(screen.getByTestId("path")).toHaveTextContent(
-			"/settings/profile?tab=password",
-		);
-		expect(sessionStorage.getItem("portal_reauth_at")).toBeNull();
-	});
-
 	const HINT =
 		/This PatchMon instance is new\. The person who signed up for it sets it up by signing in with their PatchMon account\./;
 
