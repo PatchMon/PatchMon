@@ -834,6 +834,36 @@ describe("making an own workspace", () => {
 		).toEqual([]);
 	});
 
+	it("offers no link when the proxy has to be put right first", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const message =
+			"The address reaches this server, but the proxy does not set its name itself.";
+		const refused = ok({ check: check({ problem: "wrong_host", message }) });
+		const app = setUp({
+			writes: {
+				"POST /msp/workspaces/address-checks": ok({ check: check() }),
+				"GET /msp/workspaces/address-checks/k1": ok({ check: check() }),
+			},
+		});
+		await open(app);
+		await checkAddress();
+		const link = () =>
+			screen.queryByRole("link", { name: /Check from this browser/ });
+		expect(link()).toBeInTheDocument();
+		app.state.writes["GET /msp/workspaces/address-checks/k1"] = refused;
+		await seconds(3);
+		expect(screen.getByText(message)).toBeInTheDocument();
+		expect(link()).toBeNull();
+		expect(screen.queryByText(/turns green by itself/)).toBeNull();
+		app.state.writes["POST /msp/workspaces/address-checks"] = ok({
+			check: { ...passed, id: "k2" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+		expect(
+			await screen.findByText("The address reaches this server."),
+		).toBeInTheDocument();
+	});
+
 	it("says when a check has ended, and stops asking", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const app = setUp({
