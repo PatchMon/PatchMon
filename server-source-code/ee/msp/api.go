@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -42,11 +43,13 @@ type roleStateFunc func(context.Context, *database.DB) (LoginState, error)
 
 type api struct {
 	d          server.ModuleDeps
-	clients    *store.MSPClientsStore
+	clients    *clientStore
 	ensureRole roleStateFunc
 	loginState roleStateFunc
 
-	closeTerminals func(r *http.Request, userID string)
+	terminals interface {
+		CloseTerminals(r *http.Request, userID string)
+	}
 }
 
 type loginsBody struct {
@@ -283,23 +286,25 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	u, problem, err := a.d.Users.NewUser(r.Context(), handler.NewUserFields{Username: req.Username, Email: req.Email, Password: req.Password, FirstName: req.FirstName, LastName: req.LastName})
-	if err != nil {
-		a.fail(w, "create the user", err)
-		return
-	}
-	if problem != "" {
+	if problem := a.d.Users.NewUserProblem(r.Context(), req.Username, &req.Email, &req.Password); problem != "" {
 		refuse(w, http.StatusBadRequest, "invalid_user", problem)
 		return
 	}
 	if !a.loginsReady(w, r) {
 		return
 	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), 12)
+	if err != nil {
+		a.fail(w, "create the user", err)
+		return
+	}
+	hashed := string(hash)
+	u := &models.User{Username: req.Username, Email: req.Email, PasswordHash: &hashed, IsActive: true, FirstName: req.FirstName, LastName: req.LastName}
 	var maxUsers *int
 	if entry := hostctx.EntryFromContext(r.Context()); entry != nil {
 		maxUsers = entry.MaxUsers
 	}
-	out, err := a.d.Users.Store().CreateClientUser(r.Context(), u, chi.URLParam(r, "id"), role, maxUsers, handler.CallerExpect(r, mayCreateClientUser), handler.NewAuditEntry(r, auditUserCreated))
+	out, err := createClientUser(r.Context(), a.d.Users.Store(), u, chi.URLParam(r, "id"), role, maxUsers, handler.CallerExpect(r, mayCreateClientUser), handler.NewAuditEntry(r, auditUserCreated))
 	if err != nil {
 		a.writeError(w, "create the user", err)
 		return
@@ -363,13 +368,13 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 	if wasStaff && !a.loginsReady(w, r) {
 		return
 	}
-	out, err := a.d.Users.Store().SetClientUser(r.Context(), u.ID, adminAct(r, u), req.ClientID, role, handler.NewAuditEntry(r, auditUserSet))
+	out, err := setClientUser(r.Context(), a.d.Users.Store(), u.ID, adminAct(r, u), req.ClientID, role, handler.NewAuditEntry(r, auditUserSet))
 	if err != nil {
 		a.writeError(w, "change the user", err)
 		return
 	}
 	if wasStaff {
-		a.closeTerminals(r, u.ID)
+		a.terminals.CloseTerminals(r, u.ID)
 		a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from the staff role "+u.Role+" to a user of client "+out.ClientName+" with role "+role+".",
 			map[string]any{"old_role": u.Role, "new_role": role, "client_id": out.ClientID, "changed_by": callerID(r)})
 	}
@@ -399,11 +404,11 @@ func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 	if !a.mayGrant(w, r, role) || !a.mayChange(w, r, u) {
 		return
 	}
-	if err := a.d.Users.Store().ReleaseClientUser(r.Context(), u.ID, adminAct(r, u), role, handler.NewAuditEntry(r, auditUserMovedStaff)); err != nil {
+	if err := releaseClientUser(r.Context(), a.d.Users.Store(), u.ID, adminAct(r, u), role, handler.NewAuditEntry(r, auditUserMovedStaff)); err != nil {
 		a.writeError(w, "change the user", err)
 		return
 	}
-	a.closeTerminals(r, u.ID)
+	a.terminals.CloseTerminals(r, u.ID)
 	a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from a client user to the staff role "+role+".",
 		map[string]any{"old_role": u.Role, "new_role": role, "changed_by": callerID(r)})
 	handler.JSON(w, http.StatusOK, map[string]string{"message": "User is now a staff user", "role": role})
@@ -415,7 +420,7 @@ func (a *api) notify(r *http.Request, event, severity, title string, u *models.U
 }
 
 func (a *api) writeError(w http.ResponseWriter, what string, err error) {
-	var taken *store.HostGroupsTakenError
+	var taken *hostGroupsTakenError
 	if errors.As(err, &taken) {
 		handler.JSON(w, http.StatusConflict, map[string]any{"error": "One or more of these host groups already belong to another client", "code": "host_groups_taken", "host_group_ids": taken.IDs})
 		return
@@ -425,17 +430,17 @@ func (a *api) writeError(w http.ResponseWriter, what string, err error) {
 		status    int
 		code, msg string
 	}{
-		{store.ErrClientGone, http.StatusNotFound, "client_not_found", "Client not found"},
+		{errClientGone, http.StatusNotFound, "client_not_found", "Client not found"},
 		{pgx.ErrNoRows, http.StatusNotFound, "user_not_found", "User not found"},
-		{store.ErrClientNameTaken, http.StatusConflict, "client_name_taken", "A client with this name already exists"},
-		{store.ErrHostGroupGone, http.StatusConflict, "host_group_gone", "A selected host group no longer exists; reload and try again"},
-		{store.ErrClientHasUsers, http.StatusConflict, "client_has_users", "This client still has users. Move or delete them first"},
+		{errClientNameTaken, http.StatusConflict, "client_name_taken", "A client with this name already exists"},
+		{errHostGroupGone, http.StatusConflict, "host_group_gone", "A selected host group no longer exists; reload and try again"},
+		{errClientHasUsers, http.StatusConflict, "client_has_users", "This client still has users. Move or delete them first"},
 		{store.ErrUsernameOrEmailTaken, http.StatusConflict, "user_exists", "Username or email already exists"},
-		{store.ErrUserLimit, http.StatusForbidden, "user_limit", "User limit reached for this host's package"},
+		{errUserLimit, http.StatusForbidden, "user_limit", "User limit reached for this host's package"},
 		{store.ErrRoleGone, http.StatusConflict, "role_gone", "The role no longer exists; choose another role and try again"},
 		{store.ErrUserChanged, http.StatusConflict, "user_changed", "User was changed by someone else; reload and try again"},
 		{store.ErrCallerChanged, http.StatusConflict, "caller_changed", "Your role or account status has changed since you signed in; sign in again and retry"},
-		{store.ErrOwnsAPITokens, http.StatusConflict, "owns_api_tokens", "This user owns active API tokens. Delete or disable them first"},
+		{errOwnsAPITokens, http.StatusConflict, "owns_api_tokens", "This user owns active API tokens. Delete or disable them first"},
 		{store.ErrLastSuperadmin, http.StatusConflict, "last_superadmin", "The last active superadmin cannot become a client user"},
 		{store.ErrLastAdmin, http.StatusConflict, "last_admin", "The last active administrator cannot become a client user"},
 		{store.ErrLastWayIn, http.StatusConflict, "last_way_in", "This is the last superadmin who can sign in"},

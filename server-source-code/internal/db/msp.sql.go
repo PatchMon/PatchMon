@@ -218,19 +218,26 @@ func (q *Queries) ListMSPClientUsers(ctx context.Context) ([]ListMSPClientUsersR
 }
 
 const listMSPClients = `-- name: ListMSPClients :many
-SELECT c.id, c.name,
-    (SELECT COUNT(DISTINCT m.host_id) FROM msp_client_groups g JOIN host_group_memberships m ON m.host_group_id = g.host_group_id WHERE g.client_id = c.id)::int AS host_count,
+WITH hosts_of AS (
+    SELECT p.client_id, COUNT(*) OVER (PARTITION BY p.host_id) AS clients
+    FROM (SELECT DISTINCT g.client_id, m.host_id FROM msp_client_groups g JOIN host_group_memberships m ON m.host_group_id = g.host_group_id) p
+), counted AS (
+    SELECT client_id, COUNT(*) FILTER (WHERE clients = 1) AS own, COUNT(*) FILTER (WHERE clients > 1) AS shared
+    FROM hosts_of GROUP BY client_id
+)
+SELECT c.id, c.name, COALESCE(n.own, 0)::int AS host_count, COALESCE(n.shared, 0)::int AS conflict_count,
     (SELECT COUNT(*) FROM msp_client_users u WHERE u.client_id = c.id)::int AS user_count
-FROM msp_clients c
+FROM msp_clients c LEFT JOIN counted n ON n.client_id = c.id
 WHERE $1::text IS NULL OR c.id = $1
 ORDER BY LOWER(c.name), c.id
 `
 
 type ListMSPClientsRow struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	HostCount int32  `json:"host_count"`
-	UserCount int32  `json:"user_count"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	HostCount     int32  `json:"host_count"`
+	ConflictCount int32  `json:"conflict_count"`
+	UserCount     int32  `json:"user_count"`
 }
 
 func (q *Queries) ListMSPClients(ctx context.Context, onlyID *string) ([]ListMSPClientsRow, error) {
@@ -246,6 +253,7 @@ func (q *Queries) ListMSPClients(ctx context.Context, onlyID *string) ([]ListMSP
 			&i.ID,
 			&i.Name,
 			&i.HostCount,
+			&i.ConflictCount,
 			&i.UserCount,
 		); err != nil {
 			return nil, err

@@ -7,7 +7,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 const Module = "msp"
@@ -21,7 +20,7 @@ func mount(r chi.Router, d server.ModuleDeps) {
 }
 
 func newAPI(d server.ModuleDeps) *api {
-	return &api{d: d, clients: store.NewMSPClientsStore(d.DB), ensureRole: ensureRole, loginState: loginState, closeTerminals: d.Users.CloseTerminals}
+	return &api{d: d, clients: newClientStore(d.DB), ensureRole: ensureRole, loginState: loginState, terminals: d.Users}
 }
 
 func (a *api) routes(r chi.Router) {

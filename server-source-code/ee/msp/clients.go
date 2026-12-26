@@ -1,0 +1,258 @@
+package msp
+
+import (
+	"context"
+	"errors"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+)
+
+var (
+	errClientGone      = errors.New("client does not exist")
+	errClientNameTaken = errors.New("client name already exists")
+	errClientHasUsers  = errors.New("client still has users")
+	errHostGroupGone   = errors.New("host group does not exist")
+	errOwnsAPITokens   = errors.New("user owns active API tokens")
+	errUserLimit       = errors.New("user limit reached")
+)
+
+type hostGroupsTakenError struct{ IDs []string }
+
+func (e *hostGroupsTakenError) Error() string { return "host groups belong to another client" }
+
+type hostGroup struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// client is a client with its host groups. HostCount is the hosts its users can see, ConflictCount the ones another client also has.
+type client struct {
+	ID            string      `json:"id"`
+	Name          string      `json:"name"`
+	HostGroups    []hostGroup `json:"host_groups"`
+	HostCount     int         `json:"host_count"`
+	ConflictCount int         `json:"conflict_count"`
+	UserCount     int         `json:"user_count"`
+}
+
+// conflict is a host in the groups of more than one client, which no client sees.
+type conflict struct {
+	HostID       string   `json:"host_id"`
+	FriendlyName string   `json:"friendly_name"`
+	Clients      []string `json:"clients"`
+}
+
+type clientUser struct {
+	UserID     string `json:"user_id"`
+	ClientID   string `json:"client_id"`
+	ClientName string `json:"client_name"`
+	Role       string `json:"role"`
+}
+
+type clientStore struct {
+	db    database.DBProvider
+	users *store.UsersStore
+}
+
+func newClientStore(db database.DBProvider) *clientStore {
+	return &clientStore{db: db, users: store.NewUsersStore(db)}
+}
+
+func (s *clientStore) List(ctx context.Context) ([]client, error) {
+	return listMSPClients(ctx, s.db.DB(ctx).Queries, nil)
+}
+
+func listMSPClients(ctx context.Context, q *db.Queries, onlyID *string) ([]client, error) {
+	rows, err := q.ListMSPClients(ctx, onlyID)
+	if err != nil {
+		return nil, err
+	}
+	groups, err := q.ListMSPClientGroups(ctx, onlyID)
+	if err != nil {
+		return nil, err
+	}
+	byClient := map[string][]hostGroup{}
+	for _, g := range groups {
+		byClient[g.ClientID] = append(byClient[g.ClientID], hostGroup{ID: g.ID, Name: g.Name})
+	}
+	out := make([]client, 0, len(rows))
+	for _, r := range rows {
+		c := client{ID: r.ID, Name: r.Name, HostGroups: byClient[r.ID], HostCount: int(r.HostCount), ConflictCount: int(r.ConflictCount), UserCount: int(r.UserCount)}
+		if c.HostGroups == nil {
+			c.HostGroups = []hostGroup{}
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+func oneMSPClient(ctx context.Context, q *db.Queries, id string) (*client, error) {
+	l, err := listMSPClients(ctx, q, &id)
+	if err != nil {
+		return nil, err
+	}
+	if len(l) != 1 {
+		return nil, errClientGone
+	}
+	return &l[0], nil
+}
+
+func (s *clientStore) Conflicts(ctx context.Context) ([]conflict, error) {
+	rows, err := s.db.DB(ctx).Queries.ListMSPGroupConflicts(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]conflict, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, conflict{HostID: r.ID, FriendlyName: r.FriendlyName, Clients: r.Clients})
+	}
+	return out, nil
+}
+
+func (s *clientStore) Users(ctx context.Context) ([]clientUser, error) {
+	rows, err := s.db.DB(ctx).Queries.ListMSPClientUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]clientUser, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, clientUser(r))
+	}
+	return out, nil
+}
+
+func (s *clientStore) User(ctx context.Context, userID string) (*clientUser, error) {
+	return mspClientUser(ctx, s.db.DB(ctx).Queries, userID)
+}
+
+func mspClientUser(ctx context.Context, q *db.Queries, userID string) (*clientUser, error) {
+	r, err := q.GetMSPClientUser(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	u := clientUser(r)
+	return &u, nil
+}
+
+func (s *clientStore) Create(ctx context.Context, name string, groupIDs []string, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
+	id := uuid.NewString()
+	return s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
+		if err := q.CreateMSPClient(ctx, db.CreateMSPClientParams{ID: id, Name: name}); err != nil {
+			return nil, nil, err
+		}
+		if err := mapHostGroups(ctx, q, id, groupIDs); err != nil {
+			return nil, nil, err
+		}
+		c, err := oneMSPClient(ctx, q, id)
+		return c, map[string]any{}, err
+	})
+}
+
+func (s *clientStore) Update(ctx context.Context, id, name string, groupIDs []string, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
+	return s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
+		before, err := lockMSPClient(ctx, q, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := q.RenameMSPClient(ctx, db.RenameMSPClientParams{ID: id, Name: name}); err != nil {
+			return nil, nil, err
+		}
+		if err := mapHostGroups(ctx, q, id, groupIDs); err != nil {
+			return nil, nil, err
+		}
+		c, err := oneMSPClient(ctx, q, id)
+		return c, map[string]any{"previous_name": before.Name, "previous_host_groups": before.HostGroups}, err
+	})
+}
+
+// Delete removes a client without users. Its host groups stay and lose their client.
+func (s *clientStore) Delete(ctx context.Context, id string, caller store.CallerExpect, audit store.AuditEntry) error {
+	_, err := s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
+		before, err := lockMSPClient(ctx, q, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		return before, map[string]any{}, q.DeleteMSPClient(ctx, id)
+	})
+	return err
+}
+
+func (s *clientStore) write(ctx context.Context, caller store.CallerExpect, audit store.AuditEntry, change func(*db.Queries) (*client, map[string]any, error)) (*client, error) {
+	var out *client
+	err := s.users.AdminTx(ctx, func(tx *store.AdminTx) error {
+		if err := tx.CheckCaller(ctx, caller); err != nil {
+			return err
+		}
+		c, meta, err := change(tx.Q)
+		if err != nil {
+			return err
+		}
+		out = c
+		meta["client_id"], meta["client_name"], meta["host_groups"] = c.ID, c.Name, c.HostGroups
+		audit.Metadata = meta
+		return tx.Audit(ctx, audit)
+	})
+	if err != nil {
+		return nil, mspWriteError(err)
+	}
+	return out, nil
+}
+
+func lockMSPClient(ctx context.Context, q *db.Queries, id string) (*client, error) {
+	if _, err := q.GetMSPClientForUpdate(ctx, id); err != nil {
+		return nil, mspClientGone(err)
+	}
+	return oneMSPClient(ctx, q, id)
+}
+
+func mspClientGone(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errClientGone
+	}
+	return err
+}
+
+func mapHostGroups(ctx context.Context, q *db.Queries, clientID string, groupIDs []string) error {
+	if groupIDs == nil {
+		groupIDs = []string{}
+	}
+	if err := q.RemoveMSPClientGroupsExcept(ctx, db.RemoveMSPClientGroupsExceptParams{ClientID: clientID, Keep: groupIDs}); err != nil {
+		return err
+	}
+	if err := q.AddMSPClientGroups(ctx, db.AddMSPClientGroupsParams{GroupIds: groupIDs, ClientID: clientID}); err != nil {
+		return err
+	}
+	taken, err := q.ListGroupsOfOtherMSPClients(ctx, db.ListGroupsOfOtherMSPClientsParams{GroupIds: groupIDs, ClientID: clientID})
+	if err != nil {
+		return err
+	}
+	if len(taken) > 0 {
+		return &hostGroupsTakenError{IDs: taken}
+	}
+	return nil
+}
+
+func mspWriteError(err error) error {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return err
+	}
+	switch pgErr.ConstraintName {
+	case "msp_clients_name_key":
+		return errClientNameTaken
+	case "msp_client_groups_host_group_id_fkey":
+		return errHostGroupGone
+	case "msp_client_users_client_id_fkey":
+		return errClientHasUsers
+	}
+	return err
+}

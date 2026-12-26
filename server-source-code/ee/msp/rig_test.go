@@ -179,15 +179,16 @@ func (r *rig) insert(table string, row map[string]any) {
 
 func (r *rig) user(name, role, clientID string) (id string) {
 	r.t.Helper()
+	first := name + "-first"
+	u := &models.User{ID: uuid.NewString(), Username: name, Email: name + "@example.com", FirstName: &first, Role: "user", IsActive: true, PasswordHash: &r.hash}
+	if err := store.NewUsersStore(r.d).Create(context.Background(), u); err != nil {
+		r.t.Fatal(err)
+	}
 	stored := role
 	if clientID != "" {
 		stored = models.RoleMSPClient
 	}
-	first := name + "-first"
-	u := &models.User{ID: uuid.NewString(), Username: name, Email: name + "@example.com", FirstName: &first, Role: stored, IsActive: true, PasswordHash: &r.hash}
-	if err := store.NewUsersStore(r.d).Create(context.Background(), u); err != nil {
-		r.t.Fatal(err)
-	}
+	r.exec(`UPDATE users SET role = $1 WHERE id = $2`, stored, u.ID)
 	if clientID != "" {
 		r.insert("msp_client_users", map[string]any{"user_id": u.ID, "client_id": clientID, "role": role})
 	}

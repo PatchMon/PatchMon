@@ -1,37 +1,69 @@
-package store
+package msp
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
 )
 
 type mspRig struct {
 	t       *testing.T
 	d       *database.DB
-	users   *UsersStore
-	clients *MSPClientsStore
+	users   *store.UsersStore
+	clients *clientStore
 	boss    *models.User
 }
+
+func seedUser(t *testing.T, s *store.UsersStore, role string, active bool) *models.User {
+	t.Helper()
+	u := &models.User{ID: uuid.NewString(), Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", Role: role, IsActive: active}
+	if err := s.Create(context.Background(), u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func signedIn(t *testing.T, d *database.DB, u *models.User) store.CallerExpect {
+	t.Helper()
+	id, err := storetest.LiveSession(context.Background(), d, u.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store.CallerExpect{ID: u.ID, SessionID: id, Role: u.Role}
+}
+
+func (x *mspRig) deleteUser(u *models.User) {
+	x.t.Helper()
+	if err := x.users.DeleteKeepingAdmin(context.Background(), u.ID, store.AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, x.caller()); err != nil {
+		x.t.Fatal(err)
+	}
+}
+
+func strp(s string) *string { return &s }
 
 func newMSPRig(t *testing.T) *mspRig {
 	t.Helper()
 	d := pgtest.OpenEmpty(t)
-	x := &mspRig{t: t, d: d, users: NewUsersStore(d), clients: NewMSPClientsStore(d)}
+	x := &mspRig{t: t, d: d, users: store.NewUsersStore(d), clients: newClientStore(d)}
 	x.boss = seedUser(t, x.users, "superadmin", true)
 	return x
 }
@@ -52,8 +84,8 @@ func (x *mspRig) text(sql string, args ...any) string {
 	return s
 }
 
-func (x *mspRig) caller() CallerExpect {
-	return signedIn(context.Background(), x.users, x.boss)
+func (x *mspRig) caller() store.CallerExpect {
+	return signedIn(x.t, x.d, x.boss)
 }
 
 func (x *mspRig) group(name string) string {
@@ -63,50 +95,35 @@ func (x *mspRig) group(name string) string {
 	return id
 }
 
-func (x *mspRig) client(name string, groups ...string) *MSPClient {
+func (x *mspRig) client(name string, groups ...string) *client {
 	x.t.Helper()
-	c, err := x.clients.Create(context.Background(), name, groups, x.caller(), AuditEntry{Event: "c", ActorUserID: x.boss.ID, Success: true})
+	c, err := x.clients.Create(context.Background(), name, groups, x.caller(), store.AuditEntry{Event: "c", ActorUserID: x.boss.ID, Success: true})
 	if err != nil {
 		x.t.Fatal(err)
 	}
 	return c
 }
 
-func (x *mspRig) clientUser(c *MSPClient, role string) *models.User {
+func (x *mspRig) clientUser(c *client, role string) *models.User {
 	x.t.Helper()
 	u := &models.User{Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", IsActive: true}
-	if _, err := x.users.CreateClientUser(context.Background(), u, c.ID, role, nil, x.caller(), AuditEntry{Event: "cu", ActorUserID: x.boss.ID, Success: true}); err != nil {
+	if _, err := createClientUser(context.Background(), x.users, u, c.ID, role, nil, x.caller(), store.AuditEntry{Event: "cu", ActorUserID: x.boss.ID, Success: true}); err != nil {
 		x.t.Fatal(err)
 	}
 	return u
 }
 
-func actOn(u *models.User, caller CallerExpect) AdminAct {
-	return AdminAct{Expect: AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, Caller: caller}
+func actOn(u *models.User, caller store.CallerExpect) store.AdminAct {
+	return store.AdminAct{Expect: store.AdminEditExpect{Role: u.Role, IsActive: u.IsActive}, Caller: caller}
 }
 
-func (x *mspRig) toClient(u *models.User, c *MSPClient, role string, caller CallerExpect) error {
-	_, err := x.users.SetClientUser(context.Background(), u.ID, actOn(u, caller), c.ID, role, AuditEntry{Event: "set", ActorUserID: caller.ID, Success: true})
+func (x *mspRig) toClient(u *models.User, c *client, role string, caller store.CallerExpect) error {
+	_, err := setClientUser(context.Background(), x.users, u.ID, actOn(u, caller), c.ID, role, store.AuditEntry{Event: "set", ActorUserID: caller.ID, Success: true})
 	return err
 }
 
 func (x *mspRig) mapping(userID string) string {
 	return x.text(`SELECT u.role || '|' || COALESCE(m.client_id || '|' || m.role, 'none') FROM users u LEFT JOIN msp_client_users m ON m.user_id = u.id WHERE u.id = $1`, userID)
-}
-
-func TestClientUserCeilingIsTheSixPermissionsAClientCanHold(t *testing.T) {
-	v := reflect.ValueOf(ClientUserCeiling()).Elem()
-	var got []string
-	for i := range v.NumField() {
-		if v.Field(i).Kind() == reflect.Bool && v.Field(i).Bool() {
-			got = append(got, v.Type().Field(i).Tag.Get("db"))
-		}
-	}
-	slices.Sort(got)
-	want := []string{"can_manage_hosts", "can_manage_patching", "can_reboot_hosts", "can_view_dashboard", "can_view_hosts", "can_view_packages"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("%v, want %v", got, want)
-	}
 }
 
 func TestMSPClientsHoldNamesAndHostGroupsOnce(t *testing.T) {
@@ -117,37 +134,37 @@ func TestMSPClientsHoldNamesAndHostGroupsOnce(t *testing.T) {
 	if len(acme.HostGroups) != 2 || acme.HostGroups[0].Name != "one" || acme.HostGroups[1].Name != "two" {
 		t.Fatalf("groups %+v", acme.HostGroups)
 	}
-	if _, err := x.clients.Create(ctx, "aCME ", nil, x.caller(), AuditEntry{}); !errors.Is(err, ErrClientNameTaken) {
+	if _, err := x.clients.Create(ctx, "aCME ", nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientNameTaken) {
 		t.Errorf("same name: %v", err)
 	}
-	var taken *HostGroupsTakenError
-	if _, err := x.clients.Create(ctx, "Beta", []string{g3, g2}, x.caller(), AuditEntry{}); !errors.As(err, &taken) || !slices.Equal(taken.IDs, []string{g2}) {
+	var taken *hostGroupsTakenError
+	if _, err := x.clients.Create(ctx, "Beta", []string{g3, g2}, x.caller(), store.AuditEntry{}); !errors.As(err, &taken) || !slices.Equal(taken.IDs, []string{g2}) {
 		t.Errorf("a taken group: %v", err)
 	}
 	if n := x.text(`SELECT COUNT(*) FROM msp_clients`); n != "1" {
 		t.Errorf("%s clients after refusals", n)
 	}
-	if _, err := x.clients.Create(ctx, "Beta", []string{"nope"}, x.caller(), AuditEntry{}); !errors.Is(err, ErrHostGroupGone) {
+	if _, err := x.clients.Create(ctx, "Beta", []string{"nope"}, x.caller(), store.AuditEntry{}); !errors.Is(err, errHostGroupGone) {
 		t.Errorf("an unknown group: %v", err)
 	}
 	beta := x.client("Beta", g3)
-	if _, err := x.clients.Update(ctx, beta.ID, "ACME", []string{g3}, x.caller(), AuditEntry{}); !errors.Is(err, ErrClientNameTaken) {
+	if _, err := x.clients.Update(ctx, beta.ID, "ACME", []string{g3}, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientNameTaken) {
 		t.Errorf("renamed to a taken name: %v", err)
 	}
-	if _, err := x.clients.Update(ctx, beta.ID, "Beta", []string{g1}, x.caller(), AuditEntry{}); !errors.As(err, &taken) {
+	if _, err := x.clients.Update(ctx, beta.ID, "Beta", []string{g1}, x.caller(), store.AuditEntry{}); !errors.As(err, &taken) {
 		t.Errorf("moved to a taken group: %v", err)
 	}
 	if got := x.text(`SELECT string_agg(host_group_id, ',') FROM msp_client_groups WHERE client_id = $1`, beta.ID); got != g3 {
 		t.Errorf("a refused update changed the groups to %q", got)
 	}
-	got, err := x.clients.Update(ctx, acme.ID, "Acme Ltd", []string{g2}, x.caller(), AuditEntry{Event: "upd", ActorUserID: x.boss.ID, Success: true})
+	got, err := x.clients.Update(ctx, acme.ID, "Acme Ltd", []string{g2}, x.caller(), store.AuditEntry{Event: "upd", ActorUserID: x.boss.ID, Success: true})
 	if err != nil || got.Name != "Acme Ltd" || len(got.HostGroups) != 1 || got.HostGroups[0].ID != g2 {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if a := x.text(`SELECT details FROM audit_logs WHERE event = 'upd' AND user_id = $1`, x.boss.ID); !strings.Contains(a, acme.ID) || !strings.Contains(a, `"previous_name":"Acme"`) {
 		t.Errorf("audit %s", a)
 	}
-	if _, err := x.clients.Update(ctx, "nope", "X", nil, x.caller(), AuditEntry{}); !errors.Is(err, ErrClientGone) {
+	if _, err := x.clients.Update(ctx, "nope", "X", nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientGone) {
 		t.Errorf("unknown client: %v", err)
 	}
 }
@@ -158,19 +175,17 @@ func TestDeletingAClientNeedsItToHaveNoUsersAndKeepsItsHostGroups(t *testing.T) 
 	g := x.group("g")
 	c := x.client("Acme", g)
 	u := x.clientUser(c, "readonly")
-	if err := x.clients.Delete(ctx, c.ID, x.caller(), AuditEntry{}); !errors.Is(err, ErrClientHasUsers) {
+	if err := x.clients.Delete(ctx, c.ID, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientHasUsers) {
 		t.Fatalf("with a user: %v", err)
 	}
-	if err := deleteAs(ctx, x.users, x.boss, u); err != nil {
-		t.Fatal(err)
-	}
-	if err := x.clients.Delete(ctx, c.ID, x.caller(), AuditEntry{Event: "del", Success: true}); err != nil {
+	x.deleteUser(u)
+	if err := x.clients.Delete(ctx, c.ID, x.caller(), store.AuditEntry{Event: "del", Success: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := x.text(`SELECT (SELECT COUNT(*) FROM msp_clients) || ' ' || (SELECT COUNT(*) FROM msp_client_groups) || ' ' || (SELECT COUNT(*) FROM host_groups) || ' ' || (SELECT COUNT(*) FROM audit_logs WHERE event = 'del')`); got != "0 0 1 1" {
 		t.Errorf("clients, mappings, groups, audits: %s", got)
 	}
-	if err := x.clients.Delete(ctx, c.ID, x.caller(), AuditEntry{}); !errors.Is(err, ErrClientGone) {
+	if err := x.clients.Delete(ctx, c.ID, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientGone) {
 		t.Errorf("again: %v", err)
 	}
 }
@@ -179,7 +194,7 @@ func TestDeletingAHostGroupTakesItFromItsClient(t *testing.T) {
 	x := newMSPRig(t)
 	g, keep := x.group("g"), x.group("keep")
 	c := x.client("Acme", g, keep)
-	if err := NewHostGroupsStore(x.d).DeleteChecked(context.Background(), g, nil); err != nil {
+	if err := store.NewHostGroupsStore(x.d).DeleteChecked(context.Background(), g, nil); err != nil {
 		t.Fatal(err)
 	}
 	l, err := x.clients.List(context.Background())
@@ -196,16 +211,16 @@ func TestTwoAdministratorsCannotGiveOneHostGroupToTwoClients(t *testing.T) {
 		g := x.group("g" + uuid.NewString())
 		errs := make([]error, 2)
 		var wg sync.WaitGroup
-		for i, c := range []*MSPClient{a, b} {
+		for i, c := range []*client{a, b} {
 			caller := x.caller()
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, errs[i] = x.clients.Update(ctx, c.ID, c.Name, []string{g}, caller, AuditEntry{})
+				_, errs[i] = x.clients.Update(ctx, c.ID, c.Name, []string{g}, caller, store.AuditEntry{})
 			}()
 		}
 		wg.Wait()
-		var taken *HostGroupsTakenError
+		var taken *hostGroupsTakenError
 		if (errs[0] == nil) == (errs[1] == nil) || (!errors.As(errs[0], &taken) && !errors.As(errs[1], &taken)) {
 			t.Fatalf("both or neither won: %v, %v", errs[0], errs[1])
 		}
@@ -227,7 +242,7 @@ func TestAMappingWrittenOutsideTheAdminLockIsSeen(t *testing.T) {
 	done := make(chan error, 1)
 	caller := x.caller()
 	go func() {
-		_, err := x.clients.Update(ctx, b.ID, "B", []string{g}, caller, AuditEntry{})
+		_, err := x.clients.Update(ctx, b.ID, "B", []string{g}, caller, store.AuditEntry{})
 		done <- err
 	}()
 	select {
@@ -238,7 +253,7 @@ func TestAMappingWrittenOutsideTheAdminLockIsSeen(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	var taken *HostGroupsTakenError
+	var taken *hostGroupsTakenError
 	if err := <-done; !errors.As(err, &taken) {
 		t.Fatalf("%v, want the group to be taken", err)
 	}
@@ -260,18 +275,18 @@ func TestCreateClientUserStoresTheReservedRoleAndTheMapping(t *testing.T) {
 		username, client, role string
 		want                   error
 	}{
-		"client gone":   {"new-user", "nope", "readonly", ErrClientGone},
-		"role gone":     {"new-user", c.ID, "no_such_role", ErrRoleGone},
-		"reserved role": {"new-user", c.ID, models.RoleMSPClient, ErrRoleGone},
-		"name in use":   {strings.ToUpper(u.Username), c.ID, "readonly", ErrUsernameOrEmailTaken},
+		"client gone":   {"new-user", "nope", "readonly", errClientGone},
+		"role gone":     {"new-user", c.ID, "no_such_role", store.ErrRoleGone},
+		"reserved role": {"new-user", c.ID, models.RoleMSPClient, store.ErrRoleGone},
+		"name in use":   {strings.ToUpper(u.Username), c.ID, "readonly", store.ErrUsernameOrEmailTaken},
 	} {
 		n := &models.User{Username: tc.username, Email: "new@example.com", IsActive: true}
-		if _, err := x.users.CreateClientUser(ctx, n, tc.client, tc.role, nil, x.caller(), AuditEntry{}); !errors.Is(err, tc.want) {
+		if _, err := createClientUser(ctx, x.users, n, tc.client, tc.role, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		}
 	}
 	n := &models.User{Username: "new-user", Email: "new@example.com", IsActive: true}
-	if _, err := x.users.CreateClientUser(ctx, n, c.ID, "admin", nil, x.caller(), AuditEntry{}); err == nil {
+	if _, err := createClientUser(ctx, x.users, n, c.ID, "admin", nil, x.caller(), store.AuditEntry{}); err == nil {
 		t.Error("a client user was given admin")
 	}
 	if after := x.text(`SELECT COUNT(*) FROM users`); after != before {
@@ -282,7 +297,7 @@ func TestCreateClientUserStoresTheReservedRoleAndTheMapping(t *testing.T) {
 func (x *mspRig) access(u *models.User) {
 	x.t.Helper()
 	id := u.ID
-	signedIn(context.Background(), x.users, u)
+	signedIn(x.t, x.d, u)
 	x.exec(`INSERT INTO user_trusted_devices (id, user_id, token_hash, expires_at) VALUES ($1, $2, $1, NOW() + interval '1 day')`, uuid.NewString(), id)
 	x.exec(`INSERT INTO calendar_feeds (id, user_id, name, secret_hash) VALUES ($1, $2, 'f', '\x00')`, uuid.NewString(), id)
 	x.exec(`INSERT INTO mcp_oauth_grants (id, user_id, client_id, resource, scopes, expires_at) VALUES ($1, $2, 'c', 'r', '[]', NOW() + interval '1 hour')`, uuid.NewString(), id)
@@ -319,7 +334,7 @@ func TestAStaffUserWhoBecomesAClientUserLosesTheirAccess(t *testing.T) {
 	}
 
 	u.Role = models.RoleMSPClient
-	signedIn(context.Background(), x.users, u)
+	signedIn(x.t, x.d, u)
 	if err := x.toClient(u, other, "readonly", x.caller()); err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +342,7 @@ func TestAStaffUserWhoBecomesAClientUserLosesTheirAccess(t *testing.T) {
 		t.Errorf("moved to another client: %s, live %s", got, x.live(u.ID))
 	}
 
-	if err := x.users.ReleaseClientUser(context.Background(), u.ID, actOn(u, x.caller()), "host_manager", AuditEntry{Event: "rel", Success: true}); err != nil {
+	if err := releaseClientUser(context.Background(), x.users, u.ID, actOn(u, x.caller()), "host_manager", store.AuditEntry{Event: "rel", Success: true}); err != nil {
 		t.Fatal(err)
 	}
 	if got := x.mapping(u.ID); got != "host_manager|none" || !strings.HasPrefix(x.live(u.ID), "0 ") {
@@ -337,7 +352,7 @@ func TestAStaffUserWhoBecomesAClientUserLosesTheirAccess(t *testing.T) {
 		t.Errorf("audit %s", a)
 	}
 	u.Role = "host_manager"
-	if err := x.users.ReleaseClientUser(context.Background(), u.ID, actOn(u, x.caller()), "user", AuditEntry{}); !errors.Is(err, ErrReservedRole) {
+	if err := releaseClientUser(context.Background(), x.users, u.ID, actOn(u, x.caller()), "user", store.AuditEntry{}); !errors.Is(err, store.ErrReservedRole) {
 		t.Errorf("released a staff user: %v", err)
 	}
 }
@@ -353,8 +368,8 @@ func TestAUserWithActiveAPITokensCannotBecomeAClientUser(t *testing.T) {
 	token(false, "1 day")
 	token(true, "-1 day")
 	token(true, "1 day")
-	if err := x.toClient(u, c, "readonly", x.caller()); !errors.Is(err, ErrOwnsAPITokens) {
-		t.Fatalf("%v, want ErrOwnsAPITokens", err)
+	if err := x.toClient(u, c, "readonly", x.caller()); !errors.Is(err, errOwnsAPITokens) {
+		t.Fatalf("%v, want errOwnsAPITokens", err)
 	}
 	if got := x.mapping(u.ID); got != "user|none" {
 		t.Fatal(got)
@@ -366,7 +381,6 @@ func TestAUserWithActiveAPITokensCannotBecomeAClientUser(t *testing.T) {
 }
 
 func TestTheLastAdministratorsCannotAllBecomeClientUsers(t *testing.T) {
-	ctx := context.Background()
 	for _, role := range []string{"superadmin", "admin"} {
 		t.Run(role, func(t *testing.T) {
 			x := newMSPRig(t)
@@ -377,7 +391,7 @@ func TestTheLastAdministratorsCannotAllBecomeClientUsers(t *testing.T) {
 				errs := make([]error, 2)
 				var wg sync.WaitGroup
 				for i, u := range []*models.User{a, b} {
-					caller := signedIn(ctx, x.users, u)
+					caller := signedIn(x.t, x.d, u)
 					wg.Add(1)
 					go func() {
 						defer wg.Done()
@@ -388,16 +402,16 @@ func TestTheLastAdministratorsCannotAllBecomeClientUsers(t *testing.T) {
 				if left := x.text(`SELECT COUNT(*) FROM users WHERE role = $1 AND is_active`, role); left != "1" {
 					t.Fatalf("round %d: %s active left, errors %v", round, left, errs)
 				}
-				want := ErrLastAdmin
+				want := store.ErrLastAdmin
 				if role == "superadmin" {
-					want = ErrLastSuperadmin
+					want = store.ErrLastSuperadmin
 				}
 				if !errors.Is(errs[0], want) && !errors.Is(errs[1], want) {
 					t.Fatalf("round %d: %v, want %v", round, errs, want)
 				}
 				u, v := seedUser(t, x.users, role, true), seedUser(t, x.users, role, true)
 				x.exec(`UPDATE users SET is_active = false WHERE role = $1 AND id NOT IN ($2, $3)`, role, u.ID, v.ID)
-				uc, vc := signedIn(ctx, x.users, u), signedIn(ctx, x.users, v)
+				uc, vc := signedIn(x.t, x.d, u), signedIn(x.t, x.d, v)
 				wg.Add(2)
 				go func() { defer wg.Done(); errs[0] = x.toClient(v, c, "readonly", uc) }()
 				go func() { defer wg.Done(); errs[1] = x.toClient(u, c, "readonly", vc) }()
@@ -414,13 +428,13 @@ func TestRoleWritersRacingAConversionLeaveOneAnswer(t *testing.T) {
 	ctx := context.Background()
 	x := newMSPRig(t)
 	c := x.client("Acme")
-	for name, other := range map[string]func(u *models.User, caller CallerExpect) error{
-		"role change": func(u *models.User, caller CallerExpect) error {
-			_, _, err := x.users.ApplyAdminEdit(ctx, u.ID, AdminEditExpect{Role: "user", IsActive: true}, caller, AdminUserChanges{Role: strp("host_manager")})
+	for name, other := range map[string]func(u *models.User, caller store.CallerExpect) error{
+		"role change": func(u *models.User, caller store.CallerExpect) error {
+			_, _, err := x.users.ApplyAdminEdit(ctx, u.ID, store.AdminEditExpect{Role: "user", IsActive: true}, caller, store.AdminUserChanges{Role: strp("host_manager")})
 			return err
 		},
-		"SSO role sync": func(u *models.User, _ CallerExpect) error {
-			_, err := x.users.ApplyOidcRoleSync(ctx, u.ID, OidcLoginProfile{}, "host_manager", AuditEntry{})
+		"SSO role sync": func(u *models.User, _ store.CallerExpect) error {
+			_, err := x.users.ApplyOidcRoleSync(ctx, u.ID, store.OidcLoginProfile{}, "host_manager", store.AuditEntry{})
 			return err
 		},
 	} {
@@ -436,59 +450,11 @@ func TestRoleWritersRacingAConversionLeaveOneAnswer(t *testing.T) {
 				wg.Wait()
 				got := x.mapping(u.ID)
 				asClient := models.RoleMSPClient + "|" + c.ID + "|readonly"
-				if (convErr == nil && got != asClient) || (convErr != nil && (!errors.Is(convErr, ErrUserChanged) || got != "host_manager|none")) {
+				if (convErr == nil && got != asClient) || (convErr != nil && (!errors.Is(convErr, store.ErrUserChanged) || got != "host_manager|none")) {
 					t.Fatalf("round %d: %s, conversion %v, other %v", round, got, convErr, otherErr)
 				}
 			}
 		})
-	}
-}
-
-func TestNoOtherWriterMovesUsersToOrFromTheReservedRole(t *testing.T) {
-	ctx := context.Background()
-	x := newMSPRig(t)
-	c := x.client("Acme")
-	u, staff := x.clientUser(c, "readonly"), seedUser(t, x.users, "user", true)
-	signedIn(ctx, x.users, u)
-	for _, mapped := range []string{"superadmin", "admin", "user"} {
-		first := "Synced " + mapped
-		res, err := x.users.ApplyOidcRoleSync(ctx, u.ID, OidcLoginProfile{FirstName: &first}, mapped, AuditEntry{})
-		if err != nil || res.Role != models.RoleMSPClient {
-			t.Fatalf("SSO sync to %s: %+v %v", mapped, res, err)
-		}
-		if got := x.text(`SELECT first_name FROM users WHERE id = $1`, u.ID); got != first {
-			t.Errorf("the sign-in was not recorded: %q", got)
-		}
-	}
-	if got := x.mapping(u.ID); got != models.RoleMSPClient+"|"+c.ID+"|readonly" || !strings.HasPrefix(x.live(u.ID), "1 ") {
-		t.Errorf("after SSO sync: %s, live %s", got, x.live(u.ID))
-	}
-	if res, err := x.users.ApplyOidcRoleSync(ctx, staff.ID, OidcLoginProfile{}, models.RoleMSPClient, AuditEntry{}); err != nil || res.Role != "user" {
-		t.Errorf("SSO gave staff the reserved role: %+v %v", res, err)
-	}
-	if err := adminEdit(ctx, x.users, x.boss, u, AdminUserChanges{Role: strp("user")}); !errors.Is(err, ErrReservedRole) {
-		t.Errorf("admin edit of a client user: %v", err)
-	}
-	if err := adminEdit(ctx, x.users, x.boss, staff, AdminUserChanges{Role: strp(models.RoleMSPClient)}); !errors.Is(err, ErrReservedRole) {
-		t.Errorf("admin edit to the reserved role: %v", err)
-	}
-	reserved := func() *models.User {
-		return &models.User{Username: "r" + uuid.NewString(), Email: uuid.NewString() + "@example.com", Role: models.RoleMSPClient, IsActive: true}
-	}
-	if err := x.users.Create(ctx, reserved()); !errors.Is(err, ErrReservedRole) {
-		t.Errorf("sign-up: %v", err)
-	}
-	if err := x.users.CreateOidcUser(ctx, reserved(), "s", "i", nil); !errors.Is(err, ErrReservedRole) {
-		t.Errorf("SSO: %v", err)
-	}
-	if err := x.users.CreateDiscordUser(ctx, uuid.NewString(), "disc", "d@example.com", models.RoleMSPClient, strp("1"), strp("d"), nil, time.Now()); !errors.Is(err, ErrReservedRole) {
-		t.Errorf("Discord: %v", err)
-	}
-	if err := x.users.CreateByAdmin(ctx, reserved(), x.caller()); !errors.Is(err, ErrRoleGone) {
-		t.Errorf("by an administrator: %v", err)
-	}
-	if got := x.mapping(staff.ID); got != "user|none" {
-		t.Error(got)
 	}
 }
 
@@ -497,13 +463,15 @@ func TestClientWritesAreCheckedAgainUnderTheLock(t *testing.T) {
 	x := newMSPRig(t)
 	x.exec(`INSERT INTO role_permissions (id, role, can_manage_users, can_manage_hosts, created_at, updated_at) VALUES ('ops', 'ops', true, true, NOW(), NOW())`)
 	ops := seedUser(t, x.users, "ops", true)
-	both := func(c RoleCheck) bool { return c.Caller != nil && c.Caller.CanManageUsers && c.Caller.CanManageHosts }
-	create := func(caller CallerExpect) error {
+	both := func(c store.RoleCheck) bool {
+		return c.Caller != nil && c.Caller.CanManageUsers && c.Caller.CanManageHosts
+	}
+	create := func(caller store.CallerExpect) error {
 		caller.StillAuthorised = both
-		_, err := x.clients.Create(ctx, "c"+uuid.NewString(), nil, caller, AuditEntry{})
+		_, err := x.clients.Create(ctx, "c"+uuid.NewString(), nil, caller, store.AuditEntry{})
 		return err
 	}
-	if err := create(signedIn(ctx, x.users, ops)); err != nil {
+	if err := create(signedIn(x.t, x.d, ops)); err != nil {
 		t.Fatal(err)
 	}
 	for name, sql := range map[string]string{
@@ -512,22 +480,22 @@ func TestClientWritesAreCheckedAgainUnderTheLock(t *testing.T) {
 		"demoted":                 `UPDATE users SET role = 'user' WHERE role = 'ops'`,
 		"deactivated":             `UPDATE users SET is_active = false WHERE role = 'ops'`,
 	} {
-		caller := signedIn(ctx, x.users, ops)
+		caller := signedIn(x.t, x.d, ops)
 		x.exec(sql)
-		if err := create(caller); !errors.Is(err, ErrCallerChanged) {
-			t.Errorf("%s: %v, want ErrCallerChanged", name, err)
+		if err := create(caller); !errors.Is(err, store.ErrCallerChanged) {
+			t.Errorf("%s: %v, want store.ErrCallerChanged", name, err)
 		}
 		x.exec(`UPDATE role_permissions SET can_manage_hosts = true, can_manage_users = true WHERE role = 'ops'`)
 		x.exec(`UPDATE users SET role = 'ops', is_active = true WHERE id = $1`, ops.ID)
 	}
-	caller := signedIn(ctx, x.users, ops)
+	caller := signedIn(x.t, x.d, ops)
 	x.exec(`UPDATE user_sessions SET is_revoked = true WHERE id = $1`, caller.SessionID)
-	if err := create(caller); !errors.Is(err, ErrCallerChanged) {
+	if err := create(caller); !errors.Is(err, store.ErrCallerChanged) {
 		t.Errorf("signed out: %v", err)
 	}
 }
 
-func TestConflictsStayFastWithAThousandHosts(t *testing.T) {
+func TestCountsAndConflictsWithAThousandHosts(t *testing.T) {
 	ctx := context.Background()
 	x := newMSPRig(t)
 	x.exec(`INSERT INTO hosts (id, machine_id, friendly_name, os_type, os_version, api_id, api_key, status, last_update, created_at, updated_at)
@@ -547,54 +515,43 @@ func TestConflictsStayFastWithAThousandHosts(t *testing.T) {
 	if first := fmt.Sprint(got[0]); first != "{h1 host 0001 [client 1 client 2]}" {
 		t.Errorf("first conflict %s", first)
 	}
+	start = time.Now()
 	clients, err := x.clients.List(ctx)
-	if err != nil || len(clients) != 25 || clients[0].HostCount < 40 {
-		t.Fatalf("%d clients, first %+v, %v", len(clients), clients[0], err)
+	listed := time.Since(start)
+	if err != nil || len(clients) != 25 {
+		t.Fatalf("%d clients, %v", len(clients), err)
 	}
-	t.Logf("conflicts over 1,000 hosts and 2,300 memberships took %s", took)
-	if took > time.Second {
-		t.Errorf("conflicts took %s", took)
+	t.Logf("over 1,000 hosts and 2,300 memberships conflicts took %s and the list %s", took, listed)
+	if took > time.Second || listed > time.Second {
+		t.Errorf("conflicts took %s, the list %s", took, listed)
+	}
+	seen, shared := 0, 0
+	for _, c := range clients {
+		seen, shared = seen+c.HostCount, shared+c.ConflictCount
+		if visible := x.visibleHosts(c.ID); c.HostCount != visible {
+			t.Errorf("%s: host_count %d, its users see %d", c.Name, c.HostCount, visible)
+		}
+	}
+	if seen != 700 || shared != 600 {
+		t.Errorf("%d hosts seen and %d in conflict, want 700 and 600", seen, shared)
 	}
 }
 
-func TestARoleHeldOnlyByClientUsersCannotBeDeleted(t *testing.T) {
+func (x *mspRig) visibleHosts(clientID string) (n int) {
+	x.t.Helper()
 	ctx := context.Background()
-	x := newMSPRig(t)
-	perms := NewPermissionsStore(x.d)
-	x.exec(`INSERT INTO role_permissions (id, role, created_at, updated_at) VALUES ('picked', 'picked', NOW(), NOW())`)
-	u := x.clientUser(x.client("Acme"), "picked")
-	remove := func() error {
-		return perms.DeleteRoleChecked(ctx, x.caller(), "picked", func(RoleEditCheck) error { return nil })
+	tx, err := x.d.Begin(ctx)
+	if err != nil {
+		x.t.Fatal(err)
 	}
-	if err := remove(); !errors.Is(err, ErrRoleInUse) {
-		t.Fatalf("%v, want ErrRoleInUse", err)
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `SELECT set_config('patchmon.client_id', $1, true)`, clientID); err != nil {
+		x.t.Fatal(err)
 	}
-	if err := deleteAs(ctx, x.users, x.boss, u); err != nil {
-		t.Fatal(err)
+	if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM hosts t WHERE `+on(ownHost, "t.id")).Scan(&n); err != nil {
+		x.t.Fatal(err)
 	}
-	if err := remove(); err != nil {
-		t.Fatalf("after the client user is gone: %v", err)
-	}
-}
-
-const addToken = `INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, updated_at, expires_at)
-	VALUES ($1, 't', $1, 's', $2, $3, '{}', NOW(), NOW() + $4::interval)`
-
-func brokenConstraint(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.ConstraintName
-	}
-	return fmt.Sprint(err)
-}
-
-func waits(t *testing.T, done <-chan error) {
-	t.Helper()
-	select {
-	case err := <-done:
-		t.Fatalf("did not wait for the other transaction: %v", err)
-	case <-time.After(300 * time.Millisecond):
-	}
+	return n
 }
 
 func TestTheDatabaseItselfKeepsTheReservedRole(t *testing.T) {
@@ -646,7 +603,7 @@ func TestAClientUserCannotGetAnActiveToken(t *testing.T) {
 		}
 	}
 	x.exec(addToken, "new-off", u.ID, false, "1 day")
-	tokens := NewAutoEnrollmentStore(x.d)
+	tokens := store.NewAutoEnrollmentStore(x.d)
 	for _, id := range []string{"off", "old"} {
 		tok, err := x.d.Queries.GetAutoEnrollmentTokenRaw(ctx, id)
 		if err != nil {
@@ -716,27 +673,8 @@ func TestAConversionThatWaitedForATokenRequestIsRefused(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; !errors.Is(err, ErrOwnsAPITokens) || x.mapping(u.ID) != "user|none" {
-		t.Fatalf("%v, %s; want ErrOwnsAPITokens and no change", err, x.mapping(u.ID))
-	}
-}
-
-func TestHeldByClientUsersOnEveryPostgresVersion(t *testing.T) {
-	for _, tc := range []struct {
-		code, constraint string
-		want             bool
-	}{
-		{"23503", "msp_client_users_role_fkey", true},
-		{"23001", "msp_client_users_role_fkey", true},
-		{"23503", "some_other_fkey", false},
-		{"23514", "msp_client_users_role_fkey", false},
-	} {
-		if got := heldByClientUsers(fmt.Errorf("delete: %w", &pgconn.PgError{Code: tc.code, ConstraintName: tc.constraint})); got != tc.want {
-			t.Errorf("%s %s: %v", tc.code, tc.constraint, got)
-		}
-	}
-	if heldByClientUsers(errors.New("x")) || heldByClientUsers(nil) {
-		t.Error("accepted another error")
+	if err := <-done; !errors.Is(err, errOwnsAPITokens) || x.mapping(u.ID) != "user|none" {
+		t.Fatalf("%v, %s; want errOwnsAPITokens and no change", err, x.mapping(u.ID))
 	}
 }
 
@@ -753,13 +691,13 @@ func TestClientUsersCountTowardsTheUserLimit(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			u := &models.User{Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", IsActive: true}
-			_, errs[i] = x.users.CreateClientUser(ctx, u, c.ID, "readonly", &limit, caller, AuditEntry{})
+			_, errs[i] = createClientUser(ctx, x.users, u, c.ID, "readonly", &limit, caller, store.AuditEntry{})
 		}()
 	}
 	wg.Wait()
 	refused := 0
 	for _, err := range errs {
-		if errors.Is(err, ErrUserLimit) {
+		if errors.Is(err, errUserLimit) {
 			refused++
 		} else if err != nil {
 			t.Error(err)
@@ -767,5 +705,51 @@ func TestClientUsersCountTowardsTheUserLimit(t *testing.T) {
 	}
 	if n := x.text(`SELECT COUNT(*) FROM users`); n != "3" || refused != 4 {
 		t.Errorf("%s users with a limit of 3, %d refused", n, refused)
+	}
+}
+
+const addToken = `INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, updated_at, expires_at)
+	VALUES ($1, 't', $1, 's', $2, $3, '{}', NOW(), NOW() + $4::interval)`
+
+func brokenConstraint(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.ConstraintName
+	}
+	return fmt.Sprint(err)
+}
+
+func waits(t *testing.T, done <-chan error) {
+	t.Helper()
+	select {
+	case err := <-done:
+		t.Fatalf("did not wait for the other transaction: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+}
+
+func TestDeletingAHostGroupMappedToAClient(t *testing.T) {
+	ctx := context.Background()
+	d := pgtest.OpenEmpty(t)
+	for _, sql := range []string{
+		`INSERT INTO host_groups (id, name, created_at, updated_at) VALUES ('g', 'g', NOW(), NOW())`,
+		`INSERT INTO msp_clients (id, name) VALUES ('c', 'Acme')`,
+		`INSERT INTO msp_client_groups (host_group_id, client_id) VALUES ('g', 'c')`,
+	} {
+		if _, err := d.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := handler.NewHostGroupsHandler(store.NewHostGroupsStore(d), store.NewHostsStore(d))
+	rctx := chi.NewRouteContext()
+	rctx.URLParams.Add("id", "g")
+	rec := httptest.NewRecorder()
+	h.Delete(rec, httptest.NewRequest(http.MethodDelete, "/host-groups/g", nil).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rctx)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	var left string
+	if err := d.RawQueryRow(ctx, `SELECT concat_ws(' ', (SELECT COUNT(*) FROM host_groups), (SELECT COUNT(*) FROM msp_client_groups), (SELECT COUNT(*) FROM msp_clients))`).Scan(&left); err != nil || left != "0 0 1" {
+		t.Errorf("groups, mappings, clients: %s %v", left, err)
 	}
 }

@@ -168,7 +168,7 @@ func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	if msg := h.newUserProblem(r.Context(), req.Username, &req.Email, &req.Password); msg != "" {
+	if msg := h.NewUserProblem(r.Context(), req.Username, &req.Email, &req.Password); msg != "" {
 		Error(w, http.StatusBadRequest, msg)
 		return
 	}
