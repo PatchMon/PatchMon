@@ -556,7 +556,7 @@ PatchMon Cloud accounts still paid by card through our previous payment provider
 
 This applies only to PatchMon Cloud, and only where connecting your PatchMon account is switched on. If you see none of **Connect**, **Show that it's you** and your billing details on the page, it is not available to you at the moment: use the portal buttons. Self-hosted servers do not have it.
 
-**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** or **Continue to the portal**, whichever the page shows. Connecting does not change how you sign in to PatchMon. Each user connects their own account, and does so once in each browser: see [Once in each browser](#once-in-each-browser).
+**Connecting.** Press **Connect**. The client portal opens, you sign in if you are not signed in already, and you come straight back to the Billing page. If the portal emails you a sign-in link, open it in the same browser within 20 minutes of pressing **Connect**; a new tab is fine. Signing in to PatchMon with **Continue with your PatchMon account** normally connects you as well, unless you had to enter a two-factor code or confirm your account on the way in; then press **Connect** or **Continue to the portal**, whichever the page shows. Connecting does not change how you sign in to PatchMon. Each user connects their own account, and does so once in each browser: see [Once in each browser](#once-in-each-browser).
 
 If the email address of your PatchMon account is different from the one you use in PatchMon, the page asks **Connect as** that address before it goes on. Choose **Connect** only if that account is yours. If it belongs to another user of this PatchMon, it is refused: sign out of the client portal, then connect with your own account.
 
@@ -571,6 +571,7 @@ If the email address of your PatchMon account is different from the one you use 
 | **Billing is not part of your connection** | Your account is connected, but the client portal does not give PatchMon billing details for it at the moment. Use the portal buttons |
 | **Your billing details are not available here** | The client portal refused to show them in PatchMon. Use the portal buttons |
 | **Connect again** | The connection has ended, for example because your email address changed or somebody else reset your password. Press **Connect** |
+| **Sign in to PatchMon first**, after you come back from the client portal | Your PatchMon session ended while you were away, so nothing was connected. Sign in, then press **Connect** again |
 | **Show that it's you** | This browser is not remembered yet, or its 180 days are over. Press **Continue to the portal**: see [Once in each browser](#once-in-each-browser) |
 | **See your billing at the main address** | You opened PatchMon at your own domain. Press **Open Billing there** |
 | **Open PatchMon at its main address** | You opened PatchMon at another address, such as a custom domain. Follow the link and connect from there |
