@@ -48,6 +48,8 @@ import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
 import FleetMembershipCard from "../../ee/msp/fleet/FleetMembershipCard";
 import { providedByText } from "../../ee/msp/fleet/providedText";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
+import WorkspaceLicence from "../../ee/msp/workspaces/WorkspaceLicence";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseEntitlementsQuery } from "../../queries/pageQueries";
@@ -1310,7 +1312,7 @@ const CloudPlan = ({ account, wait, canAddPacks }) => {
 	);
 };
 
-const SettingsLicence = () => {
+const OwnLicence = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
@@ -1634,5 +1636,8 @@ const SettingsLicence = () => {
 		</div>
 	);
 };
+
+const SettingsLicence = () =>
+	useInWorkspace() ? <WorkspaceLicence /> : <OwnLicence />;
 
 export default SettingsLicence;

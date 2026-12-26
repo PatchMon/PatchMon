@@ -5,6 +5,7 @@ import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useClientMode } from "../../ee/msp/useClientMode";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { licenseStatusQuery } from "../../queries/pageQueries";
 import { refusedRenewal } from "../../utils/licenceDisplay";
 import {
@@ -48,6 +49,7 @@ export const useLicenseModuleRequired = () => {
 	const toast = useToast();
 	const { canManageLicense, entitlements } = useAuth();
 	const clientMode = useClientMode();
+	const inWorkspace = useInWorkspace();
 	const throttleRef = useRef(null);
 	if (!throttleRef.current) throttleRef.current = createModuleToastThrottle();
 	const stateRef = useRef({});
@@ -71,6 +73,10 @@ export const useLicenseModuleRequired = () => {
 				detail.state === "read_only"
 					? `The ${label} module is read-only.`
 					: `This needs the ${label} module.`;
+			if (inWorkspace) {
+				toast.warning(`${lead} Ask your provider.`);
+				return;
+			}
 			toast.warning(
 				canManage ? (
 					<span>
@@ -87,7 +93,7 @@ export const useLicenseModuleRequired = () => {
 		window.addEventListener(LICENSE_MODULE_REQUIRED_EVENT, onRequired);
 		return () =>
 			window.removeEventListener(LICENSE_MODULE_REQUIRED_EVENT, onRequired);
-	}, [queryClient, toast, clientMode]);
+	}, [queryClient, toast, clientMode, inWorkspace]);
 };
 
 const REFUSED_NOTICE_PATHS = [

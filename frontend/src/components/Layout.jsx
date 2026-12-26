@@ -50,6 +50,7 @@ import ClientName from "../ee/msp/client/ClientName";
 import { clientNavigation } from "../ee/msp/client/clientNavigation";
 import { useCanOpenFleet } from "../ee/msp/fleet/fleetAccess";
 import { useClientMode } from "../ee/msp/useClientMode";
+import { useInWorkspace } from "../ee/msp/workspaces/useInWorkspace";
 import { useCurrentItemInView } from "../hooks/useCurrentItemInView";
 import { useLeaveUnsent } from "../hooks/useLeaveUnsent";
 import { useGlobalRefresh } from "../hooks/usePageRefresh";
@@ -194,6 +195,7 @@ const HostsNavBadge = ({ total, connected }) => {
 const Layout = ({ children }) => {
 	const motionAllowed = useMotionAllowed();
 	const clientMode = useClientMode();
+	const inWorkspace = useInWorkspace();
 	const [entering] = useState(consumeShellEntrance);
 	useEffect(() => {
 		if (!clientMode) warmPages();
@@ -587,6 +589,7 @@ const Layout = ({ children }) => {
 			const systemItems = [];
 			const automationVisible =
 				publicSettings?.admin_mode !== true &&
+				!inWorkspace &&
 				canViewAutomationNav({
 					canViewHosts: canViewHosts(),
 					canViewPackages: canViewPackages(),

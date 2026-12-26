@@ -46,6 +46,7 @@ import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
 import ClientName from "../ee/msp/client/ClientName";
 import { useClientMode } from "../ee/msp/useClientMode";
+import { useInWorkspace } from "../ee/msp/workspaces/useInWorkspace";
 import { mcpStatusQuery } from "../queries/pageQueries";
 import {
 	authAPI,
@@ -181,7 +182,9 @@ const Profile = () => {
 	const mcpConfigured = !clientMode && mcpStatus?.configured === true;
 
 	// Self-hosted only — hidden under SaaS/managed (admin_mode === true)
-	const showNewsletterSection = !clientMode && !publicSettings?.admin_mode;
+	const inWorkspace = useInWorkspace();
+	const showNewsletterSection =
+		!clientMode && !inWorkspace && !publicSettings?.admin_mode;
 	const isNewsletterSubscribed = !!user?.newsletter_subscribed;
 	const newsletterSubscribedAt = user?.newsletter_subscribed_at;
 

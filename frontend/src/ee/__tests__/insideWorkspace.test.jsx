@@ -1,0 +1,198 @@
+import { act, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { pageLoaders } from "../../utils/routePrefetch";
+import { address, openApp, pageText } from "./mspApp";
+import { createWorkspaceServer } from "./workspaceServer";
+
+vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
+vi.mock("react-chartjs-2", () => ({
+	Bar: () => null,
+	Doughnut: () => null,
+	Line: () => null,
+	Pie: () => null,
+}));
+
+const EVERYTHING = Object.fromEntries(
+	["dashboard", "hosts", "packages", "users", "reports", "fleet"].map(
+		(name) => [`can_view_${name}`, true],
+	),
+);
+const MANAGE = Object.fromEntries(
+	["hosts", "users", "settings", "license", "billing", "fleet"].map((name) => [
+		`can_manage_${name}`,
+		true,
+	]),
+);
+const ENTITLEMENTS = {
+	state: "active",
+	plan: "msp_client",
+	modules: { msp: "active", msp_clients: "active", pmvas: "active" },
+	catalogue: [
+		{ key: "msp", label: "MSP Mode" },
+		{ key: "pmvas", label: "Vulnerabilities" },
+	],
+};
+
+const openInside = (path, { workspace = true, writes = {} } = {}) => {
+	const { mock } = createWorkspaceServer({
+		workspaces: null,
+		permissions: { ...EVERYTHING, ...MANAGE, can_use_support: true },
+		writes: {
+			"GET /license/entitlements": { status: 200, data: ENTITLEMENTS },
+			"GET /me/context": {
+				status: 200,
+				data: {
+					tenant: { modules: "*", multi_context: false },
+					admin_mode: false,
+					...(workspace && { workspace: true }),
+				},
+			},
+			"GET /settings/public": {
+				status: 200,
+				data: {
+					timezone: "Europe/London",
+					...(workspace && { workspace: true }),
+				},
+			},
+			"GET /mcp/status": { status: 200, data: { configured: false } },
+			...writes,
+		},
+	});
+	const view = openApp(mock, path);
+	return { mock, ...view };
+};
+
+const settle = () =>
+	act(async () => {
+		await new Promise((done) => setTimeout(done, 80));
+	});
+const menu = () => {
+	const names = screen
+		.getAllByRole("link")
+		.map((link) => link.getAttribute("href"));
+	return new Set(names);
+};
+
+const PROVIDER_PAGES = [
+	"/settings/server-url",
+	"/settings/server-version",
+	"/settings/metrics",
+	"/settings/billing",
+	"/settings/support",
+	"/settings/clients",
+	"/automation",
+];
+
+beforeAll(() =>
+	Promise.all(
+		[
+			"SettingsLicence",
+			"SettingsMetrics",
+			"MspClients",
+			"MspWorkspaces",
+			"Fleet",
+			"Automation",
+			"Profile",
+			"McpSettings",
+		].map((name) => pageLoaders[name]?.()),
+	),
+);
+afterEach(() => vi.unstubAllGlobals());
+
+describe("inside an own workspace", () => {
+	it("the settings menu leaves out what the provider runs", async () => {
+		openInside("/settings/licence");
+		await screen.findByText("Licence from your provider");
+		await settle();
+		const links = menu();
+		for (const page of PROVIDER_PAGES) expect(links).not.toContain(page);
+		for (const page of ["/settings/environment", "/settings/branding"]) {
+			expect([...links].join(" ")).toContain(page);
+		}
+	});
+
+	it("on main the same person sees all of it", async () => {
+		openInside("/settings/users", { workspace: false });
+		await screen.findAllByText("morgan@provider.example");
+		await waitFor(() => expect(menu()).toContain("/settings/clients"));
+		const links = [...menu()].join(" ");
+		for (const page of PROVIDER_PAGES) expect(links).toContain(page);
+	});
+
+	it("the licence page names the provider and what is included", async () => {
+		const { mock } = openInside("/settings/licence");
+		await screen.findByText("Licence from your provider");
+		expect(
+			screen.getByText("Vulnerabilities", { selector: "li" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText("MSP Mode")).toBeNull();
+		await settle();
+		expect(pageText()).not.toMatch(
+			/PatchMon Cloud|portal|licence key|invoice/i,
+		);
+		expect(mock.calls).not.toContain("GET /license");
+		expect(mock.calls.filter((call) => /license\/status/.test(call))).toEqual(
+			[],
+		);
+	});
+
+	it.each([
+		"/automation",
+		"/fleet",
+		"/settings/metrics",
+		"/settings/billing",
+		"/settings/support",
+		"/settings/clients",
+		"/settings/clients/workspaces/new",
+	])("%s leads to the first page and asks nothing", async (path) => {
+		const { mock } = openInside(path);
+		await waitFor(() => expect(address()).toBe("/"));
+		await settle();
+		expect(
+			mock.calls.filter((call) =>
+				/\/(automation|metrics|billing|account-link|msp)(\/|$)/.test(
+					call.split(" ")[1],
+				),
+			),
+		).toEqual([]);
+	});
+
+	it("the users page has no sign-up switch and no client column", async () => {
+		const { mock } = openInside("/settings/users");
+		await screen.findAllByText("morgan@provider.example");
+		await settle();
+		expect(screen.queryByText("User Registration Settings")).toBeNull();
+		expect(screen.queryByRole("columnheader", { name: "Client" })).toBeNull();
+		expect(mock.calls.filter((call) => call.includes("/msp/"))).toEqual([]);
+	});
+
+	it("roles leave out licence, billing, support and Fleet", async () => {
+		openInside("/settings/roles", {
+			writes: {
+				"GET /permissions/roles": {
+					status: 200,
+					data: [{ role: "auditor", can_view_reports: true }],
+				},
+			},
+		});
+		expect(
+			(await screen.findAllByText("Manage Settings")).length,
+		).toBeGreaterThan(0);
+		for (const label of [
+			"Manage licence",
+			"Manage billing",
+			"View Fleet",
+			"Manage Fleet",
+		]) {
+			expect(screen.queryByText(label)).toBeNull();
+		}
+		expect(pageText()).not.toMatch(/PatchMon Cloud/i);
+	});
+
+	it("the profile does not offer the newsletter", async () => {
+		openInside("/settings/profile");
+		await screen.findByLabelText("Username");
+		await settle();
+		expect(screen.queryByText("Email notifications")).toBeNull();
+	});
+});

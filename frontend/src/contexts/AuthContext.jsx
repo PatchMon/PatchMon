@@ -178,6 +178,7 @@ export const AuthProvider = ({ children }) => {
 						host: data.tenant.host || "",
 						slug: data.tenant.slug || "",
 						multi_context: !!data.tenant.multi_context,
+						workspace: data.workspace === true,
 					});
 				}
 				return data;

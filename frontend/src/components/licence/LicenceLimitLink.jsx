@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { portalBaseURL } from "../../utils/licenceSignup";
 import { LICENCE_SETTINGS_PATH } from "../../utils/license";
 
@@ -22,6 +23,7 @@ export const useLicenceLimitTarget = () => {
 
 const LicenceLimitLink = ({ className = "underline font-medium" }) => {
 	const target = useLicenceLimitTarget();
+	if (useInWorkspace()) return "Ask your provider.";
 	return target.internal ? (
 		<Link to={target.to} className={className}>
 			{target.label}
