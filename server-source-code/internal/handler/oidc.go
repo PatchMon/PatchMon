@@ -715,13 +715,16 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 		matchedBySub = user != nil
 	}
 	if user == nil {
-		if h.log != nil {
-			h.log.Error("oidc user not found and auto-create disabled", "email", userInfo.Email)
-		}
-		if errors.Is(h.users.MayCreateFirst(ctx, false), store.ErrFirstUserPortalOnly) {
+		if msg, refused := firstUserRefusal(h.users.MayCreateFirst(ctx, false)); refused {
 			if done, err := h.users.SetupCompleted(ctx); err == nil && !done {
-				return nil, "/login?error=" + url.QueryEscape(portalMsgSetupOnly)
+				if h.log != nil {
+					h.log.Warn("oidc login refused: the context is not set up yet", "email", userInfo.Email)
+				}
+				return nil, "/login?error=" + url.QueryEscape(msg)
 			}
+		}
+		if h.log != nil && !h.oidcAutoCreateUsers(ctx) {
+			h.log.Error("oidc user not found and auto-create disabled", "email", userInfo.Email)
 		}
 		return nil, "/login?error=Unable+to+sign+in+with+this+account"
 	}

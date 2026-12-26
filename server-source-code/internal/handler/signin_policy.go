@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
@@ -24,6 +25,17 @@ func FirstUserRule(cfg *config.Config, registry bool) store.FirstUserRule {
 		}
 		return nil
 	}
+}
+
+// firstUserRefusal is what to tell a visitor whom the FirstUserRule refused; err may be anything else.
+func firstUserRefusal(err error) (message string, refused bool) {
+	switch {
+	case errors.Is(err, store.ErrFirstUserNoContext):
+		return "No context matches this host", true
+	case errors.Is(err, store.ErrFirstUserPortalOnly):
+		return portalMsgSetupOnly, true
+	}
+	return "", false
 }
 
 // SignInPolicy applies only where the client portal hand-off applies; self-hosted installs keep their behaviour.

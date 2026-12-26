@@ -2579,7 +2579,7 @@ OIDC_BUTTON_TEXT=Login with Keycloak
 
 #### Client Portal Sign-in (PatchMon Cloud)
 
-These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They exclude `OIDC_DISABLE_LOCAL_AUTH=true`: with both, the server does not start either. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|

@@ -341,6 +341,13 @@ func (h *DiscordHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		discordID := discordUser.ID
 		discordUsername := discordUser.Username
 		if err := h.users.CreateDiscordUser(r.Context(), userID, username, email, defaultRole, &discordID, &discordUsername, avatarPtr, now); err != nil {
+			if msg, refused := firstUserRefusal(err); refused {
+				if h.log != nil {
+					h.log.Warn("discord create user refused", "reason", err)
+				}
+				redirectTo("/login?error=" + url.QueryEscape(msg))
+				return
+			}
 			if h.log != nil {
 				if store.IsUserIdentityConflict(err) {
 					h.log.Warn("discord create user refused: username or email already in use")

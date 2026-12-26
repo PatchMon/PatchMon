@@ -2142,10 +2142,7 @@ func (h *AuthHandler) SetupAdmin(w http.ResponseWriter, r *http.Request) {
 		if h.log != nil {
 			h.log.Warn("setup-admin refused", "reason", err, "host", hostctx.TenantHostKey(r.Context()), "ip", h.clientIP(r))
 		}
-		msg := portalMsgSetupOnly
-		if errors.Is(err, store.ErrFirstUserNoContext) {
-			msg = "No context matches this host"
-		}
+		msg, _ := firstUserRefusal(err)
 		Error(w, http.StatusForbidden, msg)
 		return
 	}
@@ -2327,6 +2324,10 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 	if err := h.users.Create(r.Context(), u); err != nil {
 		if store.IsUserIdentityConflict(err) {
 			Error(w, http.StatusConflict, "Username or email already exists")
+			return
+		}
+		if msg, refused := firstUserRefusal(err); refused {
+			Error(w, http.StatusForbidden, msg)
 			return
 		}
 		Error(w, http.StatusInternalServerError, "Failed to create account")
