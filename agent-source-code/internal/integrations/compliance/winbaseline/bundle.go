@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"strings"
 )
 
 // Kinds of setting a rule can read.
@@ -18,6 +19,9 @@ const (
 	KindAccount     = "account"
 	KindUnsupported = "unsupported"
 )
+
+// TypeNumber is a number that Windows accepts as text or as a DWORD.
+const TypeNumber = "REG_SZ or REG_DWORD"
 
 // Account settings a rule can read.
 const (
@@ -47,7 +51,7 @@ var accountKeys = map[string]bool{
 var (
 	auditKeyRe    = regexp.MustCompile(`^\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\}$`)
 	rightKeyRe    = regexp.MustCompile(`^Se[A-Za-z]+(Privilege|Right)$`)
-	registryTypes = map[string]bool{"REG_DWORD": true, "REG_SZ": true, "REG_MULTI_SZ": true, "REG_BINARY": true}
+	registryTypes = map[string]bool{"REG_DWORD": true, "REG_SZ": true, "REG_MULTI_SZ": true, "REG_BINARY": true, TypeNumber: true}
 )
 
 // Validate reports a check the readers do not understand.
@@ -55,7 +59,8 @@ func (c Check) Validate() error {
 	ok := false
 	switch c.Kind {
 	case KindRegistry:
-		ok = c.Key != "" && c.Value != "" && registryTypes[c.Type]
+		ok = c.Key != "" && c.Value != "" && registryTypes[c.Type] &&
+			!strings.Contains(c.Key, `\\`) && !strings.Contains(strings.TrimPrefix(c.Value, `\\`), `\\`)
 	case KindAudit:
 		ok = auditKeyRe.MatchString(c.Key)
 	case KindRight:

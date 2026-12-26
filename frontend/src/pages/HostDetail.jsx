@@ -4710,7 +4710,9 @@ const HostDetail = () => {
 														colorClass =
 															"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
 													} else if (isWindowsHost) {
-														label = "Not available";
+														label = scannerStatus
+															? "Not available"
+															: "Not reported yet";
 														colorClass =
 															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
 													} else if (scannerStatus === "error") {

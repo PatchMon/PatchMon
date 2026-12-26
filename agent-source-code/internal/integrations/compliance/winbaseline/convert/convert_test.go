@@ -81,3 +81,58 @@ func TestOlder(t *testing.T) {
 		t.Error("a setting missing from the table was accepted")
 	}
 }
+
+func registryManifest(value string) map[string][]byte {
+	m := []byte("resources:\n  - name: Shares\n    type: Microsoft.Windows/Registry\n    properties:\n      keyPath: HKLM:\\\\SOFTWARE\\\\Policies\n      valueName: '\\\\\\\\*\\\\NETLOGON'\n      valueType: REG_MULTI_SZ\n      value:\n        - \"" + value + "\"\n")
+	return map[string][]byte{"dc": m, "member": m, "workgroup": m}
+}
+
+func TestOlderRegistryNamesAndEmptyLists(t *testing.T) {
+	b, err := Older(2022, `|Shares |text |Doesn't exist or \= <br /><sub>(Registry)</sub> |Critical |`, "test", registryManifest(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := b.Rules[0]
+	if r.Check.Key != `SOFTWARE\Policies` || r.Check.Value != `\\*\NETLOGON` {
+		t.Errorf("got key %q, value %q", r.Check.Key, r.Check.Value)
+	}
+	for name, v := range map[string]winbaseline.Value{"an empty list": winbaseline.ListValue(), "not set": {Missing: true}} {
+		if ok, err := r.Expect["member"].Match(v); !ok || err != nil {
+			t.Errorf("%s: %v %v", name, ok, err)
+		}
+	}
+	if ok, _ := r.Expect["member"].Match(winbaseline.ListValue("share")); ok {
+		t.Error("a share passed")
+	}
+}
+
+func TestOlderReportsRowsWithoutAManifest(t *testing.T) {
+	table := "|Audit Logon |text |\\= Success<br /><sub>(Audit)</sub> |Critical |\n|Audit Logoff |**OS**: WS2019, WS2022<br />x |\\= Success<br /><sub>(Audit)</sub> |Critical |"
+	if _, err := Older(2022, table, "test", olderManifest("1")); err == nil {
+		t.Error("a table row no manifest has was dropped without a word")
+	}
+	if _, err := Older(2016, table, "test", olderManifest("1")); err != nil {
+		t.Errorf("a row for other versions: %v", err)
+	}
+}
+
+func TestDefaultAdministratorNamesDoNotCountAsRenamed(t *testing.T) {
+	r := one2025(t, `|Admin|Control Name: Accounts: Rename administrator account<br />CSP Path: Config/LocalPoliciesSecurityOptions/Accounts_RenameAdministratorAccount|Warning|Member Server = "Not(Equals('Administrator'))"|`)
+	for name, want := range map[string]bool{"Administrator": false, "Administrateur": false, "administrador": false, "srv-local": true} {
+		if ok, err := r.Expect["member"].Match(winbaseline.TextValue(name)); ok != want || err != nil {
+			t.Errorf("%s: got %v %v, want %v", name, ok, err, want)
+		}
+	}
+}
+
+func TestServer2025UsesTheIDAndTitleOfOlderVersions(t *testing.T) {
+	row := `|New<br />(CCE-9-9)|Control Name: New title<br />Registry Key: HKLM:\SOFTWARE\A<br />Registry Value: B<br />Registry Value Type: REG_DWORD|Critical|Member Server = "Equals(1)"|`
+	old := &winbaseline.Bundle{Rules: []winbaseline.Rule{{ID: "CCE-1-1", Title: "Old title", Check: winbaseline.Check{Kind: winbaseline.KindRegistry, Key: `software\a`, Value: "b", Type: "REG_DWORD"}}}}
+	if _, err := Server2025(head+row, "test", nil, old); err == nil {
+		t.Error("a table without the rules we correct was accepted")
+	}
+	r := one2025(t, row)
+	if r.ID != "CCE-9-9" {
+		t.Errorf("got %s", r.ID)
+	}
+}

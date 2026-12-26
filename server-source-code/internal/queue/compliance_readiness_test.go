@@ -104,6 +104,8 @@ func TestValidateComplianceScanReadinessMacOS(t *testing.T) {
 
 func TestValidateComplianceScanReadinessWindows(t *testing.T) {
 	ready := []byte(`{"components":{"windows-baseline":"ready","docker-bench":"unavailable"}}`)
+	both := []byte(`{"components":{"windows-baseline":"ready","docker-bench":"ready"}}`)
+	oldBench := []byte(`{"components":{"openscap":"failed","docker-bench":"ready"}}`)
 	desktop := []byte(`{"components":{"windows-baseline":"unavailable"}}`)
 	oldAgent := []byte(`{"components":{"openscap":"failed"}}`)
 	tests := []struct {
@@ -116,8 +118,9 @@ func TestValidateComplianceScanReadinessWindows(t *testing.T) {
 	}{
 		{name: "default scan", status: ready, profileType: "all", openscap: true},
 		{name: "openscap request maps to the baseline", status: ready, profileType: "openscap", openscap: true},
-		{name: "docker bench toggle ignored on default scan", status: ready, profileType: "all", openscap: true, dockerBench: true},
-		{name: "docker bench refused", status: ready, profileType: "docker-bench", openscap: true, dockerBench: true, wantErr: "docker-bench scanner is not supported on Windows"},
+		{name: "docker bench beside the baseline", status: both, profileType: "all", openscap: true, dockerBench: true},
+		{name: "docker bench alone on an old agent", status: oldBench, profileType: "docker-bench", openscap: true, dockerBench: true},
+		{name: "docker bench missing", status: ready, profileType: "all", openscap: true, dockerBench: true, wantErr: "Docker Bench scanner is unavailable"},
 		{name: "toggle off", status: ready, profileType: "windows-baseline", wantErr: "Microsoft security baseline scanner is disabled for this host"},
 		{name: "desktop", status: desktop, profileType: "all", openscap: true, wantErr: "Microsoft security baseline scanner is unavailable"},
 		{name: "old agent", status: oldAgent, profileType: "all", openscap: true, wantErr: errWindowsScannerNotReported.Error()},

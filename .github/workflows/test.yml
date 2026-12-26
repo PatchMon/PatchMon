@@ -470,6 +470,10 @@ jobs:
         working-directory: agent-source-code
         run: go run ./ee/mscp/gen -check -cache "$MSCP_CACHE"
 
+      - name: Regenerate and diff embedded Windows baseline data
+        working-directory: agent-source-code
+        run: go run ./internal/integrations/compliance/winbaseline/gen -check
+
   # Runs the agent on a real Windows host: unit tests compiled for Windows, the
   # embedded PowerShell executed for real, the .exe exercised as a CLI, and the
   # service installed the same way patchmon_install_windows.ps1 installs it.

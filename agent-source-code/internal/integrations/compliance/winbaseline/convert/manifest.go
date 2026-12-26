@@ -35,6 +35,14 @@ var (
 	unlisted = map[string]row{
 		"Windows Server must be configured to use FIPS-compliant algorithms for encryption, hashing, and signing. (STE)": {severity: "Important", expected: "= 1"},
 	}
+	// Rows the table gives for these versions although no manifest has them.
+	leftOut = map[string]bool{
+		"Enable RPC Endpoint Mapper Client Authentication":                                                         true,
+		"Accounts: Block Microsoft accounts":                                                                       true,
+		"Network Security: Allow PKU2U authentication requests to this computer to use online identities":          true,
+		"Windows Server must be configured to use FIPS-compliant algorithms for encryption, hashing, and signing.": true,
+	}
+	osRe     = regexp.MustCompile(`\*\*OS\*\*: (.*?)<br`)
 	auditSet = map[string]int64{"No Auditing": 0, "Success": 1, "Failure": 2, "Success and Failure": 3}
 )
 
@@ -56,7 +64,7 @@ func (r resource) check() (winbaseline.Check, error) {
 		if err != nil {
 			return winbaseline.Check{}, err
 		}
-		return winbaseline.Check{Kind: winbaseline.KindRegistry, Key: key, Value: r.Properties.ValueName, Type: r.Properties.ValueType}, nil
+		return winbaseline.Check{Kind: winbaseline.KindRegistry, Key: key, Value: strings.ReplaceAll(r.Properties.ValueName, `\\`, `\`), Type: r.Properties.ValueType}, nil
 	case "Microsoft.Windows/AuditPolicy":
 		return winbaseline.Check{Kind: winbaseline.KindAudit, Key: strings.ToUpper(r.Properties.Subcategory)}, nil
 	case "Microsoft.Windows/UserRightsAssignment":
@@ -70,7 +78,9 @@ func (r resource) check() (winbaseline.Check, error) {
 func (r resource) list() []string {
 	var out []string
 	for _, n := range r.Properties.Value.Content {
-		out = append(out, strings.ReplaceAll(n.Value, `\\`, `\`))
+		if n.Value != "" {
+			out = append(out, strings.ReplaceAll(n.Value, `\\`, `\`))
+		}
 	}
 	return out
 }
@@ -116,6 +126,7 @@ func Older(osYear int, md, source string, byRole map[string][]byte) (*winbaselin
 		table[name] = r
 	}
 	rules := map[string]*winbaseline.Rule{}
+	used := map[string]bool{}
 	var order []string
 	for _, role := range []string{winbaseline.RoleDomainController, winbaseline.RoleMember, winbaseline.RoleWorkgroup} {
 		rs, err := parseManifest(byRole[role])
@@ -126,6 +137,7 @@ func Older(osYear int, md, source string, byRole map[string][]byte) (*winbaselin
 			if name, ok := aliases[res.Name]; ok {
 				res.Name = name
 			}
+			used[res.Name] = true
 			tr, ok := table[res.Name]
 			if !ok {
 				tr, ok = unlisted[res.Name]
@@ -152,6 +164,11 @@ func Older(osYear int, md, source string, byRole map[string][]byte) (*winbaselin
 			}
 			rules[id] = &winbaseline.Rule{ID: id, Title: title, Section: section(c), Severity: severities[tr.severity], Check: c, Expect: map[string]winbaseline.Expr{role: e}}
 			order = append(order, id)
+		}
+	}
+	for name, tr := range table {
+		if m := osRe.FindStringSubmatch(tr.detail); m != nil && strings.Contains(m[1], fmt.Sprintf("WS%d", osYear)) && !used[name] && !leftOut[name] {
+			return nil, fmt.Errorf("%s: in the table but in no manifest", name)
 		}
 	}
 	out := make([]winbaseline.Rule, 0, len(order))
@@ -184,7 +201,7 @@ func (r resource) expect(t row, c winbaseline.Check) (winbaseline.Expr, error) {
 	if !ok {
 		return winbaseline.Expr{}, fmt.Errorf("the table wants %q but the manifest sets %q %q", text, r.Properties.Value.Value, r.list())
 	}
-	return e, nil
+	return renamed(c, e), nil
 }
 
 func (r resource) operator(text string, c winbaseline.Check) (winbaseline.Expr, error) {

@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -23,9 +24,15 @@ import (
 )
 
 const (
-	exportTimeout = 60 * time.Second
-	maxPolicyFile = 4 << 20
+	exportTimeout   = 60 * time.Second
+	exportDirPrefix = "pm-"
+	maxPolicyFile   = 4 << 20
 )
+
+var exports = procgroup.NewTracker()
+
+// Stop ends a running scan and refuses new ones. The service calls it when it is stopped.
+func Stop() { exports.Stop(500 * time.Millisecond) }
 
 var accountNames = map[string]string{
 	AccountMinPasswordAge:    "MinimumPasswordAge",
@@ -83,9 +90,32 @@ func (r *hostReader) Read(ctx context.Context, c Check) (Value, error) {
 		if !ok {
 			return Value{}, fmt.Errorf("unknown account setting %q", c.Key)
 		}
-		return r.policy.account(name), nil
+		v := r.policy.account(name)
+		if c.Key == AccountAdminName || c.Key == AccountGuestName {
+			if v.Missing || v.Text == "" {
+				return Value{}, errors.New("the export does not name the account")
+			}
+			if c.Key == AccountGuestName && !englishWindows() {
+				return v, errNotJudged
+			}
+		}
+		return v, nil
 	}
 	return Value{}, fmt.Errorf("unknown kind of setting %q", c.Kind)
+}
+
+func englishWindows() bool {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SYSTEM\CurrentControlSet\Control\Nls\Language`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = k.Close() }()
+	s, _, err := k.GetStringValue("InstallLanguage")
+	if err != nil {
+		return false
+	}
+	id, err := strconv.ParseUint(s, 16, 16)
+	return err == nil && id&0x3FF == windows.LANG_ENGLISH
 }
 
 func toSIDs(accounts []string) []string {
@@ -125,7 +155,17 @@ func readRegistry(c Check) (Value, error) {
 		return Value{}, err
 	}
 	switch {
-	case c.Type == "REG_DWORD" && (typ == registry.DWORD || typ == registry.QWORD):
+	case c.Type == TypeNumber && typ == registry.SZ:
+		s, _, err := k.GetStringValue(c.Value)
+		if err != nil {
+			return Value{}, err
+		}
+		n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+		if err != nil {
+			return TextValue(s), nil
+		}
+		return IntValue(n), nil
+	case (c.Type == "REG_DWORD" || c.Type == TypeNumber) && (typ == registry.DWORD || typ == registry.QWORD):
 		n, _, err := k.GetIntegerValue(c.Value)
 		return IntValue(int64(n)), err
 	case c.Type == "REG_SZ" && (typ == registry.SZ || typ == registry.EXPAND_SZ):
@@ -165,6 +205,21 @@ func exportAuditPolicy(ctx context.Context) (map[string]int64, error) {
 	return parseAuditPolicy(data)
 }
 
+func removeStaleExports(root string) {
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), exportDirPrefix) {
+			continue
+		}
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 2*exportTimeout {
+			_ = os.RemoveAll(filepath.Join(root, e.Name()))
+		}
+	}
+}
+
 func export(ctx context.Context, tool, name string, args func(file string) []string) ([]byte, error) {
 	sys, err := windows.GetSystemDirectory()
 	if err != nil {
@@ -174,17 +229,18 @@ func export(ctx context.Context, tool, name string, args func(file string) []str
 	if err != nil {
 		return nil, err
 	}
+	removeStaleExports(root)
 	var id [16]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, err
 	}
-	dir := filepath.Join(root, "pm-"+hex.EncodeToString(id[:]))
+	dir := filepath.Join(root, exportDirPrefix+hex.EncodeToString(id[:]))
 	if err := winsec.CreatePrivateDir(dir); err != nil {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 
-	ctx, release := procgroup.Default.Track(ctx)
+	ctx, release := exports.Track(ctx)
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, exportTimeout)
 	defer cancel()

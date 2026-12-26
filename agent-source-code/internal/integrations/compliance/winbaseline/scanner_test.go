@@ -33,6 +33,7 @@ func testScanner(role string, r Reader) *Scanner {
 			{ID: "unset", Check: reg("unset"), Expect: expect(one)},
 			{ID: "denied", Check: reg("denied"), Expect: expect(one)},
 			{ID: "wrongtype", Check: reg("wrongtype"), Expect: expect(one)},
+			{ID: "guest", Check: reg("guest"), Expect: expect(one)},
 			{ID: "later", Check: Check{Kind: KindUnsupported, Key: "x"}, Expect: expect(one)},
 			{ID: "dconly", Check: reg("good"), Expect: map[string]Expr{RoleDomainController: one}},
 		}},
@@ -44,13 +45,14 @@ func TestRun(t *testing.T) {
 		"good":      func() (Value, error) { return IntValue(1), nil },
 		"bad":       func() (Value, error) { return IntValue(0), nil },
 		"denied":    func() (Value, error) { return IntValue(1), errors.New("access denied") },
+		"guest":     func() (Value, error) { return TextValue("Gast"), errNotJudged },
 		"wrongtype": func() (Value, error) { return Value{WrongType: "REG_SZ"}, nil },
 	})
 	scan, err := s.Run(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"good": "pass", "bad": "fail", "unset": "fail", "denied": "error", "wrongtype": "fail", "later": "skip"}
+	want := map[string]string{"good": "pass", "bad": "fail", "unset": "fail", "denied": "error", "wrongtype": "fail", "guest": "skip", "later": "skip"}
 	if len(scan.Results) != len(want) {
 		t.Fatalf("got %d results, want %d", len(scan.Results), len(want))
 	}
@@ -58,11 +60,11 @@ func TestRun(t *testing.T) {
 		if r.Status != want[r.RuleID] {
 			t.Errorf("%s: got %s, want %s", r.RuleID, r.Status, want[r.RuleID])
 		}
-		if r.Status != "pass" && r.RuleID != "bad" && r.Finding == "" {
+		if (r.Status == "error" || r.Status == "skip") && r.Finding == "" {
 			t.Errorf("%s: no finding", r.RuleID)
 		}
 	}
-	if scan.Passed != 1 || scan.Failed != 3 || scan.Skipped != 1 || scan.Score != 20 {
+	if scan.Passed != 1 || scan.Failed != 3 || scan.Skipped != 2 || scan.Score != 20 {
 		t.Errorf("got passed %d, failed %d, skipped %d, score %v", scan.Passed, scan.Failed, scan.Skipped, scan.Score)
 	}
 }

@@ -28,6 +28,8 @@ const (
 // ErrUnknownProfile is returned when another profile is requested.
 var ErrUnknownProfile = errors.New("unknown Windows baseline profile")
 
+var errNotJudged = errors.New("the agent does not know the default name of this account in this Windows language")
+
 // Reader reads settings from the host.
 type Reader interface {
 	Read(ctx context.Context, c Check) (Value, error)
@@ -158,6 +160,11 @@ func evaluate(ctx context.Context, reader Reader, r Rule, want Expr) models.Comp
 		return res
 	}
 	v, err := reader.Read(ctx, r.Check)
+	if errors.Is(err, errNotJudged) {
+		res.Status = "skip"
+		res.Finding = "Not checked: " + err.Error()
+		return res
+	}
 	if err != nil {
 		res.Status = "error"
 		res.Finding = truncate("The setting could not be read: " + logutil.Sanitize(err.Error()))
@@ -179,9 +186,6 @@ func evaluate(ctx context.Context, reader Reader, r Rule, want Expr) models.Comp
 		res.Status = "pass"
 	default:
 		res.Status = "fail"
-		if v.Missing {
-			res.Finding = "The setting is not configured on this server"
-		}
 	}
 	return res
 }

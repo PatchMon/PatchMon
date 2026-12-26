@@ -39,15 +39,29 @@ var (
 	}
 )
 
+// Places the table gets wrong. The right ones are in Microsoft's policy reference
+// (policy-csp-lanmanserver, policy-csp-lanmanworkstation) and in the manifests for older versions.
+var wrongKeys = map[string][2]string{
+	"RemotelyAccessibleRegistryPaths":            {`SYSTEM\CurrentControlSet\SecurePipeServers\WinReg\AllowedExactPaths`, `SYSTEM\CurrentControlSet\Control\SecurePipeServers\Winreg\AllowedExactPaths`},
+	"RemotelyAccessibleRegistryPathsAndSubpaths": {`SYSTEM\CurrentControlSet\SecurePipeServers\WinReg\AllowedPaths`, `SYSTEM\CurrentControlSet\Control\SecurePipeServers\Winreg\AllowedPaths`},
+	"AuditClientDoesNotSupportEncryption":        {`SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation`, `SOFTWARE\Policies\Microsoft\Windows\LanmanServer`},
+	"AuditClientDoesNotSupportSigning":           {`SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation`, `SOFTWARE\Policies\Microsoft\Windows\LanmanServer`},
+	"AuditServerDoesNotSupportEncryption":        {`SOFTWARE\Policies\Microsoft\Windows\LanmanServer`, `SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation`},
+	"AuditServerDoesNotSupportSigning":           {`SOFTWARE\Policies\Microsoft\Windows\LanmanServer`, `SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation`},
+	"EnableMailslotsLanmanServer":                {`SOFTWARE\Policies\Microsoft\Windows\Browser`, `SOFTWARE\Policies\Microsoft\Windows\Bowser`},
+}
+
 const (
+	asrRules     = `\ASR\Rules`
 	lockoutCSP   = "Config/DeviceLock/AccountLockoutPolicy"
 	lockoutExpr  = `AllOf(Pattern('ResetAccountLockoutCounterAfter:[1][5-9]|[2-9]\d|[1-9]\d{2,}'), Pattern('AccountLockoutDuration:[1][5-9]|[2-9]\d|[1-9]\d{2,}'), Pattern('AccountLockoutThreshold:[1-3]'))`
 	cryptoPrefix = "Config/Cryptography/"
 )
 
 // Server2025 converts the Windows Server 2025 table. named maps setting names from the
-// older manifests to the audit subcategory or user right they stand for.
-func Server2025(md, source string, named map[string]winbaseline.Check) (*winbaseline.Bundle, error) {
+// older manifests to the audit subcategory or user right they stand for. A setting that an
+// older bundle also checks keeps the id and title it has there.
+func Server2025(md, source string, named map[string]winbaseline.Check, older ...*winbaseline.Bundle) (*winbaseline.Bundle, error) {
 	rows, err := parseRows(md, 2, 3)
 	if err != nil {
 		return nil, err
@@ -56,6 +70,13 @@ func Server2025(md, source string, named map[string]winbaseline.Check) (*winbase
 	for _, r := range rows {
 		ids[ruleID(r.name, brRe.Split(r.name, 2)[0])]++
 	}
+	known := map[winbaseline.Check]winbaseline.Rule{}
+	for _, b := range older {
+		for _, r := range b.Rules {
+			known[place(r.Check)] = r
+		}
+	}
+	corrected := 0
 	var rules []winbaseline.Rule
 	for _, r := range rows {
 		short := brRe.Split(r.name, 2)[0]
@@ -85,13 +106,30 @@ func Server2025(md, source string, named map[string]winbaseline.Check) (*winbase
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", short, err)
 		}
+		if fix, ok := wrongKeys[short]; ok {
+			if check.Key != fix[0] {
+				return nil, fmt.Errorf("%s: the table now says %q, check the correction", short, check.Key)
+			}
+			check.Key = fix[1]
+			corrected++
+		}
+		if o, ok := known[place(check)]; ok {
+			id, title = o.ID, o.Title
+		}
 		expect, err := expect2025(r.expected, check)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", short, err)
 		}
 		rules = append(rules, winbaseline.Rule{ID: id, Title: title, Section: section(check), Severity: severities[r.severity], Check: check, Expect: expect})
 	}
+	if corrected != len(wrongKeys) && len(older) > 0 {
+		return nil, fmt.Errorf("used %d of %d corrections", corrected, len(wrongKeys))
+	}
 	return finish(source, 2025, rules)
+}
+
+func place(c winbaseline.Check) winbaseline.Check {
+	return winbaseline.Check{Kind: c.Kind, Key: strings.ToLower(c.Key), Value: strings.ToLower(c.Value)}
 }
 
 func check2025(f map[string]string, named map[string]winbaseline.Check) (winbaseline.Check, error) {
@@ -103,6 +141,9 @@ func check2025(f map[string]string, named map[string]winbaseline.Check) (winbase
 		typ := f["Registry Value Type"]
 		if typ == "" && strings.HasSuffix(key, `\DeviceGuard`) {
 			typ = "REG_DWORD"
+		}
+		if typ == "REG_DWORD" && strings.HasSuffix(key, asrRules) {
+			typ = winbaseline.TypeNumber
 		}
 		if f["Registry Value"] == "" || typ == "" {
 			return winbaseline.Check{}, fmt.Errorf("incomplete registry setting %q", key)
@@ -147,7 +188,7 @@ func expect2025(cell string, c winbaseline.Check) (map[string]winbaseline.Expr, 
 		if err != nil {
 			return nil, err
 		}
-		out[roleNames[m[1]]] = e
+		out[roleNames[m[1]]] = renamed(c, e)
 	}
 	if n := strings.Count(cell, ` = "`); n != len(out) {
 		return nil, fmt.Errorf("read %d of %d roles in %q", len(out), n, cell)

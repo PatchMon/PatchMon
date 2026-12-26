@@ -126,6 +126,7 @@ describe("stored compliance profile", () => {
 describe("windowsScannerNotice", () => {
 	it.each([
 		[undefined, null],
+		[{ status: "error", enabled: false, components: {} }, null],
 		[{ status: "ready", components: { "windows-baseline": "ready" } }, null],
 		[
 			{

@@ -80,7 +80,7 @@ func (c *Integration) SupportsRealtime() bool {
 func (c *Integration) IsAvailable() bool {
 	// Available if either OpenSCAP or Docker Bench is available
 	oscapAvail := c.openscap.IsAvailable()
-	dockerBenchAvail := runtime.GOOS != "windows" && c.dockerBench.IsAvailable()
+	dockerBenchAvail := c.dockerBench.IsAvailable()
 	mscpAvail := c.mscp.IsAvailable()
 	winBaselineAvail := c.winBaseline.IsAvailable()
 
@@ -118,7 +118,7 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 	c.logger.Info("Starting compliance scan collection...")
 
 	// Docker Bench is only available if Docker integration is enabled AND Docker is installed
-	dockerBenchEffectivelyAvailable := runtime.GOOS != "darwin" && runtime.GOOS != "windows" && c.dockerIntegrationEnabled && c.dockerBench.IsAvailable()
+	dockerBenchEffectivelyAvailable := runtime.GOOS != "darwin" && c.dockerIntegrationEnabled && c.dockerBench.IsAvailable()
 	mscpAvailable := c.mscp.IsAvailable()
 
 	winBaselineAvailable := c.winBaseline.IsAvailable()

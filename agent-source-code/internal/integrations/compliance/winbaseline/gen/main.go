@@ -49,14 +49,20 @@ func main() {
 		got := hex.EncodeToString(sum[:])
 		if *pin {
 			fmt.Printf("%s %s\n", got, name)
+			continue
 		} else if got != s.sha256 {
 			log.Fatalf("%s: sha256 is %s, want %s", name, got, s.sha256)
 		}
 		src[name] = data
 	}
 
+	if *pin {
+		return
+	}
+
 	files := map[string][]byte{}
 	var all [][]byte
+	var older []*winbaseline.Bundle
 	for _, year := range []int{2016, 2019, 2022} {
 		byRole := map[string][]byte{}
 		for role, suffix := range roleFiles {
@@ -68,12 +74,13 @@ func main() {
 			log.Fatalf("Windows Server %d: %v", year, err)
 		}
 		add(files, b)
+		older = append(older, b)
 	}
 	names, err := convert.Names(all...)
 	if err != nil {
 		log.Fatal(err)
 	}
-	b, err := convert.Server2025(string(src["2025.md"]), "azure-docs "+docs2025[:8], names)
+	b, err := convert.Server2025(string(src["2025.md"]), "azure-docs "+docs2025[:8], names, older...)
 	if err != nil {
 		log.Fatalf("Windows Server 2025: %v", err)
 	}

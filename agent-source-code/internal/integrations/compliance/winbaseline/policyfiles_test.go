@@ -16,7 +16,7 @@ func utf16File(s string) []byte {
 }
 
 func TestParseSecurityPolicy(t *testing.T) {
-	p, err := parseSecurityPolicy(utf16File("[Unicode]\r\nUnicode=yes\r\n[System Access]\r\nMaximumPasswordAge = -1\r\nNewAdministratorName = \"Administrateur\"\r\n[Event Audit]\r\nMaximumPasswordAge = 9\r\n[Privilege Rights]\r\nSeNetworkLogonRight = *S-1-1-0,*S-1-5-32-544,svc-backup\r\nSeTcbPrivilege = \r\n"))
+	p, err := parseSecurityPolicy(utf16File("[Unicode]\r\nUnicode=yes\r\n[System Access]\r\nMaximumPasswordAge = -1\r\nNewAdministratorName = \"Administrateur\"\r\n[Event Audit]\r\nMaximumPasswordAge = 9\r\n[Privilege Rights]\r\nSeNetworkLogonRight = *S-1-1-0,*S-1-5-32-544,svc-backup\r\nSeTcbPrivilege = \r\nSeChangeNotifyPrivilege = *S-1-1-0\r\nSeBackupPrivilege = *S-1-5-32-544\r\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,8 +35,14 @@ func TestParseSecurityPolicy(t *testing.T) {
 	if got := p.rights["SeTcbPrivilege"]; len(got) != 0 {
 		t.Errorf("a right nobody holds: %v", got)
 	}
-	if _, err := parseSecurityPolicy([]byte("[System Access]\r\nLockoutDuration = 1\r\n")); err == nil {
-		t.Error("an export without the user rights was accepted")
+	for name, data := range map[string]string{
+		"no user rights section": "[System Access]\r\nLockoutDuration = 1\r\n",
+		"empty user rights":      "[System Access]\r\nLockoutDuration = 1\r\n[Privilege Rights]\r\n",
+		"cut off user rights":    "[System Access]\r\n[Privilege Rights]\r\nSeChangeNotifyPrivilege = *S-1-1-0\r\n",
+	} {
+		if _, err := parseSecurityPolicy([]byte(data)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 

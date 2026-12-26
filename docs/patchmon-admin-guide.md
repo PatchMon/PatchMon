@@ -4073,9 +4073,9 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 **One profile, three roles.** There is one profile, **Microsoft Azure security baseline (Windows Server)**. The agent works out whether the server is a domain controller, a domain member or not in a domain, and uses the rules for that role. The Compliance tab shows the result under **Checked as**. Depending on the version and role, that is between 200 and 370 rules.
 
-**What is compared.** The agent reads the settings that are in force on the server, whether they come from Group Policy or were set locally. Each result shows what was found and what the baseline expects.
+**What is compared.** User rights, audit policy, and password and lockout policy are read from the server's own security export. Everything else is a registry value, and many of those are Group Policy values: they only exist when a policy sets them. A server that has the safe setting by default, or set locally in another place, such as a firewall that is simply on, can therefore still fail the rule. Each result shows what was found and what the baseline expects.
 
-**Statuses.** A rule passes or fails. A setting that is not configured at all counts as a failure unless the baseline allows it. A setting the agent could not read is an **error**, never a pass. A few Server 2025 rules about the lowest TLS version are skipped, because the agent cannot read those settings yet.
+**Statuses.** A rule passes or fails. A setting that is not configured at all counts as a failure unless the baseline allows it. A setting the agent could not read is an **error**, never a pass; errors lower the score, as on the other platforms. A few Server 2025 rules about the lowest TLS version are skipped, because the agent cannot read those settings yet. On a Windows installed in another language than English, the rule about renaming the guest account is skipped too.
 
 **This is not a CIS assessment.** The rules and expected values are Microsoft's, so the score cannot be compared with a CIS score from a Linux host.
 
@@ -4405,7 +4405,7 @@ Some supported PatchMon hosts cannot run compliance scanning at all, because the
 
 macOS is not in this table because it needs no install: its NIST mSCP scanner is built into the agent, and **Install Scanner** is refused for Macs with "macOS hosts need no scanner install: mSCP checks are built into the agent".
 
-Windows is not in this table either: its scanner is built into the agent, and **Install Scanner** is refused with "Windows hosts need no scanner install: the checks are built into the agent". Docker Bench does not run on Windows.
+Windows is not in this table either: its scanner is built into the agent, and **Install Scanner** is refused with "Windows hosts need no scanner install: the checks are built into the agent".
 
 Everything else in the supported matrix can install the scanner: Debian 10, 12, 13 and 14, Ubuntu 22.04 and 24.04, the RHEL family (Rocky, AlmaLinux, CentOS Stream, Oracle Linux, Fedora, Amazon Linux 2023), and openSUSE.
 
@@ -4523,7 +4523,7 @@ All charts refetch every 2 minutes (or every 30 seconds when there's at least on
 
 #### Profile-type filter
 
-Above the charts is a **profile type** filter with five values: `All Scans` (default), `OpenSCAP`, `Docker Bench`, `mSCP (macOS)`, `Windows baseline`. The mSCP view shows the macOS scans and the Macs with mSCP enabled; `OpenSCAP` then excludes Macs. Switching to OpenSCAP or Docker Bench reveals additional profile-specific panels:
+Above the charts is a **profile type** filter with five values: `All Scans` (default), `OpenSCAP`, `Docker Bench`, `mSCP (macOS)`, `Windows baseline`. The mSCP view shows the macOS scans and the Macs with mSCP enabled; `OpenSCAP` then excludes Macs and Windows hosts. Switching to OpenSCAP or Docker Bench reveals additional profile-specific panels:
 
 - **OpenSCAP Analysis**: Rule Results doughnut, Failures by Severity bar, Score Distribution, Scan Freshness.
 - **Docker Bench Analysis**: Rule Results doughnut (pass vs warning), **Warnings by Section** bar (broken down into the CIS Docker Benchmark sections), Score Distribution, Scan Freshness.

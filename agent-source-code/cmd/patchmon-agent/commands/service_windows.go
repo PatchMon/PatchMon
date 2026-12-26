@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"time"
 
+	"patchmon-agent/internal/integrations/compliance/winbaseline"
+
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/eventlog"
 )
@@ -59,6 +61,7 @@ func (s *patchmonService) Execute(_ []string, r <-chan svc.ChangeRequest, change
 			case svc.Stop, svc.Shutdown:
 				changes <- svc.Status{State: svc.StopPending}
 				close(s.stopCh)
+				go winbaseline.Stop()
 				// Wait briefly for clean shutdown
 				select {
 				case err := <-errCh:

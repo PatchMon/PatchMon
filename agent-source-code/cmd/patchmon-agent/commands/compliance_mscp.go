@@ -9,6 +9,7 @@ import (
 
 	"patchmon-agent/ee/mscp"
 	"patchmon-agent/internal/client"
+	"patchmon-agent/internal/integrations/compliance"
 	"patchmon-agent/internal/integrations/compliance/winbaseline"
 	"patchmon-agent/pkg/models"
 )
@@ -34,15 +35,43 @@ func builtInBenchmark() (s builtInScanner, name, step string) {
 	return nil, "", ""
 }
 
-func reportBuiltInIntegrationStatus(ctx context.Context, httpClient *client.Client, s builtInScanner) {
+// builtInStatus adds Docker Bench on Windows, the one platform where it runs beside a built-in scanner.
+func builtInStatus(s builtInScanner) (map[string]string, string, string, *models.ComplianceScannerDetails) {
 	components, status, message := s.Components()
+	details := s.Details()
+	if runtime.GOOS != "windows" || !cfgManager.IsIntegrationEnabled("docker") {
+		return components, status, message, details
+	}
+	if !compliance.NewDockerBenchScanner(logger).IsAvailable() {
+		components["docker-bench"] = "failed"
+		if s.IsAvailable() {
+			status, message = "partial", "Docker Bench is not available on this host"
+		}
+		return components, status, message, details
+	}
+	components["docker-bench"] = "ready"
+	details.DockerBenchAvailable = true
+	details.AvailableProfiles = append(details.AvailableProfiles, models.ScanProfileInfo{
+		ID:          "docker-bench",
+		Name:        "Docker Bench for Security",
+		Description: "CIS Docker Benchmark security checks",
+		Type:        "docker-bench",
+	})
+	if !s.IsAvailable() {
+		status = "partial"
+	}
+	return components, status, message, details
+}
+
+func reportBuiltInIntegrationStatus(ctx context.Context, httpClient *client.Client, s builtInScanner) {
+	components, status, message, details := builtInStatus(s)
 	if err := httpClient.SendIntegrationSetupStatus(ctx, &models.IntegrationSetupStatus{
 		Integration: "compliance",
 		Enabled:     true,
 		Status:      status,
 		Message:     message,
 		Components:  components,
-		ScannerInfo: s.Details(),
+		ScannerInfo: details,
 	}); err != nil {
 		logger.WithError(err).Warn("Failed to report compliance status on startup")
 		return
@@ -76,8 +105,7 @@ func runInstallBuiltIn(s builtInScanner, name, step string) error {
 	}
 
 	if enabled {
-		components, _, _ = s.Components()
-		scannerInfo = s.Details()
+		components, _, _, scannerInfo = builtInStatus(s)
 	}
 	payload := &models.IntegrationSetupStatus{
 		Integration:   "compliance",

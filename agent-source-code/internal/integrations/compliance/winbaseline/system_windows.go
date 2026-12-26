@@ -6,13 +6,13 @@ import (
 	"bytes"
 	"embed"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
-	"patchmon-agent/internal/procgroup"
-
 	"github.com/sirupsen/logrus"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 //go:embed data/*.json
@@ -40,23 +40,58 @@ func New(logger *logrus.Logger) *Scanner {
 		return unavailable(logger, err.Error())
 	}
 	return &Scanner{
-		logger: logger, bundle: b, host: host, now: time.Now, stopping: procgroup.Stopping,
+		logger: logger, bundle: b, host: host, now: time.Now, stopping: exports.Stopping,
 		newReader: func() Reader { return &hostReader{} },
 	}
 }
 
-// The name buffer Windows returns is never freed, so this runs once per process.
-var joinStatus = sync.OnceValues(func() (uint32, error) {
+var join struct {
+	sync.Mutex
+	known  bool
+	status uint32
+}
+
+// The name buffer Windows returns is never freed, so a successful answer is kept for the life of the process.
+func joinStatus() (uint32, error) {
+	join.Lock()
+	defer join.Unlock()
+	if join.known {
+		return join.status, nil
+	}
 	var name *uint16
-	var status uint32
-	err := windows.NetGetJoinInformation(nil, &name, &status)
-	return status, err
-})
+	if err := windows.NetGetJoinInformation(nil, &name, &join.status); err != nil {
+		return 0, err
+	}
+	join.known = true
+	return join.status, nil
+}
+
+// Windows 11 multi-session reports itself as a server and shares its build number with Windows Server 2025.
+func serverEdition() (bool, error) {
+	k, err := registry.OpenKey(registry.LOCAL_MACHINE, `SOFTWARE\Microsoft\Windows NT\CurrentVersion`, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = k.Close() }()
+	edition, _, err := k.GetStringValue("EditionID")
+	if err != nil {
+		return false, err
+	}
+	installation, _, err := k.GetStringValue("InstallationType")
+	if err != nil {
+		return false, err
+	}
+	return strings.HasPrefix(installation, "Server") && !strings.EqualFold(edition, "ServerRdsh"), nil
+}
 
 func detectHost() (Host, error) {
 	v := windows.RtlGetVersion()
 	h := Host{OSVersion: fmt.Sprintf("%d.%d.%d", v.MajorVersion, v.MinorVersion, v.BuildNumber)}
-	if v.ProductType == productWorkstation {
+	server, err := serverEdition()
+	if err != nil {
+		return h, fmt.Errorf("cannot read the Windows edition: %w", err)
+	}
+	if v.ProductType == productWorkstation || !server {
 		return h, fmt.Errorf("the baseline covers Windows Server, not Windows desktop")
 	}
 	year, ok := serverBuilds[v.BuildNumber]

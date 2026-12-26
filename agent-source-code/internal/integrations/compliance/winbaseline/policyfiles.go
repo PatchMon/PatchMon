@@ -4,10 +4,14 @@ import (
 	"encoding/binary"
 	"encoding/csv"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"unicode/utf16"
 )
+
+// Windows gives these rights to accounts on every installation, so an export without them is not complete.
+var alwaysHeld = []string{"SeChangeNotifyPrivilege", "SeBackupPrivilege"}
 
 type securityPolicy struct {
 	access map[string]string
@@ -51,6 +55,11 @@ func parseSecurityPolicy(data []byte) (*securityPolicy, error) {
 	}
 	if !seen["[system access]"] || !seen["[privilege rights]"] {
 		return nil, errors.New("the exported security policy is incomplete")
+	}
+	for _, name := range alwaysHeld {
+		if len(p.rights[name]) == 0 {
+			return nil, fmt.Errorf("the exported security policy is incomplete: nobody holds %s", name)
+		}
 	}
 	return p, nil
 }

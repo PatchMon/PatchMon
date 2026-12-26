@@ -30,9 +30,11 @@ type row struct {
 
 func parseRows(md string, severityCol, expectedCol int) ([]row, error) {
 	var out []row
-	for _, line := range strings.Split(md, "\n") {
+	lines := strings.Split(md, "\n")
+	for i, line := range lines {
 		line = strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "|---") || strings.HasPrefix(line, "|Name") {
+		heading := i+1 < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i+1]), "|---")
+		if !strings.HasPrefix(line, "|") || strings.HasPrefix(line, "|---") || heading {
 			continue
 		}
 		cells := strings.Split(cellSplit.ReplaceAllString(strings.Trim(line, "|"), "$1\x00"), "\x00")
@@ -148,6 +150,21 @@ func between(lo, hi *int64) winbaseline.Expr {
 }
 
 func ptr(n int64) *int64 { return &n }
+
+// The names Windows itself gives the account. Every language not listed uses the English one:
+// https://learn.microsoft.com/en-us/archive/technet-wiki/13813.localized-names-for-administrator-account-in-windows
+var administratorNames = []string{"Administrator", "Administrateur", "Administrador", "Administrat\u00f6r", "J\u00e4rjestelm\u00e4nvalvoja", "Rendszergazda", "\u0410\u0434\u043c\u0438\u043d\u0438\u0441\u0442\u0440\u0430\u0442\u043e\u0440"}
+
+func renamed(c winbaseline.Check, e winbaseline.Expr) winbaseline.Expr {
+	if c.Kind != winbaseline.KindAccount || c.Key != winbaseline.AccountAdminName {
+		return e
+	}
+	names := make([]winbaseline.Expr, len(administratorNames))
+	for i, n := range administratorNames {
+		names[i] = eq(n)
+	}
+	return winbaseline.Expr{Op: winbaseline.OpNot, Args: []winbaseline.Expr{anyOf(names...)}}
+}
 
 func binaryHex(s string) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(s)
