@@ -91,7 +91,7 @@ var changedColumns = map[string]string{
 	"patch_run_items":        "message",
 	"update_history":         "error_message",
 	"users":                  "all but id username first_name last_name is_active created_at updated_at",
-	"role_permissions":       "all but id role can_view_dashboard can_view_hosts can_view_packages can_manage_patching can_reboot_hosts can_manage_hosts created_at updated_at",
+	"role_permissions":       "all but id role can_view_dashboard can_view_hosts can_view_packages can_manage_patching can_reboot_hosts created_at updated_at",
 	"settings":               "all but id update_interval reboots_enabled created_at updated_at",
 	"host_security_findings": "data",
 	"vuln_host_state":        "findings",

@@ -142,7 +142,7 @@ func TestActionsNeedThePermissionAndTheTick(t *testing.T) {
 		if err := json.Unmarshal(x.r.do(token, http.MethodGet, "/api/v1/permissions/user-permissions", "").Body.Bytes(), &perms); err != nil {
 			t.Fatal(err)
 		}
-		if perms["can_manage_patching"] != want || perms["can_reboot_hosts"] != want || perms["can_manage_users"] {
+		if perms["can_manage_patching"] != want || perms["can_reboot_hosts"] != want || perms["can_manage_users"] || perms["can_manage_hosts"] {
 			t.Errorf("permissions shown: %v, want the actions %v", perms, want)
 		}
 	}

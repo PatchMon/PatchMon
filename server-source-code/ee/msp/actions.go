@@ -36,7 +36,7 @@ const (
 	accessEnded       = "The client user who asked for this no longer has access to the host"
 
 	// rightsSQL has a row only for an active user of client $2 who may act.
-	rightsSQL = `SELECT concat_ws(' ', m.role, p.can_manage_patching, p.can_reboot_hosts, p.can_manage_hosts), p.can_manage_patching, p.can_reboot_hosts
+	rightsSQL = `SELECT concat_ws(' ', m.role, p.can_manage_patching, p.can_reboot_hosts), p.can_manage_patching, p.can_reboot_hosts
 		FROM public.users u JOIN public.msp_client_users m ON m.user_id = u.id JOIN public.role_permissions p ON p.role = m.role
 		WHERE u.id = $1 AND u.is_active AND u.role = 'patchmon_msp_client' AND m.client_id = $2 AND m.may_act`
 )

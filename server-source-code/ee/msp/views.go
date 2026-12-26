@@ -32,7 +32,7 @@ const (
 // actionPermissions are true only for a user who may act. No other permission can be.
 func actionPermissions() map[string]string {
 	out := map[string]string{}
-	for _, p := range []string{"can_manage_patching", "can_reboot_hosts", "can_manage_hosts"} {
+	for _, p := range []string{"can_manage_patching", "can_reboot_hosts"} {
 		out[p] = `(t.` + p + ` AND EXISTS (SELECT 1 FROM public.msp_client_users c WHERE c.user_id = ` + currentUser + ` AND c.client_id = ` + currentClient + ` AND c.may_act))`
 	}
 	return out
