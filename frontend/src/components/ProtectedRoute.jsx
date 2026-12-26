@@ -18,15 +18,16 @@ const ProtectedRoute = ({
 	requirePermission = null,
 	requireAnyPermissions = null,
 }) => {
-	const { isAuthenticated, isLoading, hasPermission } = useAuth();
+	const { user, isAuthenticated, isLoading, hasPermission } = useAuth();
 	const location = useLocation();
 	const navigate = useNavigate();
 	const signedIn = !isLoading && isAuthenticated();
+	const userId = user?.id;
 
 	useEffect(() => {
 		if (!signedIn) return;
 		const linkDiscord = takeDiscordReauth();
-		const setPassword = takePortalReauth();
+		const setPassword = takePortalReauth(userId);
 		const pending = peekLicenceClaim();
 		if (!pending) {
 			if (linkDiscord) navigate(CONNECTIONS_PATH, { replace: true });
@@ -35,7 +36,7 @@ const ProtectedRoute = ({
 		}
 		clearLicenceClaim();
 		navigate(`${LICENCE_PATH}${pending}`, { replace: true });
-	}, [signedIn, navigate]);
+	}, [signedIn, userId, navigate]);
 
 	useEffect(() => {
 		if (!isLoading && !signedIn) {

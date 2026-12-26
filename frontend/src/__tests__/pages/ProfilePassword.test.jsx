@@ -3,6 +3,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Profile from "../../pages/Profile";
+import { takePortalReauth } from "../../utils/portalAssertion";
+import { memoryStorage } from "../memoryStorage";
 
 const mocks = vi.hoisted(() => ({
 	user: {},
@@ -113,11 +115,13 @@ const originalLocation = window.location;
 beforeEach(() => {
 	vi.clearAllMocks();
 	sessionStorage.clear();
+	vi.stubGlobal("localStorage", memoryStorage());
 	mocks.changePassword.mockResolvedValue({ success: true });
 	mocks.tfaStatus.mockResolvedValue({ data: { enabled: false } });
 });
 
 afterEach(() => {
+	vi.unstubAllGlobals();
 	Object.defineProperty(window, "location", {
 		configurable: true,
 		value: originalLocation,
@@ -299,9 +303,7 @@ describe("Profile first password safeguards", () => {
 			}),
 		);
 		expect(location.href).toBe("/api/v1/auth/portal/login");
-		expect(Number(sessionStorage.getItem("portal_reauth_at"))).toBeGreaterThan(
-			0,
-		);
+		expect(takePortalReauth("u1")).toBe(true);
 	});
 
 	it.each([
@@ -322,11 +324,7 @@ describe("Profile first password safeguards", () => {
 			fireEvent.click(
 				await screen.findByRole("button", { name: "Sign in again" }),
 			);
-			await waitFor(() =>
-				expect(
-					Number(sessionStorage.getItem("portal_reauth_at")),
-				).toBeGreaterThan(0),
-			);
+			await waitFor(() => expect(takePortalReauth("u1")).toBe(true));
 			expect(mocks.logout).toHaveBeenCalledTimes(1);
 			expect(
 				screen.queryByRole("button", {
