@@ -272,7 +272,7 @@ Configure a Discord application as a sign-in provider. Each user can link their 
 
 Turning Discord sign-in on or off, and changing the client ID, client secret or redirect URI, needs `can_manage_superusers` as well as `can_manage_settings`, because these settings decide who Discord can sign in. The button text needs only `can_manage_settings`. A refused change shows the reason and saves nothing.
 
-To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for the code from their authenticator app if two-factor authentication is on, or otherwise for their current password, and then sends them to Discord. An account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password when two-factor authentication is off; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
+To link Discord, a user opens **My Profile**, then **Connected Accounts**, and clicks **Link** next to Discord. PatchMon asks for their current password, and also for the code from their authenticator app if two-factor authentication is on, and then sends them to Discord. An account without a password is asked only for the code, and an account with neither goes straight to Discord. A user who signs in with SSO but also has a PatchMon password is asked for that password; if they do not know it, an administrator can [reset it](#resetting-a-users-password), which signs them out, and they then sign in with SSO again and use the new password to link Discord. The user must have signed in during the last 15 minutes; if not, PatchMon asks them to sign in again first and brings them back to the page.
 
 > Resetting a user's password does not remove a linked Discord account. After a suspected compromise, reset the password and then unlink Discord, as described in [Resetting a User's Password](#resetting-a-users-password).
 
@@ -6046,6 +6046,8 @@ Steps 1, 2 and 4 sign the user out everywhere.
 
 > You cannot reset the password of an inactive user. Reactivate them first.
 
+> Your own row has no **Reset password**. Set or change your own password in **My Profile**, which asks who you are. An `admin` or `superadmin` who signs in only with SSO or Discord can set a first password there within 15 minutes of signing in. Removing that person at the identity provider does not end this password: deactivate them in **Settings → Users** as well. Anybody else who has no password and uses SSO or Discord needs an administrator to set one.
+
 **Reactivating a user whose only sign-in is Discord.** Until you reset the password, the linked Discord account can sign in. If you suspect a compromise, turn off Discord sign-in in **Settings > Discord Auth** first (**Enable Discord OAuth**, which needs `can_manage_superusers`), and turn it back on when you have finished. This affects everybody who signs in with Discord: nobody can use it until you turn it back on, so make sure you have another way to sign in yourself.
 
 #### Deactivating a User
@@ -6127,7 +6129,7 @@ While your account has no other way in, the dashboard shows **Set a backup passw
 
 To use the password, enter your email address (or your username, shown in **My Profile**) and the password on the PatchMon sign-in page, then your authenticator code if two-factor authentication is on. **Continue with your PatchMon account** keeps working as before.
 
-Only you see the reminder, and only about your own account. It goes away for good, on every device, when you set a password or dismiss it with the **X**. It is not shown if you also sign in with SSO or Discord, while **Disable local auth** is on, while **Continue with your PatchMon account** is turned off, or on a self-hosted server.
+Only you see the reminder, and only about your own account. It goes away for good, on every device, when you set a password or dismiss it with the **X**. It is not shown if you also sign in with SSO or Discord, while **Disable local auth** is on, or on a self-hosted server. While **Continue with your PatchMon account** is turned off, only a superadmin sees it.
 
 ---
 
@@ -6295,7 +6297,8 @@ If you think your backup codes have leaked, or you've used most of them:
 1. Go to **Profile → Multi-Factor Authentication**.
 2. Scroll to the **Backup Codes** panel.
 3. Click **Regenerate Codes**.
-4. A new set of codes is generated and shown. The old set is immediately invalidated.
+4. Enter your current password. If your account has no password, enter a code from your authenticator app or one of your backup codes instead.
+5. Click **Regenerate Codes** again. A new set of codes is generated and shown. The old set is immediately invalidated.
 
 #### Using a backup code
 
@@ -6676,7 +6679,7 @@ PatchMon revokes all of a user's AI assistant connections when:
 | Two-factor authentication is turned on or off, or backup codes are regenerated | **My Profile → Multi-Factor Authentication** |
 | An administrator resets the user's two-factor authentication | **Settings → Users**, **Reset 2FA** |
 | The user signs out of all other sessions | **My Profile**, **Revoke All Other Sessions** |
-| The user sets a first password (PatchMon Cloud, accounts that sign in only through the client portal) | **My Profile**, **Set a Password** |
+| The user sets a first password (accounts that sign in only through the client portal, and administrators who use SSO or Discord) | **My Profile**, **Set a Password** |
 | A superadmin unlinks the user's client portal sign-in | **Settings → Users**, edit the user, **Unlink client portal sign-in** |
 
 The change and the revocation are saved together: if the connections cannot be revoked, the change itself (for example the new password, or the two-factor setting) is not saved either, and the user sees an error. Deactivation and a role change made in **Settings → Users** also sign the user out of every session in the same step. A role change from SSO role sync signs the user out of their other sessions; the sign-in that changed the role stays signed in.

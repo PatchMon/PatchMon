@@ -244,6 +244,9 @@ func (s *UsersStore) CountAdmins(ctx context.Context) (int, error) {
 
 // Create creates a user who signed up with an email of their own.
 func (s *UsersStore) Create(ctx context.Context, u *models.User) error {
+	if err := s.mayAddUser(ctx); err != nil {
+		return err
+	}
 	return s.db.DB(ctx).Queries.CreateUser(ctx, userParams(u, EmailSetBySelf))
 }
 
@@ -352,6 +355,9 @@ func (s *UsersStore) GetByDiscordIDOrEmail(ctx context.Context, discordID, email
 
 // CreateDiscordUser creates a new user from Discord OAuth.
 func (s *UsersStore) CreateDiscordUser(ctx context.Context, id, username, email, role string, discordID, discordUsername, discordAvatar *string, discordLinkedAt time.Time) error {
+	if err := s.mayAddUser(ctx); err != nil {
+		return err
+	}
 	d := s.db.DB(ctx)
 	now := time.Now()
 	ts := pgtime.From(now)
@@ -565,10 +571,7 @@ func (s *UsersStore) ActiveTokensCreatedBy(ctx context.Context, userID string) (
 		if len(r.Metadata) > 0 && json.Unmarshal(r.Metadata, &meta) == nil {
 			t.IntegrationType = meta.IntegrationType
 		}
-		if r.ExpiresAt.Valid {
-			e := r.ExpiresAt.Time
-			t.ExpiresAt = &e
-		}
+		t.ExpiresAt = listedExpiry(r.ExpiresAt)
 		out = append(out, t)
 	}
 	return out, nil

@@ -1,7 +1,7 @@
 package handler
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -9,6 +9,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 )
 
 // hostFromRequest returns the context host for use in job payloads, so queue workers can resolve
@@ -84,7 +85,17 @@ func ValidatePasswordPolicy(resolved *config.ResolvedConfig, password string) er
 }
 
 func decodeJSON(r *http.Request, v interface{}) error {
-	return json.NewDecoder(r.Body).Decode(v)
+	return jsonlimit.Decode(r, v)
+}
+
+// refusedBody answers a body over the JSON limits, for a handler that goes on without a body it cannot read.
+func refusedBody(w http.ResponseWriter, err error) bool {
+	var refused *jsonlimit.RequestError
+	if !errors.As(err, &refused) {
+		return false
+	}
+	Error(w, http.StatusRequestEntityTooLarge, refused.Error())
+	return true
 }
 
 func parseIntQuery(r *http.Request, key string, def int) int {

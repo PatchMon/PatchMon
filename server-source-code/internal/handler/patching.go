@@ -1096,8 +1096,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		ScheduleOverride string `json:"schedule_override"`
 		RebootPolicy     string `json:"reboot_policy"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+	if r.Body != nil && refusedBody(w, decodeJSON(r, &body)) {
+		return
 	}
 	rebootPolicy := valRun.RebootPolicy
 	if body.RebootPolicy != "" {

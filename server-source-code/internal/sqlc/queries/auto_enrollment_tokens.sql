@@ -55,6 +55,9 @@ DELETE FROM auto_enrollment_tokens WHERE id = $1;
 -- name: GetAutoEnrollmentTokenRaw :one
 SELECT * FROM auto_enrollment_tokens WHERE id = $1;
 
+-- name: GetAutoEnrollmentTokenForUpdate :one
+SELECT * FROM auto_enrollment_tokens WHERE id = $1 FOR UPDATE;
+
 -- name: UpdateAutoEnrollmentTokenLastUsedAt :exec
 UPDATE auto_enrollment_tokens SET last_used_at = NOW() WHERE id = $1;
 

@@ -371,12 +371,8 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 
 	showNewsletter := h.cfg == nil || !h.cfg.AdminMode
 	adminMode := h.cfg != nil && h.cfg.AdminMode
-	signupEnabled := s.SignupEnabled
-	if h.cfg != nil && h.cfg.AdminMode {
-		signupEnabled = false
-	}
 	JSON(w, http.StatusOK, map[string]interface{}{
-		"signup_enabled":               signupEnabled,
+		"signup_enabled":               signUpOpen(h.cfg, s),
 		"show_github_version_on_login": showGithubVersion,
 		"current_version":              currentVersion,
 		"show_newsletter":              showNewsletter,

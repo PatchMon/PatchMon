@@ -260,18 +260,22 @@ func TestDiscordNeverAdoptsAnAccountByEmail(t *testing.T) {
 	}
 }
 
-func TestTurningOffTwoFactorIsRateLimited(t *testing.T) {
-	t.Setenv("MAX_LOGIN_ATTEMPTS", "1000")
-	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "3")
-	r := newSignInRig(t, signInRigOptions{link: "off"})
-	_, b := r.signedIn(account{name: "tfa", twoFactor: true})
-	for n := 1; n <= 4; n++ {
-		want := http.StatusUnauthorized
-		if n == 4 {
-			want = http.StatusTooManyRequests
-		}
-		if rec := b.do(http.MethodPost, "/api/v1/tfa/disable", map[string]any{"password": "wrong"}); rec.Code != want {
-			t.Errorf("request %d: %d %s, want %d", n, rec.Code, rec.Body, want)
-		}
+func TestTwoFactorChangesAreRateLimited(t *testing.T) {
+	for _, route := range []string{"/api/v1/tfa/disable", newCodesPath} {
+		t.Run(route, func(t *testing.T) {
+			t.Setenv("MAX_LOGIN_ATTEMPTS", "1000")
+			t.Setenv("PASSWORD_RATE_LIMIT_MAX", "3")
+			r := newSignInRig(t, signInRigOptions{link: "off"})
+			_, b := r.signedIn(account{name: "tfa", twoFactor: true})
+			for n := 1; n <= 4; n++ {
+				want := http.StatusUnauthorized
+				if n == 4 {
+					want = http.StatusTooManyRequests
+				}
+				if rec := b.do(http.MethodPost, route, map[string]any{"password": "wrong"}); rec.Code != want || (n == 4) != (rec.Header().Get("Retry-After") != "") {
+					t.Errorf("request %d: %d %s, want %d", n, rec.Code, rec.Body, want)
+				}
+			}
+		})
 	}
 }

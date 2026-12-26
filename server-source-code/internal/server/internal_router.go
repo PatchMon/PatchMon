@@ -63,6 +63,7 @@ func newInternalRouter(d internalRouterDeps) http.Handler {
 	ir.Use(middleware.Recovery(log))
 	ir.Use(hostctx.RequireSecretHeader("X-Licence-Delivery-Secret", d.cfg.LicenseDeliverySecret))
 	ir.Use(hostctx.RequireRegisteredHost(d.registry))
+	ir.Use(hostctx.PlatformRequest)
 	ir.Use(hostctx.Middleware(d.registry, d.poolCache, d.redisCache, d.db, d.rdb, d.cfg.RegistryReloadSecret))
 	ir.Use(noteContextHost)
 	ir.Use(middleware.Timeout(60 * time.Second))

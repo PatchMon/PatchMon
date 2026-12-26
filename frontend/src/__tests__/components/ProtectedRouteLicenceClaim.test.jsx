@@ -8,6 +8,7 @@ import {
 	peekLicenceClaim,
 	stashLicenceClaim,
 } from "../../utils/licenceClaimHandoff";
+import { markPortalReauth } from "../../utils/portalAssertion";
 
 const auth = vi.hoisted(() => ({ signedIn: false }));
 vi.mock("../../contexts/AuthContext", () => ({
@@ -108,6 +109,20 @@ describe("linking Discord through a new sign-in", () => {
 	beforeEach(() => {
 		sessionStorage.clear();
 		auth.signedIn = false;
+	});
+
+	it("returns to Set a Password after a new sign-in for it, once", async () => {
+		markPortalReauth();
+		auth.signedIn = true;
+		const first = renderAt("/");
+		await waitFor(() =>
+			expect(screen.getByTestId("where")).toHaveTextContent(
+				"/settings/profile?tab=password",
+			),
+		);
+		first.unmount();
+		renderAt("/");
+		expect(screen.getByTestId("where")).not.toHaveTextContent("tab=password");
 	});
 
 	it("returns to Connected Accounts once signed in, once", async () => {

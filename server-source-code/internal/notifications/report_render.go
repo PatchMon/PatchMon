@@ -5,12 +5,14 @@ import (
 	"encoding/csv"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/hibiken/asynq"
 )
 
 // ReportDefinition is the JSON stored on scheduled_reports.definition.
@@ -21,6 +23,87 @@ type ReportDefinition struct {
 	Limits       struct {
 		TopHosts int `json:"top_hosts"`
 	} `json:"limits"`
+}
+
+const (
+	maxReportRows  = 500
+	maxReportBytes = 10 << 20
+)
+
+type reportTooLarge struct{}
+
+func (reportTooLarge) Error() string {
+	return "the report is larger than 10 MB, so it was not sent. Choose fewer sections, fewer rows per section or a smaller host group"
+}
+
+// Another try would give the same report.
+func (reportTooLarge) Is(target error) bool { return target == asynq.SkipRetry }
+
+// ErrReportTooLarge ends a report over the size limit. The queue does not try it again.
+var ErrReportTooLarge error = reportTooLarge{}
+
+var (
+	reportSections = []string{"executive_summary", "compliance_summary", "recent_patch_runs", "hosts_offline", "open_alerts",
+		"hosts_by_updates", "top_security_packages"}
+	defaultReportSections = reportSections[:3]
+)
+
+// CheckReportDefinition says what in a definition a report would not show as asked.
+func CheckReportDefinition(defJSON []byte) error {
+	var def ReportDefinition
+	_ = json.Unmarshal(defJSON, &def)
+	for i, s := range def.Sections {
+		if !slices.Contains(reportSections, s) {
+			return fmt.Errorf("definition.sections: %.50q is not a section of a report", s)
+		}
+		if slices.Contains(def.Sections[:i], s) {
+			return fmt.Errorf("definition.sections: %q is listed more than once", s)
+		}
+	}
+	if def.Limits.TopHosts > maxReportRows {
+		return fmt.Errorf("definition.limits.top_hosts must be at most %d", maxReportRows)
+	}
+	return nil
+}
+
+// sections is every known section once, in the order listed.
+func (d *ReportDefinition) sections() []string {
+	var out []string
+	for _, s := range d.Sections {
+		if slices.Contains(reportSections, s) && !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		return defaultReportSections
+	}
+	return out
+}
+
+func (d *ReportDefinition) rows() int {
+	if d.Limits.TopHosts <= 0 {
+		return 20
+	}
+	return min(d.Limits.TopHosts, maxReportRows)
+}
+
+// reportText is a part of a report; all parts share the bytes that are left.
+type reportText struct {
+	strings.Builder
+	left *int
+}
+
+func (t *reportText) WriteString(s string) {
+	if *t.left -= len(s); *t.left >= 0 {
+		t.Builder.WriteString(s)
+	}
+}
+
+func (t *reportText) Write(b []byte) (int, error) {
+	if *t.left -= len(b); *t.left < 0 {
+		return 0, ErrReportTooLarge
+	}
+	return t.Builder.Write(b)
 }
 
 // ReportBranding carries server URL and logo paths for email templates.
@@ -109,19 +192,13 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 	if len(defJSON) > 0 {
 		_ = json.Unmarshal(defJSON, &def)
 	}
-	if len(def.Sections) == 0 {
-		def.Sections = []string{"executive_summary", "compliance_summary", "recent_patch_runs"}
-	}
-	top := def.Limits.TopHosts
-	if top <= 0 {
-		top = 20
-	}
+	top := def.rows()
 
 	esc := TemplateEscape
 	baseURL := strings.TrimRight(branding.ServerURL, "/")
 
-	var body strings.Builder
-	var csvB strings.Builder
+	left := maxReportBytes
+	body, csvB := reportText{left: &left}, reportText{left: &left}
 	cw := csv.NewWriter(&csvB)
 	_ = cw.Write([]string{"section", "metric", "value"})
 
@@ -143,7 +220,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 		}
 	}
 
-	for _, sec := range def.Sections {
+	for _, sec := range def.sections() {
 		switch sec {
 		case "executive_summary":
 			body.WriteString(sectionHeader("Executive Summary"))
@@ -236,7 +313,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				body.WriteString(tableOpen([]string{"Host", "Status", "Type", "Package", "Started", "Completed"}))
 				n := 0
 				for _, r := range recent {
-					if n >= top {
+					if n >= top || left < 0 {
 						break
 					}
 					host := ""
@@ -305,7 +382,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				body.WriteString(tableOpen([]string{"Host", "Status", "Last Seen"}))
 				n := 0
 				for _, h := range hosts {
-					if n >= top {
+					if n >= top || left < 0 {
 						break
 					}
 					name := h.ApiID
@@ -378,7 +455,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 					if !a.IsActive {
 						continue
 					}
-					if n >= top {
+					if n >= top || left < 0 {
 						break
 					}
 					sevBadge := severityBadgeHTML(a.Severity)
@@ -434,7 +511,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				body.WriteString(tableOpen([]string{"Host", "Outstanding Updates", "Security Updates", "Status", "Last Seen"}))
 				n := 0
 				for _, h := range items {
-					if n >= top {
+					if n >= top || left < 0 {
 						break
 					}
 					name := ""
@@ -512,7 +589,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 					body.WriteString(tableOpen([]string{"Package", "Category", "Affected Hosts", "Latest Version"}))
 					n := 0
 					for _, p := range secPkgs {
-						if n >= top {
+						if n >= top || left < 0 {
 							break
 						}
 						name := ""
@@ -552,13 +629,12 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 			} else {
 				body.WriteString(`<p style="color:#64748b;font-size:14px;">No package data available.</p>`)
 			}
-
-		default:
-			fmt.Fprintf(&body, `<p style="color:#94a3b8;font-size:14px;"><em>Unknown section: %s</em></p>`, esc(sec))
+		}
+		if cw.Flush(); left < 0 {
+			return "", "", "", ErrReportTooLarge
 		}
 	}
 
-	cw.Flush()
 	subject = fmt.Sprintf("PatchMon Report: %s", reportName)
 
 	// Wrap body in branded email template shell
@@ -657,8 +733,8 @@ func sectionHeader(title string) string {
 	return fmt.Sprintf(`<h2 style="color:#0f172a;font-size:16px;font-weight:600;margin:24px 0 12px;padding-bottom:8px;border-bottom:2px solid #e2e8f0;">%s</h2>`, TemplateEscape(title))
 }
 
-func writeKPICard(sb *strings.Builder, value, label, color string) {
-	fmt.Fprintf(sb, `<td width="25%%" style="padding:4px;">
+func writeKPICard(sb *reportText, value, label, color string) {
+	_, _ = fmt.Fprintf(sb, `<td width="25%%" style="padding:4px;">
 		<table width="100%%" cellpadding="0" cellspacing="0" style="background-color:#f8fafc;border-radius:6px;padding:12px 16px;">
 		<tr><td style="font-size:22px;font-weight:700;color:%s;line-height:1.2;">%s</td></tr>
 		<tr><td style="font-size:11px;color:#64748b;padding-top:2px;text-transform:uppercase;letter-spacing:0.03em;">%s</td></tr>
