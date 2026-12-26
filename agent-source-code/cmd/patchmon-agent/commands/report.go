@@ -793,7 +793,7 @@ func runCheckIn(ctx context.Context, forceFull bool) (err error) {
 	if len(mainSections) > 0 {
 		fullSent, err := sendMainSections(ctx, httpClient, payload, mainSections)
 		switch {
-		case errors.Is(err, errReportHeld) || isReportTooLarge(err):
+		case errors.Is(err, errReportHeld) || isReportTooLarge(err) || errors.Is(err, client.ErrServerBusy):
 			deferredErr = err
 		case err != nil:
 			return err
@@ -834,11 +834,11 @@ func sendMainSections(ctx context.Context, httpClient *client.Client, payload *m
 		return false, held
 	}
 	err = sendPartialReport(ctx, httpClient, payload, sections)
-	if err == nil || isReportTooLarge(err) {
+	if err == nil || isReportTooLarge(err) || errors.Is(err, client.ErrServerBusy) {
 		return false, err
 	}
 	// A rejected partial would repeat every tick, so retry as a full report;
-	// not after a size refusal, which the full report can only make worse.
+	// not after a size refusal or from a busy server, which the full report can only make worse.
 	logger.WithError(err).Warn("partial report failed; falling back to a full report for this tick")
 	if fullErr := deliverReport(ctx, payload); fullErr != nil {
 		return false, fmt.Errorf("partial report failed (%v); full report fallback failed: %w", err, fullErr)

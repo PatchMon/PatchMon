@@ -1127,7 +1127,8 @@ func (s *DashboardStore) GetRecentCollection(ctx context.Context, limit int) ([]
 	}
 	out := make([]HostSummary, len(rows))
 	for i := range rows {
-		out[i] = NewHostSummary(dbHostToModel(rows[i]))
+		h := listedHost(db.ListHostsRow(rows[i]))
+		out[i] = NewHostSummary(&h)
 	}
 	return out, nil
 }

@@ -613,7 +613,7 @@ type Querier interface {
 	GetPolicySettings(ctx context.Context, id string) (GetPolicySettingsRow, error)
 	GetQueuedHostRebootID(ctx context.Context, hostID string) (string, error)
 	GetRecentComplianceScans(ctx context.Context) ([]GetRecentComplianceScansRow, error)
-	GetRecentHosts(ctx context.Context, limit int32) ([]Host, error)
+	GetRecentHosts(ctx context.Context, limit int32) ([]GetRecentHostsRow, error)
 	GetRecentUsers(ctx context.Context, limit int32) ([]GetRecentUsersRow, error)
 	GetRemediationProfileNameByHost(ctx context.Context, arg GetRemediationProfileNameByHostParams) (string, error)
 	GetRepoCountsForRepos(ctx context.Context, dollar_1 []string) ([]GetRepoCountsForReposRow, error)
@@ -817,7 +817,8 @@ type Querier interface {
 	ListHostUpdateFingerprints(ctx context.Context, hostIds []string) ([]ListHostUpdateFingerprintsRow, error)
 	ListHostVulnerabilities(ctx context.Context, hostID string) ([]ListHostVulnerabilitiesRow, error)
 	ListHostWingetVersions(ctx context.Context, arg ListHostWingetVersionsParams) ([]ListHostWingetVersionsRow, error)
-	ListHosts(ctx context.Context) ([]Host, error)
+	// All hosts at once, so only short columns: GetRecentHosts has the same ones, and GetHostByID reads one host whole.
+	ListHosts(ctx context.Context, ids []string) ([]ListHostsRow, error)
 	ListHostsForComplianceDashboard(ctx context.Context) ([]ListHostsForComplianceDashboardRow, error)
 	ListHostsForPackage(ctx context.Context, arg ListHostsForPackageParams) ([]ListHostsForPackageRow, error)
 	ListHostsPaginated(ctx context.Context, arg ListHostsPaginatedParams) ([]ListHostsPaginatedRow, error)
@@ -1209,6 +1210,7 @@ type Querier interface {
 	UpdatePatchRunFailedByAgent(ctx context.Context, arg UpdatePatchRunFailedByAgentParams) (int64, error)
 	UpdatePatchRunItemsFromAgent(ctx context.Context, arg UpdatePatchRunItemsFromAgentParams) (int64, error)
 	UpdatePatchRunPackagesAffected(ctx context.Context, arg UpdatePatchRunPackagesAffectedParams) error
+	// 2097152 is store.MaxStoredOutput. The final result replaces this output.
 	UpdatePatchRunProgress(ctx context.Context, arg UpdatePatchRunProgressParams) error
 	UpdatePatchRunScheduledAt(ctx context.Context, arg UpdatePatchRunScheduledAtParams) error
 	// Clear dry-run output fields so real-run output starts fresh.

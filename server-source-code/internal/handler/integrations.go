@@ -497,6 +497,9 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 		payload.Message = strings.ToValidUTF8(payload.Message[:maxIntegrationStatusMessage], "")
 	}
 
+	payload.Status, payload.InstallJobID = store.CutText(payload.Status, 64), store.CutText(payload.InstallJobID, 128)
+	payload.InstallEvents = store.CutInstallEvents(payload.InstallEvents)
+
 	if payload.Integration == "docker" {
 		switch payload.Status {
 		case DockerAccessReady, DockerAccessBlockedByPolicy, DockerAccessUnavailable:

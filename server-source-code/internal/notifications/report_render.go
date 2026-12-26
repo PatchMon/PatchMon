@@ -291,7 +291,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "hosts_offline":
 			body.WriteString(sectionHeader("Host Status"))
-			hosts, e := d.Queries.ListHosts(ctx)
+			hosts, e := d.Queries.ListHosts(ctx, nil)
 			if e == nil && groupHostIDs != nil {
 				filtered := hosts[:0]
 				for _, h := range hosts {

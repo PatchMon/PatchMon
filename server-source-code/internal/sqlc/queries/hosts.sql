@@ -1,5 +1,10 @@
 -- name: ListHosts :many
-SELECT * FROM hosts ORDER BY friendly_name;
+-- All hosts at once, so only short columns: GetRecentHosts has the same ones, and GetHostByID reads one host whole.
+SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, status, last_update, agent_version, docker_enabled, needs_reboot,
+    api_id, host_down_alerts_enabled, read_only_at
+FROM hosts
+WHERE COALESCE(cardinality(sqlc.arg('ids')::text[]), 0) = 0 OR id = ANY(sqlc.arg('ids')::text[])
+ORDER BY friendly_name;
 
 -- name: ListHostsPaginated :many
 SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, last_update, status, api_id, agent_version, auto_update, created_at, notes, system_uptime, boot_time, needs_reboot, docker_enabled, compliance_enabled

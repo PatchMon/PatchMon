@@ -29,7 +29,7 @@ const (
 var (
 	reportShape = jsonlimit.For[store.ReportPayload](map[string]int{
 		"packages": maxReportPackageEntries, "packages.wuaCategories": 40000, "repositories": 10000,
-		"networkInterfaces": 100000, "diskDetails": 100000, "dnsServers": 1000, "loadAverage": 100, "sections": 100,
+		"networkInterfaces": 300000, "diskDetails": 100000, "dnsServers": 1000, "loadAverage": 100, "sections": 100,
 	})
 	pingShape = jsonlimit.For[models.PingRequest](map[string]int{
 		"metrics.diskDetails": 20000, "metrics.loadAverage": 100,
@@ -52,9 +52,9 @@ var (
 )
 
 const (
-	// freeBody and freeDecoded are what a request may hold without a place in a budget, so that check-ins never wait behind large reports.
+	// freeBody and freeDecoded are what a request may hold without a place in a budget, so that check-ins of the default size never wait.
 	freeBody    = 64 << 10
-	freeDecoded = 256 << 10
+	freeDecoded = 512 << 10
 	// maxAgentBody is the highest body limit that can be set.
 	maxAgentBody = 32 << 20
 	// While a request is handled, its text and its lists are each held several times: decoded, as hash input and as database rows.
@@ -72,8 +72,12 @@ var (
 	// Scans and Docker data can take many seconds to store, so they must not share memory with host reports.
 	scanLane = agentLane{newBodyBudget(4 * memoryUnit()), newBodyBudget(7 * memoryUnit())}
 
-	// Agents give up after 30 seconds, and a request can wait twice.
-	agentBodyWait = 10 * time.Second
+	// A patch result is one text and a few items. Older agents send it only once, so it must not wait for reports or scans.
+	patchLane = agentLane{newBodyBudget(memoryUnit()), newBodyBudget(2 * memoryUnit())}
+
+	// Agents give up after 30 seconds, and so does the API. Both waits of a request end agentBodyWork before that.
+	agentBodyWait = 20 * time.Second
+	agentBodyWork = 10 * time.Second
 	// A body that is still arriving after this time gives up its place when another request needs it.
 	agentBodySlow = 5 * time.Second
 )
@@ -90,7 +94,11 @@ func (b *countedBody) Read(p []byte) (int, error) {
 }
 
 func waitForMemory(r *http.Request, b *bodyBudget, size int64) (release func(), err error) {
-	ctx, cancel := context.WithTimeout(r.Context(), agentBodyWait)
+	until := time.Now().Add(agentBodyWait)
+	if end, ok := r.Context().Deadline(); ok && end.Add(-agentBodyWork).Before(until) {
+		until = end.Add(-agentBodyWork)
+	}
+	ctx, cancel := context.WithDeadline(r.Context(), until)
 	defer cancel()
 	return b.acquire(ctx, hostctx.TenantHostKey(r.Context()), size)
 }

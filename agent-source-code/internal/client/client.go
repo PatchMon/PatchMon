@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -175,6 +176,9 @@ func (c *Client) SendUpdate(ctx context.Context, payload *models.ReportPayload) 
 	}
 	if e := licenceRefusalOf(resp); e != nil {
 		return nil, e
+	}
+	if resp.StatusCode() == http.StatusServiceUnavailable {
+		return nil, fmt.Errorf("%w: %s", ErrServerBusy, truncateResponse(resp.String(), 200))
 	}
 	if resp.StatusCode() != 200 {
 		c.logger.WithField("response", resp.String()).Debug("Full error response from update request")

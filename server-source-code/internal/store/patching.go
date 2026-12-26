@@ -1114,6 +1114,7 @@ func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRu
 //
 // The bool is true when this report moved a real run into completed, failed or cancelled.
 func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, output, errorMessage string) (bool, error) {
+	output, errorMessage = CutOutput(output), CutText(errorMessage, maxErrorText)
 	if IsWindowsOSType(osType) {
 		return s.updateWindowsOutput(ctx, id, stage, output, errorMessage)
 	}
@@ -1126,7 +1127,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		if output == "" {
 			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
-		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
+		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, Output: output})
 	case "completed":
 		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		if err != nil {
@@ -1241,7 +1242,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		if output == "" {
 			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
-		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
+		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, Output: output})
 	case "dry_run_completed":
 		b, err := affected()
 		if err != nil {

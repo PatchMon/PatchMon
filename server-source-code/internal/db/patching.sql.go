@@ -3244,17 +3244,23 @@ func (q *Queries) UpdatePatchRunPackagesAffected(ctx context.Context, arg Update
 }
 
 const updatePatchRunProgress = `-- name: UpdatePatchRunProgress :exec
-UPDATE patch_runs SET shell_output = shell_output || $2, updated_at = NOW() WHERE id = $1
+UPDATE patch_runs SET updated_at = NOW(), shell_output = CASE
+    WHEN octet_length(shell_output) >= 2097152 THEN shell_output
+    WHEN octet_length(shell_output) + octet_length($2::text) < 2097152 THEN shell_output || $2::text
+    ELSE shell_output || $2::text || E'\n[PatchMon keeps 2 MB of a run''s live output. The rest is left out until the run ends.]\n'
+  END
+WHERE id = $1
   AND status IN ('queued','running','pending_validation')
 `
 
 type UpdatePatchRunProgressParams struct {
-	ID          string `json:"id"`
-	ShellOutput string `json:"shell_output"`
+	ID     string `json:"id"`
+	Output string `json:"output"`
 }
 
+// 2097152 is store.MaxStoredOutput. The final result replaces this output.
 func (q *Queries) UpdatePatchRunProgress(ctx context.Context, arg UpdatePatchRunProgressParams) error {
-	_, err := q.db.Exec(ctx, updatePatchRunProgress, arg.ID, arg.ShellOutput)
+	_, err := q.db.Exec(ctx, updatePatchRunProgress, arg.ID, arg.Output)
 	return err
 }
 

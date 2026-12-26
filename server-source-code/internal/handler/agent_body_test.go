@@ -58,7 +58,7 @@ func TestAgentBodyListLimits(t *testing.T) {
 		{"packages", `{"packages":[`, `{}`, `]}`, "packages", 40000, report},
 		{"repositories", `{"repositories":[`, `{}`, `]}`, "repositories", 10000, report},
 		{"update categories", `{"packages":[{"wuaCategories":[`, `""`, `]}]}`, "packages.wuaCategories", 40000, report},
-		{"interfaces", `{"networkInterfaces":[`, `{}`, `]}`, "networkInterfaces", 100000, report},
+		{"interfaces", `{"networkInterfaces":[`, `{}`, `]}`, "networkInterfaces", 300000, report},
 		{"disks", `{"diskDetails":[`, `{}`, `]}`, "diskDetails", 100000, report},
 		{"name servers", `{"dnsServers":[`, `""`, `]}`, "dnsServers", 1000, report},
 		{"check-in disks", `{"metrics":{"diskDetails":[`, `{}`, `]}}`, "metrics.diskDetails", 20000, func(b string) error { return decodeText(pingShape, b) }},
@@ -276,7 +276,7 @@ func TestRefusedListsShowOnTheHost(t *testing.T) {
 		serve                           http.HandlerFunc
 	}{
 		{"packages", listBody(`{"packages":[`, `0`, `]}`, 40001), store.ReportRejectedTooManyPackages, "full", "more than 40000 packages; one report can hold 10000", install.ServeUpdate},
-		{"interfaces", listBody(`{"packages":[{"name":"a"}],"networkInterfaces":[`, `0`, `]}`, 100001), store.ReportRejectedTooManyEntries, "full", "more than 100000 entries in networkInterfaces", install.ServeUpdate},
+		{"interfaces", listBody(`{"packages":[{"name":"a"}],"networkInterfaces":[`, `0`, `]}`, 300001), store.ReportRejectedTooManyEntries, "full", "more than 300000 entries in networkInterfaces", install.ServeUpdate},
 		{"check-in", listBody(`{"metrics":{"diskDetails":[`, `0`, `]}}`, 20001), "", "ping", "more than 20000 entries in metrics.diskDetails", install.ServePing},
 		{"docker", listBody(`{"containers":[`, `0`, `]}`, 10001), "", "docker", "more than 10000 entries in containers", docker.ReceiveDockerData},
 		{"compliance", listBody(`{"scans":[{"results":[`, `0`, `]}]}`, 50001), "", "compliance", "more than 50000 entries in scans.results", compliance.ReceiveScans},
@@ -368,7 +368,7 @@ func TestReportSizeIsTheSizeOfTheRequest(t *testing.T) {
 		t.Errorf("recorded %v KB, want %v, err %v", kb, float64(len(body))/1024, err)
 	}
 	var description string
-	if err := d.RawQueryRow(context.Background(), `SELECT description FROM packages WHERE name = 'a'`).Scan(&description); err != nil || description != strings.Repeat("<", 200<<10) {
+	if err := d.RawQueryRow(context.Background(), `SELECT description FROM packages WHERE name = 'a'`).Scan(&description); err != nil || description != strings.Repeat("<", 128<<10) {
 		t.Errorf("stored a description of %d bytes, err %v", len(description), err)
 	}
 }
@@ -425,11 +425,14 @@ func TestPatchResultWithManyItemsStillCounts(t *testing.T) {
 
 func shrinkBudgets(t *testing.T, bodies, decoded int64, wait time.Duration) {
 	t.Helper()
-	oldReport, oldScan, oldWait, oldSlow := reportLane, scanLane, agentBodyWait, agentBodySlow
+	oldReport, oldScan, oldPatch, oldWait, oldSlow := reportLane, scanLane, patchLane, agentBodyWait, agentBodySlow
 	reportLane = agentLane{newBodyBudget(bodies), newBodyBudget(decoded)}
 	scanLane = agentLane{newBodyBudget(bodies), newBodyBudget(decoded)}
+	patchLane = agentLane{newBodyBudget(bodies), newBodyBudget(decoded)}
 	agentBodyWait = wait
-	t.Cleanup(func() { reportLane, scanLane, agentBodyWait, agentBodySlow = oldReport, oldScan, oldWait, oldSlow })
+	t.Cleanup(func() {
+		reportLane, scanLane, patchLane, agentBodyWait, agentBodySlow = oldReport, oldScan, oldPatch, oldWait, oldSlow
+	})
 }
 
 func nothingLeftOver(t *testing.T) {

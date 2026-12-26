@@ -411,12 +411,16 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	var body patchOutputReq
-	done, err := decodeAgentBody(r, patchOutputShape, &body)
+	done, err := decodeInLane(r, patchLane, patchOutputShape, &body)
 	defer done()
 	if err != nil {
 		status, message := agentBodyRefusal(w, err)
 		JSON(w, status, map[string]string{"error": message})
 		return
+	}
+
+	if body.Stage == "progress" {
+		body.Output = store.CutText(body.Output, store.MaxLiveOutput)
 	}
 
 	run, ok := h.agentRunFromRequest(w, r, host)
@@ -770,7 +774,7 @@ func (h *PatchingHandler) ServePatchItems(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var body patchItemsReq
-	done, err := decodeAgentBody(r, patchItemsShape, &body)
+	done, err := decodeInLane(r, patchLane, patchItemsShape, &body)
 	defer done()
 	if err != nil {
 		status, message := agentBodyRefusal(w, err)
