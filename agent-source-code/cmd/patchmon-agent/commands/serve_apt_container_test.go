@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -198,6 +199,32 @@ func TestAptContainerDebianPatchAllNeverRemoves(t *testing.T) {
 	}
 }
 
+func TestAptContainerLongLinesKeepTheUpdateList(t *testing.T) {
+	aptHost(t, before, []testDeb{{"pmt-app", "2", ""}, {"pmt-oldlib", "2", ""}, {"pmt-plain", "2", ""}})
+	source, err := os.ReadFile("/etc/apt/sources.list")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := strings.TrimSuffix(strings.TrimPrefix(string(source), "deb [trusted=yes] file:"), " ./\n")
+	index, err := os.ReadFile(filepath.Join(repo, "Packages"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	long := strings.Repeat("x", 30_000)
+	release := fmt.Sprintf("Label: %s\nVersion: %s\nSuite: %s\nSHA256:\n %x %d Packages\n", long, long, long, sha256.Sum256(index), len(index))
+	if err := os.WriteFile(filepath.Join(repo, "Release"), []byte(release), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	aptSh(t, "apt-get update -qq")
+	if plan := aptSh(t, "apt-get -s upgrade"); !strings.Contains(plan, long) {
+		t.Fatalf("apt does not print the long fields:\n%.2000s", plan)
+	}
+	want := map[string]string{"pmt-app": "2", "pmt-oldlib": "2", "pmt-plain": "2"}
+	if got := outdated(t); !maps.Equal(got, want) {
+		t.Errorf("outdated = %v, want %v", got, want)
+	}
+}
+
 func TestAptContainerDebianPatchSelectedNamesRemovals(t *testing.T) {
 	aptHost(t, before, removal)
 	out, err := aptRun(t, privileged.KindNamed, true, "pmt-app")
@@ -235,6 +262,22 @@ func TestAptContainerProxmoxFullUpgrade(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	mustContain(t, out, "dist-upgrade -y --no-remove")
+}
+
+func TestAptContainerProxmoxPatchSelected(t *testing.T) {
+	aptHost(t, append([]testDeb{pveManager}, before...), removal)
+	out, err := aptRun(t, privileged.KindNamed, false, "pmt-plain")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustContain(t, out, "install -y --no-remove -- pmt-plain\n")
+	expectVersions(t, map[string]string{"pmt-app": "1", "pmt-oldlib": "1", "pmt-plain": "2"})
+	out, err = aptRun(t, privileged.KindNamed, false, "pmt-app")
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	mustContain(t, out, oldlibMarker, "install -y -- pmt-app\n")
+	expectVersions(t, map[string]string{"pmt-app": "2", "pmt-newlib": "1", "pmt-oldlib": "", "pve-manager": "9.1.4"})
 }
 
 func TestAptContainerProxmoxRefusesProtected(t *testing.T) {

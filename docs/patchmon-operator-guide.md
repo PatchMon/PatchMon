@@ -4049,10 +4049,10 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; icacls.exe $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1" } finally { Remove-Item -LiteralPath $d -Recurse -Force }
+$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1"; $ok = $? } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon install did not finish." }
 ```
 
-The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM.
+The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM. If the install does not finish, or the PatchMon service does not start within about 30 seconds, the command ends with an error: a window you pasted it into stays open, and `powershell.exe` returns a non-zero exit code, both with `-Command` and with `-File` for a command saved as a script. The removal commands under **Settings → Agent Updates** do the same.
 
 Click **Copy command**. The wizard advances to **Step 5: Connection** automatically.
 
@@ -5859,11 +5859,17 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
+$ok = $false
 $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $d | Out-Null
-Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
-Remove-Item -LiteralPath $d -Recurse -Force
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
 
 `-OutFile` writes the script to disk byte for byte. Piping the response through `iex` makes Windows PowerShell 5.1 decode it as text first, which is a common source of parser errors.
@@ -6281,11 +6287,17 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
+$ok = $false
 $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $d | Out-Null
-Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
-Remove-Item -LiteralPath $d -Recurse -Force
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
 
 Or download first, inspect, then run:
@@ -6307,7 +6319,7 @@ irm "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -OutFile patch
 | `-InstallPath` | `C:\Program Files\PatchMon` | Override install location (rare). |
 | `-ConfigPath` | `C:\ProgramData\PatchMon` | Override config location (rare). |
 
-By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why.
+By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why. If any of these is still present, partly removed or left in place, the script ends with exit code `1`.
 
 ### Method 2: Manual Removal
 

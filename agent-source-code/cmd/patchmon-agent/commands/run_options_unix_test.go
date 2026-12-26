@@ -255,7 +255,7 @@ func TestPinnedVersionsReachTheCommand(t *testing.T) {
 	for _, c := range []struct {
 		manager, want string
 	}{
-		{"apt", "apt-get [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [--only-upgrade] [install] [-y] [openssl=3.0.13-1] [curl]"},
+		{"apt", "apt-get [-o] [Dpkg::Options::=--force-confdef] [-o] [Dpkg::Options::=--force-confold] [--only-upgrade] [install] [-y] [--] [openssl=3.0.13-1] [curl]"},
 		{"dnf", "dnf [upgrade] [-y] [openssl-1:3.0.13-1.el9] [curl]"},
 		{"yum", "yum [upgrade] [-y] [openssl-0:3.0.13-1.el9] [curl]"},
 	} {

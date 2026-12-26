@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"context"
 	"os"
 	"os/exec"
@@ -424,12 +423,10 @@ var aptInstRe = regexp.MustCompile(`^Inst\s+(\S+)\s+(?:\[([^\]]*)\]\s+)?\(([^\s)
 // parseAPTUpgrade parses apt/apt-get upgrade simulation output
 func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 	var packages []models.Package
+	refused := map[string]bool{}
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
+	for line := range textLines(output) {
 		// Untrimmed: Release fields can span lines, and apt prints their continuation lines indented.
-		line := scanner.Text()
-
 		if !strings.HasPrefix(line, "Inst ") {
 			continue
 		}
@@ -442,7 +439,10 @@ func (m *APTManager) parseAPTUpgrade(output string) []models.Package {
 		packageName, currentVersion, availableVersion := match[1], match[2], match[3]
 		origins := match[4]
 		if !privileged.ValidPackageName("apt", packageName) {
-			m.logger.WithField("package", logutil.Sanitize(packageName)).Debug("Skipping an invalid package name")
+			if !refused[packageName] {
+				refused[packageName] = true
+				m.logger.WithField("package", logutil.Sanitize(packageName)).Warn("Update not reported: apt listed an invalid package name")
+			}
 			continue
 		}
 
@@ -476,11 +476,9 @@ func dpkgFilesPresent(status string) bool {
 func (m *APTManager) parseInstalledPackages(output string) map[string]models.Package {
 	installedPackages := make(map[string]models.Package)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
 	var currentPkg *models.Package
 
-	for scanner.Scan() {
-		line := scanner.Text() // Preserve whitespace for description continuation detection
+	for line := range textLines(output) {
 		trimmedLine := strings.TrimSpace(line)
 		if trimmedLine == "" {
 			continue

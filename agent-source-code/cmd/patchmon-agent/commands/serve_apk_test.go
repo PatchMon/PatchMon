@@ -300,7 +300,7 @@ func TestRunAPKPatchDropsInvalidExpandedNames(t *testing.T) {
 	if err := runAPKPatch(f.io(), "patch_package", []string{"libssl3"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if f.calls[1] != "upgrade --no-progress --simulate libssl3 libcrypto3" {
+	if f.calls[1] != "upgrade --no-progress --simulate -- libssl3 libcrypto3" {
 		t.Errorf("calls = %q", f.calls)
 	}
 }
@@ -325,7 +325,7 @@ func TestRunAPKPatchConflictAfterPreupgrade(t *testing.T) {
 }
 
 func TestRunAPKPatchNotesPreupgradeOnSelected(t *testing.T) {
-	sim := "upgrade --no-progress --simulate libssl3 libcrypto3"
+	sim := "upgrade --no-progress --simulate -- libssl3 libcrypto3"
 	f := &fakeAPK{
 		inv: apkTestInventory(""),
 		responses: map[string][]fakeAPKResponse{sim: {
@@ -338,7 +338,7 @@ func TestRunAPKPatchNotesPreupgradeOnSelected(t *testing.T) {
 	if len(f.notes) == 0 || f.notes[0] != "apk-tools has an update of its own. Installing it first, then planning again." {
 		t.Errorf("notes = %q", f.notes)
 	}
-	want := []string{"update --force-refresh --wait 30", sim, "upgrade --no-progress --wait 30 --preupgrade-only", sim, "upgrade --no-progress --wait 30 libssl3 libcrypto3"}
+	want := []string{"update --force-refresh --wait 30", sim, "upgrade --no-progress --wait 30 --preupgrade-only", sim, "upgrade --no-progress --wait 30 -- libssl3 libcrypto3"}
 	if !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
@@ -366,7 +366,7 @@ func TestRunAPKPatchSelectedExpandsOrigin(t *testing.T) {
 	if err := runAPKPatch(f.io(), "patch_package", []string{"libssl3"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if want := []string{"update --force-refresh --wait 30", "upgrade --no-progress --simulate libssl3 libcrypto3"}; !slices.Equal(f.calls, want) {
+	if want := []string{"update --force-refresh --wait 30", "upgrade --no-progress --simulate -- libssl3 libcrypto3"}; !slices.Equal(f.calls, want) {
 		t.Errorf("calls = %q, want %q", f.calls, want)
 	}
 	if len(f.notes) != 1 || !strings.Contains(f.notes[0], "libssl3 3.5.4-r0 (3.5.9-r0 available). Its new version needs other packages") {

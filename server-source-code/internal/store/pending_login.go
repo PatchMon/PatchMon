@@ -94,7 +94,7 @@ func (s *PendingLoginStore) create(ctx context.Context, user *models.User, metho
 	return ticket, nil
 }
 
-// GETDEL, so one ticket drives exactly one verification attempt whatever the
+// takeOnce, so one ticket drives exactly one verification attempt whatever the
 // outcome; a captured ticket cannot be replayed against TOTP codes.
 func (s *PendingLoginStore) Consume(ctx context.Context, ticket string) (PendingLogin, error) {
 	if ticket == "" {
@@ -106,7 +106,7 @@ func (s *PendingLoginStore) Consume(ctx context.Context, ticket string) (Pending
 	}
 
 	key := hostctx.TenantKey(ctx, pendingLoginPrefix+ticket)
-	raw, err := rdb.GetDel(ctx, key).Result()
+	raw, err := takeOnce(ctx, rdb, key)
 	if err != nil {
 		if errors.Is(err, redis.Nil) {
 			return PendingLogin{}, ErrInvalidPendingLogin
