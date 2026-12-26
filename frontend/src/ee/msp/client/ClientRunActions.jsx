@@ -147,6 +147,9 @@ const ClientRunActions = ({ run }) => {
 			{can.notYours && (
 				<FleetNotice tone="info">{REFUSALS.not_your_run}</FleetNotice>
 			)}
+			{can.lostAccess && (
+				<FleetNotice tone="info">{REFUSALS.no_permission}</FleetNotice>
+			)}
 			{can.decide && (
 				<ReviewCard
 					run={run}

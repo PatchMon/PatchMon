@@ -279,7 +279,6 @@ describe("before approving", () => {
 		["approver_is_requester", SECOND],
 		["window_closed", /can no longer start/],
 		["unknown", /could not check who may approve/],
-		["no_permission", /^Your access has changed/],
 	])("explains why it cannot be approved: %s", async (reason, text) => {
 		const { server } = createServer(checked({ approval: cannot(reason) }));
 		await openRun(server);
@@ -288,6 +287,23 @@ describe("before approving", () => {
 		expect(actions()).toEqual(["Decline"]);
 	});
 });
+
+it.each(["validated", "pending_approval", "pending_validation"])(
+	"offers nothing on a %s run once the right is gone",
+	async (status) => {
+		const { server } = createServer(
+			checked({ status, approval: cannot("no_permission") }),
+		);
+		await openRun(server);
+		expect(
+			screen.getByText(
+				"Your access has changed. Load the page again to see what you can do.",
+			),
+		).toBeVisible();
+		expect(actions()).toEqual([]);
+		expect(screen.queryByText(NOT_YOURS)).toBeNull();
+	},
+);
 
 describe("acting on a run", () => {
 	it("approves and opens the new run", async () => {

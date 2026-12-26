@@ -13,13 +13,15 @@ const STOPPABLE = ["queued", "scheduled", "pending_validation", "running"];
 export const runActions = (run) => {
 	// Without "own", the server still names only this client's users here.
 	const own = run.own ?? Boolean(run.triggered_by_username);
+	const lostAccess = own && run.approval?.reason === "no_permission";
 	const decide = DECIDABLE.includes(run.status);
 	const stop = STOPPABLE.includes(run.status);
 	const retry = canRetryRun(run);
 	return {
 		cause: own ? likelyCause(run) : null,
-		decide: own && decide,
-		stop: own && stop,
+		lostAccess,
+		decide: own && decide && !lostAccess,
+		stop: own && stop && !lostAccess,
 		retry: own && retry,
 		notYours: !own && (decide || stop || retry),
 	};
