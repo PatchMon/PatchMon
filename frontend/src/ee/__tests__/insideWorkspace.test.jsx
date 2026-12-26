@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { pageLoaders } from "../../utils/routePrefetch";
 import { address, openApp, pageText } from "./mspApp";
@@ -26,6 +26,7 @@ const MANAGE = Object.fromEntries(
 const ENTITLEMENTS = {
 	state: "active",
 	plan: "msp_client",
+	cloud: true,
 	had_clients: true,
 	has_workspaces: true,
 	modules: { msp: "active", msp_clients: "active", pmvas: "active" },
@@ -35,7 +36,7 @@ const ENTITLEMENTS = {
 	],
 };
 
-const openInside = (path, { workspace = true, writes = {} } = {}) => {
+const openInside = (path, { workspace = true, cloud, writes = {} } = {}) => {
 	const { mock } = createWorkspaceServer({
 		workspaces: null,
 		permissions: { ...EVERYTHING, ...MANAGE, can_use_support: true },
@@ -45,7 +46,7 @@ const openInside = (path, { workspace = true, writes = {} } = {}) => {
 				status: 200,
 				data: {
 					tenant: { modules: "*", multi_context: false },
-					admin_mode: false,
+					admin_mode: cloud === true,
 					...(workspace && { workspace: true }),
 				},
 			},
@@ -53,6 +54,8 @@ const openInside = (path, { workspace = true, writes = {} } = {}) => {
 				status: 200,
 				data: {
 					timezone: "Europe/London",
+					signup_available: !workspace,
+					admin_mode: cloud === true,
 					...(workspace && { workspace: true }),
 				},
 			},
@@ -102,6 +105,9 @@ beforeAll(() =>
 			"Automation",
 			"Profile",
 			"McpSettings",
+			"OidcSettings",
+			"Patching",
+			"SettingsAgentConfig",
 		].map((name) => pageLoaders[name]?.()),
 	),
 );
@@ -180,6 +186,42 @@ describe("inside an own workspace", () => {
 		).toEqual([]);
 	});
 
+	const OIDC = {
+		oidc_auto_create_users: true,
+		configured_via_env: false,
+		env_preview: {},
+		managed_by_server: false,
+	};
+	const NOT_FOUND = { status: 404, data: { error: "Not found" } };
+
+	it.each([
+		["/", "OS Distribution"],
+		["/settings/profile", "Profile Information"],
+		["/settings/agent-config", /report/i],
+		["/settings/oidc-auth", "Configuration"],
+		["/settings/licence", PROVIDED],
+		["/settings/users", "morgan@provider.example"],
+	])("%s offers nothing of the provider's account", async (path, text) => {
+		const { mock } = openInside(path, {
+			writes: {
+				"GET /auth/oidc/settings": { status: 200, data: OIDC },
+				"GET /auth/portal/settings": NOT_FOUND,
+			},
+		});
+		expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
+		await settle();
+		expect(pageText()).not.toMatch(
+			/\bportal\b|PatchMon Cloud|PatchMon account|Buy PRO|Load from \.env|managed by the server|newsletter|User Registration/i,
+		);
+		expect(
+			mock.calls.filter((call) =>
+				/\/(account-link|billing|license\/support|support)(\/|$)/.test(
+					call.split(" ")[1],
+				),
+			),
+		).toEqual([]);
+	});
+
 	it("the users page has no sign-up switch and no client column", async () => {
 		const { mock } = openInside("/settings/users");
 		await screen.findAllByText("morgan@provider.example");
@@ -217,5 +259,58 @@ describe("inside an own workspace", () => {
 		await screen.findByLabelText("Username");
 		await settle();
 		expect(screen.queryByText("Email notifications")).toBeNull();
+	});
+});
+
+describe("while the server upgrades the database", () => {
+	const UPGRADING =
+		"This workspace is being upgraded and will be back shortly.";
+	const ANSWER = {
+		status: 503,
+		data: { code: "upgrading", error: UPGRADING },
+	};
+	const WORKSPACE = { workspace: true };
+	const CLOUD = { workspace: false, cloud: true };
+	const shown = async (path, where, writes, text) => {
+		const { unmount } = openInside(path, { ...where, writes });
+		await screen.findByText(text, {}, { timeout: 5000 });
+		const page = document.querySelector("main") ?? document.body;
+		const words = page.textContent;
+		unmount();
+		return words;
+	};
+
+	it.each([
+		["/hosts", "GET /dashboard/hosts", "Error loading hosts"],
+		["/?tab=patching", "GET /patching/dashboard", UPGRADING],
+	])("%s says the same as on Cloud", async (path, route, text) => {
+		const writes = { [route]: ANSWER };
+		const inside = await shown(path, WORKSPACE, writes, text);
+		const cloud = await shown(path, CLOUD, writes, text);
+		expect(inside).toBe(cloud);
+	});
+
+	it("a page that is opened then says the server is not available, as on Cloud", async () => {
+		const writes = { "GET /auth/profile": ANSWER };
+		const text = "Server not available";
+		const inside = await shown("/hosts", WORKSPACE, writes, text);
+		const cloud = await shown("/hosts", CLOUD, writes, text);
+		expect(inside).toBe(cloud);
+	});
+
+	it("the licence page says so and loads again", async () => {
+		const { mock } = openInside("/settings/licence", {
+			writes: { "GET /license/entitlements": ANSWER },
+		});
+		expect(
+			await screen.findByText(UPGRADING, {}, { timeout: 5000 }),
+		).toBeInTheDocument();
+		const busy = mock.state.answer;
+		mock.state.answer = (route, body) =>
+			route === "GET /license/entitlements"
+				? { status: 200, data: ENTITLEMENTS }
+				: busy(route, body);
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(await screen.findByText(PROVIDED)).toBeInTheDocument();
 	});
 });

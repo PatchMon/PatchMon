@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { BadgeCheck } from "lucide-react";
-import { useAuth } from "../../../contexts/AuthContext";
-import { licenseStatusQuery } from "../../../queries/pageQueries";
+import ErrorPanel from "../../../components/ErrorPanel";
+import {
+	licenseEntitlementsQuery,
+	licenseStatusQuery,
+} from "../../../queries/pageQueries";
 import { moduleStatePresent } from "../../../utils/license";
 import { providedByText } from "../fleet/providedText";
 import { LoadingBlock } from "../vulnParts";
@@ -9,8 +12,21 @@ import { LoadingBlock } from "../vulnParts";
 const PROVIDER_MODULES = ["msp", "msp_clients"];
 
 const WorkspaceLicence = () => {
-	const { entitlements } = useAuth();
+	const {
+		data: entitlements,
+		error,
+		refetch,
+	} = useQuery(licenseEntitlementsQuery);
 	const { data: status, isPending } = useQuery(licenseStatusQuery);
+	if (!entitlements && error) {
+		return (
+			<ErrorPanel
+				title="Could not load the licence"
+				error={error}
+				onRetry={refetch}
+			/>
+		);
+	}
 	if (!entitlements || isPending) return <LoadingBlock />;
 	const included = (entitlements.catalogue ?? [])
 		.filter(
