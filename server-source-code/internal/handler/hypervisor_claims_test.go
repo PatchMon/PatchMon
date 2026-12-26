@@ -154,6 +154,61 @@ func TestHypervisorFalseVMDoesNotWinOverAContainer(t *testing.T) {
 	l.expect("a new host after detecting", fresh, hvAmbiguous)
 }
 
+func TestHypervisorFalseVMLinkedFirstIsFlagged(t *testing.T) {
+	for by, want := range map[string]string{"": "linked 900 fake uuid linked ambiguous", "person": "linked 900 fake manual linked ambiguous"} {
+		l := newHVLab(t, pgtest.OpenEmpty(t))
+		fake, node, h := l.host("fake"), l.host("pve1"), l.host("web-02")
+		const machine = "0c8b2f1e-6a55-4f0e-9d3f-2f6f3b7a1c11"
+		l.report(h, machine, hvMACCt)
+		l.inventory(fake, falseList(falseGuest("900", "vm", machine, hvMACCt)))
+		if by != "" {
+			l.exec(`UPDATE host_hypervisor_links SET trust = 'verified', verified_by = $1, verified_at = NOW(), method = 'manual'`, by)
+		}
+		l.inventory(node, only("112"))
+		l.expect("when the real node reports", h, want)
+		if got := l.link(h)["candidates_total"]; got != 2.0 {
+			t.Errorf("%v guests named", got)
+		}
+	}
+}
+
+func TestHypervisorSharedAddressDoesNotHideAFalseGuest(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	fake, node, h := l.host("fake"), l.host("pve1"), l.host("web-02")
+	l.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, status, machine_id, updated_at, network_interfaces)
+		SELECT 'm' || i, 'm' || i, 'debian', '13', 'm' || i, 'm' || i, 'active', 'm' || i, NOW(), $1::jsonb FROM generate_series(1, 33) i`, `[{"macAddress":"`+hvMACSecond+`"}]`)
+	l.report(h, "", hvMACCt, hvMACSecond)
+	l.inventory(fake, falseList(falseGuest("900", "container", "", hvMACCt)))
+	l.expect("only the false guest is there", h, "linked 900 fake mac linked <nil>")
+	l.inventory(fake, falseList(falseGuest("900", "container", "", hvMACSecond)))
+	l.inventory(node, only("112"))
+	l.expect("when the real node reports", h, "linked 900 fake mac linked ambiguous")
+}
+
+func TestHypervisorChangedPickStaysChangedWhileItsGuestIsAway(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, h := l.host("pve1"), l.host("web-02")
+	l.report(h, "", hvMACCt)
+	other := func(inv map[string]any) {
+		only("112")(inv)
+		inv["guests"].([]any)[0].(map[string]any)["macs"] = []string{hvMACOff}
+	}
+	l.inventory(node, only("112"))
+	guest := l.link(h)["guest"].(map[string]any)["id"].(string)
+	l.want(http.StatusOK, http.MethodPut, "/hosts/"+h.id+"/hypervisor-link", `{"guest_id":"`+guest+`"}`)
+	l.exec(`UPDATE host_hypervisor_links SET problem = 'changed'`)
+	l.inventory(node, other)
+	l.expect("another container under the ID", h, "linked 112 pve1 manual linked changed")
+	l.inventory(node, only())
+	l.expect("one list without it", h, "linked 112 pve1 manual linked gone")
+	l.inventory(node, other)
+	l.expect("back in the list", h, "linked 112 pve1 manual linked changed")
+	l.exec(`DELETE FROM hypervisor_guests`)
+	if got := l.link(h); got["state"] != "none" || got["problem"] != "gone" {
+		t.Errorf("after its entry was deleted: %v", got)
+	}
+}
+
 func TestHypervisorPrivilegedContainerIsNotItsNode(t *testing.T) {
 	l := newHVLab(t, pgtest.OpenEmpty(t))
 	outer, node, ct := l.host("outer"), l.host("nested"), l.host("web-02")

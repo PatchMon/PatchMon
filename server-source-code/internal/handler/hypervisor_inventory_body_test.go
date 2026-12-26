@@ -178,11 +178,13 @@ func TestHypervisorSlowNodeGivesItsPlaceBack(t *testing.T) {
 	}
 	nothingLeftOver(t)
 
-	l.now = l.now.Add(hypervisor.MinInventoryGap)
-	release := mustAcquire(t, reportLane.decoded, "", reportLane.decoded.limit)
-	time.AfterFunc(3*inventoryReadLimit, release)
-	if got := l.send(url, node, body); got.status != http.StatusOK {
-		t.Errorf("a list that arrived in time and then waited for memory: %+v", got)
+	for name, b := range map[string]*bodyBudget{"for its body": reportLane.bodies, "to be decoded": reportLane.decoded} {
+		l.now = l.now.Add(hypervisor.MinInventoryGap)
+		release := mustAcquire(t, b, "", b.limit)
+		time.AfterFunc(3*inventoryReadLimit, release)
+		if got := l.send(url, node, body); got.status != http.StatusOK {
+			t.Errorf("a list that waited for memory %s: %+v", name, got)
+		}
 	}
 	nothingLeftOver(t)
 }

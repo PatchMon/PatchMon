@@ -111,8 +111,8 @@ export const linkProblemText = (link, hostName) => {
 				text:
 					link.guest && link.node
 						? `${idLabel(link.guest)} ${link.guest.external_id} is no longer on ${link.node.name || "its hypervisor"}.`
-						: `The guest linked to ${hostName} is no longer in any guest list. PatchMon links it again if it comes back.`,
-				fix: "Choose the right guest, or detect again to look for a match.",
+						: `PatchMon no longer finds the guest that ${hostName} was linked to.`,
+				fix: "Detect again to look for a match, or choose the right guest.",
 			};
 		default:
 			return null;

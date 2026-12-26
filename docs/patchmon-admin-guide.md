@@ -1183,6 +1183,8 @@ With `can_manage_hosts` you can correct the link:
 
 If a second guest matches the host too, the link stays and the card names the other guest, so that you can choose the right one. It does not do that for a guest you chose by hand. A copied virtual machine is a common cause. An exact copy on another node can take up to two hours to show, because a guest that moves is also listed by both nodes for a while. If two guests match a new host, PatchMon links neither and asks you to choose. If you choose a guest although the host matches another one, the card says so. When nothing matches, the host is simply not linked, which is normal for a physical machine.
 
+If no node lists the linked guest any more, for example because its node has been silent for 7 days, the card says so. A link that you chose usually comes back by itself when its hypervisor lists the guest again. You can also detect again, choose another guest, or unlink the host.
+
 A node's own host page has a **Guests** tab. It lists every guest on the node with its state and the PatchMon host it is linked to.
 
 > **Who sees guest names:** everyone with `can_view_hosts` sees the names of all guests on a node, including guests without a PatchMon agent. The list is on by default. To stop a node sending it, set `allow_guest_inventory: false` in `/etc/patchmon/policy.yaml` on that node. See "Guest list of a Proxmox VE node" in the Operator Guide for what is sent.

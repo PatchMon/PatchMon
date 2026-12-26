@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -148,28 +150,45 @@ func TestContextGuestLimits(t *testing.T) {
 	list := func(guests, macs int) []hypervisor.ReportedGuest {
 		out := make([]hypervisor.ReportedGuest, guests)
 		for i := range out {
-			out[i].MACs = make([]string, macs)
+			out[i].ExternalID, out[i].MACs = fmt.Sprint(i+1), make([]string, macs)
 		}
 		return out
 	}
-	want := func(when, node string, guests []hypervisor.ReportedGuest, fits bool) {
+	leaves := func(when string, guests []hypervisor.ReportedGuest, want ...string) {
 		t.Helper()
-		if err := fitsContext(ctx, q, node, guests); (err == nil) != fits {
-			t.Errorf("%s: %v", when, err)
+		n, err := q.CountContextGuests(ctx, "h11")
+		if err != nil {
+			t.Fatal(err)
+		}
+		known, err := q.ListNodeGuestIdentities(ctx, "h11")
+		if err != nil {
+			t.Fatal(err)
+		}
+		taken, waiting := fitting(n, known, guests)
+		if got := slices.Sorted(maps.Keys(waiting)); !slices.Equal(got, want) || len(taken)+len(waiting) != len(guests) {
+			t.Errorf("%s: %d taken, waiting %v, want %v", when, len(taken), got, want)
 		}
 	}
 	exec(fmt.Sprintf(memHosts, `'[]'::jsonb`), 12)
 	exec(memNodes, 11)
 	exec(fmt.Sprintf(memGuests, `'{}'::text[]`), 10, 1999)
-	want("the last ten guests", "h11", list(10, 1), true)
-	want("one more", "h11", list(11, 1), false)
+	leaves("the last ten guests", list(10, 1))
+	leaves("one more", list(11, 1), "11")
 	exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, first_seen_at, last_seen_at) SELECT 'x' || i, 'h11', i::text, 'g', 'vm', 'running', NOW(), NOW() FROM generate_series(1, 40) i`)
-	want("a node that is over already sends as many", "h11", list(40, 0), true)
-	want("and one more", "h11", list(41, 0), false)
+	leaves("a node that is over already sends as many", list(40, 0))
+	leaves("and one more", list(41, 0), "41")
+	leaves("a new one takes the place of one that left", list(41, 0)[1:])
 	exec(`UPDATE hypervisor_guests SET macs = ARRAY['a', 'b', 'c', 'd', 'e'] WHERE node_host_id <> 'h11'`)
-	want("addresses that still fit", "h11", list(40, 1), true)
-	want("too many addresses", "h11", list(40, 2), false)
+	leaves("addresses that still fit", list(40, 1))
+	many := list(40, 1)
+	many[2].MACs = make([]string, 51)
+	leaves("a guest that has too many addresses now", many, "3")
+	exec(`UPDATE hypervisor_guests SET macs = ARRAY['a', 'b'] WHERE id = 'x40'`)
+	many[2].MACs = make([]string, 47)
+	leaves("what a guest had stays its own", many, "3")
 	exec(`UPDATE hypervisor_guests SET macs = '{}'`)
-	want("a node's whole share", "h11", list(40, 250), true)
-	want("more than a node's share", "h11", append(list(40, 250), list(1, 1)...), false)
+	leaves("a node's whole share", list(40, 250))
+	many = list(40, 250)
+	many[39].MACs = make([]string, 251)
+	leaves("more than a node's share", many, "40")
 }

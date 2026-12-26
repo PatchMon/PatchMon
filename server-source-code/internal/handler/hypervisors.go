@@ -57,16 +57,31 @@ func NewHypervisorsHandler(links *store.HypervisorsStore, hosts *store.HostsStor
 	return h
 }
 
-// endingBody calls ended once the whole body has arrived.
-type endingBody struct {
+// arrivingBody ends a body that has not arrived by its deadline. A pause between two reads, in which the server waits for memory,
+// does not count.
+type arrivingBody struct {
 	io.ReadCloser
-	ended func()
+	conn     *http.ResponseController
+	last     time.Time
+	deadline time.Time
 }
 
-func (b *endingBody) Read(p []byte) (int, error) {
+func newArrivingBody(w http.ResponseWriter, body io.ReadCloser, limit time.Duration) *arrivingBody {
+	now := time.Now()
+	b := &arrivingBody{body, http.NewResponseController(w), now, now.Add(limit)}
+	_ = b.conn.SetReadDeadline(b.deadline)
+	return b
+}
+
+func (b *arrivingBody) Read(p []byte) (int, error) {
+	if pause := time.Since(b.last); pause > 100*time.Millisecond {
+		b.deadline = b.deadline.Add(pause)
+		_ = b.conn.SetReadDeadline(b.deadline)
+	}
 	n, err := b.ReadCloser.Read(p)
+	b.last = time.Now()
 	if errors.Is(err, io.EOF) {
-		b.ended()
+		_ = b.conn.SetReadDeadline(time.Time{})
 	}
 	return n, err
 }
@@ -91,9 +106,7 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer leave()
-	conn := http.NewResponseController(w)
-	_ = conn.SetReadDeadline(time.Now().Add(inventoryReadLimit))
-	r.Body = &endingBody{http.MaxBytesReader(w, r.Body, hypervisor.MaxInventoryBytes), func() { _ = conn.SetReadDeadline(time.Time{}) }}
+	r.Body = newArrivingBody(w, http.MaxBytesReader(w, r.Body, hypervisor.MaxInventoryBytes), inventoryReadLimit)
 	var message hypervisor.InventoryMessage
 	done, err := decodeAgentBody(r, hypervisor.InventoryShape, &message)
 	defer done()
@@ -130,19 +143,18 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 		refuse(http.StatusBadRequest, "The guest list is not valid")
 		return
 	}
-	match, err := h.links.SaveInventory(r.Context(), host.ID, inv, h.now().UTC())
-	full := errors.Is(err, store.ErrContextFull)
-	if err != nil && !full {
+	match, leftOut, err := h.links.SaveInventory(r.Context(), host.ID, inv, h.now().UTC())
+	if err != nil {
 		h.inventoryFailed(w, host.ID, err)
 		return
 	}
 	if match {
 		h.matcher.Request(r.Context())
 	}
-	if full {
-		slog.Warn("hypervisor: guest list not stored; there are too many guests", "host_id", host.ID, "max_mac_addresses_per_node", hypervisor.MaxNodeMACs, "max_guests", hypervisor.MaxContextGuests, "max_mac_addresses", hypervisor.MaxContextMACs)
-		JSON(w, http.StatusOK, map[string]any{"ok": true, "stored": false, "code": hypervisor.CodeTooManyGuests,
-			"message": "This guest list was not stored, and the last one is kept. One node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses"})
+	if leftOut > 0 {
+		slog.Warn("hypervisor: guests left out; there are too many", "host_id", host.ID, "left_out", leftOut, "max_mac_addresses_per_node", hypervisor.MaxNodeMACs, "max_guests", hypervisor.MaxContextGuests, "max_mac_addresses", hypervisor.MaxContextMACs)
+		JSON(w, http.StatusOK, map[string]any{"ok": true, "left_out": leftOut, "code": hypervisor.CodeTooManyGuests,
+			"message": "Not all guests were stored. One node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses"})
 		return
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -215,6 +227,10 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 		return
 	}
 	out := linkResponse{State: "none", Candidates: []linkCandidate{}, Total: v.CandidatesTotal}
+	if v.Link != nil && v.Link.Problem != nil && ((v.Link.GuestID == nil && v.Link.PinnedExternalID != nil) || (v.Guest != nil && v.Guest.Gone)) {
+		gone := hypervisor.ProblemGone
+		v.Link.Problem = &gone
+	}
 	names := h.mayViewHosts(r)
 	for _, c := range v.Candidates {
 		if !names {

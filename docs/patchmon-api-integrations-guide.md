@@ -3983,7 +3983,7 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `GET` | `/api/v1/hosts/install` | Download installation script |
 | `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
-| `POST` | `/api/v1/hosts/guests` | Send the guest list of a Proxmox VE node (agent 2.2.0+): at most 1 MiB and 2,000 guests, and at most one list every 10 seconds. `413` means that the list is too large. An answer with `"stored": false` means that PatchMon kept the last list, because one node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. `429` and `503` come with `Retry-After` |
+| `POST` | `/api/v1/hosts/guests` | Send the guest list of a Proxmox VE node (agent 2.2.0+): at most 1 MiB and 2,000 guests, and at most one list every 10 seconds. `413` means that the list is too large. An answer with `left_out` says how many guests found no room, because one node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. `429` and `503` come with `Retry-After` |
 | `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled |
 
 #### Quick Reference: curl Examples

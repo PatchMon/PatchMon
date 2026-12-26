@@ -162,7 +162,13 @@ func TestMatch(t *testing.T) {
 		{"a uid goes missing as the guest moves", []Guest{gone(uid(a, "old")), onOther(a)}, []Edge{bothEdge("h", "a2")}, []Link{linkTo("h", uid(a, "old"), MethodUUID, TrustVerified)}, map[string]string{"h": "a2 uuid linked -"}},
 		{"a container whose uid goes missing as it moves needs a shared mac", []Guest{gone(uid(c, "old")), onOther(c)}, nil, []Link{linkTo("h", uid(c, "old"), MethodMAC, TrustVerified)}, map[string]string{"h": "c mac verified gone"}},
 		{"another uid after a move is another guest", []Guest{gone(uid(a, "old")), uid(onOther(a), "new")}, nil, []Link{linkTo("h", uid(a, "old"), MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified gone"}},
-		{"a weaker match elsewhere is no rival", []Guest{a, c}, []Edge{bothEdge("h", "a"), macEdge("h", "c")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified -"}},
+		{"a weaker match elsewhere flags an automatic link", []Guest{a, c}, []Edge{bothEdge("h", "a"), macEdge("h", "c")}, []Link{linkTo("h", a, MethodUUID, TrustLinked)}, map[string]string{"h": "a uuid linked ambiguous"}},
+		{"a weaker match elsewhere ends a person's confirmation", []Guest{a, c}, []Edge{bothEdge("h", "a"), macEdge("h", "c")}, []Link{person}, map[string]string{"h": "a uuid linked ambiguous"}},
+		{"a weaker match elsewhere is nothing to a pick", []Guest{a, c}, []Edge{bothEdge("h", "a"), macEdge("h", "c")}, []Link{linkTo("h", a, MethodManual, TrustLinked)}, map[string]string{"h": "a manual linked -"}},
+		{"a flagged link gives way when its ID goes to another host's guest", []Guest{vm("a", "104", "uuid-new")}, []Edge{bothEdge("x", "a")}, []Link{flagged(linkTo("h", a, MethodUUID, TrustLinked), ProblemChanged)}, map[string]string{"x": "a uuid linked -"}},
+		{"a proven link does not give way when its ID goes to another host's guest", []Guest{vm("a", "104", "uuid-new")}, []Edge{bothEdge("x", "a")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid linked changed", "x": "- - linked ambiguous"}},
+		{"a changed guest that is away is still changed", []Guest{gone(c)}, nil, []Link{flagged(linkTo("h", c, MethodManual, TrustLinked), ProblemChanged)}, map[string]string{"h": "c manual linked changed"}},
+		{"a weaker match elsewhere is no rival of a proven link", []Guest{a, c}, []Edge{bothEdge("h", "a"), macEdge("h", "c")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)}, map[string]string{"h": "a uuid verified -"}},
 		{"a pick keeps its guest beside a rival", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodManual, TrustLinked)}, map[string]string{"h": "c manual linked -"}},
 		{"the old node got a new cluster key before the guest left it", []Guest{gone(rekeyed(a)), onOther(rekeyed(a))}, []Edge{bothEdge("h", "a2")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)},
 			map[string]string{"h": "a2 uuid verified -"}},
@@ -257,10 +263,13 @@ func TestMatchWhenNotEverythingWasCompared(t *testing.T) {
 		"too many guests, changed before":         {byMAC, nil, c, flagged(linkTo("h", c, MethodManual, TrustLinked), ProblemChanged), "c manual linked changed"},
 		"too many guests, another guest":          {byUUID, nil, vm("a", "104", "uuid-new"), linkTo("h", a, MethodUUID, TrustVerified), "a uuid linked changed"},
 		"too many guests by UUID":                 {byUUID, []Edge{macEdge("h", "a")}, a, linkTo("h", a, MethodUUID, TrustVerified), "a uuid verified ambiguous"},
+		"too many hosts, another guest matches":   {hosts, []Edge{macEdge("h", "z")}, c, linkTo("h", c, MethodMAC, TrustLinked), "c mac linked ambiguous"},
+		"too many hosts, another beside a proven": {hosts, []Edge{macEdge("h", "z")}, c, linkTo("h", c, MethodMAC, TrustVerified), "c mac verified -"},
+		"too many by MAC, automatic by UUID":      {byMAC, []Edge{uuidEdge("h", "a")}, a, linkTo("h", a, MethodUUID, TrustLinked), "a uuid linked ambiguous"},
 		"too many guests by MAC, linked by UUID":  {byMAC, []Edge{uuidEdge("h", "a")}, a, linkTo("h", a, MethodUUID, TrustVerified), "a uuid verified -"},
 	} {
 		got := tc.link
-		for _, ch := range Match(now, []Guest{tc.guest}, Evidence{Edges: tc.edges, Unknown: map[string]Crowd{"h": tc.crowd}}, []Link{tc.link}) {
+		for _, ch := range Match(now, []Guest{tc.guest, ct("z", "999")}, Evidence{Edges: tc.edges, Unknown: map[string]Crowd{"h": tc.crowd}}, []Link{tc.link}) {
 			got = *ch.After
 		}
 		if describe(got) != tc.want {

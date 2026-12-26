@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS hypervisors (
     max_used_percent INTEGER,
     capabilities JSONB NOT NULL DEFAULT '{}',
     reported_at TIMESTAMPTZ NOT NULL,
-    not_stored_at TIMESTAMPTZ
+    left_out INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS hypervisor_guests (

@@ -241,7 +241,7 @@ func matchOnce(now time.Time, guests []Guest, ev Evidence, links []Link) []Chang
 		if !sameLink(before, after) {
 			c := Change{HostID: hostID, Before: before, After: after}
 			if after != nil && after.GuestID != nil && after.Problem != nil && *after.Problem == ProblemAmbiguous {
-				c.ClaimedBy, _ = m.rival(hostID, m.guests[*after.GuestID])
+				c.ClaimedBy, _ = m.rival(hostID, m.guests[*after.GuestID], !after.Proven())
 			}
 			changes = append(changes, c)
 		}
@@ -316,9 +316,11 @@ func (m *matcher) next(l Link) *Link {
 			return m.fresh(l.HostID)
 		}
 	}
-	gone := l
-	gone.Problem = ptr(ProblemGone)
-	return &gone
+	// A guest that had changed is still another one when it comes back, so that problem outlives its absence.
+	if l.Problem == nil || *l.Problem != ProblemChanged {
+		l.Problem = ptr(ProblemGone)
+	}
+	return &l
 }
 
 // recheck keeps a link whose guest is still reported, and flags it when guest or host no longer agree.
@@ -331,9 +333,10 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		// A node can get a new cluster key, for example on an upgrade. The guest is the same, so only the pin follows.
 		l.PinnedClusterKey = &g.ClusterKey
 	}
+	_, claimed := m.rival(l.HostID, g, !l.Proven())
 	if crowd, unknown := m.unknown[l.HostID]; unknown && !differs {
-		if crowd.ByUUID || (crowd.ByMAC && !byUUID) {
-			return crowded(l, manual)
+		if crowd.ByUUID || (crowd.ByMAC && (!byUUID || !l.Proven())) || (claimed && !evidence && !l.Proven()) {
+			return contested(l, manual)
 		}
 		if !evidence {
 			if l.Problem != nil && *l.Problem == ProblemGone {
@@ -347,7 +350,6 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		l.Problem = ptr(ProblemChanged)
 		return &l
 	}
-	_, claimed := m.rival(l.HostID, g)
 
 	if manual {
 		if differs {
@@ -402,13 +404,9 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 			}
 		}
 		return &l
-	case !differs:
-		if l.VerifiedAt == nil && m.matchesOther(l.HostID, g.ID) {
-			return m.fresh(l.HostID)
-		}
-		return changed()
-	}
-	if l.Proven() || flagged {
+	case l.VerifiedAt == nil && m.matchesOther(l.HostID, g.ID):
+		return m.fresh(l.HostID)
+	case !differs || flagged || l.Proven():
 		return changed()
 	}
 	if f := m.fresh(l.HostID); f != nil && f.GuestID != nil {
@@ -420,8 +418,8 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 	return m.fresh(l.HostID)
 }
 
-// crowded flags a link whose host is matched by more guests than are compared, as a single other match would.
-func crowded(l Link, manual bool) *Link {
+// contested flags a link whose host other guests match too, unless a person picked the guest.
+func contested(l Link, manual bool) *Link {
 	problem := ""
 	if l.Problem != nil {
 		problem = *l.Problem
@@ -480,9 +478,9 @@ func (m *matcher) matchesOther(hostID, guestID string) bool {
 	return slices.ContainsFunc(slices.Concat(m.byUUID[guestID], m.byMAC[guestID]), func(h string) bool { return h != hostID })
 }
 
-// rival returns another guest that matches the host at least as well as g. A guest that is on its way to another node is
-// listed by both for a while; that is the same guest, not a rival, until both go on listing it.
-func (m *matcher) rival(hostID string, g Guest) (guestID string, found bool) {
+// rival returns another guest that matches the host at least as well as g, or with weaker set in any way. A guest that is on its
+// way to another node is listed by both for a while; that is the same guest, not a rival, until both go on listing it.
+func (m *matcher) rival(hostID string, g Guest, weaker bool) (guestID string, found bool) {
 	h := m.hosts[hostID]
 	if h == nil {
 		return "", false
@@ -504,7 +502,7 @@ func (m *matcher) rival(hostID string, g Guest) (guestID string, found bool) {
 	switch {
 	case byUUID != "":
 		return byUUID, true
-	case byMAC != "" && (!uuidHere || !macHere):
+	case byMAC != "" && (weaker || !uuidHere || !macHere):
 		return byMAC, true
 	}
 	return "", false

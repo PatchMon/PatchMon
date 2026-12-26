@@ -4728,7 +4728,7 @@ PatchMon deletes the stored list at the agent's next report, within 15 minutes. 
 
 If the cluster has no quorum, or any part of the list cannot be read, the agent sends nothing. PatchMon keeps the last list for 7 days and then deletes it. The agent's log then has a warning that starts with `guest inventory: not sent`.
 
-One node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. PatchMon does not store a list that goes over that. It keeps the last list of that node, says so on the node's **Guests** tab and writes a warning to the server's log.
+One node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. When there is no room, guests that PatchMon already has stay, and new ones wait. The node's **Guests** tab says how many were left out, and the server's log has a warning.
 
 **Keeping the agent running as root**
 

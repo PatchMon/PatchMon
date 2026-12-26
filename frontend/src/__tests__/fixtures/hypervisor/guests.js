@@ -36,7 +36,7 @@ export const guestList = (changes = {}) => ({
 	with_host: 29,
 	matching: GUEST_ROWS.length,
 	reported_at: new Date().toISOString(),
-	not_stored_at: null,
+	left_out: 0,
 	inventory_allowed: true,
 	snapshots_allowed: false,
 	guests: GUEST_ROWS,

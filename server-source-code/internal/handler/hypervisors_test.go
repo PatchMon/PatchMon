@@ -115,7 +115,7 @@ func (l *hvLab) inventory(node hvHost, change func(inv map[string]any)) {
 		change(inv)
 	}
 	b, _ := json.Marshal(inv)
-	if code, out := l.call(http.MethodPost, "/hosts/guests", b, &node); code != http.StatusOK || out["ok"] != true || out["stored"] != nil {
+	if code, out := l.call(http.MethodPost, "/hosts/guests", b, &node); code != http.StatusOK || out["ok"] != true || out["left_out"] != nil {
 		l.t.Fatalf("inventory: %d %v", code, out)
 	}
 }
@@ -752,7 +752,7 @@ func TestHypervisorBurstLeavesThePoolFree(t *testing.T) {
 			}
 			wg.Go(func() {
 				ctx := hostctx.WithDB(ctx, d)
-				match, err := l.h.links.SaveInventory(ctx, fmt.Sprint("h", n+1), inv, at)
+				match, _, err := l.h.links.SaveInventory(ctx, fmt.Sprint("h", n+1), inv, at)
 				if err != nil {
 					t.Errorf("node %d: %v", n, err)
 				}

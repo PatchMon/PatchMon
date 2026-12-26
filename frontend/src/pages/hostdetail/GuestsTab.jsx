@@ -187,15 +187,16 @@ const GuestsTab = ({ hostId, host, platform }) => {
 
 	return (
 		<div className="flex flex-col gap-4">
-			{data.not_stored_at && (
+			{data.left_out > 0 && (
 				<Notice>
 					<p className="font-medium">
-						PatchMon could not store the latest guest list of {name}.
+						{data.left_out === 1
+							? `1 guest of ${name} is missing or out of date here.`
+							: `${data.left_out} guests of ${name} are missing or out of date here.`}
 					</p>
 					<p className="mt-1">
-						One node can have 10,000 MAC addresses, and all nodes together
-						20,000 guests with 100,000 MAC addresses.
-						{data.total > 0 && " Below is the last list that was stored."}
+						There is no room for them. One node can have 10,000 MAC addresses,
+						and all nodes together 20,000 guests with 100,000 MAC addresses.
 					</p>
 				</Notice>
 			)}
@@ -240,7 +241,7 @@ const GuestsTab = ({ hostId, host, platform }) => {
 				</div>
 			</div>
 
-			{isInventoryStale(data.not_stored_at ?? data.reported_at, now) && (
+			{isInventoryStale(data.reported_at, now) && (
 				<Notice>
 					{name} has not sent its guest list for over an hour, so this may be
 					out of date. Check the agent on {name}.
@@ -256,7 +257,7 @@ const GuestsTab = ({ hostId, host, platform }) => {
 					)}
 					<p className="text-secondary-600 dark:text-white">
 						{data.total === 0
-							? data.not_stored_at
+							? data.left_out > 0
 								? "No guests of this hypervisor are stored"
 								: "This hypervisor has no guests"
 							: "No guests match your search or filter"}

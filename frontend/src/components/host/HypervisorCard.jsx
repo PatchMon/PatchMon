@@ -105,8 +105,7 @@ const LinkedGuest = ({ link }) => {
 			{note && <p className={`${TEXT} [overflow-wrap:anywhere]`}>{note}</p>}
 			{node && isInventoryStale(node.reported_at) && (
 				<p className="text-sm text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
-					The last guest list that was stored
-					{node.name ? ` for ${node.name}` : ""} is from{" "}
+					{node.name || "The hypervisor"} last sent its guest list{" "}
 					<span title={formatDate(node.reported_at)}>
 						{formatRelativeTime(node.reported_at)}
 					</span>
