@@ -42,6 +42,30 @@ func TestProvisionLockOutlivesACancelledCaller(t *testing.T) {
 	}
 }
 
+func TestProvisioningWorksWhileAnotherHolderHasOneOfTwoConnections(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	d, err := database.NewFromURL(ctx, pgtest.URL(t), 2, 1, &config.Config{DBConnectTimeout: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	other, err := d.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Rollback(context.Background()) }()
+	licences := NewLicenseStore(d)
+	if err := licences.WithProvisionLock(ctx, func(lctx context.Context) error {
+		short, stop := context.WithTimeout(lctx, 5*time.Second)
+		defer stop()
+		_, err := licences.State(short)
+		return err
+	}); err != nil {
+		t.Errorf("provisioning with one connection left: %v", err)
+	}
+}
+
 func TestDeletingAFeedNeedsOneConnection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
