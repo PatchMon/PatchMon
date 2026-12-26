@@ -364,6 +364,45 @@ describe("a join that brings a licence", () => {
 		expect(await screen.findByText(text)).toBeInTheDocument();
 	});
 
+	const STATUS = "GET /license/status";
+	it.each(
+		[
+			["clock_wrong", null],
+			["on_its_way", "clock_wrong"],
+		].flatMap(([state, error]) => [
+			[state, error, { flags: ["clock_rollback"] }, false],
+			[
+				state,
+				error,
+				{ flags: ["refresh_failing"], online: { last_error: "clock_slow" } },
+				false,
+			],
+			[state, error, { flags: [], online: { last_error: "clock_slow" } }, true],
+			[
+				state,
+				error,
+				{ flags: ["refresh_failing"], online: { last_error: "other" } },
+				true,
+			],
+		]),
+	)(
+		"%s %s with %o: says it itself: %s",
+		async (state, error, status, shown) => {
+			const { server } = open({
+				[GET]: joined({ licence: { state, last_error: error } }),
+				[STATUS]: status,
+			});
+			await screen.findByRole("button", { name: "Leave fleet" });
+			await waitFor(() => expect(server.count(STATUS)).toBe(1));
+			await waitFor(() =>
+				expect(Boolean(screen.queryByText(/clock of this server/))).toBe(shown),
+			);
+			expect(Boolean(screen.queryByText(/Licence on its way/))).toBe(
+				state === "on_its_way",
+			);
+		},
+	);
+
 	it.each([
 		[
 			"installed",

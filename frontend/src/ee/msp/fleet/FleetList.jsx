@@ -199,7 +199,7 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 
 	return (
 		<>
-			<ul className="flex flex-col gap-3 md:hidden" data-glass-table>
+			<ul className="grid gap-3 md:grid-cols-2 xl:hidden" data-glass-table>
 				{clients.map((client) => {
 					const summary = client.member?.summary;
 					return (
@@ -257,7 +257,7 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 					);
 				})}
 			</ul>
-			<div className="card hidden p-3 md:block">
+			<div className="card hidden p-3 xl:block">
 				<TableShell>
 					<table
 						className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600"

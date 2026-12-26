@@ -123,9 +123,21 @@ const MEMBER_STATES = {
 	upgrade_required: TRY_ERRORS.upgrade_required,
 };
 
-export const memberLicenceText = (licence, home) => {
+// The Licence page has its own words for a wrong clock, but only in these cases.
+export const clockIsExplained = (status) =>
+	Boolean(
+		status?.flags?.includes("clock_rollback") ||
+			(status?.flags?.includes("refresh_failing") &&
+				status.online?.last_error === "clock_slow"),
+	);
+
+export const memberLicenceText = (licence, home, clockExplained = false) => {
+	if (clockExplained && licence?.state === "clock_wrong") return null;
 	if (licence?.state === "on_its_way") {
-		const problem = pick(TRY_ERRORS, licence.last_error)?.(home);
+		const problem =
+			clockExplained && licence.last_error === "clock_wrong"
+				? undefined
+				: pick(TRY_ERRORS, licence.last_error)?.(home);
 		return {
 			text: `Licence on its way from ${home}. ${askAfterADay("them")}`,
 			problem,

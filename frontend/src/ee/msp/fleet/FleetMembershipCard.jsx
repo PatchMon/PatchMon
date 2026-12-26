@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
+import { licenseStatusQuery } from "../../../queries/pageQueries";
 import { formatDate, formatRelativeTime } from "../../../utils/api";
 import FleetNotice from "./FleetNotice";
 import { fleetMembershipQuery, membershipAPI } from "./fleetApi";
@@ -15,7 +16,7 @@ import {
 } from "./fleetText";
 import JoinFleetDialog, { ShareList } from "./JoinFleetDialog";
 import ProvidedTerms from "./ProvidedTerms";
-import { memberLicenceText } from "./providedText";
+import { clockIsExplained, memberLicenceText } from "./providedText";
 
 const REFRESH_MS = { joining: 5 * 1000, joined: 60 * 1000 };
 
@@ -59,7 +60,7 @@ const Joined = ({ membership }) => {
 					{reportErrorText(reports.last_error, home.host)}
 				</FleetNotice>
 			)}
-			<MemberLicence licence={licence} home={home} />
+			{licence && <MemberLicence licence={licence} home={home} />}
 			<dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
 				<Fact label="Joined" title={formatDate(membership.joined_at)}>
 					{formatRelativeTime(membership.joined_at)}
@@ -97,7 +98,8 @@ const Joined = ({ membership }) => {
 };
 
 const MemberLicence = ({ licence, home }) => {
-	const about = memberLicenceText(licence, home.host);
+	const { data: status } = useQuery(licenseStatusQuery);
+	const about = memberLicenceText(licence, home.host, clockIsExplained(status));
 	return about ? (
 		<FleetNotice tone={about.problem ? "warning" : "info"}>
 			<p>{about.text}</p>

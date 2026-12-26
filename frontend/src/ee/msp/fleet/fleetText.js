@@ -220,10 +220,10 @@ export const lastJoinText = ({ code, home_host: host, at }) => {
 };
 
 export const homeAddressText = (address) => {
-	if (!address) return "This server has no URL set.";
-	return address.startsWith("https://")
-		? `This server's URL is ${address}, but it is not listed in CORS_ORIGIN, so clients would be refused there.`
-		: `This server's URL is ${address}, and it has to start with https://.`;
+	if (!address) {
+		return "This server's URL in Settings is missing, or it does not start with https://.";
+	}
+	return `This server's URL is ${address}, but it is not listed in CORS_ORIGIN, so clients would be refused there.`;
 };
 
 export const reportErrorText = (code, host) => {

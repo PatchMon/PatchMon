@@ -395,9 +395,11 @@ describe("the list", () => {
 	});
 
 	it.each([
-		["http://10.0.0.5:3000", "it has to start with https://"],
 		["https://patchmon.example-msp.example", "not listed in CORS_ORIGIN"],
-		[null, "This server has no URL set."],
+		[
+			null,
+			"This server's URL in Settings is missing, or it does not start with https://.",
+		],
 	])("explains why a code cannot carry %s", async (address, text) => {
 		auth.permissions = ["can_manage_fleet", "can_manage_settings"];
 		serve({
