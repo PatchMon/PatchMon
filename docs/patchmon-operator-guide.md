@@ -4213,7 +4213,9 @@ A profile deployed through MDM pre-approves the item through its managed login i
 
 #### The PatchMon Agent menu bar app
 
-The app installed by the package shows the agent's state in the menu bar (**Connected**, **Disconnected**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a reboot is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
+The app installed by the package shows the agent's state in the menu bar (**Connected**, **Connecting…**, **Can't connect to the server**, **Agent not responding**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a reboot is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
+
+When the server stops answering, the app says **Can't connect to the server** within about a minute, with the time the connection was lost and the reason, for example that the server is not accepting connections, or that it rejected the agent's credentials. The agent keeps trying and reconnects by itself. **Agent not responding** means that the agent service has stopped updating its status for more than a minute; choose **Restart Agent**.
 
 From the menu you can enrol the Mac, open PatchMon in the browser, open the agent log in Console, restart the agent (administrator password required), and turn **Launch at Login** on or off. Quitting the app does not stop the agent.
 

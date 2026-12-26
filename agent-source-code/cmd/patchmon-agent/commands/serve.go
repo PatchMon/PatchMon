@@ -226,6 +226,7 @@ func syncIntegrationStatus(integrationResp *models.IntegrationStatusResponse) {
 func runServiceLoop(stopCh <-chan struct{}) error {
 	if runtime.GOOS == "darwin" {
 		launchdMigratePlist()
+		startMacOSStatus(stopCh)
 		if !waitForMacOSEnrolment(stopCh) {
 			return nil
 		}
@@ -345,6 +346,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 		applyAptDisableRetries(resp.AptDisableRetries)
 	} else if err != nil {
 		logger.WithError(err).Warn("Failed to fetch interval from server, using config value")
+		statusRecordLinkDown(false, err)
 	}
 
 	// Fetch integration status from server and sync with config.yml
@@ -1696,13 +1698,11 @@ func (cs *complianceScheduler) loop() {
 	}
 }
 
-const (
-	wsPingPeriod = 30 * time.Second
-	wsWriteWait  = 5 * time.Second
-)
+const wsWriteWait = 5 * time.Second
 
 // Overridable so tests can exercise the timeout paths without real waits.
 var (
+	wsPingPeriod       = 30 * time.Second
 	wsHandshakeTimeout = 45 * time.Second
 	wsPongWait         = 90 * time.Second
 	wsDispatchWait     = 5 * time.Second
@@ -1842,6 +1842,7 @@ func wsLoop(out chan<- wsMsg) {
 		if err != nil {
 			logger.WithError(err).Warn("ws disconnected; retrying")
 		}
+		statusRecordLinkDown(connected, err)
 		var ceiling time.Duration
 		ceiling, backoff = wsReconnectCeiling(prev, connected, time.Since(dialled))
 		time.Sleep(wsReconnectDelay(ceiling))

@@ -38,6 +38,7 @@ type agentStatus struct {
 	LogFile        string              `json:"log_file"`
 	Enrolled       bool                `json:"enrolled"`
 	Connected      bool                `json:"connected"`
+	UpdatedAt      *time.Time          `json:"updated_at"`
 	LastReportAt   *time.Time          `json:"last_report_at"`
 	LastError      *string             `json:"last_error"`
 	PackageCounts  statusPackageCounts `json:"package_counts"`
@@ -47,6 +48,9 @@ type agentStatus struct {
 	AppStore       statusAppStore      `json:"app_store"`
 	Compliance     statusCompliance    `json:"compliance"`
 	MacTools       statusMacTools      `json:"mac_tools"`
+
+	DisconnectedSince *time.Time `json:"disconnected_since"`
+	ConnectionError   *string    `json:"connection_error"`
 }
 
 type statusMacTools struct {
@@ -140,7 +144,15 @@ func updateAgentStatus(fn func(*agentStatus)) {
 	}
 	statusMu.Lock()
 	defer statusMu.Unlock()
+	if prev, ok := readStatusFile(statusFilePath); ok && (cfgManager == nil || prev.ServerURL == cfgManager.GetConfig().PatchmonServer) {
+		currentStatus = mergeStatusFile(currentStatus, prev, statusFromService, statusRestored)
+	}
+	statusRestored = true
 	fn(&currentStatus)
+	if statusFromService {
+		now := time.Now().UTC()
+		currentStatus.UpdatedAt = &now
+	}
 	currentStatus.Version = pkgversion.Version
 	if h, err := os.Hostname(); err == nil {
 		currentStatus.Hostname = h
@@ -241,13 +253,12 @@ func statusRecordReport(err error) {
 	})
 }
 
-func statusSetConnected(connected bool) {
-	updateAgentStatus(func(s *agentStatus) { s.Connected = connected })
-}
-
 func statusSetEnrolled(enrolled bool, lastErr error) {
 	updateAgentStatus(func(s *agentStatus) {
 		s.Enrolled = enrolled
+		if enrolled && connectingSince.IsZero() {
+			connectingSince = time.Now()
+		}
 		if lastErr != nil {
 			msg := logutil.Sanitize(lastErr.Error())
 			s.LastError = &msg
