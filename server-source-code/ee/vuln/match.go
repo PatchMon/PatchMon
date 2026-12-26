@@ -39,7 +39,7 @@ const (
 
 var errFetchBusy = errors.New("another scan in this context is fetching from the CVE service")
 
-// matchSlots caps vuln tasks per process so long matches never hold more than two of the shared queue workers.
+// matchSlots caps vuln tasks per process so long matches never hold more than two of the slow pool's workers.
 var matchSlots = make(chan struct{}, tasksInFlight)
 
 type matchPayload struct {

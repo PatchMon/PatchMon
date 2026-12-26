@@ -34,7 +34,7 @@ func NewPolicyVulnScanTasks(p PolicyVulnScanPayload) ([]*asynq.Task, error) {
 		if err != nil {
 			return nil, err
 		}
-		tasks = append(tasks, asynq.NewTask(TypePolicyVulnScan, b, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3)))
+		tasks = append(tasks, asynq.NewTask(TypePolicyVulnScan, b, asynq.Queue(QueueContextWork), asynq.MaxRetry(3)))
 	}
 	return tasks, nil
 }

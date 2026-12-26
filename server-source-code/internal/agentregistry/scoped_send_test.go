@@ -331,3 +331,35 @@ func TestForwardWithoutAScopeIsDeliveredAsBefore(t *testing.T) {
 		t.Fatalf("the peer delivered %q, %v", m, ok)
 	}
 }
+
+func TestTimedSendsGiveUpWaitingForABusyConnection(t *testing.T) {
+	t.Parallel()
+	r := New()
+	conn, _ := newAgentSocket(t)
+	r.Register("api-1", true, "")
+	r.SetConnection("api-1", conn)
+	e := r.getEntry("api-1")
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	for name, send := range map[string]func() error{
+		"SendJSONWithTimeout":       func() error { return r.SendJSONWithTimeout("api-1", "x", 50*time.Millisecond) },
+		"SendJSONScopedWithTimeout": func() error { return r.SendJSONScopedWithTimeout("api-1", "", "x", 50*time.Millisecond) },
+		"SendMessageWithTimeout": func() error {
+			return r.SendMessageWithTimeout("api-1", websocket.TextMessage, []byte("x"), 50*time.Millisecond)
+		},
+		"SendMessageScopedWithTimeout": func() error {
+			return r.SendMessageScopedWithTimeout("api-1", "", websocket.TextMessage, []byte("x"), 50*time.Millisecond)
+		},
+	} {
+		result := make(chan error, 1)
+		go func() { result <- send() }()
+		select {
+		case err := <-result:
+			if !errors.Is(err, ErrSendTimeout) {
+				t.Errorf("%s: %v, want ErrSendTimeout", name, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s still waits for the connection", name)
+		}
+	}
+}

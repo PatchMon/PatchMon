@@ -18,15 +18,18 @@ type taskAgents interface {
 
 type taskJSONSender interface {
 	taskAgents
-	SendJSON(apiID string, v any) error
-	SendJSONScoped(apiID, scope string, v any) error
+	SendJSONWithTimeout(apiID string, v any, timeout time.Duration) error
+	SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error
 }
 
 type taskMessageSender interface {
 	taskAgents
-	SendMessage(apiID string, messageType int, data []byte) error
-	SendMessageScoped(apiID, scope string, messageType int, data []byte) error
+	SendMessageWithTimeout(apiID string, messageType int, data []byte, timeout time.Duration) error
+	SendMessageScopedWithTimeout(apiID, scope string, messageType int, data []byte, timeout time.Duration) error
 }
+
+// taskSendTimeout bounds one send from a job, so an agent that stops reading cannot hold a worker.
+var taskSendTimeout = 10 * time.Second
 
 var multiContextEnabled = hostctx.MultiContextEnabled
 
@@ -87,9 +90,9 @@ func sendJSONInTaskScope(reg taskJSONSender, apiID, contextHost string, v any) e
 		return agentregistry.ErrNotConnected
 	}
 	if !enforce {
-		return reg.SendJSON(apiID, v)
+		return reg.SendJSONWithTimeout(apiID, v, taskSendTimeout)
 	}
-	return reg.SendJSONScoped(apiID, scope, v)
+	return reg.SendJSONScopedWithTimeout(apiID, scope, v, taskSendTimeout)
 }
 
 func sendMessageInTaskScope(reg taskMessageSender, apiID, contextHost string, messageType int, data []byte) error {
@@ -98,7 +101,7 @@ func sendMessageInTaskScope(reg taskMessageSender, apiID, contextHost string, me
 		return agentregistry.ErrNotConnected
 	}
 	if !enforce {
-		return reg.SendMessage(apiID, messageType, data)
+		return reg.SendMessageWithTimeout(apiID, messageType, data, taskSendTimeout)
 	}
-	return reg.SendMessageScoped(apiID, scope, messageType, data)
+	return reg.SendMessageScopedWithTimeout(apiID, scope, messageType, data, taskSendTimeout)
 }
