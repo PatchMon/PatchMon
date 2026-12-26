@@ -154,6 +154,32 @@ func TestScheduledReportTaskHasATimeLimitAndOneCopyAMinute(t *testing.T) {
 	}
 }
 
+func TestADueReportIsQueuedOnce(t *testing.T) {
+	d := reportFixture(t, &reportHooks{}, 1, func(all []string) []string { return all })
+	_, client, inspector := newMiniredisClient(t)
+	due := time.Now().Add(-3 * time.Minute)
+	if _, err := d.Exec(t.Context(), `UPDATE scheduled_reports SET next_run_at = $1`, due.UTC()); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnqueueScheduledReportAt(client, "rep", "", due); err != nil {
+		t.Fatal(err)
+	}
+	h := NewScheduledReportsDispatchHandler(d, nil, client, inspector, discardLog())
+	for _, state := range []string{"waiting", "given up"} {
+		if state == "given up" {
+			if err := inspector.ArchiveTask(QueueScheduledReports, scheduledReportTaskID("rep", due)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := h.ProcessTask(t.Context(), asynq.NewTask(TypeScheduledReportsDispatch, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if queued, err := inspector.ListPendingTasks(QueueScheduledReports); err != nil || len(queued) != 1 {
+			t.Errorf("%s: %d runs queued (%v), want 1", state, len(queued), err)
+		}
+	}
+}
+
 func (h *reportHooks) count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

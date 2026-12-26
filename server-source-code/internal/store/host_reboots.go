@@ -141,6 +141,12 @@ func (s *HostRebootsStore) MarkSent(ctx context.Context, id string, bootTime *ti
 	return n > 0, err
 }
 
+// UndoSent returns a sent reboot to queued when the agent could not be sent it.
+func (s *HostRebootsStore) UndoSent(ctx context.Context, id string) error {
+	_, err := s.db.DB(ctx).Queries.UndoHostRebootSent(ctx, id)
+	return err
+}
+
 // MarkRebooting records that the agent accepted the reboot and is about to restart.
 func (s *HostRebootsStore) MarkRebooting(ctx context.Context, id, hostID string, bootTime *time.Time) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.MarkHostRebootRebooting(ctx, db.MarkHostRebootRebootingParams{ID: id, HostID: hostID, BootTime: pgtime.FromPtrTz(bootTime)})

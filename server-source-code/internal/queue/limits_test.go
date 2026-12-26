@@ -1,14 +1,18 @@
 package queue
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"maps"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -67,6 +71,50 @@ func TestASweepLeavesABusyContextBehind(t *testing.T) {
 	want := map[string]bool{"": true, "a.example.test": false, "b.example.test": true}
 	if n != 3 || !maps.Equal(done, want) || time.Since(began) > 5*time.Second {
 		t.Fatalf("%d contexts in %s: %v, want %v", n, time.Since(began), done, want)
+	}
+}
+
+func TestAPanicInOneContextOfASweepIsThatContextsFailure(t *testing.T) {
+	entries := []*hostctx.Entry{{ID: "ca", Host: "a.example.test", DatabaseURL: "a"}, {ID: "cb", Host: "b.example.test", DatabaseURL: "b"}}
+	pc := hostctxtest.PoolCache(hostctxtest.Registry(t, entries...), map[string]*database.DB{"a.example.test": {}, "b.example.test": {}})
+	var logs bytes.Buffer
+	var mu sync.Mutex
+	done := map[string]bool{}
+	sweepContexts(t.Context(), "license-sweep", &database.DB{}, pc, slog.New(slog.NewTextHandler(&logs, nil)), func(_ context.Context, _ *database.DB, host string) {
+		if host != "b.example.test" {
+			panic("boom")
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		done[host] = true
+	})
+	if !done["b.example.test"] {
+		t.Error("the other context was not swept")
+	}
+	if s := logs.String(); strings.Count(s, "panic=boom") != 2 || !strings.Contains(s, "job=license-sweep context=a.example.test") {
+		t.Errorf("log: %s", s)
+	}
+}
+
+func TestOpeningAPoolCountsTowardsTheContextsPart(t *testing.T) {
+	prev := sweepContextLimit
+	sweepContextLimit = 100 * time.Millisecond
+	t.Cleanup(func() { sweepContextLimit = prev })
+	reg := hostctxtest.Registry(t, &hostctx.Entry{ID: "ca", Host: "a.example.test", DatabaseURL: "a"})
+	pc := hostctx.NewPoolCache(reg, &config.Config{}, 0, nil).WithOpener(func(ctx context.Context, _ *hostctx.Entry) (*database.DB, error) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(30 * time.Second):
+			return &database.DB{}, nil
+		}
+	})
+	began := time.Now()
+	sweepContexts(t.Context(), "test", nil, pc, discardLog(), func(context.Context, *database.DB, string) {
+		t.Error("the context was swept without its database")
+	})
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the sweep took %s", took)
 	}
 }
 

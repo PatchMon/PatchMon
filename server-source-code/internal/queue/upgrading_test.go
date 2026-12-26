@@ -14,7 +14,9 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/hibiken/asynq"
+	goredis "github.com/redis/go-redis/v9"
 )
 
 func upgradingPools(t *testing.T) *hostctx.PoolCache {
@@ -158,6 +160,7 @@ func TestAJobOnItsLastTryIsNotLostToAnUpgrade(t *testing.T) {
 }
 
 func TestTheWorkersLetJobsWaitForAnUpgrade(t *testing.T) {
+	setMultiContext(t, true)
 	mr, client, inspector := newMiniredisClient(t)
 	pools := upgradingPools(t)
 	quietWorkers(t, mr.Addr(), Mux(MuxOpts{PoolCache: pools, QueueClient: client, DB: &database.DB{}, Log: discardLog()}))
@@ -189,6 +192,25 @@ func TestTheWorkersLetJobsWaitForAnUpgrade(t *testing.T) {
 	waitFor(t, "every job to wait for the upgrade", func() bool { return byUpgrade() == jobs })
 	if info, err := inspector.GetQueueInfo(QueueAgentCommands); err != nil || info.Archived != 0 || info.Failed != 0 {
 		t.Errorf("%+v (%v)", info, err)
+	}
+}
+
+func TestAMessageThatWaitsForAnUpgradeStillGoesFirst(t *testing.T) {
+	mr, _, _ := newMiniredisClient(t)
+	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+	down := notifications.NotificationDeliverPayload{Host: "upgrading.example.test", DeliveryID: "down"}
+	up := notifications.NotificationDeliverPayload{Host: "upgrading.example.test", DeliveryID: "up", After: "down"}
+	if err := rdb.Set(t.Context(), "notif:unsent:down", "1", time.Minute).Err(); err != nil {
+		t.Fatal(err)
+	}
+	task, _ := notifications.NewNotificationDeliverTask(down)
+	h := NewNotificationDeliverHandler(nil, upgradingPools(t), nil, rdb, discardLog())
+	if err := h.ProcessTask(t.Context(), task); !errors.Is(err, hostctx.ErrUpgrading) {
+		t.Fatalf("err = %v", err)
+	}
+	if !notifications.MustWait(t.Context(), rdb, up) {
+		t.Error("the recovery may go before its alert, which only waits for the upgrade")
 	}
 }
 
