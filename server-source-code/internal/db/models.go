@@ -899,6 +899,11 @@ type MspFleetMember struct {
 	Labels            []byte           `json:"labels"`
 }
 
+type MspHadClient struct {
+	Singleton bool               `json:"singleton"`
+	Since     pgtype.Timestamptz `json:"since"`
+}
+
 type MvPackageStat struct {
 	PackageID       string `json:"package_id"`
 	TotalInstalls   int32  `json:"total_installs"`

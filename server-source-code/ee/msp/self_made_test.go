@@ -78,3 +78,42 @@ func TestMovingAHostOnItsPageNamesTheStaffUser(t *testing.T) {
 		}
 	}
 }
+
+func TestStaffCanLetAnAccountInWithoutALicence(t *testing.T) {
+	r := newRig(t, rigOptions{modules: nil})
+	r.exec(`UPDATE settings SET signup_enabled = true`)
+	r.insert("msp_clients", map[string]any{"id": "old", "name": "old client"})
+	r.user("chief", "superadmin", "")
+	chief := r.login("chief")
+	arrive := func(name string) (id, token string) {
+		t.Helper()
+		rec := r.do("", http.MethodPost, "/api/v1/auth/signup", `{"firstName":"A","lastName":"B","username":"`+name+`","email":"`+name+`@example.com","password":"`+testPassword+`"}`)
+		var resp struct{ Token string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp.Token == "" {
+			t.Fatalf("sign-up: %d %s", rec.Code, rec.Body)
+		}
+		if err := r.d.RawQueryRow(t.Context(), `SELECT id FROM users WHERE username = $1 AND role = 'patchmon_msp_client'`, name).Scan(&id); err != nil {
+			t.Fatalf("%s is staff at once: %v", name, err)
+		}
+		return id, resp.Token
+	}
+	release := func(when, id string) {
+		t.Helper()
+		if rec := r.do(chief, http.MethodDelete, "/api/v1/msp/client-users/"+id, `{"role":"user"}`); rec.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", when, rec.Code, rec.Body)
+		}
+	}
+	id, token := arrive("first-hire")
+	release("with a client", id)
+	if rec := r.do(token, http.MethodGet, "/api/v1/hosts", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("the old session: %d", rec.Code)
+	}
+	if rec := r.do(r.login("first-hire"), http.MethodGet, "/api/v1/hosts", ""); rec.Code != http.StatusOK {
+		t.Errorf("hosts as staff: %d %s", rec.Code, rec.Body)
+	}
+	if rec := r.do(chief, http.MethodDelete, "/api/v1/msp/clients/old", ""); rec.Code != http.StatusOK {
+		t.Errorf("delete the client: %d %s", rec.Code, rec.Body)
+	}
+	id, _ = arrive("second-hire")
+	release("after the last client was deleted", id)
+}

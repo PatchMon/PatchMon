@@ -56,7 +56,7 @@ func (h *scopeHook) ClientDB(ctx context.Context, normal *database.DB) (*databas
 }
 
 func (h *scopeHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
-	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+	err = query(ctx, clientscope.HasClientsSQL).Scan(&has)
 	return has, err
 }
 

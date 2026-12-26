@@ -159,7 +159,7 @@ func (s *UsersStore) CreateSelfMadeOidcUser(ctx context.Context, u *models.User,
 	return s.db.DB(ctx).Queries.CreateOidcUser(ctx, oidcUserParams(u, oidcSub, oidcProvider, avatarURL))
 }
 
-// selfMadeRole takes the default role from an account nobody assigned once the database has clients, so that it is never staff.
+// selfMadeRole takes the default role from an account nobody assigned once the database has had a client, so that it is never staff.
 func (s *UsersStore) selfMadeRole(ctx context.Context, role *string) error {
 	if *role == models.RoleMSPClient {
 		return ErrReservedRole

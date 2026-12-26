@@ -14,8 +14,10 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/migrations"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -763,4 +765,48 @@ func TestDeletingAHostGroupMappedToAClient(t *testing.T) {
 	if err := d.RawQueryRow(ctx, `SELECT concat_ws(' ', (SELECT COUNT(*) FROM host_groups), (SELECT COUNT(*) FROM msp_client_groups), (SELECT COUNT(*) FROM msp_clients))`).Scan(&left); err != nil || left != "0 0 1" {
 		t.Errorf("groups, mappings, clients: %s %v", left, err)
 	}
+}
+
+func TestTheMigrationRemembersThatThereWereClients(t *testing.T) {
+	x := newMSPRig(t)
+	run := func(file string) {
+		t.Helper()
+		sql, err := migrations.FS.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := x.d.Exec(context.Background(), string(sql), pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("%s: %v", file, err)
+		}
+	}
+	const up, down = "000010_v2-2-0_msp_clients.up.sql", "000010_v2-2-0_msp_clients.down.sql"
+	want := func(when, rows string) {
+		t.Helper()
+		if got := x.text(`SELECT COUNT(*) FROM msp_had_clients`); got != rows {
+			t.Errorf("%s: %s rows, want %s", when, got, rows)
+		}
+	}
+	run(up)
+	want("never a client", "0")
+	x.exec(`DROP TABLE msp_had_clients`)
+	x.exec(`ALTER TABLE msp_clients DISABLE TRIGGER msp_clients_remember`)
+	x.exec(`INSERT INTO msp_clients (id, name) VALUES ('old', 'from before')`)
+	run(up)
+	want("clients from before the table", "1")
+	x.exec(`DELETE FROM msp_clients`)
+	want("the last client deleted", "1")
+	x.client("Acme")
+	x.client("Beta")
+	want("clients again", "1")
+
+	run("000011_v2-2-0_msp_fleet.down.sql")
+	run(down)
+	if left := x.text(`SELECT string_agg(name, ' ') FROM (SELECT tgname AS name FROM pg_trigger UNION SELECT proname FROM pg_proc UNION SELECT relname FROM pg_class WHERE relkind = 'r') n
+		WHERE name LIKE 'msp_client%' OR name LIKE 'msp_had%' OR name LIKE 'host_groups_empty%' OR name LIKE 'host_group_memberships_audit%' OR name LIKE '%_msp_client%'`); left != "" {
+		t.Errorf("left after the way down: %s", left)
+	}
+	run(up)
+	want("down and up", "0")
+	x.client("Acme")
+	want("a client after that", "1")
 }

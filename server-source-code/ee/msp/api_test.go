@@ -532,7 +532,23 @@ func TestReadsWorkWithoutTheModuleAndWritesDoNot(t *testing.T) {
 	x.a.routes(r)
 	x.h = r
 	x.ready = func() { t.Error("the database was asked about client logins without a licence") }
+	x.role("no_hosts", without(keeperFlags, "can_manage_hosts")...)
+	x.role("keeper", keeperFlags...)
+	noHosts, keeper := x.user("no_hosts"), x.user("keeper")
+	wayOut := map[string]write{"delete client": writes["delete client"], "client to staff": writes["client to staff"]}
 	before := x.snapshot()
+	for name, w := range wayOut {
+		delete(writes, name)
+		if a := x.as(noHosts, w.method, w.path, w.body); a.status != http.StatusForbidden {
+			t.Errorf("%s without can_manage_hosts: %d %s", name, a.status, a.body)
+		}
+	}
+	if a := x.as(keeper, http.MethodDelete, wayOut["client to staff"].path, map[string]any{"role": "admin"}); a.status != http.StatusForbidden || a.code() != "role_not_allowed" {
+		t.Errorf("a role above the caller: %d %s", a.status, a.body)
+	}
+	if len(writes) != 5 {
+		t.Fatalf("%d writes left", len(writes))
+	}
 	for name, w := range writes {
 		if a := x.as(x.boss, w.method, w.path, w.body); a.status != http.StatusPaymentRequired || a.code() != "module_not_available" {
 			t.Errorf("%s: %d %s, want 402", name, a.status, a.body)
@@ -548,6 +564,16 @@ func TestReadsWorkWithoutTheModuleAndWritesDoNot(t *testing.T) {
 	x.must(http.StatusOK, http.MethodGet, "/client-users", nil)
 	if a := x.as(client, http.MethodGet, "/me", nil); a.status != http.StatusOK {
 		t.Errorf("me: %d %s", a.status, a.body)
+	}
+	for name, w := range wayOut {
+		x.must(http.StatusOK, w.method, w.path, w.body)
+		if x.snapshot() == before {
+			t.Errorf("%s changed nothing", name)
+		}
+		before = x.snapshot()
+	}
+	if got := x.text(`SELECT role FROM users WHERE id = $1`, client); got != "readonly" {
+		t.Errorf("the released user is %s", got)
 	}
 }
 
