@@ -44,6 +44,7 @@ const (
 	helperServicePath = systemdDir + "/patchmon-helper.service"
 	checkUnitName     = "patchmon-agent-check.service"
 	checkUnitPath     = systemdDir + "/" + checkUnitName
+	lockPath          = "/run/patchmon-harden.lock"
 	agentInitPath     = "/etc/init.d/patchmon-agent"
 	helperInitPath    = "/etc/init.d/patchmon-helper"
 	helperRunlevel    = "/etc/runlevels/default/patchmon-helper"
@@ -165,6 +166,11 @@ func Run(o Options) (Result, error) {
 		return Result{Skipped: "the agent is not installed as a systemd or OpenRC service"}, nil
 	}
 	res := Result{Init: ini}
+	unlock, err := o.lock()
+	if err != nil {
+		return res, fmt.Errorf("waiting for another conversion: %w", err)
+	}
+	defer unlock()
 
 	if o.RunAsRootEnv {
 		if err := o.writePolicyIfMissing(true); err != nil {
@@ -235,6 +241,28 @@ func Run(o Options) (Result, error) {
 		return res, fmt.Errorf("restarting the agent service: %w", err)
 	}
 	return res, nil
+}
+
+// lock lets one conversion run at a time: they share the check service, and one could take the other's result for its own.
+func (o *Options) lock() (func(), error) {
+	p := o.path(lockPath)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	for {
+		if err = unix.Flock(int(f.Fd()), unix.LOCK_EX); !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
@@ -701,11 +729,11 @@ func (o *Options) startableAgentUnit() (unit string, reduced bool, err error) {
 		return full, false, nil
 	}
 	if !noMounts {
-		return "", false, cannotStart(fullErr)
+		return "", false, fullErr
 	}
 	without := withoutMounts(full)
 	if _, err := o.tryUnit(without, dropIns); err != nil {
-		return "", false, cannotStart(err)
+		return "", false, err
 	}
 	o.Logger.WithError(fullErr).Warn("harden: this host does not let a service set up its own mounts, so the agent runs as patchmon with a reduced sandbox. In an LXC container, nesting is usually off. After changing that, run patchmon-agent harden as root")
 	return without, true, nil
@@ -740,7 +768,11 @@ func (o *Options) agentDropIns() ([]string, error) {
 
 // tryUnit starts the check service for unit. noMounts is set only when systemd itself reports that it could not set up the mounts.
 func (o *Options) tryUnit(unit string, dropIns []string) (noMounts bool, err error) {
-	if err := o.writeFile(o.path(checkUnitPath), []byte(checkUnitFor(unit, dropIns)), 0o644, 0, 0); err != nil {
+	check, err := checkUnitFor(unit, dropIns)
+	if err != nil {
+		return false, err
+	}
+	if err := o.writeFile(o.path(checkUnitPath), []byte(check), 0o644, 0, 0); err != nil {
 		return false, err
 	}
 	if err := o.Run("systemctl", "daemon-reload"); err != nil {
@@ -751,7 +783,7 @@ func (o *Options) tryUnit(unit string, dropIns []string) (noMounts bool, err err
 	}
 	if err := o.Run("systemctl", "start", checkUnitName); err != nil {
 		out, showErr := o.Output("systemctl", "show", "-p", "ExecMainStatus", "-p", "ExecCondition", "-p", "ExecStartPre", checkUnitName)
-		return showErr == nil && namespaceStatus.MatchString(out), err
+		return showErr == nil && namespaceStatus.MatchString(out), cannotStart(err)
 	}
 	return false, nil
 }

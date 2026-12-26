@@ -15,7 +15,7 @@ import (
 
 // An enrolled host counts as done only when its agent service runs.
 func TestEnrolScriptsReinstallAHostWhoseServiceIsDown(t *testing.T) {
-	const identity = `printf 'api_id=id1\napi_key=key1\nhost_id=h1\nserver=https://pm.example.com\n'`
+	const identity = `printf 'api_id=id1\napi_key=key1\nhost_id=h1\nserver=%s\n' "$SERVER"`
 	const installer = `if [ "$FIXED" = 1 ]; then touch "$UP"; echo "PatchMon Agent installation completed successfully!"; exit 0; fi; echo "   226/NAMESPACE"; echo "ERROR: The agent is installed, but its service does not run, so this host is not monitored."; exit 1`
 	record := `echo "$(basename "$0") $*" >> "$LOG"`
 	stubs := map[string]map[string]string{
@@ -38,23 +38,31 @@ esac`,
 		},
 		"direct-host": {
 			"id":             "echo 0",
+			"sleep":          "",
 			"uname":          `[ "$1" = -m ] && echo x86_64 || echo Linux`,
 			"patchmon-agent": "",
 		},
 	}
+	type result struct {
+		up, fixed, off, server string
+		rc                     int
+		want, not              []string
+		untouched              bool
+	}
 	for kind, script := range map[string][]byte{"proxmox-lxc": agents.ProxmoxAutoEnrollScript, "direct-host": agents.DirectHostAutoEnrollScript} {
-		for name, tc := range map[string]struct {
-			up, fixed string
-			rc        int
-			want, not []string
-		}{
+		cases := map[string]result{
 			"service runs":       {up: "1", want: []string{"agent ping successful"}, not: []string{"reinstalling"}},
 			"reinstall fixes it": {fixed: "1", want: []string{"service is not running - reinstalling"}, not: []string{"does not run", "agent ping successful"}},
 			"service stays down": {rc: 1, want: []string{"service is not running - reinstalling", "its service does not run", "226/NAMESPACE"}, not: []string{"agent ping successful"}},
-		} {
+			"another server":     {server: "https://other.example.com", untouched: true, want: []string{"belongs to another PatchMon server (https://other.example.com)"}, not: []string{"reinstalling"}},
+		}
+		if kind == "proxmox-lxc" {
+			cases["switched off"] = result{off: "1", untouched: true, want: []string{"somebody switched it off - skipping", "Skipped because the agent's service is disabled", "Container 101: ct"}, not: []string{"reinstalling"}}
+		}
+		for name, tc := range cases {
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				s := map[string]string{
-					"systemctl": `[ -e "$UP" ]`,
+					"systemctl": `case "$*" in is-enabled*) [ -z "$OFF" ] ;; *) [ -e "$UP" ] ;; esac`,
 					"curl": record + `
 out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 [ "$out" = /dev/null ] || printf '%s\n' 'echo install >> "$LOG"; ` + installer + `' > "$out"; printf 200`,
@@ -63,13 +71,17 @@ out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 					s[k] = v
 				}
 				dir := writeStubs(t, s)
+				server := tc.server
+				if server == "" {
+					server = "https://pm.example.com"
+				}
 				for _, p := range []string{"run/systemd/system", "etc/systemd/system", "patchmon"} {
 					if err := os.MkdirAll(filepath.Join(dir, p), 0o755); err != nil {
 						t.Fatal(err)
 					}
 				}
 				for _, p := range []string{"etc/systemd/system/patchmon-agent.service", "patchmon/config.yml", "patchmon/credentials.yml", "log"} {
-					if err := os.WriteFile(filepath.Join(dir, p), []byte("api_id: id1\napi_key: key1\npatchmon_server: https://pm.example.com\n"), 0o600); err != nil {
+					if err := os.WriteFile(filepath.Join(dir, p), []byte("api_id: id1\napi_key: key1\npatchmon_server: "+server+"\n"), 0o600); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -87,7 +99,7 @@ out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 					cmd = exec.Command(bashWithArrays(t))
 				}
 				cmd.Stdin = strings.NewReader(served)
-				cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LOG=" + filepath.Join(dir, "log"), "TMPDIR=" + dir, "UP=" + up, "FIXED=" + tc.fixed}
+				cmd.Env = []string{"PATH=" + dir + ":" + os.Getenv("PATH"), "LOG=" + filepath.Join(dir, "log"), "TMPDIR=" + dir, "UP=" + up, "FIXED=" + tc.fixed, "OFF=" + tc.off, "SERVER=" + server}
 				b, _ := cmd.CombinedOutput()
 				out := string(b)
 				if rc := cmd.ProcessState.ExitCode(); (rc != 0) != (tc.rc != 0) {
@@ -110,7 +122,7 @@ out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 				if strings.Contains(string(log), "auto-enrollment/enroll") {
 					t.Error("the host was enrolled again")
 				}
-				if installs := strings.Count(string(log), "\ninstall\n"); (installs == 1) != (tc.up == "") {
+				if installs := strings.Count(string(log), "\ninstall\n"); (installs == 0) != (tc.up != "" || tc.untouched) {
 					t.Errorf("%d installs", installs)
 				}
 				if t.Failed() {

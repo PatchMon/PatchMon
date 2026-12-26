@@ -539,19 +539,40 @@ agent_service_running() {
     fi
 }
 
+# Looks for up to 15 seconds: a service that restarts is down for 10, and a failing one is up for a moment.
 installed_service_stopped() {
     if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
-        ! agent_service_running systemd
+        _is_init=systemd
     elif [ -f /etc/init.d/patchmon-agent ] && command -v rc-service >/dev/null 2>&1; then
-        ! agent_service_running openrc
+        _is_init=openrc
     else
         return 1
     fi
+    _is_ok=0
+    _is_left=15
+    while [ "$_is_left" -gt 0 ]; do
+        if agent_service_running "$_is_init"; then
+            _is_ok=$((_is_ok + 1))
+            if [ "$_is_ok" -ge 3 ]; then
+                return 1
+            fi
+        else
+            _is_ok=0
+        fi
+        _is_left=$((_is_left - 1))
+        sleep 1
+    done
+    return 0
 }
 
 if [ "$config_check" = "ping_success" ] && root_conversion_requested /etc/patchmon; then
     info "PATCHMON_RUN_AS_ROOT=1 on a host whose agent runs as patchmon: reinstalling to run it as root"
 elif [ "$config_check" = "ping_success" ] && installed_service_stopped; then
+    installed_server=$(identity_value "$(patchmon_identity /etc/patchmon)" server)
+    if [ -n "$installed_server" ] && ! same_server "$installed_server" "$PATCHMON_URL"; then
+        success "The agent on this host belongs to another PatchMon server ($installed_server) - nothing to do"
+        exit 0
+    fi
     warn "This host is enrolled, but the agent's service is not running - reinstalling"
 elif [ "$config_check" = "ping_success" ]; then
     success "Host already enrolled and agent ping successful - nothing to do"

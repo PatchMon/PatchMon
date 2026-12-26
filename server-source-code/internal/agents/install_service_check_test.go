@@ -67,9 +67,6 @@ func TestInstallerSaysSuccessOnlyAfterTheServiceCheck(t *testing.T) {
 			t.Errorf("the %s install does not check that the service keeps running", ini)
 		}
 	}
-	if !strings.Contains(script, "elif installed_service_stopped; then") {
-		t.Error("an installed agent whose service is stopped is reported as working")
-	}
 }
 
 func TestServiceCheckMatchesBetweenScripts(t *testing.T) {
@@ -80,5 +77,75 @@ func TestServiceCheckMatchesBetweenScripts(t *testing.T) {
 				t.Errorf("%s in %s differs from patchmon_install.sh", name, script)
 			}
 		}
+	}
+}
+
+func TestAServiceCountsAsStoppedOnlyAfterFifteenSeconds(t *testing.T) {
+	fns := extractShellFunc(t, PatchmonInstallScript, "agent_service_running") + extractShellFunc(t, PatchmonInstallScript, "installed_service_stopped")
+	for name, tc := range map[string]struct {
+		seconds string
+		stopped bool
+	}{
+		"runs":             {"yyy", false},
+		"normal restart":   {strings.Repeat("n", 10) + "yyy", false},
+		"stopped":          {strings.Repeat("n", 15), true},
+		"failing, up once": {"nnnnynnnnnnnnny", true},
+	} {
+		for _, sh := range shells(t) {
+			t.Run(name+"/"+filepath.Base(sh), func(t *testing.T) {
+				dir := t.TempDir()
+				for _, d := range []string{"run/systemd/system", "etc/systemd/system"} {
+					if err := os.MkdirAll(filepath.Join(dir, d), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				look := `n=$(cat '` + dir + `/n' 2>/dev/null || echo 0); n=$((n + 1)); echo $n > '` + dir + `/n'
+[ "$(printf %s '` + tc.seconds + `' | cut -c$n)" = y ]`
+				for n, b := range map[string]string{"sleep": "", "systemctl": look} {
+					if err := os.WriteFile(filepath.Join(dir, n), []byte("#!/bin/sh\n"+b+"\n"), 0o755); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := os.WriteFile(filepath.Join(dir, "etc/systemd/system/patchmon-agent.service"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				src := strings.NewReplacer("/run/systemd", dir+"/run/systemd", "/etc/systemd", dir+"/etc/systemd").Replace(fns)
+				cmd := exec.Command(sh, "-ec", src+"if installed_service_stopped; then echo stopped; fi")
+				cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"))
+				out, err := cmd.CombinedOutput()
+				if err != nil || (strings.TrimSpace(string(out)) == "stopped") != tc.stopped {
+					t.Fatalf("got %q, %v, want stopped = %v", out, err, tc.stopped)
+				}
+				looks, _ := os.ReadFile(filepath.Join(dir, "n"))
+				if n, _ := strconv.Atoi(strings.TrimSpace(string(looks))); n != len(tc.seconds) {
+					t.Errorf("looked %d times, want %d", n, len(tc.seconds))
+				}
+			})
+		}
+	}
+}
+
+func TestInstallerLeavesAnAgentOfAnotherServerAlone(t *testing.T) {
+	fn := extractShellFunc(t, PatchmonInstallScript, "installed_for_this_server")
+	for config, want := range map[string]string{
+		"patchmon_server: \"https://pm.example.com/\"\n": "this",
+		"patchmon_server: https://pm.example.com\n":      "this",
+		"patchmon_server: https://other.example.com\n":   "other",
+		"api_version: v1\n":                              "this",
+	} {
+		for _, sh := range shells(t) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "config.yml"), []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.Command(sh, "-ec", strings.ReplaceAll(fn, "/etc/patchmon", dir)+"if installed_for_this_server; then echo this; else echo other; fi")
+			cmd.Env = append(os.Environ(), "PATCHMON_URL=https://pm.example.com")
+			if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != want {
+				t.Errorf("%s, %q: got %q, %v, want %s", sh, config, out, err, want)
+			}
+		}
+	}
+	if !strings.Contains(string(PatchmonInstallScript), "elif installed_for_this_server && installed_service_stopped; then") {
+		t.Error("the installer does not look at the server before it reinstalls")
 	}
 }

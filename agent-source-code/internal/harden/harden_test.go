@@ -8,8 +8,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"patchmon-agent/internal/privileged"
 
@@ -928,7 +930,7 @@ func TestHardenHandsThePatchResultsToTheAgent(t *testing.T) {
 }
 
 func TestHardenChecksTheAgentsDropIns(t *testing.T) {
-	const override = "[Unit]\nOnFailure=alert@%n.service\n[Service]\nExecStart=\nExecStart = /usr/bin/nice /usr/local/bin/patchmon-agent serve\nRestart=on-failure\nTimeoutStartSec=5\nRuntimeDirectory=x\n# ExecStartPre=/bin/comment\nEnvironment=A=1 \\\n  B=2\n"
+	const override = "[Unit]\nOnFailure=alert@%n.service\n[Service]\nExecStart=\nExecStart = -/usr/bin/nice /usr/local/bin/patchmon-agent serve\n# a comment \\\nExecStartPre=/bin/after-comment\nRestart=on-failure\nTimeoutStartSec=5\nRuntimeDirectory=x\n# ExecStartPre=/bin/comment\nEnvironment=A=1 \\\n  B=2\n"
 	h := newFakeHost(t, InitSystemd)
 	h.dropIn(t, "a.conf", override)
 	h.dropIn(t, "b.conf", "[Service]\nWorkingDirectory=/srv\n")
@@ -939,7 +941,10 @@ func TestHardenChecksTheAgentsDropIns(t *testing.T) {
 	if !strings.HasSuffix(check, "Environment=A=1    B=2\nWorkingDirectory=/srv\n") {
 		t.Errorf("the drop-ins are not at the end of the check unit:\n%s", check)
 	}
-	for _, not := range []string{"OnFailure", "nice", "on-failure", "TimeoutStartSec=5", "RuntimeDirectory", "comment"} {
+	if !strings.Contains(check, "\nExecStart=/usr/bin/nice /usr/local/bin/patchmon-agent --version\n") || !strings.Contains(check, "\nExecStartPre=/bin/after-comment\n") {
+		t.Errorf("the check does not run what the drop-in sets:\n%s", check)
+	}
+	for _, not := range []string{"OnFailure", " serve", "on-failure", "TimeoutStartSec=5", "RuntimeDirectory", "/bin/comment"} {
 		if strings.Contains(check, not) {
 			t.Errorf("the check unit contains %s:\n%s", not, check)
 		}
@@ -948,6 +953,9 @@ func TestHardenChecksTheAgentsDropIns(t *testing.T) {
 	for name, tc := range map[string]struct{ dropIn, status, want string }{
 		"ExecStartPre needs root": {"[Service]\nExecStartPre=/bin/chown root /x\n", "ExecMainStatus=0\nExecStartPre={ path=/bin/chown ; argv[]=/bin/chown root /x ; ignore_errors=no ; code=exited ; status=1 }\n", "drop-in"},
 		"working directory":       {"[Service]\nWorkingDirectory=/root\n", "ExecMainStatus=200\n", "drop-in"},
+		"another start command":   {"[Service]\nExecStart=\nExecStart=/root/start-agent.sh\n", "", "replaces ExecStart with \"/root/start-agent.sh\""},
+		"start command removed":   {"[Service]\nExecStart=\n", "", "replaces ExecStart with \"\""},
+		"hidden by a comment":     {"[Service]\n; note \\\nExecStartPre=+/bin/true\n", "", "runs as root despite User="},
 		"User=root":               {"[Service]\nUser=root\n", "", "sets User="},
 		"privileged prefix":       {"[Service]\nExecStart=\nExecStart=+/usr/local/bin/patchmon-agent serve\n", "", "runs as root despite User="},
 	} {
@@ -1143,4 +1151,58 @@ func TestSeparatePolicyCopiesOnlyRootsFile(t *testing.T) {
 			t.Errorf("a link was replaced: %v %v", info, err)
 		}
 	})
+}
+
+func TestUnitLinesReadsLikeSystemd(t *testing.T) {
+	got := unitLines("[Service]\n# c \\\nA=1\nB=x \\\n  ; inside\n  y\nC=path\\\\\nD=4 \\")
+	if want := []string{"[Service]", "A=1", "B=x    y", `C=path\\`, "D=4"}; !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestConversionsRunOneAtATime(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	var mu sync.Mutex
+	inside, both := 0, false
+	convert := func() error {
+		o := h.options()
+		o.Run = func(name string, args ...string) error {
+			mu.Lock()
+			defer mu.Unlock()
+			return h.run(name, args...)
+		}
+		loadPolicy := o.LoadPolicy
+		entered := false
+		o.LoadPolicy = func(p string) (privileged.Policy, []string) {
+			mu.Lock()
+			if !entered {
+				entered = true
+				inside++
+				both = both || inside > 1
+			}
+			mu.Unlock()
+			time.Sleep(20 * time.Millisecond)
+			return loadPolicy(p)
+		}
+		o.Restart = func(Init) error {
+			mu.Lock()
+			defer mu.Unlock()
+			inside--
+			return nil
+		}
+		_, err := Run(o)
+		return err
+	}
+	errs := make(chan error, 3)
+	for range 3 {
+		go func() { errs <- convert() }()
+	}
+	for range 3 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if both {
+		t.Error("two conversions ran at the same time")
+	}
 }
