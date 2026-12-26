@@ -98,8 +98,10 @@ WHERE id = @id AND status = 'running' AND patch_run_id = @patch_run_id;
 UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, updated_at = NOW()
 WHERE id = @id AND patch_run_id = @patch_run_id;
 
+-- A host whose run succeeded keeps a waiting reason until it passes the gate; without one it counts as passed.
 -- name: SetRolloutHostStatus :execrows
-UPDATE rollout_ring_hosts SET status = @status, detail = sqlc.narg(detail), platform = COALESCE(sqlc.narg(platform), platform), updated_at = NOW()
+UPDATE rollout_ring_hosts SET status = @status, detail = sqlc.narg(detail), platform = COALESCE(sqlc.narg(platform), platform), updated_at = NOW(),
+    waiting_reason = CASE WHEN @status = 'succeeded' AND patch_run_id IS NOT NULL THEN 'waiting for the check after its patch run' ELSE waiting_reason END
 WHERE id = @id AND status = @from_status;
 
 -- name: SetRolloutHostRun :execrows

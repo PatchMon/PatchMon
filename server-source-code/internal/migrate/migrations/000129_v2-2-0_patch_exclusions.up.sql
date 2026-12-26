@@ -53,3 +53,9 @@ INSERT INTO policy_upgrade_notes (host_id, policy_id, policy_name, kind, outcome
 SELECT host_id, policy_id, policy_name, 'patch_exclusion', outcome FROM decided
 WHERE NOT (outcome = 'not_applied' AND own_trigger IS NOT DISTINCT FROM 'manual')
 ON CONFLICT (host_id, kind) DO NOTHING;
+
+-- From 2.2.0 a succeeded ring host without a waiting reason counts as passed, so open rollouts get their hosts checked once more.
+UPDATE rollout_ring_hosts rh SET waiting_reason = 'waiting for the check after its patch run'
+FROM rollouts ro
+WHERE ro.id = rh.rollout_id AND ro.status IN ('running', 'soaking', 'halted') AND rh.ring_ordinal = ro.current_ring
+  AND rh.status = 'succeeded' AND rh.patch_run_id IS NOT NULL AND rh.waiting_reason IS NULL;

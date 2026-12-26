@@ -1284,7 +1284,8 @@ func (q *Queries) SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunPa
 }
 
 const setRolloutHostStatus = `-- name: SetRolloutHostStatus :execrows
-UPDATE rollout_ring_hosts SET status = $1, detail = $2, platform = COALESCE($3, platform), updated_at = NOW()
+UPDATE rollout_ring_hosts SET status = $1, detail = $2, platform = COALESCE($3, platform), updated_at = NOW(),
+    waiting_reason = CASE WHEN $1 = 'succeeded' AND patch_run_id IS NOT NULL THEN 'waiting for the check after its patch run' ELSE waiting_reason END
 WHERE id = $4 AND status = $5
 `
 
@@ -1296,6 +1297,7 @@ type SetRolloutHostStatusParams struct {
 	FromStatus string  `json:"from_status"`
 }
 
+// A host whose run succeeded keeps a waiting reason until it passes the gate; without one it counts as passed.
 func (q *Queries) SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error) {
 	result, err := q.db.Exec(ctx, setRolloutHostStatus,
 		arg.Status,

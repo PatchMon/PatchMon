@@ -2,6 +2,7 @@ package policysched_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policysched"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -546,6 +548,14 @@ func TestARolloutEndsWithItsPolicy(t *testing.T) {
 		_, err := f.d.Exec(f.ctx, `UPDATE policies SET settings = '{"version":1,"schedule":{"trigger":"manual"}}' WHERE id = 'nightly'`)
 		return err
 	}
+	ringless := func(f *fixture) error {
+		_, err := store.NewPoliciesStore(f.d).ReplacePolicyRings(f.ctx, "nightly", nil, nil)
+		return err
+	}
+	unassign := func(f *fixture) error {
+		_, err := f.d.Exec(f.ctx, `DELETE FROM policy_assignments`)
+		return err
+	}
 	inherited := func(f *fixture) error {
 		_, err := f.d.Exec(f.ctx, `UPDATE policies SET settings = '{"version":1}' WHERE id = 'nightly'`)
 		return err
@@ -564,6 +574,10 @@ func TestARolloutEndsWithItsPolicy(t *testing.T) {
 		"manual from the default policy":     {stop: inherited, why: "Manual"},
 		"manual while halted":                {stop: manual, haltedNow: true, why: "Manual"},
 		"deleted while halted":               {stop: remove, haltedNow: true, why: "the policy was deleted"},
+		"rings removed in ring 1":            {stop: ringless, inRingOne: true, why: "no rings any more"},
+		"rings removed while halted":         {stop: ringless, haltedNow: true, why: "no rings any more"},
+		"no host left in ring 1":             {stop: unassign, inRingOne: true, why: "no host follows the policy"},
+		"no host left in ring 2":             {stop: unassign, why: "no host follows the policy"},
 		"manual and no host has it any more": {stop: manual, unassigned: true, why: "Manual"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -596,8 +610,8 @@ func TestARolloutEndsWithItsPolicy(t *testing.T) {
 			if status != policysched.RolloutCancelled || len(halted) != before || !strings.Contains(f.ringDetail(id, "c"), tc.why) || f.events(id, "cancelled") != 1 {
 				t.Errorf("rollout %s, c %q, halts %q", status, f.ringDetail(id, "c"), halted)
 			}
-			if n := f.hostRuns("b") + f.hostRuns("c"); n != 0 {
-				t.Errorf("later rings got %d runs", n)
+			if n := f.count(`SELECT count(*) FROM patch_runs WHERE host_id IN ('b', 'c') AND policy_snapshot ->> 'rollout_id' IS NOT NULL`); n != 0 {
+				t.Errorf("later rings got %d runs from the rollout", n)
 			}
 		})
 	}
@@ -788,5 +802,55 @@ func TestARunningRolloutRemindsNobody(t *testing.T) {
 	f.sweepWatchingHalts(nextDay, &told)
 	if len(told) != 0 {
 		t.Errorf("told %q", told)
+	}
+}
+
+func TestAHostHoldsItsRingUntilItHasPassedEvenIfReasonsCannotBeWritten(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b")
+	var halted []string
+	f.exec(`CREATE FUNCTION refuse_reason() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+		IF NEW.status = OLD.status AND NEW.waiting_reason IS DISTINCT FROM OLD.waiting_reason THEN RAISE EXCEPTION 'reasons cannot be written'; END IF;
+		RETURN NEW; END $$`)
+	f.exec(`CREATE TRIGGER refuse_reason BEFORE UPDATE ON rollout_ring_hosts FOR EACH ROW EXECUTE FUNCTION refuse_reason()`)
+	f.sweepWatchingHalts(window, &halted)
+	f.take()
+	f.finishRuns("completed", "a")
+	f.pkg("a", "openssl", "2", "2")
+	for m := 1; m < 5; m++ {
+		f.sweepWatchingHalts(window.Add(time.Duration(m)*time.Minute), &halted, "a")
+	}
+	if _, status, ring, _ := f.rollout("nightly"); status != policysched.RolloutRunning || ring != 1 {
+		t.Fatalf("a is offline and has not passed: %s ring %d", status, ring)
+	}
+	f.sweepWatchingHalts(window.Add(5*time.Minute), &halted)
+	if _, _, ring, _ := f.rollout("nightly"); ring != 2 {
+		t.Errorf("a is back: ring %d", ring)
+	}
+}
+
+func TestResumeChecksTheHostsItTakesIn(t *testing.T) {
+	f := newFixture(t)
+	f.ringed("a", "b")
+	f.override("a", manualTrigger)
+	f.host("n", "")
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('nightly', 'host', 'n')`)
+	var halted []string
+	f.nights(0, 0, &halted)
+	id, _, _, _ := f.rollout("nightly")
+	f.exec(`UPDATE rollout_rings SET targets = '[{"type":"host","id":"n"}]' WHERE ordinal = 1`)
+	refused := errors.New("n may be rebooted")
+	check := func(ctx context.Context, q *db.Queries, r *db.Rollout) error {
+		ids, err := q.ListRolloutHostIDs(ctx, r.ID)
+		if err == nil && slices.Contains(ids, "n") {
+			return refused
+		}
+		return err
+	}
+	if err := store.NewPoliciesStore(f.d).ResumeRollout(f.ctx, id, 1, nil, check); !errors.Is(err, refused) {
+		t.Fatalf("err = %v", err)
+	}
+	if _, status, _, _ := f.rollout("nightly"); status != policysched.RolloutHalted || f.count(`SELECT count(*) FROM rollout_ring_hosts WHERE host_id = 'n'`) != 0 {
+		t.Errorf("a refused resume leaves the rollout as it was: %s", status)
 	}
 }

@@ -169,3 +169,29 @@ func TestAnInstallThatAlreadyHasHostPoliciesKeepsExcludedHostsUnpatched(t *testi
 		t.Errorf("the note after down and up again: %s", notes)
 	}
 }
+
+func TestOpenRolloutsCheckTheirPatchedHostsOnceMoreAfterTheUpgrade(t *testing.T) {
+	ctx := context.Background()
+	dbURL, conn := scratchDatabase(t)
+	migrateTo(t, pmmigrate.Open, dbURL, coreBeforeExclusions(t))
+	for _, s := range []string{
+		`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
+		 SELECT h, h, 'linux', '1', NOW(), h, h FROM unnest(ARRAY['patched', 'waits', 'nothing', 'running', 'earlier']) h`,
+		`INSERT INTO rollouts (id, policy_name, status, current_ring) VALUES ('open', 'Nightly', 'running', 2), ('done', 'Nightly', 'completed', 2)`,
+		`INSERT INTO rollout_ring_hosts (id, rollout_id, ring_ordinal, host_id, status, patch_run_id, waiting_reason) VALUES
+		 ('1', 'open', 2, 'patched', 'succeeded', 'r1', NULL), ('2', 'open', 2, 'waits', 'succeeded', 'r2', 'offline'), ('3', 'open', 2, 'nothing', 'succeeded', NULL, NULL),
+		 ('4', 'open', 2, 'running', 'running', 'r4', NULL), ('5', 'open', 1, 'earlier', 'succeeded', 'r5', NULL), ('6', 'done', 2, 'patched', 'succeeded', 'r6', NULL)`,
+	} {
+		if _, err := conn.Exec(ctx, s); err != nil {
+			t.Fatalf("%s: %v", s, err)
+		}
+	}
+	upAll(t, dbURL)
+	var got string
+	if err := conn.QueryRow(ctx, `SELECT string_agg(id || '=' || waiting_reason, ', ' ORDER BY id) FROM rollout_ring_hosts WHERE waiting_reason IS NOT NULL`).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != "1=waiting for the check after its patch run, 2=offline" {
+		t.Errorf("hosts that are checked again: %s", got)
+	}
+}

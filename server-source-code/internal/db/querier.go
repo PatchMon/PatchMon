@@ -1107,6 +1107,7 @@ type Querier interface {
 	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
 	SetPortalSigninEnabled(ctx context.Context, arg SetPortalSigninEnabledParams) (int64, error)
 	SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunParams) (int64, error)
+	// A host whose run succeeded keeps a waiting reason until it passes the gate; without one it counts as passed.
 	SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error)
 	SetRolloutHostWaitingReasons(ctx context.Context, arg SetRolloutHostWaitingReasonsParams) error
 	// A ring started by an administrator gets its start time from the next sweep's clock.

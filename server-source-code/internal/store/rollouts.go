@@ -195,6 +195,11 @@ func (s *PoliciesStore) ResumeRollout(ctx context.Context, id string, fromRing i
 		if err != nil {
 			return err
 		}
+		if added > 0 && check != nil {
+			if err := check(ctx, q, r); err != nil {
+				return err
+			}
+		}
 		reset, err := q.ResetFailedRolloutHosts(ctx, db.ResetFailedRolloutHostsParams{RolloutID: id, RingOrdinal: r.CurrentRing,
 			RetrySkipped: []string{RolloutSkippedManual, RolloutSkippedNeverReported, RolloutSkippedOtherPolicy}})
 		if err != nil {

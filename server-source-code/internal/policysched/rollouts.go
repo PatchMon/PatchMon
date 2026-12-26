@@ -325,7 +325,7 @@ func ringFingerprint(t target, u db.ListHostUpdateFingerprintsRow) string {
 
 // advanceRollouts moves every running or soaking rollout of this context one step.
 func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPolicy, def *policy.Settings) error {
-	if err := s.endRollouts(ctx, def); err != nil {
+	if err := s.endRollouts(ctx, ringed, def); err != nil {
 		s.log.Warn("policy scheduler: could not end the rollouts of a policy that no longer patches", "error", err)
 		s.res.Failures++
 	}
@@ -354,15 +354,16 @@ func (s *sweep) advanceRollouts(ctx context.Context, ringed map[string]*ringPoli
 	return nil
 }
 
-// endRollouts cancels every rollout, halted ones too, whose policy was deleted or has the Manual trigger.
-func (s *sweep) endRollouts(ctx context.Context, def *policy.Settings) error {
+// endRollouts cancels every rollout, halted ones too, whose policy was deleted, has the Manual trigger, or has
+// no rings or no hosts any more.
+func (s *sweep) endRollouts(ctx context.Context, ringed map[string]*ringPolicy, def *policy.Settings) error {
 	active, err := s.q.ListActiveRollouts(ctx)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, r := range active {
-		why, err := s.policyStopped(ctx, r.PolicyID, def)
+		why, err := s.policyStopped(ctx, r.PolicyID, ringed, def)
 		if err == nil && why != "" {
 			err = s.cancelRollout(ctx, r, why)
 		}
@@ -374,7 +375,7 @@ func (s *sweep) endRollouts(ctx context.Context, def *policy.Settings) error {
 }
 
 // policyStopped is why a policy's rollouts end, or empty.
-func (s *sweep) policyStopped(ctx context.Context, policyID *string, def *policy.Settings) (string, error) {
+func (s *sweep) policyStopped(ctx context.Context, policyID *string, ringed map[string]*ringPolicy, def *policy.Settings) (string, error) {
 	const deleted = "the policy was deleted"
 	if policyID == nil {
 		return deleted, nil
@@ -393,7 +394,17 @@ func (s *sweep) policyStopped(ctx context.Context, policyID *string, def *policy
 	if policy.Combine(policy.HostLayers{Assigned: &own, Default: def}).Schedule.Trigger == "manual" {
 		return "the policy's trigger was set to Manual", nil
 	}
-	return "", nil
+	if ringed[*policyID] != nil {
+		return "", nil
+	}
+	rings, err := s.q.ListPolicyRings(ctx, *policyID)
+	if err != nil {
+		return "", err
+	}
+	if len(rings) == 0 {
+		return "the policy has no rings any more", nil
+	}
+	return "no host follows the policy any more", nil
 }
 
 func (s *sweep) cancelRollout(ctx context.Context, r db.ListActiveRolloutsRow, why string) error {
