@@ -10,6 +10,8 @@ WORKDIR /app
 COPY --chmod=755 agents-prebuilt/patchmon-agent-* agents-prebuilt/PatchMonAgent.pk[g] agents-prebuilt/keys.bundl[e] ./agents/
 
 # Build frontend for embed
+COPY LICENSE LICENSE-ENTERPRIS[E] THIRD-PARTY-NOTICES ./
+
 WORKDIR /app/frontend
 COPY frontend/package*.json ./
 RUN npm install --ignore-scripts --legacy-peer-deps 2>/dev/null || true
