@@ -695,12 +695,16 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	}
 	g, err := d.snapshotGuest(ctx, want)
 	if err != nil {
+		if !task.runs(want.ExternalID) && d.goneFromChangedGuest(ctx, g, err, s.Name) {
+			return hypervisor.State{State: hypervisor.SnapshotAbsent}, nil
+		}
 		return hypervisor.State{}, err
 	}
 	var list []snapshotEntry
-	var live liveState
-	readLive := func() (err error) { live, err = d.liveState(ctx, g); return err }
-	if err := together(readLive, func() (err error) { list, err = d.snapshots(ctx, g); return err }); err != nil {
+	var qemu string
+	if err := together(
+		func() (err error) { qemu, err = d.runState(ctx, g); return err },
+		func() (err error) { list, err = d.snapshots(ctx, g); return err }); err != nil {
 		return hypervisor.State{}, err
 	}
 	// A task that started during the reads is not one that was interrupted.
@@ -715,21 +719,13 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 		return hypervisor.State{}, hypervisorError(hypervisor.CodeNotOurSnapshot, "snapshot %s was not made by this run", s.Name)
 	}
 	var st hypervisor.State
-	switch {
-	case busy && task.hangs(d.now()):
-		since, problem := task.since.Format(time.RFC3339), hypervisor.CodeTaskHanging
-		st.Problem, st.Since = &problem, &since
-	case !busy && leftBehind(e, g.conf["lock"], live) != "":
-		// A person's own snapshot that starts between two reads looks the same once, not twice.
-		if err := together(readLive, func() error { return d.loadConfig(ctx, g) }); err != nil {
-			return hypervisor.State{}, err
+	if busy {
+		if task.hangs(d.now()) {
+			since, problem := task.since.Format(time.RFC3339), hypervisor.CodeTaskHanging
+			st.Problem, st.Since = &problem, &since
 		}
-		if err := g.confirmIdentity(); err != nil {
-			return hypervisor.State{}, err
-		}
-		if problem := leftBehind(e, g.conf["lock"], live); problem != "" {
-			st.Problem = &problem
-		}
+	} else if err := d.lookAtGuest(ctx, g, e, qemu, &st); err != nil {
+		return hypervisor.State{}, err
 	}
 	if e == nil {
 		st.State = hypervisor.SnapshotAbsent
@@ -762,6 +758,60 @@ func together(a, b func() error) error {
 	return errors.Join(errA, errB)
 }
 
+// lookAtGuest fills in what no task of ours is working on. A guest that another task holds is not even asked, because the
+// question would go to the guest agent that may be freezing or thawing for that task.
+func (d *Driver) lookAtGuest(ctx context.Context, g *guest, e *snapshotEntry, qemu string, st *hypervisor.State) error {
+	if g.heldByAnother(e) {
+		return nil
+	}
+	live, err := d.withFreezeState(ctx, g, qemu)
+	if err != nil {
+		return err
+	}
+	if leftBehind(e, g.conf["lock"], live) != "" {
+		// A person's own snapshot that starts between two reads looks the same once, not twice.
+		if err := d.loadConfig(ctx, g); err != nil {
+			return err
+		}
+		if err := g.confirmIdentity(); err != nil {
+			return err
+		}
+		if g.heldByAnother(e) {
+			return nil
+		}
+		before := live.freeze
+		if live.qemu, err = d.runState(ctx, g); err != nil {
+			return err
+		}
+		if before == stateFrozen {
+			if live, err = d.liveState(ctx, g); err != nil {
+				return err
+			}
+		}
+		if problem := leftBehind(e, g.conf["lock"], live); problem != "" {
+			st.Problem = &problem
+		}
+	}
+	if live.freeze != freezeUnknown {
+		thawed := live.freeze == stateThawed
+		st.Thawed = &thawed
+	}
+	return nil
+}
+
+func (g *guest) heldByAnother(e *snapshotEntry) bool {
+	return g.conf["lock"] != "" && !lockIsOurs(e, g.conf["lock"])
+}
+
+// goneFromChangedGuest reports whether the only thing wrong is the identity of a guest that has no snapshot called name.
+func (d *Driver) goneFromChangedGuest(ctx context.Context, g *guest, why error, name string) bool {
+	if g == nil || hypervisor.CodeOf(why, "") != hypervisor.CodeIdentityChanged {
+		return false
+	}
+	list, err := d.snapshots(ctx, g)
+	return err == nil && find(list, name) == nil
+}
+
 // liveState is what a guest really does. qemu is QEMU's own state of a VM.
 type liveState struct {
 	qemu   string
@@ -770,10 +820,35 @@ type liveState struct {
 
 func (d *Driver) liveState(ctx context.Context, g *guest) (liveState, error) {
 	qemu, err := d.runState(ctx, g)
-	if err != nil || g.kind == hypervisor.KindVM && qemu != "running" {
-		return liveState{qemu: qemu}, err
+	if err != nil {
+		return liveState{}, err
 	}
-	return liveState{qemu: qemu, freeze: d.freezeState(ctx, g)}, nil
+	return d.withFreezeState(ctx, g, qemu)
+}
+
+func (d *Driver) withFreezeState(ctx context.Context, g *guest, qemu string) (liveState, error) {
+	if g.kind == hypervisor.KindContainer {
+		freeze := d.containerFreezeState(g.id)
+		if freeze == freezeUnknown {
+			var status struct {
+				Status scalar `json:"status"`
+			}
+			if err := d.get(ctx, &status, g.path+"/status/current"); err != nil {
+				return liveState{}, err
+			}
+			if status.Status == "stopped" {
+				freeze = stateThawed
+			}
+		}
+		return liveState{freeze: freeze}, nil
+	}
+	switch qemu {
+	case "running":
+		return liveState{qemu: qemu, freeze: d.agentFreezeState(ctx, g)}, nil
+	case "stopped":
+		return liveState{qemu: qemu, freeze: stateThawed}, nil
+	}
+	return liveState{qemu: qemu}, nil
 }
 
 // leftBehind says what a snapshot task that no longer runs left behind. It ignores a lock that is not from our unfinished
@@ -811,6 +886,9 @@ func (d *Driver) DeleteSnapshot(ctx context.Context, want hypervisor.Identity, s
 	}
 	g, err := d.snapshotGuest(ctx, want)
 	if err != nil {
+		if d.goneFromChangedGuest(ctx, g, err, s.Name) {
+			return nil
+		}
 		return err
 	}
 	list, err := d.snapshots(ctx, g)

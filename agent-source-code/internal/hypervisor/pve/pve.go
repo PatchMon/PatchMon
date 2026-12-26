@@ -55,6 +55,7 @@ type Driver struct {
 	now  func() time.Time
 
 	cgroups        string
+	thawPatience   time.Duration
 	maxUsedPercent int
 }
 
@@ -62,7 +63,7 @@ var _ hypervisor.Provider = (*Driver)(nil)
 
 // New returns the driver for this host. It takes no snapshot on a storage used to maxUsedPercent or more.
 func New(maxUsedPercent int) *Driver {
-	return &Driver{root: configRoot, run: run, task: runTask, poll: 2 * time.Second, now: time.Now, cgroups: "/sys/fs/cgroup", maxUsedPercent: maxUsedPercent}
+	return &Driver{root: configRoot, run: run, task: runTask, poll: 2 * time.Second, now: time.Now, cgroups: "/sys/fs/cgroup", thawPatience: thawPatience, maxUsedPercent: maxUsedPercent}
 }
 
 // Installed reports whether this host runs Proxmox VE. It needs no privileges and never touches /etc/pve,

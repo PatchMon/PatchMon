@@ -2,7 +2,6 @@ package pve
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,55 +13,43 @@ import (
 	"patchmon-agent/internal/logutil"
 )
 
-// What Proxmox prints about freezing and thawing. A line after the thaw that no pattern knows counts as unclear.
+// What Proxmox prints about freezing and thawing.
 var (
-	thawFailedPattern  = regexp.MustCompile(`guest-fsfreeze-thaw problems|fsthaw '`)
-	thawSkippedPattern = regexp.MustCompile(`skipping guest file ?system freeze - already frozen`)
-	afterThawPattern   = regexp.MustCompile(`^(?:$|"?UPID:|TASK OK$|` +
-		`waiting for QEMU to finish the 'savevm-end' command|could not check if 'savevm-end' completed|timeout waiting for 'savevm-end'|` +
-		`synced guest clock via guest agent|skipping guest time sync|could not sync guest time after snapshot)`)
+	freezeRefusedPattern = regexp.MustCompile(`(?m)^unable to freeze guest fs - `)
+	thawFailedPattern    = regexp.MustCompile(`guest-fsfreeze-thaw problems|fsthaw '`)
+	alreadyFrozenPattern = regexp.MustCompile(`skipping guest file ?system freeze - already frozen`)
+	freezePattern        = regexp.MustCompile(`(?m)^` + freezeLine + `\s*$`)
 )
 
 const (
 	freezeLine = "freeze guest filesystem"
-	thawLine   = "thaw guest filesystem"
 
 	freezeQuestionTimeout = 8 * time.Second
+	thawPatience          = 60 * time.Second
 )
 
-type thawVerdict int
+type thawProof int
 
 const (
-	thawClean thawVerdict = iota
-	thawUnclear
-	thawFailed
+	proofNotNeeded thawProof = iota
+	proofNotFrozen
+	proofThawed
+	proofImpossible
 )
 
-// thawOf judges what a snapshot task printed about the thaw, and returns the line it did not like.
-func thawOf(output string) (thawVerdict, string) {
-	if m := thawFailedPattern.FindStringIndex(output); m != nil {
-		line, _, _ := strings.Cut(output[m[0]:], "\n")
-		return thawFailed, line
+// neededProof says what has to be known about the guest before a snapshot task that printed output counts as good.
+func neededProof(output string) (thawProof, string) {
+	froze := freezePattern.MatchString(output)
+	switch {
+	case froze && freezeRefusedPattern.MatchString(output):
+		return proofNotFrozen, ""
+	case thawFailedPattern.MatchString(output):
+		line, _, _ := strings.Cut(output[thawFailedPattern.FindStringIndex(output)[0]:], "\n")
+		return proofImpossible, line
+	case froze || alreadyFrozenPattern.MatchString(output):
+		return proofThawed, ""
 	}
-	if thawSkippedPattern.MatchString(output) {
-		return thawUnclear, "the file systems were frozen before the snapshot"
-	}
-	froze, thawed := false, false
-	for line := range strings.Lines(output) {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == freezeLine:
-			froze = true
-		case line == thawLine:
-			thawed = true
-		case thawed && !afterThawPattern.MatchString(line):
-			return thawUnclear, line
-		}
-	}
-	if froze && !thawed {
-		return thawUnclear, "no thaw was reported"
-	}
-	return thawClean, ""
+	return proofNotNeeded, ""
 }
 
 type freezeState string
@@ -73,11 +60,8 @@ const (
 	stateThawed   freezeState = "thawed"
 )
 
-// freezeState asks a VM's guest agent, or reads a container's control group. A guest that does not answer is unknown.
-func (d *Driver) freezeState(ctx context.Context, g *guest) freezeState {
-	if g.kind == hypervisor.KindContainer {
-		return d.containerFreezeState(g.id)
-	}
+// agentFreezeState asks a VM's guest agent. One that does not answer is unknown.
+func (d *Driver) agentFreezeState(ctx context.Context, g *guest) freezeState {
 	if enabled, _, _ := strings.Cut(strings.TrimPrefix(g.conf["agent"], "enabled="), ","); enabled != "1" {
 		return freezeUnknown
 	}
@@ -121,30 +105,30 @@ func (d *Driver) containerFreezeState(id string) freezeState {
 
 // confirmThawed fails unless the guest can write again after the task that printed output.
 func (d *Driver) confirmThawed(ctx context.Context, g *guest, output string) error {
-	verdict, line := thawOf(output)
-	state := freezeUnknown
-	if verdict != thawFailed {
-		if state = d.freezeState(ctx, g); state == stateFrozen {
-			select {
-			case <-ctx.Done():
-			case <-time.After(d.poll):
+	failed := func(why string) error {
+		return hypervisorError(hypervisor.CodeGuestFrozen, "the snapshot was taken, but the file systems of guest %s may still be frozen: %s", g.id, why)
+	}
+	proof, line := neededProof(output)
+	switch proof {
+	case proofNotNeeded:
+		return nil
+	case proofImpossible:
+		return failed("Proxmox could not thaw them: " + logutil.Sanitize(line))
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.thawPatience)
+	defer cancel()
+	for {
+		live, err := d.liveState(ctx, g)
+		if err == nil && (live.freeze == stateThawed || live.freeze == freezeUnknown && proof == proofNotFrozen) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			if live.freeze == stateFrozen {
+				return failed("they are reported as frozen")
 			}
-			state = d.freezeState(ctx, g)
+			return failed("nothing confirmed that they were thawed")
+		case <-time.After(d.poll):
 		}
 	}
-	why := ""
-	switch {
-	case verdict == thawFailed:
-		why = "Proxmox could not thaw them"
-	case state == stateFrozen:
-		why = "they are still frozen"
-	case verdict == thawUnclear && state != stateThawed:
-		why = "it is not clear whether they were thawed"
-	default:
-		return nil
-	}
-	if line != "" {
-		why = fmt.Sprintf("%s: %s", why, logutil.Sanitize(line))
-	}
-	return hypervisorError(hypervisor.CodeGuestFrozen, "the snapshot was taken, but the file systems of guest %s may still be frozen; %s", g.id, why)
 }

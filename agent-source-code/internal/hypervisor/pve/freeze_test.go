@@ -14,83 +14,172 @@ import (
 
 const upidLine = "\"UPID:pve1:00000EC4:00007C8B:6B2EA4FE:qmsnapshot:101:root@pam:\"\n"
 
-func TestThawVerdicts(t *testing.T) {
-	const froze = "freeze guest filesystem\nsnapshotting 'drive-scsi0' (lab-thin:vm-101-disk-0)\nthaw guest filesystem\n"
-	for output, want := range map[string]thawVerdict{
-		testdata(t, filepath.Join("recorded", "snapshot-create-qemu-101.stdout")): thawClean,
-		testdata(t, filepath.Join("recorded", "snapshot-create-lxc-102.stdout")):  thawClean,
-		"": thawClean,
-		"skipping guest filesystem freeze - disabled in VM options\nsnapshotting 'drive-scsi0' (x)\n" + upidLine:                                                         thawClean,
-		froze + "waiting for QEMU to finish the 'savevm-end' command...\nsynced guest clock via guest agent to 2026-12-27 08:00:00\n" + upidLine:                         thawClean,
-		froze + "could not sync guest time after snapshot - Agent error: x\ntimeout waiting for 'savevm-end' to complete\n" + upidLine:                                   thawClean,
-		froze + "guest-fsfreeze-thaw problems - Agent error: unable to thaw guest filesystem\n" + upidLine:                                                               thawFailed,
-		froze + "WARN: guest-fsfreeze-thaw problems - x\n":                                                                                                               thawFailed,
-		froze + "fsthaw '/proc/123/root//' failed - Invalid argument\n" + upidLine:                                                                                       thawFailed,
-		"skipping guest filesystem freeze - already frozen\nsnapshotting 'drive-scsi0' (x)\n" + upidLine:                                                                 thawUnclear,
-		froze + "thawing guest filesystem failed - Agent error: unable to thaw guest filesystem\nguest filesystem is still frozen, trying to thaw it again\n" + upidLine: thawUnclear,
-		froze + "something Proxmox never said before\n" + upidLine:                                                                                                       thawUnclear,
-		"freeze guest filesystem\nsnapshotting 'drive-scsi0' (x)\n":                                                                                                      thawUnclear,
+func TestWhatHasToBeKnownAfterASnapshot(t *testing.T) {
+	const froze = "freeze guest filesystem\nsnapshotting 'drive-scsi0' (x)\nthaw guest filesystem\n"
+	const refused = "freeze guest filesystem\nunable to freeze guest fs - the command is not allowed\nthaw guest filesystem\n"
+	for output, want := range map[string]thawProof{
+		testdata(t, filepath.Join("recorded", "snapshot-create-qemu-101.stdout")): proofThawed,
+		testdata(t, filepath.Join("recorded", "snapshot-create-lxc-102.stdout")):  proofThawed,
+		"": proofNotNeeded,
+		"skipping guest filesystem freeze - disabled in VM options\n" + upidLine:            proofNotNeeded,
+		"skipping guest filesystem freeze - agent configured but not running?\n" + upidLine: proofNotNeeded,
+		"skipping guest filesystem freeze - already frozen\n" + upidLine:                    proofThawed,
+		refused: proofNotFrozen,
+		refused + "guest-fsfreeze-thaw problems - the command is not allowed\n":                                                       proofNotFrozen,
+		"freeze guest filesystem\nquerying status after freezing guest fs failed - timeout after 60 minutes\nthaw guest filesystem\n": proofThawed,
+		froze + "guest-fsfreeze-thaw problems - Agent error: unable to thaw guest filesystem\n" + upidLine:                            proofImpossible,
+		froze + "WARN: guest-fsfreeze-thaw problems - x\n":                                                                            proofImpossible,
+		froze + "fsthaw '/proc/123/root//' failed - Invalid argument\n" + upidLine:                                                    proofImpossible,
+		froze + "something Proxmox never said before\n" + upidLine:                                                                    proofThawed,
 	} {
-		if got, line := thawOf(output); got != want || (got == thawClean) != (line == "") {
+		if got, line := neededProof(output); got != want || (got == proofImpossible) != (line != "") {
 			t.Errorf("%q: %d %q, want %d", output, got, line, want)
 		}
 	}
 }
 
-func TestASnapshotWhoseGuestMayStillBeFrozenFails(t *testing.T) {
-	const clean, failed = "freeze guest filesystem\nthaw guest filesystem\n", "freeze guest filesystem\nthaw guest filesystem\nguest-fsfreeze-thaw problems - Agent error: hook failed\n"
-	const unknown = "freeze guest filesystem\nthaw guest filesystem\nlxc: command failed\n"
+func TestASnapshotCountsOnlyWhenItsGuestIsThawed(t *testing.T) {
+	const froze = "freeze guest filesystem\nthaw guest filesystem\n"
+	const refused = "freeze guest filesystem\nunable to freeze guest fs - disabled\nthaw guest filesystem\n"
 	cases := []struct {
-		name, output, fs string
-		frozen           bool
+		name, output, fs, status string
+		good                     bool
 	}{
-		{"clean and thawed", clean, "thawed", false},
-		{"clean, no answer", clean, "", false},
-		{"clean, but still frozen", clean, "frozen", true},
-		{"a thaw problem, although the file systems are thawed", failed, "thawed", true},
-		{"a thaw problem", failed, "", true},
-		{"a line nobody knows, but thawed", unknown, "thawed", false},
-		{"a line nobody knows, no answer", unknown, "", true},
-		{"frozen before, no answer", "skipping guest filesystem freeze - already frozen\n", "", true},
-		{"frozen before, thawed since", "skipping guest filesystem freeze - already frozen\n", "thawed", false},
+		{"thawed", froze, "thawed", "running", true},
+		{"no answer", froze, "", "running", false},
+		{"still frozen", froze, "frozen", "running", false},
+		{"stopped since", froze, "", "stopped", true},
+		{"a thaw problem", froze + "guest-fsfreeze-thaw problems - x\n", "", "running", false},
+		{"a thaw problem, although it reads thawed", froze + "guest-fsfreeze-thaw problems - x\n", "thawed", "running", false},
+		{"freeze refused, no answer", refused, "", "running", true},
+		{"freeze refused, but frozen", refused, "frozen", "running", false},
+		{"freeze timed out, no answer", "freeze guest filesystem\nquerying status after freezing guest fs failed - x\nthaw guest filesystem\n", "", "running", false},
+		{"nothing frozen, no answer", "skipping guest filesystem freeze - agent configured but not running?\n", "", "running", true},
+		{"frozen before, no answer", "skipping guest filesystem freeze - already frozen\n", "", "running", false},
 	}
 	for _, g := range []hypervisor.Identity{vm, ct} {
 		for _, c := range cases {
 			s := newSimulated(t, g)
-			s.fs = c.fs
-			for _, group := range []string{"112", "112/ns"} {
-				s.cgroup(t, group, map[string]string{"thawed": "0", "frozen": "1", "": "?"}[c.fs])
+			s.onTask = func(string) (string, error) {
+				s.snaps = append(s.snaps, ours())
+				s.fs, s.status = c.fs, c.status
+				if c.status == "stopped" {
+					s.qmp = "stopped"
+				}
+				s.freezeGroups(t)
+				return c.output, nil
 			}
-			s.onTask = func(string) (string, error) { s.snaps = append(s.snaps, ours()); return c.output, nil }
 			ref, err := s.CreateSnapshot(ctx(t), g, newSnapshot)
-			if !c.frozen {
+			if c.good {
 				if err != nil || ref.Ref != snapName {
 					t.Errorf("%s, %s: %+v %v", g.Kind, c.name, ref, err)
 				}
-				continue
+			} else {
+				wantCode(t, g.Kind+", "+c.name, err, "guest_frozen")
 			}
-			wantCode(t, g.Kind+", "+c.name, err, "guest_frozen")
 			st, err := s.SnapshotStatus(ctx(t), g, newSnapshot)
-			if want := map[string]string{"frozen": "guest_frozen"}[c.fs]; err != nil || st.State != "ready" || problem(st) != want {
-				t.Errorf("%s, %s: status %+v %q %v", g.Kind, c.name, st, problem(st), err)
+			thawed := "unknown"
+			if st.Thawed != nil {
+				thawed = map[bool]string{true: "thawed", false: "frozen"}[*st.Thawed]
+			}
+			want := c.fs
+			if c.status == "stopped" {
+				want = "thawed"
+			} else if want == "" {
+				want = "unknown"
+			}
+			if wantProblem := map[string]string{"frozen": "guest_frozen"}[want]; err != nil || st.State != "ready" || problem(st) != wantProblem || thawed != want {
+				t.Errorf("%s, %s: status %+v %q %s %v", g.Kind, c.name, st, problem(st), thawed, err)
 			}
 		}
 	}
 }
 
-func TestAGuestFrozenForAMomentIsAskedAgain(t *testing.T) {
+func (s *simulated) freezeGroups(t *testing.T) {
+	for _, group := range []string{"112", "112/ns"} {
+		s.cgroup(t, group, map[string]string{"thawed": "0", "frozen": "1", "": "?"}[s.fs])
+	}
+}
+
+func TestAThawIsWaitedFor(t *testing.T) {
 	s := newSimulated(t, vm)
 	run, asked := s.run, 0
 	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
 		if strings.HasSuffix(argv[2], "fsfreeze-status") {
-			if asked++; asked == 1 {
+			switch asked++; asked {
+			case 1:
+				return nil, errors.New("got timeout")
+			case 2:
 				return []byte(`{"result":"frozen"}`), nil
 			}
 		}
 		return run(ctx, limit, argv...)
 	}
-	if _, err := s.CreateSnapshot(ctx(t), vm, newSnapshot); err != nil || asked != 2 {
+	if _, err := s.CreateSnapshot(ctx(t), vm, newSnapshot); err != nil || asked != 3 {
 		t.Errorf("asked %d times: %v", asked, err)
+	}
+}
+
+func TestAGuestIsNotAskedWhileATaskHoldsIt(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(s *simulated)
+		asked  bool
+	}{
+		"our own task":            {func(s *simulated) { s.active = "active" }, false},
+		"a task of unknown guest": {func(s *simulated) { s.active, s.taskOf = "active", "x" }, false},
+		"a backup":                {func(s *simulated) { s.conf["lock"] = "backup" }, false},
+		"another guest's task":    {func(s *simulated) { s.active, s.taskOf = "active", "999" }, true},
+		"nothing":                 {func(*simulated) {}, true},
+	} {
+		s := newSimulated(t, vm)
+		s.snaps, s.fs = []map[string]any{ours()}, "frozen"
+		c.change(s)
+		st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot)
+		if asked := strings.Contains(strings.Join(s.calls, "\n"), "fsfreeze"); err != nil || asked != c.asked || (st.Thawed != nil) != c.asked || (problem(st) == "guest_frozen") != c.asked {
+			t.Errorf("%s: asked %t, %+v %v", name, asked, st, err)
+		}
+	}
+}
+
+func TestASnapshotGoneFromAGuestThatChanged(t *testing.T) {
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		for name, c := range map[string]struct {
+			snaps  []map[string]any
+			active string
+			gone   bool
+		}{
+			"gone":              {nil, "inactive", true},
+			"still there":       {[]map[string]any{ours()}, "inactive", false},
+			"gone, task active": {nil, "active", false},
+		} {
+			s := newSimulated(t, g)
+			s.snaps, s.active = c.snaps, c.active
+			s.conf["meta"], s.conf["net0"] = "uid=aaaaaaaaaaaaaaaaaaaa", "hwaddr=BC:24:11:00:00:01"
+			st, err := s.SnapshotStatus(ctx(t), g, newSnapshot)
+			errDelete := s.DeleteSnapshot(ctx(t), g, oldSnapshot)
+			if c.gone {
+				if err != nil || st.State != "absent" || errDelete != nil {
+					t.Errorf("%s, %s: %+v %v, delete %v", g.Kind, name, st, err, errDelete)
+				}
+			} else {
+				wantCode(t, g.Kind+" status, "+name, err, "identity_changed")
+				wantCode(t, g.Kind+" delete, "+name, errDelete, map[string]string{"active": "provider_busy", "inactive": "identity_changed"}[c.active])
+			}
+			if len(s.tasks) != 0 {
+				t.Errorf("%s, %s: touched the guest: %q", g.Kind, name, s.tasks)
+			}
+		}
+		s := newSimulated(t, g)
+		s.conf["meta"], s.conf["net0"] = "uid=aaaaaaaaaaaaaaaaaaaa", "hwaddr=BC:24:11:00:00:01"
+		run := s.run
+		s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+			if strings.HasSuffix(argv[2], "/snapshot") {
+				return []byte("[]"), nil
+			}
+			return run(ctx, limit, argv...)
+		}
+		_, err := s.SnapshotStatus(ctx(t), g, newSnapshot)
+		wantCode(t, g.Kind+", no usable list", err, "identity_changed")
 	}
 }
 
@@ -99,7 +188,7 @@ func TestFreezeState(t *testing.T) {
 		s := newSimulated(t, vm)
 		s.fs = "frozen"
 		g := &guest{kind: hypervisor.KindVM, id: "104", path: "/nodes/pve1/qemu/104", conf: guestConfig{"agent": agent}}
-		if got := s.freezeState(ctx(t), g); (got == stateFrozen) != asked || (len(s.calls) == 1) != asked {
+		if got := s.agentFreezeState(ctx(t), g); (got == stateFrozen) != asked || (len(s.calls) == 1) != asked {
 			t.Errorf("agent %q: %q after %q", agent, got, s.calls)
 		}
 	}
@@ -107,22 +196,22 @@ func TestFreezeState(t *testing.T) {
 	for answer, want := range map[string]freezeState{`{"result":"thawed"}`: stateThawed, `{"result":"frozen"}`: stateFrozen,
 		`{"result":{"error":{"desc":"disabled"}}}`: freezeUnknown, `{"result":"<b>frozen</b>"}`: freezeUnknown, `{}`: freezeUnknown, `x`: freezeUnknown} {
 		d := &Driver{run: func(context.Context, int, ...string) ([]byte, error) { return []byte(answer), nil }}
-		if got := d.freezeState(ctx(t), g); got != want {
+		if got := d.agentFreezeState(ctx(t), g); got != want {
 			t.Errorf("%s: %q", answer, got)
 		}
 	}
 	s, box := newSimulated(t, ct), &guest{kind: hypervisor.KindContainer, id: "112"}
-	if got := s.freezeState(ctx(t), box); got != stateThawed {
+	if got := s.containerFreezeState(box.id); got != stateThawed {
 		t.Errorf("a running container: %q", got)
 	}
 	s.cgroup(t, "112/ns", "1")
-	if got := s.freezeState(ctx(t), box); got != stateFrozen {
+	if got := s.containerFreezeState(box.id); got != stateFrozen {
 		t.Errorf("only the inner control group is frozen: %q", got)
 	}
 	if err := os.RemoveAll(filepath.Join(s.cgroups, "lxc")); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.freezeState(ctx(t), box); got != freezeUnknown {
+	if got := s.containerFreezeState(box.id); got != freezeUnknown {
 		t.Errorf("a container that does not run: %q", got)
 	}
 }
@@ -254,7 +343,7 @@ func TestALongTaskOutputKeepsItsEnd(t *testing.T) {
 	if err != nil || len(out) > maxTaskOutput+16 || !strings.HasPrefix(out, "freeze guest filesystem\n") || !strings.HasSuffix(out, "\nguest-fsfreeze-thaw problems\n") {
 		t.Errorf("%d bytes, %v", len(out), err)
 	}
-	if v, _ := thawOf(out); v != thawFailed {
+	if v, _ := neededProof(out); v != proofImpossible {
 		t.Errorf("verdict %d", v)
 	}
 }

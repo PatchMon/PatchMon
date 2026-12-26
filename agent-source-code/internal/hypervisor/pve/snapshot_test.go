@@ -44,6 +44,7 @@ type simulated struct {
 	started time.Time
 	qmp     string
 	fs      string
+	status  string
 	calls   []string
 	failAt  int
 	tasks   []string
@@ -57,7 +58,7 @@ func ours() map[string]any {
 func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 	t.Helper()
 	n := newNode(t)
-	s := &simulated{active: "inactive", taskOf: g.ExternalID, started: testNow, fs: "thawed", failAt: -1, replies: map[string]string{
+	s := &simulated{active: "inactive", taskOf: g.ExternalID, started: testNow, fs: "thawed", status: "running", failAt: -1, replies: map[string]string{
 		"/cluster/status":           testdata(t, "status-standalone.json"),
 		"/cluster/ha/resources":     "[]",
 		"/cluster/replication":      "[]",
@@ -82,7 +83,7 @@ func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 		s.snaps = nil
 		return "", nil
 	}
-	s.Driver = &Driver{root: n.root, poll: time.Millisecond, maxUsedPercent: 85, run: s.answer, task: s.runTask, now: func() time.Time { return testNow }, cgroups: t.TempDir()}
+	s.Driver = &Driver{root: n.root, poll: time.Millisecond, maxUsedPercent: 85, run: s.answer, task: s.runTask, now: func() time.Time { return testNow }, cgroups: t.TempDir(), thawPatience: 20 * time.Millisecond}
 	s.cgroup(t, "112", "0")
 	s.cgroup(t, "112/ns", "0")
 	return s
@@ -132,7 +133,7 @@ func (s *simulated) answer(_ context.Context, limit int, argv ...string) ([]byte
 	case strings.HasSuffix(path, "/snapshot"):
 		out = append([]map[string]any{{"name": "current", "description": "You are here!", "running": 1}}, s.snaps...)
 	case strings.HasSuffix(path, "/status/current"):
-		out = map[string]any{"status": "running", "qmpstatus": s.qmp}
+		out = map[string]any{"status": s.status, "qmpstatus": s.qmp}
 	case strings.HasSuffix(path, "/feature"):
 		return []byte(s.replies["feature"]), nil
 	case strings.HasSuffix(path, "/agent/fsfreeze-status"):
