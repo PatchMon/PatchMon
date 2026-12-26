@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
 
 // AccessRevocation lists what a security change revokes in its own transaction.
@@ -98,20 +99,29 @@ func (s *UsersStore) UpdatePasswordRevoking(ctx context.Context, userID, hash st
 	})
 }
 
-// ErrPasswordChanged means the password is no longer the one that was checked.
-var ErrPasswordChanged = errors.New("password changed since it was checked")
+var (
+	// ErrPasswordChanged means the password is no longer the one that was checked.
+	ErrPasswordChanged = errors.New("password changed since it was checked")
+	// ErrTfaChanged means 2FA was turned off or set up again since the request was checked.
+	ErrTfaChanged = errors.New("two-factor authentication changed since it was checked")
+)
+
+// lockOwnSession returns the user as stored now, or ErrSessionEnded when their session is no longer live.
+func lockOwnSession(ctx context.Context, q *db.Queries, userID, sessionID string) (db.User, error) {
+	_, err := q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: sessionID, UserID: userID})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return db.User{}, ErrSessionEnded
+	}
+	if err != nil {
+		return db.User{}, err
+	}
+	return q.GetUserByID(ctx, userID)
+}
 
 // ChangeOwnPasswordRevoking replaces the password that was checked, for a user whose session is still live.
 func (s *UsersStore) ChangeOwnPasswordRevoking(ctx context.Context, userID, sessionID, checkedHash, hash string, a AccessRevocation) error {
 	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
-		_, err := q.LockAccountLinkSession(ctx, db.LockAccountLinkSessionParams{SessionID: sessionID, UserID: userID})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrSessionEnded
-		}
-		if err != nil {
-			return err
-		}
-		now, err := q.GetUserByID(ctx, userID)
+		now, err := lockOwnSession(ctx, q, userID, sessionID)
 		if err != nil {
 			return err
 		}
@@ -129,10 +139,20 @@ func (s *UsersStore) UpdateTfaEnabledRevoking(ctx context.Context, userID string
 	})
 }
 
-// UpdateTfaBackupCodesRevoking is UpdateTfaBackupCodes plus a revocation in one transaction.
-func (s *UsersStore) UpdateTfaBackupCodesRevoking(ctx context.Context, userID string, backupCodesJSON *string, a AccessRevocation) error {
-	return s.revoking(ctx, userID, a, func(q *db.Queries) error {
-		return q.UpdateTfaBackupCodes(ctx, db.UpdateTfaBackupCodesParams{ID: userID, TfaBackupCodes: backupCodesJSON})
+// UpdateTfaBackupCodesRevoking replaces the backup codes while the session is live and the password and 2FA are still those of checked.
+func (s *UsersStore) UpdateTfaBackupCodesRevoking(ctx context.Context, checked *models.User, sessionID string, backupCodesJSON *string, a AccessRevocation) error {
+	return s.revoking(ctx, checked.ID, a, func(q *db.Queries) error {
+		now, err := lockOwnSession(ctx, q, checked.ID, sessionID)
+		if err != nil {
+			return err
+		}
+		if strOrEmpty(now.PasswordHash) != strOrEmpty(checked.PasswordHash) {
+			return ErrPasswordChanged
+		}
+		if !now.TfaEnabled || strOrEmpty(now.TfaSecret) != strOrEmpty(checked.TfaSecret) {
+			return ErrTfaChanged
+		}
+		return q.UpdateTfaBackupCodes(ctx, db.UpdateTfaBackupCodesParams{ID: checked.ID, TfaBackupCodes: backupCodesJSON})
 	})
 }
 

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/base64"
+	"errors"
 	"net/http"
 	"strings"
 
@@ -330,7 +331,19 @@ func (h *TfaHandler) RegenerateBackupCodes(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jsonStr := util.EncodeBackupCodesJSON(hashed)
-	if err := h.users.UpdateTfaBackupCodesRevoking(r.Context(), userID, &jsonStr, store.AccessRevocation{MCP: mcpRevocation(r, "backup_codes_regenerated")}); err != nil {
+	sessionID, _ := r.Context().Value(middleware.SessionIDKey).(string)
+	err = h.users.UpdateTfaBackupCodesRevoking(r.Context(), user, sessionID, &jsonStr, store.AccessRevocation{MCP: mcpRevocation(r, "backup_codes_regenerated")})
+	switch {
+	case errors.Is(err, store.ErrSessionEnded):
+		Error(w, http.StatusUnauthorized, "Session expired")
+		return
+	case errors.Is(err, store.ErrPasswordChanged):
+		Error(w, http.StatusConflict, "Your password was changed in the meantime. Try again with the current one")
+		return
+	case errors.Is(err, store.ErrTfaChanged):
+		Error(w, http.StatusConflict, "Two-factor authentication was changed in the meantime. Reload the page")
+		return
+	case err != nil:
 		if h.log != nil {
 			h.log.Error("tfa regenerate save", "error", err)
 		}

@@ -197,3 +197,30 @@ func TestConfirmingAnActionNeverLocksTheSignIn(t *testing.T) {
 		}
 	})
 }
+
+func TestNewBackupCodesAreForTheAccountAsItWasChecked(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	const stored = `SELECT COALESCE(tfa_backup_codes, '') FROM users WHERE id = $1`
+	for i, c := range []struct {
+		meanwhile, change string
+		code              int
+	}{
+		{"nothing relevant", `UPDATE users SET first_name = 'Ana' WHERE id = $1`, http.StatusOK},
+		{"the password was changed", `UPDATE users SET password_hash = 'other' WHERE id = $1`, http.StatusConflict},
+		{"the password was removed", `UPDATE users SET password_hash = NULL WHERE id = $1`, http.StatusConflict},
+		{"the session ended", `UPDATE user_sessions SET is_revoked = true WHERE user_id = $1`, http.StatusUnauthorized},
+		{"the user was deactivated", `UPDATE users SET is_active = false WHERE id = $1`, http.StatusUnauthorized},
+		{"2FA was turned off", `UPDATE users SET tfa_enabled = false WHERE id = $1`, http.StatusConflict},
+		{"2FA was set up again", `UPDATE users SET tfa_secret = 'other' WHERE id = $1`, http.StatusConflict},
+	} {
+		id, b := r.signedIn(account{name: "owner" + string(rune('a'+i)), twoFactor: true})
+		before := r.value(stored, id)
+		rec := r.during(id, c.change, nil, func() *httptest.ResponseRecorder {
+			return b.do(http.MethodPost, newCodesPath, map[string]any{"password": pathsPassword})
+		})
+		if rec.Code != c.code || (r.value(stored, id) == before) != (c.code != http.StatusOK) || strings.Contains(rec.Body.String(), "backupCodes") != (c.code == http.StatusOK) {
+			t.Errorf("%s: %d %s", c.meanwhile, rec.Code, rec.Body)
+		}
+	}
+}
