@@ -212,7 +212,142 @@ describe("client access refused", () => {
 		await expectRefusedPage();
 	});
 
-	it("shows the page to a client user without a client", async () => {
+	describe("an account that nobody has assigned", () => {
+		const WAITING = "Your account is waiting for access";
+
+		const expectWaitingPage = async () => {
+			expect(await screen.findByText(WAITING)).toBeInTheDocument();
+			expect(pageText()).toContain(
+				"Your provider has to give this account access first. Ask them, then sign in again.",
+			);
+			expect(pageText()).not.toMatch(/licen[cs]e|client/i);
+			expect(screen.queryByText(REFUSED)).toBeNull();
+			expect(screen.queryAllByRole("link")).toEqual([]);
+			expect(
+				screen.getAllByRole("button").map((button) => button.textContent),
+			).toEqual(["Check again", "Sign out"]);
+		};
+		const type = (label, value) =>
+			fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+		const signIn = async () => {
+			const server = createMspServer({
+				assigned: false,
+				answer: (route) =>
+					route === "GET /auth/profile" && {
+						status: 401,
+						data: { error: "Signed out" },
+					},
+			});
+			openApp(server, "/login");
+			await screen.findByLabelText(/username or email/i);
+			server.state.answer = undefined;
+			type(/username or email/i, "sam");
+			type(/^password/i, "Secret-1234");
+			fireEvent.click(screen.getByRole("button", { name: /^sign in$/i }));
+			return server;
+		};
+
+		it("sees that it waits, and can sign out", async () => {
+			const server = createMspServer({ assigned: false });
+			openApp(server, "/hosts");
+			await expectWaitingPage();
+			server.state.answer = (route) =>
+				route === "GET /auth/profile" && {
+					status: 401,
+					data: { error: "Signed out" },
+				};
+			fireEvent.click(screen.getByRole("button", { name: "Sign out" }));
+			await waitFor(() => expect(address()).toBe("/login"));
+			expect(screen.queryByText(WAITING)).toBeNull();
+		});
+
+		it("asks the server for nothing while it waits", async () => {
+			vi.useFakeTimers({ shouldAdvanceTime: true });
+			try {
+				const server = await signIn();
+				await expectWaitingPage();
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(10 * 1000);
+				});
+				const before = [...server.calls];
+				fireEvent.pointerDown(document.body);
+				fireEvent.keyDown(document.body, { key: "a" });
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(6 * 60 * 1000);
+				});
+				fireEvent.focus(window);
+				document.dispatchEvent(new Event("visibilitychange"));
+				await act(async () => {
+					await vi.advanceTimersByTimeAsync(1000);
+				});
+				expect(server.calls).toEqual(before);
+				expect(global.WebSocket).not.toHaveBeenCalled();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("checks again by loading the page again", async () => {
+			openApp(createMspServer({ assigned: false }), "/hosts");
+			await expectWaitingPage();
+			const reload = vi.fn();
+			vi.stubGlobal("location", { ...window.location, reload });
+			fireEvent.click(screen.getByRole("button", { name: "Check again" }));
+			expect(reload).toHaveBeenCalledOnce();
+		});
+
+		it("gets in with a reload once somebody assigned it", async () => {
+			const server = createMspServer({ assigned: false });
+			const { unmount } = openApp(server, "/hosts");
+			await expectWaitingPage();
+			unmount();
+			server.state.assigned = true;
+			openApp(server, "/hosts");
+			await screen.findAllByText("coastline-web");
+			expect(screen.queryByText(WAITING)).toBeNull();
+		});
+
+		it("sees it after signing in with a password", async () => {
+			await signIn();
+			await expectWaitingPage();
+		});
+
+		it("sees it after signing up", async () => {
+			const signedOut = (route) =>
+				route === "GET /auth/profile" && {
+					status: 401,
+					data: { error: "Signed out" },
+				};
+			const server = createMspServer({
+				assigned: false,
+				answer: (route) =>
+					route === "GET /settings/login-settings"
+						? {
+								status: 200,
+								data: { hasAdminUsers: true, signup_enabled: true },
+							}
+						: signedOut(route),
+			});
+			openApp(server, "/login");
+			fireEvent.click(await screen.findByRole("button", { name: /sign up/i }));
+			await screen.findByLabelText(/first name/i);
+			server.state.answer = (route) =>
+				route === "POST /auth/signup" && {
+					status: 201,
+					data: { token: "t", user: CLIENT_USER },
+				};
+			type(/first name/i, "Sam");
+			type(/last name/i, "Shore");
+			type(/^username/i, "sam");
+			type(/^email/i, "sam@coastline.example");
+			type(/^password/i, "Secret-1234");
+			fireEvent.submit(document.querySelector("form"));
+			await expectWaitingPage();
+		});
+	});
+
+	it("shows the page where client logins do not work at all", async () => {
 		const server = createMspServer({
 			answer: (route) =>
 				route.startsWith("GET /") && {
@@ -222,6 +357,7 @@ describe("client access refused", () => {
 		});
 		openApp(server, "/");
 		await expectRefusedPage();
+		expect(screen.getAllByRole("button")).toHaveLength(1);
 	});
 
 	it("leaves other refusals to the page", async () => {

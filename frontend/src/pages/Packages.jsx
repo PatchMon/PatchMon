@@ -1409,7 +1409,7 @@ const Packages = () => {
 							<>
 								{/* Mobile Card Layout */}
 								<div className="md:hidden space-y-3 pb-4">
-									{selectableOnPage.length > 0 && (
+									{!clientMode && selectableOnPage.length > 0 && (
 										<MobileSelectAll
 											checked={allSelectableOnPageSelected}
 											onToggle={handleSelectAllOnPage}
@@ -1430,25 +1430,27 @@ const Packages = () => {
 											>
 												{/* Package Name */}
 												<div className="flex items-center gap-2">
-													<button
-														type="button"
-														onClick={(e) => handleRangeToggle(pkg.name, e)}
-														onMouseDown={handleRangeMouseDown}
-														disabled={!isPackageSelectable(pkg)}
-														title={
-															isPackageSelectable(pkg)
-																? undefined
-																: windowsInfoFor(pkg).reasonText ||
-																	"Not patchable"
-														}
-														className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
-													>
-														{isSelected ? (
-															<CheckSquare className="h-5 w-5 text-primary-600" />
-														) : (
-															<Square className="h-5 w-5 text-secondary-400" />
-														)}
-													</button>
+													{!clientMode && (
+														<button
+															type="button"
+															onClick={(e) => handleRangeToggle(pkg.name, e)}
+															onMouseDown={handleRangeMouseDown}
+															disabled={!isPackageSelectable(pkg)}
+															title={
+																isPackageSelectable(pkg)
+																	? undefined
+																	: windowsInfoFor(pkg).reasonText ||
+																		"Not patchable"
+															}
+															className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+														>
+															{isSelected ? (
+																<CheckSquare className="h-5 w-5 text-primary-600" />
+															) : (
+																<Square className="h-5 w-5 text-secondary-400" />
+															)}
+														</button>
+													)}
 													<button
 														type="button"
 														onClick={() => navigate(`/packages/${pkg.id}`)}
@@ -1631,7 +1633,7 @@ const Packages = () => {
 									<table className="w-full min-w-[60rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
-												<th className="w-12 px-2 py-2">
+												<th hidden={clientMode} className="w-12 px-2 py-2">
 													<button
 														type="button"
 														onClick={handleSelectAllOnPage}
@@ -1685,7 +1687,7 @@ const Packages = () => {
 															isSelected ? "row-selected" : "row-hover"
 														}`}
 													>
-														<td className="w-12 px-2 py-2">
+														<td hidden={clientMode} className="w-12 px-2 py-2">
 															<button
 																type="button"
 																onClick={(e) => handleRangeToggle(pkg.name, e)}

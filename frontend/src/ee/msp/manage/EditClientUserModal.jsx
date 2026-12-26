@@ -10,6 +10,7 @@ import { mspAPI, mspClientsQuery, mspClientUsersQuery } from "../mspApi";
 import ClientRoleField from "./ClientRoleField";
 import FormButtons from "./FormButtons";
 import FormError from "./FormError";
+import LoginsState from "./LoginsState";
 import MakeStaffModal from "./MakeStaffModal";
 import { mspErrorText, useMspSave } from "./useMspSave";
 
@@ -18,9 +19,10 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 	const { data } = useQuery(mspClientsQuery);
 	const { data: clientUsers } = useQuery(mspClientUsersQuery);
 	const current = clientUsers?.find((entry) => entry.user_id === user.id);
+	const assigned = Boolean(current?.client_id);
 	const clients =
 		data?.clients ??
-		(current ? [{ id: current.client_id, name: current.client_name }] : []);
+		(assigned ? [{ id: current.client_id, name: current.client_name }] : []);
 	const [chosen, setChosen] = useState({});
 	const [toStaff, setToStaff] = useState(false);
 	const [submitted, setSubmitted] = useState(false);
@@ -28,7 +30,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 	const role = chosen.role ?? current?.role ?? "";
 	const save = useMspSave({
 		save: () => mspAPI.setClientUser(user.id, { client_id: clientId, role }),
-		done: `${user.username} saved`,
+		done: assigned ? `${user.username} saved` : `${user.username} assigned`,
 		onSaved: onClose,
 	});
 
@@ -45,7 +47,11 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 
 	return (
 		<ModalShell
-			title={`Edit ${user.username}`}
+			title={
+				assigned
+					? `Edit ${user.username}`
+					: `Assign ${user.username} to a client`
+			}
 			icon={UserCog}
 			onClose={onClose}
 			onSubmit={submit}
@@ -53,7 +59,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 				<FormButtons
 					onClose={onClose}
 					saving={save.isPending}
-					label="Save changes"
+					label={assigned ? "Save changes" : "Assign"}
 				/>
 			}
 		>
@@ -93,12 +99,15 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 					onClick={() => setToStaff(true)}
 					className="btn-outline min-h-[44px] md:min-h-0"
 				>
-					Turn into a staff user
+					Make staff
 				</button>
 			</div>
 			<FormError>
-				{save.error && mspErrorText(save.error, "Could not save the user")}
+				{save.error &&
+					!save.error.response?.data?.logins &&
+					mspErrorText(save.error, "Could not save the user")}
 			</FormError>
+			<LoginsState logins={save.error?.response?.data?.logins} />
 		</ModalShell>
 	);
 };

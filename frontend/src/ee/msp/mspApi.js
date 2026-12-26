@@ -1,4 +1,4 @@
-import api from "../../utils/api";
+import api, { adminUsersAPI } from "../../utils/api";
 import { LICENSE_QUERY_KEY } from "../../utils/license";
 
 const BASE = "/msp";
@@ -35,6 +35,11 @@ export const mspClientsQuery = {
 	queryKey: ["msp", "clients"],
 	queryFn: mspAPI.getClients,
 	staleTime: 0,
+};
+
+export const usersQuery = {
+	queryKey: ["users"],
+	queryFn: () => adminUsersAPI.list().then((res) => res.data.data),
 };
 
 // Under "users" so every change to a user refreshes it.

@@ -12,10 +12,9 @@ import {
 	usernameError,
 } from "../../../components/settings/UsersTab";
 import { useAuth } from "../../../contexts/AuthContext";
-import { adminUsersAPI } from "../../../utils/api";
 import { emailError } from "../../../utils/email";
 import { isClientUser } from "../clientUser";
-import { mspAPI } from "../mspApi";
+import { mspAPI, usersQuery } from "../mspApi";
 import ClientRoleField from "./ClientRoleField";
 import FormButtons from "./FormButtons";
 import FormError from "./FormError";
@@ -61,10 +60,7 @@ const TextField = ({ label, name, type = "text", form, onChange, error }) => {
 const StaffField = ({ value, onChange, error }) => {
 	const id = useId();
 	const { user: me } = useAuth();
-	const { data } = useQuery({
-		queryKey: ["users"],
-		queryFn: () => adminUsersAPI.list().then((res) => res.data.data),
-	});
+	const { data } = useQuery(usersQuery);
 	const staff = (data ?? []).filter(
 		(user) => user.id !== me?.id && !isClientUser(user),
 	);
@@ -154,8 +150,8 @@ const AddClientUserModal = ({ client, onClose }) => {
 			}
 		>
 			<p className="text-sm text-secondary-600 dark:text-secondary-300">
-				Someone who signs in with SSO for the first time is staff, not a client
-				user. Choose Existing staff user to add them to this client.
+				Someone who signed up or signed in with SSO already has an account.
+				Assign it from the accounts that are waiting on this page.
 			</p>
 			<fieldset className="m-0 flex flex-wrap gap-2 border-0 p-0">
 				<legend className="sr-only">Who to add</legend>

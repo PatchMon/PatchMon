@@ -6,8 +6,10 @@ import {
 	fieldProps,
 	ModalShell,
 } from "../../../components/settings/UsersTab";
+import { useAuth } from "../../../contexts/AuthContext";
 import { hostGroupsQuery } from "../../../queries/pageQueries";
 import { mspAPI, mspClientsQuery } from "../mspApi";
+import FirstClientWarning from "./FirstClientWarning";
 import FormButtons from "./FormButtons";
 import FormError from "./FormError";
 import { mspErrorText, useMspSave } from "./useMspSave";
@@ -16,6 +18,7 @@ const SEARCH_FROM = 9;
 
 const ClientModal = ({ client, onClose }) => {
 	const nameId = useId();
+	const { canViewUsers } = useAuth();
 	const nameRef = useRef(null);
 	const [name, setName] = useState(client?.name ?? "");
 	const [groupIds, setGroupIds] = useState(
@@ -147,6 +150,10 @@ const ClientModal = ({ client, onClose }) => {
 					</ul>
 				)}
 			</fieldset>
+
+			{!client && data?.clients?.length === 0 && (
+				<FirstClientWarning canOpenUsers={canViewUsers()} />
+			)}
 
 			<FormError>
 				{save.error && mspErrorText(save.error, "Could not save the client")}

@@ -36,7 +36,7 @@ const MakeStaffModal = ({ user, onClose }) => {
 
 	return (
 		<ModalShell
-			title={`Turn ${user.username} into a staff user`}
+			title={`Make ${user.username} staff`}
 			icon={UserCog}
 			onClose={onClose}
 			onSubmit={submit}
@@ -44,7 +44,7 @@ const MakeStaffModal = ({ user, onClose }) => {
 				<FormButtons
 					onClose={onClose}
 					saving={save.isPending}
-					label="Turn into staff"
+					label="Make staff"
 				/>
 			}
 		>

@@ -1,17 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { Edit, UserPlus } from "lucide-react";
 import { useNavigate } from "react-router-dom";
-import { adminUsersAPI } from "../../../utils/api";
 import { humaniseIdentifier } from "../../../utils/humanise";
-import { mspClientUsersQuery } from "../mspApi";
+import { mspClientUsersQuery, usersQuery } from "../mspApi";
 
 const ClientUsers = ({ client, canAdd, canEdit, onAdd, onEdit }) => {
 	const navigate = useNavigate();
 	const { data: entries, isPending } = useQuery(mspClientUsersQuery);
-	const { data: users } = useQuery({
-		queryKey: ["users"],
-		queryFn: () => adminUsersAPI.list().then((res) => res.data.data),
-	});
+	const { data: users } = useQuery(usersQuery);
 	const rows = (entries ?? [])
 		.filter((entry) => entry.client_id === client.id)
 		.map((entry) => ({

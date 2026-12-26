@@ -29,8 +29,12 @@ import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
 import { isClientUser } from "../../ee/msp/clientUser";
-import { EditClientUserModal } from "../../ee/msp/lazy";
-import { useUserClients } from "../../ee/msp/manage/useClientDirectory";
+import { EditClientUserModal, WaitingAccounts } from "../../ee/msp/lazy";
+import NewAccountsNote from "../../ee/msp/manage/NewAccountsNote";
+import {
+	useHasClients,
+	useUserClients,
+} from "../../ee/msp/manage/useClientDirectory";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	adminUsersAPI,
@@ -389,6 +393,7 @@ const UsersTab = () => {
 	const [editingUser, setEditingUser] = useState(null);
 	const [editingClientUser, setEditingClientUser] = useState(null);
 	const userClients = useUserClients();
+	const hasClients = useHasClients();
 	const [resetPasswordUser, setResetPasswordUser] = useState(null);
 	const [resetTfaUser, setResetTfaUser] = useState(null);
 	const [mcpUser, setMcpUser] = useState(null);
@@ -719,6 +724,8 @@ const UsersTab = () => {
 
 	return (
 		<div className="space-y-6">
+			{userClients.someWait && <WaitingAccounts />}
+
 			{Array.isArray(users) && users.length > 0 && (
 				<div className="relative">
 					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
@@ -775,7 +782,8 @@ const UsersTab = () => {
 														Client
 													</dt>
 													<dd className="text-secondary-900 dark:text-white">
-														{userClients.nameOf(user) ?? "None, staff"}
+														{userClients.nameOf(user) ??
+															(isClientUser(user) ? "" : "None, staff")}
 													</dd>
 												</div>
 											)}
@@ -1150,7 +1158,14 @@ const UsersTab = () => {
 							disabled={settingsLoading}
 							loading={updateSignupSettingsMutation.isPending}
 							label="Enable user self-registration"
-							description="When enabled, users can create their own accounts through the signup page. When disabled, only administrators can create user accounts."
+							description={
+								<>
+									When enabled, users can create their own accounts through the
+									signup page. When disabled, only administrators can create
+									user accounts.
+									<NewAccountsNote />
+								</>
+							}
 						/>
 
 						{signupFormData.signupEnabled && (
@@ -1180,7 +1195,9 @@ const UsersTab = () => {
 									id={`${defaultRoleId}-hint`}
 									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
 								>
-									New users will be assigned this role when they register.
+									{hasClients
+										? "Not used while you have clients."
+										: "New users will be assigned this role when they register."}{" "}
 									Changes save automatically.
 								</p>
 							</div>

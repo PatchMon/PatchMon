@@ -37,6 +37,7 @@ import EditClientUserModal from "./EditClientUserModal";
 import HostConflicts from "./HostConflicts";
 import LoginsState from "./LoginsState";
 import { mspErrorText, useMspSave } from "./useMspSave";
+import WaitingAccounts from "./WaitingAccounts";
 
 const plural = (count, one) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
@@ -59,7 +60,7 @@ const IconButton = ({ icon: Icon, label, tone = "", ...props }) => (
 const DeleteButton = ({ client, onDelete }) => {
 	const blocked =
 		client.user_count > 0
-			? `Move or turn into staff its ${plural(client.user_count, "user")} first`
+			? `Move its ${plural(client.user_count, "user")} or make them staff first`
 			: null;
 	const button = (
 		<IconButton
@@ -82,6 +83,13 @@ const DeleteButton = ({ client, onDelete }) => {
 		button
 	);
 };
+
+const ConflictCount = ({ client }) =>
+	client.conflict_count > 0 ? (
+		<span className="block text-xs text-warning-700 dark:text-warning-300">
+			{client.conflict_count} more not shown, also in another client's groups
+		</span>
+	) : null;
 
 const NameToggle = ({ client, open, onToggle }) => (
 	<button
@@ -210,6 +218,7 @@ const ClientsPage = () => {
 				onCheck={refetch}
 				checking={isFetching}
 			/>
+			<WaitingAccounts />
 			<HostConflicts conflicts={data.conflicts} />
 
 			{clients.length === 0 ? (
@@ -278,6 +287,7 @@ const ClientsPage = () => {
 														</td>
 														<td className={`${TD_CLASS} tabular-nums`}>
 															{client.host_count}
+															<ConflictCount client={client} />
 														</td>
 														<td className={`${TD_CLASS} tabular-nums`}>
 															{client.user_count}
@@ -327,6 +337,7 @@ const ClientsPage = () => {
 											<p className="text-xs text-secondary-500 dark:text-secondary-400">
 												{plural(client.host_count, "host")},{" "}
 												{plural(client.user_count, "user")}
+												<ConflictCount client={client} />
 											</p>
 											{open && users(client)}
 										</li>

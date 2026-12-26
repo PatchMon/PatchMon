@@ -1,6 +1,7 @@
 import {
 	act,
 	fireEvent,
+	render,
 	screen,
 	waitFor,
 	within,
@@ -16,6 +17,7 @@ import {
 } from "vitest";
 import { copyText } from "../../utils/clipboard";
 import { pageLoaders } from "../../utils/routePrefetch";
+import FirstClientWarning from "../msp/manage/FirstClientWarning";
 import { address, openApp, pageText } from "./mspApp";
 import { CLIENT_USER, createMspServer } from "./mspServer";
 
@@ -98,11 +100,35 @@ const clientsAnswer = (over = {}) => ({
 	...over,
 });
 
+const SAM_ENTRY = {
+	user_id: "u-sam",
+	client_id: "c1",
+	client_name: "Coastline Cars",
+	role: "host_manager",
+};
+const unassigned = (id) => ({
+	user_id: id,
+	client_id: null,
+	client_name: null,
+	role: null,
+});
+const stranger = (id, over = {}) => ({
+	id: `u-${id}`,
+	username: id,
+	email: `${id}@elsewhere.example`,
+	role: "patchmon_msp_client",
+	is_active: true,
+	...over,
+});
+
 const createStaffServer = ({
 	permissions = ALL,
 	modules = { msp: "active" },
 	clients = clientsAnswer(),
+	clientUsers = [SAM_ENTRY],
+	users = USERS,
 	writes = {},
+	more = {},
 } = {}) => {
 	const sent = [];
 	const reads = {
@@ -114,19 +140,11 @@ const createStaffServer = ({
 		"GET /mcp/status": { configured: false },
 		"GET /license/entitlements": { modules },
 		"GET /permissions/roles": ROLES,
-		"GET /auth/admin/users": { data: USERS },
+		"GET /auth/admin/users": { data: users },
 		"GET /host-groups": GROUPS,
 		"GET /msp/clients": clients,
-		"GET /msp/client-users": {
-			users: [
-				{
-					user_id: "u-sam",
-					client_id: "c1",
-					client_name: "Coastline Cars",
-					role: "host_manager",
-				},
-			],
-		},
+		"GET /msp/client-users": { users: clientUsers },
+		...more,
 	};
 	const server = createMspServer({
 		user: STAFF,
@@ -162,7 +180,11 @@ const openClient = async (name) => {
 const dialog = () => within(document.querySelector('[role="dialog"]'));
 
 beforeAll(() =>
-	Promise.all([pageLoaders.MspClients(), pageLoaders.SettingsHostGroups()]),
+	Promise.all([
+		pageLoaders.MspClients(),
+		pageLoaders.SettingsHostGroups(),
+		pageLoaders.OidcSettings(),
+	]),
 );
 beforeEach(() => {
 	copyText.mockClear();
@@ -246,7 +268,7 @@ describe("Clients page", () => {
 		openApp(server, "/settings/clients");
 		await row("Coastline Cars");
 		const blocked = screen.getAllByRole("button", {
-			name: /^Delete Coastline Cars \(unavailable: move or turn into staff its 1 user first\)$/,
+			name: /^Delete Coastline Cars \(unavailable: move its 1 user or make them staff first\)$/,
 		});
 		for (const control of blocked) expect(control).toBeDisabled();
 
@@ -263,6 +285,22 @@ describe("Clients page", () => {
 		await waitFor(() =>
 			expect(sent.map(([route]) => route)).toEqual(["DELETE /msp/clients/c2"]),
 		);
+	});
+
+	it("says how many hosts of a client nobody sees", async () => {
+		const [first, second] = clientsAnswer().clients;
+		const { server } = createStaffServer({
+			clients: clientsAnswer({
+				clients: [
+					{ ...first, host_count: 3, conflict_count: 1 },
+					{ ...second, conflict_count: 0 },
+				],
+			}),
+		});
+		openApp(server, "/settings/clients");
+		const text = "1 more not shown, also in another client's groups";
+		expect(await row("Coastline Cars")).toHaveTextContent(`3${text}`);
+		expect(await row("Brightwell School")).not.toHaveTextContent("not shown");
 	});
 
 	it("warns about hosts that two clients share", async () => {
@@ -382,7 +420,7 @@ describe("client users", () => {
 		const { server, sent } = createStaffServer();
 		await openAddUser(server);
 		expect(
-			dialog().getByText(/signs in with SSO for the first time is staff/),
+			dialog().getByText(/already has an account.*accounts that are waiting/),
 		).toBeInTheDocument();
 		const options = dialog()
 			.getAllByRole("option")
@@ -511,23 +549,307 @@ describe("client users", () => {
 	it("turns a user back into staff only with a chosen role", async () => {
 		const { server, sent } = createStaffServer();
 		await openEdit(server);
-		fireEvent.click(
-			dialog().getByRole("button", { name: "Turn into a staff user" }),
-		);
+		fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
 		await dialog().findByRole("option", { name: "Admin" });
 		expect(dialog().getByText(/not limited to one client/)).toBeInTheDocument();
-		fireEvent.click(dialog().getByRole("button", { name: "Turn into staff" }));
+		fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
 		expect(
 			dialog().getByText("Choose a role", { selector: "p" }),
 		).toBeInTheDocument();
 		expect(sent).toEqual([]);
 		fill(/^Staff role/, "host_manager");
-		fireEvent.click(dialog().getByRole("button", { name: "Turn into staff" }));
+		fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
 		await waitFor(() =>
 			expect(sent).toEqual([
 				["DELETE /msp/client-users/u-sam", { role: "host_manager" }],
 			]),
 		);
+	});
+});
+
+describe("accounts that are not assigned", () => {
+	const withStrangers = (over = {}) =>
+		createStaffServer({
+			users: [
+				...USERS,
+				stranger("robin"),
+				stranger("lee"),
+				stranger("old", { is_active: false }),
+			],
+			clientUsers: [
+				unassigned("u-robin"),
+				unassigned("u-lee"),
+				unassigned("u-old"),
+				SAM_ENTRY,
+			],
+			...over,
+		});
+	const notice = () =>
+		screen.findByRole("region", { name: "2 accounts are waiting for access" });
+
+	it.each(["/settings/clients", "/settings/users"])(
+		"%s says who waits, and assigns them",
+		async (path) => {
+			const { server, sent } = withStrangers();
+			openApp(server, path);
+			const waiting = within(await notice());
+			expect(waiting.getByText("robin@elsewhere.example")).toBeInTheDocument();
+			expect(waiting.getByText("lee@elsewhere.example")).toBeInTheDocument();
+			expect(waiting.queryByText("old@elsewhere.example")).toBeNull();
+			expect(waiting.queryByText("sam@coastline.example")).toBeNull();
+
+			fireEvent.click(
+				await waiting.findByRole("button", {
+					name: "Assign robin to a client",
+				}),
+			);
+			await dialog().findByText("Auditor");
+			expect(dialog().getByLabelText(/^Client/)).toHaveValue("");
+			fireEvent.click(dialog().getByRole("button", { name: "Assign" }));
+			expect(
+				dialog().getByText("Choose a client", { selector: "p" }),
+			).toBeInTheDocument();
+			expect(sent).toEqual([]);
+			fireEvent.change(dialog().getByLabelText(/^Client/), {
+				target: { value: "c2" },
+			});
+			fireEvent.change(dialog().getByLabelText(/^Role/), {
+				target: { value: "host_manager" },
+			});
+			fireEvent.click(dialog().getByRole("button", { name: "Assign" }));
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+			expect(sent).toEqual([
+				[
+					"PUT /msp/client-users/u-robin",
+					{ client_id: "c2", role: "host_manager" },
+				],
+			]);
+		},
+	);
+
+	it.each(["/settings/clients", "/settings/users"])(
+		"%s makes them staff",
+		async (path) => {
+			const { server, sent } = withStrangers();
+			openApp(server, path);
+			fireEvent.click(
+				within(await notice()).getByRole("button", { name: "Make lee staff" }),
+			);
+			await dialog().findByRole("option", { name: "Admin" });
+			fireEvent.change(dialog().getByLabelText(/^Staff role/), {
+				target: { value: "host_manager" },
+			});
+			fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
+			await waitFor(() =>
+				expect(sent).toEqual([
+					["DELETE /msp/client-users/u-lee", { role: "host_manager" }],
+				]),
+			);
+		},
+	);
+
+	it("the notice goes when nobody waits any more", async () => {
+		const entries = [unassigned("u-robin"), SAM_ENTRY];
+		const { server } = createStaffServer({
+			users: [...USERS, stranger("robin")],
+			clientUsers: entries,
+			writes: {
+				get "PUT /msp/client-users/u-robin"() {
+					entries[0] = { ...SAM_ENTRY, user_id: "u-robin" };
+					return { status: 200, data: {} };
+				},
+			},
+		});
+		openApp(server, "/settings/clients");
+		const waiting = await screen.findByRole("region", {
+			name: "1 account is waiting for access",
+		});
+		fireEvent.click(
+			await within(waiting).findByRole("button", {
+				name: "Assign robin to a client",
+			}),
+		);
+		await dialog().findByText("Auditor");
+		fireEvent.change(dialog().getByLabelText(/^Client/), {
+			target: { value: "c1" },
+		});
+		fireEvent.change(dialog().getByLabelText(/^Role/), {
+			target: { value: "auditor" },
+		});
+		fireEvent.click(dialog().getByRole("button", { name: "Assign" }));
+		await waitFor(() =>
+			expect(screen.queryByText(/waiting for access/)).toBeNull(),
+		);
+	});
+
+	it("the users list calls them not assigned, never staff", async () => {
+		const { server } = withStrangers();
+		openApp(server, "/settings/users");
+		await notice();
+		const lines = screen
+			.getAllByText("robin@elsewhere.example")
+			.map((element) => element.closest("tr, .card"))
+			.filter(Boolean);
+		const [card, line] = [
+			lines.find((element) => element.tagName !== "TR"),
+			lines.find((element) => element.tagName === "TR"),
+		];
+		for (const shown of [card, line]) {
+			expect(shown).toHaveTextContent("Not assigned");
+			expect(shown).toHaveTextContent("None");
+			expect(shown).not.toHaveTextContent(/staff|client user/i);
+		}
+		expect(pageText()).not.toMatch(/patchmon.msp.client/i);
+		fireEvent.click(within(line).getByRole("button", { name: "Edit robin" }));
+		expect(
+			await screen.findByRole("dialog", { name: "Assign robin to a client" }),
+		).toBeInTheDocument();
+	});
+
+	it("staff who may not change users see the notice without actions", async () => {
+		const { server } = withStrangers({
+			permissions: { can_view_hosts: true, can_view_users: true },
+		});
+		openApp(server, "/settings/clients");
+		expect(within(await notice()).queryAllByRole("button")).toEqual([]);
+	});
+
+	it("offers only staff while there is no client", async () => {
+		const { server } = withStrangers({
+			clients: clientsAnswer({ clients: [] }),
+		});
+		openApp(server, "/settings/clients");
+		const names = within(await notice())
+			.getAllByRole("button")
+			.map((control) => control.getAttribute("aria-label"));
+		expect(names).toEqual(["Make robin staff", "Make lee staff"]);
+	});
+
+	it("shows the SQL when client logins are not ready yet", async () => {
+		const sql = "CREATE ROLE patchmon_client NOLOGIN;";
+		const { server } = withStrangers({
+			writes: {
+				"PUT /msp/client-users/u-robin": {
+					status: 409,
+					data: {
+						code: "logins_not_ready",
+						error: "Client logins are not ready",
+						logins: { state: "needs_admin", message: "", sql },
+					},
+				},
+			},
+		});
+		openApp(server, "/settings/clients");
+		fireEvent.click(
+			await within(await notice()).findByRole("button", {
+				name: "Assign robin to a client",
+			}),
+		);
+		await dialog().findByText("Auditor");
+		fireEvent.change(dialog().getByLabelText(/^Client/), {
+			target: { value: "c1" },
+		});
+		fireEvent.change(dialog().getByLabelText(/^Role/), {
+			target: { value: "auditor" },
+		});
+		fireEvent.click(dialog().getByRole("button", { name: "Assign" }));
+		expect(await dialog().findByText(sql)).toBeInTheDocument();
+	});
+});
+
+describe("what new accounts can do", () => {
+	const NOTE =
+		"New accounts have no access until you assign them to a client or make them staff.";
+	const SSO_NOTE = "An account that gets its role from an SSO group is staff.";
+	const PAGES = {
+		"/settings/users": "Enable user self-registration",
+		"/settings/oidc-auth": "Auto-create users",
+	};
+	const SETTINGS = {
+		more: {
+			"GET /settings": { signup_enabled: true },
+			"GET /auth/oidc/settings": { oidc_auto_create_users: true },
+		},
+		permissions: { ...ALL, can_manage_settings: true },
+	};
+
+	it.each(Object.entries(PAGES))(
+		"%s says it while there is a client",
+		async (path, label) => {
+			const { server } = createStaffServer(SETTINGS);
+			openApp(server, path);
+			const toggle = await screen.findByRole("switch", { name: label });
+			await waitFor(() => expect(pageText()).toContain(NOTE));
+			if (path === "/settings/users") {
+				expect(toggle).toHaveAccessibleDescription(
+					expect.stringContaining(NOTE),
+				);
+				expect(
+					await screen.findByText(/Not used while you have clients\./),
+				).toBeInTheDocument();
+			}
+			expect(pageText().includes(SSO_NOTE)).toBe(
+				path === "/settings/oidc-auth",
+			);
+		},
+	);
+
+	it.each(Object.entries(PAGES))(
+		"%s says nothing without a client",
+		async (path, label) => {
+			const { server } = createStaffServer({
+				...SETTINGS,
+				clients: clientsAnswer({ clients: [] }),
+			});
+			openApp(server, path);
+			await screen.findByRole("switch", { name: label });
+			await waitFor(() => expect(server.calls).toContain("GET /msp/clients"));
+			await act(async () => {
+				await new Promise((done) => setTimeout(done, 50));
+			});
+			expect(pageText()).not.toContain("New accounts have no access");
+			expect(pageText()).not.toContain("Not used while you have clients");
+		},
+	);
+});
+
+describe("adding the first client", () => {
+	const WARNING =
+		"Everybody who already has an account here is staff and sees the hosts of all clients. Check your list of users first. Once you have a client, a new account has no access until you assign it.";
+	const openAdd = async (clients) => {
+		const { server } = createStaffServer({
+			clients: clientsAnswer({ clients }),
+		});
+		openApp(server, "/settings/clients");
+		fireEvent.click(
+			(await screen.findAllByRole("button", { name: "Add client" }))[0],
+		);
+		await dialog().findByRole("button", { name: /Test machines/ });
+	};
+
+	it("warns about the accounts that exist, with a way to them", async () => {
+		await openAdd([]);
+		expect(document.querySelector('[role="dialog"]')).toHaveTextContent(
+			WARNING,
+		);
+		fireEvent.click(
+			dialog().getByRole("link", { name: "Check your list of users" }),
+		);
+		await waitFor(() => expect(address()).toBe("/settings/users"));
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("does not warn once there is a client", async () => {
+		await openAdd(clientsAnswer().clients.slice(0, 1));
+		expect(document.querySelector('[role="dialog"]')).not.toHaveTextContent(
+			"Everybody who already has an account",
+		);
+	});
+
+	it("has no link for somebody who cannot open the users page", () => {
+		const { container } = render(<FirstClientWarning canOpenUsers={false} />);
+		expect(container).toHaveTextContent(WARNING);
+		expect(screen.queryByRole("link")).toBeNull();
 	});
 });
 

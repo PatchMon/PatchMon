@@ -71,7 +71,7 @@ const OPEN_ROUTES = [
 
 // Outside the session group, so client users reach them too.
 const PUBLIC_ROUTES = [
-	/^POST \/auth\/(login|logout|refresh)$/,
+	/^POST \/auth\/(login|signup|logout|refresh)$/,
 	/^GET \/settings\/login-settings$/,
 	/^GET \/auth\/(signup-enabled|(oidc|discord|portal)\/config)$/,
 	/^GET \/community\/links$/,
@@ -370,6 +370,7 @@ export const createMspServer = (options = {}) => {
 		pmvas: true,
 		hosts: [hostRow],
 		licensed: true,
+		assigned: true,
 		...options,
 	};
 	const calls = [];
@@ -390,6 +391,15 @@ export const createMspServer = (options = {}) => {
 			};
 		}
 		if (state.user.role === CLIENT_USER.role) {
+			if (!state.assigned) {
+				return {
+					status: 403,
+					data: {
+						code: "msp_not_assigned",
+						error: "Your account has no access yet",
+					},
+				};
+			}
 			if (!state.licensed) {
 				return { status: 403, data: { code: "msp_not_licensed", error: "no" } };
 			}

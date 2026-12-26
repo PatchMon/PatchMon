@@ -64,6 +64,13 @@ const settle = async () => {
 	});
 };
 
+const selectionBoxes = () =>
+	[
+		...document.querySelectorAll(
+			'input[type="checkbox"], button svg.lucide-square, button svg.lucide-square-check-big',
+		),
+	].filter((box) => !box.closest("[hidden]"));
+
 const expectOnlyOpenThings = (server) => {
 	expect(server.refused).toEqual([]);
 	expect(global.WebSocket).not.toHaveBeenCalled();
@@ -76,6 +83,7 @@ const expectOnlyOpenThings = (server) => {
 	expect(names.filter((name) => CLOSED_CONTROLS.test(name))).toEqual([]);
 	const text = pageText();
 	expect(CLOSED_TEXT.filter((closed) => closed.test(text))).toEqual([]);
+	expect(selectionBoxes()).toEqual([]);
 	expect(text).not.toContain(HIDDEN_TEXT);
 	expect(text).not.toMatch(MENU_OUTDATED_TEXT);
 	expect(screen.queryByText(/could not load|error loading/i)).toBeNull();

@@ -130,10 +130,15 @@ export function AppRoutes() {
 
 	// Mounted above the route tree so every authenticated screen beats, including
 	// the ones under SettingsLayout rather than Layout.
-	useSessionHeartbeat(isAuth);
+	useSessionHeartbeat(isAuth && !clientAccess.refused);
 
 	if (clientAccess.refused) {
-		return <ClientAccessUnavailable onSignedOut={clientAccess.clear} />;
+		return (
+			<ClientAccessUnavailable
+				waiting={clientAccess.waiting}
+				onSignedOut={clientAccess.clear}
+			/>
+		);
 	}
 
 	// Show loading while checking setup or initialising
