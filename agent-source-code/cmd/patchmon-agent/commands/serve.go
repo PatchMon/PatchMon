@@ -236,6 +236,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	// empty patchmon_server, so every call fails and the agent reports nothing.
 	// Fail visibly instead of running blind.
 	if err := cfgManager.LoadError(); err != nil {
+		statusRecordLinkDown(false, errConfigUnreadable)
 		return fmt.Errorf("config file %s could not be read, refusing to start on defaults: %w", cfgManager.GetConfigFile(), err)
 	}
 

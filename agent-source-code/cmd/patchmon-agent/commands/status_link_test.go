@@ -11,12 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"patchmon-agent/internal/client"
 	"patchmon-agent/internal/config"
+	"patchmon-agent/pkg/models"
 
 	"github.com/gorilla/websocket"
 	"github.com/sirupsen/logrus"
@@ -30,9 +31,9 @@ func setupStatusTest(t *testing.T, service bool) {
 	origPath, origCfg, origLogger := statusFilePath, cfgManager, logger
 	origPing, origPong, origBeat := wsPingPeriod, wsPongWait, statusHeartbeat
 	statusMu.Lock()
-	origStatus, origService, origRestored, origSince := currentStatus, statusFromService, statusRestored, connectingSince
-	currentStatus, statusFromService, statusRestored, connectingSince = agentStatus{}, service, false, time.Time{}
+	origStatus, origService, origRestored := currentStatus, statusFromService, statusRestored
 	statusMu.Unlock()
+	newStatusProcess(service)
 	statusFilePath = filepath.Join(t.TempDir(), "status.json")
 	cfgManager = config.New()
 	cfgManager.GetConfig().PatchmonServer = "http://server.test"
@@ -40,11 +41,17 @@ func setupStatusTest(t *testing.T, service bool) {
 	logger.SetOutput(io.Discard)
 	t.Cleanup(func() {
 		statusMu.Lock()
-		currentStatus, statusFromService, statusRestored, connectingSince = origStatus, origService, origRestored, origSince
+		currentStatus, statusFromService, statusRestored = origStatus, origService, origRestored
 		statusMu.Unlock()
 		statusFilePath, cfgManager, logger = origPath, origCfg, origLogger
 		wsPingPeriod, wsPongWait, statusHeartbeat = origPing, origPong, origBeat
 	})
+}
+
+func newStatusProcess(service bool) {
+	statusMu.Lock()
+	defer statusMu.Unlock()
+	currentStatus, statusFromService, statusRestored = agentStatus{}, service, false
 }
 
 func mustReadStatus(t *testing.T) agentStatus {
@@ -103,11 +110,12 @@ func TestStatusSilentServerIsDatedFromTheLastAnswer(t *testing.T) {
 func TestStartMacOSStatus(t *testing.T) {
 	setupStatusTest(t, false)
 	statusHeartbeat = 20 * time.Millisecond
+	cfgManager.SetConfigFile(filepath.Join(t.TempDir(), "config.yml"))
 	stop := make(chan struct{})
-	startMacOSStatus(stop)
+	done := startMacOSStatus(stop)
 	defer func() {
 		close(stop)
-		time.Sleep(3 * statusHeartbeat)
+		<-done
 	}()
 	if wsPongWait > time.Minute || wsPongWait < 2*wsPingPeriod {
 		t.Errorf("ping %v, pong wait %v", wsPingPeriod, wsPongWait)
@@ -121,25 +129,57 @@ func TestStartMacOSStatus(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("updated_at does not move")
 		}
+		if err := cfgManager.SetPatchmonServer("http://server.test"); err != nil {
+			t.Fatal(err)
+		}
 		time.Sleep(10 * time.Millisecond)
 	}
 }
 
-func TestStatusOverdueFirstConnection(t *testing.T) {
+func TestStatusFirstConnectionOverdueAcrossRestarts(t *testing.T) {
 	setupStatusTest(t, true)
-	updateAgentStatus(markConnectOverdue)
+	writeStatus(t, agentStatus{Enrolled: true, Connected: true})
 	statusSetEnrolled(true, nil)
-	updateAgentStatus(markConnectOverdue)
-	if st := mustReadStatus(t); st.DisconnectedSince != nil {
-		t.Fatal("overdue before the limit")
+	storeAgentStatus(markConnectOverdue)
+	st := mustReadStatus(t)
+	if st.ConnectingSince == nil || st.DisconnectedSince != nil {
+		t.Fatalf("connecting %v, disconnected %v right after the start", st.ConnectingSince, st.DisconnectedSince)
 	}
-	started := time.Now().Add(-wsPongWait - time.Second)
-	statusMu.Lock()
-	connectingSince = started
-	statusMu.Unlock()
-	updateAgentStatus(markConnectOverdue)
-	if st := mustReadStatus(t); st.DisconnectedSince == nil || !st.DisconnectedSince.Equal(started) {
-		t.Errorf("disconnected_since = %v, want %v", st.DisconnectedSince, started)
+	started := st.ConnectingSince.Add(-wsPongWait - time.Second)
+	st.ConnectingSince = &started
+	writeStatus(t, st)
+
+	newStatusProcess(true)
+	statusSetEnrolled(true, nil)
+	storeAgentStatus(markConnectOverdue)
+	st = mustReadStatus(t)
+	if st.DisconnectedSince == nil || !st.DisconnectedSince.Equal(started) || st.ConnectionError == nil {
+		t.Errorf("a restarting agent hides the outage: since %v, reason %v", st.DisconnectedSince, st.ConnectionError)
+	}
+
+	statusSetConnected(true)
+	if st = mustReadStatus(t); st.ConnectingSince != nil || st.DisconnectedSince != nil || st.ConnectionError != nil {
+		t.Errorf("connecting kept the old outage: %+v", st)
+	}
+}
+
+func TestStatusUnreadableConfigKeepsTheOutageStart(t *testing.T) {
+	setupStatusTest(t, true)
+	cfgManager.GetConfig().PatchmonServer = ""
+	writeStatus(t, agentStatus{Enrolled: true, Connected: true})
+	var since time.Time
+	for i := range 3 {
+		newStatusProcess(true)
+		statusSetEnrolled(true, nil)
+		statusRecordLinkDown(false, errConfigUnreadable)
+		st := mustReadStatus(t)
+		if st.DisconnectedSince == nil || st.ConnectionError == nil || *st.ConnectionError != "The agent cannot read its settings file" {
+			t.Fatalf("start %d: since %v, reason %v", i, st.DisconnectedSince, st.ConnectionError)
+		}
+		if i > 0 && !st.DisconnectedSince.Equal(since) {
+			t.Errorf("start %d moved the outage start", i)
+		}
+		since = *st.DisconnectedSince
 	}
 }
 
@@ -167,33 +207,52 @@ func TestStatusSurvivesARestart(t *testing.T) {
 	}
 
 	setupStatusTest(t, true)
-	writeStatus(t, agentStatus{Enrolled: true, LastReportAt: &reported})
+	writeStatus(t, agentStatus{Enrolled: true, LastReportAt: &reported, DisconnectedSince: &since})
+	storeAgentStatus(markConnectOverdue)
 	cfgManager.GetConfig().PatchmonServer = "http://other.test"
 	statusSetEnrolled(true, nil)
-	if st = mustReadStatus(t); st.LastReportAt != nil {
-		t.Error("a report to the previous server was kept")
+	if st = mustReadStatus(t); st.LastReportAt != nil || st.DisconnectedSince != nil || !st.Enrolled {
+		t.Errorf("the previous server's data was kept: %+v", st)
 	}
 }
 
-func TestStatusFromOneOffCommand(t *testing.T) {
-	setupStatusTest(t, false)
-	beat := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
-	writeStatus(t, agentStatus{Enrolled: true, Connected: true, UpdatedAt: &beat})
-	statusRecordReport(nil)
-	st := mustReadStatus(t)
-	if !st.Enrolled || !st.Connected || st.LastReportAt == nil {
-		t.Errorf("a one-off report replaced the service's state: %+v", st)
-	}
-	if !st.UpdatedAt.Equal(beat) {
-		t.Error("a one-off command refreshed the service's heartbeat")
+func TestStatusFromOneOffReport(t *testing.T) {
+	setupStatusTest(t, true)
+	statusSetEnrolled(true, nil)
+	statusSetConnected(true)
+	updateAgentStatus(func(s *agentStatus) {
+		s.PackageCounts, s.RebootRequired = statusPackageCounts{Total: 9, Outdated: 4}, true
+	})
+	beat := *mustReadStatus(t).UpdatedAt
+	statusMu.Lock()
+	service := currentStatus
+	statusMu.Unlock()
+	serviceBeat := func() {
+		statusMu.Lock()
+		oneOff := currentStatus
+		currentStatus, statusFromService = service, true
+		statusMu.Unlock()
+		storeAgentStatus(markConnectOverdue)
+		statusMu.Lock()
+		service = currentStatus
+		currentStatus, statusFromService = oneOff, false
+		statusMu.Unlock()
 	}
 
-	statusMu.Lock()
-	currentStatus, statusFromService, statusRestored = agentStatus{Enrolled: true, Connected: true}, true, true
-	statusMu.Unlock()
-	updateAgentStatus(func(*agentStatus) {})
-	if got := mustReadStatus(t).LastReportAt; got == nil || !got.Equal(*st.LastReportAt) {
-		t.Error("the service dropped the one-off report")
+	newStatusProcess(false)
+	statusRecordCollection(&models.ReportPayload{Packages: []models.Package{{Name: "a"}}})
+	if st := mustReadStatus(t); !st.UpdatedAt.Equal(beat) || !st.Enrolled || !st.Connected {
+		t.Errorf("a one-off command changed the service's state: %+v", st)
+	}
+	serviceBeat()
+	statusRecordReport(nil)
+	serviceBeat()
+	st := mustReadStatus(t)
+	if st.PackageCounts != (statusPackageCounts{Total: 1}) || st.RebootRequired || st.LastReportAt == nil {
+		t.Errorf("the one-off report was lost: %+v", st)
+	}
+	if !st.Enrolled || !st.Connected || !st.UpdatedAt.After(beat) {
+		t.Errorf("service state after the one-off report: %+v", st)
 	}
 }
 
@@ -211,13 +270,11 @@ func TestLinkDownReason(t *testing.T) {
 		"The connection to the server was closed":          &websocket.CloseError{Code: websocket.CloseAbnormalClosure},
 		"Server rejected the agent credentials (HTTP 401)": wsDialError(&http.Response{StatusCode: 401}, websocket.ErrBadHandshake),
 		"Server temporarily unavailable (HTTP 503)":        wsDialError(&http.Response{StatusCode: 503}, websocket.ErrBadHandshake),
-		"Something else":                                   errors.New("something else"),
+		"The connection to the server failed":              errors.New("status 500: <reply from the server>"),
+		"The server refused this Mac under its licence":    fmt.Errorf("%w: next attempt", &client.LicenceRefusedError{Code: "x", Message: "<reply>"}),
 	} {
 		if got := linkDownReason(err); got != want {
 			t.Errorf("%v: got %q, want %q", err, got, want)
 		}
-	}
-	if got := linkDownReason(fmt.Errorf("a\nb")); strings.Contains(got, "\n") {
-		t.Errorf("line break kept: %q", got)
 	}
 }

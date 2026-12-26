@@ -49,6 +49,7 @@ type agentStatus struct {
 	Compliance     statusCompliance    `json:"compliance"`
 	MacTools       statusMacTools      `json:"mac_tools"`
 
+	ConnectingSince   *time.Time `json:"connecting_since"`
 	DisconnectedSince *time.Time `json:"disconnected_since"`
 	ConnectionError   *string    `json:"connection_error"`
 }
@@ -142,12 +143,32 @@ func updateAgentStatus(fn func(*agentStatus)) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	locked, _ := macos.EnrolmentLocked()
+	storeAgentStatus(func(s *agentStatus) {
+		s.EnrolmentLock = locked
+		fn(s)
+	})
+}
+
+// storeAgentStatus runs fn with statusMu held, so fn must not start processes
+// or wait: the service's heartbeat needs the same lock.
+func storeAgentStatus(fn func(*agentStatus)) {
+	var server, logFile string
+	if cfgManager != nil {
+		server, logFile = cfgManager.ServerAndLogFile()
+	}
 	statusMu.Lock()
 	defer statusMu.Unlock()
-	if prev, ok := readStatusFile(statusFilePath); ok && (cfgManager == nil || prev.ServerURL == cfgManager.GetConfig().PatchmonServer) {
+	if prev, ok := readStatusFile(statusFilePath); ok && sameServer(prev.ServerURL, server) {
 		currentStatus = mergeStatusFile(currentStatus, prev, statusFromService, statusRestored)
 	}
 	statusRestored = true
+	if !sameServer(currentStatus.ServerURL, server) {
+		currentStatus = agentStatus{
+			Enrolled: currentStatus.Enrolled, Connected: currentStatus.Connected,
+			EnrolmentLock: currentStatus.EnrolmentLock, MacTools: currentStatus.MacTools,
+		}
+	}
 	fn(&currentStatus)
 	if statusFromService {
 		now := time.Now().UTC()
@@ -157,14 +178,12 @@ func updateAgentStatus(fn func(*agentStatus)) {
 	if h, err := os.Hostname(); err == nil {
 		currentStatus.Hostname = h
 	}
-	currentStatus.EnrolmentLock, _ = macos.EnrolmentLocked()
+	if server != "" {
+		currentStatus.ServerURL = server
+	}
 	currentStatus.LogFile = config.DefaultLogFilePath()
-	if cfgManager != nil {
-		cfg := cfgManager.GetConfig()
-		currentStatus.ServerURL = cfg.PatchmonServer
-		if cfg.LogFile != "" {
-			currentStatus.LogFile = cfg.LogFile
-		}
+	if logFile != "" {
+		currentStatus.LogFile = logFile
 	}
 	if abs, err := filepath.Abs(currentStatus.LogFile); err == nil {
 		currentStatus.LogFile = abs
@@ -221,23 +240,23 @@ func statusRecordCollection(p *models.ReportPayload) {
 	if p == nil {
 		return
 	}
+	appStore := statusAppStore{LookupEnabled: cfgManager != nil && cfgManager.GetAppStoreLookupEnabled()}
+	appStore.Apps, appStore.Outdated = statusCountAppStore(p.Packages)
+	if on, known := macos.AppStoreAutoUpdate(); known {
+		appStore.AutoUpdate = &on
+	}
+	compliance := complianceStatus(mscp.LastScanSummary())
 	updateAgentStatus(func(s *agentStatus) {
 		s.PackageCounts = statusCountPackages(p.Packages)
 		s.RebootRequired = p.NeedsReboot
-		s.AppStore.Apps, s.AppStore.Outdated = statusCountAppStore(p.Packages)
-		s.AppStore.AutoUpdate = nil
-		if on, known := macos.AppStoreAutoUpdate(); known {
-			s.AppStore.AutoUpdate = &on
-		}
-		if cfgManager != nil {
-			s.AppStore.LookupEnabled = cfgManager.GetAppStoreLookupEnabled()
-		}
-		s.Compliance = complianceStatus(mscp.LastScanSummary())
+		s.AppStore = appStore
+		s.Compliance = compliance
 	})
 }
 
 func statusRecordCompliance() {
-	updateAgentStatus(func(s *agentStatus) { s.Compliance = complianceStatus(mscp.LastScanSummary()) })
+	compliance := complianceStatus(mscp.LastScanSummary())
+	updateAgentStatus(func(s *agentStatus) { s.Compliance = compliance })
 }
 
 func statusRecordReport(err error) {
@@ -256,8 +275,9 @@ func statusRecordReport(err error) {
 func statusSetEnrolled(enrolled bool, lastErr error) {
 	updateAgentStatus(func(s *agentStatus) {
 		s.Enrolled = enrolled
-		if enrolled && connectingSince.IsZero() {
-			connectingSince = time.Now()
+		if enrolled && !s.Connected && s.ConnectingSince == nil && s.DisconnectedSince == nil {
+			now := time.Now().UTC()
+			s.ConnectingSince = &now
 		}
 		if lastErr != nil {
 			msg := logutil.Sanitize(lastErr.Error())

@@ -306,12 +306,12 @@ func TestStatusCountsAndFile(t *testing.T) {
 	if err := json.Unmarshal(data, &m); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"version", "server_url", "hostname", "log_file", "enrolled", "connected", "last_report_at", "last_error", "package_counts", "reboot_required", "enrolment_locked", "docker", "app_store", "compliance", "mac_tools", "updated_at", "disconnected_since", "connection_error"} {
+	for _, key := range []string{"version", "server_url", "hostname", "log_file", "enrolled", "connected", "last_report_at", "last_error", "package_counts", "reboot_required", "enrolment_locked", "docker", "app_store", "compliance", "mac_tools", "updated_at", "connecting_since", "disconnected_since", "connection_error"} {
 		if _, ok := m[key]; !ok {
 			t.Errorf("status.json missing %q", key)
 		}
 	}
-	if len(m) != 18 {
+	if len(m) != 19 {
 		t.Errorf("status.json has unexpected keys: %v", m)
 	}
 	if runtime.GOOS != "windows" {
