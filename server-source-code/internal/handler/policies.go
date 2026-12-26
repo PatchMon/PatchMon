@@ -348,7 +348,7 @@ func writeValidation(w http.ResponseWriter, fields []policy.FieldError) {
 
 func decodeLimited(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPolicyBody)
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+	if err := decodeJSON(r, v); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid JSON body")
 		return false
 	}

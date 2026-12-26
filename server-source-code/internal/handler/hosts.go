@@ -301,11 +301,11 @@ func newPendingHost(friendlyName, machineID, apiID, apiKeyHash string) *models.H
 // Create handles POST /hosts/create.
 func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		FriendlyName      string   `json:"friendly_name"`
+		FriendlyName      string   `json:"friendly_name" max:"255"`
 		HostGroupIds      []string `json:"hostGroupIds"`
 		DockerEnabled     *bool    `json:"docker_enabled"`
 		ComplianceEnabled *bool    `json:"compliance_enabled"`
-		ExpectedPlatform  *string  `json:"expected_platform"`
+		ExpectedPlatform  *string  `json:"expected_platform" max:"100"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -481,7 +481,7 @@ func (h *HostsHandler) reloadHost(r *http.Request, hostID string, fallback *mode
 func (h *HostsHandler) UpdateFriendlyName(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
-		FriendlyName string `json:"friendly_name"`
+		FriendlyName string `json:"friendly_name" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -513,7 +513,7 @@ func (h *HostsHandler) UpdateFriendlyName(w http.ResponseWriter, r *http.Request
 func (h *HostsHandler) UpdateNotes(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
-		Notes *string `json:"notes"`
+		Notes *string `json:"notes" max:"10000"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -542,7 +542,7 @@ func (h *HostsHandler) UpdateConnection(w http.ResponseWriter, r *http.Request) 
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
 		IP       *string `json:"ip"`
-		Hostname *string `json:"hostname"`
+		Hostname *string `json:"hostname" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -574,7 +574,7 @@ func (h *HostsHandler) UpdateConnection(w http.ResponseWriter, r *http.Request) 
 func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
-		InterfaceName *string `json:"interface_name"`
+		InterfaceName *string `json:"interface_name" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -1478,7 +1478,7 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req ToggleIntegrationRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
