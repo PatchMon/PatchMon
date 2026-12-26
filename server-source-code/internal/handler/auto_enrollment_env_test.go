@@ -34,7 +34,7 @@ func TestEnrolmentKeyIsNotInheritedByChildren(t *testing.T) {
 case "$1" in
 list) printf 'VMID Status Lock Name\n101 running ct\n' ;;
 config) echo "hostname: ct" ;;
-exec) case "$*" in *"command -v curl"*) echo installed ;; esac ;;
+exec) case "$*" in *"command -v curl"*) echo installed ;; *PATCHMON_*curl*) cat >/dev/null ;; esac ;;
 esac`,
 			"curl":    record + "\n" + enrolled,
 			"jq":      record + "\n" + `case "$*" in *.host.api_id*) echo id1 ;; *.host.api_key*) echo key1 ;; *.host.id*) echo h1 ;; esac`,
