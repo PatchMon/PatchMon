@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +13,36 @@ import (
 	"github.com/hibiken/asynq"
 	"github.com/redis/go-redis/v9"
 )
+
+func TestHypervisorMatchRunsHourly(t *testing.T) {
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	scheduler, err := NewScheduler(opt, nil, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := scheduler.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer scheduler.Shutdown()
+	inspector := asynq.NewInspector(opt)
+	defer func() { _ = inspector.Close() }()
+	for start := time.Now(); time.Since(start) < 15*time.Second; time.Sleep(100 * time.Millisecond) {
+		entries, err := inspector.SchedulerEntries()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			if e.Task.Type() == TypeHypervisorMatch {
+				if every := time.Until(e.Next); len(e.Task.Payload()) != 0 || every > time.Hour || !strings.HasSuffix(e.Spec, " * * * *") {
+					t.Errorf("runs %q, next in %s, with payload %q", e.Spec, every, e.Task.Payload())
+				}
+				return
+			}
+		}
+	}
+	t.Error("matching is not scheduled")
+}
 
 func TestHypervisorMatchAfterRemovedHostsNamesTheContext(t *testing.T) {
 	mr := miniredis.RunT(t)

@@ -1413,6 +1413,43 @@ func TestHypervisorNodeEnds(t *testing.T) {
 	}
 }
 
+func TestHypervisorMatchesAgainWhenARivalLeaves(t *testing.T) {
+	for name, leave := range map[string]func(l *hvLab, node, clone hvHost){
+		"hosts deleted in bulk": func(l *hvLab, _, clone hvHost) {
+			if n, err := store.NewHostsStore(l.d).DeleteMany(context.Background(), []string{clone.id}); err != nil || n != 1 {
+				l.t.Fatal(n, err)
+			}
+		},
+		"node is no hypervisor any more": func(l *hvLab, node, _ hvHost) {
+			l.now = l.now.Add(hypervisor.MinInventoryGap)
+			if code, out := l.call(http.MethodPost, "/hosts/guests", []byte(`{"hypervisor": false}`), &node); code != http.StatusOK {
+				l.t.Fatal(code, out)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newHVLab(t, pgtest.OpenEmpty(t))
+			node, second, h, clone := l.host("pve1"), l.host("pve2"), l.host("db-01"), l.host("clone")
+			l.inventory(node, only("104"))
+			if strings.HasPrefix(name, "node") {
+				l.inventory(second, claimed)
+			} else {
+				l.report(clone, hvUUID, hvMACVM)
+				l.exec(`DELETE FROM host_hypervisor_links`)
+				l.exec(`INSERT INTO host_hypervisor_links (host_id, trust, problem, created_at, updated_at) VALUES ($1, 'linked', 'ambiguous', NOW(), NOW())`, clone.id)
+			}
+			l.report(h, hvUUID, hvMACVM)
+			if got := l.link(h); got["state"] != "ambiguous" {
+				t.Fatalf("before: %v", got)
+			}
+			leave(l, node, clone)
+			if got := l.link(h); got["state"] != "linked" {
+				t.Errorf("after: %v", got)
+			}
+		})
+	}
+}
+
 func TestHypervisorHidesNamesWithoutViewHosts(t *testing.T) {
 	l := newHVLab(t, pgtest.OpenEmpty(t))
 	node, h, other := l.host("secret-node"), l.host("secret-host"), l.host("mine")
@@ -1440,6 +1477,25 @@ func TestHypervisorHidesNamesWithoutViewHosts(t *testing.T) {
 	free := picker["guests"].([]any)[2].(map[string]any)["id"].(string)
 	clean("conflict", l.want(http.StatusConflict, http.MethodPut, "/hosts/"+other.id+"/hypervisor-link", `{"guest_id":"`+held+`"}`))
 	clean("link", l.want(http.StatusOK, http.MethodPut, "/hosts/"+other.id+"/hypervisor-link", `{"guest_id":"`+free+`"}`))
+
+	fake := l.host("secret-fake")
+	l.inventory(fake, func(inv map[string]any) {
+		claimed(inv)
+		inv["node_name"] = "secret-fake"
+	})
+	got := l.link(h)
+	if list := got["candidates"].([]any); len(list) != 2 || list[0].(map[string]any)["host"] == nil {
+		t.Errorf("candidates = %v", list)
+	}
+	clean("candidates of a linked host", got)
+	l.exec(`DELETE FROM host_hypervisor_links`)
+	if err := l.h.links.Tidy(hostctx.WithDB(context.Background(), l.d), l.now); err != nil {
+		t.Fatal(err)
+	}
+	if got = l.link(h); got["state"] != "ambiguous" || len(got["candidates"].([]any)) != 2 {
+		t.Errorf("without a link: %v", got)
+	}
+	clean("candidates of a host without a link", got)
 }
 
 func TestGuestInventoryPermissionNeedsANode(t *testing.T) {
