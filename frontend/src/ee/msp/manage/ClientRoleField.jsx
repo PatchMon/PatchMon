@@ -4,9 +4,10 @@ import { Field, fieldProps } from "../../../components/settings/UsersTab";
 import { permissionsAPI } from "../../../utils/api";
 import { humaniseIdentifier } from "../../../utils/humanise";
 import { clientRoles, roleEffect } from "./clientRoles";
+import { MAY_ACT_LABEL } from "./MayActField";
 
-const Effect = ({ role }) => {
-	const { works, ignored } = roleEffect(role);
+const Effect = ({ role, mayAct }) => {
+	const { works, switchedOff, ignored } = roleEffect(role, mayAct);
 	return (
 		<div className="mt-2 flex flex-col gap-1 text-xs text-secondary-600 dark:text-secondary-300">
 			<p>
@@ -14,6 +15,11 @@ const Effect = ({ role }) => {
 					? `Works for client users: ${works.join(", ")}.`
 					: "Nothing in this role works for client users, so they would see no hosts."}
 			</p>
+			{switchedOff.length > 0 && (
+				<p>
+					Only with "{MAY_ACT_LABEL}" on: {switchedOff.join(", ")}.
+				</p>
+			)}
 			{ignored.length > 0 && (
 				<p>
 					Has no effect for client users in this version: {ignored.join(", ")}.
@@ -23,7 +29,7 @@ const Effect = ({ role }) => {
 	);
 };
 
-const ClientRoleField = ({ value, onChange, error }) => {
+const ClientRoleField = ({ value, mayAct, onChange, error }) => {
 	const id = useId();
 	const { data } = useQuery({
 		queryKey: ["rolePermissions"],
@@ -47,7 +53,7 @@ const ClientRoleField = ({ value, onChange, error }) => {
 					))}
 				</select>
 			</Field>
-			{selected && <Effect role={selected} />}
+			{selected && <Effect role={selected} mayAct={mayAct} />}
 		</div>
 	);
 };

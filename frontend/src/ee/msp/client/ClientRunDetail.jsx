@@ -17,11 +17,16 @@ import { formatDate } from "../../../utils/api";
 import { patchingAPI } from "../../../utils/patchingApi";
 import { runHostName, runOutcome } from "../../../utils/runOutcome";
 import { LoadingBlock } from "../vulnParts";
+import ClientRunActions from "./ClientRunActions";
+import { useClientActions } from "./clientActions";
+import { DECLINED_BY_PROVIDER, isDeclinedByProvider } from "./clientRuns";
 
 const REFRESH_MS = {
 	queued: 5000,
 	pending_validation: 5000,
 	running: 5000,
+	validated: 15000,
+	pending_approval: 15000,
 	scheduled: 30000,
 };
 
@@ -42,6 +47,7 @@ const Row = ({ label, children }) => (
 const ClientRunDetail = () => {
 	const { id } = useParams();
 	const { user } = useAuth();
+	const { canPatch } = useClientActions();
 	const queryKey = ["patching-run", id];
 	const {
 		data: run,
@@ -112,10 +118,16 @@ const ClientRunDetail = () => {
 					</h1>
 					<div className="mt-1 flex flex-wrap items-center gap-2 text-sm text-secondary-600 dark:text-white/80">
 						<PatchRunStatusBadge run={run} />
-						<span>{runOutcome(run, user)?.headline}</span>
+						<span>
+							{canPatch && isDeclinedByProvider(run)
+								? DECLINED_BY_PROVIDER
+								: runOutcome(run, user)?.headline}
+						</span>
 					</div>
 				</div>
 			</div>
+
+			{canPatch && <ClientRunActions key={run.id} run={run} />}
 
 			{run.reboot_required === true && (
 				<p className="flex items-start gap-3 rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm font-medium text-warning-800 dark:border-warning-600 dark:bg-warning-900/30 dark:text-warning-200">

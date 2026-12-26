@@ -459,7 +459,12 @@ describe("client users", () => {
 		).toBeInTheDocument();
 		expect(
 			dialog().getByText(
-				"Has no effect for client users in this version: Manage Hosts, Manage Patching.",
+				"Has no effect for client users in this version: Manage Hosts.",
+			),
+		).toBeInTheDocument();
+		expect(
+			dialog().getByText(
+				'Only with "May patch and reboot" on: Manage Patching.',
 			),
 		).toBeInTheDocument();
 
@@ -566,6 +571,126 @@ describe("client users", () => {
 				["PUT /msp/client-users/u-sam", { client_id: "c2", role: "auditor" }],
 			]),
 		);
+	});
+
+	const MAY_ACT_TEXT =
+		"Only for hosts of this client, and only what the role allows.";
+	const mayAct = () =>
+		dialog().getByRole("switch", { name: "May patch and reboot" });
+
+	it.each([
+		["new user", "POST /msp/clients/c1/users"],
+		["Existing staff user", "PUT /msp/client-users/u-kit"],
+	])(
+		"lets a %s patch and reboot only when switched on",
+		async (kind, route) => {
+			const { server, sent } = createStaffServer();
+			await openAddUser(server);
+			if (kind === "new user") {
+				fill(/^Username/, "alex");
+				fill(/^Email/, "alex@coastline.example");
+				fill(/^Password/, "Str0ng!pass");
+			} else {
+				fireEvent.click(dialog().getByRole("button", { name: kind }));
+				await dialog().findByRole("option", { name: /^kit/ });
+				fill(/^Staff user/, "u-kit");
+			}
+			fill(/^Role/, "host_manager");
+			expect(mayAct()).not.toBeChecked();
+			expect(mayAct()).toHaveAccessibleDescription(MAY_ACT_TEXT);
+			fireEvent.click(mayAct());
+			expect(
+				dialog().getByText(
+					"Works for client users: View Dashboard, View Hosts, Manage Patching.",
+				),
+			).toBeInTheDocument();
+			fireEvent.submit(document.querySelector('[role="dialog"] form'));
+			await waitFor(() => expect(sent).toHaveLength(1));
+			expect(sent[0]).toEqual([
+				route,
+				expect.objectContaining({ role: "host_manager", may_act: true }),
+			]);
+		},
+	);
+
+	it.each([
+		[undefined, true],
+		[false, true],
+		[true, false],
+	])("changes may_act %s of a user in the form", async (saved, next) => {
+		const { server, sent } = createStaffServer({
+			clientUsers: [{ ...SAM_ENTRY, may_act: saved }],
+		});
+		await openEdit(server);
+		await waitFor(() =>
+			expect(mayAct()).toHaveAttribute("aria-checked", String(!next)),
+		);
+		fireEvent.click(mayAct());
+		fireEvent.click(dialog().getByRole("button", { name: "Save changes" }));
+		await waitFor(() =>
+			expect(sent).toEqual([
+				[
+					"PUT /msp/client-users/u-sam",
+					{ client_id: "c1", role: "host_manager", may_act: next },
+				],
+			]),
+		);
+	});
+
+	it("has the same switch in the list, and shows what is saved", async () => {
+		const clientUsers = [{ ...SAM_ENTRY, may_act: false }];
+		const { server, sent } = createStaffServer({ clientUsers });
+		openApp(server, "/settings/clients");
+		const users = within(await openClient("Coastline Cars"));
+		const control = await users.findByRole("switch", {
+			name: "May patch and reboot: sam",
+		});
+		expect(users.getByText(MAY_ACT_TEXT, { exact: false })).toBeInTheDocument();
+		expect(control).not.toBeChecked();
+		clientUsers[0] = { ...SAM_ENTRY, may_act: true };
+		fireEvent.click(control);
+		await waitFor(() => expect(control).toBeEnabled());
+		expect(control).toBeChecked();
+		expect(sent).toEqual([
+			[
+				"PUT /msp/client-users/u-sam",
+				{ client_id: "c1", role: "host_manager", may_act: true },
+			],
+		]);
+	});
+
+	it("puts the switch in the list back after a refusal", async () => {
+		const { server } = createStaffServer({
+			writes: {
+				"PUT /msp/client-users/u-sam": {
+					status: 403,
+					data: { error: "You may not change this user" },
+				},
+			},
+		});
+		openApp(server, "/settings/clients");
+		const users = within(await openClient("Coastline Cars"));
+		const control = await users.findByRole("switch");
+		fireEvent.click(control);
+		expect(
+			await screen.findByText("You may not change this user"),
+		).toBeInTheDocument();
+		expect(control).not.toBeChecked();
+	});
+
+	it("shows staff who may not change users a label instead of the switch", async () => {
+		const { server } = createStaffServer({
+			permissions: { can_view_hosts: true, can_view_users: true },
+			clientUsers: [{ ...SAM_ENTRY, may_act: true }],
+		});
+		openApp(server, "/settings/clients");
+		const users = within(await openClient("Coastline Cars"));
+		expect(
+			await users.findByText("May patch and reboot", {
+				selector: ".badge-secondary",
+			}),
+		).toBeInTheDocument();
+		expect(users.queryByRole("switch")).toBeNull();
 	});
 
 	it("turns a user back into staff only with a chosen role", async () => {

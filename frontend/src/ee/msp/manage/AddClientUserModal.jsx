@@ -19,6 +19,7 @@ import ClientRoleField from "./ClientRoleField";
 import FormButtons from "./FormButtons";
 import FormError from "./FormError";
 import LoginsState from "./LoginsState";
+import MayActField from "./MayActField";
 import { mspErrorText, useMspSave } from "./useMspSave";
 
 const EMPTY = {
@@ -95,14 +96,16 @@ const AddClientUserModal = ({ client, onClose }) => {
 	const [form, setForm] = useState(EMPTY);
 	const [userId, setUserId] = useState("");
 	const [role, setRole] = useState("");
+	const [mayAct, setMayAct] = useState(false);
 	const [submitted, setSubmitted] = useState(false);
 	const { data: policy = DEFAULT_PASSWORD_POLICY } = usePasswordPolicy();
 	const isNew = source === "new";
+	const access = { role, ...(mayAct && { may_act: true }) };
 	const save = useMspSave({
 		save: () =>
 			isNew
-				? mspAPI.createClientUser(client.id, { ...trimmed(form), role })
-				: mspAPI.setClientUser(userId, { client_id: client.id, role }),
+				? mspAPI.createClientUser(client.id, { ...trimmed(form), ...access })
+				: mspAPI.setClientUser(userId, { client_id: client.id, ...access }),
 		done: `User added to ${client.name}`,
 		onSaved: onClose,
 	});
@@ -221,7 +224,13 @@ const AddClientUserModal = ({ client, onClose }) => {
 				<StaffField value={userId} onChange={setUserId} error={shown("user")} />
 			)}
 
-			<ClientRoleField value={role} onChange={setRole} error={shown("role")} />
+			<ClientRoleField
+				value={role}
+				mayAct={mayAct}
+				onChange={setRole}
+				error={shown("role")}
+			/>
+			<MayActField checked={mayAct} onChange={setMayAct} />
 
 			<FormError>
 				{save.error &&
