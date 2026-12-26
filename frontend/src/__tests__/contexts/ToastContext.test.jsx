@@ -1,25 +1,26 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ToastProvider, useToast } from "../../contexts/ToastContext";
 
-const Trigger = ({ type, message }) => {
+const Trigger = ({ type, message, args }) => {
 	const toast = useToast();
 	return (
-		<button type="button" onClick={() => toast[type](message, 0)}>
+		<button type="button" onClick={() => toast[type](message, ...args)}>
 			show
 		</button>
 	);
 };
 
-const show = (type, message = "Saved") => {
-	render(
+const show = (type, message = "Saved", args = [0]) => {
+	const view = render(
 		<ToastProvider>
-			<Trigger type={type} message={message} />
+			<Trigger type={type} message={message} args={args} />
 		</ToastProvider>,
 	);
 	act(() => {
 		fireEvent.click(screen.getByRole("button", { name: "show" }));
 	});
+	return view;
 };
 
 describe("ToastProvider", () => {
@@ -64,5 +65,45 @@ describe("ToastProvider", () => {
 		);
 		fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
 		expect(screen.queryByText("Failed to save")).toBeNull();
+	});
+
+	describe("timers", () => {
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it("removes a toast after five seconds unless told otherwise", () => {
+			vi.useFakeTimers();
+			show("info", "Saved", []);
+			act(() => vi.advanceTimersByTime(4999));
+			expect(screen.getByText("Saved")).toBeInTheDocument();
+			act(() => vi.advanceTimersByTime(1));
+			expect(screen.queryByText("Saved")).toBeNull();
+		});
+
+		it("does not restart the time of a toast when another one arrives", () => {
+			vi.useFakeTimers();
+			show("info", "Saved", [5000]);
+			act(() => vi.advanceTimersByTime(3000));
+			fireEvent.click(screen.getByRole("button", { name: "show" }));
+			expect(screen.getAllByText("Saved")).toHaveLength(2);
+			act(() => vi.advanceTimersByTime(2000));
+			expect(screen.getAllByText("Saved")).toHaveLength(1);
+		});
+
+		it("leaves no timer behind when the page goes away", () => {
+			vi.useFakeTimers();
+			const { unmount } = show("info", "Saved", [5000]);
+			expect(vi.getTimerCount()).toBe(1);
+			unmount();
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
+		it("leaves no timer behind when a toast is closed by hand", () => {
+			vi.useFakeTimers();
+			show("info", "Saved", [5000]);
+			fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+			expect(vi.getTimerCount()).toBe(0);
+		});
 	});
 });
