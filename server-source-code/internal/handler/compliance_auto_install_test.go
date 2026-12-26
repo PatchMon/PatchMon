@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -208,5 +209,35 @@ func TestCancelledAutoInstallIsNotQueuedAgain(t *testing.T) {
 	report()
 	if _, err := inspector.GetTaskInfo(queue.QueueCompliance, autoInstallTaskID(host.ID)); err == nil {
 		t.Fatal("auto-install queued again after being cancelled")
+	}
+}
+
+func TestAnArchivedAutoInstallIsReplaced(t *testing.T) {
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client := asynq.NewClient(opt)
+	inspector := asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
+
+	id := autoInstallTaskID("host-1")
+	enqueue := func() error {
+		task, err := queue.NewInstallComplianceToolsTask("host-1", "api", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = enqueueReplacingArchived(client, inspector, task, queue.QueueCompliance, id)
+		return err
+	}
+	if err := enqueue(); err != nil {
+		t.Fatal(err)
+	}
+	if err := enqueue(); !errors.Is(err, asynq.ErrTaskIDConflict) {
+		t.Fatalf("a pending install must still block a second one, got %v", err)
+	}
+	if err := inspector.ArchiveTask(queue.QueueCompliance, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := enqueue(); err != nil {
+		t.Fatalf("install after an archived one: %v", err)
 	}
 }

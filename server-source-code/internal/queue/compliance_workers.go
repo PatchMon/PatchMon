@@ -22,10 +22,12 @@ import (
 const (
 	complianceInstallJobPrefix    = "compliance_install_job:"
 	complianceInstallCancelPrefix = "compliance_install_cancel:"
-	complianceInstallTimeout      = 5 * time.Minute
-	compliancePollInterval        = 2 * time.Second
 	complianceScanRetryDelay      = 1 * time.Minute
 	complianceInstallRetryDelay   = 30 * time.Second
+	// InstallReportWindow is how long an agent has to report the end of an install it was sent.
+	InstallReportWindow = 20 * time.Minute
+	// InstallNotReported is the outcome of an install whose agent let InstallReportWindow pass.
+	InstallNotReported = "The agent did not report the install finishing. Check the agent log, then click Install Scanner to try again."
 	// maxScanRequeueAttempts limits how many times a run_scan job will be
 	// re-queued when the agent is offline, preventing infinite loops for
 	// decommissioned or permanently unreachable agents.
@@ -442,128 +444,56 @@ func (h *InstallComplianceToolsHandler) ProcessTask(ctx context.Context, t *asyn
 	retryCount, _ := asynq.GetRetryCount(ctx)
 	attempt := int32(retryCount + 1)
 
-	if d != nil && taskID != "" && retryCount == 0 {
+	record := d != nil && taskID != ""
+	if record && retryCount == 0 {
 		host, err := d.Queries.GetHostByApiID(ctx, p.ApiID)
 		var hostID *string
 		if err == nil {
 			hostID = &host.ID
 		}
-		apiIDPtr := &p.ApiID
 		_ = d.Queries.InsertJobHistory(ctx, db.InsertJobHistoryParams{
 			ID:            uuid.New().String(),
 			JobID:         taskID,
 			QueueName:     QueueCompliance,
 			JobName:       TypeInstallComplianceTools,
 			HostID:        hostID,
-			ApiID:         apiIDPtr,
+			ApiID:         &p.ApiID,
 			Status:        "active",
 			AttemptNumber: attempt,
 		})
+	} else if record {
+		_ = d.Queries.ResumeDelayedJobHistory(ctx, db.ResumeDelayedJobHistoryParams{JobID: taskID, AttemptNumber: attempt})
+	}
+	retryLater := func(msg string) error {
+		if maxRetry, _ := asynq.GetMaxRetry(ctx); record && retryCount >= maxRetry {
+			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
+		} else if record {
+			_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
+		}
+		h.log.Info("install_compliance_tools: not sent", "host_id", p.HostID, "attempt", attempt, "reason", msg)
+		return fmt.Errorf("%s: %w", msg, ErrRetryLater)
 	}
 
-	cancelKey := workerTenantKey(p.Host, complianceInstallCancelPrefix+taskID)
+	// CancelInstall sets this flag before it settles the history row, so read it only once the row exists.
 	if rdb != nil {
-		if cancelled, _ := rdb.Get(ctx, cancelKey).Result(); cancelled != "" {
-			_ = rdb.Del(ctx, cancelKey).Err()
-			errMsg := "Cancelled by user"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
+		if cancelled, _ := rdb.Get(ctx, workerTenantKey(p.Host, complianceInstallCancelPrefix+taskID)).Result(); cancelled != "" {
+			if record {
+				msg := store.JobCancelledMessage
+				_ = d.Queries.FailUnfinishedJobHistory(ctx, db.FailUnfinishedJobHistoryParams{JobID: taskID, ErrorMessage: &msg})
 			}
 			return nil
 		}
 	}
 
 	if !agentInTaskScope(h.registry, p.ApiID, p.Host) {
-		msg := "Agent is not connected. Cannot run install."
-		maxRetry, _ := asynq.GetMaxRetry(ctx)
-		if taskID != "" && d != nil {
-			if retryCount >= maxRetry {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
-			} else {
-				_ = d.Queries.UpdateJobHistoryDelayed(ctx, taskID)
-			}
-		}
-		h.log.Info("install_compliance_tools: agent not connected", "host_id", p.HostID, "attempt", attempt)
-		return fmt.Errorf("%s: %w", msg, ErrRetryLater)
+		return retryLater("Agent is not connected. Cannot run install.")
 	}
-
 	msg := map[string]interface{}{"type": "install_scanner", "job_id": taskID}
 	if err := sendJSONInTaskScope(h.registry, p.ApiID, p.Host, msg); err != nil {
-		errMsg := "Failed to send install_scanner command to agent"
-		if taskID != "" && d != nil {
-			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-		}
-		return err
+		h.log.Warn("install_compliance_tools: write failed", "host_id", p.HostID, "error", err)
+		return retryLater("Failed to send install_scanner command to agent")
 	}
-
-	if rdb == nil {
-		if taskID != "" && d != nil {
-			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-		}
-		h.log.Info("install_compliance_tools: sent (no Redis for polling)", "host_id", p.HostID)
-		return nil
-	}
-
-	statusKey := workerTenantKey(p.Host, "integration_status:"+p.ApiID+":compliance")
-	deadline := time.Now().Add(complianceInstallTimeout)
-	pollTimer := time.NewTimer(compliancePollInterval)
-	defer pollTimer.Stop()
-
-	for time.Now().Before(deadline) {
-		select {
-		case <-ctx.Done():
-			errMsg := "Job cancelled (context cancelled)"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-			}
-			return ctx.Err()
-		default:
-		}
-
-		cancelled, _ := rdb.Get(ctx, cancelKey).Result()
-		if cancelled != "" {
-			_ = rdb.Del(ctx, cancelKey).Err()
-			errMsg := "Cancelled by user"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-			}
-			return nil
-		}
-
-		raw, err := rdb.Get(ctx, statusKey).Result()
-		if err == nil {
-			if finished, failure := InstallOutcome(raw, taskID); finished {
-				if failure == "" {
-					if taskID != "" && d != nil {
-						_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-					}
-					h.log.Info("install_compliance_tools: completed", "host_id", p.HostID)
-					return nil
-				}
-				if taskID != "" && d != nil {
-					_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &failure})
-				}
-				return nil
-			}
-		}
-
-		pollTimer.Reset(compliancePollInterval)
-		select {
-		case <-ctx.Done():
-			errMsg := "Job cancelled (context cancelled)"
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-			}
-			return ctx.Err()
-		case <-pollTimer.C:
-		}
-	}
-
-	errMsg := "Install timed out after 5 minutes"
-	if taskID != "" && d != nil {
-		_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
-	}
-	h.log.Warn("install_compliance_tools: timeout", "host_id", p.HostID)
+	h.log.Info("install_compliance_tools: sent, the agent reports the outcome", "host_id", p.HostID)
 	return nil
 }
 

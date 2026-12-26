@@ -2336,6 +2336,8 @@ All timeout values are in seconds unless otherwise noted.
 
 The default of 30 suits up to about 50 hosts. Above that, the server logs `database connection pool may be undersized for current host count` at startup with a recommended value, about 1.5 connections per host. Postgres allows 100 connections by default, so raise `max_connections` in Postgres before you set a limit near or above that.
 
+Background jobs share this limit with the pages and the agents. The server runs up to 20 jobs at once: 10 for work that must start on time, such as patch runs, reboots, policy schedules and host status, and 10 for slower work, such as compliance, scheduled reports, notifications and CVE scans. Each job uses one connection most of the time, so on a busy server keep the limit well above 20.
+
 ---
 
 ### 4. Authentication and Sessions

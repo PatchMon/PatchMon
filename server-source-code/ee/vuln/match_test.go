@@ -49,7 +49,7 @@ func TestFetchLockWaitIgnoresStatementTimeout(t *testing.T) {
 	if strings.Contains(url, "?") {
 		sep = "&"
 	}
-	d, err := database.NewFromURL(ctx, url+sep+"statement_timeout=300", 4, 1, &config.Config{})
+	d, err := database.NewFromURL(ctx, url+sep+"statement_timeout=300", 1, 1, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

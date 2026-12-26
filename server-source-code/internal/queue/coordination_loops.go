@@ -40,7 +40,7 @@ func NewCoordinationLoopsTask(p CoordinationLoopsPayload) (*asynq.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypeCoordinationLoops, b, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3),
+	return asynq.NewTask(TypeCoordinationLoops, b, asynq.Queue(QueueContextWork), asynq.MaxRetry(3),
 		asynq.ProcessIn(CoordinationLoopsDebounce)), nil
 }
 

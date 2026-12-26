@@ -249,6 +249,8 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			payload.Delayed = true
 			payload.CancelKey = cancelKey
 			payload.EmittedAt = emittedAt
+		} else {
+			e.takeTurn(ctx, ev, &payload)
 		}
 		task, err := NewNotificationDeliverTask(payload)
 		if err != nil {
@@ -267,6 +269,7 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 			if e.log != nil {
 				e.log.Error("notifications: enqueue failed", "error", err)
 			}
+			Settled(ctx, e.rdb, payload)
 			delivered = false
 			e.releaseDedup(tenantHost, fp)
 		}
