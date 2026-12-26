@@ -183,6 +183,9 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 		if lookup == nil {
 			lookup = util.LookupVersionFromDNS
 		}
+		if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
+			lookup = func(string) (string, error) { return currentVersion, nil }
+		}
 		latestVersion, err := lookup(serverVersionDNS)
 		if err != nil {
 			// Fall back to cached data from settings

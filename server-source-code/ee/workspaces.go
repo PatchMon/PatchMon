@@ -1,9 +1,13 @@
 package ee
 
 import (
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 )
 
-// WorkspaceSource returns the list of workspaces kept in main's database, or nil in a build without them.
-func WorkspaceSource(_ *database.DB) hostctx.WorkspaceSource { return nil }
+// WorkspaceSource is the list of workspaces kept in main's database.
+func WorkspaceSource(db *database.DB, cfg *config.Config) hostctx.WorkspaceSource {
+	return workspace.NewSource(db, cfg)
+}

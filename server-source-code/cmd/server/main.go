@@ -143,7 +143,7 @@ func main() {
 		redisCache = hostctx.NewRedisCache(ctxRegistry, rdb, cfg.HostCacheTTLMin, slog)
 		slog.Info("multi-host mode enabled", "registry_poll_interval", "60s")
 	}
-	workspaces, err := hostctx.StartWorkspaces(ctx, cfg, ee.WorkspaceSource(db), slog)
+	workspaces, err := hostctx.StartWorkspaces(ctx, cfg, ee.WorkspaceSource(db, cfg), slog)
 	if err != nil {
 		fatal(slog, "workspaces", err)
 	}

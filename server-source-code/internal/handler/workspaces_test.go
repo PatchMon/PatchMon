@@ -4,10 +4,13 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 func TestMainShowsTheNameItWasReachedBy(t *testing.T) {
@@ -54,6 +57,32 @@ func TestMainSeesTheScansQueuedBeforeTheSwitch(t *testing.T) {
 	} {
 		if got := [2]bool{payloadHostIsHere(main, payload), payloadHostIsHere(acme, payload)}; got != want {
 			t.Errorf("%q: main and workspace see it %v, want %v", payload, got, want)
+		}
+	}
+}
+
+func TestAWorkspaceIsNotToldToUpdateTheServer(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	h := NewSettingsHandler(store.NewSettingsStore(d), nil, nil, nil, "")
+	h.lookupTXT = func(string) (string, error) { return "99.0.0", nil }
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		want bool
+	}{
+		{"workspace", hostctx.WithEntry(context.Background(), &hostctx.Entry{ID: "a", Host: "acme.example.test"}), false},
+		{"main", hostctx.WithMain(context.Background(), ws), true},
+	} {
+		for page, serve := range map[string]http.HandlerFunc{"check": h.VersionCheckUpdates("2.2.0"), "current": h.VersionCurrent("2.2.0")} {
+			if page == "current" {
+				h.VersionCheckUpdates("2.2.0")(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil).WithContext(tc.ctx))
+			}
+			rec := httptest.NewRecorder()
+			serve(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(tc.ctx))
+			if got := strings.Contains(rec.Body.String(), "99.0.0"); rec.Code != http.StatusOK || got != tc.want {
+				t.Errorf("%s, %s: %d %s", tc.name, page, rec.Code, rec.Body)
+			}
 		}
 	}
 }

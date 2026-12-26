@@ -7,6 +7,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/ee/macos"
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/fleet"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace"
 	"github.com/PatchMon/PatchMon/server-source-code/ee/vuln"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
@@ -28,4 +29,5 @@ func Register(lic *license.Service) {
 	msp.Register(lic)
 	clientscope.Install(msp.NewScopeHook(lic))
 	fleet.Register(lic)
+	workspace.Register()
 }
