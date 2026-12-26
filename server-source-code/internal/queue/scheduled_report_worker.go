@@ -186,6 +186,10 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 		p.RunID, _ = asynq.GetTaskID(ctx)
 	}
 	defer h.queueNext(ctx, d, rep, p.Host)
+	// Before the work, or the hourly dispatch queues a run that is still going on a second time.
+	if _, err := h.storeNext(ctx, d, rep); err != nil {
+		return err
+	}
 	workCtx, cancel := context.WithTimeout(ctx, h.workTime)
 	defer cancel()
 
@@ -232,9 +236,6 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 	if n := len(dests); n > notifications.MaxReportDestinations {
 		dests = dests[:notifications.MaxReportDestinations]
 		note = fmt.Sprintf("sent to the first %d of %d destinations", len(dests), n)
-	}
-	if _, err := h.storeNext(ctx, d, rep); err != nil {
-		return err
 	}
 	claimed, err := d.Queries.ClaimScheduledReportRun(ctx, db.ClaimScheduledReportRunParams{ID: p.RunID, ScheduledReportID: rep.ID, SummaryHash: &sumHex})
 	if err != nil {

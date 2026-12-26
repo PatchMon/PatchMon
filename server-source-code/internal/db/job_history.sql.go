@@ -12,7 +12,7 @@ import (
 const failUnansweredJobHistory = `-- name: FailUnansweredJobHistory :execrows
 UPDATE job_history
 SET status = 'failed', error_message = $1, completed_at = NOW(), updated_at = NOW()
-WHERE job_name = $2 AND status = 'active'
+WHERE job_name = $2 AND status IN ('active', 'delayed')
   AND updated_at < NOW() - make_interval(secs => $3::double precision)
 `
 

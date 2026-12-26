@@ -411,3 +411,23 @@ func newStalledSocket(t *testing.T) *websocket.Conn {
 	t.Cleanup(func() { close(quit); _ = conn.Close(); srv.Close() })
 	return conn
 }
+
+func TestATimedSendLeavesNoDeadlineBehind(t *testing.T) {
+	t.Parallel()
+	r := New()
+	conn, got := newAgentSocket(t)
+	r.Register("api-1", true, "")
+	r.SetConnection("api-1", conn)
+	if err := r.SendMessageWithTimeout("api-1", websocket.TextMessage, []byte("one"), 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := r.SendMessage("api-1", websocket.TextMessage, []byte("two")); err != nil {
+		t.Fatalf("a later send failed: %v", err)
+	}
+	for _, want := range []string{"one", "two"} {
+		if m, ok := received(got, 2*time.Second); !ok || m != want {
+			t.Fatalf("the agent got %q, %v, want %q", m, ok, want)
+		}
+	}
+}

@@ -48,7 +48,7 @@ WHERE status IN ('active', 'delayed') AND id = (
 -- name: FailUnansweredJobHistory :execrows
 UPDATE job_history
 SET status = 'failed', error_message = sqlc.arg(error_message), completed_at = NOW(), updated_at = NOW()
-WHERE job_name = sqlc.arg(job_name) AND status = 'active'
+WHERE job_name = sqlc.arg(job_name) AND status IN ('active', 'delayed')
   AND updated_at < NOW() - make_interval(secs => sqlc.arg(after_seconds)::double precision);
 
 -- name: HostHasJobHistory :one

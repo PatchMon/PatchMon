@@ -352,10 +352,18 @@ func TestShutdownDrainsBothPoolsAtTheSameTime(t *testing.T) {
 			t.Fatal("the jobs did not start")
 		}
 	}
-	began := time.Now()
-	w.Shutdown()
-	if took := time.Since(began); took > 3500*time.Millisecond {
-		t.Errorf("shutdown took %s for two jobs of 2 seconds, want them drained together", took)
+	stopped := make(chan struct{})
+	go func() { w.Shutdown(); close(stopped) }()
+	time.Sleep(300 * time.Millisecond)
+	for typ, q := range jobs {
+		if _, err := client.Enqueue(asynq.NewTask(typ, nil), asynq.Queue(q)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the shutdown did not end")
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -363,9 +371,22 @@ func TestShutdownDrainsBothPoolsAtTheSameTime(t *testing.T) {
 		if ended[typ] != 1 {
 			t.Errorf("%s ended %d times before the shutdown returned, want 1", typ, ended[typ])
 		}
-		if info, err := inspector.GetQueueInfo(q); err != nil || info.Size != 0 {
-			t.Errorf("%s still holds %+v (%v)", q, info, err)
+		if info, err := inspector.GetQueueInfo(q); err != nil || info.Pending != 1 || info.Active != 0 {
+			t.Errorf("%s was still served while the other pool stopped: %+v (%v)", q, info, err)
 		}
+	}
+}
+
+func TestWorkersUseTheRetryDelayOfEachJob(t *testing.T) {
+	mr, client, inspector := newMiniredisClient(t)
+	quietWorkers(t, mr.Addr(), asynq.HandlerFunc(func(context.Context, *asynq.Task) error { return ErrRetryLater }))
+	if _, err := client.Enqueue(asynq.NewTask(TypeRunScan, nil), asynq.Queue(QueueCompliance), asynq.MaxRetry(3)); err != nil {
+		t.Fatal(err)
+	}
+	var tasks []*asynq.TaskInfo
+	waitFor(t, "the retry", func() bool { tasks, _ = inspector.ListRetryTasks(QueueCompliance); return len(tasks) == 1 })
+	if wait := time.Until(tasks[0].NextProcessAt); wait < complianceScanRetryDelay-5*time.Second || wait > complianceScanRetryDelay {
+		t.Errorf("next try in %s, want %s", wait, complianceScanRetryDelay)
 	}
 }
 
