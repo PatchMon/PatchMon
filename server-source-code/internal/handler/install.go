@@ -262,6 +262,45 @@ func inferHostOS(expectedPlatform *string, osType string) string {
 	return util.InferHostOS(expectedPlatform, osType)
 }
 
+const unixInstallHeader = `#!/bin/sh
+export PATCHMON_URL="%s"
+export PATCHMON_OS="%s"
+export BOOTSTRAP_TOKEN="%s"
+export CURL_FLAGS="%s"
+export SKIP_SSL_VERIFY="%s"
+export FORCE_INSTALL="%s"
+export PATCHMON_HOST_ID="%s"
+%s
+# Fetch actual credentials using bootstrap token (one-time use, expires in 5 minutes)
+fetch_credentials() {
+    CREDS=$(printf '{"token": "%%s"}' "${BOOTSTRAP_TOKEN}" | curl ${CURL_FLAGS} -X POST "${PATCHMON_URL}/api/v1/hosts/bootstrap/exchange" \
+        -H "Content-Type: application/json" \
+        -d @- 2>/dev/null)
+
+    if [ -z "$CREDS" ] || echo "$CREDS" | grep -q '"error"'; then
+        CORS_CODE=$(echo "$CREDS" | grep -oE '"code":"(cors|host)_mismatch"' | cut -d'"' -f4)
+        if [ -n "$CORS_CODE" ]; then
+            echo "ERROR: The PatchMon server rejected the URL this host used (${CORS_CODE}). The hostname in Settings > Server URL must be listed in CORS_ORIGIN."
+            echo "Server response: $CREDS"
+        else
+            echo "ERROR: Failed to fetch credentials. Bootstrap token may have expired."
+            [ -n "$CREDS" ] && echo "Server response: $CREDS"
+            echo "Please request a new installation script."
+        fi
+        exit 1
+    fi
+
+    export API_ID=$(echo "$CREDS" | grep -o '"apiId":"[^"]*"' | cut -d'"' -f4)
+    export API_KEY=$(echo "$CREDS" | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
+
+    if [ -z "$API_ID" ] || [ -z "$API_KEY" ]; then
+        echo "ERROR: Invalid credentials received from server."
+        exit 1
+    fi
+}
+fetch_credentials
+`
+
 // ServeInstall handles GET /api/v1/hosts/install.
 // Requires X-API-ID and X-API-KEY headers. Serves the install script with env vars and bootstrap token injected.
 func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
@@ -381,44 +420,7 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 		forceStr = "true"
 	}
 
-	envBlock := fmt.Sprintf(`#!/bin/sh
-export PATCHMON_URL="%s"
-export PATCHMON_OS="%s"
-export BOOTSTRAP_TOKEN="%s"
-export CURL_FLAGS="%s"
-export SKIP_SSL_VERIFY="%s"
-export FORCE_INSTALL="%s"
-export PATCHMON_HOST_ID="%s"
-%s
-# Fetch actual credentials using bootstrap token (one-time use, expires in 5 minutes)
-fetch_credentials() {
-    CREDS=$(curl ${CURL_FLAGS} -X POST "${PATCHMON_URL}/api/v1/hosts/bootstrap/exchange" \
-        -H "Content-Type: application/json" \
-        -d "{\"token\": \"${BOOTSTRAP_TOKEN}\"}" 2>/dev/null)
-
-    if [ -z "$CREDS" ] || echo "$CREDS" | grep -q '"error"'; then
-        CORS_CODE=$(echo "$CREDS" | grep -oE '"code":"(cors|host)_mismatch"' | cut -d'"' -f4)
-        if [ -n "$CORS_CODE" ]; then
-            echo "ERROR: The PatchMon server rejected the URL this host used (${CORS_CODE}). The hostname in Settings > Server URL must be listed in CORS_ORIGIN."
-            echo "Server response: $CREDS"
-        else
-            echo "ERROR: Failed to fetch credentials. Bootstrap token may have expired."
-            [ -n "$CREDS" ] && echo "Server response: $CREDS"
-            echo "Please request a new installation script."
-        fi
-        exit 1
-    fi
-
-    export API_ID=$(echo "$CREDS" | grep -o '"apiId":"[^"]*"' | cut -d'"' -f4)
-    export API_KEY=$(echo "$CREDS" | grep -o '"apiKey":"[^"]*"' | cut -d'"' -f4)
-
-    if [ -z "$API_ID" ] || [ -z "$API_KEY" ]; then
-        echo "ERROR: Invalid credentials received from server."
-        exit 1
-    fi
-}
-fetch_credentials
-`, serverURL, osParam, token, curlFlags, skipSSLVerify, forceStr, hostIDValue, archExport)
+	envBlock := fmt.Sprintf(unixInstallHeader, serverURL, osParam, token, curlFlags, skipSSLVerify, forceStr, hostIDValue, archExport)
 
 	// Remove shebang from original script and prepend env block
 	script := h.scriptBase
