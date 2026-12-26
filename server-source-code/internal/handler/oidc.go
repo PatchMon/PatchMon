@@ -822,7 +822,7 @@ func (h *OidcHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
-		JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(nil, nil, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg))))
+		JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(nil, nil, h.configuredViaEnv(), h.envPreview())))
 		return
 	}
 	secretSet := false
@@ -831,7 +831,21 @@ func (h *OidcHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		secretSet = err == nil
 	}
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, h.configuredViaEnv(), h.envPreview(), callbackURL)))
+}
+
+func (h *OidcHandler) managed() bool { return h.cfg != nil && h.cfg.AdminMode }
+
+// configuredViaEnv and envPreview say nothing in managed mode, where the environment is the platform's and not the context's.
+func (h *OidcHandler) configuredViaEnv() bool {
+	return !h.managed() && config.ConfiguredViaEnv(h.cfg)
+}
+
+func (h *OidcHandler) envPreview() map[string]string {
+	if h.managed() {
+		return nil
+	}
+	return config.EnvPreview(h.cfg)
 }
 
 // ImportFromEnv handles POST /api/v1/auth/oidc/settings/import-from-env.
@@ -841,7 +855,11 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusServiceUnavailable, "Settings not available")
 		return
 	}
-	if !config.ConfiguredViaEnv(h.cfg) {
+	if h.managed() {
+		Error(w, http.StatusForbidden, "Importing SSO settings from the environment is not available in managed mode")
+		return
+	}
+	if !h.configuredViaEnv() {
 		Error(w, http.StatusBadRequest, "OIDC is not configured via .env")
 		return
 	}
@@ -898,7 +916,7 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 		secretSet = err == nil
 	}
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, h.configuredViaEnv(), h.envPreview(), callbackURL)))
 }
 
 // oidcTrustChanged reports whether before -> after changes which identity provider PatchMon trusts
@@ -1009,7 +1027,7 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	h.evictOidcClient(r.Context())
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, h.configuredViaEnv(), h.envPreview(), callbackURL)))
 }
 
 func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv bool, envPreview map[string]string, callbackURL ...string) map[string]interface{} {
