@@ -279,6 +279,7 @@ describe("before approving", () => {
 		["approver_is_requester", SECOND],
 		["window_closed", /can no longer start/],
 		["unknown", /could not check who may approve/],
+		["no_permission", /^Your access has changed/],
 	])("explains why it cannot be approved: %s", async (reason, text) => {
 		const { server } = createServer(checked({ approval: cannot(reason) }));
 		await openRun(server);
@@ -368,6 +369,47 @@ describe("acting on a run", () => {
 		press("Retry");
 		await waitFor(() => expect(address()).toBe("/patching/runs/r8"));
 		expect(await screen.findByText(text)).toBeInTheDocument();
+	});
+});
+
+describe("why a run failed", () => {
+	const failed = (cause, over = {}) =>
+		own({
+			status: "failed",
+			failure: { cause, evidence: "error processing package HOST-TEXT" },
+			...over,
+		});
+	const LOCKED =
+		/^Likely cause: Another update was already running on the host/;
+
+	it.each([
+		["package_manager_locked", LOCKED],
+		[
+			"install_script_failed",
+			"Likely cause: A package's install script failed.",
+		],
+	])("says so in fixed words: %s", async (cause, text) => {
+		const { server } = createServer(failed(cause));
+		await openRun(server);
+		expect(screen.getByText(text)).toBeVisible();
+		expect(actions()).toEqual(["Retry"]);
+		expect(pageText()).not.toContain("HOST-TEXT");
+	});
+
+	it.each([
+		["the server does not know", failed("unknown"), MAY_ACT],
+		["the word is new", failed("SOMETHING NEW"), MAY_ACT],
+		["there is none", failed(undefined, { failure: null }), MAY_ACT],
+		[
+			"the provider started the run",
+			failed("disk_full", { triggered_by_username: null }),
+			MAY_ACT,
+		],
+		["the user may not patch", failed("disk_full"), VIEW_ALL],
+	])("says nothing when %s", async (_, theRun, permissions) => {
+		const { server } = createServer(theRun, { permissions });
+		await openRun(server);
+		expect(pageText()).not.toMatch(/likely cause|SOMETHING NEW|HOST-TEXT/i);
 	});
 });
 

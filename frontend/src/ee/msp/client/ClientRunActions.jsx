@@ -154,6 +154,9 @@ const ClientRunActions = ({ run }) => {
 					onDecline={() => setDeclining(true)}
 				/>
 			)}
+			{can.cause && (
+				<FleetNotice tone="info">Likely cause: {can.cause}.</FleetNotice>
+			)}
 			{(can.stop || can.retry) && (
 				<div className="flex flex-col gap-2 sm:flex-row">
 					{can.stop && (

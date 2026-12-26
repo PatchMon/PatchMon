@@ -4,7 +4,7 @@ import {
 	requestedPackageNames,
 } from "../../../utils/patchRun";
 import { isProxmox } from "../../../utils/proxmox";
-import { canRetryRun } from "../../../utils/runOutcome";
+import { canRetryRun, FAILURE_CAUSES } from "../../../utils/runOutcome";
 import { restartNote } from "../../../utils/windowsPatching";
 
 const DECIDABLE = ["validated", "pending_approval"];
@@ -17,6 +17,7 @@ export const runActions = (run) => {
 	const stop = STOPPABLE.includes(run.status);
 	const retry = canRetryRun(run);
 	return {
+		cause: own ? likelyCause(run) : null,
 		decide: own && decide,
 		stop: own && stop,
 		retry: own && retry,
@@ -30,6 +31,15 @@ export const DECLINED_BY_PROVIDER =
 // The server names only this client's own users here too.
 export const isDeclinedByProvider = (run) =>
 	run.status === "declined" && !run.declined_by_username;
+
+// By code only: "evidence" is text from the host's output.
+export const likelyCause = (run) => {
+	const { cause } = run.failure ?? {};
+	if (run.status !== "failed" || cause === "unknown") return null;
+	return Object.hasOwn(FAILURE_CAUSES, cause ?? "")
+		? FAILURE_CAUSES[cause].title
+		: null;
+};
 
 const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
 

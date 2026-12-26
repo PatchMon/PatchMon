@@ -36,6 +36,7 @@ export const REFUSALS = {
 	approval_rule_changed:
 		"The approval rules for this host have just changed. Try again.",
 	access_changed: ACCESS_CHANGED,
+	no_permission: ACCESS_CHANGED,
 	reboot_permission_required: REBOOT_BLOCKED.no_permission,
 	reboots_disabled: REBOOT_BLOCKED.reboots_disabled,
 	reboot_not_permitted: REBOOT_BLOCKED.policy_forbids,
