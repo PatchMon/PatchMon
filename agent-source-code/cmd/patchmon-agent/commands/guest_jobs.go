@@ -40,8 +40,7 @@ var (
 	guestProofPoll    = 3 * time.Second
 )
 
-// nodeWork is held for reading by a patch run or reboot of this node, and for writing while a guest's
-// snapshot is taken or removed.
+// nodeWork is held for reading by a patch run and for writing by a guest snapshot, both inside beginPatchRun.
 var nodeWork sync.RWMutex
 
 var guestJobOps = map[string]string{
@@ -256,7 +255,7 @@ func (r *guestJobRunner) process(job *guestJob) {
 	if privileged.DetachedOp(guestJobOps[job.Op]) {
 		end, ok := beginPatchRun()
 		if !ok {
-			r.finish(c, job.JobID, failedGuestJob(hypervisor.CodeProviderBusy, msgAgentUpdating))
+			r.finish(c, job.JobID, failedGuestJob(hypervisor.CodeProviderBusy, guestJobRefusal()))
 			return
 		}
 		defer end()

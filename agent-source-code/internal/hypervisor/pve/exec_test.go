@@ -71,6 +71,9 @@ func TestACommandThatCannotBeStoppedIsLeftOnce(t *testing.T) {
 	if _, err := run(context.Background(), 100, "/bin/echo", "x"); !errors.Is(err, errCommandStuck) {
 		t.Errorf("another command was started behind a stuck one: %v", err)
 	}
+	if _, err := run(context.Background(), 100, systemctlPath, "--version"); errors.Is(err, errCommandStuck) {
+		t.Error("a hung Proxmox command must not hide whether a snapshot task is running")
+	}
 	close(release)
 	for range 500 {
 		if stuckCommands.Load() == 0 {

@@ -57,7 +57,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 
 // run executes one fixed argument list, never a shell, and returns at most limit bytes of its stdout.
 func run(ctx context.Context, limit int, argv ...string) ([]byte, error) {
-	if stuckCommands.Load() > 0 {
+	if argv[0] != systemctlPath && stuckCommands.Load() > 0 {
 		return nil, errCommandStuck
 	}
 	ctx, cancel := context.WithCancelCause(ctx)

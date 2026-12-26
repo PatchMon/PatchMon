@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"patchmon-agent/internal/hypervisor"
+	"patchmon-agent/internal/hypervisor/pve"
 	"patchmon-agent/internal/privileged"
 )
 
@@ -19,7 +20,21 @@ var guestOpLimits = map[string]time.Duration{
 	privileged.OpGuestSnapshotDelete: 600 * time.Second,
 }
 
-var guestMutating atomic.Bool
+var (
+	guestMutating    atomic.Bool
+	restartsUnderWay atomic.Int32
+)
+
+// guestTaskRunning runs where root is, and also sees a snapshot task that outlived the process that started it.
+var guestTaskRunning = func(ctx context.Context) (bool, error) {
+	switch {
+	case guestMutating.Load():
+		return true, nil
+	case !isHypervisorNode():
+		return false, nil
+	}
+	return pve.New(hypervisor.DefaultMaxUsedPercent).TaskRunning(ctx)
+}
 
 // runGuestOperation runs where root is. It reads policy.yaml again itself, because an agent without the
 // helper reaches it without any policy check.
@@ -40,6 +55,9 @@ func runGuestOperation(ctx context.Context, req *privileged.Request, policyPath 
 			return nil, hypervisor.Errorf(hypervisor.CodeProviderBusy, "another snapshot is being taken or removed on this node")
 		}
 		defer guestMutating.Store(false)
+		if restartsUnderWay.Load() > 0 {
+			return nil, hypervisor.Errorf(hypervisor.CodeProviderBusy, "this node is about to restart")
+		}
 		ctx = context.WithoutCancel(ctx)
 	}
 	ctx, cancel := context.WithTimeout(ctx, guestOpLimits[req.Op])

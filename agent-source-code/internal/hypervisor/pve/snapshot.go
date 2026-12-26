@@ -475,7 +475,8 @@ func (d *Driver) runState(ctx context.Context, g *guest) (string, error) {
 	return string(status.QMP), nil
 }
 
-func (d *Driver) taskRunning(ctx context.Context) (bool, error) {
+// TaskRunning reports whether a task that takes or removes a snapshot is running on this node.
+func (d *Driver) TaskRunning(ctx context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, readTimeout)
 	defer cancel()
 	out, err := d.run(ctx, maxProofOutput, systemctlPath, "show", "--property=ActiveState", "--value", taskUnit)
@@ -492,7 +493,7 @@ func (d *Driver) taskRunning(ctx context.Context) (bool, error) {
 }
 
 func (d *Driver) refuseWhileBusy(ctx context.Context) error {
-	busy, err := d.taskRunning(ctx)
+	busy, err := d.TaskRunning(ctx)
 	if err != nil {
 		return err
 	}
@@ -549,7 +550,7 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 			return "", hypervisorError(hypervisor.CodeSnapshotFailed, "%s was interrupted and left guest %s locked", what, g.id)
 		}
 		if !ended {
-			busy, err := d.taskRunning(ctx)
+			busy, err := d.TaskRunning(ctx)
 			ended = err == nil && !busy
 		}
 		select {
@@ -627,7 +628,7 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 		return hypervisor.State{}, hypervisorError(hypervisor.CodeSnapshotFailed, "%v", err)
 	}
 	// Read before the list: a task that ends in between must not make a finished snapshot look failed.
-	busy, err := d.taskRunning(ctx)
+	busy, err := d.TaskRunning(ctx)
 	if err != nil {
 		return hypervisor.State{}, err
 	}
@@ -643,7 +644,7 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	}
 	// A task that started during the reads is not one that was interrupted.
 	if !busy {
-		if busy, err = d.taskRunning(ctx); err != nil {
+		if busy, err = d.TaskRunning(ctx); err != nil {
 			return hypervisor.State{}, err
 		}
 	}
