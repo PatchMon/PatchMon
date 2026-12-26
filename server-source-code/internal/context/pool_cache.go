@@ -3,6 +3,7 @@ package context
 import (
 	stdctx "context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strconv"
@@ -105,6 +106,12 @@ func NewPoolCache(registry *Registry, cfg *config.Config, ttlMin int, log *slog.
 	}
 	c.recheck = c.migrate
 	c.upgrades = newUpgradeQueue(migrationLimit(cfg), c.upgrade)
+	c.upgrades.slow = func(u *upgrade) {
+		c.logger().Warn("a context database upgrade takes long, perhaps because another session holds a lock; other contexts go on", "upgrade", u.String(), "after", slowUpgrade.String())
+	}
+	c.upgrades.panicked = func(u *upgrade, p any) error {
+		return c.recordUpgradeFailure(poolKey(u.entry), u.entry.Identity(), fmt.Errorf("panic: %v", p))
+	}
 	return c
 }
 
@@ -282,6 +289,9 @@ func (c *PoolCache) acquireUpgraded(ctx stdctx.Context, entry *Entry) (*database
 	if db, release := c.cached(key, entry); db != nil {
 		return db, release, nil
 	}
+	if u := c.upgrades.find(ctx, entry); u != nil {
+		return nil, nil, pendingUpgrade{u}
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -404,7 +414,10 @@ func (c *PoolCache) logger() *slog.Logger {
 	return c.log
 }
 
-const migrationCheckTimeout = 15 * time.Second
+const (
+	migrationCheckTimeout = 15 * time.Second
+	upgradeLockWait       = 10 * time.Second // then the context queues again and leaves its place to others
+)
 
 func (c *PoolCache) migrationDSN(entry *Entry) string {
 	connectTimeout := c.cfg.DBConnectTimeout
@@ -435,15 +448,16 @@ func (c *PoolCache) migrate(ctx stdctx.Context, entry *Entry) error {
 }
 
 // upgrade runs entry's migrations; the upgrade queue calls it.
-func (c *PoolCache) upgrade(ctx stdctx.Context, entry *Entry) error {
+func (c *PoolCache) upgrade(ctx stdctx.Context, u *upgrade) error {
+	entry := u.entry
 	key, identity := poolKey(entry), entry.Identity()
 	if c.registry != nil && c.registry.GetByHost(entry.Host).Identity() != identity {
 		return errContextMoved
 	}
 	started := time.Now()
-	from, to, err := migrate.Upgrade(ctx, c.migrationDSN(entry))
+	from, to, err := migrate.Upgrade(ctx, c.migrationDSN(entry), u.options(upgradeLockWait))
 	switch {
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()), migrate.IsBusy(err):
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()), errors.Is(err, migrate.ErrBusy):
 		return ErrUpgrading
 	case err != nil:
 		return c.recordUpgradeFailure(key, identity, err)

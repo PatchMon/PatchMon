@@ -6,8 +6,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,7 +22,7 @@ import (
 func TestUpgradesRunInOrderOfRankAndArrival(t *testing.T) {
 	order := make(chan string, 8)
 	gate := make(chan struct{})
-	q := newUpgradeQueue(1, func(_ stdctx.Context, e *Entry) error { order <- e.Host; <-gate; return nil })
+	q := newUpgradeQueue(1, func(_ stdctx.Context, u *upgrade) error { order <- u.entry.Host; <-gate; return nil })
 	ctx := stdctx.Background()
 	entries := map[string]*Entry{}
 	for _, h := range []string{"a", "b", "c", "d", "e", "f"} {
@@ -50,7 +54,7 @@ func TestUpgradesRunInOrderOfRankAndArrival(t *testing.T) {
 
 func TestCallersWaitAsLongAsTheirPatience(t *testing.T) {
 	gate := make(chan struct{})
-	q := newUpgradeQueue(1, func(_ stdctx.Context, e *Entry) error { <-gate; return nil })
+	q := newUpgradeQueue(1, func(stdctx.Context, *upgrade) error { <-gate; return nil })
 	ctx := stdctx.Background()
 	running, err := q.add(ctx, &Entry{ID: "a", Host: "a"})
 	if err != nil {
@@ -121,7 +125,7 @@ func TestAPatientCallerDoesNotHoldUpAJob(t *testing.T) {
 	c := NewPoolCache(reg, &config.Config{}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	never := make(chan struct{})
 	defer close(never)
-	c.upgrades.run = func(stdctx.Context, *Entry) error { <-never; return nil }
+	c.upgrades.run = func(stdctx.Context, *upgrade) error { <-never; return nil }
 	opening, gate := make(chan struct{}, 2), make(chan struct{})
 	c.open = func(ctx stdctx.Context, e *Entry) (*database.DB, error) {
 		opening <- struct{}{}
@@ -153,7 +157,7 @@ func TestAPatientCallerDoesNotHoldUpAJob(t *testing.T) {
 func TestAllCachesOfTheProcessShareTheLimit(t *testing.T) {
 	var mu sync.Mutex
 	running, peak := 0, 0
-	run := func(stdctx.Context, *Entry) error {
+	run := func(stdctx.Context, *upgrade) error {
 		mu.Lock()
 		running++
 		peak = max(peak, running)
@@ -187,5 +191,205 @@ func TestAllCachesOfTheProcessShareTheLimit(t *testing.T) {
 	defer mu.Unlock()
 	if peak != 2 {
 		t.Errorf("%d upgrades ran at once in three caches, want 2", peak)
+	}
+}
+
+func setSlowUpgrade(t *testing.T, d time.Duration) {
+	t.Helper()
+	prev := slowUpgrade
+	slowUpgrade = d
+	t.Cleanup(func() { slowUpgrade = prev })
+}
+
+func TestAHangingUpgradeGivesItsPlaceBack(t *testing.T) {
+	setSlowUpgrade(t, 200*time.Millisecond)
+	release := make(chan struct{})
+	var mu sync.Mutex
+	var done []string
+	q := newUpgradeQueue(2, func(_ stdctx.Context, u *upgrade) error {
+		if strings.HasPrefix(u.entry.Host, "hang") {
+			u.options(0).Doing("core migration after 97")
+			<-release
+		}
+		mu.Lock()
+		done = append(done, u.entry.Host)
+		mu.Unlock()
+		return nil
+	})
+	slow := make(chan string, 16)
+	q.slow = func(u *upgrade) { slow <- u.String() }
+	ctx := stdctx.Background()
+	var others []*upgrade
+	for _, host := range []string{"hang-1", "hang-2", "a", "b", "c"} {
+		u, err := q.add(ctx, &Entry{ID: host, Host: host})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasPrefix(host, "hang") {
+			others = append(others, u)
+		}
+	}
+	for _, u := range others {
+		if err := u.wait(withPatience(ctx, patience{running: 5 * time.Second, queued: 5 * time.Second})); err != nil {
+			t.Errorf("%s behind two hanging contexts: %v", u.entry.Host, err)
+		}
+	}
+	got := []string{<-slow, <-slow}
+	slices.Sort(got)
+	if want := []string{"hang-1 (core migration after 97)", "hang-2 (core migration after 97)"}; !slices.Equal(got, want) || len(slow) != 0 {
+		t.Errorf("reported as slow: %v and %d more, want %v", got, len(slow), want)
+	}
+	if running := q.stillRunning(); running != strings.Join(got, ", ") {
+		t.Errorf("still running: %q", running)
+	}
+	close(release)
+	q.ended.Wait()
+	if len(done) != 5 {
+		t.Errorf("%d upgrades ended, want 5", len(done))
+	}
+	processUpgrades.mu.Lock()
+	defer processUpgrades.mu.Unlock()
+	if processUpgrades.running != 0 || processUpgrades.slow != 0 {
+		t.Errorf("%d running and %d slow upgrades are left in the count", processUpgrades.running, processUpgrades.slow)
+	}
+}
+
+func TestHangingUpgradesHaveATotal(t *testing.T) {
+	setSlowUpgrade(t, 20*time.Millisecond)
+	release := make(chan struct{})
+	started := make(chan struct{}, 32)
+	q := newUpgradeQueue(2, func(stdctx.Context, *upgrade) error { started <- struct{}{}; <-release; return nil })
+	for i := range 12 {
+		if _, err := q.add(stdctx.Background(), &Entry{ID: fmt.Sprint(i), Host: fmt.Sprintf("hang-%d", i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range config.MaxContextMigrations {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("not every place up to the total was used")
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	if n := len(started); n != 0 {
+		t.Errorf("%d upgrades more than the total of %d run", n, config.MaxContextMigrations)
+	}
+	close(release)
+	for q.stillRunning() != "" {
+		time.Sleep(5 * time.Millisecond)
+	}
+	q.ended.Wait()
+}
+
+func TestOneContextCannotTakeEveryWaitingPlace(t *testing.T) {
+	gate := make(chan struct{})
+	q := newUpgradeQueue(1, func(stdctx.Context, *upgrade) error { <-gate; return nil })
+	result := withPatience(stdctx.Background(), patience{running: 20 * time.Second, queued: 20 * time.Second, rank: rankResult})
+	flooded, err := q.add(stdctx.Background(), &Entry{ID: "a", Host: "a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	quiet, err := q.add(stdctx.Background(), &Entry{ID: "b", Host: "b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers := make(chan error, 600)
+	for range 520 {
+		go func() { answers <- flooded.wait(result) }()
+	}
+	for range 520 - maxHeldByContext {
+		if err := <-answers; !errors.Is(err, ErrUpgrading) {
+			t.Fatalf("a request above the context's limit: %v", err)
+		}
+	}
+	if n := heldRequests.Load(); n != maxHeldByContext {
+		t.Errorf("%d requests are held, want %d", n, maxHeldByContext)
+	}
+	other := make(chan error, 1)
+	go func() { other <- quiet.wait(result) }()
+	select {
+	case err := <-other:
+		t.Fatalf("another context's result was not held: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(gate)
+	if err := <-other; err != nil {
+		t.Errorf("another context's result: %v", err)
+	}
+	for range maxHeldByContext {
+		if err := <-answers; err != nil {
+			t.Errorf("a held result: %v", err)
+		}
+	}
+	if n := heldRequests.Load(); n != 0 {
+		t.Errorf("%d held requests are left in the count", n)
+	}
+}
+
+func TestAPanicInOneUpgradeIsThatContextsFailure(t *testing.T) {
+	entry := &Entry{ID: "a", Host: "a.example.test", DatabaseURL: "a"}
+	c := NewPoolCache(&Registry{byHost: map[string]*Entry{entry.Host: entry}}, &config.Config{}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	c.upgrades.run = func(stdctx.Context, *upgrade) error { panic("boom") }
+	u, err := c.upgrades.add(stdctx.Background(), entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := u.wait(withPatience(stdctx.Background(), patience{running: 5 * time.Second, queued: 5 * time.Second})); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Errorf("the upgrade that panicked: %v", err)
+	}
+	if err := c.recentFailure(entry.Host, entry.Identity()); err == nil {
+		t.Error("the failure is not remembered, so every request would try again")
+	}
+}
+
+func TestABurstOfRequestsChecksAContextOnce(t *testing.T) {
+	entry := &Entry{ID: "a", Host: "a.example.test", DatabaseURL: "a"}
+	c := NewPoolCache(&Registry{byHost: map[string]*Entry{entry.Host: entry}}, &config.Config{}, 0, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	never := make(chan struct{})
+	defer close(never)
+	c.upgrades.run = func(stdctx.Context, *upgrade) error { <-never; return nil }
+	var checks atomic.Int64
+	c.open = func(ctx stdctx.Context, e *Entry) (*database.DB, error) {
+		checks.Add(1)
+		time.Sleep(20 * time.Millisecond)
+		u, err := c.upgrades.add(ctx, e)
+		if err != nil {
+			return nil, err
+		}
+		return nil, pendingUpgrade{u}
+	}
+	var wg sync.WaitGroup
+	for range 200 {
+		wg.Go(func() {
+			if _, err := c.GetOrCreate(stdctx.Background(), entry.Host); !errors.Is(err, ErrUpgrading) {
+				t.Errorf("%v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if n := checks.Load(); n != 1 {
+		t.Errorf("the database was checked %d times for 200 requests, want once", n)
+	}
+}
+
+func TestOnlyThePlatformAndAgentResultsWait(t *testing.T) {
+	var got patience
+	seen := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = requestPatience(r) })
+	for _, tc := range []struct {
+		name, method, path string
+		handler            http.Handler
+		want               patience
+	}{
+		{"page", http.MethodGet, "/", seen, patience{running: requestUpgradeWait, rank: rankRequest}},
+		{"agent result", http.MethodPost, "/api/v1/patching/runs/r/output", seen, patience{agentResultUpgradeWait, agentResultUpgradeWait, rankResult}},
+		{"reading a result", http.MethodGet, "/api/v1/patching/runs/r/output", seen, patience{running: requestUpgradeWait, rank: rankRequest}},
+		{"licence path on the public listener", http.MethodPost, "/api/v1/internal/license/key", seen, patience{running: requestUpgradeWait, rank: rankRequest}},
+		{"licence delivery on the internal listener", http.MethodPost, "/api/v1/internal/license/key", PlatformRequest(seen), patience{platformUpgradeWait, platformUpgradeWait, rankResult}},
+	} {
+		tc.handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(tc.method, tc.path, nil))
+		if got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
 	}
 }

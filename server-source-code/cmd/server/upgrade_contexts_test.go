@@ -3,60 +3,174 @@ package main
 import (
 	"context"
 	"net/url"
+	"os"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
 
-func TestUpgradeContextsPrintsOneLineForEachContext(t *testing.T) {
-	ready := pgtest.URL(t)
-	missing, err := url.Parse(ready)
-	if err != nil {
-		t.Fatal(err)
+func TestParseUpgradeContextsArgs(t *testing.T) {
+	good := map[string]upgradeContextsArgs{
+		"":                      {},
+		"--limit 4":             {limit: 4},
+		"--suspended":           {suspended: true},
+		"--suspended --limit=8": {limit: 8, suspended: true},
 	}
-	missing.Path = "/patchmon_test_not_there"
-	good := &hostctx.Entry{ID: "a", Host: "a.example.test", DatabaseURL: ready}
-	pools := func(entries ...*hostctx.Entry) *hostctx.PoolCache {
-		return hostctx.NewPoolCache(hostctxtest.Registry(t, entries...), &config.Config{DBConnectTimeout: 5}, 0, nil)
+	for in, want := range good {
+		if got, err := parseUpgradeContextsArgs(strings.Fields(in)); err != nil || got != want {
+			t.Errorf("%q: %+v, %v", in, got, err)
+		}
 	}
-
-	var out strings.Builder
-	if code := upgradeContexts(context.Background(), pools(good), &out); code != 0 {
-		t.Errorf("exit code %d, want 0", code)
-	}
-	if got := out.String(); !strings.HasPrefix(got, "[1/1] a.example.test: already up to date\n1 contexts: 0 upgraded, 1 already up to date, 0 failed, in ") {
-		t.Errorf("output:\n%s", got)
-	}
-
-	out.Reset()
-	if code := upgradeContexts(context.Background(), pools(good, &hostctx.Entry{ID: "b", Host: "b.example.test", DatabaseURL: missing.String()}), &out); code != 1 {
-		t.Errorf("exit code with a failed context %d, want 1", code)
-	}
-	got := out.String()
-	password, _ := missing.User.Password()
-	if strings.Count(got, "\n") != 3 || !strings.Contains(got, "b.example.test: failed: ") || !strings.Contains(got, "1 already up to date, 1 failed") ||
-		strings.Contains(got, "postgres://") || (password != "" && strings.Contains(got, password)) {
-		t.Errorf("output:\n%s", got)
+	for _, in := range []string{"--limit 0", "--limit 9", "--limit -1", "--limit two", "--all", "ctx", "--limit 2 ctx"} {
+		if _, err := parseUpgradeContextsArgs(strings.Fields(in)); err == nil || !strings.Contains(err.Error(), "usage:") {
+			t.Errorf("%q: %v", in, err)
+		}
 	}
 }
 
-func TestUpgradeContextsCommandRefusesAServerWithoutARegistry(t *testing.T) {
+func upgradeCommandEnv(t *testing.T, registryURL string) {
+	t.Helper()
 	t.Setenv("ENV_FILE", "/nonexistent")
 	t.Setenv("DATABASE_URL", "postgresql://u:p@127.0.0.1:1/none")
 	t.Setenv("JWT_SECRET", "command-test-secret-0123456789abcdef")
 	t.Setenv("AI_ENCRYPTION_KEY", "command-test-encryption-key-012345")
-	t.Setenv("REGISTRY_DATABASE_URL", "")
+	t.Setenv("REGISTRY_DATABASE_URL", registryURL)
 	t.Setenv("CORS_ORIGIN", "http://example.com")
 	t.Setenv("APP_ENV", "development")
+	t.Setenv("REDIS_HOST", "127.0.0.1")
+	t.Setenv("REDIS_PORT", "1")
+}
+
+func TestUpgradeContextsCommand(t *testing.T) {
+	ctx := context.Background()
+	registry := pgtest.OpenEmpty(t)
+	var name string
+	if err := registry.RawQueryRow(ctx, `SELECT current_database()`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(pgtest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := u.String()
+	u.Path = "/" + name
+	registryURL := u.String()
+	u.Path = "/patchmon_test_not_there"
+	u.User = url.UserPassword(u.User.Username(), "s3cr3t-in-the-url")
+	missing := u.String()
+	for _, sql := range []string{
+		`CREATE TABLE tenants (id TEXT PRIMARY KEY, slug TEXT, host TEXT UNIQUE, database_url TEXT, backend_url TEXT DEFAULT '', status TEXT, max_db_connections INT,
+			min_db_connections INT, max_users INT, max_hosts INT, modules TEXT, created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now())`,
+		`CREATE TABLE tenant_domains (domain TEXT, tenant_id TEXT, domain_type TEXT, status TEXT)`,
+	} {
+		if _, err := registry.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set := func(id, dbURL, status string) {
+		t.Helper()
+		if _, err := registry.Exec(ctx, `INSERT INTO tenants (id, slug, host, database_url, status) VALUES ($1, $1, $1 || '.example.test', $2, $3)
+			ON CONFLICT (id) DO UPDATE SET database_url = excluded.database_url, status = excluded.status`, id, dbURL, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set("a", ready, "active")
+	set("b", ready, "active")
+	set("s", missing, "suspended")
+	set("p", missing, "provisioning")
+	upgradeCommandEnv(t, registryURL)
+	took := regexp.MustCompile(`(in|after) [0-9.]+m?s`)
+	stamp := regexp.MustCompile(`(?m)^2[0-9]{3}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z `)
+	run := func(want int, args ...string) string {
+		t.Helper()
+		var out, errs strings.Builder
+		if code := upgradeContextsCommand(args, &out, &errs); code != want {
+			t.Errorf("%v: exit code %d, want %d\n%s%s", args, code, want, out.String(), errs.String())
+		}
+		if strings.Contains(out.String()+errs.String(), "s3cr3t-in-the-url") || strings.Contains(out.String(), "postgres://") {
+			t.Errorf("%v: the output has a database URL:\n%s%s", args, out.String(), errs.String())
+		}
+		if lines, stamps := strings.Count(out.String(), "\n"), len(stamp.FindAllString(out.String(), -1)); lines != stamps {
+			t.Errorf("%v: %d of %d lines start with the time in UTC:\n%s", args, stamps, lines, out.String())
+		}
+		return took.ReplaceAllString(stamp.ReplaceAllString(out.String(), ""), "$1 T")
+	}
+
+	const limits = " at a time; a server that runs has its own limit on top\n"
+	if got := run(0); !strings.HasPrefix(got, "at most 2"+limits+"active [1/2] ") || !strings.HasSuffix(got,
+		"active: 2 contexts, 0 upgraded, 2 already up to date, 0 failed, in T\nsuspended: 1 contexts left out; --suspended upgrades them, and they stay suspended\n") ||
+		strings.Contains(got, "s.example.test") {
+		t.Errorf("default run:\n%s", got)
+	}
+	got := run(1, "--suspended", "--limit", "1")
+	if !strings.HasPrefix(got, "at most 1"+limits+"suspended [1/1] s.example.test: failed after T: the database refused: ") ||
+		!strings.HasSuffix(got, "suspended: 1 contexts, 0 upgraded, 0 already up to date, 1 failed, in T\nactive: 2 contexts left out; run the command without --suspended for them\n") {
+		t.Errorf("a failed suspended context:\n%s", got)
+	}
+	set("s", ready, "suspended")
+	if got := run(0, "--suspended"); !strings.Contains(got, "suspended [1/1] s.example.test: already up to date") || strings.Contains(got, "a.example.test") {
+		t.Errorf("suspended contexts:\n%s", got)
+	}
+	var status string
+	if err := registry.RawQueryRow(ctx, `SELECT status FROM tenants WHERE id = 's'`).Scan(&status); err != nil || status != "suspended" {
+		t.Errorf("the suspended context is now %q (%v)", status, err)
+	}
+	set("b", missing, "active")
+	if got := run(1); !strings.Contains(got, "b.example.test: failed after T: ") || !strings.Contains(got, "active: 2 contexts, 0 upgraded, 1 already up to date, 1 failed, in T\n") {
+		t.Errorf("a failed active context:\n%s", got)
+	}
+	if _, err := registry.Exec(ctx, `UPDATE tenants SET status = 'provisioning'`); err != nil {
+		t.Fatal(err)
+	}
+	run(1)
+	run(0, "--suspended")
+	if _, err := registry.Exec(ctx, `DROP TABLE tenants`); err != nil {
+		t.Fatal(err)
+	}
+	run(1)
+}
+
+func TestTheFirstSignalStopsAndTheSecondEndsTheCommand(t *testing.T) {
+	signals := make(chan os.Signal, 2)
+	exits := make(chan int, 1)
+	var errs strings.Builder
+	ctx, stop := stopOnSignal(context.Background(), signals, &errs, func(code int) { exits <- code })
+	defer stop()
+	signals <- os.Interrupt
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the first signal did not stop the command")
+	}
+	select {
+	case code := <-exits:
+		t.Fatalf("the first signal ended the process with %d", code)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if !strings.Contains(errs.String(), "second signal ends the command at once") {
+		t.Errorf("hint %q", errs.String())
+	}
+	signals <- os.Interrupt
+	select {
+	case code := <-exits:
+		if code != 130 {
+			t.Errorf("exit code %d, want 130", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("the second signal did not end the command")
+	}
+}
+
+func TestUpgradeContextsCommandRefusesAServerWithoutARegistry(t *testing.T) {
+	upgradeCommandEnv(t, "")
 	var out, errs strings.Builder
 	if code := upgradeContextsCommand(nil, &out, &errs); code != 1 || !strings.Contains(errs.String(), "context registry only") || out.Len() != 0 {
 		t.Errorf("code %d, out %q, err %q", code, out.String(), errs.String())
 	}
-	if code := upgradeContextsCommand([]string{"--all"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), upgradeContextsUsage) {
+	if code := upgradeContextsCommand([]string{"--all"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "exit codes:") {
 		t.Errorf("wrong usage: code %d, err %q", code, errs.String())
 	}
 }

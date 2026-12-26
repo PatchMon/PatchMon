@@ -23,13 +23,21 @@ const (
 var agentResult = regexp.MustCompile(`^/api/[^/]+/(patching/runs/[^/]+/(output|items)|compliance/scans|hosts/integration-status)$`)
 
 func requestPatience(r *http.Request) patience {
-	switch {
-	case r.Method == http.MethodPost && agentResult.MatchString(r.URL.Path):
+	if p, ok := r.Context().Value(patienceKey{}).(patience); ok {
+		return p
+	}
+	if r.Method == http.MethodPost && agentResult.MatchString(r.URL.Path) {
 		return patience{running: agentResultUpgradeWait, queued: agentResultUpgradeWait, rank: rankResult}
-	case strings.HasPrefix(r.URL.Path, "/api/v1/internal/license/"):
-		return patience{running: platformUpgradeWait, queued: platformUpgradeWait, rank: rankResult}
 	}
 	return patience{running: requestUpgradeWait, rank: rankRequest}
+}
+
+// PlatformRequest marks requests of the platform itself: they wait for a context's upgrade, and it goes first. Put it
+// after the platform's authentication and before Middleware.
+func PlatformRequest(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(withPatience(r.Context(), patience{running: platformUpgradeWait, queued: platformUpgradeWait, rank: rankResult})))
+	})
 }
 
 const upgradingPage = `<!doctype html>

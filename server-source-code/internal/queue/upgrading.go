@@ -43,14 +43,43 @@ func onceForEachContext(ctx context.Context, poolCache *hostctx.PoolCache, fn fu
 // isFailure keeps a job from using up its retries while its context's database is being upgraded.
 func isFailure(err error) bool { return err != nil && !errors.Is(err, hostctx.ErrUpgrading) }
 
-// skipUpgrading ends a job that has no retries when its context is being upgraded: whatever queued it queues it again,
-// and asynq would otherwise archive it.
-func skipUpgrading(next asynq.Handler) asynq.Handler {
-	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
-		err := next.ProcessTask(ctx, t)
-		if maxRetry, ok := asynq.GetMaxRetry(ctx); ok && maxRetry == 0 && errors.Is(err, hostctx.ErrUpgrading) {
+// taskQueue queues tasks; *asynq.Client satisfies it.
+type taskQueue interface {
+	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+// waitForUpgrade keeps a job from being archived because its context is being upgraded, which asynq does when no retry is
+// left. A job without retries ends: whatever queued it queues it again. For one on its last try it queues a copy.
+func waitForUpgrade(q taskQueue) asynq.MiddlewareFunc {
+	return func(next asynq.Handler) asynq.Handler {
+		return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+			timeout := time.Duration(0)
+			if deadline, ok := ctx.Deadline(); ok {
+				timeout = time.Until(deadline).Round(time.Second)
+			}
+			err := next.ProcessTask(ctx, t)
+			if !errors.Is(err, hostctx.ErrUpgrading) {
+				return err
+			}
+			retried, _ := asynq.GetRetryCount(ctx)
+			maxRetry, known := asynq.GetMaxRetry(ctx)
+			queueName, named := asynq.GetQueueName(ctx)
+			switch {
+			case !known || !named || retried < maxRetry:
+				return err
+			case maxRetry == 0:
+				return nil
+			case q == nil:
+				return err
+			}
+			opts := []asynq.Option{asynq.Queue(queueName), asynq.MaxRetry(maxRetry), asynq.ProcessIn(upgradeRetryDelay)}
+			if timeout > 0 {
+				opts = append(opts, asynq.Timeout(timeout))
+			}
+			if _, qerr := q.EnqueueContext(context.WithoutCancel(ctx), asynq.NewTaskWithHeaders(t.Type(), t.Payload(), t.Headers()), opts...); qerr != nil {
+				return errors.Join(err, qerr)
+			}
 			return nil
-		}
-		return err
-	})
+		})
+	}
 }

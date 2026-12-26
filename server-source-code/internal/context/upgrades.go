@@ -3,12 +3,17 @@ package context
 import (
 	stdctx "context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"maps"
+	"runtime/debug"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 )
 
@@ -33,17 +38,34 @@ func withPatience(ctx stdctx.Context, p patience) stdctx.Context {
 	return stdctx.WithValue(ctx, patienceKey{}, p)
 }
 
-// maxHeldRequests bounds how many requests wait for upgrades to end; the ones above it are answered at once.
-const maxHeldRequests = 500
+// At most this many requests wait for upgrades to end, in the process and for one context; the ones above are answered
+// at once. The wait comes before authentication.
+const (
+	maxHeldRequests  = 500
+	maxHeldByContext = 50
+)
 
 var heldRequests atomic.Int64
 
 type upgrade struct {
 	entry   *Entry
 	rank    int
+	held    atomic.Int64
+	doing   atomic.Pointer[string]
 	started chan struct{}
 	done    chan struct{}
 	err     error // set before done closes
+}
+
+func (u *upgrade) String() string {
+	if what := u.doing.Load(); what != nil {
+		return poolKey(u.entry) + " (" + *what + ")"
+	}
+	return poolKey(u.entry)
+}
+
+func (u *upgrade) options(lockWait time.Duration) migrate.UpgradeOptions {
+	return migrate.UpgradeOptions{LockWait: lockWait, Doing: func(what string) { u.doing.Store(&what) }}
 }
 
 // pendingUpgrade tells acquire which upgrade to wait for; it never leaves this package.
@@ -61,6 +83,10 @@ func (u *upgrade) wait(ctx stdctx.Context) error {
 	default:
 	}
 	if p.rank == rankResult {
+		defer u.held.Add(-1)
+		if u.held.Add(1) > maxHeldByContext {
+			return ErrUpgrading
+		}
 		defer heldRequests.Add(-1)
 		if heldRequests.Add(1) > maxHeldRequests {
 			return ErrUpgrading
@@ -93,10 +119,15 @@ func (u *upgrade) wait(ctx stdctx.Context) error {
 	}
 }
 
+// slowUpgrade is how long an upgrade keeps its place. One that takes longer usually waits for a lock that another session
+// holds; it goes on, and the next context starts.
+var slowUpgrade = 2 * time.Minute
+
 // upgradePlaces counts the upgrades running in this process, whichever cache they belong to.
 type upgradePlaces struct {
 	mu      sync.Mutex
 	running int
+	slow    int // gave their place back, and still run
 	waiting map[*upgradeQueue]bool
 }
 
@@ -106,7 +137,7 @@ var processUpgrades = &upgradePlaces{waiting: map[*upgradeQueue]bool{}}
 func (p *upgradePlaces) take(q *upgradeQueue) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.running >= q.limit {
+	if p.running >= q.limit || p.running+p.slow >= config.MaxContextMigrations {
 		p.waiting[q] = true
 		return false
 	}
@@ -114,13 +145,42 @@ func (p *upgradePlaces) take(q *upgradeQueue) bool {
 	return true
 }
 
-func (p *upgradePlaces) leave() {
+// watch gives a taken place back after slowUpgrade and then calls slow. The function it returns ends the upgrade.
+func (p *upgradePlaces) watch(slow func()) (leave func()) {
+	ended, lent := false, false
+	timer := time.AfterFunc(slowUpgrade, func() {
+		p.mu.Lock()
+		if ended {
+			p.mu.Unlock()
+			return
+		}
+		lent = true
+		p.running--
+		p.slow++
+		p.mu.Unlock()
+		slow()
+		p.wake()
+	})
+	return func() {
+		timer.Stop()
+		p.mu.Lock()
+		ended = true
+		if lent {
+			p.slow--
+		} else {
+			p.running--
+		}
+		p.mu.Unlock()
+		p.wake()
+	}
+}
+
+func (p *upgradePlaces) wake() {
 	p.mu.Lock()
-	p.running--
-	wake := slices.Collect(maps.Keys(p.waiting))
+	queues := slices.Collect(maps.Keys(p.waiting))
 	clear(p.waiting)
 	p.mu.Unlock()
-	for _, q := range wake {
+	for _, q := range queues {
 		q.mu.Lock()
 		q.next()
 		q.mu.Unlock()
@@ -130,19 +190,23 @@ func (p *upgradePlaces) leave() {
 // upgradeQueue runs the context migrations of one cache in the background, at most limit at a time in the process. A
 // waiting context costs one entry in a slice: no goroutine and no connection.
 type upgradeQueue struct {
-	run func(stdctx.Context, *Entry) error
+	run      func(stdctx.Context, *upgrade) error
+	slow     func(*upgrade)            // an upgrade gave its place back
+	panicked func(*upgrade, any) error // returns the error for a panic in run
 
 	mu      sync.Mutex
 	limit   int
 	waiting []*upgrade
+	active  map[*upgrade]bool
 	byKey   map[string]*upgrade
 	ended   sync.WaitGroup
 	ctx     stdctx.Context
 	stop    stdctx.CancelFunc
 }
 
-func newUpgradeQueue(limit int, run func(stdctx.Context, *Entry) error) *upgradeQueue {
-	q := &upgradeQueue{limit: limit, run: run, byKey: map[string]*upgrade{}}
+func newUpgradeQueue(limit int, run func(stdctx.Context, *upgrade) error) *upgradeQueue {
+	q := &upgradeQueue{limit: limit, run: run, byKey: map[string]*upgrade{}, active: map[*upgrade]bool{},
+		slow: func(*upgrade) {}, panicked: func(_ *upgrade, p any) error { return fmt.Errorf("panic: %v", p) }}
 	q.ctx, q.stop = stdctx.WithCancel(stdctx.Background())
 	return q
 }
@@ -206,21 +270,59 @@ func (q *upgradeQueue) next() {
 		u := q.waiting[0]
 		q.waiting = slices.Delete(q.waiting, 0, 1)
 		q.ended.Add(1)
+		q.active[u] = true
 		close(u.started)
+		leave := processUpgrades.watch(func() { q.slow(u) })
 		go func() {
 			defer q.ended.Done()
-			err := q.run(q.ctx, u.entry)
+			err := q.runSafely(u)
 			q.mu.Lock()
 			u.err = err
 			delete(q.byKey, poolKey(u.entry))
+			delete(q.active, u)
 			close(u.done)
 			q.mu.Unlock()
-			processUpgrades.leave()
+			leave()
 			q.mu.Lock()
 			q.next()
 			q.mu.Unlock()
 		}()
 	}
+}
+
+func (q *upgradeQueue) runSafely(u *upgrade) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("a context database upgrade panicked", "host", poolKey(u.entry), "panic", p, "stack", string(debug.Stack()))
+			err = q.panicked(u, p)
+		}
+	}()
+	return q.run(q.ctx, u)
+}
+
+// halt starts nothing more and returns the contexts that were still waiting. Running upgrades finish the migration they
+// are in.
+func (q *upgradeQueue) halt() []*Entry {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.stop()
+	var left []*Entry
+	for _, u := range q.waiting {
+		left = append(left, u.entry)
+	}
+	q.waiting = nil
+	return left
+}
+
+func (q *upgradeQueue) stillRunning() string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	var names []string
+	for u := range q.active {
+		names = append(names, u.String())
+	}
+	slices.Sort(names)
+	return strings.Join(names, ", ")
 }
 
 // StopUpgrades starts no further context upgrade and lets the running ones finish the migration they are in. A server
@@ -229,80 +331,89 @@ func (c *PoolCache) StopUpgrades(ctx stdctx.Context) error {
 	if c == nil {
 		return nil
 	}
-	c.upgrades.mu.Lock()
-	c.upgrades.stop()
-	c.upgrades.mu.Unlock()
+	c.upgrades.halt()
 	done := make(chan struct{})
 	go func() { c.upgrades.ended.Wait(); close(done) }()
 	select {
 	case <-done:
 		return nil
 	case <-ctx.Done():
-		return ctx.Err()
+		return fmt.Errorf("still running, and marked as dirty if the server ends now: %s", c.upgrades.stillRunning())
 	}
 }
 
 // UpgradeResult is what UpgradeAll did for one context. From and To are core schema versions.
 type UpgradeResult struct {
-	Host     string
+	Host string
+	// Slow is set on an extra report: the upgrade still runs, and has given its place to the next context.
+	Slow     string
 	UpToDate bool
 	From, To uint
 	Took     time.Duration
 	Err      error
 }
 
-// UpgradeAll brings the database of every registered context up to date, as many at a time as the configuration allows,
-// and calls report once for each, never at the same time. When ctx ends, it reports the remaining contexts as not started.
-func (c *PoolCache) UpgradeAll(ctx stdctx.Context, report func(UpgradeResult)) {
-	hosts := c.ListHosts()
-	slices.Sort(hosts)
-	next := make(chan string)
-	results := make(chan UpgradeResult)
-	var wg sync.WaitGroup
-	for range c.upgrades.limit {
-		wg.Go(func() {
-			for host := range next {
-				results <- c.upgradeNow(ctx, host)
-			}
-		})
+// UpgradeAll brings the databases of entries up to date, as many at a time as the configuration allows, and calls report
+// once for each, never at the same time. When ctx ends, the running upgrades finish the migration they are in, and the
+// remaining contexts are reported as not started.
+func (c *PoolCache) UpgradeAll(ctx stdctx.Context, entries []*Entry, report func(UpgradeResult)) {
+	results := make(chan UpgradeResult, 2*len(entries))
+	q := newUpgradeQueue(c.upgrades.limit, func(ctx stdctx.Context, u *upgrade) error {
+		r := c.upgradeNow(ctx, u)
+		results <- r
+		return r.Err
+	})
+	q.slow = func(u *upgrade) { results <- UpgradeResult{Host: u.entry.Host, Slow: u.String(), Took: slowUpgrade} }
+	q.panicked = func(u *upgrade, p any) error {
+		r := UpgradeResult{Host: u.entry.Host, Err: fmt.Errorf("panic: %v", p)}
+		results <- r
+		return r.Err
 	}
-	go func() {
-		for _, host := range hosts {
-			next <- host
+	left := 0
+	for _, e := range slices.SortedFunc(slices.Values(entries), func(a, b *Entry) int { return strings.Compare(a.Host, b.Host) }) {
+		if q.find(ctx, e) == nil {
+			if _, err := q.add(ctx, e); err != nil {
+				report(UpgradeResult{Host: e.Host, Err: err})
+				continue
+			}
+			left++
 		}
-		close(next)
-		wg.Wait()
-		close(results)
-	}()
-	for r := range results {
-		report(r)
+	}
+	for stopped := ctx.Done(); left > 0; {
+		select {
+		case r := <-results:
+			if r.Slow == "" {
+				left--
+			}
+			report(r)
+		case <-stopped:
+			stopped = nil
+			for _, e := range q.halt() {
+				left--
+				report(UpgradeResult{Host: e.Host, Err: errors.New("not started")})
+			}
+		}
 	}
 }
 
-func (c *PoolCache) upgradeNow(ctx stdctx.Context, host string) UpgradeResult {
-	r := UpgradeResult{Host: host}
-	entry := c.Entry(host)
-	switch {
-	case ctx.Err() != nil:
-		r.Err = errors.New("not started")
-		return r
-	case entry == nil || entry.DatabaseURL == "":
+func (c *PoolCache) upgradeNow(ctx stdctx.Context, u *upgrade) (r UpgradeResult) {
+	r.Host = u.entry.Host
+	if u.entry.DatabaseURL == "" {
 		r.Err = errors.New("the registry has no database for it")
 		return r
 	}
+	started := time.Now()
+	defer func() {
+		r.Took = time.Since(started)
+		if ctx.Err() != nil && errors.Is(r.Err, ctx.Err()) {
+			r.Err = errors.New("interrupted, run the command again")
+		}
+	}()
 	checkCtx, cancel := stdctx.WithTimeout(ctx, migrationCheckTimeout)
 	defer cancel()
-	if r.UpToDate, r.Err = migrate.UpToDate(checkCtx, c.migrationDSN(entry)); r.UpToDate || r.Err != nil {
+	if r.UpToDate, r.Err = migrate.UpToDate(checkCtx, c.migrationDSN(u.entry)); r.UpToDate || r.Err != nil {
 		return r
 	}
-	started := time.Now()
-	r.From, r.To, r.Err = migrate.Upgrade(ctx, c.migrationDSN(entry))
-	r.Took = time.Since(started)
-	switch {
-	case r.Err != nil && ctx.Err() != nil:
-		r.Err = errors.New("interrupted, run the command again")
-	case migrate.IsBusy(r.Err):
-		r.Err = errors.New("another server is upgrading it, run the command again")
-	}
+	r.From, r.To, r.Err = migrate.Upgrade(ctx, c.migrationDSN(u.entry), u.options(0))
 	return r
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -40,7 +41,7 @@ func TestAJobWaitsForItsContextWithoutUsingARetry(t *testing.T) {
 	const q = "upgrade-test"
 	srv := asynq.NewServer(asynq.RedisClientOpt{Addr: mr.Addr()}, asynq.Config{Concurrency: 1, Queues: map[string]int{q: 1}, LogLevel: asynq.FatalLevel,
 		RetryDelayFunc: retryDelay, IsFailure: isFailure})
-	if err := srv.Start(skipUpgrading(asynq.HandlerFunc(func(ctx context.Context, _ *asynq.Task) error {
+	if err := srv.Start(waitForUpgrade(client)(asynq.HandlerFunc(func(ctx context.Context, _ *asynq.Task) error {
 		_, _, err := resolveDBForHost(ctx, "upgrading.example.test", nil, pools)
 		return err
 	}))); err != nil {
@@ -114,4 +115,42 @@ func TestStartUpWorkComesBackForContextsThatWereNotReady(t *testing.T) {
 		t.Error("the start-up work does not end with its context")
 	}
 	onceForEachContext(context.Background(), nil, func(context.Context, *database.DB, string) { t.Error("a server without contexts") })
+}
+
+func TestAJobOnItsLastTryIsNotLostToAnUpgrade(t *testing.T) {
+	mr, client, inspector := newMiniredisClient(t)
+	const q = "last-try-test"
+	var tries atomic.Int64
+	srv := asynq.NewServer(asynq.RedisClientOpt{Addr: mr.Addr()}, asynq.Config{Concurrency: 1, Queues: map[string]int{q: 1}, LogLevel: asynq.FatalLevel,
+		DelayedTaskCheckInterval: 50 * time.Millisecond, IsFailure: isFailure,
+		RetryDelayFunc: func(int, error, *asynq.Task) time.Duration { return 10 * time.Millisecond }})
+	if err := srv.Start(waitForUpgrade(client)(asynq.HandlerFunc(func(context.Context, *asynq.Task) error {
+		if tries.Add(1) == 1 {
+			return errors.New("the mail server is away")
+		}
+		return fmt.Errorf("resolve database: %w", hostctx.ErrUpgrading)
+	}))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(srv.Shutdown)
+	if _, err := client.Enqueue(asynq.NewTask("mail", []byte(`{"host":"a"}`)), asynq.Queue(q), asynq.MaxRetry(1), asynq.Timeout(7*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		waiting, _ := inspector.ListScheduledTasks(q)
+		if len(waiting) == 1 {
+			c := waiting[0]
+			if c.Type != "mail" || string(c.Payload) != `{"host":"a"}` || c.MaxRetry != 1 || c.Timeout != 7*time.Minute || time.Until(c.NextProcessAt) > upgradeRetryDelay {
+				t.Errorf("the copy %+v", c)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			archived, _ := inspector.ListArchivedTasks(q)
+			t.Fatalf("no copy is waiting after %d tries; %d jobs archived", tries.Load(), len(archived))
+		}
+	}
+	if archived, err := inspector.ListArchivedTasks(q); err != nil || len(archived) != 0 {
+		t.Errorf("%d jobs archived (%v), want none", len(archived), err)
+	}
 }

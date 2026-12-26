@@ -6,8 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang-migrate/migrate/v4"
-	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/jackc/pgx/v5"
 )
@@ -38,42 +36,35 @@ func TestMigrationsRunWithoutJITUnderTheUsualLock(t *testing.T) {
 			_ = c.Close(ctx)
 		}
 	})
-	ours, err := openDriver(dbURL)
+	ours, err := openDriver(ctx, dbURL, UpgradeOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = ours.Close() }()
 	if err := ours.Run(strings.NewReader(`DO $$ BEGIN IF current_setting('jit') <> 'off' THEN RAISE EXCEPTION 'jit is on'; END IF; END $$`)); err != nil {
 		t.Error(err)
 	}
 
-	theirs, err := (&postgres.Postgres{}).Open(dbURL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = theirs.Close() }()
-	lockID := func(name string, d database.Driver) (id int64) {
+	held := func(name string) (id int64) {
 		t.Helper()
-		if err := d.Lock(); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		defer func() { _ = d.Unlock() }()
 		if err := conn.QueryRow(ctx, `SELECT (classid::bigint << 32) | objid::bigint FROM pg_locks l JOIN pg_database d ON d.oid = l.database
 			WHERE l.locktype = 'advisory' AND l.granted AND d.datname = current_database() ORDER BY 1 LIMIT 1`).Scan(&id); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
 		return id
 	}
-	if a, b := lockID("ours", ours), lockID("golang-migrate", theirs); a != b {
-		t.Errorf("our lock is %d, golang-migrate's own driver takes %d: two releases could migrate one database together", a, b)
+	mine := held("our driver holds its lock from the start")
+	if err := ours.Close(); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestAServerThatFindsTheLockTakenGivesUp(t *testing.T) {
-	if lockWait >= migrate.DefaultLockTimeout {
-		t.Errorf("our wait %s must end before golang-migrate's %s", lockWait, migrate.DefaultLockTimeout)
+	theirs, err := (&postgres.Postgres{}).Open(dbURL)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !IsBusy(database.ErrLocked) || !IsBusy(migrate.ErrLockTimeout) || IsBusy(nil) {
-		t.Error("a taken lock must be told apart from a failure")
+	defer func() { _ = theirs.Close() }()
+	if err := theirs.Lock(); err != nil {
+		t.Fatal(err)
+	}
+	if other := held("golang-migrate"); other != mine {
+		t.Errorf("our lock is %d, golang-migrate's own driver takes %d: two releases could migrate one database together", mine, other)
 	}
 }

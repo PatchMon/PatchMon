@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -26,7 +27,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const publicSchema = 63 // the newest core migration in 2.1.8
+const (
+	publicSchema    = 63 // the newest core migration in 2.1.8
+	suspendedSchema = 40 // an old schema
+)
 
 type upgradeFleet struct {
 	t      *testing.T
@@ -57,6 +61,17 @@ func newUpgradeFleet(t *testing.T, n int) *upgradeFleet {
 		t.Fatal(err)
 	}
 	f := &upgradeFleet{t: t, prefix: "patchmon_test_up_" + hex.EncodeToString(b[:]) + "_", admin: admin, reg: &Registry{byHost: map[string]*Entry{}}}
+	for _, e := range f.contexts("ctx", n, publicSchema) {
+		f.hosts = append(f.hosts, e.Host)
+		f.reg.byHost[e.Host] = e
+	}
+	return f
+}
+
+// contexts creates n databases at the given core schema, and does not register them.
+func (f *upgradeFleet) contexts(name string, n int, version uint) []*Entry {
+	t, admin, ctx := f.t, f.admin, stdctx.Background()
+	t.Helper()
 	create := func(name, from string) string {
 		t.Helper()
 		sql := "CREATE DATABASE " + pgx.Identifier{name}.Sanitize()
@@ -69,27 +84,27 @@ func newUpgradeFleet(t *testing.T, n int) *upgradeFleet {
 		t.Cleanup(func() {
 			_, _ = admin.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()+" WITH (FORCE)")
 		})
-		u, _ := url.Parse(base)
+		u, _ := url.Parse(os.Getenv(pgtest.EnvURL))
 		u.Path = "/" + name
 		return u.String()
 	}
-	template := f.prefix + "template"
+	template := f.prefix + name + "_template"
 	m, err := migrate.Open(create(template, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := m.Migrate(publicSchema); err != nil && !errors.Is(err, gomigrate.ErrNoChange) {
+	if err := m.Migrate(version); err != nil && !errors.Is(err, gomigrate.ErrNoChange) {
 		t.Fatal(err)
 	}
 	if _, err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
+	var out []*Entry
 	for i := range n {
-		host := fmt.Sprintf("ctx-%02d.example.com", i)
-		f.hosts = append(f.hosts, host)
-		f.reg.byHost[host] = &Entry{ID: host, Host: host, DatabaseURL: create(fmt.Sprintf("%s%02d", f.prefix, i), template)}
+		host := fmt.Sprintf("%s-%02d.example.com", name, i)
+		out = append(out, &Entry{ID: host, Host: host, DatabaseURL: create(fmt.Sprintf("%s%s%02d", f.prefix, name, i), template)})
 	}
-	return f
+	return out
 }
 
 func (f *upgradeFleet) cache(limit int) *PoolCache {
@@ -273,7 +288,7 @@ func TestRequestsWhileAContextWaitsForItsUpgrade(t *testing.T) {
 	c := f.cache(1)
 	release := make(chan struct{})
 	run := c.upgrades.run
-	c.upgrades.run = func(ctx stdctx.Context, e *Entry) error { <-release; return run(ctx, e) }
+	c.upgrades.run = func(ctx stdctx.Context, u *upgrade) error { <-release; return run(ctx, u) }
 	h := f.handler(c)
 	bg := stdctx.Background()
 	if _, err := c.GetOrCreate(bg, f.hosts[1]); !errors.Is(err, ErrUpgrading) {
@@ -293,7 +308,7 @@ func TestRequestsWhileAContextWaitsForItsUpgrade(t *testing.T) {
 		t.Errorf("browser: %d %s", rec.Code, rec.Body.String())
 	}
 	var open int
-	if err := f.admin.QueryRow(bg, `SELECT count(*) FROM pg_stat_activity WHERE datname = $1`, f.prefix+"02").Scan(&open); err != nil || open != 0 {
+	if err := f.admin.QueryRow(bg, `SELECT count(*) FROM pg_stat_activity WHERE datname = $1`, f.prefix+"ctx02").Scan(&open); err != nil || open != 0 {
 		t.Errorf("a waiting context holds %d connections (%v), want none", open, err)
 	}
 	health := Middleware(f.reg, c, nil, nil, nil, "")(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
@@ -379,7 +394,7 @@ func TestUpgradeAllReportsEveryContextAndCanRunAgain(t *testing.T) {
 		t.Helper()
 		peak := f.watchMigrations()
 		got := map[string]UpgradeResult{}
-		f.cache(2).UpgradeAll(stdctx.Background(), func(r UpgradeResult) {
+		f.cache(2).UpgradeAll(stdctx.Background(), f.reg.Active(), func(r UpgradeResult) {
 			if _, twice := got[r.Host]; twice {
 				t.Errorf("%s reported twice", r.Host)
 			}
@@ -413,7 +428,7 @@ func TestUpgradeAllReportsEveryContextAndCanRunAgain(t *testing.T) {
 	stopped, cancel := stdctx.WithCancel(stdctx.Background())
 	cancel()
 	n := 0
-	f.cache(2).UpgradeAll(stopped, func(r UpgradeResult) {
+	f.cache(2).UpgradeAll(stopped, f.reg.Active(), func(r UpgradeResult) {
 		n++
 		if r.Err == nil {
 			t.Errorf("%s reported as done after the command was interrupted", r.Host)
@@ -421,5 +436,109 @@ func TestUpgradeAllReportsEveryContextAndCanRunAgain(t *testing.T) {
 	})
 	if n != len(f.hosts) {
 		t.Errorf("%d contexts reported after an interruption, want %d", n, len(f.hosts))
+	}
+}
+
+func TestASuspendedContextUpgradesWhenItIsSwitchedOn(t *testing.T) {
+	f := newUpgradeFleet(t, 6)
+	old := f.contexts("old", 2, suspendedSchema)
+	c := f.cache(2)
+	h := f.handler(c)
+	peak := f.watchMigrations()
+	bg := stdctx.Background()
+	for _, host := range f.hosts {
+		if _, err := c.GetOrCreate(bg, host); !errors.Is(err, ErrUpgrading) {
+			t.Fatalf("%s: %v", host, err)
+		}
+	}
+	f.reg.mu.Lock()
+	for _, e := range old {
+		f.reg.byHost[e.Host] = e
+	}
+	f.reg.mu.Unlock()
+	if rec := f.get(bg, h, old[0].Host, http.MethodGet, "/api/v1/hosts", ""); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("a context switched on while others migrate: %d %s", rec.Code, rec.Body.String())
+	}
+	for _, e := range append(old, f.reg.Active()...) {
+		for deadline := time.Now().Add(time.Minute); ; time.Sleep(20 * time.Millisecond) {
+			if rec := f.get(bg, h, e.Host, http.MethodGet, "/api/v1/hosts", ""); rec.Code == http.StatusOK {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s never became ready", e.Host)
+			}
+		}
+		if !f.upToDate(e.Host) {
+			t.Errorf("%s is not at the newest schema", e.Host)
+		}
+	}
+	if n := peak(); n < 1 || n > 2 {
+		t.Errorf("%d contexts migrated at the same time, want at most 2", n)
+	}
+}
+
+func TestTheCommandUpgradesSuspendedContextsFromAnOldSchema(t *testing.T) {
+	f := newUpgradeFleet(t, 0)
+	old := f.contexts("old", 3, suspendedSchema)
+	n := 0
+	f.cache(2).UpgradeAll(stdctx.Background(), old, func(r UpgradeResult) {
+		n++
+		if r.Err != nil || r.From != suspendedSchema || r.To <= publicSchema || r.Took <= 0 {
+			t.Errorf("%+v", r)
+		}
+	})
+	if n != len(old) {
+		t.Errorf("%d contexts reported, want %d", n, len(old))
+	}
+}
+
+func TestContextsWithAForeignLockHoldUpNobodyElse(t *testing.T) {
+	setSlowUpgrade(t, 3*time.Second)
+	f := newUpgradeFleet(t, 8)
+	ctx := stdctx.Background()
+	var locks []*pgx.Conn
+	for _, host := range f.hosts[:2] {
+		conn, err := pgx.Connect(ctx, f.reg.byHost[host].DatabaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close(ctx) }()
+		if _, err := conn.Exec(ctx, `BEGIN; LOCK TABLE hosts, users, patch_runs IN ACCESS SHARE MODE`); err != nil {
+			t.Fatal(err)
+		}
+		locks = append(locks, conn)
+	}
+	var slow, done []string
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		f.cache(2).UpgradeAll(ctx, f.reg.Active(), func(r UpgradeResult) {
+			if r.Slow != "" {
+				slow = append(slow, r.Slow)
+				return
+			}
+			if r.Err != nil {
+				t.Errorf("%s: %v", r.Host, r.Err)
+			}
+			done = append(done, r.Host)
+			if len(done) == 6 {
+				for _, conn := range locks {
+					_, _ = conn.Exec(ctx, `COMMIT`)
+				}
+			}
+		})
+	}()
+	select {
+	case <-stopped:
+	case <-time.After(90 * time.Second):
+		t.Fatalf("done %v, slow %v", done, slow)
+	}
+	if len(done) != 8 || slices.Contains(done[:6], f.hosts[0]) || slices.Contains(done[:6], f.hosts[1]) {
+		t.Errorf("order %v, want the two locked contexts last", done)
+	}
+	for _, host := range f.hosts[:2] {
+		if !slices.ContainsFunc(slow, func(s string) bool { return strings.HasPrefix(s, host+" (core migration after ") }) {
+			t.Errorf("%s is not named as slow: %v", host, slow)
+		}
 	}
 }
