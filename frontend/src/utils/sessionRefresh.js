@@ -1,5 +1,6 @@
 import axios from "axios";
 import { noteClientAccountRefusal } from "../ee/msp/clientAccess";
+import { fetchWhenFree } from "../ee/msp/clientBusy";
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || "/api/v1";
 
@@ -27,7 +28,7 @@ export const requestTokenRefresh = () => {
 // screen. Retries once; anything still 401 is a genuinely dead session and is
 // returned to the caller to handle.
 export const fetchWithSessionRefresh = async (url, options) => {
-	const response = await fetchRefreshing(url, options);
+	const response = await fetchWhenFree(() => fetchRefreshing(url, options));
 	noteClientAccountRefusal(response);
 	return response;
 };

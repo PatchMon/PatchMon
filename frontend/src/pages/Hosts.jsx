@@ -58,7 +58,9 @@ import { useToast } from "../contexts/ToastContext";
 import {
 	CLIENT_STATUS_TEXT,
 	isClientHostColumn,
+	openColumnFilters,
 } from "../ee/msp/client/clientHosts";
+import { fetchWhenFree } from "../ee/msp/clientBusy";
 import { useClientMode } from "../ee/msp/useClientMode";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
@@ -182,9 +184,9 @@ const fetchWsStatusBatches = async (apiIds) => {
 	for (let i = 0; i < apiIds.length; i += WS_STATUS_BATCH_SIZE) {
 		const batch = apiIds.slice(i, i + WS_STATUS_BATCH_SIZE);
 		const query = new URLSearchParams({ apiIds: batch.join(",") }).toString();
-		const response = await fetch(`/api/v1/ws/status?${query}`, {
-			credentials: "include",
-		});
+		const response = await fetchWhenFree(() =>
+			fetch(`/api/v1/ws/status?${query}`, { credentials: "include" }),
+		);
 		if (!response.ok) {
 			throw new Error("Failed to fetch WebSocket status");
 		}
@@ -250,10 +252,10 @@ const Hosts = () => {
 		updateFilters,
 	} = useHostsUrlFilters();
 	const columnFiltersKey = JSON.stringify(urlColumnFilters);
-	const columnFilters = useMemo(
-		() => JSON.parse(columnFiltersKey),
-		[columnFiltersKey],
-	);
+	const columnFilters = useMemo(() => {
+		const filters = JSON.parse(columnFiltersKey);
+		return clientMode ? openColumnFilters(filters, COLUMN_FILTERS) : filters;
+	}, [columnFiltersKey, clientMode]);
 	const toast = useToast();
 	const [isExporting, setIsExporting] = useState(false);
 	const [showFilters, setShowFilters] = useState(false);

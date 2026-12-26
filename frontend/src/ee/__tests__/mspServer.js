@@ -183,7 +183,7 @@ export const run = (over = {}) => ({
 	...over,
 });
 
-const pkg = {
+export const pkg = {
 	id: "p1",
 	name: "openssl",
 	latest_version: "3.0.2",
@@ -376,13 +376,16 @@ export const createMspServer = (options = {}) => {
 	const calls = [];
 	const refused = [];
 
-	const answer = (method, url, body) => {
-		const { host, pathname } = new URL(url, "http://localhost");
+	const answer = (method, url, body, params) => {
+		const { host, pathname, searchParams } = new URL(url, "http://localhost");
 		if (host !== "localhost") return { status: 404, data: {} };
 		const path = pathname.replace(/^\/api\/v1/, "");
 		const route = `${method.toUpperCase()} ${path}`;
 		calls.push(route);
-		const custom = state.answer?.(route, body);
+		const custom = state.answer?.(route, body, {
+			...Object.fromEntries(searchParams),
+			...params,
+		});
 		if (custom) return custom;
 		if (PUBLIC_ROUTES.some((open) => open.test(route))) {
 			return {
