@@ -41,12 +41,13 @@ import {
 	PROFILE_TYPE_LABELS,
 	PROFILE_TYPES,
 	profileTypeLabel,
+	WINDOWS_REPORT_ONLY_NOTE,
 } from "../utils/complianceProfiles";
 import {
 	hostComplianceStatus,
 	scanWaitsForHost,
 } from "../utils/complianceStatus";
-import { isMacOSHost } from "../utils/hostPlatform";
+import { hostIsWindows, isMacOSHost } from "../utils/hostPlatform";
 import {
 	deriveReportingStateByTime,
 	hasNeverReported,
@@ -60,6 +61,12 @@ const COMPLIANCE_TABS = [
 	{ id: "history", label: "History", icon: History },
 	{ id: "settings", label: "Settings", icon: Settings },
 ];
+
+const OS_SCANNER_NAMES = {
+	openscap: "OpenSCAP",
+	mscp: "mSCP",
+	"windows-baseline": "Windows baseline",
+};
 
 const Compliance = () => {
 	const queryClient = useQueryClient();
@@ -143,7 +150,7 @@ const Compliance = () => {
 		if (urlProfileType && PROFILE_TYPES.includes(urlProfileType))
 			return urlProfileType;
 		return "all";
-	}); // "all", "openscap", "docker-bench", "mscp"
+	}); // "all", "openscap", "docker-bench", "mscp", "windows-baseline"
 	const [tableFilter, setTableFilter] = useState(null); // null = compliance-enabled only, 'never-scanned' = only never-scanned hosts
 
 	// Fetch active/running scans first so we can use it for dashboard refetch rate
@@ -407,13 +414,21 @@ const Compliance = () => {
 		(row.os_type
 			? isMacOSHost({ os_type: row.os_type })
 			: row.score_scan_type === "mscp");
+	const osScannerOf = (row) => {
+		if (isMacRow(row)) return "mscp";
+		const windows = row.os_type
+			? hostIsWindows(row)
+			: row.score_scan_type === "windows-baseline";
+		return windows ? "windows-baseline" : "openscap";
+	};
 	const matchesProfileType = (row) => {
-		if (profileTypeFilter === "openscap")
-			return row.compliance_openscap_enabled && !isMacRow(row);
 		if (profileTypeFilter === "docker-bench")
 			return row.compliance_docker_bench_enabled;
-		if (profileTypeFilter === "mscp")
-			return row.compliance_openscap_enabled && isMacRow(row);
+		if (profileTypeFilter !== "all")
+			return (
+				row.compliance_openscap_enabled &&
+				osScannerOf(row) === profileTypeFilter
+			);
 		return true;
 	};
 	const hostsTableRows = (
@@ -599,7 +614,7 @@ const Compliance = () => {
 		);
 
 	const scannersText = (row) => {
-		const osScanner = isMacRow(row) ? "mSCP" : "OpenSCAP";
+		const osScanner = OS_SCANNER_NAMES[osScannerOf(row)];
 		if (row.compliance_enabled && row.docker_enabled) {
 			return `${osScanner}, Docker`;
 		}
@@ -1151,6 +1166,14 @@ const Compliance = () => {
 											) && (
 												<p className="w-full text-xs text-secondary-600 dark:text-secondary-300">
 													{MSCP_REPORT_ONLY_NOTE}
+												</p>
+											)}
+										{bulkScanOptions.enableRemediation &&
+											allHosts.some(
+												(h) => selectedHosts.includes(h.id) && hostIsWindows(h),
+											) && (
+												<p className="w-full text-xs text-secondary-600 dark:text-secondary-300">
+													{WINDOWS_REPORT_ONLY_NOTE}
 												</p>
 											)}
 									</div>

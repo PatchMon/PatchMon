@@ -3,6 +3,7 @@ import { Bar } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import { useTheme } from "../../../contexts/ThemeContext";
 import {
+	PLATFORM_PROFILE_TYPES,
 	PROFILE_TYPE_LABELS,
 	PROFILE_TYPES,
 } from "../../../utils/complianceProfiles";
@@ -38,7 +39,9 @@ const OpenSCAPDistributionDoughnut = ({ data }) => {
 			total: stats?.total_rules ?? 0,
 			values: getSegmentValues(stats),
 		};
-	}).filter((row) => row.type !== "mscp" || row.total > 0);
+	}).filter(
+		(row) => !PLATFORM_PROFILE_TYPES.includes(row.type) || row.total > 0,
+	);
 
 	const has_data = rows.some((row) => row.total > 0);
 	const series = (key) => rows.map((row) => row.values[key]);

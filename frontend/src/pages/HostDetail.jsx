@@ -105,9 +105,12 @@ import {
 import { complianceAPI } from "../utils/complianceApi";
 import {
 	MSCP_FALLBACK_PROFILES,
+	PROFILE_TYPE_WINDOWS,
 	pickComplianceProfile,
 	readStoredComplianceProfile,
 	storeComplianceProfile,
+	WINDOWS_FALLBACK_PROFILES,
+	windowsScannerNotice,
 } from "../utils/complianceProfiles";
 import { shortImageId } from "../utils/docker";
 import {
@@ -184,9 +187,6 @@ const DEFAULT_COMPLIANCE_PROFILES = [
 		xccdf_id: "docker-bench",
 	},
 ];
-
-const WINDOWS_OPENSCAP_NOTICE =
-	"OpenSCAP compliance scanning is not available on Windows.";
 
 const INSTALL_CHECKLIST_STEPS = [
 	{ id: "detect_os", label: "Detect operating system" },
@@ -844,10 +844,17 @@ const HostDetail = () => {
 				type: "mscp",
 				xccdf_id: p.id,
 			}));
+		if (isWindowsHost)
+			return WINDOWS_FALLBACK_PROFILES.map((p) => ({
+				...p,
+				type: PROFILE_TYPE_WINDOWS,
+				xccdf_id: p.id,
+			}));
 		return DEFAULT_COMPLIANCE_PROFILES;
 	}, [
 		complianceSetupStatus?.status?.scanner_info?.available_profiles,
 		isMacHost,
+		isWindowsHost,
 	]);
 	const hostDefaultComplianceProfileId =
 		integrationsData?.compliance_default_profile_id;
@@ -886,6 +893,12 @@ const HostDetail = () => {
 			components?.mscp === "ready"
 		) {
 			tools.push("mSCP");
+		}
+		if (
+			scannerInfo?.windows_baseline_available ||
+			components?.[PROFILE_TYPE_WINDOWS] === "ready"
+		) {
+			tools.push("Windows baseline");
 		}
 		if (scannerInfo?.openscap_available || components?.openscap === "ready") {
 			tools.push("OpenSCAP");
@@ -1218,8 +1231,11 @@ const HostDetail = () => {
 		}
 	};
 
-	const openscapErrorOnWindows =
-		isWindowsHost &&
+	const windowsNotice = isWindowsHost
+		? windowsScannerNotice(complianceSetupStatus?.status)
+		: null;
+	const windowsScannerMissing =
+		!!windowsNotice &&
 		complianceSetupStatus?.status?.status === "error" &&
 		complianceSetupStatus.status.components?.["docker-bench"] !== "failed";
 
@@ -1412,15 +1428,15 @@ const HostDetail = () => {
 									</div>
 								)}
 
-								{(openscapErrorOnWindows || openscapPartialOnWindows) && (
+								{(windowsScannerMissing || openscapPartialOnWindows) && (
 									<p className="text-sm text-secondary-700 dark:text-white">
-										{WINDOWS_OPENSCAP_NOTICE}
+										{windowsNotice}
 									</p>
 								)}
 
 								{/* Error State */}
 								{complianceSetupStatus?.status?.status === "error" &&
-									!openscapErrorOnWindows && (
+									!windowsScannerMissing && (
 										<div className="space-y-2">
 											<div className="flex items-center gap-2">
 												<AlertCircle className="h-4 w-4 text-danger-600 dark:text-danger-400" />
@@ -4657,9 +4673,9 @@ const HostDetail = () => {
 									</div>
 								)}
 
-								{isWindowsHost && (
+								{windowsNotice && (
 									<p className="text-sm text-secondary-700 dark:text-secondary-200">
-										{WINDOWS_OPENSCAP_NOTICE}
+										{windowsNotice}
 									</p>
 								)}
 
@@ -4910,6 +4926,14 @@ const HostDetail = () => {
 												info?.mscp_version && {
 													label: "mSCP content",
 													value: info.mscp_version,
+												},
+												info?.windows_baseline_os && {
+													label: "Checked as",
+													value: info.windows_baseline_os,
+												},
+												info?.windows_baseline_version && {
+													label: "Baseline rules",
+													value: info.windows_baseline_version,
 												},
 												info?.openscap_version && {
 													label: "OpenSCAP",

@@ -906,7 +906,7 @@ An enrolment code needs the host's plaintext API key, so it is only available wh
 
 **Fleet / MDM.** For many Macs, create a direct host auto-enrolment token and download its macOS configuration profile (see [macOS configuration profiles](#macos-configuration-profile)). Deploy the profile and the package through your MDM, or install the package silently with `sudo installer -pkg PatchMonAgent.pkg -target /`.
 
-The **Compliance** toggle in step 2 works for Macs too: it turns on macOS benchmark scanning with NIST mSCP (see *The Scanners* in [Compliance Overview](#compliance-overview)).
+The **Compliance** toggle in step 2 works for Macs too: it turns on macOS benchmark scanning with NIST mSCP (see *The Scanners* in [Compliance Overview](#compliance-overview)). On Windows Server it turns on scanning against Microsoft's security baseline.
 
 macOS shows a **Background Items Added** notification when the agent's service is installed. That is expected. The Operator Guide chapter *Installing the PatchMon Agent* covers the install methods, file locations and limitations in full.
 
@@ -1285,6 +1285,8 @@ Per-host patch run history and trigger point. Shows:
 Appears when the compliance integration has been set up and at least one scan has run. Shows the latest benchmark results, failed rules with remediation guidance, and history. The agent installs OpenSCAP automatically when the integration is enabled; this tab surfaces that install's progress plus scan output.
 
 On a Mac the tab shows NIST mSCP results. There is no scanner to install, the profile picker lists the mSCP baselines (CIS Level 1 and 2 via the NIST mSCP mapping, NIST 800-53r5, NIST 800-171, CMMC, DISA STIG), and results are report-only.
+
+On Windows Server the tab shows results against Microsoft's security baseline. There is no scanner to install, there is one profile, and results are report-only.
 
 ### Vulnerabilities (PatchMon PRO)
 
@@ -3959,7 +3961,7 @@ The main **Refresh** button also clears any per-tab "updates available" filter t
 
 ### What Compliance Scanning Is
 
-Compliance scanning evaluates your hosts against published security benchmarks: **CIS Benchmarks** for the operating system, **NIST mSCP** baselines for Macs, and **Docker Bench for Security** for container hosts. Results are reported per rule (pass, fail, warning) back to the web UI, giving you a fleet-wide compliance score, per-host rule detail, and optional auto-remediation for failed rules.
+Compliance scanning evaluates your hosts against published security benchmarks: **CIS Benchmarks** for the operating system, **NIST mSCP** baselines for Macs, **Microsoft's security baseline** for Windows Server, and **Docker Bench for Security** for container hosts. Results are reported per rule (pass, fail, warning) back to the web UI, giving you a fleet-wide compliance score, per-host rule detail, and optional auto-remediation for failed rules.
 
 Scanning is performed by the PatchMon agent on each host, not by the server. The agent runs the scanner locally, parses the output, and submits structured results back to the server via `POST /api/v1/compliance/scans`. The server aggregates the data into dashboards and rule views.
 
@@ -3991,7 +3993,7 @@ In practice a "compliance operator" role typically has `can_view_reports` + `can
 
 ### The Scanners
 
-The compliance integration on the agent (`patchmon-agent/internal/integrations/compliance/compliance.go`) runs two independent scanners on Linux: OpenSCAP and Docker Bench. On a Mac, NIST mSCP takes OpenSCAP's place (see *3. NIST mSCP: macOS benchmarks* below). A "scan" as submitted to the server is actually an array of sub-scans, one per scanner that ran successfully.
+The compliance integration on the agent (`patchmon-agent/internal/integrations/compliance/compliance.go`) runs two independent scanners on Linux: OpenSCAP and Docker Bench. On a Mac, NIST mSCP takes OpenSCAP's place (see *3. NIST mSCP: macOS benchmarks* below). On Windows Server, Microsoft's security baseline does (see *4. Microsoft security baseline: Windows Server*). A "scan" as submitted to the server is actually an array of sub-scans, one per scanner that ran successfully.
 
 #### 1. OpenSCAP: CIS Benchmarks
 
@@ -4065,6 +4067,24 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 **Scanner information.** A Mac's integration status reports a `mscp` component (`ready` or `failed`) instead of `openscap`, and its scanner information carries `mscp_available`, `mscp_version` (the mSCP release, for example `tahoe_rev3`) and `mscp_os` (for example `macOS 26.6`), alongside `available_profiles` with the baselines above. Scans submitted by a Mac have `profile_type` `mscp`, and `mscp` is accepted wherever the compliance API takes a `profile_type` (for example `POST /api/v1/compliance/trigger/{hostId}` and the rule and dashboard filters). The dashboard's `profile_type_stats` and scan-age breakdowns include an `mscp` entry, and dashboard host rows carry `os_type` and `is_macos`.
 
+#### 4. Microsoft security baseline: Windows Server
+
+**What it is.** On Windows Server the agent checks the server against Microsoft's Azure security baseline: registry settings, audit policy, user rights, and password and lockout policy. The rules are built into the Windows agent, so there is nothing to install and nothing is downloaded. It covers Windows Server 2016, 2019, 2022 and 2025. Windows 10 and 11 and older servers are not covered, and their Compliance tab says so.
+
+**One profile, three roles.** There is one profile, **Microsoft Azure security baseline (Windows Server)**. The agent works out whether the server is a domain controller, a domain member or not in a domain, and uses the rules for that role. The Compliance tab shows the result under **Checked as**. Depending on the version and role, that is between 200 and 370 rules.
+
+**What is compared.** The agent reads the settings that are in force on the server, whether they come from Group Policy or were set locally. Each result shows what was found and what the baseline expects.
+
+**Statuses.** A rule passes or fails. A setting that is not configured at all counts as a failure unless the baseline allows it. A setting the agent could not read is an **error**, never a pass. A few Server 2025 rules about the lowest TLS version are skipped, because the agent cannot read those settings yet.
+
+**This is not a CIS assessment.** The rules and expected values are Microsoft's, so the score cannot be compared with a CIS score from a Linux host.
+
+**Report-only.** The agent never changes a setting, and the **Remediate** action is refused. Change the setting in Group Policy, or on the server itself if it is not in a domain, then scan again.
+
+**Default per-host state:** Windows uses the same `compliance_openscap_enabled` flag as OpenSCAP, so scanning is on whenever compliance is on for the server.
+
+**Older agents.** An agent that does not know this scanner has to be updated first. Until then the Compliance tab says so and scans are refused.
+
 ---
 
 ### Per-Host Scanner Configuration
@@ -4074,7 +4094,7 @@ Every host that has compliance enabled exposes four compliance-related fields, m
 | Field | Values | Meaning |
 |---|---|---|
 | `compliance_mode` | `disabled`, `on-demand`, `enabled` | Overall compliance switch for this host. `disabled` means the agent does not run any scanner. `on-demand` means scans run only when manually triggered. `enabled` means scans run on the fleet-wide `compliance_scan_interval`. |
-| `compliance_openscap_enabled` | `true` / `false` | Whether OpenSCAP runs on this host (NIST mSCP on a Mac). Default `true`. |
+| `compliance_openscap_enabled` | `true` / `false` | Whether OpenSCAP runs on this host (NIST mSCP on a Mac, Microsoft's security baseline on Windows Server). Default `true`. |
 | `compliance_docker_bench_enabled` | `true` / `false` | Whether Docker Bench runs on this host. Default `false`. |
 | `compliance_default_profile_id` | profile ID or null | The OpenSCAP profile used for scheduled / "all profiles" scans on this host. Null means the agent defaults to `level1_server`. |
 
@@ -4326,7 +4346,7 @@ These toggles are also reflected in the Hosts-tab **Scanners** column (`OpenSCAP
 
 Set from **Host Detail → Integrations → Compliance → Default profile**. Pick between the available profiles exposed by the agent (typically `level1_server`, `level2_server`, and possibly `docker-bench` on hosts where Docker is present). This is the profile used for scheduled scans and for ad-hoc scans where no explicit profile is passed (`profile_type=all`).
 
-On a Mac the list holds the NIST mSCP baselines instead, and a scan with no profile runs `cis_lvl1` (**CIS Level 1 (via NIST mSCP mapping)**). Until the Mac has reported its profiles, the picker offers CIS Level 1, CIS Level 2 and NIST 800-53r5 Moderate.
+On a Mac the list holds the NIST mSCP baselines instead, and a scan with no profile runs `cis_lvl1` (**CIS Level 1 (via NIST mSCP mapping)**). Until the Mac has reported its profiles, the picker offers CIS Level 1, CIS Level 2 and NIST 800-53r5 Moderate. On Windows Server the list holds one profile, Microsoft's security baseline.
 
 ---
 
@@ -4382,9 +4402,10 @@ Some supported PatchMon hosts cannot run compliance scanning at all, because the
 | Alpine Linux | No SCAP datastream is published for Alpine, so a scanner would have nothing to scan against |
 | Arch Linux | OpenSCAP is available only from the AUR, and no datastream is published |
 | FreeBSD | No OpenSCAP port and no datastream |
-| Windows | No SCAP content is published for Windows. The Compliance tab says so, and so does the host's policy page unless Docker Bench has failed. If Docker Bench works, the policy page shows it as ready. **Install Scanner** is not offered, and the server refuses an install request with `400` |
 
 macOS is not in this table because it needs no install: its NIST mSCP scanner is built into the agent, and **Install Scanner** is refused for Macs with "macOS hosts need no scanner install: mSCP checks are built into the agent".
+
+Windows is not in this table either: its scanner is built into the agent, and **Install Scanner** is refused with "Windows hosts need no scanner install: the checks are built into the agent". Docker Bench does not run on Windows.
 
 Everything else in the supported matrix can install the scanner: Debian 10, 12, 13 and 14, Ubuntu 22.04 and 24.04, the RHEL family (Rocky, AlmaLinux, CentOS Stream, Oracle Linux, Fedora, Amazon Linux 2023), and openSUSE.
 
@@ -4502,7 +4523,7 @@ All charts refetch every 2 minutes (or every 30 seconds when there's at least on
 
 #### Profile-type filter
 
-Above the charts is a **profile type** filter with four values: `All Scans` (default), `OpenSCAP`, `Docker Bench`, `mSCP (macOS)`. The mSCP view shows the macOS scans and the Macs with mSCP enabled; `OpenSCAP` then excludes Macs. Switching to OpenSCAP or Docker Bench reveals additional profile-specific panels:
+Above the charts is a **profile type** filter with five values: `All Scans` (default), `OpenSCAP`, `Docker Bench`, `mSCP (macOS)`, `Windows baseline`. The mSCP view shows the macOS scans and the Macs with mSCP enabled; `OpenSCAP` then excludes Macs. Switching to OpenSCAP or Docker Bench reveals additional profile-specific panels:
 
 - **OpenSCAP Analysis**: Rule Results doughnut, Failures by Severity bar, Score Distribution, Scan Freshness.
 - **Docker Bench Analysis**: Rule Results doughnut (pass vs warning), **Warnings by Section** bar (broken down into the CIS Docker Benchmark sections), Score Distribution, Scan Freshness.
@@ -4524,7 +4545,7 @@ The **Hosts** tab shows a row per compliance-enabled host. This is your work lis
 | Passed / Failed / Skipped | Click the count to deep-link into the Scan Results tab, filtered by this host and that status. |
 | Scanner status | `Scanned`, `Enabled`, or `-`; whether the agent has actually produced a scan, has the scanner enabled without results, or has no scanner integration active. |
 | Mode | `Scheduled`, `On-demand`, or `Disabled`: this host's `compliance_mode`. |
-| Scanners | Which scanners are enabled per host: `OpenSCAP`, `Docker`, `OpenSCAP, Docker`, or `-`. Macs show `mSCP` in place of `OpenSCAP`. |
+| Scanners | Which scanners are enabled per host: `OpenSCAP`, `Docker`, `OpenSCAP, Docker`, or `-`. Macs show `mSCP` in place of `OpenSCAP`, and Windows hosts show `Windows baseline`. |
 
 Clicking any Passed / Failed / Skipped number pivots you straight into the Scan Results tab with the host and status filters applied, so "click the 12 Failed for hostA" gets you a filtered rule list for that host's latest scan.
 
@@ -4538,7 +4559,7 @@ The **Scan Results** tab (also reachable via the per-host clicks described above
 
 - **Rule title**, **rule reference** (e.g. `xccdf_org.ssgproject.content_rule_...`), **section** (CIS section number for OpenSCAP, bench section for Docker Bench).
 - **Severity** badge (critical / high / medium / low / unknown).
-- **Profile type** badge (OpenSCAP / Docker Bench / mSCP (macOS)).
+- **Profile type** badge (OpenSCAP / Docker Bench / mSCP (macOS) / Windows baseline).
 - **Hosts passed / failed / warned / total** across the fleet.
 
 Filters above the table: status (pass / fail / warn / error / skipped), severity, profile type, specific host, and full-text search. These all push down to `GET /api/v1/compliance/rules` so the filtering is server-side and consistent with the dashboard drill-down links.
@@ -4616,7 +4637,7 @@ Fix a single failed rule without running a full scan.
 5. The agent runs `oscap xccdf eval --profile <profile> --remediate --rule <rule>` against the SSG datastream, that runs OpenSCAP's targeted remediation script for just that one rule. The profile matches the scan that reported the failure (for example the Debian `standard` profile or `cis_level2_server`), and falls back to `level1_server` when the host has no completed OpenSCAP scan.
 6. The UI shows a toast "Remediation triggered". The next scan (manual or scheduled) should show that rule flipping from Fail to Pass if the fix was successful.
 
-Per-rule remediation is limited to OpenSCAP rules today. Docker Bench does not ship executable remediation scripts in the benchmark. The UI greys out the Remediate button on Docker Bench rules for this reason. macOS (mSCP) rules are report-only too, and the server refuses remediation for Macs.
+Per-rule remediation is limited to OpenSCAP rules today. Docker Bench does not ship executable remediation scripts in the benchmark. The UI greys out the Remediate button on Docker Bench rules for this reason. macOS (mSCP) and Windows baseline rules are report-only too, and the server refuses remediation for those hosts.
 
 #### 2. In-scan remediation
 
