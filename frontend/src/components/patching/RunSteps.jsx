@@ -1,0 +1,385 @@
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, Camera, RefreshCw, Trash2 } from "lucide-react";
+import { useId } from "react";
+import { Link } from "react-router-dom";
+import { useConfirm } from "../../contexts/ConfirmContext";
+import { useToast } from "../../contexts/ToastContext";
+import { useHypervisorPlatform } from "../../hooks/useHypervisorPlatform";
+import { formatDate, formatRelativeTime } from "../../utils/api";
+import { hypervisorAPI, invalidateHypervisor } from "../../utils/hypervisorApi";
+import {
+	apiErrorText,
+	deleteProblem,
+	guestLeft,
+	guestTitle,
+	isGuestStuck,
+	nodeIsGone,
+	onNode,
+	reasonInfo,
+	rollbackHelp,
+	snapshotState,
+	stepCode,
+	stuckCode,
+} from "../../utils/hypervisorText";
+import {
+	endedBeforePatching,
+	failedStep,
+	patchedWithoutSnapshot,
+} from "../../utils/runPhases";
+import GuideLink from "../ui/GuideLink";
+
+const LABEL = "text-xs text-secondary-600 dark:text-secondary-300";
+const VALUE =
+	"mt-0.5 text-sm text-secondary-900 dark:text-white [overflow-wrap:anywhere]";
+
+const Row = ({ label, children }) => (
+	<div>
+		<dt className={LABEL}>{label}</dt>
+		<dd className={VALUE}>{children}</dd>
+	</div>
+);
+
+export const useDeleteSnapshot = (onDeleted) => {
+	const confirm = useConfirm();
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const mutation = useMutation({
+		mutationFn: (snapshot) => hypervisorAPI.deleteSnapshot(snapshot.id),
+		onSuccess: (res) => {
+			if (res?.data?.state === "missing") {
+				toast.info(
+					"The guest no longer exists, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
+				);
+			} else {
+				toast.success("The snapshot is being deleted");
+			}
+			onDeleted?.();
+		},
+		onError: (err) =>
+			toast.error(apiErrorText(err, "Could not delete the snapshot")),
+		onSettled: () => {
+			invalidateHypervisor(queryClient);
+			queryClient.invalidateQueries({ queryKey: ["guest-snapshots"] });
+			queryClient.invalidateQueries({ queryKey: ["patching-run"] });
+		},
+	});
+	const ask = async (snapshot) => {
+		const ok = await confirm({
+			title: "Delete this snapshot",
+			message: guestLeft(snapshot)
+				? `PatchMon looks for the guest of ${snapshot.name} first. If that guest was deleted, only the record of the snapshot is closed.`
+				: `Delete ${snapshot.name}? You can then no longer go back to how the guest was before this run. The guest itself is not changed.`,
+			confirmLabel: "Delete snapshot",
+		});
+		if (ok) mutation.mutate(snapshot);
+	};
+	return { ask, pending: mutation.isPending };
+};
+
+export const RollbackHelp = ({ snapshot }) => {
+	const { steps, command } = rollbackHelp(snapshot);
+	return (
+		<details className="rounded-md border border-secondary-200 dark:border-secondary-600 p-3">
+			<summary className="cursor-pointer text-sm font-medium text-secondary-900 dark:text-white min-h-[44px] md:min-h-0 flex items-center">
+				How to go back to this snapshot
+			</summary>
+			<div className="mt-2 flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 [overflow-wrap:anywhere]">
+				<p>PatchMon does not roll back for you. Do it in the hypervisor:</p>
+				<ol className="list-decimal pl-5 space-y-1">
+					{steps.map((step) => (
+						<li key={step}>{step}</li>
+					))}
+				</ol>
+				{command && (
+					<p>
+						Or as root on {snapshot.node_name || "the hypervisor"}:{" "}
+						<code className="rounded bg-secondary-100 dark:bg-secondary-900/60 px-2 py-1 font-mono text-xs text-secondary-900 dark:text-white">
+							{command}
+						</code>
+					</p>
+				)}
+				<p className="flex items-start gap-2 text-warning-700 dark:text-warning-300">
+					<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+					<span>
+						Everything written to the guest since the snapshot is lost, not only
+						the updates. Its next scheduled run installs the updates again, so
+						change its policy first if you do not want that.
+					</span>
+				</p>
+			</div>
+		</details>
+	);
+};
+
+const UNSETTLED = new Set(["creating", "present", "deleting"]);
+
+const keptLongerReason = (runStatus) => {
+	switch (runStatus) {
+		case "cancelled":
+			return "This run was stopped.";
+		case "failed":
+			return "This run failed.";
+		case undefined:
+			return "The last run did not finish, or the host was not healthy after it.";
+		default:
+			return "The host was not healthy after this run.";
+	}
+};
+
+export const SnapshotDetails = ({
+	snapshot,
+	canManage,
+	onDelete,
+	deleting,
+	stuckShown = false,
+	runStatus,
+	unused = false,
+}) => {
+	const stuck = stuckCode(snapshot);
+	const state = snapshotState(stuck ? "interrupted" : snapshot.state);
+	const present = snapshot.state === "present" && !stuck;
+	const orphan = present && nodeIsGone(snapshot);
+	const mounts = snapshot.uncovered_mounts ?? 0;
+	const problem = stuck
+		? reasonInfo(stuck, {
+				node: snapshot.node_name,
+				platform: snapshot.platform,
+			})
+		: null;
+	return (
+		<div className="flex flex-col gap-4">
+			<dl className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+				<Row label="Snapshot">
+					<span className="font-mono">{snapshot.name}</span>{" "}
+					<span className={`${state.badge} w-fit`}>{state.label}</span>
+				</Row>
+				<Row label="Where">
+					{guestTitle(snapshot)}
+					{onNode({ name: snapshot.node_name })}
+				</Row>
+				{snapshot.taken_at && (
+					<Row label="Taken">{formatDate(snapshot.taken_at)}</Row>
+				)}
+				{present && !unused && snapshot.delete_after && (
+					<Row label="Deleted automatically">
+						<span title={formatDate(snapshot.delete_after)}>
+							{Date.parse(snapshot.delete_after) > Date.now()
+								? `${formatDate(snapshot.delete_after)} (${formatRelativeTime(snapshot.delete_after)})`
+								: `Due since ${formatDate(snapshot.delete_after)}`}
+						</span>
+					</Row>
+				)}
+			</dl>
+			{unused && !stuck && UNSETTLED.has(snapshot.state) && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					Nothing was patched, so PatchMon deletes this snapshot.
+				</p>
+			)}
+			{present && snapshot.healthy === false && (
+				<p className="text-sm text-warning-700 dark:text-warning-300">
+					{keptLongerReason(runStatus)} PatchMon keeps the snapshot for longer,
+					so that you can go back.
+				</p>
+			)}
+			{snapshot.frozen === false && snapshot.kind === "vm" && (
+				<p className="text-sm text-secondary-600 dark:text-secondary-300">
+					The guest's files were not paused while the snapshot was taken. If it
+					was running then, it starts after going back as it would after a power
+					cut.
+				</p>
+			)}
+			{mounts > 0 && (
+				<p className="text-sm text-warning-700 dark:text-warning-300">
+					{mounts === 1
+						? "1 mounted folder of this container is not part of the snapshot. Going back does not change it."
+						: `${mounts} mounted folders of this container are not part of the snapshot. Going back does not change them.`}
+				</p>
+			)}
+			{stuck && !stuckShown && (
+				<div
+					role="alert"
+					className="flex items-start gap-2 text-sm text-danger-700 dark:text-danger-300"
+				>
+					<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+					<div className="min-w-0 [overflow-wrap:anywhere]">
+						<p className="font-medium">{problem.text}</p>
+						<p className="mt-0.5">
+							<span className="font-medium">What to do: </span>
+							{problem.fix}
+						</p>
+						<GuideLink href={problem.guide}>How to recover the guest</GuideLink>
+					</div>
+				</div>
+			)}
+			{orphan ? (
+				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
+					{snapshot.node_name} is no longer in PatchMon, so PatchMon cannot
+					delete this snapshot. Delete it there by hand.
+				</p>
+			) : (
+				present &&
+				(snapshot.last_code || snapshot.last_error) && (
+					<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
+						{snapshot.attempts > 1
+							? `PatchMon tried ${snapshot.attempts} times to delete this snapshot and could not.`
+							: "PatchMon tried to delete this snapshot and could not."}{" "}
+						{deleteProblem(snapshot)}
+						{snapshot.last_code !== "not_our_snapshot" &&
+							" It tries again by itself."}
+					</p>
+				)
+			)}
+			{present && !orphan && canManage && guestLeft(snapshot) && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					If the guest was deleted, delete this snapshot here too. PatchMon then
+					closes its record.
+				</p>
+			)}
+			{present && !unused && <RollbackHelp snapshot={snapshot} />}
+			{present &&
+				!orphan &&
+				snapshot.id &&
+				(canManage ? (
+					<button
+						type="button"
+						onClick={() => onDelete(snapshot)}
+						disabled={deleting}
+						aria-label={`Delete snapshot ${snapshot.name}`}
+						className="btn-outline gap-2 w-fit text-danger-600 dark:text-danger-400 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+					>
+						{deleting ? (
+							<RefreshCw className="h-4 w-4 animate-spin" />
+						) : (
+							<Trash2 className="h-4 w-4" />
+						)}
+						Delete snapshot
+					</button>
+				) : (
+					<p className="text-xs text-secondary-600 dark:text-secondary-300">
+						Deleting it sooner needs the "Manage Patching" permission.
+					</p>
+				))}
+		</div>
+	);
+};
+
+const NOT_ABOUT_SNAPSHOT = new Set(["window_closed", "guest_offline"]);
+
+const SnapshotCard = ({ run, canManage }) => {
+	const titleId = useId();
+	const { ask, pending } = useDeleteSnapshot();
+	const platform = useHypervisorPlatform(
+		run.guest_snapshot?.node_host_id,
+		run.guest_snapshot?.platform,
+	);
+	const steps = Array.isArray(run.steps) ? run.steps : [];
+	const snapshot = run.guest_snapshot;
+	const failed = failedStep(run);
+	const warned = steps.find(
+		(s) => s.kind !== "health_check" && s.status === "warned",
+	);
+	const problem = failed ?? warned;
+	const code = stepCode(run, problem);
+	const stuck = isGuestStuck(code);
+	const info = problem
+		? reasonInfo(
+				code,
+				{
+					host: run.hosts?.friendly_name || run.hosts?.hostname,
+					node: snapshot?.node_name,
+					id: snapshot?.external_id,
+					platform,
+					...problem.params,
+				},
+				problem.detail,
+			)
+		: null;
+	return (
+		<section
+			aria-labelledby={titleId}
+			className="card p-4 sm:p-6 flex flex-col gap-4"
+		>
+			<h3
+				id={titleId}
+				className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+			>
+				<Camera className="h-5 w-5 text-primary-600" />
+				Snapshot before patching
+			</h3>
+			{info && (
+				<div
+					className={`flex items-start gap-2 text-sm ${
+						failed
+							? "text-danger-700 dark:text-danger-300"
+							: "text-warning-700 dark:text-warning-300"
+					}`}
+				>
+					<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+					<div className="min-w-0 [overflow-wrap:anywhere]">
+						<p className="font-medium">
+							{!failed
+								? "Patched without a snapshot."
+								: stuck
+									? "This host was not patched, and its guest needs your attention."
+									: NOT_ABOUT_SNAPSHOT.has(code)
+										? "This host was not patched."
+										: "This host was not patched, because no snapshot could be taken."}
+						</p>
+						<p className="mt-0.5">{info.text}</p>
+						{info.fix && (
+							<p className="mt-0.5">
+								<span className="font-medium">What to do: </span>
+								{info.fix}
+							</p>
+						)}
+						{info.line && (
+							<code className="mt-1 block font-mono text-xs">{info.line}</code>
+						)}
+						{info.guide && (
+							<GuideLink href={info.guide}>How to recover the guest</GuideLink>
+						)}
+						{run.host_id && (
+							<Link
+								to={`/hosts/${encodeURIComponent(run.host_id)}`}
+								className="mt-1 flex w-fit items-center min-h-[44px] md:min-h-0 font-medium text-primary-600 dark:text-primary-400 hover:underline"
+							>
+								Open the host
+							</Link>
+						)}
+					</div>
+				</div>
+			)}
+			{snapshot ? (
+				<SnapshotDetails
+					snapshot={snapshot}
+					canManage={canManage}
+					onDelete={ask}
+					deleting={pending}
+					stuckShown={stuck}
+					runStatus={run.status}
+					unused={endedBeforePatching(run)}
+				/>
+			) : (
+				!problem && (
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						{patchedWithoutSnapshot(run) || run.status !== "running"
+							? "There is no snapshot for this run."
+							: steps.some(
+										(s) =>
+											s.kind === "guest_snapshot" && s.status === "running",
+									)
+								? "PatchMon is taking the snapshot now."
+								: "PatchMon is getting ready to take the snapshot."}
+					</p>
+				)
+			)}
+		</section>
+	);
+};
+
+const RunSteps = ({ run, canManage }) =>
+	run.steps?.length > 0 || run.guest_snapshot ? (
+		<SnapshotCard run={run} canManage={canManage} />
+	) : null;
+
+export default RunSteps;

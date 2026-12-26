@@ -132,6 +132,7 @@ describe("server answers with names", () => {
 
 const claimedBy = (rivals) => ({
 	...linkClaimed,
+	can_verify: false,
 	candidates: [linkClaimed.candidates[0], ...rivals],
 	candidates_total: 1 + rivals.length,
 });
@@ -164,6 +165,20 @@ describe("a linked host that another guest matches too", () => {
 				guest_id: linkClaimed.guest.id,
 			}),
 		);
+	});
+
+	it("points to verifying where that is possible", async () => {
+		link = { ...linkClaimed, can_verify: true };
+		showCard();
+		expect(
+			await screen.findByText(
+				"If VM 104 is the right one, verify the link. If not, choose another guest.",
+			),
+		).toBeVisible();
+		expect(screen.getByRole("button", { name: "Verify" })).toBeEnabled();
+		expect(
+			screen.queryByRole("button", { name: "Confirm by hand" }),
+		).toBeNull();
 	});
 
 	it("says how many more guests match than it lists", async () => {

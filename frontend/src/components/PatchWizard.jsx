@@ -48,6 +48,7 @@ import {
 	hostPolicyAPI,
 	winningPolicyText,
 } from "../utils/hostPolicy";
+import { snapshotSkipText, snapshotWarningText } from "../utils/hypervisorText";
 import {
 	awaitsSecondApprover,
 	FOUR_EYES_WAITING_LABEL,
@@ -1276,6 +1277,7 @@ function PatchWizardSteps({
 					if (!response?.patch_run_id) {
 						throw new Error("The server did not return a run for this host");
 					}
+					noteWarnings(response.snapshot_warnings);
 					return {
 						runId: response.patch_run_id,
 						immediate: immediateFrom(response.run_at, override),
@@ -1320,6 +1322,7 @@ function PatchWizardSteps({
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
 			}
+			noteWarnings(response.snapshot_warnings);
 			const awaitingApproval = awaitsSecondApprover(response);
 			const selfApproved = response.self_approved === true;
 			return {
@@ -1351,6 +1354,10 @@ function PatchWizardSteps({
 			groups.get(key).push(entry);
 		}
 
+		const warnings = [];
+		const noteWarnings = (list) => {
+			if (Array.isArray(list)) warnings.push(...list);
+		};
 		const attempt = {};
 		const failTarget = (target, err) => {
 			attempt[target.id] = {
@@ -1393,6 +1400,7 @@ function PatchWizardSteps({
 				for (const { target } of members) {
 					const row = created.get(target.hostId);
 					if (row?.patch_run_id) {
+						noteWarnings(row.snapshot_warnings);
 						const awaitingApproval = awaitsSecondApprover(row);
 						const selfApproved = row.self_approved === true;
 						attempt[target.id] = {
@@ -1413,7 +1421,8 @@ function PatchWizardSteps({
 						failTarget(
 							target,
 							new Error(
-								skipped.get(target.hostId)?.reason ||
+								snapshotSkipText(skipped.get(target.hostId)) ||
+									skipped.get(target.hostId)?.reason ||
 									"The server did not return a run for this host",
 							),
 						);
@@ -1449,6 +1458,9 @@ function PatchWizardSteps({
 				failTarget(target, err);
 			}
 		}
+
+		const snapshotWarning = snapshotWarningText(warnings);
+		if (snapshotWarning) toastWarning(snapshotWarning);
 
 		const offlineHostIds = new Set(offlineTargets.map((t) => t.hostId));
 		for (const r of Object.values(attempt)) {

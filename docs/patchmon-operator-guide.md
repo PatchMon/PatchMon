@@ -4730,6 +4730,8 @@ allow_package_purge: false  # let that removal also delete configuration files
 allow_hooks: false          # reserved for an upcoming feature
 hooks_remote_managed: false # reserved for an upcoming feature
 allow_guest_inventory: true # Proxmox VE nodes: send PatchMon the list of guests
+allow_guest_snapshots: false # Proxmox VE nodes: let PatchMon take and delete its own guest snapshots
+guest_snapshot_max_used_percent: 85 # no snapshot when the storage is this full
 revocation_url: ""              # optional HTTPS URL for signing key revocations
 ```
 
@@ -4750,6 +4752,8 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `allow_hooks` | `false` | Reserved for upcoming patch-run hook scripts. Nothing uses it yet |
 | `hooks_remote_managed` | `false` | Reserved: when hook scripts arrive, `true` will be the only way to let PatchMon change `allow_hooks` from the web interface. Nothing uses it yet |
 | `allow_guest_inventory` | `true` | Proxmox VE nodes only. Lets the agent send PatchMon the list of virtual machines and containers on the node. It is `true` in `full` mode even when the key is not in the file, which includes every node whose agent was installed before this key existed. In `security-only` and `report-only` mode it must be written as `true`. See [Guest list of a Proxmox VE node](#agent-privilege-separation) |
+| `allow_guest_snapshots` | `false` | Proxmox VE nodes only. Lets PatchMon check guests on this node, read the one-time value that verifies a link, and take and delete its own snapshots. It never rolls a guest back. It must be written as `true` in every mode, and `report-only` refuses it even then. When it is off, PatchMon cannot delete the snapshots it already took either. See "Snapshot before Patching" in the Admin Guide |
+| `guest_snapshot_max_used_percent` | `85` | Proxmox VE nodes only. No snapshot is taken when the storage is this full or fuller. A whole number from 50 to 95; with any other value the whole file is treated as `report-only`. For LVM-thin it applies to data and metadata |
 | `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
 If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys, except `allow_docker_socket`, also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon reboots the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.

@@ -1,4 +1,5 @@
 import { humaniseIdentifier } from "./humanise";
+import { STUCK_GUEST_GUIDE } from "./hypervisorText";
 
 export const EVENT_TYPE_OPTIONS = [
 	{ value: "host_down", label: "Host agent down" },
@@ -18,6 +19,18 @@ export const EVENT_TYPE_OPTIONS = [
 	{ value: "host_reboot_completed", label: "Reboot completed" },
 	{ value: "host_reboot_failed", label: "Reboot failed" },
 	{ value: "rollout_halted", label: "Policy rollout halted" },
+	{
+		value: "guest_snapshot_overdue",
+		label: "Snapshot could not be deleted",
+	},
+	{
+		value: "guest_snapshot_stuck",
+		label: "Guest left locked or paused",
+	},
+	{
+		value: "guest_storage_high",
+		label: "Hypervisor storage nearly full",
+	},
 	{ value: "compliance_scan_completed", label: "Compliance scan completed" },
 	{ value: "compliance_scan_failed", label: "Compliance scan failed" },
 	{ value: "container_stopped", label: "Container stopped" },
@@ -60,6 +73,11 @@ export const EVENT_TYPE_OPTIONS = [
 const EVENT_TYPE_LABELS = Object.fromEntries(
 	EVENT_TYPE_OPTIONS.map(({ value, label }) => [value, label]),
 );
+
+export const alertGuide = (type) =>
+	type === "guest_snapshot_stuck"
+		? { href: STUCK_GUEST_GUIDE, label: "How to recover the guest" }
+		: null;
 
 export const ASSIGNMENT_ACTIONS = new Set(["assigned", "unassigned"]);
 

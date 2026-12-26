@@ -1,5 +1,6 @@
 import {
 	CalendarClock,
+	Camera,
 	Clock,
 	Gauge,
 	GitMerge,
@@ -22,6 +23,7 @@ const ALL = [
 		indent: true,
 	},
 	{ key: "batch", label: "Batch", icon: Gauge, indent: true },
+	{ key: "snapshot", label: "Snapshot", icon: Camera },
 	{ key: "reboots", label: "Reboots", icon: RotateCcw },
 	{ key: "run-options", label: "Run options", icon: SlidersHorizontal },
 	{ key: "integrations", label: "Integrations", icon: Plug },

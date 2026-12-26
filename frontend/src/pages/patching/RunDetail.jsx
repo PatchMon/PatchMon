@@ -30,12 +30,17 @@ import FailureCausePanel from "../../components/patching/FailureCausePanel";
 import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
+import RunSteps from "../../components/patching/RunSteps";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuthOptional } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { MacSkippedNotice } from "../../ee/macos/lazy";
 import { formatDate } from "../../utils/api";
+import {
+	snapshotRefusalText,
+	snapshotWarningText,
+} from "../../utils/hypervisorText";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
 import { hasExtraDependencies, runMessageNotice } from "../../utils/patchRun";
 import { rebootAPI } from "../../utils/rebootApi";
@@ -46,6 +51,7 @@ import {
 	runSummaryText,
 } from "../../utils/runOutcome";
 import {
+	isPreparing,
 	RUN_REBOOT_LOOKUP_LIMIT,
 	restartNeedsLookup,
 	restartStillMoving,
@@ -212,6 +218,8 @@ const RunDetail = () => {
 			// into its detail page so the user can watch the live terminal
 			// without hunting for the new row in the runs list.
 			const res = await approveMutation.mutateAsync(id);
+			const warning = snapshotWarningText(res?.snapshot_warnings);
+			if (warning) toast.warning(warning);
 			const newRunId = res?.patch_run_id;
 			const runAt = res?.run_at ? Date.parse(res.run_at) : NaN;
 			const isImmediate = Number.isFinite(runAt) && runAt - Date.now() < 5_000;
@@ -219,7 +227,11 @@ const RunDetail = () => {
 				navigate(`/patching/runs/${newRunId}`);
 			}
 		} catch (err) {
-			toast.error(err?.response?.data?.error || "Failed to approve patch run");
+			toast.error(
+				snapshotRefusalText(err) ||
+					err?.response?.data?.error ||
+					"Failed to approve patch run",
+			);
 		} finally {
 			setApprovingId(null);
 		}
@@ -237,6 +249,8 @@ const RunDetail = () => {
 	const handleRetryRun = async () => {
 		try {
 			const res = await retryRunMutation.mutateAsync(id);
+			const warning = snapshotWarningText(res?.snapshot_warnings);
+			if (warning) toast.warning(warning);
 			if (res?.pending_approval) {
 				toast.info(
 					res.message ||
@@ -253,7 +267,9 @@ const RunDetail = () => {
 				navigate(`/patching/runs/${data.patch_run_id}`);
 				return;
 			}
-			toast.error(data?.error || "Failed to retry the run");
+			toast.error(
+				snapshotRefusalText(err) || data?.error || "Failed to retry the run",
+			);
 		}
 	};
 
@@ -326,6 +342,14 @@ const RunDetail = () => {
 				return 3000;
 			}
 			if (restartVerdictPending(data)) {
+				return 5000;
+			}
+			if (
+				data?.steps?.some(
+					(s) => s.kind === "health_check" && s.status === "running",
+				) ||
+				["creating", "deleting"].includes(data?.guest_snapshot?.state)
+			) {
 				return 5000;
 			}
 			return false;
@@ -927,6 +951,8 @@ const RunDetail = () => {
 
 					{!notice && <MacSkippedNotice run={run} />}
 
+					<RunSteps run={run} canManage={canManage} />
+
 					<RemovedPackagesNotice run={run} />
 
 					<RunItemsCard items={run.items} />
@@ -1034,10 +1060,9 @@ const RunDetail = () => {
 							</div>
 							<div className="px-6 py-4 space-y-3">
 								<p className="text-sm text-secondary-600 dark:text-white/80">
-									The agent will be asked to interrupt the current command.
-									Partially-installed packages may leave the host in an
-									intermediate state; the agent will report back its final
-									output and an updated inventory when it exits.
+									{isPreparing(run)
+										? "Nothing has been installed yet, so the host stays as it is. A snapshot that is being taken is finished first, and then deleted."
+										: `The agent will be asked to interrupt the current command. Partially-installed packages may leave the host in an intermediate state; the agent will report back its final output and an updated inventory when it exits.${run.guest_snapshot?.state === "present" ? " The snapshot taken before patching is kept." : ""}`}
 								</p>
 								<div className="p-3 bg-danger-50 dark:bg-danger-900/40 border border-danger-200 dark:border-danger-700 rounded-md">
 									<p className="text-sm text-danger-700 dark:text-danger-300">
