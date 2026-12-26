@@ -54,14 +54,18 @@ const trialPlan = ({ cloud, entitlements, status, trialCanBuy }, end, date) => {
 	};
 };
 
-const heldPlan = ({ cloud, entitlements }, bought, date) => {
+const heldPlan = ({ cloud, entitlements }, bought, end, date) => {
 	const { plan, label } = entitlements;
 	const name = label || planName(plan) || editionText(entitlements);
 	if (plan === "cloud_free") return { name, lines: [], action: "add" };
 	if (plan === "community") return { name, lines: [], action: "buy" };
 	return {
 		name,
-		lines: [!cloud && date && `Licence term ends ${date}`],
+		lines: [
+			!cloud &&
+				date &&
+				`Licence term ${end <= Date.now() ? "ended" : "ends"} ${date}`,
+		],
 		action: cloud && bought === undefined ? "change" : null,
 	};
 };
@@ -94,7 +98,7 @@ export const planView = (account, bought) => {
 				],
 			};
 		}
-		return heldPlan(account, bought, date);
+		return heldPlan(account, bought, end, date);
 	};
 	const { name, lines, action = null, inTrial = false } = view();
 	return {

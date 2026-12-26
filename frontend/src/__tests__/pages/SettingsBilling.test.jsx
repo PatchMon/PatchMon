@@ -519,6 +519,17 @@ describe("SettingsBilling", () => {
 			expect(plan.queryByText(/Cloud/)).toBeNull();
 		});
 
+		it("says that a self-hosted licence term is over during the grace period", async () => {
+			auth.permissions = ["can_manage_billing", "can_manage_license"];
+			const end = inDays(-3);
+			licenseAPI.getStatus.mockResolvedValue(licence(end, { managed: false }));
+			renderPage({ state: "grace", plan: "pro", label: "PRO" });
+			const plan = await card("Plan");
+			expect(
+				await plan.findByText(`Licence term ended ${formatLicenceDate(end)}`),
+			).toBeInTheDocument();
+		});
+
 		it("does not promise Cloud Free after a self-hosted trial", async () => {
 			auth.permissions = ["can_manage_billing", "can_manage_license"];
 			licenseAPI.getStatus.mockResolvedValue(

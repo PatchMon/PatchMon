@@ -793,7 +793,7 @@ html:not(.dark) .patchmon-mesh-bg {
 
 	.input:focus {
 		border-color: theme("colors.primary.500");
-		box-shadow: 0 0 0 1px theme("colors.primary.500");
+		box-shadow: 0 0 0 1px var(--tw-ring-color);
 	}
 
 	:where([data-ui-style="glass"]) .badge {
