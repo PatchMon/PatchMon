@@ -190,6 +190,21 @@ const FAILED_REBOOT_TEXT = {
 
 export const FAILED_REBOOT_NOTICE_MS = 7 * 24 * 60 * 60 * 1000;
 
+const HELD_RUN_END = {
+	cancelled: "was stopped",
+	timed_out: "timed out",
+	agent_disconnected: "lost its agent",
+};
+
+export const rebootHoldText = (held) => {
+	if (!held) return null;
+	const until = Date.parse(held.until || "");
+	if (!Number.isFinite(until)) {
+		return "The reboot waits for a patch run on this host to finish.";
+	}
+	return `The reboot waits because a patch run ${HELD_RUN_END[held.status] || "ended"} and the agent has not reported its end, so packages may still be changing. It waits until ${new Date(until).toLocaleString()} at the latest. To reboot sooner, restart the host yourself, or complete another patch run on it.`;
+};
+
 export const latestRebootNotice = (reboot, now = Date.now()) => {
 	if (!reboot) return null;
 	if (ACTIVE_REBOOT_STATUSES.includes(reboot.status)) {
@@ -210,7 +225,8 @@ export const latestRebootNotice = (reboot, now = Date.now()) => {
 			}[reboot.status],
 			message:
 				reboot.status === "queued"
-					? "The reboot is queued and has not been sent to the agent yet."
+					? rebootHoldText(reboot.held_by) ||
+						"The reboot is queued and has not been sent to the agent yet."
 					: "Waiting for the host to reboot and report back.",
 		};
 	}

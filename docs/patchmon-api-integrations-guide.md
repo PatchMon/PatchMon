@@ -2143,6 +2143,8 @@ rc-service patchmon-agent status
 ps aux | grep patchmon-agent
 ```
 
+If the status shows `status=226/NAMESPACE`, the container does not let the service set up its sandbox, and the agent cannot repair that itself. Run the enrolment script again on the Proxmox host. It finds that the service is not running and reinstalls the agent with the credentials it already has. See the troubleshooting list under [Agent Privilege Separation (Linux)](https://patchmon.net/docs/patchmon-operator-guide#agent-privilege-separation) in the operator guide.
+
 **2. Check agent files exist:**
 ```bash
 ls -la /etc/patchmon/

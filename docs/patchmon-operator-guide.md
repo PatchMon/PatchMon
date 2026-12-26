@@ -378,21 +378,44 @@ This applies only if you set `AGENTS_DIR` or `AGENT_BINARIES_DIR` to a folder of
 
 On Linux hosts with systemd or OpenRC, the 2.2.0 agent runs as the user `patchmon` instead of root, and a small root helper does the work that needs root. The agent converts the host itself when it starts for the first time.
 
-**Docker monitoring stops on these hosts until you allow it**, because access to the Docker socket is equivalent to root. The host's Docker status then says that `policy.yaml` blocks it. To allow it, set this in `/etc/patchmon/policy.yaml`, as root, on each host whose containers you want to see:
+This also works in containers. Where a container does not let a service set up its own mounts, such as a privileged LXC container with nesting turned off, the agent runs as `patchmon` with a smaller sandbox, and you do not have to prepare anything. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 
+**Docker monitoring stops on these hosts until you allow it.** The host's Docker status then says that `policy.yaml` blocks it. To allow it, run this on each host whose containers you want to see:
 
-
-```yaml
-allow_docker_socket: true
+```bash
+sudo sh -c 'cd /etc/patchmon && umask 022 && if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
 
-You can do this before the upgrade. If the file does not exist yet, create it with that one line, owned by root and writable only by root (`0644`); every other setting keeps its default. After the upgrade it works as well: the agent notices the change within a minute.
+It sets `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`. This gives the agent's account, `patchmon`, access to the Docker socket, which is equivalent to root on that host.
+
+- **Before the upgrade:** Docker data carries on without a gap.
+- **After the upgrade:** Docker data stops until you run the command, and is back in under a minute. The agent restarts itself.
+
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 below, and run this one again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
 
 To keep an agent running as root instead, write `run_as_root: true` into the file before the agent updates. Such an agent reads the Docker socket itself. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 
 **9. Check `policy.yaml` on hosts that already have it**
 
-The 2.2.0 agent follows this file. A file that is not owned by root, that others can write to, or that does not parse counts as `mode: report-only`. The settings are described under [Agent Privilege Separation (Linux)](#agent-privilege-separation).
+The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as root: on Windows, macOS and FreeBSD, and on Linux with `run_as_root: true` or without systemd or OpenRC. A host without the file is patched as before. `mode: report-only` stops patch runs on the host. `mode: security-only` stops them too, except on `dnf` and `yum`, where a run now installs security updates only, also when an agent that runs as root used to install everything. **A file the agent does not trust counts as `report-only`.** A refused run ends as failed, and its message names the file, the reason and the fix. Look at the file before you upgrade the agents:
+
+| Platform | Command | Ready for 2.2.0 when |
+|----------|---------|----------------------|
+| Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--` and names `root` as the owner, and `mode` is missing or is the one you want |
+| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also run the install command again in any case: the agent trusts the file only in a data folder that an installer from 2.1.51 or later has locked down, and this check does not show that |
+
+On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write:
+
+```bash
+sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+```
+
+Once an agent runs 2.2.0, it tells you itself what it makes of the file. `sudo patchmon-agent diagnostics` (on Windows, `& 'C:\Program Files\PatchMon\patchmon-agent.exe' diagnostics` as administrator) has a **Host Policy** section with the mode, whether patch runs are allowed, and the reason and the fix when they are not.
+
+Two more things change with the 2.2.0 agent:
+
+- **Docker Bench** runs one exact version of its image, so a host needs access to Docker Hub (or a registry mirror set up in Docker) for the first scan. An image you loaded onto the host by hand is no longer used.
+- **SCAP content** from the server needs a signature, also where the agent runs as root. The official server images carry signed content. A server image you built yourself does not, so its agents keep the SCAP content they have.
 
 **10. Remove the `guacd` service and upgrade**
 
@@ -4725,6 +4748,8 @@ The helper never accepts a command line. The agent sends a typed request (for ex
 - **Fresh install:** the install script runs `patchmon-agent harden` before it starts the service.
 - **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand. It only converts when its own service manager started it: systemd, or OpenRC's `supervise-daemon`. On systemd older than 232, such as Amazon Linux 2 and CentOS 7, the agent recognises its service from the `patchmon-agent.service` control group. Running `patchmon-agent serve` by hand from a shell never converts the host. On those older systemd versions the agent's service gets a weaker sandbox: systemd cannot make the whole file system read-only, so `/usr`, `/boot` and `/etc` (apart from `/etc/patchmon`) are read-only but the rest, including `/var`, stays writable by the `patchmon` user's normal permissions, and several of the kernel and namespace restrictions are not available.
 - **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is printed and written to the agent log.
+- **Check before the switch:** before it changes the agent's service, `harden` starts a short check service, `patchmon-agent-check`, with the same user, sandbox and drop-in files (`patchmon-agent.service.d/`). A drop-in that replaces `ExecStart`, for example with a wrapper, must end in `patchmon-agent serve`; `harden` refuses any other command because it cannot check it. If the check service cannot start, for example because a drop-in runs a command that needs root, nothing changes: the agent keeps running as it did before, the reason is in the agent log, and the check is repeated when the agent next starts.
+- **Hosts that cannot set up the sandbox:** some hosts do not let a service set up its own mounts, for example a privileged LXC container with nesting turned off. The agent then still runs as `patchmon` with the helper, without extra capabilities, but without the eight systemd options that need such mounts: the read-only file system with its list of writable folders (`ProtectSystem`, `ReadWritePaths`), read-only home folders (`ProtectHome`), a `/tmp` of its own (`PrivateTmp`), and the protection of kernel settings, kernel modules, the kernel log and control groups (`ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectControlGroups`). The agent log says so at the conversion, and `sudo patchmon-agent harden --status` and `patchmon-agent diagnostics` show which sandbox the service has. Once the host allows it, for example after you turn nesting on and restart the container, run `sudo patchmon-agent harden` to get the full sandbox. If you turn nesting off later, or move the container to a host without it, the agent's service no longer starts (`status=226/NAMESPACE`). It cannot repair that itself: see **The agent's service does not start in a container** under Troubleshooting below.
 - **Re-installing:** on a host that is already converted, the install script keeps the `patchmon` service. If `harden` fails there, the script stops with an error instead of switching the agent back to root.
 
 **Root commands on a converted host**
@@ -4771,12 +4796,12 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 
 | Key | Default | Effect |
 |---|---|---|
-| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work |
+| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work, and so do signed agent updates and agent restarts. Where the agent runs as root, the inventory itself refreshes the package lists on `dnf`, `yum`, `zypper` and FreeBSD, in this mode too; nothing is installed. The mode applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents |
 | `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
-| `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work. It applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents; with no file those agents carry on as before. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly |
+| `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work. It applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents; with no file those agents carry on as before. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly. Docker Bench runs a third-party image, `jauderho/docker-bench-security`, in a container with the Docker socket, which is equivalent to root. This key alone decides about it: the container gets the socket even when `allow_docker_socket` is `false` |
 | `allow_vuln_inventory` | `true` | Allows the helper to collect the CVE scanning inventory as root (installed packages, running programs, listening ports, firewall state, local account states, web server virtual hosts). It changes nothing on the host. In `security-only` and `report-only` mode it must be written as `true` to collect; set it to `false` to stop collection on this host. An agent that runs as root applies the same rule |
 | `allow_remediation` | `true` | Allows OpenSCAP remediation with trusted content (see [Signed SCAP content](#agent-privilege-separation)). Like `allow_compliance`, it applies to every agent when this file exists |
-| `allow_docker_socket` | `false` | Lets the privileged helper add `patchmon` to the `docker` group so the Docker integration can read the Docker socket. Membership of that group is equivalent to root. PatchMon never writes `true` itself: set it as root, or install with `PATCHMON_ALLOW_DOCKER=1`. A host converted to run as `patchmon` by an earlier release with the Docker integration on already has `true` in this file and keeps Docker. A host converted from now on has `false` written, so its Docker status shows that it is blocked until you set it. It only matters where the agent runs as `patchmon`: an agent that runs as root (`run_as_root`, macOS, FreeBSD, Windows) reads the socket itself. When the Docker integration is on and this key refuses access, the host's Docker status in PatchMon says it is blocked by `policy.yaml`, with the fix. The agent checks again within a minute of `policy.yaml` changing, so there is no need to restart it. Setting it back to `false` removes `patchmon` from the `docker` group within a minute; the agent then restarts itself to drop the group, waiting for any patch run, reboot or agent update in progress to finish first |
+| `allow_docker_socket` | `false` | Lets the privileged helper add `patchmon` to the `docker` group so the Docker integration can read the Docker socket. Membership of that group is equivalent to root. PatchMon never writes `true` itself: use the command below, or install with `PATCHMON_ALLOW_DOCKER=1`. A host converted to run as `patchmon` by an earlier release with the Docker integration on already has `true` in this file and keeps Docker. A host converted from now on has `false` written, so its Docker status shows that it is blocked until you set it. It does not cover Docker Bench, whose container gets the socket whenever `allow_compliance` allows it. It only matters where the agent runs as `patchmon`: an agent that runs as root (`run_as_root`, macOS, FreeBSD, Windows) reads the socket itself. When the Docker integration is on and this key refuses access, the host's Docker status in PatchMon says it is blocked by `policy.yaml`, with the fix. The agent checks again within a minute of `policy.yaml` changing, so there is no need to restart it. Setting it back to `false` removes `patchmon` from the `docker` group within a minute; the agent then restarts itself to drop the group, waiting for any patch run, reboot or agent update in progress to finish first |
 | `allow_remote_scap_fetch` | `false` | Lets OpenSCAP fetch remote resources that the content references during a scan. Off by default, so a scan uses only local content. It applies to every agent when this file exists, including agents that run as root |
 | `macos_mas_drop_root` | `false` | macOS only. Runs App Store updates through `mas` entirely as the logged-in user, with no root |
 | `macos_appstore_install` | `false` | macOS only, and only with `macos_mas_drop_root: true`. Lets the agent install App Store updates that macOS refuses to let `mas` install; see the Admin Guide's App Store apps section |
@@ -4789,15 +4814,23 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 
 If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys, except `allow_docker_socket`, also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon reboots the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.
 
-To set these keys at install time, pass `PATCHMON_ALLOW_REBOOT`, `PATCHMON_ALLOW_PACKAGE_CLEANUP`, `PATCHMON_ALLOW_PACKAGE_PURGE`, `PATCHMON_ALLOW_HOOKS`, `PATCHMON_HOOKS_REMOTE_MANAGED` or `PATCHMON_ALLOW_DOCKER` as `0` or `1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_ALLOW_REBOOT=0 sh`. The script writes the value into `policy.yaml`, creating it when needed, and leaves keys you did not pass alone. Any other value stops the install. The script reads them on Linux, FreeBSD and macOS. The **Add Host** wizard's install command always passes `PATCHMON_ALLOW_REBOOT` (`1` or `0`), so re-running it, including with `--force`, overwrites an `allow_reboot` set by hand. If a key you pass is written in a form the script cannot change safely, such as a one-line flow mapping (`{allow_reboot: true}`), the install stops and names the line; edit it by hand and run the script again.
+To set these keys at install time, pass `PATCHMON_ALLOW_REBOOT`, `PATCHMON_ALLOW_PACKAGE_CLEANUP`, `PATCHMON_ALLOW_PACKAGE_PURGE`, `PATCHMON_ALLOW_HOOKS`, `PATCHMON_HOOKS_REMOTE_MANAGED` or `PATCHMON_ALLOW_DOCKER` as `0` or `1` to the install script, for example `curl -s <install URL> | sudo PATCHMON_ALLOW_REBOOT=0 sh`. The script writes the value into `policy.yaml`, creating it when needed, and leaves keys you did not pass alone. Any other value stops the install. The script reads them on Linux, FreeBSD and macOS. The **Add Host** wizard's install command always passes `PATCHMON_ALLOW_REBOOT` (`1` or `0`), so re-running it, including with `--force`, overwrites an `allow_reboot` set by hand. If a key you pass is written in a form the script cannot change safely, such as a one-line flow mapping (`{allow_reboot: true}`), the install stops and names the line; edit it by hand and run the script again. It also stops, before it has changed anything, when `policy.yaml` is a symlink, does not belong to root, can be written to by group or others, or has a second hard link in a folder others can write to: check its settings, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run the script again.
 
 On a host where the agent runs as root (FreeBSD, macOS, and Linux with `run_as_root`), passing any of these flags creates `policy.yaml` if it does not exist yet, and the keys that apply to every agent when the file exists then take effect with their defaults: `allow_compliance` and `allow_remediation` stay allowed, `allow_remote_scap_fetch` is off, and the package cleanup rules apply. Without a file those agents enforce none of them. `allow_docker_socket` only governs the privileged helper, so it changes nothing for an agent that runs as root.
 
 `PATCHMON_ALLOW_DOCKER=1` writes `allow_docker_socket: true`, which permits Docker on the host: where the agent runs as `patchmon`, it adds itself to the `docker` group when it starts. It does not turn the Docker integration on. Do that for the host in PatchMon; the agent starts collecting Docker data without a restart.
 
-To enable Docker on a host that is already installed, set `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` as root. Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. Then turn the Docker integration on for the host in PatchMon.
+To allow Docker on a host that is already installed, run:
 
-A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed.
+```bash
+sudo sh -c 'cd /etc/patchmon && umask 022 && if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+```
+
+Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. If the Docker integration is not on for the host yet, turn it on in PatchMon.
+
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run this one again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
+
+A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`. So is a file with a second hard link, but only when somebody other than root can write to `/etc/patchmon` or a folder above it. `harden` will not convert the host until the file is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
 
 **Keeping the agent running as root**
 
@@ -4821,7 +4854,9 @@ On a converted host, the helper only scans or remediates with SCAP content it ca
 - content the PatchMon server supplied, which must carry a valid signature made with the same release keys. The helper installs it into `/usr/local/share/patchmon/ssg/`, records its SHA-256 in a file only root can read, and checks that hash again before every use; or
 - content a distribution package installed and that the package manager reports as unmodified (`dpkg --verify` or `rpm -V`).
 
-Anything else, such as datastreams an older agent running as root copied into `/usr/share/xml/scap/ssg/content/`, is refused. The agent then fetches signed content from the server and tries again. A server image built without signed content cannot update converted hosts' SCAP content, so their scans report that the content is not trusted. Hosts where the agent runs as root are unchanged.
+Anything else, such as datastreams an older agent running as root copied into `/usr/share/xml/scap/ssg/content/`, is refused. The agent then fetches signed content from the server and tries again. A server image built without signed content cannot update converted hosts' SCAP content, so their scans report that the content is not trusted.
+
+An agent that runs as root checks new content from the server in the same way before it puts it in place: the signature, the file name, the version, that it is not older than what is installed, and the checksum. It installs the content into `/usr/local/share/patchmon/ssg/` and uses it before the distribution's own. If a check fails, or the server sends no signature, the update is reported as failed and nothing on the host changes. Unlike a converted host, it still scans and remediates with content that was on the host before.
 
 **How releases are signed**
 
@@ -4869,6 +4904,9 @@ ls -l /run/patchmon/helper.sock              # should be srw-rw---- root patchmo
 - **A request is refused by host policy:** the message names the `policy.yaml` key or mode. Change the file as root; no restart is needed, except for `allow_docker_socket`.
 - **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the agent log and, on a converted Linux host, the helper log.
 - **A scan reports that the SCAP content is not trusted:** the server has no signed content for this host's datastream. Use a server image built with signed content, then trigger an SSG update from the host's Compliance tab.
+- **The install script ends with "its service does not run":** it checks for up to 60 seconds that the agent's service keeps running, and prints the last log lines when it does not. Fix the cause and run the script again.
+- **The install script starts an agent you had stopped:** a host counts as installed only when its agent service runs, so the install and enrolment scripts reinstall a host whose service has not run for 15 seconds. Do not run them on a host whose agent should stay off. The Proxmox script skips a container whose agent service is disabled and names it in its summary. An agent that belongs to another PatchMon server is left alone as long as it can reach that server.
+- **The agent's service does not start in a container (`status=226/NAMESPACE`):** the container does not let the service set up its sandbox, and an agent that never starts cannot repair itself. Run `sudo patchmon-agent harden` in the container if it has agent 2.2.0 or later (`patchmon-agent --version` shows it). Otherwise run PatchMon's enrolment script again: it reinstalls the agent with the credentials it already has. Both bring the agent back, with the smaller sandbox described above.
 - **The agent still runs as root after an upgrade:** check the agent log for a `harden` message, fix the cause and run `sudo patchmon-agent harden`.
 
 ### Table of Contents
@@ -5049,6 +5087,7 @@ Displays a comprehensive diagnostic report covering:
 | **System Information** | OS type/version, architecture, kernel version, hostname, machine ID |
 | **Agent Information** | Agent version, config version, host ID, config file path, credentials file path, log file path, log level |
 | **Configuration Status** | Whether config and credentials files exist (✅/❌) |
+| **Host Policy** | The `policy.yaml` in use, its mode, and whether it allows patch runs. When it does not, or when the agent does not trust the file, the reason and the fix (agent 2.2.0 and later) |
 | **Network Connectivity** | Server URL, TCP reachability test, API credential validation |
 | **Recent Logs** | Last 10 log entries from the agent log file |
 
@@ -5371,6 +5410,8 @@ sudo systemctl is-active patchmon-agent
 sudo systemctl daemon-reload
 ```
 
+Where the agent runs as root, do not stop or restart its service while a patch run is at work on the host: systemd then ends everything the agent has started, and a package can be left half installed. Restarts that PatchMon starts itself wait for the run.
+
 ##### Reading the Agent's Log
 
 ```bash
@@ -5540,6 +5581,8 @@ For the **Background Items Added** notification, see [Installing on macOS](#inst
 #### Windows Service Manager
 
 On Windows the agent runs as a native Windows Service managed by Service Control Manager (SCM). The installer registers it as `PatchMonAgent` with `StartupType=Automatic` so it starts with the OS.
+
+A Windows update or app that goes past its own time limit can still be installing after the patch run has ended, and PatchMon then no longer holds back a reboot. Check the host before you restart it.
 
 ##### Service File Location
 
@@ -7094,7 +7137,7 @@ The agent updates `config.yml` automatically in several scenarios. These are in-
 | **Agent startup** | `apt.disable_retries` | Agent fetches the global apt retries setting from the server. If it differs from config, the agent updates config.yml. |
 | **WebSocket: `settings_update`** | `update_interval`, `report_offset` | Server pushes a new interval. Agent saves it and recalculates the report offset. |
 | **WebSocket: `settings_update`** | `apt.disable_retries` | Server pushes the apt retries setting when it changes. Agent saves it; the next patch run uses it. |
-| **WebSocket: `apply_config`** | `integrations.docker`, `integrations.compliance.enabled`, `integrations.compliance.openscap_enabled`, `integrations.compliance.docker_bench_enabled` | Toggling an integration in the UI is staged, not sent. The server holds it as a pending change until you press **Apply** on the host detail page, then pushes the whole integration block in one message. The agent saves it to config.yml and restarts itself. |
+| **WebSocket: `apply_config`** | `integrations.docker`, `integrations.compliance.enabled`, `integrations.compliance.openscap_enabled`, `integrations.compliance.docker_bench_enabled` | Toggling an integration in the UI is staged, not sent. The server holds it as a pending change until you press **Apply** on the host detail page, then pushes the whole integration block in one message. The agent saves it to config.yml and restarts itself. During a patch run, a reboot or an agent update it restarts once that has ended. |
 
 #### Agent-Calculated Updates
 

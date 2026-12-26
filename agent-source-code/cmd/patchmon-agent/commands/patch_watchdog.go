@@ -16,6 +16,7 @@ var (
 	patchMaxDuration = 6 * time.Hour
 	patchLockMargin  = 10 * time.Minute
 	patchWatchEvery  = 30 * time.Second
+	patchWatchNow    = time.Now
 )
 
 // patchTimeoutError is the reason the agent stopped a patch run on its own.
@@ -59,7 +60,7 @@ func (w *patchWatchdog) watch(idle, ceiling, every time.Duration) {
 			w.cancel(&patchTimeoutError{fmt.Sprintf("Stopped by the agent: the patch run reached its %s limit", humanDuration(ceiling))})
 			return
 		case <-tick.C:
-			if time.Since(time.Unix(0, w.last.Load())) >= idle {
+			if patchWatchNow().Sub(time.Unix(0, w.last.Load())) >= idle {
 				w.cancel(&patchTimeoutError{fmt.Sprintf("Stopped by the agent: the package manager produced no output for %s", humanDuration(idle))})
 				return
 			}
@@ -68,7 +69,7 @@ func (w *patchWatchdog) watch(idle, ceiling, every time.Duration) {
 }
 
 // Touch records output from the run.
-func (w *patchWatchdog) Touch() { w.last.Store(time.Now().UnixNano()) }
+func (w *patchWatchdog) Touch() { w.last.Store(patchWatchNow().UnixNano()) }
 
 // Running reports whether the run has not been stopped yet.
 func (w *patchWatchdog) Running() bool { return w.ctx.Err() == nil }

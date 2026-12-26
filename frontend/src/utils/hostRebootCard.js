@@ -1,6 +1,7 @@
 import { hasNeverReported } from "./hostStatus";
 import {
 	ACTIVE_REBOOT_STATUSES,
+	rebootHoldText,
 	rebootSourceLabel,
 	rebootStatusMeta,
 } from "./rebootApi";
@@ -47,6 +48,8 @@ export const lastRebootSummary = (reboot, now = Date.now()) => {
 		source: rebootSourceLabel(reboot.source),
 		reason: String(reboot.reason || "").trim() || null,
 		error: String(reboot.error_message || "").trim() || null,
+		held: upcoming ? null : rebootHoldText(reboot.held_by),
+		heldRunId: (!upcoming && reboot.held_by?.patch_run_id) || null,
 	};
 };
 

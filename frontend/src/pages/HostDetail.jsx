@@ -1706,7 +1706,7 @@ const HostDetail = () => {
 							<Tooltip
 								content={
 									applyState.queued
-										? "Apply is queued until the agent next checks in. Click to review the pending changes."
+										? "Apply is queued until the agent next checks in, or its patch run or reboot has finished. Click to review the pending changes."
 										: wsStatus?.connected
 											? "Apply pending configuration to agent"
 											: "The agent is offline. Apply queues the changes for its next check-in."
@@ -1718,7 +1718,7 @@ const HostDetail = () => {
 									onClick={() => setShowApplyConfigModal(true)}
 									aria-label={
 										applyState.queued
-											? "Apply pending configuration (queued for next check-in)"
+											? "Apply pending configuration (queued)"
 											: "Apply pending configuration to agent"
 									}
 									className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0 border-warning-300 dark:border-warning-600 text-warning-700 dark:text-warning-300 hover:bg-warning-50 dark:hover:bg-warning-900/20"
