@@ -40,6 +40,7 @@ const FleetDialog = ({
 
 	const submit = (event) => {
 		event.preventDefault();
+		event.stopPropagation();
 		onSubmit?.();
 	};
 

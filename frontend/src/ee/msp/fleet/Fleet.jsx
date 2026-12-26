@@ -37,6 +37,8 @@ import RenameClientDialog from "./RenameClientDialog";
 import { useFleetSave } from "./useFleetSave";
 
 const REFRESH_MS = 30 * 1000;
+const CHECK_MS = 5 * 1000;
+const CHECK_TIMES = 12;
 const DIALOGS = {
 	confirm: ConfirmClientDialog,
 	new_code: NewCodeDialog,
@@ -164,7 +166,9 @@ const FamilyNotices = ({ family, clients }) => {
 	);
 	return (
 		<>
-			{notice && provides && <FleetNotice>{notice}</FleetNotice>}
+			{notice && provides && family.notice !== "unknown" && (
+				<FleetNotice>{notice}</FleetNotice>
+			)}
 			{overPool(family) && (
 				<FleetNotice>
 					You use {family.hosts} of {family.pool} hosts. Nothing is switched
@@ -183,7 +187,10 @@ const FleetPage = () => {
 	useTick(REFRESH_MS);
 	const { data, error, refetch } = useQuery({
 		...fleetClientsQuery,
-		refetchInterval: REFRESH_MS,
+		refetchInterval: ({ state: { data: last, dataUpdateCount } }) =>
+			last?.family?.notice === "unknown" && dataUpdateCount < CHECK_TIMES
+				? CHECK_MS
+				: REFRESH_MS,
 	});
 	const { refresh, isRefreshing } = usePageRefresh([
 		fleetClientsQuery.queryKey,

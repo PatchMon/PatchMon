@@ -74,8 +74,10 @@ const ClientStatus = ({ client }) => {
 			)}
 			{member?.paused && (
 				<p className={MUTED}>
-					Since <When at={member.paused.at} />, other server at{" "}
-					{member.paused.ip}
+					Since <When at={member.paused.at} />.{" "}
+					{member.paused.ip === member.ip
+						? `Both reports came from ${member.ip}.`
+						: `Reports came from ${member.ip} and ${member.paused.ip}.`}
 				</p>
 			)}
 			{member?.same_server && (

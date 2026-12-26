@@ -5,7 +5,7 @@ const ConfirmsItselfToggle = ({ checked, onChange, withLicence }) => (
 		checked={checked}
 		onChange={onChange}
 		label="Code confirms itself"
-		description={`For rollouts. The first server to use the code joins as this client without you checking it, so anyone who gets hold of the code can join${withLicence ? " and gets a licence on your bill" : ""}. The code lasts 24 hours instead of 7 days.`}
+		description={`For rollouts. Whoever uses the code first is accepted as this client without a check, including the address behind Open${withLicence ? ", and gets a licence on your bill" : ""}. The code lasts 24 hours instead of 7 days.`}
 	/>
 );
 

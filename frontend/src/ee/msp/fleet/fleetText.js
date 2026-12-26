@@ -27,8 +27,8 @@ const STATUSES = {
 		label: "Paused",
 		badge: "badge-danger",
 		about:
-			"Two servers report as this client, or it was restored from a backup. Stop the copy, then choose Resume. If both still run, it pauses again.",
-		actions: ["resume", "remove"],
+			"Two servers report as this client. One of them may be a copy, a restored backup or an attacker. If you know which is which, stop the wrong one and choose Resume. If not, make a new code for the right one.",
+		actions: ["resume", "new_code", "remove"],
 	},
 	not_answering: {
 		label: "Not answering",
@@ -163,6 +163,10 @@ const CLIENT_ERRORS = {
 		"This client changed while you were looking. Check it again before you go on.",
 	nothing_to_confirm: "This client is already confirmed.",
 	not_paused: "This client is not paused any more.",
+	licences_unknown:
+		"PatchMon is still checking whether licences can be provided. Try again in a moment, or go on without one.",
+	licences_switched_off:
+		"Licences for clients were just switched off. Go on without one, or try again later.",
 };
 
 const JOIN_ERRORS = {
@@ -229,6 +233,9 @@ export const homeAddressText = (address) => {
 export const reportErrorText = (code, host) => {
 	if (code === "home_unreachable") {
 		return `Could not reach ${host}. This server keeps trying.`;
+	}
+	if (code === "token_unreadable") {
+		return "This server can no longer read its fleet token. Leave the fleet and join again.";
 	}
 	if (code === "rate_limited") {
 		return `${host} is getting too many requests. This server tries again by itself.`;

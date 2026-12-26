@@ -115,7 +115,7 @@ const STATUSES = [
 			}),
 		},
 		"Paused",
-		["Resume", "Remove"],
+		["Resume", "New code", "Remove"],
 		true,
 	],
 	[
@@ -296,6 +296,32 @@ describe("the list", () => {
 		expect(cells[5]).toHaveTextContent(new RegExp(`Licence: ${text}$`));
 	});
 
+	it.each([
+		["198.51.100.9", "Reports came from 203.0.113.20 and 198.51.100.9."],
+		["203.0.113.20", "Both reports came from 203.0.113.20."],
+	])(
+		"names both sides of a pause and accuses neither, %s",
+		async (ip, text) => {
+			serve({
+				[LIST]: fleet([
+					client("paused", {
+						member: member({ paused: { at: "2026-12-25T19:50:00Z", ip } }),
+					}),
+				]),
+			});
+			open();
+			const row = await firstRow();
+			expect(row).toHaveTextContent(text);
+			expect(row).not.toHaveTextContent(/other server|copy at|intruder/i);
+			fireEvent.focus(
+				within(row).getByRole("button", { name: 'About the status "Paused"' }),
+			);
+			expect(screen.getByRole("tooltip")).toHaveTextContent(
+				/One of them may be a copy, a restored backup or an attacker\..*make a new code for the right one/,
+			);
+		},
+	);
+
 	it("marks a repeated server, a code that confirmed itself and an open rejoin code", async () => {
 		serve({
 			[LIST]: fleet([
@@ -448,6 +474,15 @@ describe("adding a client", () => {
 		expires_at: "2027-01-01T19:30:00Z",
 	});
 
+	it("says what a code that confirms itself lets in", async () => {
+		const { form } = await start(issued());
+		expect(
+			form.getByRole("switch", { name: "Code confirms itself" }),
+		).toHaveAccessibleDescription(
+			/Whoever uses the code first is accepted as this client without a check, including the address behind Open/,
+		);
+	});
+
 	it("asks for a name first", async () => {
 		const { server, form } = await start(issued());
 		click("Create join code", form);
@@ -515,6 +550,8 @@ describe("adding a client", () => {
 		[refuse(400, "name_invalid"), "up to 100 characters"],
 		[refuse(409, "name_taken"), "already has this name"],
 		[refuse(409, "home_address_unusable"), "list it in CORS_ORIGIN first"],
+		[refuse(409, "licences_unknown"), "still checking whether licences"],
+		[refuse(409, "licences_switched_off"), "were just switched off"],
 		[LICENCE_ENDED, "needs an active licence"],
 		[refuse(403, "origin_mismatch"), "open at another address"],
 		[refuse(404, "fleet_unavailable"), "not available on this server"],

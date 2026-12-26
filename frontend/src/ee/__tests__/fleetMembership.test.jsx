@@ -331,19 +331,31 @@ describe("a join that brings a licence", () => {
 			null,
 			/^Licence on its way from patchmon\.example-msp\.example\. If it takes more than a day, ask them\.$/,
 		],
-		["on_its_way", "claim_refused", /could not install the licence/],
+		[
+			"on_its_way",
+			"claim_refused",
+			/^The licence could not be installed\. Ask patchmon\.example-msp\.example\.$/,
+		],
 		["on_its_way", "licence_service_unreachable", /tries again by itself/],
 		["on_its_way", "upgrade_required", /Update PatchMon on this server/],
 		["on_its_way", "online_disabled", /switched off on this server/],
-		["on_its_way", "clock_wrong", /clock is wrong/],
+		[
+			"on_its_way",
+			"clock_wrong",
+			/^The clock of this server is wrong\. Correct it, then the licence can be installed\.$/,
+		],
 		["own", null, /has its own licence, so it does not use one/],
 		[
 			"own_suspended",
 			null,
-			/which is suspended\. Remove it to use the one from/,
+			/which is suspended\. Remove it to use the one from .*\. If it takes more than a day, ask patchmon\.example-msp\.example\.$/,
 		],
-		["own_file", null, /PATCHMON_LICENSE_FILE\. Remove that first/],
-		["clock_wrong", null, /clock is wrong/],
+		[
+			"own_file",
+			null,
+			/remove that setting and restart PatchMon, then choose Remove licence under Apply licence\. If it takes more/,
+		],
+		["clock_wrong", null, /^The clock of this server is wrong/],
 		["upgrade_required", null, /Update PatchMon on this server/],
 	])("explains %s %s", async (state, error, text) => {
 		open({ [GET]: joined({ licence: { state, last_error: error } }) });
@@ -405,6 +417,10 @@ describe("the states of the card", () => {
 		["home_unreachable", "Could not reach patchmon.example-msp.example."],
 		["refused", "Your provider may have paused it"],
 		["rate_limited", "getting too many requests"],
+		[
+			"token_unreadable",
+			"This server can no longer read its fleet token. Leave the fleet and join again.",
+		],
 	])("explains the report error %s", async (code, text) => {
 		open({
 			[GET]: joined({

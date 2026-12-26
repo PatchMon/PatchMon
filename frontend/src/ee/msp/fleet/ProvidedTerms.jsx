@@ -1,4 +1,22 @@
-const PRIVACY_POLICY_URL = "https://patchmon.net/legal/privacy-policy";
+import { useState } from "react";
+import LicenceTextDialog from "./LicenceTextDialog";
+import { ENTERPRISE_LICENCE, PRIVACY_POLICY_URL } from "./legalDocuments";
+
+const LINK = "font-medium text-primary-600 underline dark:text-primary-400";
+const NAME = "PatchMon Enterprise Licence";
+
+const EnterpriseLicence = () => {
+	const [reading, setReading] = useState(false);
+	if (!ENTERPRISE_LICENCE.load) return NAME;
+	return (
+		<>
+			<button type="button" onClick={() => setReading(true)} className={LINK}>
+				{NAME}
+			</button>
+			{reading && <LicenceTextDialog onClose={() => setReading(false)} />}
+		</>
+	);
+};
 
 const ProvidedTerms = ({ name }) => (
 	<section
@@ -29,13 +47,13 @@ const ProvidedTerms = ({ name }) => (
 			</li>
 		</ul>
 		<p>
-			By joining you accept the PatchMon Enterprise Licence for the PRO
-			features. See also the{" "}
+			By joining you accept the <EnterpriseLicence /> for the PRO features. See
+			also the{" "}
 			<a
 				href={PRIVACY_POLICY_URL}
 				target="_blank"
 				rel="noopener noreferrer"
-				className="font-medium text-primary-600 underline dark:text-primary-400"
+				className={LINK}
 			>
 				Privacy Policy
 			</a>

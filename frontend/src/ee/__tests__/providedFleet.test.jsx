@@ -145,13 +145,14 @@ describe("Provide the licence on Add client", () => {
 		const box = await addForm();
 		const confirms = box.getByRole("switch", { name: "Code confirms itself" });
 		expect(confirms).toHaveAccessibleDescription(
-			/can join and gets a licence on your bill/,
+			/address behind Open, and gets a licence on your bill/,
 		);
 		fireEvent.click(provideSwitch(box));
 		expect(confirms).not.toHaveAccessibleDescription(/licence/);
 	});
 
 	it.each([
+		["unknown", "Checking whether licences can be provided..."],
 		["switched_off", OFF],
 		["offline_licence", /offline licence/],
 		["no_msp_licence", /does not include licences for clients/],
@@ -197,6 +198,45 @@ describe("Provide the licence on Add client", () => {
 	it("stays possible while the portal does not answer", async () => {
 		open({ [LIST]: fleet([], { family: family({ notice: "unreachable" }) }) });
 		expect(provideSwitch(await addForm())).toBeEnabled();
+	});
+});
+
+describe("while the home does not know yet", () => {
+	it("asks again soon, and an open form follows the answer", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let notice = "unknown";
+			const server = open({
+				[LIST]: () => fleet([], { family: family({ notice }) }),
+			});
+			const box = await addForm();
+			expect(provideSwitch(box)).toBeDisabled();
+			const asked = server.count(LIST);
+			notice = null;
+			await vi.advanceTimersByTimeAsync(5100);
+			expect(server.count(LIST)).toBe(asked + 1);
+			await waitFor(() => expect(provideSwitch(box)).toBeEnabled());
+			expect(provideSwitch(box)).toBeChecked();
+			await vi.advanceTimersByTimeAsync(5100);
+			expect(server.count(LIST)).toBe(asked + 1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("slows down when no answer comes", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			const server = open({
+				[LIST]: fleet([], { family: family({ notice: "unknown" }) }),
+			});
+			await screen.findByText("No clients yet");
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(server.count(LIST)).toBeGreaterThan(8);
+			expect(server.count(LIST)).toBeLessThan(18);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
@@ -420,6 +460,11 @@ describe("the family total", () => {
 	it("shows a notice only where a client gets a licence", async () => {
 		await show({ ...TOTAL, notice: "switched_off" });
 		expect(screen.getByText(OFF)).toBeInTheDocument();
+	});
+
+	it("does not put the check itself on the page", async () => {
+		await show({ ...TOTAL, notice: "unknown" });
+		expect(screen.queryByText(/Checking whether/)).toBeNull();
 	});
 
 	it("keeps the notice off the page when no client gets a licence", async () => {

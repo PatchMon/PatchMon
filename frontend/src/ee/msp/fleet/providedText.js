@@ -4,6 +4,7 @@ const pick = (table, key) =>
 	Object.hasOwn(table, key ?? "") ? table[key] : undefined;
 
 const FAMILY_NOTICES = {
+	unknown: "Checking whether licences can be provided...",
 	switched_off:
 		"Licences for clients are switched off at the moment. Servers that already have one keep working.",
 	offline_licence:
@@ -82,25 +83,26 @@ export const holdsLicence = (client) =>
 export const LICENCE_ENDS_TEXT =
 	"The licence you provide ends too, and its PRO features stop within 37 days.";
 
+const askAfterADay = (whom) => `If it takes more than a day, ask ${whom}.`;
+
 const TRY_ERRORS = {
-	claim_refused: (home) =>
-		`This server could not install the licence. Ask ${home} about it.`,
+	claim_refused: (home) => `The licence could not be installed. Ask ${home}.`,
 	licence_service_unreachable: () =>
 		"This server could not reach the PatchMon licence service. It tries again by itself.",
 	upgrade_required: () => "Update PatchMon on this server to use the licence.",
 	online_disabled: () =>
 		"Online licences are switched off on this server, so it cannot get the licence.",
 	clock_wrong: () =>
-		"This server's clock is wrong. Correct it, and the licence follows by itself.",
+		"The clock of this server is wrong. Correct it, then the licence can be installed.",
 };
 
 const MEMBER_STATES = {
 	own: (home) =>
 		`This server has its own licence, so it does not use one from ${home}.`,
 	own_suspended: (home) =>
-		`This server has its own licence, which is suspended. Remove it to use the one from ${home}.`,
+		`This server has its own licence, which is suspended. Remove it to use the one from ${home}. ${askAfterADay(home)}`,
 	own_file: (home) =>
-		`This server's licence comes from PATCHMON_LICENSE_FILE. Remove that first to use the one from ${home}.`,
+		`This server's licence comes from PATCHMON_LICENSE_FILE. To use the one from ${home}, remove that setting and restart PatchMon, then choose Remove licence under Apply licence. ${askAfterADay(home)}`,
 	clock_wrong: TRY_ERRORS.clock_wrong,
 	upgrade_required: TRY_ERRORS.upgrade_required,
 };
@@ -109,7 +111,7 @@ export const memberLicenceText = (licence, home) => {
 	if (licence?.state === "on_its_way") {
 		const problem = pick(TRY_ERRORS, licence.last_error)?.(home);
 		return {
-			text: `Licence on its way from ${home}. If it takes more than a day, ask them.`,
+			text: `Licence on its way from ${home}. ${askAfterADay("them")}`,
 			problem,
 		};
 	}
