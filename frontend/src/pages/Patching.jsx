@@ -932,7 +932,7 @@ function RunsTab({
 										<RunSentence run={run} />
 
 										<div className="grid grid-cols-2 gap-2 text-xs text-secondary-500 dark:text-secondary-400 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-											<div className="min-w-0">
+											<div className="min-w-0" hidden={clientMode}>
 												<div className="uppercase tracking-wider text-[10px] mb-0.5">
 													Initiated by
 												</div>
@@ -1051,6 +1051,7 @@ function RunsTab({
 										</th>
 										<th
 											scope="col"
+											hidden={clientMode}
 											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 										>
 											Initiated by
@@ -1160,7 +1161,10 @@ function RunsTab({
 														className="mt-1 max-w-[280px] whitespace-normal"
 													/>
 												</td>
-												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
+												<td
+													hidden={clientMode}
+													className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400"
+												>
 													{run.triggered_by_username ? (
 														<span className="inline-flex items-center gap-1">
 															<User className="h-4 w-4" />

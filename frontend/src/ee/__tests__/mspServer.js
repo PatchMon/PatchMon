@@ -105,7 +105,7 @@ export const VIEW_ALL = {
 const STAFF_TEXT = "STAFF ONLY TEXT";
 export const MENU_OUTDATED_COUNT = 8642;
 
-const hostRow = {
+export const hostRow = {
 	id: "h1",
 	api_id: "api-1",
 	friendly_name: "coastline-web",
@@ -129,7 +129,7 @@ const hostRow = {
 	totalPackagesCount: 240,
 };
 
-const hostDetail = {
+export const hostDetail = {
 	...hostRow,
 	stats: { total_packages: 240, outdated_packages: 3, security_updates: 1 },
 	architecture: "amd64",
@@ -164,7 +164,7 @@ const hostDetail = {
 	],
 };
 
-const run = (over = {}) => ({
+export const run = (over = {}) => ({
 	id: "r1",
 	host_id: "h1",
 	patch_type: "patch_all",
@@ -211,7 +211,7 @@ const cards = [
 	"recentAlerts",
 ].map((cardId, order) => ({ cardId, enabled: true, order, col_span: 1 }));
 
-const vulnHost = {
+export const vulnHost = {
 	host_id: "h1",
 	hostname: "web-01",
 	risk: 40,

@@ -106,3 +106,8 @@ export const readOnlyTooltip = (host, formatRelative) => {
 	const since = formatRelative(host.read_only_at);
 	return `Read-only since ${since}: your plan's host limit is exceeded. PatchMon shows this host's last data but accepts no new reports and runs no patching, scans or commands on it. It returns to service when the limit is raised or older hosts are removed.`;
 };
+
+export const HOST_STATUS_TEXT = {
+	readOnly: readOnlyTooltip,
+	rejected: rejectedReportTooltip,
+};

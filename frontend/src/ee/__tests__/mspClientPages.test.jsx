@@ -20,7 +20,11 @@ import {
 	CLIENT_USER,
 	createMspServer,
 	HIDDEN_TEXT,
+	hostDetail,
+	hostRow,
 	MENU_OUTDATED_COUNT,
+	run,
+	vulnHost,
 } from "./mspServer";
 
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
@@ -105,6 +109,176 @@ beforeEach(() => {
 afterEach(() => {
 	vi.unstubAllGlobals();
 	vi.useRealTimers();
+});
+
+const answering = (path, data) => (route) =>
+	route === `GET ${path}` && { status: 200, data };
+
+const BLANK_HOST = {
+	notes: null,
+	docker_enabled: false,
+	compliance_enabled: false,
+	auto_update: false,
+	policy: null,
+};
+
+describe("values the server leaves blank for clients", () => {
+	const READ_ONLY = { read_only_at: "2026-12-20T09:00:00Z" };
+	const PLAN_TEXT = /\b(plan|limit|licen[cs]e|raised)\b/i;
+
+	it("a read-only host has a notice in the client's own words", async () => {
+		const server = createMspServer();
+		server.state.answer = answering("/dashboard/hosts/h1", {
+			...hostDetail,
+			...READ_ONLY,
+		});
+		openApp(server, "/hosts/h1");
+		const title = await screen.findByText("This host is read-only");
+		expect(title.closest('[role="status"]')).toHaveTextContent(
+			"The data on this page is from its last accepted report. Ask your provider about it.",
+		);
+		fireEvent.focus(screen.getByRole("button", { name: "Read-only" }));
+		expect(await screen.findByRole("tooltip")).toHaveTextContent(
+			"Ask your provider about it.",
+		);
+		await settle();
+		expect(screen.queryByText("Reporting")).toBeNull();
+		expect(pageText()).not.toMatch(PLAN_TEXT);
+		expectOnlyOpenThings(server);
+	});
+
+	it("the hosts list explains read-only and refused reports the same way", async () => {
+		const server = createMspServer({
+			hosts: [
+				{ ...hostRow, ...READ_ONLY },
+				{
+					...hostRow,
+					id: "h2",
+					api_id: "api-2",
+					friendly_name: "coastline-db",
+					report_rejected_at: "2026-12-21T09:00:00Z",
+					report_rejected_reason: null,
+				},
+			],
+		});
+		openApp(server, "/hosts");
+		for (const [name, text] of [
+			["Read-only", "Its data is from its last accepted report."],
+			["Report rejected", "so its package data is out of date."],
+		]) {
+			const pills = await screen.findAllByRole("button", { name });
+			for (const pill of pills) {
+				fireEvent.focus(pill);
+				const tooltip = await screen.findByRole("tooltip");
+				expect(tooltip).toHaveTextContent(text);
+				expect(tooltip).toHaveTextContent("Ask your provider about it.");
+				expect(tooltip.textContent).not.toMatch(PLAN_TEXT);
+				expect(tooltip.textContent).not.toMatch(/larger than/);
+				fireEvent.blur(pill);
+			}
+		}
+	});
+
+	it.each([
+		["yes", true],
+		["an empty entry", [{}]],
+		["details", [{ collector: "users", error: HIDDEN_TEXT }]],
+	])(
+		"warns about failed checks without details, sent as %s",
+		async (_, sent) => {
+			const server = createMspServer();
+			server.state.answer = answering("/vulnerabilities/hosts/h1", {
+				host: vulnHost,
+				collector_errors: sent,
+			});
+			openApp(server, "/hosts/h1?tab=vulnerabilities");
+			expect(
+				await screen.findByText(
+					"Some checks could not run on this host, so this section may be incomplete.",
+				),
+			).toBeInTheDocument();
+			expect(screen.queryByText(/Blind spots/)).toBeNull();
+			await settle();
+			expectOnlyOpenThings(server);
+		},
+	);
+
+	it.each([false, [], undefined])(
+		"does not warn when no check failed (%s)",
+		async (sent) => {
+			const server = createMspServer();
+			server.state.answer = answering("/vulnerabilities/hosts/h1", {
+				host: vulnHost,
+				collector_errors: sent,
+			});
+			openApp(server, "/hosts/h1?tab=vulnerabilities");
+			await screen.findByText("Exposure");
+			expect(screen.queryByText(/could not run/)).toBeNull();
+		},
+	);
+
+	it("does not promise a scan for a host that has none", async () => {
+		const server = createMspServer();
+		server.state.answer = answering("/vulnerabilities/hosts/h1", {
+			host: { ...vulnHost, scanned: false },
+		});
+		openApp(server, "/hosts/h1?tab=vulnerabilities");
+		expect(
+			await screen.findByText(/Ask your provider if you expected one\./),
+		).toBeInTheDocument();
+		expect(pageText()).not.toMatch(/once a day/);
+		expect(pageText()).not.toMatch(PLAN_TEXT);
+	});
+
+	it("a finished run without output says why it is not shown", async () => {
+		const server = createMspServer();
+		server.state.answer = answering(
+			"/patching/runs/r1",
+			run({ status: "failed", shell_output: null, failure: null }),
+		);
+		openApp(server, "/patching/runs/r1");
+		expect(
+			await screen.findByText("Output is not shown to client accounts."),
+		).toBeInTheDocument();
+		await settle();
+		expect(pageText()).not.toMatch(/no output/i);
+		expect(pageText()).not.toMatch(/approver|not needed/i);
+		expectOnlyOpenThings(server);
+	});
+
+	it("the run list has no column for who started a run", async () => {
+		openApp(createMspServer(), "/patching");
+		expect(
+			await screen.findByRole("columnheader", { name: "Status" }),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("columnheader", { name: "Initiated by" }),
+		).toBeNull();
+		for (const label of screen.queryAllByText("Initiated by")) {
+			expect(label).not.toBeVisible();
+		}
+	});
+
+	it("leaves blank flags out instead of showing them as off", async () => {
+		const server = createMspServer({ hosts: [{ ...hostRow, ...BLANK_HOST }] });
+		server.state.answer = answering("/dashboard/hosts/h1", {
+			...hostDetail,
+			...BLANK_HOST,
+		});
+		const list = openApp(server, "/hosts");
+		await screen.findAllByText("coastline-web");
+		await settle();
+		expect(pageText()).not.toMatch(/integrations|auto.?update|no notes/i);
+		expectOnlyOpenThings(server);
+		list.unmount();
+
+		openApp(server, "/hosts/h1");
+		await screen.findByText("Host information");
+		await settle();
+		expect(pageText()).not.toMatch(/integrations|auto.?update|no notes/i);
+		expect(pageText()).not.toMatch(/reboot hosts permission|administrator/i);
+		expectOnlyOpenThings(server);
+	});
 });
 
 describe("client pages", () => {

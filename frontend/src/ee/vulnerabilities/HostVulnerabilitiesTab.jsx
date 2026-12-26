@@ -15,7 +15,11 @@ import TableShell from "../../components/ui/TableShell";
 import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
-import { hideHostLimit, isClientInventory } from "../msp/client/vulnScope";
+import {
+	hasFailedChecks,
+	hideHostLimit,
+	isClientInventory,
+} from "../msp/client/vulnScope";
 import { useClientMode } from "../msp/useClientMode";
 import ActionCard from "./ActionCard";
 import CveDrawer from "./CveDrawer";
@@ -152,6 +156,8 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							{limitReasonText(data.host.limit_reason, data.host.limit_value)}{" "}
 							<LicenceLimitLink />
 						</>
+					) : clientMode ? (
+						"Results show here after its first scan. Ask your provider if you expected one."
 					) : (
 						"The agent sends an inventory once a day. Results show here after the first scan."
 					)}
@@ -443,14 +449,21 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 
 			<div className="card p-4 sm:p-6 space-y-6">
 				<SectionTitle>Exposure</SectionTitle>
-				{(data?.collector_errors || []).length > 0 && (
+				{clientMode ? (
+					hasFailedChecks(data) && (
+						<p className="text-sm text-warning-700 dark:text-warning-300">
+							Some checks could not run on this host, so this section may be
+							incomplete.
+						</p>
+					)
+				) : (data?.collector_errors || []).length > 0 ? (
 					<p className="text-sm text-warning-700 dark:text-warning-300">
 						Some checks could not run on this host:{" "}
 						{data.collector_errors
 							.map((e) => `${e.collector} (${e.error})`)
 							.join("; ")}
 					</p>
-				)}
+				) : null}
 				{INVENTORY_SECTIONS.filter(
 					(s) => !clientMode || isClientInventory(s),
 				).map((s) => {

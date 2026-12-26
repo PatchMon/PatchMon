@@ -20,6 +20,8 @@ import { HostVulnerabilitiesTab, LoadingBlock } from "../vulnParts";
 import ClientHostOverview from "./ClientHostOverview";
 import ClientHostPackages from "./ClientHostPackages";
 import ClientHostRuns from "./ClientHostRuns";
+import ClientReadOnlyNotice from "./ClientReadOnlyNotice";
+import { CLIENT_STATUS_TEXT } from "./clientHosts";
 
 const CONNECTION_REFRESH_MS = 10 * 1000;
 
@@ -164,14 +166,16 @@ const ClientHostDetail = () => {
 				<HostStatusPills
 					host={{
 						...host,
-						read_only_at: null,
 						updatesCount: stats.outdated_packages || 0,
 						securityUpdatesCount: stats.security_updates || 0,
 					}}
 					wsStatus={connection ?? host.ws_status ?? null}
 					updateIntervalMinutes={interval > 0 ? interval : undefined}
+					statusText={CLIENT_STATUS_TEXT}
 				/>
 			</div>
+
+			<ClientReadOnlyNotice host={host} />
 
 			{activeTab === "host" && (
 				<ClientHostOverview host={host} uptime={uptime} />

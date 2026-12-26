@@ -55,7 +55,10 @@ import StatPill from "../components/ui/StatPill";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
-import { isClientHostColumn } from "../ee/msp/client/clientHosts";
+import {
+	CLIENT_STATUS_TEXT,
+	isClientHostColumn,
+} from "../ee/msp/client/clientHosts";
 import { useClientMode } from "../ee/msp/useClientMode";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
@@ -1563,6 +1566,7 @@ const Hosts = () => {
 			onAutoUpdateToggle: canEditHosts ? onAutoUpdateToggle : null,
 			onNavigate,
 			onRebootHost: canReboot ? onRebootHost : null,
+			statusText: clientMode ? CLIENT_STATUS_TEXT : undefined,
 		}),
 		[
 			globalAutoUpdate,
@@ -1577,6 +1581,7 @@ const Hosts = () => {
 			onRebootHost,
 			canEditHosts,
 			canReboot,
+			clientMode,
 		],
 	);
 	const scrollerRef = useRef(null);

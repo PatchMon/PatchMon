@@ -1,3 +1,5 @@
+import { hasRejectedReport, isReadOnlyHost } from "../../../utils/hostStatus";
+
 const CLOSED_COLUMNS = new Set([
 	"select",
 	"notes",
@@ -8,3 +10,14 @@ const CLOSED_COLUMNS = new Set([
 ]);
 
 export const isClientHostColumn = (column) => !CLOSED_COLUMNS.has(column.id);
+
+export const CLIENT_STATUS_TEXT = {
+	readOnly: (host, formatRelative) =>
+		isReadOnlyHost(host)
+			? `Read-only since ${formatRelative(host.read_only_at)}. PatchMon accepts no new reports from this host and does not patch or scan it. Its data is from its last accepted report. Ask your provider about it.`
+			: "",
+	rejected: (host, formatRelative) =>
+		hasRejectedReport(host)
+			? `This host's package reports have been refused since ${formatRelative(host.report_rejected_at)}, so its package data is out of date. Ask your provider about it.`
+			: "",
+};
