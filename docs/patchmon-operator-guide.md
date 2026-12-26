@@ -2765,6 +2765,8 @@ The removal settings apply to the whole server process, so in a deployment that 
 
 The request file names this server's **install ID** and includes the PatchMon version and usage counts (hosts active in the last 30 days, total hosts, active users, active hosts per platform, and macOS agents). The install ID is created once, when the database is first migrated to 2.2.0, and cannot be changed. Once offline licences are available, each will be issued for that install ID and refused by any other server, so a restored backup of the same database will keep its licence while a fresh database will need a new licence file. The install fingerprint sent with each activation and renewal also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint while the install ID stays the same.
 
+Licence dates are checked against this server's clock. A licence is accepted from 5 minutes before its start time, so a clock that is a little slow does not get in the way. When the clock is slower than that, activating a licence and **Refresh licence now** fail with a message that the server's clock is wrong: correct the clock, then try again. A claim code works only once, so after such a failure correct the clock, go back to the PatchMon portal and choose **Connect my server** again. Renewals in the background try again by themselves; the Licence page gives the reason once the licence has not renewed for more than 7 days.
+
 #### Supplying the licence file from the environment
 
 To manage the licence as configuration instead of through the UI, mount the licence file into the container and point `PATCHMON_LICENSE_FILE` at it:
@@ -4049,10 +4051,10 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-$d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; icacls.exe $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1" } finally { Remove-Item -LiteralPath $d -Recurse -Force }
+$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1"; $ok = $? } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon install did not finish." }
 ```
 
-The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM.
+The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM. If the install does not finish, or the PatchMon service does not start within about 30 seconds, the command ends with an error: a window you pasted it into stays open, and `powershell.exe` returns a non-zero exit code, both with `-Command` and with `-File` for a command saved as a script. The removal commands under **Settings → Agent Updates** do the same.
 
 Click **Copy command**. The wizard advances to **Step 5: Connection** automatically.
 
@@ -5877,11 +5879,17 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo sh
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
+$ok = $false
 $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $d | Out-Null
-Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
-Remove-Item -LiteralPath $d -Recurse -Force
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
 
 `-OutFile` writes the script to disk byte for byte. Piping the response through `iex` makes Windows PowerShell 5.1 decode it as text first, which is a common source of parser errors.
@@ -6299,11 +6307,17 @@ curl -s https://patchmon.example.com/api/v1/hosts/remove | sudo REMOVE_BACKUPS=1
 
 ```powershell
 $ProgressPreference = 'SilentlyContinue'
+$ok = $false
 $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"
-New-Item -ItemType Directory -Path $d | Out-Null
-Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1"
-powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
-Remove-Item -LiteralPath $d -Recurse -Force
+New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null
+try {
+    Invoke-WebRequest "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -UseBasicParsing -OutFile "$d\patchmon-remove.ps1" -ErrorAction Stop
+    powershell.exe -ExecutionPolicy Bypass -File "$d\patchmon-remove.ps1"
+    $ok = $?
+} finally {
+    Remove-Item -LiteralPath $d -Recurse -Force
+}
+if (-not $ok) { throw "The PatchMon removal did not finish." }
 ```
 
 Or download first, inspect, then run:
@@ -6325,7 +6339,7 @@ irm "https://patchmon.example.com/api/v1/hosts/remove?os=windows" -OutFile patch
 | `-InstallPath` | `C:\Program Files\PatchMon` | Override install location (rare). |
 | `-ConfigPath` | `C:\ProgramData\PatchMon` | Override config location (rare). |
 
-By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why.
+By default the Windows script removes the service and the binary but **keeps** config and logs. Pass `-RemoveAll` to wipe everything. The summary at the end says, for the service, binaries, PATH, configuration and logs, what actually happened: removed, not found, partly removed or left in place, naming what it could not delete and why. If any of these is still present, partly removed or left in place, the script ends with exit code `1`.
 
 ### Method 2: Manual Removal
 
@@ -7880,6 +7894,7 @@ docker compose exec server env | grep REDIS_
 - Agent reports fail with HTTP 413 `Request Entity Too Large`.
 - A host shows a red **Report rejected** badge in the Hosts list and a **Package data is out of date** warning on its page, while its Reporting status stays green.
 - Web UI pages showing very large tables (huge Docker inventory, thousands of packages) return 413 on save.
+- Agent uploads fail with HTTP 503 and `The server is busy with other large requests`.
 
 #### Cause
 
@@ -7914,7 +7929,7 @@ COMPLIANCE_BODY_LIMIT=32
 
 `32` is the highest value accepted. All four are also editable from **Settings > Environment** in the web UI, which takes effect without a restart.
 
-After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages; no limit change fixes that one.
+After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists is too long; no limit change fixes those.
 
 Restart:
 
@@ -7927,6 +7942,40 @@ If you are fronting PatchMon with Nginx, also raise its limit, otherwise Nginx 4
 ```nginx
 client_max_body_size 40m;
 ```
+
+#### Limits on List Entries
+
+The server counts the entries of every list in an agent's upload before it reads the upload. Above a limit it answers 413 with the name of the list. The limits are fixed, and well above what large hosts send:
+
+| Upload | Most entries |
+|--------|--------------|
+| Host report | 10,000 packages, 10,000 repositories, 1,000 DNS servers. Network interfaces and disks: 100,000 each, counting every value inside them, which is about 5,000 interfaces |
+| Check-in | 20,000 disks |
+| Compliance scan | 5,000 scans and 50,000 rule results in one upload |
+| Docker | 10,000 containers, 20,000 images, 20,000 volumes, 10,000 networks, 200,000 container labels |
+| Patch results | 5,000 updates |
+
+A refused host report shows on the host page (see [Package report refused as too large](patchmon-admin-guide.md#package-report-refused-as-too-large) in the Admin Guide). The others appear as an error in the host's Agent Activity. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
+
+#### Large Uploads at the Same Time
+
+The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after 10 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 if another one waits for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
+
+Host reports have their own share of this memory, so that compliance scans and Docker data, which take longer to store, do not hold them up. Ordinary check-ins do not need any of it.
+
+If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
+
+#### Limiting the Memory of the Server Container
+
+`GOMEMLIMIT` (`256MiB` in the image) is the size the server tries to stay under. It is not a hard limit. To make sure that the server cannot take memory from the database on the same machine, set a limit on the container in a `docker-compose.override.yml` next to your `docker-compose.yml`:
+
+```yaml
+services:
+  server:
+    mem_limit: 1g
+```
+
+Use at least 1 GB, and at least three times `GOMEMLIMIT` if you raised it. Docker stops a container that goes over its limit and the restart policy starts it again, so a limit that is too low causes restarts. Watch `docker stats` for a few days before you lower it.
 
 ### 8. Slow Queries / Database Pressure
 

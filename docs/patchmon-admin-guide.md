@@ -1064,7 +1064,7 @@ The top of the page has four main areas:
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means). A host that is read-only because the host limit is exceeded shows a single **Read-only** pill in place of **WS** and **Reporting** (see [Licence](#licence), *Read-only hosts*):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
   - **Reporting**: agent report freshness. Grey ("Awaiting report") until the agent sends its very first report, then green when the agent has reported within its update interval, amber when overdue but the WebSocket is still connected (agent is alive, just hasn't pushed yet), red ("Stale") when overdue *and* the WebSocket is also disconnected.
-  - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, or more than 10,000 packages). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).
+  - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, more than 10,000 packages, or another list that is too long). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).
   - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates). For users with `can_reboot_hosts`, clicking the pill opens the reboot dialog, unless the host's `policy.yaml` disallows reboots.
   - **Updates**: grey "No package data" until the first report arrives, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
 - **Uptime** and **Last updated** relative timestamps.
@@ -1079,8 +1079,9 @@ When the server refuses a host's report for its size, the host page shows a **Pa
 
 - **Over the body size limit:** raise `AGENT_UPDATE_BODY_LIMIT` in **Settings → Environment** (and the body size limit on any reverse proxy in front of PatchMon), then press **Fetch Report** to send a new report at once.
 - **More than 10,000 packages:** one report cannot hold that many packages; raising the body limit does not help.
+- **Too many entries in another list:** the message names the list and its limit, for example `networkInterfaces`. The limits are fixed and far above what a host normally sends, so look for the cause on the host, such as thousands of network interfaces or mounts that something left behind. Remove them, then press **Fetch Report**. The [Operator Guide](patchmon-operator-guide.md) lists the limits under *Upload / Body-Limit Errors*.
 
-After a refusal the agent keeps checking in but holds back its package report, retrying after 1 hour and then at doubling intervals up to every 12 hours, instead of uploading it on every check-in. **Fetch Report** and restarting the agent both retry straight away. The warning and badge clear as soon as a report with the package list is accepted. To be notified, route the **Host report rejected** event (see [Alerts Overview](#alerts-overview)).
+After a refusal the agent keeps checking in but holds back its package report, retrying after 1 hour and then at doubling intervals up to every 12 hours, instead of uploading it on every check-in. **Fetch Report** and restarting the agent both retry straight away. The warning and badge clear as soon as a report with the package list is accepted. A refused check-in, Docker upload or compliance scan does not raise this warning: it appears as an error, with the reason, in the host's [Agent Activity](#agent-activity). To be notified, route the **Host report rejected** event (see [Alerts Overview](#alerts-overview)).
 
 #### Action buttons (top right)
 
@@ -5832,6 +5833,9 @@ These values match the product defaults in `internal/ai/service.go` and are not 
 | *"Rate limit exceeded. Please wait a moment."* | 30 requests/minute cap hit for your user. Back off and retry. |
 | Test connection fails with `401` from provider | API key is wrong or revoked. Re-issue and re-enter. |
 | Test connection fails with `404 model not found` | The model listed in PatchMon is not available on your account. Switch to a different model in the dropdown. |
+| *"… could not be reached"* | The PatchMon server could not connect to the provider. Check its internet access, DNS and outbound proxy. The server log has the reason, on the line `AI provider call failed`. |
+| *"… took too long to answer"* | The provider did not answer within 55 seconds: try again, ask a narrower question or choose a faster model. If it happens every time, the connection itself may be timing out, for example because a firewall drops it. Check that the PatchMon server can reach the provider. |
+| *"… sent an answer that PatchMon could not read"* | Something other than the provider probably answered, such as an outbound proxy's sign-in page. The server log has the reason. |
 | Replies are truncated mid-sentence | Response hit the 1024-token cap. Ask a narrower follow-up or paste a smaller context. |
 
 ### Related pages

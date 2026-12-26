@@ -2771,7 +2771,7 @@ The script tells Intune how to treat a failure through its exit code:
 | Exit code | Meaning | What Intune does |
 |-----------|---------|------------------|
 | `0` | The agent is installed and the service is running | Marks the app installed |
-| `1618` | A failure that may clear by itself: a network error, the token's daily limit, a failed download, the installer failing (often Defender), or the service not starting | Retries up to three times, five minutes apart |
+| `1618` | A failure that may clear by itself: a network error, the token's daily limit, a failed download, the installer failing (often Defender), the service not starting, or an unexpected error in the script | Retries up to three times, five minutes apart |
 | `1` | PatchMon refused the enrolment (HTTP 400, 401, 403 or 409). Retrying will not help until someone fixes the cause | Marks the install failed and offers it again on its next re-evaluation, roughly every 24 hours |
 
 `1618` is in Intune's default return code list as **Retry**, so you do not need to add it. After its retries run out, Intune treats the install as failed and tries again on the 24-hour cycle.
@@ -2869,7 +2869,7 @@ Assign the app to a small pilot group first, then widen it.
 
 - **Intune:** the app's **Device install status** shows each device. Installs normally finish a few minutes after the device next checks in.
 - **PatchMon:** new hosts appear under **Hosts**, named after the computer and placed in the token's default host group. They turn active when the installer's connectivity test reaches the server.
-- **On a device:** `install.ps1` logs every run to `C:\ProgramData\Microsoft\IntuneManagementExtension\Logs\PatchMonInstall.log`, which Intune's **Collect diagnostics** device action also gathers. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
+- **On a device:** `install.ps1` logs every run to `C:\Windows\Logs\PatchMon\PatchMonInstall.log`, which only SYSTEM and Administrators can open. If that folder already exists and any other account can open it, the script writes no log there. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
 
 To test the install script on one machine without Intune, run it as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated prompt, then check the exit code:
 
@@ -2879,13 +2879,13 @@ psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\IntunePa
 
 ### Uninstalling
 
-Assign the app to a group with the **Uninstall** intent. `uninstall.ps1` stops and removes the service and deletes the agent's program files, configuration, credentials and logs. It downloads the removal script from your PatchMon server, so the server must be reachable when it runs.
+Assign the app to a group with the **Uninstall** intent. `uninstall.ps1` stops and removes the service and deletes the agent's program files, configuration, credentials and logs. It downloads the removal script from your PatchMon server, so the server must be reachable when it runs. If it has to leave something behind, such as a file another account can change, it ends with exit code `1` and Intune shows the uninstall as failed.
 
 The host record stays in PatchMon. Delete it from the host's page once the device has gone. If the same device will get the agent again later, delete the host **before** reassigning the app: otherwise PatchMon recognises the machine and refuses to enrol it a second time.
 
 ### Troubleshooting
 
-Every message below is in `PatchMonInstall.log` on the device.
+Every message below is in `PatchMonInstall.log` on the device. If there is no log, see the last rows of the table.
 
 | Message | Cause | Fix |
 |---------|-------|-----|
@@ -2898,7 +2898,9 @@ Every message below is in `PatchMonInstall.log` on the device.
 | `HTTP 409` with code `host_reporting` | The saved host ID belongs to a host that has already reported, for example after its credentials were regenerated in PatchMon | Reinstall with the install command on the host's page, or delete the host in PatchMon |
 | `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open `$Server` in a browser, and deploy your CA if it is private |
 | `PatchMon installer exited with 1`, agent binary missing from `C:\Program Files\PatchMon` | Defender quarantined it | Add the exclusion described in [Before You Start](#before-you-start), then let Intune retry |
+| `PatchMon installer exited with 1`, agent binary present | The installer stopped, or the `PatchMonAgent` service did not start within 30 seconds | Read the lines above the message in the log, fix the cause and let Intune retry |
 | Intune shows the app installed but no host appears in PatchMon | A running agent from an earlier install points at another server, or uses credentials that were deleted in PatchMon | Check `patchmon_server` in `C:\ProgramData\PatchMon\config.yml`. Uninstall the old agent, then let Intune install again |
+| No `PatchMonInstall.log`, but the agent is installed | `C:\Windows\Logs\PatchMon` already existed and an account other than SYSTEM or Administrators owns it or can open it, so the script writes no log there | Delete that folder. The next run creates it again |
 | No `PatchMonInstall.log` and the scripts never run | A group policy enforces an `AllSigned` execution policy, which overrides the `Bypass` in the install command | Sign the scripts with a trusted certificate, or exclude these devices from that policy |
 
 ### Security Notes
@@ -3523,6 +3525,11 @@ Content-Type: application/json
 ```
 
 `hostId` (2.1.4+) is the ID of the host the credentials belong to. Agents record it in `config.yml` as `host_id` when they have none.
+
+**Errors:**
+- `400 Bad Request`: the body is not valid JSON, or its sections and contents do not match
+- `413 Request Entity Too Large`: the report is refused and the host is marked. `code` is `report_body_too_large` (over `AGENT_UPDATE_BODY_LIMIT`), `report_too_many_packages` (more than 10,000 packages) or `report_too_many_entries` (another list is too long; `list` and `max_entries` say which)
+- `503 Service Unavailable`: the server is busy with other large requests, or the licence check failed. Send the report again after the number of seconds in `Retry-After`, if there is one
 
 ### Ansible Integration Examples
 

@@ -79,4 +79,4 @@ pre-commit:
       fail_text: "Frontend tests failed. Fix in frontend/ and try again."
       skip:
         - merge
-        - run: git diff --cached --quiet -- :/frontend :/package.json :/package-lock.json :/server-source-code/internal/auth/portalhandoff/testdata :/lefthook.yml
+        - run: git diff --cached --quiet -- :/frontend :/package.json :/package-lock.json :/server-source-code/internal/auth/portalhandoff/testdata :/docs/patchmon-operator-guide.md :/lefthook.yml

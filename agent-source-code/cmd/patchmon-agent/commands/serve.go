@@ -2619,17 +2619,20 @@ func ucsUpgradeRefusal(release string) string {
 	return ""
 }
 
-// aptOnlyUpgradeArgs builds the apt-get arguments for upgrading named packages.
-func aptOnlyUpgradeArgs(dryRun, disableRetries bool, packageNames []string) []string {
+// aptOnlyUpgradeArgs builds the apt-get arguments for upgrading named packages. Nothing may be appended to them: apt reads all that follows "--" as names.
+func aptOnlyUpgradeArgs(dryRun, disableRetries, noRemove bool, packageNames []string) []string {
 	if dryRun {
-		return append([]string{"-s", "--only-upgrade", "install"}, packageNames...)
+		return append([]string{"-s", "--only-upgrade", "install", "--"}, packageNames...)
 	}
 	args := slices.Clone(dpkgConfOptions)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
 	args = append(args, "--only-upgrade", "install", "-y")
-	return append(args, packageNames...)
+	if noRemove {
+		args = append(args, "--no-remove")
+	}
+	return append(append(args, "--"), packageNames...)
 }
 
 // pacmanSelectedPatchUnsupported must match the server's message for the same refusal.
@@ -3093,22 +3096,19 @@ func runPatchSteps(ctx context.Context, req *privileged.Request, grant privilege
 				}
 				targets := pinned(req, "=")
 				if dryRun {
-					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", aptOnlyUpgradeArgs(true, aptDisableRetries, targets)...); abort {
+					if err, abort := runStep(false, "apt-get -s --only-upgrade install", "apt-get -s --only-upgrade install failed: %w", "apt-get", aptOnlyUpgradeArgs(true, aptDisableRetries, false, targets)...); abort {
 						stepErr = err
 					} else {
-						stepErr = guard.checkDryRun(ctx, lastStepOutput, append([]string{"--only-upgrade", "install"}, targets...)...)
+						stepErr = guard.checkDryRun(ctx, lastStepOutput, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
 					}
 					break
 				}
-				removals, err := guard.check(ctx, append([]string{"--only-upgrade", "install"}, targets...)...)
+				removals, err := guard.check(ctx, append([]string{"--only-upgrade", "install", "--"}, targets...)...)
 				if err != nil {
 					stepErr = err
 					break
 				}
-				args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, targets)...)
-				if pe.proxmox != nil && len(removals) == 0 {
-					args = append(args, "--no-remove")
-				}
+				args := apt(aptOnlyUpgradeArgs(false, aptDisableRetries, pe.proxmox != nil && len(removals) == 0, targets)...)
 				if err, abort := runStep(false, "apt-get --only-upgrade install", "apt-get --only-upgrade install failed: %w", "apt-get", args...); abort {
 					stepErr = aptStepError(err, lastStepOutput)
 				}

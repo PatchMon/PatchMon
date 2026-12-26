@@ -245,7 +245,7 @@ func (s *PortalHandoffStore) ConsumeAccountLinkState(ctx context.Context, state 
 	if rdb == nil {
 		return nil, errPortalNoRedis
 	}
-	b, err := rdb.GetDel(ctx, portalKey(ctx, accountLinkStatePrefix, state)).Bytes()
+	raw, err := takeOnce(ctx, rdb, portalKey(ctx, accountLinkStatePrefix, state))
 	if errors.Is(err, redis.Nil) {
 		return nil, nil
 	}
@@ -253,7 +253,7 @@ func (s *PortalHandoffStore) ConsumeAccountLinkState(ctx context.Context, state 
 		return nil, err
 	}
 	var v AccountLinkState
-	if err := json.Unmarshal(b, &v); err != nil {
+	if err := json.Unmarshal([]byte(raw), &v); err != nil {
 		return nil, err
 	}
 	return &v, nil
