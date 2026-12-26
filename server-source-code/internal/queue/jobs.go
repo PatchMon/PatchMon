@@ -185,6 +185,8 @@ type RunPatchPayload struct {
 	// CoordHolds and CoordSince (Unix seconds) track how long coordination rules have held the run.
 	CoordHolds int   `json:"coord_holds,omitempty"`
 	CoordSince int64 `json:"coord_since,omitempty"`
+	// NodeBusySince (Unix seconds) is when the run began to wait for its hypervisor.
+	NodeBusySince int64 `json:"node_busy_since,omitempty"`
 }
 
 // NewRunPatchTask creates a run_patch task.
@@ -1055,6 +1057,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		if nodeID != "" {
 			lock = append(lock, nodeID)
 		}
+		if p.NodeBusySince > 0 && time.Since(time.Unix(p.NodeBusySince, 0)) >= nodeBusyWait {
+			nodeID = ""
+		}
 	}
 	var held string
 	var hold *store.CoordinationHold
@@ -1246,6 +1251,12 @@ func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, 
 	}
 	currentTaskID, _ := asynq.GetTaskID(ctx)
 	wait := DisruptionWait
+	switch {
+	case reason != nodeBusyReason:
+		p.NodeBusySince = 0
+	case p.NodeBusySince == 0:
+		p.NodeBusySince = time.Now().Unix()
+	}
 	if reason == batchFullReason && p.PolicyBatch {
 		wait = batchHoldDelay(p.BatchHolds)
 		p.BatchHolds++

@@ -19,7 +19,13 @@ const DisruptionWait = 30 * time.Second
 // batchHoldMax caps the back-off of a run waiting for a free slot in its batch.
 const batchHoldMax = 5 * time.Minute
 
-const batchFullReason = "the batch is at its concurrency limit"
+const (
+	batchFullReason = "the batch is at its concurrency limit"
+	nodeBusyReason  = "the host's hypervisor is being patched or rebooted"
+)
+
+// nodeBusyWait is how long a run with a snapshot waits for its node. Then it starts, and its failure rule decides.
+const nodeBusyWait = 2 * time.Hour
 
 // coordinationDefaultWait is how long a job a coordination rule holds back waits when neither the rule
 // nor the run's dispatch deadline sets it.
@@ -68,7 +74,7 @@ func canDisrupt(ctx context.Context, s disruptionStore, d disruption) (bool, str
 		if busy, err := s.NodeIsBusy(ctx, d.nodeID); err != nil {
 			return false, "", nil, err
 		} else if busy {
-			return false, "the host's hypervisor is being patched or rebooted", nil, nil
+			return false, nodeBusyReason, nil, nil
 		}
 	}
 	hold, err := s.CoordinationHold(ctx, d.hostID, d.kind == DisruptReboot, d.dueAt)
