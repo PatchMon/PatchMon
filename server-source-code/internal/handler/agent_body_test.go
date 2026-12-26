@@ -1,12 +1,14 @@
 package handler
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -315,22 +317,41 @@ func TestPatchResultWithManyItemsStillCounts(t *testing.T) {
 
 func shrinkBudgets(t *testing.T, bodies, decoded int64, wait time.Duration) {
 	t.Helper()
-	oldBodies, oldDecoded, oldWait := agentBodies, agentDecoded, agentBodyWait
-	agentBodies, agentDecoded, agentBodyWait = newBodyBudget(bodies), newBodyBudget(decoded), wait
-	t.Cleanup(func() { agentBodies, agentDecoded, agentBodyWait = oldBodies, oldDecoded, oldWait })
+	oldReport, oldScan, oldWait, oldSlow := reportLane, scanLane, agentBodyWait, agentBodySlow
+	reportLane = agentLane{newBodyBudget(bodies), newBodyBudget(decoded)}
+	scanLane = agentLane{newBodyBudget(bodies), newBodyBudget(decoded)}
+	agentBodyWait = wait
+	t.Cleanup(func() { reportLane, scanLane, agentBodyWait, agentBodySlow = oldReport, oldScan, oldWait, oldSlow })
+}
+
+func nothingLeftOver(t *testing.T) {
+	t.Helper()
+	for name, b := range map[string]*bodyBudget{
+		"report bodies": reportLane.bodies, "decoded reports": reportLane.decoded, "scan bodies": scanLane.bodies, "decoded scans": scanLane.decoded,
+	} {
+		b.mu.Lock()
+		if b.used != 0 || len(b.waiting) != 0 || len(b.contexts) != 0 {
+			t.Errorf("%s: %d bytes, %d waiting, %d contexts left over", name, b.used, len(b.waiting), len(b.contexts))
+		}
+		b.mu.Unlock()
+	}
+}
+
+func inContext(t *testing.T, name string, serve http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	res := hostctx.NewConfigResolver(&config.Config{}, &config.ResolvedConfig{AgentUpdateBodyLimitBytes: 5 * mib}, nil)
+	limited := middleware.BodyLimitFor(res, func(c *config.ResolvedConfig) int64 { return c.AgentUpdateBodyLimitBytes })(serve)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limited.ServeHTTP(w, r.WithContext(hostctx.WithEntry(r.Context(), &hostctx.Entry{ID: name, Host: name + ".example.test"})))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
 }
 
 func TestAgentBodiesShareMemoryPerContext(t *testing.T) {
 	d, hosts := identityDB(t)
 	install := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil)
-	inContext := func(name string, serve http.HandlerFunc) *httptest.Server {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			serve(w, r.WithContext(hostctx.WithEntry(r.Context(), &hostctx.Entry{ID: name, Host: name + ".example.test"})))
-		}))
-		t.Cleanup(srv.Close)
-		return srv
-	}
-	a, b := inContext("a", install.ServeUpdate), inContext("b", install.ServeUpdate)
+	a, b := inContext(t, "a", install.ServeUpdate), inContext(t, "b", install.ServeUpdate)
 	body := string(hostReportOf(t, 1000))
 	const limit = 32 * mib
 
@@ -338,8 +359,8 @@ func TestAgentBodiesShareMemoryPerContext(t *testing.T) {
 		name string
 		hold func() *bodyBudget
 	}{
-		{"bodies", func() *bodyBudget { return agentBodies }},
-		{"decoded", func() *bodyBudget { return agentDecoded }},
+		{"bodies", func() *bodyBudget { return reportLane.bodies }},
+		{"decoded", func() *bodyBudget { return reportLane.decoded }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			shrinkBudgets(t, limit, limit, 300*time.Millisecond)
@@ -382,20 +403,106 @@ func TestAgentBodiesShareMemoryPerContext(t *testing.T) {
 					t.Errorf("a bad report got %d", status)
 				}
 			}
-			for name, budget := range map[string]*bodyBudget{"bodies": agentBodies, "decoded": agentDecoded} {
-				if budget.used != 0 || len(budget.waiting) != 0 || len(budget.contexts) != 0 {
-					t.Errorf("%s: %d bytes, %d waiting, %d contexts left over", name, budget.used, len(budget.waiting), len(budget.contexts))
-				}
-			}
+			nothingLeftOver(t)
 		})
+	}
+}
+
+func TestASlowBodyGivesWay(t *testing.T) {
+	d, hosts := identityDB(t)
+	install := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil)
+	shrinkBudgets(t, 10*mib, 64*mib, 20*time.Second)
+	agentBodySlow = 300 * time.Millisecond
+	type answer struct {
+		hostID, retry string
+		status        int
+	}
+	answers := make(chan answer, 2)
+	var conns []net.Conn
+	for _, name := range []string{"a", "b"} {
+		host := newTestHost(t, hosts, "active")
+		conn, err := net.Dial("tcp", inContext(t, name, install.ServeUpdate).Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		conns = append(conns, conn)
+		if _, err = fmt.Fprintf(conn, "POST / HTTP/1.1\r\nHost: x\r\nX-API-ID: %s\r\nX-API-KEY: %s\r\nContent-Length: %d\r\n\r\n{%s", host.ApiID, host.ApiKey, 5*mib, strings.Repeat(" ", 100<<10)); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			if resp, err := http.ReadResponse(bufio.NewReader(conn), nil); err == nil {
+				answers <- answer{host.ID, resp.Header.Get("Retry-After"), resp.StatusCode}
+				_ = resp.Body.Close()
+			}
+		}()
+	}
+	held := func(want int64) {
+		t.Helper()
+		var used int64
+		for range 500 {
+			reportLane.bodies.mu.Lock()
+			used = reportLane.bodies.used
+			reportLane.bodies.mu.Unlock()
+			if used == want {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatalf("the slow uploads hold %d bytes, want %d", used, want)
+	}
+	held(10 * mib)
+
+	if status, out := postReport(t, inContext(t, "c", install.ServeUpdate).URL, newTestHost(t, hosts, "active"), string(hostReportOf(t, 1000))); status != http.StatusOK {
+		t.Fatalf("a third context's report: %d %v", status, out)
+	}
+	select {
+	case got := <-answers:
+		if got.status != http.StatusServiceUnavailable || got.retry != "30" {
+			t.Errorf("the slow upload got %d, Retry-After %q", got.status, got.retry)
+		}
+		if state, _, message := lastActivity(t, d, got.hostID); state != "error" || !strings.Contains(message, "busy") {
+			t.Errorf("activity row = (%s, %q)", state, message)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("no slow upload was answered")
+	}
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+	held(0)
+	nothingLeftOver(t)
+}
+
+func TestScansDoNotHoldUpHostReports(t *testing.T) {
+	d, hosts := identityDB(t)
+	reports := store.NewReportStore(d)
+	install := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, reports, nil)
+	docker := NewIntegrationsHandler(hosts, store.NewDockerStore(d), nil, d, nil, reports, nil)
+	compliance := NewComplianceHandler(store.NewComplianceStore(d), hosts, nil, nil, nil, nil, "", nil, reports)
+	shrinkBudgets(t, 32*mib, 32*mib, 50*time.Millisecond)
+	host := newTestHost(t, hosts, "active")
+	report, scan := string(hostReportOf(t, 1000)), string(scanUploadOf(t, 1))
+	containers := listBody(`{"containers":[`, `{"container_id":"0123456789abcdef","name":"web"}`, `]}`, 2000)
+
+	mustAcquire(t, scanLane.bodies, "x.example.test", 32*mib)
+	mustAcquire(t, scanLane.bodies, "y.example.test", 32*mib)
+	if status, _ := postReport(t, inContext(t, "a", compliance.ReceiveScans).URL, host, scan[:4*mib]); status != http.StatusServiceUnavailable {
+		t.Errorf("a scan upload with the scan memory full: %d", status)
+	}
+	if status, _ := postReport(t, inContext(t, "a", docker.ReceiveDockerData).URL, host, containers); status != http.StatusServiceUnavailable {
+		t.Errorf("a Docker upload with the scan memory full: %d", status)
+	}
+	if status, out := postReport(t, inContext(t, "a", install.ServeUpdate).URL, host, report); status != http.StatusOK {
+		t.Errorf("a host report with the scan memory full: %d %v", status, out)
 	}
 }
 
 func TestCheckInsDoNotWaitForLargeReports(t *testing.T) {
 	d, hosts := identityDB(t)
 	shrinkBudgets(t, mib, mib, time.Millisecond)
-	mustAcquire(t, agentBodies, "", mib)
-	mustAcquire(t, agentDecoded, "", mib)
+	mustAcquire(t, reportLane.bodies, "", mib)
+	mustAcquire(t, reportLane.decoded, "", mib)
 	h := NewInstallHandler(hosts, store.NewSettingsStore(d), nil, store.NewReportStore(d), nil)
 	disks := listBody(`{"metrics":{"diskDetails":[`, `{"name":"/dev/mapper/vg0-data","size":"100G","mountpoint":"/srv/data/volume"}`, `]}}`, 100)
 	if out := ping(t, h, newTestHost(t, hosts, "active"), disks); out["hashGate"] != true {
@@ -425,7 +532,7 @@ type watchedBody struct {
 }
 
 func (b *watchedBody) Read(p []byte) (int, error) {
-	b.most = max(b.most, agentBodies.used)
+	b.most = max(b.most, reportLane.bodies.used)
 	return b.Reader.Read(p)
 }
 
@@ -452,8 +559,8 @@ func TestALargeBodyReservesNoMoreThanItsRouteAllows(t *testing.T) {
 			done()
 		})).ServeHTTP(httptest.NewRecorder(), &http.Request{Method: http.MethodPost, Body: body, ContentLength: tc.declared})
 		var tooLarge *http.MaxBytesError
-		if body.most != tc.want || errors.As(err, &tooLarge) != (tc.sends > 5*mib) || agentBodies.used != 0 {
-			t.Errorf("%s: %d bytes reserved, want %d; err = %v; %d left over", tc.name, body.most, tc.want, err, agentBodies.used)
+		if body.most != tc.want || errors.As(err, &tooLarge) != (tc.sends > 5*mib) || reportLane.bodies.used != 0 {
+			t.Errorf("%s: %d bytes reserved, want %d; err = %v; %d left over", tc.name, body.most, tc.want, err, reportLane.bodies.used)
 		}
 	}
 }

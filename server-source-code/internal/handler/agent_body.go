@@ -61,11 +61,20 @@ const (
 	listCopies = 5
 )
 
+// agentLane is the memory for one kind of agent request: the bodies that are arriving, and what they decode to until they are stored.
+type agentLane struct {
+	bodies, decoded *bodyBudget
+}
+
 var (
-	agentBodies  = newBodyBudget(memoryShare(4, 2*maxAgentBody, 256<<20))
-	agentDecoded = newBodyBudget(memoryShare(2, 128<<20, 1<<30))
+	reportLane = agentLane{newBodyBudget(2 * memoryUnit()), newBodyBudget(4 * memoryUnit())}
+	// Scans and Docker data can take many seconds to store, so they must not share memory with host reports.
+	scanLane = agentLane{newBodyBudget(4 * memoryUnit()), newBodyBudget(7 * memoryUnit())}
+
 	// Agents give up after 30 seconds, and a request can wait twice.
 	agentBodyWait = 10 * time.Second
+	// A body that is still arriving after this time gives up its place when another request needs it.
+	agentBodySlow = 5 * time.Second
 )
 
 func waitForMemory(r *http.Request, b *bodyBudget, size int64) (release func(), err error) {
@@ -77,7 +86,11 @@ func waitForMemory(r *http.Request, b *bodyBudget, size int64) (release func(), 
 // decodeAgentBody reads an agent's request body into v once every list in it is within its limit and there is memory for it.
 // The caller always calls done, once it is finished with v. An empty body is io.EOF.
 func decodeAgentBody[T any](r *http.Request, shape *jsonlimit.Shape[T], v *T) (done func(), err error) {
-	raw, release, err := readAgentBody(r)
+	return decodeInLane(r, reportLane, shape, v)
+}
+
+func decodeInLane[T any](r *http.Request, lane agentLane, shape *jsonlimit.Shape[T], v *T) (done func(), err error) {
+	raw, release, err := readAgentBody(r, lane.bodies)
 	defer release()
 	if err != nil {
 		return func() {}, err
@@ -91,7 +104,7 @@ func decodeAgentBody[T any](r *http.Request, shape *jsonlimit.Shape[T], v *T) (d
 	}
 	done = func() {}
 	if size := textCopies*int64(len(raw)) + listCopies*shape.Size(counts); size > freeDecoded {
-		if done, err = waitForMemory(r, agentDecoded, size); err != nil {
+		if done, err = waitForMemory(r, lane.decoded, size); err != nil {
 			return func() {}, err
 		}
 	}
@@ -99,7 +112,7 @@ func decodeAgentBody[T any](r *http.Request, shape *jsonlimit.Shape[T], v *T) (d
 }
 
 // readAgentBody returns the whole body. The caller calls release when it is finished with raw.
-func readAgentBody(r *http.Request) (raw []byte, release func(), err error) {
+func readAgentBody(r *http.Request, budget *bodyBudget) (raw []byte, release func(), err error) {
 	release = func() {}
 	declared := r.ContentLength
 	var head bytes.Buffer
@@ -119,12 +132,16 @@ func readAgentBody(r *http.Request) (raw []byte, release func(), err error) {
 	if declared > 0 {
 		size = min(size, declared)
 	}
-	if release, err = waitForMemory(r, agentBodies, size); err != nil {
+	if release, err = waitForMemory(r, budget, size); err != nil {
 		return nil, func() {}, err
 	}
+	stop := budget.giveWay(hostctx.TenantHostKey(r.Context()), agentBodySlow, func() { middleware.CutBody(r.Context()) })
 	body := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
 	_, _ = head.WriteTo(body)
 	_, err = body.ReadFrom(r.Body)
+	if stop() {
+		err = errServerBusy
+	}
 	return body.Bytes(), release, err
 }
 
@@ -159,7 +176,10 @@ func recordRejectedActivity(reports *store.ReportStore, r *http.Request, hostID,
 		v := float64(r.ContentLength) / 1024.0
 		payloadKb = &v
 	}
-	if err := reports.InsertActivityRow(r.Context(), store.AgentActivityInsert{
+	// A cut body ends the request's own context.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+	defer cancel()
+	if err := reports.InsertActivityRow(ctx, store.AgentActivityInsert{
 		HostID:           hostID,
 		ReportType:       reportType,
 		SectionsSent:     sectionsSent,

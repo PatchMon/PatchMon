@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -54,11 +55,12 @@ type node struct {
 
 // For builds the shape of T from the limit of each list, named by its JSON path ("scans.results"). A limit covers all lists at that path
 // together. In a map or a free-form value every entry counts, at any depth.
-// It panics when a list of T has no limit or a limit names no list of T, so that a new field cannot go unlimited.
+// It panics when a list of T has no limit, when a limit names no list of T, or when two fields answer to the same name, so that a new field
+// cannot go unlimited.
 func For[T any](limits map[string]int) *Shape[T] {
 	b := builder{limits: limits, used: map[string]bool{}}
 	root := &node{}
-	b.fields(root, reflect.TypeFor[T](), 0)
+	b.fields(root, reflect.TypeFor[T](), &names{}, 0)
 	for path := range limits {
 		if !b.used[path] {
 			b.problems = append(b.problems, path+" is not a list")
@@ -70,6 +72,9 @@ func For[T any](limits map[string]int) *Shape[T] {
 	}
 	return &Shape[T]{root: root}
 }
+
+// names are the JSON names in one struct, those of its embedded structs included.
+type names []string
 
 type builder struct {
 	limits   map[string]int
@@ -90,7 +95,7 @@ func deref(t reflect.Type) reflect.Type {
 	return t
 }
 
-func (b *builder) fields(n *node, t reflect.Type, depth int) {
+func (b *builder) fields(n *node, t reflect.Type, seen *names, depth int) {
 	t = deref(t)
 	if t.Kind() != reflect.Struct || depth > maxDepth {
 		b.problems = append(b.problems, fmt.Sprintf("%q is not a plain struct", n.path))
@@ -102,7 +107,7 @@ func (b *builder) fields(n *node, t reflect.Type, depth int) {
 			continue
 		}
 		if f.Anonymous && name == "" && deref(f.Type).Kind() == reflect.Struct {
-			b.fields(n, f.Type, depth+1)
+			b.fields(n, f.Type, seen, depth+1)
 			continue
 		}
 		if !f.IsExported() {
@@ -111,6 +116,10 @@ func (b *builder) fields(n *node, t reflect.Type, depth int) {
 		if name == "" {
 			name = f.Name
 		}
+		if slices.ContainsFunc(*seen, func(other string) bool { return strings.EqualFold(name, other) }) {
+			b.problems = append(b.problems, fmt.Sprintf("two fields of %q are called %s", n.path, name))
+		}
+		*seen = append(*seen, name)
 		b.field(n, name, f.Type, depth)
 	}
 }
@@ -137,12 +146,12 @@ func (b *builder) field(parent *node, name string, t reflect.Type, depth int) {
 		case reflect.PointerTo(el).Implements(unmarshaler):
 			b.problems = append(b.problems, n.path+" holds a type that decodes itself")
 		case el.Kind() == reflect.Struct:
-			b.fields(n, el, depth+1)
+			b.fields(n, el, &names{}, depth+1)
 		case el.Kind() == reflect.Map, el.Kind() == reflect.Interface, el.Kind() == reflect.Slice, el.Kind() == reflect.Array:
 			n.open = true
 		}
 	case t.Kind() == reflect.Struct:
-		b.fields(n, t, depth+1)
+		b.fields(n, t, &names{}, depth+1)
 		if len(n.kids) == 0 {
 			return
 		}

@@ -179,15 +179,97 @@ func TestBodyBudgetUnderLoad(t *testing.T) {
 	}
 }
 
-func TestMemoryShareFollowsGOMEMLIMIT(t *testing.T) {
+func TestMemoryUnitFollowsGOMEMLIMIT(t *testing.T) {
 	old := debug.SetMemoryLimit(-1)
 	defer debug.SetMemoryLimit(old)
 	for _, tc := range []struct{ limit, want int64 }{
-		{math.MaxInt64, 128 << 20}, {128 << 20, 128 << 20}, {256 << 20, 128 << 20}, {1 << 30, 512 << 20}, {64 << 30, 1 << 30},
+		{math.MaxInt64, 16 << 20}, {128 << 20, 16 << 20}, {256 << 20, 16 << 20}, {1 << 30, 64 << 20}, {64 << 30, 128 << 20},
 	} {
 		debug.SetMemoryLimit(tc.limit)
-		if got := memoryShare(2, 128<<20, 1<<30); got != tc.want {
-			t.Errorf("limit %d: share %d, want %d", tc.limit, got, tc.want)
+		if got := memoryUnit(); got != tc.want {
+			t.Errorf("limit %d: unit %d, want %d", tc.limit, got, tc.want)
 		}
 	}
+}
+
+func TestBodyBudgetTheContextThatHoldsLeastGoesFirst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := newBodyBudget(100)
+		a1 := mustAcquire(t, b, "a", 25)
+		a2 := mustAcquire(t, b, "a", 25)
+		b1 := mustAcquire(t, b, "b", 50)
+		a3, releaseA3 := waitsFor(b, "a", 25)
+		b2, releaseB2 := waitsFor(b, "b", 25)
+		c1, releaseC1 := waitsFor(b, "c", 25)
+		c2, releaseC2 := waitsFor(b, "c", 25)
+		a1()
+		synctest.Wait()
+		if a3.Load() || b2.Load() || !c1.Load() || c2.Load() {
+			t.Fatalf("after a gave 25 back: a %v, b %v, c %v and %v; want the first of c only", a3.Load(), b2.Load(), c1.Load(), c2.Load())
+		}
+		a2()
+		synctest.Wait()
+		if !a3.Load() || c2.Load() {
+			t.Fatalf("after a gave everything back: a %v, c %v; want a, which now holds least", a3.Load(), c2.Load())
+		}
+		b1()
+		synctest.Wait()
+		if !b2.Load() || !c2.Load() {
+			t.Fatalf("after b left: b %v, c %v", b2.Load(), c2.Load())
+		}
+		releaseA3()
+		releaseB2()
+		releaseC1()
+		releaseC2()
+	})
+}
+
+func TestBodyBudgetGiveWay(t *testing.T) {
+	for _, tc := range []struct {
+		name, waiter string
+		size         int64
+		cut          bool
+	}{
+		{"nobody waits", "", 0, false},
+		{"the same context waits", "a", 10, true},
+		{"another context waits for the process", "b", 20, true},
+		{"another context waits for its own share", "c", 10, false},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			b := newBodyBudget(100)
+			release := mustAcquire(t, b, "a", 45)
+			full := mustAcquire(t, b, "c", 45)
+			ctx, cancel := context.WithCancel(t.Context())
+			if tc.waiter != "" {
+				go func() { _, _ = b.acquire(ctx, tc.waiter, tc.size) }()
+			}
+			start := time.Now()
+			var cutAfter time.Duration
+			stop := b.giveWay("a", 5*time.Second, func() { cutAfter = time.Since(start) })
+			time.Sleep(20 * time.Second)
+			if was := stop(); was != tc.cut || tc.cut && cutAfter != 5*time.Second {
+				t.Errorf("%s: cut %v after %v, want %v", tc.name, was, cutAfter, tc.cut)
+			}
+			cancel()
+			synctest.Wait()
+			release()
+			full()
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		b := newBodyBudget(100)
+		release := mustAcquire(t, b, "a", 50)
+		stop := b.giveWay("a", 5*time.Second, func() { t.Error("cut after stop") })
+		if stop() {
+			t.Error("cut before its time")
+		}
+		waiting, releaseWaiting := waitsFor(b, "a", 10)
+		time.Sleep(time.Minute)
+		release()
+		synctest.Wait()
+		if !waiting.Load() {
+			t.Error("the waiting request got no place")
+		}
+		releaseWaiting()
+	})
 }

@@ -7927,9 +7927,11 @@ A refused host report shows on the host page (see [Package report refused as too
 
 #### Large Uploads at the Same Time
 
-The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait for up to 10 seconds, and then get a 503 with a `Retry-After` header. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
+The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after 10 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 if another one waits for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
 
-By default 128 MB is set aside for uploads that are being processed and 64 MB for uploads that are arriving. If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The server then uses half of it for uploads being processed (at most 1 GB) and a quarter for uploads arriving (at most 256 MB).
+Host reports have their own share of this memory, so that compliance scans and Docker data, which take longer to store, do not hold them up. Ordinary check-ins do not need any of it.
+
+If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
 
 #### Limiting the Memory of the Server Container
 

@@ -311,7 +311,7 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 	}
 
 	var payload complianceScanPayload
-	done, err := decodeAgentBody(r, complianceShape, &payload)
+	done, err := decodeInLane(r, scanLane, complianceShape, &payload)
 	defer done()
 	if err != nil {
 		status, message := agentBodyRefusal(w, err)

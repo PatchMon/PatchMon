@@ -160,6 +160,47 @@ func TestForNeedsALimitForEveryList(t *testing.T) {
 	}
 }
 
+func TestForRefusesTwoFieldsWithOneName(t *testing.T) {
+	type inner struct {
+		Items []int `json:"items"`
+	}
+	type single struct {
+		Items string `json:"Items"`
+	}
+	for name, build := range map[string]func(){
+		"an embedded struct has the same list": func() {
+			type outer struct {
+				Items []item `json:"items"`
+				inner
+			}
+			For[outer](limits)
+		},
+		"an embedded struct has the name in another case": func() {
+			type outer struct {
+				inner
+				single
+			}
+			For[outer](limits)
+		},
+	} {
+		msg := func() (msg string) {
+			defer func() { msg, _ = recover().(string) }()
+			build()
+			return ""
+		}()
+		if !strings.Contains(strings.ToLower(msg), `two fields of "" are called items`) {
+			t.Errorf("%s: %q", name, msg)
+		}
+	}
+	type nested struct {
+		Items    []inner `json:"items"`
+		Settings struct {
+			Items []int `json:"items"`
+		} `json:"settings"`
+	}
+	For[nested](map[string]int{"items": 1, "items.items": 1, "settings.items": 1})
+}
+
 type selfDecoding struct{ entries []int }
 
 func (s *selfDecoding) UnmarshalJSON(b []byte) error { return json.Unmarshal(b, &s.entries) }
@@ -192,21 +233,89 @@ func TestARefusedBodyIsNotDecoded(t *testing.T) {
 	}
 }
 
+// decodedCounts is what encoding/json put into the lists of v, by path.
+func decodedCounts(v *body) Counts {
+	n := Counts{"items": len(v.Items), "settings.rules": len(v.Settings.Rules), "extra": len(v.Extra), "Events": len(v.Events), "Times": len(v.Times)}
+	for _, l := range []struct {
+		path  string
+		items []item
+	}{{"items", v.Items}, {"settings.rules", v.Settings.Rules}} {
+		for _, i := range l.items {
+			n[l.path+".tags"] += len(i.Tags)
+			n[l.path+".labels"] += len(i.Labels)
+			n[l.path+".pointers"] += len(i.Pointers)
+		}
+	}
+	for _, e := range v.Events {
+		n["Events"] += len(e)
+	}
+	return n
+}
+
+func unlimited() *Shape[body] {
+	high := map[string]int{}
+	for k := range limits {
+		high[k] = 1 << 30
+	}
+	return For[body](high)
+}
+
+func TestCountIsWhatIsDecoded(t *testing.T) {
+	shape := unlimited()
+	for _, tc := range []struct {
+		name, body string
+		more       bool // the count covers entries that decoding overwrites or skips
+	}{
+		{"plain", `{"items":[{"tags":["a","b"],"labels":{"k":"v"}},{},{"pointers":[null,"x"]}],"extra":[1,2]}`, false},
+		{"other case", `{"ITEMS":[{"Tags":["a","b"]},{}],"Settings":{"RULES":[{"tAgS":["a"]}]},"EXTRA":[1],"events":[{"a":1}]}`, false},
+		{"special case folding", `{"itemſ":[{},{}],"ſettings":{"ruleſ":[{},{},{}]}}`, false},
+		{"escaped names", `{"\u0069\u0074ems":[{"\u0074ags":["a"]}],"sett\u0069ngs":{"\u0052ules":[{}]}}`, false},
+		{"an escape and case folding", `{"item\u017f":[{},{}]}`, false},
+		{"escaped quotes and backslashes", `{"it\"ems":[1,2],"items\\":[1,2],"items":[{"tags":["\"]","\\"]}]}`, false},
+		{"almost the name", `{"items ":[1],"item":[1],"itemss":[1],"items\u0000":[1],"settings.rules":[1]}`, false},
+		{"entries of the wrong type", `{"extra":["a","b",{}],"items":[1,"a",[1,2],null]}`, true},
+		{"the same name twice", `{"items":[{},{},{}],"items":[{"tags":["a"]}]}`, true},
+		{"the same name in two cases", `{"items":[{}],"Items":[{},{}],"\u0069tems":[{}]}`, true},
+		{"a list where an object belongs", `{"settings":[{"rules":[{},{}]}],"items":[{}]}`, true},
+		{"an object where a list belongs", `{"items":{"tags":["a"],"0":{}},"extra":{"a":[1,2]},"settings":{"rules":{"tags":[1]}}}`, true},
+		{"a list where a map belongs", `{"items":[{"labels":["a","b"]}]}`, true},
+		{"null", `{"items":null,"settings":null,"extra":null,"raw":null,"any":null}`, false},
+	} {
+		raw := []byte(tc.body)
+		counts, err := shape.Count(raw)
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		var v body
+		_ = json.Unmarshal(raw, &v)
+		for path, decoded := range decodedCounts(&v) {
+			if counts[path] < decoded || !tc.more && counts[path] != decoded {
+				t.Errorf("%s: %s counted %d, decoded %d", tc.name, path, counts[path], decoded)
+			}
+		}
+	}
+}
+
 func FuzzCount(f *testing.F) {
-	shape := For[body](limits)
-	for _, s := range []string{`{"items":[{"tags":["a"]}]}`, `[]`, `"\""`, `{"raw":{"a":[1,{"b":null}]}}`, `{"\u0069tems":[1]}`} {
+	shape := unlimited()
+	for _, s := range []string{`{"ITEMS":[{"tags":["a"],"labels":{"a":"b"}},{}],"items":[{}],"settings":{"rules":[{"pointers":["a"]}]},"Events":[{"a":[1]}]}`, `[]`, `"\""`, `{"raw":{"a":[1,{"b":null}]}}`, `{"\u0069tems":[1]}`} {
 		f.Add([]byte(s))
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		if len(raw) > 1<<16 {
 			return
 		}
-		if _, err := shape.Count(raw); err != nil {
+		counts, err := shape.Count(raw)
+		if err != nil {
 			return
 		}
 		var v body
-		if json.Unmarshal(raw, &v) == nil && (len(v.Items) > limits["items"] || len(v.Settings.Rules) > limits["settings.rules"] || len(v.Extra) > limits["extra"]) {
-			t.Fatalf("%q decodes above a limit", raw)
+		_ = json.Unmarshal(raw, &v)
+		for path, decoded := range decodedCounts(&v) {
+			if counts[path] < decoded {
+				t.Fatalf("%q: %s counted %d, decoded %d", raw, path, counts[path], decoded)
+			}
 		}
 	})
 }

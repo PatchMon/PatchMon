@@ -292,7 +292,7 @@ func (h *IntegrationsHandler) ReceiveDockerData(w http.ResponseWriter, r *http.R
 	}
 
 	var payload dockerPayloadReq
-	done, err := decodeAgentBody(r, dockerShape, &payload)
+	done, err := decodeInLane(r, scanLane, dockerShape, &payload)
 	defer done()
 	if err != nil {
 		status, message := agentBodyRefusal(w, err)

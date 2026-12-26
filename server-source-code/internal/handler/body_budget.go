@@ -5,7 +5,9 @@ import (
 	"errors"
 	"math"
 	"runtime/debug"
+	"slices"
 	"sync"
+	"time"
 )
 
 var errServerBusy = errors.New("too many large requests at once")
@@ -17,7 +19,7 @@ const (
 )
 
 // bodyBudget bounds the memory that agent requests hold at once, for the process and for each context, so that one context can take half of it
-// at most. Requests that do not fit wait their turn, oldest first.
+// at most. Requests that do not fit wait their turn: the context that holds least goes first, and its oldest request.
 type bodyBudget struct {
 	limit int64
 
@@ -42,13 +44,13 @@ func newBodyBudget(limit int64) *bodyBudget {
 	return &bodyBudget{limit: limit, contexts: map[string]*bodyUse{}}
 }
 
-// memoryShare is one part of GOMEMLIMIT within low and high, or low without a GOMEMLIMIT.
-func memoryShare(part, low, high int64) int64 {
+// memoryUnit is a sixteenth of GOMEMLIMIT, which counts as 256 MiB at least and 2 GiB at most.
+func memoryUnit() int64 {
 	limit := debug.SetMemoryLimit(-1)
 	if limit == math.MaxInt64 {
-		return low
+		limit = 0
 	}
-	return min(max(limit/part, low), high)
+	return min(max(limit, 256<<20), 2<<30) / 16
 }
 
 // share is what one context may hold. A server with a single context has no key and shares with nobody.
@@ -102,12 +104,7 @@ func (b *bodyBudget) giveBack(w *bodyWaiter) {
 		use.used -= w.size
 	default:
 		use.waiting--
-		for i := range b.waiting {
-			if b.waiting[i] == w {
-				b.waiting = append(b.waiting[:i], b.waiting[i+1:]...)
-				break
-			}
-		}
+		b.waiting = slices.DeleteFunc(b.waiting, func(other *bodyWaiter) bool { return other == w })
 	}
 	if use.used == 0 && use.waiting == 0 {
 		delete(b.contexts, w.key)
@@ -115,32 +112,67 @@ func (b *bodyBudget) giveBack(w *bodyWaiter) {
 	b.grant()
 }
 
-// grant lets waiting requests in, oldest first. One that waits for its own context's share holds back only that context.
+// grant lets waiting requests in. One that waits for its own context's share holds back only that context.
 func (b *bodyBudget) grant() {
-	kept := b.waiting[:0]
-	full := false
-	var held map[string]bool
-	for _, w := range b.waiting {
-		use := b.contexts[w.key]
-		switch {
-		case full || held[w.key]:
-			kept = append(kept, w)
-		case use.used+w.size > b.share(w.key):
-			if held == nil {
-				held = map[string]bool{}
+	for len(b.waiting) > 0 {
+		next := -1
+		var least int64
+		seen := map[string]bool{}
+		for i, w := range b.waiting {
+			if seen[w.key] {
+				continue
 			}
-			held[w.key] = true
-			kept = append(kept, w)
-		case b.used+w.size > b.limit:
-			full = true
-			kept = append(kept, w)
-		default:
-			b.used += w.size
-			use.used += w.size
-			use.waiting--
-			close(w.granted)
+			seen[w.key] = true
+			if used := b.contexts[w.key].used; used+w.size <= b.share(w.key) && (next < 0 || used < least) {
+				next, least = i, used
+			}
 		}
+		if next < 0 || b.used+b.waiting[next].size > b.limit {
+			return
+		}
+		w := b.waiting[next]
+		b.waiting = slices.Delete(b.waiting, next, next+1)
+		use := b.contexts[w.key]
+		b.used += w.size
+		use.used += w.size
+		use.waiting--
+		close(w.granted)
 	}
-	clear(b.waiting[len(kept):])
-	b.waiting = kept
+}
+
+// wanted says whether a request could use what the context holds.
+func (b *bodyBudget) wanted(key string) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.waiting, func(w *bodyWaiter) bool {
+		return w.key == key || b.contexts[w.key].used+w.size <= b.share(w.key)
+	})
+}
+
+// giveWay calls cut once the context's memory is wanted, but not before after has passed. stop ends that and says whether cut was called.
+func (b *bodyBudget) giveWay(key string, after time.Duration, cut func()) (stop func() bool) {
+	var mu sync.Mutex
+	var stopped, wasCut bool
+	var t *time.Timer
+	mu.Lock()
+	defer mu.Unlock()
+	t = time.AfterFunc(after, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case stopped:
+		case b.wanted(key):
+			wasCut = true
+			cut()
+		default:
+			t.Reset(100 * time.Millisecond)
+		}
+	})
+	return func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		stopped = true
+		t.Stop()
+		return wasCut
+	}
 }
