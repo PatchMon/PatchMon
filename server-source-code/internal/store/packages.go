@@ -731,12 +731,15 @@ func (s *PackagesStore) ListNeedingUpdates(ctx context.Context) ([]map[string]in
 	for _, r := range rows {
 		if pkgMap[r.PkgID] == nil {
 			pkgMap[r.PkgID] = map[string]interface{}{
-				"id": r.PkgID, "name": r.PkgName, "description": r.Description, "category": r.Category,
+				"id": r.PkgID, "name": r.PkgName, "description": (*string)(nil), "category": r.Category,
 				"latestVersion": r.LatestVersion, "affectedHostsCount": 0, "isSecurityUpdate": r.IsSecurityUpdate,
 				"affectedHosts": []map[string]interface{}{},
 			}
 		}
 		p := pkgMap[r.PkgID]
+		if r.Description != "" {
+			p["description"] = &r.Description
+		}
 		p["affectedHostsCount"] = p["affectedHostsCount"].(int) + 1
 		if r.IsSecurityUpdate {
 			p["isSecurityUpdate"] = true

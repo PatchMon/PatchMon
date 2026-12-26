@@ -2,7 +2,9 @@ package queue
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -40,12 +42,26 @@ func onceForEachContext(ctx context.Context, poolCache *hostctx.PoolCache, fn fu
 	}
 }
 
-// isFailure keeps a job from using up its retries while its context's database is being upgraded.
-func isFailure(err error) bool { return err != nil && !errors.Is(err, hostctx.ErrUpgrading) }
-
 // taskQueue queues tasks; *asynq.Client satisfies it.
 type taskQueue interface {
 	EnqueueContext(ctx context.Context, task *asynq.Task, opts ...asynq.Option) (*asynq.TaskInfo, error)
+}
+
+// errUpgradeWait ends like every expected wait, so that the job is shown as delayed and not as failed.
+var errUpgradeWait = fmt.Errorf("%w: %w", hostctx.ErrUpgrading, ErrRetryLater)
+
+// samePayload is t's payload for a copy of it. A report names its run by the task ID, and must not be sent twice.
+func samePayload(ctx context.Context, t *asynq.Task) []byte {
+	var p ScheduledReportRunPayload
+	if t.Type() != TypeScheduledReportRun || json.Unmarshal(t.Payload(), &p) != nil || p.RunID != "" {
+		return t.Payload()
+	}
+	p.RunID, _ = asynq.GetTaskID(ctx)
+	b, err := json.Marshal(p)
+	if err != nil {
+		return t.Payload()
+	}
+	return b
 }
 
 // waitForUpgrade keeps a job from being archived because its context is being upgraded, which asynq does when no retry is
@@ -64,6 +80,7 @@ func waitForUpgrade(q taskQueue) asynq.MiddlewareFunc {
 			retried, _ := asynq.GetRetryCount(ctx)
 			maxRetry, known := asynq.GetMaxRetry(ctx)
 			queueName, named := asynq.GetQueueName(ctx)
+			err = errUpgradeWait
 			switch {
 			case !known || !named || retried < maxRetry:
 				return err
@@ -76,7 +93,7 @@ func waitForUpgrade(q taskQueue) asynq.MiddlewareFunc {
 			if timeout > 0 {
 				opts = append(opts, asynq.Timeout(timeout))
 			}
-			if _, qerr := q.EnqueueContext(context.WithoutCancel(ctx), asynq.NewTaskWithHeaders(t.Type(), t.Payload(), t.Headers()), opts...); qerr != nil {
+			if _, qerr := q.EnqueueContext(context.WithoutCancel(ctx), asynq.NewTaskWithHeaders(t.Type(), samePayload(ctx, t), t.Headers()), opts...); qerr != nil {
 				return errors.Join(err, qerr)
 			}
 			return nil

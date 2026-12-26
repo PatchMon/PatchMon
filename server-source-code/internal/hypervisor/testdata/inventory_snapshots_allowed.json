@@ -1,0 +1,89 @@
+{
+	"platform": "proxmox",
+	"platform_name": "Proxmox VE",
+	"version": "9.2.41",
+	"id_label": "VMID",
+	"cluster_key": "ca:4be46c8e7d03988aee801e6b47c1fdc0cb9781b25016dd9bdf6071c4af29673b",
+	"cluster_name": "office",
+	"node_name": "pve1",
+	"clustered": false,
+	"inventory_allowed": true,
+	"capabilities": {
+		"list": true,
+		"identify": true,
+		"snapshot": true,
+		"delete": true
+	},
+	"snapshots": {
+		"allowed": true,
+		"max_used_percent": 85
+	},
+	"guests": [
+		{
+			"external_id": "104",
+			"kind": "vm",
+			"name": "db-01",
+			"state": "running",
+			"hardware_uuid": "5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10",
+			"platform_uid": "k2v9x0q7m4c8b1z6t3ha",
+			"macs": ["bc:24:11:aa:bb:cc"],
+			"snapshot": {
+				"supported": true,
+				"reason": null,
+				"uncovered_mounts": 0,
+				"storage": [
+					{
+						"name": "local-lvm",
+						"type": "lvmthin",
+						"used_percent": 71,
+						"metadata_percent": 3
+					}
+				]
+			}
+		},
+		{
+			"external_id": "112",
+			"kind": "container",
+			"name": "web-02",
+			"state": "running",
+			"hardware_uuid": null,
+			"platform_uid": null,
+			"macs": ["bc:24:11:aa:bb:dd"],
+			"snapshot": {
+				"supported": true,
+				"reason": null,
+				"uncovered_mounts": 1,
+				"storage": [
+					{
+						"name": "tank",
+						"type": "zfspool",
+						"used_percent": 40,
+						"metadata_percent": null
+					}
+				]
+			}
+		},
+		{
+			"external_id": "131",
+			"kind": "vm",
+			"name": "test-7",
+			"state": "stopped",
+			"hardware_uuid": "6c1d1a6f-1e1c-4a1f-8b66-4a2a5d2a8a21",
+			"platform_uid": null,
+			"macs": ["bc:24:11:aa:bb:ee"],
+			"snapshot": {
+				"supported": false,
+				"reason": "storage_unsupported",
+				"uncovered_mounts": 0,
+				"storage": [
+					{
+						"name": "local",
+						"type": "dir",
+						"used_percent": 22,
+						"metadata_percent": null
+					}
+				]
+			}
+		}
+	]
+}

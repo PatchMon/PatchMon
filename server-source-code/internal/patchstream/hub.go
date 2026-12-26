@@ -31,11 +31,69 @@ type Event struct {
 	ErrorMessage string    `json:"error_message,omitempty"`
 }
 
-// subscriber wraps a single frontend WebSocket listener. Each subscriber
-// gets its own buffered channel; a slow consumer is dropped rather than
-// blocking publishers (the DB still has the authoritative output).
+// What waits for one browser that reads slowly. Beyond it, further events are dropped: the database has the whole output.
+const (
+	maxWaitingEvents = 256
+	MaxWaitingBytes  = 4 << 20
+)
+
+// subscriber is one frontend WebSocket listener with its own queue, so a slow one never blocks publishers.
 type subscriber struct {
-	ch chan Event
+	ch   chan Event
+	wake chan struct{}
+	gone chan struct{}
+
+	mu    sync.Mutex
+	queue []Event
+	bytes int
+}
+
+func (s *subscriber) put(ev Event) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queue) >= maxWaitingEvents || ev.Chunk != "" && s.bytes+len(ev.Chunk) > MaxWaitingBytes {
+		return
+	}
+	s.queue = append(s.queue, ev)
+	s.bytes += len(ev.Chunk)
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *subscriber) take() (Event, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.queue) == 0 {
+		return Event{}, false
+	}
+	ev := s.queue[0]
+	s.queue[0] = Event{}
+	s.queue = s.queue[1:]
+	s.bytes -= len(ev.Chunk)
+	return ev, true
+}
+
+// forward hands the queue to the reader until it unsubscribes.
+func (s *subscriber) forward() {
+	defer close(s.ch)
+	for {
+		ev, ok := s.take()
+		if !ok {
+			select {
+			case <-s.wake:
+				continue
+			case <-s.gone:
+				return
+			}
+		}
+		select {
+		case s.ch <- ev:
+		case <-s.gone:
+			return
+		}
+	}
 }
 
 // Hub fans out events to per-run subscriber sets.
@@ -50,11 +108,11 @@ func NewHub() *Hub {
 }
 
 // Subscribe registers a subscriber for the given patch run and returns a
-// read-only channel plus an unsubscribe function. The channel is buffered;
-// if a subscriber falls behind, the hub drops further events for that
-// subscriber rather than blocking publishers.
+// read-only channel plus an unsubscribe function. If a subscriber falls behind,
+// the hub drops further events for that subscriber rather than blocking publishers.
 func (h *Hub) Subscribe(patchRunID string) (<-chan Event, func()) {
-	s := &subscriber{ch: make(chan Event, 256)}
+	s := &subscriber{ch: make(chan Event), wake: make(chan struct{}, 1), gone: make(chan struct{})}
+	go s.forward()
 	h.mu.Lock()
 	if _, ok := h.subs[patchRunID]; !ok {
 		h.subs[patchRunID] = make(map[*subscriber]struct{})
@@ -71,7 +129,7 @@ func (h *Hub) Subscribe(patchRunID string) (<-chan Event, func()) {
 			}
 		}
 		h.mu.Unlock()
-		close(s.ch)
+		close(s.gone)
 	}
 	return s.ch, unsubscribe
 }
@@ -94,10 +152,7 @@ func (h *Hub) Publish(ev Event) {
 	h.mu.RUnlock()
 
 	for _, s := range subs {
-		select {
-		case s.ch <- ev:
-		default:
-		}
+		s.put(ev)
 	}
 }
 

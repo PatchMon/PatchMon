@@ -382,7 +382,7 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid patch run ID"})
 		return nil, false
 	}
-	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
+	run, err := h.patchRuns.GetWithoutOutput(r.Context(), patchRunID)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("agent patch run lookup failed", "patch_run_id", patchRunID, "error", err)
@@ -401,6 +401,18 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 	return run, true
 }
 
+type patchOutputReq struct {
+	Stage          string                  `json:"stage"`
+	Output         string                  `json:"output"`
+	ErrorMessage   string                  `json:"error_message"`
+	RebootRequired *bool                   `json:"reboot_required"`
+	Items          []store.AgentItemReport `json:"items"`
+}
+
+type patchItemsReq struct {
+	Items []store.AgentItemReport `json:"items"`
+}
+
 // ServePatchOutput handles POST /patching/runs/:id/output (agent-facing, API key auth).
 func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Request) {
 	host, ok := h.authenticateAgent(w, r)
@@ -408,16 +420,17 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var body struct {
-		Stage          string                  `json:"stage"`
-		Output         string                  `json:"output"`
-		ErrorMessage   string                  `json:"error_message"`
-		RebootRequired *bool                   `json:"reboot_required"`
-		Items          []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchOutputReq
+	done, err := decodeInLane(r, patchLane, patchOutputShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
+	}
+
+	if body.Stage == "progress" {
+		body.Output = store.CutText(body.Output, store.MaxLiveOutput)
 	}
 
 	run, ok := h.agentRunFromRequest(w, r, host)
@@ -430,7 +443,6 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	var ended, startApplied bool
-	var err error
 	if body.Stage == "started" {
 		startApplied, err = h.patchRuns.MarkStarted(r.Context(), patchRunID)
 	} else {
@@ -784,11 +796,12 @@ func (h *PatchingHandler) ServePatchItems(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	var body struct {
-		Items []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchItemsReq
+	done, err := decodeInLane(r, patchLane, patchItemsShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 	run, ok := h.agentRunFromRequest(w, r, host)
@@ -2772,17 +2785,23 @@ func patchRunItemsToResponse(items []db.PatchRunItem) []map[string]interface{} {
 	return out
 }
 
+// setAffectedPackages adds the names a list has, which can be only the first of a long list, and how many there are.
+func setAffectedPackages(m map[string]interface{}, names []byte, count int32) {
+	m["packages_affected_count"] = count
+	if len(names) > 0 {
+		var pkgs []string
+		_ = json.Unmarshal(names, &pkgs)
+		m["packages_affected"] = pkgs
+	}
+}
+
 func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2791,14 +2810,10 @@ func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interfac
 func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2807,7 +2822,7 @@ func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]in
 func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		m["validation_run_id"] = r.ValidationRunID
@@ -2815,17 +2830,13 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
 		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage)
 		setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
 }
 
-func patchRunRowToMap(id, hostID, jobID, patchType string, pkgName *string, pkgNames []byte, status, shellOutput string, errMsg *string, startedAt, completedAt, scheduledAt pgtype.Timestamp, createdAt, updatedAt pgtype.Timestamp, hostFriendly, hostHostname, hostOSType, triggeredByUsername *string) map[string]interface{} {
+func patchRunRowToMap(id, hostID, jobID, patchType string, pkgName *string, pkgNames []byte, status string, errMsg *string, startedAt, completedAt, scheduledAt pgtype.Timestamp, createdAt, updatedAt pgtype.Timestamp, hostFriendly, hostHostname, hostOSType, triggeredByUsername *string) map[string]interface{} {
 	m := map[string]interface{}{
 		"id":                    id,
 		"host_id":               hostID,
@@ -2833,7 +2844,6 @@ func patchRunRowToMap(id, hostID, jobID, patchType string, pkgName *string, pkgN
 		"patch_type":            patchType,
 		"package_name":          pkgName,
 		"status":                status,
-		"shell_output":          shellOutput,
 		"error_message":         errMsg,
 		"started_at":            pgTimeToISO(startedAt),
 		"completed_at":          pgTimeToISO(completedAt),

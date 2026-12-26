@@ -20,6 +20,7 @@ import {
 	LICENSE_QUERY_KEY,
 	moduleStatePresent,
 } from "../utils/license";
+import { clearPortalReauth } from "../utils/portalAssertion";
 import { stopOpening } from "../utils/portalOpen";
 import {
 	registerPrefetchClientMode,
@@ -571,6 +572,7 @@ export const AuthProvider = ({ children }) => {
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			clearAccountLinkMarkers();
+			clearPortalReauth();
 			clearDiscordLinkStarted();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");

@@ -24,7 +24,6 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -695,7 +694,7 @@ func refuse(w http.ResponseWriter, status int, code, msg string) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if jsonlimit.Decode(r, v) != nil {
+	if handler.DecodeJSON(r, v) != nil {
 		refuse(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
 		return false
 	}

@@ -87,7 +87,7 @@ var changedColumns = map[string]string{
 	"packages":     "description category latest_version created_at updated_at",
 	"repositories": "all but id",
 	"patch_runs": `shell_output error_message failure_evidence run_options batch_id policy_id policy_name policy_snapshot decline_reason
-		triggered_by_user_id approved_by_user_id declined_by_user_id requested_by_user_id_snapshot requested_by_username_snapshot`,
+		triggered_by_user_id approved_by_user_id declined_by_user_id requested_by_user_id_snapshot requested_by_username_snapshot agent_end_pending`,
 	"patch_run_items":        "message",
 	"update_history":         "error_message",
 	"users":                  "all but id username first_name last_name is_active created_at updated_at",

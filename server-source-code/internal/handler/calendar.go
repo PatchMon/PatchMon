@@ -617,8 +617,8 @@ func (h *CalendarHandler) DeleteFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	owner, refused, err := h.store.DeleteAnyFeed(r.Context(), id, func(ownerRole string) bool {
-		return feedOwnerCovered(r.Context(), h.permissions, callerRole, ownerRole)
+	owner, refused, err := h.store.DeleteAnyFeed(r.Context(), id, func(perms *store.PermissionsStore, ownerRole string) bool {
+		return feedOwnerCovered(r.Context(), perms, callerRole, ownerRole)
 	})
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete calendar feed")

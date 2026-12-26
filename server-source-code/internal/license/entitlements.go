@@ -72,6 +72,7 @@ type Service struct {
 
 	refusals   *store.AgentRefusalStore
 	disconnect func(scope string, hosts []store.SeatHost)
+	removed    func(ctx context.Context, host string)
 
 	mu         sync.Mutex
 	cache      map[string]*cacheEntry

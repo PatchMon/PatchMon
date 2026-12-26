@@ -15,6 +15,7 @@ const json = (status, body) =>
 	});
 
 const MARKER = "patchmon.account_link.state-1";
+const PASSWORD_MARKER = "patchmon.portal_reauth";
 const KEY = ["license", "account-link"];
 let auth;
 let profile;
@@ -48,6 +49,7 @@ beforeEach(async () => {
 	client.setQueryData([...KEY, "u1", "status"], "u1 figures");
 	stored = memoryStorage();
 	stored.setItem(MARKER, "{}");
+	stored.setItem(PASSWORD_MARKER, "{}");
 	stored.setItem("theme", "dark");
 });
 
@@ -57,11 +59,12 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-it("clears the Connect markers and the figures on sign-out", async () => {
+it("clears the markers for a return and the figures on sign-out", async () => {
 	vi.stubGlobal("localStorage", stored);
 	await act(() => auth.logout());
 	vi.unstubAllGlobals();
 	expect(stored.getItem(MARKER)).toBeNull();
+	expect(stored.getItem(PASSWORD_MARKER)).toBeNull();
 	expect(stored.getItem("theme")).toBe("dark");
 	expect(cached("u1")).toBeUndefined();
 });

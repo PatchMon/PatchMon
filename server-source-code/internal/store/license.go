@@ -596,7 +596,8 @@ func (s *LicenseStore) ReadOnlyFor(ctx context.Context, days int) ([]ReadOnlyHos
 	return out, nil
 }
 
-// DeleteReadOnlyFor deletes a host only while it is still read-only and has been for at least days.
+// DeleteReadOnlyFor deletes a host only while it is still read-only and has been for at least days. The caller asks for
+// guests to be matched again.
 func (s *LicenseStore) DeleteReadOnlyFor(ctx context.Context, hostID string, days int) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.DeleteHostReadOnlyFor(ctx, db.DeleteHostReadOnlyForParams{ID: hostID, Days: safeconv.ClampToInt32(days)})
 	return n > 0, err
@@ -636,7 +637,7 @@ var ErrProvisionBusy = errors.New("licence provisioning already in progress")
 // ErrProvisionPoolTooSmall means the context's pool cannot hold the lock and do the work at once.
 var ErrProvisionPoolTooSmall = errors.New("licence provisioning needs a database pool of at least 2 connections")
 
-// ProvisionLockTimeout bounds how long a provisioning call holds its lock and pool connection.
+// ProvisionLockTimeout bounds how long a provisioning call holds its lock and the connection for it.
 const ProvisionLockTimeout = 45 * time.Second
 
 // WithProvisionLock runs fn under this context's non-waiting provisioning advisory lock (ErrProvisionBusy when held),
@@ -648,7 +649,7 @@ func (s *LicenseStore) WithProvisionLock(ctx context.Context, fn func(context.Co
 	if n := d.MaxConns(); n > 0 && n < 2 {
 		return ErrProvisionPoolTooSmall
 	}
-	tx, err := d.Begin(lctx)
+	tx, err := d.BeginApart(lctx)
 	if err != nil {
 		return err
 	}

@@ -61,6 +61,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "upgrade-contexts" {
 		os.Exit(upgradeContextsCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && (os.Args[1] == "licences" || os.Args[1] == "licenses") {
+		os.Exit(licencesCommand(frontendFS, os.Stdout, os.Stderr))
+	}
 	warnIgnoredArgument(os.Args[1:], os.Stderr)
 	cfg, err := config.Load()
 	if err != nil {
@@ -221,11 +224,12 @@ func main() {
 	queueOpts := queue.RedisOpts()
 	queueClient := queue.NewClient(queueOpts)
 	defer func() { _ = queueClient.Close() }()
+	licSvc.SetHostsRemovedHook(queue.NewHypervisorMatchRequest(rdb, redisCache, queueClient, slog))
 
 	queueInspector := asynq.NewInspector(queueOpts)
 	defer func() { _ = queueInspector.Close() }()
 
-	queueSrv := queue.NewServer(queueOpts, registry, db, slog)
+	queueWorkers := queue.NewWorkers(queueOpts)
 	notifyEmit := notifications.NewEmitter(queueClient, rdb, slog)
 	// Re-resolve patch-run stall timeout per sweep so DB edits take effect on
 	// the next 10-min cron tick without requiring a server restart. Falls
@@ -330,12 +334,11 @@ func main() {
 			return handler.PatchLicenceRefusal(ctx, h)
 		},
 	})
-	go func() {
-		if err := queueSrv.Run(queueMux); err != nil {
-			slog.Error("queue server", "error", err)
-		}
-	}()
-	slog.Info("queue server started")
+	if err := queueWorkers.Start(queueMux); err != nil {
+		slog.Error("queue workers", "error", err)
+	} else {
+		slog.Info("queue workers started")
+	}
 
 	scheduler, err := queue.NewScheduler(queueOpts, db, slog)
 	if err != nil {
@@ -469,8 +472,8 @@ func main() {
 		scheduler.Shutdown()
 		slog.Info("scheduler stopped")
 	}
-	queueSrv.Shutdown()
-	slog.Info("queue server stopped")
+	queueWorkers.Shutdown()
+	slog.Info("queue workers stopped")
 
 	if memstatsCancel != nil {
 		memstatsCancel()

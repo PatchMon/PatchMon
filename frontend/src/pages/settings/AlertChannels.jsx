@@ -115,7 +115,6 @@ const FREQUENCY_OPTIONS = [
 const MONTH_DAY_PRESETS = [
 	{ value: "1", label: "1st" },
 	{ value: "15", label: "15th" },
-	{ value: "L", label: "Last day" },
 ];
 
 const DAY_LABELS = [
@@ -1410,6 +1409,7 @@ const ReportModal = ({
 								className={INPUT}
 								type="number"
 								min={1}
+								max={500}
 								value={form.top_hosts}
 								onChange={(e) => upd("top_hosts", e.target.value)}
 							/>

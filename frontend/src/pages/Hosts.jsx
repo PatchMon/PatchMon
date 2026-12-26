@@ -94,6 +94,7 @@ import {
 	hostsExportFilename,
 	hostsToCsv,
 } from "../utils/hostsExport";
+import { KIND_FILTERS, UNNAMED_HYPERVISOR } from "../utils/hypervisorText";
 import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { patchRunsToast } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
@@ -205,6 +206,8 @@ const Hosts = () => {
 	const osFilterId = useId();
 	const osVersionFilterId = useId();
 	const clientMode = useClientMode();
+	const hypervisorFilterId = useId();
+	const guestKindFilterId = useId();
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [selectedHosts, setSelectedHosts] = useState([]);
 	// O(1) `.has()` lookup for the per-row "is this host selected?" check
@@ -246,6 +249,8 @@ const Hosts = () => {
 		connectionFilter,
 		osFilter,
 		osVersionFilter,
+		hypervisorFilter,
+		guestKindFilter,
 		groupBy,
 		hideStale,
 		columnFilters: urlColumnFilters,
@@ -420,7 +425,9 @@ const Hosts = () => {
 				{ id: "uptime", label: "Uptime", visible: false, order: 17 },
 				{ id: "ssg_version", label: "SSG version", visible: false, order: 18 },
 				{ id: "notes", label: "Notes", visible: false, order: 19 },
-				{ id: "actions", label: "Actions", visible: true, order: 20 },
+				{ id: "hypervisor", label: "Hypervisor", visible: false, order: 20 },
+				{ id: "guest_id", label: "VMID", visible: false, order: 20 },
+				{ id: "actions", label: "Actions", visible: true, order: 21 },
 			].filter((column) => !clientMode || isClientHostColumn(column)),
 		[clientMode],
 	);
@@ -528,6 +535,8 @@ const Hosts = () => {
 		if (osFilter && osFilter !== "all") params.os = osFilter;
 		if (osVersionFilter && osVersionFilter !== "all")
 			params.osVersion = osVersionFilter;
+		if (hypervisorFilter !== "all") params.hypervisor = hypervisorFilter;
+		if (guestKindFilter !== "all") params.guest_kind = guestKindFilter;
 		if (urlFilter) params.filter = urlFilter;
 		if (urlFilter === "selected") {
 			const selected = searchParams.get("selected");
@@ -547,6 +556,8 @@ const Hosts = () => {
 		connectionFilter,
 		osFilter,
 		osVersionFilter,
+		hypervisorFilter,
+		guestKindFilter,
 		urlFilter,
 		searchParams,
 		hideStale,
@@ -633,6 +644,8 @@ const Hosts = () => {
 		connection: connectionFilter,
 		os: osFilter,
 		osVersion: osVersionFilter,
+		hypervisor: hypervisorFilter,
+		guestKind: guestKindFilter,
 		filter: urlFilter,
 		selected: searchParams.get("selected") || "",
 		reboot: searchParams.get("reboot") || "",
@@ -814,6 +827,8 @@ const Hosts = () => {
 			setSelectedHosts([]);
 			setShowBulkAssignModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not add the groups"),
 	});
 
 	const updateFriendlyNameMutation = useMutation({
@@ -913,6 +928,8 @@ const Hosts = () => {
 			setSelectedHosts([]);
 			setShowBulkDeleteModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not delete the hosts"),
 	});
 
 	const bulkFetchReportMutation = useMutation({
@@ -1441,6 +1458,25 @@ const Hosts = () => {
 		[hostGroups],
 	);
 
+	const hypervisorOptions = useMemo(() => {
+		const known = (hostFilterOptions?.hypervisors || [])
+			.filter((h) => h.node_host_id)
+			.map((h) => ({
+				value: h.node_host_id,
+				label: h.node_name || UNNAMED_HYPERVISOR,
+			}));
+		const listed =
+			hypervisorFilter === "all" ||
+			known.some((h) => h.value === hypervisorFilter);
+		return [
+			{ value: "all", label: "All" },
+			...known,
+			...(listed
+				? []
+				: [{ value: hypervisorFilter, label: "Unknown hypervisor" }]),
+		];
+	}, [hostFilterOptions, hypervisorFilter]);
+
 	const filterFor = useCallback(
 		(columnId) => {
 			if (columnId === "status") {
@@ -1468,6 +1504,26 @@ const Hosts = () => {
 					param: "connection",
 					onChange: (value) => updateFilters({ connection: value }),
 					onClear: () => updateFilters({ connection: "" }),
+				};
+			}
+			if (columnId === "hypervisor") {
+				return {
+					kind: "choice",
+					options: hypervisorOptions,
+					value: hypervisorFilter,
+					active: hypervisorFilter !== "all",
+					onChange: (value) => updateFilters({ hypervisor: value }),
+					onClear: () => updateFilters({ hypervisor: "" }),
+				};
+			}
+			if (columnId === "guest_id") {
+				return {
+					kind: "choice",
+					options: KIND_FILTERS,
+					value: guestKindFilter,
+					active: guestKindFilter !== "all",
+					onChange: (value) => updateFilters({ guest_kind: value }),
+					onClear: () => updateFilters({ guest_kind: "" }),
 				};
 			}
 			const def = COLUMN_FILTERS[columnId];
@@ -1498,6 +1554,9 @@ const Hosts = () => {
 			columnFilters,
 			columnValueLabel,
 			connectionFilter,
+			guestKindFilter,
+			hypervisorFilter,
+			hypervisorOptions,
 			statusFilter,
 			updateFilters,
 		],
@@ -1720,6 +1779,16 @@ const Hosts = () => {
 				label: `Version: ${osVersionFilter}`,
 				clear: () => updateFilters({ osVersionFilter: "" }),
 			},
+		hypervisorFilter !== "all" && {
+			key: "hypervisor",
+			label: `Hypervisor: ${hypervisorOptions.find((o) => o.value === hypervisorFilter)?.label}`,
+			clear: () => updateFilters({ hypervisor: "" }),
+		},
+		guestKindFilter !== "all" && {
+			key: "guest_kind",
+			label: `Guest type: ${KIND_FILTERS.find((o) => o.value === guestKindFilter)?.label}`,
+			clear: () => updateFilters({ guest_kind: "" }),
+		},
 		...Object.entries(COLUMN_FILTERS)
 			.filter(([, def]) => columnFilters[def.param])
 			.map(([columnId, def]) => {
@@ -1869,6 +1938,50 @@ const Hosts = () => {
 							</select>
 						</div>
 					)}
+				{(hypervisorOptions.length > 1 || guestKindFilter !== "all") && (
+					<>
+						<div>
+							<label
+								htmlFor={hypervisorFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								Hypervisor
+							</label>
+							<select
+								id={hypervisorFilterId}
+								value={hypervisorFilter}
+								onChange={(e) => updateFilters({ hypervisor: e.target.value })}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								{hypervisorOptions.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+						<div>
+							<label
+								htmlFor={guestKindFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								Guest type
+							</label>
+							<select
+								id={guestKindFilterId}
+								value={guestKindFilter}
+								onChange={(e) => updateFilters({ guest_kind: e.target.value })}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								{KIND_FILTERS.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+					</>
+				)}
 			</div>
 			<div className="flex items-center justify-between gap-2 pt-1">
 				<button

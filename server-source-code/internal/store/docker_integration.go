@@ -2,13 +2,13 @@ package store
 
 import (
 	"context"
-	"encoding/json"
 	"slices"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 )
@@ -116,7 +116,7 @@ func mapToJSON(m interface{}) []byte {
 	if m == nil {
 		return nil
 	}
-	b, _ := json.Marshal(m)
+	b, _ := util.MarshalPlain(m)
 	return b
 }
 
@@ -265,7 +265,7 @@ func receiveDockerData(ctx context.Context, q *db.Queries, hostID string, payloa
 		}
 	}
 
-	oldContainers, err := q.GetContainersByHostID(ctx, hostID)
+	oldContainers, err := q.ListContainerStatesByHostID(ctx, hostID)
 	if err != nil {
 		return nil, err
 	}

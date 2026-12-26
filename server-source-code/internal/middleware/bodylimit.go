@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -24,6 +25,40 @@ func BodyLimit(limit int64) func(http.Handler) http.Handler {
 }
 
 type unlimitedBodyKey struct{}
+
+type bodyLimitKey struct{}
+
+type bodyLimit struct {
+	bytes  int64
+	w      http.ResponseWriter
+	served []func()
+}
+
+// BodyLimitOf is the limit BodyLimitFor set for the request, or 0.
+func BodyLimitOf(ctx context.Context) int64 {
+	if limit, ok := ctx.Value(bodyLimitKey{}).(*bodyLimit); ok {
+		return limit.bytes
+	}
+	return 0
+}
+
+// CutBody ends a read of the request body that waits for more. Only a request that went through BodyLimitFor can be cut, and it cannot be
+// used after that except to answer it.
+func CutBody(ctx context.Context) {
+	if limit, ok := ctx.Value(bodyLimitKey{}).(*bodyLimit); ok {
+		_ = http.NewResponseController(limit.w).SetReadDeadline(time.Now())
+	}
+}
+
+// WhenServed calls f when the request's handler has returned. Only a request that went through BodyLimitFor can do that; WhenServed says
+// whether this one did. It is called from the handler's own goroutine.
+func WhenServed(ctx context.Context, f func()) bool {
+	limit, ok := ctx.Value(bodyLimitKey{}).(*bodyLimit)
+	if ok {
+		limit.served = append(limit.served, f)
+	}
+	return ok
+}
 
 // BodyLimitFor limits the request body using the calling context's setting.
 // MaxBytesReader composes rather than replaces, so rewrapping the stashed
@@ -47,6 +82,13 @@ func BodyLimitFor(cfgResolver *hostctx.ConfigResolver, pick func(*config.Resolve
 			} else {
 				r = r.WithContext(context.WithValue(r.Context(), unlimitedBodyKey{}, body))
 			}
+			request := &bodyLimit{bytes: limit, w: w}
+			defer func() {
+				for _, f := range request.served {
+					f()
+				}
+			}()
+			r = r.WithContext(context.WithValue(r.Context(), bodyLimitKey{}, request))
 			r.Body = http.MaxBytesReader(w, body, limit)
 			next.ServeHTTP(w, r)
 		})

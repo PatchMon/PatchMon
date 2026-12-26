@@ -78,6 +78,9 @@ func TestServiceCheckMatchesBetweenScripts(t *testing.T) {
 			}
 		}
 	}
+	if extractShellFunc(t, DirectHostAutoEnrollScript, "agent_service_disabled") != extractShellFunc(t, ProxmoxAutoEnrollScript, "agent_service_disabled") {
+		t.Error("agent_service_disabled differs between the enrolment scripts")
+	}
 }
 
 func TestAServiceCountsAsStoppedOnlyAfterFifteenSeconds(t *testing.T) {

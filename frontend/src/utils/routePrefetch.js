@@ -39,6 +39,7 @@ export const pageLoaders = {
 	HostDetail: () => import("../pages/HostDetail"),
 	PackageDetail: () => import("../pages/PackageDetail"),
 	PatchingRunDetail: () => import("../pages/patching/RunDetail"),
+	Licences: () => import("../pages/Licences"),
 	Profile: () => import("../pages/Profile"),
 	RepositoryDetail: () => import("../pages/RepositoryDetail"),
 	ComplianceHostDetail: () => import("../pages/compliance/HostDetail"),

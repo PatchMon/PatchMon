@@ -8,7 +8,10 @@ SELECT category FROM host_packages WHERE category IS NOT NULL AND category != ''
 ORDER BY category;
 
 -- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, p.description, p.category, p.latest_version,
+-- Only one row of a package has its description.
+SELECT p.id as pkg_id, p.name as pkg_name, 
+    (CASE WHEN row_number() OVER (PARTITION BY p.id) > 1 THEN '' WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description
+        ELSE COALESCE(left(p.description, 1000) || ' [...]', '') END)::text AS description, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -170,7 +173,7 @@ WHERE host_id = ANY($1::text[])
 GROUP BY host_id;
 
 -- name: ListOrphanedPackages :many
-SELECT id, name, description, category, latest_version FROM packages p
+SELECT id FROM packages p
 WHERE NOT EXISTS (SELECT 1 FROM host_packages hp WHERE hp.package_id = p.id);
 
 -- name: DeletePackagesByIDs :exec

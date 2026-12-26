@@ -61,6 +61,19 @@ func (h *NotificationDeliverHandler) ProcessTask(ctx context.Context, t *asynq.T
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return err
 	}
+	again := triesLeft(ctx)
+	if again && notifications.MustWait(ctx, h.rdb, p) {
+		waited := time.Since(time.Unix(p.QueuedAt, 0))
+		return &waitError{reason: "an earlier message about the same goes first", after: min(max(waited/2, time.Second), 10*time.Second)}
+	}
+	err := h.deliver(ctx, t, p)
+	if err == nil || !again && isFailure(err) {
+		notifications.Settled(ctx, h.rdb, p)
+	}
+	return err
+}
+
+func (h *NotificationDeliverHandler) deliver(ctx context.Context, t *asynq.Task, p notifications.NotificationDeliverPayload) error {
 	// If this was a delayed notification, check if it's been cancelled by a counterpart event.
 	if p.Delayed && p.CancelKey != "" && notifications.IsDelayedCancelled(h.rdb, p.Host, p.CancelKey, p.EmittedAt) {
 		if h.log != nil {
