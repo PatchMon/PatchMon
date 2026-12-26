@@ -3,7 +3,9 @@
 package migrate
 
 import (
+	"context"
 	"crypto/sha256"
+	"database/sql"
 	"embed"
 	"errors"
 	"fmt"
@@ -18,7 +20,7 @@ import (
 	eemigrations "github.com/PatchMon/PatchMon/server-source-code/ee/migrations"
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
+	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 )
 
@@ -67,8 +69,148 @@ func Run(databaseURL string, log *slog.Logger) error {
 	return nil
 }
 
+func (s migrationSource) latest() (int64, error) {
+	files, err := fs.ReadDir(s.fsys, s.dir)
+	if err != nil {
+		return 0, err
+	}
+	var newest int64
+	for _, f := range files {
+		if m, err := source.Parse(f.Name()); err == nil {
+			newest = max(newest, int64(m.Version))
+		}
+	}
+	return newest, nil
+}
+
+// UpToDate reports whether Run would change nothing. It takes no lock and holds one connection for two small reads.
+func UpToDate(ctx context.Context, databaseURL string) (bool, error) {
+	databaseURL = EnsureSSLMode(databaseURL)
+	if _, err := url.Parse(databaseURL); err != nil {
+		return false, errors.New("check migrations: invalid database URL")
+	}
+	conn, err := sql.Open("postgres", databaseURL)
+	if err != nil {
+		return false, errors.New("check migrations: invalid database URL")
+	}
+	defer func() { _ = conn.Close() }()
+	conn.SetMaxOpenConns(1)
+	for _, src := range []migrationSource{coreSource, eeSource} {
+		newest, err := src.latest()
+		if err != nil {
+			return false, err
+		}
+		table := src.table
+		if table == "" {
+			table = "schema_migrations"
+		}
+		var version int64
+		var dirty bool
+		err = conn.QueryRowContext(ctx, `SELECT version, dirty FROM "`+table+`" LIMIT 1`).Scan(&version, &dirty)
+		var state interface{ SQLState() string }
+		switch {
+		case errors.Is(err, sql.ErrNoRows), errors.As(err, &state) && state.SQLState() == "42P01":
+			return false, nil
+		case err != nil:
+			return false, fmt.Errorf("check migrations: %w", err)
+		case dirty || version != newest:
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+// Upgrade does what Run does without printing its progress, and returns the core schema version before and after. When
+// ctx ends it finishes the migration it is in and returns ctx's error.
+func Upgrade(ctx context.Context, databaseURL string, opts UpgradeOptions) (from, to uint, err error) {
+	for _, src := range []migrationSource{coreSource, eeSource} {
+		before, after, err := applySource(ctx, src, databaseURL, opts)
+		if src.table == "" {
+			from, to = before, after
+		}
+		if err != nil {
+			return from, to, fmt.Errorf("migration up (%s): %w", src.label, err)
+		}
+	}
+	return from, to, nil
+}
+
+// IsDirty reports whether err says that an earlier migration did not complete.
+func IsDirty(err error) bool {
+	var dirty migrate.ErrDirty
+	return errors.As(err, &dirty)
+}
+
+func applySource(ctx context.Context, src migrationSource, databaseURL string, opts UpgradeOptions) (before, after uint, err error) {
+	m, err := openSource(ctx, src, databaseURL, opts)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer func() { _, _ = m.Close() }()
+	databaseURL, _ = withMigrationsTable(EnsureSSLMode(databaseURL), src.table)
+
+	before, _, _ = m.Version()
+	after, err = stepUp(ctx, src, m, opts)
+	if err == nil || (ctx.Err() != nil && errors.Is(err, ctx.Err())) {
+		if err == nil {
+			forgetDirtyRecovery(databaseURL)
+		}
+		return before, after, err
+	}
+	if brief, ok := WithoutStatement(err); ok {
+		err = brief
+	}
+	reportRecovery(m, databaseURL, err, againCommand)
+	return before, after, err
+}
+
+// reportRecovery prints how to repair the database when the failed migration left it marked as dirty.
+func reportRecovery(m *migrate.Migrate, databaseURL string, failure error, again string) {
+	var dirty migrate.ErrDirty
+	if errors.As(failure, &dirty) {
+		reportDirtyRecovery(os.Stderr, databaseURL, dirty.Version, again)
+		return
+	}
+	forgetDirtyRecovery(databaseURL)
+	if version, dirty, err := m.Version(); err == nil && dirty {
+		reportDirtyRecovery(os.Stderr, databaseURL, int(version), again)
+	}
+}
+
+// stepUp applies src's migrations one by one until ctx ends or none is left, and returns the version it reached. It does
+// not use golang-migrate's GracefulStop, which has a data race.
+func stepUp(ctx context.Context, src migrationSource, m *migrate.Migrate, opts UpgradeOptions) (uint, error) {
+	newest, err := src.latest()
+	if err != nil {
+		return 0, err
+	}
+	for {
+		version, dirty, err := m.Version()
+		switch {
+		case err != nil && !errors.Is(err, migrate.ErrNilVersion):
+			return version, err
+		case dirty:
+			return version, migrate.ErrDirty{Version: int(version)}
+		case err == nil && int64(version) == newest:
+			return version, nil
+		case ctx.Err() != nil:
+			return version, ctx.Err()
+		}
+		opts.doing(fmt.Sprintf("%s migration after %d", src.label, version))
+		if err := m.Steps(1); err != nil {
+			if failed, dirty, verr := m.Version(); verr == nil && dirty {
+				return version, &StepError{Source: src.label, Version: failed, Err: err}
+			}
+			return version, err
+		}
+	}
+}
+
 func runSource(src migrationSource, databaseURL string, log *slog.Logger) error {
-	m, err := openSource(src, databaseURL)
+	m, err := openSource(context.Background(), src, databaseURL, UpgradeOptions{Doing: func(what string) {
+		_, _ = fmt.Fprintf(os.Stdout, "[migrate] %s: %s\n", src.label, what)
+		log.Info("migrations: "+what, "source", src.label)
+	}})
 	if err != nil {
 		return err
 	}
@@ -83,16 +225,7 @@ func runSource(src migrationSource, databaseURL string, log *slog.Logger) error 
 			upErr = brief
 		}
 		fmt.Fprintf(os.Stderr, "[migrate] %s failed: %v\n", src.label, upErr)
-		var dirty migrate.ErrDirty
-		if errors.As(upErr, &dirty) {
-			reportDirtyRecovery(os.Stderr, databaseURL, dirty.Version)
-		} else {
-			// A migration actually ran and failed, so the dirty marker was just
-			// set fresh. Forget any earlier report for this database, otherwise
-			// the dirty error on the next attempt is silently deduped away at
-			// exactly the point the operator needs the guidance repeated.
-			forgetDirtyRecovery(databaseURL)
-		}
+		reportRecovery(m, databaseURL, upErr, againStart)
 		return fmt.Errorf("migration up (%s): %w", src.label, upErr)
 	}
 
@@ -155,16 +288,16 @@ func WithoutStatement(err error) (error, bool) {
 // Open returns a migrate instance for the core migrations, for use by the CLI (up/down/force/version).
 // Caller must call m.Close() when done.
 func Open(databaseURL string) (*migrate.Migrate, error) {
-	return openSource(coreSource, databaseURL)
+	return openSource(context.Background(), coreSource, databaseURL, UpgradeOptions{})
 }
 
 // OpenEE returns a migrate instance for the EE migrations, tracked in ee_schema_migrations.
 // Caller must call m.Close() when done.
 func OpenEE(databaseURL string) (*migrate.Migrate, error) {
-	return openSource(eeSource, databaseURL)
+	return openSource(context.Background(), eeSource, databaseURL, UpgradeOptions{})
 }
 
-func openSource(src migrationSource, databaseURL string) (*migrate.Migrate, error) {
+func openSource(ctx context.Context, src migrationSource, databaseURL string, opts UpgradeOptions) (*migrate.Migrate, error) {
 	if databaseURL == "" {
 		return nil, fmt.Errorf("DATABASE_URL is required for migrations")
 	}
@@ -174,17 +307,18 @@ func openSource(src migrationSource, databaseURL string) (*migrate.Migrate, erro
 		return nil, err
 	}
 
-	source, err := iofs.New(src.fsys, src.dir)
+	files, err := iofs.New(src.fsys, src.dir)
 	if err != nil {
 		return nil, fmt.Errorf("create embedded %s migrate source: %w", src.label, err)
 	}
-
-	m, err := migrate.NewWithSourceInstance("iofs", source, databaseURL)
+	driver, err := openDriver(ctx, databaseURL, opts)
 	if err != nil {
-		var ue *url.Error
-		if errors.As(err, &ue) {
-			return nil, errors.New("create migrate instance: invalid database URL")
-		}
+		return nil, fmt.Errorf("create %s migrate instance: %w", src.label, err)
+	}
+
+	m, err := migrate.NewWithInstance("iofs", files, "postgres", driver)
+	if err != nil {
+		_ = driver.Close()
 		return nil, fmt.Errorf("create %s migrate instance: %w", src.label, err)
 	}
 	return m, nil
@@ -230,7 +364,7 @@ func dirtyRecoveryKey(databaseURL string) string {
 // not shipped in the server image, so the recovery is given as SQL. It reports
 // whether it wrote anything, which is false when the same database is already
 // known to be dirty at the same version.
-func reportDirtyRecovery(w io.Writer, databaseURL string, version int) bool {
+func reportDirtyRecovery(w io.Writer, databaseURL string, version int, again string) bool {
 	key := dirtyRecoveryKey(databaseURL)
 
 	dirtyRecoveryMu.Lock()
@@ -242,7 +376,7 @@ func reportDirtyRecovery(w io.Writer, databaseURL string, version int) bool {
 	dirtyRecoveryReported[key] = version
 	dirtyRecoveryMu.Unlock()
 
-	_, _ = fmt.Fprint(w, dirtyRecoveryMessage(databaseURL, version))
+	_, _ = fmt.Fprint(w, dirtyRecoveryMessage(databaseURL, version, again))
 	return true
 }
 
@@ -254,7 +388,13 @@ func forgetDirtyRecovery(databaseURL string) {
 	dirtyRecoveryMu.Unlock()
 }
 
-func dirtyRecoveryMessage(databaseURL string, version int) string {
+// What to do once the database is repaired.
+const (
+	againStart   = "start the server again"
+	againCommand = "run the command upgrade-contexts again. A running server\n[migrate] needs no restart: it tries again by itself within 15 minutes"
+)
+
+func dirtyRecoveryMessage(databaseURL string, version int, again string) string {
 	// Version 1 has no predecessor to roll back to, and forcing version 0 leaves
 	// the marker clean but pointing at a migration that does not exist, which is
 	// harder to recover from than the dirty state. Clearing the table is what
@@ -269,17 +409,17 @@ func dirtyRecoveryMessage(databaseURL string, version int) string {
 [migrate] Migration %d did not complete on database %q, so it is marked dirty and
 [migrate] no further migrations will run against it until that marker is cleared.
 [migrate]
-[migrate] The error logged above this block, on the run that first failed, is the
-[migrate] cause. Fix that first, then confirm migration %d left nothing behind
-[migrate] (it is applied as a single transaction, so a failed run rolls back, but
-[migrate] a server killed mid-migration can leave partial changes). Then run this
-[migrate] against that database:
+[migrate] The error of the run that first failed on this database is the cause.
+[migrate] Fix that first, then confirm migration %d left nothing behind
+[migrate] (most migrations are one transaction, so a failed run rolls back, but one
+[migrate] that builds an index concurrently, or a server killed in the middle, can
+[migrate] leave partial changes). Then run this against that database:
 [migrate]
 [migrate]   %s
 [migrate]
-[migrate] and restart the server so migration %d is retried. Make sure the server
-[migrate] is on a build that fixes the cause before retrying, or it will fail again.
-`, version, databaseName(databaseURL), version, recovery, version)
+[migrate] and %s.
+[migrate] Migration %d then runs once more, and fails again if the cause is still there.
+`, version, databaseName(databaseURL), version, recovery, again, version)
 }
 
 // databaseName extracts just the database name from a DSN so the operator can

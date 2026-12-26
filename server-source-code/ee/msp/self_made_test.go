@@ -157,3 +157,22 @@ func TestStaffAreToldThatThereWereClients(t *testing.T) {
 	r.exec(`UPDATE role_permissions SET can_view_users = true WHERE role = 'readonly'`)
 	want("a client user", r.alpha.token, http.StatusForbidden, nil)
 }
+
+func TestTheClientsAPIHasTheLimitsOfOtherRequests(t *testing.T) {
+	r := newRig(t, rigOptions{modules: allModules})
+	r.user("chief", "superadmin", "")
+	chief := r.login("chief")
+	long := strings.Repeat("x", 256)
+	for name, tc := range map[string]struct {
+		path, body, says string
+		status           int
+	}{
+		"too deep":      {"clients", `{"name":"Acme","later":` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + `}`, "100 levels", http.StatusRequestEntityTooLarge},
+		"long username": {"clients/c/users", `{"username":"` + long + `"}`, "username must be at most 255", http.StatusBadRequest},
+		"long name":     {"clients/c/users", `{"username":"abc","last_name":"` + long + `"}`, "last_name must be at most 255", http.StatusBadRequest},
+	} {
+		if rec := r.do(chief, http.MethodPost, "/api/v1/msp/"+tc.path, tc.body); rec.Code != tc.status || !strings.Contains(rec.Body.String(), tc.says) {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+}

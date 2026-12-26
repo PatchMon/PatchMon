@@ -275,7 +275,6 @@ const SupportTickets = ({
 							New ticket
 						</Link>
 					)}
-					<PortalButton href={portalHref}>Open in portal</PortalButton>
 				</TicketsCard>
 			)}
 			{composing && (

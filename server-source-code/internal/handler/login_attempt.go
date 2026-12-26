@@ -58,6 +58,9 @@ func (h *AuthHandler) checkOwnPassword(w http.ResponseWriter, r *http.Request, u
 		return false, true
 	}
 	if err != nil {
+		if h != nil {
+			h.logLoginFailure(r, "own_password_invalid", user.Username, user.ID)
+		}
 		return false, a.fail(w)
 	}
 	a.succeed()

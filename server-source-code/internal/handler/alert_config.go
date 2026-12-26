@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -71,6 +72,10 @@ func (h *AlertConfigHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
+	if err := jsonlimit.CheckMap(req, alertConfigLimits); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	cfg := &models.AlertConfig{AlertType: alertType}
 	if existing != nil {
@@ -99,6 +104,12 @@ func (h *AlertConfigHandler) BulkUpdate(w http.ResponseWriter, r *http.Request) 
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
+	}
+	for _, c := range req.Configs {
+		if err := jsonlimit.CheckMap(c, alertConfigLimits); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	var failed []string
 	for _, c := range req.Configs {
@@ -236,6 +247,11 @@ func applyNullableString(dst **string, req map[string]interface{}, key string) {
 			*dst = &s
 		}
 	}
+}
+
+var alertConfigLimits = map[string]int{
+	"alert_type": 255, "default_severity": 50, "auto_assign_user_id": 255, "auto_assign_rule": 255, "category": 255,
+	"auto_assign_conditions": 16 << 10, "metadata": 16 << 10,
 }
 
 func applyAlertConfigUpdate(cfg *models.AlertConfig, req map[string]interface{}) {

@@ -52,14 +52,14 @@ func TestPrivateAddresses(t *testing.T) {
 			if on {
 				want = tc.whenPublic
 			}
-			if got := errors.Is(ValidateOutboundHost(tc.addr), ErrBlockedAddress); got != want {
+			if got := errors.Is(ValidateOutboundHost(context.Background(), tc.addr), ErrBlockedAddress); got != want {
 				t.Errorf("block private %v: ValidateOutboundHost(%s) blocked = %v, want %v", on, tc.addr, got, want)
 			}
 			address := net.JoinHostPort(tc.addr, "25")
 			if got := Dialer(time.Second).Control("tcp", address, nil) != nil; got != want {
 				t.Errorf("block private %v: Dialer(%s) blocked = %v, want %v", on, tc.addr, got, want)
 			}
-			if got := DeploymentDialer(time.Second).Control("tcp", address, nil) != nil; got != (want && (on || tc.addr != "127.0.0.1")) {
+			if got := DeploymentDialer(context.Background(), time.Second).Control("tcp", address, nil) != nil; got != (want && (on || tc.addr != "127.0.0.1")) {
 				t.Errorf("block private %v: DeploymentDialer(%s) blocked = %v", on, tc.addr, got)
 			}
 		}
@@ -93,14 +93,14 @@ func TestDialerChecksTheConnectTimeAddress(t *testing.T) {
 func TestDeploymentClient(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }))
 	defer srv.Close()
-	resp, err := DeploymentClient().Get(srv.URL)
+	resp, err := DeploymentClient(context.Background()).Get(srv.URL)
 	if err != nil {
 		t.Fatalf("default: %v", err)
 	}
 	_ = resp.Body.Close()
 	deploymentTransport.CloseIdleConnections()
 	blockPrivateFor(t)
-	if resp, err := DeploymentClient().Get(srv.URL); !errors.Is(err, ErrBlockedAddress) {
+	if resp, err := DeploymentClient(context.Background()).Get(srv.URL); !errors.Is(err, ErrBlockedAddress) {
 		if err == nil {
 			_ = resp.Body.Close()
 		}
@@ -145,10 +145,10 @@ func TestMailRelayOnTheServerItself(t *testing.T) {
 	t.Cleanup(func() { Configure(false, true) })
 	check := func(name, addr string, port int, want error) {
 		t.Helper()
-		if err := ValidateMailServer(addr, port); err != want {
+		if err := ValidateMailServer(context.Background(), addr, port); err != want {
 			t.Errorf("%s: ValidateMailServer(%s, %d) = %v, want %v", name, addr, port, err, want)
 		}
-		if err := MailDialer(time.Second).Control("tcp", net.JoinHostPort(addr, strconv.Itoa(port)), nil); err != want {
+		if err := MailDialer(context.Background(), time.Second).Control("tcp", net.JoinHostPort(addr, strconv.Itoa(port)), nil); err != want {
 			t.Errorf("%s: MailDialer(%s, %d) = %v, want %v", name, addr, port, err, want)
 		}
 	}
@@ -185,10 +185,10 @@ func TestMailRelayOnTheServerItself(t *testing.T) {
 		t.Error("ErrMailPort must count as a blocked address")
 	}
 	Configure(false, false)
-	if err := ValidateMailServer("localhost", 25); err != nil {
+	if err := ValidateMailServer(context.Background(), "localhost", 25); err != nil {
 		t.Errorf("localhost:25: %v", err)
 	}
-	if err := ValidateMailServer("localhost", 5432); err != ErrMailPort {
+	if err := ValidateMailServer(context.Background(), "localhost", 5432); err != ErrMailPort {
 		t.Errorf("localhost:5432: %v", err)
 	}
 }

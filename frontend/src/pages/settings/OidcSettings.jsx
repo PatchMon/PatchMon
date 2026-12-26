@@ -345,6 +345,16 @@ const OidcSettings = () => {
 				</div>
 			)}
 
+			{settings?.managed_by_server && (
+				<div className="flex items-start gap-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">
+					<AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+					<p className="text-sm text-amber-800 dark:text-amber-200">
+						Single sign-on is managed by the server. What you save here takes
+						effect only when the server no longer sets it.
+					</p>
+				</div>
+			)}
+
 			{/* Import banner when configured via .env */}
 			{settings?.configured_via_env && (
 				<div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-4">

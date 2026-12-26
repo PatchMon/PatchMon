@@ -112,11 +112,49 @@ var allowedProviders = map[string]bool{
 	"openrouter": true, "anthropic": true, "openai": true, "gemini": true,
 }
 
-// UpdateSettings updates AI settings (admin only).
+// aiProviderRefusal is why a provider and key cannot be saved together, or empty.
+func aiProviderRefusal(provider, key string) string {
+	switch {
+	case provider != "" && !allowedProviders[provider]:
+		return "Unknown AI provider. Use openrouter, anthropic, openai or gemini"
+	case provider == "" && strings.TrimSpace(key) != "":
+		return "Send ai_provider with ai_api_key, so that the key is saved for the right provider"
+	}
+	return ""
+}
+
+func strOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
+// setAIProvider changes the provider. A stored key belongs to the old one, so without a new key it goes.
+func setAIProvider(s *models.Settings, provider string, newKey bool) {
+	current := s.AiProvider
+	if current == "" {
+		current = "openrouter"
+	}
+	if provider != current && !newKey {
+		removeAIKey(s)
+	}
+	s.AiProvider = provider
+}
+
+func removeAIKey(s *models.Settings) {
+	s.AiAPIKey, s.AiEnabled = nil, false
+}
+
+// UpdateSettings updates AI settings (admin only). An empty ai_api_key removes the stored key.
 func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req UpdateSettingsRequest
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if msg := aiProviderRefusal(strOrEmpty(req.AiProvider), strOrEmpty(req.AiAPIKey)); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
 		return
 	}
 	s, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {
@@ -124,7 +162,10 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 			s.AiEnabled = *req.AiEnabled
 		}
 		if req.AiProvider != nil && allowedProviders[*req.AiProvider] {
-			s.AiProvider = *req.AiProvider
+			setAIProvider(s, *req.AiProvider, req.AiAPIKey != nil && strings.TrimSpace(*req.AiAPIKey) != "")
+		}
+		if req.AiAPIKey != nil && *req.AiAPIKey == "" {
+			removeAIKey(s)
 		}
 		if req.AiModel != nil {
 			s.AiModel = strOrNil(*req.AiModel)

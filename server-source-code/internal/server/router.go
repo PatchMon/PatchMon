@@ -23,6 +23,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mcpserver"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -61,6 +62,11 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	if poolCache == nil {
 		normalDB = db
 	}
+	workspaces := poolCache.Workspaces()
+	if workspaces != nil {
+		normalDB = workspaces.NormalDB(db)
+		ctx = hostctx.WithMain(ctx, workspaces)
+	}
 
 	// Build a RedisResolver so stores always call .RDB(ctx) for per-context isolation.
 	redisResolver := &hostctx.RedisResolver{Default: rdb}
@@ -73,7 +79,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Recovery(log))
-	if poolCache != nil {
+	if workspaces != nil {
+		r.Use(hostctx.WorkspaceMiddleware(workspaces, db, rdb))
+	} else if poolCache != nil {
 		r.Use(hostctx.Middleware(ctxRegistry, poolCache, redisCache, db, rdb, cfg.RegistryReloadSecret))
 	} else {
 		r.Use(func(next http.Handler) http.Handler {
@@ -84,7 +92,11 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			})
 		})
 	}
-	r.Use(middleware.CORS(resolved.CORSOrigin, corsOriginResolver(ctxRegistry)))
+	originResolver := corsOriginResolver(ctxRegistry)
+	if workspaces != nil {
+		originResolver = workspaceOrigin
+	}
+	r.Use(middleware.CORS(resolved.CORSOrigin, originResolver))
 	if resolved.TrustProxy {
 		// Resolve the client IP from X-Forwarded-For before anything that keys
 		// on it (rate limiting, API auth, login lockout, audit logging). Must
@@ -200,7 +212,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).
 		WithAudit(store.NewAuditLogsStore(dbProvider))
 	// Registered here so every per-context cache exists and can be evicted.
-	if poolCache != nil && cfg.RegistryReloadSecret != "" {
+	if poolCache != nil && workspaces == nil && cfg.RegistryReloadSecret != "" {
 		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler, lic))
 	}
 
@@ -273,7 +285,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
 	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
-		WithCoordinationLoops(loopNotes)
+		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore)
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore
@@ -301,6 +313,17 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	permissionsHandler.WithTerminalConns(terminalConns, log)
 	if poolCache != nil {
 		poolCache.OnReplaced(func(old *hostctx.Entry) {
+			if registry != nil {
+				registry.CloseScope(old.Host)
+			}
+			terminalConns.CloseContext(old, handler.TerminalCloseSessionEnded)
+		})
+	}
+	if workspaces != nil {
+		workspaces.OnStop(func(old *hostctx.Entry) {
+			for _, e := range []hostctx.HostEvictor{cfgResolver, oidcHandler, lic} {
+				e.EvictHost(old.Host)
+			}
 			if registry != nil {
 				registry.CloseScope(old.Host)
 			}
@@ -437,6 +460,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 		r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 		r.Use(calendarRebuild.AfterWrite)
+		r.Use(jsonlimit.Answer)
 		r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/api/v1/ai/test", aiHandler.TestConnection)
 		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/assist", aiHandler.Assist)
 		r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/api/v1/ai/complete", aiHandler.Complete)
@@ -477,7 +501,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
-		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, Redis: redisResolver, MultiContext: ctxRegistry != nil, VulnScanGate: policyResolver}
+		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, Redis: redisResolver, MultiContext: ctxRegistry != nil, Workspaces: workspaces, VulnScanGate: policyResolver}
 		modDeps.Users = usersHandler
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
@@ -510,10 +534,10 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		// cookie, and the caller reaches it precisely because its access token has
 		// expired.
 		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/refresh", authHandler.Refresh)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/setup-admin", authHandler.SetupAdmin)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), jsonlimit.Answer).Post("/auth/setup-admin", authHandler.SetupAdmin)
 		// Reachable with an expired access token: Logout falls back to the refresh_token cookie.
 		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), middleware.OptionalAuth(cfg)).Post("/auth/logout", authHandler.Logout)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/signup", authHandler.Signup)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), jsonlimit.Answer).Post("/auth/signup", authHandler.Signup)
 		if oidcHandler != nil {
 			r.Get("/auth/oidc/config", oidcHandler.Config)
 			r.Get("/auth/oidc/login", oidcHandler.Login)
@@ -573,6 +597,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 			r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 			r.Use(calendarRebuild.AfterWrite)
+			r.Use(jsonlimit.Answer)
 			// Swagger UI - JWT protected, documents integration API endpoints only
 			r.Get("/api-docs", func(w http.ResponseWriter, r *http.Request) {
 				http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
@@ -634,7 +659,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.Post("/tfa/verify-setup", tfaHandler.VerifySetup)
 			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/disable", tfaHandler.Disable)
 			r.Get("/tfa/status", tfaHandler.Status)
-			r.Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
+			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitPassword)).Post("/tfa/regenerate-backup-codes", tfaHandler.RegenerateBackupCodes)
 			if sshTicketHandler != nil {
 				r.With(middleware.RequirePermission("can_use_remote_access", permissionsStore)).Post("/auth/ssh-ticket", sshTicketHandler.ServeCreate)
 			}
@@ -1023,6 +1048,14 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 	}
 }
 
+// workspaceOrigin is a workspace's own origin; main keeps CORS_ORIGIN.
+func workspaceOrigin(r *http.Request) (string, bool) {
+	if hostctx.EntryFromContext(r.Context()) == nil {
+		return "", false
+	}
+	return middleware.EffectiveOrigin(r, hostctx.RequestHost(r.Context())), true
+}
+
 func calendarFeedRateKey(r *http.Request) string {
 	id := chi.URLParam(r, "feedId")
 	if _, err := uuid.Parse(id); err != nil {
@@ -1050,7 +1083,7 @@ func logPortalHandoffConfig(cfg *config.Config, registry bool, log *slog.Logger)
 
 func oidcConfigWithoutRedis(cfg *config.Config, settingsStore *store.SettingsStore, enc *util.Encryption) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		oidcResolved, _ := config.ResolveOidcConfig(r.Context(), cfg, settingsStore.GetFirst)
+		oidcResolved, _ := config.ResolveOidcConfig(r.Context(), handler.ContextConfig(r.Context(), cfg), settingsStore.GetFirst)
 		clientSecret, _ := handler.OidcClientSecret(oidcResolved, enc)
 		valid := oidcResolved.Enabled && oidcResolved.IssuerURL != "" && oidcResolved.ClientID != "" && clientSecret != "" && oidcResolved.RedirectURI != ""
 		buttonText := oidcResolved.ButtonText

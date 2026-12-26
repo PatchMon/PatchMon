@@ -30,6 +30,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
@@ -65,7 +66,11 @@ type rigOptions struct {
 	modules []string
 	noRole  bool
 	noHook  bool
+	// workspace, when set, is served at workspaceAddress, and r.d is main.
+	workspace *database.DB
 }
+
+const workspaceAddress = "acme.example.test"
 
 func newRig(t testing.TB, o rigOptions) *rig {
 	t.Helper()
@@ -109,7 +114,12 @@ func newRig(t testing.TB, o rigOptions) *rig {
 		t.Fatal(err)
 	}
 	links := accountlink.NewService(accountlink.ConfigFrom(cfg, nil), store.NewAccountLinkStore(d), r.lic, store.NewAuditLogsStore(d), enc, &hostctx.RedisResolver{Default: rdb}, log)
-	r.h, _ = server.NewRouters(context.Background(), cfg, d, rdb, r.reg, qc, qi, nil, nil, nil, nil, log, nil, r.lic, links)
+	var pools *hostctx.PoolCache
+	if o.workspace != nil {
+		row := hostctx.Workspace{ID: "a", Address: workspaceAddress, State: hostctx.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/a"}
+		pools = hostctxtest.Workspaces(t, hostctxtest.NewSource(row), map[string]*database.DB{workspaceAddress: o.workspace}).Pools()
+	}
+	r.h, _ = server.NewRouters(context.Background(), cfg, d, rdb, r.reg, qc, qi, nil, pools, nil, nil, log, nil, r.lic, links)
 	hash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)
 	if err != nil {
 		t.Fatal(err)

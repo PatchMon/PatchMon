@@ -619,12 +619,10 @@ func TestAClientUserCannotGetAnActiveToken(t *testing.T) {
 	x.exec(addToken, "new-off", u.ID, false, "1 day")
 	tokens := store.NewAutoEnrollmentStore(x.d)
 	for _, id := range []string{"off", "old"} {
-		tok, err := x.d.Queries.GetAutoEnrollmentTokenRaw(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := tokens.Update(ctx, db.UpdateAutoEnrollmentTokenParams{ID: id, TokenName: "renamed", IsActive: tok.IsActive, MaxHostsPerDay: tok.MaxHostsPerDay,
-			AllowedIpRanges: tok.AllowedIpRanges, ExpiresAt: tok.ExpiresAt, DefaultHostGroupID: tok.DefaultHostGroupID, Scopes: tok.Scopes, UpdatedAt: tok.UpdatedAt}); err != nil {
+		if err := tokens.Edit(ctx, id, func(t *db.AutoEnrollmentToken) error {
+			t.TokenName = "renamed"
+			return nil
+		}); err != nil {
 			t.Errorf("renaming %s: %v", id, err)
 		}
 	}

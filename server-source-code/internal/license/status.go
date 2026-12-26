@@ -250,7 +250,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	if pending {
 		out.PendingTrial = map[string]any{"email": st.TrialEmail, "expires_at": st.TrialRequestExpiresAt, "code_length": 6}
 	}
-	if s.cfg.File != "" {
+	if s.cfg.File != "" && hostctx.KindOf(ctx) != hostctx.KindWorkspace {
 		p := s.cfg.File
 		out.EnvFilePath = &p
 	}

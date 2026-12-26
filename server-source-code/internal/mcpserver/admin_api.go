@@ -1,7 +1,7 @@
 package mcpserver
 
 import (
-	"encoding/json"
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -114,13 +115,13 @@ func pathParam(r *http.Request, name string) (string, bool) {
 }
 
 func decodeBody(r *http.Request, v any) error {
-	d := json.NewDecoder(r.Body)
+	d := jsonlimit.NewDecoder(r)
 	d.DisallowUnknownFields()
 	return d.Decode(v)
 }
 
-func (s *Server) envClient(id string) (Client, bool) {
-	for _, c := range s.config.Clients {
+func (s *Server) envClient(ctx context.Context, id string) (Client, bool) {
+	for _, c := range s.configFor(ctx).Clients {
 		if c.ID == id {
 			return c, true
 		}
@@ -137,7 +138,7 @@ func (s *Server) clientNames(r *http.Request) (map[string]string, error) {
 	for _, c := range clients {
 		names[c.ID] = c.Name
 	}
-	for _, c := range s.config.Clients {
+	for _, c := range s.configFor(r.Context()).Clients {
 		names[c.ID] = c.Name
 	}
 	return names, nil
@@ -270,12 +271,13 @@ func (s *Server) ListClients(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusInternalServerError, "Failed to load clients")
 		return
 	}
-	out := make([]apiClient, 0, len(clients)+len(s.config.Clients))
-	for _, c := range s.config.Clients {
+	configured := s.configFor(r.Context()).Clients
+	out := make([]apiClient, 0, len(clients)+len(configured))
+	for _, c := range configured {
 		out = append(out, apiClient{ID: c.ID, Name: c.Name, RedirectURIs: c.RedirectURIs, Enabled: true, Source: SourceEnvironment})
 	}
 	for _, c := range clients {
-		if _, env := s.envClient(c.ID); env {
+		if _, env := s.envClient(r.Context(), c.ID); env {
 			continue
 		}
 		out = append(out, toAPIClient(c))
@@ -313,7 +315,7 @@ func (s *Server) CreateClient(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if _, env := s.envClient(req.ID); env {
+	if _, env := s.envClient(r.Context(), req.ID); env {
 		fail(w, http.StatusConflict, "A client with this ID already exists")
 		return
 	}
@@ -348,7 +350,7 @@ func (s *Server) PatchClient(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "enabled is required")
 		return
 	}
-	if _, env := s.envClient(id); env {
+	if _, env := s.envClient(r.Context(), id); env {
 		fail(w, http.StatusBadRequest, "Environment clients are managed in server configuration")
 		return
 	}

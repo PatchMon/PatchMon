@@ -140,6 +140,7 @@ type Querier interface {
 	CancelFleetCode(ctx context.Context, arg CancelFleetCodeParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
+	CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
 	// Keep the status list in step with store.IsRetryableRunStatus.
 	ClaimPatchRunRetry(ctx context.Context, arg ClaimPatchRunRetryParams) (int64, error)
@@ -409,6 +410,7 @@ type Querier interface {
 	ExpireAccountLinkUsers(ctx context.Context, now pgtype.Timestamp) error
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
+	FailWorkspace(ctx context.Context, arg FailWorkspaceParams) error
 	FindFleetCode(ctx context.Context, secretHash string) (MspFleetCode, error)
 	FindFleetMemberByToken(ctx context.Context, tokenHash string) (string, error)
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)
@@ -417,6 +419,7 @@ type Querier interface {
 	FindValidTrustedDevice(ctx context.Context, arg FindValidTrustedDeviceParams) (UserTrustedDevice, error)
 	FinishMCPPatchRequest(ctx context.Context, arg FinishMCPPatchRequestParams) error
 	FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) error
+	FinishWorkspaceStep(ctx context.Context, arg FinishWorkspaceStepParams) (MspWorkspace, error)
 	FleetReleaseDone(ctx context.Context, homeID string) error
 	FleetSyncDue(ctx context.Context, arg FleetSyncDueParams) (bool, error)
 	ForgetFleetClusterMove(ctx context.Context, id string) error
@@ -439,6 +442,7 @@ type Querier interface {
 	GetAssignedPolicyForHost(ctx context.Context, hostID string) (GetAssignedPolicyForHostRow, error)
 	GetAutoEnrollmentTokenByID(ctx context.Context, id string) (GetAutoEnrollmentTokenByIDRow, error)
 	GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey string) (AutoEnrollmentToken, error)
+	GetAutoEnrollmentTokenForUpdate(ctx context.Context, id string) (AutoEnrollmentToken, error)
 	GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (AutoEnrollmentToken, error)
 	GetCalendarBuildState(ctx context.Context) (GetCalendarBuildStateRow, error)
 	GetCalendarFeedForAuth(ctx context.Context, id string) (GetCalendarFeedForAuthRow, error)
@@ -711,6 +715,7 @@ type Querier interface {
 	GetVulnInventory(ctx context.Context, hostID string) (VulnInventory, error)
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
 	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
+	GetWorkspace(ctx context.Context, id string) (MspWorkspace, error)
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
 	GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error)
@@ -780,8 +785,11 @@ type Querier interface {
 	InsertUpdateHistory(ctx context.Context, arg InsertUpdateHistoryParams) error
 	InsertVulnLookup(ctx context.Context, cveID string) (int64, error)
 	InsertVulnScan(ctx context.Context, arg InsertVulnScanParams) error
+	InsertWorkspace(ctx context.Context, arg InsertWorkspaceParams) (MspWorkspace, error)
 	InvalidateMCPOAuthCode(ctx context.Context, signature string) (int64, error)
 	InvalidateVulnMatchCacheForCves(ctx context.Context, ids []string) error
+	// Keep the conditions in step with CancelUnapprovedPolicyRun.
+	IsUnapprovedPolicyRun(ctx context.Context, id string) (bool, error)
 	IsVulnHostScanned(ctx context.Context, hostID string) (bool, error)
 	KeepAccountLinkEnrolments(ctx context.Context, arg KeepAccountLinkEnrolmentsParams) error
 	LicenseSeatLock(ctx context.Context) error
@@ -795,6 +803,7 @@ type Querier interface {
 	ListActiveAlertsByType(ctx context.Context, type_ string) ([]ListActiveAlertsByTypeRow, error)
 	ListActiveComplianceScans(ctx context.Context) ([]ListActiveComplianceScansRow, error)
 	ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRunsRow, error)
+	ListActiveRollouts(ctx context.Context) ([]ListActiveRolloutsRow, error)
 	ListActiveSuperadminSignIns(ctx context.Context) ([]ListActiveSuperadminSignInsRow, error)
 	ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error)
 	ListActiveUsers(ctx context.Context) ([]User, error)
@@ -979,6 +988,7 @@ type Querier interface {
 	ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error)
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
+	ListWorkspaces(ctx context.Context) ([]MspWorkspace, error)
 	LockAccountLinkEnrolment(ctx context.Context, userID string) (AccountLinkEnrolment, error)
 	LockAccountLinkServerClient(ctx context.Context, clientID string) (*string, error)
 	LockAccountLinkSession(ctx context.Context, arg LockAccountLinkSessionParams) (LockAccountLinkSessionRow, error)
@@ -992,6 +1002,7 @@ type Querier interface {
 	LockCoordinationRuleWrites(ctx context.Context) error
 	LockCurrentFleetHome(ctx context.Context) (MspFleetHome, error)
 	LockCurrentFleetMember(ctx context.Context, clientID string) (MspFleetMember, error)
+	LockDeletablePatchRun(ctx context.Context, id string) (string, error)
 	LockFleetClient(ctx context.Context, id string) (MspFleetClient, error)
 	LockFleetCode(ctx context.Context, id string) (MspFleetCode, error)
 	LockFleetLicence(ctx context.Context, membershipID string) (MspFleetLicence, error)
@@ -1055,6 +1066,8 @@ type Querier interface {
 	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error)
+	MoveRolloutHostToApprovedRun(ctx context.Context, runID *string) error
+	MoveWorkspace(ctx context.Context, arg MoveWorkspaceParams) (MspWorkspace, error)
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	// An ended row keeps the error it ended with: a notice that fails later is not why the join failed.
 	NoteFleetHomeFailure(ctx context.Context, arg NoteFleetHomeFailureParams) error
@@ -1069,6 +1082,7 @@ type Querier interface {
 	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)
 	PauseFleetMember(ctx context.Context, arg PauseFleetMemberParams) error
 	PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOtherRunParams) (bool, error)
+	PrepareWorkspaceSettings(ctx context.Context, arg PrepareWorkspaceSettingsParams) (int64, error)
 	PruneCalendarWindowOccurrences(ctx context.Context, arg PruneCalendarWindowOccurrencesParams) error
 	PruneLicenseDocuments(ctx context.Context) error
 	PruneOrphanVulnCves(ctx context.Context, before pgtype.Timestamptz) error
@@ -1086,6 +1100,8 @@ type Querier interface {
 	RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error
 	RecordSettingsVersionCheck(ctx context.Context, arg RecordSettingsVersionCheckParams) error
 	RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFireHostParams) error
+	// A run a person deletes keeps its host's claim for that window, unlike a run lost by a crash.
+	RefusePolicyFireOfRun(ctx context.Context, arg RefusePolicyFireOfRunParams) error
 	RefusePolicyHostTrigger(ctx context.Context, arg RefusePolicyHostTriggerParams) error
 	RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error)
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
@@ -1099,6 +1115,7 @@ type Querier interface {
 	RemoveMSPClientGroupsExcept(ctx context.Context, arg RemoveMSPClientGroupsExceptParams) error
 	RenameFleetClient(ctx context.Context, arg RenameFleetClientParams) error
 	RenameMSPClient(ctx context.Context, arg RenameMSPClientParams) error
+	RenewFirstAdministratorPassword(ctx context.Context, arg RenewFirstAdministratorPasswordParams) (string, error)
 	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
@@ -1108,12 +1125,15 @@ type Querier interface {
 	RequeuePendingConfig(ctx context.Context, arg RequeuePendingConfigParams) error
 	// A run timed out because its window closed sends its host back for the next window.
 	RequeueRolloutHost(ctx context.Context, arg RequeueRolloutHostParams) (int64, error)
+	// Takes ring 1's hosts as the policy has them now, as long as no ring 1 host of the rollout was patched or failed.
+	RereadRolloutRingOne(ctx context.Context, rolloutID string) (int64, error)
 	ReserveAutoEnrollmentHost(ctx context.Context, id string) (int64, error)
 	// One statement, so parallel appends get distinct stagger offsets; returns the first reserved offset.
 	ReservePatchBatchSlots(ctx context.Context, arg ReservePatchBatchSlotsParams) (int32, error)
 	ResetFailedRolloutHosts(ctx context.Context, arg ResetFailedRolloutHostsParams) (int64, error)
 	ResetUserTfa(ctx context.Context, id string) (bool, error)
 	ResetVulnCveFeedLists(ctx context.Context, ids []string) error
+	ResetWorkspaceAdministratorStep(ctx context.Context, arg ResetWorkspaceAdministratorStepParams) (MspWorkspace, error)
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)
 	ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error)
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
@@ -1132,6 +1152,8 @@ type Querier interface {
 	RevokeMCPOAuthGrantsForUser(ctx context.Context, userID string) (int64, error)
 	RevokeSessionByID(ctx context.Context, arg RevokeSessionByIDParams) error
 	RevokeTrustedDeviceByID(ctx context.Context, arg RevokeTrustedDeviceByIDParams) error
+	// The time in the event is the sweep's clock in UTC, always in the same format, so text order is time order.
+	RolloutHaltToldSince(ctx context.Context, arg RolloutHaltToldSinceParams) (bool, error)
 	RotateMCPOAuthRefresh(ctx context.Context, arg RotateMCPOAuthRefreshParams) (int64, error)
 	SaveAccountLinkEnrolment(ctx context.Context, arg SaveAccountLinkEnrolmentParams) error
 	SaveAccountLinkRefresh(ctx context.Context, arg SaveAccountLinkRefreshParams) (int64, error)
@@ -1156,6 +1178,7 @@ type Querier interface {
 	SetAccountLinkUsersReconnectExcept(ctx context.Context, arg SetAccountLinkUsersReconnectExceptParams) error
 	SetAuditActor(ctx context.Context, actorID string) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
+	SetFirstAdministratorPassword(ctx context.Context, arg SetFirstAdministratorPasswordParams) (string, error)
 	SetFirstPassword(ctx context.Context, arg SetFirstPasswordParams) (int64, error)
 	SetFleetClientProvidesLicence(ctx context.Context, arg SetFleetClientProvidesLicenceParams) error
 	SetFleetLicenceClaim(ctx context.Context, arg SetFleetLicenceClaimParams) error
@@ -1177,6 +1200,7 @@ type Querier interface {
 	SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityParams) (int64, error)
 	SetPortalSigninEnabled(ctx context.Context, arg SetPortalSigninEnabledParams) (int64, error)
 	SetRolloutHostRun(ctx context.Context, arg SetRolloutHostRunParams) (int64, error)
+	// A host whose run succeeded keeps a waiting reason until it passes the gate; without one it counts as passed.
 	SetRolloutHostStatus(ctx context.Context, arg SetRolloutHostStatusParams) (int64, error)
 	SetRolloutHostWaitingReasons(ctx context.Context, arg SetRolloutHostWaitingReasonsParams) error
 	// A ring started by an administrator gets its start time from the next sweep's clock.
@@ -1194,6 +1218,7 @@ type Querier interface {
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
 	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
 	SkipRolloutHost(ctx context.Context, arg SkipRolloutHostParams) (int64, error)
+	SkipRolloutHostOfRun(ctx context.Context, arg SkipRolloutHostOfRunParams) ([]SkipRolloutHostOfRunRow, error)
 	SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error)
 	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)
 	StartRollout(ctx context.Context, arg StartRolloutParams) (int64, error)
@@ -1397,6 +1422,7 @@ type Querier interface {
 	UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int64, error)
 	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)
+	WorkspaceAdministratorSignedIn(ctx context.Context, username string) (*bool, error)
 }
 
 var _ Querier = (*Queries)(nil)

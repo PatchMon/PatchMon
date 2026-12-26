@@ -158,12 +158,12 @@ func (h *UsersHandler) ListForAssignment(w http.ResponseWriter, r *http.Request)
 // Create creates a new user.
 func (h *UsersHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username  string  `json:"username"`
-		Email     string  `json:"email"`
+		Username  string  `json:"username" max:"255"`
+		Email     string  `json:"email" max:"255"`
 		Password  string  `json:"password"`
-		FirstName *string `json:"first_name"`
-		LastName  *string `json:"last_name"`
-		Role      string  `json:"role"`
+		FirstName *string `json:"first_name" max:"255"`
+		LastName  *string `json:"last_name" max:"255"`
+		Role      string  `json:"role" max:"255"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -288,11 +288,11 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Username  *string `json:"username"`
-		Email     *string `json:"email"`
-		FirstName *string `json:"first_name"`
-		LastName  *string `json:"last_name"`
-		Role      *string `json:"role"`
+		Username  *string `json:"username" max:"255"`
+		Email     *string `json:"email" max:"255"`
+		FirstName *string `json:"first_name" max:"255"`
+		LastName  *string `json:"last_name" max:"255"`
+		Role      *string `json:"role" max:"255"`
 		IsActive  *bool   `json:"is_active"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
@@ -586,13 +586,17 @@ func (h *UsersHandler) oidcTrustUnverifiedEmail(ctx context.Context) bool {
 	if h.cfg == nil || h.settings == nil {
 		return false
 	}
-	resolved, _ := config.ResolveOidcConfig(ctx, h.cfg, h.settings.GetFirst)
+	resolved, _ := config.ResolveOidcConfig(ctx, ContextConfig(ctx, h.cfg), h.settings.GetFirst)
 	return resolved.TrustUnverifiedEmail
 }
 
 // ResetPassword resets a user's password.
 func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	userID := chi.URLParam(r, "userId")
+	if actorID, _ := r.Context().Value(middleware.UserIDKey).(string); actorID == userID {
+		Error(w, http.StatusBadRequest, "Use My Profile to set or change your own password")
+		return
+	}
 	var req struct {
 		NewPassword string `json:"newPassword"`
 	}
@@ -668,8 +672,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actorID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: actorID != userID, MCP: mcpRevocation(r, "password_reset"),
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: true, MCP: mcpRevocation(r, "password_reset"),
 		By: adminAct(r, callerRole, existing, stillAllowed, func(now *models.User) bool {
 			return now.TfaEnrolmentRequired == existing.TfaEnrolmentRequired && now.PasswordChangeRequired == existing.PasswordChangeRequired
 		})}
@@ -683,9 +686,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to reset password")
 		return
 	}
-	if actorID != userID {
-		h.passwords.clearOwnPasswordCount(r.Context(), userID)
-	}
+	h.passwords.clearOwnPasswordCount(r.Context(), userID)
 	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]interface{}{

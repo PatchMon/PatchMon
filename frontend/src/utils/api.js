@@ -731,7 +731,8 @@ export const tfaAPI = {
 	verifySetup: (data) => api.post("/tfa/verify-setup", data),
 	disable: (data) => api.post("/tfa/disable", data),
 	status: () => api.get("/tfa/status"),
-	regenerateBackupCodes: () => api.post("/tfa/regenerate-backup-codes"),
+	regenerateBackupCodes: (data) =>
+		api.post("/tfa/regenerate-backup-codes", data),
 	verify: (data) => api.post("/tfa/verify", data),
 };
 

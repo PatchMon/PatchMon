@@ -119,7 +119,7 @@ func (r *Resolver) Resolve() ResolvedOidcConfig {
 }
 
 func (r *Resolver) configuredViaEnv() bool {
-	return configuredViaEnvStrict()
+	return ConfiguredViaEnv(r.cfg)
 }
 
 // resolveEnabled determines whether OIDC is enabled when the env path is active.
@@ -158,6 +158,9 @@ func (r *Resolver) pickString(val, def string) string {
 // Uses os.Getenv so only actual .env entries are shown, not config defaults.
 func EnvPreview(cfg *Config) map[string]string {
 	m := make(map[string]string)
+	if cfg.isWorkspace() {
+		return m
+	}
 	if v := strings.TrimSpace(os.Getenv("OIDC_ISSUER_URL")); v != "" {
 		m["oidc_issuer_url"] = v
 	}
@@ -187,7 +190,7 @@ func configuredViaEnvStrict() bool {
 
 // ConfiguredViaEnv returns true when any OIDC_* env var is explicitly set in the environment.
 func ConfiguredViaEnv(cfg *Config) bool {
-	return configuredViaEnvStrict()
+	return !cfg.isWorkspace() && configuredViaEnvStrict()
 }
 
 // ResolveOidcConfig resolves effective OIDC config from env and DB. Used at startup.

@@ -91,6 +91,27 @@ public enum StatusSummary {
         return formatter.localizedString(for: min(date, now), relativeTo: now)
     }
 
+    public static func connection(
+        _ state: AgentState, _ status: AgentStatus?, now: Date, locale: Locale = .current, timeZone: TimeZone = .current
+    ) -> [String] {
+        func moment(_ date: Date) -> String {
+            var style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: locale)
+            style.timeZone = timeZone
+            return "\(date.formatted(style)) (\(relative(date, now: now, locale: locale)))"
+        }
+        switch state {
+        case .disconnected:
+            return [
+                status?.disconnectedSince.map { "Since: \(moment($0))" },
+                status?.connectionError.map { "Reason: \($0.prefix(120))" },
+            ].compactMap { $0 }
+        case .notResponding:
+            return [status?.updatedAt.map { "Last sign of life: \(moment($0))" }, "Use Restart Agent to start it again"].compactMap { $0 }
+        default:
+            return []
+        }
+    }
+
     static func count(_ n: Int, _ noun: String) -> String {
         "\(n) \(noun)\(n == 1 ? "" : "s")"
     }

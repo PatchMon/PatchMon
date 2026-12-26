@@ -302,16 +302,16 @@ func NewPatchingHandler(
 // policy in the wrong zone.
 func (h *PatchingHandler) resolveOrgTimezone(ctx context.Context) string {
 	if h.settings == nil {
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
 	s, err := h.settings.GetFirst(ctx)
 	if err != nil || s == nil {
 		if err != nil {
 			h.log.Warn("patching: resolve org timezone settings load failed", "error", err)
 		}
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
-	return config.ResolveTimezone(s.Timezone, h.cfg)
+	return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, h.cfg))
 }
 
 func isValidPatchUUID(s string) bool {
@@ -1086,8 +1086,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		ScheduleOverride string `json:"schedule_override"`
 		RebootPolicy     string `json:"reboot_policy"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&body)
+	if r.Body != nil && refusedBody(w, decodeJSON(r, &body)) {
+		return
 	}
 	rebootPolicy := valRun.RebootPolicy
 	if body.RebootPolicy != "" {
@@ -1559,7 +1559,12 @@ func (h *PatchingHandler) DeleteRun(w http.ResponseWriter, r *http.Request) {
 			_ = h.queueInspector.DeleteTask(queue.QueuePatching, retryID)
 		}
 	}
-	if err := h.patchRuns.Delete(r.Context(), id); err != nil {
+	err = h.patchRuns.Delete(r.Context(), id, run.HostID, actorID(r))
+	if errors.Is(err, store.ErrRunNotDeletable) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "The run has started or ended meanwhile, so it was not deleted"})
+		return
+	}
+	if err != nil {
 		h.log.Error("patching: delete run error", "patch_run_id", id, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to delete patch run"})
 		return

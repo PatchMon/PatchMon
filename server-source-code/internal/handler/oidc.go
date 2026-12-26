@@ -189,7 +189,7 @@ func (h *OidcHandler) buildEntry(ctx context.Context) (*oidcContextEntry, error)
 	if err != nil {
 		return nil, err
 	}
-	oidcResolved, _ := config.ResolveOidcConfig(ctx, h.cfg, func(context.Context) (*models.Settings, error) {
+	oidcResolved, _ := config.ResolveOidcConfig(ctx, ContextConfig(ctx, h.cfg), func(context.Context) (*models.Settings, error) {
 		return s, nil
 	})
 	clientSecret, ok := OidcClientSecret(oidcResolved, h.enc)
@@ -273,7 +273,7 @@ func (h *OidcHandler) providerUnreachable(ctx context.Context, e *oidcContextEnt
 	defer cancel()
 	hc := h.probeHTTP
 	if hc == nil {
-		hc = netguard.DeploymentClient()
+		hc = netguard.DeploymentClient(ctx)
 	}
 	failed, reason := e.client.ProbeDiscovery(probeCtx, hc)
 	now := time.Now()
@@ -352,8 +352,9 @@ func (h *OidcHandler) Config(w http.ResponseWriter, r *http.Request) {
 		buttonText = resolved.ButtonText
 		syncRoles = resolved.SyncRoles
 	} else {
-		buttonText = h.cfg.OidcButtonText
-		syncRoles = h.cfg.OidcSyncRoles
+		cfg := ContextConfig(r.Context(), h.cfg)
+		buttonText = cfg.OidcButtonText
+		syncRoles = cfg.OidcSyncRoles
 	}
 	if buttonText == "" {
 		buttonText = "Login with SSO"
@@ -525,7 +526,7 @@ func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userI
 	effectiveRole := user.Role // preserve existing role by default
 	syncRole := false
 	if h.oidcSyncRoles(r.Context()) {
-		mappedRole := h.mapGroupsToRole(r.Context(), userInfo.Groups)
+		mappedRole := h.mapGroupsToRole(r.Context(), userInfo.Groups, user.Role)
 		if h.log != nil && len(userInfo.Groups) == 0 {
 			h.log.Warn("oidc no groups in token", "email", userInfo.Email, "hint", "Create a Scope Mapping in Authentik to add 'groups' claim")
 		}
@@ -718,13 +719,16 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 		matchedBySub = user != nil
 	}
 	if user == nil {
-		if h.log != nil {
-			h.log.Error("oidc user not found and auto-create disabled", "email", userInfo.Email)
-		}
-		if errors.Is(h.users.MayCreateFirst(ctx, false), store.ErrFirstUserPortalOnly) {
+		if msg, refused := firstUserRefusal(h.users.MayCreateFirst(ctx, false)); refused {
 			if done, err := h.users.SetupCompleted(ctx); err == nil && !done {
-				return nil, "/login?error=" + url.QueryEscape(portalMsgSetupOnly)
+				if h.log != nil {
+					h.log.Warn("oidc login refused: the context is not set up yet", "email", userInfo.Email)
+				}
+				return nil, "/login?error=" + url.QueryEscape(msg)
 			}
+		}
+		if h.log != nil && !h.oidcAutoCreateUsers(ctx) {
+			h.log.Error("oidc user not found and auto-create disabled", "email", userInfo.Email)
 		}
 		return nil, "/login?error=Unable+to+sign+in+with+this+account"
 	}
@@ -816,13 +820,14 @@ func (h *OidcHandler) resolveOidcUser(ctx context.Context, userInfo *oidc.UserIn
 
 // GetSettings handles GET /api/v1/auth/oidc/settings.
 func (h *OidcHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
+	cfg := ContextConfig(r.Context(), h.cfg)
 	if h.settings == nil {
 		JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(nil, nil, true, nil)))
 		return
 	}
 	s, err := h.settings.GetFirst(r.Context())
 	if err != nil {
-		JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(nil, nil, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg))))
+		JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(nil, nil, h.configuredViaEnv(r.Context()), h.envPreview(r.Context()))))
 		return
 	}
 	secretSet := false
@@ -830,8 +835,24 @@ func (h *OidcHandler) GetSettings(w http.ResponseWriter, r *http.Request) {
 		_, err := h.enc.Decrypt(*s.OidcClientSecret)
 		secretSet = err == nil
 	}
-	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+	callbackURL := buildOidcCallbackURL(cfg, s)
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, h.configuredViaEnv(r.Context()), h.envPreview(r.Context()), callbackURL)))
+}
+
+func (h *OidcHandler) managed(ctx context.Context) bool {
+	return managedServer(ctx, h.cfg)
+}
+
+// configuredViaEnv and envPreview say nothing on a managed server, where the environment is the platform's and not the context's.
+func (h *OidcHandler) configuredViaEnv(ctx context.Context) bool {
+	return !h.managed(ctx) && config.ConfiguredViaEnv(h.cfg)
+}
+
+func (h *OidcHandler) envPreview(ctx context.Context) map[string]string {
+	if h.managed(ctx) {
+		return nil
+	}
+	return config.EnvPreview(h.cfg)
 }
 
 // ImportFromEnv handles POST /api/v1/auth/oidc/settings/import-from-env.
@@ -841,7 +862,11 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusServiceUnavailable, "Settings not available")
 		return
 	}
-	if !config.ConfiguredViaEnv(h.cfg) {
+	if h.managed(r.Context()) {
+		Error(w, http.StatusForbidden, "Importing SSO settings from the environment is not available on this server")
+		return
+	}
+	if !h.configuredViaEnv(r.Context()) {
 		Error(w, http.StatusBadRequest, "OIDC is not configured via .env")
 		return
 	}
@@ -898,7 +923,7 @@ func (h *OidcHandler) ImportFromEnv(w http.ResponseWriter, r *http.Request) {
 		secretSet = err == nil
 	}
 	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, h.configuredViaEnv(r.Context()), h.envPreview(r.Context()), callbackURL)))
 }
 
 // oidcTrustChanged reports whether before -> after changes which identity provider PatchMon trusts
@@ -973,6 +998,7 @@ func customSSOChange(before, after *models.Settings) bool {
 func (h *OidcHandler) withCustomSSOLock(ctx context.Context, res map[string]interface{}) map[string]interface{} {
 	locked := !h.lic.CustomSSOAllowed(ctx)
 	res["custom_sso_locked"] = locked
+	res["managed_by_server"] = h.managed(ctx) && config.ConfiguredViaEnv(ContextConfig(ctx, h.cfg))
 	if u := h.lic.CustomSSOUpgradeURL(); locked && u != "" {
 		res["upgrade_url"] = u
 	}
@@ -1008,8 +1034,8 @@ func (h *OidcHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 		secretSet = err == nil
 	}
 	h.evictOidcClient(r.Context())
-	callbackURL := buildOidcCallbackURL(h.cfg, s)
-	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, config.ConfiguredViaEnv(h.cfg), config.EnvPreview(h.cfg), callbackURL)))
+	callbackURL := buildOidcCallbackURL(ContextConfig(r.Context(), h.cfg), s)
+	JSON(w, http.StatusOK, h.withCustomSSOLock(r.Context(), oidcSettingsResponse(s, &secretSet, h.configuredViaEnv(r.Context()), h.envPreview(r.Context()), callbackURL)))
 }
 
 func oidcSettingsResponse(s *models.Settings, secretSet *bool, configuredViaEnv bool, envPreview map[string]string, callbackURL ...string) map[string]interface{} {
@@ -1170,9 +1196,10 @@ func strOrNil(s string) *string {
 // Logout handles GET /api/v1/auth/oidc/logout.
 func (h *OidcHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	client := h.entryFor(r.Context()).client
+	after := ContextConfig(r.Context(), h.cfg).OidcPostLogoutURI
 
 	if client == nil {
-		http.Redirect(w, r, h.cfg.OidcPostLogoutURI, http.StatusFound)
+		http.Redirect(w, r, after, http.StatusFound)
 		return
 	}
 	var idTokenHint string
@@ -1182,11 +1209,11 @@ func (h *OidcHandler) Logout(w http.ResponseWriter, r *http.Request) {
 	clearAuthCookies(w, r)
 	// Path must match how the cookie was set in Login handler.
 	http.SetCookie(w, &http.Cookie{Name: "oidc_state", Value: "", Path: "/api/v1/auth/oidc", MaxAge: -1, HttpOnly: true, Secure: isSecureRequest(r)})
-	logoutURL := client.LogoutURL(h.cfg.OidcPostLogoutURI, idTokenHint, h.oidcClientID(r.Context()))
+	logoutURL := client.LogoutURL(after, idTokenHint, h.oidcClientID(r.Context()))
 	if logoutURL != "" {
 		http.Redirect(w, r, logoutURL, http.StatusFound)
 	} else {
-		http.Redirect(w, r, h.cfg.OidcPostLogoutURI, http.StatusFound)
+		http.Redirect(w, r, after, http.StatusFound)
 	}
 }
 
@@ -1263,35 +1290,35 @@ func (h *OidcHandler) oidcIssuerURL(ctx context.Context) string {
 	if r := h.resolvedSnapshot(ctx); r != nil {
 		return r.IssuerURL
 	}
-	return h.cfg.OidcIssuerURL
+	return ContextConfig(ctx, h.cfg).OidcIssuerURL
 }
 
 func (h *OidcHandler) oidcClientID(ctx context.Context) string {
 	if r := h.resolvedSnapshot(ctx); r != nil {
 		return r.ClientID
 	}
-	return h.cfg.OidcClientID
+	return ContextConfig(ctx, h.cfg).OidcClientID
 }
 
 func (h *OidcHandler) oidcAutoCreateUsers(ctx context.Context) bool {
 	if r := h.resolvedSnapshot(ctx); r != nil {
 		return r.AutoCreateUsers
 	}
-	return h.cfg.OidcAutoCreateUsers
+	return ContextConfig(ctx, h.cfg).OidcAutoCreateUsers
 }
 
 func (h *OidcHandler) oidcTrustUnverifiedEmail(ctx context.Context) bool {
 	if r := h.resolvedSnapshot(ctx); r != nil {
 		return r.TrustUnverifiedEmail
 	}
-	return h.cfg.OidcTrustUnverifiedEmail
+	return ContextConfig(ctx, h.cfg).OidcTrustUnverifiedEmail
 }
 
 func (h *OidcHandler) oidcSyncRoles(ctx context.Context) bool {
 	if r := h.resolvedSnapshot(ctx); r != nil {
 		return r.SyncRoles
 	}
-	return h.cfg.OidcSyncRoles
+	return ContextConfig(ctx, h.cfg).OidcSyncRoles
 }
 
 // oidcSuperadminGroup returns the effective OIDC superadmin group mapping.
@@ -1300,7 +1327,7 @@ func (h *OidcHandler) oidcSuperadminGroup(ctx context.Context) string {
 	if r := h.resolvedSnapshot(ctx); r != nil {
 		return strings.TrimSpace(r.SuperadminGroup)
 	}
-	return strings.TrimSpace(h.cfg.OidcSuperadminGroup)
+	return strings.TrimSpace(ContextConfig(ctx, h.cfg).OidcSuperadminGroup)
 }
 
 // groupRole is the role that an SSO group gives, or "" when none matches.
@@ -1310,16 +1337,21 @@ func (h *OidcHandler) groupRole(ctx context.Context, groups []string) string {
 		noDefault.DefaultRole = ""
 		return mapGroupsToRoleFromResolved(groups, &noDefault)
 	}
-	noDefault := *h.cfg
+	noDefault := *ContextConfig(ctx, h.cfg)
 	noDefault.OidcDefaultRole = ""
 	return mapGroupsToRoleFromConfig(groups, &noDefault)
 }
 
-func (h *OidcHandler) mapGroupsToRole(ctx context.Context, groups []string) string {
+// mapGroupsToRole never makes anybody a superadmin through the default role that a context on a managed server has stored.
+func (h *OidcHandler) mapGroupsToRole(ctx context.Context, groups []string, current string) string {
 	if r := h.resolvedSnapshot(ctx); r != nil {
-		return mapGroupsToRoleFromResolved(groups, r)
+		resolved := *r
+		if !r.ConfiguredViaEnv && r.DefaultRole == "superadmin" && current != "superadmin" && h.managed(ctx) {
+			resolved.DefaultRole = "user"
+		}
+		return mapGroupsToRoleFromResolved(groups, &resolved)
 	}
-	return mapGroupsToRoleFromConfig(groups, h.cfg)
+	return mapGroupsToRoleFromConfig(groups, ContextConfig(ctx, h.cfg))
 }
 
 func mapGroupsToRoleFromResolved(groups []string, r *config.ResolvedOidcConfig) string {
@@ -1455,7 +1487,7 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 			break
 		}
 	}
-	role := h.mapGroupsToRole(ctx, info.Groups)
+	role := h.mapGroupsToRole(ctx, info.Groups, "")
 	if h.log != nil && len(info.Groups) == 0 && h.oidcSyncRoles(ctx) {
 		h.log.Warn("oidc no groups in token for new user", "email", info.Email, "hint", "Create a Scope Mapping in Authentik to add 'groups' claim")
 	}

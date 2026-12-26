@@ -28,6 +28,8 @@ var DefaultVersion = "0.0.0"
 // Config holds application configuration loaded from environment.
 // Uses same variable names as PatchMon/server for compatibility.
 type Config struct {
+	workspace bool
+
 	MCPEnabled             bool
 	MCPIssuerURL           string
 	MCPSecret              string
@@ -149,7 +151,9 @@ type Config struct {
 	HostPoolMaxConns      int
 	HostPoolMinConns      int
 	HostCacheTTLMin       int
+	ContextMigrationLimit int
 	BlockPrivateOutbound  bool
+	MSPWorkspacesEnabled  bool
 
 	// OIDC (OpenID Connect / SSO)
 	OidcEnabled          bool
@@ -348,6 +352,8 @@ func Load() (*Config, error) {
 		HostPoolMaxConns:      getEnvInt("HOST_POOL_MAX_CONNS", 5),
 		HostPoolMinConns:      getEnvInt("HOST_POOL_MIN_CONNS", 1),
 		HostCacheTTLMin:       getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
+		MSPWorkspacesEnabled:  getEnv("MSP_WORKSPACES_ENABLED", "") == "true",
+		ContextMigrationLimit: clampContextMigrations(getEnvInt("CONTEXT_MIGRATION_LIMIT", DefaultContextMigrations)),
 	}
 	cfg.BlockPrivateOutbound = blockPrivateOutbound(os.Getenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), cfg.RegistryDatabaseURL != "")
 
@@ -395,6 +401,9 @@ func (c *Config) Validate() error {
 	}
 	if c.DBConnectionLimit < 0 || c.DBConnectionLimit > math.MaxInt32 {
 		return fmt.Errorf("DB_CONNECTION_LIMIT must be 0..%d, got %d", math.MaxInt32, c.DBConnectionLimit)
+	}
+	if c.MSPWorkspacesEnabled && c.RegistryDatabaseURL != "" {
+		return fmt.Errorf("MSP_WORKSPACES_ENABLED cannot be used together with REGISTRY_DATABASE_URL")
 	}
 	level := strings.ToLower(c.LogLevel)
 	switch level {
@@ -459,6 +468,19 @@ func blockPrivateOutbound(v string, multiContext bool) bool {
 		slog.Warn("OUTBOUND_BLOCK_PRIVATE_ADDRESSES is not true or false; private addresses are refused")
 	}
 	return true
+}
+
+// How many contexts one server upgrades at the same time.
+const (
+	DefaultContextMigrations = 2
+	MaxContextMigrations     = 8
+)
+
+func clampContextMigrations(n int) int {
+	if n < 1 {
+		return DefaultContextMigrations
+	}
+	return min(n, MaxContextMigrations)
 }
 
 func getEnvInt(key string, defaultVal int) int {

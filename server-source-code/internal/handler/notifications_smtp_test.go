@@ -54,7 +54,7 @@ func TestSMTPTestDestination(t *testing.T) {
 	}
 
 	private := strings.Replace(loopback, "127.0.0.1", "10.0.0.5", 1)
-	if err := validateDestinationOutbound("email", map[string]any{"smtp_host": "10.0.0.5"}); err != nil {
+	if err := validateDestinationOutbound(context.Background(), "email", map[string]any{"smtp_host": "10.0.0.5"}); err != nil {
 		t.Errorf("private mail server refused by default: %v", err)
 	}
 	netguard.Configure(false, false)

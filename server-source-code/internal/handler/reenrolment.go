@@ -47,7 +47,7 @@ func effectiveRequestHost(r *http.Request) string {
 	if h := hostctx.TenantHostKey(r.Context()); h != "" {
 		return h
 	}
-	if h := hostFromRequest(r); h != "" {
+	if h := hostctx.ProxyName(r); h != "" {
 		return h
 	}
 	return r.Host

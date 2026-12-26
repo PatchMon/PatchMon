@@ -90,6 +90,15 @@ describe("pollDryRunUntilDone", () => {
 		},
 	);
 
+	it("says a dry run was cancelled when the server gives no message", async () => {
+		respondWith(() => ({ status: "cancelled" }));
+		const result = await settle(pollDryRunUntilDone("r4"), 5_000);
+		expect(result).toMatchObject({
+			status: "failed",
+			error: "The dry run was cancelled",
+		});
+	});
+
 	it("waits through an agent reconnect and reports the real result", async () => {
 		respondWith((now) => {
 			const t = now - t0;

@@ -25,13 +25,18 @@ import (
 
 func directConnect(t *testing.T, host *models.Host, port int) (string, string) {
 	t.Helper()
+	return directConnectIn(context.Background(), t, host, port)
+}
+
+func directConnectIn(ctx context.Context, t *testing.T, host *models.Host, port int) (string, string) {
+	t.Helper()
 	h := &SshTerminalWSHandler{log: slog.New(slog.NewTextHandler(io.Discard, nil)), pongWait: sshTerminalPongWait, pingPeriod: sshTerminalPingPeriod}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
-		h.handleConnection(conn, host, &models.User{}, "")
+		h.handleConnection(ctx, conn, host, &models.User{}, "")
 	}))
 	defer srv.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)

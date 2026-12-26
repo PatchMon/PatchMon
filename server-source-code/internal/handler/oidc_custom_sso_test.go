@@ -193,7 +193,7 @@ func TestOidcSettingsWritesFollowTheCustomSSOPlan(t *testing.T) {
 	}
 }
 
-func TestOidcImportFromEnvFollowsTheCustomSSOPlan(t *testing.T) {
+func TestOidcImportFromEnvIsRefusedInARegisteredContext(t *testing.T) {
 	t.Setenv("OIDC_CLIENT_ID", "pm-env")
 	d := pgtest.OpenEmpty(t)
 	settings := store.NewSettingsStore(d)
@@ -201,14 +201,15 @@ func TestOidcImportFromEnvFollowsTheCustomSSOPlan(t *testing.T) {
 		cfg:      &config.Config{OidcEnabled: true, OidcClientID: "pm-env", OidcIssuerURL: "https://env-idp.example"},
 		settings: settings,
 	}
-	core := "core"
 	importIn := func(ctx context.Context) int {
 		rec := httptest.NewRecorder()
 		oh.ImportFromEnv(rec, httptest.NewRequest(http.MethodPost, "/auth/oidc/settings/import-from-env", nil).WithContext(ctx))
 		return rec.Code
 	}
-	if got := importIn(ssoPlanCtx(&core)); got != http.StatusPaymentRequired {
-		t.Errorf("import in a gated context: %d, want 402", got)
+	for _, plan := range []string{"core", "core,oidc_sso"} {
+		if got := importIn(ssoPlanCtx(&plan)); got != http.StatusForbidden {
+			t.Errorf("import in a context with %s: %d, want 403", plan, got)
+		}
 	}
 	s, err := settings.GetFirst(context.Background())
 	if err != nil {

@@ -1591,9 +1591,10 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
     policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
     policy_name TEXT NOT NULL,
     legacy_timing_kept BOOLEAN NOT NULL DEFAULT false,
-    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations')),
+    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations', 'patch_exclusion')),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     acknowledged_at TIMESTAMP(3),
+    outcome TEXT,
     UNIQUE (host_id, kind)
 );
 
@@ -2178,3 +2179,27 @@ END $$;
 
 CREATE TRIGGER host_groups_empty_client_group BEFORE DELETE ON host_groups
     FOR EACH ROW EXECUTE FUNCTION public.host_groups_empty_client_group();
+
+CREATE TABLE IF NOT EXISTS msp_workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    address TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('creating', 'active', 'suspended', 'deleting', 'deleted', 'released')),
+    done TEXT[] NOT NULL DEFAULT '{}',
+    database_name TEXT NOT NULL UNIQUE,
+    password_enc TEXT,
+    admin_username TEXT NOT NULL,
+    admin_email TEXT NOT NULL,
+    admin_first_name TEXT NOT NULL,
+    admin_last_name TEXT NOT NULL,
+    admin_password_hash TEXT,
+    last_error TEXT,
+    created_by_user_id TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    active_at TIMESTAMPTZ,
+    suspended_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS msp_workspaces_address_key ON msp_workspaces (address) WHERE state <> 'released';
+CREATE UNIQUE INDEX IF NOT EXISTS msp_workspaces_name_key ON msp_workspaces (lower(btrim(name))) WHERE state NOT IN ('deleted', 'released');
