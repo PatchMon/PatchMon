@@ -155,6 +155,20 @@ describe("UsersTab reset 2FA", () => {
 		}
 	});
 
+	it("offers Reset password for everybody but yourself", async () => {
+		setUsers(true);
+		renderTab();
+		expect(
+			await screen.findAllByRole("button", {
+				name: "Reset password for alice",
+			}),
+		).toHaveLength(2);
+		expect(screen.getAllByRole("button", { name: "Edit me" })).toHaveLength(2);
+		expect(
+			screen.queryByRole("button", { name: /^Reset password for me/ }),
+		).toBeNull();
+	});
+
 	it("lets a superadmin reset another superadmin", async () => {
 		currentUser = { id: "me", role: "superadmin", has_password: true };
 		setUsers(true);

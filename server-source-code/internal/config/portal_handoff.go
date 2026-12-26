@@ -32,6 +32,9 @@ func (c *Config) validatePortalHandoff() error {
 	if !c.PortalHandoffConfigured() {
 		return fmt.Errorf("PORTAL_HANDOFF_PUBLIC_KEYS, PORTAL_HANDOFF_ISSUER and PORTAL_HANDOFF_URL must be set together")
 	}
+	if c.OidcDisableLocalAuth {
+		return fmt.Errorf("OIDC_DISABLE_LOCAL_AUTH=true and the PORTAL_HANDOFF_* settings exclude each other: remove one of them")
+	}
 	if _, err := portalhandoff.ParsePublicKeys(c.PortalHandoffPublicKeys); err != nil {
 		return fmt.Errorf("PORTAL_HANDOFF_PUBLIC_KEYS: %w", err)
 	}

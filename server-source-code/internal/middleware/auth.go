@@ -24,6 +24,9 @@ const UserRoleKey contextKey = "user_role"
 const SessionIDKey contextKey = "session_id"
 const TokenIssuedAtKey contextKey = "token_iat"
 
+// RefreshedClaim marks an access token that a refresh issued.
+const RefreshedClaim = "refreshed"
+
 // UserActivityHeader marks a request as the direct result of a person using the
 // UI. Only these requests slide the inactivity window. The frontend polls several
 // endpoints on a timer, so treating every authenticated request as activity meant
@@ -158,7 +161,8 @@ func AuthWithSessionCheck(cfg *config.Config, sessionsStore *store.SessionsStore
 			if sessionID != "" {
 				ctx = context.WithValue(ctx, SessionIDKey, sessionID)
 			}
-			if iat, ok := claims["iat"].(float64); ok {
+			// A refresh is not a sign-in, so its token never counts as proof of a recent one.
+			if iat, ok := claims["iat"].(float64); ok && claims[RefreshedClaim] != true {
 				ctx = context.WithValue(ctx, TokenIssuedAtKey, int64(iat))
 			}
 			next.ServeHTTP(w, r.WithContext(ctx))

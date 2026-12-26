@@ -1966,7 +1966,7 @@ With `OIDC_SYNC_ROLES=true`, SSO sign-in sets each user's role from their identi
 
 #### Recovering administrator access {#recovering-administrator-access}
 
-If every administrator account has been lost (for example, all are deactivated, or nobody knows a superadmin password), recover access from the database. The commands below use the stock Docker Compose service name and credentials; adjust them for your deployment.
+If every administrator account has been lost (for example, all are deactivated, or nobody knows a superadmin password), recover access from the database. If an `admin` or `superadmin` can still sign in with SSO, you do not need this: set a password in **My Profile** instead (see [Password Login When the SSO Provider Is Unreachable](#sso-provider-unreachable-password-login)). The commands below use the stock Docker Compose service name and credentials; adjust them for your deployment.
 
 1. Open a `psql` session on the PatchMon database:
 
@@ -1981,7 +1981,7 @@ If every administrator account has been lost (for example, all are deactivated, 
    UPDATE users SET tfa_enabled = false, tfa_secret = NULL, tfa_backup_codes = NULL, updated_at = CURRENT_TIMESTAMP WHERE username = 'alice';
    ```
 
-   Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider.
+   Type `\q` to leave `psql`. An SSO-only account needs nothing more: it can now sign in through your identity provider. If the provider is down as well, continue with step 3, and if **Disable local auth** is on, see [Re-enable Local Login When OIDC is Broken](#workaround-re-enable-local-login-when-oidc-is-broken).
 
 3. If nobody knows that account's password, set a new one. The password is read without being shown and handed to `psql` through an environment variable, so it never appears on a command line or in shell history. It needs `psql` 15 or later for `\getenv` (the stock image ships 17) and the `pgcrypto` extension, which needs a database role allowed to create extensions (the stock Compose user is):
 
@@ -2291,9 +2291,9 @@ Because the counter is per username, a lockout does not stop an attacker who tri
 
 Usernames are matched case-insensitively, and the lockout counter follows the same rule, so `admin` and `Admin` are one account with one shared allowance rather than two. The name is counted as typed, so a username and its email address are counted separately.
 
-An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in and linking Discord with a password use the same allowance.
+An attempt is counted before its password is checked and given back if the password could not be checked. Requests sent at the same time therefore share one allowance, and an attempt whose connection is dropped while the password is being checked still counts. When as many checks are running as there are attempts left, further requests are answered `429` straight away. A right password clears the count. Confirming an SSO sign-in with a password uses the same allowance.
 
-The password that confirms an action while signed in (changing your password, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in. A right password clears it, and so does an administrator who resets the user's password; ending sessions or signing in again does not.
+The password that confirms an action while signed in (changing your password, linking Discord, generating new backup codes, turning off two-factor authentication, resetting another user's two-factor authentication) has its own allowance, with the same limit and duration, counted per user. Using it up does not stop that user from signing in. A right password clears it, and so does an administrator who resets the user's password; ending sessions or signing in again does not. An account without a password confirms new backup codes with a two-factor code; wrong codes there have an allowance of their own as well, with the limits of `MAX_TFA_ATTEMPTS`.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -2390,7 +2390,7 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `AUTH_RATE_LIMIT_MAX` | `500` | No | Maximum requests per window for authentication endpoints. |
 | `AGENT_RATE_LIMIT_WINDOW_MS` | `60000` | No | Time window for agent check-in, reporting and auto-enrolment endpoints (default: 1 minute). |
 | `AGENT_RATE_LIMIT_MAX` | `1000` | No | Maximum requests per window for agent endpoints. Increase this if you have a large number of agents checking in frequently. |
-| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord and turning off two-factor authentication (default: 15 minutes). |
+| `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord, turning off two-factor authentication and generating new backup codes (default: 15 minutes). |
 | `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
@@ -2467,6 +2467,7 @@ The `reason` field distinguishes the failure:
 | `malformed_request` | The request body was not valid JSON |
 | `local_auth_disabled` | A password sign-in or two-factor step was attempted while password sign-in is disabled, or the two-factor step of a Discord sign-in was attempted while the SSO provider is unreachable |
 | `invalid_tfa_code` | The password, Discord or client portal sign-in was accepted but the two-factor code was wrong |
+| `own_password_invalid` | A signed-in user confirmed an action, such as changing their password or linking Discord, with a wrong password |
 | `tfa_locked_out` | Refused on arrival because a two-factor lockout from earlier wrong codes is still in force |
 | `tfa_token_malformed` | The submitted two-factor code was not six alphanumeric characters |
 | `tfa_ticket_invalid` | The two-factor step was reached without a valid, unexpired ticket from the password, Discord or client portal step |
@@ -2579,7 +2580,7 @@ OIDC_BUTTON_TEXT=Login with Keycloak
 
 #### Client Portal Sign-in (PatchMon Cloud)
 
-These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
+These three variables let PatchMon Cloud instances accept **Continue with your PatchMon account** sign-ins from the PatchMon client portal. They have no effect on a self-hosted server: leave them unset. If any one of them is set, all three must be set and valid, or the server will not start. They exclude `OIDC_DISABLE_LOCAL_AUTH=true`: with both, the server does not start either. They are read from the environment only, at startup. See [Signing in with your PatchMon account](#signing-in-with-your-patchmon-account).
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
@@ -3299,6 +3300,8 @@ With local authentication disabled, an outage at your identity provider means no
 - Only **superadmin** accounts can use it, and only with **two-factor authentication**. A superadmin who has not set up two-factor authentication is refused with a message saying so; the attempt counts towards the account lockout and raises a `sso_fallback_refused` notification event. Every other account is refused with the usual `Invalid credentials` message, and the attempt counts towards the account lockout.
 - The second factor is always asked for on this path, even on a device that was remembered earlier, and "Remember me" is ignored.
 - Self-service signup and Discord sign-in stay closed.
+
+**Prepare before an outage.** An `admin` or `superadmin` who signs in only with SSO can set a PatchMon password in **My Profile > Set a Password**, within 15 minutes of signing in. Removing them at your identity provider does not end that password, so also deactivate them in **Settings > Users**. With **Disable local auth** off, that password signs in whether or not the provider is up. With it on, the account also needs two-factor authentication in PatchMon, which an account linked to SSO cannot turn on. In that case keep a second `superadmin` that is not linked to SSO, with a password and two-factor authentication of its own, and test it before you need it.
 
 **What counts as unreachable.** PatchMon fetches your provider's discovery document (`<issuer>/.well-known/openid-configuration`) with a 3 second timeout. The provider is treated as unreachable only if that request fails at the network level (DNS failure, connection refused, timeout, TLS error) or the provider answers with an HTTP 5xx error. Any other answer, including a 404 from a mistyped issuer URL, means the provider is up, and password login stays disabled. A provider that rejects a user, wrong credentials and a misconfigured client never count.
 

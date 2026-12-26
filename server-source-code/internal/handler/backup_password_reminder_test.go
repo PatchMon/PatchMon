@@ -101,6 +101,12 @@ func TestBackupPasswordReminderConditions(t *testing.T) {
 		{"password sign-in is only a fallback", func(s *setup) { s.auth = localAuthByHost{host: {fallback: "unreachable"}} }, false},
 		{"password sign-in is off in the environment", func(s *setup) { s.cfg.OidcEnabled, s.cfg.OidcDisableLocalAuth = true, true }, false},
 		{"client portal sign-in is off", func(s *setup) { s.db = &database.DB{Queries: db.New(settingsTX{})} }, false},
+		{"client portal sign-in is off, superadmin", func(s *setup) {
+			s.db, s.user.Role = &database.DB{Queries: db.New(settingsTX{})}, "superadmin"
+		}, true},
+		{"client portal and password sign-in are off, superadmin", func(s *setup) {
+			s.db, s.user.Role, s.auth = &database.DB{Queries: db.New(settingsTX{})}, "superadmin", localAuthByHost{host: {off: true}}
+		}, false},
 		{"dismissed", func(s *setup) { s.user.UIPreferences = models.JSON(`{"backup_password_reminder_dismissed":true}`) }, false},
 	}
 	for _, tc := range cases {

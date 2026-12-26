@@ -7,9 +7,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 )
 
 type AutoEnrollmentStore struct {
@@ -56,18 +58,38 @@ func (s *AutoEnrollmentStore) Create(ctx context.Context, arg db.CreateAutoEnrol
 	return tokenOwnerError(d.Queries.CreateAutoEnrollmentToken(ctx, arg))
 }
 
-func (s *AutoEnrollmentStore) Update(ctx context.Context, arg db.UpdateAutoEnrollmentTokenParams) error {
+// Edit applies change to the locked token and saves it, unless change returns an error. change must not use another connection:
+// that could exhaust the pool while others wait for the row.
+func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t *db.AutoEnrollmentToken) error) error {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	// The owner is locked before the token, as deleting the owner does.
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = (SELECT created_by_user_id FROM auto_enrollment_tokens WHERE id = $1) FOR SHARE`, arg.ID); err != nil {
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	// The owner is locked before the token, as deleting or converting the owner does.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = (SELECT created_by_user_id FROM auto_enrollment_tokens WHERE id = $1) FOR SHARE`, id); err != nil {
 		return err
 	}
-	if err := d.Queries.WithTx(tx).UpdateAutoEnrollmentToken(ctx, arg); err != nil {
+	q := d.Queries.WithTx(tx)
+	t, err := q.GetAutoEnrollmentTokenForUpdate(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := change(&t); err != nil {
+		return err
+	}
+	if err := q.UpdateAutoEnrollmentToken(ctx, db.UpdateAutoEnrollmentTokenParams{
+		TokenName:          t.TokenName,
+		IsActive:           t.IsActive,
+		MaxHostsPerDay:     t.MaxHostsPerDay,
+		AllowedIpRanges:    t.AllowedIpRanges,
+		ExpiresAt:          t.ExpiresAt,
+		DefaultHostGroupID: t.DefaultHostGroupID,
+		Scopes:             t.Scopes,
+		UpdatedAt:          pgtime.Now(),
+		ID:                 id,
+	}); err != nil {
 		return tokenOwnerError(err)
 	}
 	return tx.Commit(ctx)
@@ -131,7 +153,7 @@ func RowToTokenListItem(r db.ListAutoEnrollmentTokensRow) TokenListItem {
 		MaxHostsPerDay:     r.MaxHostsPerDay,
 		HostsCreatedToday:  r.HostsCreatedToday,
 		LastUsedAt:         pgTimePtr(r.LastUsedAt),
-		ExpiresAt:          pgTimePtr(r.ExpiresAt),
+		ExpiresAt:          listedExpiry(r.ExpiresAt),
 		CreatedAt:          pgTime(r.CreatedAt),
 		DefaultHostGroupID: r.DefaultHostGroupID,
 		Metadata:           nullableJSON(r.Metadata),
@@ -168,7 +190,7 @@ func IDRowToTokenListItem(r db.GetAutoEnrollmentTokenByIDRow) TokenListItem {
 		MaxHostsPerDay:     r.MaxHostsPerDay,
 		HostsCreatedToday:  r.HostsCreatedToday,
 		LastUsedAt:         pgTimePtr(r.LastUsedAt),
-		ExpiresAt:          pgTimePtr(r.ExpiresAt),
+		ExpiresAt:          listedExpiry(r.ExpiresAt),
 		CreatedAt:          pgTime(r.CreatedAt),
 		DefaultHostGroupID: r.DefaultHostGroupID,
 		Metadata:           nullableJSON(r.Metadata),
@@ -193,6 +215,21 @@ func IDRowToTokenListItem(r db.GetAutoEnrollmentTokenByIDRow) TokenListItem {
 		}
 	}
 	return item
+}
+
+// listedExpiry keeps the year within what JSON can carry, so that one stored token cannot empty an answer about many.
+func listedExpiry(ts pgtype.Timestamp) *time.Time {
+	t := pgTimePtr(ts)
+	if t == nil {
+		return nil
+	}
+	if last := time.Date(9999, 12, 31, 23, 59, 59, 999e6, time.UTC); t.After(last) {
+		return &last
+	}
+	if t.Year() < 1 {
+		return &time.Time{}
+	}
+	return t
 }
 
 func nullableJSON(b []byte) json.RawMessage {

@@ -439,6 +439,7 @@ type Querier interface {
 	GetAssignedPolicyForHost(ctx context.Context, hostID string) (GetAssignedPolicyForHostRow, error)
 	GetAutoEnrollmentTokenByID(ctx context.Context, id string) (GetAutoEnrollmentTokenByIDRow, error)
 	GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey string) (AutoEnrollmentToken, error)
+	GetAutoEnrollmentTokenForUpdate(ctx context.Context, id string) (AutoEnrollmentToken, error)
 	GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (AutoEnrollmentToken, error)
 	GetCalendarBuildState(ctx context.Context) (GetCalendarBuildStateRow, error)
 	GetCalendarFeedForAuth(ctx context.Context, id string) (GetCalendarFeedForAuthRow, error)

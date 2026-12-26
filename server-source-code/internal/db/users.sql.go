@@ -1221,7 +1221,7 @@ func (q *Queries) ResetUserTfa(ctx context.Context, id string) (bool, error) {
 const setFirstPassword = `-- name: SetFirstPassword :execrows
 UPDATE users SET password_hash = $1, password_change_required = false, previous_password_hash = NULL, updated_at = NOW()
 WHERE id = $2 AND is_active AND password_hash IS NULL
-  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL
+  AND (role IN ('admin', 'superadmin') OR (oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL))
 `
 
 type SetFirstPasswordParams struct {

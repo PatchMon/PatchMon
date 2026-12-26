@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
 	changePassword: vi.fn(),
 	updateProfile: vi.fn(),
 	refetchUser: vi.fn(),
+	logout: vi.fn(),
 	discordUnlink: vi.fn(),
 }));
 
@@ -19,6 +20,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		updateProfile: mocks.updateProfile,
 		changePassword: mocks.changePassword,
 		refetchUser: mocks.refetchUser,
+		logout: mocks.logout,
 	}),
 }));
 vi.mock("../../contexts/ThemeContext", () => ({
@@ -266,6 +268,38 @@ describe("Profile first password safeguards", () => {
 			0,
 		);
 	});
+
+	it.each([
+		["SSO", { oidc_sub: "s1" }],
+		["Discord", { discord_id: "7" }],
+	])(
+		"asks an administrator who uses %s to sign in again",
+		async (_name, link) => {
+			mocks.user = { ...firstPasswordUser, ...link };
+			mocks.changePassword.mockResolvedValue({
+				success: false,
+				code: "reauth_required",
+				error: "Sign in again to set a password",
+			});
+			renderAt("password");
+			await submit();
+			fireEvent.click(screen.getByRole("button", { name: "Set Password" }));
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Sign in again" }),
+			);
+			await waitFor(() =>
+				expect(
+					Number(sessionStorage.getItem("portal_reauth_at")),
+				).toBeGreaterThan(0),
+			);
+			expect(mocks.logout).toHaveBeenCalledTimes(1);
+			expect(
+				screen.queryByRole("button", {
+					name: "Continue with your PatchMon account",
+				}),
+			).toBeNull();
+		},
+	);
 
 	it("asks for the authenticator code when 2FA is on", async () => {
 		mocks.user = firstPasswordUser;

@@ -593,6 +593,10 @@ func (h *UsersHandler) oidcTrustUnverifiedEmail(ctx context.Context) bool {
 // ResetPassword resets a user's password.
 func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	userID := chi.URLParam(r, "userId")
+	if actorID, _ := r.Context().Value(middleware.UserIDKey).(string); actorID == userID {
+		Error(w, http.StatusBadRequest, "Use My Profile to set or change your own password")
+		return
+	}
 	var req struct {
 		NewPassword string `json:"newPassword"`
 	}
@@ -668,8 +672,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	actorID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: actorID != userID, MCP: mcpRevocation(r, "password_reset"),
+	revoke := store.AccessRevocation{Sessions: true, TrustedDevices: true, AccountLink: true, MCP: mcpRevocation(r, "password_reset"),
 		By: adminAct(r, callerRole, existing, stillAllowed, func(now *models.User) bool {
 			return now.TfaEnrolmentRequired == existing.TfaEnrolmentRequired && now.PasswordChangeRequired == existing.PasswordChangeRequired
 		})}
@@ -683,9 +686,7 @@ func (h *UsersHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to reset password")
 		return
 	}
-	if actorID != userID {
-		h.passwords.clearOwnPasswordCount(r.Context(), userID)
-	}
+	h.passwords.clearOwnPasswordCount(r.Context(), userID)
 	h.CloseLiveConnections(r, userID)
 
 	JSON(w, http.StatusOK, map[string]interface{}{

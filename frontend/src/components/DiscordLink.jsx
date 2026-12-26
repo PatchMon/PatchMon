@@ -17,23 +17,26 @@ const FIELDS = {
 	password: {
 		label: "Current Password",
 		param: "currentPassword",
-		intro: "Enter your PatchMon password to link Discord.",
+		what: "your PatchMon password",
 		input: { type: "password", autoComplete: "current-password" },
 	},
 	code: {
 		label: "Authenticator code",
 		param: "token",
-		intro: "Enter your two-factor authentication code to link Discord.",
+		what: "your two-factor authentication code",
 		help: "Six characters from your authenticator app, or a backup code.",
 		input: { type: "text", autoComplete: "one-time-code", maxLength: 6 },
 	},
 };
 
-const STEP_FOR_CODE = {
+const FIELD_FOR_CODE = {
 	password_required: "password",
 	invalid_password: "password",
 	tfa_required: "code",
 	invalid_tfa_code: "code",
+};
+
+const STEP_FOR_CODE = {
 	reauth_required: "reauth",
 	discord_linked: "refused",
 	use_other_address: "refused",
@@ -41,6 +44,8 @@ const STEP_FOR_CODE = {
 
 const DiscordLinkDialog = ({
 	step,
+	fields,
+	wrong,
 	error,
 	address,
 	pending,
@@ -51,11 +56,12 @@ const DiscordLinkDialog = ({
 	const panelRef = useRef(null);
 	const focusRef = useRef(null);
 	const titleId = useId();
-	const fieldId = useId();
-	const helpId = useId();
-	const errorId = useId();
-	const [secret, setSecret] = useState("");
-	const field = FIELDS[step];
+	const baseId = useId();
+	const errorId = `${baseId}-error`;
+	const [secrets, setSecrets] = useState({});
+	const shown = step === "fields" ? fields : [];
+	const toFocus = shown.includes(wrong) ? wrong : shown[0];
+	const filled = shown.every((name) => secrets[name]?.trim());
 	const close = () => {
 		if (!pending) onClose();
 	};
@@ -67,14 +73,17 @@ const DiscordLinkDialog = ({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new step or error moves focus to the control it needs.
 	useEffect(() => {
 		if (!pending) focusRef.current?.focus();
-	}, [step, error, pending]);
+	}, [step, toFocus, error, pending]);
 
-	const submit = (e) => {
+	const submit = async (e) => {
 		e.preventDefault();
-		const value = secret.trim();
-		if (!field || !value || pending) return;
-		setSecret("");
-		onSubmit({ [field.param]: value });
+		if (!shown.length || !filled || pending) return;
+		const refused = await onSubmit(
+			Object.fromEntries(
+				shown.map((name) => [FIELDS[name].param, secrets[name].trim()]),
+			),
+		);
+		setSecrets((typed) => (refused ? { ...typed, [refused]: "" } : {}));
 	};
 
 	return (
@@ -113,27 +122,35 @@ const DiscordLinkDialog = ({
 						</button>
 					</div>
 					<div className="px-6 py-4 space-y-3">
-						{field && (
-							<>
-								<p className="text-sm text-secondary-600 dark:text-white/80">
-									{`${field.intro} You must have signed in during the last 15 minutes.`}
-								</p>
-								<div>
+						{shown.length > 0 && (
+							<p className="text-sm text-secondary-600 dark:text-white/80">
+								{`Enter ${shown.map((name) => FIELDS[name].what).join(" and ")} to link Discord. You must have signed in during the last 15 minutes.`}
+							</p>
+						)}
+						{shown.map((name) => {
+							const field = FIELDS[name];
+							const fieldId = `${baseId}-${name}`;
+							return (
+								<div key={name}>
 									<label htmlFor={fieldId} className="label">
 										{field.label}
 									</label>
 									<input
-										key={step}
-										ref={focusRef}
+										ref={name === toFocus ? focusRef : undefined}
 										id={fieldId}
 										{...field.input}
-										value={secret}
-										onChange={(e) => setSecret(e.target.value)}
+										value={secrets[name] ?? ""}
+										onChange={(e) =>
+											setSecrets({ ...secrets, [name]: e.target.value })
+										}
 										readOnly={pending}
 										required
-										aria-invalid={error ? true : undefined}
+										aria-invalid={error && name === wrong ? true : undefined}
 										aria-describedby={
-											[field.help && helpId, error && errorId]
+											[
+												field.help && `${fieldId}-help`,
+												error && name === wrong && errorId,
+											]
 												.filter(Boolean)
 												.join(" ") || undefined
 										}
@@ -141,15 +158,15 @@ const DiscordLinkDialog = ({
 									/>
 									{field.help && (
 										<p
-											id={helpId}
+											id={`${fieldId}-help`}
 											className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
 										>
 											{field.help}
 										</p>
 									)}
 								</div>
-							</>
-						)}
+							);
+						})}
 						{step === "reauth" && (
 							<p
 								role="alert"
@@ -187,10 +204,10 @@ const DiscordLinkDialog = ({
 						>
 							{step === "refused" ? "Close" : "Cancel"}
 						</button>
-						{field && (
+						{shown.length > 0 && (
 							<button
 								type="submit"
-								disabled={!secret.trim() || pending}
+								disabled={!filled || pending}
 								className="btn-primary inline-flex items-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 							>
 								{pending ? (
@@ -243,20 +260,28 @@ const DiscordLink = () => {
 		try {
 			const { data } = await discordAPI.link(body);
 			window.location.href = data.url;
+			return null;
 		} catch (err) {
 			// A 401 leads to the sign-in page, which uses the marker to say why.
 			if (err?.response?.status !== 401) clearDiscordLinkStarted();
 			const code = err?.response?.data?.code;
+			const wrong = FIELD_FOR_CODE[code] ?? null;
 			setDialog((open) => {
-				const step = STEP_FOR_CODE[code] ?? open?.step ?? "refused";
+				const step =
+					STEP_FOR_CODE[code] ?? (wrong ? "fields" : (open?.step ?? "refused"));
 				return {
 					step,
+					fields: Object.keys(FIELDS).filter(
+						(name) => name === wrong || open?.fields?.includes(name),
+					),
+					wrong,
 					error: step === "reauth" ? null : discordLinkErrorText(err),
 					address: discordOtherAddress(err),
 					alreadyLinked: code === "discord_linked",
 				};
 			});
 			setPending(false);
+			return wrong;
 		}
 	};
 
@@ -269,12 +294,15 @@ const DiscordLink = () => {
 		} catch {
 			// The server's answer says what is missing.
 		}
-		if (!twoFactor && !user?.has_password) {
+		const fields = [];
+		if (user?.has_password) fields.push("password");
+		if (twoFactor) fields.push("code");
+		if (!fields.length) {
 			await send({});
 			return;
 		}
 		setPending(false);
-		setDialog({ step: twoFactor ? "code" : "password" });
+		setDialog({ step: "fields", fields });
 	};
 
 	const closeDialog = () => {
@@ -307,6 +335,8 @@ const DiscordLink = () => {
 			{dialog && (
 				<DiscordLinkDialog
 					step={dialog.step}
+					fields={dialog.fields}
+					wrong={dialog.wrong}
 					error={dialog.error}
 					address={dialog.address}
 					pending={pending}
