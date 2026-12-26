@@ -1320,9 +1320,9 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 }
 
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.created_at, x.host_friendly_name
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.created_at, x.host_friendly_name
 FROM (
-    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.created_at, h.friendly_name AS host_friendly_name,
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.created_at, h.friendly_name AS host_friendly_name,
            row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
     FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
     WHERE n.acknowledged_at IS NULL
@@ -1340,6 +1340,7 @@ type ListUnacknowledgedPolicyUpgradeNotesRow struct {
 	PolicyName       string           `json:"policy_name"`
 	LegacyTimingKept bool             `json:"legacy_timing_kept"`
 	Kind             string           `json:"kind"`
+	Outcome          *string          `json:"outcome"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	HostFriendlyName string           `json:"host_friendly_name"`
 }
@@ -1360,6 +1361,7 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perK
 			&i.PolicyName,
 			&i.LegacyTimingKept,
 			&i.Kind,
+			&i.Outcome,
 			&i.CreatedAt,
 			&i.HostFriendlyName,
 		); err != nil {
@@ -1496,6 +1498,26 @@ func (q *Queries) RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFire
 		arg.HostID,
 		arg.PatchRunID,
 	)
+	return err
+}
+
+const refusePolicyFireOfRun = `-- name: RefusePolicyFireOfRun :exec
+UPDATE policy_fire_hosts c SET refusal = $1, patch_run_id = NULL
+FROM patch_runs r
+WHERE r.id = $2 AND r.policy_snapshot ->> 'source' = 'policy' AND c.host_id = r.host_id
+  AND c.policy_id = r.policy_snapshot ->> 'policy_id'
+  AND c.fire_at = CASE WHEN r.policy_snapshot ->> 'source' = 'policy' THEN (r.policy_snapshot ->> 'fire_at')::TIMESTAMPTZ AT TIME ZONE 'UTC' END
+  AND c.patch_run_id IN (r.id, r.validation_run_id)
+`
+
+type RefusePolicyFireOfRunParams struct {
+	Refusal *string `json:"refusal"`
+	RunID   string  `json:"run_id"`
+}
+
+// A run a person deletes keeps its host's claim for that window, unlike a run lost by a crash.
+func (q *Queries) RefusePolicyFireOfRun(ctx context.Context, arg RefusePolicyFireOfRunParams) error {
+	_, err := q.db.Exec(ctx, refusePolicyFireOfRun, arg.Refusal, arg.RunID)
 	return err
 }
 
