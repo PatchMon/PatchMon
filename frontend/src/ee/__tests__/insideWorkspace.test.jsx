@@ -55,12 +55,18 @@ const openInside = (path, { workspace = true, writes = {} } = {}) => {
 				},
 			},
 			"GET /mcp/status": { status: 200, data: { configured: false } },
+			"GET /license/status": {
+				status: 200,
+				data: { state: "active", provided_by: "Northgate IT" },
+			},
 			...writes,
 		},
 	});
 	const view = openApp(mock, path);
 	return { mock, ...view };
 };
+
+const PROVIDED = "Licence provided by Northgate IT";
 
 const settle = () =>
 	act(async () => {
@@ -102,7 +108,7 @@ afterEach(() => vi.unstubAllGlobals());
 describe("inside an own workspace", () => {
 	it("the settings menu leaves out what the provider runs", async () => {
 		openInside("/settings/licence");
-		await screen.findByText("Licence from your provider");
+		await screen.findByText(PROVIDED);
 		await settle();
 		const links = menu();
 		for (const page of PROVIDER_PAGES) expect(links).not.toContain(page);
@@ -119,9 +125,28 @@ describe("inside an own workspace", () => {
 		for (const page of PROVIDER_PAGES) expect(links).toContain(page);
 	});
 
-	it("the licence page names the provider and what is included", async () => {
-		const { mock } = openInside("/settings/licence");
-		await screen.findByText("Licence from your provider");
+	it.each([
+		["named", { status: 200, data: { provided_by: "Northgate IT" } }],
+		["not named", { status: 200, data: {} }],
+		["not answered", { status: 404, data: { error: "Not found" } }],
+	])("the licence page says who provides it: %s", async (_, status) => {
+		openInside("/settings/licence", {
+			writes: { "GET /license/status": status },
+		});
+		const name = status.data.provided_by ?? "your IT provider";
+		expect(
+			await screen.findByText(
+				`Licence provided by ${name}`,
+				{},
+				{ timeout: 4000 },
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/error|could not/i)).toBeNull();
+	});
+
+	it("the licence page shows what is included, and nothing to buy", async () => {
+		openInside("/settings/licence");
+		await screen.findByText(PROVIDED);
 		expect(
 			screen.getByText("Vulnerabilities", { selector: "li" }),
 		).toBeInTheDocument();
@@ -129,10 +154,6 @@ describe("inside an own workspace", () => {
 		await settle();
 		expect(pageText()).not.toMatch(
 			/PatchMon Cloud|portal|licence key|invoice/i,
-		);
-		expect(mock.calls).not.toContain("GET /license");
-		expect(mock.calls.filter((call) => /license\/status/.test(call))).toEqual(
-			[],
 		);
 	});
 
