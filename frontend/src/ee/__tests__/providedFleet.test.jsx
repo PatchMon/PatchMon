@@ -71,6 +71,7 @@ const dialog = async () => within(await screen.findByRole("dialog"));
 const licence = (state, over = {}) => ({
 	state,
 	reason: null,
+	install_error: null,
 	hosts: null,
 	last_reported_at: null,
 	...over,
@@ -352,6 +353,42 @@ describe("the licence of each client", () => {
 		],
 		["waiting", { reason: "constructor" }, "none", "Licence: On its way"],
 		["issued", {}, "none", "Licence: On its way"],
+		[
+			"issued",
+			{ install_error: "claim_refused" },
+			"none",
+			"Licence: This client's server could not install the licence. Contact us.",
+		],
+		[
+			"issued",
+			{ install_error: "upgrade_required" },
+			"none",
+			"Licence: Update PatchMon on this client's server, so that it can install the licence.",
+		],
+		[
+			"queued",
+			{ install_error: "online_disabled" },
+			"none",
+			"Licence: Online licences are switched off on this client's server, so it cannot get the licence.",
+		],
+		[
+			"issued",
+			{ install_error: "clock_wrong" },
+			"none",
+			"Licence: The clock of this client's server is wrong. Correct it, then the licence can be installed.",
+		],
+		[
+			"issued",
+			{ install_error: "licence_service_unreachable" },
+			"none",
+			"Licence: On its way. The client's server could not reach the PatchMon licence service yet.",
+		],
+		[
+			"waiting",
+			{ reason: "overdue", install_error: "online_disabled" },
+			"none",
+			"Licence: Waiting: your account has an unpaid invoice.",
+		],
 		["issued", {}, "provided", "Licence: Provided by you"],
 		[
 			"issued",
