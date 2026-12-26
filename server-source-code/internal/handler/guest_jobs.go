@@ -97,6 +97,16 @@ func (h *HypervisorsHandler) VerifyLink(w http.ResponseWriter, r *http.Request) 
 	if host == nil {
 		return
 	}
+	blocked, err := h.cannotProve(r, []string{host.ID})
+	if err != nil {
+		slog.Error("hypervisor: could not check the agents for a verification", "host_id", host.ID, "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to start the verification")
+		return
+	}
+	if why, ok := blocked[host.ID]; ok {
+		h.refuseVerify(w, r, why)
+		return
+	}
 	id, err := h.jobs.Verify(r.Context(), host.ID, linkAudit(r).ActorUserID, h.now().UTC())
 	if errors.Is(err, hypervisor.ErrNotVerified) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "This link cannot be verified now. The host must be linked to a guest on a node that allows snapshots.", "code": hypervisor.NotLinked})
@@ -114,6 +124,27 @@ func (h *HypervisorsHandler) VerifyLink(w http.ResponseWriter, r *http.Request) 
 	JSON(w, http.StatusAccepted, map[string]string{"job_id": id})
 }
 
+// linkAgents says which agents are connected to the context of a request.
+type linkAgents struct {
+	h   *HypervisorsHandler
+	ctx context.Context
+}
+
+func (a linkAgents) Online(apiID string) bool { return a.h.online(a.ctx, apiID) }
+
+func (a linkAgents) HasCapability(apiID, capability string) bool {
+	return a.Online(apiID) && a.h.agents.Get(apiID).HasCapability(capability)
+}
+
+func (h *HypervisorsHandler) cannotProve(r *http.Request, hostIDs []string) (map[string]hypervisor.Reason, error) {
+	return h.jobs.CannotProve(r.Context(), linkAgents{h: h, ctx: r.Context()}, hostIDs)
+}
+
+func (h *HypervisorsHandler) refuseVerify(w http.ResponseWriter, r *http.Request, why hypervisor.Reason) {
+	names := h.mayViewHosts(r)
+	JSON(w, http.StatusConflict, map[string]any{"error": why.Message(names), "code": why.Code, "params": why.Params(names)})
+}
+
 // VerifyAll handles POST /hosts/{hostId}/guests/verify-all.
 func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 	host := h.loadHost(w, r)
@@ -121,10 +152,22 @@ func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ids, err := h.jobs.HostsToVerify(r.Context(), host.ID)
-	started := 0
+	var blocked map[string]hypervisor.Reason
+	if err == nil {
+		blocked, err = h.cannotProve(r, ids)
+	}
+	started, left := 0, []hypervisor.Reason{}
 	for _, id := range ids {
 		if err != nil {
 			break
+		}
+		if why, ok := blocked[id]; ok {
+			if why.Code == hypervisor.NodeOffline || why.Code == hypervisor.NodeAgentTooOld {
+				h.refuseVerify(w, r, why)
+				return
+			}
+			left = append(left, why)
+			continue
 		}
 		switch _, verr := h.jobs.Verify(r.Context(), id, linkAudit(r).ActorUserID, h.now().UTC()); {
 		case verr == nil, errors.Is(verr, store.ErrVerifyRunning):
@@ -142,7 +185,7 @@ func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.advance(r.Context(), "")
-	JSON(w, http.StatusAccepted, map[string]int{"queued": started})
+	JSON(w, http.StatusAccepted, map[string]any{"queued": started, "not_ready": notReadyJSON(left, h.mayViewHosts(r))})
 }
 
 // ConfirmLink handles POST /hosts/{hostId}/hypervisor-link/confirm.
