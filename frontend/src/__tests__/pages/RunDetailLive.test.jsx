@@ -176,4 +176,54 @@ describe("RunDetail live to completed", () => {
 			errors.mockRestore();
 		},
 	);
+
+	it("keeps the live view while a stopped run waits for the package manager", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "cancelled",
+			stopping: true,
+			started_at: "2026-12-26T12:00:00Z",
+			shell_output: "Setting up foo",
+		});
+		renderPage();
+		await waitFor(() => expect(FakeSocket.instances).toHaveLength(1));
+		const ws = FakeSocket.instances[0];
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 5));
+			ws.emit({ type: "snapshot", shell_output: "Setting up foo\n" });
+			ws.emit({
+				type: "chunk",
+				chunk: "[patchmon] Waiting for foo.postinst (PID 12)\n",
+			});
+		});
+		expect(await screen.findByText(/foo\.postinst \(PID 12\)/)).toBeVisible();
+		expect(screen.getByText("Live")).toBeVisible();
+		expect(screen.getByText("Stopping")).toBeVisible();
+
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "cancelled",
+			stopping: false,
+			started_at: "2026-12-26T12:00:00Z",
+			shell_output: "The whole output",
+		});
+		await act(async () => {
+			ws.emit({ type: "done", stage: "cancelled" });
+		});
+		expect(await screen.findByText(/The whole output/)).toBeVisible();
+		expect(screen.queryByText("Live")).toBeNull();
+		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
+	it("opens no live view for a run that was stopped and has ended", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "cancelled",
+			stopping: false,
+			shell_output: "The whole output",
+		});
+		renderPage();
+		expect(await screen.findByText(/The whole output/)).toBeVisible();
+		expect(FakeSocket.instances).toHaveLength(0);
+	});
 });

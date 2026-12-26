@@ -1382,6 +1382,8 @@ type Querier interface {
 	UpdatePatchRunItemsFromAgent(ctx context.Context, arg UpdatePatchRunItemsFromAgentParams) (int64, error)
 	UpdatePatchRunPackagesAffected(ctx context.Context, arg UpdatePatchRunPackagesAffectedParams) error
 	// 2097152 is store.MaxStoredOutput. The final result replaces this output.
+	// Also takes the output of a stopped or stalled run until its agent has reported the end, for as long as
+	// GetHoldingPatchRun waits for that at most. Keep the condition in step with TouchPatchRunProgress.
 	UpdatePatchRunProgress(ctx context.Context, arg UpdatePatchRunProgressParams) error
 	UpdatePatchRunScheduledAt(ctx context.Context, arg UpdatePatchRunScheduledAtParams) error
 	// Clear dry-run output fields so real-run output starts fresh.
