@@ -4,10 +4,16 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 func TestMainShowsTheNameItWasReachedBy(t *testing.T) {
@@ -54,6 +60,37 @@ func TestMainSeesTheScansQueuedBeforeTheSwitch(t *testing.T) {
 	} {
 		if got := [2]bool{payloadHostIsHere(main, payload), payloadHostIsHere(acme, payload)}; got != want {
 			t.Errorf("%q: main and workspace see it %v, want %v", payload, got, want)
+		}
+	}
+}
+
+func TestAnyOriginCannotBeSavedWithWorkspaces(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	r := chi.NewRouter()
+	r.Patch("/{key}", NewSettingsHandlerWithConfig(store.NewSettingsStore(d), nil, nil, nil, "", &config.Config{}, &config.ResolvedConfig{}).UpdateEnvironmentConfig)
+	save := func(value string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/CORS_ORIGIN", strings.NewReader(`{"value":"`+value+`"}`)))
+		return rec
+	}
+	stored := func() (v string) {
+		t.Helper()
+		if err := d.RawQueryRow(context.Background(), `SELECT COALESCE(cors_origin, '') FROM settings`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if rec := save("*"); rec.Code != http.StatusOK || stored() != "*" {
+		t.Errorf("a plain install: %d %s", rec.Code, rec.Body)
+	}
+	hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	const mains = "https://patch.example.test"
+	if rec := save(mains); rec.Code != http.StatusOK || stored() != mains {
+		t.Errorf("main's address: %d %s", rec.Code, rec.Body)
+	}
+	for _, v := range []string{"*", mains + ", *"} {
+		if rec := save(v); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "workspaces") || stored() != mains {
+			t.Errorf("%q: %d %s, stored %q", v, rec.Code, rec.Body, stored())
 		}
 	}
 }
