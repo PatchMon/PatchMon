@@ -208,16 +208,26 @@ func (a *api) lookup(w http.ResponseWriter, r *http.Request) {
 		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
+		req := lookupRequest{Secret: code.secret}
+		if cur.ID != "" && sameHash(cur.CodeHash, code.hash()) {
+			if token, ok := m.unseal(cur.HomeHost, deref(cur.TokenEnc)); ok {
+				req.TokenHash = hashToken(token)
+			}
+		}
 		var answer lookupAnswer
-		if err := m.client.post(ctx, code.host, lookupPath, "", lookupRequest{Secret: code.secret}, &answer); err != nil {
+		if err := m.client.post(ctx, code.host, lookupPath, "", req, &answer); err != nil {
 			if errors.Is(err, errHomeUnreachable) {
 				m.log.Warn("fleet: looking up a join code failed", "home", code.host, "error", err)
 			}
 			return nil, err
 		}
+		expires := answer.ExpiresAt.UTC()
+		if y := expires.Year(); y < 2000 || y > 9999 {
+			return nil, unreachable("answer has no usable expiry")
+		}
 		return map[string]any{
 			"home":            homeView{Host: code.host, Name: textOrNil(cleanText(answer.Name, maxNameRunes))},
-			"confirms_itself": answer.ConfirmsItself, "licence_included": answer.LicenceIncluded, "code_expires_at": answer.ExpiresAt.UTC(), "shares": shared,
+			"confirms_itself": answer.ConfirmsItself, "licence_included": answer.LicenceIncluded, "code_expires_at": expires, "shares": shared,
 		}, nil
 	})
 }

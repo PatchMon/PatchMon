@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"net"
 	"net/netip"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
@@ -147,8 +148,11 @@ func validHostname(host string) bool {
 			}
 		}
 	}
-	return true
+	return !reNumberLabel.MatchString(host)
 }
+
+// Browsers read a name that ends in a number as an IPv4 address: 127.1 and 0x7f000001 are both 127.0.0.1.
+var reNumberLabel = regexp.MustCompile(`(^|\.)([0-9]+|0x[0-9a-f]*)$`)
 
 func hostWithoutPort(host string) string {
 	if h, _, err := net.SplitHostPort(host); err == nil {
