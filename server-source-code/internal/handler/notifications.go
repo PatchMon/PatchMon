@@ -724,6 +724,10 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 	if len(def) == 0 || string(def) == "null" {
 		def = []byte("{}")
 	}
+	if err := notifications.CheckReportDefinition(def); err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	dest, _ := json.Marshal(req.DestinationIDs)
 	en := true
 	if req.Enabled != nil {
@@ -797,6 +801,10 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 	def := ex.Definition
 	if req.Definition != nil {
 		def, _ = json.Marshal(req.Definition)
+		if err := notifications.CheckReportDefinition(def); err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	dest := ex.DestinationIds
 	if req.DestinationIDs != nil {
