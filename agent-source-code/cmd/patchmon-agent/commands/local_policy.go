@@ -6,6 +6,7 @@ import (
 
 	"patchmon-agent/internal/config"
 	"patchmon-agent/internal/logutil"
+	"patchmon-agent/internal/packages"
 	"patchmon-agent/internal/privileged"
 )
 
@@ -23,6 +24,29 @@ func vetLocalRequest(req *privileged.Request) (privileged.Grant, error) {
 		return privileged.Grant{}, &policyRefusal{localRefusalText(runtime.GOOS, pol, warnings, err)}
 	}
 	return privileged.Grant{SecurityOnly: pol.FromFile && pol.Mode == privileged.ModeSecurityOnly}, nil
+}
+
+// hostPolicyReport says what policy.yaml means for patch runs on this host, as the agent itself reads it.
+func hostPolicyReport() string {
+	pol, warnings := loadHostPolicy()
+	file := hostPolicyFile(runtime.GOOS)
+	if !pol.FromFile {
+		return "Host Policy:\n  File: " + file + " does not exist, so the defaults apply\n  Patch runs: allowed\n"
+	}
+	manager := packages.New(logger, packages.CacheRefreshConfig{}).DetectPackageManager()
+	runs := "allowed"
+	if err := pol.CheckLocal(&privileged.Request{Op: privileged.OpPkgPatch, Manager: manager}); err != nil {
+		runs = "refused: " + localRefusalText(runtime.GOOS, pol, warnings, err)
+	} else if pol.Mode == privileged.ModeSecurityOnly {
+		runs = "allowed, security updates only"
+	}
+	report := "Host Policy:\n  File: " + file + "\n  Mode: " + pol.Mode + "\n  Patch runs: " + runs + "\n"
+	if !pol.Forced {
+		for _, w := range warnings {
+			report += "  Warning: " + w + "\n"
+		}
+	}
+	return report
 }
 
 func hostPolicyFile(goos string) string {
@@ -43,7 +67,7 @@ func localRefusalText(goos string, pol privileged.Policy, warnings []string, ref
 	if len(warnings) > 0 {
 		reason, _, _ = strings.Cut(warnings[len(warnings)-1], "; treating")
 	}
-	fix := "make it a regular file without extra links, with valid settings, that only root can write, for example with: chown 0:0 " + file + " && chmod 644 " + file
+	fix := "correct its settings, and as root replace it with a copy only root can write: cp " + file + " " + file + ".new && chown 0:0 " + file + ".new && chmod 644 " + file + ".new && mv " + file + ".new " + file
 	if goos == "windows" {
 		fix = "correct its settings from an administrator prompt, let only SYSTEM and Administrators open it, and run the PatchMon install command again"
 	}

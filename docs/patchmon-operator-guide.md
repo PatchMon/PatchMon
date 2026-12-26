@@ -325,14 +325,20 @@ If you set `PATCHMON_SSH_KNOWN_HOSTS`, it must point to a file inside a mounted 
 
 **5. Check `policy.yaml` on hosts where the agent runs as root**
 
-The 2.2.0 agent follows `policy.yaml` in every patch run and package cache refresh, also where it runs as root: on Windows, macOS and FreeBSD, and on Linux with `run_as_root: true` or without systemd or OpenRC. A host without the file is patched as before. `mode: report-only` stops patch runs on the host, `mode: security-only` stops them unless the host uses `dnf` or `yum`, and **a file the agent does not trust counts as `report-only`**. A refused run ends as failed, and its message names the file, the reason and the fix. Look at the file before you upgrade the agents:
+The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as root: on Windows, macOS and FreeBSD, and on Linux with `run_as_root: true` or without systemd or OpenRC. A host without the file is patched as before. `mode: report-only` stops patch runs on the host, `mode: security-only` stops them unless the host uses `dnf` or `yum`, and **a file the agent does not trust counts as `report-only`**. A refused run ends as failed, and its message names the file, the reason and the fix. Look at the file before you upgrade the agents:
 
 | Platform | Command | Ready for 2.2.0 when |
 |----------|---------|----------------------|
-| Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--`, `1` and `root`, and `mode` is missing or is the one you want |
-| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want |
+| Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--` and names `root` as the owner, and `mode` is missing or is the one you want |
+| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also run the install command again in any case: the agent trusts the file only in a data folder that the current installer has locked down, and this check does not show that |
 
-On Linux, FreeBSD and macOS, `sudo chown 0:0 /etc/patchmon/policy.yaml && sudo chmod 644 /etc/patchmon/policy.yaml` corrects the owner and the permissions. On Windows, run the install command again after you correct the file.
+On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write:
+
+```bash
+sudo sh -c 'cd /etc/patchmon && cp policy.yaml policy.yaml.new && chown 0:0 policy.yaml.new && chmod 644 policy.yaml.new && mv policy.yaml.new policy.yaml'
+```
+
+Once an agent runs 2.2.0, it tells you itself what it makes of the file. `sudo patchmon-agent diagnostics` (on Windows, `& 'C:\Program Files\PatchMon\patchmon-agent.exe' diagnostics` as administrator) has a **Host Policy** section with the mode, whether patch runs are allowed, and the reason and the fix when they are not.
 
 **6. Remove the `guacd` service**
 
@@ -4693,7 +4699,7 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 
 | Key | Default | Effect |
 |---|---|---|
-| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work, and so do signed agent updates and agent restarts. The mode applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents |
+| `mode` | `full` | `full` allows everything the `allow_*` keys permit. `security-only` limits patch runs to security updates on `dnf` and `yum` and refuses real patch runs on other package managers; remediation, OpenSCAP installs and Docker socket access are refused unless their `allow_*` key is written in the file as `true`. `report-only` refuses every request that would change the host, including patch runs, cache refreshes, remediation and installs; inventory, dry runs and scans without remediation still work, and so do signed agent updates and agent restarts. Where the agent runs as root, the inventory itself refreshes the package lists on `dnf`, `yum`, `zypper` and FreeBSD, in this mode too; nothing is installed. The mode applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents |
 | `run_as_root` | `false` | `true` skips conversion, so the agent keeps running as root |
 | `allow_compliance` | `true` | Allows OpenSCAP and Docker Bench work. It applies to every agent when this file exists, including agents that run as root and Windows, macOS and FreeBSD agents; with no file those agents carry on as before. In `security-only` mode, OpenSCAP installs, content updates and Docker Bench need it written explicitly. Docker Bench runs a third-party image, `jauderho/docker-bench-security`, in a container with the Docker socket, which is equivalent to root. This key alone decides about it: the container gets the socket even when `allow_docker_socket` is `false` |
 | `allow_vuln_inventory` | `true` | Allows the helper to collect the CVE scanning inventory as root (installed packages, running programs, listening ports, firewall state, local account states, web server virtual hosts). It changes nothing on the host. In `security-only` and `report-only` mode it must be written as `true` to collect; set it to `false` to stop collection on this host. An agent that runs as root applies the same rule |
@@ -4719,7 +4725,7 @@ On a host where the agent runs as root (FreeBSD, macOS, and Linux with `run_as_r
 
 To enable Docker on a host that is already installed, set `allow_docker_socket: true` in `/etc/patchmon/policy.yaml` as root. Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. Then turn the Docker integration on for the host in PatchMon.
 
-A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`, and `harden` will not convert the host until it is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
+A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`. So is a file with a second hard link, but only when somebody other than root can write to `/etc/patchmon` or a folder above it. `harden` will not convert the host until the file is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
 
 **Keeping the agent running as root**
 
@@ -4981,6 +4987,7 @@ Displays a comprehensive diagnostic report covering:
 | **System Information** | OS type/version, architecture, kernel version, hostname, machine ID |
 | **Agent Information** | Agent version, config version, host ID, config file path, credentials file path, log file path, log level |
 | **Configuration Status** | Whether config and credentials files exist (✅/❌) |
+| **Host Policy** | The `policy.yaml` in use, its mode, and whether it allows patch runs. When it does not, or when the agent does not trust the file, the reason and the fix (agent 2.2.0 and later) |
 | **Network Connectivity** | Server URL, TCP reachability test, API credential validation |
 | **Recent Logs** | Last 10 log entries from the agent log file |
 

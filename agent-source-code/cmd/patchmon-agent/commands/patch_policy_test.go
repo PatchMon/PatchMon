@@ -149,8 +149,8 @@ func TestRefusalOfAnUntrustedPolicyNamesFileReasonAndFix(t *testing.T) {
 	t.Setenv("ProgramData", `C:\ProgramData`)
 	refusal := privileged.ReportOnlyPolicy().CheckLocal(&privileged.Request{Op: privileged.OpPkgPatch})
 	for goos, tc := range map[string]struct{ warning, file, reason, fix string }{
-		"freebsd": {"/etc/patchmon/policy.yaml is not owned by root; treating as report-only", "/etc/patchmon/policy.yaml", "is not owned by root. To fix", "chown 0:0 /etc/patchmon/policy.yaml && chmod 644 /etc/patchmon/policy.yaml"},
-		"linux":   {"policy does not parse (yaml: line 1); treating as report-only", "/etc/patchmon/policy.yaml", "policy does not parse (yaml: line 1). To fix", "valid settings"},
+		"freebsd": {"/etc/patchmon/policy.yaml is not owned by root; treating as report-only", "/etc/patchmon/policy.yaml", "is not owned by root. To fix", "cp /etc/patchmon/policy.yaml /etc/patchmon/policy.yaml.new && chown 0:0 /etc/patchmon/policy.yaml.new && chmod 644 /etc/patchmon/policy.yaml.new && mv /etc/patchmon/policy.yaml.new /etc/patchmon/policy.yaml"},
+		"linux":   {"policy does not parse (yaml: line 1); treating as report-only", "/etc/patchmon/policy.yaml", "policy does not parse (yaml: line 1). To fix", "correct its settings"},
 		"windows": {"the PatchMon data directory is not locked down by the current installer; treating policy.yaml as report-only until the installer is run again", `C:\ProgramData\PatchMon\policy.yaml`, "not locked down by the current installer. To fix", "run the PatchMon install command again"},
 	} {
 		got := localRefusalText(goos, privileged.ReportOnlyPolicy(), []string{tc.warning}, refusal)
@@ -166,5 +166,29 @@ func TestRefusalOfAnUntrustedPolicyNamesFileReasonAndFix(t *testing.T) {
 	written, _ := privileged.ParsePolicy([]byte("mode: report-only\n"))
 	if got := localRefusalText("linux", written, nil, refusal); strings.Contains(got, "does not trust") {
 		t.Errorf("a trusted file must not be called untrusted: %q", got)
+	}
+}
+
+func TestDiagnosticsSayWhatThePolicyMeansForPatchRuns(t *testing.T) {
+	for name, tc := range map[string]struct{ policy, want string }{
+		"full":           {"mode: full\nunknown_key: 1\n", "Mode: full\n  Patch runs: allowed\n  Warning: policy key \"unknown_key\""},
+		"report-only":    {"mode: report-only\n", "Mode: report-only\n  Patch runs: refused: host policy is report-only"},
+		"does not parse": {"mode: [\n", "Patch runs: refused: host policy is report-only"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rootAgent(t, tc.policy)
+			got := hostPolicyReport()
+			if !strings.Contains(got, tc.want) || !strings.Contains(got, hostPolicyFile(runtime.GOOS)) {
+				t.Fatalf("report:\n%s\nwant %q", got, tc.want)
+			}
+			if name == "does not parse" && !strings.Contains(got, "To fix it") {
+				t.Fatalf("the report names no fix:\n%s", got)
+			}
+		})
+	}
+	rootAgent(t, "")
+	loadHostPolicy = func() (privileged.Policy, []string) { return privileged.DefaultPolicy(), nil }
+	if got := hostPolicyReport(); !strings.Contains(got, "does not exist") || !strings.Contains(got, "Patch runs: allowed") {
+		t.Fatalf("without a file:\n%s", got)
 	}
 }
