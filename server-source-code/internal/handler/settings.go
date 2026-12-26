@@ -372,7 +372,7 @@ func (h *SettingsHandler) GetLoginSettings(w http.ResponseWriter, r *http.Reques
 	showNewsletter := h.cfg == nil || !h.cfg.AdminMode
 	adminMode := h.cfg != nil && h.cfg.AdminMode
 	JSON(w, http.StatusOK, map[string]interface{}{
-		"signup_enabled":               signUpOpen(h.cfg, s),
+		"signup_enabled":               signUpOpen(r.Context(), h.cfg, s),
 		"show_github_version_on_login": showGithubVersion,
 		"current_version":              currentVersion,
 		"show_newsletter":              showNewsletter,
@@ -808,6 +808,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 			"alerts_enabled":           true,
 			"timezone":                 config.ResolveTimezone(nil, h.cfg),
 			"admin_mode":               adminMode,
+			"signup_available":         !managedServer(r.Context(), h.cfg),
 			"calendar_feeds_enabled":   true,
 			"calendar_feed_max_detail": store.CalendarDetailMinimal,
 		}))
@@ -830,6 +831,7 @@ func (h *SettingsHandler) GetPublic(w http.ResponseWriter, r *http.Request) {
 		"updated_at":        s.UpdatedAt,
 		"timezone":          timezone,
 		"admin_mode":        adminMode,
+		"signup_available":  !managedServer(r.Context(), h.cfg),
 		// Exposed publicly so every authenticated user viewing hosts can render
 		// the Reporting pill correctly (green/amber/red boundary is computed as
 		// multiples of update_interval). Non-sensitive — just the agent
@@ -848,8 +850,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// In managed/multi-context mode, prevent self-registration from being enabled.
-	if h.cfg != nil && h.cfg.AdminMode {
+	if managedServer(r.Context(), h.cfg) {
 		delete(req, "signupEnabled")
 		delete(req, "signup_enabled")
 	}
