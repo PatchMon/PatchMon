@@ -420,7 +420,8 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 
 - **Backup codes.** If you ever regenerated your two-factor backup codes in an earlier version, do it again in **My Profile**. That page did not show the new codes, so the ones you wrote down no longer work.
 - **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
-- **Intune.** Download `install.ps1` and `uninstall.ps1` again, build the package again and upload it to the same app. A package built earlier keeps the old scripts. See *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
+- **Windows machines.** If other people sign in to a Windows machine that runs the agent, [renew its key](#renewing-the-key-of-a-windows-host) after the upgrade.
+- **Intune.** Download the scripts and `patchmon-settings.txt` again and build the package again. Your server's address and the token now go into `patchmon-settings.txt`. Create a new token for it, upload the package to the same app, then delete the old token. A package built earlier keeps the old scripts. See *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
 - **Sign-in settings.** Changing the Discord sign-in settings or the SSO scopes now needs the **Manage Superusers** permission as well as **Manage Settings**. The built-in `admin` role does not have it; `superadmin` does.
 - **Hosts you had excluded from a patch policy.** Host Policies have no exclusions. The **Host Policies** page lists each of these hosts with what the upgrade did. Read the list before you give a policy an automatic trigger: see [below](#upgrading-rollout-rings).
 - **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
@@ -4103,10 +4104,23 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1"; $ok = $? } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon install did not finish." }
+$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; try { New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; $env:PATCHMON_API_ID = "patchmon_a1b2c3d4"; $env:PATCHMON_API_KEY = "<64-char-key>"; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"=$env:PATCHMON_API_ID; "X-API-KEY"=$env:PATCHMON_API_KEY; "X-PatchMon-Credentials"="env"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Unblock-File -LiteralPath "$d\patchmon-install.ps1"; try { Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force } catch { }; & "$d\patchmon-install.ps1"; $ok = $? } finally { $env:PATCHMON_API_KEY = $null; if (Test-Path -LiteralPath $d) { Remove-Item -LiteralPath $d -Recurse -Force } }; if (-not $ok) { throw "The PatchMon install did not finish." }
 ```
 
 The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM. If the install does not finish, or the PatchMon service does not start within about 30 seconds, the command ends with an error: a window you pasted it into stays open, and `powershell.exe` returns a non-zero exit code, both with `-Command` and with `-File` for a command saved as a script. The removal commands under **Settings → Agent Updates** do the same.
+
+**Keys in PowerShell's logs.** PowerShell can write the text of commands to the event log `Microsoft-Windows-PowerShell/Operational` (event 4104), and every user who can sign in to the machine can read that log. By itself it records only commands that hold certain words, such as names of programming functions. The command that PatchMon shows you holds none of the words on PowerShell's published list, and splits one that occurs in your server's address. So copy the command from PatchMon rather than filling in your address and key on this page. These settings and tools can still put the key in a log, and nothing in the command can prevent it:
+
+- **Script block logging**, switched on by policy, records the text of every command.
+- **Module logging**, switched on by policy, can record the whole command with each step, also when it runs from a file.
+- **Transcription**, switched on by policy, records what is pasted into a window. Transcripts can go to a shared folder.
+- **`powershell.exe -Command "..."`**, as some RMM tools run it: PowerShell notes its own command line in its logs. The same goes for **`-EncodedCommand`**, whose text anyone can decode.
+
+So with an RMM tool, save the command as a script and run it with `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "<path>\patchmon.ps1"`. The script holds the key too: keep it in a folder that only administrators can open, and delete it after the install.
+
+If one of the points above applies and other people use the machine, treat the key as known to them and [renew it](#renewing-the-key-of-a-windows-host) after the install.
+
+To enrol many machines, use an auto-enrolment token with an **Expiration Date** on the last day of the rollout and a **Max Hosts Per Day** no higher than you need, and delete the token when you are done. Until then, whoever has its key and secret can add hosts. See *Auto-Enrolment API Documentation* and *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
 
 Click **Copy command**. The wizard then moves on to **Connection**, its last step.
 
@@ -4120,6 +4134,22 @@ On the Windows step, two optional tick-boxes are shown:
 | **Use curl instead of Invoke-WebRequest** | Some hardened / older Windows hosts fail with `Invoke-WebRequest` due to TLS 1.0/1.1 negotiation or chunked-transfer issues. Ticking this box uses `curl.exe` (shipped with Windows 10 1803+ and Server 2019+) instead. |
 
 If your server is using a commercially signed TLS certificate (Let's Encrypt, commercial CA), leave both unticked.
+
+##### Renewing the Key of a Windows Host {#renewing-the-key-of-a-windows-host}
+
+These steps give a host that already reports a new API ID and key. The old ones are refused as soon as you have done step 1, so do all four in one go.
+
+1. On the host's page, click the key icon (**View host credentials**), then **Regenerate** on the **Quick Install** tab. Copy the new values from the **API Credentials** tab before you close the window: the key is not shown again.
+2. On the machine, open a **Command Prompt** as administrator. Do not use PowerShell, because it can write the command to a log.
+3. Set the new values and restart the agent:
+
+   ```
+   "C:\Program Files\PatchMon\patchmon-agent.exe" config set-api <API_ID> <API_KEY> <SERVER_URL>
+   net stop PatchMonAgent
+   net start PatchMonAgent
+   ```
+
+4. Check in PatchMon that the host is connected again.
 
 ##### The `--force` Flag (Linux only)
 
@@ -4656,7 +4686,7 @@ This guide covers everything you need to manage the agent after installation: CL
 
 > **Data directory permissions (Windows).** The installer locks `C:\ProgramData\PatchMon\` and everything in it to `SYSTEM` and the local `Administrators` group, with inheritance disabled, so `config.yml` and `credentials.yml` cannot be read by other local users. The service re-applies this lock on every start, so an older install that was left world-readable is repaired automatically the next time the service runs.
 >
-> **Upgrading an older agent.** The first start of the new agent applies this lock. If other people can sign in to the machine, also run the install command again, which re-applies the directory and file permissions, and regenerate the host's API credentials in PatchMon.
+> **Upgrading an older agent.** The first start of the new agent applies this lock. If other people can sign in to the machine, also run the install command again, which re-applies the directory and file permissions, and [renew the host's key](#renewing-the-key-of-a-windows-host).
 
 #### Key Facts: macOS
 

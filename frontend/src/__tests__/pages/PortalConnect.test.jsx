@@ -4,6 +4,8 @@ import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import PortalSignIn from "../../pages/PortalSignIn";
+import { openAccountLink } from "../../utils/accountLink";
+import { memoryStorage } from "../memoryStorage";
 
 const mocks = vi.hoisted(() => ({
 	callback: vi.fn(),
@@ -11,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 	start: vi.fn(),
 	replace: vi.fn(),
 	assign: vi.fn(),
+	user: null,
 }));
 
 vi.mock("../../contexts/ThemeContext", () => ({
@@ -18,7 +21,7 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useForcedDark: () => {},
 }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ user: { id: "u1", email: "me@acme.example" } }),
+	useAuth: () => ({ user: mocks.user }),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({
@@ -31,7 +34,8 @@ vi.mock("../../utils/api", () => ({
 	accountLinkAPI: { cloudComplete: mocks.complete, cloudStart: mocks.start },
 }));
 
-const MARKER = "account_link_started";
+const markerKey = (state) => `patchmon.account_link.${state}`;
+const MINUTE = 60 * 1000;
 const assertionFor = (nonce) =>
 	`e30.${btoa(JSON.stringify({ nonce, email: "ana@example.com" }))
 		.replace(/\+/g, "-")
@@ -39,8 +43,11 @@ const assertionFor = (nonce) =>
 		.replace(/=+$/, "")}.sig`;
 const CONNECT_ASSERTION = assertionFor("state-1");
 
-const mark = (state = "state-1", returnPath = "/settings/billing") =>
-	sessionStorage.setItem(MARKER, JSON.stringify({ state, returnPath }));
+const mark = (state = "state-1", returnPath = "/settings/billing", over = {}) =>
+	localStorage.setItem(
+		markerKey(state),
+		JSON.stringify({ userId: "u1", returnPath, at: Date.now(), ...over }),
+	);
 
 const arrive = (assertion) => {
 	window.history.replaceState(null, "", `/login/portal#assertion=${assertion}`);
@@ -58,6 +65,7 @@ const arrive = (assertion) => {
 				<MemoryRouter initialEntries={["/login/portal"]}>
 					<Routes>
 						<Route path="/login/portal" element={<PortalSignIn />} />
+						<Route path="/" element={<div>page:home</div>} />
 						<Route path="/login" element={<div>page:login</div>} />
 						<Route path="/settings/billing" element={<div>page:billing</div>} />
 						<Route path="/settings/support" element={<div>page:support</div>} />
@@ -75,7 +83,9 @@ const httpError = (status, data = {}, headers = {}) =>
 
 beforeEach(() => {
 	vi.resetAllMocks();
+	mocks.user = { id: "u1", email: "me@acme.example" };
 	sessionStorage.clear();
+	vi.stubGlobal("localStorage", memoryStorage());
 });
 afterEach(() => {
 	vi.unstubAllGlobals();
@@ -84,7 +94,7 @@ afterEach(() => {
 });
 
 describe("coming back from Connect", () => {
-	it("connects once, says so and returns to the page that asked", async () => {
+	it("connects once, says so and returns to the page that asked, in any tab", async () => {
 		mark("state-1", "/settings/support");
 		let finish;
 		mocks.complete.mockReturnValue(
@@ -98,7 +108,7 @@ describe("coming back from Connect", () => {
 		);
 		expect(mocks.complete).toHaveBeenCalledTimes(1);
 		expect(mocks.complete).toHaveBeenCalledWith(CONNECT_ASSERTION);
-		expect(sessionStorage.length).toBe(0);
+		expect(localStorage.length).toBe(0);
 		finish({ data: { return_path: "/settings/support" } });
 		expect(await screen.findByText("page:support")).toBeInTheDocument();
 		expect(mocks.callback).not.toHaveBeenCalled();
@@ -139,7 +149,10 @@ describe("coming back from Connect", () => {
 			"/settings/billing",
 			"ana@example.com",
 		);
-		expect(JSON.parse(sessionStorage.getItem(MARKER)).state).toBe("state-2");
+		expect(
+			JSON.parse(localStorage.getItem(markerKey("state-2"))),
+		).toMatchObject({ userId: "u1", returnPath: "/settings/billing" });
+		expect(localStorage.getItem(markerKey("state-1"))).toBeNull();
 	});
 
 	it.each([
@@ -236,7 +249,9 @@ describe("coming back from Connect", () => {
 		await screen.findByRole("alert");
 		const kept = [
 			JSON.stringify({ ...sessionStorage }),
-			JSON.stringify({ ...localStorage }),
+			...Array.from({ length: localStorage.length }, (_, i) =>
+				localStorage.getItem(localStorage.key(i)),
+			),
 			document.documentElement.outerHTML,
 			JSON.stringify(spies.map((s) => s.mock.calls)),
 		].join();
@@ -245,12 +260,127 @@ describe("coming back from Connect", () => {
 	});
 });
 
+describe("when the answer cannot be used", () => {
+	const stops = async (title, text, action, page) => {
+		arrive(CONNECT_ASSERTION);
+		expect(screen.getByRole("heading")).toHaveTextContent(title);
+		expect(screen.getByRole("alert")).toHaveTextContent(text);
+		expect(mocks.complete).not.toHaveBeenCalled();
+		expect(mocks.callback).not.toHaveBeenCalled();
+		expect(localStorage.getItem(markerKey("state-1"))).toBeNull();
+		fireEvent.click(screen.getByRole("link", { name: action }));
+		expect(await screen.findByText(page)).toBeInTheDocument();
+	};
+
+	it("says to sign in first when the session is gone", async () => {
+		mark("state-1", "/settings/support");
+		mocks.user = null;
+		await stops(
+			"Sign in to PatchMon first",
+			"so your account was not connected. Sign in, then press Connect again on the Support page.",
+			"Sign in",
+			"page:login",
+		);
+	});
+
+	it("connects nothing for another person who is signed in now", async () => {
+		mark();
+		mocks.user = { id: "u2", email: "ben@acme.example" };
+		await stops(
+			"Your PatchMon account was not connected",
+			"Somebody else is signed in to PatchMon in this browser now.",
+			"Open PatchMon",
+			"page:home",
+		);
+		expect(document.body.textContent).not.toContain("me@acme.example");
+	});
+
+	it.each([
+		["20 minutes old", () => -20 * MINUTE],
+		["from the future", () => MINUTE],
+	])("says that an attempt has expired when it is %s", async (_name, age) => {
+		mark("state-1", "/settings/billing", { at: Date.now() + age() });
+		await stops(
+			"Your PatchMon account could not be confirmed",
+			"This attempt has expired. Press Connect again on the Billing page.",
+			"Back to Billing",
+			"page:billing",
+		);
+	});
+
+	it("still connects after 19 minutes", async () => {
+		mark("state-1", "/settings/billing", { at: Date.now() - 19 * MINUTE });
+		mocks.complete.mockResolvedValue({ data: {} });
+		arrive(CONNECT_ASSERTION);
+		expect(await screen.findByText("page:billing")).toBeInTheDocument();
+	});
+});
+
+describe("two tabs that press Connect", () => {
+	const PORTAL = "https://portal.example.invalid";
+	const press = (state, returnPath) => {
+		const here = window.location;
+		vi.stubGlobal("location", { assign: mocks.assign });
+		openAccountLink(
+			`${PORTAL}/patchmon/handoff?ctx=a&state=${state}`,
+			PORTAL,
+			returnPath,
+			"u1",
+		);
+		vi.stubGlobal("location", here);
+	};
+
+	it("each finish on their own, in any order and in a new tab", async () => {
+		press("state-1", "/settings/billing");
+		press("state-2", "/settings/support");
+		sessionStorage.clear();
+		mocks.complete.mockImplementation(() => Promise.resolve({ data: {} }));
+
+		const first = arrive(CONNECT_ASSERTION);
+		await screen.findByText("page:billing");
+		expect(localStorage.getItem(markerKey("state-2"))).not.toBeNull();
+		first.unmount();
+
+		arrive(assertionFor("state-2"));
+		await screen.findByText("page:billing");
+		expect(mocks.complete.mock.calls).toEqual([
+			[CONNECT_ASSERTION],
+			[assertionFor("state-2")],
+		]);
+		expect(mocks.callback).not.toHaveBeenCalled();
+		expect(localStorage.length).toBe(0);
+	});
+
+	it("clear away only markers that are too old or damaged", () => {
+		mark("old", "/settings/billing", { at: Date.now() - 21 * MINUTE });
+		mark("young");
+		localStorage.setItem(markerKey("damaged"), "{");
+		localStorage.setItem("theme", "dark");
+		press("state-2", "/settings/billing");
+		const left = Array.from({ length: localStorage.length }, (_, i) =>
+			localStorage.key(i),
+		);
+		expect(left.sort()).toEqual(
+			[markerKey("state-2"), markerKey("young"), "theme"].sort(),
+		);
+	});
+});
+
 describe("a normal sign-in", () => {
 	it.each([
 		["no marker", () => {}],
 		["a marker from an abandoned Connect", () => mark("another-state")],
-		["a damaged marker", () => sessionStorage.setItem(MARKER, "{")],
-		["a marker without a state", () => sessionStorage.setItem(MARKER, "{}")],
+		["a damaged marker", () => localStorage.setItem(markerKey("state-1"), "{")],
+		[
+			"a marker that names nobody",
+			() => mark("state-1", "/settings/billing", { userId: undefined }),
+		],
+		[
+			"nobody signed in",
+			() => {
+				mocks.user = null;
+			},
+		],
 	])("signs in with %s", async (_name, setUp) => {
 		setUp();
 		mocks.callback.mockResolvedValue({
@@ -263,7 +393,7 @@ describe("a normal sign-in", () => {
 		);
 		expect(mocks.callback).toHaveBeenCalledWith(CONNECT_ASSERTION);
 		expect(mocks.complete).not.toHaveBeenCalled();
-		expect(sessionStorage.getItem(MARKER)).toBeNull();
+		expect(localStorage.getItem(markerKey("state-1"))).toBeNull();
 	});
 
 	it("signs in with an assertion it cannot read, marker or not", async () => {
