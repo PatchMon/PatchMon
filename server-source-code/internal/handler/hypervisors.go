@@ -131,12 +131,19 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 		return
 	}
 	match, err := h.links.SaveInventory(r.Context(), host.ID, inv, h.now().UTC())
-	if err != nil {
+	full := errors.Is(err, store.ErrContextFull)
+	if err != nil && !full {
 		h.inventoryFailed(w, host.ID, err)
 		return
 	}
 	if match {
 		h.matcher.Request(r.Context())
+	}
+	if full {
+		slog.Warn("hypervisor: guest list not stored; there are too many guests", "host_id", host.ID, "max_mac_addresses_per_node", hypervisor.MaxNodeMACs, "max_guests", hypervisor.MaxContextGuests, "max_mac_addresses", hypervisor.MaxContextMACs)
+		JSON(w, http.StatusOK, map[string]any{"ok": true, "stored": false, "code": hypervisor.CodeTooManyGuests,
+			"message": "This guest list was not stored, and the last one is kept. One node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses"})
+		return
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -146,9 +153,6 @@ func (h *HypervisorsHandler) inventoryFailed(w http.ResponseWriter, hostID strin
 	case errors.Is(err, store.ErrInventoryTooSoon):
 		w.Header().Set("Retry-After", strconv.Itoa(int(hypervisor.MinInventoryGap/time.Second)))
 		Error(w, http.StatusTooManyRequests, "The last guest list of this node came less than 10 seconds ago")
-	case errors.Is(err, store.ErrContextFull):
-		slog.Warn("hypervisor: guest list not stored; all nodes together have too many guests", "host_id", hostID, "max_guests", hypervisor.MaxContextGuests, "max_mac_addresses", hypervisor.MaxContextMACs)
-		JSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "PatchMon keeps at most 20,000 guests with 100,000 MAC addresses for all hypervisors together. This guest list does not fit", "code": hypervisor.CodeTooManyGuests})
 	case errors.Is(err, store.ErrMatchingBusy):
 		w.Header().Set("Retry-After", "60")
 		Error(w, http.StatusServiceUnavailable, "Too many guest lists are waiting. Try again later")
@@ -230,7 +234,10 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 			*out.Guest, out.Node.GuestNode = out.Guest.Unnamed(), out.Node.Unnamed()
 		}
 		out.Method, out.Trust, out.Problem = v.Link.Method, &v.Link.Trust, v.Link.Problem
-		out.VerifiedBy, out.VerifiedAt = v.Link.VerifiedBy, v.Link.VerifiedAt
+		out.VerifiedBy = v.Link.VerifiedBy
+		if v.Link.Trust == hypervisor.TrustVerified {
+			out.VerifiedAt = v.Link.VerifiedAt
+		}
 	case v.Link.Problem != nil && *v.Link.Problem == hypervisor.ProblemAmbiguous:
 		out.State, out.Problem = "ambiguous", v.Link.Problem
 	default:
@@ -353,8 +360,13 @@ func (h *HypervisorsHandler) PickerGuests(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	hostID := r.URL.Query().Get("host_id")
+	if !utf8.ValidString(hostID) || strings.ContainsRune(hostID, 0) {
+		Error(w, http.StatusBadRequest, "Invalid host_id")
+		return
+	}
 	names := h.mayViewHosts(r)
-	guests, total, err := h.links.ListPickerGuests(r.Context(), search, r.URL.Query().Get("host_id"), names, r.URL.Query().Get("unlinked") == "true", pageLimit(r, pickerPageLimit))
+	guests, total, err := h.links.ListPickerGuests(r.Context(), search, hostID, names, r.URL.Query().Get("unlinked") == "true", pageLimit(r, pickerPageLimit))
 	if err != nil {
 		slog.Error("hypervisor: could not list guests to pick from", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to load guests")

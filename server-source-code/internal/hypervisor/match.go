@@ -53,10 +53,18 @@ type Edge struct {
 // missing edge does not mean that host and guest differ.
 type Evidence struct {
 	Edges   []Edge
-	Unknown map[string]bool
+	Unknown map[string]Crowd
 }
 
-// Link is the link of one host.
+// Crowd says by which identifiers more guests match a host than are compared. It is empty when an identifier was left out
+// because too many hosts have it.
+type Crowd struct {
+	ByUUID bool
+	ByMAC  bool
+}
+
+// Link is the link of one host. VerifiedAt stays when the trust is dropped: a link that was verified once does not give way to
+// another host by itself.
 type Link struct {
 	HostID           string
 	GuestID          *string
@@ -116,7 +124,7 @@ func (l *Link) OnlyClaimed() bool {
 
 // DropTrust makes a link display-only.
 func (l *Link) DropTrust() {
-	l.Trust, l.VerifiedBy, l.VerifiedByUserID, l.VerifiedAt = TrustLinked, nil, nil, nil
+	l.Trust, l.VerifiedBy, l.VerifiedByUserID = TrustLinked, nil, nil
 }
 
 func newLink(hostID string) *Link { return &Link{HostID: hostID, Trust: TrustLinked} }
@@ -129,7 +137,7 @@ type matcher struct {
 	byUUID  map[string][]string
 	byMAC   map[string][]string
 	held    map[string]string
-	unknown map[string]bool
+	unknown map[string]Crowd
 }
 
 // Match works out what every link should be and returns only the differences. Running it again on its own
@@ -212,6 +220,11 @@ func newMatcher(now time.Time, guests []Guest, ev Evidence, links []Link) *match
 			m.byMAC[e.GuestID] = append(m.byMAC[e.GuestID], e.HostID)
 		}
 	}
+	for id, crowd := range ev.Unknown {
+		if m.hosts[id] == nil && !unlinked[id] && crowd != (Crowd{}) {
+			m.hosts[id] = &hostEdges{}
+		}
+	}
 	return m
 }
 
@@ -286,8 +299,8 @@ func (m *matcher) next(l Link) *Link {
 	if g, ok := m.follow(l); ok {
 		moved := l
 		// A person compared the guest on one node. Proof is asked for again before every action, so it survives the move,
-		// unless the guest arrives without the uid it had.
-		if !l.Proven() || (l.PinnedUID != nil && g.PlatformUID == nil) {
+		// unless the guest arrives without the uid it had, or its old entry was deleted in the meantime.
+		if !l.Proven() || l.GuestID == nil || (l.PinnedUID != nil && g.PlatformUID == nil) {
 			moved.DropTrust()
 		}
 		moved.Problem = nil
@@ -318,11 +331,16 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		// A node can get a new cluster key, for example on an upgrade. The guest is the same, so only the pin follows.
 		l.PinnedClusterKey = &g.ClusterKey
 	}
-	if !evidence && !differs && m.unknown[l.HostID] {
-		if l.Problem != nil && *l.Problem == ProblemGone {
-			l.Problem = nil
+	if crowd, unknown := m.unknown[l.HostID]; unknown && !differs {
+		if crowd.ByUUID || (crowd.ByMAC && !byUUID) {
+			return crowded(l, manual)
 		}
-		return &l
+		if !evidence {
+			if l.Problem != nil && *l.Problem == ProblemGone {
+				l.Problem = nil
+			}
+			return &l
+		}
 	}
 	changed := func() *Link {
 		l.DropTrust()
@@ -335,7 +353,7 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		if differs {
 			return changed()
 		}
-		if !evidence {
+		if !evidence && !flagged {
 			if other, _, ok := m.unique(l.HostID); ok && other != g.ID {
 				l.Problem = ptr(ProblemAmbiguous)
 				if !l.Proven() {
@@ -385,6 +403,9 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		}
 		return &l
 	case !differs:
+		if l.VerifiedAt == nil && m.matchesOther(l.HostID, g.ID) {
+			return m.fresh(l.HostID)
+		}
 		return changed()
 	}
 	if l.Proven() || flagged {
@@ -397,6 +418,25 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		return changed()
 	}
 	return m.fresh(l.HostID)
+}
+
+// crowded flags a link whose host is matched by more guests than are compared, as a single other match would.
+func crowded(l Link, manual bool) *Link {
+	problem := ""
+	if l.Problem != nil {
+		problem = *l.Problem
+	}
+	switch {
+	case problem == ProblemChanged, problem == ProblemMismatch:
+	case manual && l.Trust == TrustLinked && problem != ProblemAmbiguous:
+		l.Problem = nil
+	default:
+		l.Problem = ptr(ProblemAmbiguous)
+		if !l.Proven() {
+			l.DropTrust()
+		}
+	}
+	return &l
 }
 
 // follow finds the pinned guest on the node that reports it now.
@@ -433,6 +473,11 @@ func (m *matcher) evidence(hostID, guestID string) (byUUID, byMAC bool) {
 		return false, false
 	}
 	return slices.Contains(h.uuid, guestID), slices.Contains(h.mac, guestID)
+}
+
+// matchesOther reports whether a host other than this one matches the guest.
+func (m *matcher) matchesOther(hostID, guestID string) bool {
+	return slices.ContainsFunc(slices.Concat(m.byUUID[guestID], m.byMAC[guestID]), func(h string) bool { return h != hostID })
 }
 
 // rival returns another guest that matches the host at least as well as g. A guest that is on its way to another node is
@@ -474,25 +519,22 @@ func copied(a, b Guest) bool {
 	return a.NodeReportedAt.After(since) && b.NodeReportedAt.After(since)
 }
 
-// unique returns the guest when exactly one host and one guest match. A UUID match beats a MAC match.
+// unique returns the guest when no other guest matches the host in any way, everything was compared, and no other host
+// matches the guest. Only between hosts does a UUID match beat a MAC match.
 func (m *matcher) unique(hostID string) (guestID, method string, ok bool) {
 	h := m.hosts[hostID]
-	if h == nil {
+	if _, unknown := m.unknown[hostID]; h == nil || unknown {
 		return "", "", false
 	}
-	switch {
-	case len(h.uuid) == 1:
-		g := h.uuid[0]
-		if len(m.byUUID[g]) == 1 && (len(h.mac) == 0 || slices.Contains(h.mac, g)) {
-			return g, MethodUUID, true
-		}
-	case len(h.uuid) == 0 && len(h.mac) == 1:
-		g := h.mac[0]
-		if len(m.byUUID[g]) == 0 && len(m.byMAC[g]) == 1 {
-			return g, MethodMAC, true
-		}
+	guests := slices.Concat(h.uuid, h.mac)
+	if len(guests) == 0 || slices.ContainsFunc(guests, func(g string) bool { return g != guests[0] }) {
+		return "", "", false
 	}
-	return "", "", false
+	g := guests[0]
+	if len(h.uuid) > 0 {
+		return g, MethodUUID, len(m.byUUID[g]) == 1
+	}
+	return g, MethodMAC, len(m.byUUID[g]) == 0 && len(m.byMAC[g]) == 1
 }
 
 func (m *matcher) fresh(hostID string) *Link {

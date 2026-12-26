@@ -3,6 +3,7 @@
 	"with_host": 2,
 	"matching": 3,
 	"reported_at": "2026-12-29T10:15:00Z",
+	"not_stored_at": null,
 	"inventory_allowed": true,
 	"snapshots_allowed": false,
 	"guests": [

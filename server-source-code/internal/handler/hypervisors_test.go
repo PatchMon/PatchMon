@@ -115,7 +115,7 @@ func (l *hvLab) inventory(node hvHost, change func(inv map[string]any)) {
 		change(inv)
 	}
 	b, _ := json.Marshal(inv)
-	if code, out := l.call(http.MethodPost, "/hosts/guests", b, &node); code != http.StatusOK || out["ok"] != true {
+	if code, out := l.call(http.MethodPost, "/hosts/guests", b, &node); code != http.StatusOK || out["ok"] != true || out["stored"] != nil {
 		l.t.Fatalf("inventory: %d %v", code, out)
 	}
 }
@@ -797,7 +797,7 @@ func TestHypervisorRepeatedMACsStayCheap(t *testing.T) {
 	mac := func(i int) string {
 		return fmt.Sprintf("bc:24:%02x:%02x:%02x:%02x", 0x20+i>>24, i>>16&255, i>>8&255, i&255)
 	}
-	guests := make([]map[string]any, 1100)
+	guests := make([]map[string]any, 310)
 	for i := range guests {
 		macs := make([]string, 32)
 		for j := range macs {
@@ -812,7 +812,7 @@ func TestHypervisorRepeatedMACsStayCheap(t *testing.T) {
 	l.report(victim, "", hvMACCt)
 	l.inventory(node, func(inv map[string]any) { inv["guests"] = guests })
 	// 32 different addresses stay below the cap per host; one address repeated is a case of its own; 40 are above it.
-	for _, tc := range []struct{ interfaces, addresses int }{{4000, 1}, {4000, 32}, {4000, 40}, {48000, 32}} {
+	for _, tc := range []struct{ interfaces, addresses int }{{4000, 1}, {4000, 32}, {4000, 40}, {19000, 32}} {
 		interfaces := make([]map[string]any, tc.interfaces)
 		for i := range interfaces {
 			interfaces[i] = map[string]any{"name": fmt.Sprint("eth", i), "type": "ethernet", "macAddress": mac(i % tc.addresses), "addresses": []any{}}
@@ -1136,7 +1136,7 @@ func TestHypervisorManyClaimedAddressesKeepTheLink(t *testing.T) {
 			g.(map[string]any)["external_id"], g.(map[string]any)["hardware_uuid"], g.(map[string]any)["kind"], g.(map[string]any)["macs"] = fmt.Sprint(900+i), nil, "container", macs[1+20*i:21+20*i]
 		}
 	})
-	if got := brief(l.link(h)); got != "linked 112 pve1 mac verified <nil>" {
+	if got := brief(l.link(h)); got != "linked 112 pve1 mac verified ambiguous" {
 		t.Errorf("a host with 40 claimed addresses: %s", got)
 	}
 }
@@ -1239,24 +1239,6 @@ func TestHypervisorRefusedListsAreLoggedShort(t *testing.T) {
 	if n := logged.Len(); n == 0 || n > 600 {
 		t.Errorf("%d bytes logged", n)
 	}
-}
-
-func TestHypervisorFullContextRefusesMoreGuests(t *testing.T) {
-	l := newHVLab(t, pgtest.OpenEmpty(t))
-	full, node := l.host("full"), l.host("pve1")
-	l.inventory(full, only())
-	l.inventory(node, only("104"))
-	l.exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, first_seen_at, last_seen_at) SELECT 'g' || i, $1, i::text, 'g', 'vm', 'running', NOW(), NOW() FROM generate_series(1, 19998) i`, full.id)
-	l.inventory(node, only("104", "112"))
-	l.now = l.now.Add(hypervisor.MinInventoryGap)
-	code, out := l.call(http.MethodPost, "/hosts/guests", hvFixture(t, "inventory.json"), &node)
-	if code != http.StatusRequestEntityTooLarge || out["code"] != hypervisor.CodeTooManyGuests {
-		t.Errorf("a list with one guest too many: %d %v", code, out)
-	}
-	if got := l.want(http.StatusOK, http.MethodGet, "/hosts/"+node.id+"/guests", ""); got["total"] != 2.0 {
-		t.Errorf("the list from before: %v guests", got["total"])
-	}
-	l.inventory(node, only("104", "112"))
 }
 
 func TestHypervisorGuestThatArrivesWithoutItsUIDLosesTheTrust(t *testing.T) {

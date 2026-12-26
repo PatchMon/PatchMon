@@ -146,11 +146,12 @@ func matchingOnce(ctx context.Context, d *database.DB, now time.Time, hostID str
 	return tx.Commit(ctx)
 }
 
-// ErrContextFull is returned for a guest list that would take the context over what matching can hold.
+// ErrContextFull is returned for a guest list that was not stored, because the node or all nodes together would have more than
+// matching can hold. The node keeps the guests it had and does not count as silent.
 var ErrContextFull = errors.New("the context has too many guests")
 
-// fitsContext refuses a list that would take the context over its limits. A node may always send a list that is not longer
-// than the one it has here, so those that are in stay in.
+// fitsContext refuses a list that would take the node over its share or the context over its limits. Within its share a node
+// may always send a list that is not longer than the one it has here, so those that are in stay in.
 func fitsContext(ctx context.Context, q *db.Queries, nodeHostID string, guests []hypervisor.ReportedGuest) error {
 	n, err := q.CountContextGuests(ctx, nodeHostID)
 	if err != nil {
@@ -160,7 +161,7 @@ func fitsContext(ctx context.Context, q *db.Queries, nodeHostID string, guests [
 	for _, g := range guests {
 		macs += len(g.MACs)
 	}
-	if (len(guests) > int(n.Own) && len(guests)+int(n.Others) > hypervisor.MaxContextGuests) ||
+	if macs > hypervisor.MaxNodeMACs || (len(guests) > int(n.Own) && len(guests)+int(n.Others) > hypervisor.MaxContextGuests) ||
 		(macs > int(n.OwnMacs) && macs+int(n.OtherMacs) > hypervisor.MaxContextMACs) {
 		return ErrContextFull
 	}
@@ -172,7 +173,7 @@ var ErrInventoryTooSoon = errors.New("guest list sent too soon after the last on
 
 // SaveInventory replaces the guests of one node. Only that node's rows are written, and it does not wait for matching.
 // match reports whether links must be matched again, because something they depend on changed: an identifier, the
-// cluster, which guests there are, or a node going silent or coming back.
+// cluster, which guests there are, or a node going silent or coming back. It can be true with ErrContextFull too.
 func (s *HypervisorsStore) SaveInventory(ctx context.Context, nodeHostID string, inv *hypervisor.Inventory, now time.Time) (match bool, err error) {
 	caps, err := json.Marshal(inv.Capabilities)
 	if err != nil {
@@ -198,10 +199,17 @@ func (s *HypervisorsStore) SaveInventory(ctx context.Context, nodeHostID string,
 	if err != nil {
 		return false, err
 	}
+	full := false
 	err = s.inventoryTx(ctx, func(q *db.Queries) error {
 		match, err = saveInventory(ctx, q, nodeHostID, inv, caps, payload, reported, now)
+		if full = errors.Is(err, ErrContextFull); full {
+			return nil
+		}
 		return err
 	})
+	if err == nil && full {
+		err = ErrContextFull
+	}
 	return match, err
 }
 
@@ -225,37 +233,53 @@ func (s *HypervisorsStore) inventoryTx(ctx context.Context, fn func(q *db.Querie
 	})
 }
 
+// lastHeard is when a node last sent a list, stored or not.
+func lastHeard(h *db.Hypervisor) time.Time {
+	if h.NotStoredAt.Valid && h.NotStoredAt.Time.After(h.ReportedAt.Time) {
+		return h.NotStoredAt.Time
+	}
+	return h.ReportedAt.Time
+}
+
 func saveInventory(ctx context.Context, q *db.Queries, nodeHostID string, inv *hypervisor.Inventory, caps, payload []byte, reported []string, now time.Time) (bool, error) {
 	row, err := q.LockHypervisor(ctx, nodeHostID)
 	before, err := nilIfNoRows(&row, err)
 	if err != nil {
 		return false, err
 	}
-	if before != nil && now.Sub(before.ReportedAt.Time) < hypervisor.MinInventoryGap {
+	if before != nil && now.Sub(lastHeard(before)) < hypervisor.MinInventoryGap {
 		return false, ErrInventoryTooSoon
 	}
 	known, err := q.ListNodeGuestIdentities(ctx, nodeHostID)
 	if err != nil {
 		return false, err
 	}
+	var notStored pgtype.Timestamptz
 	if len(inv.Guests) > 0 {
-		if err := fitsContext(ctx, q, nodeHostID, inv.Guests); err != nil {
+		err := fitsContext(ctx, q, nodeHostID, inv.Guests)
+		if errors.Is(err, ErrContextFull) {
+			notStored = timestamptz(now)
+		} else if err != nil {
 			return false, err
 		}
 	}
-	replaced, changed := compareGuests(known, inv.Guests)
+	var replaced []string
+	changed := false
+	if !notStored.Valid {
+		replaced, changed = compareGuests(known, inv.Guests)
+	}
 	if len(replaced) > 0 {
 		// The one write outside this node's rows. Under the lock, or a match that is running now could put the trust back.
 		if err := q.LockHypervisorMatching(ctx); err != nil {
 			return false, err
 		}
 	}
-	if before == nil || before.ClusterKey != inv.ClusterKey || now.Sub(before.ReportedAt.Time) > hypervisor.StaleAfter {
+	if before == nil || before.ClusterKey != inv.ClusterKey || now.Sub(lastHeard(before)) > hypervisor.StaleAfter {
 		changed = true
 	} else if !changed {
 		// A silent node's guest may now be this node's. Each node notices that once, at its first report after.
 		if changed, err = q.TwinWentSilent(ctx, db.TwinWentSilentParams{NodeHostID: nodeHostID, ClusterKey: inv.ClusterKey,
-			After: timestamptz(before.ReportedAt.Time.Add(-hypervisor.StaleAfter)), Until: timestamptz(now.Add(-hypervisor.StaleAfter))}); err != nil {
+			After: timestamptz(lastHeard(before).Add(-hypervisor.StaleAfter)), Until: timestamptz(now.Add(-hypervisor.StaleAfter))}); err != nil {
 			return false, err
 		}
 	}
@@ -263,7 +287,7 @@ func saveInventory(ctx context.Context, q *db.Queries, nodeHostID string, inv *h
 		HostID: nodeHostID, Platform: inv.Platform, PlatformName: inv.PlatformName, Version: inv.Version, IDLabel: inv.IDLabel,
 		NodeName: inv.NodeName, ClusterKey: inv.ClusterKey, ClusterName: inv.ClusterName, Clustered: inv.Clustered,
 		InventoryAllowed: inv.InventoryAllowed, SnapshotsAllowed: inv.Snapshots.Allowed, MaxUsedPercent: inv.Snapshots.MaxUsedPercent,
-		Capabilities: caps, ReportedAt: timestamptz(now),
+		Capabilities: caps, ReportedAt: timestamptz(now), NotStoredAt: notStored,
 	}); err != nil {
 		return false, err
 	}
@@ -271,6 +295,9 @@ func saveInventory(ctx context.Context, q *db.Queries, nodeHostID string, inv *h
 		if err := auditNewHypervisor(ctx, q, nodeHostID, inv); err != nil {
 			return false, err
 		}
+	}
+	if notStored.Valid {
+		return changed, ErrContextFull
 	}
 	if !inv.InventoryAllowed {
 		return changed || len(known) > 0, q.DeleteHypervisorGuests(ctx, nodeHostID)
@@ -563,9 +590,12 @@ func (ids identifiers) find(value string) (found identifiers, compared bool) {
 	return ids[start:end], true
 }
 
+// macOfManyHosts is what ListHostsWithMACs returns for an address that more than MaxShared hosts have.
+const macOfManyHosts = "-"
+
 // matchingEvidence finds the hosts that share a hardware UUID or MAC address with a guest that is there.
 func matchingEvidence(ctx context.Context, q *db.Queries, guests []db.ListGuestsForMatchingRow) (hypervisor.Evidence, error) {
-	ev := hypervisor.Evidence{Unknown: map[string]bool{}}
+	ev := hypervisor.Evidence{Unknown: map[string]hypervisor.Crowd{}}
 	var uuids, macs identifiers
 	for i, g := range guests {
 		if g.Gone {
@@ -616,7 +646,7 @@ func matchingEvidence(ctx context.Context, q *db.Queries, guests []db.ListGuests
 		for _, r := range rows {
 			found, compared := uuids.find(r.MachineID)
 			if !compared || hosts[r.MachineID] > hypervisor.MaxShared {
-				ev.Unknown[r.ID] = true
+				ev.Unknown[r.ID] = hypervisor.Crowd{ByUUID: !compared}
 				continue
 			}
 			add(r.ID, found, func(e *hypervisor.Edge) { e.ByUUID = true })
@@ -628,13 +658,15 @@ func matchingEvidence(ctx context.Context, q *db.Queries, guests []db.ListGuests
 			return ev, err
 		}
 		for _, r := range rows {
-			found, compared := macs.find(r.Mac)
-			if r.Mac == "" || !compared {
-				ev.Unknown[r.ID] = true
+			crowd := ev.Unknown[r.ID]
+			if r.Mac == macOfManyHosts {
+				ev.Unknown[r.ID] = crowd
 				continue
 			}
-			if !add(r.ID, found, func(e *hypervisor.Edge) { e.ByMAC = true }) {
-				ev.Unknown[r.ID] = true
+			found, compared := macs.find(r.Mac)
+			if r.Mac == "" || !compared || !add(r.ID, found, func(e *hypervisor.Edge) { e.ByMAC = true }) {
+				crowd.ByMAC = true
+				ev.Unknown[r.ID] = crowd
 			}
 		}
 	}
@@ -698,6 +730,8 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID 
 		e.Metadata = map[string]any{"host_id": c.HostID, "host_name": names[c.HostID], "automatic": e.ActorUserID == ""}
 		if g, ok := info[guestID]; ok {
 			e.Metadata["node_host_id"], e.Metadata["node_name"], e.Metadata["external_id"] = g.NodeHostID, g.NodeName, g.ExternalID
+		} else if guestID == "" && c.Before != nil && c.Before.PinnedExternalID != nil {
+			e.Metadata["external_id"] = *c.Before.PinnedExternalID
 		}
 		if g, ok := info[c.ClaimedBy]; ok && event == AuditHypervisorLinkProblem {
 			e.Metadata["claimed_by_node_host_id"], e.Metadata["claimed_by_node_name"], e.Metadata["claimed_by_external_id"] = g.NodeHostID, g.NodeName, g.ExternalID
@@ -746,7 +780,7 @@ func linkEvent(c hypervisor.Change) (event, guestID string, method, problem *str
 		return AuditHypervisorLinkProblem, cur, after.Method, after.Problem
 	case cur != "" && cur != old:
 		return AuditHypervisorLinkSet, cur, after.Method, nil
-	case old != "" && cur == "", after.Unlinked && !before.Unlinked:
+	case old != "" && cur == "", after.Unlinked && !before.Unlinked, c.After == nil && before.PinnedExternalID != nil:
 		return AuditHypervisorLinkRemoved, old, before.Method, nil
 	}
 	return "", "", nil, nil
@@ -874,7 +908,7 @@ func linkedGuestInfo(ctx context.Context, q *db.Queries, l *hypervisor.Link) (ma
 func (s *HypervisorsStore) DetectLink(ctx context.Context, hostID string, audit AuditEntry, now time.Time) error {
 	return s.matchingTx(ctx, now, hostID, audit, func(q *db.Queries) (bool, error) {
 		l, err := currentLink(ctx, q, hostID)
-		if err != nil || l == nil || (l.Problem == nil && !l.Unlinked) {
+		if err != nil || l == nil || (l.Problem == nil && !l.Unlinked) || l.OnlyClaimed() {
 			return err == nil, err
 		}
 		if l.Unlinked || l.PinnedExternalID == nil {
@@ -1009,6 +1043,7 @@ type NodeGuests struct {
 	WithHost         int         `json:"with_host"`
 	Matching         int         `json:"matching"`
 	ReportedAt       *time.Time  `json:"reported_at"`
+	NotStoredAt      *time.Time  `json:"not_stored_at"`
 	InventoryAllowed bool        `json:"inventory_allowed"`
 	SnapshotsAllowed bool        `json:"snapshots_allowed"`
 	Guests           []NodeGuest `json:"guests"`
@@ -1023,7 +1058,8 @@ func (s *HypervisorsStore) ListNodeGuests(ctx context.Context, nodeHostID, filte
 	if err != nil || node == nil {
 		return out, err
 	}
-	out.ReportedAt, out.InventoryAllowed, out.SnapshotsAllowed = pgtime.PtrTz(node.ReportedAt), node.InventoryAllowed, node.SnapshotsAllowed
+	out.ReportedAt, out.NotStoredAt = pgtime.PtrTz(node.ReportedAt), pgtime.PtrTz(node.NotStoredAt)
+	out.InventoryAllowed, out.SnapshotsAllowed = node.InventoryAllowed, node.SnapshotsAllowed
 	counts, err := q.CountNodeGuests(ctx, db.CountNodeGuestsParams{LinkFilter: filter, Search: nilIfEmpty(search), NodeHostID: nodeHostID})
 	if err != nil {
 		return nil, err

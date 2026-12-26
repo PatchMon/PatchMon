@@ -151,13 +151,16 @@ export const linkProblemText = (link, hostName) => {
 				text:
 					link.guest && link.node
 						? `${idLabel(link.guest)} ${link.guest.external_id} is no longer on ${link.node.name || "its hypervisor"}.`
-						: `The guest linked to ${hostName} no longer exists.`,
+						: `The guest linked to ${hostName} is no longer in any guest list. PatchMon links it again if it comes back.`,
 				fix: "Choose the right guest, or detect again to look for a match.",
 			};
 		default:
 			return null;
 	}
 };
+
+export const isWaiting = (link) =>
+	link?.state === "none" && link.problem === "gone";
 
 const ERROR_TEXT = {
 	confirm_mismatch:

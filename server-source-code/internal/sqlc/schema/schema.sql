@@ -1874,7 +1874,8 @@ CREATE TABLE IF NOT EXISTS hypervisors (
     snapshots_allowed BOOLEAN NOT NULL DEFAULT false,
     max_used_percent INTEGER,
     capabilities JSONB NOT NULL DEFAULT '{}',
-    reported_at TIMESTAMPTZ NOT NULL
+    reported_at TIMESTAMPTZ NOT NULL,
+    not_stored_at TIMESTAMPTZ
 );
 
 CREATE TABLE IF NOT EXISTS hypervisor_guests (

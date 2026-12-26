@@ -129,7 +129,7 @@ func (q *Queries) DeleteHypervisorLink(ctx context.Context, hostID string) error
 }
 
 const deleteHypervisorsSilentSince = `-- name: DeleteHypervisorsSilentSince :exec
-DELETE FROM hypervisors WHERE reported_at < $1::timestamptz
+DELETE FROM hypervisors WHERE GREATEST(reported_at, not_stored_at) < $1::timestamptz
 `
 
 func (q *Queries) DeleteHypervisorsSilentSince(ctx context.Context, since pgtype.Timestamptz) error {
@@ -138,7 +138,7 @@ func (q *Queries) DeleteHypervisorsSilentSince(ctx context.Context, since pgtype
 }
 
 const getHypervisor = `-- name: GetHypervisor :one
-SELECT host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name, clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at FROM hypervisors WHERE host_id = $1
+SELECT host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name, clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at, not_stored_at FROM hypervisors WHERE host_id = $1
 `
 
 func (q *Queries) GetHypervisor(ctx context.Context, hostID string) (Hypervisor, error) {
@@ -159,6 +159,7 @@ func (q *Queries) GetHypervisor(ctx context.Context, hostID string) (Hypervisor,
 		&i.MaxUsedPercent,
 		&i.Capabilities,
 		&i.ReportedAt,
+		&i.NotStoredAt,
 	)
 	return i, err
 }
@@ -391,7 +392,7 @@ func (q *Queries) ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGu
 
 const listGuestsForMatching = `-- name: ListGuestsForMatching :many
 SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
-    g.first_seen_at, h.cluster_key, h.node_name, h.reported_at
+    g.first_seen_at, h.cluster_key, h.node_name, GREATEST(h.reported_at, h.not_stored_at)::timestamptz AS reported_at
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id
 `
@@ -614,7 +615,7 @@ WITH pairs AS (
 ), counted AS (
     SELECT id, mac, count(*) OVER (PARTITION BY id) AS macs, count(*) OVER (PARTITION BY mac) AS hosts FROM pairs
 )
-SELECT DISTINCT id, COALESCE(CASE WHEN macs <= $1::int AND hosts <= $1::int THEN mac END, '')::text AS mac
+SELECT DISTINCT id, (CASE WHEN macs > $1::int THEN '' WHEN hosts > $1::int THEN '-' ELSE mac END)::text AS mac
 FROM counted ORDER BY id, mac
 `
 
@@ -628,7 +629,8 @@ type ListHostsWithMACsRow struct {
 	Mac string `json:"mac"`
 }
 
-// A row without a MAC address stands for all those of the host that are not compared, so a host never has more than most + 1 rows.
+// Instead of a MAC address, ” stands for all those of a host that has too many, and '-' for those that too many hosts have. So a
+// host never has more than most + 1 rows.
 func (q *Queries) ListHostsWithMACs(ctx context.Context, arg ListHostsWithMACsParams) ([]ListHostsWithMACsRow, error) {
 	rows, err := q.db.Query(ctx, listHostsWithMACs, arg.Most, arg.Macs)
 	if err != nil {
@@ -913,7 +915,7 @@ func (q *Queries) ListNodeGuests(ctx context.Context, arg ListNodeGuestsParams) 
 }
 
 const lockHypervisor = `-- name: LockHypervisor :one
-SELECT host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name, clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at FROM hypervisors WHERE host_id = $1 FOR UPDATE
+SELECT host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name, clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at, not_stored_at FROM hypervisors WHERE host_id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockHypervisor(ctx context.Context, hostID string) (Hypervisor, error) {
@@ -934,6 +936,7 @@ func (q *Queries) LockHypervisor(ctx context.Context, hostID string) (Hypervisor
 		&i.MaxUsedPercent,
 		&i.Capabilities,
 		&i.ReportedAt,
+		&i.NotStoredAt,
 	)
 	return i, err
 }
@@ -1027,7 +1030,8 @@ const twinWentSilent = `-- name: TwinWentSilent :one
 SELECT EXISTS (
     SELECT 1 FROM hypervisor_guests g
     JOIN hypervisors other ON other.cluster_key = $1 AND other.host_id <> $2
-        AND other.reported_at >= $3::timestamptz AND other.reported_at < $4::timestamptz
+        AND GREATEST(other.reported_at, other.not_stored_at) >= $3::timestamptz
+        AND GREATEST(other.reported_at, other.not_stored_at) < $4::timestamptz
     JOIN hypervisor_guests twin ON twin.node_host_id = other.host_id AND twin.external_id = g.external_id AND twin.gone_at IS NULL
     WHERE g.node_host_id = $2 AND g.gone_at IS NULL
 )
@@ -1054,14 +1058,16 @@ func (q *Queries) TwinWentSilent(ctx context.Context, arg TwinWentSilentParams) 
 
 const upsertHypervisor = `-- name: UpsertHypervisor :exec
 INSERT INTO hypervisors (host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name,
-    clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+    clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at, not_stored_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (host_id) DO UPDATE SET
     platform = EXCLUDED.platform, platform_name = EXCLUDED.platform_name, version = EXCLUDED.version,
     id_label = EXCLUDED.id_label, node_name = EXCLUDED.node_name, cluster_key = EXCLUDED.cluster_key,
     cluster_name = EXCLUDED.cluster_name, clustered = EXCLUDED.clustered,
     inventory_allowed = EXCLUDED.inventory_allowed, snapshots_allowed = EXCLUDED.snapshots_allowed,
-    max_used_percent = EXCLUDED.max_used_percent, capabilities = EXCLUDED.capabilities, reported_at = EXCLUDED.reported_at
+    max_used_percent = EXCLUDED.max_used_percent, capabilities = EXCLUDED.capabilities,
+    reported_at = CASE WHEN EXCLUDED.not_stored_at IS NULL THEN EXCLUDED.reported_at ELSE hypervisors.reported_at END,
+    not_stored_at = EXCLUDED.not_stored_at
 `
 
 type UpsertHypervisorParams struct {
@@ -1079,8 +1085,10 @@ type UpsertHypervisorParams struct {
 	MaxUsedPercent   *int32             `json:"max_used_percent"`
 	Capabilities     []byte             `json:"capabilities"`
 	ReportedAt       pgtype.Timestamptz `json:"reported_at"`
+	NotStoredAt      pgtype.Timestamptz `json:"not_stored_at"`
 }
 
+// With not_stored_at set, the guests and their reported_at stay as they were.
 func (q *Queries) UpsertHypervisor(ctx context.Context, arg UpsertHypervisorParams) error {
 	_, err := q.db.Exec(ctx, upsertHypervisor,
 		arg.HostID,
@@ -1097,6 +1105,7 @@ func (q *Queries) UpsertHypervisor(ctx context.Context, arg UpsertHypervisorPara
 		arg.MaxUsedPercent,
 		arg.Capabilities,
 		arg.ReportedAt,
+		arg.NotStoredAt,
 	)
 	return err
 }

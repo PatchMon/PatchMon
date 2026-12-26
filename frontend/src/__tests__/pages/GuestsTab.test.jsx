@@ -155,6 +155,36 @@ describe("GuestsTab", () => {
 		);
 	});
 
+	it("says when the latest list was not stored and shows the last one", async () => {
+		list = guestList({
+			reported_at: "2026-12-01T00:00:00Z",
+			not_stored_at: new Date().toISOString(),
+		});
+		show();
+		expect(
+			await screen.findByText(
+				"PatchMon could not store the latest guest list of pve1.",
+			),
+		).toBeVisible();
+		expect(screen.getByText(/Below is the last list/)).toBeVisible();
+		expect(screen.queryByText(/Check the agent/)).toBeNull();
+		expect(screen.getByText("29 of 37 guests have PatchMon")).toBeVisible();
+	});
+
+	it("says the same for a node without any stored guest", async () => {
+		list = guestList({
+			total: 0,
+			with_host: 0,
+			matching: 0,
+			guests: [],
+			not_stored_at: new Date().toISOString(),
+		});
+		show();
+		await screen.findByText(/could not store the latest guest list/);
+		expect(screen.queryByText(/Below is the last list/)).toBeNull();
+		expect(screen.queryByText("This hypervisor has no guests")).toBeNull();
+	});
+
 	it("gives the exact line to add when the list is not shared", async () => {
 		list = guestList({ inventory_allowed: false, guests: [], total: 0 });
 		show();
