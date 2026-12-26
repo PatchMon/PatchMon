@@ -3,10 +3,12 @@ package workspace
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -524,5 +526,42 @@ func TestTheServerShowsItsConnections(t *testing.T) {
 	}
 	if one := r.want(r.as("root", http.MethodGet, "/"+w.ID, nil), http.StatusOK, "").Workspace; !one.Served {
 		t.Errorf("the workspace goes on: %+v", one)
+	}
+}
+
+func TestAWorkspaceDuringItsUpgradeOnThePage(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	w, _ := r.active("Acme Ltd", acmeHost)
+	var waits atomic.Bool
+	waits.Store(true)
+	r.ws.Pools().WithOpener(func(ctx context.Context, e *hostctx.Entry) (*database.DB, error) {
+		if waits.Load() {
+			return nil, fmt.Errorf("open: %w", hostctx.ErrUpgrading)
+		}
+		return database.NewFromURL(ctx, e.DatabaseURL, 2, 0, r.cfg)
+	})
+	r.ws.Pools().Evict(acmeHost)
+	page := func() workspaceBody {
+		t.Helper()
+		return r.want(r.as("root", http.MethodGet, "/"+w.ID, nil), http.StatusOK, "").Workspace
+	}
+	if got := page(); got.State != active || got.Served || got.Problem == nil || *got.Problem != "upgrading" || got.LastError == nil || !strings.Contains(*got.LastError, "being upgraded") {
+		t.Errorf("during the upgrade: %+v", got)
+	}
+	r.want(r.as("root", http.MethodPost, "/"+w.ID+"/first-password", nil), http.StatusServiceUnavailable, "upgrading")
+	if rec := r.send(acmeHost, "", http.MethodGet, loginPage, nil); rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"upgrading"`) {
+		t.Errorf("the address: %d %s", rec.Code, rec.Body)
+	}
+	c := newCounter(r.api.svc)
+	row, err := r.d.Queries.GetWorkspace(context.Background(), w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.read(context.Background(), row); !errors.Is(err, hostctx.ErrUpgrading) {
+		t.Errorf("counted in a half upgraded database: %v", err)
+	}
+	waits.Store(false)
+	if got := page(); !got.Served || got.Problem != nil || got.LastError != nil {
+		t.Errorf("after the upgrade: %+v", got)
 	}
 }

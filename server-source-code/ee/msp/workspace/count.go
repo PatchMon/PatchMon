@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -200,9 +201,13 @@ func (c *counter) recount(ctx context.Context, row db.MspWorkspace) (license.Usa
 // read opens a connection of its own to a workspace that is not served, such as a suspended one.
 func (c *counter) read(ctx context.Context, row db.MspWorkspace) (license.Usage, error) {
 	if row.State == active {
-		if d, done, err := c.svc.openDatabase(ctx, row); err == nil {
+		d, done, err := c.svc.openDatabase(ctx, row)
+		if err == nil {
 			defer done()
 			return license.CountUsage(ctx, d)
+		}
+		if errors.Is(err, hostctx.ErrUpgrading) {
+			return license.Usage{}, err
 		}
 	}
 	enc, err := util.NewEncryption()

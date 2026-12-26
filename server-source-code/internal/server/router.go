@@ -331,6 +331,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 				registry.CloseScope(old.Host)
 			}
 			terminalConns.CloseContext(old, handler.TerminalCloseSessionEnded)
+			outputStreams.CloseContext(old, handler.TerminalCloseSessionEnded)
 		})
 	}
 	alertsStore := store.NewAlertsStore(dbProvider)

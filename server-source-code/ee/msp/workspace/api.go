@@ -54,8 +54,10 @@ const (
 	addressListed  = "address_in_cors_origin"
 	databaseClosed = "database"
 	notServed      = "not_served"
+	upgrading      = "upgrading"
 
 	addressListedMessage = "This address is in CORS_ORIGIN, which lists only the addresses of this server itself. Remove it there and restart the server. Until then the address stays closed."
+	upgradingMessage     = "This workspace is being upgraded. Its address opens again by itself when that is done."
 	notServedMessage     = "This server does not serve the workspace. Resume it to try again. If that does not help, the server log has the reason."
 )
 
@@ -321,6 +323,10 @@ func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usag
 	d, done, err := a.svc.openDatabase(ctx, row)
 	if err != nil {
 		b.Served = false
+		if errors.Is(err, hostctx.ErrUpgrading) {
+			say(upgrading, upgradingMessage)
+			return b
+		}
 		say(databaseClosed, "The database could not be opened. "+shortReason(err))
 		return b
 	}
@@ -665,6 +671,8 @@ func (a *api) refuseError(w http.ResponseWriter, what string, err error) {
 		refuse(w, http.StatusConflict, "wrong_state", "That does not fit the current state of the workspace")
 	case errors.Is(err, errAlreadyUsed):
 		refuse(w, http.StatusConflict, "already_used", "The administrator has chosen a password already. Only they can change it.")
+	case errors.Is(err, hostctx.ErrUpgrading):
+		refuse(w, http.StatusServiceUnavailable, upgrading, "This workspace is being upgraded. Try again when that is done.")
 	case errors.Is(err, errReload):
 		a.d.Log.Error("workspace: "+what+": not in force", "error", err)
 		refuse(w, http.StatusServiceUnavailable, "reload_failed", "The change is stored but not in force yet. Try again.")
