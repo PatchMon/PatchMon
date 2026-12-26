@@ -24,6 +24,7 @@ const BASE = {
 	verified_at: null,
 	problem: null,
 	candidates: [],
+	candidates_total: 0,
 	can_verify: false,
 	can_confirm: false,
 };
@@ -60,4 +61,5 @@ export const AMBIGUOUS = {
 	state: "ambiguous",
 	problem: "ambiguous",
 	candidates: CANDIDATES,
+	candidates_total: CANDIDATES.length,
 };

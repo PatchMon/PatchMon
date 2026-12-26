@@ -23,6 +23,7 @@
 	"verified_at": "2026-12-29T10:20:00Z",
 	"problem": null,
 	"candidates": [],
+	"candidates_total": 0,
 	"can_verify": true,
 	"can_confirm": true
 }

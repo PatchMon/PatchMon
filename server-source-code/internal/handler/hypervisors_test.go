@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -634,7 +635,7 @@ func TestHypervisorReplacedContainerLosesTrust(t *testing.T) {
 }
 
 func TestHypervisorDetectReplacesABrokenPick(t *testing.T) {
-	for _, problem := range []string{"changed", "gone"} {
+	for _, problem := range []string{"mismatch", "gone"} {
 		l := newHVLab(t, pgtest.OpenEmpty(t))
 		node, h := l.host("pve1"), l.host("db-01")
 		l.inventory(node, nil)
@@ -1137,6 +1138,106 @@ func TestHypervisorManyClaimedAddressesKeepTheLink(t *testing.T) {
 	})
 	if got := brief(l.link(h)); got != "linked 112 pve1 mac verified <nil>" {
 		t.Errorf("a host with 40 claimed addresses: %s", got)
+	}
+}
+
+func TestHypervisorClaimsAreAuditedOnceADay(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	fake, second, node, h, free := l.host("fake"), l.host("fake2"), l.host("pve1"), l.host("db-01"), l.host("web-02")
+	l.report(h, hvUUID, hvMACVM)
+	l.report(free, "", hvMACCt)
+	l.inventory(node, only("104", "112"))
+	l.prove(h)
+	claimsBoth := func(key string) func(map[string]any) {
+		return func(inv map[string]any) {
+			only("104", "112")(inv)
+			inv["cluster_key"] = key
+			for i, g := range inv["guests"].([]any) {
+				g.(map[string]any)["external_id"], g.(map[string]any)["platform_uid"] = fmt.Sprint(900+i), "fake"
+			}
+		}
+	}
+	toggle := func(n hvHost, key string) {
+		for range 3 {
+			l.inventory(n, claimsBoth(key))
+			l.inventory(n, only())
+		}
+	}
+	want := func(when string, n int) {
+		t.Helper()
+		for _, host := range []hvHost{h, free} {
+			if got := l.audits(store.AuditHypervisorLinkProblem, host.id); got != n {
+				t.Errorf("%s: %d entries, want %d", when, got, n)
+			}
+		}
+	}
+	toggle(fake, "ca:one")
+	want("one node, six lists", 1)
+	toggle(second, "ca:two")
+	want("a second node", 2)
+	l.exec(`UPDATE policy_scheduler_leases SET expires_at = NOW() - INTERVAL '1 second'`)
+	toggle(fake, "ca:one")
+	want("the next day", 3)
+}
+
+func TestHypervisorOneNodeCannotFillTheCandidates(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	fake, node, h := l.host("a-fake"), l.host("pve1"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, only("104"))
+	l.inventory(fake, func(inv map[string]any) {
+		inv["cluster_key"] = "ca:fake"
+		guests := make([]any, 30)
+		for i := range guests {
+			guests[i] = map[string]any{"external_id": fmt.Sprint(500 + i), "kind": "vm", "name": "x", "state": "running", "hardware_uuid": hvUUID, "platform_uid": nil, "macs": []string{hvMACVM}, "snapshot": nil}
+		}
+		inv["guests"] = guests
+	})
+	got := l.link(h)
+	list := got["candidates"].([]any)
+	if len(list) != 3 || got["candidates_total"] != 31.0 || list[0].(map[string]any)["external_id"] != "104" {
+		t.Errorf("%d candidates of %v, the first is %v", len(list), got["candidates_total"], list[0])
+	}
+	found := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?unlinked=true&search=104&host_id="+h.id, "")["guests"].([]any)
+	if len(found) != 1 || found[0].(map[string]any)["external_id"] != "104" {
+		t.Errorf("searching for the linked guest: %v", found)
+	}
+	all := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?unlinked=true&host_id="+h.id, "")["guests"].([]any)
+	if len(all) != 31 || all[0].(map[string]any)["external_id"] != "104" {
+		t.Errorf("%d guests to pick from, the first is %v", len(all), all[0])
+	}
+	if others := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?unlinked=true&search=104", "")["guests"].([]any); len(others) != 0 {
+		t.Errorf("another host is offered a linked guest: %v", others)
+	}
+}
+
+func TestHypervisorPickAgainstTheMatchHasItsOwnProblem(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node, h := l.host("pve1"), l.host("db-01")
+	l.report(h, hvUUID, hvMACVM)
+	l.inventory(node, nil)
+	other := l.want(http.StatusOK, http.MethodGet, "/hypervisor-guests?search=131", "")["guests"].([]any)[0].(map[string]any)["id"].(string)
+	if got := brief(l.want(http.StatusOK, http.MethodPut, "/hosts/"+h.id+"/hypervisor-link", `{"guest_id":"`+other+`"}`)); got != "linked 131 pve1 manual linked mismatch" {
+		t.Errorf("after the pick: %s", got)
+	}
+	if got := brief(l.want(http.StatusOK, http.MethodPost, "/hosts/"+h.id+"/hypervisor-link/detect", "")); got != "linked 104 pve1 uuid linked <nil>" {
+		t.Errorf("after detecting again: %s", got)
+	}
+}
+
+func TestHypervisorRefusedListsAreLoggedShort(t *testing.T) {
+	l := newHVLab(t, pgtest.OpenEmpty(t))
+	node := l.host("pve1")
+	var logged bytes.Buffer
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logged, nil)))
+	defer slog.SetDefault(before)
+	body := append(append([]byte(`{"snapshots":{"max_used_percent":`), bytes.Repeat([]byte("9"), 500000)...), "}}"...)
+	if code, _ := l.call(http.MethodPost, "/hosts/guests", body, &node); code != http.StatusBadRequest {
+		t.Fatalf("refused with %d", code)
+	}
+	if n := logged.Len(); n == 0 || n > 600 {
+		t.Errorf("%d bytes logged", n)
 	}
 }
 

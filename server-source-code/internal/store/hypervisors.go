@@ -674,6 +674,14 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID 
 		if event == "" {
 			continue
 		}
+		if problem != nil && *problem == hypervisor.ProblemAmbiguous && !c.ByPerson {
+			if again, err := claimedToday(ctx, q, c.HostID, info[c.ClaimedBy].NodeHostID); err != nil || again {
+				if err != nil {
+					return err
+				}
+				continue
+			}
+		}
 		e := AuditEntry{}
 		if c.HostID == hostID {
 			e = audit
@@ -703,6 +711,15 @@ func applyLinkChanges(ctx context.Context, q *db.Queries, now time.Time, hostID 
 		}
 	}
 	return nil
+}
+
+// claimedToday reports whether the audit log has this claim already. A node can make and drop one with every list.
+func claimedToday(ctx context.Context, q *db.Queries, hostID, nodeHostID string) (bool, error) {
+	_, err := q.ClaimPolicySchedulerLease(ctx, db.ClaimPolicySchedulerLeaseParams{Name: "hypervisor-claim:" + hostID + ":" + nodeHostID, Holder: uuid.NewString(), TtlSeconds: (24 * time.Hour).Seconds()})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return true, nil
+	}
+	return false, err
 }
 
 func linkEvent(c hypervisor.Change) (event, guestID string, method, problem *string) {
@@ -906,6 +923,8 @@ type HypervisorLinkView struct {
 	Link       *hypervisor.Link
 	Guest      *LinkedGuest
 	Candidates []LinkedGuest
+	// CandidatesTotal counts all guests that match, also those that Candidates leaves out.
+	CandidatesTotal int
 }
 
 // GetLink returns the link of a host. An existing host without a link gives an empty view.
@@ -929,13 +948,18 @@ func (s *HypervisorsStore) GetLink(ctx context.Context, hostID string) (*Hypervi
 		}
 	}
 	if l.Problem != nil && *l.Problem == hypervisor.ProblemAmbiguous {
-		ids, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})
+		rows, err := q.ListCandidateGuestIDs(ctx, db.ListCandidateGuestIDsParams{HostID: hostID, RowLimit: maxLinkCandidates})
 		if err != nil {
 			return nil, err
+		}
+		ids := make([]string, len(rows))
+		for i, r := range rows {
+			ids[i], v.CandidatesTotal = r.ID, int(r.Total)
 		}
 		if v.Candidates, err = linkedGuests(ctx, q, ids); err != nil {
 			return nil, err
 		}
+		slices.SortFunc(v.Candidates, func(a, b LinkedGuest) int { return cmp.Compare(slices.Index(ids, a.ID), slices.Index(ids, b.ID)) })
 	}
 	return v, nil
 }
@@ -1031,8 +1055,8 @@ type PickerGuest struct {
 
 // ListPickerGuests returns guests of every node for the link picker, and how many match. Without names the search
 // covers guest IDs only, or it would tell what the answer leaves out.
-func (s *HypervisorsStore) ListPickerGuests(ctx context.Context, search string, names, unlinkedOnly bool, limit int) ([]PickerGuest, int, error) {
-	rows, err := s.db.DB(ctx).Queries.ListGuestsForPicker(ctx, db.ListGuestsForPickerParams{SearchNames: names, UnlinkedOnly: unlinkedOnly, Search: nilIfEmpty(search), RowLimit: safeconv.ClampToInt32(limit)})
+func (s *HypervisorsStore) ListPickerGuests(ctx context.Context, search, forHostID string, names, unlinkedOnly bool, limit int) ([]PickerGuest, int, error) {
+	rows, err := s.db.DB(ctx).Queries.ListGuestsForPicker(ctx, db.ListGuestsForPickerParams{SearchNames: names, UnlinkedOnly: unlinkedOnly, ForHostID: nilIfEmpty(forHostID), Search: nilIfEmpty(search), RowLimit: safeconv.ClampToInt32(limit)})
 	if err != nil {
 		return nil, 0, err
 	}

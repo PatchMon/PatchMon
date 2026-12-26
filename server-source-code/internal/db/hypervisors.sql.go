@@ -341,35 +341,47 @@ WITH host_macs AS (
     SELECT DISTINCT lower(i->>'macAddress') AS mac
     FROM hosts h
     CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
-    WHERE h.id = $1 AND COALESCE(i->>'macAddress', '') <> ''
+    WHERE h.id = $2 AND COALESCE(i->>'macAddress', '') <> ''
 )
-SELECT g.id
-FROM hypervisor_guests g
-WHERE g.gone_at IS NULL AND g.node_host_id <> $1
-  AND ((g.kind = 'vm' AND g.hardware_uuid = (SELECT lower(h.machine_id) FROM hosts h WHERE h.id = $1))
-    OR g.macs && ARRAY(SELECT mac FROM host_macs))
-ORDER BY g.id
-LIMIT $2
+, matches AS (
+    SELECT g.id, g.node_host_id, g.external_id, g.first_seen_at, (l.host_id IS NOT NULL)::boolean AS linked
+    FROM hypervisor_guests g
+    LEFT JOIN host_hypervisor_links l ON l.guest_id = g.id AND l.host_id = $2
+    WHERE g.gone_at IS NULL AND g.node_host_id <> $2
+      AND ((g.kind = 'vm' AND g.hardware_uuid = (SELECT lower(h.machine_id) FROM hosts h WHERE h.id = $2))
+        OR g.macs && ARRAY(SELECT mac FROM host_macs))
+), ranked AS (
+    SELECT id, node_host_id, external_id, first_seen_at, linked, row_number() OVER (PARTITION BY node_host_id ORDER BY linked DESC, first_seen_at, length(external_id), external_id) AS place, count(*) OVER () AS total FROM matches
+)
+SELECT id, total::int AS total FROM ranked WHERE place <= 2
+ORDER BY linked DESC, first_seen_at, length(external_id), external_id, id
+LIMIT $1
 `
 
 type ListCandidateGuestIDsParams struct {
-	HostID   string `json:"host_id"`
 	RowLimit int32  `json:"row_limit"`
+	HostID   string `json:"host_id"`
 }
 
-func (q *Queries) ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGuestIDsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listCandidateGuestIDs, arg.HostID, arg.RowLimit)
+type ListCandidateGuestIDsRow struct {
+	ID    string `json:"id"`
+	Total int32  `json:"total"`
+}
+
+// At most two guests of each node are listed, the longest known first, so that one node cannot fill the list.
+func (q *Queries) ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGuestIDsParams) ([]ListCandidateGuestIDsRow, error) {
+	rows, err := q.db.Query(ctx, listCandidateGuestIDs, arg.RowLimit, arg.HostID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []string
+	var items []ListCandidateGuestIDsRow
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var i ListCandidateGuestIDsRow
+		if err := rows.Scan(&i.ID, &i.Total); err != nil {
 			return nil, err
 		}
-		items = append(items, id)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -442,15 +454,16 @@ JOIN hosts n ON n.id = h.host_id
 LEFT JOIN host_hypervisor_links l ON l.guest_id = g.id
 LEFT JOIN hosts host ON host.id = l.host_id
 WHERE g.gone_at IS NULL
-  AND ($1::boolean = false OR l.host_id IS NULL)
-  AND ($2::text IS NULL OR g.external_id ILIKE '%' || $2 || '%'
-    OR ($3::boolean AND (g.name ILIKE '%' || $2 || '%' OR n.friendly_name ILIKE '%' || $2 || '%')))
-ORDER BY node_label, length(g.external_id), g.external_id
-LIMIT $4
+  AND ($1::boolean = false OR l.host_id IS NULL OR l.host_id = $2::text)
+  AND ($3::text IS NULL OR g.external_id ILIKE '%' || $3 || '%'
+    OR ($4::boolean AND (g.name ILIKE '%' || $3 || '%' OR n.friendly_name ILIKE '%' || $3 || '%')))
+ORDER BY COALESCE(l.host_id = $2::text, false) DESC, node_label, length(g.external_id), g.external_id
+LIMIT $5
 `
 
 type ListGuestsForPickerParams struct {
 	UnlinkedOnly bool    `json:"unlinked_only"`
+	ForHostID    *string `json:"for_host_id"`
 	Search       *string `json:"search"`
 	SearchNames  bool    `json:"search_names"`
 	RowLimit     int32   `json:"row_limit"`
@@ -476,6 +489,7 @@ type ListGuestsForPickerRow struct {
 func (q *Queries) ListGuestsForPicker(ctx context.Context, arg ListGuestsForPickerParams) ([]ListGuestsForPickerRow, error) {
 	rows, err := q.db.Query(ctx, listGuestsForPicker,
 		arg.UnlinkedOnly,
+		arg.ForHostID,
 		arg.Search,
 		arg.SearchNames,
 		arg.RowLimit,

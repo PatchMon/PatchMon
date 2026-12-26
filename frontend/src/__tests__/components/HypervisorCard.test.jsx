@@ -146,6 +146,11 @@ describe("HypervisorCard", () => {
 			linkedTo({ problem: "changed" }),
 			/linked to db-01 has changed/,
 		],
+		[
+			"at odds with what matches",
+			linkedTo({ problem: "mismatch", method: "manual" }),
+			/db-01 matches another guest, not the one it is linked to/,
+		],
 		["gone", linkedTo({ problem: "gone" }), /VMID 104 is no longer on pve1/],
 		[
 			"gone, guest no longer known",
@@ -270,7 +275,7 @@ describe("HypervisorCard", () => {
 		});
 		await waitFor(() =>
 			expect(api.get).toHaveBeenCalledWith("/hypervisor-guests", {
-				params: { search: "104", unlinked: true, limit: 50 },
+				params: { search: "104", host_id: "h1", unlinked: true, limit: 50 },
 			}),
 		);
 		fireEvent.click(await within(dialog).findByRole("radio", { name: /104/ }));

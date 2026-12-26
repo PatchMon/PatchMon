@@ -157,7 +157,10 @@ func TestMatch(t *testing.T) {
 		{"a pick keeps its guest beside a rival", []Guest{c, ct("d", "113")}, []Edge{macEdge("h", "c"), macEdge("h", "d")}, []Link{linkTo("h", c, MethodManual, TrustLinked)}, map[string]string{"h": "c manual linked -"}},
 		{"the old node got a new cluster key before the guest left it", []Guest{gone(rekeyed(a)), onOther(rekeyed(a))}, []Edge{bothEdge("h", "a2")}, []Link{linkTo("h", a, MethodUUID, TrustVerified)},
 			map[string]string{"h": "a2 uuid verified -"}},
-		{"a pick is flagged, not replaced", []Guest{a, b}, []Edge{bothEdge("h", "a")}, []Link{linkTo("h", b, MethodManual, TrustVerified)}, map[string]string{"h": "b manual linked changed"}},
+		{"a pick is flagged, not replaced", []Guest{a, b}, []Edge{bothEdge("h", "a")}, []Link{linkTo("h", b, MethodManual, TrustLinked)}, map[string]string{"h": "b manual linked mismatch"}},
+		{"a confirmed pick while the host matches another guest", []Guest{a, b}, []Edge{bothEdge("h", "a")}, []Link{confirmed(linkTo("h", b, MethodManual, TrustVerified))}, map[string]string{"h": "b manual linked mismatch"}},
+		{"a proven pick while the host matches another guest", []Guest{a, b}, []Edge{bothEdge("h", "a")}, []Link{linkTo("h", b, MethodManual, TrustVerified)}, map[string]string{"h": "b manual verified ambiguous"}},
+		{"the other match goes away", []Guest{a, b}, nil, []Link{flagged(linkTo("h", b, MethodManual, TrustLinked), ProblemMismatch)}, map[string]string{"h": "b manual linked -"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := map[string]Link{}

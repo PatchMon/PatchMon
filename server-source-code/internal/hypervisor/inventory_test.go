@@ -109,7 +109,7 @@ func TestInventoryDropsRepeatedMACsAndInvisibleCharacters(t *testing.T) {
 	}
 	g := inv["guests"].([]any)[0].(map[string]any)
 	g["name"] = "\u202egnp.exe\u200b"
-	inv["node_name"] = "pve\u202e1"
+	inv["node_name"], inv["version"], inv["id_label"] = "pve\u202e1", "9\u202e.2", "VM\u202eID"
 	same := make([]string, 32)
 	for i := range same {
 		same[i] = "bc:24:11:aa:bb:cc"
@@ -119,6 +119,9 @@ func TestInventoryDropsRepeatedMACsAndInvisibleCharacters(t *testing.T) {
 	got, err := ParseInventory(raw)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got.Version != "9.2" || got.IDLabel != "VMID" {
+		t.Errorf("version %q, label %q", got.Version, got.IDLabel)
 	}
 	if got.Guests[0].Name != "gnp.exe" || got.NodeName != "pve1" || len(got.Guests[0].MACs) != 1 {
 		t.Errorf("name %q on %q with %d MACs", got.Guests[0].Name, got.NodeName, len(got.Guests[0].MACs))

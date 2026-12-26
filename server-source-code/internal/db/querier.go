@@ -791,7 +791,8 @@ type Querier interface {
 	ListCalendarReportSchedules(ctx context.Context, reportID *string) ([]ListCalendarReportSchedulesRow, error)
 	ListCalendarWindowSetHosts(ctx context.Context) ([]CalendarWindowSetHost, error)
 	ListCalendarWindowSetsAll(ctx context.Context) ([]CalendarWindowSet, error)
-	ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGuestIDsParams) ([]string, error)
+	// At most two guests of each node are listed, the longest known first, so that one node cannot fill the list.
+	ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGuestIDsParams) ([]ListCandidateGuestIDsRow, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
 	ListComplianceQueuedScans(ctx context.Context) ([]ListComplianceQueuedScansRow, error)
 	ListComplianceResultsByScan(ctx context.Context, arg ListComplianceResultsByScanParams) ([]ListComplianceResultsByScanRow, error)

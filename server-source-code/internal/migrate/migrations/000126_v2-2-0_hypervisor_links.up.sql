@@ -49,7 +49,7 @@ CREATE TABLE IF NOT EXISTS host_hypervisor_links (
     pinned_uuid TEXT,
     pinned_uid TEXT,
     unlinked BOOLEAN NOT NULL DEFAULT false,
-    problem TEXT CHECK (problem IN ('ambiguous', 'changed', 'gone')),
+    problem TEXT CHECK (problem IN ('ambiguous', 'changed', 'gone', 'mismatch')),
     created_at TIMESTAMPTZ NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL
 );

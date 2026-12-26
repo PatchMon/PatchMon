@@ -110,6 +110,7 @@ LEFT JOIN hosts host ON host.id = l.host_id
 WHERE g.id = ANY(sqlc.arg('ids')::text[])
 ORDER BY node_label, length(g.external_id), g.external_id;
 
+-- At most two guests of each node are listed, the longest known first, so that one node cannot fill the list.
 -- name: ListCandidateGuestIDs :many
 WITH host_macs AS (
     SELECT DISTINCT lower(i->>'macAddress') AS mac
@@ -117,12 +118,18 @@ WITH host_macs AS (
     CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
     WHERE h.id = sqlc.arg('host_id') AND COALESCE(i->>'macAddress', '') <> ''
 )
-SELECT g.id
-FROM hypervisor_guests g
-WHERE g.gone_at IS NULL AND g.node_host_id <> sqlc.arg('host_id')
-  AND ((g.kind = 'vm' AND g.hardware_uuid = (SELECT lower(h.machine_id) FROM hosts h WHERE h.id = sqlc.arg('host_id')))
-    OR g.macs && ARRAY(SELECT mac FROM host_macs))
-ORDER BY g.id
+, matches AS (
+    SELECT g.id, g.node_host_id, g.external_id, g.first_seen_at, (l.host_id IS NOT NULL)::boolean AS linked
+    FROM hypervisor_guests g
+    LEFT JOIN host_hypervisor_links l ON l.guest_id = g.id AND l.host_id = sqlc.arg('host_id')
+    WHERE g.gone_at IS NULL AND g.node_host_id <> sqlc.arg('host_id')
+      AND ((g.kind = 'vm' AND g.hardware_uuid = (SELECT lower(h.machine_id) FROM hosts h WHERE h.id = sqlc.arg('host_id')))
+        OR g.macs && ARRAY(SELECT mac FROM host_macs))
+), ranked AS (
+    SELECT *, row_number() OVER (PARTITION BY node_host_id ORDER BY linked DESC, first_seen_at, length(external_id), external_id) AS place, count(*) OVER () AS total FROM matches
+)
+SELECT id, total::int AS total FROM ranked WHERE place <= 2
+ORDER BY linked DESC, first_seen_at, length(external_id), external_id, id
 LIMIT sqlc.arg('row_limit');
 
 -- name: CountNodeGuests :one
@@ -161,10 +168,10 @@ JOIN hosts n ON n.id = h.host_id
 LEFT JOIN host_hypervisor_links l ON l.guest_id = g.id
 LEFT JOIN hosts host ON host.id = l.host_id
 WHERE g.gone_at IS NULL
-  AND (sqlc.arg('unlinked_only')::boolean = false OR l.host_id IS NULL)
+  AND (sqlc.arg('unlinked_only')::boolean = false OR l.host_id IS NULL OR l.host_id = sqlc.narg('for_host_id')::text)
   AND (sqlc.narg('search')::text IS NULL OR g.external_id ILIKE '%' || sqlc.narg('search') || '%'
     OR (sqlc.arg('search_names')::boolean AND (g.name ILIKE '%' || sqlc.narg('search') || '%' OR n.friendly_name ILIKE '%' || sqlc.narg('search') || '%')))
-ORDER BY node_label, length(g.external_id), g.external_id
+ORDER BY COALESCE(l.host_id = sqlc.narg('for_host_id')::text, false) DESC, node_label, length(g.external_id), g.external_id
 LIMIT sqlc.arg('row_limit');
 
 -- name: ListHostHypervisors :many

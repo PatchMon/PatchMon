@@ -104,7 +104,7 @@ func (h *HypervisorsHandler) ReceiveInventory(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		slog.Warn("hypervisor: guest list refused", "host_id", host.ID, "error", err)
+		slog.Warn("hypervisor: guest list refused", "host_id", host.ID, "error", truncateUTF8(err.Error(), 200))
 		refuse(http.StatusBadRequest, "The guest list is not valid")
 		return
 	}
@@ -172,6 +172,7 @@ type linkResponse struct {
 	VerifiedAt *time.Time      `json:"verified_at"`
 	Problem    *string         `json:"problem"`
 	Candidates []linkCandidate `json:"candidates"`
+	Total      int             `json:"candidates_total"`
 	CanVerify  bool            `json:"can_verify"`
 	CanConfirm bool            `json:"can_confirm"`
 }
@@ -187,7 +188,7 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 		Error(w, http.StatusInternalServerError, "Failed to load the hypervisor link")
 		return
 	}
-	out := linkResponse{State: "none", Candidates: []linkCandidate{}}
+	out := linkResponse{State: "none", Candidates: []linkCandidate{}, Total: v.CandidatesTotal}
 	names := h.mayViewHosts(r)
 	for _, c := range v.Candidates {
 		if !names {
@@ -331,7 +332,7 @@ func (h *HypervisorsHandler) PickerGuests(w http.ResponseWriter, r *http.Request
 		return
 	}
 	names := h.mayViewHosts(r)
-	guests, total, err := h.links.ListPickerGuests(r.Context(), search, names, r.URL.Query().Get("unlinked") == "true", pageLimit(r, pickerPageLimit))
+	guests, total, err := h.links.ListPickerGuests(r.Context(), search, r.URL.Query().Get("host_id"), names, r.URL.Query().Get("unlinked") == "true", pageLimit(r, pickerPageLimit))
 	if err != nil {
 		slog.Error("hypervisor: could not list guests to pick from", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to load guests")

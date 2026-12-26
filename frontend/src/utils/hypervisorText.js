@@ -62,11 +62,18 @@ export const isInventoryStale = (reportedAt, now = Date.now()) => {
 	return Number.isFinite(at) && now - at > STALE_AFTER_MS;
 };
 
+export const moreGuests = (link) => {
+	const more = (link.candidates_total ?? 0) - (link.candidates ?? []).length;
+	return more > 0 ? ` and ${more} more` : "";
+};
+
 const rivals = (link) => {
 	const others = (link.candidates ?? []).filter((g) => g.id !== link.guest?.id);
+	const more = others.length > 0 ? moreGuests(link) : "";
 	return {
-		names: others.map((g) => guestOnNode(g)).join("; ") || "another guest",
-		verb: others.length > 1 ? "match" : "matches",
+		names:
+			others.map((g) => guestOnNode(g)).join("; ") + more || "another guest",
+		verb: others.length > 1 || more ? "match" : "matches",
 	};
 };
 
@@ -93,6 +100,11 @@ export const linkProblemText = (link, hostName) => {
 			return {
 				text: `The guest linked to ${hostName} has changed.`,
 				fix: "Check that this is still the right guest. If it is not, choose another, or detect again to replace it with the guest that matches now.",
+			};
+		case "mismatch":
+			return {
+				text: `${hostName} matches another guest, not the one it is linked to.`,
+				fix: "If the linked guest is wrong, choose another, or detect again to link the guest that matches.",
 			};
 		case "gone":
 			return {

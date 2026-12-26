@@ -88,10 +88,11 @@ export const ChooseGuestDialog = ({
 	const name = hostLabel(host);
 	const mutation = useLinkMutation(onClose);
 	const query = useQuery({
-		queryKey: hypervisorKeys.search(term),
+		queryKey: hypervisorKeys.search(term, host?.id),
 		queryFn: () =>
 			hypervisorAPI.searchGuests({
 				search: term || undefined,
+				host_id: host?.id,
 				unlinked: true,
 				limit: LIMIT,
 			}),

@@ -133,6 +133,7 @@ describe("server answers with names", () => {
 const claimedBy = (rivals) => ({
 	...linkClaimed,
 	candidates: [linkClaimed.candidates[0], ...rivals],
+	candidates_total: 1 + rivals.length,
 });
 
 describe("a linked host that another guest matches too", () => {
@@ -163,6 +164,16 @@ describe("a linked host that another guest matches too", () => {
 				guest_id: linkClaimed.guest.id,
 			}),
 		);
+	});
+
+	it("says how many more guests match than it lists", async () => {
+		link = { ...linkClaimed, candidates_total: 2001 };
+		showCard();
+		expect(
+			await screen.findByText(
+				"db-01 is linked to VM 104 on pve1, but VM 131 on pve1 and 1999 more match it too.",
+			),
+		).toBeVisible();
 	});
 
 	it("does not offer a rival that another host holds", async () => {

@@ -157,7 +157,7 @@ func (inv *Inventory) normalise() error {
 	if !validKey(inv.ClusterKey) {
 		return errors.New("cluster_key is not valid")
 	}
-	for _, name := range []*string{&inv.PlatformName, &inv.NodeName, inv.ClusterName} {
+	for _, name := range []*string{&inv.PlatformName, &inv.Version, &inv.IDLabel, &inv.NodeName, inv.ClusterName} {
 		if name != nil {
 			*name = withoutFormatting(*name)
 		}

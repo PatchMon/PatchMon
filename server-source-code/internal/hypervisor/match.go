@@ -21,6 +21,7 @@ const (
 	ProblemAmbiguous = "ambiguous"
 	ProblemChanged   = "changed"
 	ProblemGone      = "gone"
+	ProblemMismatch  = "mismatch"
 )
 
 // Guest is what matching needs to know about a stored guest.
@@ -336,7 +337,12 @@ func (m *matcher) recheck(l Link, g Guest, manual bool) *Link {
 		}
 		if !evidence {
 			if other, _, ok := m.unique(l.HostID); ok && other != g.ID {
-				return changed()
+				l.Problem = ptr(ProblemAmbiguous)
+				if !l.Proven() {
+					l.DropTrust()
+					l.Problem = ptr(ProblemMismatch)
+				}
+				return &l
 			}
 		}
 		// A pick needs no evidence. But a person confirmed this one because host and guest shared an identifier, and a
