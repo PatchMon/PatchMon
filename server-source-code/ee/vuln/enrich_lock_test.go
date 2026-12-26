@@ -18,9 +18,8 @@ import (
 func TestMain(m *testing.M) { os.Exit(pgtest.Main(m)) }
 
 func TestEnrichLockSkipsWhenHeldAndDedupes(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	d, err := database.NewFromURL(ctx, pgtest.URL(t), 1, 1, &config.Config{DBConnectTimeout: 5})
+	ctx := context.Background()
+	d, err := database.NewFromURL(ctx, pgtest.URL(t), 8, 1, &config.Config{DBConnectTimeout: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +35,7 @@ func TestEnrichLockSkipsWhenHeldAndDedupes(t *testing.T) {
 	cred := credential{header: "Bearer k"}
 	now := time.Now().UTC()
 
-	holder, err := d.BeginApart(ctx)
+	holder, err := d.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

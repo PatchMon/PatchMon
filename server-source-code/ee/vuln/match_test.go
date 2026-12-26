@@ -14,8 +14,12 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/hibiken/asynq"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -37,6 +41,32 @@ func TestDeferScanWithoutQueueRetriesLater(t *testing.T) {
 	}
 }
 
+func TestAContextRunsOneScanAtATime(t *testing.T) {
+	d := pgtest.Open(t)
+	const a, b = "a.example.test", "b.example.test"
+	pools := hostctxtest.PoolCache(hostctxtest.Registry(t, &hostctx.Entry{ID: "ca", Host: a, DatabaseURL: "a"}, &hostctx.Entry{ID: "cb", Host: b, DatabaseURL: "b"}),
+		map[string]*database.DB{a: d, b: d})
+	m := &matcher{poolCache: pools, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	scan := func(host string) error {
+		payload, _ := json.Marshal(matchPayload{Host: host, HostID: "h-" + host, ScanID: "s-" + host})
+		return m.ProcessTask(t.Context(), asynq.NewTask(taskMatch, payload))
+	}
+	scanning.Store(a, true)
+	t.Cleanup(func() { scanning.Delete(a) })
+	if err := scan(a); !errors.Is(err, queue.ErrRetryLater) {
+		t.Errorf("a second scan of the context: %v, want it put off", err)
+	}
+	if err := scan(b); err != nil {
+		t.Errorf("a scan of another context: %v", err)
+	}
+	scanning.Delete(a)
+	for range 2 {
+		if err := scan(a); err != nil {
+			t.Errorf("a scan after the first one ended: %v", err)
+		}
+	}
+}
+
 // TestFetchLockWaitIgnoresStatementTimeout holds the fetch lock in one session and waits for it from a pool whose
 // every session has a 300 ms statement_timeout: the waiter must give up with errFetchBusy, never SQLSTATE 57014.
 func TestFetchLockWaitIgnoresStatementTimeout(t *testing.T) {
@@ -49,7 +79,7 @@ func TestFetchLockWaitIgnoresStatementTimeout(t *testing.T) {
 	if strings.Contains(url, "?") {
 		sep = "&"
 	}
-	d, err := database.NewFromURL(ctx, url+sep+"statement_timeout=300", 1, 1, &config.Config{})
+	d, err := database.NewFromURL(ctx, url+sep+"statement_timeout=300", 4, 1, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
