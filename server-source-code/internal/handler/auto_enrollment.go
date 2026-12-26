@@ -126,12 +126,12 @@ func (h *AutoEnrollmentHandler) GetByID(w http.ResponseWriter, r *http.Request) 
 func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		TokenName          string          `json:"token_name"`
-		AllowedIPRanges    []string        `json:"allowed_ip_ranges"`
+		AllowedIPRanges    []string        `json:"allowed_ip_ranges" max:"65536"`
 		MaxHostsPerDay     *int32          `json:"max_hosts_per_day"`
 		DefaultHostGroupID *string         `json:"default_host_group_id"`
 		ExpiresAt          *string         `json:"expires_at"`
-		Metadata           json.RawMessage `json:"metadata"`
-		Scopes             json.RawMessage `json:"scopes"`
+		Metadata           json.RawMessage `json:"metadata" max:"16384"`
+		Scopes             json.RawMessage `json:"scopes" max:"16384"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -307,10 +307,10 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		TokenName          *string         `json:"token_name"`
 		IsActive           *bool           `json:"is_active"`
 		MaxHostsPerDay     *int32          `json:"max_hosts_per_day"`
-		AllowedIPRanges    *[]string       `json:"allowed_ip_ranges"`
+		AllowedIPRanges    *[]string       `json:"allowed_ip_ranges" max:"65536"`
 		ExpiresAt          *string         `json:"expires_at"`
 		DefaultHostGroupID *string         `json:"default_host_group_id"`
-		Scopes             json.RawMessage `json:"scopes"`
+		Scopes             json.RawMessage `json:"scopes" max:"16384"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")

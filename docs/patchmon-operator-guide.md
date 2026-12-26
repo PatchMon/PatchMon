@@ -4216,7 +4216,9 @@ A profile deployed through MDM pre-approves the item through its managed login i
 
 #### The PatchMon Agent menu bar app
 
-The app installed by the package shows the agent's state in the menu bar (**Connected**, **Disconnected**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a reboot is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
+The app installed by the package shows the agent's state in the menu bar (**Connected**, **Connecting…**, **Can't connect to the server**, **Agent not responding**, **Not enrolled**, **Agent not running** or **Agent not installed**), with the server, hostname, agent version, time of the last report, outdated and security update counts, whether a reboot is required, and the last error. It reads this from `/Library/Application Support/PatchMon/status.json`, which the agent writes and which never contains credentials.
+
+When the server stops answering, the app says **Can't connect to the server** within about a minute, with the time the connection was lost and the reason, for example that the server is not accepting connections, or that it rejected the agent's credentials. The agent keeps trying and reconnects by itself. **Agent not responding** means that the agent service has stopped updating its status for more than a minute; choose **Restart Agent**.
 
 From the menu you can enrol the Mac, open PatchMon in the browser, open the agent log in Console, restart the agent (administrator password required), and turn **Launch at Login** on or off. Quitting the app does not stop the agent.
 
@@ -7894,6 +7896,8 @@ PatchMon caps JSON request bodies to protect against memory exhaustion. Four sep
 An unsuffixed value is read as **megabytes**, except `AGENT_PING_BODY_LIMIT`, where it is read as kilobytes. You can also write the unit explicitly, e.g. `20mb`.
 
 No limit can be set above **32 MB**. A larger value is reduced to 32 MB rather than rejected, so an existing setting keeps working after an upgrade. In `.env`, a value that is not a positive number (blank, zero, negative, or not a size at all) is ignored and the default applies. **Settings > Environment** refuses such a value instead and the save fails with a message naming the setting. The 32 MB ceiling exists because the server runs under a 256 MB memory limit and a single request is several times its own size once decoded.
+
+A request from a signed-in user can also hold at most 100,000 values (entries of lists and objects) and 100 levels of nesting. The 413 then says `it holds more than 100,000 values` or `it is nested more than 100 levels deep`. Raising a limit does not change that; send the request in smaller parts.
 
 A host with thousands of packages + Docker can breach the 5 MB agent report default. Compliance is the more common cause of a breach: a 900-rule OpenSCAP profile carries roughly 14 KB of description and remediation text per rule, so results comfortably exceed 10 MB, and one submission can carry an OpenSCAP scan and a Docker Bench scan together. When the compliance limit is the one being hit, the agent log names it:
 

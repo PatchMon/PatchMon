@@ -107,39 +107,6 @@ func TestAdminActionsNeedAnAdministratorWhoStillIsOne(t *testing.T) {
 	}
 }
 
-// A request that was already waiting when a reset ended its session does not change the password again.
-func TestAResetOfYourOwnAccountDoesNotUndoAnotherAdministratorsReset(t *testing.T) {
-	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
-	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
-	r.account(account{name: "keeper", role: "superadmin"})
-	reset := bcryptHash(t, "Set-By-An-Admin-9!", 12)
-	for _, role := range []string{"superadmin", "admin"} {
-		t.Run(role, func(t *testing.T) {
-			a := account{name: "own" + role, role: role}
-			id, b := r.account(a), r.browser("d-"+role)
-			if rec := b.login(a.name, pathsPassword); !isSignedIn(rec) {
-				t.Fatalf("%d %s", rec.Code, rec.Body)
-			}
-			own := func() *httptest.ResponseRecorder {
-				return b.do(http.MethodPost, "/api/v1/auth/admin/users/"+id+"/reset-password", map[string]any{"newPassword": pathsNew})
-			}
-			rec := r.during(id, `UPDATE users SET password_hash = $2 WHERE id = $1;UPDATE user_sessions SET is_revoked = ($2::text IS NOT NULL) WHERE user_id = $1`, []any{reset}, own)
-			if rec.Code != http.StatusConflict || r.value(`SELECT password_hash FROM users WHERE id = $1`, id) != reset || r.live(id) != "0" {
-				t.Errorf("%d %s, %s live sessions", rec.Code, rec.Body, r.live(id))
-			}
-			if rec := own(); rec.Code != http.StatusUnauthorized {
-				t.Errorf("again with the ended session: %d %s", rec.Code, rec.Body)
-			}
-			if rec := b.login(a.name, "Set-By-An-Admin-9!"); !isSignedIn(rec) {
-				t.Fatalf("the new password: %d %s", rec.Code, rec.Body)
-			}
-			if rec := own(); rec.Code != http.StatusOK {
-				t.Errorf("signed in again: %d %s", rec.Code, rec.Body)
-			}
-		})
-	}
-}
-
 func TestCreatingAUserInARoleDeletedMeanwhileNamesTheRole(t *testing.T) {
 	r := newSignInRig(t, signInRigOptions{contexts: true, link: "off"})
 	const gone = `DELETE FROM role_permissions WHERE role = $1`

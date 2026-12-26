@@ -162,6 +162,14 @@ func (m *Manager) GetConfig() *models.Config {
 	return m.config
 }
 
+// ServerAndLogFile returns copies that are safe to read while another goroutine
+// saves the config.
+func (m *Manager) ServerAndLogFile() (server, logFile string) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config.PatchmonServer, m.config.LogFile
+}
+
 // GetCredentials returns the current credentials
 func (m *Manager) GetCredentials() *models.Credentials {
 	m.mu.RLock()
