@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -15,7 +16,9 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/hibiken/asynq"
 )
 
 type reportHooks struct {
@@ -150,3 +153,102 @@ func TestScheduledReportTaskHasATimeLimitAndOneCopyAMinute(t *testing.T) {
 		t.Errorf("work time %s must end before the task's limit", work)
 	}
 }
+
+func (h *reportHooks) count() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.hits)
+}
+
+func wantNextRun(t *testing.T, d *database.DB, inspector *asynq.Inspector) {
+	t.Helper()
+	var planned bool
+	if err := d.RawQueryRow(context.Background(), `SELECT next_run_at > now() AND last_run_at IS NOT NULL FROM scheduled_reports WHERE id = 'rep'`).Scan(&planned); err != nil || !planned {
+		t.Errorf("next run stored = %v (%v)", planned, err)
+	}
+	if next, err := inspector.ListScheduledTasks(QueueScheduledReports); err != nil || len(next) != 1 {
+		t.Errorf("next runs queued = %d (%v), want 1", len(next), err)
+	}
+}
+
+func TestAReportInterruptedWhileSendingIsNotSentAgain(t *testing.T) {
+	hooks := &reportHooks{delay: 700 * time.Millisecond}
+	d := reportFixture(t, hooks, 3, func(all []string) []string { return all })
+	_, client, inspector := newMiniredisClient(t)
+	h := NewScheduledReportRunHandler(d, nil, client, nil, discardLog())
+	task, err := NewScheduledReportRunTask(ScheduledReportRunPayload{ReportID: "rep"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := make(chan error, 1)
+	go func() { first <- h.ProcessTask(context.Background(), task) }()
+	waitFor(t, "the first send", func() bool { return hooks.count() == 1 })
+	var status string
+	var planned bool
+	if err := d.RawQueryRow(context.Background(), `SELECT status, next_run_at > now() FROM scheduled_report_runs JOIN scheduled_reports r ON r.id = scheduled_report_id`).Scan(&status, &planned); err != nil || status != "sending" || !planned {
+		t.Errorf("during the first send: run %q, next run stored %v (%v)", status, planned, err)
+	}
+	if err := h.ProcessTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+	if n := hooks.count(); n > 2 {
+		t.Errorf("the second try sent the report too: %d sends", n)
+	}
+	if status, note := lastReportRun(t, d); status != "failed" || !strings.Contains(note, "server stopped") {
+		t.Errorf("run = %q %q", status, note)
+	}
+	wantNextRun(t, d, inspector)
+	if err := <-first; err != nil || hooks.count() != 3 {
+		t.Errorf("first try: %v, %d sends", err, hooks.count())
+	}
+}
+
+func TestAReportCanBeSentTwiceInOneMinute(t *testing.T) {
+	hooks := &reportHooks{}
+	d := reportFixture(t, hooks, 1, func(all []string) []string { return all })
+	h := NewScheduledReportRunHandler(d, nil, nil, nil, discardLog())
+	runReport(t, h)
+	runReport(t, h)
+	if n := hooks.count(); n != 2 {
+		t.Errorf("%d sends, want 2", n)
+	}
+}
+
+func TestEveryEndOfAReportQueuesTheNextRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		change       string
+		destinations int
+		wantErr      error
+		note         string
+	}{
+		"no destination":          {`SELECT 1`, 0, nil, noReportDestinations},
+		"only a disabled one":     {`UPDATE notification_destinations SET enabled = false`, 1, nil, noReportDestinations},
+		"nobody accepts it":       {`UPDATE notification_destinations SET config_encrypted = '{"url":""}'`, 2, nil, "2 of 2 destinations did not accept it"},
+		"cannot be built":         {`DO $$ BEGIN UPDATE scheduled_reports SET definition = '{"host_group_ids":["g"]}'; ALTER TABLE host_group_memberships RENAME TO gone; END $$`, 1, errAny, ""},
+		"more than 10 MB is made": {`INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at) SELECT 'h'||i, repeat('x', 100000), 'Ubuntu', '24.04', 'active', 'h'||i, 'h'||i, NOW(), NOW() FROM generate_series(1, 200) i`, 1, asynq.SkipRetry, notifications.ErrReportTooLarge.Error()},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := reportFixture(t, &reportHooks{}, c.destinations, func(all []string) []string { return all })
+			for _, q := range []string{`UPDATE scheduled_reports SET next_run_at = now() - interval '1 day', definition = '{"sections":["hosts_offline"],"limits":{"top_hosts":500}}'`, c.change} {
+				if _, err := d.Exec(context.Background(), q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, client, inspector := newMiniredisClient(t)
+			task, err := NewScheduledReportRunTask(ScheduledReportRunPayload{ReportID: "rep"}, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = NewScheduledReportRunHandler(d, nil, client, nil, discardLog()).ProcessTask(context.Background(), task)
+			if (err == nil) != (c.wantErr == nil) || (c.wantErr != nil && c.wantErr != errAny && !errors.Is(err, c.wantErr)) {
+				t.Errorf("got %v, want %v", err, c.wantErr)
+			}
+			if status, note := lastReportRun(t, d); status != "failed" || (c.note != "" && note != c.note) {
+				t.Errorf("run = %q %q", status, note)
+			}
+			wantNextRun(t, d, inspector)
+		})
+	}
+}
+
+var errAny = errors.New("any error")

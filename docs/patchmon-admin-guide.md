@@ -5352,9 +5352,9 @@ To include host-group scoping, the user must also have `can_view_hosts` (so the 
 | **Report name** | Required. Shown in the table and as the email subject prefix. |
 | **Schedule** | Frequency + time of day. See [Schedule options](#schedule-options). |
 | **Sections** | Which blocks to include in the rendered report. See [Report sections](#report-sections). |
-| **Deliver to** | Tick every destination that should receive this report, up to 20. Saving more is refused with a message that says how many to remove. |
+| **Deliver to** | Tick every destination that should receive this report, up to 20. Saving more is refused with a message that says how many the report has. |
 | **Scope to host groups** | Optional. Limit the report's per-host sections to the selected host groups. Leave empty for fleet-wide. |
-| **Top rows per section** | Numeric cap on per-host lists, defaults to **20**. |
+| **Top rows per section** | Numeric cap on per-host lists, defaults to **20**, at most **500**. |
 | **Enabled** | On by default. Disable to keep the report saved but paused. |
 
 4. Click **Create**.
@@ -5399,6 +5399,11 @@ Every tick in **Deliver to** adds a destination to the report's fan-out. At run-
 1. Renders the HTML body and CSV attachment once.
 2. Resolves the destinations (skips disabled and deleted ones).
 3. Sends the same payload to each destination once, one after another.
+4. Plans the next run. This happens at every end, also when the report could not be built or has no destination that is switched on.
+
+A report that was already being sent when the server stopped is not sent again. Its next run happens as scheduled.
+
+A report that comes to more than 10 MB is not sent. The server log says so on the line `scheduled_report: not sent`. Choose fewer sections, fewer rows per section or a smaller host group.
 
 For each channel type the payload adapts:
 

@@ -2,6 +2,7 @@ package queue
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -99,6 +100,8 @@ func (h *ScheduledReportsDispatchHandler) ProcessTask(ctx context.Context, t *as
 type ScheduledReportRunPayload struct {
 	ReportID string `json:"report_id"`
 	Host     string `json:"host,omitempty"`
+	// RunID is the same on every try of one run, so a run that began to send is not sent again.
+	RunID string `json:"run_id,omitempty"`
 }
 
 // NewScheduledReportRunTask enqueues report generation and delivery.
@@ -106,6 +109,9 @@ type ScheduledReportRunPayload struct {
 // scheduled execution is unique, self-enqueue doesn't collide with the
 // currently-active task, and "Run Now" can always enqueue.
 func NewScheduledReportRunTask(p ScheduledReportRunPayload, runAt time.Time) (*asynq.Task, error) {
+	if p.RunID == "" {
+		p.RunID = uuid.NewString()
+	}
 	b, err := json.Marshal(p)
 	if err != nil {
 		return nil, err
@@ -176,6 +182,10 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 	if !rep.Enabled {
 		return nil
 	}
+	if p.RunID == "" {
+		p.RunID, _ = asynq.GetTaskID(ctx)
+	}
+	defer h.queueNext(ctx, d, rep, p.Host)
 	workCtx, cancel := context.WithTimeout(ctx, h.workTime)
 	defer cancel()
 
@@ -195,6 +205,10 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 	subject, htmlBody, csvBody, err := notifications.BuildScheduledReport(workCtx, d, rep.Name, rep.Definition, branding)
 	if err != nil {
 		h.insertRun(ctx, d, p.ReportID, "failed", err.Error(), "")
+		h.notSent(rep.ID, p.Host, err.Error())
+		if errors.Is(err, notifications.ErrReportTooLarge) {
+			return fmt.Errorf("%w: %w", err, asynq.SkipRetry)
+		}
 		return err
 	}
 	sum := sha256.Sum256([]byte(htmlBody + csvBody))
@@ -204,58 +218,100 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 	if len(rep.DestinationIds) > 0 {
 		_ = json.Unmarshal(rep.DestinationIds, &destIDs)
 	}
-	if len(destIDs) == 0 {
-		h.insertRun(ctx, d, p.ReportID, "failed", "no destinations configured", sumHex)
-		return fmt.Errorf("no destinations")
-	}
-
 	dests, err := reportDestinations(ctx, d, destIDs)
 	if err != nil {
 		h.insertRun(ctx, d, p.ReportID, "failed", "could not read the destinations", sumHex)
 		return err
 	}
-	status, note := "completed", ""
+	if len(dests) == 0 {
+		h.insertRun(ctx, d, p.ReportID, "failed", noReportDestinations, sumHex)
+		h.notSent(rep.ID, p.Host, noReportDestinations)
+		return nil
+	}
+	note := ""
 	if n := len(dests); n > notifications.MaxReportDestinations {
 		dests = dests[:notifications.MaxReportDestinations]
 		note = fmt.Sprintf("sent to the first %d of %d destinations", len(dests), n)
 	}
+	if _, err := h.storeNext(ctx, d, rep); err != nil {
+		return err
+	}
+	claimed, err := d.Queries.ClaimScheduledReportRun(ctx, db.ClaimScheduledReportRunParams{ID: p.RunID, ScheduledReportID: rep.ID, SummaryHash: &sumHex})
+	if err != nil {
+		return err
+	}
+	if claimed == 0 {
+		h.finishRun(ctx, d, p.RunID, "failed", "the server stopped while the report was being sent, so some destinations may not have it")
+		h.notSent(rep.ID, p.Host, "this run was already being sent")
+		return nil
+	}
+	status, failed := "completed", 0
 	for i, dest := range dests {
 		if workCtx.Err() != nil {
 			status, note = "failed", fmt.Sprintf("the time limit passed before %d of %d destinations were sent to", len(dests)-i, len(dests))
 			break
 		}
-		if err := h.send(workCtx, dest, subject, htmlBody, csvBody); err != nil && h.log != nil {
-			h.log.Error("scheduled_report: send failed", "destination_id", dest.ID, "error", notifications.ErrorDetail(err))
+		if err := h.send(workCtx, dest, subject, htmlBody, csvBody); err != nil {
+			failed++
+			if h.log != nil {
+				h.log.Error("scheduled_report: send failed", "destination_id", dest.ID, "error", notifications.ErrorDetail(err))
+			}
 		}
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if failed > 0 && status == "completed" {
+		if failed == len(dests) {
+			status = "failed"
+		}
+		note = strings.TrimPrefix(fmt.Sprintf("%s; %d of %d destinations did not accept it", note, failed, len(dests)), "; ")
 	}
 	if note != "" && h.log != nil {
 		h.log.Warn("scheduled_report: not every destination was sent to", "report_id", rep.ID, "context", p.Host, "reason", note)
 	}
+	h.finishRun(ctx, d, p.RunID, status, note)
+	return nil
+}
 
-	now := time.Now()
-	tz := rep.Timezone
-	if tz == "" {
-		tz = "UTC"
+const noReportDestinations = "no destination that is switched on"
+
+func (h *ScheduledReportRunHandler) notSent(reportID, host, reason string) {
+	if h.log != nil {
+		h.log.Warn("scheduled_report: not sent", "report_id", reportID, "context", host, "reason", reason)
 	}
-	next, nerr := notifications.NextCronRun(rep.CronExpr, tz, now)
-	if nerr != nil {
+}
+
+func (h *ScheduledReportRunHandler) finishRun(ctx context.Context, d *database.DB, runID, status, note string) {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	var msg *string
+	if note != "" {
+		msg = &note
+	}
+	if err := d.Queries.FinishScheduledReportRun(ctx, db.FinishScheduledReportRunParams{ID: runID, Status: status, ErrorMessage: msg}); err != nil && h.log != nil {
+		h.log.Error("scheduled_report: could not store the outcome", "run_id", runID, "status", status, "error", err)
+	}
+}
+
+// storeNext moves the report on to its next run; one left due is queued again every hour.
+func (h *ScheduledReportRunHandler) storeNext(ctx context.Context, d *database.DB, rep db.ScheduledReport) (time.Time, error) {
+	now := time.Now()
+	next, err := notifications.NextCronRun(rep.CronExpr, cmp.Or(rep.Timezone, "UTC"), now)
+	if err != nil {
 		next = now.Add(24 * time.Hour)
 	}
-	_ = d.Queries.UpdateScheduledReportRunTimes(ctx, db.UpdateScheduledReportRunTimesParams{
-		ID:        rep.ID,
-		LastRunAt: pgtime.From(now),
-		NextRunAt: pgtime.From(next),
-	})
-	h.insertRun(ctx, d, p.ReportID, status, note, sumHex)
+	return next, d.Queries.UpdateScheduledReportRunTimes(ctx, db.UpdateScheduledReportRunTimesParams{ID: rep.ID, LastRunAt: pgtime.From(now), NextRunAt: pgtime.From(next)})
+}
 
-	// Self-enqueue the next run at the computed time (event-driven chain).
-	if err := EnqueueScheduledReportAt(h.qc, p.ReportID, p.Host, next); err != nil && h.log != nil {
-		h.log.Error("scheduled_report: failed to enqueue next run", "report_id", p.ReportID, "next", next, "error", err)
+// queueNext runs at every end of a run, so a report that could not be sent keeps its schedule.
+func (h *ScheduledReportRunHandler) queueNext(ctx context.Context, d *database.DB, rep db.ScheduledReport, host string) {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	next, err := h.storeNext(ctx, d, rep)
+	if qerr := EnqueueScheduledReportAt(h.qc, rep.ID, host, next); err == nil {
+		err = qerr
 	}
-	return nil
+	if err != nil && h.log != nil {
+		h.log.Error("scheduled_report: failed to schedule the next run", "report_id", rep.ID, "next", next, "error", err)
+	}
 }
 
 // reportDestinations returns the enabled destinations among ids, in the report's order and each once.

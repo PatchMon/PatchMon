@@ -1410,6 +1410,7 @@ const ReportModal = ({
 								className={INPUT}
 								type="number"
 								min={1}
+								max={500}
 								value={form.top_hosts}
 								onChange={(e) => upd("top_hosts", e.target.value)}
 							/>
