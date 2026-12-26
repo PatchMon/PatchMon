@@ -9,9 +9,11 @@ import { formatDate, formatRelativeTime } from "../../utils/api";
 import { hypervisorAPI, invalidateHypervisor } from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
+	deleteProblem,
 	guestLeft,
 	guestTitle,
 	isGuestStuck,
+	nodeIsGone,
 	onNode,
 	reasonInfo,
 	rollbackHelp,
@@ -19,7 +21,11 @@ import {
 	stepCode,
 	stuckCode,
 } from "../../utils/hypervisorText";
-import { failedStep, patchedWithoutSnapshot } from "../../utils/runPhases";
+import {
+	endedBeforePatching,
+	failedStep,
+	patchedWithoutSnapshot,
+} from "../../utils/runPhases";
 import GuideLink from "../ui/GuideLink";
 
 const LABEL = "text-xs text-secondary-600 dark:text-secondary-300";
@@ -105,33 +111,41 @@ export const RollbackHelp = ({ snapshot }) => {
 	);
 };
 
+const UNSETTLED = new Set(["creating", "present", "deleting"]);
+
+const keptLongerReason = (runStatus) => {
+	switch (runStatus) {
+		case "cancelled":
+			return "This run was stopped.";
+		case "failed":
+			return "This run failed.";
+		case undefined:
+			return "The last run did not finish, or the host was not healthy after it.";
+		default:
+			return "The host was not healthy after this run.";
+	}
+};
+
 export const SnapshotDetails = ({
 	snapshot,
 	canManage,
 	onDelete,
 	deleting,
 	stuckShown = false,
+	runStatus,
+	unused = false,
 }) => {
 	const stuck = stuckCode(snapshot);
-	const code = stuck ?? snapshot.last_code;
 	const state = snapshotState(stuck ? "interrupted" : snapshot.state);
 	const present = snapshot.state === "present" && !stuck;
+	const orphan = present && nodeIsGone(snapshot);
 	const mounts = snapshot.uncovered_mounts ?? 0;
-	const failure = code
-		? reasonInfo(
-				code,
-				{
-					node: snapshot.node_name,
-					label: snapshot.id_label,
-					id: snapshot.external_id,
-					platform: snapshot.platform,
-				},
-				snapshot.last_error,
-			)
+	const problem = stuck
+		? reasonInfo(stuck, {
+				node: snapshot.node_name,
+				platform: snapshot.platform,
+			})
 		: null;
-	const lastError = failure
-		? [failure.text, failure.fix, failure.line].filter(Boolean).join(" ")
-		: snapshot.last_error;
 	return (
 		<div className="flex flex-col gap-4">
 			<dl className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -146,7 +160,7 @@ export const SnapshotDetails = ({
 				{snapshot.taken_at && (
 					<Row label="Taken">{formatDate(snapshot.taken_at)}</Row>
 				)}
-				{present && snapshot.delete_after && (
+				{present && !unused && snapshot.delete_after && (
 					<Row label="Deleted automatically">
 						<span title={formatDate(snapshot.delete_after)}>
 							{Date.parse(snapshot.delete_after) > Date.now()
@@ -156,10 +170,15 @@ export const SnapshotDetails = ({
 					</Row>
 				)}
 			</dl>
+			{unused && !stuck && UNSETTLED.has(snapshot.state) && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					Nothing was patched, so PatchMon deletes this snapshot.
+				</p>
+			)}
 			{present && snapshot.healthy === false && (
 				<p className="text-sm text-warning-700 dark:text-warning-300">
-					The host was not healthy after this run, so PatchMon keeps the
-					snapshot for longer.
+					{keptLongerReason(runStatus)} PatchMon keeps the snapshot for longer,
+					so that you can go back.
 				</p>
 			)}
 			{snapshot.frozen === false && snapshot.kind === "vm" && (
@@ -183,29 +202,42 @@ export const SnapshotDetails = ({
 				>
 					<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
 					<div className="min-w-0 [overflow-wrap:anywhere]">
-						<p className="font-medium">{failure.text}</p>
+						<p className="font-medium">{problem.text}</p>
 						<p className="mt-0.5">
 							<span className="font-medium">What to do: </span>
-							{failure.fix}
+							{problem.fix}
 						</p>
-						<GuideLink href={failure.guide}>How to recover the guest</GuideLink>
+						<GuideLink href={problem.guide}>How to recover the guest</GuideLink>
 					</div>
 				</div>
 			)}
-			{present && lastError && (
+			{orphan ? (
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
-					PatchMon tried to delete this snapshot and could not. {lastError} It
-					tries again by itself.
+					{snapshot.node_name} is no longer in PatchMon, so PatchMon cannot
+					delete this snapshot. Delete it there by hand.
 				</p>
+			) : (
+				present &&
+				(snapshot.last_code || snapshot.last_error) && (
+					<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
+						{snapshot.attempts > 1
+							? `PatchMon tried ${snapshot.attempts} times to delete this snapshot and could not.`
+							: "PatchMon tried to delete this snapshot and could not."}{" "}
+						{deleteProblem(snapshot)}
+						{snapshot.last_code !== "not_our_snapshot" &&
+							" It tries again by itself."}
+					</p>
+				)
 			)}
-			{present && canManage && guestLeft(snapshot) && (
+			{present && !orphan && canManage && guestLeft(snapshot) && (
 				<p className="text-sm text-secondary-700 dark:text-secondary-200">
 					If the guest was deleted, delete this snapshot here too. PatchMon then
 					closes its record.
 				</p>
 			)}
-			{present && <RollbackHelp snapshot={snapshot} />}
+			{present && !unused && <RollbackHelp snapshot={snapshot} />}
 			{present &&
+				!orphan &&
 				snapshot.id &&
 				(canManage ? (
 					<button
@@ -230,6 +262,8 @@ export const SnapshotDetails = ({
 		</div>
 	);
 };
+
+const NOT_ABOUT_SNAPSHOT = new Set(["window_closed", "guest_offline"]);
 
 const SnapshotCard = ({ run, canManage }) => {
 	const titleId = useId();
@@ -287,7 +321,9 @@ const SnapshotCard = ({ run, canManage }) => {
 								? "Patched without a snapshot."
 								: stuck
 									? "This host was not patched, and its guest needs your attention."
-									: "This host was not patched, because no snapshot could be taken."}
+									: NOT_ABOUT_SNAPSHOT.has(code)
+										? "This host was not patched."
+										: "This host was not patched, because no snapshot could be taken."}
 						</p>
 						<p className="mt-0.5">{info.text}</p>
 						{info.fix && (
@@ -320,6 +356,8 @@ const SnapshotCard = ({ run, canManage }) => {
 					onDelete={ask}
 					deleting={pending}
 					stuckShown={stuck}
+					runStatus={run.status}
+					unused={endedBeforePatching(run)}
 				/>
 			) : (
 				!problem && (

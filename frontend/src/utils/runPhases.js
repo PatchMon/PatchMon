@@ -200,7 +200,14 @@ export const isPreparing = (run) =>
 	run?.status === "running" && run?.phase === "pre";
 
 export const failedStep = (run) =>
-	run?.steps?.find((s) => s?.kind !== "health_check" && s?.status === "failed");
+	run?.steps?.find(
+		(s) =>
+			s?.status === "failed" &&
+			(s.kind !== "health_check" || run.phase === "pre"),
+	);
+
+export const endedBeforePatching = (run) =>
+	run?.phase === "pre" && Boolean(run.status) && run.status !== "running";
 
 export const patchedWithoutSnapshot = (run) =>
 	Boolean(
@@ -214,7 +221,7 @@ const snapshotPhase = (run) => {
 	const take = stepOf(run, "guest_snapshot");
 	if (!check && !take) return null;
 	const failed = failedStep(run);
-	if (failed) {
+	if (failed && failed.kind !== "health_check") {
 		return phase("snapshot", "No snapshot, so not patched", PHASE.FAILED, {
 			time: iso(failed.finished_at),
 			note: stepReason(run, failed),
@@ -249,6 +256,13 @@ const snapshotPhase = (run) => {
 const healthPhase = (run) => {
 	const step = stepOf(run, "health_check");
 	if (!step) return null;
+	if (
+		endedBeforePatching(run) ||
+		run.status === "cancelled" ||
+		run.status === "failed"
+	) {
+		return phase("health", "Health check", PHASE.SKIPPED);
+	}
 	switch (step.status) {
 		case "succeeded":
 			return phase("health", "Host is healthy", PHASE.DONE, {
@@ -329,6 +343,12 @@ const executionPhases = (run, viewer, opts) => {
 		);
 	} else if (preparing) {
 		phases.push(phase("start", "Start on the host", PHASE.UPCOMING));
+	} else if (failedStep(run)?.kind === "health_check") {
+		phases.push(
+			phase("start", "Not patched", PHASE.FAILED, {
+				note: stepReason(run, failedStep(run)),
+			}),
+		);
 	} else if (failedStep(run)) {
 		phases.push(phase("start", "Start on the host", PHASE.SKIPPED));
 	} else if (failed) {

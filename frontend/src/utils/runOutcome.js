@@ -112,6 +112,14 @@ export const FAILURE_CAUSES = {
 		title: "The run was stopped",
 		nextStep: "Retry when you are ready.",
 	},
+	no_snapshot: {
+		title: "No snapshot could be taken first, so nothing was installed",
+		nextStep: "Open the run to see why.",
+	},
+	went_offline: {
+		title: "The host went offline before patching could start",
+		nextStep: "Check that it is running and its agent is connected.",
+	},
 	unknown: {
 		title: "The host gave no reason PatchMon recognises",
 		nextStep: "The log below has the details.",
@@ -224,6 +232,15 @@ const completedOutcome = (run, host) => {
 	};
 };
 
+const notPatchedDetail = (code) => {
+	if (isGuestStuck(code)) {
+		return "An interrupted snapshot left its guest locked or paused, so nothing was installed. Someone has to recover the guest.";
+	}
+	return code === "guest_offline"
+		? "It went offline before patching could start, so nothing was installed."
+		: "PatchMon could not take a snapshot first, so nothing was installed.";
+};
+
 export const runOutcome = (run, viewer, now = Date.now()) => {
 	if (!run?.status) return null;
 	const host = runHostName(run);
@@ -246,9 +263,7 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 				return {
 					tone: "danger",
 					headline: `${host} was not patched.`,
-					detail: isGuestStuck(stepCode(run, failedStep(run)))
-						? "An interrupted snapshot left its guest locked or paused, so nothing was installed. Someone has to recover the guest."
-						: "PatchMon could not take a snapshot first, so nothing was installed.",
+					detail: notPatchedDetail(stepCode(run, failedStep(run))),
 				};
 			}
 			return {
@@ -259,7 +274,10 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 				detail: failure ? `Likely cause: ${lowerFirst(failure.title)}.` : null,
 			};
 		case "timed_out":
-			if (failure?.cause === "window_closed") {
+			if (
+				failure?.cause === "window_closed" ||
+				failedStep(run)?.code === "window_closed"
+			) {
 				return {
 					tone: "danger",
 					headline: `The patch on ${host} did not start before its window closed.`,

@@ -294,8 +294,8 @@ const REASONS = {
 		fix: `Delete it on ${node} if you no longer need it.`,
 	}),
 	window_closed: () => ({
-		text: "The maintenance window closed before the snapshot was ready.",
-		fix: "The next window tries again.",
+		text: "The maintenance window closed before patching could start.",
+		fix: "Nothing. The next window tries again.",
 	}),
 	guest_offline: ({ host }) => ({
 		text: `${host} went offline before patching could start.`,
@@ -306,6 +306,41 @@ const REASONS = {
 		fix: "Check what that file allows.",
 	}),
 };
+
+const DELETE_REASONS = {
+	snapshot_failed: ({ node }) => ({
+		text: `Deleting it on ${node} failed.`,
+		fix: `Check the task log on ${node}.`,
+	}),
+	snapshot_timeout: ({ node }) => ({
+		text: `Deleting it on ${node} did not finish in time.`,
+	}),
+	not_our_snapshot: ({ node }) => ({
+		text: "It was changed outside PatchMon.",
+		fix: `Delete it on ${node} if you no longer need it.`,
+	}),
+};
+
+export const deleteProblem = (snapshot) => {
+	const code = snapshot.last_code;
+	const node = snapshot.node_name || "the hypervisor";
+	const info = Object.hasOwn(DELETE_REASONS, code ?? "")
+		? DELETE_REASONS[code]({ node })
+		: reasonInfo(
+				code,
+				{
+					node: snapshot.node_name,
+					label: snapshot.id_label,
+					id: snapshot.external_id,
+					platform: snapshot.platform,
+				},
+				snapshot.last_error,
+			);
+	return [info.text, info.fix, info.line].filter(Boolean).join(" ");
+};
+
+export const nodeIsGone = (snapshot) =>
+	Boolean(snapshot.node_name) && snapshot.node_host_id === null;
 
 const STUCK_CODES = new Map([
 	["guest_locked", "guest_left_locked"],
