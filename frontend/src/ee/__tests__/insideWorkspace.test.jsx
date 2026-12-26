@@ -26,6 +26,8 @@ const MANAGE = Object.fromEntries(
 const ENTITLEMENTS = {
 	state: "active",
 	plan: "msp_client",
+	had_clients: true,
+	has_workspaces: true,
 	modules: { msp: "active", msp_clients: "active", pmvas: "active" },
 	catalogue: [
 		{ key: "msp", label: "MSP Mode" },

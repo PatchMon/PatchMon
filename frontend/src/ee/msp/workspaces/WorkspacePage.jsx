@@ -18,7 +18,7 @@ import StateBadge from "./StateBadge";
 import { useWorkspaceAction } from "./useWorkspaceAction";
 import { useWorkspaces } from "./useWorkspaces";
 import { workspaceQuery, workspacesAPI } from "./workspacesApi";
-import { conditionOf, noticeOf, sizeText } from "./workspaceText";
+import { canResume, conditionOf, noticeOf, sizeText } from "./workspaceText";
 
 const DELETABLE = ["stopped", "suspended", "deleting"];
 
@@ -92,18 +92,12 @@ const Actions = ({ workspace, server, onPassword }) => {
 			disabled: locked,
 			click: () => run(workspacesAPI.continueCreation),
 		},
-		condition === "unreachable" && {
-			label: "Open again",
-			main: true,
-			disabled: locked,
-			click: () => run(workspacesAPI.resume),
-		},
 		condition === "still_open" && {
 			label: "Suspend again",
 			main: true,
 			click: () => run(workspacesAPI.suspend),
 		},
-		condition === "suspended" && {
+		canResume(workspace) && {
 			label: "Resume",
 			main: true,
 			disabled: locked,
@@ -182,7 +176,7 @@ const Actions = ({ workspace, server, onPassword }) => {
 
 const WorkspacePage = ({ first, onPassword }) => {
 	const { id } = useParams();
-	const { canManage, server } = useWorkspaces();
+	const { canManage, server } = useWorkspaces({ onPage: true });
 	const {
 		data: workspace,
 		isPending,

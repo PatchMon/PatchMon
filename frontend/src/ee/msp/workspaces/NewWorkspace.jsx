@@ -16,6 +16,7 @@ import FormError from "../manage/FormError";
 import { mspErrorText } from "../manage/useMspSave";
 import { LoadingBlock } from "../vulnParts";
 import AddressField from "./AddressField";
+import ClientTerms from "./ClientTerms";
 import { useWorkspaceAction } from "./useWorkspaceAction";
 import { useWorkspaces } from "./useWorkspaces";
 import { workspacesAPI } from "./workspacesApi";
@@ -195,6 +196,10 @@ const NewWorkspaceForm = ({ server, onPassword }) => {
 				<FormError>{refusedText("administrator")}</FormError>
 			</Part>
 
+			<Part title="Tell your client">
+				<ClientTerms />
+			</Part>
+
 			<FleetNotice tone="info">
 				The workspace gets its own database on your database server. Before the
 				client uses it, make sure your backup covers every database there and
@@ -228,7 +233,7 @@ const NewWorkspaceForm = ({ server, onPassword }) => {
 
 const NewWorkspace = ({ onPassword }) => {
 	const { available, canManage, server, isPending, error, refetch } =
-		useWorkspaces();
+		useWorkspaces({ onPage: true });
 	if (isPending) return <LoadingBlock />;
 	if (error && !available) {
 		return (

@@ -36,7 +36,6 @@ const button = (name) => screen.getByRole("button", { name });
 const actionNames = () =>
 	[
 		"Continue creation",
-		"Open again",
 		"Suspend again",
 		"Resume",
 		"New first password",
@@ -209,7 +208,35 @@ describe("one workspace", () => {
 			}),
 			["Suspend"],
 		],
-		["not reachable", workspace({ served: false }), ["Open again", "Suspend"]],
+		[
+			"not served",
+			workspace({ served: false, problem: "not_served", last_error: "x" }),
+			["Resume", "Suspend"],
+		],
+		[
+			"its database cannot be opened",
+			workspace({ served: false, problem: "database", last_error: "x" }),
+			["Suspend"],
+		],
+		[
+			"its address is in CORS_ORIGIN",
+			workspace({
+				served: false,
+				problem: "address_in_cors_origin",
+				last_error: "x",
+			}),
+			["Suspend"],
+		],
+		[
+			"suspended, its address is in CORS_ORIGIN",
+			workspace({
+				state: "suspended",
+				served: false,
+				problem: "address_in_cors_origin",
+				last_error: "x",
+			}),
+			["Delete"],
+		],
 		[
 			"suspended",
 			workspace({ state: "suspended", served: false }),
@@ -257,6 +284,25 @@ describe("one workspace", () => {
 		expect(screen.queryByText("Database size")).toBeNull();
 		expect(screen.queryByText("Database connections")).toBeNull();
 		expect(screen.queryByText("Suspended")).toBeNull();
+	});
+
+	it("shows the server's reason once, and resumes", async () => {
+		const reason =
+			"This server does not serve the workspace. Resume it to try again.";
+		const { mock, sent } = createWorkspaceServer({
+			workspaces: [
+				workspace({ served: false, problem: "not_served", last_error: reason }),
+			],
+		});
+		openApp(mock, PAGE);
+		expect(await screen.findByText(reason)).toBeInTheDocument();
+		expect(screen.queryByText(/should be open/)).toBeNull();
+		fireEvent.click(await screen.findByRole("button", { name: "Resume" }));
+		await waitFor(() =>
+			expect(sent.map(([route]) => route)).toEqual([
+				"POST /msp/workspaces/w1/resume",
+			]),
+		);
 	});
 
 	it("suspends only after a yes, and resumes", async () => {
@@ -359,6 +405,109 @@ describe("one workspace", () => {
 				{ timeout: 4000 },
 			),
 		).toBeInTheDocument();
+	});
+});
+
+describe("without a licence", () => {
+	const message = "Own workspaces need an active licence that includes them.";
+	const unlicensed = (over = {}) =>
+		createWorkspaceServer({
+			modules: {},
+			server: { state: "unlicensed", message, room: 0, connections: null },
+			...over,
+		});
+
+	it("a workspace can still be suspended and deleted", async () => {
+		const { mock, sent } = unlicensed();
+		openApp(mock, PAGE);
+		fireEvent.click(await screen.findByRole("button", { name: "Suspend" }));
+		expect(screen.queryByText(/needs a licence/)).toBeNull();
+		fireEvent.click(dialog().getByRole("button", { name: "Suspend" }));
+		expect(
+			await screen.findByRole("button", { name: "Resume" }),
+		).toBeDisabled();
+		expect(screen.getByText(message)).toBeInTheDocument();
+		fireEvent.click(button("Delete"));
+		fireEvent.change(dialog().getByLabelText(/^Type Acme Ltd to confirm/), {
+			target: { value: "Acme Ltd" },
+		});
+		fireEvent.submit(document.querySelector("form"));
+		await screen.findByRole("button", { name: "Release the address" });
+		expect(sent.map(([route]) => route)).toEqual([
+			"POST /msp/workspaces/w1/suspend",
+			"DELETE /msp/workspaces/w1",
+		]);
+	});
+
+	it("the menu and the list stay while the server has workspaces", async () => {
+		const { mock } = unlicensed({ entitlements: { has_workspaces: true } });
+		openApp(mock, LIST);
+		await screen.findByRole("region", { name: "Own workspaces" });
+		expect(
+			screen.getAllByRole("link").map((link) => link.getAttribute("href")),
+		).toContain(LIST);
+		expect(screen.queryByRole("button", { name: "Add client" })).toBeNull();
+		expect(screen.queryByText(/needs a licence/)).toBeNull();
+		expect(mock.calls).not.toContain("GET /msp/clients");
+	});
+
+	it("the users list does not get a client column for them", async () => {
+		const { mock } = unlicensed({ entitlements: { has_workspaces: true } });
+		openApp(mock, "/settings/users");
+		await screen.findAllByText("morgan@provider.example");
+		expect(screen.queryByRole("columnheader", { name: "Client" })).toBeNull();
+		expect(mock.calls.filter((call) => /msp\/client/.test(call))).toEqual([]);
+	});
+
+	it.each([
+		["there are none", []],
+		["the server does not know them", null],
+	])("asks for a licence when %s", async (_, workspaces) => {
+		const { mock } = unlicensed({ workspaces });
+		openApp(mock, PAGE);
+		expect(await screen.findByText(/needs a licence/)).toBeInTheDocument();
+	});
+});
+
+describe("too many database connections", () => {
+	const over = { needed: 120, allowed: 100 };
+	const text = "may open 120 database connections, but PostgreSQL allows 100";
+	const open = async (options) => {
+		openApp(createWorkspaceServer(options).mock, LIST);
+		return within(
+			await screen.findByRole("region", { name: "Own workspaces" }),
+		);
+	};
+
+	it("shows the server's words", async () => {
+		const message = `This server and its workspaces ${text}. From the server.`;
+		const section = await open({
+			server: { state: "full", message, room: 0, connections: over },
+		});
+		expect(section.getByText(message)).toBeInTheDocument();
+	});
+
+	it("warns too when the message is about something else", async () => {
+		const section = await open({
+			server: {
+				state: "unlicensed",
+				message: "Own workspaces need an active licence.",
+				room: 0,
+				connections: over,
+			},
+		});
+		expect(section.getByText(new RegExp(text))).toBeInTheDocument();
+		expect(section.queryByText(/need an active licence/)).toBeNull();
+	});
+
+	it.each([
+		["there is room", { needed: 100, allowed: 100 }],
+		["the server does not say", null],
+	])("does not warn when %s", async (_, connections) => {
+		const section = await open({
+			server: { state: "full", message: "No room.", room: 0, connections },
+		});
+		expect(section.queryByText(/database connections|No room/)).toBeNull();
 	});
 });
 
@@ -563,6 +712,44 @@ describe("making an own workspace", () => {
 		await seconds(3);
 		expect(screen.getByText(PASSWORD)).toBeInTheDocument();
 		expect(screen.getByText("https://acme.example.com")).toBeInTheDocument();
+	});
+
+	it("lists the terms to pass on, and opens the licence text", async () => {
+		const app = setUp();
+		await open(app);
+		const terms = within(
+			screen.getByRole("region", { name: "Tell your client" }),
+		);
+		expect(
+			terms.getByText(
+				"Your client does not see the terms for the paid features, so please tell your client about them.",
+			),
+		).toBeInTheDocument();
+		expect(terms.getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+			expect.stringMatching(/^About once a day, this server tells PatchMon/),
+			"If CVE scanning is on, package names and versions are sent too.",
+			"Their contract for this licence is with you. They ask you for support.",
+		]);
+		fireEvent.click(
+			terms.getByRole("button", { name: "PatchMon Enterprise Licence" }),
+		);
+		const text = await screen.findByRole("dialog", {
+			name: "PatchMon Enterprise Licence",
+		});
+		fireEvent.submit(text.querySelector("form"));
+		expect(screen.queryByText("Enter the name of the client")).toBeNull();
+		expect(app.sent).toEqual([]);
+	});
+
+	it("goes straight to the form when client logins are not possible here", async () => {
+		const app = setUp({ logins: "unsupported" });
+		openApp(app.mock, LIST);
+		await screen.findByText("No clients");
+		fireEvent.click(
+			(await screen.findAllByRole("button", { name: "Add client" }))[0],
+		);
+		await screen.findByLabelText(/^Name of the client/);
+		expect(address()).toBe(NEW);
 	});
 
 	it("sends nothing until everything is filled in and the address is checked", async () => {

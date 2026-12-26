@@ -7,6 +7,7 @@ import { licenseEntitlementsQuery } from "../../../queries/pageQueries";
 import { CLIENTS_PATH, clientsModuleState } from "../clientsModule";
 import { LoadingBlock } from "../vulnParts";
 import NewWorkspace from "./NewWorkspace";
+import { useWorkspaces } from "./useWorkspaces";
 import WorkspacePage from "./WorkspacePage";
 
 const Workspaces = () => {
@@ -14,9 +15,14 @@ const Workspaces = () => {
 	const { data, error, isPending, refetch } = useQuery(
 		licenseEntitlementsQuery,
 	);
+	const own = useWorkspaces({ onPage: true });
 	if (isPending) return <LoadingBlock />;
 	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
-	if (!clientsModuleState(data?.modules)) {
+	if (!clientsModuleState(data?.modules) && own.workspaces.length === 0) {
+		if (own.isPending) return <LoadingBlock />;
+		if (own.error) {
+			return <ErrorPanel error={own.error} onRetry={own.refetch} />;
+		}
 		return <UpgradeRequiredContent module="msp_clients" />;
 	}
 	return (

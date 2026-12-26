@@ -270,7 +270,7 @@ export const useSettingsNavigation = () => {
 	} = useAuth();
 	const { settings } = useSettings();
 	const mayManageSettings = canManageSettings();
-	const { canView: canViewClients } = useClientsAccess();
+	const { canOpenPage: canViewClients } = useClientsAccess();
 	const inWorkspace = useInWorkspace();
 	const { data: mcpStatus } = useQuery({
 		...mcpStatusQuery,

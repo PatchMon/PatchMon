@@ -12,7 +12,12 @@ import {
 } from "../vulnParts";
 import StateBadge from "./StateBadge";
 import { useWorkspaces } from "./useWorkspaces";
-import { isGone, sizeText, workspacePath } from "./workspaceText";
+import {
+	connectionsWarning,
+	isGone,
+	sizeText,
+	workspacePath,
+} from "./workspaceText";
 
 const NameLink = ({ workspace }) => (
 	<Link
@@ -80,8 +85,20 @@ const Rows = ({ workspaces }) => (
 	</>
 );
 
+const Warning = ({ children }) => (
+	<p className="flex items-start gap-2 text-sm text-warning-700 dark:text-warning-300">
+		<AlertTriangle
+			className="mt-0.5 h-4 w-4 flex-shrink-0"
+			aria-hidden="true"
+		/>
+		<span>{children}</span>
+	</p>
+);
+
 const OwnWorkspaces = () => {
-	const { available, canManage, workspaces, error, refetch } = useWorkspaces();
+	const { available, canManage, server, workspaces, error, refetch } =
+		useWorkspaces();
+	const overloaded = connectionsWarning(server);
 	const [showGone, setShowGone] = useState(false);
 
 	if (error && !available) {
@@ -114,18 +131,13 @@ const OwnWorkspaces = () => {
 					settings on this server.
 				</p>
 			</div>
+			{canManage && overloaded && <Warning>{overloaded}</Warning>}
 			{canManage && current.length > 0 && (
-				<p className="flex items-start gap-2 text-sm text-warning-700 dark:text-warning-300">
-					<AlertTriangle
-						className="mt-0.5 h-4 w-4 flex-shrink-0"
-						aria-hidden="true"
-					/>
-					<span>
-						Check your backup: it has to cover every database on this database
-						server, not only PatchMon's own, and the .env file. Without them a
-						workspace cannot be restored.
-					</span>
-				</p>
+				<Warning>
+					Check your backup: it has to cover every database on this database
+					server, not only PatchMon's own, and the .env file. Without them a
+					workspace cannot be restored.
+				</Warning>
 			)}
 			{current.length > 0 && <Rows workspaces={current} />}
 			{gone.length > 0 && (

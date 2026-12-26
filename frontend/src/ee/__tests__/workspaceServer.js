@@ -24,6 +24,7 @@ export const workspace = (over = {}) => ({
 	hosts: 12,
 	connections: { used: 3, limit: 5 },
 	size_bytes: 25165824,
+	problem: null,
 	last_error: null,
 	created_at: "2026-12-25T10:00:00Z",
 	active_at: "2026-12-25T10:01:00Z",
@@ -53,7 +54,12 @@ export const creating = (done, over = {}, creation = {}) =>
 		...over,
 	});
 
-export const READY = { state: "ready", message: "", room: 9 };
+export const READY = {
+	state: "ready",
+	message: "",
+	room: 9,
+	connections: { needed: 35, allowed: 100 },
+};
 
 const STAFF = {
 	id: "u-staff",
@@ -70,14 +76,17 @@ const reads = (state) => ({
 	"GET /ws/status/summary": { connected: 1 },
 	"GET /settings": {},
 	"GET /mcp/status": { configured: false },
-	"GET /license/entitlements": { modules: state.modules },
+	"GET /license/entitlements": {
+		modules: state.modules,
+		...state.entitlements,
+	},
 	"GET /permissions/roles": [],
 	"GET /auth/admin/users": { data: [{ ...STAFF, is_active: true }] },
 	"GET /host-groups": [],
 	"GET /msp/clients": {
 		clients: state.clients,
 		conflicts: [],
-		logins: { state: "ready", message: "" },
+		logins: { state: state.logins, message: "" },
 	},
 	"GET /msp/client-users": { users: [] },
 });
@@ -87,6 +96,8 @@ export const createWorkspaceServer = ({
 	server = READY,
 	canManage = true,
 	modules = { msp: "active" },
+	entitlements = {},
+	logins = "ready",
 	permissions = {
 		can_view_hosts: true,
 		can_manage_hosts: true,
@@ -97,7 +108,16 @@ export const createWorkspaceServer = ({
 	writes = {},
 } = {}) => {
 	const sent = [];
-	const state = { workspaces, server, canManage, modules, clients, writes };
+	const state = {
+		workspaces,
+		server,
+		canManage,
+		modules,
+		entitlements,
+		logins,
+		clients,
+		writes,
+	};
 	const ok = (data, status = 200) => ({ status, data });
 	const change = (id, over) => {
 		state.workspaces = state.workspaces.map((entry) =>
