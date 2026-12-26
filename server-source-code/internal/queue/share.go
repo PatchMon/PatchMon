@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"time"
@@ -12,8 +13,10 @@ import (
 )
 
 const (
-	// contextWorkers is how many workers of one pool a context may hold at a time.
+	// contextWorkers is how many workers of one pool a context may hold at a time, lastTryWorkers how many more its jobs
+	// without a try left may.
 	contextWorkers = 4
+	lastTryWorkers = 2
 	// waitingPlaces is how many jobs a pool keeps at hand until a worker is free for them; contextPlaces of them are
 	// for one context. They hold no worker.
 	waitingPlaces = 400
@@ -25,7 +28,8 @@ const (
 	longestAway  = 30 * time.Second
 )
 
-// shareWait is how long a job waits at hand for its own context, poolWait for the others.
+// shareWait is how long a job waits at hand for its own context, poolWait for the others. A job without a try left waits
+// until it has a worker.
 var (
 	shareWait = 2 * time.Second
 	poolWait  = 10 * time.Second
@@ -80,117 +84,195 @@ func (s *contextShare) away(now time.Time) time.Duration {
 	return s.back.Sub(now)
 }
 
-type waitingJob struct {
+type job struct {
+	host, queue string
+	// key is the same for copies of a job that is queued again and again and gets one try each time.
+	key string
+	// canReturn is false on the last try: asynq would archive the job instead of returning it to its queue.
+	canReturn bool
+
 	of      *contextShare
 	started chan struct{}
 }
 
-// poolLine hands out a pool's workers in turn, at most contextWorkers of them to one context.
+func newJob(ctx context.Context, t *asynq.Task) *job {
+	j := &job{host: tenantHostFromPayload(t.Payload()), canReturn: triesLeft(ctx), started: make(chan struct{})}
+	j.queue, _ = asynq.GetQueueName(ctx)
+	if maxRetry, ok := asynq.GetMaxRetry(ctx); ok && maxRetry == 0 {
+		j.key = t.Type() + " " + string(t.Payload())
+	}
+	return j
+}
+
+func (j *job) mayStart() bool {
+	if j.canReturn {
+		return !j.of.full()
+	}
+	return j.of.running < j.of.limit+lastTryWorkers
+}
+
+var (
+	errSameJobWaits = errors.New("a copy of the job already waits")
+	errStopping     = errors.New("the server is stopping")
+)
+
+// poolLine hands out a pool's workers in turn, at most contextWorkers of them to one context. No job runs without one.
 type poolLine struct {
 	mu       sync.Mutex
 	workers  int
 	free     int
+	weights  map[string]int
 	contexts map[string]*contextShare
-	line     []*waitingJob
+	line     []*job
 	closing  chan struct{}
 }
 
-func newPoolLine(workers int, closing chan struct{}) *poolLine {
-	return &poolLine{workers: workers, free: workers, contexts: map[string]*contextShare{}, closing: closing}
+func newPoolLine(workers int, weights map[string]int, closing chan struct{}) *poolLine {
+	return &poolLine{workers: workers, free: workers, weights: weights, contexts: map[string]*contextShare{}, closing: closing}
 }
 
-func (p *poolLine) start(s *contextShare, now time.Time) {
+func (p *poolLine) stopping() bool {
+	select {
+	case <-p.closing:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *poolLine) start(j *job, now time.Time) {
 	p.free--
-	s.running++
-	s.moved = now
+	j.of.running++
+	j.of.moved = now
 }
 
-// enter returns the context's share once the job has a worker, or nil and how long the job stays away.
-func (p *poolLine) enter(ctx context.Context, host string) (*contextShare, time.Duration) {
+// enter returns nil once the job has a worker, and otherwise why it is not to run.
+func (p *poolLine) enter(ctx context.Context, j *job) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	s := p.contexts[host]
+	s := p.contexts[j.host]
 	if s == nil {
 		s = &contextShare{limit: contextWorkers, moved: time.Now()}
-		if host == "" {
+		if j.host == "" {
 			s.limit = p.workers
 		}
-		p.contexts[host] = s
+		p.contexts[j.host] = s
 	}
+	j.of = s
 	now := time.Now()
-	if p.free > 0 && s.waiting == 0 && !s.full() {
-		p.start(s, now)
-		return s, 0
+	if p.free > 0 && j.mayStart() && !p.stopping() {
+		p.start(j, now)
+		return nil
 	}
-	stuck := s.full() && now.Sub(s.moved) > shareWait
-	if stuck || s.waiting >= contextPlaces || len(p.line) >= waitingPlaces {
-		return nil, s.away(now)
+	busy := func() error { return &waitError{reason: "waiting for other jobs to finish", after: s.away(now)} }
+	if j.canReturn {
+		stuck := s.full() && now.Sub(s.moved) > shareWait
+		if stuck || s.waiting >= contextPlaces || len(p.line) >= waitingPlaces {
+			return busy()
+		}
+	} else if j.key != "" && slices.ContainsFunc(p.line, func(other *job) bool { return other.key == j.key }) {
+		return errSameJobWaits
 	}
-	job := &waitingJob{of: s, started: make(chan struct{})}
-	p.line = append(p.line, job)
+	p.line = append(p.line, j)
 	s.waiting++
 	for came := now; ; {
 		p.mu.Unlock()
-		goOn := true
-		select {
-		case <-job.started:
-		case <-time.After(shareWait):
-		case <-ctx.Done():
-			goOn = false
-		case <-p.closing:
-			goOn = false
-		}
+		err := p.wait(ctx, j)
 		p.mu.Lock()
-		i := slices.Index(p.line, job)
+		i := slices.Index(p.line, j)
 		if i < 0 {
-			return s, 0
+			return nil
 		}
 		now = time.Now()
-		if goOn && !s.full() && now.Sub(came) < poolWait {
+		if err == nil && (!j.canReturn || !s.full() && now.Sub(came) < poolWait) {
 			continue
 		}
 		p.line = slices.Delete(p.line, i, i+1)
 		s.waiting--
-		return nil, s.away(now)
+		if j.canReturn {
+			return busy()
+		}
+		return err
 	}
 }
 
-func (p *poolLine) leave(s *contextShare, began time.Time) {
+// wait ends without an error when the job was started or it is time to look again. While the server stops, a job that
+// cannot return to its queue is held until asynq puts it back, which does not use up its try.
+func (p *poolLine) wait(ctx context.Context, j *job) error {
+	select {
+	case <-j.started:
+		return nil
+	case <-time.After(shareWait):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-p.closing:
+	}
+	if !j.canReturn {
+		select {
+		case <-j.started:
+			return nil
+		case <-ctx.Done():
+		}
+	}
+	return errStopping
+}
+
+// next picks the first job of a queue that may start, and among the queues by their weight, as asynq does.
+func (p *poolLine) next() int {
+	pick, total := -1, 0
+	seen := map[string]bool{}
+	for i, j := range p.line {
+		if seen[j.queue] || !j.mayStart() {
+			continue
+		}
+		seen[j.queue] = true
+		weight := max(p.weights[j.queue], 1)
+		total += weight
+		if rand.IntN(total) < weight {
+			pick = i
+		}
+	}
+	return pick
+}
+
+func (p *poolLine) leave(j *job, began time.Time) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
+	s := j.of
 	p.free++
 	s.running--
 	s.moved = now
 	s.took = (3*s.took + now.Sub(began)) / 4
-	for i := 0; i < len(p.line) && p.free > 0; {
-		job := p.line[i]
-		if job.of.full() {
-			i++
-			continue
+	for p.free > 0 && !p.stopping() {
+		i := p.next()
+		if i < 0 {
+			return
 		}
+		started := p.line[i]
 		p.line = slices.Delete(p.line, i, i+1)
-		job.of.waiting--
-		p.start(job.of, now)
-		close(job.started)
+		started.of.waiting--
+		p.start(started, now)
+		close(started.started)
 	}
 }
 
-// shareWorkers gives every context its share of a pool's workers. A job on its last try runs over the share, because
-// asynq would archive it instead of returning it to its queue.
+// shareWorkers gives every context its share of a pool's workers.
 func shareWorkers(p *poolLine, next asynq.Handler) asynq.Handler {
 	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
 		if !multiContextEnabled() {
 			return next.ProcessTask(ctx, t)
 		}
-		s, away := p.enter(ctx, tenantHostFromPayload(t.Payload()))
-		switch {
-		case s != nil:
-			defer p.leave(s, time.Now())
-		case ctx.Err() != nil:
-			return ctx.Err()
-		case triesLeft(ctx):
-			return &waitError{reason: "waiting for other jobs to finish", after: away}
+		j := newJob(ctx, t)
+		if err := p.enter(ctx, j); errors.Is(err, errSameJobWaits) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		defer p.leave(j, time.Now())
+		if err := ctx.Err(); err != nil {
+			return err
 		}
 		return next.ProcessTask(ctx, t)
 	})

@@ -96,6 +96,19 @@ func TestAPanicInOneContextOfASweepIsThatContextsFailure(t *testing.T) {
 	}
 }
 
+func TestAPanicInOneContextOfARoundLeavesTheOthers(t *testing.T) {
+	entries := []*hostctx.Entry{{ID: "ca", Host: "a.example.test", DatabaseURL: "a"}, {ID: "cb", Host: "b.example.test", DatabaseURL: "b"}}
+	pc := hostctxtest.PoolCache(hostctxtest.Registry(t, entries...), map[string]*database.DB{"a.example.test": {}, "b.example.test": {}})
+	visited := map[string]bool{}
+	forEachDB(t.Context(), &database.DB{}, pc, func(_ context.Context, _ *database.DB, host string) {
+		visited[host] = true
+		panic("boom")
+	})
+	if len(visited) != 3 {
+		t.Errorf("visited %v, want the default database and both contexts", visited)
+	}
+}
+
 func TestOpeningAPoolCountsTowardsTheContextsPart(t *testing.T) {
 	prev := sweepContextLimit
 	sweepContextLimit = 100 * time.Millisecond

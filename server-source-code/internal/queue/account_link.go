@@ -104,6 +104,8 @@ func (h *AccountLinkHandler) runContext(ctx context.Context, t *asynq.Task) {
 		return
 	}
 	defer h.recovered(p.Host)
+	ctx, cancel := context.WithTimeout(ctx, accountLinkTaskTimeout)
+	defer cancel()
 	hctx, d, err := resolveDBForHost(ctx, p.Host, h.defaultDB, h.poolCache)
 	if err != nil || d == nil {
 		h.log.Warn("account link context not available", "host", p.Host, "error", err)
@@ -138,7 +140,7 @@ func (h *AccountLinkHandler) enqueue(ctx context.Context, host, work, slot strin
 	}
 	_, err = h.queue.EnqueueContext(ctx, asynq.NewTask(TypeAccountLinkContext, payload),
 		asynq.Queue(QueueAccountLink), asynq.TaskID("account-link-"+work+":"+host+":"+slot),
-		asynq.ProcessIn(delay), asynq.MaxRetry(0), asynq.Timeout(accountLinkTaskTimeout))
+		asynq.ProcessIn(delay), asynq.MaxRetry(0))
 	if err != nil && !errors.Is(err, asynq.ErrTaskIDConflict) {
 		h.log.Warn("account link task not queued", "host", host, "work", work, "error", err)
 	}
