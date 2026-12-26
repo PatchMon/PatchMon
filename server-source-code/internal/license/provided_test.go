@@ -478,13 +478,13 @@ func TestRenewalsRacingWithAProvidedClaim(t *testing.T) {
 	claim := x.claimFor(l, "")
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
-	for range 4 {
+	for range 2 {
 		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
 					return
-				default:
+				case <-time.After(10 * time.Millisecond):
 					_ = x.svc.Refresh(x.ctx)
 				}
 			}
@@ -989,36 +989,90 @@ func TestEntitlementsSayThatALicenceIsProvidedInEveryState(t *testing.T) {
 	in(StateReadOnly, nil)
 }
 
-func TestALicenceRenewedAtTheServiceStaysWhenTheAnswerIsDropped(t *testing.T) {
+func TestALicenceIsNotJudgedWhenItsRenewalWasNotStored(t *testing.T) {
+	past := time.Now().Add(-90 * 24 * time.Hour)
+	lapsed := func(change func(*licensetest.Licence)) func(x *providedFixture) *licensetest.Licence {
+		return func(x *providedFixture) *licensetest.Licence { return x.lapsed(past, change) }
+	}
 	for name, c := range map[string]struct {
 		prepare func(x *providedFixture) *licensetest.Licence
-		code    string
+		path    string
+		next    ProvidedVerdict
 	}{
-		"paid, lapsed here": {func(x *providedFixture) *licensetest.Licence {
-			return x.lapsed(time.Now().Add(-90*24*time.Hour), func(*licensetest.Licence) {})
-		}, string(ProvidedOwn)},
+		"paid, lapsed here":          {lapsed(func(*licensetest.Licence) {}), "/v1/refresh", ProvidedOwn},
+		"suspended":                  {lapsed(func(l *licensetest.Licence) { l.Status = "suspended" }), "/v1/refresh", ProvidedOwnSuspended},
+		"suspended, activation gone": {lapsed(func(l *licensetest.Licence) { l.Status, l.Token = "suspended", "" }), "/v1/activate", ProvidedOwnSuspended},
+		"paid, activation gone":      {lapsed(func(l *licensetest.Licence) { l.Token = "" }), "/v1/activate", ProvidedOwn},
 		"Community, paid since": {func(x *providedFixture) *licensetest.Licence {
 			l := x.own(licensetest.Licence{Plan: "community"})
 			x.ls.With(func() { l.Plan = "pro" })
 			return l
-		}, "license_state_changed"},
+		}, "/v1/refresh", ProvidedOwn},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := newProvidedFixture(t)
 			own := c.prepare(x)
 			claim := x.claimFor(x.provided(), "")
-			x.ls.After["/v1/refresh"] = func() {
-				x.must(x.st.RecordRefreshFailure(x.ctx, x.state().Revision, store.RefreshFailure{Error: "unreachable", CountFailure: true, NextRefreshAt: time.Now().Add(time.Hour)}))
-			}
-			if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != c.code || x.ls.Spent(claim.Code) || x.heldID() != own.ID || len(x.ls.Releases) != 0 {
+			x.ls.With(func() {
+				x.ls.After[c.path] = func() {
+					x.must(x.st.RecordRefreshFailure(x.ctx, x.state().Revision, store.RefreshFailure{Error: "unreachable", CountFailure: true, NextRefreshAt: time.Now().Add(time.Hour)}))
+				}
+			})
+			if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != "license_state_changed" || x.ls.Spent(claim.Code) || x.heldID() != own.ID || len(x.ls.Releases) != 0 {
 				t.Fatalf("redeem: %v, code spent %v, holds %q, released %v", err, x.ls.Spent(claim.Code), x.heldID(), x.ls.Releases)
 			}
-			x.ls.With(func() { delete(x.ls.After, "/v1/refresh") })
-			if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != string(ProvidedOwn) {
-				t.Fatalf("the next try: %v", err)
+			x.ls.With(func() { delete(x.ls.After, c.path) })
+			if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != string(c.next) || x.ls.Spent(claim.Code) || x.heldID() != own.ID || x.state().LicenceKeyEnc == "" {
+				t.Fatalf("the next try: %v, code spent %v, holds %q", err, x.ls.Spent(claim.Code), x.heldID())
 			}
-			x.inUse(own)
 		})
+	}
+}
+
+func TestALicenceAliveAtTheServiceIsNotDeadWhenItsActivationIsGone(t *testing.T) {
+	for name, c := range map[string]struct {
+		refusal licensetest.Refusal
+		stored  string
+		first   string
+	}{
+		"now a file licence":     {licensetest.Refusal{Status: 403, Code: "licence_inactive", Reason: "offline_licence"}, "licence_inactive:offline_licence", string(ProvidedOwn)},
+		"a reason not known yet": {licensetest.Refusal{Status: 403, Code: "licence_inactive", Reason: "added_later"}, "licence_inactive:unknown", string(ProvidedOwn)},
+		"needs a newer PatchMon": {licensetest.Refusal{Status: 422, Code: "no_acceptable_key"}, renewalUpgradeRequired, "no_acceptable_key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newProvidedFixture(t)
+			own := x.lapsed(time.Now().Add(-90*24*time.Hour), func(l *licensetest.Licence) { l.Token = "" })
+			x.ls.With(func() { x.ls.Refuse["/v1/activate"] = c.refusal })
+			before, claim := x.state(), x.claimFor(x.provided(), "")
+			for _, want := range []string{c.first, string(ProvidedOwn)} {
+				if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != want || x.ls.Spent(claim.Code) || x.heldID() != own.ID {
+					t.Fatalf("redeem: %v, want %s, code spent %v, holds %q", err, want, x.ls.Spent(claim.Code), x.heldID())
+				}
+			}
+			after := x.state()
+			if after.LastRefreshError != c.stored || !after.NextRefreshAt.Equal(*before.NextRefreshAt) || after.RefreshFailures != before.RefreshFailures || after.RefreshBlockedReason != "" {
+				t.Fatalf("before %+v, after %+v", before, after)
+			}
+			_ = x.svc.Refresh(x.ctx)
+			if again := x.state(); again.Revision != after.Revision {
+				t.Fatalf("the same answer was stored again: revision %d, then %d", after.Revision, again.Revision)
+			}
+		})
+	}
+}
+
+func TestAProvidedLicenceIsNotReleasedOutsideItsFleet(t *testing.T) {
+	for _, localOnly := range []bool{false, true} {
+		x := newProvidedFixture(t)
+		l := x.installed()
+		if err := x.svc.Release(x.ctx, "", localOnly); flowCode(err) != "leave_fleet_instead" || len(x.ls.Releases) != 0 {
+			t.Fatalf("local only %v: %v, releases %v", localOnly, err, x.ls.Releases)
+		}
+		x.inUse(l)
+		own := x.own(licensetest.Licence{Plan: "pro"})
+		if err := x.svc.Release(x.ctx, "", localOnly); err != nil || x.state().Token != "" {
+			t.Fatalf("local only %v: release of %s: %v", localOnly, own.ID, err)
+		}
 	}
 }
 

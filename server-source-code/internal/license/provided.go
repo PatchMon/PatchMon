@@ -285,19 +285,12 @@ func (s *Service) replaceableLicence(ctx context.Context, c ProvidedClaim) (*sto
 	verdict := s.judgeProvided(st, v, c.InstalledID)
 	refused, _ := splitRefreshError(st.LastRefreshError)
 	if verdict == ProvidedAsk && st.Source == SourceOnline && !v.Provided() && refused != refusedRevoked {
-		before := st.Token
-		renewal := s.refresh(ctx, st)
+		kept, renewal := s.renew(ctx, st)
 		if st, v, err = s.heldLicence(ctx); err != nil {
 			return nil, err
 		}
-		// Without an error the licence service has just renewed it, also when something else changed the stored state meanwhile and the new document was dropped.
-		if renewal == nil {
-			if v.Payload == nil || v.Payload.Plan != communityPlan {
-				return nil, ProvidedOwn.refusal()
-			}
-			if st.Token == before {
-				return nil, errProvidedStateMoves
-			}
+		if !kept {
+			return nil, errProvidedStateMoves
 		}
 		if _, last := splitRefreshError(st.LastRefreshError); !settled(renewal) && last != renewalUnknownActivation {
 			if fe, ok := errors.AsType[*FlowError](renewal); ok && fe.notYetValid {

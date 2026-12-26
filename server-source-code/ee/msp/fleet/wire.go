@@ -45,7 +45,7 @@ var (
 	licenceOwners = []string{ownerOwn, ownerNone, ownerProvided}
 
 	// shared is what a member sends, as named to the person who joins it. Change it with summary and joinRequest.
-	shared = []string{"address", "version", "licence", "host_counts", "outdated_hosts", "security_updates"}
+	shared = []string{"address", "install_id", "version", "licence", "host_counts", "outdated_hosts", "security_updates"}
 )
 
 type licenceInfo struct {

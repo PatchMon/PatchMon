@@ -490,7 +490,7 @@ func (n *node) wantStatus(id, want string) reply {
 
 func (n *node) join(code string) reply {
 	n.t.Helper()
-	return n.api("POST", "/fleet-membership/join", map[string]string{"code": code})
+	return n.api("POST", "/fleet-membership/join", map[string]any{"code": code, "licence_included": true})
 }
 
 func (n *node) mustJoin(code string) {

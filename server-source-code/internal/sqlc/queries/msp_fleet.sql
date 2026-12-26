@@ -11,8 +11,8 @@ UPDATE msp_fleet_clients SET removed_at = $2 WHERE id = $1 AND removed_at IS NUL
 SELECT * FROM msp_fleet_clients WHERE removed_at IS NULL AND (sqlc.narg(id)::text IS NULL OR id = sqlc.narg(id)) ORDER BY LOWER(name), id;
 
 -- name: InsertFleetCode :exec
-INSERT INTO msp_fleet_codes (id, client_id, secret_hash, confirms_itself, created_by_user_id, created_at, expires_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7);
+INSERT INTO msp_fleet_codes (id, client_id, secret_hash, confirms_itself, created_by_user_id, created_at, expires_at, licence_included)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
 
 -- name: FindFleetCode :one
 SELECT k.* FROM msp_fleet_codes k JOIN msp_fleet_clients c ON c.id = k.client_id
@@ -96,7 +96,7 @@ VALUES ($1, 'joining', $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
 
 -- name: MarkFleetHomeJoined :execrows
-UPDATE msp_fleet_homes SET state = 'joined', membership_id = $2, home_name = $3, joined_at = $4, last_ok_at = $4, next_at = $5,
+UPDATE msp_fleet_homes SET state = 'joined', membership_id = $2, home_name = $3, joined_at = $4, last_ok_at = $4, next_at = $5, cluster_id = $6,
     failures = 0, last_error = NULL, last_error_at = NULL
 WHERE id = $1 AND state = 'joining';
 
@@ -104,7 +104,7 @@ WHERE id = $1 AND state = 'joining';
 UPDATE msp_fleet_homes SET failures = failures + 1, last_error = $2, last_error_at = $3, next_at = $4 WHERE id = $1 AND state = $5;
 
 -- name: EndFleetHome :execrows
-UPDATE msp_fleet_homes SET state = 'ended', ended_at = $2, ended_reason = $3, failures = 0,
+UPDATE msp_fleet_homes SET state = 'ended', ended_at = $2, ended_reason = $3, home_told = $4, failures = 0,
     token_enc = CASE WHEN sqlc.narg(tell_home_at)::timestamp IS NOT NULL THEN token_enc END,
     next_at = sqlc.narg(tell_home_at)::timestamp
 WHERE id = $1 AND state <> 'ended';
@@ -209,7 +209,7 @@ WHERE msp_fleet_family.not_before IS NULL OR msp_fleet_family.not_before <= sqlc
 RETURNING *;
 
 -- name: EndFleetSync :exec
-UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, answered_at = $5, asked_at = $6, page_opened = false;
+UPDATE msp_fleet_family SET not_before = $1, notice = $2, failures = $3, family_due_at = $4, answered_at = $5, asked_at = $6, cluster_id = $7, activation_id = $8, page_opened = false;
 
 -- name: SaveFleetFamily :exec
 UPDATE msp_fleet_family SET hosts = $1, home_hosts = $2, min_hosts = $3, billed_hosts = $4, pool = $5, read_at = $6;

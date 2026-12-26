@@ -106,11 +106,7 @@ func (a *api) serveLookup(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	client, err := a.db(r).Queries.GetFleetClient(r.Context(), c.ClientID)
-	if err != nil {
-		return nil, err
-	}
-	return lookupAnswer{Name: a.homeName(r.Context()), ConfirmsItself: c.ConfirmsItself, LicenceIncluded: client.ProvideLicence, ExpiresAt: c.ExpiresAt.Time.UTC()}, nil
+	return lookupAnswer{Name: a.homeName(r.Context()), ConfirmsItself: c.ConfirmsItself, LicenceIncluded: c.LicenceIncluded, ExpiresAt: c.ExpiresAt.Time.UTC()}, nil
 }
 
 func (a *api) serveJoin(r *http.Request) (any, error) {

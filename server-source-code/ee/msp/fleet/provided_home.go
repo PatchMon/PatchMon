@@ -27,8 +27,15 @@ const (
 
 	endOwnLicence = "own_licence"
 
-	whyMismatch  = "mismatch"
-	whySuspended = "suspended"
+	notHandled = "not_handled"
+
+	whyOverdue     = "overdue"
+	whyReview      = "review"
+	whyUnavailable = "unavailable"
+	whyBusy        = "busy"
+	whySuspended   = "suspended"
+	whyMismatch    = "mismatch"
+	whyCloud       = "cloud"
 
 	// claimKept is shorter than the ten minutes a code lasts, and counted on this server's own clock.
 	claimKept     = 8 * time.Minute
@@ -213,7 +220,7 @@ type licenceView struct {
 }
 
 // shownReasons are the reasons the Fleet page has a text for.
-var shownReasons = []string{"overdue", "review", whyMismatch, "cloud"}
+var shownReasons = []string{whyOverdue, whyReview, whyMismatch, whyCloud}
 
 func viewLicence(l db.MspFleetLicence) *licenceView {
 	v := &licenceView{State: l.State, InstallError: l.InstallError, Hosts: l.Hosts, LastReportedAt: timeOrNil(l.HostsReportedAt)}
@@ -241,11 +248,27 @@ type familyView struct {
 	Notice      *string    `json:"notice"`
 }
 
+// serverID is what a copied database has in common with the original (the activation), and what it has not (the cluster).
+type serverID struct{ cluster, activation string }
+
+func identify(ctx context.Context, lic *license.Service) (serverID, error) {
+	activation, err := lic.ActivationID(ctx)
+	return serverID{cluster: lic.ClusterIdentifier(ctx), activation: activation}, err
+}
+
+// copied counts a cluster that cannot be read any more as another one, because a licence that was ended by mistake does not come back.
+func (s serverID) copied(f db.MspFleetFamily) bool {
+	return f.ClusterID != nil && *f.ClusterID != s.cluster && deref(f.ActivationID) == s.activation
+}
+
 // currentNotice is why licences cannot be provided at the moment, or nil. Without a good answer in the last day nobody knows whether they can.
-func currentNotice(f db.MspFleetFamily, now time.Time) *string {
+func currentNotice(f db.MspFleetFamily, me serverID, now time.Time) *string {
+	if me.copied(f) {
+		return textOrNil(noticeServerCopied)
+	}
 	age := now.Sub(f.AnsweredAt.Time)
 	stale := !f.AnsweredAt.Valid || age > answerKept || age < -time.Minute
-	if stale && (f.Notice == nil || *f.Notice == noticeUnreachable) {
+	if deref(f.Notice) == noticeServerCopied || (stale && (f.Notice == nil || *f.Notice == noticeUnreachable)) {
 		return textOrNil(noticeUnknown)
 	}
 	return f.Notice
@@ -258,12 +281,12 @@ var (
 )
 
 // refusePromise stops a code that offers a licence while it is not known that one can come.
-func refusePromise(ctx context.Context, q *db.Queries, now time.Time) error {
+func refusePromise(ctx context.Context, q *db.Queries, me serverID, now time.Time) error {
 	f, err := q.GetFleetFamily(ctx)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	switch deref(currentNotice(f, now)) {
+	switch deref(currentNotice(f, me, now)) {
 	case noticeUnknown:
 		return errLicencesUnknown
 	case noticeSwitchedOff:
@@ -274,10 +297,10 @@ func refusePromise(ctx context.Context, q *db.Queries, now time.Time) error {
 	return errLicencesBlocked
 }
 
-func loadFamily(ctx context.Context, d *database.DB, now time.Time) (familyView, error) {
+func loadFamily(ctx context.Context, d *database.DB, me serverID, now time.Time) (familyView, error) {
 	f, err := d.Queries.GetFleetFamily(ctx)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return familyView{}, err
 	}
-	return familyView{ReadAt: timeOrNil(f.ReadAt), Hosts: f.Hosts, HomeHosts: f.HomeHosts, MinHosts: f.MinHosts, BilledHosts: f.BilledHosts, Pool: f.Pool, Notice: currentNotice(f, now)}, nil
+	return familyView{ReadAt: timeOrNil(f.ReadAt), Hosts: f.Hosts, HomeHosts: f.HomeHosts, MinHosts: f.MinHosts, BilledHosts: f.BilledHosts, Pool: f.Pool, Notice: currentNotice(f, me, now)}, nil
 }

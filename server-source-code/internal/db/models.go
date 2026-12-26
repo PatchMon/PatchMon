@@ -843,23 +843,26 @@ type MspFleetCode struct {
 	ExpiresAt       pgtype.Timestamp `json:"expires_at"`
 	UsedAt          pgtype.Timestamp `json:"used_at"`
 	CancelledAt     pgtype.Timestamp `json:"cancelled_at"`
+	LicenceIncluded bool             `json:"licence_included"`
 }
 
 type MspFleetFamily struct {
-	ID          int32            `json:"id"`
-	Hosts       *int32           `json:"hosts"`
-	HomeHosts   *int32           `json:"home_hosts"`
-	MinHosts    *int32           `json:"min_hosts"`
-	BilledHosts *int32           `json:"billed_hosts"`
-	Pool        *int32           `json:"pool"`
-	ReadAt      pgtype.Timestamp `json:"read_at"`
-	FamilyDueAt pgtype.Timestamp `json:"family_due_at"`
-	NotBefore   pgtype.Timestamp `json:"not_before"`
-	AskedAt     pgtype.Timestamp `json:"asked_at"`
-	AnsweredAt  pgtype.Timestamp `json:"answered_at"`
-	PageOpened  bool             `json:"page_opened"`
-	Notice      *string          `json:"notice"`
-	Failures    int32            `json:"failures"`
+	ID           int32            `json:"id"`
+	Hosts        *int32           `json:"hosts"`
+	HomeHosts    *int32           `json:"home_hosts"`
+	MinHosts     *int32           `json:"min_hosts"`
+	BilledHosts  *int32           `json:"billed_hosts"`
+	Pool         *int32           `json:"pool"`
+	ReadAt       pgtype.Timestamp `json:"read_at"`
+	FamilyDueAt  pgtype.Timestamp `json:"family_due_at"`
+	NotBefore    pgtype.Timestamp `json:"not_before"`
+	AskedAt      pgtype.Timestamp `json:"asked_at"`
+	AnsweredAt   pgtype.Timestamp `json:"answered_at"`
+	PageOpened   bool             `json:"page_opened"`
+	Notice       *string          `json:"notice"`
+	Failures     int32            `json:"failures"`
+	ClusterID    *string          `json:"cluster_id"`
+	ActivationID *string          `json:"activation_id"`
 }
 
 type MspFleetHome struct {
@@ -883,6 +886,8 @@ type MspFleetHome struct {
 	LastError       *string          `json:"last_error"`
 	LastErrorAt     pgtype.Timestamp `json:"last_error_at"`
 	Failures        int32            `json:"failures"`
+	ClusterID       *string          `json:"cluster_id"`
+	HomeTold        bool             `json:"home_told"`
 }
 
 type MspFleetLicence struct {

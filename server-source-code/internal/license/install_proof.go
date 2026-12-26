@@ -94,6 +94,15 @@ func (s *Service) ClusterIdentifier(ctx context.Context) string {
 	return s.store.ClusterIdentifier(ctx)
 }
 
+// ActivationID names the activation this context holds, or "" when it has none. The licence service gives a new one each time a key is entered.
+func (s *Service) ActivationID(ctx context.Context) (string, error) {
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return "", err
+	}
+	return st.ActivationID, nil
+}
+
 // InstallProof is InstallProofFor the client portal.
 func (s *Service) InstallProof(ctx context.Context) (string, error) {
 	return s.InstallProofFor(ctx, ProofForPortal)

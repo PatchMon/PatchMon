@@ -53,6 +53,8 @@ type lastView struct {
 	Home    homeView   `json:"home"`
 	EndedAt *time.Time `json:"ended_at"`
 	Reason  string     `json:"reason"`
+	// HomeTold is false when this server left as a copy of another one. It does not say that the home could be reached.
+	HomeTold bool `json:"home_told"`
 }
 
 type membershipView struct {
@@ -107,7 +109,7 @@ func loadMembership(ctx context.Context, d *database.DB, lic *license.Service, e
 	if err != nil {
 		return v, err
 	}
-	v.Last = &lastView{Home: viewHome(last), EndedAt: timeOrNil(last.EndedAt), Reason: deref(last.EndedReason)}
+	v.Last = &lastView{Home: viewHome(last), EndedAt: timeOrNil(last.EndedAt), Reason: deref(last.EndedReason), HomeTold: last.HomeTold}
 	return v, nil
 }
 
@@ -137,13 +139,20 @@ type codeRequest struct {
 	Code string `json:"code"`
 }
 
-func (a *api) withCode(w http.ResponseWriter, r *http.Request, fn func(ctx context.Context, m *member, code joinCode) (any, error)) {
-	var req codeRequest
-	if err := readBody(w, r, &req); err != nil {
+func (c *codeRequest) text() string { return c.Code }
+
+// joinCodeRequest says with LicenceIncluded what the person who joins was shown.
+type joinCodeRequest struct {
+	codeRequest
+	LicenceIncluded bool `json:"licence_included"`
+}
+
+func (a *api) withCode(w http.ResponseWriter, r *http.Request, req interface{ text() string }, fn func(ctx context.Context, m *member, code joinCode) (any, error)) {
+	if err := readBody(w, r, req); err != nil {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
-	code, ok := parseJoinCode(req.Code)
+	code, ok := parseJoinCode(req.text())
 	if !ok {
 		a.answer(w, r, 0, nil, &apiError{status: http.StatusBadRequest, code: failCodeInvalid, text: "This is not a valid join code"})
 		return
@@ -199,7 +208,7 @@ func memberError(err error, host string) error {
 }
 
 func (a *api) lookup(w http.ResponseWriter, r *http.Request) {
-	a.withCode(w, r, func(ctx context.Context, m *member, code joinCode) (any, error) {
+	a.withCode(w, r, &codeRequest{}, func(ctx context.Context, m *member, code joinCode) (any, error) {
 		cur, err := m.d.Queries.GetCurrentFleetHome(ctx)
 		if err == nil && cur.State == stateJoined {
 			return nil, errAlreadyJoined
@@ -227,11 +236,12 @@ func (a *api) lookup(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) join(w http.ResponseWriter, r *http.Request) {
-	a.withCode(w, r, func(ctx context.Context, m *member, code joinCode) (any, error) {
+	var req joinCodeRequest
+	a.withCode(w, r, &req, func(ctx context.Context, m *member, code joinCode) (any, error) {
 		// A closed browser must not cut a join in half after the home has accepted it.
 		jctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 28*time.Second)
 		defer cancel()
-		if err := m.join(jctx, code, withPage, whoIs(r)); err != nil {
+		if err := m.join(jctx, code, withPage, req.LicenceIncluded, whoIs(r)); err != nil {
 			return nil, err
 		}
 		return loadMembership(jctx, m.d, m.lic, "")

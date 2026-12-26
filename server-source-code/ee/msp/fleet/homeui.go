@@ -316,10 +316,34 @@ func (a *api) listClients(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
+	if err := a.hideBilling(r.Context(), clients); err != nil {
+		a.answer(w, r, 0, nil, err)
+		return
+	}
+	me, err := identify(r.Context(), a.d.License)
+	if err != nil {
+		a.answer(w, r, 0, nil, err)
+		return
+	}
 	a.pageOpened(r.Context(), d)
-	family, err := loadFamily(r.Context(), d, a.m.now())
+	family, err := loadFamily(r.Context(), d, me, a.m.now())
 	a.answer(w, r, http.StatusOK, map[string]any{"clients": clients, "totals": totals(clients), "family": family,
 		"home": map[string]any{"address": textOrNil(address), "usable": reachableHost(r, address) != ""}}, err)
+}
+
+// hideBilling takes out that the MSP has an unpaid invoice, unless the person may manage the fleet.
+func (a *api) hideBilling(ctx context.Context, clients []clientView) error {
+	role, _ := ctx.Value(middleware.UserRoleKey).(string)
+	p, err := a.d.Permissions.GetByRole(ctx, role)
+	if err != nil || (p != nil && middleware.HasPermission(p, "can_manage_fleet")) {
+		return err
+	}
+	for _, c := range clients {
+		if c.Licence != nil && deref(c.Licence.Reason) == whyOverdue {
+			c.Licence.Reason = nil
+		}
+	}
+	return nil
 }
 
 func (a *api) client(ctx context.Context, d *database.DB, id string) (clientView, error) {
@@ -333,7 +357,7 @@ func (a *api) client(ctx context.Context, d *database.DB, id string) (clientView
 	if len(clients) == 0 {
 		return clientView{}, errClientNotFound
 	}
-	return clients[0], nil
+	return clients[0], a.hideBilling(ctx, clients)
 }
 
 func (a *api) answerClient(w http.ResponseWriter, r *http.Request, id string, err error) {
@@ -439,6 +463,10 @@ func (a *api) issueCode(w http.ResponseWriter, r *http.Request, err error, confi
 			}
 		}
 	}
+	var me serverID
+	if err == nil {
+		me, err = identify(ctx, a.d.License)
+	}
 	if err != nil {
 		a.answer(w, r, 0, nil, err)
 		return
@@ -462,13 +490,13 @@ func (a *api) issueCode(w http.ResponseWriter, r *http.Request, err error, confi
 			c.ProvideLicence = *provideLicence
 		}
 		if c.ProvideLicence {
-			if err := refusePromise(ctx, q, now); err != nil {
+			if err := refusePromise(ctx, q, me, now); err != nil {
 				return err
 			}
 		}
 		id := uuid.NewString()
 		if err := q.InsertFleetCode(ctx, db.InsertFleetCodeParams{ID: id, ClientID: c.ID, SecretHash: code.hash(), ConfirmsItself: confirmsItself,
-			CreatedByUserID: textOrNil(by.userID), CreatedAt: pgtime.From(now), ExpiresAt: pgtime.From(expires)}); err != nil {
+			CreatedByUserID: textOrNil(by.userID), CreatedAt: pgtime.From(now), ExpiresAt: pgtime.From(expires), LicenceIncluded: c.ProvideLicence}); err != nil {
 			return err
 		}
 		return audit(ctx, q, auditCodeCreated, by, true, map[string]any{"client_id": c.ID, "client": c.Name, "code_id": id, "confirms_itself": confirmsItself, "provide_licence": c.ProvideLicence, "expires_at": expires})

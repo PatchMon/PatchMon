@@ -9,12 +9,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
+	"github.com/google/uuid"
 )
 
 const (
@@ -105,12 +107,28 @@ type familyMember struct {
 	Suspended      bool       `json:"suspended"`
 }
 
+var (
+	portalStates  = []string{licenceWaiting, licenceIssued, licenceEnded, notHandled}
+	portalReasons = []string{whyOverdue, whyReview, whyUnavailable, whyBusy, whySuspended, whyMismatch, whyCloud}
+)
+
+// known leaves out words that this version does not know, so that no text from outside gets into the database or the audit log.
+func (a memberAnswer) known() memberAnswer {
+	if !slices.Contains(portalStates, a.State) {
+		a.State = ""
+	}
+	if !slices.Contains(portalReasons, deref(a.Reason)) {
+		a.Reason = nil
+	}
+	return a
+}
+
 func (f *familyAnswer) valid() bool {
 	if f.ReadAt.IsZero() || !validCounts(f.Hosts, f.HomeHosts, f.MinHosts, f.BilledHosts) || (f.Pool != nil && !validCounts(*f.Pool)) {
 		return false
 	}
 	for _, m := range f.Members {
-		if m.MembershipID == "" || !validCounts(m.Hosts) {
+		if uuid.Validate(m.MembershipID) != nil || !validCounts(m.Hosts) {
 			return false
 		}
 	}
@@ -142,6 +160,9 @@ func (p portal) sync(ctx context.Context, in syncRequest) (*syncAnswer, error) {
 		var out syncAnswer
 		if json.Unmarshal(raw, &out) != nil || out.Members == nil {
 			return nil, fmt.Errorf("%w: the answer is not the expected JSON", errPortalUnreachable)
+		}
+		for i, m := range out.Members {
+			out.Members[i] = m.known()
 		}
 		if out.Family != nil && !out.Family.valid() {
 			out.Family = nil

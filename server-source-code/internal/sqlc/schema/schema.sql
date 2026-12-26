@@ -1961,7 +1961,8 @@ CREATE TABLE IF NOT EXISTS msp_fleet_codes (
     created_at TIMESTAMP(3) NOT NULL,
     expires_at TIMESTAMP(3) NOT NULL,
     used_at TIMESTAMP(3),
-    cancelled_at TIMESTAMP(3)
+    cancelled_at TIMESTAMP(3),
+    licence_included BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_codes_open ON msp_fleet_codes (client_id) WHERE used_at IS NULL AND cancelled_at IS NULL;
@@ -2027,6 +2028,8 @@ CREATE TABLE IF NOT EXISTS msp_fleet_homes (
     last_error TEXT,
     last_error_at TIMESTAMP(3),
     failures INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    home_told BOOLEAN NOT NULL DEFAULT true,
     CHECK (state = 'ended' OR token_enc IS NOT NULL),
     CHECK ((state = 'ended') = (ended_at IS NOT NULL AND ended_reason IS NOT NULL)),
     CHECK (state <> 'joined' OR (joined_at IS NOT NULL AND membership_id IS NOT NULL))
@@ -2076,7 +2079,9 @@ CREATE TABLE IF NOT EXISTS msp_fleet_family (
     answered_at TIMESTAMP(3),
     page_opened BOOLEAN NOT NULL DEFAULT false,
     notice TEXT,
-    failures INTEGER NOT NULL DEFAULT 0
+    failures INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    activation_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS msp_fleet_licence_requests (

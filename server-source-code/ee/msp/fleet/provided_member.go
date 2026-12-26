@@ -126,11 +126,11 @@ func judgeTry(err error, refusals int32) (why string, refused int32, wait time.D
 		return "", refusals, 0
 	}
 	switch fe.Code {
-	case "claim_invalid":
+	case "claim_invalid", "claim_expired", "claim_used":
 		if refusals+1 < refusalsShown {
 			return tryClaimRefused, refusals + 1, 0
 		}
-		return tryClaimRefused, refusals + 1, waitClaims
+		return tryClaimRefused, refusals + 1, min(waitClaims<<min(refusals+1-refusalsShown, 10), maxRetryAfter)
 	case "licence_inactive", "licence_bound_elsewhere", "activation_document_rejected":
 		return tryClaimRefused, refusals, waitClaims
 	case "no_acceptable_key":

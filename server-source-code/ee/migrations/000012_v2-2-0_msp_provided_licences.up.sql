@@ -1,6 +1,9 @@
 ALTER TABLE msp_fleet_clients ADD COLUMN IF NOT EXISTS provide_licence BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE msp_fleet_codes ADD COLUMN IF NOT EXISTS licence_included BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE msp_fleet_members ADD COLUMN IF NOT EXISTS licence_included BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE msp_fleet_members ADD COLUMN IF NOT EXISTS licence_secret_hash TEXT;
+ALTER TABLE msp_fleet_homes ADD COLUMN IF NOT EXISTS cluster_id TEXT;
+ALTER TABLE msp_fleet_homes ADD COLUMN IF NOT EXISTS home_told BOOLEAN NOT NULL DEFAULT true;
 
 -- No foreign key: a licence must still be ended after its member and client are gone.
 CREATE TABLE IF NOT EXISTS msp_fleet_licences (
@@ -45,7 +48,9 @@ CREATE TABLE IF NOT EXISTS msp_fleet_family (
     answered_at TIMESTAMP(3),
     page_opened BOOLEAN NOT NULL DEFAULT false,
     notice TEXT,
-    failures INTEGER NOT NULL DEFAULT 0
+    failures INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    activation_id TEXT
 );
 
 CREATE TABLE IF NOT EXISTS msp_fleet_licence_requests (

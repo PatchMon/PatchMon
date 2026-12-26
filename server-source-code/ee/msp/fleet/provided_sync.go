@@ -42,6 +42,7 @@ const (
 	noticeCopySuspected   = "copy_suspected"
 	noticeUnreachable     = "unreachable"
 	noticeUnknown         = "unknown"
+	noticeServerCopied    = "server_copied"
 
 	answerKept = 24 * time.Hour
 )
@@ -89,6 +90,10 @@ func (w *worker) syncLicences(ctx context.Context, d *database.DB, host string) 
 	if due, err := syncDue(ctx, d, now); err != nil || !due {
 		return err
 	}
+	me, err := identify(ctx, w.lic)
+	if err != nil {
+		return err
+	}
 	tooFar := pgtime.From(now.Add(longestPause))
 	f, err := d.Queries.BeginFleetSync(ctx, db.BeginFleetSyncParams{Until: pgtime.From(now.Add(syncLease)), Now: pgtime.From(now), TooFar: tooFar})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -97,11 +102,18 @@ func (w *worker) syncLicences(ctx context.Context, d *database.DB, host string) 
 	if err != nil {
 		return err
 	}
+	end := db.EndFleetSyncParams{NotBefore: pgtime.From(now.Add(syncEvery)), Notice: f.Notice, FamilyDueAt: f.FamilyDueAt, AnsweredAt: f.AnsweredAt, AskedAt: f.AskedAt, ClusterID: f.ClusterID, ActivationID: f.ActivationID}
+	if me.copied(f) {
+		if deref(f.Notice) != noticeServerCopied {
+			w.log.Warn("fleet: nothing is sent to the portal, because this database is on another cluster than at the last sync; entering the licence key here accepts it", "host", host)
+		}
+		end.Notice, end.FamilyDueAt = textOrNil(noticeServerCopied), pgtype.Timestamp{}
+		return d.Queries.EndFleetSync(context.WithoutCancel(ctx), end)
+	}
 	rows, err := d.Queries.ListDueFleetLicences(ctx, db.ListDueFleetLicencesParams{Limit: syncAtMost, AskedSince: pgtime.From(now.Add(-claimAskFresh)), CodeSince: pgtime.From(now.Add(-claimKept)), Now: pgtime.From(now), TooFar: tooFar})
 	if err != nil {
 		return err
 	}
-	end := db.EndFleetSyncParams{NotBefore: pgtime.From(now.Add(syncEvery)), Notice: f.Notice, FamilyDueAt: f.FamilyDueAt, AnsweredAt: f.AnsweredAt, AskedAt: f.AskedAt}
 	family := f.PageOpened || over(f.FamilyDueAt, familyEvery+time.Minute, now)
 	if family && w.lic.ForHost(ctx, host).Module(Module) != license.ModuleActive {
 		family, end.FamilyDueAt = false, pgtime.From(now.Add(familyEvery))
@@ -114,6 +126,7 @@ func (w *worker) syncLicences(ctx context.Context, d *database.DB, host string) 
 		if err == nil {
 			err = applyAnswer(ctx, d, rows, answer, now)
 			end.Notice, end.AnsweredAt = nil, pgtime.From(now)
+			end.ClusterID, end.ActivationID = textOrNil(me.cluster), textOrNil(me.activation)
 			if family {
 				end.FamilyDueAt = pgtime.From(now.Add(familyEvery))
 				if answer.Family == nil {
@@ -242,7 +255,7 @@ func judgeAnswer(l db.MspFleetLicence, a memberAnswer, claimed bool, asked time.
 		p.State, p.Reason, p.ClaimCode, p.ClaimReceivedAt = licenceEnded, textOrNil(reason), nil, pgtype.Timestamp{}
 	}
 	switch {
-	case a.State == "not_handled":
+	case a.State == notHandled:
 		return p, false
 	case l.Want == wantEnd && a.State == licenceEnded:
 		finish(why)
@@ -255,14 +268,14 @@ func judgeAnswer(l db.MspFleetLicence, a memberAnswer, claimed bool, asked time.
 		p.State, p.Reason, p.ClaimCode, p.ClaimReceivedAt, p.NextSyncAt = l.State, a.Reason, nil, pgtype.Timestamp{}, pgtime.From(asked.Add(waitMismatch))
 	case a.State == licenceEnded:
 		finish(why)
-	case a.State == licenceWaiting && why == "unavailable":
+	case a.State == licenceWaiting && why == whyUnavailable:
 		p.Reason = l.Reason
 		tryAgain()
 	case a.State == licenceWaiting:
 		p.Reason, p.NextSyncAt, p.ClaimCode, p.ClaimReceivedAt, p.Suspended = a.Reason, pgtime.From(asked.Add(waitRefused)), nil, pgtype.Timestamp{}, false
-	case a.State == licenceIssued && why == "unavailable":
+	case a.State == licenceIssued && why == whyUnavailable:
 		tryAgain()
-	case a.State == licenceIssued && (why == "busy" || why == whySuspended):
+	case a.State == licenceIssued && (why == whyBusy || why == whySuspended):
 		p.NoClaimBefore, p.Suspended = pgtime.From(asked.Add(waitClaims)), l.Suspended || why == whySuspended
 	case a.State == licenceIssued && a.Claim != nil && validRandomText(a.Claim.Code, secretBytes):
 		p.ClaimCode, p.ClaimReceivedAt = &a.Claim.Code, at

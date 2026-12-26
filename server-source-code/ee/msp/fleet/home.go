@@ -140,7 +140,7 @@ func acceptJoin(ctx context.Context, d *database.DB, req joinRequest, ownInstall
 			ID: uuid.NewString(), ClientID: client.ID, CodeID: code.ID, TokenHash: req.TokenHash, InstallID: req.InstallID, JoinedAt: pgtime.From(now), LastIp: w.ip,
 			ProductVersion: req.Summary.Version, LicenceState: knownOr(req.Summary.Licence.State, licenceStates), LicenceOwner: knownOr(req.Summary.Licence.Owner, licenceOwners),
 			HostsTotal: req.Summary.Hosts.Total, HostsActive30d: req.Summary.Hosts.Active30d, HostsOutdated: req.Summary.Hosts.Outdated, HostsSecurity: req.Summary.Hosts.Security,
-			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary), LicenceIncluded: client.ProvideLicence,
+			SecurityUpdates: req.Summary.SecurityUpdates, Labels: labelsJSON(req.Summary), LicenceIncluded: code.LicenceIncluded,
 		}
 		if code.ConfirmsItself {
 			p.Address, p.ConfirmedAt, p.ConfirmedByCode = req.Address, pgtime.From(now), true
