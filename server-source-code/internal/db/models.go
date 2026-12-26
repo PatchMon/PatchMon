@@ -1102,6 +1102,7 @@ type PatchRun struct {
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
 	RetriedAsRunID              *string          `json:"retried_as_run_id"`
+	AgentEndPending             bool             `json:"agent_end_pending"`
 }
 
 type PatchRunItem struct {

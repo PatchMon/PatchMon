@@ -408,6 +408,8 @@ type Querier interface {
 	ExistsByUsernameOrEmail(ctx context.Context, arg ExistsByUsernameOrEmailParams) (bool, error)
 	ExistsPatchPolicyExclusion(ctx context.Context, arg ExistsPatchPolicyExclusionParams) (bool, error)
 	ExpireAccountLinkUsers(ctx context.Context, now pgtype.Timestamp) error
+	// Keep the limit in step with GetHoldingPatchRun.
+	ExpirePatchRunAgentEnds(ctx context.Context) (int64, error)
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
 	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
 	FindFleetCode(ctx context.Context, secretHash string) (MspFleetCode, error)
@@ -489,6 +491,9 @@ type Querier interface {
 	GetFleetMemberByCode(ctx context.Context, codeID string) (MspFleetMember, error)
 	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
 	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
+	// The patch run that keeps reboots and settings back: an active one, or a cancelled, disconnected or stalled one whose
+	// end the agent has not reported. That one counts for 6 hours, until the host restarts or until a later run completes.
+	GetHoldingPatchRun(ctx context.Context, hostID string) (GetHoldingPatchRunRow, error)
 	// The host counters here must match GetDashboardStats, otherwise a widget and
 	// the dashboard card it mirrors report different numbers for the same fleet.
 	// They previously filtered on status = 'active', which silently dropped hosts
@@ -733,6 +738,8 @@ type Querier interface {
 	HostInHostGroup(ctx context.Context, arg HostInHostGroupParams) (bool, error)
 	HostNeedsDelivery(ctx context.Context, id string) (bool, error)
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
+	// HostRebootInProgress, or a queued reboot that is due or follows a patch run and is about to be sent.
+	HostRebootUnderWay(ctx context.Context, hostID string) (bool, error)
 	HostsInAfterRules(ctx context.Context, hostIds []string) (bool, error)
 	IncrementVulnScanRequest(ctx context.Context, hostID string) (int32, error)
 	InsertAlertHistory(ctx context.Context, arg InsertAlertHistoryParams) (AlertHistory, error)
@@ -1038,6 +1045,9 @@ type Querier interface {
 	// so progress chunks the agent appended between our read and write are preserved.
 	MarkPatchRunCancelledByUser(ctx context.Context, arg MarkPatchRunCancelledByUserParams) (int64, error)
 	MarkPatchRunDispatched(ctx context.Context, id string) (int64, error)
+	MarkPatchRunEndedByAgent(ctx context.Context, id string) error
+	// The agent has reached a limit of its own and waits for the package manager.
+	MarkPatchRunStopping(ctx context.Context, id string) error
 	MarkPatchRunsAgentDisconnected(ctx context.Context, arg MarkPatchRunsAgentDisconnectedParams) (int64, error)
 	// Stall sweep. The predicate is deliberately "no activity since", NOT "started
 	// before": every progress chunk the agent streams bumps updated_at (see
@@ -1298,6 +1308,9 @@ type Querier interface {
 	// server-side "we gave up waiting" markers, so a recovering agent posting a late
 	// genuine "completed" must be able to unwedge the row and deliver the real output.
 	UpdatePatchRunCompleted(ctx context.Context, arg UpdatePatchRunCompletedParams) (int64, error)
+	// The agent found after a start that the run had been cut off, and never got its result. The output streamed so far
+	// stays. A queued run is not cut off: it will be sent again.
+	UpdatePatchRunCutOff(ctx context.Context, arg UpdatePatchRunCutOffParams) (int64, error)
 	// REPLACE (not append) - agent streams progress chunks then sends final full output.
 	// agent_disconnected and timed_out are intentionally NOT in the guard so a
 	// recovering agent that posts a late "failed" can still unwedge the row.

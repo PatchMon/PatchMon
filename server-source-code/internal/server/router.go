@@ -286,7 +286,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithPermissions(permissionsStore)
 	hostRebootsHandler := handler.NewHostRebootsHandler(store.NewHostRebootsStore(dbProvider), hostsStore, queueClient, notifyEmit, log).WithAgents(registry).
-		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore))
+		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore)).WithRebootEndHook(hostsHandler.DeliverOnCheckin)
 	if queueInspector != nil {
 		hostRebootsHandler.WithTaskInspector(queueInspector)
 	}
@@ -353,7 +353,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	patchPoliciesStore := store.NewPatchPoliciesStore(dbProvider)
 	patchAssignmentsStore := store.NewPatchPolicyAssignmentsStore(dbProvider)
 	patchExclusionsStore := store.NewPatchPolicyExclusionsStore(dbProvider)
-	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider)).WithPolicies(policyResolver)
+	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider)).WithPolicies(policyResolver).WithRunEndHook(hostsHandler.DeliverOnCheckin)
 	// Wire up the live patch-run stream hub and the agent WebSocket registry
 	// for the stop-run endpoint. Kept as optional dependencies so unrelated
 	// call-sites don't need to thread them.

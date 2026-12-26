@@ -112,7 +112,8 @@ func helperSSGVersion() string {
 	return strings.TrimSpace(string(data))
 }
 
-func installSSGViaHelper(ctx context.Context, ops PrivilegedOps, downloader SSGContentDownloader, filename, version string) error {
+// installSignedSSG downloads a datastream into stageDir and hands it to install, which checks its signature.
+func installSignedSSG(ctx context.Context, stageDir string, install func(ctx context.Context, file, version, signature string) error, downloader SSGContentDownloader, filename, version string) error {
 	signature := ""
 	if src, ok := downloader.(SSGSignatureSource); ok {
 		signature = src.SSGSignature(filename)
@@ -121,21 +122,21 @@ func installSSGViaHelper(ctx context.Context, ops PrivilegedOps, downloader SSGC
 		return fmt.Errorf("the server sent no signature for %s, and this host only installs signed SCAP content", filename)
 	}
 	if !privileged.ValidSSGFile(filename) {
-		return fmt.Errorf("server offered an SSG file name the helper will not install: %q", filename)
+		return fmt.Errorf("server offered an SSG file name this agent will not install: %q", filename)
 	}
 	if !privileged.ValidSSGVersion(version) {
-		return fmt.Errorf("server reported an SSG version the helper will not record: %q", version)
+		return fmt.Errorf("server reported an SSG version this agent will not record: %q", version)
 	}
-	if err := os.MkdirAll(ssgStageDir, 0o700); err != nil {
+	if err := os.MkdirAll(stageDir, 0o700); err != nil {
 		return fmt.Errorf("failed to create SSG staging directory: %w", err)
 	}
-	staged := filepath.Join(ssgStageDir, filename)
+	staged := filepath.Join(stageDir, filename)
 	_ = os.Remove(staged)
 	defer func() { _ = os.Remove(staged) }()
 	if err := downloader.DownloadSSGContent(ctx, filename, staged); err != nil {
 		return fmt.Errorf("failed to download SSG content: %w", err)
 	}
-	if err := ops.InstallSSG(ctx, filename, version, signature); err != nil {
+	if err := install(ctx, filename, version, signature); err != nil {
 		return fmt.Errorf("failed to install SSG content: %w", err)
 	}
 	return nil

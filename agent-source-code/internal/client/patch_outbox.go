@@ -83,6 +83,9 @@ func terminalPatchStage(stage string) bool {
 	return false
 }
 
+// errPatchDirRefused does not fail a result that the server has taken.
+var errPatchDirRefused = errors.New("root does not keep patch results in a folder that is a link or that another account can change")
+
 func (c *Client) patchOutboxDir() string {
 	identity := sha256.Sum256([]byte(c.config.PatchmonServer + "\x00" + c.config.APIVersion + "\x00" + c.credentials.APIID))
 	return filepath.Join(c.patchStateDir, fmt.Sprintf("%x", identity))
@@ -141,7 +144,13 @@ func (c *Client) sendDurablePatchBody(ctx context.Context, runID string, data js
 	path := filepath.Join(dir, patchReceiptName(runID))
 
 	patchOutboxMu.Lock()
-	saveErr := writePatchReceipt(dir, path, raw)
+	saveErr := c.checkPatchDir()
+	if saveErr == nil {
+		saveErr = writePatchReceipt(dir, path, raw)
+	}
+	if saveErr == nil {
+		c.ForgetPatchRun(runID)
+	}
 	patchOutboxInflight[path]++
 	patchOutboxMu.Unlock()
 
@@ -160,6 +169,9 @@ func (c *Client) sendDurablePatchBody(ctx context.Context, runID string, data js
 			}
 		}
 		return errors.Join(saveErr, postErr)
+	}
+	if errors.Is(saveErr, errPatchDirRefused) {
+		return nil
 	}
 	if saveErr != nil {
 		return saveErr
@@ -388,6 +400,10 @@ func settlePatchReplay(p pendingPatchReceipt, postErr error, now time.Time) (boo
 
 // FlushPatchResults replays due terminal patch receipts and returns how many the server acknowledged.
 func (c *Client) FlushPatchResults(ctx context.Context) (int, error) {
+	// Quiet: this runs every 30 seconds, and LeftPatchRuns and NotePatchRun report it.
+	if c.checkPatchDir() != nil {
+		return 0, nil
+	}
 	dir := c.patchOutboxDir()
 	now := patchOutboxNow()
 
