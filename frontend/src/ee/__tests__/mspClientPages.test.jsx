@@ -23,6 +23,7 @@ import {
 	hostDetail,
 	hostRow,
 	MENU_OUTDATED_COUNT,
+	pkg,
 	run,
 	vulnHost,
 } from "./mspServer";
@@ -301,6 +302,54 @@ describe("values the server leaves blank for clients", () => {
 		}
 	});
 
+	it("packages have no repositories and no description", async () => {
+		const blank = {
+			...pkg,
+			description: null,
+			sourceRepos: [{ repoId: "repo1", repoName: "", repoUrl: "" }],
+		};
+		const server = createMspServer();
+		server.state.answer = (route) => {
+			if (route === "GET /packages") {
+				return {
+					status: 200,
+					data: { packages: [blank], pagination: { total: 1, pages: 1 } },
+				};
+			}
+			return answering("/packages/p1", blank)(route);
+		};
+		const list = openApp(server, "/packages");
+		await screen.findAllByText("openssl");
+		fireEvent.click(screen.getByRole("button", { name: /columns/i }));
+		expect(await screen.findByText("Customize Columns")).toBeInTheDocument();
+		expect(pageText()).not.toMatch(/repo|description/i);
+		list.unmount();
+
+		openApp(server, "/packages/p1");
+		await screen.findAllByText("coastline-web");
+		expect(screen.queryByText(/repo/i)).toBeNull();
+		expect(screen.queryByText(/description/i)).toBeNull();
+		expect(screen.queryByRole("columnheader", { name: /source/i })).toBeNull();
+	});
+
+	it("the hosts list ignores a filter on a closed column", async () => {
+		const asked = [];
+		const server = createMspServer({
+			answer: (route, _body, params) => {
+				if (route === "GET /dashboard/hosts") asked.push(params);
+				return undefined;
+			},
+		});
+		openApp(server, "/hosts?fIntegrations=none&fNotes=x&fOs=ubuntu");
+		await screen.findAllByText("coastline-web");
+		await settle();
+		const names = new Set(asked.flatMap((params) => Object.keys(params)));
+		expect(names).toContain("fOs");
+		expect(names).not.toContain("fIntegrations");
+		expect(names).not.toContain("fNotes");
+		expect(pageText()).not.toMatch(/integrations|notes/i);
+	});
+
 	it("leaves blank flags out instead of showing them as off", async () => {
 		const server = createMspServer({ hosts: [{ ...hostRow, ...BLANK_HOST }] });
 		server.state.answer = answering("/dashboard/hosts/h1", {
@@ -320,6 +369,91 @@ describe("values the server leaves blank for clients", () => {
 		expect(pageText()).not.toMatch(/integrations|auto.?update|no notes/i);
 		expect(pageText()).not.toMatch(/reboot hosts permission|administrator/i);
 		expectOnlyOpenThings(server);
+	});
+});
+
+describe("a server that is busy with this client", () => {
+	const BUSY = {
+		status: 429,
+		data: {
+			code: "client_busy",
+			error: "Too many requests at once. Try again in a moment.",
+		},
+	};
+	const busyFor = (times) => {
+		const seen = new Map();
+		return (route) => {
+			const count = (seen.get(route) ?? 0) + 1;
+			seen.set(route, count);
+			return /^POST \/auth/.test(route) || count > times ? undefined : BUSY;
+		};
+	};
+	const pass = (ms) =>
+		act(async () => {
+			await vi.advanceTimersByTimeAsync(ms);
+		});
+
+	it.each([
+		["/", "OS Distribution"],
+		["/hosts", "coastline-web"],
+		["/hosts/h1", "Host information"],
+		["/hosts/h1?tab=vulnerabilities", "Exposure"],
+		["/packages", "openssl"],
+		["/packages/p1", "coastline-web"],
+		["/patching", "coastline-web"],
+		["/patching/runs/r1", "Run summary"],
+		["/vulnerabilities", "CVE-2026-0001"],
+		["/settings/profile", "Profile Information"],
+	])("%s waits and then loads", async (path, text) => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const server = createMspServer({ answer: busyFor(3) });
+		openApp(server, path);
+		for (let second = 0; second < 120; second++) {
+			await pass(1000);
+			expect(pageText()).not.toMatch(
+				/too many requests|try again|could not|error loading|failed to|unavailable/i,
+			);
+		}
+		expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+		expect(address().startsWith(path)).toBe(true);
+	});
+
+	it("sends a write again, and only until it got through", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const server = createMspServer();
+		openApp(server, "/settings/profile");
+		await screen.findByLabelText("Username");
+		const busy = busyFor(2);
+		server.state.answer = (route) =>
+			route === "PUT /auth/profile"
+				? (busy(route) ?? { status: 200, data: { user: CLIENT_USER } })
+				: undefined;
+		fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+		await pass(20 * 1000);
+		expect(
+			screen.getByText("Profile updated successfully!"),
+		).toBeInTheDocument();
+		expect(
+			server.calls.filter((call) => call === "PUT /auth/profile"),
+		).toHaveLength(3);
+	});
+
+	it("does not ask for ever", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const server = createMspServer({
+			answer: (route) => (route === "GET /patching/runs/r1" ? BUSY : undefined),
+		});
+		openApp(server, "/patching/runs/r1");
+		const asked = () =>
+			server.calls.filter((call) => call === "GET /patching/runs/r1").length;
+		for (let minute = 0; minute < 5; minute++) await pass(60 * 1000);
+		const total = asked();
+		expect(total).toBeGreaterThan(8);
+		expect(
+			screen.getByText("Could not load this patch run"),
+		).toBeInTheDocument();
+		await pass(5 * 60 * 1000);
+		expect(asked()).toBe(total);
 	});
 });
 
@@ -449,8 +583,7 @@ describe("client pages", () => {
 		unmount();
 
 		openApp(server, "/packages/p1");
-		expect(await screen.findByText("noble-security")).toBeInTheDocument();
-		expect(screen.queryByRole("button", { name: "noble-security" })).toBeNull();
+		await screen.findAllByText("coastline-web");
 		fireEvent.click(screen.getByRole("button", { name: "Activity" }));
 		await settle();
 		expectOnlyOpenThings(server);

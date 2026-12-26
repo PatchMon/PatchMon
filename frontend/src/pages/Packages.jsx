@@ -641,7 +641,10 @@ const Packages = () => {
 	};
 
 	// Get visible columns in order
-	const visibleColumns = columnConfig
+	const openColumns = clientMode
+		? columnConfig.filter((column) => column.id !== "sourceRepos")
+		: columnConfig;
+	const visibleColumns = openColumns
 		.filter((col) => col.visible)
 		.sort((a, b) => a.order - b.order);
 
@@ -674,7 +677,7 @@ const Packages = () => {
 	};
 
 	const reorderColumns = (fromIndex, toIndex) => {
-		const newConfig = [...columnConfig];
+		const newConfig = [...openColumns];
 		const [movedColumn] = newConfig.splice(fromIndex, 1);
 		newConfig.splice(toIndex, 0, movedColumn);
 
@@ -1602,7 +1605,7 @@ const Packages = () => {
 												</div>
 
 												{/* Source Repos */}
-												{pkg.sourceRepos?.length > 0 && (
+												{!clientMode && pkg.sourceRepos?.length > 0 && (
 													<div className="flex items-center gap-2 flex-wrap">
 														<span className="text-xs text-secondary-500 dark:text-white">
 															Repos:
@@ -1831,7 +1834,7 @@ const Packages = () => {
 			{/* Column Settings Modal */}
 			{showColumnSettings && (
 				<ColumnSettingsModal
-					columnConfig={columnConfig}
+					columnConfig={openColumns}
 					onClose={() => setShowColumnSettings(false)}
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}

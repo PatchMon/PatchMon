@@ -291,6 +291,7 @@ const PackageDetail = () => {
 	});
 
 	const hosts = hostsData?.hosts || [];
+	const showSource = !clientMode || hosts.some(isWindowsHost);
 	const activities = activityData?.activities || [];
 	const pagination = hostsData?.pagination || {};
 	const totalPages = pagination.pages ?? 1;
@@ -531,59 +532,60 @@ const PackageDetail = () => {
 			</div>
 
 			{/* Source Repositories */}
-			{pkg.sourceRepos?.length > 0 && (
+			{!clientMode && pkg.sourceRepos?.length > 0 && (
 				<div className="card p-4">
 					<h3 className="text-sm font-medium text-secondary-500 dark:text-secondary-400 mb-2">
 						Source Repositories
 					</h3>
 					<div className="flex flex-wrap gap-2">
-						{pkg.sourceRepos.map((repo) =>
-							clientMode ? (
-								<span
-									key={repo.repoId}
-									className="badge-secondary"
-									title={repo.repoUrl}
-								>
-									{formatRepoName(repo.repoName)}
-								</span>
-							) : (
-								<button
-									key={repo.repoId}
-									type="button"
-									onClick={() => navigate(`/repositories/${repo.repoId}`)}
-									className="badge-secondary hover:text-primary-600 dark:hover:text-primary-400 cursor-pointer"
-									title={repo.repoUrl}
-								>
-									{formatRepoName(repo.repoName)}
-								</button>
-							),
-						)}
+						{pkg.sourceRepos.map((repo) => (
+							<button
+								key={repo.repoId}
+								type="button"
+								onClick={() => navigate(`/repositories/${repo.repoId}`)}
+								className="badge-secondary hover:text-primary-600 dark:hover:text-primary-400 cursor-pointer"
+								title={repo.repoUrl}
+							>
+								{formatRepoName(repo.repoName)}
+							</button>
+						))}
 					</div>
 				</div>
 			)}
 
 			{/* Description */}
-			<div className="card p-4">
-				<h4 className="text-sm font-medium text-secondary-600 dark:text-white mb-3 flex items-center gap-2">
-					Description
-					<div className="relative group">
-						<Info className="dark:text-white" />
-						<div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 hidden group-hover:block w-max max-w-xs px-2 py-1 bg-secondary-900 text-white text-xs rounded shadow-lg z-[100]">
-							The description was pulled directly from the host package manager.
-						</div>
-					</div>
-				</h4>
-				<p className="text-sm text-secondary-600 dark:text-white">
-					{pkg.description || "No description available."}
-				</p>
-				<div className="mt-2 empty:hidden">
+			{clientMode ? (
+				<div className="empty:hidden">
 					<HomepageLink
 						pkg={pkg}
 						hostRow={firstMacHostRow(packageData.host_packages)}
 						variant="button"
 					/>
 				</div>
-			</div>
+			) : (
+				<div className="card p-4">
+					<h4 className="text-sm font-medium text-secondary-600 dark:text-white mb-3 flex items-center gap-2">
+						Description
+						<div className="relative group">
+							<Info className="dark:text-white" />
+							<div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 hidden group-hover:block w-max max-w-xs px-2 py-1 bg-secondary-900 text-white text-xs rounded shadow-lg z-[100]">
+								The description was pulled directly from the host package
+								manager.
+							</div>
+						</div>
+					</h4>
+					<p className="text-sm text-secondary-600 dark:text-white">
+						{pkg.description || "No description available."}
+					</p>
+					<div className="mt-2 empty:hidden">
+						<HomepageLink
+							pkg={pkg}
+							hostRow={firstMacHostRow(packageData.host_packages)}
+							variant="button"
+						/>
+					</div>
+				</div>
+			)}
 
 			{/* Hosts / Activity Tabs */}
 			<div className="card">
@@ -890,8 +892,11 @@ const PackageDetail = () => {
 													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Status
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
-														Source Repo
+													<th
+														hidden={!showSource}
+														className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
+													>
+														{clientMode ? "Source" : "Source Repo"}
 													</th>
 													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Last Updated
@@ -974,7 +979,10 @@ const PackageDetail = () => {
 																<WindowsBadges host={host} />
 															</div>
 														</td>
-														<td className="px-6 py-4 whitespace-nowrap">
+														<td
+															hidden={!showSource}
+															className="px-6 py-4 whitespace-nowrap"
+														>
 															{host.sourceRepoName || isWindowsHost(host) ? (
 																<SourceCell host={host} />
 															) : (
