@@ -319,3 +319,22 @@ func TestLifetimeDoesNotWrapAround(t *testing.T) {
 		t.Fatalf("exp-iat=%d: %v", c.Expiry-c.IssuedAt, err)
 	}
 }
+
+func TestPeekNonce(t *testing.T) {
+	f := newFixture(t)
+	good := f.sign(t, "k1", f.claims())
+	for name, tc := range map[string]struct{ token, want string }{
+		"a signed token":   {good, f.claims().Nonce},
+		"no token":         {"", ""},
+		"two parts":        {"a.b", ""},
+		"not base64":       {"a.*.c", ""},
+		"not JSON":         {"a." + base64.RawURLEncoding.EncodeToString([]byte("{")) + ".c", ""},
+		"a nonce number":   {"a." + segment(map[string]any{"nonce": 1}) + ".c", ""},
+		"no nonce":         {"a." + segment(map[string]any{"sub": "x"}) + ".c", ""},
+		"longer than sent": {"a." + segment(map[string]any{"nonce": strings.Repeat("n", MaxTokenLen)}) + ".c", ""},
+	} {
+		if got := PeekNonce(tc.token); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+	}
+}
