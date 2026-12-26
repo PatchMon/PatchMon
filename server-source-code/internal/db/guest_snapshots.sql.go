@@ -469,6 +469,36 @@ func (q *Queries) GuestOfHostIsPatching(ctx context.Context, nodeHostID string) 
 	return exists, err
 }
 
+const holdPatchRunStep = `-- name: HoldPatchRunStep :execrows
+UPDATE patch_run_steps SET status = 'pending', job_id = NULL, code = $1, detail = $2, params = $3, deadline_at = $4::timestamptz
+WHERE id = $5 AND status IN ('pending', 'running') AND job_id IS NOT DISTINCT FROM $6
+`
+
+type HoldPatchRunStepParams struct {
+	Code       *string            `json:"code"`
+	Detail     *string            `json:"detail"`
+	Params     []byte             `json:"params"`
+	DeadlineAt pgtype.Timestamptz `json:"deadline_at"`
+	ID         string             `json:"id"`
+	FromJobID  *string            `json:"from_job_id"`
+}
+
+// A step that waits before it starts is pending and has a reason, which the run shows.
+func (q *Queries) HoldPatchRunStep(ctx context.Context, arg HoldPatchRunStepParams) (int64, error) {
+	result, err := q.db.Exec(ctx, holdPatchRunStep,
+		arg.Code,
+		arg.Detail,
+		arg.Params,
+		arg.DeadlineAt,
+		arg.ID,
+		arg.FromJobID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const hostIsPatchingOrRebooting = `-- name: HostIsPatchingOrRebooting :one
 SELECT (EXISTS (SELECT 1 FROM patch_runs WHERE patch_runs.host_id = $1 AND patch_runs.status = 'running')
     OR EXISTS (SELECT 1 FROM host_reboots WHERE host_reboots.host_id = $1 AND host_reboots.status IN ('sent', 'rebooting')))::boolean
@@ -1961,7 +1991,7 @@ func (q *Queries) SetSnapshotDeleteAfter(ctx context.Context, arg SetSnapshotDel
 }
 
 const setSnapshotHealthy = `-- name: SetSnapshotHealthy :execrows
-UPDATE guest_snapshots SET healthy = $1::boolean, delete_after = COALESCE($2::timestamptz, delete_after)
+UPDATE guest_snapshots SET healthy = $1::boolean, delete_after = GREATEST(delete_after, $2::timestamptz)
 WHERE id = $3 AND state IN ('creating', 'present', 'deleting') AND healthy IS DISTINCT FROM $1::boolean
 `
 
@@ -1980,7 +2010,7 @@ func (q *Queries) SetSnapshotHealthy(ctx context.Context, arg SetSnapshotHealthy
 }
 
 const skipOpenPatchRunSteps = `-- name: SkipOpenPatchRunSteps :exec
-UPDATE patch_run_steps SET status = 'skipped', finished_at = $1::timestamptz WHERE patch_run_id = $2 AND status IN ('pending', 'running')
+UPDATE patch_run_steps SET status = 'skipped', code = NULL, detail = NULL, params = NULL, finished_at = $1::timestamptz WHERE patch_run_id = $2 AND status IN ('pending', 'running')
 `
 
 type SkipOpenPatchRunStepsParams struct {
@@ -2067,7 +2097,7 @@ func (q *Queries) StartPatchRunActions(ctx context.Context, id string) (int64, e
 }
 
 const startPatchRunStep = `-- name: StartPatchRunStep :execrows
-UPDATE patch_run_steps SET status = 'running', started_at = $1::timestamptz, deadline_at = $2::timestamptz
+UPDATE patch_run_steps SET status = 'running', started_at = $1::timestamptz, deadline_at = $2::timestamptz, code = NULL, detail = NULL, params = NULL
 WHERE id = $3 AND status = 'pending'
 `
 

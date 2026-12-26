@@ -75,6 +75,17 @@ const EXPECTED = {
 };
 
 describe("reason texts", () => {
+	it("tells a missing answer and an older snapshot from a failed snapshot", () => {
+		const names = { host: "db-01", node: "pve1" };
+		expect(reasonInfo("node_no_answer", names)).toMatchObject({
+			text: "pve1 did not answer in time, so PatchMon did not start a snapshot.",
+			fix: "Check the agent on pve1, then patch db-01 again.",
+		});
+		expect(reasonInfo("old_snapshot_not_removed", names).text).toBe(
+			"The older snapshot of db-01 could not be deleted, so PatchMon did not take a new one.",
+		);
+	});
+
 	it("covers every code in the fixtures", () => {
 		expect(Object.keys(EXPECTED).sort()).toEqual(
 			Object.keys(REASON_ENTRIES).sort(),

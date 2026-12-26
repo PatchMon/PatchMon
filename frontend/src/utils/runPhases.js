@@ -248,6 +248,11 @@ const snapshotPhase = (run) => {
 		return phase("snapshot", "Taking a snapshot", PHASE.CURRENT);
 	}
 	if (check?.status === "running" || isPreparing(run)) {
+		if (check?.status === "pending" && check.code) {
+			return phase("snapshot", "Waiting for the hypervisor", PHASE.CURRENT, {
+				note: `${stepReason(run, check)} PatchMon waits up to 2 minutes for it.`,
+			});
+		}
 		return phase("snapshot", "Getting ready for a snapshot", PHASE.CURRENT);
 	}
 	return phase("snapshot", "Take a snapshot", PHASE.UPCOMING);
