@@ -59,12 +59,12 @@ esac`,
 			"another server":     {server: "https://other.example.com", untouched: true, want: []string{"belongs to another PatchMon server (https://other.example.com)"}, not: []string{"reinstalling"}},
 		}
 		if kind == "proxmox-lxc" {
-			cases["switched off"] = result{off: "1", untouched: true, want: []string{"somebody switched it off - skipping", "Skipped because the agent's service is disabled", "Container 101: ct"}, not: []string{"reinstalling"}}
+			cases["switched off"] = result{off: "1", untouched: true, want: []string{"is disabled, so nothing was changed - skipping", "Skipped because the agent's service is disabled", "systemctl enable --now patchmon-agent.service", "rc-update add patchmon-agent default", "install command from PatchMon again", "Container 101: ct"}, not: []string{"reinstalling", "somebody"}}
 		} else {
-			off := []string{"somebody switched it off - nothing to do"}
+			off := []string{"The agent's service is disabled, so nothing was changed", "install command from PatchMon again"}
 			cases["switched off"] = result{off: "1", untouched: true, want: append(off, "systemctl enable --now patchmon-agent.service"), not: []string{"reinstalling", "rc-update"}}
 			cases["switched off, OpenRC"] = result{off: "1", untouched: true, openrc: true, want: append(off, "rc-update add patchmon-agent default && rc-service patchmon-agent start"), not: []string{"reinstalling", "systemctl"}}
-			cases["stopped, OpenRC"] = result{fixed: "1", openrc: true, want: []string{"service is not running - reinstalling"}, not: []string{"switched it off"}}
+			cases["stopped, OpenRC"] = result{fixed: "1", openrc: true, want: []string{"service is not running - reinstalling"}, not: []string{"is disabled"}}
 		}
 		for name, tc := range cases {
 			t.Run(kind+"/"+name, func(t *testing.T) {

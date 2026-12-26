@@ -582,12 +582,13 @@ elif [ "$config_check" = "ping_success" ] && installed_service_stopped; then
         exit 0
     fi
     if agent_service_disabled; then
-        warn "The agent's service on this host is disabled, so somebody switched it off - nothing to do"
+        warn "The agent's service is disabled, so nothing was changed"
         if [ -d /run/systemd/system ]; then
             info "To switch it on again: systemctl enable --now patchmon-agent.service"
         else
             info "To switch it on again: rc-update add patchmon-agent default && rc-service patchmon-agent start"
         fi
+        info "If an installation was cut off, run the host's install command from PatchMon again to repair it."
         exit 0
     fi
     warn "This host is enrolled, but the agent's service is not running - reinstalling"

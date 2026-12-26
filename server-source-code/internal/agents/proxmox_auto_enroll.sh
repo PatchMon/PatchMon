@@ -139,7 +139,7 @@ declare -A dpkg_error_containers
 # Track all failed containers for summary
 declare -A failed_containers
 
-# Containers whose agent service somebody disabled
+# Containers whose agent service is disabled
 declare -A switched_off_containers
 info "Statistics initialized"
 
@@ -548,7 +548,7 @@ while read -r vmid status; do
         echo ""
         continue
     elif [[ "$config_check" == "service_off" ]]; then
-        warn "  ⊘ The agent's service in $friendly_name is disabled, so somebody switched it off - skipping"
+        warn "  ⊘ The agent's service in $friendly_name is disabled, so nothing was changed - skipping"
         switched_off_containers["$vmid"]="$friendly_name"
         ((skipped_count++)) || true
         echo ""
@@ -822,7 +822,8 @@ info "Skipped:                $skipped_count"
 info "Failed:                 $failed_count"
 echo ""
 if [[ ${#switched_off_containers[@]} -gt 0 ]]; then
-    warn "Skipped because the agent's service is disabled. To use one again, enable and start patchmon-agent in the container:"
+    warn "Skipped because the agent's service is disabled. To switch one on, run this in the container: systemctl enable --now patchmon-agent.service, or with OpenRC: rc-update add patchmon-agent default && rc-service patchmon-agent start"
+    info "If an installation was cut off, run the host's install command from PatchMon again to repair it."
     for vmid in "${!switched_off_containers[@]}"; do
         info "  • Container $vmid: ${switched_off_containers[$vmid]}"
     done
