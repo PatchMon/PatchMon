@@ -2275,6 +2275,7 @@ const Integrations = () => {
 												{macGate.locked ? (
 													<MacLicenceNotice
 														destination={macGate.destination}
+														message={macGate.message}
 														onOpen={macGate.redirect}
 													/>
 												) : (

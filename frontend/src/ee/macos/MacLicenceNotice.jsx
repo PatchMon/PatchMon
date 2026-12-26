@@ -1,12 +1,11 @@
 import { ArrowUpRight, Mail } from "lucide-react";
-import { MAC_LICENCE_MESSAGE } from "./useMacLicenceGate";
 
-const MacLicenceNotice = ({ destination, onOpen }) => {
+const MacLicenceNotice = ({ destination, message, onOpen }) => {
 	if (!destination) {
 		return (
 			<div className="flex items-start gap-3 px-4 py-3 rounded-md bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 text-sm text-primary-800 dark:text-primary-200">
 				<Mail className="h-4 w-4 mt-0.5 flex-shrink-0" />
-				<span>{MAC_LICENCE_MESSAGE}</span>
+				<span>{message}</span>
 			</div>
 		);
 	}
