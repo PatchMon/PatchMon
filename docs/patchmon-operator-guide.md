@@ -2828,6 +2828,8 @@ Write it only if it does not exist yet: the setup script adds the secrets to thi
 
 The script keeps the two lines, adds the other settings and generates the secrets. Do not put the code in a command or in Ansible's `environment:`, because other users on the server can see it there in the process list.
 
+If the install stops half-way, for example because an image could not be downloaded, `docker-compose.yml` is already there. Ansible then skips the task the next time and reports success although PatchMon is not running. To finish such an install, run `docker compose up -d` in `/opt/patchmon`. It is a good idea to end your playbook with a check that PatchMon answers.
+
 **Compose files from before 2.2.0**
 
 An older `docker-compose.yml` also passes the code to the database and Redis containers. `setup-docker.sh --update` does not change that file. To stop it, add this to both the `database` and the `redis` service before you put a code in `.env`:
