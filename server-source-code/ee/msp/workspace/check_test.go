@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
@@ -135,8 +134,8 @@ func TestFirstPasswordsMeetEveryRule(t *testing.T) {
 }
 
 func TestRoomForWorkspaces(t *testing.T) {
-	for _, tc := range []struct{ connections, main, each, want int }{{97, 30, 5, 10}, {97, 0, 0, 10}, {397, 30, 5, 70}, {40, 30, 5, 0}, {97, 30, 10, 5}} {
-		if got := roomFor(tc.connections, &config.Config{DBConnectionLimit: tc.main, HostPoolMaxConns: tc.each}); got != tc.want {
+	for _, tc := range []struct{ allowed, main, each, want int }{{97, 35, 5, 10}, {397, 35, 5, 70}, {40, 35, 5, 0}, {97, 35, 10, 5}} {
+		if got := roomFor(tc.allowed, tc.main, tc.each); got != tc.want {
 			t.Errorf("%+v: %d", tc, got)
 		}
 	}

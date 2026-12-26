@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,8 +37,6 @@ const (
 
 	// Connections kept free for backups, psql and the server's own short ones.
 	connectionReserve = 10
-	// The pool for client logins on main.
-	clientPoolConnections = 5
 
 	readLimit = 5 * time.Second
 	readAhead = 4
@@ -49,6 +47,16 @@ const (
 	unlicensedMessage = "Own workspaces need an active licence that includes them."
 	noRightsMessage   = "Not available on this install: PatchMon's database user may not create databases."
 	pooledMessage     = "Not available on this install: it needs a direct connection to PostgreSQL. This server connects through a connection pooler such as PgBouncer."
+)
+
+// The problems of a workspace that is not served although it should be, or could not be.
+const (
+	addressListed  = "address_in_cors_origin"
+	databaseClosed = "database"
+	notServed      = "not_served"
+
+	addressListedMessage = "This address is in CORS_ORIGIN, which lists only the addresses of this server itself. Remove it there and restart the server. Until then the address stays closed."
+	notServedMessage     = "This server does not serve the workspace. Resume it to try again. If that does not help, the server log has the reason."
 )
 
 type api struct {
@@ -165,35 +173,49 @@ func (a *api) licensed(next http.Handler) http.Handler {
 }
 
 type serverBody struct {
-	State   string `json:"state"`
-	Message string `json:"message"`
-	Room    int    `json:"room"`
+	State       string           `json:"state"`
+	Message     string           `json:"message"`
+	Room        int              `json:"room"`
+	Connections *serverUsageBody `json:"connections"`
+}
+
+// serverUsageBody is what main and every active workspace may open together, and what PostgreSQL allows.
+type serverUsageBody struct {
+	Needed  int `json:"needed"`
+	Allowed int `json:"allowed"`
 }
 
 func (a *api) serverState(ctx context.Context) (serverBody, error) {
 	if a.svc == nil {
 		return serverBody{State: "off", Message: offMessage}, nil
 	}
-	if !msp.ClientLoginsLicensed(ctx, a.d.License) {
-		return serverBody{State: "unlicensed", Message: unlicensedMessage}, nil
+	b, err := a.svc.capacity(ctx)
+	if err == nil && !msp.ClientLoginsLicensed(ctx, a.d.License) {
+		b.State, b.Message, b.Room = "unlicensed", unlicensedMessage, 0
 	}
-	return a.svc.capacity(ctx)
+	return b, err
 }
 
-func (s *service) capacity(ctx context.Context) (serverBody, error) {
+func (s *service) capacity(ctx context.Context) (b serverBody, err error) {
+	c, err := s.ws.Connections(ctx)
+	if err != nil {
+		return b, err
+	}
+	b.Connections = &serverUsageBody{Needed: c.Needed, Allowed: c.Allowed}
 	f, err := cluster{s.db}.facts(ctx)
 	if err != nil {
-		return serverBody{}, err
+		return b, err
 	}
-	if f.pooled {
-		return serverBody{State: "no_rights", Message: pooledMessage}, nil
-	}
-	if !f.mayCreate {
-		return serverBody{State: "no_rights", Message: noRightsMessage}, nil
+	if f.pooled || !f.mayCreate {
+		b.State, b.Message = "no_rights", noRightsMessage
+		if f.pooled {
+			b.Message = pooledMessage
+		}
+		return b, nil
 	}
 	rows, err := s.db.Queries.ListWorkspaces(ctx)
 	if err != nil {
-		return serverBody{}, err
+		return b, err
 	}
 	used := 0
 	for _, r := range rows {
@@ -201,27 +223,21 @@ func (s *service) capacity(ctx context.Context) (serverBody, error) {
 			used++
 		}
 	}
-	room := roomFor(f.connections, s.ws.Config()) - used
-	if room <= 0 {
-		return serverBody{State: "full", Message: "The database server has no room for another workspace: it allows " + strconv.Itoa(f.connections) + " connections. Raise max_connections in PostgreSQL to add more."}, nil
+	b.Room = max(0, roomFor(c.Allowed, s.ws.MainConnections(), s.ws.ConnectionsEach())-used)
+	switch {
+	case c.Needed > c.Allowed:
+		b.State, b.Room = "full", 0
+		b.Message = fmt.Sprintf("This server and its workspaces may open %d database connections, but PostgreSQL allows %d. Pages can fail when many people work at the same time. Raise max_connections in PostgreSQL.", c.Needed, c.Allowed)
+	case b.Room == 0:
+		b.State = "full"
+		b.Message = fmt.Sprintf("The database server has no room for another workspace: it allows %d connections. Raise max_connections in PostgreSQL to add more.", c.Allowed)
+	default:
+		b.State = "ready"
 	}
-	return serverBody{State: "ready", Room: room}, nil
+	return b, nil
 }
 
-func roomFor(connections int, cfg *config.Config) int {
-	main := cfg.DBConnectionLimit
-	if main <= 0 {
-		main = 30
-	}
-	return max(0, (connections-main-clientPoolConnections-connectionReserve)/poolLimit(cfg))
-}
-
-func poolLimit(cfg *config.Config) int {
-	if cfg.HostPoolMaxConns > 0 {
-		return cfg.HostPoolMaxConns
-	}
-	return 5
-}
+func roomFor(allowed, main, each int) int { return max(0, (allowed-main-connectionReserve)/each) }
 
 type creationBody struct {
 	Steps   []string `json:"steps"`
@@ -252,6 +268,7 @@ type workspaceBody struct {
 	Hosts         *int64            `json:"hosts"`
 	Connections   *connectionsBody  `json:"connections"`
 	SizeBytes     *int64            `json:"size_bytes"`
+	Problem       *string           `json:"problem"`
 	LastError     *string           `json:"last_error"`
 	CreatedAt     *string           `json:"created_at"`
 	ActiveAt      *string           `json:"active_at"`
@@ -284,10 +301,18 @@ func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usag
 		return b
 	}
 	if u, ok := use[row.DatabaseName]; ok {
-		b.Connections, b.SizeBytes = &connectionsBody{Used: u.connections, Limit: poolLimit(a.d.Workspaces.Config())}, u.size
+		b.Connections, b.SizeBytes = &connectionsBody{Used: u.connections, Limit: a.d.Workspaces.ConnectionsEach()}, u.size
+	}
+	say := func(problem, msg string) { b.Problem, b.LastError = &problem, &msg }
+	if a.d.Workspaces.InCORSOrigin(row.Address) && slices.Contains([]string{active, suspended}, row.State) {
+		say(addressListed, addressListedMessage)
+		return b
 	}
 	entry, _ := a.d.Workspaces.JobEntry(row.Address)
 	if entry == nil || entry.ID != row.ID {
+		if b.State == active {
+			say(notServed, notServedMessage)
+		}
 		return b
 	}
 	b.Served = true
@@ -295,8 +320,8 @@ func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usag
 	defer cancel()
 	d, done, err := a.svc.openDatabase(ctx, row)
 	if err != nil {
-		msg := "The database could not be opened. " + shortReason(err)
-		b.Served, b.LastError = false, &msg
+		b.Served = false
+		say(databaseClosed, "The database could not be opened. "+shortReason(err))
 		return b
 	}
 	defer done()

@@ -33,7 +33,6 @@ type cluster struct{ db *database.DB }
 
 type clusterFacts struct {
 	mayCreate, pooled bool
-	connections       int
 }
 
 func (c cluster) facts(ctx context.Context) (f clusterFacts, err error) {
@@ -43,10 +42,7 @@ func (c cluster) facts(ctx context.Context) (f clusterFacts, err error) {
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	var pid uint32
-	err = tx.QueryRow(ctx, `SELECT pg_backend_pid(), rolsuper OR (rolcreatedb AND rolcreaterole),
-		(SELECT COALESCE(sum(CASE WHEN name = 'max_connections' THEN setting::int ELSE -setting::int END), 0)::int
-		 FROM pg_settings WHERE name IN ('max_connections', 'superuser_reserved_connections', 'reserved_connections'))
-		FROM pg_roles WHERE rolname = current_user`).Scan(&pid, &f.mayCreate, &f.connections)
+	err = tx.QueryRow(ctx, `SELECT pg_backend_pid(), rolsuper OR (rolcreatedb AND rolcreaterole) FROM pg_roles WHERE rolname = current_user`).Scan(&pid, &f.mayCreate)
 	f.pooled = err == nil && pid != tx.Conn().PgConn().PID()
 	return f, err
 }

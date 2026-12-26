@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -91,8 +92,10 @@ func TestSuspendResumeDeleteRelease(t *testing.T) {
 	if e, err := r.ws.JobEntry(acmeHost); e != nil || !errors.Is(err, hostctx.ErrWorkspaceNotServed) {
 		t.Errorf("a job of the deleted workspace: %v %v", e, err)
 	}
-	if _, err := r.d.Exec(context.Background(), `DELETE FROM msp_workspaces`); err == nil {
-		t.Error("a row can be removed")
+	for _, sql := range []string{`DELETE FROM msp_workspaces`, `UPDATE msp_workspaces SET address = 'other.example.test'`, `UPDATE msp_workspaces SET id = 'x'`} {
+		if _, err := r.d.Exec(context.Background(), sql); err == nil {
+			t.Errorf("possible: %s", sql)
+		}
 	}
 	again, _ := r.active("Acme Ltd", acmeHost)
 	if again.ID == w.ID {
@@ -351,7 +354,7 @@ func TestWithoutASuperuser(t *testing.T) {
 		t.Cleanup(d.Close)
 		return d
 	}
-	if f, err := (cluster{as("")}).facts(ctx); err != nil || f.mayCreate || f.pooled || f.connections < 50 {
+	if f, err := (cluster{as("")}).facts(ctx); err != nil || f.mayCreate || f.pooled {
 		t.Errorf("no rights: %+v %v", f, err)
 	}
 	c := cluster{as("CREATEDB CREATEROLE")}
@@ -476,5 +479,50 @@ func TestACreationWhoseLastStepIsNotInForce(t *testing.T) {
 	r.src.fails.Store(false)
 	if w := r.want(r.as("root", http.MethodPost, "/"+id+"/resume", nil), http.StatusOK, "").Workspace; w.State != active || !w.Served || w.LastError != nil {
 		t.Errorf("in force: %+v", w)
+	}
+}
+
+func TestAnAddressInCORSOriginIsExplainedOnThePage(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	w, _ := r.active("Acme Ltd", acmeHost)
+	if w.Problem != nil {
+		t.Errorf("a problem without a cause: %+v", w)
+	}
+	restarted, err := hostctx.NewWorkspaces(context.Background(), r.src, r.cfg, hostctx.Main{DB: r.d, Origins: "https://" + mainHost + ", https://" + acmeHost}, slog.New(slog.DiscardHandler))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.api.d.Workspaces, r.api.svc.ws = restarted, restarted
+	for _, state := range []string{active, suspended} {
+		if _, err := r.d.Exec(context.Background(), `UPDATE msp_workspaces SET state = $1`, state); err != nil {
+			t.Fatal(err)
+		}
+		got := r.want(r.as("root", http.MethodGet, "/"+w.ID, nil), http.StatusOK, "").Workspace
+		if got.Served || got.Problem == nil || *got.Problem != addressListed || got.LastError == nil || !strings.Contains(*got.LastError, "Remove it there and restart") {
+			t.Errorf("%s: %+v", state, got)
+		}
+	}
+}
+
+func TestTheServerShowsItsConnections(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	state := func() serverBody {
+		t.Helper()
+		return r.want(r.as("root", http.MethodGet, "", nil), http.StatusOK, "").Server
+	}
+	before := state()
+	if c := before.Connections; c == nil || c.Needed != r.cfg.DBConnectionLimit+5 || c.Allowed < 50 {
+		t.Fatalf("without a workspace: %+v", before)
+	}
+	w, _ := r.active("Acme Ltd", acmeHost)
+	if after := state(); after.State != "ready" || after.Connections.Needed != before.Connections.Needed+r.cfg.HostPoolMaxConns || after.Room != before.Room-1 {
+		t.Errorf("with one workspace: %+v, before %+v", after, before)
+	}
+	r.cfg.HostPoolMaxConns = before.Connections.Allowed
+	if tight := state(); tight.State != "full" || tight.Room != 0 || !strings.Contains(tight.Message, "Raise max_connections") || tight.Connections.Needed <= tight.Connections.Allowed {
+		t.Errorf("too many: %+v", tight)
+	}
+	if one := r.want(r.as("root", http.MethodGet, "/"+w.ID, nil), http.StatusOK, "").Workspace; !one.Served {
+		t.Errorf("the workspace goes on: %+v", one)
 	}
 }

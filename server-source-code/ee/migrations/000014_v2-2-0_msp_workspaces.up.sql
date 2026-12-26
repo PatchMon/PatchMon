@@ -24,10 +24,13 @@ CREATE TABLE IF NOT EXISTS msp_workspaces (
 CREATE UNIQUE INDEX IF NOT EXISTS msp_workspaces_address_key ON msp_workspaces (address) WHERE state <> 'released';
 CREATE UNIQUE INDEX IF NOT EXISTS msp_workspaces_name_key ON msp_workspaces (lower(btrim(name))) WHERE state NOT IN ('deleted', 'released');
 
--- A row that is gone would send its queued jobs to this install's own database.
+-- An address that is gone would send its queued jobs and its agents to this install's own database.
 CREATE OR REPLACE FUNCTION public.msp_workspaces_keep_rows() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    RAISE EXCEPTION 'a workspace keeps its row for ever' USING ERRCODE = 'check_violation', CONSTRAINT = 'msp_workspaces_keep_rows';
+    RAISE EXCEPTION 'a workspace keeps its row and its address for ever' USING ERRCODE = 'check_violation', CONSTRAINT = 'msp_workspaces_keep_rows';
 END $$;
 DROP TRIGGER IF EXISTS msp_workspaces_keep_rows ON msp_workspaces;
 CREATE TRIGGER msp_workspaces_keep_rows BEFORE DELETE ON msp_workspaces FOR EACH ROW EXECUTE FUNCTION public.msp_workspaces_keep_rows();
+DROP TRIGGER IF EXISTS msp_workspaces_keep_address ON msp_workspaces;
+CREATE TRIGGER msp_workspaces_keep_address BEFORE UPDATE ON msp_workspaces FOR EACH ROW
+    WHEN (NEW.id IS DISTINCT FROM OLD.id OR NEW.address IS DISTINCT FROM OLD.address) EXECUTE FUNCTION public.msp_workspaces_keep_rows();
