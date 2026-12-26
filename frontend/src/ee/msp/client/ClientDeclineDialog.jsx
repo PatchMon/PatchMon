@@ -8,7 +8,7 @@ import FleetDialog, { CancelButton, SubmitButton } from "../fleet/FleetDialog";
 import ClientRefusal from "./ClientRefusal";
 import { useClientAction } from "./clientActions";
 
-const ClientDeclineDialog = ({ run, onClose }) => {
+const ClientDeclineDialog = ({ run, onClose, onRefused }) => {
 	const reasonId = useId();
 	const helpId = useId();
 	const toast = useToast();
@@ -20,6 +20,7 @@ const ClientDeclineDialog = ({ run, onClose }) => {
 			toast.success("Run declined");
 			onClose();
 		},
+		onRefused,
 	});
 
 	return (

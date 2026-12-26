@@ -82,7 +82,7 @@ const ClientHostDetail = () => {
 
 	if (isLoading) return <LoadingBlock />;
 
-	if (error || !host) {
+	if (!host || [403, 404].includes(error?.response?.status)) {
 		return (
 			<div className="flex flex-col gap-4">
 				{back}

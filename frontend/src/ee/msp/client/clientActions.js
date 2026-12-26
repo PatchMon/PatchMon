@@ -66,11 +66,17 @@ export const approvalRefusal = (approval) => {
 	);
 };
 
-export const useClientAction = ({ run, onDone }) => {
+export const isAccessLost = (error) => {
+	const { status, data } = error?.response ?? {};
+	return data?.code === "access_changed" || (status === 403 && !data?.code);
+};
+
+export const useClientAction = ({ run, onDone, onRefused }) => {
 	const queryClient = useQueryClient();
 	return useMutation({
 		mutationFn: run,
 		onSuccess: onDone,
+		onError: onRefused,
 		onSettled: () => {
 			for (const key of [
 				"host",

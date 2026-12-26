@@ -357,3 +357,14 @@ func TestAClientUserCannotCreateARunWithoutAnAllowedAction(t *testing.T) {
 		t.Errorf("staff: %v", err)
 	}
 }
+
+func TestCancelLeavesAnApprovedRequestAlone(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	execSQL(t, d, `INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ('h', 'h', 'linux', '1', NOW(), 'h', 'h')`)
+	execSQL(t, d, `INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at) VALUES ('approved', 'h', 'a', 'patch_all', 'approved', NOW()), ('queued', 'h', 'q', 'patch_all', 'queued', NOW())`)
+	for run, want := range map[string]int64{"approved": 0, "queued": 1} {
+		if n, err := NewPatchRunsStore(d).Cancel(t.Context(), run, "stopped"); err != nil || n != want {
+			t.Errorf("%s: %d rows %v, want %d", run, n, err, want)
+		}
+	}
+}

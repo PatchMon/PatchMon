@@ -384,7 +384,8 @@ func TestCSV(t *testing.T) {
 }
 
 func TestPlainCell(t *testing.T) {
-	for in, want := range map[string]string{"=1": "'=1", "+1": "'+1", "-1": "'-1", "@a": "'@a", "\ta": "'\ta", "\ra": "'\ra", "Acme": "Acme", "A=1": "A=1", "": "", "Ärzte": "Ärzte"} {
+	for in, want := range map[string]string{"=1": "'=1", "+1": "'+1", "-1": "'-1", "@a": "'@a", "\ta": "'\ta", "\ra": "'\ra", "Acme": "Acme", "A=1": "A=1", "": "", "Ärzte": "Ärzte",
+		"x;=1+1;": "x;'=1+1;", "x; @a": "x; '@a", "x;\"=1": "x;\"'=1", "=1;-2": "'=1;'-2", "x;y=1": "x;y=1"} {
 		if got := plainCell(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)
 		}

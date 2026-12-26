@@ -37,7 +37,11 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 	const [restart, setRestart] = useState("never");
 	const name = host.friendly_name || host.hostname;
 	const windows = isWindowsHost(host);
-	const { data: windowsRows } = useQuery({
+	const {
+		data: windowsRows,
+		isLoading: listLoading,
+		error: listError,
+	} = useQuery({
 		...windowsPackagesQuery(host.id),
 		enabled: windows && canViewPackages(),
 	});
@@ -104,6 +108,13 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 					{support.allHint ||
 						"All pending updates on this host will be installed."}
 				</Hint>
+			)}
+			{listLoading && <Hint>Loading the list of updates to choose from.</Hint>}
+			{listError && !windowsRows && (
+				<FleetNotice role="status">
+					The list of updates did not load, so you cannot choose single ones
+					now. Close this and open it again to retry.
+				</FleetNotice>
 			)}
 			{!all && (
 				<ClientPackagePicker rows={rows} chosen={chosen} onChange={setChosen} />

@@ -269,7 +269,10 @@ describe("the CSV file", () => {
 		"is saved with the name from the server, licence %s",
 		async (msp) => {
 			auth.msp = msp;
-			const server = serve({ [LIST]: fleet([quiet]), [CSV]: "client,server" });
+			const server = serve({
+				[LIST]: fleet([quiet], { family: { hosts: 12 } }),
+				[CSV]: "client,server",
+			});
 			open();
 			expect(await screen.findByText(TEXT)).toBeInTheDocument();
 			fireEvent.click(await button());
@@ -281,6 +284,13 @@ describe("the CSV file", () => {
 			expect(server.count(CSV)).toBe(1);
 		},
 	);
+
+	it("does not point to a billed number that is not on the page", async () => {
+		serve({ [LIST]: fleet([quiet], { family: { hosts: null } }) });
+		open();
+		expect(await screen.findByText(/own numbers\.$/)).toBeInTheDocument();
+		expect(screen.queryByText(/The number we bill/)).toBeNull();
+	});
 
 	it("says when the file could not be made", async () => {
 		serve({ [LIST]: fleet([quiet]), [CSV]: refuse(500, "x") });

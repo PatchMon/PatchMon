@@ -311,6 +311,18 @@ describe("patching a host", () => {
 		});
 	});
 
+	it("says so when the list of Windows updates does not load", async () => {
+		const { server } = createServer({
+			host: { ...HOST, os_type: "Windows Server 2022" },
+			answers: { "GET /packages": { status: 500, data: { error: "x" } } },
+		});
+		await openDialog(server, "Patch");
+		expect(
+			await dialog().findByText(/The list of updates did not load/),
+		).toBeVisible();
+		expect(dialog().getByRole("button", { name: "Start check" })).toBeEnabled();
+	});
+
 	it("offers no choice on Windows to a role without packages", async () => {
 		const { server } = createServer({
 			permissions: { ...MAY_ACT, can_view_packages: false },

@@ -10,19 +10,20 @@ import { restartNote } from "../../../utils/windowsPatching";
 const DECIDABLE = ["validated", "pending_approval"];
 const STOPPABLE = ["queued", "scheduled", "pending_validation", "running"];
 
-export const runActions = (run) => {
+export const runActions = (run, refusedAccess = false) => {
 	// Without "own", the server still names only this client's users here.
 	const own = run.own ?? Boolean(run.triggered_by_username);
 	const lostAccess = own && run.approval?.reason === "no_permission";
+	const noAccess = lostAccess || refusedAccess;
 	const decide = DECIDABLE.includes(run.status);
 	const stop = STOPPABLE.includes(run.status);
 	const retry = canRetryRun(run);
 	return {
 		cause: own ? likelyCause(run) : null,
 		lostAccess,
-		decide: own && decide && !lostAccess,
-		stop: own && stop && !lostAccess,
-		retry: own && retry,
+		decide: own && decide && !noAccess,
+		stop: own && stop && !noAccess,
+		retry: own && retry && !noAccess,
 		notYours: !own && (decide || stop || retry),
 	};
 };

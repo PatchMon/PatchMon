@@ -73,7 +73,7 @@ const ClientRunDetail = () => {
 
 	if (isLoading) return <LoadingBlock />;
 
-	if (error || !run) {
+	if (!run || [403, 404].includes(error?.response?.status)) {
 		return (
 			<div className="flex flex-col gap-4">
 				{back}

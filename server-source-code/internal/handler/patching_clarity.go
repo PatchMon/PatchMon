@@ -132,6 +132,7 @@ type approvalView struct {
 	h         *PatchingHandler
 	userID    string
 	canManage bool
+	canReboot bool
 	// policies is set for client users, whose connection has no policies.
 	policies *database.DB
 	must     map[string]mustDiffer
@@ -157,7 +158,8 @@ func (h *PatchingHandler) roleHas(r *http.Request, perm string) bool {
 
 func (h *PatchingHandler) newApprovalView(r *http.Request) *approvalView {
 	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
-	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"), policies: clientscope.Normal(r.Context()), must: map[string]mustDiffer{}}
+	return &approvalView{h: h, userID: userID, canManage: h.roleHas(r, "can_manage_patching"),
+		canReboot: !clientscope.IsClient(r.Context()) || h.roleHas(r, "can_reboot_hosts"), policies: clientscope.Normal(r.Context()), must: map[string]mustDiffer{}}
 }
 
 type batchApprovalPolicies interface {
@@ -235,6 +237,8 @@ func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow, o
 		reason = "approver_is_requester"
 	case v.policies != nil && outcome == fourEyesPassed:
 		reason = staffApprovalRequired
+	case !v.canReboot && run.RebootPolicy != "" && run.RebootPolicy != store.RebootPolicyNever:
+		reason = "reboot_permission_required"
 	}
 	return map[string]interface{}{
 		"can_approve":            reason == nil,
@@ -252,6 +256,7 @@ func listRowApprovalSubject(r db.ListPatchRunsRow) *db.GetPatchRunByIDRow {
 		ApprovalRequiredByPolicy:  r.ApprovalRequiredByPolicy,
 		TriggeredByUserID:         r.TriggeredByUserID,
 		RequestedByUserIDSnapshot: r.RequestedByUserIDSnapshot,
+		RebootPolicy:              r.RebootPolicy,
 	}
 }
 

@@ -17,7 +17,12 @@ import { runHostName } from "../../../utils/runOutcome";
 import FleetNotice from "../fleet/FleetNotice";
 import ClientDeclineDialog from "./ClientDeclineDialog";
 import ClientRefusal from "./ClientRefusal";
-import { approvalRefusal, REFUSALS, useClientAction } from "./clientActions";
+import {
+	approvalRefusal,
+	isAccessLost,
+	REFUSALS,
+	useClientAction,
+} from "./clientActions";
 import { reviewLines, runActions, stopWarning } from "./clientRuns";
 
 const ActionButton = ({
@@ -107,7 +112,11 @@ const ClientRunActions = ({ run }) => {
 	const confirm = useConfirm();
 	const toast = useToast();
 	const [declining, setDeclining] = useState(false);
-	const can = runActions(run);
+	const [accessLost, setAccessLost] = useState(false);
+	const onRefused = (error) => {
+		if (isAccessLost(error)) setAccessLost(true);
+	};
+	const can = runActions(run, accessLost);
 	const open = (text) => (result) => {
 		if (result.code) toast.info("This run was already retried");
 		else toast.success(text);
@@ -117,15 +126,20 @@ const ClientRunActions = ({ run }) => {
 	const approve = useClientAction({
 		run: () => patchingAPI.approveRun(run.id),
 		onDone: open("Approved"),
+		onRefused,
 	});
 	const retry = useClientAction({
 		run: () => retryRun(run.id),
 		onDone: open("Patch requested"),
+		onRefused,
 	});
 	const stop = useClientAction({
 		run: () => patchingAPI.stopRun(run.id),
 		onDone: () => toast.success("Run stopped"),
+		onRefused,
 	});
+
+	const refused = approve.error || stop.error || retry.error;
 
 	const askStop = async () => {
 		const sure = await confirm({
@@ -147,7 +161,7 @@ const ClientRunActions = ({ run }) => {
 			{can.notYours && (
 				<FleetNotice tone="info">{REFUSALS.not_your_run}</FleetNotice>
 			)}
-			{can.lostAccess && (
+			{(can.lostAccess || accessLost) && !refused && (
 				<FleetNotice tone="info">{REFUSALS.no_permission}</FleetNotice>
 			)}
 			{can.decide && (
@@ -191,7 +205,11 @@ const ClientRunActions = ({ run }) => {
 			<ClientRefusal error={stop.error} fallback="Could not stop the run" />
 			<ClientRefusal error={retry.error} fallback="Could not retry the run" />
 			{declining && (
-				<ClientDeclineDialog run={run} onClose={() => setDeclining(false)} />
+				<ClientDeclineDialog
+					run={run}
+					onClose={() => setDeclining(false)}
+					onRefused={onRefused}
+				/>
 			)}
 		</>
 	);

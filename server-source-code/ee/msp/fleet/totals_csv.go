@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/csv"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -20,8 +21,11 @@ const (
 
 var csvHeader = []string{"client", "server", "licence", "hosts", "hosts_30_days", "outdated", "security_updates", "last_report"}
 
-// plainCell keeps a spreadsheet from running a name as a formula.
+var formulaAfterSemicolon = regexp.MustCompile(`(;[\s"']*)([=+\-@])`)
+
+// plainCell keeps a spreadsheet from running a name as a formula, also one that splits lines at semicolons.
 func plainCell(s string) string {
+	s = formulaAfterSemicolon.ReplaceAllString(s, "$1'$2")
 	if s != "" && strings.ContainsRune("=+-@\t\r", rune(s[0])) {
 		return "'" + s
 	}

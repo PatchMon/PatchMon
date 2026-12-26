@@ -492,3 +492,83 @@ describe("a refused action is a calm note", () => {
 		}
 	});
 });
+
+describe("the right to patch is taken away while the page is open", () => {
+	const CHANGED =
+		"Your access has changed. Load the page again to see what you can do.";
+	it.each([
+		["stop", "Stop run", own({ status: "running" }), 403, {}],
+		["retry", "Retry", own({ status: "failed" }), 403, {}],
+		[
+			"approve",
+			"Approve and patch",
+			checked(),
+			409,
+			{ code: "access_changed" },
+		],
+		["decline", "Decline", checked(), 403, {}],
+	])(
+		"%s is refused once and every button goes",
+		async (action, name, theRun, status, data) => {
+			const { server } = createServer(theRun, {
+				answers: { [`POST /patching/runs/r7/${action}`]: { status, data } },
+			});
+			await openRun(server);
+			press(name);
+			if (action === "stop")
+				fireEvent.click(dialog().getByRole("button", { name }));
+			if (action === "decline") {
+				fireEvent.change(dialog().getByLabelText("Reason"), {
+					target: { value: "No" },
+				});
+				fireEvent.click(dialog().getByRole("button", { name: "Decline run" }));
+				expect(await dialog().findByText(CHANGED)).toBeVisible();
+				fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
+			}
+			await waitFor(() => expect(actions()).toEqual([]));
+			expect(screen.getAllByText(CHANGED)).toHaveLength(1);
+		},
+	);
+});
+
+it("offers no Approve on a run that reboots to someone who may not reboot", async () => {
+	const { server } = createServer(
+		checked({
+			reboot_policy: "always",
+			approval: cannot("reboot_permission_required"),
+		}),
+	);
+	await openRun(server);
+	expect(actions()).toEqual(["Decline"]);
+	expect(screen.getByText("Your account may not reboot hosts.")).toBeVisible();
+});
+
+it("keeps the decline text when a refresh fails, and drops a run that is gone", async () => {
+	let status = 200;
+	const server = createMspServer({
+		permissions: MAY_ACT,
+		answer: (route) =>
+			route === "GET /patching/runs/r7"
+				? { status, data: status === 200 ? checked() : { error: "x" } }
+				: undefined,
+	});
+	await openRun(server);
+	press("Decline");
+	fireEvent.change(dialog().getByLabelText("Reason"), {
+		target: { value: "Not this week" },
+	});
+	const refresh = screen.getByRole("button", {
+		name: "Refresh this run",
+		hidden: true,
+	});
+	status = 500;
+	fireEvent.click(refresh);
+	await settle();
+	expect(dialog().getByLabelText("Reason")).toHaveValue("Not this week");
+	status = 404;
+	await waitFor(() => expect(refresh).toBeEnabled());
+	fireEvent.click(refresh);
+	expect(
+		await screen.findByText("This patch run could not be found."),
+	).toBeVisible();
+});

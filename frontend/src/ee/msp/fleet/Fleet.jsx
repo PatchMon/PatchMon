@@ -290,7 +290,11 @@ const FleetPage = () => {
 					{data.own &&
 						(hasClientTotals(data) ||
 							data.clients.some(({ member }) => member?.confirmed_at)) && (
-							<FleetCsv />
+							<FleetCsv
+								showsBilled={
+									data.clients.length > 0 && data.family?.hosts != null
+								}
+							/>
 						)}
 				</>
 			)}

@@ -379,3 +379,28 @@ func TestAClientsRequestHasTheLimitsOfOtherRequests(t *testing.T) {
 		}
 	})
 }
+
+func TestAColleagueWhoMayNotRebootIsNotOfferedARunThatReboots(t *testing.T) {
+	x := newActors(t)
+	x.secondPerson(false)
+	run := x.trigger(x.me, x.host, "")
+	x.r.exec(`UPDATE patch_runs SET status = 'pending_approval' WHERE id = $1`, run)
+	x.r.exec(`INSERT INTO role_permissions (id, role, can_view_dashboard, can_view_hosts, can_view_packages, can_manage_patching, created_at, updated_at) VALUES ('noreboot', 'noreboot', true, true, true, true, NOW(), NOW())`)
+	x.r.exec(`UPDATE msp_client_users SET role = 'noreboot' WHERE user_id = (SELECT id FROM users WHERE username = 'mate')`)
+	for policy, reason := range map[string]any{"never": nil, "if_required": "reboot_permission_required", "always": "reboot_permission_required"} {
+		x.r.exec(`UPDATE patch_runs SET reboot_policy = $2 WHERE id = $1`, run, policy)
+		var one struct{ Approval map[string]any }
+		if err := json.Unmarshal(x.r.do(x.mate, http.MethodGet, "/api/v1/patching/runs/"+run, "").Body.Bytes(), &one); err != nil {
+			t.Fatal(err)
+		}
+		listed, _ := x.runs(x.mate)[run]["approval"].(map[string]any)
+		for where, a := range map[string]map[string]any{"page": one.Approval, "list": listed} {
+			if a["can_approve"] != (reason == nil) || a["reason"] != reason {
+				t.Errorf("%s, %s: %v", where, policy, a)
+			}
+		}
+		if a, _ := x.runs(x.me)[run]["approval"].(map[string]any); a["can_approve"] != true {
+			t.Errorf("%s, who may reboot: %v", policy, a)
+		}
+	}
+}
