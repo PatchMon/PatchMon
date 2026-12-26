@@ -917,8 +917,8 @@ out="$(gh workflow run docker.yml -R "$repo" --ref "$tag" -f push=true -f releas
 run_id="$(find_run docker.yml "$last" "$out")"
 printf '%s\n' "Publish run ${run_id}"
 gh run watch "$run_id" -R "$repo" --exit-status > /dev/null || die "publish run ${run_id} failed; the draft is left unpublished"
-require_jobs "$run_id" "Fetch the draft release" "Verify the locally signed release" "Smoke-test the release agent" "Build release image" \
-  "Generate release SBOMs" "Attest release image" "Publish release binaries, checksums and provenance"
+require_jobs "$run_id" "Fetch the draft release" "Verify the locally signed release" "Smoke-test the release agent" \
+  "Build server binaries" "Build release image" "Generate release SBOMs" "Attest release image" "Publish release binaries, checksums and provenance"
 
 want_assets="SHA256SUMS
 sbom-source.cdx.json

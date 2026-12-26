@@ -173,7 +173,7 @@ jobs:
             --jq '.[] | select(.tag_name == env.TAG) | .body' > "$draft/RELEASE_NOTES.md"
           {
             echo "sums<<EOF"
-            (cd "$draft" && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            (cd "$draft" && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
@@ -192,6 +192,7 @@ jobs:
       contents: read
     outputs:
       ssg_version: ${{ steps.verify.outputs.ssg_version }}
+      sums: ${{ steps.verify.outputs.sums }}
     steps:
       - name: Check out the trusted verifier
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -214,14 +215,16 @@ jobs:
           name: release-draft
           path: ${{ runner.temp }}/draft/
 
+      # Any job of a run can replace an artefact, but not another job's output.
       - name: Check the draft against its download
         env:
+          FOLDER: draft
           SUMS: ${{ needs.fetch-release.outputs.sums }}
-        run: |
+        run: &check-artefact |
           set -euo pipefail
-          cd "$RUNNER_TEMP/draft"
-          [ -n "$SUMS" ] && [ "$(find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)" = "$SUMS" ] \
-            || { echo "::error::the files are not the ones fetch-release downloaded"; exit 1; }
+          cd "$RUNNER_TEMP/$FOLDER"
+          [ -n "$SUMS" ] && [ "$(find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)" = "$SUMS" ] \
+            || { echo "::error::${FOLDER} does not hold exactly the files that its job uploaded"; exit 1; }
 
       - name: Verify the draft release
         id: verify
@@ -291,7 +294,12 @@ jobs:
             cp "$f" "$in/sigs/ssg/$n.sig" "$out/ssg/"
           done
           "$RUNNER_TEMP/patchmon-sign" verify --channel release --production "${bins[@]}" "$out"/ssg/ssg-*-ds.xml
-          echo "ssg_version=$ssg_version" >> "$GITHUB_OUTPUT"
+          {
+            echo "ssg_version=$ssg_version"
+            echo "sums<<EOF"
+            (cd "$out" && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
           cp "$RUNNER_TEMP/draft/RELEASE_NOTES.md" "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
           case "$GITHUB_REF_NAME" in
             *-*) ;;
@@ -717,7 +725,8 @@ jobs:
           LINKEDIN_FOLLOWERS: ${{ steps.social.outputs.linkedin }}
         run: |
           set -euo pipefail
-          mkdir -p ../server-prebuilt
+          rm -rf ../server-prebuilt
+          mkdir ../server-prebuilt
 
           SOCIAL_PKG="github.com/PatchMon/PatchMon/server-source-code/internal/social"
           LDFLAGS="-s -w -X github.com/PatchMon/PatchMon/server-source-code/internal/config.DefaultVersion=${VERSION}"
@@ -748,7 +757,7 @@ jobs:
           ls -la ../server-prebuilt
           {
             echo "sums<<EOF"
-            (cd ../server-prebuilt && sha256sum patchmon-server-linux-*)
+            (cd ../server-prebuilt && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
             echo EOF
           } >> "$GITHUB_OUTPUT"
 
@@ -1173,8 +1182,8 @@ jobs:
   # environment, so no GITHUB_TOKEN in a publish run can write packages.
   release-image:
     name: Build release image
-    needs: [build-server-binaries, verify-release]
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && inputs.push && needs.verify-release.result == 'success' && needs.build-server-binaries.result == 'success' }}
+    needs: [build-server-binaries, smoke-test, verify-release]
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v') && inputs.release_publish) && inputs.push && needs.verify-release.result == 'success' && needs.build-server-binaries.result == 'success' && needs.smoke-test.result == 'success' }}
     runs-on: ubuntu-latest
     environment: release-publish
     permissions:
@@ -1218,13 +1227,39 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: server-binaries
-          path: server-prebuilt/
+          path: ${{ runner.temp }}/server-binaries/
+
+      - name: Check the server binaries against their build
+        env:
+          FOLDER: server-binaries
+          SUMS: ${{ needs.build-server-binaries.outputs.sums }}
+        run: *check-artefact
+
+      - name: Stage the server binaries by exact name
+        env:
+          DEST: server-prebuilt
+        run: &stage-server |
+          set -euo pipefail
+          src="$RUNNER_TEMP/server-binaries"
+          mkdir -p "$DEST"
+          for arch in amd64 arm64 386 arm; do
+            n="patchmon-server-linux-${arch}"
+            [ -f "$src/$n" ] && [ ! -L "$src/$n" ] || { echo "::error::missing $n"; exit 1; }
+            cp "$src/$n" "$DEST/"
+          done
+          [ "$(find "$src" ! -type d | wc -l)" -eq 4 ] || { echo "::error::unexpected file in the server binaries"; ls -la "$src"; exit 1; }
 
       - name: Download the verified release
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: release-verified
           path: ${{ runner.temp }}/release-verified/
+
+      - name: Check the verified release
+        env:
+          FOLDER: release-verified
+          SUMS: ${{ needs.verify-release.outputs.sums }}
+        run: *check-artefact
 
       - name: Stage the verified release
         env:
@@ -1356,6 +1391,8 @@ jobs:
     permissions:
       contents: read
       packages: read
+    outputs:
+      sums: ${{ steps.sums.outputs.sums }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -1392,6 +1429,16 @@ jobs:
           output-file: sbom-image.cdx.json
           upload-artifact: false
 
+      - name: Record the SBOM hashes
+        id: sums
+        run: |
+          set -euo pipefail
+          {
+            echo "sums<<EOF"
+            sha256sum ./sbom-image.cdx.json ./sbom-source.cdx.json
+            echo EOF
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload SBOMs
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -1422,6 +1469,12 @@ jobs:
         with:
           name: sbom-server-${{ github.ref_name }}
           path: ${{ runner.temp }}/sbom/
+
+      - name: Check the SBOMs against their job
+        env:
+          FOLDER: sbom
+          SUMS: ${{ needs.release-sbom.outputs.sums }}
+        run: *check-artefact
 
       - name: Check the digest and the SBOM
         id: subject
@@ -1475,6 +1528,12 @@ jobs:
           name: release-verified
           path: ${{ runner.temp }}/release-verified/
 
+      - name: Check the verified release
+        env:
+          FOLDER: release-verified
+          SUMS: ${{ needs.verify-release.outputs.sums }}
+        run: *check-artefact
+
       # Only the native arch can run on the runner.
       - name: Run the native agent
         run: |
@@ -1501,10 +1560,16 @@ jobs:
           name: release-verified
           path: ${{ runner.temp }}/release-verified/
 
+      - name: Check the verified release
+        env:
+          FOLDER: release-verified
+          SUMS: ${{ needs.verify-release.outputs.sums }}
+        run: *check-artefact
+
       - name: Stage the verified agents by exact name
         run: |
           set -euo pipefail
-          mkdir -p dist
+          mkdir dist
           for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
             n="patchmon-agent-${target}"
             for f in "$n" "$n.sig"; do
@@ -1523,18 +1588,18 @@ jobs:
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: server-binaries
-          path: dist/
+          path: ${{ runner.temp }}/server-binaries/
 
-      # Another job of this run can replace an artefact, but not a job output.
       - name: Check the server binaries against their build
-        working-directory: dist
         env:
+          FOLDER: server-binaries
           SUMS: ${{ needs.build-server-binaries.outputs.sums }}
-        run: |
-          set -euo pipefail
-          for arch in amd64 arm64 386 arm; do
-            printf '%s\n' "$SUMS" | grep -E "^[0-9a-f]{64} [ *]patchmon-server-linux-${arch}\$" | sha256sum -c --strict -
-          done
+        run: *check-artefact
+
+      - name: Stage the server binaries by exact name
+        env:
+          DEST: dist
+        run: *stage-server
 
       - name: Verify binaries
         working-directory: dist
@@ -1585,9 +1650,7 @@ jobs:
         if: github.repository == 'PatchMon/PatchMon'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/patchmon-*
-            dist/PatchMonAgent.pkg
+          subject-checksums: dist/SHA256SUMS
 
       - name: Download the SBOMs
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -1595,8 +1658,21 @@ jobs:
           name: sbom-server-${{ github.ref_name }}
           path: ${{ runner.temp }}/sbom/
 
+      - name: Check the SBOMs against their job
+        env:
+          FOLDER: sbom
+          SUMS: ${{ needs.release-sbom.outputs.sums }}
+        run: *check-artefact
+
       # Never publishes: docker/sign-release.sh publishes the draft with a user token so release workflows fire.
       - name: Upload binaries, checksums and SBOM to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber dist/patchmon-* dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig dist/SHA256SUMS "$RUNNER_TEMP/sbom/sbom-source.cdx.json"
+        run: |
+          set -euo pipefail
+          files=(dist/SHA256SUMS dist/PatchMonAgent.pkg dist/PatchMonAgent.pkg.sig "$RUNNER_TEMP/sbom/sbom-source.cdx.json")
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
+            files+=("dist/patchmon-agent-${target}" "dist/patchmon-agent-${target}.sig")
+          done
+          for arch in amd64 arm64 386 arm; do files+=("dist/patchmon-server-linux-${arch}"); done
+          gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --clobber "${files[@]}"
