@@ -41,6 +41,24 @@ import Testing
         #expect(command == "'/usr/local/libexec/patchmon/patchmon-agent' 'enroll' '--url' 'https://a.b' '--bootstrap-token-stdin' '--skip-ssl-verify' '--force' < '/t'")
     }
 
+    @Test(arguments: [
+        (#"{"url":"https://a.b","token":"s3cr3t-token","mac_tools":true}"#, false, "|--install-mac-tools"),
+        (#"{"url":"https://a.b","token":"s3cr3t-token","mac_tools":true,"skip_ssl_verify":true}"#, true, "|--skip-ssl-verify|--install-mac-tools|--force"),
+        (#"{"url":"https://a.b","token":"s3cr3t-token","mac_tools":false}"#, false, ""),
+        (#"{"url":"https://a.b","token":"s3cr3t-token"}"#, false, ""),
+    ])
+    func enrolFromCodePassesInstallHomebrew(json: String, force: Bool, flags: String) async throws {
+        let code = try EnrolmentCode.decode(Data(json.utf8).base64EncodedString())
+        let file = try SecretFile.create(contents: code.token)
+        defer { file.remove() }
+        let fake = try fakeBinary()
+        defer { try? FileManager.default.removeItem(atPath: fake) }
+        let command = try PrivilegedCommand.enrol(code: code, tokenFile: file.path, installService: false, force: force, binary: fake)
+        #expect(!command.contains("s3cr3t-token"))
+        let result = try await ProcessRunner.run("/bin/sh", ["-c", command])
+        #expect(result.stdout == "enroll|--url|https://a.b|--bootstrap-token-stdin\(flags)|stdin=s3cr3t-token\n")
+    }
+
     @Test func restartCommand() throws {
         #expect(try PrivilegedCommand.restart() == "'/bin/launchctl' 'kickstart' '-k' 'system/net.patchmon.agent'")
     }

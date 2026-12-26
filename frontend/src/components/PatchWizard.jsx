@@ -79,6 +79,9 @@ import {
 	windowsPatchAllSummary,
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
+import FailedDryRunNotice, {
+	PatchAnywayRow,
+} from "./patching/FailedDryRunNotice";
 import OfflineHostsNotice from "./patching/OfflineHostsNotice";
 import RemovedPackagesNotice from "./patching/RemovedPackagesNotice";
 import SingleHostPatchReview from "./patching/SingleHostPatchReview";
@@ -118,6 +121,15 @@ const stillRunningRow = (patchRunId) => ({
 	error: STILL_RUNNING_MESSAGE,
 	patch_run_id: patchRunId,
 });
+
+const notStartedRow = () => ({
+	status: "not_started",
+	packages_affected: [],
+	shell_output: "",
+	error: "Its dry run had not started when validation was stopped.",
+});
+
+const NOT_PASSED_STATUSES = ["failed", "not_started"];
 
 const isWindowsTarget = (target) => isWindowsOs(target?.osType);
 
@@ -533,6 +545,7 @@ function PatchWizardSteps({
 		setError(null);
 		setExpandedDepsByTarget({});
 		setPolicyOverrides({});
+		setPatchAnywayIds(new Set());
 		setApprovalDecision("approve_now");
 		setWindowsScope(DEFAULT_WINDOWS_SCOPE);
 		setMacosScope(DEFAULT_MACOS_SCOPE);
@@ -584,8 +597,7 @@ function PatchWizardSteps({
 	const [validationByTarget, setValidationByTarget] = useState({});
 	const [isValidating, setIsValidating] = useState(false);
 	const validationAbort = useRef(null);
-	// Rows whose dry run exists on the server become still_running; rows never
-	// triggered are dropped so Run/Re-run validation stays reachable.
+	// Rows whose dry run exists on the server become still_running, the rest not_started.
 	const stopValidation = useCallback(() => {
 		if (!validationAbort.current || validationAbort.current.signal.aborted) {
 			return;
@@ -597,8 +609,10 @@ function PatchWizardSteps({
 			for (const [id, v] of Object.entries(prev)) {
 				if (v.status !== "pending" && v.status !== "validating") {
 					next[id] = v;
-				} else if (v.patch_run_id) {
-					next[id] = stillRunningRow(v.patch_run_id);
+				} else {
+					next[id] = v.patch_run_id
+						? stillRunningRow(v.patch_run_id)
+						: notStartedRow();
 				}
 			}
 			return next;
@@ -611,6 +625,7 @@ function PatchWizardSteps({
 	const [expandedOutput, setExpandedOutput] = useState(null);
 	// Per-target policy override: targetId -> "default" | policyId | "immediate"
 	const [policyOverrides, setPolicyOverrides] = useState({});
+	const [patchAnywayIds, setPatchAnywayIds] = useState(new Set());
 	// Per-target: which rows have dependencies expanded in the Submit step
 	const [expandedDepsByTarget, setExpandedDepsByTarget] = useState({});
 	// Per-target outcome of the submit attempts:
@@ -899,9 +914,22 @@ function PatchWizardSteps({
 			JSON.stringify({
 				patchType,
 				packages: isPatchAll ? null : [...packagesForTarget(target)].sort(),
-				scope: isPatchAll && isWindowsTarget(target) ? windowsScope : null,
+				scope: !isPatchAll
+					? null
+					: isWindowsTarget(target)
+						? windowsScope
+						: macosPatchAll
+							? macosScope
+							: null,
 			}),
-		[patchType, isPatchAll, packagesForTarget, windowsScope],
+		[
+			patchType,
+			isPatchAll,
+			packagesForTarget,
+			windowsScope,
+			macosPatchAll,
+			macosScope,
+		],
 	);
 
 	// Only a validation run for exactly the current selection may be approved.
@@ -952,7 +980,25 @@ function PatchWizardSteps({
 				.map((t) => t.id),
 		[selectedTargets, validationByTarget, selectionKey],
 	);
-	const excludedFromSubmit = [...stillValidatingIds, ...staleValidationIds];
+	const notPassedTargets = selectedTargets.filter((t) =>
+		NOT_PASSED_STATUSES.includes(validationByTarget[t.id]?.status),
+	);
+	const notPassedLeftOutIds = notPassedTargets
+		.map((t) => t.id)
+		.filter((id) => !patchAnywayIds.has(id));
+	const togglePatchAnyway = (targetId) =>
+		setPatchAnywayIds((prev) => {
+			const next = new Set(prev);
+			if (!next.delete(targetId)) next.add(targetId);
+			return next;
+		});
+	const excludedFromSubmit = [
+		...stillValidatingIds,
+		...staleValidationIds,
+		...notPassedLeftOutIds,
+	];
+	const freshApprovalCount =
+		selectedTargets.length - approvableRunCount - excludedFromSubmit.length;
 
 	// Windows hosts have no dependency resolution; an affected title that was
 	// not requested is never an extra package.
@@ -991,14 +1037,34 @@ function PatchWizardSteps({
 		? []
 		: selectedPkgs.filter((n) => effectivePackageMeta[n]?.featureUpgrade);
 
+	const forgetPassedValidations = () => {
+		setPatchAnywayIds(new Set());
+		setValidationByTarget((prev) =>
+			Object.fromEntries(
+				Object.entries(prev)
+					.filter(([, v]) => v.status !== "validated")
+					.map(([id, v]) => [
+						id,
+						v.status === "failed" && !v.earlier
+							? {
+									...v,
+									earlier: true,
+									error: `Its last dry run did not pass: ${v.error}`,
+								}
+							: v,
+					]),
+			),
+		);
+	};
+
 	const toggleScope = (key) => {
 		setWindowsScope((prev) => ({ ...prev, [key]: !prev[key] }));
-		setValidationByTarget({});
+		forgetPassedValidations();
 	};
 
 	const toggleMacosScope = (key) => {
 		setMacosScope((prev) => ({ ...prev, [key]: !prev[key] }));
-		setValidationByTarget({});
+		forgetPassedValidations();
 	};
 
 	const handleValidate = async () => {
@@ -1017,6 +1083,7 @@ function PatchWizardSteps({
 			};
 		}
 		setValidationByTarget(seeded);
+		setPatchAnywayIds(new Set());
 
 		await runWithConcurrency(
 			selectedTargets,
@@ -1450,6 +1517,7 @@ function PatchWizardSteps({
 		"failed",
 		"timeout",
 		"still_running",
+		"not_started",
 	];
 	// Derived from selectedTargets, the same source handleValidate seeds from.
 	// A selection id with no matching target would otherwise never be seeded.
@@ -1468,6 +1536,7 @@ function PatchWizardSteps({
 			failed: 0,
 			offline: 0,
 			stillRunning: 0,
+			notStarted: 0,
 			pending: 0,
 			validating: 0,
 			done: 0,
@@ -1490,6 +1559,9 @@ function PatchWizardSteps({
 			} else if (status === "still_running") {
 				counts.done += 1;
 				counts.stillRunning += 1;
+			} else if (status === "not_started") {
+				counts.done += 1;
+				counts.notStarted += 1;
 			} else if (status === "validating") {
 				counts.validating += 1;
 			} else {
@@ -2036,6 +2108,16 @@ function PatchWizardSteps({
 													</span>
 												</>
 											)}
+											{validationProgress.notStarted > 0 && (
+												<>
+													<span className="text-secondary-500 dark:text-secondary-400">
+														·
+													</span>
+													<span className="text-secondary-600 dark:text-secondary-400">
+														{validationProgress.notStarted} not started
+													</span>
+												</>
+											)}
 											{validationProgress.validating > 0 && (
 												<>
 													<span className="text-secondary-500 dark:text-secondary-400">
@@ -2102,7 +2184,8 @@ function PatchWizardSteps({
 														? "border-amber-300 dark:border-amber-600"
 														: v.status === "validated"
 															? "border-green-200 dark:border-green-700"
-															: v.status === "timeout"
+															: v.status === "timeout" ||
+																	v.status === "not_started"
 																? "border-secondary-200 dark:border-secondary-700"
 																: "border-red-200 dark:border-red-700";
 										const headerBgClass =
@@ -2115,7 +2198,8 @@ function PatchWizardSteps({
 														? "bg-amber-50 dark:bg-amber-900/30"
 														: v.status === "validated"
 															? "bg-green-50 dark:bg-green-900/20"
-															: v.status === "timeout"
+															: v.status === "timeout" ||
+																	v.status === "not_started"
 																? "bg-secondary-100 dark:bg-secondary-800/60"
 																: "bg-red-50 dark:bg-red-900/20";
 
@@ -2169,6 +2253,11 @@ function PatchWizardSteps({
 													{v.status === "timeout" && (
 														<span className="text-xs px-2 py-0.5 rounded bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-secondary-300">
 															Offline
+														</span>
+													)}
+													{v.status === "not_started" && (
+														<span className="text-xs px-2 py-0.5 rounded bg-secondary-100 text-secondary-600 dark:bg-secondary-700 dark:text-secondary-300">
+															Not started
 														</span>
 													)}
 													{v.status === "still_running" && (
@@ -2587,9 +2676,11 @@ function PatchWizardSteps({
 								<div className="text-xs text-secondary-500 dark:text-secondary-400">
 									{approvableRunCount === selectedTargetIds.size
 										? "All selected hosts have a pending validation run, so submit will reuse them."
-										: approvableRunCount > 0
-											? `${approvableRunCount} of ${selectedTargetIds.size} selected hosts already validated; the remaining ${selectedTargetIds.size - approvableRunCount} will be queued as pending approval.`
-											: "No validation was run, so submit will create pending approval runs directly."}
+										: excludedFromSubmit.length > 0
+											? `${approvableRunCount} of ${selectedTargetIds.size} selected hosts already validated${freshApprovalCount > 0 ? `; ${freshApprovalCount} will be queued as pending approval` : ""}. ${excludedFromSubmit.length} ${excludedFromSubmit.length === 1 ? "is" : "are"} left out; the Submit step says why.`
+											: approvableRunCount > 0
+												? `${approvableRunCount} of ${selectedTargetIds.size} selected hosts already validated; the remaining ${freshApprovalCount} will be queued as pending approval.`
+												: "No validation was run, so submit will create pending approval runs directly."}
 								</div>
 							)}
 							{approvalDecision === "submit" && rebootMismatchCount > 0 && (
@@ -2778,6 +2869,12 @@ function PatchWizardSteps({
 									);
 								})()}
 
+							<FailedDryRunNotice
+								targets={notPassedTargets}
+								leftOut={notPassedLeftOutIds.length}
+								total={selectedTargets.length}
+							/>
+
 							{!isApprove && stillValidatingIds.length > 0 && (
 								<div className="flex items-start gap-2 p-3 rounded-lg bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-700">
 									<Clock className="h-4 w-4 text-primary-600 dark:text-primary-400 mt-0.5 shrink-0" />
@@ -2959,6 +3056,15 @@ function PatchWizardSteps({
 														Host offline, will patch without validation
 													</span>
 												)}
+											{NOT_PASSED_STATUSES.includes(v?.status) && (
+												<span className="badge-warning">
+													{v.status === "not_started"
+														? "Dry run not started"
+														: v.declined
+															? "Dry run declined"
+															: "Dry run failed"}
+												</span>
+											)}
 											{v?.status === "still_running" && (
 												<span className="text-xs px-2 py-0.5 rounded bg-primary-100 text-primary-700 dark:bg-primary-800 dark:text-primary-200">
 													Still validating
@@ -2986,6 +3092,17 @@ function PatchWizardSteps({
 												</span>
 											)}
 										</div>
+
+										{NOT_PASSED_STATUSES.includes(v?.status) &&
+											submitResult?.status !== "success" && (
+												<PatchAnywayRow
+													hostLabel={hostLabel}
+													reason={v.error}
+													checked={patchAnywayIds.has(target.id)}
+													onToggle={() => togglePatchAnyway(target.id)}
+													disabled={isPatching}
+												/>
+											)}
 
 										{/* Packages table or summary */}
 										{hostIsPatchAll ? (

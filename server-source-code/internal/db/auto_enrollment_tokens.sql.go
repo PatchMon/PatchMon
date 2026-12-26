@@ -186,6 +186,35 @@ func (q *Queries) GetAutoEnrollmentTokenByKey(ctx context.Context, tokenKey stri
 	return i, err
 }
 
+const getAutoEnrollmentTokenForUpdate = `-- name: GetAutoEnrollmentTokenForUpdate :one
+SELECT id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, last_reset_date, default_host_group_id, created_at, updated_at, last_used_at, expires_at, metadata, scopes FROM auto_enrollment_tokens WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetAutoEnrollmentTokenForUpdate(ctx context.Context, id string) (AutoEnrollmentToken, error) {
+	row := q.db.QueryRow(ctx, getAutoEnrollmentTokenForUpdate, id)
+	var i AutoEnrollmentToken
+	err := row.Scan(
+		&i.ID,
+		&i.TokenName,
+		&i.TokenKey,
+		&i.TokenSecret,
+		&i.CreatedByUserID,
+		&i.IsActive,
+		&i.AllowedIpRanges,
+		&i.MaxHostsPerDay,
+		&i.HostsCreatedToday,
+		&i.LastResetDate,
+		&i.DefaultHostGroupID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.LastUsedAt,
+		&i.ExpiresAt,
+		&i.Metadata,
+		&i.Scopes,
+	)
+	return i, err
+}
+
 const getAutoEnrollmentTokenRaw = `-- name: GetAutoEnrollmentTokenRaw :one
 SELECT id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, last_reset_date, default_host_group_id, created_at, updated_at, last_used_at, expires_at, metadata, scopes FROM auto_enrollment_tokens WHERE id = $1
 `

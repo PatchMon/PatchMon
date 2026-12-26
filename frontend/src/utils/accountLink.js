@@ -1,6 +1,7 @@
 import { formatLicenceDate } from "./licenceDisplay";
 
-const MARKER_KEY = "account_link_started";
+const MARKER_PREFIX = "patchmon.account_link.";
+const MARKER_TTL_MS = 20 * 60 * 1000;
 
 export const BILLING_PATH = "/settings/billing";
 
@@ -15,24 +16,35 @@ export const safeReturnPath = (value) =>
 
 export const returnPathLabel = (value) => RETURN_LABELS[safeReturnPath(value)];
 
-export const clearAccountLinkMarker = () => {
+const readMarker = (key) => {
 	try {
-		sessionStorage.removeItem(MARKER_KEY);
-	} catch {}
-};
-
-export const takeAccountLinkMarker = () => {
-	try {
-		const raw = sessionStorage.getItem(MARKER_KEY);
-		sessionStorage.removeItem(MARKER_KEY);
-		const marker = JSON.parse(raw);
-		return typeof marker?.state === "string" && marker.state
-			? { state: marker.state, returnPath: safeReturnPath(marker.returnPath) }
+		const marker = JSON.parse(localStorage.getItem(key));
+		return typeof marker?.userId === "string" && Number.isFinite(marker.at)
+			? marker
 			: null;
 	} catch {
 		return null;
 	}
 };
+
+const isFresh = (marker) => {
+	const age = Date.now() - marker?.at;
+	return age >= 0 && age < MARKER_TTL_MS;
+};
+
+const dropMarkers = (keep = () => false) => {
+	try {
+		Array.from({ length: localStorage.length ?? 0 }, (_, i) =>
+			localStorage.key(i),
+		)
+			.filter((key) => key?.startsWith(MARKER_PREFIX) && !keep(readMarker(key)))
+			.forEach((key) => {
+				localStorage.removeItem(key);
+			});
+	} catch {}
+};
+
+export const clearAccountLinkMarkers = () => dropMarkers();
 
 const assertionNonce = (assertion) => {
 	try {
@@ -46,9 +58,23 @@ const assertionNonce = (assertion) => {
 	}
 };
 
-// Only routes the assertion: a marker left by an abandoned Connect must not catch a later sign-in. The server does the checking.
-export const answersAccountLink = (assertion, marker) =>
-	Boolean(marker) && assertionNonce(assertion) === marker.state;
+// Each Connect has a marker of its own, under the nonce its answer carries. It only routes the answer: the server does the checking.
+export const takeAccountLinkMarker = (assertion) => {
+	const state = assertionNonce(assertion);
+	if (!state) return null;
+	const key = `${MARKER_PREFIX}${state}`;
+	const marker = readMarker(key);
+	try {
+		localStorage.removeItem(key);
+	} catch {}
+	return (
+		marker && {
+			userId: marker.userId,
+			returnPath: safeReturnPath(marker.returnPath),
+			expired: !isFresh(marker),
+		}
+	);
+};
 
 const httpsURL = (value) => {
 	try {
@@ -61,15 +87,20 @@ const httpsURL = (value) => {
 	}
 };
 
-export const openAccountLink = (target, portalBase, returnPath) => {
+export const openAccountLink = (target, portalBase, returnPath, userId) => {
 	const url = httpsURL(target);
 	const state = url?.searchParams.get("state");
 	if (!state || url.origin !== httpsURL(portalBase)?.origin) {
 		throw new Error("The portal address is not valid");
 	}
-	sessionStorage.setItem(
-		MARKER_KEY,
-		JSON.stringify({ state, returnPath: safeReturnPath(returnPath) }),
+	dropMarkers(isFresh);
+	localStorage.setItem(
+		`${MARKER_PREFIX}${state}`,
+		JSON.stringify({
+			userId,
+			returnPath: safeReturnPath(returnPath),
+			at: Date.now(),
+		}),
 	);
 	window.location.assign(url.href);
 };

@@ -10,6 +10,9 @@ const mocks = vi.hoisted(() => ({
 	replace: vi.fn(),
 }));
 
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ user: null }),
+}));
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
 	useForcedDark: () => {},

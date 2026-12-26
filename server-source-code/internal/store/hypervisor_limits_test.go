@@ -25,10 +25,10 @@ func TestHypervisorWritesDoNotWaitForLong(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC()
-	if _, err := s.SaveInventory(ctx, "n", containerList("02:00:00:00:00:01"), now); err != nil {
+	if _, _, err := s.SaveInventory(ctx, "n", containerList("02:00:00:00:00:01"), now); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SaveInventory(ctx, "n", containerList("02:00:00:00:00:01"), now.Add(hypervisor.MinInventoryGap-time.Second)); !errors.Is(err, ErrInventoryTooSoon) {
+	if _, _, err := s.SaveInventory(ctx, "n", containerList("02:00:00:00:00:01"), now.Add(hypervisor.MinInventoryGap-time.Second)); !errors.Is(err, ErrInventoryTooSoon) {
 		t.Errorf("a list 9 seconds after the last: %v", err)
 	}
 
@@ -55,7 +55,7 @@ func TestHypervisorWritesDoNotWaitForLong(t *testing.T) {
 	for name, write := range map[string]func() error{
 		"a match": func() error { return s.Match(ctx, now, nil) },
 		"a list that replaces a guest": func() error {
-			_, err := s.SaveInventory(ctx, "n", containerList("02:00:00:00:00:02"), now.Add(time.Minute))
+			_, _, err := s.SaveInventory(ctx, "n", containerList("02:00:00:00:00:02"), now.Add(time.Minute))
 			return err
 		},
 	} {

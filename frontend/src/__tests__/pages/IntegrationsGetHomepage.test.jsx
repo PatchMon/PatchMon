@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import Integrations from "../../pages/settings/Integrations";
+import { gethomepageConfig } from "../../utils/gethomepage";
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
@@ -77,6 +78,12 @@ const service = (credentials) => [
 	},
 ];
 
+it("parses with a server URL that ends in a colon", () => {
+	const [{ PatchMon }] = parse(gethomepageConfig("https://pm:", "YTpi"));
+	expect(PatchMon.href).toBe("https://pm:");
+	expect(PatchMon.widget.url).toBe("https://pm:/api/v1/gethomepage/stats");
+});
+
 describe("GetHomepage configuration", () => {
 	const writeText = vi.fn(() => Promise.resolve());
 
@@ -97,7 +104,7 @@ describe("GetHomepage configuration", () => {
 
 	it("shows YAML that parses, with mappings GetHomepage understands", async () => {
 		const example = await screen.findByText(
-			/^- PatchMon:\s+href: https:\/\/pm\.example\.test\s/,
+			/^- PatchMon:\s+href: "https:\/\/pm\.example\.test"/,
 		);
 		expect(parse(example.textContent)).toEqual(
 			service("BASE64_ENCODED_CREDENTIALS"),

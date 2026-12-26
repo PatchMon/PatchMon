@@ -13,6 +13,7 @@ const BrowserProof = ({
 	focus,
 	what = "billing",
 	returnPath = BILLING_PATH,
+	children,
 }) => {
 	const isBilling = what === "billing";
 	if (view === "browser_unknown") {
@@ -23,6 +24,7 @@ const BrowserProof = ({
 					text={`You're signed in to PatchMon. Your ${what} ${isBilling ? "needs" : "need"} one more step in this browser: continue to the PatchMon portal, and you come straight back to this page. PatchMon then remembers this browser for 180 days. On a shared computer, use a private window.`}
 					label="Continue to the portal"
 				/>
+				{children}
 			</Panel>
 		);
 	}
@@ -39,6 +41,7 @@ const BrowserProof = ({
 					Open {returnPathLabel(returnPath)} there
 				</PortalButton>
 			)}
+			{children}
 		</Panel>
 	);
 };

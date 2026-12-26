@@ -125,7 +125,7 @@ This is how users who already have a PatchMon account start using Discord. It le
 1. User signs in to PatchMon as normal.
 2. Clicks their avatar → **Profile**.
 3. Opens **Connected Accounts** and clicks **Link** next to Discord.
-4. Confirms it is them: with a code from their authenticator app if two-factor authentication is on, or otherwise with their current password. An account with neither a password nor two-factor authentication goes straight to Discord. An account that signs in with SSO and has two-factor authentication on in PatchMon still needs the code.
+4. Confirms it is them: with their current password if the account has one, and with a code from their authenticator app if two-factor authentication is on. An account with both needs both. An account with neither goes straight to Discord.
 5. PatchMon redirects them to Discord to authorise, then back to the profile page.
 6. On success, the profile shows the Discord username and "Discord account linked successfully!". Otherwise it says why Discord was not linked.
 
@@ -413,12 +413,12 @@ The YAML looks like this:
 
 ```yaml
 - PatchMon:
-    href: https://patchmon.example.com
+    href: "https://patchmon.example.com"
     description: PatchMon Statistics
-    icon: https://patchmon.example.com/assets/favicon.svg
+    icon: "https://patchmon.example.com/assets/logo_square_default.svg"
     widget:
       type: customapi
-      url: https://patchmon.example.com/api/v1/gethomepage/stats
+      url: "https://patchmon.example.com/api/v1/gethomepage/stats"
       headers:
         Authorization: Basic <base64_encoded_credentials>
       mappings:
@@ -993,11 +993,11 @@ pip install -r requirements.txt
 
 The plugin authenticates as an **integration API** credential (one of the scoped Basic-Auth tokens managed by PatchMon's integration API). It is **not** a normal user password.
 
-1. Sign in to PatchMon as a user with `can_manage_settings`.
+1. Sign in to PatchMon as a user with `can_manage_settings`, `can_view_hosts` and `can_view_packages`. You can give a credential only what your own role may do.
 2. Go to **Settings → Integrations** and select the **API** tab.
 3. Click **Create API Key** and fill in:
    - **Name**: e.g. `Ansible inventory`
-   - **Scopes**: at minimum, `host:read`. If you want the plugin to read host stats as well, add the other read scopes. See [Integration API Documentation](#integration-api-documentation) for the full scope list.
+   - **Scopes**: `host: get`, which covers the host list, host details and stats. See [Integration API Documentation](#integration-api-documentation) for the full scope list.
    - **Allowed IP addresses** (optional): restrict the credential to the public IP of your Ansible controller.
    - **Expiration** (optional): set a date if the credential is temporary.
 4. Click **Create**.
@@ -1205,7 +1205,7 @@ You should get a JSON document with a `hosts` array. If not, double-check:
 
 - The URL. PatchMon 2.x exposes the endpoint under `/api/v1/api/hosts` (note the double `/api/`).
 - The credential. Ensure you're using the **Token Key** as the username and the **Token Secret** as the password, not a normal PatchMon user login.
-- That the credential has the `host:read` scope (or is unscoped).
+- That the credential has the scope `host: get`.
 - That any IP allowlist on the credential includes the IP Ansible is calling from.
 
 #### Debug the inventory
@@ -1223,7 +1223,7 @@ Look for 401 Unauthorized (wrong credentials) or 403 Forbidden (missing scope / 
 |---------|--------------|-----|
 | `401 Unauthorized` | Token key or secret wrong | Regenerate the credential in **Settings → Integrations** |
 | `403 Forbidden` with "IP address not allowed" | Allowlist on the credential blocks the controller | Edit the credential and add the controller's public IP, or remove the allowlist |
-| `403 Forbidden` with "Insufficient scope" | Credential lacks `host:read` | Edit the credential and tick the `host:read` scope |
+| `403 Forbidden` with "This API key does not have permission to get host" | Credential lacks `host: get` | Edit the credential and tick `get` under the host scope |
 | SSL cert error | Self-signed cert, or `verify_ssl: true` against an internal PKI | Install the CA chain on the controller, or temporarily set `verify_ssl: false` |
 | Empty inventory | No hosts in PatchMon, or `?hostgroup=` filter matches nothing | Test with `curl` first; verify the group name spelling |
 | JSON parsing errors | API URL points at the wrong path (e.g. `/api/v1/hosts` instead of `/api/v1/api/hosts`) | Correct the URL. The scoped API is under `/api/v1/api/` |
@@ -1233,7 +1233,7 @@ Look for 401 Unauthorized (wrong credentials) or 403 Forbidden (missing scope / 
 ### Security best practices
 
 - **Create a dedicated credential for Ansible.** Don't reuse the same API key across multiple tools. If one is compromised, you want to revoke just that one.
-- **Scope it tightly.** `host:read` is enough for inventory; grant no more.
+- **Scope it tightly.** `host: get` is enough for inventory; grant no more.
 - **IP-restrict the credential** to your Ansible controller(s).
 - **Set an expiration** on the credential and rotate it as part of your normal key rotation.
 - **Vault the secret.** Use `ansible-vault encrypt_string` or an environment variable. Never commit plaintext secrets to git.
@@ -2747,13 +2747,14 @@ For enterprise support, training, or custom integrations:
 
 ### Overview
 
-This chapter deploys the PatchMon agent to Windows devices as an Intune **Win32 app**. A single package, built from three scripts kept in the PatchMon repository, enrols every device with one auto-enrolment token, installs the agent and registers the `PatchMonAgent` service. You do not need to create hosts by hand or copy per-host install commands.
+This chapter deploys the PatchMon agent to Windows devices as an Intune **Win32 app**. A single package, built from three scripts and a settings file kept in the PatchMon repository, enrols every device with one auto-enrolment token, installs the agent and registers the `PatchMonAgent` service. You do not need to create hosts by hand or copy per-host install commands.
 
 The scripts live in [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune) on GitHub:
 
 | File | Used as | What it does |
 |------|---------|--------------|
 | `install.ps1` | Win32 app install command | Enrols the device through the [Auto-Enrollment API](#auto-enrolment-api-docs), downloads the server's Windows installer with the new host's credentials, runs it and checks the service is running |
+| `patchmon-settings.txt` | Settings for `install.ps1`, packed next to it | Holds your server's address and the enrolment token's key and secret |
 | `detect.ps1` | Custom detection script | Reports the app as installed when the `PatchMonAgent` service is running |
 | `uninstall.ps1` | Win32 app uninstall command | Downloads and runs the server's Windows removal script |
 
@@ -2808,32 +2809,34 @@ The agent binary is not code-signed yet, and real-time protection can quarantine
    - **Max Hosts Per Day:** at least the number of devices you expect to enrol in a day. When the limit is reached, further devices retry and then wait for Intune's next cycle.
    - **Default Host Group (Optional):** a group such as `Windows - Intune`, so new hosts are easy to find.
    - **Allowed IP Addresses (Optional):** leave empty unless every device reaches PatchMon from known public IPs. Remote and home-working devices are refused otherwise.
-   - **Expiration Date (Optional):** set one if you want the token to stop working after the rollout.
+   - **Expiration Date (Optional):** set the last day of the rollout. Until then, whoever has the key and secret can add hosts, up to the daily limit.
 3. Copy the **Token Key** and **Token Secret**. The secret is shown only once.
 
 ### Step 2: Prepare the Scripts
 
-1. Download `install.ps1`, `detect.ps1` and `uninstall.ps1` from [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune).
-2. In `install.ps1`, set the three values at the top:
+1. Download `install.ps1`, `patchmon-settings.txt`, `detect.ps1` and `uninstall.ps1` from [`tools/intune/`](https://github.com/PatchMon/PatchMon/tree/main/tools/intune).
+2. In `patchmon-settings.txt`, set the three values:
 
-   ```powershell
-   $Server = "https://patchmon.example.com"
-   $Key    = "patchmon_ae_xxxxxxxx"
-   $Secret = "xxxxxxxx"
+   ```
+   Server = https://patchmon.example.com
+   Key = patchmon_ae_xxxxxxxx
+   Secret = xxxxxxxx
    ```
 
+   Do not write them into `install.ps1` or the install command: PowerShell can log the text of both. Earlier versions of `install.ps1` held the values themselves. When you update such a package, create a new token for it and delete the old one, instead of moving the old values.
+
 3. In `uninstall.ps1`, set `$Server` to the same URL.
-4. Put `install.ps1` and `uninstall.ps1` in an otherwise empty folder, for example `C:\IntunePackages\PatchMon\source`. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
+4. Put `install.ps1`, `patchmon-settings.txt` and `uninstall.ps1` in an otherwise empty folder, for example `PatchMon-Intune\source` in your own user profile. Other users of that PC cannot open your profile by default; in a new folder directly under `C:\` they may be able to read the secret or change the scripts, which run as SYSTEM on every device. Keep `detect.ps1` and the prep tool out of it: everything in the folder is packed into the app.
 
 ### Step 3: Build the Package
 
 From the folder that holds `IntuneWinAppUtil.exe`:
 
 ```powershell
-.\IntuneWinAppUtil.exe -c C:\IntunePackages\PatchMon\source -s install.ps1 -o C:\IntunePackages\PatchMon\output -q
+.\IntuneWinAppUtil.exe -c "$env:USERPROFILE\PatchMon-Intune\source" -s install.ps1 -o "$env:USERPROFILE\PatchMon-Intune\output" -q
 ```
 
-This writes `install.intunewin` to the output folder.
+This writes `install.intunewin` to the output folder. After you have uploaded it, delete both folders, or at least the settings file and the package: both hold the secret.
 
 ### Step 4: Create the Win32 App
 
@@ -2871,10 +2874,10 @@ Assign the app to a small pilot group first, then widen it.
 - **PatchMon:** new hosts appear under **Hosts**, named after the computer and placed in the token's default host group. They turn active when the installer's connectivity test reaches the server.
 - **On a device:** `install.ps1` logs every run to `C:\Windows\Logs\PatchMon\PatchMonInstall.log`, which only SYSTEM and Administrators can open. If that folder already exists and any other account can open it, the script writes no log there. The agent's own log is `C:\ProgramData\PatchMon\patchmon-agent.log`.
 
-To test the install script on one machine without Intune, run it as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated prompt, then check the exit code:
+To test the install script on one machine without Intune, copy the source folder, because a successful install deletes the settings file next to the script. Then run the copy as SYSTEM with [PsExec](https://learn.microsoft.com/en-us/sysinternals/downloads/psexec) from an elevated Command Prompt and check the exit code. Delete the copy afterwards: after a failed test it still holds the secret.
 
-```powershell
-psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\IntunePackages\PatchMon\source\install.ps1
+```
+psexec -i -s powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%USERPROFILE%\PatchMon-Intune\test\install.ps1"
 ```
 
 ### Uninstalling
@@ -2890,13 +2893,14 @@ Every message below is in `PatchMonInstall.log` on the device. If there is no lo
 | Message | Cause | Fix |
 |---------|-------|-----|
 | `HTTP 429` with `Rate limit exceeded` | The token's **Max Hosts Per Day** was reached | Raise the limit. Devices retry on their own |
-| `HTTP 401` with `Invalid or inactive token`, `Invalid token secret` or `Token expired` | Wrong key or secret in `install.ps1`, or the token was revoked or has expired | Fix the values, rebuild the package and upload the new `.intunewin` to the same app |
+| `HTTP 401` with `Invalid or inactive token`, `Invalid token secret` or `Token expired` | Wrong key or secret in `patchmon-settings.txt`, or the token was revoked or has expired | Fix the values, rebuild the package and upload the new `.intunewin` to the same app |
+| `patchmon-settings.txt must be there and set Server, Key and Secret` | The file was not packed next to `install.ps1`, or a value is missing | Add it, rebuild the package and upload the new `.intunewin` to the same app |
 | `HTTP 403` with `IP address not authorized for this token` | The device's public IP is outside **Allowed IP Addresses** | Widen or clear the allow list |
 | `HTTP 403` with `Host limit reached for this host's package` | Your plan's host allowance is used up | Remove hosts you no longer need, or raise the allowance |
 | `HTTP 409` with `Host already enrolled` | PatchMon already has a host with this machine ID and computer name: the device was uninstalled and reassigned without deleting its host, or it had an earlier manual install | Delete that host in PatchMon. The device enrols on Intune's next cycle |
 | `HTTP 409` with code `host_not_reenrollable` | The device enrolled with a previous token and never finished, then the token was replaced | Delete the pending host in PatchMon. The device enrols as a new host on Intune's next cycle |
 | `HTTP 409` with code `host_reporting` | The saved host ID belongs to a host that has already reported, for example after its credentials were regenerated in PatchMon | Reinstall with the install command on the host's page, or delete the host in PatchMon |
-| `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open `$Server` in a browser, and deploy your CA if it is private |
+| `HTTP 0`, or `Installer download failed` with a connection error | The device could not reach the server: DNS, firewall, proxy or an untrusted certificate | Check the device can open the `Server` address in a browser, and deploy your CA if it is private |
 | `PatchMon installer exited with 1`, agent binary missing from `C:\Program Files\PatchMon` | Defender quarantined it | Add the exclusion described in [Before You Start](#before-you-start), then let Intune retry |
 | `PatchMon installer exited with 1`, agent binary present | The installer stopped, or the `PatchMonAgent` service did not start within 30 seconds | Read the lines above the message in the log, fix the cause and let Intune retry |
 | Intune shows the app installed but no host appears in PatchMon | A running agent from an earlier install points at another server, or uses credentials that were deleted in PatchMon | Check `patchmon_server` in `C:\ProgramData\PatchMon\config.yml`. Uninstall the old agent, then let Intune install again |
@@ -2905,7 +2909,7 @@ Every message below is in `PatchMonInstall.log` on the device. If there is no lo
 
 ### Security Notes
 
-- The token secret is inside the package. Anyone who can download the app from Intune, and SYSTEM on a device while the install runs, can read it. Use a dedicated token for Intune, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
+- The token secret is inside the package, in `patchmon-settings.txt`. Anyone who can download the app from Intune can read it. On a device, `install.ps1` first limits the file to SYSTEM and Administrators and deletes it after a successful install, but someone who is signed in may still be able to read it while Intune unpacks and installs the app. The token's limits are the protection: use a dedicated token for Intune, set an **Expiration Date**, keep **Max Hosts Per Day** close to your real rollout pace, and revoke or replace the token when the rollout ends. Revoking it does not affect hosts that are already enrolled.
 - A leaked token lets someone add hosts to PatchMon, which can use up your host allowance and block new enrolments. With a pending host's ID and its machine's `MachineGuid` as well, it can re-issue that host's credentials. It gives no access to hosts that are already reporting, or to their credentials.
 - Both scripts keep what they download in a folder named `PatchMon-setup-<id>` under `C:\Program Files`, which only SYSTEM and Administrators can open, and delete it when they finish. If you packaged these scripts from an earlier release, download them again and rebuild the package.
 - The installer locks `C:\ProgramData\PatchMon` to SYSTEM and Administrators before it writes `credentials.yml`.
@@ -3067,6 +3071,10 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 
 > **Important:** The `token_secret` is only returned in this response. It is hashed before storage and cannot be retrieved again.
 
+**Errors:**
+- `400 Bad Request`: Missing token name, host group not found, a wrong `expires_at`, or an unknown scope or action
+- `403 Forbidden`: Your role does not cover a requested scope, or the policy of the default host group
+
 #### List Auto-Enrollment Tokens
 
 **Endpoint:** `GET /api/v1/auto-enrollment/tokens`
@@ -3159,7 +3167,8 @@ All fields are optional. Only include fields you want to change.
 
 **Errors:**
 - `404 Not Found`: Token does not exist
-- `400 Bad Request`: Host group not found, or scopes update attempted on a non-API token
+- `400 Bad Request`: Host group not found, a wrong `expires_at`, an unknown scope or action, or scopes update attempted on a non-API token
+- `403 Forbidden`: Your role does not cover an added scope, or the policy of the default host group
 
 #### Delete Token
 
@@ -3882,9 +3891,12 @@ Returns a one-time code to paste into the PatchMon Agent menu bar app on a Mac (
 **Request Body:**
 ```json
 {
-  "api_key": "the host's plaintext API key"
+  "api_key": "the host's plaintext API key",
+  "mac_tools": true
 }
 ```
+
+`mac_tools` is optional and defaults to `false`. With `true`, the agent installs Homebrew if it is missing (the **Install Homebrew** option in the web UI).
 
 **Response:** `200 OK`, `Cache-Control: no-store`
 ```json
@@ -3894,7 +3906,7 @@ Returns a one-time code to paste into the PatchMon Agent menu bar app on a Mac (
 }
 ```
 
-`code` is unpadded base64url-encoded JSON: `{"url": "<server URL>", "token": "<bootstrap token>", "skip_ssl_verify": <bool>}`. The bootstrap token is single-use and expires after 5 minutes (`expires_at`). The agent exchanges it at `POST /api/v1/hosts/bootstrap/exchange`. The web UI also offers the code as a `patchmon-agent://enrol?code=<code>` link, which opens the menu bar app when the page is viewed on the Mac.
+`code` is unpadded base64url-encoded JSON: `{"url": "<server URL>", "token": "<bootstrap token>", "skip_ssl_verify": <bool>, "mac_tools": <bool>}`. The bootstrap token is single-use and expires after 5 minutes (`expires_at`). The agent exchanges it at `POST /api/v1/hosts/bootstrap/exchange`. The web UI also offers the code as a `patchmon-agent://enrol?code=<code>` link, which opens the menu bar app when the page is viewed on the Mac.
 
 **Errors:**
 - `400 Bad Request`: `api_key is required`, or `API key does not match this host`
@@ -3983,7 +3995,7 @@ The event has the title `Host Re-enrolled - <friendly name>`, the message `Re-en
 | `GET` | `/api/v1/hosts/install` | Download installation script |
 | `GET` | `/api/v1/hosts/agent/download` | Download agent binary/script (`?os=darwin&format=pkg` for the macOS installer package) |
 | `POST` | `/api/v1/hosts/update` | Report host data |
-| `POST` | `/api/v1/hosts/guests` | Send the guest list of a Proxmox VE node (agent 2.2.0+): at most 1 MiB and 2,000 guests, and at most one list every 10 seconds. `413` means that the list is too large. An answer with `"stored": false` means that PatchMon kept the last list, because one node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. `429` and `503` come with `Retry-After` |
+| `POST` | `/api/v1/hosts/guests` | Send the guest list of a Proxmox VE node (agent 2.2.0+): at most 1 MiB and 2,000 guests, and at most one list every 10 seconds. `413` means that the list is too large. An answer with `left_out` says how many guests found no room, because one node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. `429` and `503` come with `Retry-After` |
 | `POST` | `/api/v1/hosts/reenrolment-notice` | Tell the current server that this Mac is being re-enrolled |
 
 #### Quick Reference: curl Examples
@@ -4260,6 +4272,8 @@ API credentials use a **resource–action** scope model:
 |--------|-------------|
 | `get` | Read host data (list hosts, view details, stats, packages, network, system, reports, notes, integrations) |
 | `delete` | Delete hosts |
+
+You can give a credential only what your own role may do. `get` needs `can_view_hosts` and `can_view_packages`, and every other action needs `can_manage_hosts`; otherwise PatchMon answers `403` and saves nothing. The same applies to a scope you add when you edit a credential. Scopes it already has are kept. The actions are `get`, `put`, `patch`, `update` and `delete`; any other scope or action name is answered with `400`.
 
 **Example scope configurations:**
 

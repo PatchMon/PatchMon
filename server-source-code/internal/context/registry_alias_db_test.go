@@ -77,6 +77,14 @@ func registryOn(t *testing.T, ddl ...string) (*Registry, *bytes.Buffer) {
 	return r, &buf
 }
 
+func TestTheRegistryPoolSwitchesJITOff(t *testing.T) {
+	r, _ := registryOn(t, registryTenantsDDL)
+	var jit string
+	if err := r.pool.QueryRow(stdctx.Background(), `SELECT current_setting('jit')`).Scan(&jit); err != nil || jit != "off" {
+		t.Errorf("jit = %q (%v), want off", jit, err)
+	}
+}
+
 func wantOnlySignUpHostnames(t *testing.T, r *Registry) {
 	t.Helper()
 	hosts := r.ListHosts()

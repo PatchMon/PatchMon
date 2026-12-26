@@ -159,7 +159,7 @@ describe("HypervisorCard", () => {
 		[
 			"waiting for a guest that no node lists",
 			linkWaiting,
-			/The guest linked to db-01 is no longer in any guest list/,
+			/no longer finds the guest that db-01 was linked to/,
 		],
 	])(
 		"explains a link that is %s and offers a way out",

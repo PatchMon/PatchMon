@@ -1589,9 +1589,10 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
     policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
     policy_name TEXT NOT NULL,
     legacy_timing_kept BOOLEAN NOT NULL DEFAULT false,
-    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations')),
+    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations', 'patch_exclusion')),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     acknowledged_at TIMESTAMP(3),
+    outcome TEXT,
     UNIQUE (host_id, kind)
 );
 
@@ -1875,7 +1876,7 @@ CREATE TABLE IF NOT EXISTS hypervisors (
     max_used_percent INTEGER,
     capabilities JSONB NOT NULL DEFAULT '{}',
     reported_at TIMESTAMPTZ NOT NULL,
-    not_stored_at TIMESTAMPTZ
+    left_out INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS hypervisor_guests (

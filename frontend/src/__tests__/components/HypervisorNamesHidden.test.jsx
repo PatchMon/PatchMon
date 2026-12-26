@@ -251,7 +251,7 @@ describe.each(["null", "missing"])("names hidden, sent as %s", (how) => {
 		link.node.reported_at = "2026-12-01T00:00:00Z";
 		showCard();
 		expect(
-			await screen.findByText(/The last guest list that was stored is from/),
+			await screen.findByText(/The hypervisor last sent its guest list/),
 		).toBeVisible();
 		expectClean();
 	});

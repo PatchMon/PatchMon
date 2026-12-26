@@ -12,6 +12,9 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
     public var hostname: String?
     public var enrolled: Bool?
     public var connected: Bool?
+    public var updatedAt: Date?
+    public var disconnectedSince: Date?
+    public var connectionError: String?
     public var lastReportAt: Date?
     public var lastError: String?
     public var packageCounts: PackageCounts?
@@ -26,6 +29,9 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
     enum CodingKeys: String, CodingKey {
         case version, hostname, enrolled, connected
         case serverURL = "server_url"
+        case updatedAt = "updated_at"
+        case disconnectedSince = "disconnected_since"
+        case connectionError = "connection_error"
         case lastReportAt = "last_report_at"
         case lastError = "last_error"
         case packageCounts = "package_counts"
@@ -44,7 +50,10 @@ public struct AgentStatus: Decodable, Equatable, Sendable {
         hostname = c.text(.hostname)
         enrolled = try? c.decodeIfPresent(Bool.self, forKey: .enrolled)
         connected = try? c.decodeIfPresent(Bool.self, forKey: .connected)
-        lastReportAt = (try? c.decodeIfPresent(String.self, forKey: .lastReportAt)).flatMap { $0.flatMap(Self.parseDate) }
+        updatedAt = c.text(.updatedAt).flatMap(Self.parseDate)
+        disconnectedSince = c.text(.disconnectedSince).flatMap(Self.parseDate)
+        connectionError = c.text(.connectionError)
+        lastReportAt = c.text(.lastReportAt).flatMap(Self.parseDate)
         lastError = c.text(.lastError)
         packageCounts = try? c.decodeIfPresent(PackageCounts.self, forKey: .packageCounts)
         rebootRequired = try? c.decodeIfPresent(Bool.self, forKey: .rebootRequired)

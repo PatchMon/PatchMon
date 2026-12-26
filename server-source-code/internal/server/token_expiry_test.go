@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -75,6 +76,8 @@ func TestChangingTheExpiryOfAToken(t *testing.T) {
 				{"set again", map[string]any{"expires_at": start}, 200, "2099-06-15 12:30:45", true},
 				{"wrong format", map[string]any{"token_name": "wrong", "expires_at": "15/06/2026"}, 400, "2099-06-15 12:30:45", true},
 				{"blank", map[string]any{"expires_at": " "}, 400, "2099-06-15 12:30:45", true},
+				{"year 10000 in UTC", map[string]any{"expires_at": "9999-12-31T23:59:59-05:00"}, 400, "2099-06-15 12:30:45", true},
+				{"year 0 in UTC", map[string]any{"expires_at": "0001-01-01T00:00:00+01:00"}, 400, "2099-06-15 12:30:45", true},
 			} {
 				rec := boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, c.change)
 				if rec.Code != c.code || c.code == 400 && !strings.Contains(rec.Body.String(), "expires_at must be") {
@@ -112,6 +115,10 @@ func TestTheExpiryOfANewToken(t *testing.T) {
 		{"2099-06-15", 400, ""},
 		{"2099-06-15T12:30:45", 400, ""},
 		{"soon", 400, ""},
+		{"9999-12-31T23:59:59Z", 201, "9999-12-31 23:59:59"},
+		{"9999-12-31T23:59:59.9999999Z", 201, "9999-12-31 23:59:59"},
+		{"9999-12-31T23:59:59-05:00", 400, ""},
+		{"0000-01-01T00:00:00+01:00", 400, ""},
 	} {
 		tok, code, body := boss.issueToken("api", map[string]any{"expires_at": c.value})
 		if code != c.code || code == 400 && !strings.Contains(body, "expires_at must be") {
@@ -125,8 +132,10 @@ func TestTheExpiryOfANewToken(t *testing.T) {
 			t.Errorf("%v: expires %q, want %q", c.value, got, c.want)
 		}
 	}
-	if n := r.value(`SELECT COUNT(*)::text FROM auto_enrollment_tokens`); n != "6" {
-		t.Errorf("%s tokens, want 6", n)
+	var listed []map[string]any
+	rec := boss.do(http.MethodGet, "/api/v1/auto-enrollment/tokens", nil)
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil || len(listed) != 8 {
+		t.Errorf("list: %d, %d tokens, %v", rec.Code, len(listed), err)
 	}
 }
 
@@ -145,6 +154,55 @@ func TestClearingTheDefaultHostGroupOfAToken(t *testing.T) {
 		rec := boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, map[string]any{"default_host_group_id": c.value})
 		if got := r.value(`SELECT default_host_group_id FROM auto_enrollment_tokens WHERE id = $1`, tok.id); rec.Code != http.StatusOK || got != c.want {
 			t.Errorf("%#v: %d, group %q, want %q", c.value, rec.Code, got, c.want)
+		}
+	}
+}
+
+func TestATokenEditKeepsWhatWasSavedMeanwhile(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	_, boss := r.signedIn(account{name: "boss", role: "superadmin"})
+	tok, code, body := boss.issueToken("api", map[string]any{"expires_at": "2099-06-15T12:30:45Z"})
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	rec := r.holding(`SELECT 1 FROM auto_enrollment_tokens WHERE id = $1 FOR UPDATE`, tok.id,
+		`UPDATE auto_enrollment_tokens SET is_active = false, expires_at = '2020-01-02', allowed_ip_ranges = '{10.0.0.1}' WHERE id = $1`, nil,
+		func() *httptest.ResponseRecorder {
+			return boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, map[string]any{"token_name": "renamed"})
+		})
+	if rec.Code != http.StatusOK {
+		t.Errorf("rename: %d %s", rec.Code, rec.Body)
+	}
+	if got := r.value(`SELECT concat_ws(' ', token_name, is_active, expires_at::date, allowed_ip_ranges::text) FROM auto_enrollment_tokens WHERE id = $1`, tok.id); got != "renamed f 2020-01-02 {10.0.0.1}" {
+		t.Errorf("stored %q", got)
+	}
+	if rec := boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/none", map[string]any{"token_name": "x"}); rec.Code != http.StatusNotFound {
+		t.Errorf("unknown token: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAStoredExpiryOutsideJSONKeepsTheListReadable(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	id, boss := r.signedIn(account{name: "boss", role: "superadmin"})
+	for stored, shown := range map[string]string{"10000-01-01 00:00:00": "9999-12-31T23:59:59.999Z", "294276-12-31": "9999-12-31T23:59:59.999Z", "0044-03-15 BC": "0001-01-01T00:00:00Z"} {
+		tok, code, body := boss.issueToken("api", nil)
+		if code != http.StatusCreated {
+			t.Fatalf("create: %d %s", code, body)
+		}
+		r.exec(`UPDATE auto_enrollment_tokens SET expires_at = $2::text::timestamp WHERE id = $1`, tok.id, stored)
+		want := `"expires_at":"` + shown + `"`
+		answers := map[string]*httptest.ResponseRecorder{
+			"list": boss.do(http.MethodGet, "/api/v1/auto-enrollment/tokens", nil),
+			"one":  boss.do(http.MethodGet, "/api/v1/auto-enrollment/tokens/"+tok.id, nil),
+			"edit": boss.do(http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+tok.id, map[string]any{"token_name": "renamed"}),
+		}
+		if shown > "2" {
+			answers["user"] = boss.do(http.MethodGet, "/api/v1/auth/admin/users/"+id+"/api-tokens", nil)
+		}
+		for what, rec := range answers {
+			if rec.Code != http.StatusOK || !json.Valid(rec.Body.Bytes()) || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%s, %s: %d %s", stored, what, rec.Code, rec.Body)
+			}
 		}
 	}
 }

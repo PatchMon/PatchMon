@@ -34,7 +34,7 @@ func NewUserPreferencesHandler(users *store.UsersStore) *UserPreferencesHandler 
 type preferencesUpdate struct {
 	ThemePreference   *string         `json:"theme_preference"`
 	ColorTheme        *string         `json:"color_theme"`
-	HostsColumnConfig interface{}     `json:"hosts_column_config"`
+	HostsColumnConfig interface{}     `json:"hosts_column_config" max:"65536"`
 	UIStyle           *string         `json:"ui_style"`
 	ReduceMotion      *bool           `json:"reduce_motion"`
 	CalendarFilters   json.RawMessage `json:"calendar_filters"`

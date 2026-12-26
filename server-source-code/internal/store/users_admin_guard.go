@@ -49,6 +49,18 @@ func (s *UsersStore) MayCreateFirst(ctx context.Context, portalOwner bool) error
 	return s.firstUserRule(ctx, portalOwner)
 }
 
+// mayAddUser refuses a self-registered user who would come before the first user of a context.
+func (s *UsersStore) mayAddUser(ctx context.Context) error {
+	refused := s.MayCreateFirst(ctx, false)
+	if refused == nil {
+		return nil
+	}
+	if done, err := s.SetupCompleted(ctx); err == nil && done {
+		return nil
+	}
+	return refused
+}
+
 // SetupCompleted reports whether first-run setup has finished: the install
 // latch is set, or any user exists.
 func (s *UsersStore) SetupCompleted(ctx context.Context) (bool, error) {

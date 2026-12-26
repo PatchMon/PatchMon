@@ -35,6 +35,9 @@ SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at
 -- name: ListProgressingRollouts :many
 SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE status IN ('running', 'soaking') ORDER BY created_at;
 
+-- name: ListActiveRollouts :many
+SELECT id, policy_id, current_ring FROM rollouts WHERE status IN ('running', 'soaking', 'halted') ORDER BY created_at;
+
 -- name: GetRolloutPackageSet :one
 SELECT package_set FROM rollouts WHERE id = @id;
 
@@ -50,7 +53,7 @@ ON CONFLICT (rollout_id, host_id) DO NOTHING;
 -- name: ListRolloutRingHosts :many
 SELECT rh.id, rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.planned, rh.detail, rh.claimed_at, rh.waiting_reason,
        COALESCE(pr.id, '')::TEXT AS run_id,
-       h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
+       COALESCE(NULLIF(h.friendly_name, ''), NULLIF(h.hostname, ''), h.id)::TEXT AS host_name, h.api_id, h.status AS host_status, h.os_type, h.os_version, h.package_manager, COALESCE(h.needs_reboot, false)::BOOLEAN AS needs_reboot,
        (h.patch_reboot_pending_boot_time IS NOT NULL)::BOOLEAN AS reboot_pending,
        (h.awaiting_post_patch_report_run_id IS NOT NULL AND h.awaiting_post_patch_report_run_id = pr.id)::BOOLEAN AS awaiting_report,
        (h.last_full_report_at IS NOT NULL AND pr.completed_at IS NOT NULL AND h.last_full_report_at > pr.completed_at)::BOOLEAN AS reported_since,
@@ -95,8 +98,10 @@ WHERE id = @id AND status = 'running' AND patch_run_id = @patch_run_id;
 UPDATE rollout_ring_hosts SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, updated_at = NOW()
 WHERE id = @id AND patch_run_id = @patch_run_id;
 
+-- A host whose run succeeded keeps a waiting reason until it passes the gate; without one it counts as passed.
 -- name: SetRolloutHostStatus :execrows
-UPDATE rollout_ring_hosts SET status = @status, detail = sqlc.narg(detail), platform = COALESCE(sqlc.narg(platform), platform), updated_at = NOW()
+UPDATE rollout_ring_hosts SET status = @status, detail = sqlc.narg(detail), platform = COALESCE(sqlc.narg(platform), platform), updated_at = NOW(),
+    waiting_reason = CASE WHEN @status = 'succeeded' AND patch_run_id IS NOT NULL THEN 'waiting for the check after its patch run' ELSE waiting_reason END
 WHERE id = @id AND status = @from_status;
 
 -- name: SetRolloutHostRun :execrows
@@ -116,11 +121,41 @@ WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal AND rh.pat
 UPDATE rollout_ring_hosts rh SET status = 'pending', patch_run_id = NULL, claimed_at = NULL, detail = NULL, updated_at = NOW()
 WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
   AND (rh.status = 'failed'
+       OR (rh.status = 'skipped' AND rh.detail = ANY(@retry_skipped::TEXT[]))
        OR (rh.status = 'running' AND EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = rh.patch_run_id AND r.status IN ('failed', 'timed_out', 'cancelled', 'skipped', 'agent_disconnected', 'declined'))));
+
+-- Takes ring 1's hosts as the policy has them now, as long as no ring 1 host of the rollout was patched or failed.
+-- name: RereadRolloutRingOne :execrows
+INSERT INTO rollout_ring_hosts (id, rollout_id, ring_ordinal, ring_id, host_id, status)
+SELECT gen_random_uuid()::TEXT, ro.id, 1, x.ring_id, x.host_id, 'pending'
+FROM rollouts ro
+CROSS JOIN LATERAL (
+    SELECT DISTINCT h.id AS host_id, r.id AS ring_id
+    FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
+    LEFT JOIN host_group_memberships m ON t.value ->> 'type' = 'group' AND m.host_group_id = t.value ->> 'id'
+    JOIN hosts h ON h.id = CASE WHEN t.value ->> 'type' = 'host' THEN t.value ->> 'id' ELSE m.host_id END
+    WHERE r.policy_id = ro.policy_id AND r.ordinal = 1
+) x
+WHERE ro.id = @rollout_id AND ro.current_ring = 1
+  AND NOT EXISTS (SELECT 1 FROM rollout_ring_hosts d WHERE d.rollout_id = ro.id AND d.ring_ordinal = 1 AND d.status <> 'skipped')
+ON CONFLICT (rollout_id, host_id) DO UPDATE SET ring_ordinal = 1, ring_id = EXCLUDED.ring_id, status = 'pending', detail = NULL, updated_at = NOW()
+WHERE rollout_ring_hosts.ring_ordinal > 1;
 
 -- name: SkipRolloutHost :execrows
 UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()
 WHERE rollout_id = @rollout_id AND host_id = @host_id AND ring_ordinal = @ring_ordinal AND status IN ('pending', 'running', 'failed', 'succeeded');
+
+-- name: MoveRolloutHostToApprovedRun :exec
+UPDATE rollout_ring_hosts rh SET patch_run_id = a.id, updated_at = NOW()
+FROM patch_runs a
+WHERE a.validation_run_id = @run_id AND rh.patch_run_id = @run_id AND rh.host_id = a.host_id;
+
+-- name: SkipRolloutHostOfRun :many
+UPDATE rollout_ring_hosts rh SET status = 'skipped', detail = @detail, updated_at = NOW()
+FROM patch_runs r
+WHERE r.id = @run_id AND r.policy_snapshot ->> 'source' = 'policy' AND rh.host_id = r.host_id
+  AND rh.rollout_id = r.policy_snapshot ->> 'rollout_id' AND rh.status = 'running' AND rh.patch_run_id IN (r.id, r.validation_run_id)
+RETURNING rh.rollout_id, rh.ring_ordinal, rh.host_id;
 
 -- Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
 -- name: CountFailedRolloutRingHosts :one
@@ -190,6 +225,10 @@ INSERT INTO rollout_events (id, rollout_id, event, host_id, user_id, detail) VAL
 
 -- name: HasRolloutEvent :one
 SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = @rollout_id AND event = @event)::BOOLEAN;
+
+-- The time in the event is the sweep's clock in UTC, always in the same format, so text order is time order.
+-- name: RolloutHaltToldSince :one
+SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = @rollout_id AND event IN ('halted', 'halt_reminded') AND detail ->> 'at' > @since::TEXT)::BOOLEAN;
 
 -- name: HasRolloutHostEvent :one
 SELECT EXISTS (SELECT 1 FROM rollout_events WHERE rollout_id = @rollout_id AND event = @event AND host_id = @host_id
