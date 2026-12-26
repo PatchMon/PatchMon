@@ -255,9 +255,9 @@ const ComplianceSettings = () => {
 
 				{hasWindowsHosts && (
 					<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-2">
-						Windows Servers are checked against Microsoft's security baseline
-						instead of OpenSCAP. The rules are part of the Windows agent, so
-						nothing is downloaded from this server.
+						Windows Servers are checked against Microsoft's Azure security
+						baseline instead of OpenSCAP. The rules are part of the Windows
+						agent, so nothing is downloaded from this server.
 					</p>
 				)}
 				{hasMacHosts && (

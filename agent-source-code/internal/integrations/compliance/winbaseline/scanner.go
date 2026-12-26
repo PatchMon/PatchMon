@@ -21,7 +21,7 @@ const (
 	// ProfileID is the only profile.
 	ProfileID = "ms_azure_server"
 	// ProfileName is the profile's display name.
-	ProfileName = "Microsoft Azure security baseline (Windows Server)"
+	ProfileName = "Windows Server baseline (adapted from Microsoft Azure)"
 
 	maxActualLen = 2000
 )

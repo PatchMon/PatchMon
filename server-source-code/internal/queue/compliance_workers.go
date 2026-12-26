@@ -172,7 +172,7 @@ func scannerDisplayName(scanner string) string {
 	case "mscp":
 		return "mSCP (macOS)"
 	case store.BenchmarkWindows:
-		return "Microsoft security baseline"
+		return "Windows Server baseline"
 	default:
 		return scanner
 	}

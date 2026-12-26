@@ -121,8 +121,8 @@ func TestValidateComplianceScanReadinessWindows(t *testing.T) {
 		{name: "docker bench beside the baseline", status: both, profileType: "all", openscap: true, dockerBench: true},
 		{name: "docker bench alone on an old agent", status: oldBench, profileType: "docker-bench", openscap: true, dockerBench: true},
 		{name: "docker bench missing", status: ready, profileType: "all", openscap: true, dockerBench: true, wantErr: "Docker Bench scanner is unavailable"},
-		{name: "toggle off", status: ready, profileType: "windows-baseline", wantErr: "Microsoft security baseline scanner is disabled for this host"},
-		{name: "desktop", status: desktop, profileType: "all", openscap: true, wantErr: "Microsoft security baseline scanner is unavailable"},
+		{name: "toggle off", status: ready, profileType: "windows-baseline", wantErr: "Windows Server baseline scanner is disabled for this host"},
+		{name: "desktop", status: desktop, profileType: "all", openscap: true, wantErr: "Windows Server baseline scanner is unavailable"},
 		{name: "old agent", status: oldAgent, profileType: "all", openscap: true, wantErr: errWindowsScannerNotReported.Error()},
 		{name: "nothing reported", profileType: "all", openscap: true, wantErr: errWindowsScannerNotReported.Error()},
 	}

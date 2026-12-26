@@ -12,7 +12,7 @@ const (
 
 // Profile names of the Windows scanner: the one its results carry and the one of a running scan.
 const (
-	WindowsProfileName        = "Microsoft Azure security baseline (Windows Server)"
+	WindowsProfileName        = "Windows Server baseline (adapted from Microsoft Azure)"
 	WindowsRunningProfileName = "Windows Baseline Scan"
 )
 

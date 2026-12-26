@@ -95,7 +95,7 @@ func (c *Integration) IsAvailable() bool {
 	}
 
 	if winBaselineAvail {
-		c.logger.Debug("The Microsoft security baseline is available for compliance scanning")
+		c.logger.Debug("The Windows Server baseline is available for compliance scanning")
 	}
 
 	return oscapAvail || dockerBenchAvail || mscpAvail || winBaselineAvail
@@ -319,13 +319,13 @@ func (c *Integration) runWindowsBaseline(ctx context.Context, profileID string, 
 	if err := checkLocal(scanRequest(nil)); err != nil {
 		return models.ComplianceScan{}, err
 	}
-	c.logger.Info("Running the Microsoft security baseline scan...")
+	c.logger.Info("Running the Windows Server baseline scan...")
 	scan, err := c.winBaseline.Run(ctx, profileID)
 	if errors.Is(err, procgroup.ErrStopping) || errors.Is(err, winbaseline.ErrBusy) || (err != nil && ctx.Err() != nil) {
 		return models.ComplianceScan{}, err
 	}
 	if err != nil {
-		c.logger.WithError(err).Warn("Microsoft security baseline scan failed")
+		c.logger.WithError(err).Warn("Windows Server baseline scan failed")
 		now := time.Now()
 		return models.ComplianceScan{
 			ProfileName: winbaseline.ProfileName,
@@ -341,7 +341,7 @@ func (c *Integration) runWindowsBaseline(ctx context.Context, profileID string, 
 		"score":   fmt.Sprintf("%.1f%%", scan.Score),
 		"passed":  scan.Passed,
 		"failed":  scan.Failed,
-	}).Info("Microsoft security baseline scan completed")
+	}).Info("Windows Server baseline scan completed")
 	return *scan, nil
 }
 

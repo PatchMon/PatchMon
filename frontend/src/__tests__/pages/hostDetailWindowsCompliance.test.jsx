@@ -87,7 +87,7 @@ vi.mock("../../utils/hostPolicy", async (importOriginal) => {
 });
 
 const NOTICE =
-	"This agent cannot scan Windows yet. Update the agent to check this server against Microsoft's security baseline.";
+	"This agent cannot scan Windows yet. Update the agent to check this server against Microsoft's Azure security baseline.";
 const NO_BASELINE =
 	"No security baseline for this system: the baseline covers Windows Server, not Windows desktop";
 const FAILED = "All compliance tools failed to install";
@@ -167,7 +167,7 @@ describe("Compliance tab on a Windows host", () => {
 					{
 						id: "ms_azure_server",
 						xccdf_id: "ms_azure_server",
-						name: "Microsoft Azure security baseline (Windows Server)",
+						name: "Windows Server baseline (adapted from Microsoft Azure)",
 						type: "windows-baseline",
 					},
 				],

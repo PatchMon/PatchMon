@@ -1,20 +1,22 @@
 # Windows Server baseline content
 
-The `windows-*.json` files in this directory are adapted from two Microsoft sources:
+The `windows-*.json` files in `agent-source-code/internal/integrations/compliance/winbaseline/data/` of the PatchMon
+source code are adapted from two Microsoft sources:
 
-| Source | Licence | Used for |
-|---|---|---|
-| Azure Policy guest configuration baselines, https://github.com/MicrosoftDocs/azure-docs (`articles/governance/policy/samples/`), © Microsoft Corporation | Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/ | Settings, expected values and severity |
-| OSConfig baseline manifests, https://github.com/microsoft/osconfig (`manifests/`), © Microsoft Corporation | MIT, text below | Which settings apply to each server version and role |
+| Source | Commit | Licence | Used for |
+|---|---|---|---|
+| Azure Policy guest configuration baselines, https://github.com/MicrosoftDocs/azure-docs (`articles/governance/policy/samples/`), © Microsoft Corporation | `e6a3fd8d63a93d184c22fbceedb6e2c349f29c33` (Windows Server 2025), `c0102f05128130f985149295393b809084c0b50d` (2016, 2019 and 2022) | Creative Commons Attribution 4.0 International, https://creativecommons.org/licenses/by/4.0/ | Settings, titles, expected values and severity |
+| OSConfig baseline manifests, https://github.com/microsoft/osconfig (`manifests/`), © Microsoft Corporation | `d0fbae55899278d352acc25dcd1ef05be6074127` | MIT, text below | Which settings apply to each server version and role |
 
-The exact versions are in each file's `source` field and in `gen/main.go`.
+Microsoft provides the azure-docs content as is, without warranties (section 5 of the CC BY 4.0 licence).
 
-Changes made: converted to JSON, reduced to setting, place, expected value and severity, severities mapped to
+Changes made: converted to JSON, reduced to title, setting, place, expected value and severity, severities mapped to
 high, medium and low, rules that several versions share given the id and title of the older versions and the severity
 of Windows Server 2025, seven registry places in the Server 2025 table corrected, default administrator names in other
 languages added, the account lockout rule split into three, and Microsoft's descriptions left out.
 
-Microsoft does not endorse PatchMon or this adaptation.
+Microsoft does not endorse PatchMon or this adaptation. Microsoft, Azure and Windows Server are trademarks of the
+Microsoft group of companies.
 
 ## MIT License (microsoft/osconfig)
 

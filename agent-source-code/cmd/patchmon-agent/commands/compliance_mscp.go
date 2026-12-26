@@ -31,7 +31,7 @@ func builtInBenchmark() (s builtInScanner, name, step string) {
 	case "darwin":
 		return mscp.New(logger), "NIST mSCP", "verify_mscp"
 	case "windows":
-		return winbaseline.New(logger), "Microsoft security baseline", "verify_windows_baseline"
+		return winbaseline.New(logger), "Windows Server baseline", "verify_windows_baseline"
 	}
 	return nil, "", ""
 }

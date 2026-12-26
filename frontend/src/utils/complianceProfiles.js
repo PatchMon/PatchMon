@@ -21,8 +21,7 @@ export const PROFILE_TYPE_LABELS = {
 
 export const MSCP_SCANNER_LABEL = "macOS benchmark (NIST mSCP)";
 
-export const WINDOWS_SCANNER_LABEL =
-	"Microsoft security baseline (Windows Server)";
+export const WINDOWS_SCANNER_LABEL = "Windows Server baseline";
 
 export const MSCP_WARN_FINDING =
 	"On, but not enforced by a configuration profile";
@@ -41,7 +40,7 @@ const REPORT_ONLY_NOTES = {
 export const WINDOWS_FALLBACK_PROFILES = [
 	{
 		id: "ms_azure_server",
-		name: "Microsoft Azure security baseline (Windows Server)",
+		name: "Windows Server baseline (adapted from Microsoft Azure)",
 	},
 ];
 
@@ -53,7 +52,7 @@ export const windowsScannerNotice = (setupStatus) => {
 		return (
 			setupStatus.message || "There is no security baseline for this system."
 		);
-	return "This agent cannot scan Windows yet. Update the agent to check this server against Microsoft's security baseline.";
+	return "This agent cannot scan Windows yet. Update the agent to check this server against Microsoft's Azure security baseline.";
 };
 
 export const MSCP_FALLBACK_PROFILES = [

@@ -6962,7 +6962,7 @@ When first enabled, the agent automatically installs the required compliance too
 
 On macOS the same setting controls NIST mSCP scanning. The mSCP content is built into the agent, so nothing is installed, and `openscap_enabled` turns mSCP on or off. See [Compliance on macOS](#macos-compliance).
 
-On Windows Server the same setting controls scanning against Microsoft's security baseline. The rules are built into the agent, so nothing is installed, and `openscap_enabled` turns the scan on or off.
+On Windows Server the same setting controls scanning against Microsoft's Azure security baseline. The rules are built into the agent, so nothing is installed, and `openscap_enabled` turns the scan on or off.
 
 #### SSH Proxy (`ssh-proxy-enabled`) {#ssh-proxy-ssh-proxy-enabled}
 
