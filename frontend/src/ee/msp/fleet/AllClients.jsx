@@ -11,8 +11,7 @@ import LoadFailed from "./LoadFailed";
 
 const PAGE_SIZE = 50;
 
-export const hasClientTotals = ({ own, clients }) =>
-	Boolean(own?.clients?.some(({ name }) => name !== null)) ||
+export const hasClientTotals = ({ clients }) =>
 	clients.some(({ member }) => member?.client_count > 0);
 
 const AllClients = ({ clients }) => {

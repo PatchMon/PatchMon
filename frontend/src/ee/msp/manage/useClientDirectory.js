@@ -1,7 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
+import { useMemo } from "react";
+import { useAuth } from "../../../contexts/AuthContext";
 import { isClientUser } from "../clientUser";
 import { mspClientsQuery, mspClientUsersQuery } from "../mspApi";
 import { useClientsAccess } from "../useClientsAccess";
+import { EXTERNAL, INTERNAL, loginsPossible, WAITING } from "./userAccess";
 
 export const useGroupClients = () => {
 	const { canView } = useClientsAccess();
@@ -35,25 +38,60 @@ export const useNewAccountsWait = () => {
 	return hadClients || hasClients;
 };
 
-export const useUserClients = () => {
-	const { canViewUsers, canManage } = useClientsAccess();
-	const { data } = useQuery({ ...mspClientUsersQuery, enabled: canViewUsers });
-	const entryOf = (user) => data?.find((entry) => entry.user_id === user.id);
-	const notAssigned = (user) =>
-		Boolean(data) && isClientUser(user) && !entryOf(user)?.client_id;
+export const useUserAccess = () => {
+	const { user: me } = useAuth();
+	const { canViewUsers, canView, canManage, canRelease } = useClientsAccess();
+	const people = useQuery({ ...mspClientUsersQuery, enabled: canViewUsers });
+	const directory = useQuery({ ...mspClientsQuery, enabled: canView });
+	const entries = people.data;
+	const byUser = useMemo(
+		() => new Map(entries?.map((entry) => [entry.user_id, entry])),
+		[entries],
+	);
+	const clients = useMemo(
+		() =>
+			directory.data?.clients ?? [
+				...new Map(
+					entries
+						?.filter((entry) => entry.client_id)
+						.map((entry) => [
+							entry.client_id,
+							{ id: entry.client_id, name: entry.client_name },
+						]),
+				).values(),
+			],
+		[directory.data, entries],
+	);
+
+	const of = (user) => {
+		if (!isClientUser(user)) return { kind: INTERNAL, role: user.role };
+		const entry = byUser.get(user.id);
+		if (entries && !entry?.client_id) return { kind: WAITING, role: "none" };
+		return {
+			kind: EXTERNAL,
+			role: entry?.role ?? EXTERNAL,
+			clientId: entry?.client_id,
+			clientName: entry?.client_name,
+			mayAct: entry?.may_act === true,
+		};
+	};
+
 	return {
 		shown: canViewUsers,
-		someWait: canViewUsers && data?.some((entry) => !entry.client_id) === true,
-		nameOf: (user) => {
-			if (!isClientUser(user)) return undefined;
-			return notAssigned(user) ? "Not assigned" : entryOf(user)?.client_name;
-		},
-		roleOf: (user) => {
-			if (!isClientUser(user)) return user.role;
-			return notAssigned(user)
-				? "none"
-				: (entryOf(user)?.role ?? "client_user");
-		},
+		of,
+		clients,
+		loading:
+			(canViewUsers && people.isPending) || (canView && directory.isPending),
+		someWait:
+			canViewUsers && entries?.some((entry) => !entry.client_id) === true,
+		canManage,
 		editable: (user) => canManage && isClientUser(user),
+		canMakeExternal: (user) =>
+			canManage &&
+			!isClientUser(user) &&
+			user.id !== me?.id &&
+			directory.data?.clients?.length > 0 &&
+			loginsPossible(directory.data.logins),
+		canMakeInternal: (user) => canRelease && isClientUser(user),
 	};
 };

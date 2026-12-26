@@ -155,19 +155,10 @@ describe("the clients on all servers", () => {
 		expect(await lines(ALL)).toHaveLength(4);
 	});
 
-	it("shows the home's own clients without any member", async () => {
-		serve({
-			[LIST]: fleet([], { own: ownServer([clientRow("Coastline Cars", 5)]) }),
-			[TOTALS]: PAGE,
-		});
-		open();
-		expect(await lines(ALL)).toHaveLength(4);
-	});
-
 	it.each([
 		[
-			"nobody shares them",
-			fleet([quiet], { own: ownServer([clientRow(null, 5)]) }),
+			"no other server shares them",
+			fleet([quiet], { own: ownServer([clientRow("Coastline Cars", 5)]) }),
 		],
 		["the server does not know them", fleet([quiet], { own: undefined })],
 	])("is not there when %s", async (_, answer) => {

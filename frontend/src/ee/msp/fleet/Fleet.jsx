@@ -1,25 +1,36 @@
 import { useQuery } from "@tanstack/react-query";
 import { Building2, Plus, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../../components/layout/PageHeader";
 import ModuleGate from "../../../components/ModuleGate";
+import ProtectedRoute from "../../../components/ProtectedRoute";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { usePageRefresh } from "../../../hooks/usePageRefresh";
 import { useTick } from "../../../hooks/useTick";
+import UpgradeRequired from "../../../pages/UpgradeRequired";
 import { LICENCE_SETTINGS_PATH } from "../../../utils/license";
+import { Pager, SearchBox, useUrlSearch } from "../../vulnerabilities/shared";
+import LoginsState from "../manage/LoginsState";
+import { mspErrorText, useMspSave } from "../manage/useMspSave";
+import { mspAPI, mspClientsQuery } from "../mspApi";
 import AddClientDialog from "./AddClientDialog";
 import AllClients, { hasClientTotals } from "./AllClients";
+import ClientModal from "./ClientModal";
 import ConfirmClientDialog from "./ConfirmClientDialog";
 import FleetCsv from "./FleetCsv";
 import FleetList from "./FleetList";
 import FleetNotice from "./FleetNotice";
 import FleetTotals from "./FleetTotals";
-import { useFleetAccess } from "./fleetAccess";
+import {
+	FLEET_PERMISSIONS,
+	useFleetAccess,
+	useFleetParts,
+} from "./fleetAccess";
 import { fleetAPI, fleetClientsQuery } from "./fleetApi";
 import {
 	clientErrorText,
@@ -28,6 +39,7 @@ import {
 	isLicenceEnded,
 	memberPlace,
 } from "./fleetText";
+import HostConflicts from "./HostConflicts";
 import NewCodeDialog from "./NewCodeDialog";
 import {
 	familyNoticeText,
@@ -36,6 +48,7 @@ import {
 	overPool,
 } from "./providedText";
 import RenameClientDialog from "./RenameClientDialog";
+import { fleetTotals, useSharedClients } from "./sharedClients";
 import { useFleetSave } from "./useFleetSave";
 
 const REFRESH_MS = 30 * 1000;
@@ -181,21 +194,85 @@ const FamilyNotices = ({ family, clients }) => {
 	);
 };
 
-const FleetPage = () => {
+const PAGE_SIZE = 50;
+
+const coveredBy = (parts, shared) => {
+	if (!parts.servers) return "shared";
+	return shared.length > 0 ? "both" : "servers";
+};
+
+const mergeClients = (servers, shared) =>
+	[
+		...servers.map((client) => ({ place: "own_server", client })),
+		...shared.map((client) => ({ place: "shared", client })),
+	].sort((a, b) =>
+		a.client.name.localeCompare(b.client.name, undefined, {
+			sensitivity: "base",
+		}),
+	);
+
+const matches = ({ client }, term) =>
+	[
+		client.name,
+		memberPlace(client.member),
+		...(client.host_groups ?? []).map(({ name }) => name),
+	].some((text) => text?.toLowerCase().includes(term));
+
+const SharedFailed = ({ error, onRetry }) => (
+	<FleetNotice role="alert">
+		<p>
+			{mspErrorText(
+				error,
+				"Could not load the clients of this shared workspace.",
+			)}
+		</p>
+		<button
+			type="button"
+			onClick={() => onRetry()}
+			className="mt-1 min-h-[44px] font-medium underline md:min-h-0"
+		>
+			Try again
+		</button>
+	</FleetNotice>
+);
+
+const NoClients = ({ canAdd, servers, addButton }) => (
+	<div className="card px-4 py-12 text-center">
+		<Building2 className="mx-auto mb-4 h-12 w-12 text-secondary-400" />
+		<h2 className="mb-2 text-lg font-medium text-secondary-900 dark:text-white">
+			{canAdd || servers ? "No clients yet" : "No clients"}
+		</h2>
+		{(canAdd || servers) && (
+			<p className="mx-auto max-w-md text-secondary-600 dark:text-secondary-300">
+				{canAdd
+					? "Add a client to this server's shared workspace, or get a join code for one with their own PatchMon."
+					: "Clients show up here once they are added."}
+			</p>
+		)}
+		{canAdd && <div className="mt-6 inline-flex">{addButton}</div>}
+	</div>
+);
+
+const FleetPage = ({ parts }) => {
 	const confirm = useConfirm();
 	const toast = useToast();
 	const { canManage, ended } = useFleetAccess();
 	const [dialog, setDialog] = useState(null);
+	const [search, setSearch, urlSearch] = useUrlSearch("search");
+	const [page, setPage] = useState(1);
 	useTick(REFRESH_MS);
 	const { data, error, refetch } = useQuery({
 		...fleetClientsQuery,
+		enabled: parts.servers,
 		refetchInterval: ({ state: { data: last, dataUpdateCount } }) =>
 			last?.family?.notice === "unknown" && dataUpdateCount < CHECK_TIMES
 				? CHECK_MS
 				: REFRESH_MS,
 	});
+	const shared = useSharedClients();
 	const { refresh, isRefreshing } = usePageRefresh([
 		fleetClientsQuery.queryKey,
+		mspClientsQuery.queryKey,
 	]);
 	const row = useFleetSave(({ key, client }) => ROW_ACTIONS[key].run(client), {
 		onSuccess: (_answer, { key, client }) =>
@@ -206,9 +283,29 @@ const FleetPage = () => {
 			}
 		},
 	});
+	const removeShared = useMspSave({
+		save: (client) => mspAPI.deleteClient(client.id),
+		done: "Client deleted",
+	});
+
+	const servers = data?.clients;
+	const rows = useMemo(
+		() => mergeClients(servers ?? [], shared.clients),
+		[servers, shared.clients],
+	);
+	const term = urlSearch.trim().toLowerCase();
+	const found = term ? rows.filter((entry) => matches(entry, term)) : rows;
+	const shownPage = Math.min(
+		page,
+		Math.max(1, Math.ceil(found.length / PAGE_SIZE)),
+	);
 
 	const homeUsable = data?.home?.usable !== false;
-	const canAdd = canManage && !ended && data;
+	const canAddServer = parts.servers && canManage && !ended && Boolean(data);
+	const canAdd = canAddServer || shared.canAdd;
+	const loading = (parts.servers && !data && !error) || shared.loading;
+	const showLogins =
+		shared.logins && (shared.clients.length > 0 || !parts.servers);
 	const addButton = (
 		<button
 			type="button"
@@ -229,6 +326,18 @@ const FleetPage = () => {
 		const { ask } = ROW_ACTIONS[key];
 		if (ask && !(await confirm(ask(client)))) return;
 		row.mutate({ key, client });
+	};
+	const deleteShared = async (client) => {
+		const agreed = await confirm({
+			title: "Delete client",
+			message: `Delete "${client.name}"? Its host groups and hosts stay.`,
+			confirmLabel: "Delete client",
+		});
+		if (!agreed) return;
+		removeShared.mutate(client, {
+			onError: (failure) =>
+				toast.error(mspErrorText(failure, "Could not delete the client")),
+		});
 	};
 
 	const Dialog = DIALOGS[dialog?.kind];
@@ -252,43 +361,86 @@ const FleetPage = () => {
 			/>
 
 			{error && <LoadError error={error} onRetry={refetch} />}
-			{!data && !error && <Spinner />}
+			{shared.error && (
+				<SharedFailed error={shared.error} onRetry={shared.refetch} />
+			)}
+			{loading && <Spinner />}
 
-			{data && (
+			{!loading && (
 				<>
-					{ended && <LicenceEndedNotice />}
-					{canAdd && !homeUsable && (
+					{data && ended && <LicenceEndedNotice />}
+					{canAddServer && !homeUsable && (
 						<HomeAddressNotice address={data.home.address} />
 					)}
-					{data.clients.length === 0 ? (
-						<div className="card px-4 py-12 text-center">
-							<Building2 className="mx-auto mb-4 h-12 w-12 text-secondary-400" />
-							<h2 className="mb-2 text-lg font-medium text-secondary-900 dark:text-white">
-								No clients yet
-							</h2>
-							<p className="mx-auto max-w-md text-secondary-600 dark:text-secondary-300">
-								{canAdd
-									? "Add a client to get a join code. Their PatchMon uses the code once, and then shows up here with its hosts and updates."
-									: "Clients show up here once they are added and have joined."}
-							</p>
-							{canAdd && <div className="mt-6 inline-flex">{addButton}</div>}
-						</div>
+					{showLogins && (
+						<LoginsState
+							logins={shared.logins}
+							onCheck={shared.refetch}
+							checking={shared.isFetching}
+						/>
+					)}
+					<HostConflicts conflicts={shared.conflicts} />
+					{rows.length === 0 ? (
+						!error &&
+						!shared.error && (
+							<NoClients
+								canAdd={canAdd}
+								servers={parts.servers}
+								addButton={addButton}
+							/>
+						)
 					) : (
 						<>
-							<FamilyNotices family={data.family} clients={data.clients} />
-							<FleetTotals totals={data.totals} family={data.family} />
-							<FleetList
-								clients={data.clients}
-								access={{ canManage, ended, homeUsable }}
-								busyId={row.isPending ? row.variables.client.id : null}
-								onAction={act}
-								onRename={(client) => setDialog({ kind: "rename", client })}
+							{data && (
+								<FamilyNotices family={data.family} clients={data.clients} />
+							)}
+							<FleetTotals
+								totals={fleetTotals(data?.totals, shared.clients)}
+								family={data?.family}
+								covers={coveredBy(parts, shared.clients)}
 							/>
+							<SearchBox
+								value={search}
+								onChange={(value) => {
+									setSearch(value);
+									setPage(1);
+								}}
+								placeholder="Search clients, servers or host groups"
+							/>
+							{found.length === 0 ? (
+								<p className="card p-8 text-center text-secondary-600 dark:text-secondary-300">
+									No clients match your search
+								</p>
+							) : (
+								<FleetList
+									rows={found.slice(
+										(shownPage - 1) * PAGE_SIZE,
+										shownPage * PAGE_SIZE,
+									)}
+									access={{ canManage, ended, homeUsable }}
+									shared={shared}
+									busyId={row.isPending ? row.variables.client.id : null}
+									onAction={act}
+									onRename={(client) => setDialog({ kind: "rename", client })}
+									onEdit={(client) => setDialog({ kind: "shared", client })}
+									onDelete={deleteShared}
+								/>
+							)}
+							{found.length > PAGE_SIZE && (
+								<Pager
+									page={shownPage}
+									pageSize={PAGE_SIZE}
+									total={found.length}
+									onPage={setPage}
+								/>
+							)}
 						</>
 					)}
-					{hasClientTotals(data) && <AllClients clients={data.clients} />}
-					{data.own &&
-						(hasClientTotals(data) ||
+					{data && hasClientTotals(data) && (
+						<AllClients clients={data.clients} />
+					)}
+					{data?.own &&
+						(data.own.clients.some(({ name }) => name !== null) ||
 							data.clients.some(({ member }) => member?.confirmed_at)) && (
 							<FleetCsv
 								showsBilled={
@@ -303,8 +455,13 @@ const FleetPage = () => {
 				<AddClientDialog
 					homeUsable={homeUsable}
 					family={data?.family}
+					canAddServer={canAddServer}
+					canAddShared={shared.canAdd}
 					onClose={close}
 				/>
+			)}
+			{dialog?.kind === "shared" && (
+				<ClientModal client={dialog.client} onClose={close} />
 			)}
 			{Dialog && (
 				<Dialog client={dialog.client} family={data?.family} onClose={close} />
@@ -313,10 +470,26 @@ const FleetPage = () => {
 	);
 };
 
-const Fleet = () => (
-	<ModuleGate module="msp">
-		<FleetPage />
-	</ModuleGate>
-);
+const Fleet = () => {
+	const { entitlements, hasPermission, canViewUsers, canViewHosts } = useAuth();
+	const parts = useFleetParts();
+	if (parts.servers) {
+		return (
+			<ModuleGate module="msp">
+				<FleetPage parts={parts} />
+			</ModuleGate>
+		);
+	}
+	if (parts.shared) return <FleetPage parts={parts} />;
+	if (!entitlements) return <Spinner />;
+	const mayUseIt =
+		FLEET_PERMISSIONS.some((permission) => hasPermission(permission)) ||
+		(canViewUsers() && canViewHosts());
+	return mayUseIt ? (
+		<UpgradeRequired module="msp" />
+	) : (
+		<ProtectedRoute requireAnyPermissions={FLEET_PERMISSIONS} />
+	);
+};
 
 export default Fleet;

@@ -3,6 +3,7 @@ package msp
 import (
 	"context"
 	"errors"
+	"math"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -41,6 +42,14 @@ type client struct {
 	UserCount     int         `json:"user_count"`
 }
 
+// listedClient adds the totals of the hosts that belong to this client only.
+type listedClient struct {
+	client
+	Active30d int32 `json:"active_30d"`
+	Outdated  int32 `json:"outdated"`
+	Security  int32 `json:"security"`
+}
+
 // conflict is a host in the groups of more than one client, which no client sees.
 type conflict struct {
 	HostID       string   `json:"host_id"`
@@ -75,8 +84,31 @@ func newClientStore(db database.DBProvider, users *store.UsersStore) *clientStor
 	return &clientStore{db: db, users: users}
 }
 
-func (s *clientStore) List(ctx context.Context) ([]client, error) {
-	return listMSPClients(ctx, s.db.DB(ctx).Queries, nil)
+func (s *clientStore) List(ctx context.Context) ([]listedClient, error) {
+	q := s.db.DB(ctx).Queries
+	clients, err := listMSPClients(ctx, q, nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]listedClient, len(clients))
+	at := make(map[string]int, len(clients))
+	for i, c := range clients {
+		out[i].client, at[c.ID] = c, i
+	}
+	if len(clients) == 0 {
+		return out, nil
+	}
+	counts, err := q.CountFleetHostsPerClient(ctx, math.MaxInt64)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range counts {
+		if i, ok := at[n.ID]; ok {
+			c := &out[i]
+			c.HostCount, c.Active30d, c.Outdated, c.Security = int(n.Hosts), n.Active30d, n.Outdated, n.Security
+		}
+	}
+	return out, nil
 }
 
 func listMSPClients(ctx context.Context, q *db.Queries, onlyID *string) ([]client, error) {

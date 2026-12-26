@@ -12,8 +12,8 @@ const Effect = ({ role, mayAct }) => {
 		<div className="mt-2 flex flex-col gap-1 text-xs text-secondary-600 dark:text-secondary-300">
 			<p>
 				{works.length > 0
-					? `Works for client users: ${works.join(", ")}.`
-					: "Nothing in this role works for client users, so they would see no hosts."}
+					? `Works for external users: ${works.join(", ")}.`
+					: "Nothing in this role works for external users, so they would see no hosts."}
 			</p>
 			{switchedOff.length > 0 && (
 				<p>
@@ -22,7 +22,8 @@ const Effect = ({ role, mayAct }) => {
 			)}
 			{ignored.length > 0 && (
 				<p>
-					Has no effect for client users in this version: {ignored.join(", ")}.
+					Has no effect for external users in this version: {ignored.join(", ")}
+					.
 				</p>
 			)}
 		</div>
