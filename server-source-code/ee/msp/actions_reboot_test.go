@@ -213,12 +213,16 @@ func TestAClientStopsARunThatHasStarted(t *testing.T) {
 	if code, _, body := x.post(x.me, "/patching/runs/"+run+"/stop", `{}`); code != http.StatusConflict {
 		t.Errorf("stop again: %d %s", code, body)
 	}
-	x.agentReports(run, "cancelled")
-	sees("the agent reported the end", "cancelled", false)
 	code, out, body = x.post(x.me, "/patching/runs/"+run+"/retry", `{}`)
 	again, _ := out["patch_run_id"].(string)
 	if code != http.StatusOK || x.value(`SELECT status FROM patch_runs WHERE id = $1`, again) != "pending_approval" {
-		t.Errorf("a retry where the policy wants a second person: %d %s", code, body)
+		t.Errorf("a retry while the run is stopping, where the policy wants a second person: %d %s", code, body)
+	}
+	reboot("with a retry that waits for approval", http.StatusConflict)
+	x.agentReports(run, "cancelled")
+	sees("the agent reported the end", "cancelled", false)
+	if got := x.value(`SELECT status FROM patch_runs WHERE id = $1`, again); got != "pending_approval" {
+		t.Errorf("the end of the stopped run made its retry %s", got)
 	}
 	if code, out, body := x.post(x.mate, "/patching/runs/"+again+"/approve", `{}`); code != http.StatusForbidden || out["code"] != "staff_approval_required" {
 		t.Errorf("a colleague approves the retry: %d %s", code, body)
