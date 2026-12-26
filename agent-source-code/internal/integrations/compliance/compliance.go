@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"patchmon-agent/ee/mscp"
+	"patchmon-agent/internal/integrations/compliance/winbaseline"
 	"patchmon-agent/internal/procgroup"
 	"patchmon-agent/internal/utils"
 	"patchmon-agent/pkg/models"
@@ -19,8 +20,8 @@ import (
 const integrationName = "compliance"
 
 // ErrRemediationUnsupported is returned when remediation is requested on a
-// host whose benchmark scanner is mSCP.
-var ErrRemediationUnsupported = errors.New("remediation is not supported for macOS in this release")
+// host whose benchmark scanner only reports.
+var ErrRemediationUnsupported = errors.New("remediation is not supported on this platform in this release")
 
 // ScannerOptionsGetter returns openscap and docker bench enabled flags for scheduled scans.
 // When set, used when CollectWithOptions is called with options=nil.
@@ -32,6 +33,7 @@ type Integration struct {
 	openscap                 *OpenSCAPScanner
 	dockerBench              *DockerBenchScanner
 	mscp                     *mscp.Scanner
+	winBaseline              *winbaseline.Scanner
 	dockerIntegrationEnabled bool
 	scannerOptionsGetter     ScannerOptionsGetter
 }
@@ -43,6 +45,7 @@ func New(logger *logrus.Logger) *Integration {
 		openscap:                 NewOpenSCAPScanner(logger),
 		dockerBench:              NewDockerBenchScanner(logger),
 		mscp:                     mscp.New(logger),
+		winBaseline:              winbaseline.New(logger),
 		dockerIntegrationEnabled: false,
 	}
 }
@@ -77,8 +80,9 @@ func (c *Integration) SupportsRealtime() bool {
 func (c *Integration) IsAvailable() bool {
 	// Available if either OpenSCAP or Docker Bench is available
 	oscapAvail := c.openscap.IsAvailable()
-	dockerBenchAvail := c.dockerBench.IsAvailable()
+	dockerBenchAvail := runtime.GOOS != "windows" && c.dockerBench.IsAvailable()
 	mscpAvail := c.mscp.IsAvailable()
+	winBaselineAvail := c.winBaseline.IsAvailable()
 
 	if oscapAvail {
 		c.logger.Debug("OpenSCAP is available for compliance scanning")
@@ -90,7 +94,11 @@ func (c *Integration) IsAvailable() bool {
 		c.logger.Debug("NIST mSCP is available for compliance scanning")
 	}
 
-	return oscapAvail || dockerBenchAvail || mscpAvail
+	if winBaselineAvail {
+		c.logger.Debug("The Microsoft security baseline is available for compliance scanning")
+	}
+
+	return oscapAvail || dockerBenchAvail || mscpAvail || winBaselineAvail
 }
 
 // MSCP returns the macOS benchmark scanner.
@@ -110,10 +118,12 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 	c.logger.Info("Starting compliance scan collection...")
 
 	// Docker Bench is only available if Docker integration is enabled AND Docker is installed
-	dockerBenchEffectivelyAvailable := runtime.GOOS != "darwin" && c.dockerIntegrationEnabled && c.dockerBench.IsAvailable()
+	dockerBenchEffectivelyAvailable := runtime.GOOS != "darwin" && runtime.GOOS != "windows" && c.dockerIntegrationEnabled && c.dockerBench.IsAvailable()
 	mscpAvailable := c.mscp.IsAvailable()
 
-	if mscpAvailable && options != nil && options.EnableRemediation && options.RuleID != "" {
+	winBaselineAvailable := c.winBaseline.IsAvailable()
+
+	if (mscpAvailable || runtime.GOOS == "windows") && options != nil && options.EnableRemediation && options.RuleID != "" {
 		return nil, ErrRemediationUnsupported
 	}
 
@@ -148,6 +158,13 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 		complianceData.ScannerInfo.AvailableProfiles = append(complianceData.ScannerInfo.AvailableProfiles, c.mscp.ProfileIDs()...)
 	}
 
+	if winBaselineAvailable {
+		complianceData.OSInfo = c.winBaseline.OSInfo()
+		complianceData.ScannerInfo.WindowsBaselineAvailable = true
+		complianceData.ScannerInfo.WindowsBaselineVersion = c.winBaseline.Version()
+		complianceData.ScannerInfo.AvailableProfiles = append(complianceData.ScannerInfo.AvailableProfiles, winbaseline.ProfileID)
+	}
+
 	// Determine which scans to run based on profile ID
 	profileID := ""
 	if options != nil && options.ProfileID != "" {
@@ -166,7 +183,15 @@ func (c *Integration) CollectWithOptions(ctx context.Context, options *models.Co
 		complianceData.Scans = append(complianceData.Scans, scan)
 	}
 
-	if !mscpAvailable && c.openscap.IsAvailable() && openscapScanEnabled && !isDockerBenchOnly {
+	if winBaselineAvailable && openscapScanEnabled && !isDockerBenchOnly {
+		scan, err := c.runWindowsBaseline(ctx, profileID, options, startTime)
+		if err != nil {
+			return nil, err
+		}
+		complianceData.Scans = append(complianceData.Scans, scan)
+	}
+
+	if !mscpAvailable && !winBaselineAvailable && c.openscap.IsAvailable() && openscapScanEnabled && !isDockerBenchOnly {
 		var scan *models.ComplianceScan
 		var err error
 
@@ -284,6 +309,40 @@ func (c *Integration) runMSCP(ctx context.Context, profileID string, options *mo
 		"failed":   scan.Failed,
 		"warnings": scan.Warnings,
 	}).Info("mSCP scan completed")
+	return *scan, nil
+}
+
+func (c *Integration) runWindowsBaseline(ctx context.Context, profileID string, options *models.ComplianceScanOptions, startTime time.Time) (models.ComplianceScan, error) {
+	if options != nil && options.EnableRemediation {
+		c.logger.Warn("Remediation is not supported on Windows in this release; running the scan without it")
+	}
+	err := checkLocal(scanRequest(nil))
+	var scan *models.ComplianceScan
+	if err == nil {
+		c.logger.Info("Running the Microsoft security baseline scan...")
+		scan, err = c.winBaseline.Run(ctx, profileID)
+	}
+	if errors.Is(err, procgroup.ErrStopping) || (err != nil && ctx.Err() != nil) {
+		return models.ComplianceScan{}, err
+	}
+	if err != nil {
+		c.logger.WithError(err).Warn("Microsoft security baseline scan failed")
+		now := time.Now()
+		return models.ComplianceScan{
+			ProfileName: winbaseline.ProfileName,
+			ProfileType: winbaseline.ProfileType,
+			Status:      "failed",
+			StartedAt:   startTime,
+			CompletedAt: &now,
+			Error:       err.Error(),
+		}, nil
+	}
+	c.logger.WithFields(logrus.Fields{
+		"profile": scan.ProfileName,
+		"score":   fmt.Sprintf("%.1f%%", scan.Score),
+		"passed":  scan.Passed,
+		"failed":  scan.Failed,
+	}).Info("Microsoft security baseline scan completed")
 	return *scan, nil
 }
 
