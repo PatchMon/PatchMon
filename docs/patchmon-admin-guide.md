@@ -2698,7 +2698,7 @@ Each reboot records a reason, shown in Agent Activity. A reboot you request can 
 
 | Status | Meaning |
 |---|---|
-| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot, or for a patch run on the host. When a patch run holds it back, the **Reboot** card and the badge say which run, how long PatchMon waits at most, and how to reboot sooner. You can cancel it from its row in **Agent Activity**. |
+| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot, or for a patch run on the host. When a patch run holds it back, the **Reboot** card and the badge say which run, how long PatchMon waits at most, and how to reboot sooner; the limit of 6 hours also applies to Windows, where a long run may take up to 8 hours. You can cancel it from its row in **Agent Activity**. |
 | **Sent** | Sent to the agent, which has not answered yet, or is waiting for a patch run to end. You can still cancel it from **Agent Activity**. |
 | **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then reboots the host. Until the reboot you can cancel it from **Agent Activity**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
 | **Completed** | The host came back with a new boot time. Its **Reboot pending** pill clears at the same time. |
