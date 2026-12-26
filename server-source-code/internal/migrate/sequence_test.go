@@ -140,7 +140,7 @@ func TestWithMigrationsTable(t *testing.T) {
 			t.Errorf("withMigrationsTable lost %q: %s", want, got)
 		}
 	}
-	if !strings.Contains(dirtyRecoveryMessage(got, 3), "UPDATE ee_schema_migrations SET version = 2") {
+	if !strings.Contains(dirtyRecoveryMessage(got, 3, againStart), "UPDATE ee_schema_migrations SET version = 2") {
 		t.Errorf("dirty recovery for EE must target ee_schema_migrations")
 	}
 	if _, err := withMigrationsTable("postgres://u:s3cr%zzet@h/db", eeMigrationsTable); err == nil || strings.Contains(err.Error(), "s3cr") {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"slices"
 	"strconv"
 	"syscall"
 	"time"
@@ -91,19 +92,44 @@ func locateBrew() (*brewRunner, error) {
 		switch {
 		case euid == 0:
 			r.asRoot = true
-			if gids, err := u.GroupIds(); err == nil {
-				for _, g := range gids {
-					if n, err := strconv.ParseUint(g, 10, 32); err == nil {
-						r.groups = append(r.groups, uint32(n))
-					}
-				}
-			}
+			gids, _ := u.GroupIds()
+			r.groups = processGroups(r.gid, gids)
 		case uint32(euid) != uid:
 			return nil, fmt.Errorf("refusing to run Homebrew: prefix %s belongs to %s, not the current user", prefix, u.Username)
 		}
 		return r, nil
 	}
 	return nil, ErrNotInstalled
+}
+
+const (
+	adminGID = 80
+	// macOS refuses to start a process with more groups than this (NGROUPS_MAX).
+	maxProcessGroups = 16
+)
+
+// processGroups returns the groups brew runs with: the primary group, admin
+// when the user has it, then the user's others as far as macOS allows.
+func processGroups(primary uint32, ids []string) []uint32 {
+	member := make([]uint32, 0, len(ids))
+	for _, id := range ids {
+		if n, err := strconv.ParseUint(id, 10, 32); err == nil {
+			member = append(member, uint32(n))
+		}
+	}
+	groups := []uint32{primary}
+	if primary != adminGID && slices.Contains(member, adminGID) {
+		groups = append(groups, adminGID)
+	}
+	for _, g := range member {
+		if len(groups) == maxProcessGroups {
+			break
+		}
+		if !slices.Contains(groups, g) {
+			groups = append(groups, g)
+		}
+	}
+	return groups
 }
 
 func (r *brewRunner) env() []string {

@@ -30,6 +30,7 @@ final class StatusStore: ObservableObject {
     @Published private(set) var logPath: String?
 
     private var pollTask: Task<Void, Never>?
+    private var heartbeat = HeartbeatMonitor()
 
     func start() {
         guard pollTask == nil else { return }
@@ -43,10 +44,15 @@ final class StatusStore: ObservableObject {
 
     func refresh() async {
         let snapshot = await StatusSnapshot.probe()
-        status = snapshot.status
-        state = AgentState(status: snapshot.status, daemonLoaded: snapshot.daemonLoaded, binaryInstalled: snapshot.binaryInstalled)
-        logPath = snapshot.logPath
         now = Date()
+        status = snapshot.status
+        state = AgentState(
+            status: snapshot.status,
+            daemonLoaded: snapshot.daemonLoaded,
+            binaryInstalled: snapshot.binaryInstalled,
+            heartbeatStale: heartbeat.isStale(beat: snapshot.status?.updatedAt, now: now, clock: .now)
+        )
+        logPath = snapshot.logPath
     }
 
     var serverURL: URL? {

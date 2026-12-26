@@ -180,7 +180,7 @@ func (h *DashboardPreferencesHandler) Get(w http.ResponseWriter, r *http.Request
 
 // UpdatePreferencesRequest is the body for PUT /dashboard-preferences.
 type UpdatePreferencesRequest struct {
-	Preferences []PreferenceItem `json:"preferences"`
+	Preferences []PreferenceItem `json:"preferences" max:"65536"`
 }
 
 // PreferenceItem is a single preference in the update request.
