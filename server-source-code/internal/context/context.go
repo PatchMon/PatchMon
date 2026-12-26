@@ -125,6 +125,14 @@ func JobHost(r *http.Request) string {
 	if e := EntryFromContext(r.Context()); e != nil && e.Host != "" {
 		return e.Host
 	}
+	if mainWorkspaces(r.Context()) != nil {
+		return ""
+	}
+	return ProxyName(r)
+}
+
+// ProxyName is what the proxy says the request was sent to, for display. Never an identity.
+func ProxyName(r *http.Request) string {
 	return strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
 }
 
@@ -203,7 +211,7 @@ func TenantKey(ctx stdctx.Context, key string) string {
 	if e := EntryFromContext(ctx); e != nil && e.Host != "" {
 		return "t:" + e.Host + ":" + key
 	}
-	if multiContext.Load() {
+	if multiContext.Load() && mainWorkspaces(ctx) == nil {
 		caller := "unknown"
 		if _, file, line, ok := runtime.Caller(1); ok {
 			caller = fmt.Sprintf("%s:%d", filepath.Base(file), line)

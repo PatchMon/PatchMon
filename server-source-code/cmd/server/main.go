@@ -143,6 +143,15 @@ func main() {
 		redisCache = hostctx.NewRedisCache(ctxRegistry, rdb, cfg.HostCacheTTLMin, slog)
 		slog.Info("multi-host mode enabled", "registry_poll_interval", "60s")
 	}
+	workspaces, err := hostctx.StartWorkspaces(ctx, cfg, ee.WorkspaceSource(db), slog)
+	if err != nil {
+		fatal(slog, "workspaces", err)
+	}
+	if workspaces != nil {
+		poolCache = workspaces.Pools()
+		redisCache = hostctx.NewRedisCache(nil, rdb, cfg.HostCacheTTLMin, slog)
+		slog.Info("this server has workspaces", "active", len(poolCache.ListHosts()))
+	}
 
 	enc, encErr := util.NewEncryption()
 	if encErr != nil {
@@ -158,10 +167,7 @@ func main() {
 	if licErr != nil {
 		fatal(slog, "licence keyring", licErr)
 	}
-	var licDB database.DBProvider = db
-	if ctxRegistry != nil {
-		licDB = &hostctx.DBResolver{Default: db}
-	}
+	licDB := hostctx.NormalDB(db, poolCache)
 	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
 	ee.Register(licSvc)

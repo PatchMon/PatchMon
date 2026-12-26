@@ -150,6 +150,7 @@ type Config struct {
 	HostPoolMinConns      int
 	HostCacheTTLMin       int
 	BlockPrivateOutbound  bool
+	MSPWorkspacesEnabled  bool
 
 	// OIDC (OpenID Connect / SSO)
 	OidcEnabled          bool
@@ -348,6 +349,7 @@ func Load() (*Config, error) {
 		HostPoolMaxConns:      getEnvInt("HOST_POOL_MAX_CONNS", 5),
 		HostPoolMinConns:      getEnvInt("HOST_POOL_MIN_CONNS", 1),
 		HostCacheTTLMin:       getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
+		MSPWorkspacesEnabled:  getEnv("MSP_WORKSPACES_ENABLED", "") == "true",
 	}
 	cfg.BlockPrivateOutbound = blockPrivateOutbound(os.Getenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), cfg.RegistryDatabaseURL != "")
 
@@ -395,6 +397,9 @@ func (c *Config) Validate() error {
 	}
 	if c.DBConnectionLimit < 0 || c.DBConnectionLimit > math.MaxInt32 {
 		return fmt.Errorf("DB_CONNECTION_LIMIT must be 0..%d, got %d", math.MaxInt32, c.DBConnectionLimit)
+	}
+	if c.MSPWorkspacesEnabled && c.RegistryDatabaseURL != "" {
+		return fmt.Errorf("MSP_WORKSPACES_ENABLED cannot be used together with REGISTRY_DATABASE_URL")
 	}
 	level := strings.ToLower(c.LogLevel)
 	switch level {

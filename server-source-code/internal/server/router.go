@@ -54,10 +54,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 	var dbProvider database.DBProvider = &hostctx.DBResolver{Default: db}
 	// Licence checks and cached settings are shared by every user, so they never read a client user's connection.
-	normalDB := dbProvider
-	if poolCache == nil {
-		normalDB = db
-	}
+	normalDB := hostctx.NormalDB(db, poolCache)
 
 	// Build a RedisResolver so stores always call .RDB(ctx) for per-context isolation.
 	redisResolver := &hostctx.RedisResolver{Default: rdb}
@@ -70,7 +67,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Recovery(log))
-	if poolCache != nil {
+	if ws := poolCache.Workspaces(); ws != nil {
+		r.Use(hostctx.WorkspaceMiddleware(ws, db, rdb))
+	} else if poolCache != nil {
 		r.Use(hostctx.Middleware(ctxRegistry, poolCache, redisCache, db, rdb, cfg.RegistryReloadSecret))
 	} else {
 		r.Use(func(next http.Handler) http.Handler {
@@ -81,7 +80,11 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			})
 		})
 	}
-	r.Use(middleware.CORS(resolved.CORSOrigin, corsOriginResolver(ctxRegistry)))
+	originResolver := corsOriginResolver(ctxRegistry)
+	if poolCache.Workspaces() != nil {
+		originResolver = workspaceOrigin
+	}
+	r.Use(middleware.CORS(resolved.CORSOrigin, originResolver))
 	if resolved.TrustProxy {
 		// Resolve the client IP from X-Forwarded-For before anything that keys
 		// on it (rate limiting, API auth, login lockout, audit logging). Must
@@ -197,7 +200,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	settingsHandler := handler.NewSettingsHandlerWithConfig(settingsStore, usersStore, enc, registry, cfg.AssetsDir, cfg, resolved).WithEvictors(cfgResolver, oidcHandler).
 		WithAudit(store.NewAuditLogsStore(dbProvider))
 	// Registered here so every per-context cache exists and can be evicted.
-	if poolCache != nil && cfg.RegistryReloadSecret != "" {
+	if poolCache != nil && poolCache.Workspaces() == nil && cfg.RegistryReloadSecret != "" {
 		r.Post("/internal/reload-tenant", hostctx.ReloadHandler(poolCache, redisCache, cfg.RegistryReloadSecret, cfgResolver, oidcHandler, lic))
 	}
 
@@ -297,6 +300,17 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	permissionsHandler.WithTerminalConns(terminalConns, log)
 	if poolCache != nil {
 		poolCache.OnReplaced(func(old *hostctx.Entry) {
+			if registry != nil {
+				registry.CloseScope(old.Host)
+			}
+			terminalConns.CloseContext(old, handler.TerminalCloseSessionEnded)
+		})
+	}
+	if ws := poolCache.Workspaces(); ws != nil {
+		ws.OnStop(func(old *hostctx.Entry) {
+			for _, e := range []hostctx.HostEvictor{cfgResolver, oidcHandler, lic} {
+				e.EvictHost(old.Host)
+			}
 			if registry != nil {
 				registry.CloseScope(old.Host)
 			}
@@ -459,7 +473,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
-		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, Redis: redisResolver, MultiContext: ctxRegistry != nil, VulnScanGate: policyResolver}
+		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, Redis: redisResolver, MultiContext: ctxRegistry != nil, Workspaces: poolCache.Workspaces(), VulnScanGate: policyResolver}
 		modDeps.Users = usersHandler
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
@@ -1006,6 +1020,14 @@ func corsOriginResolver(ctxRegistry *hostctx.Registry) middleware.OriginResolver
 		}
 		return middleware.EffectiveOrigin(r, host), true
 	}
+}
+
+// workspaceOrigin is a workspace's own origin; main keeps CORS_ORIGIN.
+func workspaceOrigin(r *http.Request) (string, bool) {
+	if hostctx.EntryFromContext(r.Context()) == nil {
+		return "", false
+	}
+	return middleware.EffectiveOrigin(r, hostctx.RequestHost(r.Context())), true
 }
 
 func calendarFeedRateKey(r *http.Request) string {
