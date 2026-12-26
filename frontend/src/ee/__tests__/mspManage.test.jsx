@@ -785,7 +785,7 @@ describe("what new accounts can do", () => {
 					expect.stringContaining(NOTE),
 				);
 				expect(
-					await screen.findByText(/Not used while you have clients\./),
+					await screen.findByText(/Not used, because new accounts wait/),
 				).toBeInTheDocument();
 			}
 			expect(pageText().includes(SSO_NOTE)).toBe(
@@ -808,9 +808,150 @@ describe("what new accounts can do", () => {
 				await new Promise((done) => setTimeout(done, 50));
 			});
 			expect(pageText()).not.toContain("New accounts have no access");
-			expect(pageText()).not.toContain("Not used while you have clients");
+			expect(pageText()).not.toContain("Not used, because");
 		},
 	);
+});
+
+describe("a server whose licence for clients has ended", () => {
+	const ENDED = {
+		"GET /license/entitlements": { modules: {}, had_clients: true },
+	};
+	const NONE = clientsAnswer({
+		clients: [],
+		logins: {
+			state: "unlicensed",
+			message: "Client logins need an active licence that includes them.",
+		},
+	});
+	const names = () =>
+		screen
+			.getAllByRole("button")
+			.map(
+				(control) => control.getAttribute("aria-label") || control.textContent,
+			)
+			.filter((name) => /^(add|edit|delete|assign|make) /i.test(name));
+
+	it.each([
+		["ended", { more: ENDED }],
+		["is read-only", { modules: { msp: "read_only" } }],
+	])("lets staff out when it %s", async (_, options) => {
+		const { server, sent } = createStaffServer(options);
+		openApp(server, "/settings/clients");
+		const users = within(await openClient("Coastline Cars"));
+		await users.findByText("sam");
+		expect([...new Set(names())].sort()).toEqual([
+			"Delete Brightwell School",
+			"Delete Coastline Cars (unavailable: make its 1 user staff first)",
+			"Make sam staff",
+		]);
+
+		fireEvent.click(users.getByRole("button", { name: "Make sam staff" }));
+		await dialog().findByRole("option", { name: "Auditor" });
+		fireEvent.change(dialog().getByLabelText(/^Staff role/), {
+			target: { value: "auditor" },
+		});
+		fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+
+		fireEvent.click(
+			screen.getAllByRole("button", { name: "Delete Brightwell School" })[0],
+		);
+		fireEvent.click(
+			within(
+				await screen.findByRole("dialog", { name: "Delete client" }),
+			).getByRole("button", { name: "Delete client" }),
+		);
+		await waitFor(() =>
+			expect(sent).toEqual([
+				["DELETE /msp/client-users/u-sam", { role: "auditor" }],
+				["DELETE /msp/clients/c2", undefined],
+			]),
+		);
+	});
+
+	it.each(["/settings/clients", "/settings/users"])(
+		"%s still lists who waits after the last client is gone",
+		async (path) => {
+			const { server, sent } = createStaffServer({
+				more: ENDED,
+				clients: NONE,
+				users: [USERS[0], stranger("robin")],
+				clientUsers: [unassigned("u-robin")],
+			});
+			openApp(server, path);
+			const waiting = await screen.findByRole("region", {
+				name: "1 account is waiting for access",
+			});
+			expect(waiting).toHaveTextContent(
+				"They see nothing until you make them staff.",
+			);
+			expect(
+				within(waiting)
+					.getAllByRole("button")
+					.map((control) => control.getAttribute("aria-label")),
+			).toEqual(["Make robin staff"]);
+			if (path === "/settings/clients") {
+				expect(screen.getByText("No clients")).toBeVisible();
+				expect(names()).toEqual(["Make robin staff"]);
+				expect(pageText()).not.toMatch(/add the clients/i);
+			}
+			fireEvent.click(within(waiting).getByRole("button"));
+			await dialog().findByRole("option", { name: "Auditor" });
+			fireEvent.change(dialog().getByLabelText(/^Staff role/), {
+				target: { value: "auditor" },
+			});
+			fireEvent.click(dialog().getByRole("button", { name: "Make staff" }));
+			await waitFor(() =>
+				expect(sent).toEqual([
+					["DELETE /msp/client-users/u-robin", { role: "auditor" }],
+				]),
+			);
+		},
+	);
+
+	it.each([
+		["/settings/users", {}, "until you make them staff."],
+		["/settings/oidc-auth", {}, "until you make them staff."],
+		[
+			"/settings/users",
+			{ msp: "active" },
+			"until you assign them to a client or make them staff.",
+		],
+	])(
+		"%s warns about new accounts for good, modules %o",
+		async (path, modules, text) => {
+			const { server } = createStaffServer({
+				clients: NONE,
+				clientUsers: [],
+				permissions: { ...ALL, can_manage_settings: true },
+				more: {
+					"GET /license/entitlements": { modules, had_clients: true },
+					"GET /settings": { signup_enabled: true },
+					"GET /auth/oidc/settings": { oidc_auto_create_users: true },
+				},
+			});
+			openApp(server, path);
+			await waitFor(() =>
+				expect(pageText()).toContain(`New accounts have no access ${text}`),
+			);
+			if (path === "/settings/users") {
+				expect(
+					await screen.findByText(/Not used, because new accounts wait/),
+				).toBeInTheDocument();
+			}
+		},
+	);
+
+	it("shows the way out only to staff who may use it", async () => {
+		const { server } = createStaffServer({
+			more: ENDED,
+			permissions: { ...ALL, can_manage_hosts: false },
+		});
+		openApp(server, "/settings/clients");
+		await openClient("Coastline Cars");
+		expect(names()).toEqual([]);
+	});
 });
 
 describe("adding the first client", () => {
@@ -891,6 +1032,38 @@ describe("Users and Host Groups pages", () => {
 	});
 });
 
+describe("deleting a host group", () => {
+	const askDelete = async (group, options) => {
+		const { server } = createStaffServer(options);
+		openApp(server, "/settings/host-groups");
+		await screen.findAllByText(group.name);
+		await waitFor(() => expect(server.calls).toContain("GET /msp/clients"));
+		act(() => {
+			window.dispatchEvent(
+				new CustomEvent("openDeleteHostGroupModal", { detail: group }),
+			);
+		});
+		await screen.findByRole("dialog", { name: "Delete Host Group" });
+	};
+
+	it("says what happens when it belongs to a client", async () => {
+		await askDelete(GROUPS[0]);
+		expect(
+			await dialog().findByText(
+				"This group belongs to Coastline Cars. Its hosts disappear for this client, and hosts that another client shares become visible to that client.",
+			),
+		).toBeVisible();
+	});
+
+	it("says nothing about a group without a client", async () => {
+		await askDelete(GROUPS[2]);
+		await act(async () => {
+			await new Promise((done) => setTimeout(done, 50));
+		});
+		expect(dialog().queryByText(/belongs to/)).toBeNull();
+	});
+});
+
 describe("who sees MSP Mode", () => {
 	const navLinks = () =>
 		screen
@@ -945,7 +1118,11 @@ describe("who sees MSP Mode", () => {
 			{ ...ALL, can_manage_hosts: false },
 			{ msp: "active" },
 		],
-		["with a read-only module", ALL, { msp_clients: "read_only" }],
+		[
+			"with a read-only module and no Manage Users",
+			{ ...ALL, can_manage_users: false },
+			{ msp_clients: "read_only" },
+		],
 	])("is read-only %s", async (_name, permissions, modules) => {
 		const { server } = createStaffServer({ permissions, modules });
 		openApp(server, "/settings/clients");
