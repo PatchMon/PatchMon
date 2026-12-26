@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	pmmigrate "github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 )
@@ -60,5 +61,62 @@ func TestUpToDateKeepsTheURLOutOfItsErrors(t *testing.T) {
 		if _, _, err := pmmigrate.Upgrade(context.Background(), dbURL); err == nil || strings.Contains(err.Error(), "s3cr3t") {
 			t.Errorf("%v", err)
 		}
+	}
+}
+
+func TestTwoServersUpgradeOneDatabaseTogether(t *testing.T) {
+	dbURL, conn := scratchDatabase(t)
+	migrateTo(t, pmmigrate.Open, dbURL, 63)
+	const servers = 3
+	errs := make(chan error, servers)
+	for range servers {
+		go func() { _, _, err := pmmigrate.Upgrade(context.Background(), dbURL); errs <- err }()
+	}
+	for range servers {
+		if err := <-errs; err != nil {
+			t.Errorf("a server next to others: %v", err)
+		}
+	}
+	if ok, err := pmmigrate.UpToDate(context.Background(), dbURL); err != nil || !ok {
+		t.Errorf("up to date: %v (%v)", ok, err)
+	}
+	var rows int
+	if err := conn.QueryRow(context.Background(), `SELECT count(*) FROM schema_migrations`).Scan(&rows); err != nil || rows != 1 {
+		t.Errorf("%d version rows (%v), want 1", rows, err)
+	}
+}
+
+func TestAnotherServersRunningMigrationIsNotDirty(t *testing.T) {
+	ctx := context.Background()
+	dbURL, conn := scratchDatabase(t)
+	migrateTo(t, pmmigrate.Open, dbURL, 63)
+	other, err := pmmigrate.Open(dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _, _ = other.Close() }()
+	if _, err := conn.Exec(ctx, `CREATE FUNCTION slow_ddl() RETURNS event_trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1.5); END $$;
+		CREATE EVENT TRIGGER slow_ddl ON ddl_command_start WHEN TAG IN ('CREATE TABLE') EXECUTE FUNCTION slow_ddl()`); err != nil {
+		t.Fatal(err)
+	}
+	running := make(chan error, 1)
+	go func() { running <- other.Steps(1) }()
+	var dirty bool
+	for deadline := time.Now().Add(5 * time.Second); !dirty && time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if err := conn.QueryRow(ctx, `SELECT dirty FROM schema_migrations`).Scan(&dirty); err != nil {
+			dirty = false
+		}
+	}
+	if !dirty {
+		t.Fatal("the other server's migration never showed as dirty, so this test proves nothing")
+	}
+	if _, err := conn.Exec(ctx, `DROP EVENT TRIGGER slow_ddl`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := pmmigrate.Upgrade(ctx, dbURL); err != nil {
+		t.Errorf("an upgrade while another server runs a migration: %v", err)
+	}
+	if err := <-running; err != nil {
+		t.Errorf("the other server: %v", err)
 	}
 }

@@ -450,13 +450,5 @@ func RehydrateScheduledReports(qc *asynq.Client, defaultDB *database.DB, poolCac
 		}
 	}
 	rehydrateDB(defaultDB, "")
-	if poolCache != nil {
-		for _, host := range poolCache.ListHosts() {
-			d, err := poolCache.GetOrCreate(ctx, host)
-			if err != nil || d == nil {
-				continue
-			}
-			rehydrateDB(d, host)
-		}
-	}
+	onceForEachContext(ctx, poolCache, func(_ context.Context, d *database.DB, host string) { rehydrateDB(d, host) })
 }

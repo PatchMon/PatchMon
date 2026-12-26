@@ -20,7 +20,6 @@ import (
 	eemigrations "github.com/PatchMon/PatchMon/server-source-code/ee/migrations"
 	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
-	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/golang-migrate/migrate/v4/source"
 	"github.com/golang-migrate/migrate/v4/source/iofs"
 )
@@ -173,21 +172,31 @@ func stepUp(ctx context.Context, src migrationSource, m *migrate.Migrate) (uint,
 		return 0, err
 	}
 	for {
+		// Another server's running migration also looks dirty here. Steps tells them apart: it reads again under the lock.
 		version, dirty, err := m.Version()
 		switch {
 		case err != nil && !errors.Is(err, migrate.ErrNilVersion):
 			return version, err
-		case dirty:
-			return version, migrate.ErrDirty{Version: int(version)}
-		case err == nil && int64(version) == newest:
+		case err == nil && !dirty && int64(version) == newest:
 			return version, nil
 		case ctx.Err() != nil:
 			return version, ctx.Err()
 		}
-		if err := m.Steps(1); err != nil {
+		err = m.Steps(1)
+		if errors.Is(err, os.ErrNotExist) {
+			if v, dirty, verr := m.Version(); verr == nil && !dirty && int64(v) == newest {
+				return v, nil
+			}
+		}
+		if err != nil {
 			return version, err
 		}
 	}
+}
+
+// IsBusy reports whether err says that another server holds the database's migration lock.
+func IsBusy(err error) bool {
+	return errors.Is(err, migrate.ErrLockTimeout) || errors.Is(err, database.ErrLocked)
 }
 
 func runSource(src migrationSource, databaseURL string, log *slog.Logger) error {
@@ -312,31 +321,6 @@ func openSource(src migrationSource, databaseURL string) (*migrate.Migrate, erro
 		return nil, fmt.Errorf("create %s migrate instance: %w", src.label, err)
 	}
 	return m, nil
-}
-
-// openDriver connects like golang-migrate's own postgres driver, but with Postgres's JIT compiler off. DatabaseName keeps
-// the leading slash of the path, as that driver does: it is part of the lock that keeps two servers apart.
-func openDriver(databaseURL string) (database.Driver, error) {
-	u, err := url.Parse(databaseURL)
-	if err != nil || u.Scheme == "" {
-		return nil, errors.New("invalid database URL")
-	}
-	pool, err := sql.Open("postgres", migrate.FilterCustomQuery(u).String())
-	if err != nil {
-		return nil, errors.New("invalid database URL")
-	}
-	pool.SetMaxOpenConns(1)
-	var refused interface{ SQLState() string }
-	if _, err := pool.Exec("SET jit = off"); err != nil && !errors.As(err, &refused) {
-		_ = pool.Close()
-		return nil, err
-	}
-	driver, err := postgres.WithInstance(pool, &postgres.Config{DatabaseName: u.Path, MigrationsTable: migrationsTableName(databaseURL)})
-	if err != nil {
-		_ = pool.Close()
-		return nil, err
-	}
-	return driver, nil
 }
 
 func withMigrationsTable(databaseURL, table string) (string, error) {

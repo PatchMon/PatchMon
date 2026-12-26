@@ -443,7 +443,7 @@ func (c *PoolCache) upgrade(ctx stdctx.Context, entry *Entry) error {
 	started := time.Now()
 	from, to, err := migrate.Upgrade(ctx, c.migrationDSN(entry))
 	switch {
-	case ctx.Err() != nil && errors.Is(err, ctx.Err()):
+	case ctx.Err() != nil && errors.Is(err, ctx.Err()), migrate.IsBusy(err):
 		return ErrUpgrading
 	case err != nil:
 		return c.recordUpgradeFailure(key, identity, err)

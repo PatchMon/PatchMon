@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/golang-migrate/migrate/v4"
 	"github.com/golang-migrate/migrate/v4/database"
 	"github.com/golang-migrate/migrate/v4/database/postgres"
 	"github.com/jackc/pgx/v5"
@@ -65,5 +66,14 @@ func TestMigrationsRunWithoutJITUnderTheUsualLock(t *testing.T) {
 	}
 	if a, b := lockID("ours", ours), lockID("golang-migrate", theirs); a != b {
 		t.Errorf("our lock is %d, golang-migrate's own driver takes %d: two releases could migrate one database together", a, b)
+	}
+}
+
+func TestAServerThatFindsTheLockTakenGivesUp(t *testing.T) {
+	if lockWait >= migrate.DefaultLockTimeout {
+		t.Errorf("our wait %s must end before golang-migrate's %s", lockWait, migrate.DefaultLockTimeout)
+	}
+	if !IsBusy(database.ErrLocked) || !IsBusy(migrate.ErrLockTimeout) || IsBusy(nil) {
+		t.Error("a taken lock must be told apart from a failure")
 	}
 }

@@ -3,6 +3,7 @@ package context
 import (
 	stdctx "context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -49,6 +50,7 @@ type upgrade struct {
 type pendingUpgrade struct{ *upgrade }
 
 func (pendingUpgrade) Error() string { return ErrUpgrading.Error() }
+func (pendingUpgrade) Unwrap() error { return ErrUpgrading }
 
 // wait returns the upgrade's result, or ErrUpgrading once ctx's patience ends.
 func (u *upgrade) wait(ctx stdctx.Context) error {
@@ -91,14 +93,47 @@ func (u *upgrade) wait(ctx stdctx.Context) error {
 	}
 }
 
-// upgradeQueue runs context migrations in the background, at most limit at a time. A waiting context costs one
-// entry in a slice: no goroutine and no connection.
+// upgradePlaces counts the upgrades running in this process, whichever cache they belong to.
+type upgradePlaces struct {
+	mu      sync.Mutex
+	running int
+	waiting map[*upgradeQueue]bool
+}
+
+var processUpgrades = &upgradePlaces{waiting: map[*upgradeQueue]bool{}}
+
+// take reports whether q may start one more upgrade; if not, q is woken when a place is free.
+func (p *upgradePlaces) take(q *upgradeQueue) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.running >= q.limit {
+		p.waiting[q] = true
+		return false
+	}
+	p.running++
+	return true
+}
+
+func (p *upgradePlaces) leave() {
+	p.mu.Lock()
+	p.running--
+	wake := slices.Collect(maps.Keys(p.waiting))
+	clear(p.waiting)
+	p.mu.Unlock()
+	for _, q := range wake {
+		q.mu.Lock()
+		q.next()
+		q.mu.Unlock()
+	}
+}
+
+// upgradeQueue runs the context migrations of one cache in the background, at most limit at a time in the process. A
+// waiting context costs one entry in a slice: no goroutine and no connection.
 type upgradeQueue struct {
 	run func(stdctx.Context, *Entry) error
 
 	mu      sync.Mutex
 	limit   int
-	running int
 	waiting []*upgrade
 	byKey   map[string]*upgrade
 	ended   sync.WaitGroup
@@ -167,22 +202,23 @@ func (q *upgradeQueue) hurry(ctx stdctx.Context, u *upgrade) {
 
 // next starts waiting upgrades while there is room. q.mu is held.
 func (q *upgradeQueue) next() {
-	for q.running < q.limit && len(q.waiting) > 0 && q.ctx.Err() == nil {
+	for len(q.waiting) > 0 && q.ctx.Err() == nil && processUpgrades.take(q) {
 		u := q.waiting[0]
 		q.waiting = slices.Delete(q.waiting, 0, 1)
-		q.running++
 		q.ended.Add(1)
 		close(u.started)
 		go func() {
 			defer q.ended.Done()
 			err := q.run(q.ctx, u.entry)
 			q.mu.Lock()
-			defer q.mu.Unlock()
 			u.err = err
 			delete(q.byKey, poolKey(u.entry))
 			close(u.done)
-			q.running--
+			q.mu.Unlock()
+			processUpgrades.leave()
+			q.mu.Lock()
 			q.next()
+			q.mu.Unlock()
 		}()
 	}
 }
@@ -262,8 +298,11 @@ func (c *PoolCache) upgradeNow(ctx stdctx.Context, host string) UpgradeResult {
 	started := time.Now()
 	r.From, r.To, r.Err = migrate.Upgrade(ctx, c.migrationDSN(entry))
 	r.Took = time.Since(started)
-	if r.Err != nil && ctx.Err() != nil {
+	switch {
+	case r.Err != nil && ctx.Err() != nil:
 		r.Err = errors.New("interrupted, run the command again")
+	case migrate.IsBusy(r.Err):
+		r.Err = errors.New("another server is upgrading it, run the command again")
 	}
 	return r
 }

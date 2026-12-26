@@ -3,9 +3,11 @@ package context
 import (
 	stdctx "context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -54,6 +56,7 @@ func TestCallersWaitAsLongAsTheirPatience(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	<-running.started
 	queued, err := q.add(ctx, &Entry{ID: "b", Host: "b"})
 	if err != nil {
 		t.Fatal(err)
@@ -144,5 +147,45 @@ func TestAPatientCallerDoesNotHoldUpAJob(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("the job waits as long as the patient caller")
+	}
+}
+
+func TestAllCachesOfTheProcessShareTheLimit(t *testing.T) {
+	var mu sync.Mutex
+	running, peak := 0, 0
+	run := func(stdctx.Context, *Entry) error {
+		mu.Lock()
+		running++
+		peak = max(peak, running)
+		mu.Unlock()
+		time.Sleep(20 * time.Millisecond)
+		mu.Lock()
+		running--
+		mu.Unlock()
+		return nil
+	}
+	ctx := stdctx.Background()
+	var all []*upgrade
+	for cache := range 3 {
+		q := newUpgradeQueue(2, run)
+		for i := range 10 {
+			u, err := q.add(ctx, &Entry{ID: fmt.Sprint(cache, i), Host: fmt.Sprintf("ctx-%d.example.test", i)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, u)
+		}
+	}
+	for i, u := range all {
+		select {
+		case <-u.done:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("upgrade %d never ran", i)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if peak != 2 {
+		t.Errorf("%d upgrades ran at once in three caches, want 2", peak)
 	}
 }

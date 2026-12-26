@@ -76,3 +76,42 @@ func TestAJobWaitsForItsContextWithoutUsingARetry(t *testing.T) {
 		t.Error("other errors must count as failures")
 	}
 }
+
+func TestStartUpWorkComesBackForContextsThatWereNotReady(t *testing.T) {
+	prev := startupRoundPause
+	startupRoundPause = 20 * time.Millisecond
+	t.Cleanup(func() { startupRoundPause = prev })
+	reg := hostctxtest.Registry(t, &hostctx.Entry{ID: "a", Host: "a.example.test", DatabaseURL: "a"}, &hostctx.Entry{ID: "b", Host: "b.example.test", DatabaseURL: "b"},
+		&hostctx.Entry{ID: "c", Host: "c.example.test", DatabaseURL: "c"})
+	tries := map[string]int{}
+	pools := hostctx.NewPoolCache(reg, &config.Config{}, 0, nil).WithOpener(func(_ context.Context, e *hostctx.Entry) (*database.DB, error) {
+		tries[e.ID]++
+		switch {
+		case e.ID == "b" && tries["b"] < 3:
+			return nil, hostctx.ErrUpgrading
+		case e.ID == "c":
+			return nil, errors.New("broken")
+		}
+		return &database.DB{}, nil
+	})
+	visits := map[string]int{}
+	onceForEachContext(context.Background(), pools, func(_ context.Context, _ *database.DB, host string) { visits[host]++ })
+	if fmt.Sprint(visits) != "map[a.example.test:1 b.example.test:1]" || tries["b"] != 3 || tries["c"] != 1 {
+		t.Errorf("visits %v after tries %v; want a and b once, and no second try of the broken one", visits, tries)
+	}
+
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	never := hostctx.NewPoolCache(reg, &config.Config{}, 0, nil).WithOpener(func(context.Context, *hostctx.Entry) (*database.DB, error) { return nil, hostctx.ErrUpgrading })
+	done := make(chan struct{})
+	go func() {
+		onceForEachContext(stopped, never, func(context.Context, *database.DB, string) {})
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Error("the start-up work does not end with its context")
+	}
+	onceForEachContext(context.Background(), nil, func(context.Context, *database.DB, string) { t.Error("a server without contexts") })
+}
