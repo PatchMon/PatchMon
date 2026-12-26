@@ -1113,6 +1113,19 @@ agent_service_failed() {
     error "The agent is installed, but its service does not run, so this host is not monitored. Fix the cause shown above (see also: $_sf_how) and run the installer again. To run the agent as root instead, run the installer with PATCHMON_RUN_AS_ROOT=1."
 }
 
+# Succeeds only when the entry is there afterwards. A crontab that cannot be read is not replaced.
+add_crontab_entry() {
+    _ct_line="@reboot /usr/local/bin/patchmon-agent serve >/dev/null 2>&1"
+    if ! _ct_old=$(crontab -l 2>/dev/null); then
+        if ! LC_ALL=C crontab -l 2>&1 | grep -qiE 'no f?crontab|no such file'; then
+            return 1
+        fi
+        _ct_old=""
+    fi
+    { [ -z "$_ct_old" ] || printf '%s\n' "$_ct_old"; printf '%s\n' "$_ct_line"; } | crontab - 2>/dev/null || return 1
+    crontab -l 2>/dev/null | grep -qxF "$_ct_line"
+}
+
 # Looks for up to 15 seconds: a service that restarts is down for 10, and a failing one is up for a moment.
 installed_service_stopped() {
     if [ -d /run/systemd/system ] && [ -f /etc/systemd/system/patchmon-agent.service ]; then
@@ -1838,15 +1851,18 @@ else
     apply_policy_env
 
     # Add crontab entry to run the agent
-    (crontab -l 2>/dev/null; echo "@reboot /usr/local/bin/patchmon-agent serve >/dev/null 2>&1") | crontab -
-    info "Added crontab entry for PatchMon agent"
+    if command -v crontab >/dev/null 2>&1 && add_crontab_entry; then
+        info "Added crontab entry for PatchMon agent"
+        SERVICE_TYPE="crontab"
+    else
+        warning "Could not add a crontab entry, so the agent will not start after a reboot. Install cron and run the installer again, or start '/usr/local/bin/patchmon-agent serve' at boot another way."
+        SERVICE_TYPE="none"
+    fi
     
     # Start the agent manually
     /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
     success "PatchMon Agent started in background"
     info "WebSocket connection established"
-    
-    SERVICE_TYPE="crontab"
 fi
 
 # Installation complete
@@ -1864,8 +1880,10 @@ elif [ "$SERVICE_TYPE" = "openrc" ]; then
     echo "   • OpenRC service configured and running"
 elif [ "$SERVICE_TYPE" = "rc.d" ]; then
     echo "   • FreeBSD rc.d service configured and running"
-else
+elif [ "$SERVICE_TYPE" = "crontab" ]; then
     echo "   • Service configured via crontab"
+else
+    echo "   • Agent started, but it will not start after a reboot"
 fi
 echo "   • API credentials configured and tested"
 echo "   • WebSocket connection established"
