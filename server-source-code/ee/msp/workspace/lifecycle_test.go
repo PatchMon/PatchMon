@@ -98,6 +98,16 @@ func TestSuspendResumeDeleteRelease(t *testing.T) {
 	if again.ID == w.ID {
 		t.Error("the new workspace is the old one")
 	}
+	if old := do(http.MethodGet, "", nil).Workspace; old.State != released || old.Served || old.Hosts != nil || old.Administrator.SignedIn != nil {
+		t.Errorf("the old row shows the new workspace: %+v", old)
+	}
+	old, err := r.d.Queries.GetWorkspace(context.Background(), w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := r.api.svc.openDatabase(context.Background(), old); !errors.Is(err, hostctx.ErrWorkspaceNotServed) {
+		t.Errorf("the old row opens the new workspace's database: %v", err)
+	}
 	want := "msp_workspace_requested,msp_workspace_created,msp_workspace_suspended,msp_workspace_resumed,msp_workspace_suspended,msp_workspace_deletion_confirmed,msp_workspace_deletion_confirmed,msp_workspace_deletion_confirmed,msp_workspace_deleted,msp_workspace_address_released,msp_workspace_requested,msp_workspace_created"
 	var got string
 	if err := r.d.RawQueryRow(context.Background(), `SELECT string_agg(event, ',' ORDER BY created_at, id) FROM audit_logs WHERE event LIKE 'msp_workspace%' AND details LIKE '%Acme Ltd%'`).Scan(&got); err != nil || strings.Count(got, ",") != strings.Count(want, ",") {
