@@ -100,7 +100,7 @@ const dropTrustInDoubt = `-- name: DropTrustInDoubt :one
 UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL,
     problem = CASE WHEN problem = 'ambiguous' THEN problem ELSE 'changed' END, updated_at = $1::timestamptz
 WHERE host_id = $2 AND guest_id = $3::text AND trust = 'verified'
-  AND (problem = 'ambiguous' OR (proved_guest_id IS NOT NULL AND proved_guest_id <> guest_id))
+  AND (problem = 'ambiguous' OR (verified_by = 'proof' AND proved_guest_id <> guest_id))
 RETURNING problem
 `
 
@@ -341,7 +341,7 @@ func (q *Queries) GetLastVerifyJob(ctx context.Context, hostID string) (GuestJob
 }
 
 const getLinkedNodeID = `-- name: GetLinkedNodeID :one
-SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id WHERE l.host_id = $1 AND l.trust = 'verified'
+SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id WHERE l.host_id = $1 AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id
 `
 
 func (q *Queries) GetLinkedNodeID(ctx context.Context, hostID string) (string, error) {
@@ -415,12 +415,13 @@ func (q *Queries) GetSnapshotCreateJob(ctx context.Context, snapshotID string) (
 
 const getStuckSnapshotOfHost = `-- name: GetStuckSnapshotOfHost :one
 SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.created_at FROM guest_snapshots s
-JOIN host_hypervisor_links l ON l.host_id = s.host_id AND l.trust = 'verified'
-JOIN hypervisor_guests g ON g.id = l.guest_id AND g.node_host_id = s.node_host_id
-WHERE s.host_id = $1 AND s.stuck_answers > 1 AND s.state IN ('creating', 'present', 'deleting') ORDER BY s.stuck_at, s.id LIMIT 1
+WHERE s.host_id = $1 AND s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
+  AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
+      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
+ORDER BY s.stuck_at, s.id LIMIT 1
 `
 
-// A node that no longer has the guest must not be able to keep it from being patched.
+// Only a guest that was proved or confirmed on another node is free of what this node says: a link keeps its trust when it follows.
 func (q *Queries) GetStuckSnapshotOfHost(ctx context.Context, hostID *string) (GuestSnapshot, error) {
 	row := q.db.QueryRow(ctx, getStuckSnapshotOfHost, hostID)
 	var i GuestSnapshot
@@ -472,7 +473,7 @@ func (q *Queries) GuestIsProved(ctx context.Context, hostID string) (bool, error
 
 const guestOfHostIsPatching = `-- name: GuestOfHostIsPatching :one
 SELECT EXISTS (SELECT 1 FROM patch_runs pr
-    JOIN host_hypervisor_links l ON l.host_id = pr.host_id AND l.trust = 'verified'
+    JOIN host_hypervisor_links l ON l.host_id = pr.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id
     JOIN hypervisor_guests g ON g.id = l.guest_id
     WHERE g.node_host_id = $1 AND pr.status = 'running' AND pr.phase IN ('pre', 'patch')
       AND NOT EXISTS (SELECT 1 FROM patch_run_steps st WHERE st.patch_run_id = pr.id AND st.started_at <= NOW() - INTERVAL '6 hours'))
@@ -1312,7 +1313,7 @@ const listStuckSnapshots = `-- name: ListStuckSnapshots :many
 SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.created_at FROM guest_snapshots s
 WHERE s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
   AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
-      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND g.node_host_id <> s.node_host_id)
+      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
 ORDER BY s.stuck_at, s.id LIMIT 500
 `
 
@@ -1632,7 +1633,7 @@ UPDATE host_hypervisor_links SET trust = 'verified', verified_by = $1, verified_
     pinned_uid = CASE WHEN $7::text IS NULL AND pinned_external_id = $5 AND pinned_uuid IS NOT DISTINCT FROM $6
         THEN pinned_uid ELSE $7 END,
     problem = CASE WHEN problem = 'ambiguous' AND $1::text = 'proof' THEN problem END, updated_at = $3::timestamptz,
-    proved_guest_id = CASE $1::text WHEN 'proof' THEN guest_id END
+    proved_guest_id = guest_id
 WHERE host_id = $8 AND guest_id = $9 AND NOT unlinked
 `
 
@@ -2130,16 +2131,15 @@ WHERE patch_runs.id = $1 AND patch_runs.status = 'running' AND patch_runs.phase 
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st LEFT JOIN guest_snapshots s ON s.id = st.snapshot_id
       WHERE st.patch_run_id = patch_runs.id AND st.kind = 'guest_snapshot' AND st.status = 'succeeded' AND s.state IS DISTINCT FROM 'present')
   AND NOT EXISTS (SELECT 1 FROM guest_snapshots s
-      LEFT JOIN host_hypervisor_links l ON l.host_id = s.host_id AND l.trust = 'verified'
-      LEFT JOIN hypervisor_guests g ON g.id = l.guest_id
       WHERE s.host_id = patch_runs.host_id AND s.node_host_id IS NOT NULL
         AND (s.state IN ('creating', 'deleting') OR (s.state = 'present' AND (s.ask_at IS NOT NULL OR s.stuck_code IS NOT NULL)))
-        AND (g.node_host_id = s.node_host_id OR (g.node_host_id IS NULL AND (s.state <> 'present' OR s.stuck_answers < 2))))
+        AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
+            WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id))
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.host_id = patch_runs.host_id AND j.op IN ('snapshot_create', 'snapshot_delete') AND j.status IN ('sent', 'started'))
 `
 
 // The conditions are the guard: no patch while a step is open, a snapshot of the host is being made, removed or unknown, or
-// the guest may be locked or paused by one. A node the guest has provably left does not count.
+// the guest may be stuck after one. A node the guest has provably left does not count.
 func (q *Queries) StartPatchPhase(ctx context.Context, id string) (int64, error) {
 	result, err := q.db.Exec(ctx, startPatchPhase, id)
 	if err != nil {

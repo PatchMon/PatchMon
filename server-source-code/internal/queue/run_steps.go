@@ -287,6 +287,11 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 		if stuck, err := store.StuckSnapshotOf(ctx, r.q, r.HostID); err != nil {
 			return false, err
 		} else if stuck != nil {
+			if follows, err := r.followsGuest(ctx, *stuck); err != nil {
+				return false, err
+			} else if follows {
+				return r.guestCheck(ctx, r.steps[store.StepGuestCheck])
+			}
 			return false, r.end(ctx, "failed", stuckReason(*stuck), stuckText(*stuck))
 		}
 		if s := r.steps[store.StepGuestCheck]; open(s) {
@@ -307,6 +312,18 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 		return false, r.health(ctx, r.steps[store.StepHealthCheck])
 	}
 	return false, nil
+}
+
+// followsGuest reports whether the run is about to prove the guest on another node than the one that reported it stuck.
+func (r *stepRun) followsGuest(ctx context.Context, s db.GuestSnapshot) (bool, error) {
+	if !open(r.steps[store.StepGuestCheck]) {
+		return false, nil
+	}
+	g, err := hypervisor.VerifiedGuest(ctx, r.q, r.HostID)
+	if errors.Is(err, hypervisor.ErrNotVerified) {
+		return false, nil
+	}
+	return err == nil && g.ByProof() && g.NodeID() != deref(s.NodeHostID), err
 }
 
 func stuckReason(s db.GuestSnapshot) hypervisor.Reason {
@@ -543,10 +560,12 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 		if w, notReady := why[r.HostID]; notReady {
 			return r.fail(ctx, s, w, nil, true)
 		}
-		if g, lost, err := r.guest(ctx); err != nil {
+		node, err := r.q.GetLinkedNodeID(ctx, r.HostID)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return false, err
-		} else if lost == nil {
-			if busy, err := r.q.HostIsPatchingOrRebooting(ctx, g.NodeID()); err != nil {
+		}
+		if err == nil {
+			if busy, err := r.q.HostIsPatchingOrRebooting(ctx, node); err != nil {
 				return false, err
 			} else if busy {
 				return r.failCode(ctx, s, hypervisor.NodeBusy, nil, true)

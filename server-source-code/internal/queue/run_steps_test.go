@@ -1891,11 +1891,14 @@ func TestRunStepsAFormerNodeCannotStopTheGuest(t *testing.T) {
 				t.Fatalf("before the move: %d alerts, stops %v", n, stops)
 			}
 			a := l.migrate(b)
-			if n, stops := l.stuckNow(); n != 0 || stops {
-				t.Errorf("after the move: %d alerts, stops %v", n, stops)
+			if n, stops := l.stuckNow(); n != 1 || !stops {
+				t.Errorf("before a proof on pve2: %d alerts, stops %v", n, stops)
 			}
 			id := l.run(l.guest.id, action)
 			l.prove()
+			if n, stops := l.stuckNow(); n != 0 || stops {
+				t.Errorf("after the proof: %d alerts, stops %v", n, stops)
+			}
 			if s := l.text(`SELECT node_name || COALESCE(stuck_code, '-') || (ask_at IS NOT NULL)::text FROM guest_snapshots`); s != "pve2-true" {
 				t.Errorf("the snapshot after the proof on pve2: %s", s)
 			}
@@ -1932,7 +1935,7 @@ func TestRunStepsTheOldNodesLateAnswerIsNotUsed(t *testing.T) {
 }
 
 func TestRunStepsStuckGuestWithAnUnverifiedLink(t *testing.T) {
-	for state, want := range map[string]string{"present": "running patch", "creating": "failed pre", "deleting": "failed pre"} {
+	for state, want := range map[string]string{"present": "failed pre", "creating": "failed pre", "deleting": "failed pre"} {
 		t.Run(state, func(t *testing.T) {
 			l := newStepLab(t)
 			l.lockedOnA()
@@ -2137,5 +2140,53 @@ func TestRunStepsAsksLessOftenAboutALastingState(t *testing.T) {
 				t.Errorf("asked %d times in two hours", asked)
 			}
 		})
+	}
+}
+
+func TestRunStepsAMoveWithoutAProofFreesNobody(t *testing.T) {
+	for _, state := range []string{"creating", "locked"} {
+		t.Run(state, func(t *testing.T) {
+			l := newStepLab(t)
+			b := l.secondNode()
+			if state == "locked" {
+				l.lockedOnA()
+			} else {
+				first := l.run(l.guest.id, blockAction)
+				l.refuse(l.toCreate(), hypervisor.SnapshotTimeout)
+				if _, err := store.NewPatchRunsStore(l.d).Cancel(l.ctx, first, "x"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l.migrate(b)
+			l.run(l.guest.id, continueAction)
+			for range 40 {
+				l.tick(time.Minute)
+				l.node.next()
+				l.noPatch()
+			}
+			if state == "locked" {
+				if n, stops := l.stuckNow(); n != 1 || !stops {
+					t.Errorf("%d alerts, stops %v", n, stops)
+				}
+			}
+		})
+	}
+}
+
+func TestRunStepsAPersonsWordCountsOnlyWhereItWasGiven(t *testing.T) {
+	l := newStepLab(t)
+	b := l.secondNode()
+	l.lockedOnA()
+	l.exec(`UPDATE host_hypervisor_links SET verified_by = 'person'`)
+	l.migrate(b)
+	if n, stops := l.stuckNow(); n != 1 || !stops {
+		t.Errorf("after the move: %d alerts, stops %v", n, stops)
+	}
+	l.exec(`UPDATE hosts SET machine_id = '5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10' WHERE id = $1`, l.guest.id)
+	if err := l.guests().Confirm(l.ctx, l.guest.id, l.text(`SELECT guest_id FROM host_hypervisor_links`), "104", store.AuditEntry{}, l.now); err != nil {
+		t.Fatal(err)
+	}
+	if n, stops := l.stuckNow(); n != 0 || stops {
+		t.Errorf("after confirming it on pve2: %d alerts, stops %v", n, stops)
 	}
 }

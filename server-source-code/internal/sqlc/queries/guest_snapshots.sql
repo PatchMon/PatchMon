@@ -169,15 +169,16 @@ ORDER BY s.ask_at, s.id LIMIT 500;
 SELECT s.* FROM guest_snapshots s
 WHERE s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
   AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
-      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND g.node_host_id <> s.node_host_id)
+      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
 ORDER BY s.stuck_at, s.id LIMIT 500;
 
--- A node that no longer has the guest must not be able to keep it from being patched.
+-- Only a guest that was proved or confirmed on another node is free of what this node says: a link keeps its trust when it follows.
 -- name: GetStuckSnapshotOfHost :one
 SELECT s.* FROM guest_snapshots s
-JOIN host_hypervisor_links l ON l.host_id = s.host_id AND l.trust = 'verified'
-JOIN hypervisor_guests g ON g.id = l.guest_id AND g.node_host_id = s.node_host_id
-WHERE s.host_id = $1 AND s.stuck_answers > 1 AND s.state IN ('creating', 'present', 'deleting') ORDER BY s.stuck_at, s.id LIMIT 1;
+WHERE s.host_id = $1 AND s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
+  AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
+      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
+ORDER BY s.stuck_at, s.id LIMIT 1;
 
 -- name: MarkSnapshotDeleted :execrows
 UPDATE guest_snapshots SET state = sqlc.arg('state'), deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL
@@ -276,7 +277,7 @@ WHERE pr.id = $1 FOR UPDATE OF pr;
 UPDATE patch_runs SET phase = 'pre' WHERE id = $1 AND status = 'running' AND actions IS NOT NULL AND phase IS NULL;
 
 -- The conditions are the guard: no patch while a step is open, a snapshot of the host is being made, removed or unknown, or
--- the guest may be locked or paused by one. A node the guest has provably left does not count.
+-- the guest may be stuck after one. A node the guest has provably left does not count.
 -- name: StartPatchPhase :execrows
 UPDATE patch_runs SET phase = 'patch', updated_at = NOW()
 WHERE patch_runs.id = $1 AND patch_runs.status = 'running' AND patch_runs.phase = 'pre'
@@ -286,11 +287,10 @@ WHERE patch_runs.id = $1 AND patch_runs.status = 'running' AND patch_runs.phase 
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st LEFT JOIN guest_snapshots s ON s.id = st.snapshot_id
       WHERE st.patch_run_id = patch_runs.id AND st.kind = 'guest_snapshot' AND st.status = 'succeeded' AND s.state IS DISTINCT FROM 'present')
   AND NOT EXISTS (SELECT 1 FROM guest_snapshots s
-      LEFT JOIN host_hypervisor_links l ON l.host_id = s.host_id AND l.trust = 'verified'
-      LEFT JOIN hypervisor_guests g ON g.id = l.guest_id
       WHERE s.host_id = patch_runs.host_id AND s.node_host_id IS NOT NULL
         AND (s.state IN ('creating', 'deleting') OR (s.state = 'present' AND (s.ask_at IS NOT NULL OR s.stuck_code IS NOT NULL)))
-        AND (g.node_host_id = s.node_host_id OR (g.node_host_id IS NULL AND (s.state <> 'present' OR s.stuck_answers < 2))))
+        AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
+            WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id))
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.host_id = patch_runs.host_id AND j.op IN ('snapshot_create', 'snapshot_delete') AND j.status IN ('sent', 'started'));
 
 -- name: UndoPatchPhase :execrows
@@ -310,7 +310,7 @@ SELECT status, completed_at FROM host_reboots WHERE patch_run_id = $1 ORDER BY c
 -- can claim to be a guest, and can keep a run going.
 -- name: GuestOfHostIsPatching :one
 SELECT EXISTS (SELECT 1 FROM patch_runs pr
-    JOIN host_hypervisor_links l ON l.host_id = pr.host_id AND l.trust = 'verified'
+    JOIN host_hypervisor_links l ON l.host_id = pr.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id
     JOIN hypervisor_guests g ON g.id = l.guest_id
     WHERE g.node_host_id = $1 AND pr.status = 'running' AND pr.phase IN ('pre', 'patch')
       AND NOT EXISTS (SELECT 1 FROM patch_run_steps st WHERE st.patch_run_id = pr.id AND st.started_at <= NOW() - INTERVAL '6 hours'));
@@ -321,7 +321,7 @@ SELECT (EXISTS (SELECT 1 FROM patch_runs WHERE patch_runs.host_id = sqlc.arg('ho
     OR EXISTS (SELECT 1 FROM host_reboots WHERE host_reboots.host_id = sqlc.arg('host_id') AND host_reboots.status IN ('sent', 'rebooting')))::boolean;
 
 -- name: GetLinkedNodeID :one
-SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id WHERE l.host_id = $1 AND l.trust = 'verified';
+SELECT g.node_host_id FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id WHERE l.host_id = $1 AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id;
 
 -- name: MarkLinkVerified :execrows
 UPDATE host_hypervisor_links SET trust = 'verified', verified_by = sqlc.arg('verified_by'), verified_by_user_id = sqlc.narg('verified_by_user_id'),
@@ -330,7 +330,7 @@ UPDATE host_hypervisor_links SET trust = 'verified', verified_by = sqlc.arg('ver
     pinned_uid = CASE WHEN sqlc.narg('pinned_uid')::text IS NULL AND pinned_external_id = sqlc.arg('pinned_external_id') AND pinned_uuid IS NOT DISTINCT FROM sqlc.narg('pinned_uuid')
         THEN pinned_uid ELSE sqlc.narg('pinned_uid') END,
     problem = CASE WHEN problem = 'ambiguous' AND sqlc.arg('verified_by')::text = 'proof' THEN problem END, updated_at = sqlc.arg('now')::timestamptz,
-    proved_guest_id = CASE sqlc.arg('verified_by')::text WHEN 'proof' THEN guest_id END
+    proved_guest_id = guest_id
 WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id') AND NOT unlinked;
 
 -- name: GuestIsProved :one
@@ -345,7 +345,7 @@ WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id')::text AN
 UPDATE host_hypervisor_links SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL,
     problem = CASE WHEN problem = 'ambiguous' THEN problem ELSE 'changed' END, updated_at = sqlc.arg('now')::timestamptz
 WHERE host_id = sqlc.arg('host_id') AND guest_id = sqlc.arg('guest_id')::text AND trust = 'verified'
-  AND (problem = 'ambiguous' OR (proved_guest_id IS NOT NULL AND proved_guest_id <> guest_id))
+  AND (problem = 'ambiguous' OR (verified_by = 'proof' AND proved_guest_id <> guest_id))
 RETURNING problem;
 
 -- name: MarkLinkChanged :execrows
