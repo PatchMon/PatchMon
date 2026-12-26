@@ -7967,6 +7967,8 @@ The server sets aside a fixed amount of memory for large agent uploads. When it 
 
 Host reports, compliance scans with Docker data, and patch results each have their own share of this memory, so that they do not hold up each other. Check-ins of up to 64 KB do not need any of it.
 
+Requests over 64 KB from the web interface, such as a logo or an action on several thousand hosts, have a share of their own too. They wait up to 4 seconds for it to receive the request and up to 4 seconds more to process it, then the page shows `The server is busy with other large requests. Try again in a few seconds`.
+
 If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
 
 #### Limiting the Memory of the Server Container

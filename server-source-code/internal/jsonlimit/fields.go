@@ -1,6 +1,7 @@
 package jsonlimit
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -31,6 +32,18 @@ func Decode(r *http.Request, v any) error {
 	if err := NewDecoder(r).Decode(v); err != nil {
 		return err
 	}
+	return checkFields(r, v)
+}
+
+// Unmarshal is Decode for a body that Values has accepted.
+func Unmarshal(r *http.Request, raw []byte, v any) error {
+	if err := json.Unmarshal(raw, v); err != nil {
+		return err
+	}
+	return checkFields(r, v)
+}
+
+func checkFields(r *http.Request, v any) error {
 	if e := tooLong(reflect.ValueOf(v)); e != nil {
 		return refuse(r, e)
 	}

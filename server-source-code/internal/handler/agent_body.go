@@ -2,6 +2,7 @@ package handler
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -96,7 +97,7 @@ func (b *countedBody) Read(p []byte) (int, error) {
 }
 
 func waitForMemory(r *http.Request, b *bodyBudget, size int64) (release func(), err error) {
-	wait := agentBodyWait
+	wait := cmp.Or(b.wait, agentBodyWait)
 	if end, ok := r.Context().Deadline(); ok {
 		wait = min(wait, max(time.Until(end)-agentBodyWork, agentBodyLeast))
 	}
@@ -157,7 +158,7 @@ func readAgentBody(r *http.Request, budget *bodyBudget) (raw []byte, release fun
 	if release, err = waitForMemory(r, budget, size); err != nil {
 		return nil, func() {}, err
 	}
-	stop := budget.giveWay(hostctx.TenantHostKey(r.Context()), agentBodySlow, func() { middleware.CutBody(r.Context()) })
+	stop := budget.giveWay(hostctx.TenantHostKey(r.Context()), cmp.Or(budget.slow, agentBodySlow), func() { middleware.CutBody(r.Context()) })
 	body := bytes.NewBuffer(make([]byte, 0, size+bytes.MinRead))
 	_, _ = head.WriteTo(body)
 	_, err = body.ReadFrom(r.Body)

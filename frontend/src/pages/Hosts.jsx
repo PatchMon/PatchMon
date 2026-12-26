@@ -800,6 +800,8 @@ const Hosts = () => {
 			setSelectedHosts([]);
 			setShowBulkAssignModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not add the groups"),
 	});
 
 	const updateFriendlyNameMutation = useMutation({
@@ -899,6 +901,8 @@ const Hosts = () => {
 			setSelectedHosts([]);
 			setShowBulkDeleteModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not delete the hosts"),
 	});
 
 	const bulkFetchReportMutation = useMutation({

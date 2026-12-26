@@ -85,16 +85,16 @@ func ValidatePasswordPolicy(resolved *config.ResolvedConfig, password string) er
 }
 
 func decodeJSON(r *http.Request, v interface{}) error {
-	return jsonlimit.Decode(r, v)
+	return DecodeJSON(r, v)
 }
 
-// refusedBody answers a body over the JSON limits, for a handler that goes on without a body it cannot read.
+// refusedBody answers a body over the JSON limits or without a place, for a handler that goes on without a body it cannot read.
 func refusedBody(w http.ResponseWriter, err error) bool {
 	var refused *jsonlimit.RequestError
 	if !errors.As(err, &refused) {
 		return false
 	}
-	Error(w, http.StatusRequestEntityTooLarge, refused.Error())
+	refused.Answer(w)
 	return true
 }
 

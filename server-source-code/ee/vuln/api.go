@@ -831,7 +831,7 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		HostIDs []string `json:"host_ids"`
 		All     bool     `json:"all"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || (!req.All && len(req.HostIDs) == 0) {
+	if err := handler.DecodeJSON(r, &req); err != nil || (!req.All && len(req.HostIDs) == 0) {
 		handler.Error(w, http.StatusBadRequest, "host_ids or all is required")
 		return
 	}

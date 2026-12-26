@@ -12,11 +12,14 @@ const (
 	requestDepth  = 100
 )
 
-// RequestError refuses a request that holds more JSON than a user's request may.
-type RequestError struct{ text string }
+// RequestError refuses a request that holds more JSON than a user's request may, or that the server has no memory for now.
+type RequestError struct {
+	text string
+	code int
+}
 
 func (e *RequestError) Error() string { return e.text }
-func (e *RequestError) status() int   { return http.StatusRequestEntityTooLarge }
+func (e *RequestError) status() int   { return e.code }
 
 type refusal interface {
 	error
@@ -24,9 +27,24 @@ type refusal interface {
 }
 
 var (
-	errRequestValues = &RequestError{"The request is too large: it holds more than 100,000 values"}
-	errRequestDepth  = &RequestError{"The request is too large: it is nested more than 100 levels deep"}
+	errRequestValues = &RequestError{"The request is too large: it holds more than 100,000 values", http.StatusRequestEntityTooLarge}
+	errRequestDepth  = &RequestError{"The request is too large: it is nested more than 100 levels deep", http.StatusRequestEntityTooLarge}
+	errRequestBusy   = &RequestError{"The server is busy with other large requests. Try again in a few seconds", http.StatusServiceUnavailable}
 )
+
+// Busy refuses r because other large requests hold the memory for them.
+func Busy(r *http.Request) error { return refuse(r, errRequestBusy) }
+
+// Values returns how many values raw holds, or a RequestError when they are more than a request may hold.
+func Values(r *http.Request, raw []byte) (int, error) {
+	c := &counter{r: r}
+	for _, b := range raw {
+		if c.count(b); c.err != nil {
+			return 0, refuse(r, c.err)
+		}
+	}
+	return c.values, nil
+}
 
 // NewDecoder decodes the body of r and stops with a RequestError at the first value over the limit.
 func NewDecoder(r *http.Request) *json.Decoder { return json.NewDecoder(&counter{r: r}) }
@@ -100,7 +118,8 @@ type answer struct {
 	begun, refused bool
 }
 
-// Answer turns whatever a handler answers to a refused body into a 413 that says what is too large, or a 400 that names the field.
+// Answer turns whatever a handler answers to a refused body into a 413 that says what is too large, a 400 that names the
+// field, or a 503 when the server is busy.
 func Answer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
@@ -125,10 +144,20 @@ func (a *answer) WriteHeader(code int) {
 		return
 	}
 	a.refused = true
-	a.Header().Del("Content-Length")
-	a.Header().Set("Content-Type", "application/json")
-	a.ResponseWriter.WriteHeader(a.err.status())
-	_ = json.NewEncoder(a.ResponseWriter).Encode(map[string]string{"error": a.err.Error()})
+	write(a.ResponseWriter, a.err)
+}
+
+// Answer answers the refused request.
+func (e *RequestError) Answer(w http.ResponseWriter) { write(w, e) }
+
+func write(w http.ResponseWriter, err refusal) {
+	w.Header().Del("Content-Length")
+	w.Header().Set("Content-Type", "application/json")
+	if err.status() == http.StatusServiceUnavailable {
+		w.Header().Set("Retry-After", "5")
+	}
+	w.WriteHeader(err.status())
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
 }
 
 func (a *answer) Write(b []byte) (int, error) {
