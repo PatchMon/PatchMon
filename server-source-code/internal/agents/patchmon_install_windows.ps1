@@ -551,6 +551,16 @@ function Initialize-ConfigDir {
     return $aside
 }
 
+# Another account made this folder: nothing here may work on its contents, where a link can lead anywhere.
+function Get-ConfigDirFailure {
+    param([Parameter(Mandatory = $true)] $ErrorRecord, [Parameter(Mandatory = $true)] [string]$Path)
+    $cause = $ErrorRecord.Exception.GetBaseException()
+    if ($cause -isnot [System.ComponentModel.Win32Exception]) { return $ErrorRecord.Exception.Message }
+    $text = "Windows error $($cause.NativeErrorCode) at $($cause.Message)."
+    if ($cause.NativeErrorCode -ne 5) { return $text }
+    return "$text The folder denies access to SYSTEM and Administrators, so another account probably created it. To move it out of the way, run these three commands as administrator, then run the installer again:`n  takeown /F `"$Path`" /A`n  icacls `"$Path`" /reset /L`n  ren `"$Path`" PatchMon.old`n"
+}
+
 function Remove-UntrustedLeftovers {
     param([Parameter(Mandatory = $true)] [string]$Path, [string]$Keep)
     $parent = [System.IO.Path]::GetDirectoryName($Path)
@@ -709,7 +719,7 @@ try {
     $movedAside = Initialize-ConfigDir -Path $ConfigPath -FirstInstall $firstInstall -HaveCredentials ([bool]($APIID -and $APIKey))
 } catch {
     Remove-DownloadDirectory -Path $downloadDir
-    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $($_.Exception.Message) The PatchMon service, if installed, is stopped."
+    Write-Error "Could not create a configuration directory only SYSTEM and Administrators control at ${ConfigPath}: $(Get-ConfigDirFailure -ErrorRecord $_ -Path $ConfigPath) The PatchMon service, if installed, is stopped."
     exit 1
 }
 try {

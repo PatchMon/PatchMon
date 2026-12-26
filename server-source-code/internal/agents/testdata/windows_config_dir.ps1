@@ -123,6 +123,16 @@ $aside = Initialize-ConfigDir -Path $cfg -FirstInstall $false -HaveCredentials $
 Check ($aside -like "$cfg.untrusted-*" -and $calls -contains "create $cfg $DataDirSddl") "a user-owned config dir is moved aside on upgrade"
 $script:owners.Clear()
 
+foreach ($code in 5, 32) {
+    Set-AclStub $defs Get-PathState ([scriptblock]::Create("throw [System.ComponentModel.Win32Exception]::new($code, `$Path)"))
+    try { Initialize-ConfigDir -Path $cfg -FirstInstall $true -HaveCredentials $true | Out-Null; $why = "no error" } catch { $why = Get-ConfigDirFailure -ErrorRecord $_ -Path $cfg }
+    $how = $why -like "*denies access to SYSTEM and Administrators*takeown /F `"$cfg`" /A`n*icacls `"$cfg`" /reset /L`n*ren `"$cfg`" PatchMon.old*"
+    Check ($why -like "Windows error $code at $cfg.*" -and $how -eq ($code -eq 5) -and $why -cnotmatch " /[RT]\b|-Recurse") "error $code is named, and only a denied folder comes with the way to move it (got: $why)"
+}
+Set-AclStub $defs Get-PathState $getPathStateStub
+try { throw "Could not move it aside" } catch { $why = Get-ConfigDirFailure -ErrorRecord $_ -Path $cfg }
+Check ($why -eq "Could not move it aside") "other errors keep their text"
+
 Set-Content -LiteralPath (Join-Path $cfg "config.yml") -Value "old"
 Set-Content -LiteralPath (Join-Path $cfg "credentials.yml") -Value "old"
 $script:unlabelled[$cfg] = $true
