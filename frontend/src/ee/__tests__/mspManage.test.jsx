@@ -353,6 +353,28 @@ describe("Clients page", () => {
 		);
 	});
 
+	it.each([
+		["ready", true],
+		["not_set_up", true],
+		["needs_admin", true],
+		["unsupported", false],
+	])("offers to add a client in the %s state: %s", async (state, offered) => {
+		const logins = { state, message: "" };
+		for (const clients of [[], clientsAnswer().clients]) {
+			const { server } = createStaffServer({
+				clients: clientsAnswer({ clients, logins }),
+			});
+			const { unmount } = openApp(server, "/settings/clients");
+			if (clients.length > 0) await row("Coastline Cars");
+			else await screen.findByText(offered ? "No clients yet" : "No clients");
+			expect(
+				screen.queryAllByRole("button", { name: "Add client" }),
+			).toHaveLength(offered ? (clients.length > 0 ? 1 : 2) : 0);
+			if (!offered) expect(pageText()).not.toMatch(/add the clients/i);
+			unmount();
+		}
+	});
+
 	it("shows the SQL a database administrator has to run", async () => {
 		const sql = "CREATE ROLE patchmon_client NOLOGIN;";
 		const { server } = createStaffServer({

@@ -128,12 +128,15 @@ const ClientsPage = () => {
 		done: "Client deleted",
 	});
 	const close = () => setModal(null);
+	const loginState = data?.logins?.state;
+	const loginsPossible = licensed && loginState !== "unsupported";
+	const canAddClients = canManage && loginsPossible && !isPending;
 
 	const header = (
 		<PageHeader
 			title="Clients"
 			actions={
-				canManage && (
+				canAddClients && (
 					<button
 						type="button"
 						onClick={() => setModal({ kind: "client" })}
@@ -169,7 +172,6 @@ const ClientsPage = () => {
 	}
 
 	const clients = data.clients ?? [];
-	const loginState = data.logins?.state;
 	const canAddUsers =
 		canManage && !["unsupported", "unlicensed"].includes(loginState);
 	const term = urlSearch.toLowerCase();
@@ -237,9 +239,9 @@ const ClientsPage = () => {
 				<div className="card">
 					<EmptyState
 						icon={Building2}
-						title={licensed ? "No clients yet" : "No clients"}
+						title={loginsPossible ? "No clients yet" : "No clients"}
 						action={
-							canManage && (
+							canAddClients && (
 								<button
 									type="button"
 									onClick={() => setModal({ kind: "client" })}
@@ -251,7 +253,7 @@ const ClientsPage = () => {
 							)
 						}
 					>
-						{licensed &&
+						{loginsPossible &&
 							"Add the clients of this shared workspace and choose their host groups. Their users then sign in here and see only those hosts."}
 					</EmptyState>
 				</div>
