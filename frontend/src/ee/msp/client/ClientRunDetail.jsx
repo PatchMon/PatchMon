@@ -17,6 +17,8 @@ import { formatDate } from "../../../utils/api";
 import { patchingAPI } from "../../../utils/patchingApi";
 import { runHostName, runOutcome } from "../../../utils/runOutcome";
 import { LoadingBlock } from "../vulnParts";
+import ClientRunActions from "./ClientRunActions";
+import { useClientActions } from "./clientActions";
 
 const REFRESH_MS = {
 	queued: 5000,
@@ -42,6 +44,7 @@ const Row = ({ label, children }) => (
 const ClientRunDetail = () => {
 	const { id } = useParams();
 	const { user } = useAuth();
+	const { canPatch } = useClientActions();
 	const queryKey = ["patching-run", id];
 	const {
 		data: run,
@@ -116,6 +119,8 @@ const ClientRunDetail = () => {
 					</div>
 				</div>
 			</div>
+
+			{canPatch && <ClientRunActions key={run.id} run={run} />}
 
 			{run.reboot_required === true && (
 				<p className="flex items-start gap-3 rounded-lg border border-warning-200 bg-warning-50 p-4 text-sm font-medium text-warning-800 dark:border-warning-600 dark:bg-warning-900/30 dark:text-warning-200">

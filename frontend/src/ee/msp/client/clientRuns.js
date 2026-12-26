@@ -1,0 +1,62 @@
+import {
+	extraDependencies,
+	hasExtraDependencies,
+	requestedPackageNames,
+} from "../../../utils/patchRun";
+import { isProxmox } from "../../../utils/proxmox";
+import { canRetryRun } from "../../../utils/runOutcome";
+import { restartNote } from "../../../utils/windowsPatching";
+
+const DECIDABLE = ["validated", "pending_approval"];
+const STOPPABLE = ["queued", "scheduled", "pending_validation", "running"];
+
+export const runActions = (run) => {
+	// The server names only this client's own users here.
+	const own = Boolean(run.triggered_by_username);
+	const decide = DECIDABLE.includes(run.status);
+	const stop = STOPPABLE.includes(run.status);
+	const retry = canRetryRun(run);
+	return {
+		decide: own && decide,
+		stop: own && stop,
+		retry: own && retry,
+		notYours: !own && (decide || stop || retry),
+	};
+};
+
+const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+const checkLine = (run) => {
+	if (run.status !== "validated") {
+		return "Not checked first, so what is installed can still change before the patch starts.";
+	}
+	return hasExtraDependencies(run)
+		? `Checked first: it will also install ${plural(extraDependencies(run).length, "other package")}.`
+		: "Checked first: the host confirmed what would change.";
+};
+
+export const reviewLines = (run, username) => {
+	const all = run.patch_type === "patch_all";
+	const by = run.triggered_by_username;
+	return [
+		`${by === username ? "You" : by} asked for this patch.`,
+		all
+			? "All pending updates will be installed."
+			: `${plural(requestedPackageNames(run).length, "package")} will be installed.`,
+		checkLine(run),
+		all &&
+			run.status !== "validated" &&
+			isProxmox(run.hosts?.os_type) &&
+			"This is a Proxmox host, so a full upgrade can also remove packages. Which ones is not known until the patch starts.",
+		"Once approved, it starts straight away, or at the time your provider has set for this host.",
+		restartNote(run.reboot_policy),
+	].filter(Boolean);
+};
+
+export const stopWarning = (run) => {
+	if (run.dry_run)
+		return "This is only a check, so nothing has been installed.";
+	return run.status === "running"
+		? "Updates that are already installed stay installed. The host can be left partly updated."
+		: "Nothing has been installed yet, and this run will not start.";
+};

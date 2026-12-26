@@ -25,7 +25,7 @@ export const REBOOT_BLOCKED = {
 	no_permission: "Your account may not reboot hosts.",
 };
 
-const REFUSALS = {
+export const REFUSALS = {
 	not_your_run: "Your provider started this run, so only they can change it.",
 	staff_approval_required: SECOND_APPROVAL,
 	approver_is_requester: SECOND_APPROVAL,
@@ -58,9 +58,9 @@ export const refusalText = (error, fallback) => {
 };
 
 export const approvalRefusal = (approval) => {
-	if (!approval || approval.can_approve === true) return null;
+	if (approval?.can_approve === true) return null;
 	return (
-		REFUSALS[approval.reason] ||
+		REFUSALS[approval?.reason] ||
 		"PatchMon could not check who may approve this run. Try again in a moment."
 	);
 };

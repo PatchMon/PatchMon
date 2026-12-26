@@ -2,7 +2,11 @@ import { AlertTriangle } from "lucide-react";
 import { removedPackagesTitle } from "../../utils/patchRun";
 import { PackageNameList } from "../PackageListDisplay";
 
-const RemovedPackagesNotice = ({ run, compact = false }) => {
+const RemovedPackagesNotice = ({
+	run,
+	compact = false,
+	truncatedText = "See the shell output for the full list.",
+}) => {
 	const removed = run?.packages_removed || [];
 	if (removed.length === 0 && !run?.packages_removed_truncated) return null;
 	return (
@@ -25,9 +29,7 @@ const RemovedPackagesNotice = ({ run, compact = false }) => {
 						packageIds={run.package_ids || {}}
 						showIcon={false}
 					/>
-					{run.packages_removed_truncated && (
-						<p>See the shell output for the full list.</p>
-					)}
+					{run.packages_removed_truncated && <p>{truncatedText}</p>}
 				</div>
 			</div>
 		</div>
