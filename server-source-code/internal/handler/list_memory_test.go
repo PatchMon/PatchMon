@@ -264,3 +264,36 @@ func TestADockerUploadDoesNotReadStoredLabels(t *testing.T) {
 		t.Errorf("%d %s, %d MiB more heap", rec.Code, rec.Body, live/mib)
 	}
 }
+
+func TestAListOfRunsCountsAffectedPackages(t *testing.T) {
+	f := newPostPatchFixture(t)
+	hostID := newAgentHost(t, f.d)
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, packages_affected, created_at, updated_at) VALUES
+		(gen_random_uuid()::text, $1, 'long', 'patch_all', 'completed', (SELECT jsonb_agg('package-' || n ORDER BY n) FROM generate_series(1, 5000) n), NOW(), NOW()),
+		(gen_random_uuid()::text, $1, 'huge', 'patch_all', 'completed', jsonb_build_array(repeat('x', 40000), 'b'), NOW(), NOW()),
+		(gen_random_uuid()::text, $1, 'usual', 'patch_all', 'completed', '["bash", "curl"]', NOW(), NOW()),
+		(gen_random_uuid()::text, $1, 'none', 'patch_all', 'completed', NULL, NOW(), NOW())`, hostID); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	f.h.ListRuns(rec, httptest.NewRequest(http.MethodGet, "/patching/runs?limit=200&host_id="+hostID, nil).WithContext(f.ctx))
+	var out struct {
+		Runs []struct {
+			JobID string   `json:"job_id"`
+			Names []string `json:"packages_affected"`
+			Count int      `json:"packages_affected_count"`
+		} `json:"runs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range out.Runs {
+		got[r.JobID] = fmt.Sprintf("%d of %d", len(r.Names), r.Count)
+	}
+	for job, want := range map[string]string{"long": "100 of 5000", "huge": "0 of 2", "usual": "2 of 2", "none": "0 of 0"} {
+		if got[job] != want {
+			t.Errorf("%s: %s names, want %s", job, got[job], want)
+		}
+	}
+}
