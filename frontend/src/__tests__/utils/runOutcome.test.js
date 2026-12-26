@@ -112,6 +112,19 @@ describe("runOutcome", () => {
 	});
 });
 
+describe("a run that is stopping", () => {
+	it("says that the package manager finishes first and offers no retry", () => {
+		for (const status of ["running", "cancelled"]) {
+			const run = { status, stopping: true, hosts: host, started_at: "x" };
+			const o = runOutcome(run, null, NOW);
+			expect(o.headline).toBe("The patch on web-01 is stopping.");
+			expect(o.detail).toMatch(/runs to its end/);
+			expect(canRetryRun(run)).toBe(false);
+		}
+		expect(canRetryRun({ status: "cancelled", stopping: false })).toBe(true);
+	});
+});
+
 describe("failureExplanation", () => {
 	it("returns null without a cause", () => {
 		expect(failureExplanation({ status: "failed" })).toBeNull();
@@ -138,6 +151,14 @@ describe("failureExplanation", () => {
 				},
 			}).title,
 		).toBe("The install script for nginx-common failed");
+	});
+
+	it("does not ask to wait for a report after a run was cut off", () => {
+		const f = failureExplanation({
+			failure: { cause: "interrupted", evidence: "The agent stopped" },
+		});
+		expect(f.title).toBe("The agent or the host stopped during the run");
+		expect(f.nextStep).toBe("Check the packages on the host, then retry.");
 	});
 
 	it("falls back to the unknown wording for a code it does not know", () => {

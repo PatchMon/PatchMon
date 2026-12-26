@@ -32,11 +32,20 @@ type Handler func(ctx context.Context, req *Request, grant Grant, stdout, stderr
 // Local runs requests in this process. It is the transport for an agent that is root.
 type Local struct {
 	Handler Handler
+	// Vet checks each request against the host policy before it runs; nil allows every request.
+	Vet func(req *Request) (Grant, error)
 }
 
 // Run implements Runner.
 func (l Local) Run(ctx context.Context, req *Request, stdout, stderr io.Writer) (json.RawMessage, error) {
-	res, err := l.Handler(ctx, req, Grant{}, orDiscard(stdout), orDiscard(stderr))
+	var grant Grant
+	if l.Vet != nil {
+		var err error
+		if grant, err = l.Vet(req); err != nil {
+			return nil, err
+		}
+	}
+	res, err := l.Handler(ctx, req, grant, orDiscard(stdout), orDiscard(stderr))
 	if err != nil {
 		return nil, err
 	}
@@ -92,7 +101,8 @@ var ErrHelperUnavailable = errors.New("privileged helper unavailable")
 // Client sends requests to the helper over its Unix socket.
 type Client struct {
 	Path string
-	// CancelGrace is how long to keep reading after a cancel while the helper stops the child.
+	// CancelGrace is how long to keep reading after a cancel while the helper stops the child. A patch has no limit:
+	// the helper answers when the package manager has finished.
 	CancelGrace time.Duration
 }
 
@@ -123,7 +133,9 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 		if uc, ok := conn.(*net.UnixConn); ok {
 			_ = uc.CloseWrite()
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(grace))
+		if req.Op != OpPkgPatch {
+			_ = conn.SetReadDeadline(time.Now().Add(grace))
+		}
 	})
 	defer stop()
 

@@ -7,6 +7,8 @@ const CLOSED_COLUMNS = new Set([
 	"ssg_version",
 	"config_version",
 	"auto_update",
+	"hypervisor",
+	"guest_id",
 ]);
 
 export const isClientHostColumn = (column) => !CLOSED_COLUMNS.has(column.id);

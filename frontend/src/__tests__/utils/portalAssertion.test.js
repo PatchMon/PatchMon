@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	capturePortalAssertion,
+	expectPortalReauth,
 	isPortalSignInPath,
 	isSameOriginPath,
 	markPortalReauth,
 	takePortalAssertion,
 	takePortalReauth,
 } from "../../utils/portalAssertion";
+import { memoryStorage } from "../memoryStorage";
 
 describe("portal assertion capture", () => {
 	afterEach(() => {
@@ -88,29 +90,69 @@ describe("isSameOriginPath", () => {
 });
 
 describe("return to My Profile after a fresh sign-in", () => {
+	const KEY = "patchmon.portal_reauth";
+
+	beforeEach(() => {
+		vi.stubGlobal("localStorage", memoryStorage());
+	});
+
 	afterEach(() => {
 		sessionStorage.clear();
+		vi.unstubAllGlobals();
+		vi.useRealTimers();
 	});
 
 	it("is taken once", () => {
-		markPortalReauth();
-		expect(takePortalReauth()).toBe(true);
-		expect(takePortalReauth()).toBe(false);
+		markPortalReauth("u1");
+		expect(takePortalReauth("u1")).toBe(true);
+		expectPortalReauth();
+		expect(takePortalReauth("u1")).toBe(false);
 	});
 
-	it("expires after ten minutes", () => {
-		sessionStorage.setItem(
-			"portal_reauth_at",
-			String(Date.now() - 10 * 60 * 1000 - 1),
-		);
-		expect(takePortalReauth()).toBe(false);
-		expect(sessionStorage.getItem("portal_reauth_at")).toBeNull();
+	it("is taken in the new tab an emailed link opens, and then no longer in the first one", () => {
+		markPortalReauth("u1");
+		sessionStorage.clear();
+		expectPortalReauth();
+		expect(takePortalReauth("u1")).toBe(true);
+		expectPortalReauth();
+		expect(takePortalReauth("u1")).toBe(false);
 	});
 
-	it("ignores a value it did not write", () => {
-		sessionStorage.setItem("portal_reauth_at", "not a time");
-		expect(takePortalReauth()).toBe(false);
-		sessionStorage.setItem("portal_reauth_at", String(Date.now() + 60000));
-		expect(takePortalReauth()).toBe(false);
+	it("is left alone by a tab that no sign-in reaches", () => {
+		markPortalReauth("u1");
+		sessionStorage.clear();
+		expect(takePortalReauth("u1")).toBe(false);
+		expectPortalReauth();
+		expect(takePortalReauth("u1")).toBe(true);
+	});
+
+	it("is dropped when somebody else signs in", () => {
+		markPortalReauth("u1");
+		expect(takePortalReauth("u2")).toBe(false);
+		expect(localStorage.getItem(KEY)).toBeNull();
+	});
+
+	it("lasts twenty minutes", () => {
+		vi.useFakeTimers();
+		markPortalReauth("u1");
+		vi.advanceTimersByTime(19 * 60 * 1000);
+		expect(takePortalReauth("u1")).toBe(true);
+		markPortalReauth("u1");
+		vi.advanceTimersByTime(20 * 60 * 1000);
+		expect(takePortalReauth("u1")).toBe(false);
+		expect(localStorage.getItem(KEY)).toBeNull();
+	});
+
+	it.each([
+		"not json",
+		"null",
+		"1",
+		'{"userId":"u1"}',
+		`{"userId":"u1","at":${Date.now() + 24 * 60 * 60 * 1000}}`,
+	])("ignores %s", (value) => {
+		localStorage.setItem(KEY, value);
+		expectPortalReauth();
+		expect(takePortalReauth("u1")).toBe(false);
+		expect(localStorage.getItem(KEY)).toBeNull();
 	});
 });

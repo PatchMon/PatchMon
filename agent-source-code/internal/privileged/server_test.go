@@ -276,3 +276,34 @@ func TestHelperPassesTheCleanupVerdict(t *testing.T) {
 		t.Errorf("report-only must refuse cleanup, got %q", got.CleanupRefusal)
 	}
 }
+
+func TestOnlyAPatchIsWaitedForAfterACancel(t *testing.T) {
+	for op, req := range map[string]*Request{
+		OpPkgPatch:   {Op: OpPkgPatch, Manager: "apt", Kind: KindAll},
+		OpPkgRefresh: {Op: OpPkgRefresh, Manager: "apt"},
+	} {
+		h := startHelper(t, "", 4242, func(ctx context.Context, _ *Request, _ Grant, stdout, _ io.Writer) (any, error) {
+			_, _ = io.WriteString(stdout, "started")
+			<-ctx.Done()
+			time.Sleep(400 * time.Millisecond)
+			_, _ = io.WriteString(stdout, " finished")
+			return nil, errors.New("stopped")
+		})
+		client := Client{Path: h.path, CancelGrace: 50 * time.Millisecond}
+		ctx, cancel := context.WithCancel(context.Background())
+		var out strings.Builder
+		_, err := client.Run(ctx, req, writerFunc(func(p []byte) (int, error) {
+			cancel()
+			return out.Write(p)
+		}), io.Discard)
+		cancel()
+		var remote *RemoteError
+		if waited := errors.As(err, &remote) && strings.HasSuffix(out.String(), " finished"); waited != (op == OpPkgPatch) {
+			t.Errorf("%s: waited = %v (%v, %q)", op, waited, err, out.String())
+		}
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

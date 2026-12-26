@@ -205,10 +205,9 @@ func TestSchemaChangesStayHiddenFromClients(t *testing.T) {
 	seedAll(r)
 	r.exec(`ALTER TABLE hosts ADD COLUMN new_text TEXT NOT NULL DEFAULT 'privatemark', ADD COLUMN new_null TEXT DEFAULT 'privatemark', ADD COLUMN new_json JSONB NOT NULL DEFAULT '{"k": "privatemark"}',
 		ADD COLUMN new_number INT NOT NULL DEFAULT 42, ADD COLUMN new_list TEXT[] NOT NULL DEFAULT '{privatemark}', ADD COLUMN new_time TIMESTAMPTZ NOT NULL DEFAULT now(), ADD COLUMN new_id UUID NOT NULL DEFAULT gen_random_uuid()`)
-	for _, table := range []string{"hypervisors", "hypervisor_guests", "host_hypervisor_links"} {
-		r.exec(`CREATE TABLE ` + table + ` (id TEXT PRIMARY KEY, name TEXT NOT NULL)`)
-		r.exec(`INSERT INTO ` + table + ` VALUES ('1', 'privatemark')`)
-	}
+	r.exec(`INSERT INTO hypervisors (host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name, reported_at) VALUES ($1, 'proxmox', 'privatemark', '9', 'privatemark', 'privatemark', 'privatemark', 'privatemark', NOW())`, r.alpha.hosts[1])
+	r.exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, first_seen_at, last_seen_at) VALUES ('1', $1, '100', 'privatemark', 'vm', 'running', NOW(), NOW())`, r.alpha.hosts[1])
+	r.exec(`INSERT INTO host_hypervisor_links (host_id, guest_id, method, pinned_uid, created_at, updated_at) VALUES ($1, '1', 'manual', 'privatemark', NOW(), NOW())`, r.alpha.hosts[0])
 	d := clientDB(t, r, r.alpha)
 	ctx := r.alpha.scoped(t.Context())
 	var hosts, number int
@@ -228,8 +227,10 @@ func TestSchemaChangesStayHiddenFromClients(t *testing.T) {
 			t.Errorf("%s: %d rows, %v", table, n, err)
 		}
 	}
-	if rec := r.do(r.alpha.token, http.MethodGet, "/api/v1/dashboard/hosts?limit=50", ""); rec.Code != http.StatusOK || leaks(rec.Body.String(), []string{private}) != "" {
-		t.Errorf("hosts page after a schema change: %d", rec.Code)
+	for _, page := range []string{"dashboard/hosts?limit=50", "dashboard/hosts/" + r.alpha.hosts[0], "dashboard/hosts/" + r.alpha.hosts[1]} {
+		if rec := r.do(r.alpha.token, http.MethodGet, "/api/v1/"+page, ""); rec.Code != http.StatusOK || leaks(rec.Body.String(), []string{private}) != "" {
+			t.Errorf("%s after a schema change: %d %s", page, rec.Code, leaks(rec.Body.String(), []string{private}))
+		}
 	}
 }
 

@@ -346,7 +346,7 @@ describe("acting on a run", () => {
 	});
 
 	it.each([
-		["running", {}, /can be left partly updated/],
+		["running", {}, /that step runs to its end first/],
 		["scheduled", {}, /will not start/],
 		["running", { dry_run: true }, /only a check/],
 	])("stops a %s run after asking", async (status, over, text) => {

@@ -76,6 +76,6 @@ export const stopWarning = (run) => {
 	if (run.dry_run)
 		return "This is only a check, so nothing has been installed.";
 	return run.status === "running"
-		? "Updates that are already installed stay installed. The host can be left partly updated."
+		? "Updates that are already installed stay installed. While packages are being changed, that step runs to its end first and the run shows as stopping."
 		: "Nothing has been installed yet, and this run will not start.";
 };

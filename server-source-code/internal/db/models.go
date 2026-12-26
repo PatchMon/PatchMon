@@ -529,6 +529,24 @@ type HostGroupMembership struct {
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 }
 
+type HostHypervisorLink struct {
+	HostID           string             `json:"host_id"`
+	GuestID          *string            `json:"guest_id"`
+	Method           *string            `json:"method"`
+	Trust            string             `json:"trust"`
+	VerifiedBy       *string            `json:"verified_by"`
+	VerifiedByUserID *string            `json:"verified_by_user_id"`
+	VerifiedAt       pgtype.Timestamptz `json:"verified_at"`
+	PinnedClusterKey *string            `json:"pinned_cluster_key"`
+	PinnedExternalID *string            `json:"pinned_external_id"`
+	PinnedUuid       *string            `json:"pinned_uuid"`
+	PinnedUid        *string            `json:"pinned_uid"`
+	Unlinked         bool               `json:"unlinked"`
+	Problem          *string            `json:"problem"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
 type HostPackage struct {
 	ID                 string           `json:"id"`
 	HostID             string           `json:"host_id"`
@@ -635,6 +653,40 @@ type HostVulnerability struct {
 	Exposed          bool               `json:"exposed"`
 	FirstSeen        pgtype.Timestamptz `json:"first_seen"`
 	LastSeen         pgtype.Timestamptz `json:"last_seen"`
+}
+
+type Hypervisor struct {
+	HostID           string             `json:"host_id"`
+	Platform         string             `json:"platform"`
+	PlatformName     string             `json:"platform_name"`
+	Version          string             `json:"version"`
+	IDLabel          string             `json:"id_label"`
+	NodeName         string             `json:"node_name"`
+	ClusterKey       string             `json:"cluster_key"`
+	ClusterName      *string            `json:"cluster_name"`
+	Clustered        bool               `json:"clustered"`
+	InventoryAllowed bool               `json:"inventory_allowed"`
+	SnapshotsAllowed bool               `json:"snapshots_allowed"`
+	MaxUsedPercent   *int32             `json:"max_used_percent"`
+	Capabilities     []byte             `json:"capabilities"`
+	ReportedAt       pgtype.Timestamptz `json:"reported_at"`
+	LeftOut          int32              `json:"left_out"`
+}
+
+type HypervisorGuest struct {
+	ID           string             `json:"id"`
+	NodeHostID   string             `json:"node_host_id"`
+	ExternalID   string             `json:"external_id"`
+	Name         string             `json:"name"`
+	Kind         string             `json:"kind"`
+	State        string             `json:"state"`
+	HardwareUuid *string            `json:"hardware_uuid"`
+	PlatformUid  *string            `json:"platform_uid"`
+	Macs         []string           `json:"macs"`
+	Snapshot     []byte             `json:"snapshot"`
+	FirstSeenAt  pgtype.Timestamptz `json:"first_seen_at"`
+	LastSeenAt   pgtype.Timestamptz `json:"last_seen_at"`
+	GoneAt       pgtype.Timestamptz `json:"gone_at"`
 }
 
 type InstallIdentity struct {
@@ -1103,6 +1155,7 @@ type PatchRun struct {
 	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
 	DeclineReason               *string          `json:"decline_reason"`
 	RetriedAsRunID              *string          `json:"retried_as_run_id"`
+	AgentEndPending             bool             `json:"agent_end_pending"`
 }
 
 type PatchRunItem struct {

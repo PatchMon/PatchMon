@@ -94,6 +94,10 @@ export const FAILURE_CAUSES = {
 		nextStep:
 			"Check that the host is up and the agent is running. The result is not known until the host reports again.",
 	},
+	interrupted: {
+		title: "The agent or the host stopped during the run",
+		nextStep: "Check the packages on the host, then retry.",
+	},
 	timed_out: {
 		title: "The host stopped reporting and the run timed out",
 		nextStep: "Check that the host is reachable, then retry.",
@@ -163,6 +167,7 @@ export const RETRYABLE_STATUSES = new Set([
 export const canRetryRun = (run) =>
 	Boolean(run) &&
 	!run.dry_run &&
+	!run.stopping &&
 	!run.retried_as_run_id &&
 	run.policy_snapshot?.source !== "policy" &&
 	RETRYABLE_STATUSES.has(run.status);
@@ -223,6 +228,14 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 	const host = runHostName(run);
 	const started = ts(run.started_at) != null;
 	const failure = failureExplanation(run);
+	if (run.stopping) {
+		return {
+			tone: "neutral",
+			headline: `The patch on ${host} is stopping.`,
+			detail:
+				"Once packages are being changed, the package manager runs to its end. PatchMon does not reboot the host before that. The output says what it waits for.",
+		};
+	}
 	switch (run.status) {
 		case "completed":
 			return completedOutcome(run, host);

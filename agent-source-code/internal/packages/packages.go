@@ -52,6 +52,8 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 	pacmanManager := NewPacmanManager(logger)
 	freebsdManager := NewFreeBSDManager(logger)
 	winManager := NewWindowsManager(logger)
+	macosManager := macpackages.NewMacOSManager(logger)
+	macosManager.SetRefresher(cacheRefresh.Refresher)
 
 	return &Manager{
 		logger:         logger,
@@ -62,7 +64,7 @@ func New(logger *logrus.Logger, cacheRefresh CacheRefreshConfig) *Manager {
 		freebsdManager: freebsdManager,
 		zypperManager:  &ZypperManager{logger: logger, refresher: cacheRefresh.Refresher, refreshMode: cacheRefresh.Mode},
 		winManager:     winManager,
-		macosManager:   macpackages.NewMacOSManager(logger),
+		macosManager:   macosManager,
 	}
 }
 
