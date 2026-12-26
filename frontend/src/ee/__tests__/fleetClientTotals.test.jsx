@@ -262,7 +262,7 @@ describe("the clients of one server", () => {
 describe("the CSV file", () => {
 	const CSV = "GET /fleet/clients.csv";
 	const TEXT =
-		"Hosts count for 30 days after they last reported, also when they were deleted. For a server with several clients the file shows that server's own numbers. The number we bill is on the Fleet page.";
+		"Hosts count for 30 days after they last reported, also when they were deleted. For a server with several clients the file shows that server's own numbers. The number we bill is at the top of this page.";
 	const button = () => screen.findByRole("button", { name: "Download CSV" });
 
 	it.each(["active", "read_only"])(

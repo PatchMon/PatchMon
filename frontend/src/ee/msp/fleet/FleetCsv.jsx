@@ -21,7 +21,7 @@ const FleetCsv = () => {
 			<p className="max-w-3xl text-sm text-secondary-600 dark:text-secondary-300">
 				Hosts count for 30 days after they last reported, also when they were
 				deleted. For a server with several clients the file shows that server's
-				own numbers. The number we bill is on the Fleet page.
+				own numbers. The number we bill is at the top of this page.
 			</p>
 			<button
 				type="button"
