@@ -614,7 +614,7 @@ This applies only to PatchMon Cloud, and only where it is switched on. Then thes
 | Support | **Raise a request**, **See support plans** or **Add support**, and **Open in portal** on a ticket |
 | Licence | **Add packs** |
 
-The other portal buttons, such as **Open portal** at the top of the Billing and Support pages, open the portal as usual.
+**Open portal** at the top of the Billing and Support pages does the same, once the client portal supports it: it opens your workspace's PatchMon page there, or the form for a new request if you don't have access to billing. The other portal buttons open the portal as usual.
 
 It works only when all of these are true. Otherwise the same button opens the portal as usual, where you sign in yourself, so it always leads somewhere:
 
