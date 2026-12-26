@@ -157,7 +157,7 @@ vet:
 .PHONY: lint
 lint:
 	@echo "Linting code..."
-	@PATH="/usr/local/bin/go/bin:$$PATH" GOFLAGS="$(BUILD_FLAGS)" $(GOLANGCI_LINT_CMD) run
+	@PATH="/usr/local/bin/go/bin:$$PATH" GOFLAGS="$(BUILD_FLAGS)" $(GOLANGCI_LINT_CMD) run --allow-parallel-runners
 
 # Run all checks (format, vet, lint, test) - use before commit
 .PHONY: check

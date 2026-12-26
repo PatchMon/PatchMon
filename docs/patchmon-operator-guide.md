@@ -8736,7 +8736,7 @@ The licence of PatchMon and the licences of the third-party software in it are h
 
 | What you have | Where the texts are |
 |---------------|---------------------|
-| Server, however it was installed | In the web interface: **Links**, then **Licences and source code** |
+| Server, however it was installed | In the web interface: **Links**, then **Licences and source code**. `patchmon-server licences` prints them, without a configuration or a database |
 | Server image | Also as files in `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
 | Agent, any operating system | `patchmon-agent licences` prints all of them |
 | Agent installed with `PatchMonAgent.pkg` | Also as files in `/usr/local/libexec/patchmon/` |

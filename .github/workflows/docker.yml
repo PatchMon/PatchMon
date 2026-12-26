@@ -694,6 +694,14 @@ jobs:
           node-version-file: "package.json"
           cache: ${{ github.ref_type != 'tag' && 'npm' || '' }}
 
+      - name: Require every licence text in the public source
+        if: github.repository == 'PatchMon/PatchMon' && github.event_name != 'pull_request_target'
+        run: &licence-texts |
+          set -euo pipefail
+          for f in LICENSE LICENSE-ENTERPRISE THIRD-PARTY-NOTICES agent-source-code/ee/LICENSE; do
+            [ -s "$f" ] && [ ! -L "$f" ] || { echo "::error::${f} is missing; the image and the agents must carry it"; exit 1; }
+          done
+
       # Built once for every architecture: the output is static JS/CSS/HTML and
       # is embedded into each binary by //go:embed.
       - name: Build frontend for embed
@@ -906,14 +914,6 @@ jobs:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.repository_owner }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Require every licence text in the public source
-        if: github.repository == 'PatchMon/PatchMon' && github.event_name != 'pull_request_target'
-        run: &licence-texts |
-          set -euo pipefail
-          for f in LICENSE LICENSE-ENTERPRISE THIRD-PARTY-NOTICES agent-source-code/ee/LICENSE; do
-            [ -s "$f" ] && [ ! -L "$f" ] || { echo "::error::${f} is missing; the image and the agents must carry it"; exit 1; }
-          done
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130

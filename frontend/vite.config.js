@@ -93,11 +93,11 @@ export default defineConfig({
 		// No manual chunks - let Vite handle bundling to avoid initialization order issues
 		rollupOptions: {
 			output: {
-				// Without an extension the name would end in a dot, which go:embed refuses.
+				// The licence texts have no extension. "patchmon-server licences" reads them under these names.
 				assetFileNames: ({ names }) =>
 					names[0]?.includes(".")
 						? "assets/[name]-[hash][extname]"
-						: "assets/[name]-[hash].txt",
+						: "licence-texts/[name].txt",
 			},
 		},
 	},
