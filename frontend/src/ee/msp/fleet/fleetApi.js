@@ -1,4 +1,4 @@
-import api from "../../../utils/api";
+import api, { LARGE_DOWNLOAD_TIMEOUT_MS } from "../../../utils/api";
 
 const CLIENTS = "/fleet/clients";
 const MEMBERSHIP = "/fleet-membership";
@@ -10,6 +10,11 @@ const clientPath = (id) => `${CLIENTS}/${encodeURIComponent(id)}`;
 export const fleetAPI = {
 	list: () => api.get(CLIENTS).then(body),
 	get: (id) => api.get(clientPath(id)).then(body),
+	csv: () =>
+		api.get(`${CLIENTS}.csv`, {
+			responseType: "blob",
+			timeout: LARGE_DOWNLOAD_TIMEOUT_MS,
+		}),
 	clientTotals: (params) =>
 		api.get("/fleet/client-totals", { params }).then(body),
 	create: (data) => api.post(CLIENTS, data).then(body),

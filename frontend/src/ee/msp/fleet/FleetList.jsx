@@ -213,8 +213,6 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 								canRename={canRename}
 								onRename={onRename}
 							/>
-							{clientsToggle(client)}
-							{isOpen(client) && <ServerClients client={client} />}
 							<ClientStatus client={client} />
 							{client.member && (
 								<dl className="grid grid-cols-2 gap-3 text-sm text-secondary-900 dark:text-white">
@@ -258,6 +256,8 @@ const FleetList = ({ clients, access, busyId, onAction, onRename }) => {
 									</div>
 								</dl>
 							)}
+							{clientsToggle(client)}
+							{isOpen(client) && <ServerClients client={client} />}
 							{actions(client)}
 						</li>
 					);

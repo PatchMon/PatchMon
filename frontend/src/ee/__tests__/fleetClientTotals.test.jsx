@@ -21,6 +21,8 @@ import {
 } from "./fleetServer";
 
 const auth = vi.hoisted(() => ({ msp: "active" }));
+const saveBlobResponse = vi.hoisted(() => vi.fn());
+vi.mock("../../utils/saveBlob", () => ({ saveBlobResponse }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		entitlements: { modules: { msp: auth.msp } },
@@ -92,6 +94,7 @@ const toggle = async () =>
 
 beforeEach(() => {
 	auth.msp = "active";
+	saveBlobResponse.mockReset();
 });
 
 describe("the clients on all servers", () => {
@@ -253,5 +256,50 @@ describe("the clients of one server", () => {
 		expect(
 			(await screen.findAllByText(/does not share totals per client now/))[0],
 		).toBeInTheDocument();
+	});
+});
+
+describe("the CSV file", () => {
+	const CSV = "GET /fleet/clients.csv";
+	const TEXT =
+		"Hosts count for 30 days after they last reported, also when they were deleted. For a server with several clients the file shows that server's own numbers. The number we bill is on the Fleet page.";
+	const button = () => screen.findByRole("button", { name: "Download CSV" });
+
+	it.each(["active", "read_only"])(
+		"is saved with the name from the server, licence %s",
+		async (msp) => {
+			auth.msp = msp;
+			const server = serve({ [LIST]: fleet([quiet]), [CSV]: "client,server" });
+			open();
+			expect(await screen.findByText(TEXT)).toBeInTheDocument();
+			fireEvent.click(await button());
+			await waitFor(() => expect(saveBlobResponse).toHaveBeenCalledTimes(1));
+			expect(saveBlobResponse.mock.calls[0]).toEqual([
+				expect.objectContaining({ data: "client,server" }),
+				"patchmon-fleet.csv",
+			]);
+			expect(server.count(CSV)).toBe(1);
+		},
+	);
+
+	it("says when the file could not be made", async () => {
+		serve({ [LIST]: fleet([quiet]), [CSV]: refuse(500, "x") });
+		open();
+		fireEvent.click(await button());
+		expect(
+			await screen.findByText("Could not make the file. Try again."),
+		).toBeInTheDocument();
+		expect(saveBlobResponse).not.toHaveBeenCalled();
+		expect(await button()).toBeEnabled();
+	});
+
+	it.each([
+		["nobody has joined", fleet([client("no_code")])],
+		["the server cannot make one", fleet([quiet], { own: undefined })],
+	])("is not offered when %s", async (_, answer) => {
+		serve({ [LIST]: answer });
+		open();
+		await screen.findByRole("table", { name: "Clients" });
+		expect(screen.queryByRole("button", { name: "Download CSV" })).toBeNull();
 	});
 });

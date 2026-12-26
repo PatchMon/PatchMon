@@ -15,6 +15,7 @@ import { LICENCE_SETTINGS_PATH } from "../../../utils/license";
 import AddClientDialog from "./AddClientDialog";
 import AllClients, { hasClientTotals } from "./AllClients";
 import ConfirmClientDialog from "./ConfirmClientDialog";
+import FleetCsv from "./FleetCsv";
 import FleetList from "./FleetList";
 import FleetNotice from "./FleetNotice";
 import FleetTotals from "./FleetTotals";
@@ -286,6 +287,11 @@ const FleetPage = () => {
 						</>
 					)}
 					{hasClientTotals(data) && <AllClients clients={data.clients} />}
+					{data.own &&
+						(hasClientTotals(data) ||
+							data.clients.some(({ member }) => member?.confirmed_at)) && (
+							<FleetCsv />
+						)}
 				</>
 			)}
 
