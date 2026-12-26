@@ -2644,7 +2644,7 @@ func (q *Queries) LockPatchRunForRetry(ctx context.Context, id string) (LockPatc
 const markPatchRunCancelledByUser = `-- name: MarkPatchRunCancelledByUser :execrows
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined')
+  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined','approved')
 `
 
 type MarkPatchRunCancelledByUserParams struct {

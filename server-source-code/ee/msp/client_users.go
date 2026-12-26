@@ -10,6 +10,11 @@ import (
 
 func createClientUser(ctx context.Context, users *store.UsersStore, u *models.User, clientID, role string, mayAct *bool, maxUsers *int, caller store.CallerExpect, audit store.AuditEntry) (*clientUser, error) {
 	u.Role = models.RoleMSPClient
+	if own := caller.StillAuthorised; mayAct != nil && *mayAct {
+		caller.StillAuthorised = func(c store.RoleCheck) bool {
+			return c.Caller != nil && store.CoversClientUsers(c.Caller) && (own == nil || own(c))
+		}
+	}
 	var out *clientUser
 	err := users.AdminTx(ctx, caller, func(tx *store.AdminTx) error {
 		if err := tx.CheckGrant(ctx, role); err != nil {
@@ -116,6 +121,9 @@ func releaseClientUser(ctx context.Context, users *store.UsersStore, userID stri
 		}
 		if before != nil {
 			meta["client_id"], meta["client_name"], meta["previous_role"] = before.ClientID, before.ClientName, before.Role
+		}
+		if err := tx.EndClientReboots(ctx); err != nil {
+			return err
 		}
 		if err := tx.Q.DeleteMSPClientUser(ctx, userID); err != nil {
 			return err

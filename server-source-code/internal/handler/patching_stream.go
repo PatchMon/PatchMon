@@ -241,7 +241,7 @@ func writeJSONWithDeadline(conn *websocket.Conn, v any) error {
 // isTerminalPatchStatus reports whether a run has already reached a final state.
 func isTerminalPatchStatus(status string) bool {
 	switch status {
-	case "completed", "failed", "cancelled", "timed_out", "agent_disconnected", "validated", "dry_run_completed", "declined":
+	case "completed", "failed", "cancelled", "timed_out", "agent_disconnected", "validated", "dry_run_completed", "declined", "approved":
 		return true
 	default:
 		return false

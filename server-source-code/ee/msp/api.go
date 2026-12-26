@@ -283,6 +283,10 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if req.MayAct != nil && *req.MayAct && !a.d.Users.MayChangeRoleOf(r, &models.User{Role: models.RoleMSPClient}) {
+		refuse(w, http.StatusForbidden, "user_not_allowed", "Letting a client user patch and reboot needs every permission a client user can hold")
+		return
+	}
 	if problem := a.d.Users.NewUserProblem(r.Context(), req.Username, &req.Email, &req.Password); problem != "" {
 		refuse(w, http.StatusBadRequest, "invalid_user", problem)
 		return

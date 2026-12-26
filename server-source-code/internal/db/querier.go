@@ -139,6 +139,7 @@ type Querier interface {
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelFleetCode(ctx context.Context, arg CancelFleetCodeParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
+	CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQueuedRebootsAskedForByParams) error
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
 	// Keep the status list in step with store.IsRetryableRunStatus.

@@ -156,7 +156,7 @@ WHERE id = $1
 -- so progress chunks the agent appended between our read and write are preserved.
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined');
+  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined','approved');
 
 -- name: ListUnclassifiedFailedPatchRuns :many
 SELECT id, octet_length(shell_output)::bigint AS output_bytes FROM patch_runs

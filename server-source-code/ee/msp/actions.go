@@ -193,6 +193,13 @@ func (h *scopeHook) RunRefusal(ctx context.Context, query clientscope.QueryRow, 
 }
 
 func (h *scopeHook) RebootRefusal(ctx context.Context, query clientscope.QueryRow, rebootID string) (string, error) {
+	var runID string
+	if err := query(ctx, `SELECT COALESCE((SELECT patch_run_id FROM public.host_reboots WHERE id = $1 AND source = 'patch_run'), '')`, rebootID).Scan(&runID); err != nil {
+		return "", err
+	}
+	if runID != "" {
+		return h.RunRefusal(ctx, query, runID)
+	}
 	var userID, hostID, clientID string
 	err := query(ctx, `SELECT u.id, r.host_id, COALESCE(m.client_id, '') FROM public.host_reboots r JOIN public.users u ON u.id = r.requested_by_user_id
 		LEFT JOIN public.msp_client_users m ON m.user_id = u.id WHERE r.id = $1 AND r.source = 'manual' AND u.role = 'patchmon_msp_client'`, rebootID).Scan(&userID, &hostID, &clientID)

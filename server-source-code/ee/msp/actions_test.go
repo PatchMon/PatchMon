@@ -173,6 +173,9 @@ func TestAClientPatchesAndRebootsItsOwnHost(t *testing.T) {
 	if list := x.r.do(x.staff, http.MethodGet, "/api/v1/patching/runs/"+run, "").Body.String(); !strings.Contains(list, `"triggered_by_username":"me"`) || !strings.Contains(list, `"approved_by_username":"mate"`) {
 		t.Errorf("staff see %s", list)
 	}
+	if code, _, body := x.post(x.mate, "/patching/runs/"+dry+"/stop", `{}`); code != http.StatusConflict || x.value(`SELECT status FROM patch_runs WHERE id = $1`, dry) != "approved" {
+		t.Errorf("stop an approved request: %d %s", code, body)
+	}
 	if code, _, body := x.post(x.mate, "/patching/runs/"+run+"/stop", `{}`); code != http.StatusOK || x.value(`SELECT status FROM patch_runs WHERE id = $1`, run) != "cancelled" {
 		t.Errorf("stop: %d %s", code, body)
 	}

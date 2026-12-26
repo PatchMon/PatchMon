@@ -192,12 +192,21 @@ func TestAWaitingRunOrRebootOfAClientIsCheckedAgainInTheQueue(t *testing.T) {
 		t.Errorf("without a licence the run may start: %q %v", got, err)
 	}
 	for _, ch := range x.changes() {
-		x.each(ch.do, func(sql string) { x.r.exec(sql) })
+		if ch.name == "user made staff" {
+			if rec := x.r.do(x.staff, http.MethodDelete, "/api/v1/msp/client-users/"+x.meID, `{"role":"patcher"}`); rec.Code != http.StatusOK {
+				t.Fatalf("%s: %d %s", ch.name, rec.Code, rec.Body)
+			}
+		} else {
+			x.each(ch.do, func(sql string) { x.r.exec(sql) })
+		}
 		got := refusals(run, reboot)
-		if got[0] == "" || (got[1] == "" && ch.name != "user made staff") {
-			t.Errorf("%s: refusals %q", ch.name, got)
+		ended := x.value(`SELECT status || ': ' || COALESCE(error_message, '') FROM host_reboots WHERE id = $1`, reboot)
+		if got[0] == "" || (got[1] == "") != strings.HasPrefix(ended, "cancelled: The client user who asked for this") {
+			t.Errorf("%s: refusals %q, the reboot is %s", ch.name, got, ended)
 		}
 		x.each(ch.undo, func(sql string) { x.r.exec(sql) })
+		x.r.exec(`UPDATE host_reboots SET status = 'queued', error_message = NULL, completed_at = NULL WHERE id = $1`, reboot)
+		x.r.exec(`UPDATE user_sessions SET is_revoked = false`)
 	}
 	staffRun, staffReboot := start(x.staff)
 	x.r.exec(`DELETE FROM msp_client_groups`)
@@ -230,9 +239,14 @@ func TestAWaitingRunOrRebootOfAClientIsCheckedAgainInTheQueue(t *testing.T) {
 	}
 
 	x.r.exec(`UPDATE msp_client_users SET may_act = true`)
-	run, _ = start(x.mate)
-	x.r.exec(`DELETE FROM users WHERE username = 'mate'`)
+	run, reboot = start(x.mate)
+	if rec := x.r.do(x.staff, http.MethodDelete, "/api/v1/auth/admin/users/"+x.value(`SELECT id FROM users WHERE username = 'mate'`), ""); rec.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", rec.Code, rec.Body)
+	}
 	if got := refusals(run, ""); got[0] == "" {
 		t.Error("a run of a deleted client user may start")
+	}
+	if got := x.value(`SELECT status || ': ' || error_message FROM host_reboots WHERE id = $1`, reboot); !strings.HasPrefix(got, "cancelled: The client user who asked for this") {
+		t.Errorf("the reboot of a deleted client user: %s", got)
 	}
 }

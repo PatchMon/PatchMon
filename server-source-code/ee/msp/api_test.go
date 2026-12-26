@@ -863,3 +863,33 @@ func TestAdministratorsActingAtOnceOverHTTP(t *testing.T) {
 		}
 	}
 }
+
+func TestLettingANewClientUserActNeedsWhatAClientUserCanHold(t *testing.T) {
+	x := newAPIRig(t, Module)
+	x.role("viewonly", "can_view_hosts")
+	x.role("helper", without(without(keeperFlags, "can_manage_patching"), "can_reboot_hosts")...)
+	x.role("keeper", keeperFlags...)
+	path, helper, keeper := "/clients/"+x.newClient("Acme")+"/users", x.user("helper"), x.user("keeper")
+	body := func(name string, mayAct bool) map[string]any {
+		b := newUserBody(name, "viewonly")
+		b["may_act"] = mayAct
+		return b
+	}
+	if a := x.as(helper, http.MethodPost, path, body("one", true)); a.status != http.StatusForbidden || a.code() != "user_not_allowed" {
+		t.Errorf("without the rights: %d %s", a.status, a.body)
+	}
+	for name, mayAct := range map[string]bool{"two": false, "three": true} {
+		caller := map[bool]string{false: helper, true: keeper}[mayAct]
+		if a := x.as(caller, http.MethodPost, path, body(name, mayAct)); a.status != http.StatusCreated || a.json["user"].(map[string]any)["may_act"] != mayAct {
+			t.Errorf("may act %v: %d %s", mayAct, a.status, a.body)
+		}
+	}
+	hooked := &beforeUse{d: x.d, hook: func() { x.exec(`UPDATE role_permissions SET can_reboot_hosts = false WHERE role = 'keeper'`) }}
+	x.a.d.Users = handler.NewUsersHandler(store.NewUsersStore(hooked), store.NewSessionsStore(x.d), store.NewTrustedDevicesStore(x.d), x.a.d.Permissions, store.NewSettingsStore(x.d), nil, nil, x.d, nil, nil)
+	if a := x.as(keeper, http.MethodPost, path, body("four", true)); a.status != http.StatusConflict || a.code() != "caller_changed" {
+		t.Errorf("rights lost meanwhile: %d %s", a.status, a.body)
+	}
+	if n := x.text(`SELECT COUNT(*) FROM msp_client_users`); n != "2" {
+		t.Errorf("%s client users, want 2", n)
+	}
+}

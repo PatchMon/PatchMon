@@ -172,7 +172,7 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 		_, err := h.reboots.End(ctx, r.ID, r.HostID, store.RebootStatusFailed, "Host not found")
 		return err
 	}
-	if hook := clientscope.Installed(); hook != nil && d != nil && r.RequestedByUserID != nil {
+	if hook := clientscope.Installed(); hook != nil && d != nil {
 		reason, err := hook.RebootRefusal(ctx, d.RawQueryRow, r.ID)
 		if err != nil {
 			return err
