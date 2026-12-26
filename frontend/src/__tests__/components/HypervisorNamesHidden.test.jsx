@@ -28,6 +28,8 @@ import guestPicker from "../fixtures/hypervisor/server/guest_picker.json";
 import filterOptions from "../fixtures/hypervisor/server/hosts_filter_hypervisors.json";
 import linkAmbiguous from "../fixtures/hypervisor/server/link_ambiguous.json";
 import linkChanged from "../fixtures/hypervisor/server/link_changed.json";
+import linkClaimed from "../fixtures/hypervisor/server/link_claimed.json";
+import linkClaimedVerified from "../fixtures/hypervisor/server/link_claimed_verified.json";
 import linkGone from "../fixtures/hypervisor/server/link_gone.json";
 import linkLinked from "../fixtures/hypervisor/server/link_linked_step_1.json";
 import {
@@ -128,14 +130,11 @@ describe("server answers with names", () => {
 	});
 });
 
-const RIVAL = { ...linkAmbiguous.candidates[1], host: null };
+const RIVAL = linkClaimed.candidates[1];
 const claimedBy = (rivals, changes = {}) => ({
-	...linkLinked,
-	problem: "ambiguous",
-	candidates: [
-		{ ...linkAmbiguous.candidates[0], host: { id: "h1", name: "db-01" } },
-		...rivals,
-	],
+	...linkClaimed,
+	can_verify: false,
+	candidates: [linkClaimed.candidates[0], ...rivals],
 	...changes,
 });
 
@@ -170,7 +169,7 @@ describe("a linked host that another guest matches too", () => {
 	});
 
 	it("points to verifying where that is possible", async () => {
-		link = claimedBy([RIVAL], { can_verify: true });
+		link = linkClaimed;
 		showCard();
 		expect(
 			await screen.findByText(
@@ -197,7 +196,7 @@ describe("a linked host that another guest matches too", () => {
 	});
 
 	it("shows a proven link as working", async () => {
-		link = claimedBy([RIVAL], { trust: "verified", verified_by: "proof" });
+		link = linkClaimedVerified;
 		showCard();
 		expect(
 			await screen.findByText(

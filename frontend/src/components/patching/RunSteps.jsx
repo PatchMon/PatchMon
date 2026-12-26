@@ -9,6 +9,7 @@ import { formatDate, formatRelativeTime } from "../../utils/api";
 import { hypervisorAPI, invalidateHypervisor } from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
+	guestLeft,
 	guestTitle,
 	isGuestStuck,
 	onNode,
@@ -38,8 +39,14 @@ export const useDeleteSnapshot = (onDeleted) => {
 	const queryClient = useQueryClient();
 	const mutation = useMutation({
 		mutationFn: (snapshot) => hypervisorAPI.deleteSnapshot(snapshot.id),
-		onSuccess: () => {
-			toast.success("The snapshot is being deleted");
+		onSuccess: (res) => {
+			if (res?.data?.state === "missing") {
+				toast.info(
+					"The guest no longer exists, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
+				);
+			} else {
+				toast.success("The snapshot is being deleted");
+			}
 			onDeleted?.();
 		},
 		onError: (err) =>
@@ -53,7 +60,9 @@ export const useDeleteSnapshot = (onDeleted) => {
 	const ask = async (snapshot) => {
 		const ok = await confirm({
 			title: "Delete this snapshot",
-			message: `Delete ${snapshot.name}? You can then no longer go back to how the guest was before this run. The guest itself is not changed.`,
+			message: guestLeft(snapshot)
+				? `PatchMon looks for the guest of ${snapshot.name} first. If that guest was deleted, only the record of the snapshot is closed.`
+				: `Delete ${snapshot.name}? You can then no longer go back to how the guest was before this run. The guest itself is not changed.`,
 			confirmLabel: "Delete snapshot",
 		});
 		if (ok) mutation.mutate(snapshot);
@@ -187,6 +196,12 @@ export const SnapshotDetails = ({
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
 					PatchMon tried to delete this snapshot and could not. {lastError} It
 					tries again by itself.
+				</p>
+			)}
+			{present && canManage && guestLeft(snapshot) && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					If the guest was deleted, delete this snapshot here too. PatchMon then
+					closes its record.
 				</p>
 			)}
 			{present && <RollbackHelp snapshot={snapshot} />}

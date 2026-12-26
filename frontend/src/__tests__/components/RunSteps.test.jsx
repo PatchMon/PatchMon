@@ -289,6 +289,62 @@ describe("RunSteps", () => {
 		},
 	);
 
+	const deleteLeft = async (code = "guest_not_here") => {
+		show(run({ guest_snapshot: { ...SNAPSHOT, last_code: code } }));
+		await userEvent.click(
+			screen.getByRole("button", { name: /^Delete snapshot/ }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog).toHaveTextContent(
+			"If that guest was deleted, only the record of the snapshot is closed.",
+		);
+		await userEvent.click(
+			within(dialog).getByRole("button", { name: "Delete snapshot" }),
+		);
+	};
+
+	it.each(["guest_not_here", "identity_changed"])(
+		"does not say deleted when only the record is closed: %s",
+		async (code) => {
+			hypervisorAPI.deleteSnapshot.mockResolvedValue({
+				status: 200,
+				data: { id: "s1", state: "missing" },
+			});
+			await deleteLeft(code);
+			expect(
+				await screen.findByText(
+					/closed the record of this snapshot\. Nothing was deleted on a hypervisor\./,
+				),
+			).toBeVisible();
+			expect(screen.queryByText("The snapshot is being deleted")).toBeNull();
+		},
+	);
+
+	it.each([
+		[
+			"guest_on_another_node",
+			"VMID 104 is on pve2. Verify the link of its host, and PatchMon can remove the snapshot there.",
+		],
+		[
+			"cluster_not_reporting",
+			"pve2 has not sent its guest list since 25 Dec 2026, 14:05 UTC, so VMID 104 may still be there.",
+		],
+	])(
+		"shows the server's reason when the guest may still exist: %s",
+		async (code, error) => {
+			hypervisorAPI.deleteSnapshot.mockRejectedValue({
+				response: { status: 409, data: { code, error } },
+			});
+			await deleteLeft();
+			expect(await screen.findByText(error)).toBeVisible();
+		},
+	);
+
+	it("mentions a deleted guest only when the guest is not where it was", () => {
+		show(run({ guest_snapshot: SNAPSHOT }));
+		expect(screen.queryByText(/If the guest was deleted/)).toBeNull();
+	});
+
 	it("offers no delete when the snapshot has no ID to delete", () => {
 		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));
 		expect(screen.getByText(SNAPSHOT.name)).toBeVisible();

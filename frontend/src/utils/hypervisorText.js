@@ -305,6 +305,10 @@ export const stuckCode = (snapshot) =>
 
 export const isGuestStuck = (code) => [...STUCK_CODES.values()].includes(code);
 
+const LEFT_CODES = new Set(["guest_not_here", "identity_changed"]);
+
+export const guestLeft = (snapshot) => LEFT_CODES.has(snapshot?.last_code);
+
 export const stepCode = (run, step) => {
 	const code = step?.code ?? null;
 	const snapshot = run?.guest_snapshot;
