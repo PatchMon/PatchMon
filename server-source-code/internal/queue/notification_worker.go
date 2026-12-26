@@ -1295,6 +1295,13 @@ func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context,
 				return true
 			}
 		}
+	case alertSnapshotStuck:
+		key := nocMetaStr(p.Metadata, "alert_key")
+		for _, a := range active {
+			if key != "" && alertKey(a.Metadata) == key {
+				return true
+			}
+		}
 	case "container_stopped", "container_started":
 		containerID := nocMetaStr(p.Metadata, "container_id")
 		if containerID == "" {

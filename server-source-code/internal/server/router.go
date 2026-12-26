@@ -284,7 +284,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	if rdb != nil {
 		sshTicketStore = store.NewSshTicketStore(redisResolver)
 	}
-	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithPermissions(permissionsStore)
+	guestReadiness := handler.NewGuestReadiness(dbProvider, registry)
+	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithPermissions(permissionsStore).WithReadiness(guestReadiness)
 	hostRebootsHandler := handler.NewHostRebootsHandler(store.NewHostRebootsStore(dbProvider), hostsStore, queueClient, notifyEmit, log).WithAgents(registry).
 		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore))
 	if queueInspector != nil {
@@ -294,7 +295,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	hypervisorsStore := store.NewHypervisorsStore(dbProvider)
 	hypervisorMatcher := handler.NewHypervisorMatcher(hypervisorsStore, queueClient, redisResolver)
 	installHandler.WithHypervisorLinks(hypervisorsStore, hypervisorMatcher)
-	hypervisorsHandler := handler.NewHypervisorsHandler(hypervisorsStore, hostsStore, permissionsStore, registry).WithMatcher(hypervisorMatcher)
+	hypervisorsHandler := handler.NewHypervisorsHandler(hypervisorsStore, hostsStore, permissionsStore, registry).WithMatcher(hypervisorMatcher).WithGuestJobs(store.NewGuestSnapshotsStore(dbProvider), queueClient)
 	if queueClient != nil {
 		installHandler.WithPolicyScheduler(queueClient)
 	}
@@ -356,7 +357,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	patchPoliciesStore := store.NewPatchPoliciesStore(dbProvider)
 	patchAssignmentsStore := store.NewPatchPolicyAssignmentsStore(dbProvider)
 	patchExclusionsStore := store.NewPatchPolicyExclusionsStore(dbProvider)
-	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider)).WithPolicies(policyResolver)
+	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider)).WithPolicies(policyResolver).WithReadiness(guestReadiness)
 	// Wire up the live patch-run stream hub and the agent WebSocket registry
 	// for the stop-run endpoint. Kept as optional dependencies so unrelated
 	// call-sites don't need to thread them.
@@ -471,6 +472,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentPingBodyLimitBytes })).Post("/hosts/ping", installHandler.ServePing)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentUpdateBodyLimitBytes })).Post("/hosts/update", installHandler.ServeUpdate)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(*config.ResolvedConfig) int64 { return hypervisor.MaxInventoryBytes })).Post("/hosts/guests", hypervisorsHandler.ReceiveInventory)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Post("/hosts/guest-jobs/{jobId}/result", hypervisorsHandler.JobResult)
 		r.Post("/hosts/bootstrap/exchange", installHandler.BootstrapExchange)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentPingBodyLimitBytes })).Post("/hosts/reenrolment-notice", hostsHandler.ReenrolmentNotice)
 		r.With(agentGate).Get("/hosts/integrations", integrationsHandler.AgentGetIntegrationStatus)
@@ -713,6 +715,11 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/hypervisor-link/detect", hypervisorsHandler.DetectLink)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/guests", hypervisorsHandler.ListGuests)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Get("/hypervisor-guests", hypervisorsHandler.PickerGuests)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), workingHost).Post("/hosts/{hostId}/hypervisor-link/verify", hypervisorsHandler.VerifyLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/hypervisor-link/confirm", hypervisorsHandler.ConfirmLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), workingHost).Post("/hosts/{hostId}/guests/verify-all", hypervisorsHandler.VerifyAll)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/guest-snapshots", hypervisorsHandler.ListSnapshots)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/guest-snapshots/{snapshotId}", hypervisorsHandler.DeleteSnapshot)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/create", hostsHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/{hostId}/groups", hostsHandler.UpdateGroups)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/bulk/groups", hostsHandler.BulkUpdateGroups)
@@ -838,6 +845,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(managePolicies).Delete("/coordination-rules/{ruleId}", coordinationHandler.Delete)
 			r.With(viewPolicies).Get("/policies", policiesHandler.List)
 			r.With(managePolicies).Post("/policies", policiesHandler.Create)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/policies/readiness", policiesHandler.Readiness)
 			r.With(managePolicies).Post("/policies/reorder", policiesHandler.Reorder)
 			r.With(viewPolicies).Get("/policies/upgrade-notes", policiesHandler.ListUpgradeNotes)
 			r.With(managePolicies).Post("/policies/upgrade-notes/acknowledge", policiesHandler.AcknowledgeUpgradeNotes)

@@ -1,7 +1,7 @@
 -- patch_runs
 -- name: CreatePatchRun :exec
-INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), NOW(), NOW());
+INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, actions, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), $27, NOW(), NOW());
 
 -- name: UpdatePatchRunValidated :execrows
 -- Agent streams progress chunks during the run, then sends the final authoritative
@@ -72,7 +72,7 @@ UPDATE patch_runs SET status = 'running', started_at = NOW(), completed_at = NUL
     shell_output = '', packages_affected = NULL, error_message = NULL, updated_at = NOW()
 FROM prev
 WHERE patch_runs.id = $1
-  AND patch_runs.status IN ('queued','pending_validation','running','agent_disconnected')
+  AND patch_runs.status IN ('queued','pending_validation','running','agent_disconnected') AND patch_runs.phase IS DISTINCT FROM 'pre'
 RETURNING (prev.prev_started_at IS NULL)::boolean AS first_start;
 
 -- name: ActivateScheduledPatchRun :execrows
@@ -110,7 +110,7 @@ UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
 -- server-side "we gave up waiting" markers, so a recovering agent posting a late
 -- genuine "completed" must be able to unwedge the row and deliver the real output.
 UPDATE patch_runs SET status = 'completed', shell_output = sqlc.arg('shell_output'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW()
-WHERE id = sqlc.arg('id') AND NOT dry_run
+WHERE id = sqlc.arg('id') AND NOT dry_run AND phase IS DISTINCT FROM 'pre'
   AND status IN ('queued','running','agent_disconnected','timed_out');
 
 -- name: UpdatePatchRunFailed :execrows
@@ -125,7 +125,7 @@ WHERE id = $1
 -- The agent's own failed report; server-side failures use UpdatePatchRunFailed.
 UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out') AND phase IS DISTINCT FROM 'pre';
 
 -- name: UpdatePatchRunCancelled :execrows
 -- Terminal cancelled state set by the agent's late "cancelled" stage report.
@@ -138,7 +138,7 @@ WHERE id = $1
 -- lets the agent's authoritative output land on it without a status change.
 UPDATE patch_runs SET status = 'cancelled', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out');
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out') AND phase IS DISTINCT FROM 'pre';
 
 -- name: UpdatePatchRunCancelledOutput :execrows
 -- Fields-only follow-up for the DB-first user-cancel path
@@ -530,14 +530,14 @@ RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
 -- outcome the agent later reports.
 UPDATE patch_runs
 SET status = 'timed_out', error_message = sqlc.narg('error_message'), completed_at = NOW(), updated_at = NOW()
-WHERE patch_runs.status = 'running'
+WHERE patch_runs.status = 'running' AND patch_runs.phase IS DISTINCT FROM 'pre'
   AND patch_runs.updated_at < sqlc.arg('stale_before')
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
 
 -- name: MarkPatchRunsAgentDisconnected :execrows
 UPDATE patch_runs
 SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW()
-WHERE host_id = $2 AND status = 'running';
+WHERE host_id = $2 AND status = 'running' AND phase IS DISTINCT FROM 'pre';
 
 -- name: CreatePatchBatch :exec
 INSERT INTO patch_batches (id, created_by_user_id, max_concurrent, stagger_seconds, reserved_slots, created_at)

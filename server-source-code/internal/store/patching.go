@@ -682,6 +682,8 @@ type CreateRunOpts struct {
 	ApprovalRecheck func(ctx context.Context, q *db.Queries) error
 	// RetryOf is the failed run this run retries; the insert fails with ErrRunAlreadyRetried if it already has one.
 	RetryOf *string
+	// Actions are the actions of the host's policy when the run was created.
+	Actions []byte
 }
 
 // ErrRunAlreadyRetried means the run was already retried by another request.
@@ -1042,8 +1044,10 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var runOptions []byte
 	var packageVersions []byte
 	var approvalRequired *bool
+	var actions []byte
 	requester := triggeredByUserID
 	if opts != nil {
+		actions = opts.Actions
 		approvalRequired = opts.ApprovalRequired
 		if opts.Requester != nil {
 			requester = opts.Requester
@@ -1088,6 +1092,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		PackageVersions:           packageVersions,
 		ApprovalRequiredByPolicy:  approvalRequired,
 		RequestedByUserIDSnapshot: requester,
+		Actions:                   actions,
 	}, nil
 }
 
@@ -1350,6 +1355,9 @@ type DisruptionTx interface {
 	ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error)
 	MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error)
 	CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*CoordinationHold, error)
+	GuestIsPatching(ctx context.Context, nodeHostID string) (bool, error)
+	NodeIsBusy(ctx context.Context, nodeHostID string) (bool, error)
+	StartActions(ctx context.Context, runID string) error
 }
 
 // CoordinationHold is the coordination rule that holds a disruption back, and why.
@@ -1364,6 +1372,11 @@ type disruptionTx struct{ q *db.Queries }
 // Disrupt runs fn in one transaction holding hostID's advisory lock, so a patch run and a reboot
 // can never both be dispatched to the host.
 func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(DisruptionTx) error) error {
+	return s.DisruptHosts(ctx, []string{hostID}, fn)
+}
+
+// DisruptHosts is Disrupt holding the locks of several hosts, taken in ID order.
+func (s *PatchRunsStore) DisruptHosts(ctx context.Context, hostIDs []string, fn func(DisruptionTx) error) error {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -1373,8 +1386,10 @@ func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(Dis
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 	q := d.Queries.WithTx(tx)
-	if err := q.LockHostForDisruption(ctx, hostID); err != nil {
-		return err
+	for _, id := range slices.Sorted(slices.Values(hostIDs)) {
+		if err := q.LockHostForDisruption(ctx, id); err != nil {
+			return err
+		}
 	}
 	if err := fn(disruptionTx{q: q}); err != nil {
 		return err
@@ -1388,6 +1403,28 @@ func (t disruptionTx) HostHasActiveRun(ctx context.Context, hostID string) (bool
 
 func (t disruptionTx) HostRebootInProgress(ctx context.Context, hostID string) (bool, error) {
 	return t.q.HostRebootInProgress(ctx, hostID)
+}
+
+func (t disruptionTx) GuestIsPatching(ctx context.Context, nodeHostID string) (bool, error) {
+	return t.q.GuestOfHostIsPatching(ctx, nodeHostID)
+}
+
+func (t disruptionTx) NodeIsBusy(ctx context.Context, nodeHostID string) (bool, error) {
+	return t.q.HostIsPatchingOrRebooting(ctx, nodeHostID)
+}
+
+// StartActions puts a claimed run in phase pre with its steps.
+func (t disruptionTx) StartActions(ctx context.Context, runID string) error {
+	n, err := t.q.StartPatchRunActions(ctx, runID)
+	if err != nil || n == 0 {
+		return err
+	}
+	for i, kind := range []string{StepGuestCheck, StepGuestSnapshot, StepHealthCheck} {
+		if err := t.q.InsertPatchRunStep(ctx, db.InsertPatchRunStepParams{ID: uuid.NewString(), PatchRunID: runID, Ordinal: int32(i + 1), Kind: kind}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t disruptionTx) BatchAtLimit(ctx context.Context, batchID string) (bool, error) {
@@ -1487,6 +1524,15 @@ func (t disruptionTx) CoordinationHold(ctx context.Context, hostID string, reboo
 func (t disruptionTx) MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error) {
 	n, err := t.q.MarkHostRebootSent(ctx, db.MarkHostRebootSentParams{ID: id, BootTime: pgtime.FromPtrTz(bootTime)})
 	return n > 0, err
+}
+
+// LinkedNode is the hypervisor node a host is linked to, or "".
+func (s *PatchRunsStore) LinkedNode(ctx context.Context, hostID string) (string, error) {
+	id, err := s.db.DB(ctx).Queries.GetLinkedNodeID(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // GetBatch returns a patch batch, or nil when it does not exist.

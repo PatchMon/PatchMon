@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -54,6 +55,8 @@ type windowsRunPlan struct {
 type runRequestError struct {
 	Status int
 	Body   map[string]interface{}
+	// notReady is set when the host needs a snapshot first and cannot get one.
+	notReady *hypervisor.Reason
 }
 
 func badRunRequest(msg string) *runRequestError {

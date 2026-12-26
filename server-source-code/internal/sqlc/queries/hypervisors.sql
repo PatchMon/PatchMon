@@ -43,6 +43,29 @@ SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_
 FROM hypervisor_guests g
 JOIN hypervisors h ON h.host_id = g.node_host_id;
 
+-- name: ListGuestsThatMatchHost :many
+SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
+    g.first_seen_at, h.cluster_key, h.node_name, h.reported_at
+FROM hypervisor_guests g
+JOIN hypervisors h ON h.host_id = g.node_host_id
+WHERE g.gone_at IS NULL AND g.node_host_id <> sqlc.arg('host_id')
+  AND ((g.kind = 'vm' AND g.hardware_uuid = (SELECT lower(x.machine_id) FROM hosts x WHERE x.id = sqlc.arg('host_id')))
+    OR g.macs && ARRAY(SELECT lower(i->>'macAddress') FROM hosts x
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(x.network_interfaces) = 'array' THEN x.network_interfaces ELSE '[]'::jsonb END) i
+        WHERE x.id = sqlc.arg('host_id') AND COALESCE(i->>'macAddress', '') <> ''))
+ORDER BY (g.id = sqlc.arg('picked')::text) DESC, g.id
+LIMIT sqlc.arg('row_limit');
+
+-- name: AnotherHostMatchesGuest :one
+SELECT EXISTS (
+    SELECT 1 FROM hypervisor_guests g
+    JOIN hosts x ON x.id <> g.node_host_id AND x.id <> sqlc.arg('host_id')::text
+    WHERE g.id = sqlc.arg('guest_id')::text
+      AND ((g.kind = 'vm' AND lower(x.machine_id) = g.hardware_uuid)
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(x.network_interfaces) = 'array' THEN x.network_interfaces ELSE '[]'::jsonb END) i
+            WHERE lower(i->>'macAddress') = ANY(g.macs)))
+);
+
 -- The caller joins hosts and guests: as one query this takes seconds until the tables are analysed.
 -- name: ListHostsWithMachineIDs :many
 SELECT id, lower(machine_id)::text AS machine_id FROM hosts WHERE lower(machine_id) = ANY(sqlc.arg('machine_ids')::text[]);

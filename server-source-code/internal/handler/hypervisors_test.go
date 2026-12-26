@@ -52,6 +52,7 @@ func newHVLab(t *testing.T, d *database.DB) *hvLab {
 	links := store.NewHypervisorsStore(resolver)
 	l.h = NewHypervisorsHandler(links, hosts, store.NewPermissionsStore(resolver), l.registry)
 	l.h.now = func() time.Time { return l.now }
+	l.h.WithGuestJobs(store.NewGuestSnapshotsStore(resolver), nil)
 	l.h.matcher.now = l.h.now
 	l.install = NewInstallHandler(hosts, nil, nil, store.NewReportStore(resolver), nil).WithHypervisorLinks(links, l.h.matcher)
 	r := chi.NewRouter()
@@ -221,7 +222,7 @@ func TestHypervisorLinksFromInventoryAndReports(t *testing.T) {
 	l.report(web02, "0123456789abcdef", hvMACCt)
 
 	linked := l.link(db01)
-	matchesFixture(t, "link_linked_step_1.json", linked)
+	matchesFixture(t, "link_linked.json", linked)
 	if linked["state"] != "linked" || linked["method"] != "uuid" || linked["trust"] != "linked" || linked["can_verify"] != false {
 		t.Errorf("db-01 link = %v", linked)
 	}

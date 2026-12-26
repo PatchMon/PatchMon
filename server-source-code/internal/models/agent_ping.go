@@ -81,8 +81,10 @@ type HostPermissions struct {
 	AllowDockerSocket  *bool `json:"allow_docker_socket,omitempty"`
 	AllowVulnInventory *bool `json:"allow_vuln_inventory,omitempty"`
 	AllowPackagePurge  *bool `json:"allow_package_purge,omitempty"`
-	// Reported by hypervisor nodes only.
-	AllowGuestInventory *bool `json:"allow_guest_inventory,omitempty"`
+	// Keys of a hypervisor node.
+	AllowGuestInventory         *bool  `json:"allow_guest_inventory,omitempty"`
+	AllowGuestSnapshots         *bool  `json:"allow_guest_snapshots,omitempty"`
+	GuestSnapshotMaxUsedPercent *int32 `json:"guest_snapshot_max_used_percent,omitempty"`
 }
 
 // Normalised returns the permissions as stored JSON, or nil when p is nil or its mode is unknown.

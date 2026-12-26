@@ -109,7 +109,7 @@ func (l *Link) repin(g Guest) {
 }
 
 func (l *Link) differs(g Guest) bool {
-	return !equal(l.PinnedUUID, g.HardwareUUID) || (l.PinnedUID != nil && g.PlatformUID != nil && *l.PinnedUID != *g.PlatformUID)
+	return !equal(l.PinnedUUID, g.HardwareUUID) || !SameUID(l.PinnedUID, g.PlatformUID)
 }
 
 // Proven reports whether the guest itself has shown that it is the host.
@@ -515,6 +515,16 @@ func copied(a, b Guest) bool {
 	}
 	since = since.Add(copyAfter)
 	return a.NodeReportedAt.After(since) && b.NodeReportedAt.After(since)
+}
+
+// OtherMatch reports whether any other of these guests, all of which share an identifier with one host, is there now.
+func OtherMatch(now time.Time, guests []Guest, picked string) bool {
+	for id, g := range usableGuests(now, guests) {
+		if id != picked && !g.Gone {
+			return true
+		}
+	}
+	return false
 }
 
 // unique returns the guest when no other guest matches the host in any way, everything was compared, and no other host

@@ -120,3 +120,41 @@ func TestParseToleratesAFutureVersion(t *testing.T) {
 		t.Errorf("a stored document with a wrong type must fail to read: %v", err)
 	}
 }
+
+func TestActionsInSettings(t *testing.T) {
+	s, err := policy.ParseForWrite([]byte(`{"version":1,"actions":[{"phase":"pre","kind":"guest_snapshot"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := s.Marshal()
+	if string(raw) != `{"version":1,"actions":[{"phase":"pre","kind":"guest_snapshot","on_failure":"block","keep_days":3}]}` {
+		t.Errorf("stored %s", raw)
+	}
+	none, err := policy.ParseForWrite([]byte(`{"version":1,"actions":[]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := none.Marshal(); string(raw) != `{"version":1,"actions":[]}` {
+		t.Errorf("none is stored as %s", raw)
+	}
+	unset, _ := policy.ParseForWrite([]byte(`{"version":1}`))
+	for name, tc := range map[string]struct {
+		override *policy.Settings
+		want     int
+		source   string
+	}{"inherits": {&unset, 1, policy.SourceGroup}, "none": {&none, 0, policy.SourceHost}} {
+		e := policy.Combine(policy.HostLayers{Override: tc.override, Assigned: &s, AssignedSrc: policy.Source{Kind: policy.SourceGroup, PolicyID: "p"}})
+		if len(e.Actions) != tc.want || e.Sources["actions"].Kind != tc.source {
+			t.Errorf("%s: %v from %v", name, e.Actions, e.Sources["actions"])
+		}
+	}
+	for _, bad := range []string{
+		`[{"phase":"post","kind":"guest_snapshot"}]`, `[{"phase":"pre","kind":"script"}]`, `[{"phase":"pre","kind":"guest_snapshot","keep_days":15}]`,
+		`[{"phase":"pre","kind":"guest_snapshot","keep_days":-1}]`, `[{"phase":"pre","kind":"guest_snapshot","on_failure":"ignore"}]`,
+		`[{"phase":"pre","kind":"guest_snapshot"},{"phase":"pre","kind":"guest_snapshot"}]`, `[{"phase":"pre","kind":"guest_snapshot","force":true}]`,
+	} {
+		if _, err := policy.ParseForWrite([]byte(`{"version":1,"actions":` + bad + `}`)); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
+	}
+}
