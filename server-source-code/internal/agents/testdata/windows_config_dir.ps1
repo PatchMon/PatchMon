@@ -123,6 +123,25 @@ $aside = Initialize-ConfigDir -Path $cfg -FirstInstall $false -HaveCredentials $
 Check ($aside -like "$cfg.untrusted-*" -and $calls -contains "create $cfg $DataDirSddl") "a user-owned config dir is moved aside on upgrade"
 $script:owners.Clear()
 
+foreach ($code in 5, 32) {
+    Set-AclStub $defs Get-PathState ([scriptblock]::Create("throw [System.ComponentModel.Win32Exception]::new($code, `$Path)"))
+    try { Initialize-ConfigDir -Path $cfg -FirstInstall $true -HaveCredentials $true | Out-Null; $why = "no error" } catch { $why = Get-ConfigDirFailure -ErrorRecord $_ -Path $cfg }
+    $how = $why -like "*denies access to SYSTEM and Administrators*takeown /F `"$cfg`" /A`n*icacls `"$cfg`" /reset /L`n*ren `"$cfg`" PatchMon.old*another free name*"
+    Check ($why -like "Windows error $code at $cfg.*" -and $how -eq ($code -eq 5) -and $why -cnotmatch " /[RT]\b|-Recurse") "error $code is named, and only a denied folder comes with the way to move it (got: $why)"
+    Check ($why -notmatch "link") "a folder is not called a link"
+}
+Remove-Item -Recurse -Force $cfg
+New-Item -ItemType SymbolicLink -Path $cfg -Target $victim | Out-Null
+Set-AclStub $defs Get-PathState { throw [System.ComponentModel.Win32Exception]::new(5, $Path) }
+try { Initialize-ConfigDir -Path $cfg -FirstInstall $true -HaveCredentials $true | Out-Null; $why = "no error" } catch { $why = Get-ConfigDirFailure -ErrorRecord $_ -Path $cfg }
+Check ($why -like "Windows error 5 at $cfg.*It is a link*move the link out of the way, not the folder it points to*takeown /F `"$cfg`" /A`n*icacls `"$cfg`" /reset /L`n*ren `"$cfg`" PatchMon.old*another free name*" -and $why -cnotmatch " /[RT]\b|-Recurse") "a link that denies access is named as one, with commands for the link itself (got: $why)"
+[System.IO.File]::Delete($cfg)
+Check (-not (Test-IsLinkEntry -Path $cfg) -and -not (Test-IsLinkEntry -Path $victim)) "a missing entry and a folder are not links"
+[void][System.IO.Directory]::CreateDirectory($cfg)
+Set-AclStub $defs Get-PathState $getPathStateStub
+try { throw "Could not move it aside" } catch { $why = Get-ConfigDirFailure -ErrorRecord $_ -Path $cfg }
+Check ($why -eq "Could not move it aside") "other errors keep their text"
+
 Set-Content -LiteralPath (Join-Path $cfg "config.yml") -Value "old"
 Set-Content -LiteralPath (Join-Path $cfg "credentials.yml") -Value "old"
 $script:unlabelled[$cfg] = $true

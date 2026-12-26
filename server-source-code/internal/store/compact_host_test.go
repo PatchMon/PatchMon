@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -61,5 +62,36 @@ func TestCompactHostHasEverythingButTheInventory(t *testing.T) {
 	}
 	if got, err := hosts.GetByID(ctx, h.ID); err != nil || len(got.ComplianceScannerStatus) != 0 {
 		t.Errorf("a status that is no object: %s, %v", got.ComplianceScannerStatus, err)
+	}
+}
+
+func TestInterfacesBeforeReadsOnlyMACs(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := context.Background()
+	h := &models.Host{FriendlyName: "macs", OSType: "debian", OSVersion: "12", Status: "active", ApiID: "patchmon_macs", ApiKey: "k"}
+	if err := NewHostsStore(d).Create(ctx, h); err != nil {
+		t.Fatal(err)
+	}
+	links := NewHypervisorsStore(d)
+	for _, c := range []struct {
+		stored   string
+		withMACs bool
+		any      bool
+		macs     []string
+	}{
+		{`NULL`, true, false, nil},
+		{`'[]'`, true, true, nil},
+		{`'"text"'`, true, true, nil},
+		{`'[{"name": "lo"}, {"name": "a", "macAddress": ""}, {"macAddress": "02:00:00:00:00:AA"}, {"macAddress": "02:00:00:00:00:aa"}, {"macAddress": "02:00:00:00:00:01"}]'`, true, true, []string{"02:00:00:00:00:01", "02:00:00:00:00:aa"}},
+		{`'[{"macAddress": "02:00:00:00:00:AA"}]'`, false, true, nil},
+	} {
+		if _, err := d.Exec(ctx, `UPDATE hosts SET network_interfaces = `+c.stored+` WHERE id = $1`, h.ID); err != nil {
+			t.Fatal(err)
+		}
+		had, err := links.InterfacesBefore(ctx, h.ID, c.withMACs)
+		slices.Sort(had.MACs)
+		if err != nil || had.Any != c.any || !slices.Equal(had.MACs, c.macs) {
+			t.Errorf("%s: %+v, %v", c.stored, had, err)
+		}
 	}
 }

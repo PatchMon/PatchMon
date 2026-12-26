@@ -1,0 +1,50 @@
+{
+	"total": 3,
+	"with_host": 2,
+	"matching": 3,
+	"reported_at": "2026-12-29T10:15:00Z",
+	"left_out": 0,
+	"inventory_allowed": true,
+	"snapshots_allowed": false,
+	"guests": [
+		{
+			"id": "d4b0f6a8-2c3e-4d5f-8a7b-9c0d1e2f3a4b",
+			"external_id": "104",
+			"id_label": "VMID",
+			"kind": "vm",
+			"name": "db-01",
+			"state": "running",
+			"host": {
+				"id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01",
+				"name": "db-01"
+			},
+			"method": "uuid",
+			"trust": "linked"
+		},
+		{
+			"id": "e5c1a7b9-3d4f-4e60-9b8c-0d1e2f3a4b5c",
+			"external_id": "112",
+			"id_label": "VMID",
+			"kind": "container",
+			"name": "web-02",
+			"state": "running",
+			"host": {
+				"id": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+				"name": "web-02"
+			},
+			"method": "mac",
+			"trust": "verified"
+		},
+		{
+			"id": "f6d2b8ca-4e50-4f71-8c9d-1e2f3a4b5c6d",
+			"external_id": "131",
+			"id_label": "VMID",
+			"kind": "vm",
+			"name": "test-7",
+			"state": "stopped",
+			"host": null,
+			"method": null,
+			"trust": null
+		}
+	]
+}

@@ -1245,9 +1245,39 @@ func (q *Queries) InsertDockerImageFromContainer(ctx context.Context, arg Insert
 	return id, err
 }
 
+const listContainerStatesByHostID = `-- name: ListContainerStatesByHostID :many
+SELECT container_id, name, status FROM docker_containers WHERE host_id = $1
+`
+
+type ListContainerStatesByHostIDRow struct {
+	ContainerID string `json:"container_id"`
+	Name        string `json:"name"`
+	Status      string `json:"status"`
+}
+
+func (q *Queries) ListContainerStatesByHostID(ctx context.Context, hostID string) ([]ListContainerStatesByHostIDRow, error) {
+	rows, err := q.db.Query(ctx, listContainerStatesByHostID, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListContainerStatesByHostIDRow
+	for rows.Next() {
+		var i ListContainerStatesByHostIDRow
+		if err := rows.Scan(&i.ContainerID, &i.Name, &i.Status); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listContainers = `-- name: ListContainers :many
-SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 4096 THEN ports END)::jsonb AS ports,
-    (CASE WHEN octet_length(labels::text) <= 4096 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 1024 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 1024 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
         'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
     END)::jsonb AS labels,
     created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
@@ -1522,8 +1552,8 @@ func (q *Queries) ListImages(ctx context.Context, arg ListImagesParams) ([]Docke
 }
 
 const listNetworks = `-- name: ListNetworks :many
-SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, (CASE WHEN octet_length(labels::text) <= 4096 THEN labels END)::jsonb AS labels,
-    (CASE WHEN octet_length(ipam::text) <= 4096 THEN ipam END)::jsonb AS ipam,
+SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, (CASE WHEN octet_length(labels::text) <= 1024 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(ipam::text) <= 1024 THEN ipam END)::jsonb AS ipam,
     container_count, created_at, updated_at, last_checked
 FROM docker_networks
 WHERE ($1::text IS NULL OR driver = $1)
@@ -1681,8 +1711,8 @@ func (q *Queries) ListOrphanedImages(ctx context.Context) ([]ListOrphanedImagesR
 }
 
 const listVolumes = `-- name: ListVolumes :many
-SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, (CASE WHEN octet_length(labels::text) <= 4096 THEN labels END)::jsonb AS labels,
-    (CASE WHEN octet_length(options::text) <= 4096 THEN options END)::jsonb AS options,
+SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, (CASE WHEN octet_length(labels::text) <= 1024 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(options::text) <= 1024 THEN options END)::jsonb AS options,
     size_bytes, ref_count, created_at, updated_at, last_checked
 FROM docker_volumes
 WHERE ($1::text IS NULL OR driver = $1)

@@ -23,6 +23,7 @@ export const HOSTS_SORT_FIELDS = {
 
 const STATUS_FILTERS = ["all", "reporting", "overdue", "stale", "awaiting"];
 const CONNECTION_FILTERS = ["all", "connected", "offline"];
+const GUEST_KIND_FILTERS = ["all", "vm", "container", "none"];
 const GROUP_BY_OPTIONS = ["none", "group", "status", "os"];
 const STATUS_IMPLIED_BY_FILTER = { stale: "stale", upToDate: "reporting" };
 
@@ -64,6 +65,8 @@ export const HOSTS_FILTER_PARAMS = [
 	"connection",
 	"osFilter",
 	"osVersionFilter",
+	"hypervisor",
+	"guest_kind",
 	"groupBy",
 	"hideStale",
 	"filter",
@@ -77,6 +80,8 @@ const DEFAULTS = {
 	connection: "all",
 	osFilter: "all",
 	osVersionFilter: "all",
+	hypervisor: "all",
+	guest_kind: "all",
 	groupBy: "none",
 	hideStale: "false",
 	sort: "hostname",
@@ -103,6 +108,12 @@ export const readHostsFilters = (searchParams) => {
 		),
 		osFilter: searchParams.get("osFilter") || "all",
 		osVersionFilter: searchParams.get("osVersionFilter") || "all",
+		hypervisorFilter: searchParams.get("hypervisor") || "all",
+		guestKindFilter: oneOf(
+			searchParams.get("guest_kind"),
+			GUEST_KIND_FILTERS,
+			"all",
+		),
 		groupBy: oneOf(searchParams.get("groupBy"), GROUP_BY_OPTIONS, "none"),
 		hideStale: searchParams.get("hideStale") === "true",
 		sortField: Object.hasOwn(HOSTS_SORT_FIELDS, sort) ? sort : "hostname",

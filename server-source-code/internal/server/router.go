@@ -22,6 +22,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mcpserver"
@@ -285,11 +286,15 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	policiesHandler := handler.NewPoliciesHandler(store.NewPoliciesStore(dbProvider), policyResolver, store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithPermissions(permissionsStore)
 	hostRebootsHandler := handler.NewHostRebootsHandler(store.NewHostRebootsStore(dbProvider), hostsStore, queueClient, notifyEmit, log).WithAgents(registry).
-		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore))
+		WithRebootsEnabled(handler.RebootsEnabledFunc(settingsStore)).WithRebootEndHook(hostsHandler.DeliverOnCheckin)
 	if queueInspector != nil {
 		hostRebootsHandler.WithTaskInspector(queueInspector)
 	}
 	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin).WithNotifier(notifyEmit, dbProvider)
+	hypervisorsStore := store.NewHypervisorsStore(dbProvider)
+	hypervisorMatcher := handler.NewHypervisorMatcher(hypervisorsStore, queueClient, redisResolver)
+	installHandler.WithHypervisorLinks(hypervisorsStore, hypervisorMatcher)
+	hypervisorsHandler := handler.NewHypervisorsHandler(hypervisorsStore, hostsStore, permissionsStore, registry).WithMatcher(hypervisorMatcher)
 	if queueClient != nil {
 		installHandler.WithPolicyScheduler(queueClient)
 	}
@@ -351,7 +356,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	patchPoliciesStore := store.NewPatchPoliciesStore(dbProvider)
 	patchAssignmentsStore := store.NewPatchPolicyAssignmentsStore(dbProvider)
 	patchExclusionsStore := store.NewPatchPolicyExclusionsStore(dbProvider)
-	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider)).WithPolicies(policyResolver)
+	patchingHandler := handler.NewPatchingHandler(patchRunsStore, patchPoliciesStore, patchAssignmentsStore, patchExclusionsStore, hostsStore, settingsStore, cfg, queueClient, queueInspector, notifyEmit, log).WithReboots(hostRebootsHandler).WithPermissions(permissionsStore).WithAudit(store.NewAuditLogsStore(dbProvider)).WithPolicies(policyResolver).WithRunEndHook(hostsHandler.DeliverOnCheckin)
 	// Wire up the live patch-run stream hub and the agent WebSocket registry
 	// for the stop-run endpoint. Kept as optional dependencies so unrelated
 	// call-sites don't need to thread them.
@@ -429,7 +434,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	// Outside /api/v1 and its time limit, which a reasoning model can miss. Nothing is inherited here.
 	r.Group(func(r chi.Router) {
 		r.Use(middleware.HSTS(resolved.EnableHSTS))
-		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
+		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return min(rc.JSONBodyLimitBytes, 256<<10) }))
 		r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
 		r.Use(calendarRebuild.AfterWrite)
@@ -443,6 +448,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Use(middleware.ShortAgentID)
 		r.Use(middleware.Timeout(apiTimeout))
 		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.JSONBodyLimitBytes }))
+		small := middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return min(rc.JSONBodyLimitBytes, 64<<10) })
 		notInternal := func(w http.ResponseWriter, _ *http.Request) {
 			handler.JSON(w, http.StatusNotFound, map[string]string{"error": "Not found", "code": "not_found"})
 		}
@@ -466,7 +472,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Get("/hosts/agent/download", installHandler.ServeAgentDownload)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentPingBodyLimitBytes })).Post("/hosts/ping", installHandler.ServePing)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentUpdateBodyLimitBytes })).Post("/hosts/update", installHandler.ServeUpdate)
-		r.Post("/hosts/bootstrap/exchange", installHandler.BootstrapExchange)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(*config.ResolvedConfig) int64 { return hypervisor.MaxInventoryBytes })).Post("/hosts/guests", hypervisorsHandler.ReceiveInventory)
+		r.With(small).Post("/hosts/bootstrap/exchange", installHandler.BootstrapExchange)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.AgentPingBodyLimitBytes })).Post("/hosts/reenrolment-notice", hostsHandler.ReenrolmentNotice)
 		r.With(agentGate).Get("/hosts/integrations", integrationsHandler.AgentGetIntegrationStatus)
 		// Per host, not per address: many hosts behind one address may send at the same time.
@@ -485,9 +492,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		// Patching agent output (API key auth)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/output", patchingHandler.ServePatchOutput)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/patching/runs/{id}/items", patchingHandler.ServePatchItems)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Post("/hosts/reboots/{rebootId}/status", hostRebootsHandler.AgentStatus)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), small).Post("/hosts/reboots/{rebootId}/status", hostRebootsHandler.AgentStatus)
 		// Auto-enrollment (public, token in headers for enroll, query params for script)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), calendarRebuild.AfterWrite).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), calendarRebuild.AfterWrite, small).Post("/auto-enrollment/enroll", autoEnrollmentHandler.Enroll)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent)).Get("/auto-enrollment/script", autoEnrollmentHandler.ServeScript)
 		// Feed secret in the path: inside context resolution, outside session auth. Do not move under the auth group.
 		r.With(
@@ -502,22 +509,22 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		}
 
 		r.Get("/auth/signup-enabled", authHandler.SignupEnabled)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/login", authHandler.Login)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/verify-tfa", authHandler.VerifyTfa)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), small).Post("/auth/login", authHandler.Login)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), small).Post("/auth/verify-tfa", authHandler.VerifyTfa)
 		// Unauthenticated by design: it authenticates itself with the refresh_token
 		// cookie, and the caller reaches it precisely because its access token has
 		// expired.
 		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/refresh", authHandler.Refresh)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), jsonlimit.Answer).Post("/auth/setup-admin", authHandler.SetupAdmin)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), small, jsonlimit.Answer).Post("/auth/setup-admin", authHandler.SetupAdmin)
 		// Reachable with an expired access token: Logout falls back to the refresh_token cookie.
 		r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral), middleware.OptionalAuth(cfg)).Post("/auth/logout", authHandler.Logout)
-		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), jsonlimit.Answer).Post("/auth/signup", authHandler.Signup)
+		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), small, jsonlimit.Answer).Post("/auth/signup", authHandler.Signup)
 		if oidcHandler != nil {
 			r.Get("/auth/oidc/config", oidcHandler.Config)
 			r.Get("/auth/oidc/login", oidcHandler.Login)
 			r.Get("/auth/oidc/callback", oidcHandler.Callback)
 			r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Get("/auth/oidc/link", oidcHandler.PendingLink)
-			r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth)).Post("/auth/oidc/link", oidcHandler.ConfirmPendingLink)
+			r.With(middleware.RequireSameOrigin, middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAuth), small).Post("/auth/oidc/link", oidcHandler.ConfirmPendingLink)
 			r.With(middleware.OptionalAuth(cfg)).Get("/auth/oidc/logout", oidcHandler.Logout)
 		} else {
 			// Redis unavailable: still serve the config endpoint so the frontend
@@ -536,7 +543,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Get("/settings/server-url", settingsHandler.GetServerURL)
 		r.Get("/settings/current-url", settingsHandler.GetCurrentURL)
 		r.Get("/settings/login-settings", settingsHandler.GetLoginSettings)
-		r.Post("/marketing/subscribe", marketingHandler.Subscribe)
+		r.With(small).Post("/marketing/subscribe", marketingHandler.Subscribe)
 		r.Get("/community/links", communityHandler.GetLinks)
 		r.Get("/settings/logos/{type}", settingsHandler.GetLogo)
 		r.Get("/settings/update-interval", installHandler.ServeUpdateInterval)
@@ -703,6 +710,12 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), workingHost).Post("/hosts/{hostId}/integrations/{integrationName}/toggle", hostsHandler.ToggleIntegration)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/read-only-summary", handler.ReadOnlyHostsSummary(lic))
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}", hostsHandler.GetByID)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/hypervisor-link", hypervisorsHandler.GetLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/{hostId}/hypervisor-link", hypervisorsHandler.PutLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Delete("/hosts/{hostId}/hypervisor-link", hypervisorsHandler.DeleteLink)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/{hostId}/hypervisor-link/detect", hypervisorsHandler.DetectLink)
+			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/guests", hypervisorsHandler.ListGuests)
+			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Get("/hypervisor-guests", hypervisorsHandler.PickerGuests)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/create", hostsHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/{hostId}/groups", hostsHandler.UpdateGroups)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/bulk/groups", hostsHandler.BulkUpdateGroups)

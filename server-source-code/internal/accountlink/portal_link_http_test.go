@@ -111,6 +111,12 @@ func TestPortalHomeOpensOnlyWhereThePortalHasIt(t *testing.T) {
 				t.Errorf("asked %v", got)
 			}
 			wantRefusal(t, "another browser", stranger.open(hostA, "ana", home), http.StatusForbidden, "browser_unknown")
+			s.may = allowed{noBilling: true, noSupport: true}
+			wantRefusal(t, "neither permission", b.open(hostA, "ana", home), http.StatusForbidden, "forbidden")
+			if n := s.Portal.Count("/portal-links"); n != 1 {
+				t.Errorf("%d calls to the portal", n)
+			}
+			s.may = may
 
 			s.SwitchPortalLinks(false)
 			if says() {

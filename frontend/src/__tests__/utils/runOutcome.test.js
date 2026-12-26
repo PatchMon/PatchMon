@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	hasExtraDependencies,
+	unlistedAffectedCount,
+} from "../../utils/patchRun";
+import {
 	approvalBlockReason,
 	approvalReview,
 	canRetryRun,
@@ -7,6 +11,7 @@ import {
 	groupCount,
 	groupForStatusValue,
 	groupStatusValue,
+	installedCount,
 	RUN_GROUPS,
 	runListSentence,
 	runOutcome,
@@ -18,6 +23,24 @@ const NOW = Date.parse("2026-12-03T10:00:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
 
 const host = { id: "h1", friendly_name: "web-01" };
+
+describe("a long package list in the list of runs", () => {
+	const run = {
+		status: "validated",
+		patch_type: "patch_package",
+		package_names: ["bash"],
+		packages_affected: ["bash"],
+		packages_affected_count: 5000,
+	};
+	it("counts every package", () => {
+		expect(installedCount(run)).toBe(5000);
+		expect(unlistedAffectedCount(run)).toBe(4999);
+		expect(hasExtraDependencies(run)).toBe(true);
+		expect(hasExtraDependencies({ ...run, packages_affected_count: 1 })).toBe(
+			false,
+		);
+	});
+});
 
 describe("runOutcome", () => {
 	it("states how many updates a completed run installed", () => {
@@ -112,6 +135,19 @@ describe("runOutcome", () => {
 	});
 });
 
+describe("a run that is stopping", () => {
+	it("says that the package manager finishes first and offers no retry", () => {
+		for (const status of ["running", "cancelled"]) {
+			const run = { status, stopping: true, hosts: host, started_at: "x" };
+			const o = runOutcome(run, null, NOW);
+			expect(o.headline).toBe("The patch on web-01 is stopping.");
+			expect(o.detail).toMatch(/runs to its end/);
+			expect(canRetryRun(run)).toBe(false);
+		}
+		expect(canRetryRun({ status: "cancelled", stopping: false })).toBe(true);
+	});
+});
+
 describe("failureExplanation", () => {
 	it("returns null without a cause", () => {
 		expect(failureExplanation({ status: "failed" })).toBeNull();
@@ -138,6 +174,14 @@ describe("failureExplanation", () => {
 				},
 			}).title,
 		).toBe("The install script for nginx-common failed");
+	});
+
+	it("does not ask to wait for a report after a run was cut off", () => {
+		const f = failureExplanation({
+			failure: { cause: "interrupted", evidence: "The agent stopped" },
+		});
+		expect(f.title).toBe("The agent or the host stopped during the run");
+		expect(f.nextStep).toBe("Check the packages on the host, then retry.");
 	});
 
 	it("falls back to the unknown wording for a code it does not know", () => {

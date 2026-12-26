@@ -100,6 +100,13 @@ func TestAICallsKeepTheirChecks(t *testing.T) {
 	}
 }
 
+func TestAICallsReadSmallBodies(t *testing.T) {
+	_, browsers := aiRig(t)
+	for _, c := range aiCalls[1:] {
+		browsers["ai_viewer"].readsAtMost(c.path, 256<<10)
+	}
+}
+
 func (b *browser) send(path, body string) *httptest.ResponseRecorder {
 	rec := httptest.NewRecorder()
 	b.r.h.ServeHTTP(rec, b.request(context.Background(), path, body))

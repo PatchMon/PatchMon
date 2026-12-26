@@ -99,7 +99,8 @@ WITH base_hosts AS (
             WHERE hgm.host_id = h.id
         ), '')::text AS first_group_name
     FROM hosts h
-    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
         sqlc.narg('group')::text IS NULL
         OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -134,6 +135,10 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
     AND (
         sqlc.narg('live_connection')::text IS NULL
         OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
@@ -283,7 +288,8 @@ WITH base_hosts AS (
             ELSE 'stale'
         END AS reporting_state
     FROM hosts h
-    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
         sqlc.narg('group')::text IS NULL
         OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -318,6 +324,10 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
     AND (
         sqlc.narg('live_connection')::text IS NULL
         OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
@@ -461,7 +471,8 @@ ORDER BY
 WITH base_hosts AS (
     SELECT h.id, h.status, h.last_update, h.needs_reboot
     FROM hosts h
-    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
         sqlc.narg('group')::text IS NULL
         OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -496,6 +507,10 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
     AND (
         sqlc.narg('live_connection')::text IS NULL
         OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
@@ -550,7 +565,8 @@ WITH base_hosts AS (
         h.config_version, h.auto_update, h.docker_enabled, h.compliance_enabled,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' AS ssg_version
     FROM hosts h
-    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%')
+    WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
         sqlc.narg('group')::text IS NULL
         OR (sqlc.narg('group') = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -585,6 +601,10 @@ WITH base_hosts AS (
     AND (sqlc.narg('f_hostname')::text IS NULL OR (CASE WHEN sqlc.narg('f_hostname') = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || sqlc.narg('f_hostname') || '%' END))
     AND (sqlc.narg('f_ip')::text IS NULL OR (CASE WHEN sqlc.narg('f_ip') = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || sqlc.narg('f_ip') || '%' END))
     AND (sqlc.narg('f_notes')::text IS NULL OR (CASE WHEN sqlc.narg('f_notes') = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || sqlc.narg('f_notes') || '%' END))
+    AND (sqlc.narg('hypervisor')::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = sqlc.narg('hypervisor')))
+    AND (sqlc.narg('guest_kind')::text IS NULL OR (CASE WHEN sqlc.narg('guest_kind') = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = sqlc.narg('guest_kind')) END))
     AND (
         sqlc.narg('live_connection')::text IS NULL
         OR (h.api_id IN (SELECT unnest(sqlc.arg('connected_api_ids')::text[]))) = (sqlc.narg('live_connection') = 'connected')
@@ -721,7 +741,7 @@ ORDER BY hp.needs_update DESC;
 -- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name, COALESCE((CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END), '')::text AS pkg_description, p.category as pkg_category
+    p.name as pkg_name, COALESCE((CASE WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description ELSE left(p.description, 1000) || ' [...]' END), '')::text AS pkg_description, p.category as pkg_category
 FROM host_packages hp
 JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1

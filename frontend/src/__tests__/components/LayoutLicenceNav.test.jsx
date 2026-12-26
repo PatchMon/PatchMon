@@ -224,6 +224,24 @@ describe("Licence in the main menu", { timeout: 30000 }, () => {
 		expect(screen.queryByRole("link", { name: /^Licence/ })).toBeNull();
 	});
 
+	it("offers the licences and the source code without any permission", async () => {
+		auth.permissions = [];
+		renderAt("/");
+		for (const button of await screen.findAllByRole(
+			"button",
+			{ name: "Links" },
+			FIND,
+		)) {
+			fireEvent.click(button);
+			const link = await screen.findByRole("link", {
+				name: /Licences and source code/,
+			});
+			expect(link).toHaveAttribute("href", "/licences");
+			fireEvent.click(link);
+			await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		}
+	});
+
 	it("shows Settings to a role that only has Support", async () => {
 		auth.permissions = ["can_use_support"];
 		renderAt("/");

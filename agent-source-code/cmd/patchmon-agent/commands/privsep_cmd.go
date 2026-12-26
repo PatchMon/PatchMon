@@ -169,5 +169,8 @@ func runHarden() error {
 		return nil
 	}
 	fmt.Printf("The agent now runs as the %s user (%s).\n", privileged.User, res.Init)
+	if res.ReducedSandbox {
+		fmt.Printf("Sandbox: %s.\n", harden.Sandbox(hardenOptions(true)))
+	}
 	return nil
 }

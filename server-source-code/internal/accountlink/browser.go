@@ -193,7 +193,7 @@ func (s *Service) Connect(ctx context.Context, req LinkRequest, cookie string) (
 			return s.markBrowser(ctx, req, l)
 		}
 	}
-	key, err := s.link(ctx, req, known)
+	key, err := s.link(ctx, req, known, waitLimit)
 	if err == nil {
 		return s.proveBrowser(ctx, req.UserID, req.Contact, key)
 	}

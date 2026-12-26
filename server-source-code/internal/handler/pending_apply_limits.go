@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
-	"os"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -133,8 +131,7 @@ func (h *HostsHandler) sendBackedOff(ctx context.Context, hostID string) bool {
 }
 
 func (h *HostsHandler) noteSendTimeout(ctx context.Context, hostID string, err error) {
-	var ne net.Error
-	if !errors.Is(err, agentregistry.ErrSendTimeout) && !errors.Is(err, os.ErrDeadlineExceeded) && (!errors.As(err, &ne) || !ne.Timeout()) {
+	if !agentregistry.IsSendTimeout(err) {
 		return
 	}
 	rdb := h.applyRedis(ctx)

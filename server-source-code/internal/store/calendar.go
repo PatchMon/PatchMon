@@ -217,7 +217,8 @@ func (s *CalendarStore) DeleteOwnedFeed(ctx context.Context, id, userID string) 
 	return n > 0, err
 }
 
-func (s *CalendarStore) DeleteAnyFeed(ctx context.Context, id string, allow func(ownerRole string) bool) (owner string, refused bool, err error) {
+// DeleteAnyFeed deletes a feed if allow agrees; allow reads permissions through the transaction that locked the role.
+func (s *CalendarStore) DeleteAnyFeed(ctx context.Context, id string, allow func(perms *PermissionsStore, ownerRole string) bool) (owner string, refused bool, err error) {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -235,7 +236,7 @@ func (s *CalendarStore) DeleteAnyFeed(ctx context.Context, id string, allow func
 	if _, err := q.LockCalendarFeedOwnerRole(ctx, row.Role); err != nil {
 		return "", false, err
 	}
-	if !allow(row.Role) {
+	if !allow(PermissionsStoreOn(q), row.Role) {
 		return row.UserID, true, nil
 	}
 	n, err := q.DeleteCalendarFeedOwned(ctx, db.DeleteCalendarFeedOwnedParams{ID: id, UserID: row.UserID})

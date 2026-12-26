@@ -2,6 +2,7 @@
 package macpackages
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -71,6 +72,12 @@ var (
 type MacOSManager struct {
 	logger         *logrus.Logger
 	appStoreLookup bool
+	refresher      func(ctx context.Context, manager string) error
+}
+
+// SetRefresher makes f decide about each Homebrew refresh instead of running brew update; nil restores it.
+func (m *MacOSManager) SetRefresher(f func(ctx context.Context, manager string) error) {
+	m.refresher = f
 }
 
 // SetAppStoreLookupEnabled controls the iTunes lookup that detects App Store updates.
@@ -102,7 +109,7 @@ func (m *MacOSManager) Inventory(refresh bool) (MacOSInventory, error) {
 	if err := brewStatus(); err == nil {
 		inv.BrewAvailable = true
 		if refresh {
-			m.maybeBrewUpdate()
+			m.RefreshHomebrew()
 		}
 		inv.Brew, brewErr = m.brewInventory()
 		if brewErr != nil && !agentStopping() {
@@ -198,9 +205,15 @@ func (inv MacOSInventory) AppStoreReportName(e AppStoreEntry) string {
 	return e.App.Name
 }
 
-// maybeBrewUpdate runs `brew update` at most every brewUpdateInterval. It only
+// RefreshHomebrew runs `brew update` at most every brewUpdateInterval. It only
 // runs as root, where the timestamp can be persisted.
-func (m *MacOSManager) maybeBrewUpdate() {
+func (m *MacOSManager) RefreshHomebrew() {
+	if m.refresher != nil {
+		if err := m.refresher(context.Background(), "brew"); err != nil {
+			m.logger.WithError(err).Warn("Failed to update Homebrew")
+		}
+		return
+	}
 	if os.Geteuid() != 0 {
 		return
 	}
