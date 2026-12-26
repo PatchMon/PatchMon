@@ -77,6 +77,8 @@ func (s *flakySource) Workspaces(ctx context.Context) ([]hostctx.Workspace, erro
 
 type rigOptions struct {
 	off, unlicensed bool
+	// origins is the CORS_ORIGIN the server started with, when a test needs the workspaces to know it.
+	origins string
 }
 
 func newRig(t *testing.T, o rigOptions) *rig {
@@ -108,7 +110,7 @@ func newRig(t *testing.T, o rigOptions) *rig {
 	log := slog.New(slog.DiscardHandler)
 	var pools *hostctx.PoolCache
 	if !o.off {
-		if r.ws, err = hostctx.NewWorkspaces(ctx, r.src, cfg, log); err != nil {
+		if r.ws, err = hostctx.NewWorkspaces(ctx, r.src, cfg, hostctx.Main{DB: d, Origins: o.origins}, log); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(hostctx.EnableWorkspaces())

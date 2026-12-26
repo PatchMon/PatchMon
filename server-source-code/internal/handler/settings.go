@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -678,6 +679,14 @@ func (h *SettingsHandler) UpdateEnvironmentConfig(w http.ResponseWriter, r *http
 		}
 		if err := middleware.ValidateOrigins(v); err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if hostctx.ProcessMode() == hostctx.ModeWorkspaces && slices.Contains(middleware.ParseOrigins(v), "*") {
+			Error(w, http.StatusBadRequest, "CORS_ORIGIN cannot be * on a server with workspaces, because every unknown name would open this server. List its addresses, for example https://patchmon.example.com")
+			return
+		}
+		if address := hostctx.WorkspaceInOrigins(r.Context(), v); address != "" {
+			Error(w, http.StatusBadRequest, address+" is the address of a workspace. CORS_ORIGIN lists only the addresses of this server itself; with that address in it, the workspace would stay closed after the next restart")
 			return
 		}
 	}

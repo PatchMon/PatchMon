@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -83,6 +86,61 @@ func TestAWorkspaceIsNotToldToUpdateTheServer(t *testing.T) {
 			if got := strings.Contains(rec.Body.String(), "99.0.0"); rec.Code != http.StatusOK || got != tc.want {
 				t.Errorf("%s, %s: %d %s", tc.name, page, rec.Code, rec.Body)
 			}
+		}
+	}
+}
+
+func TestAnyOriginCannotBeSavedWithWorkspaces(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	r := chi.NewRouter()
+	r.Patch("/{key}", NewSettingsHandlerWithConfig(store.NewSettingsStore(d), nil, nil, nil, "", &config.Config{}, &config.ResolvedConfig{}).UpdateEnvironmentConfig)
+	save := func(value string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, httptest.NewRequest(http.MethodPatch, "/CORS_ORIGIN", strings.NewReader(`{"value":"`+value+`"}`)))
+		return rec
+	}
+	stored := func() (v string) {
+		t.Helper()
+		if err := d.RawQueryRow(context.Background(), `SELECT COALESCE(cors_origin, '') FROM settings`).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	if rec := save("*"); rec.Code != http.StatusOK || stored() != "*" {
+		t.Errorf("a plain install: %d %s", rec.Code, rec.Body)
+	}
+	hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	const mains = "https://patch.example.test"
+	if rec := save(mains); rec.Code != http.StatusOK || stored() != mains {
+		t.Errorf("main's address: %d %s", rec.Code, rec.Body)
+	}
+	for _, v := range []string{"*", mains + ", *"} {
+		if rec := save(v); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "workspaces") || stored() != mains {
+			t.Errorf("%q: %d %s, stored %q", v, rec.Code, rec.Body, stored())
+		}
+	}
+}
+
+func TestAWorkspacesAddressCannotBeSavedAsMains(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	row := func(id, address string, state hostctx.WorkspaceState) hostctx.Workspace {
+		return hostctx.Workspace{ID: id, Address: address, State: state, DatabaseURL: "postgresql://u:p@db/" + id}
+	}
+	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(row("a", "acme.example.test", hostctx.WorkspaceActive), row("d", "gone.example.test", hostctx.WorkspaceDeleted),
+		row("r", "free.example.test", hostctx.WorkspaceReleased)), nil)
+	r := chi.NewRouter()
+	r.Patch("/{key}", NewSettingsHandlerWithConfig(store.NewSettingsStore(d), nil, nil, nil, "", &config.Config{}, &config.ResolvedConfig{}).UpdateEnvironmentConfig)
+	for value, code := range map[string]int{
+		"https://patch.example.test":                                 http.StatusOK,
+		"https://patch.example.test, https://free.example.test":      http.StatusOK,
+		"https://patch.example.test, https://ACME.example.test:8443": http.StatusBadRequest,
+		"https://gone.example.test":                                  http.StatusBadRequest,
+	} {
+		req := httptest.NewRequest(http.MethodPatch, "/CORS_ORIGIN", strings.NewReader(`{"value":"`+value+`"}`))
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req.WithContext(hostctx.WithMain(req.Context(), ws)))
+		if rec.Code != code || code == http.StatusBadRequest && !strings.Contains(rec.Body.String(), "is the address of a workspace") {
+			t.Errorf("%s: %d %s", value, rec.Code, rec.Body)
 		}
 	}
 }
