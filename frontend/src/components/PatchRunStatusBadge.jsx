@@ -28,6 +28,10 @@ const STATUS_MAP = {
 		class: "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200",
 		label: "Running",
 	},
+	stopping: {
+		class: "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200",
+		label: "Stopping",
+	},
 	completed: {
 		class: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200",
 		label: "Completed",
@@ -77,7 +81,7 @@ export function PatchRunStatusBadge({ run }) {
 		);
 	}
 
-	const s = STATUS_MAP[status] || {
+	const s = STATUS_MAP[run?.stopping ? "stopping" : status] || {
 		class: "bg-secondary-100 text-secondary-800",
 		label: status,
 	};

@@ -15,15 +15,22 @@ import (
 	"time"
 )
 
-func TestRunStreamingPatchCmdKillsTheGroupAfterAnInterrupt(t *testing.T) {
-	restore := patchStepWaitDelay
-	patchStepWaitDelay = 300 * time.Millisecond
-	t.Cleanup(func() { patchStepWaitDelay = restore })
+func TestAnInterruptedCommandLeavesNoChildBehind(t *testing.T) {
+	restore, kills := patchStepWaitDelay, killsLeftovers
+	patchStepWaitDelay, killsLeftovers = 300*time.Millisecond, true
+	t.Cleanup(func() { patchStepWaitDelay, killsLeftovers = restore, kills })
 
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", `trap "" INT; (trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait`, "sh", pidFile)
+	go func() {
+		for b, _ := os.ReadFile(pidFile); len(b) == 0 && ctx.Err() == nil; b, _ = os.ReadFile(pidFile) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		cancel()
+	}()
+	cmd := exec.CommandContext(ctx, fakeTool(t, t.TempDir(), "apt-get", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$PID"; wait`), "update")
+	cmd.Env = append(os.Environ(), "PID="+pidFile)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	var full strings.Builder
@@ -45,5 +52,61 @@ func TestRunStreamingPatchCmdKillsTheGroupAfterAnInterrupt(t *testing.T) {
 			t.Fatalf("child %d that ignores SIGINT outlived the interrupted step", child)
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+func TestAGroupThatWasEmptyIsNeverSignalled(t *testing.T) {
+	shortStepWait(t)
+	other := exec.Command("sleep", "60")
+	other.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); _ = other.Wait() }()
+	t.Cleanup(func() { _ = other.Process.Kill(); <-ended })
+	if !waitForLeftovers(packageWork(), false, other, newStreamSink(nil, "run", new(strings.Builder))) {
+		t.Fatal("gave up on nothing")
+	}
+	select {
+	case <-ended:
+		t.Fatal("a process that has taken the number of an empty group was killed")
+	case <-time.After(3 * patchStepWaitDelay):
+	}
+}
+
+func TestWhatHomebrewLeavesBehindIsWaitedForUpToALimit(t *testing.T) {
+	shortStepWait(t)
+	kills, limit := killsLeftovers, leftoverLimit
+	killsLeftovers, leftoverLimit = false, 400*time.Millisecond
+	t.Cleanup(func() { killsLeftovers, leftoverLimit = kills, limit })
+	for name, tc := range map[string]struct {
+		lasts string
+		note  bool
+	}{"ends in time": {"0.1", false}, "goes on": {"60", true}} {
+		pidFile := filepath.Join(t.TempDir(), "child.pid")
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() {
+			for b, _ := os.ReadFile(pidFile); len(b) == 0 && ctx.Err() == nil; b, _ = os.ReadFile(pidFile) {
+				time.Sleep(5 * time.Millisecond)
+			}
+			cancel()
+		}()
+		cmd := exec.CommandContext(ctx, fakeTool(t, t.TempDir(), "brew", `(trap "" INT; sleep `+tc.lasts+`) </dev/null >/dev/null 2>&1 & echo $! > "$PID"; wait`), "update")
+		cmd.Env = append(os.Environ(), "PID="+pidFile)
+		var full strings.Builder
+		_, err := runStreamingPatchCmd(newStreamSink(nil, "run", &full), cmd)
+		cancel()
+		if err == nil || strings.Contains(full.String(), "still at work") != tc.note {
+			t.Errorf("%s: %v, output %q", name, err, full.String())
+		}
+		b, _ := os.ReadFile(pidFile)
+		child, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+		if alive := syscall.Kill(child, 0) == nil; alive != tc.note {
+			t.Errorf("%s: alive = %v", name, alive)
+		}
+		if tc.note {
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		}
 	}
 }

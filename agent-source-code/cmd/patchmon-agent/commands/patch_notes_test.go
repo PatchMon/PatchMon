@@ -370,28 +370,7 @@ func TestEndedWithServices(t *testing.T) {
 
 // The service loop itself cannot run in a test: it starts collectors that call this machine's package managers.
 func TestTheServiceLoopReadsAndWritesTheNotes(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "serve.go", nil, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	calls := map[string][]token.Pos{}
-	for _, d := range file.Decls {
-		fn, ok := d.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "runServiceLoop" {
-			continue
-		}
-		ast.Inspect(fn, func(n ast.Node) bool {
-			if call, ok := n.(*ast.CallExpr); ok {
-				switch f := call.Fun.(type) {
-				case *ast.Ident:
-					calls[f.Name] = append(calls[f.Name], call.Pos())
-				case *ast.SelectorExpr:
-					calls[f.Sel.Name] = append(calls[f.Sel.Name], call.Pos())
-				}
-			}
-			return true
-		})
-	}
+	calls := callsIn(t, "serve.go", "runServiceLoop")
 	for _, name := range []string{"loadLeftRuns", "FlushPatchResults", "wsLoop", "beginPatchRun", "runNotedPatch"} {
 		if len(calls[name]) != 1 {
 			t.Fatalf("runServiceLoop calls %s %d times, want once", name, len(calls[name]))
@@ -407,5 +386,54 @@ func TestTheServiceLoopReadsAndWritesTheNotes(t *testing.T) {
 		if len(calls[name]) != 0 {
 			t.Errorf("runServiceLoop calls %s without a note", name)
 		}
+	}
+}
+
+// callsIn returns where the function calls others, by the name of what it calls.
+func callsIn(t *testing.T, path, function string) map[string][]token.Pos {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := map[string][]token.Pos{}
+	for _, d := range file.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Name.Name != function {
+			continue
+		}
+		ast.Inspect(fn, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				switch f := call.Fun.(type) {
+				case *ast.Ident:
+					calls[f.Name] = append(calls[f.Name], call.Pos())
+				case *ast.SelectorExpr:
+					calls[f.Sel.Name] = append(calls[f.Sel.Name], call.Pos())
+				}
+			}
+			return true
+		})
+	}
+	return calls
+}
+
+// A patch run needs the package manager of the host, so only its order can be checked here.
+func TestAPatchRunAnnouncesItsStopAndWaitsForALostHelper(t *testing.T) {
+	for path, fn := range map[string]string{"serve.go": "runPatch", "patch_macos_darwin.go": "runPatchMacOS"} {
+		calls := callsIn(t, path, fn)
+		work := "runPatchRequest"
+		if fn == "runPatchMacOS" {
+			work = "RunPlan"
+		}
+		if len(calls["announceStop"]) != 1 || len(calls[work]) != 1 || len(calls["announced"]) == 0 {
+			t.Fatalf("%s: announceStop %d, %s %d, announced %d", fn, len(calls["announceStop"]), work, len(calls[work]), len(calls["announced"]))
+		}
+		if calls["announceStop"][0] > calls[work][0] || calls["announced"][0] < calls[work][0] {
+			t.Errorf("%s: the stop must be announced for as long as the work lasts", fn)
+		}
+	}
+	calls := callsIn(t, "serve.go", "runPatch")
+	if len(calls["helperGone"]) != 1 || len(calls["waitForPackageWork"]) != 1 || calls["waitForPackageWork"][0] < calls["runPatchRequest"][0] || calls["packageWork"][0] > calls["runPatchRequest"][0] {
+		t.Error("runPatch must wait for what a lost helper has left at work")
 	}
 }
