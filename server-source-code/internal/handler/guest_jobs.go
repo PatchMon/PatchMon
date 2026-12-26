@@ -237,8 +237,17 @@ func (h *HypervisorsHandler) DeleteSnapshot(w http.ResponseWriter, r *http.Reque
 		Error(w, http.StatusNotFound, "Snapshot not found")
 		return
 	}
+	state := ""
 	if err == nil {
-		err = h.jobs.Remove(r.Context(), id, h.now().UTC())
+		state, err = h.jobs.Remove(r.Context(), id, linkAudit(r), h.now().UTC())
+	}
+	var may *store.GuestMayExistError
+	if errors.As(err, &may) {
+		JSON(w, http.StatusConflict, map[string]string{"error": may.Message(h.mayViewHosts(r)), "code": may.Code})
+		return
+	}
+	if matchingBusy(w, err) {
+		return
 	}
 	if errors.Is(err, store.ErrSnapshotInUse) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "This snapshot is not there, a patch run is using it, or it has left its guest locked or paused", "code": "snapshot_in_use"})
@@ -250,7 +259,11 @@ func (h *HypervisorsHandler) DeleteSnapshot(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	h.advance(r.Context(), "")
-	JSON(w, http.StatusAccepted, map[string]string{"id": id, "state": "deleting"})
+	status := http.StatusAccepted
+	if state == "missing" {
+		status = http.StatusOK
+	}
+	JSON(w, status, map[string]string{"id": id, "state": state})
 }
 
 func (h *PatchingHandler) runSteps(ctx context.Context) *store.GuestSnapshotsStore {

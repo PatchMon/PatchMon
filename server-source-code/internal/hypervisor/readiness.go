@@ -54,6 +54,8 @@ const (
 	GuestOffline     = "guest_offline"
 	RefusedByPolicy  = "refused_by_policy"
 	JobNotActive     = "job_not_active"
+	GuestElsewhere   = "guest_on_another_node"
+	ClusterSilent    = "cluster_not_reporting"
 	HostsNotReady    = "hosts_not_ready"
 	SnapshotNotReady = "snapshot_not_ready"
 )

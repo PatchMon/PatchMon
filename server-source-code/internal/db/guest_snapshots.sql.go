@@ -118,6 +118,26 @@ func (q *Queries) DropTrustInDoubt(ctx context.Context, arg DropTrustInDoubtPara
 	return problem, err
 }
 
+const dropTrustOfGoneGuest = `-- name: DropTrustOfGoneGuest :execrows
+UPDATE host_hypervisor_links l SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL, proved_guest_id = NULL, updated_at = $1::timestamptz
+WHERE l.host_id = $2::text AND l.trust = 'verified' AND l.pinned_external_id = $3::text
+  AND NOT EXISTS (SELECT 1 FROM hypervisor_guests g WHERE g.id = l.guest_id AND g.gone_at IS NULL)
+`
+
+type DropTrustOfGoneGuestParams struct {
+	Now        pgtype.Timestamptz `json:"now"`
+	HostID     string             `json:"host_id"`
+	ExternalID string             `json:"external_id"`
+}
+
+func (q *Queries) DropTrustOfGoneGuest(ctx context.Context, arg DropTrustOfGoneGuestParams) (int64, error) {
+	result, err := q.db.Exec(ctx, dropTrustOfGoneGuest, arg.Now, arg.HostID, arg.ExternalID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const endPatchRunBeforePatch = `-- name: EndPatchRunBeforePatch :execrows
 UPDATE patch_runs SET status = $1, error_message = $2::text, completed_at = NOW(), updated_at = NOW()
 WHERE id = $3 AND status = 'running' AND phase = 'pre'
@@ -568,6 +588,47 @@ func (q *Queries) InsertPatchRunStep(ctx context.Context, arg InsertPatchRunStep
 	return err
 }
 
+const listClusterNodes = `-- name: ListClusterNodes :many
+SELECT h.host_id, h.inventory_allowed, h.reported_at, COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label
+FROM hypervisors own
+JOIN hypervisors h ON h.cluster_key = own.cluster_key
+JOIN hosts n ON n.id = h.host_id
+WHERE own.host_id = $1
+ORDER BY node_label, h.host_id
+`
+
+type ListClusterNodesRow struct {
+	HostID           string             `json:"host_id"`
+	InventoryAllowed bool               `json:"inventory_allowed"`
+	ReportedAt       pgtype.Timestamptz `json:"reported_at"`
+	NodeLabel        string             `json:"node_label"`
+}
+
+func (q *Queries) ListClusterNodes(ctx context.Context, hostID string) ([]ListClusterNodesRow, error) {
+	rows, err := q.db.Query(ctx, listClusterNodes, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListClusterNodesRow
+	for rows.Next() {
+		var i ListClusterNodesRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.InventoryAllowed,
+			&i.ReportedAt,
+			&i.NodeLabel,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listExpiredGuestJobs = `-- name: ListExpiredGuestJobs :many
 SELECT id FROM guest_jobs WHERE status IN ('queued', 'sent', 'started') AND deadline_at <= $1::timestamptz ORDER BY deadline_at, id LIMIT 500
 `
@@ -667,6 +728,51 @@ func (q *Queries) ListHostsToVerify(ctx context.Context, nodeHostID string) ([]s
 			return nil, err
 		}
 		items = append(items, host_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listListedGuests = `-- name: ListListedGuests :many
+SELECT node_host_id, kind, hardware_uuid, platform_uid, macs FROM hypervisor_guests
+WHERE node_host_id = ANY($1::text[]) AND external_id = $2 AND gone_at IS NULL
+ORDER BY node_host_id
+`
+
+type ListListedGuestsParams struct {
+	NodeHostIds []string `json:"node_host_ids"`
+	ExternalID  string   `json:"external_id"`
+}
+
+type ListListedGuestsRow struct {
+	NodeHostID   string   `json:"node_host_id"`
+	Kind         string   `json:"kind"`
+	HardwareUuid *string  `json:"hardware_uuid"`
+	PlatformUid  *string  `json:"platform_uid"`
+	Macs         []string `json:"macs"`
+}
+
+func (q *Queries) ListListedGuests(ctx context.Context, arg ListListedGuestsParams) ([]ListListedGuestsRow, error) {
+	rows, err := q.db.Query(ctx, listListedGuests, arg.NodeHostIds, arg.ExternalID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListListedGuestsRow
+	for rows.Next() {
+		var i ListListedGuestsRow
+		if err := rows.Scan(
+			&i.NodeHostID,
+			&i.Kind,
+			&i.HardwareUuid,
+			&i.PlatformUid,
+			&i.Macs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

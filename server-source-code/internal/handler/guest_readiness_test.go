@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -469,6 +470,146 @@ func TestProofSettlesAClaimedLink(t *testing.T) {
 	if got := l.link(l.db01); got["trust"] != "linked" || got["problem"] != "ambiguous" {
 		t.Errorf("after a failed proof beside a claim: %v", got)
 	}
+}
+
+func TestClosingTheSnapshotOfADestroyedGuest(t *testing.T) {
+	type lab struct {
+		*snapLab
+		other      hvHost
+		snap, link string
+	}
+	start := func(t *testing.T, code string) *lab {
+		l := &lab{snapLab: newSnapLab(t, pgtest.OpenEmpty(t))}
+		l.verified(l.db01)
+		l.link = "/hosts/" + l.db01.id + "/hypervisor-link"
+		g, err := hypervisor.VerifiedGuest(context.Background(), l.d.Queries, l.db01.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := uuid.NewString()
+		l.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at) VALUES ($1, $2, $1, 'patch_all', 'completed', NOW())`, run, l.db01.id)
+		snap, _, ok, err := store.StartSnapshot(context.Background(), l.d.Queries, l.now, g, run, l.now, time.Time{})
+		if err != nil || !ok {
+			t.Fatal(ok, err)
+		}
+		l.snap = snap
+		l.exec(`UPDATE guest_jobs SET status = 'failed'`)
+		l.exec(`UPDATE guest_snapshots SET state = 'present', ref = name, taken_at = NOW(), last_code = $1`, code)
+		l.other = l.host("pve2")
+		return l
+	}
+	list := func(l *lab, node hvHost, name string, guests func(map[string]any)) {
+		l.inventory(node, func(inv map[string]any) {
+			guests(inv)
+			inv["node_name"], inv["snapshots"] = name, map[string]any{"allowed": true, "max_used_percent": 85}
+		})
+	}
+	remove := func(l *lab, status int, code string, says ...string) map[string]any {
+		t.Helper()
+		out := l.want(status, http.MethodDelete, "/guest-snapshots/"+l.snap, "")
+		if code != "" && out["code"] != code {
+			t.Errorf("code = %v, want %s", out["code"], code)
+		}
+		for _, s := range says {
+			if !strings.Contains(fmt.Sprint(out["error"]), s) {
+				t.Errorf("%v does not say %q", out["error"], s)
+			}
+		}
+		return out
+	}
+	state := func(l *lab) (s string) {
+		if err := l.d.RawQueryRow(context.Background(), `SELECT state FROM guest_snapshots`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+
+	t.Run("really gone", func(t *testing.T) {
+		l := start(t, hypervisor.GuestNotHere)
+		list(l, l.node, "pve1", only())
+		list(l, l.other, "pve2", only())
+		if out := remove(l, http.StatusOK, ""); out["state"] != "missing" || state(l) != "missing" {
+			t.Errorf("%v, stored %s", out, state(l))
+		}
+		if o, err := store.NewGuestSnapshotsStore(l.d).OverdueSnapshots(context.Background(), l.now.Add(48*time.Hour)); err != nil || len(o) != 0 {
+			t.Errorf("%d still overdue (%v)", len(o), err)
+		}
+		var who string
+		if err := l.d.RawQueryRow(context.Background(), `SELECT concat_ws(' ', details::jsonb->>'host_name', details::jsonb->>'node_name', details::jsonb->>'external_id', details::jsonb->>'link_trust_dropped') FROM audit_logs WHERE event = $1`,
+			store.AuditGuestSnapshotClosed).Scan(&who); err != nil || who != "db-01 pve1 104 true" {
+			t.Errorf("audit = %q (%v)", who, err)
+		}
+		list(l, l.node, "pve1", only("104"))
+		if got := l.want(http.StatusOK, http.MethodGet, l.link, ""); got["state"] != "linked" || got["trust"] != "linked" {
+			t.Errorf("a guest that comes back: %v", got)
+		}
+		if why := l.reason(l.db01); why.Code != hypervisor.LinkNotVerified {
+			t.Errorf("a guest that comes back is %q", why.Code)
+		}
+	})
+	t.Run("on another node", func(t *testing.T) {
+		l := start(t, hypervisor.GuestNotHere)
+		l.exec(`UPDATE host_hypervisor_links SET verified_by = 'person'`)
+		list(l, l.node, "pve1", only())
+		list(l, l.other, "pve2", only("104"))
+		remove(l, http.StatusConflict, hypervisor.GuestElsewhere, "VMID 104 is on pve2.")
+		l.role = "user"
+		l.exec(`UPDATE role_permissions SET can_view_hosts = false, can_manage_patching = true WHERE role = 'user'`)
+		if out := remove(l, http.StatusConflict, hypervisor.GuestElsewhere, "on another node"); strings.Contains(fmt.Sprint(out), "pve2") {
+			t.Errorf("names a node: %v", out)
+		}
+		if state(l) != "present" {
+			t.Errorf("snapshot is %s", state(l))
+		}
+	})
+	t.Run("a node is silent", func(t *testing.T) {
+		l := start(t, hypervisor.GuestNotHere)
+		list(l, l.other, "pve2", only())
+		since := l.now
+		l.now = l.now.Add(2 * time.Hour)
+		list(l, l.node, "pve1", only())
+		remove(l, http.StatusConflict, hypervisor.ClusterSilent, "pve2 has not sent its guest list since "+since.UTC().Format("2 Jan 2006, 15:04 UTC"))
+		l.role = "user"
+		l.exec(`UPDATE role_permissions SET can_view_hosts = false, can_manage_patching = true WHERE role = 'user'`)
+		if out := remove(l, http.StatusConflict, hypervisor.ClusterSilent, "A node of the cluster has not sent"); strings.Contains(fmt.Sprint(out), "pve2") {
+			t.Errorf("names a node: %v", out)
+		}
+		l.role = "admin"
+		list(l, l.other, "pve2", func(inv map[string]any) { inv["inventory_allowed"], inv["guests"] = false, []any{} })
+		remove(l, http.StatusConflict, hypervisor.ClusterSilent, "pve2 does not send its guest list")
+		list(l, l.other, "pve2", only())
+		remove(l, http.StatusOK, "")
+	})
+	t.Run("the ID is used again", func(t *testing.T) {
+		l := start(t, hypervisor.IdentityChanged)
+		reused := func(id any, uid string) func(map[string]any) {
+			return func(inv map[string]any) {
+				only("104")(inv)
+				g := inv["guests"].([]any)[0].(map[string]any)
+				g["hardware_uuid"], g["platform_uid"], g["macs"] = id, uid, []any{"02:00:00:00:00:77"}
+			}
+		}
+		list(l, l.node, "pve1", func(inv map[string]any) {
+			reused(nil, "")(inv)
+			inv["guests"].([]any)[0].(map[string]any)["platform_uid"] = nil
+		})
+		remove(l, http.StatusConflict, hypervisor.GuestElsewhere)
+		list(l, l.node, "pve1", reused(uuid.NewString(), "another"))
+		remove(l, http.StatusOK, "")
+	})
+	t.Run("back on its node", func(t *testing.T) {
+		l := start(t, hypervisor.GuestNotHere)
+		if out := remove(l, http.StatusAccepted, ""); out["state"] != "deleting" || state(l) != "deleting" {
+			t.Errorf("%v, stored %s", out, state(l))
+		}
+	})
+	t.Run("another answer", func(t *testing.T) {
+		l := start(t, hypervisor.NotOurSnapshot)
+		list(l, l.node, "pve1", only())
+		if out := remove(l, http.StatusAccepted, ""); out["state"] != "deleting" {
+			t.Errorf("%v", out)
+		}
+	})
 }
 
 func TestEffectivePolicyActionsAreAlwaysAList(t *testing.T) {

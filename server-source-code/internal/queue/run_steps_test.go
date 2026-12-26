@@ -1188,6 +1188,34 @@ func TestRunStepsAClaimedGuestIsStillSnapshotted(t *testing.T) {
 	}
 }
 
+func TestRunStepsClosedSnapshotEndsTheOverdueAlert(t *testing.T) {
+	l := newStepLab(t)
+	l.alertsTo("guest_snapshot_overdue")
+	l.patchedOnce("completed")
+	l.now = l.now.Add(3*24*time.Hour + time.Minute)
+	l.list(l.node, false, 71)
+	l.tick(0)
+	l.refuse(l.job("snapshot_delete"), hypervisor.GuestNotHere)
+	l.now = l.now.Add(25 * time.Hour)
+	l.list(l.node, false, 71)
+	l.tick(0)
+	l.refuse(l.job("snapshot_delete"), hypervisor.GuestNotHere)
+	if n := l.sentText("delete the snapshot in PatchMon to close this alert"); n != 1 {
+		t.Errorf("%d alerts say how to close it", n)
+	}
+	snap := l.text(`SELECT id FROM guest_snapshots`)
+	l.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, is_active, created_at, updated_at)
+		VALUES ('a', 'guest_snapshot_overdue', 'warning', 't', 'm', jsonb_build_object('alert_key', $1::text), true, NOW(), NOW())`, snap)
+	if state, err := store.NewGuestSnapshotsStore(l.d).Remove(l.ctx, snap, store.AuditEntry{}, l.now); err != nil || state != "missing" {
+		t.Fatalf("closing: %q %v", state, err)
+	}
+	l.tick(time.Second)
+	l.quiet()
+	if s := l.text(`SELECT is_active::text FROM alerts WHERE id = 'a'`); s != "false" {
+		t.Error("the overdue alert is still open")
+	}
+}
+
 func TestRunStepsAFailedProofWithoutAMoveKeepsTheTrust(t *testing.T) {
 	l := newStepLab(t)
 	l.run(l.guest.id, blockAction)
@@ -1441,7 +1469,7 @@ func TestRunStepsInterruptedDelete(t *testing.T) {
 			if c := l.code(id); c != hypervisor.GuestLeftPaused || l.sent("guest_snapshot_stuck") != 1 {
 				t.Errorf("code = %q, %d alerts", c, l.sent("guest_snapshot_stuck"))
 			}
-			if err := store.NewGuestSnapshotsStore(l.d).Remove(l.ctx, l.text(`SELECT id FROM guest_snapshots`), l.now); err != store.ErrSnapshotInUse {
+			if _, err := store.NewGuestSnapshotsStore(l.d).Remove(l.ctx, l.text(`SELECT id FROM guest_snapshots`), store.AuditEntry{}, l.now); err != store.ErrSnapshotInUse {
 				t.Errorf("removing it while the guest is stuck: %v", err)
 			}
 			l.inventoryLater(4 * 24 * time.Hour)

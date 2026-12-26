@@ -107,6 +107,24 @@ WHERE id = sqlc.arg('id') AND state = 'present';
 UPDATE guest_snapshots SET state = 'missing', deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL
 WHERE id = sqlc.arg('id') AND state = 'present';
 
+-- name: ListClusterNodes :many
+SELECT h.host_id, h.inventory_allowed, h.reported_at, COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label
+FROM hypervisors own
+JOIN hypervisors h ON h.cluster_key = own.cluster_key
+JOIN hosts n ON n.id = h.host_id
+WHERE own.host_id = $1
+ORDER BY node_label, h.host_id;
+
+-- name: ListListedGuests :many
+SELECT node_host_id, kind, hardware_uuid, platform_uid, macs FROM hypervisor_guests
+WHERE node_host_id = ANY(sqlc.arg('node_host_ids')::text[]) AND external_id = sqlc.arg('external_id') AND gone_at IS NULL
+ORDER BY node_host_id;
+
+-- name: DropTrustOfGoneGuest :execrows
+UPDATE host_hypervisor_links l SET trust = 'linked', verified_by = NULL, verified_by_user_id = NULL, verified_at = NULL, proved_guest_id = NULL, updated_at = sqlc.arg('now')::timestamptz
+WHERE l.host_id = sqlc.arg('host_id')::text AND l.trust = 'verified' AND l.pinned_external_id = sqlc.arg('external_id')::text
+  AND NOT EXISTS (SELECT 1 FROM hypervisor_guests g WHERE g.id = l.guest_id AND g.gone_at IS NULL);
+
 -- name: ClaimSnapshotDelete :execrows
 UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL WHERE id = $1 AND state = 'present';
 

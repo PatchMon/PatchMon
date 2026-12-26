@@ -401,6 +401,7 @@ type Querier interface {
 	DoubtAccountLinkEnrolmentWaits(ctx context.Context, arg DoubtAccountLinkEnrolmentWaitsParams) error
 	// A failed proof ends the trust only when there is a reason to doubt the guest: it moved, or another guest matches the host.
 	DropTrustInDoubt(ctx context.Context, arg DropTrustInDoubtParams) (*string, error)
+	DropTrustOfGoneGuest(ctx context.Context, arg DropTrustOfGoneGuestParams) (int64, error)
 	EndHostReboot(ctx context.Context, arg EndHostRebootParams) (int64, error)
 	EndPatchRunBeforePatch(ctx context.Context, arg EndPatchRunBeforePatchParams) (int64, error)
 	EnsureLicenseStateRow(ctx context.Context) error
@@ -817,6 +818,7 @@ type Querier interface {
 	ListCalendarWindowSetHosts(ctx context.Context) ([]CalendarWindowSetHost, error)
 	ListCalendarWindowSetsAll(ctx context.Context) ([]CalendarWindowSet, error)
 	ListCandidateGuestIDs(ctx context.Context, arg ListCandidateGuestIDsParams) ([]string, error)
+	ListClusterNodes(ctx context.Context, hostID string) ([]ListClusterNodesRow, error)
 	ListComplianceProfiles(ctx context.Context) ([]ComplianceProfile, error)
 	ListComplianceQueuedScans(ctx context.Context) ([]ListComplianceQueuedScansRow, error)
 	ListComplianceResultsByScan(ctx context.Context, arg ListComplianceResultsByScanParams) ([]ListComplianceResultsByScanRow, error)
@@ -880,6 +882,7 @@ type Querier interface {
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
 	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
 	ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsParams) ([]HostHypervisorLink, error)
+	ListListedGuests(ctx context.Context, arg ListListedGuestsParams) ([]ListListedGuestsRow, error)
 	ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *string) ([]GuestSnapshot, error)
 	ListLiveSnapshotStorage(ctx context.Context) ([]ListLiveSnapshotStorageRow, error)
 	ListLoopWarnedRules(ctx context.Context) ([]string, error)

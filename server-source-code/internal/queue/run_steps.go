@@ -1018,7 +1018,7 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 				detail += " While allow_guest_snapshots is off there, PatchMon cannot remove snapshots either."
 			}
 			if *s.LastCode == hypervisor.GuestNotHere {
-				detail += " If it moved to another node, verify its link and PatchMon removes the snapshot there. Otherwise remove it by hand."
+				detail += " If it moved to another node, verify its link and PatchMon removes the snapshot there. If the guest was deleted, delete the snapshot in PatchMon to close this alert."
 			}
 		}
 		if s.LastError != nil {

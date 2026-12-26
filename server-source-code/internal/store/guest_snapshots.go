@@ -27,6 +27,7 @@ const (
 	AuditGuestSnapshotCreated      = "guest_snapshot_created"
 	AuditGuestSnapshotFailed       = "guest_snapshot_failed"
 	AuditGuestSnapshotDeleted      = "guest_snapshot_deleted"
+	AuditGuestSnapshotClosed       = "guest_snapshot_closed"
 	AuditPatchedWithoutSnapshot    = "patched_without_snapshot"
 	AuditPolicySavedHostsNotReady  = "policy_saved_hosts_not_ready"
 	guestJobSlack                  = time.Minute
@@ -478,14 +479,19 @@ type snapshotChange struct {
 	now     time.Time
 }
 
+func snapshotAuditMeta(s db.GuestSnapshot) map[string]any {
+	meta := map[string]any{"host_name": s.HostName, "node_name": s.NodeName, "external_id": s.ExternalID, "snapshot": s.Name, "patch_run_id": s.RunID}
+	if s.HostID != nil {
+		meta["host_id"] = *s.HostID
+	}
+	if s.NodeHostID != nil {
+		meta["node_host_id"] = *s.NodeHostID
+	}
+	return meta
+}
+
 func (c snapshotChange) audit(ctx context.Context, q *db.Queries, event string, success bool) error {
-	meta := map[string]any{"host_name": c.snap.HostName, "node_name": c.snap.NodeName, "external_id": c.snap.ExternalID, "snapshot": c.snap.Name, "patch_run_id": c.snap.RunID}
-	if c.snap.HostID != nil {
-		meta["host_id"] = *c.snap.HostID
-	}
-	if c.snap.NodeHostID != nil {
-		meta["node_host_id"] = *c.snap.NodeHostID
-	}
+	meta := snapshotAuditMeta(c.snap)
 	if !success {
 		meta["code"] = c.code
 	}
@@ -851,8 +857,122 @@ func (s *GuestSnapshotsStore) Snapshot(ctx context.Context, id string) (*db.Gues
 // ErrSnapshotInUse is returned when a snapshot cannot be removed because a run is using it or it is not there.
 var ErrSnapshotInUse = errors.New("the snapshot is not there or a patch run is using it")
 
-// Remove starts removing a snapshot a person no longer wants.
-func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, now time.Time) error {
+// GuestMayExistError says why a snapshot whose guest is not on its node cannot be closed. Since is when the node last sent
+// a list, or nil when it sends none.
+type GuestMayExistError struct {
+	Code, NodeName, IDLabel, ExternalID string
+	Since                               *time.Time
+}
+
+func (e *GuestMayExistError) Error() string {
+	return "the guest of the snapshot may still exist: " + e.Code
+}
+
+// Message is the reason in one sentence. With names off it leaves out the node's name.
+func (e *GuestMayExistError) Message(names bool) string {
+	guest, node := e.IDLabel+" "+e.ExternalID, e.NodeName
+	if e.Code == hypervisor.GuestElsewhere {
+		if !names {
+			node = "another node"
+		}
+		return guest + " is on " + node + ". Verify the link of its host, and PatchMon can remove the snapshot there."
+	}
+	if !names {
+		node = "A node of the cluster"
+	}
+	if e.Since == nil {
+		return node + " does not send its guest list, so " + guest + " may still be there."
+	}
+	return node + " has not sent its guest list since " + e.Since.UTC().Format("2 Jan 2006, 15:04 UTC") + ", so " + guest + " may still be there."
+}
+
+var errGuestLeft = errors.New("the snapshot's guest is not on its node")
+
+// guestLeftNode reports whether the node's last answer was that it does not have the guest, or another one under its ID.
+func guestLeftNode(s db.GuestSnapshot) bool {
+	code := strDeref(s.LastCode)
+	return code == hypervisor.GuestNotHere || code == hypervisor.IdentityChanged
+}
+
+func listedIdentity(s db.GuestSnapshot, g db.ListListedGuestsRow) hypervisor.Identity {
+	return hypervisor.Identity{ExternalID: s.ExternalID, Kind: g.Kind, HardwareUUID: g.HardwareUuid, PlatformUID: g.PlatformUid, MACs: g.Macs}
+}
+
+// certainlyAnother reports whether a guest with the snapshot's ID is not the one it was taken of. MAC addresses do not
+// count: a container can get a new one and keep its snapshot.
+func certainlyAnother(s db.GuestSnapshot, is hypervisor.Identity) bool {
+	var was hypervisor.Identity
+	if json.Unmarshal(s.Identity, &was) != nil {
+		return false
+	}
+	differ := func(a, b *string) bool { return a != nil && b != nil && *a != *b }
+	return was.Kind != is.Kind || differ(was.HardwareUUID, is.HardwareUUID) || differ(was.PlatformUID, is.PlatformUID)
+}
+
+// Remove starts removing a snapshot a person no longer wants, and returns the state it is in then. When its node said that
+// the guest is not there, nothing can be removed: the snapshot is closed if the guest is nowhere in the cluster.
+func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, audit AuditEntry, now time.Time) (state string, err error) {
+	if err = s.remove(ctx, id, now); !errors.Is(err, errGuestLeft) {
+		return "deleting", err
+	}
+	return "missing", s.linkTx(ctx, now, func(q *db.Queries) error { return closeSnapshot(ctx, q, id, audit, now) })
+}
+
+func closeSnapshot(ctx context.Context, q *db.Queries, id string, audit AuditEntry, now time.Time) error {
+	snap, err := q.LockGuestSnapshot(ctx, id)
+	if err != nil {
+		return err
+	}
+	if snap.State != "present" || snap.NodeHostID == nil || !guestLeftNode(snap) {
+		return ErrSnapshotInUse
+	}
+	may := func(code, node string, since *time.Time) error {
+		return &GuestMayExistError{Code: code, NodeName: node, IDLabel: snap.IDLabel, ExternalID: snap.ExternalID, Since: since}
+	}
+	nodes, err := q.ListClusterNodes(ctx, *snap.NodeHostID)
+	if err != nil {
+		return err
+	}
+	if len(nodes) == 0 {
+		return may(hypervisor.ClusterSilent, snap.NodeName, nil)
+	}
+	ids, names := make([]string, len(nodes)), map[string]string{}
+	for i, n := range nodes {
+		ids[i], names[n.HostID] = n.HostID, n.NodeLabel
+	}
+	guests, err := q.ListListedGuests(ctx, db.ListListedGuestsParams{NodeHostIds: ids, ExternalID: snap.ExternalID})
+	if err != nil {
+		return err
+	}
+	for _, g := range guests {
+		if !certainlyAnother(snap, listedIdentity(snap, g)) {
+			return may(hypervisor.GuestElsewhere, names[g.NodeHostID], nil)
+		}
+	}
+	for _, n := range nodes {
+		if !n.InventoryAllowed {
+			return may(hypervisor.ClusterSilent, n.NodeLabel, nil)
+		}
+		if now.Sub(n.ReportedAt.Time) > hypervisor.StaleAfter {
+			return may(hypervisor.ClusterSilent, n.NodeLabel, &n.ReportedAt.Time)
+		}
+	}
+	if _, err := q.MarkSnapshotMissing(ctx, db.MarkSnapshotMissingParams{ID: snap.ID, Now: timestamptz(now)}); err != nil {
+		return err
+	}
+	// A guest that is restored later under the same ID has to be verified again.
+	dropped := int64(0)
+	if snap.HostID != nil {
+		if dropped, err = q.DropTrustOfGoneGuest(ctx, db.DropTrustOfGoneGuestParams{HostID: *snap.HostID, ExternalID: snap.ExternalID, Now: timestamptz(now)}); err != nil {
+			return err
+		}
+	}
+	audit.Event, audit.Success, audit.Metadata = AuditGuestSnapshotClosed, true, snapshotAuditMeta(snap)
+	audit.Metadata["link_trust_dropped"] = dropped > 0
+	return insertAuditLog(ctx, q, audit)
+}
+
+func (s *GuestSnapshotsStore) remove(ctx context.Context, id string, now time.Time) error {
 	return s.Tx(ctx, func(q *db.Queries) error {
 		snap, err := q.LockGuestSnapshot(ctx, id)
 		if err != nil {
@@ -874,6 +994,15 @@ func (s *GuestSnapshotsStore) Remove(ctx context.Context, id string, now time.Ti
 		} else if waits {
 			_, err = q.SetSnapshotDeleteAfter(ctx, db.SetSnapshotDeleteAfterParams{ID: id, DeleteAfter: timestamptz(now)})
 			return err
+		}
+		if guestLeftNode(snap) {
+			listed, err := q.ListListedGuests(ctx, db.ListListedGuestsParams{NodeHostIds: []string{*snap.NodeHostID}, ExternalID: snap.ExternalID})
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(listed, func(g db.ListListedGuestsRow) bool { return snapshotIsOf(snap, listedIdentity(snap, g)) }) {
+				return errGuestLeft
+			}
 		}
 		return deleteSnapshot(ctx, q, snap, now)
 	})
@@ -1009,11 +1138,14 @@ const (
 
 // SnapshotIsOf reports whether a stored snapshot belongs to guest g, wherever it runs now.
 func SnapshotIsOf(s db.GuestSnapshot, g hypervisor.ActionGuest) bool {
+	return snapshotIsOf(s, g.Identity())
+}
+
+func snapshotIsOf(s db.GuestSnapshot, is hypervisor.Identity) bool {
 	var was hypervisor.Identity
 	if json.Unmarshal(s.Identity, &was) != nil {
 		return false
 	}
-	is := g.Identity()
 	if was.ExternalID != is.ExternalID || was.Kind != is.Kind || strDeref(was.HardwareUUID) != strDeref(is.HardwareUUID) {
 		return false
 	}
