@@ -91,5 +91,14 @@ export default defineConfig({
 		sourcemap: process.env.NODE_ENV !== "production",
 		target: "es2018",
 		// No manual chunks - let Vite handle bundling to avoid initialization order issues
+		rollupOptions: {
+			output: {
+				// Without an extension the name would end in a dot, which go:embed refuses.
+				assetFileNames: ({ names }) =>
+					names[0]?.includes(".")
+						? "assets/[name]-[hash][extname]"
+						: "assets/[name]-[hash].txt",
+			},
+		},
 	},
 });
