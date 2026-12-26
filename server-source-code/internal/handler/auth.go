@@ -1259,11 +1259,11 @@ const (
 
 // sessionID is mandatory: the middleware gates its whole session-validity
 // block on the claim being present, so a token without one is unrevocable.
-func (h *AuthHandler) createAccessToken(userID, role, sessionID string, expSec int64) (string, error) {
+func (h *AuthHandler) createAccessToken(userID, role, sessionID string, expSec int64, flags ...string) (string, error) {
 	if sessionID == "" {
 		return "", errors.New("refusing to mint a session-less access token")
 	}
-	return h.createToken(userID, role, expSec, sessionID, tokenTypeAccess)
+	return h.createToken(userID, role, expSec, sessionID, tokenTypeAccess, flags...)
 }
 
 func (h *AuthHandler) createRefreshToken(userID, role string, expSec int64) (string, error) {
@@ -1311,7 +1311,7 @@ func (h *AuthHandler) issueSessionTokens(r *http.Request, u *models.User, expire
 }
 
 // jti keeps refresh tokens unique; user_sessions.refresh_token is UNIQUE.
-func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, tokenType string) (string, error) {
+func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, tokenType string, flags ...string) (string, error) {
 	var jti [16]byte
 	if _, err := rand.Read(jti[:]); err != nil {
 		return "", err
@@ -1326,6 +1326,9 @@ func (h *AuthHandler) createToken(userID, role string, expSec int64, sessionID, 
 	}
 	if sessionID != "" {
 		claims["sessionId"] = sessionID
+	}
+	for _, f := range flags {
+		claims[f] = true
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	return token.SignedString([]byte(h.cfg.JWTSecret))
@@ -1722,7 +1725,7 @@ func (h *AuthHandler) setFirstPassword(w http.ResponseWriter, r *http.Request, u
 			JSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the code from your authenticator app", "code": "tfa_required"})
 			return
 		}
-		check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout, user, token)
+		check, err := checkTfaCode(ctx, h.users, h.tfaReplay, h.tfaLockout.Apart("first-password"), user, token)
 		if err != nil {
 			Error(w, http.StatusInternalServerError, "Two-factor verification unavailable")
 			return
@@ -1926,7 +1929,7 @@ func (h *AuthHandler) Refresh(w http.ResponseWriter, r *http.Request) {
 	expiresIn := h.getJwtExpiresInSeconds(r.Context())
 	// Role comes from the database, not the refresh token, so a demotion takes
 	// effect on the next refresh rather than at the end of the refresh window.
-	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn)
+	accessToken, err := h.createAccessToken(user.ID, user.Role, sess.ID, expiresIn, middleware.RefreshedClaim)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to refresh session")
 		return

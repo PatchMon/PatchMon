@@ -183,6 +183,29 @@ func TestConfirmingAnActionNeverLocksTheSignIn(t *testing.T) {
 			t.Errorf("the owner's sign-in: %d %s", rec.Code, rec.Body)
 		}
 	})
+	t.Run("wrong codes for a first password", func(t *testing.T) {
+		r.t = t
+		r.account(account{name: "firstpw", role: "admin", noPassword: true, twoFactor: true, discord: "71"})
+		b := r.browser("d1")
+		b.discord("71", "firstpw@example.test")
+		if rec := b.verifyDiscord(pathsBackup, false); !isSignedIn(rec) {
+			t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+		}
+		for n := 1; n <= 6; n++ {
+			want := http.StatusBadRequest
+			if n > 4 {
+				want = http.StatusTooManyRequests
+			}
+			if rec := b.do(http.MethodPut, "/api/v1/auth/change-password", map[string]any{"newPassword": pathsNew, "token": "000000"}); rec.Code != want {
+				t.Errorf("attempt %d: %d %s", n, rec.Code, rec.Body)
+			}
+		}
+		owner := r.browser("d2")
+		owner.discord("71", "firstpw@example.test")
+		if rec := owner.verifyDiscord(r.code(), false); !isSignedIn(rec) {
+			t.Errorf("the owner's sign-in: %d %s", rec.Code, rec.Body)
+		}
+	})
 	t.Run("wrong passwords for the Discord link", func(t *testing.T) {
 		r.t = t
 		id, b := r.signedIn(account{name: "both", twoFactor: true})
@@ -303,5 +326,68 @@ func TestAnAdministratorSetsAFirstPasswordAfterAFreshSignIn(t *testing.T) {
 				signIn()
 			}
 		})
+	}
+}
+
+func TestARefreshIsNoRecentSignIn(t *testing.T) {
+	t.Setenv("PASSWORD_RATE_LIMIT_MAX", "1000")
+	r := newSignInRig(t, signInRigOptions{contexts: true, portal: true, link: "off"})
+	id := r.account(account{name: "portal", noPassword: true, portal: "contact:9"})
+	b := r.browser("d1")
+	signIn := func() {
+		t.Helper()
+		if rec := b.portal("contact:9", "portal@example.test", false); !isSignedIn(rec) {
+			t.Fatalf("sign-in: %d %s", rec.Code, rec.Body)
+		}
+	}
+	set := func(b *browser) *httptest.ResponseRecorder {
+		return b.do(http.MethodPut, "/api/v1/auth/change-password", map[string]any{"newPassword": pathsNew})
+	}
+	refresh := func(b *browser) {
+		t.Helper()
+		if rec := b.do(http.MethodPost, "/api/v1/auth/refresh", nil); !isSignedIn(rec) {
+			t.Fatalf("refresh: %d %s", rec.Code, rec.Body)
+		}
+	}
+	signIn()
+	other := r.browser("d1")
+	for name, c := range b.cookies {
+		other.cookies[name] = c
+	}
+	refresh(other)
+	signIn()
+	if rec := set(other); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "reauth_required") {
+		t.Errorf("first password after a refresh: %d %s", rec.Code, rec.Body)
+	}
+	other.wantCode(http.StatusForbidden, "reauth_required", nil)
+	if got := r.value(`SELECT password_hash FROM users WHERE id = $1`, id); got != "" {
+		t.Error("a password was set")
+	}
+	if rec := other.do(http.MethodGet, "/api/v1/auth/profile", nil); rec.Code != http.StatusOK {
+		t.Errorf("the refreshed session: %d %s", rec.Code, rec.Body)
+	}
+	signIn()
+	if rec := set(b); rec.Code != http.StatusOK {
+		t.Errorf("first password after a sign-in: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAFirstPasswordIsDecidedUnderTheLock(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off"})
+	for name, c := range map[string]struct {
+		change string
+		code   int
+	}{
+		"still an administrator": {`UPDATE users SET first_name = 'Ana' WHERE id = $1`, http.StatusOK},
+		"no longer one":          {`UPDATE users SET role = 'user' WHERE id = $1`, http.StatusConflict},
+	} {
+		sub := strings.ReplaceAll(name, " ", "")
+		id, b := r.signedIn(account{name: sub, role: "admin", noPassword: true, sso: sub})
+		rec := r.during(id, c.change, nil, func() *httptest.ResponseRecorder {
+			return b.do(http.MethodPut, "/api/v1/auth/change-password", map[string]any{"newPassword": pathsNew})
+		})
+		if rec.Code != c.code || (r.value(`SELECT password_hash FROM users WHERE id = $1`, id) != "") != (c.code == http.StatusOK) {
+			t.Errorf("%s: %d %s", name, rec.Code, rec.Body)
+		}
 	}
 }
