@@ -5535,6 +5535,8 @@ In minimal containers or environments without systemd or OpenRC, the installer s
 
 The agent is also started immediately in the background during installation.
 
+Other entries in root's crontab stay as they are. If the entry cannot be added, for example because cron is not installed, the installer says that the agent will not start after a reboot. Install cron and run the installer again, or start the agent at boot another way.
+
 ##### Managing the Crontab Fallback
 
 ```bash
