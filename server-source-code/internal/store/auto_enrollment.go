@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -50,12 +53,35 @@ func (s *AutoEnrollmentStore) DailyLimitReached(ctx context.Context, id string) 
 
 func (s *AutoEnrollmentStore) Create(ctx context.Context, arg db.CreateAutoEnrollmentTokenParams) error {
 	d := s.db.DB(ctx)
-	return d.Queries.CreateAutoEnrollmentToken(ctx, arg)
+	return tokenOwnerError(d.Queries.CreateAutoEnrollmentToken(ctx, arg))
 }
 
 func (s *AutoEnrollmentStore) Update(ctx context.Context, arg db.UpdateAutoEnrollmentTokenParams) error {
 	d := s.db.DB(ctx)
-	return d.Queries.UpdateAutoEnrollmentToken(ctx, arg)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	// The owner is locked before the token, as deleting the owner does.
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = (SELECT created_by_user_id FROM auto_enrollment_tokens WHERE id = $1) FOR SHARE`, arg.ID); err != nil {
+		return err
+	}
+	if err := d.Queries.WithTx(tx).UpdateAutoEnrollmentToken(ctx, arg); err != nil {
+		return tokenOwnerError(err)
+	}
+	return tx.Commit(ctx)
+}
+
+// ErrTokenOwner means an active token would belong to a client user.
+var ErrTokenOwner = errors.New("a client user cannot own an active API token")
+
+func tokenOwnerError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.ConstraintName == "auto_enrollment_tokens_msp_client" {
+		return ErrTokenOwner
+	}
+	return err
 }
 
 func (s *AutoEnrollmentStore) Delete(ctx context.Context, id string) error {

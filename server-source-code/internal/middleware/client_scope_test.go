@@ -39,6 +39,12 @@ func (f *fakeHook) ClientDB(context.Context, *database.DB) (*database.DB, error)
 	return f.db, f.dbErr
 }
 
+func (*fakeHook) HasClients(context.Context, clientscope.QueryRow) (bool, error) { return false, nil }
+
+func (*fakeHook) BelongsToClient(context.Context, clientscope.QueryRow, string) (bool, error) {
+	return false, nil
+}
+
 func TestClientScope(t *testing.T) {
 	normal, client := &database.DB{}, &database.DB{}
 	member := &clientscope.Scope{ClientID: "c", Role: "readonly", UserID: "u"}

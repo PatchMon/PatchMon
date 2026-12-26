@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 )
 
@@ -30,6 +32,9 @@ const (
 // ErrNoClient is returned for a user who holds the reserved client role and belongs to no client.
 var ErrNoClient = errors.New("client user belongs to no client")
 
+// QueryRow reads one row, from a connection or inside a transaction.
+type QueryRow func(ctx context.Context, sql string, args ...any) pgx.Row
+
 // Hook is filled by the Enterprise code. Without one, client users can reach nothing.
 type Hook interface {
 	// Licensed reports whether client users may sign in under the licence of the request's context.
@@ -40,6 +45,10 @@ type Hook interface {
 	Access(method, pattern string) Access
 	// ClientDB returns the connection that sees only the client in ctx.
 	ClientDB(ctx context.Context, normal *database.DB) (*database.DB, error)
+	// HasClients reports whether the database has any client.
+	HasClients(ctx context.Context, query QueryRow) (bool, error)
+	// BelongsToClient reports whether a user is assigned to a client.
+	BelongsToClient(ctx context.Context, query QueryRow, userID string) (bool, error)
 }
 
 var installed Hook

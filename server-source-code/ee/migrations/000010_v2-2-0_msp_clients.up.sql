@@ -73,3 +73,56 @@ CREATE TRIGGER auto_enrollment_tokens_refuse_msp_client_update BEFORE UPDATE OF 
     FOR EACH ROW WHEN (NEW.is_active AND NEW.created_by_user_id IS NOT NULL
         AND (NOT OLD.is_active OR OLD.created_by_user_id IS DISTINCT FROM NEW.created_by_user_id OR OLD.expires_at IS DISTINCT FROM NEW.expires_at))
     EXECUTE FUNCTION public.auto_enrollment_tokens_refuse_msp_client();
+
+CREATE OR REPLACE FUNCTION public.host_group_memberships_audit_client() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    moved public.host_group_memberships;
+    side TEXT := CASE TG_OP WHEN 'DELETE' THEN 'removed' ELSE 'added' END;
+    other TEXT := CASE TG_OP WHEN 'DELETE' THEN 'added' ELSE 'removed' END;
+    place JSONB;
+    host TEXT;
+    entry TEXT;
+    seen JSONB;
+    actor TEXT := NULLIF(current_setting('patchmon.actor_id', true), '');
+    token TEXT := NULLIF(current_setting('patchmon.enrolment_token_id', true), '');
+BEGIN
+    IF TG_OP = 'DELETE' THEN moved := OLD; ELSE moved := NEW; END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.msp_client_groups g WHERE g.host_group_id = moved.host_group_id) THEN
+        RETURN NULL;
+    END IF;
+    SELECT jsonb_build_object('client_id', c.id, 'client_name', c.name, 'host_group_id', hg.id, 'host_group_name', hg.name) INTO place
+    FROM public.msp_client_groups g JOIN public.msp_clients c ON c.id = g.client_id JOIN public.host_groups hg ON hg.id = g.host_group_id
+    WHERE g.host_group_id = moved.host_group_id;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    SELECT h.friendly_name INTO host FROM public.hosts h WHERE h.id = moved.host_id;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    -- One entry per host and transaction: a group that is taken away and given back cancels out.
+    entry := md5(pg_current_xact_id()::TEXT || transaction_timestamp()::TEXT || moved.host_id)::UUID::TEXT;
+    SELECT a.details::JSONB INTO seen FROM public.audit_logs a WHERE a.id = entry;
+    IF NOT FOUND THEN
+        INSERT INTO public.audit_logs (id, event, user_id, details, success)
+        VALUES (entry, 'msp_client_hosts_changed', actor, (jsonb_build_object('host_id', moved.host_id, 'host_name', host, 'added', '[]'::JSONB, 'removed', '[]'::JSONB,
+            'source', CASE WHEN actor IS NOT NULL THEN 'user' WHEN token IS NOT NULL THEN 'enrolment_token' ELSE 'unknown' END)
+            || CASE WHEN actor IS NULL AND token IS NOT NULL THEN jsonb_build_object('enrolment_token_id', token) ELSE '{}'::JSONB END
+            || jsonb_build_object(side, jsonb_build_array(place)))::TEXT, true);
+        RETURN NULL;
+    END IF;
+    IF seen->other @> jsonb_build_array(jsonb_build_object('host_group_id', moved.host_group_id)) THEN
+        seen := jsonb_set(seen, ARRAY[other], (SELECT COALESCE(jsonb_agg(e), '[]'::JSONB) FROM jsonb_array_elements(seen->other) e WHERE e->>'host_group_id' <> moved.host_group_id));
+    ELSE
+        seen := jsonb_set(seen, ARRAY[side], (seen->side) || jsonb_build_array(place));
+    END IF;
+    IF seen->'added' = '[]'::JSONB AND seen->'removed' = '[]'::JSONB THEN
+        DELETE FROM public.audit_logs a WHERE a.id = entry;
+    ELSE
+        UPDATE public.audit_logs a SET details = seen::TEXT WHERE a.id = entry;
+    END IF;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS host_group_memberships_audit_client ON host_group_memberships;
+CREATE TRIGGER host_group_memberships_audit_client AFTER INSERT OR DELETE ON host_group_memberships
+    FOR EACH ROW EXECUTE FUNCTION public.host_group_memberships_audit_client();
