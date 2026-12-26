@@ -75,7 +75,9 @@ const hoursAgo = (hours) =>
 	new Date(Date.now() - hours * 60 * 60 * 1000).toISOString();
 
 const PORTAL = "https://portal.example.invalid";
-const MARKER = "account_link_started";
+const MARKER = "patchmon.account_link.";
+const markers = () =>
+	localStorage.setItem.mock.calls.filter(([key]) => key.startsWith(MARKER));
 const CONNECT = { name: "Connect" };
 
 const status = ({ me, server, ...rest } = {}) => ({
@@ -968,9 +970,13 @@ describe("Connect", () => {
 			"/settings/billing",
 			null,
 		);
-		expect(JSON.parse(sessionStorage.getItem(MARKER))).toEqual({
-			state: "state-1",
+		expect(markers()).toHaveLength(1);
+		const [[key, value]] = markers();
+		expect(key).toBe(`${MARKER}state-1`);
+		expect(JSON.parse(value)).toEqual({
+			userId: "u1",
 			returnPath: "/settings/billing",
+			at: expect.any(Number),
 		});
 	});
 
@@ -986,7 +992,7 @@ describe("Connect", () => {
 		await press();
 		expect(await screen.findByRole("alert")).toBeInTheDocument();
 		expect(assign).not.toHaveBeenCalled();
-		expect(sessionStorage.getItem(MARKER)).toBeNull();
+		expect(markers()).toEqual([]);
 		expectPortalLinks();
 	});
 
