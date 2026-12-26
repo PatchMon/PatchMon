@@ -277,26 +277,28 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 func acquireFetchLock(ctx context.Context, d *database.DB, wait time.Duration) (pgx.Tx, error) {
 	deadline := time.Now().Add(wait)
 	delay := 200 * time.Millisecond
+	tx, err := d.BeginApart(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for {
-		tx, err := d.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
 		ok, err := d.Queries.WithTx(tx).TryLockVulnFetch(ctx)
 		if err == nil && ok {
 			return tx, nil
 		}
-		_ = tx.Rollback(ctx)
+		if err == nil && time.Now().Add(delay).After(deadline) {
+			err = errFetchBusy
+		}
+		if err == nil {
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(delay):
+			}
+		}
 		if err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return nil, err
-		}
-		if time.Now().Add(delay).After(deadline) {
-			return nil, errFetchBusy
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(delay):
 		}
 		delay = min(2*delay, 2*time.Second)
 	}
@@ -385,7 +387,7 @@ func (m *matcher) unknownChangelogCVEs(ctx context.Context, q *db.Queries, items
 // enrichLocked takes the context's enrichment lock without waiting and skips when another scan holds it;
 // the next scan picks up whatever is still missing. Matching never waits on this lock.
 func (m *matcher) enrichLocked(ctx context.Context, d *database.DB, cred credential, items []plannedItem, now time.Time) int {
-	tx, err := d.Begin(ctx)
+	tx, err := d.BeginApart(ctx)
 	if err != nil {
 		m.log.Warn("vuln: begin enrichment lock", "error", err)
 		return 0
