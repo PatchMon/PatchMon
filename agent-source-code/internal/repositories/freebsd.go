@@ -1,7 +1,6 @@
 package repositories
 
 import (
-	"bufio"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -95,9 +94,7 @@ func (m *FreeBSDManager) getPkgRepositories() ([]models.Repository, error) {
 	urlRegex := regexp.MustCompile(`url\s*:\s*"([^"]+)"`)
 	enabledRegex := regexp.MustCompile(`enabled\s*:\s*(yes|no)`)
 
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range strings.Lines(string(output)) {
 
 		// Detect start of Repositories section
 		if strings.TrimSpace(line) == "Repositories:" {
@@ -204,11 +201,10 @@ func (m *FreeBSDManager) parseConfigFiles() ([]models.Repository, error) {
 func (m *FreeBSDManager) parseConfigFile(filename string) ([]models.Repository, error) {
 	var repositories []models.Repository
 
-	file, err := os.Open(filename)
+	data, err := os.ReadFile(filename)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = file.Close() }()
 
 	var currentRepo *models.Repository
 
@@ -216,9 +212,8 @@ func (m *FreeBSDManager) parseConfigFile(filename string) ([]models.Repository, 
 	urlRegex := regexp.MustCompile(`url\s*:\s*"([^"]+)"`)
 	enabledRegex := regexp.MustCompile(`enabled\s*:\s*(yes|no|true|false)`)
 
-	scanner := bufio.NewScanner(file)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for line := range strings.Lines(string(data)) {
+		line = strings.TrimSpace(line)
 
 		// Skip comments and empty lines
 		if line == "" || strings.HasPrefix(line, "#") {

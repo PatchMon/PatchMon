@@ -28,7 +28,10 @@ const (
 	ModuleAbsent   ModuleState = "absent"
 )
 
-const clockRollbackTolerance = 48 * time.Hour
+const (
+	clockRollbackTolerance = 48 * time.Hour
+	startTolerance         = 5 * time.Minute
+)
 
 // ReasonClockRollback marks a read-only state caused by the clock moving backwards.
 const ReasonClockRollback = "clock_rollback"
@@ -84,6 +87,11 @@ func evaluate(in verifyInput) Verified {
 	rollback := in.clockRolledBack()
 	opts := licfmt.Options{InstallID: in.installID, Now: in.now, HighWater: in.highWater, KnownModules: knownModules(), KnownLimits: knownLimitKeys()}
 	res, err := licfmt.Verify(in.token, in.keyring, opts)
+	if licfmt.CodeOf(err) == licfmt.CodeNotYetValid {
+		if early, ok := startsSoon(in, opts); ok {
+			res, err = early, nil
+		}
+	}
 	if err == nil {
 		v := fromResult(res, in.now)
 		if rollback {
@@ -101,6 +109,16 @@ func evaluate(in verifyInput) Verified {
 		}
 	}
 	return Verified{State: StateInvalid, Reason: string(code), Recompute: in.now.Add(time.Hour)}
+}
+
+func startsSoon(in verifyInput, opts licfmt.Options) (*licfmt.Result, bool) {
+	opts.Now = in.now.Add(startTolerance)
+	res, err := licfmt.Verify(in.token, in.keyring, opts)
+	if err != nil {
+		return nil, false
+	}
+	res.InGrace = false
+	return res, true
 }
 
 func fromResult(res *licfmt.Result, now time.Time) Verified {

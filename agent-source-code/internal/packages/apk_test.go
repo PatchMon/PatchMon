@@ -419,9 +419,9 @@ func TestAPKArgs(t *testing.T) {
 	}{
 		{"update", APKUpdateArgs(), []string{"update", "--force-refresh", "--wait", "30"}},
 		{"simulate all", APKUpgradeArgs(true, nil), []string{"upgrade", "--no-progress", "--simulate"}},
-		{"simulate selected", APKUpgradeArgs(true, []string{"libssl3", "libcrypto3"}), []string{"upgrade", "--no-progress", "--simulate", "libssl3", "libcrypto3"}},
+		{"simulate selected", APKUpgradeArgs(true, []string{"libssl3", "libcrypto3"}), []string{"upgrade", "--no-progress", "--simulate", "--", "libssl3", "libcrypto3"}},
 		{"upgrade all", APKUpgradeArgs(false, nil), []string{"upgrade", "--no-progress", "--wait", "30"}},
-		{"upgrade selected", APKUpgradeArgs(false, []string{"busybox"}), []string{"upgrade", "--no-progress", "--wait", "30", "busybox"}},
+		{"upgrade selected", APKUpgradeArgs(false, []string{"busybox"}), []string{"upgrade", "--no-progress", "--wait", "30", "--", "busybox"}},
 		{"preupgrade v2", APKPreupgradeArgs(2), []string{"upgrade", "--no-progress", "--wait", "30", "--self-upgrade-only"}},
 		{"preupgrade v3", APKPreupgradeArgs(3), []string{"upgrade", "--no-progress", "--wait", "30", "--preupgrade-only"}},
 		{"preupgrade unknown", APKPreupgradeArgs(0), nil},

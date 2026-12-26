@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"context"
 	"os"
 	"os/exec"
@@ -221,9 +220,8 @@ func (m *DNFManager) enrichWithRepoAttribution(packages []models.Package) {
 
 	// Parse tab-separated output: name -> from_repo
 	repoByName := make(map[string]string)
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for line := range textLines(string(output)) {
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -299,9 +297,8 @@ func (m *DNFManager) getSecurityPackages(packageManager string) map[string]bool 
 
 func (m *DNFManager) parseSecurityPackages(updateInfoOutput []byte) map[string]bool {
 	securityPackages := make(map[string]bool)
-	scanner := bufio.NewScanner(strings.NewReader(string(updateInfoOutput)))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for line := range textLines(string(updateInfoOutput)) {
+		line = strings.TrimSpace(line)
 
 		// Skip header lines and empty lines
 		if line == "" || strings.Contains(line, "Last metadata") ||
@@ -393,9 +390,7 @@ func startsWithVersion(s string) bool {
 func (m *DNFManager) parseUpgradablePackages(output string, packageManager string, installedPackages map[string]models.Package, securityPackages map[string]bool) []models.Package {
 	var packages []models.Package
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
-		raw := scanner.Text()
+	for raw := range textLines(output) {
 		// yum and dnf4 print "Obsoleting Packages", dnf5 "Obsoleting packages"; nothing after it is an update.
 		if strings.EqualFold(strings.TrimRight(raw, " \r"), "Obsoleting Packages") {
 			break
@@ -503,10 +498,8 @@ func (m *DNFManager) parseUpgradablePackages(output string, packageManager strin
 func (m *DNFManager) parseInstalledPackages(output string) map[string]models.Package {
 	installedPackages := make(map[string]models.Package)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
 	var pendingName string // holds a wrapped package name waiting for its version line
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range textLines(output) {
 		trimmed := strings.TrimSpace(line)
 
 		if trimmed == "" || strings.HasPrefix(trimmed, "Installed Packages") ||

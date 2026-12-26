@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"os/exec"
@@ -93,9 +92,7 @@ func (m *PacmanManager) parseInstalledFromSyncList() map[string]installedPkg {
 		return m.fallbackParseInstalled()
 	}
 
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range textLines(string(output)) {
 		fields := strings.Fields(line)
 		// Format: repo name version [installed] or repo name version [installed: localver]
 		if len(fields) < 4 {
@@ -133,9 +130,8 @@ func (m *PacmanManager) fallbackParseInstalled() map[string]installedPkg {
 	}
 
 	re := regexp.MustCompile(`^(\S+)\s+(\S+)$`)
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		matches := re.FindStringSubmatch(scanner.Text())
+	for line := range textLines(string(output)) {
+		matches := re.FindStringSubmatch(line)
 		if matches == nil {
 			continue
 		}
@@ -160,9 +156,8 @@ func (m *PacmanManager) getForeignPackages() map[string]installedPkg {
 	}
 
 	re := regexp.MustCompile(`^(\S+)\s+(\S+)$`)
-	scanner := bufio.NewScanner(strings.NewReader(string(output)))
-	for scanner.Scan() {
-		matches := re.FindStringSubmatch(scanner.Text())
+	for line := range textLines(string(output)) {
+		matches := re.FindStringSubmatch(line)
 		if matches == nil {
 			continue
 		}
@@ -230,9 +225,7 @@ func (m *PacmanManager) getUpgradableFromLocalDB() ([]models.Package, error) {
 func (m *PacmanManager) parseCheckUpdate(output string) []models.Package {
 	packages := make([]models.Package, 0)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range textLines(output) {
 		matches := checkUpdateRe.FindStringSubmatch(line)
 		if matches == nil {
 			continue

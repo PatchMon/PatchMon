@@ -399,7 +399,7 @@ func TestADocumentThatOnlyThisServerCannotUseIsNotReleased(t *testing.T) {
 		spoil func(x *providedFixture)
 		cure  func(x *providedFixture)
 	}{
-		"clock 10 minutes slow": {func(x *providedFixture) { x.slow(10 * time.Minute) }, func(x *providedFixture) { x.svc.now = time.Now }},
+		"clock 11 minutes slow": {func(x *providedFixture) { x.slow(11 * time.Minute) }, func(x *providedFixture) { x.svc.now = time.Now }},
 		"no activation ID": {func(x *providedFixture) { x.ls.Change = func(a map[string]any) { delete(a, "activation_id") } },
 			func(x *providedFixture) { x.ls.Change = nil }},
 		"damaged document": {func(x *providedFixture) {
@@ -718,7 +718,7 @@ func (x *providedFixture) slow(by time.Duration) {
 }
 
 func TestProvidedLicenceOnASlowClock(t *testing.T) {
-	for _, by := range []time.Duration{2 * time.Second, 4 * time.Minute} {
+	for _, by := range []time.Duration{2 * time.Second, 4 * time.Minute, 9 * time.Minute} {
 		t.Run(by.String(), func(t *testing.T) {
 			x := newProvidedFixture(t)
 			x.slow(by)
@@ -736,7 +736,7 @@ func TestProvidedLicenceOnASlowClock(t *testing.T) {
 		})
 	}
 	for name, held := range map[string]bool{"nothing held": false, "Community held": true} {
-		t.Run("10 minutes, "+name, func(t *testing.T) {
+		t.Run("11 minutes, "+name, func(t *testing.T) {
 			x := newProvidedFixture(t)
 			if held {
 				x.at(time.Now().Add(-24 * time.Hour))
@@ -744,7 +744,7 @@ func TestProvidedLicenceOnASlowClock(t *testing.T) {
 				x.at(time.Now())
 			}
 			x.ls.With(func() { x.ls.Now = time.Now })
-			x.slow(10 * time.Minute)
+			x.slow(11 * time.Minute)
 			l := x.provided()
 			claim := x.claimFor(l, "")
 			if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); flowCode(err) != string(ProvidedClock) {
@@ -1083,6 +1083,38 @@ func TestALicenceWithoutAKeyIsDeadWhenItsActivationIsGone(t *testing.T) {
 	l := x.provided()
 	if _, err := x.svc.RedeemProvidedClaim(x.ctx, x.claimFor(l, "")); err != nil {
 		t.Fatal(err)
+	}
+	x.inUse(l)
+}
+
+func TestARenewalOfAProvidedLicenceOnASlowClock(t *testing.T) {
+	x := newProvidedFixture(t)
+	x.at(time.Now().Add(-24 * time.Hour))
+	l := x.installed()
+	x.at(time.Now())
+	x.slow(11 * time.Minute)
+	if err := x.svc.Refresh(x.ctx); flowCode(err) != "activation_document_rejected" {
+		t.Fatalf("renewal: %v", err)
+	}
+	s, err := x.svc.Status(x.ctx)
+	x.must(err)
+	if s.Online["last_error"] != "clock_slow" || s.State != StateActive || s.ProvidedBy == nil {
+		t.Fatalf("last_error %v, state %s", s.Online["last_error"], s.State)
+	}
+	claim := x.claimFor(l, l.ID)
+	if _, err := x.svc.RedeemProvidedClaim(x.ctx, claim); x.verdict(l.ID) != ProvidedInstalled || flowCode(err) != string(ProvidedInstalled) {
+		t.Fatalf("asks for a second licence: %q, %v", x.verdict(l.ID), err)
+	}
+	x.inUse(l)
+	if x.ls.Count("/v1/release") != 0 || x.ls.Count("/v1/claims/redeem") != 1 {
+		t.Fatalf("%d releases, %d claims", x.ls.Count("/v1/release"), x.ls.Count("/v1/claims/redeem"))
+	}
+	x.at(time.Now())
+	x.must(x.svc.Refresh(x.ctx))
+	s, err = x.svc.Status(x.ctx)
+	x.must(err)
+	if s.Online["last_error"] != nil {
+		t.Fatalf("after the clock was corrected: %v", s.Online["last_error"])
 	}
 	x.inUse(l)
 }
