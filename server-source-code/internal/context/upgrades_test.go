@@ -12,34 +12,35 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 )
 
-func TestUpgradesRunInOrderAndResultsGoFirst(t *testing.T) {
+func TestUpgradesRunInOrderOfRankAndArrival(t *testing.T) {
 	order := make(chan string, 8)
 	gate := make(chan struct{})
 	q := newUpgradeQueue(1, func(_ stdctx.Context, e *Entry) error { order <- e.Host; <-gate; return nil })
 	ctx := stdctx.Background()
 	entries := map[string]*Entry{}
-	for _, h := range []string{"a", "b", "c", "d"} {
+	for _, h := range []string{"a", "b", "c", "d", "e", "f"} {
 		entries[h] = &Entry{ID: h, Host: h, DatabaseURL: h}
 		if _, err := q.add(ctx, entries[h]); err != nil {
 			t.Fatal(err)
 		}
 	}
-	first := withPatience(ctx, patience{first: true})
-	if u := q.find(first, entries["d"]); u == nil {
-		t.Fatal("d is not queued")
-	}
-	if u := q.find(first, entries["c"]); u == nil {
-		t.Fatal("c is not queued")
+	for _, call := range []struct {
+		host string
+		rank int
+	}{{"c", rankRequest}, {"e", rankResult}, {"b", rankRequest}, {"d", rankResult}, {"c", 0}} {
+		if u := q.find(withPatience(ctx, patience{rank: call.rank}), entries[call.host]); u == nil {
+			t.Fatalf("%s is not queued", call.host)
+		}
 	}
 	if u := q.find(ctx, &Entry{ID: "other", Host: "b", DatabaseURL: "b"}); u != nil {
 		t.Error("another context on the same hostname joined b's upgrade")
 	}
 	var got []string
-	for range 4 {
+	for range 6 {
 		got = append(got, <-order)
 		gate <- struct{}{}
 	}
-	if want := []string{"a", "d", "c", "b"}; !slices.Equal(got, want) {
+	if want := []string{"a", "e", "d", "c", "b", "f"}; !slices.Equal(got, want) {
 		t.Errorf("order %v, want %v", got, want)
 	}
 }
@@ -78,7 +79,7 @@ func TestCallersWaitAsLongAsTheirPatience(t *testing.T) {
 	}
 	heldRequests.Add(maxHeldRequests)
 	began := time.Now()
-	if err := queued.wait(withPatience(ctx, patience{running: 5 * time.Second, queued: 5 * time.Second, first: true})); !errors.Is(err, ErrUpgrading) || time.Since(began) > time.Second {
+	if err := queued.wait(withPatience(ctx, patience{running: 5 * time.Second, queued: 5 * time.Second, rank: rankResult})); !errors.Is(err, ErrUpgrading) || time.Since(began) > time.Second {
 		t.Errorf("a request above the limit waited %s: %v", time.Since(began), err)
 	}
 	heldRequests.Add(-maxHeldRequests)

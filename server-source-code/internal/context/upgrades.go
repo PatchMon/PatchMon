@@ -18,8 +18,13 @@ var ErrUpgrading = errors.New("the database of this context is being upgraded")
 // Background jobs carry none and skip the context at once.
 type patience struct {
 	running, queued time.Duration
-	first           bool // move the context to the front of the queue
+	rank            int // the contexts with the highest rank are upgraded first
 }
+
+const (
+	rankRequest = 1
+	rankResult  = 2
+)
 
 type patienceKey struct{}
 
@@ -34,7 +39,7 @@ var heldRequests atomic.Int64
 
 type upgrade struct {
 	entry   *Entry
-	first   bool
+	rank    int
 	started chan struct{}
 	done    chan struct{}
 	err     error // set before done closes
@@ -48,7 +53,7 @@ func (u *upgrade) wait(ctx stdctx.Context) error {
 		return u.err
 	default:
 	}
-	if p.first {
+	if p.rank == rankResult {
 		defer heldRequests.Add(-1)
 		if heldRequests.Add(1) > maxHeldRequests {
 			return ErrUpgrading
@@ -136,18 +141,19 @@ func (q *upgradeQueue) add(ctx stdctx.Context, entry *Entry) (*upgrade, error) {
 	return u, nil
 }
 
-// hurry moves u behind the other contexts that go first. q.mu is held.
+// hurry moves u up when a caller with a higher rank waits for it. q.mu is held.
 func (q *upgradeQueue) hurry(ctx stdctx.Context, u *upgrade) {
-	if p, _ := ctx.Value(patienceKey{}).(patience); !p.first || u.first {
+	p, _ := ctx.Value(patienceKey{}).(patience)
+	if p.rank <= u.rank {
 		return
 	}
-	u.first = true
+	u.rank = p.rank
 	at := slices.Index(q.waiting, u)
 	if at < 0 {
 		return
 	}
 	q.waiting = slices.Delete(q.waiting, at, at+1)
-	to := slices.IndexFunc(q.waiting, func(w *upgrade) bool { return !w.first })
+	to := slices.IndexFunc(q.waiting, func(w *upgrade) bool { return w.rank < u.rank })
 	if to < 0 {
 		to = len(q.waiting)
 	}

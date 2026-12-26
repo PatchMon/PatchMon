@@ -25,11 +25,11 @@ var agentResult = regexp.MustCompile(`^/api/[^/]+/(patching/runs/[^/]+/(output|i
 func requestPatience(r *http.Request) patience {
 	switch {
 	case r.Method == http.MethodPost && agentResult.MatchString(r.URL.Path):
-		return patience{running: agentResultUpgradeWait, queued: agentResultUpgradeWait, first: true}
+		return patience{running: agentResultUpgradeWait, queued: agentResultUpgradeWait, rank: rankResult}
 	case strings.HasPrefix(r.URL.Path, "/api/v1/internal/license/"):
-		return patience{running: platformUpgradeWait, queued: platformUpgradeWait, first: true}
+		return patience{running: platformUpgradeWait, queued: platformUpgradeWait, rank: rankResult}
 	}
-	return patience{running: requestUpgradeWait}
+	return patience{running: requestUpgradeWait, rank: rankRequest}
 }
 
 const upgradingPage = `<!doctype html>
