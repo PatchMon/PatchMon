@@ -8,6 +8,12 @@ import (
 )
 
 func TestPatchRunAgentEndMigration(t *testing.T) {
+	for _, zone := range []string{"UTC", "Asia/Tokyo", "America/New_York"} {
+		t.Run(zone, func(t *testing.T) { testPatchRunAgentEndMigration(t, zone) })
+	}
+}
+
+func testPatchRunAgentEndMigration(t *testing.T, zone string) {
 	const version = 130
 	ctx := context.Background()
 	dbURL, conn := scratchDatabase(t)
@@ -17,6 +23,7 @@ func TestPatchRunAgentEndMigration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	exec(`ALTER DATABASE ` + conn.Config().Database + ` SET timezone = '` + zone + `'`)
 	runs := map[string]struct {
 		status, started, completed string
 		waits                      bool
@@ -32,7 +39,7 @@ func TestPatchRunAgentEndMigration(t *testing.T) {
 	for id, r := range runs {
 		exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) VALUES ($1, $1, 'linux', '1', NOW(), $1, $1)`, id)
 		exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, started_at, completed_at, updated_at)
-			VALUES ($1, $1, $1, 'patch_all', $2, NOW() - NULLIF($3, '')::interval, NOW() - NULLIF($4, '')::interval, NOW())`, id, r.status, r.started, r.completed)
+			VALUES ($1, $1, $1, 'patch_all', $2, NOW() AT TIME ZONE 'UTC' - NULLIF($3, '')::interval, NOW() AT TIME ZONE 'UTC' - NULLIF($4, '')::interval, NOW())`, id, r.status, r.started, r.completed)
 	}
 	for range 2 {
 		migrateTo(t, pmmigrate.Open, dbURL, version)

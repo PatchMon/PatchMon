@@ -1,6 +1,9 @@
 package commands
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"runtime"
 	"strings"
 
@@ -26,10 +29,29 @@ func vetLocalRequest(req *privileged.Request) (privileged.Grant, error) {
 	return privileged.Grant{SecurityOnly: pol.FromFile && pol.Mode == privileged.ModeSecurityOnly}, nil
 }
 
+// replacePolicyCommand is also in the operator guide. On a converted host the agent's own account can add files to the
+// folder, so the copy must never go into a file that already exists: set -C refuses one.
+const replacePolicyCommand = `sh -c 'cd /etc/patchmon && rm -f policy.yaml.new && umask 022 && set -C && cat policy.yaml > policy.yaml.new && mv policy.yaml.new policy.yaml'`
+
+var readHostPolicyFile = func() error {
+	f, err := os.Open(hostPolicyFile(runtime.GOOS))
+	if err == nil {
+		_ = f.Close()
+	}
+	return err
+}
+
 // hostPolicyReport says what policy.yaml means for patch runs on this host, as the agent itself reads it.
 func hostPolicyReport() string {
-	pol, warnings := loadHostPolicy()
 	file := hostPolicyFile(runtime.GOOS)
+	if errors.Is(readHostPolicyFile(), fs.ErrPermission) {
+		who := "root"
+		if runtime.GOOS == "windows" {
+			who = "administrator"
+		}
+		return "Host Policy:\n  File: this user may not read " + file + ". Run this command as " + who + " to see what it allows\n"
+	}
+	pol, warnings := loadHostPolicy()
 	if !pol.FromFile {
 		return "Host Policy:\n  File: " + file + " does not exist, so the defaults apply\n  Patch runs: allowed\n"
 	}
@@ -67,9 +89,12 @@ func localRefusalText(goos string, pol privileged.Policy, warnings []string, ref
 	if len(warnings) > 0 {
 		reason, _, _ = strings.Cut(warnings[len(warnings)-1], "; treating")
 	}
-	fix := "correct its settings, and as root replace it with a copy only root can write: cp " + file + " " + file + ".new && chown 0:0 " + file + ".new && chmod 644 " + file + ".new && mv " + file + ".new " + file
-	if goos == "windows" {
+	fix := "correct its settings, and as root replace it with a copy only root can write: " + replacePolicyCommand
+	switch {
+	case goos == "windows":
 		fix = "correct its settings from an administrator prompt, let only SYSTEM and Administrators open it, and run the PatchMon install command again"
+	case strings.HasSuffix(reason, " is a symlink"), strings.HasSuffix(reason, " is not a regular file"):
+		fix = "remove it as root and create it again as a file of its own with your settings"
 	}
 	return msg + ". The agent does not trust " + file + ", so it treats it as report-only. Reason: " + reason + ". To fix it, " + fix + ". Then try again"
 }

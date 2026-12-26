@@ -211,14 +211,28 @@ root_only_dir() {
 
 # Any user may hard link policy.yaml, so a second link counts only where others can add files
 owned_policy() {
-    owned_entry - "$1" && return 0
-    if [ -L "$1" ] || [ ! -f "$1" ]; then return 1; fi
-    [ "$(ls -ldn -- "$1" 2>/dev/null | awk '{ print $3 }')" = "$(id -u)" ] && root_only_dir "${1%/*}"
+    _op_ls=$(ls -ldn -- "$1" 2>/dev/null) || return 1
+    read -r _op_mode _op_links _op_uid _op_rest <<EOT
+$_op_ls
+EOT
+    [ "$_op_uid" = "$(id -u)" ] || return 1
+    case $_op_mode in
+        -????-??-?*) ;;
+        *) return 1 ;;
+    esac
+    [ "$_op_links" = 1 ] || root_only_dir "${1%/*}"
 }
 
 refuse_symlink() {
     if [ -L "$1" ]; then
         error "$1 is a symlink; refusing to write through it. Remove it and run the installer again."
+    fi
+}
+
+require_owned_policy() {
+    refuse_symlink /etc/patchmon/policy.yaml
+    if [ -e /etc/patchmon/policy.yaml ] && ! owned_policy /etc/patchmon/policy.yaml; then
+        error "/etc/patchmon/policy.yaml is not a regular file owned by root, is writable by group or others, or has a second link in a folder others can write to, so it was left as it is. Check its settings, replace it with a copy only root can write, and run the installer again."
     fi
 }
 
@@ -254,10 +268,7 @@ apply_policy_env() {
         return 0
     fi
     _policy=/etc/patchmon/policy.yaml
-    refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_policy "$_policy"; then
-        error "$_policy is not a regular file owned by root, or it has a second link in a folder others can write to, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
-    fi
+    require_owned_policy
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
     {
@@ -311,6 +322,11 @@ for _pv in "PATCHMON_ALLOW_REBOOT=${PATCHMON_ALLOW_REBOOT:-}" "PATCHMON_ALLOW_PA
         *) error "${_pv%%=*} must be 0 or 1" ;;
     esac
 done
+
+# Before anything is stopped or replaced, so that a refusal leaves the agent running
+if [ "${PATCHMON_RUN_AS_ROOT:-0}" = "1" ] || [ -n "${PATCHMON_ALLOW_REBOOT:-}${PATCHMON_ALLOW_PACKAGE_CLEANUP:-}${PATCHMON_ALLOW_PACKAGE_PURGE:-}${PATCHMON_ALLOW_HOOKS:-}${PATCHMON_HOOKS_REMOTE_MANAGED:-}${PATCHMON_ALLOW_DOCKER:-}" ]; then
+    require_owned_policy
+fi
 
 install_darwin() {
     _label="net.patchmon.agent"
@@ -1308,10 +1324,7 @@ fi
 
 write_run_as_root_policy() {
     _policy=/etc/patchmon/policy.yaml
-    refuse_symlink "$_policy"
-    if [ -e "$_policy" ] && ! owned_policy "$_policy"; then
-        error "$_policy is not a regular file owned by root, or it has a second link in a folder others can write to, so it was left as it is. Check it, replace it with a root-owned copy, and run the installer again."
-    fi
+    require_owned_policy
     _pdir=$(mktemp -d "/etc/patchmon/.policy.$$.XXXXXX") || error "Cannot create a temporary directory in /etc/patchmon"
     _ptmp="$_pdir/policy.yaml"
     if owned_policy "$_policy" && grep -q '^run_as_root:' "$_policy"; then

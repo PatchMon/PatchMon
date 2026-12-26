@@ -186,6 +186,9 @@ func Run(o Options) (Result, error) {
 	if err := o.writePolicyIfMissing(false); err != nil {
 		return res, err
 	}
+	if err := o.separatePolicy(); err != nil {
+		return res, fmt.Errorf("giving %s a file of its own: %w", privileged.PolicyPath, err)
+	}
 	written, _ := o.LoadPolicy(o.path(privileged.PolicyPath))
 	log.Info("harden: applying file ownership and modes")
 	if err := o.applyLayout(uid, gid); err != nil {
@@ -233,6 +236,24 @@ func (o *Options) writePolicyIfMissing(runAsRoot bool) error {
 		return err
 	}
 	return o.writeFile(p, privileged.DefaultPolicyYAML(runAsRoot, false), 0o644, 0, 0)
+}
+
+// separatePolicy replaces a policy.yaml that has a second hard link with a copy. The link is harmless only until
+// applyLayout lets the agent's account add files to the folder.
+func (o *Options) separatePolicy() error {
+	p := o.path(privileged.PolicyPath)
+	info, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !info.Mode().IsRegular() || ok && st.Nlink == 1 {
+		return nil
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return err
+	}
+	return o.writeFile(p, data, 0o644, 0, 0)
 }
 
 type account struct {

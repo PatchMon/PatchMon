@@ -246,6 +246,24 @@ func TestAReportThatCannotBeDeliveredWaitsForTheNextConnection(t *testing.T) {
 	}
 }
 
+func TestAFailedReportIsNotRepeatedWhileAnotherRunWaits(t *testing.T) {
+	f := newNoteFixture(t)
+	c := client.New(cfgManager, logger)
+	boot := time.Now().Add(-time.Hour)
+	for id, start := range map[string]time.Time{testRunID: boot.Add(-time.Minute), "22222222-2222-4222-8222-222222222222": boot.Add(time.Minute)} {
+		if err := c.NotePatchRun(id, start); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.restart()
+	f.host(&boot, false, true)
+	f.answer(http.StatusServiceUnavailable)
+	f.connect()
+	if got := f.sent(); len(got) != 1 || got[0] != "interrupted "+testRunID || f.notes() != 2 {
+		t.Fatalf("sent %v with %d notes left, want one try for the run from before the restart", got, f.notes())
+	}
+}
+
 func TestALostFinalReportIsDeliveredInsteadOfACutOff(t *testing.T) {
 	f := newNoteFixture(t)
 	f.answer(http.StatusServiceUnavailable)

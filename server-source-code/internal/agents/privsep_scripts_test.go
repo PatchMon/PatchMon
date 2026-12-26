@@ -438,7 +438,59 @@ func noPrivateDirsLeft(t *testing.T, dir string) {
 
 func ownedPolicyFuncs(t *testing.T) string {
 	t.Helper()
-	return extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "root_only_dir") + extractShellFunc(t, PatchmonInstallScript, "owned_policy")
+	return extractShellFunc(t, PatchmonInstallScript, "owned_entry") + extractShellFunc(t, PatchmonInstallScript, "root_only_dir") + extractShellFunc(t, PatchmonInstallScript, "owned_policy") +
+		extractShellFunc(t, PatchmonInstallScript, "require_owned_policy")
+}
+
+func TestTheInstallerRefusesAnUntrustedPolicyBeforeItChangesAnything(t *testing.T) {
+	const call = "\n    require_owned_policy\nfi\n"
+	script := string(PatchmonInstallScript)
+	end := strings.Index(script, call)
+	if end < 0 {
+		t.Fatal("no check outside the functions")
+	}
+	start := strings.LastIndex(script[:end], "\nif ")
+	block := script[start : end+len(call)]
+	for _, change := range []string{"\ninstall_darwin() {", "\n    install_darwin\n", "systemctl stop", "rc-service patchmon-agent stop", "\nharden_agent() {"} {
+		if i := strings.Index(script, change); i >= 0 && i < end {
+			t.Errorf("%q comes before the check", change)
+		}
+	}
+	fn := ownedPolicyFuncs(t) + extractShellFunc(t, PatchmonInstallScript, "refuse_symlink") + block
+	for _, sh := range shells(t) {
+		t.Run(filepath.Base(sh), func(t *testing.T) {
+			dir := t.TempDir()
+			policy := filepath.Join(dir, "policy.yaml")
+			src := logStubs + strings.ReplaceAll(fn, "/etc/patchmon", dir) + "echo goes on"
+			run := func(env string) (string, bool) {
+				out, err := exec.Command(sh, "-c", env+src).CombinedOutput()
+				return string(out), err == nil && strings.Contains(string(out), "goes on")
+			}
+			if out, on := run("PATCHMON_ALLOW_REBOOT=1\n"); !on {
+				t.Errorf("without a file: %s", out)
+			}
+			if err := os.WriteFile(policy, []byte("mode: full\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for _, env := range []string{"PATCHMON_ALLOW_REBOOT=0\n", "PATCHMON_ALLOW_DOCKER=1\n", "PATCHMON_RUN_AS_ROOT=1\n"} {
+				if err := os.Chmod(policy, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				if out, on := run(env); !on {
+					t.Errorf("%s with a trusted file: %s", env, out)
+				}
+				if err := os.Chmod(policy, 0o664); err != nil {
+					t.Fatal(err)
+				}
+				if out, on := run(env); on || !strings.Contains(out, "is writable by group or others") {
+					t.Errorf("%s with a file the group can write to: %s", env, out)
+				}
+			}
+			if out, on := run(""); !on {
+				t.Errorf("an install that leaves the file alone: %s", out)
+			}
+		})
+	}
 }
 
 func TestASecondLinkToThePolicyOnlyCountsWhereOthersCanAddFiles(t *testing.T) {
@@ -486,6 +538,15 @@ ls() { command ls "$@" | sed "s/ ` + me + ` / 0 /"; }
 				}
 			}
 			check("one link", policy, "yes")
+			for mode, want := range map[os.FileMode]string{0o666: "no", 0o664: "no", 0o646: "no", 0o600: "yes", 0o755: "yes"} {
+				if err := os.Chmod(policy, mode); err != nil {
+					t.Fatal(err)
+				}
+				check("mode "+mode.String(), policy, want)
+			}
+			if err := os.Chmod(policy, 0o644); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Link(policy, filepath.Join(above, "elsewhere")); err != nil {
 				t.Fatal(err)
 			}

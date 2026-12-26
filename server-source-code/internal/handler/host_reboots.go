@@ -59,6 +59,13 @@ type HostRebootsHandler struct {
 	log     *slog.Logger
 	enabled func(context.Context) bool
 	tasks   rebootTaskRemover
+	onEnd   func(ctx context.Context, hostID, apiID string)
+}
+
+// WithRebootEndHook runs fn once a reboot has ended without a restart of the host; it must not block.
+func (h *HostRebootsHandler) WithRebootEndHook(fn func(ctx context.Context, hostID, apiID string)) *HostRebootsHandler {
+	h.onEnd = fn
+	return h
 }
 
 // rebootTaskRemover finds, runs and deletes queued reboot tasks; *asynq.Inspector satisfies it.
@@ -608,6 +615,9 @@ func (h *HostRebootsHandler) Cancel(w http.ResponseWriter, r *http.Request) {
 		if cancelled {
 			h.removeQueuedTasks(r.Context(), id)
 			row.Status = store.RebootStatusCancelled
+			if host, err := h.hosts.GetByID(r.Context(), row.HostID); err == nil && host != nil && h.onEnd != nil {
+				h.onEnd(r.Context(), host.ID, host.ApiID)
+			}
 			JSON(w, http.StatusOK, map[string]interface{}{"reboot": rebootToResponse(row)})
 			return
 		}
@@ -702,6 +712,9 @@ func (h *HostRebootsHandler) AgentStatus(w http.ResponseWriter, r *http.Request)
 	}
 	if body.Status == store.RebootStatusRefused || body.Status == store.RebootStatusFailed {
 		queue.EmitRebootEvent(r.Context(), h.notify, hostctx.DBFromContext(r.Context()), hostctx.TenantHostKey(r.Context()), host, id, body.Status, msg)
+	}
+	if h.onEnd != nil && body.Status != store.RebootStatusRebooting {
+		h.onEnd(r.Context(), host.ID, host.ApiID)
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"io/fs"
 	"runtime"
 	"strings"
 	"testing"
@@ -25,10 +26,11 @@ func (r *patchCounter) Run(context.Context, *privileged.Request, io.Writer, io.W
 func rootAgent(t *testing.T, policy string) {
 	t.Helper()
 	pol, warnings := privileged.ParsePolicy([]byte(policy))
-	prevHelper, prevLoad := useHelper, loadHostPolicy
+	prevHelper, prevLoad, prevRead := useHelper, loadHostPolicy, readHostPolicyFile
+	readHostPolicyFile = func() error { return nil }
 	useHelper = func() bool { return false }
 	loadHostPolicy = func() (privileged.Policy, []string) { return pol, warnings }
-	t.Cleanup(func() { useHelper, loadHostPolicy = prevHelper, prevLoad })
+	t.Cleanup(func() { useHelper, loadHostPolicy, readHostPolicyFile = prevHelper, prevLoad, prevRead })
 }
 
 func TestPatchRunOnARootAgentObeysReportOnly(t *testing.T) {
@@ -149,7 +151,8 @@ func TestRefusalOfAnUntrustedPolicyNamesFileReasonAndFix(t *testing.T) {
 	t.Setenv("ProgramData", `C:\ProgramData`)
 	refusal := privileged.ReportOnlyPolicy().CheckLocal(&privileged.Request{Op: privileged.OpPkgPatch})
 	for goos, tc := range map[string]struct{ warning, file, reason, fix string }{
-		"freebsd": {"/etc/patchmon/policy.yaml is not owned by root; treating as report-only", "/etc/patchmon/policy.yaml", "is not owned by root. To fix", "cp /etc/patchmon/policy.yaml /etc/patchmon/policy.yaml.new && chown 0:0 /etc/patchmon/policy.yaml.new && chmod 644 /etc/patchmon/policy.yaml.new && mv /etc/patchmon/policy.yaml.new /etc/patchmon/policy.yaml"},
+		"freebsd": {"/etc/patchmon/policy.yaml is not owned by root; treating as report-only", "/etc/patchmon/policy.yaml", "is not owned by root. To fix", "as root replace it with a copy only root can write: sh -c 'cd /etc/patchmon && rm -f policy.yaml.new && umask 022 && set -C && cat policy.yaml > policy.yaml.new && mv policy.yaml.new policy.yaml'. Then"},
+		"darwin":  {"/etc/patchmon/policy.yaml is a symlink; treating as report-only", "/etc/patchmon/policy.yaml", "is a symlink. To fix", "remove it as root and create it again"},
 		"linux":   {"policy does not parse (yaml: line 1); treating as report-only", "/etc/patchmon/policy.yaml", "policy does not parse (yaml: line 1). To fix", "correct its settings"},
 		"windows": {"the PatchMon data directory is not locked down by the current installer; treating policy.yaml as report-only until the installer is run again", `C:\ProgramData\PatchMon\policy.yaml`, "not locked down by the current installer. To fix", "run the PatchMon install command again"},
 	} {
@@ -190,5 +193,17 @@ func TestDiagnosticsSayWhatThePolicyMeansForPatchRuns(t *testing.T) {
 	loadHostPolicy = func() (privileged.Policy, []string) { return privileged.DefaultPolicy(), nil }
 	if got := hostPolicyReport(); !strings.Contains(got, "does not exist") || !strings.Contains(got, "Patch runs: allowed") {
 		t.Fatalf("without a file:\n%s", got)
+	}
+}
+
+func TestDiagnosticsAskForRootWhereTheUserMayNotReadThePolicy(t *testing.T) {
+	rootAgent(t, "")
+	loadHostPolicy = func() (privileged.Policy, []string) {
+		return privileged.ReportOnlyPolicy(), []string{"cannot stat /etc/patchmon/policy.yaml (permission denied); treating as report-only"}
+	}
+	readHostPolicyFile = func() error { return &fs.PathError{Op: "open", Path: "policy.yaml", Err: fs.ErrPermission} }
+	got := hostPolicyReport()
+	if !strings.Contains(got, "Run this command as ") || strings.Contains(got, "does not trust") || strings.Contains(got, "To fix it") || strings.Contains(got, "sh -c") {
+		t.Fatalf("report:\n%s", got)
 	}
 }
