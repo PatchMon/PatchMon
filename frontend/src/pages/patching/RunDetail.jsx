@@ -318,6 +318,9 @@ const RunDetail = () => {
 			if (status === "running") {
 				return isStreamOpen ? 5000 : 3000;
 			}
+			if (data?.stopping) {
+				return 5000;
+			}
 			if (
 				status === "completed" &&
 				!data?.dry_run &&
@@ -1034,10 +1037,9 @@ const RunDetail = () => {
 							</div>
 							<div className="px-6 py-4 space-y-3">
 								<p className="text-sm text-secondary-600 dark:text-white/80">
-									The agent will be asked to interrupt the current command.
-									Partially-installed packages may leave the host in an
-									intermediate state; the agent will report back its final
-									output and an updated inventory when it exits.
+									The package manager finishes what it has begun and starts
+									nothing new. The run shows as stopping until then. After that
+									the agent sends its final output and an updated inventory.
 								</p>
 								<div className="p-3 bg-danger-50 dark:bg-danger-900/40 border border-danger-200 dark:border-danger-700 rounded-md">
 									<p className="text-sm text-danger-700 dark:text-danger-300">

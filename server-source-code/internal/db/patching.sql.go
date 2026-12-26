@@ -2760,6 +2760,16 @@ func (q *Queries) MarkPatchRunEndedByAgent(ctx context.Context, id string) error
 	return err
 }
 
+const markPatchRunStopping = `-- name: MarkPatchRunStopping :exec
+UPDATE patch_runs SET agent_end_pending = true, updated_at = NOW() WHERE id = $1 AND status = 'running'
+`
+
+// The agent has reached a limit of its own and waits for the package manager.
+func (q *Queries) MarkPatchRunStopping(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, markPatchRunStopping, id)
+	return err
+}
+
 const markPatchRunsAgentDisconnected = `-- name: MarkPatchRunsAgentDisconnected :execrows
 UPDATE patch_runs
 SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW(), agent_end_pending = true

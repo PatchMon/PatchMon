@@ -15,15 +15,15 @@ import (
 	"time"
 )
 
-func TestRunStreamingPatchCmdKillsTheGroupAfterAnInterrupt(t *testing.T) {
-	restore := patchStepWaitDelay
-	patchStepWaitDelay = 300 * time.Millisecond
-	t.Cleanup(func() { patchStepWaitDelay = restore })
+func TestAnInterruptedCommandLeavesNoChildBehind(t *testing.T) {
+	restore, kills := patchStepWaitDelay, killsLeftovers
+	patchStepWaitDelay, killsLeftovers = 300*time.Millisecond, true
+	t.Cleanup(func() { patchStepWaitDelay, killsLeftovers = restore, kills })
 
 	pidFile := filepath.Join(t.TempDir(), "child.pid")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "sh", "-c", `trap "" INT; (trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait`, "sh", pidFile)
+	cmd := exec.CommandContext(ctx, "sh", "-c", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait`, "sh", pidFile)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	var full strings.Builder

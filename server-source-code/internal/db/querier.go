@@ -978,6 +978,8 @@ type Querier interface {
 	MarkPatchRunCancelledByUser(ctx context.Context, arg MarkPatchRunCancelledByUserParams) (int64, error)
 	MarkPatchRunDispatched(ctx context.Context, id string) (int64, error)
 	MarkPatchRunEndedByAgent(ctx context.Context, id string) error
+	// The agent has reached a limit of its own and waits for the package manager.
+	MarkPatchRunStopping(ctx context.Context, id string) error
 	MarkPatchRunsAgentDisconnected(ctx context.Context, arg MarkPatchRunsAgentDisconnectedParams) (int64, error)
 	// Stall sweep. The predicate is deliberately "no activity since", NOT "started
 	// before": every progress chunk the agent streams bumps updated_at (see

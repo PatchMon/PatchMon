@@ -48,9 +48,9 @@ func TestActivePatchStepRunsPastTheIdleLimit(t *testing.T) {
 
 func TestSilentPatchStepIsStoppedWithItsChildren(t *testing.T) {
 	setWatchEvery(t, 10*time.Millisecond)
-	restore := patchStepWaitDelay
-	patchStepWaitDelay = 300 * time.Millisecond
-	t.Cleanup(func() { patchStepWaitDelay = restore })
+	restore, kills := patchStepWaitDelay, killsLeftovers
+	patchStepWaitDelay, killsLeftovers = 300*time.Millisecond, true
+	t.Cleanup(func() { patchStepWaitDelay, killsLeftovers = restore, kills })
 
 	wd := newPatchWatchdog(150*time.Millisecond, time.Minute)
 	defer wd.Stop()
@@ -58,7 +58,7 @@ func TestSilentPatchStepIsStoppedWithItsChildren(t *testing.T) {
 	var full strings.Builder
 	sink := newStreamSink(nil, "run", &full)
 	sink.activity = wd.Touch
-	_, err := runStreamingPatchStep(wd.ctx, sink, os.Environ(), "sh", "-c", `trap "" INT; (trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait`, "sh", pidFile)
+	_, err := runStreamingPatchStep(wd.ctx, sink, os.Environ(), "sh", "-c", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$1"; wait`, "sh", pidFile)
 	if err == nil {
 		t.Fatal("a silent step reported success")
 	}

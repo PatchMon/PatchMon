@@ -339,6 +339,10 @@ WHERE pr.host_id = sqlc.arg('host_id')
 ORDER BY (pr.status IN ('queued', 'pending_validation', 'running')) DESC, pr.created_at DESC
 LIMIT 1;
 
+-- name: MarkPatchRunStopping :exec
+-- The agent has reached a limit of its own and waits for the package manager.
+UPDATE patch_runs SET agent_end_pending = true, updated_at = NOW() WHERE id = $1 AND status = 'running';
+
 -- name: MarkPatchRunEndedByAgent :exec
 UPDATE patch_runs SET agent_end_pending = false WHERE id = $1 AND agent_end_pending;
 

@@ -1098,11 +1098,14 @@ func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRu
 	return &row, nil
 }
 
+// StageStopping is reported by an agent that has asked the package manager to stop and waits until it has ended.
+const StageStopping = "stopping"
+
 // StageInterrupted is reported by an agent that finds, after a start, a run it had not ended.
 const StageInterrupted = "interrupted"
 
 // UpdateOutput updates patch run based on agent stage.
-// Valid stages: started, progress, completed, failed, dry_run_completed, cancelled, interrupted.
+// Valid stages: started, progress, completed, failed, dry_run_completed, cancelled, stopping, interrupted.
 //
 // osType is the host's OS type (e.g. "ubuntu", "freebsd"). It gates the
 // synthetic "freebsd-base" package emission so that only FreeBSD hosts can
@@ -1114,10 +1117,14 @@ const StageInterrupted = "interrupted"
 //   - Terminal stages (completed, failed, cancelled, dry_run_completed) REPLACE
 //     shell_output with the authoritative full output from the agent. This
 //     avoids duplication of progress chunks already appended during the run.
+//   - "stopping" changes no status, but the run counts as at work until its end is reported
 //   - "interrupted" fails a run without an end and keeps the output streamed so far
 //
 // The bool is true when this report moved a real run into completed, failed or cancelled.
 func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, output, errorMessage string) (bool, error) {
+	if stage == StageStopping {
+		return false, s.db.DB(ctx).Queries.MarkPatchRunStopping(ctx, id)
+	}
 	if stage == StageInterrupted {
 		cause, evidence := failureCause(patchfailure.Interrupted, &errorMessage, "")
 		rows, err := s.db.DB(ctx).Queries.UpdatePatchRunCutOff(ctx, db.UpdatePatchRunCutOffParams{ID: id, ErrorMessage: &errorMessage, FailureCause: cause, FailureEvidence: evidence})

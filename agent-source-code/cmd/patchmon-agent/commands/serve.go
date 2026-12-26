@@ -2455,13 +2455,12 @@ func formatCmd(name string, args ...string) string {
 	return "$ " + strings.Join(parts, " ") + "\n"
 }
 
-// patchStepWaitDelay is how long a step allows for the process to exit and then
-// for its pipes to close. Set by tests.
+// patchStepWaitDelay is how long an ended step waits for its pipes to close. Set by tests.
 var patchStepWaitDelay = 30 * time.Second
 
 // runStreamingPatchStep executes a command, streaming its stdout+stderr into
-// the provided sink. On context cancellation it sends SIGINT and allows
-// WaitDelay for the process to clean up (rollbacks etc.) before forcing a kill.
+// the provided sink. On context cancellation it sends SIGINT and waits until
+// the package manager has finished what it had begun.
 //
 // It also returns the step's own output, stdout then stderr, each kept whole
 // rather than interleaved chronologically. The sink mixes both pipes at
@@ -2488,6 +2487,8 @@ func runStreamingPatchStepStdout(ctx context.Context, sink patchSink, env []stri
 	return stdout, err
 }
 
+// runStreamingPatchCmdStreams returns only when the command and every package manager it had started have ended. A
+// cancelled context asks them to stop and never kills them: that would leave packages half installed.
 func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string, error) {
 	var cancelled atomic.Bool
 	cmd.Cancel = func() error {
@@ -2495,39 +2496,141 @@ func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string,
 			return nil
 		}
 		cancelled.Store(true)
-		if inOwnProcessGroup(cmd) {
-			return signalProcessGroup(cmd, procgroup.Stopping())
+		kill, how := procgroup.Stopping(), stopSignalFor(cmd)
+		switch {
+		case inOwnProcessGroup(cmd) && (kill || how == interruptGroup):
+			return signalProcessGroup(cmd, kill)
+		case how == noInterrupt:
+			return nil
 		}
-		// SIGINT on Unix. Windows rejects any signal but Kill, so there the
-		// process dies when WaitDelay elapses instead.
 		return cmd.Process.Signal(os.Interrupt)
 	}
-	cmd.WaitDelay = patchStepWaitDelay
+	cmd.WaitDelay = 0
+	if runtime.GOOS == "windows" { // Windows takes no signal but Kill
+		cmd.WaitDelay = patchStepWaitDelay
+	}
 
-	// exec must own the pipes: WaitDelay cannot close one returned by StdoutPipe.
-	outStream := &stepStream{sink: sink}
-	errStream := &stepStream{sink: sink}
-	cmd.Stdout = outStream
-	cmd.Stderr = errStream
-	setOwnProcessGroup(cmd)
-	if err := cmd.Start(); err != nil {
+	outStream, errStream := &stepStream{sink: sink}, &stepStream{sink: sink}
+	out, err := newStepPipe(outStream)
+	if err != nil {
 		return "", "", fmt.Errorf("start: %w", err)
+	}
+	errs, err := newStepPipe(errStream)
+	if err != nil {
+		_ = out.w.Close()
+		return "", "", fmt.Errorf("start: %w", err)
+	}
+	cmd.Stdout, cmd.Stderr = out.w, errs.w
+	setOwnProcessGroup(cmd)
+	before := packageWork()
+	startErr := cmd.Start()
+	_, _ = out.w.Close(), errs.w.Close()
+	if startErr != nil {
+		return "", "", fmt.Errorf("start: %w", startErr)
 	}
 
 	waitErr := cmd.Wait()
-	if cancelled.Load() && inOwnProcessGroup(cmd) {
-		_ = signalProcessGroup(cmd, true)
+	if cancelled.Load() || endedBySignal(waitErr) {
+		waitForPackageWork(before)
 	}
-	// The command exited cleanly and only its pipes outlived it, so this is not a
-	// step failure. The tail of the output is lost though, and a caller may be
-	// parsing it, so say so where an operator will see it. The notice goes to the
-	// sink rather than the returned copy, which is what gets parsed.
-	if errors.Is(waitErr, exec.ErrWaitDelay) {
+	if cancelled.Load() && inOwnProcessGroup(cmd) {
+		endProcessGroup(cmd)
+	}
+	// Only the pipes outlived the command, so the step has not failed, but the tail of its output is lost.
+	deadline := time.Now().Add(patchStepWaitDelay)
+	outHeld, errHeld := out.finish(deadline), errs.finish(deadline)
+	if outHeld || errHeld {
 		sink.WriteString("\n[patchmon] gave up reading output: a child process is still holding it open\n")
-		waitErr = nil
 	}
 	sink.Flush()
 	return outStream.captured(), errStream.captured(), waitErr
+}
+
+// stepPipe carries one output stream of a command. The command gets the pipe itself, so waiting for the command does
+// not wait for a child that holds the pipe open.
+type stepPipe struct {
+	r, w   *os.File
+	copied chan struct{}
+}
+
+func newStepPipe(dst io.Writer) (*stepPipe, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	p := &stepPipe{r: r, w: w, copied: make(chan struct{})}
+	go func() {
+		defer close(p.copied)
+		_, _ = io.Copy(dst, r)
+	}()
+	return p, nil
+}
+
+// finish reads the pipe to its end, or closes it at the deadline and reports that a child still holds it.
+func (p *stepPipe) finish(deadline time.Time) (held bool) {
+	limit := time.NewTimer(time.Until(deadline))
+	defer limit.Stop()
+	select {
+	case <-p.copied:
+	case <-limit.C:
+		held = true
+	}
+	_ = p.r.Close()
+	<-p.copied
+	return held
+}
+
+type stopSignal int
+
+const (
+	interruptGroup stopSignal = iota // the command and everything it had started
+	interruptAlone                   // only the command: it finishes what it has begun, and its package script is left alone
+	noInterrupt                      // it would end in the middle of a package, so it runs to its end
+)
+
+func stopSignalFor(cmd *exec.Cmd) stopSignal {
+	name := filepath.Base(cmd.Path)
+	switch name {
+	case "apt-get", "dnf", "dnf-3", "dnf5", "yum", "zypper", "pacman":
+		return interruptAlone
+	case "apk", "pkg", "freebsd-update":
+		changes := slices.ContainsFunc(cmd.Args, func(a string) bool { return a == "upgrade" || a == "add" || a == "install" || a == "autoremove" })
+		dry := slices.ContainsFunc(cmd.Args, func(a string) bool { return a == "-n" || a == "-s" || a == "--simulate" })
+		if changes && !dry {
+			return noInterrupt
+		}
+	}
+	return interruptGroup
+}
+
+func endedBySignal(err error) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == -1
+}
+
+// packageWorkEvery is how often an ended step looks for package managers that are still at work.
+var packageWorkEvery = time.Second
+
+// waitForPackageWork returns when no package manager is at work that was not in before.
+func waitForPackageWork(before map[string]string) {
+	said := false
+	for {
+		var left []string
+		for id, name := range packageWork() {
+			if _, old := before[id]; !old {
+				left = append(left, name)
+			}
+		}
+		if len(left) == 0 {
+			return
+		}
+		if !said {
+			said = true
+			slices.Sort(left)
+			logger.WithField("processes", strings.Join(slices.Compact(left), " ")).Info("The patch step has ended; waiting for a package manager it had started")
+		}
+		time.Sleep(packageWorkEvery)
+	}
 }
 
 // stepStream tees one of a command's output streams into the shared sink and
@@ -2545,8 +2648,6 @@ func (s *stepStream) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// captured is safe to call once cmd.Wait has returned, which joins the copy
-// goroutines on every path including the WaitDelay one.
 func (s *stepStream) captured() string {
 	return s.buf.String()
 }
@@ -2701,7 +2802,13 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 	sink.activity = wd.Touch
 	sink.heartbeatWhile(wd.Running)
 
+	before := packageWork()
+	announced := announceStop(ctx, httpClient, patchRunID, dryRun, sink)
 	_, stepErr := runPatchRequest(ctx, req, sink)
+	if helperGone(stepErr) {
+		waitForPackageWork(before)
+	}
+	announced()
 	wd.Stop()
 	if stepErr != nil && stepErr.Error() == packageNamesRequired && !ownPatchRunner(pkgManager) {
 		sink.Close()
@@ -2777,6 +2884,36 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool, 
 		return errPatchRunStopped
 	}
 	return nil
+}
+
+// announceStop tells the server once the run is asked to end, by a user or by its own limits, because the package
+// manager may need long to finish. The returned func must be called when the run has ended.
+func announceStop(ctx context.Context, httpClient *client.Client, patchRunID string, dryRun bool, sink patchSink) (ended func()) {
+	if dryRun {
+		return func() {}
+	}
+	sent := make(chan struct{})
+	cancel := context.AfterFunc(ctx, func() {
+		defer close(sent)
+		sink.WriteString("\n[patchmon] Stopping. The package manager finishes what it has begun, and the run ends after that.\n")
+		sink.Flush()
+		sendCtx, done := context.WithTimeout(context.Background(), 30*time.Second)
+		defer done()
+		if err := httpClient.SendPatchOutput(sendCtx, patchRunID, "stopping", "", ""); err != nil {
+			logger.WithError(err).Warn("Failed to report to the server that the patch run is stopping")
+		}
+	})
+	return sync.OnceFunc(func() {
+		if !cancel() {
+			<-sent
+		}
+	})
+}
+
+// helperGone reports whether the helper ended without an answer, so that nobody waited for what it had started.
+func helperGone(err error) bool {
+	var remote *privileged.RemoteError
+	return useHelper() && err != nil && !errors.As(err, &remote)
 }
 
 type patchEnv struct {

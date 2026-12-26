@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -160,5 +162,64 @@ func TestAnInterruptedRunKeepsItsOutputAndFails(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestARunThatIsStoppingHoldsTheHostUntilItsEnd(t *testing.T) {
+	f := newPostPatchFixture(t)
+	reboot := func(hostID string) *runRequestError {
+		_, err := f.h.reboots.schedule(f.ctx, mustHost(t, f.d, hostID), rebootRequest{source: store.RebootSourceManual})
+		return err
+	}
+	get := func(runID string) map[string]any {
+		t.Helper()
+		run, err := f.runs.GetByID(f.ctx, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return patchRunToResponse(run)
+	}
+
+	hostID := newAgentHost(t, f.d)
+	runID := f.runningRun(hostID, store.RebootPolicyNever)
+	if get(runID)["stopping"] != false {
+		t.Fatal("a running run is not stopping")
+	}
+	f.complete(hostID, runID, `{"stage":"stopping"}`)
+	if got := get(runID); got["status"] != "running" || got["stopping"] != true {
+		t.Fatalf("status %v, stopping %v", got["status"], got["stopping"])
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Queries.MarkPatchRunsTimedOut(f.ctx, db.MarkPatchRunsTimedOutParams{StaleBefore: pgtime.From(time.Now().UTC().Add(-time.Hour))}); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(runID); got["status"] != "timed_out" {
+		t.Fatalf("status %v", got["status"])
+	}
+	if err := reboot(hostID); err == nil || err.Status != http.StatusConflict {
+		t.Fatalf("reboot while the package manager finishes: %+v, want 409", err)
+	}
+	f.complete(hostID, runID, `{"stage":"failed","output":"done","error_message":"Stopped by the agent"}`)
+	if got := get(runID); got["status"] != "failed" || got["stopping"] != false {
+		t.Fatalf("status %v, stopping %v", got["status"], got["stopping"])
+	}
+	if err := reboot(hostID); err != nil {
+		t.Fatalf("reboot after the end: %+v", err.Body)
+	}
+
+	hostID = newAgentHost(t, f.d)
+	runID = f.runningRun(hostID, store.RebootPolicyNever)
+	if n, err := f.runs.Cancel(f.ctx, runID, "Cancelled by user"); err != nil || n != 1 {
+		t.Fatalf("cancel: %d %v", n, err)
+	}
+	if got := get(runID); got["stopping"] != true {
+		t.Fatalf("a run a user stopped: stopping %v", got["stopping"])
+	}
+	f.complete(hostID, runID, `{"stage":"cancelled","output":"done"}`)
+	f.complete(hostID, runID, `{"stage":"stopping"}`)
+	if got := get(runID); got["status"] != "cancelled" || got["stopping"] != false {
+		t.Fatalf("after its end: status %v, stopping %v", got["status"], got["stopping"])
 	}
 }

@@ -101,7 +101,8 @@ var ErrHelperUnavailable = errors.New("privileged helper unavailable")
 // Client sends requests to the helper over its Unix socket.
 type Client struct {
 	Path string
-	// CancelGrace is how long to keep reading after a cancel while the helper stops the child.
+	// CancelGrace is how long to keep reading after a cancel while the helper stops the child. A patch has no limit:
+	// the helper answers when the package manager has finished.
 	CancelGrace time.Duration
 }
 
@@ -132,7 +133,9 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 		if uc, ok := conn.(*net.UnixConn); ok {
 			_ = uc.CloseWrite()
 		}
-		_ = conn.SetReadDeadline(time.Now().Add(grace))
+		if req.Op != OpPkgPatch {
+			_ = conn.SetReadDeadline(time.Now().Add(grace))
+		}
 	})
 	defer stop()
 

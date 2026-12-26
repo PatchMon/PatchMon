@@ -6,7 +6,11 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"runtime"
 	"syscall"
+	"time"
+
+	"patchmon-agent/internal/procgroup"
 )
 
 func inOwnProcessGroup(cmd *exec.Cmd) bool {
@@ -34,4 +38,18 @@ func signalProcessGroup(cmd *exec.Cmd, kill bool) error {
 		return err
 	}
 	return nil
+}
+
+// killsLeftovers is false on macOS, where an interrupted Homebrew may leave an installer at work. Elsewhere no package
+// manager is left when endProcessGroup is called.
+var killsLeftovers = runtime.GOOS != "darwin"
+
+// endProcessGroup waits for what an interrupted command has left in its process group.
+func endProcessGroup(cmd *exec.Cmd) {
+	for start := time.Now(); syscall.Kill(-cmd.Process.Pid, 0) == nil; time.Sleep(100 * time.Millisecond) {
+		if procgroup.Stopping() || killsLeftovers && time.Since(start) >= patchStepWaitDelay {
+			_ = signalProcessGroup(cmd, true)
+			return
+		}
+	}
 }
