@@ -4051,10 +4051,25 @@ curl -s "https://patchmon.example.com/api/v1/hosts/install?os=freebsd" \
 **Windows one-liner** (elevated PowerShell, single line):
 
 ```powershell
-$ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows" -Headers @{"X-API-ID"="patchmon_a1b2c3d4"; "X-API-KEY"="<64-char-key>"} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force; & "$d\patchmon-install.ps1"; $ok = $? } finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon install did not finish." }
+$env:PATCHMON_API_ID = "patchmon_a1b2c3d4"; $env:PATCHMON_API_KEY = "<64-char-key>"; $ok = $false; $d = "$env:ProgramFiles\PatchMon-setup-$([guid]::NewGuid())"; New-Item -ItemType Directory -Path $d -ErrorAction Stop | Out-Null; $global:LASTEXITCODE = 1; & "$env:SystemRoot\System32\icacls.exe" $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" | Out-Null; try { if ($LASTEXITCODE -ne 0) { throw "Could not restrict access to $d" }; Invoke-WebRequest -Uri "https://patchmon.example.com/api/v1/hosts/install?os=windows&credentials=env" -Headers @{"X-API-ID"=$env:PATCHMON_API_ID; "X-API-KEY"=$env:PATCHMON_API_KEY} -UseBasicParsing -OutFile "$d\patchmon-install.ps1" -ErrorAction Stop; Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned -Force; & "$d\patchmon-install.ps1"; $ok = $? } finally { $env:PATCHMON_API_KEY = $null; Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon install did not finish." }
 ```
 
 The command keeps the script in a new folder under `C:\Program Files` that only SYSTEM and Administrators can open, and deletes the folder afterwards. It works the same from an administrator's PowerShell and from an RMM tool that runs commands as SYSTEM. If the install does not finish, or the PatchMon service does not start within about 30 seconds, the command ends with an error: a window you pasted it into stays open, and `powershell.exe` returns a non-zero exit code, both with `-Command` and with `-File` for a command saved as a script. The removal commands under **Settings → Agent Updates** do the same.
+
+**Keys in PowerShell's logs.** PowerShell can write the text of commands to the event log `Microsoft-Windows-PowerShell/Operational` (event 4104), and every user who can sign in to the machine can read that log. By itself it records only commands that hold certain words, and the install command holds none of them. Two things still put the key in a log:
+
+- **A policy that turns on script block logging** records every command. Nothing in the command can prevent that.
+- **`powershell.exe -Command "..."`**, as some RMM tools run it: PowerShell notes its own command line in its logs. Save the command as a script and run it with `-File` instead.
+
+If one of these applies and other people use the machine, treat the key as known to them and renew it after the install. On the host's page choose **Deploy Agent**, **API Credentials**, **Regenerate**, then set the new credentials in an administrator's **Command Prompt**, which PowerShell does not log:
+
+```
+"C:\Program Files\PatchMon\patchmon-agent.exe" config set-api <API_ID> <API_KEY> <SERVER_URL>
+sc stop PatchMonAgent
+sc start PatchMonAgent
+```
+
+To enrol many machines, use an auto-enrolment token with an **Expiration Date** on the last day of the rollout and a **Max Hosts Per Day** no higher than you need, and delete the token when you are done. Until then, whoever has its key and secret can add hosts. See the Integrations Guide, *Auto-Enrollment API Documentation* and *Deploying the Windows Agent with Microsoft Intune*.
 
 Click **Copy command**. The wizard advances to **Step 5: Connection** automatically.
 

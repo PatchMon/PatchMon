@@ -112,6 +112,7 @@ function Invoke-Intune([string]$Path, [string]$Failure, [scriptblock]$Prepare) {
     $case = Join-Path $Root ([guid]::NewGuid())
     New-Item -ItemType Directory -Path "$case/data/PatchMon", "$case/temp" | Out-Null
     Set-Content -Path "$case/data/PatchMon/credentials.yml" -Value "api_id: a", "api_key: b"
+    Set-Content -Path "$case/patchmon-settings.txt" -Value "Server = https://pm.example.com/", "Key=enrol-key", 'Secret = "enrol-secret"'
     if ($Prepare) { & $Prepare "$case/data/PatchMon" }
     $text = Get-Content -Path $Path -Raw
     foreach ($f in $stubs.Keys) { if ($fns.ContainsKey($f)) { $text = $text.Replace($fns[$f].Text, $stubs[$f]) } }
@@ -162,7 +163,22 @@ $stubs["Save-HostId"] = 'function Save-HostId($id) { throw "registry is read-onl
 $r = Invoke-Intune $IntuneInstall "" { param($d) Remove-Item "$d/credentials.yml" }
 Check ($r.Code -eq (1618 -band 255) -and $r.Left -eq 0 -and $r.Out -like "*Install stopped: registry is read-only*") "an unexpected error removes the setup folder and asks Intune to retry (exit $($r.Code), left $($r.Left))"
 
+foreach ($c in @(
+    @{ What = "without its settings file"; Prepare = { param($d) Remove-Item "$d/../../patchmon-settings.txt" } },
+    @{ What = "without a secret in its settings file"; Prepare = { param($d) Set-Content "$d/../../patchmon-settings.txt" "Server=https://pm.example.com", "Key=k" } })) {
+    $r = Invoke-Intune $IntuneInstall "" $c.Prepare
+    Check ($r.Code -eq 1 -and -not $r.Calls -and $r.Out -like "*patchmon-settings.txt must be there and set Server, Key and Secret*") "the install stops $($c.What) (exit $($r.Code), calls: $($r.Calls))"
+}
+
 $fns = Get-Functions $IntuneInstall
+if ($fns.ContainsKey("Read-Settings")) {
+    Invoke-Expression $fns["Read-Settings"].Text
+    $settingsFile = Join-Path $Root "settings.txt"
+    [System.IO.File]::WriteAllText($settingsFile, "# comment`r`nServer = https://pm.example.com/`r`nKey=enrol-key`r`n Secret = `"enrol-secret`" `r`n", (New-Object System.Text.UTF8Encoding $true))
+    $got = Read-Settings
+    Check ($got["Server"] -eq "https://pm.example.com/" -and $got["Key"] -eq "enrol-key" -and $got["Secret"] -eq "enrol-secret") "the settings file is read with a BOM, CRLF, spaces and quotes"
+} else { Check $false "the Intune script does not read a settings file" }
+
 if ($fns.ContainsKey("ConvertTo-Security")) {
     . ([scriptblock]::Create($fns["ConvertTo-Security"].Text))
     $rules = @(@("modify", "Allow", 0x301BF), @("read", "Allow", 0x1200A9), @("genericall", "Allow", 0x10000000), @("genericread", "Allow", -2147483648), @("denied", "Deny", 0x301BF), @("append", "Allow", 0x4)) |

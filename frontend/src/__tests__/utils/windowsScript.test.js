@@ -27,7 +27,41 @@ const commands = {
 	),
 };
 
+// The words that make PowerShell log a script block by itself: CheckSuspiciousContent in PowerShell's CompiledScriptBlock.cs.
+// Version 5.1 looks for whole words, version 7 also inside longer ones.
+const LOGGED_WORDS =
+	`add-type addsecuritypackage adjusttokenprivileges allochglobal bindingflags bypass closehandle createdecryptor createencryptor createprocesswithtoken createremotethread createthread createtype createuserthread cryptography cryptoserviceprovider cryptostream dangerousgethandle declaringmethod declaringtype defineconstructor definedynamicassembly definedynamicmodule defineenum definefield defineliteral definepinvokemethod definetype deflatestream deviceiocontrol dllimport duplicatetokenex emit enablescriptblockinvocationlogging enablescriptblocklogging encodedcommand enumeratesecuritypackages expandstring freehglobal freelibrary frombase64string getassemblies getasynckeystate getconstructor getconstructors getdefaultmembers getdelegateforfunctionpointer getevent getevents getfield getfields getforegroundwindow getinterface getinterfacemap getinterfaces getkeyboardstate getlogonsessiondata getmember getmembers getmethod getmethods getmodulehandle getnestedtype getnestedtypes getpowershell getprocaddress getprocesshandle getproperties getproperty gettokeninformation gettypes ilgenerator impersonateloggedonuser interopservices intptr invokemember kernel32 loadlibrary logpipelineexecutiondetails makearraytype makebyreftype makegenerictype makepointertype marshal memcpy memorystream methods minidumpwritedump nonpublic opendesktop openprocess openprocesstoken openthreadtoken openwindowstation passwordderivebytes properties protectedeventlogging ptrtostring ptrtostructure readprocessmemory reflectedtype reverttoself rijndaelmanaged scriptblocklogging setinformationprocess setthreadtoken sha1managed structuretoptr tobase64string transformfinalblock typehandle typeinitializer underlyingsystemtype unverifiablecodeattribute virtualalloc virtualfree virtualprotect writebyte writeint32 writeprocessmemory zerofreeglobalallocunicode`.split(
+		" ",
+	);
+
 describe("Windows commands", () => {
+	it.each(
+		Object.entries(commands).filter(([name]) => name.startsWith("install")),
+	)(
+		"%s holds the key and nothing that makes PowerShell log it",
+		(_name, command) => {
+			expect(command.match(/key1/g)).toHaveLength(1);
+			expect(LOGGED_WORDS.length).toBeGreaterThan(110);
+			expect(
+				LOGGED_WORDS.filter((word) => command.toLowerCase().includes(word)),
+			).toEqual([]);
+			expect(command).not.toMatch(/(?<![a-z-])type(?![a-z-])/i);
+			expect(command).not.toMatch(/(\.|::)["(]?\$/);
+		},
+	);
+
+	it("hands the key to the installer in the environment and takes it back", () => {
+		const { install } = commands;
+		expect(install).toContain('$env:PATCHMON_API_KEY = "key1"; ');
+		expect(install).toContain(
+			'-Uri "https://pm.example.com/api/v1/hosts/install?os=windows&credentials=env"',
+		);
+		expect(install).toContain("finally { $env:PATCHMON_API_KEY = $null; ");
+		expect(
+			windowsInstallCommand({ ...host, installUrl: "https://pm/install" }),
+		).toContain('"https://pm/install?credentials=env"');
+	});
+
 	it.each(Object.entries(commands))(
 		"%s runs its script from a new folder only SYSTEM and Administrators can open",
 		(_name, command) => {
@@ -40,7 +74,7 @@ describe("Windows commands", () => {
 				"/inheritance:r",
 				"if ($LASTEXITCODE -ne 0) { throw",
 				"https://pm.example.com/api/v1/hosts/",
-				"finally { Remove-Item -LiteralPath $d -Recurse -Force }",
+				"Remove-Item -LiteralPath $d -Recurse -Force }",
 			].map((step) => command.indexOf(step));
 			expect(order).not.toContain(-1);
 			expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -61,7 +95,7 @@ describe("Windows commands", () => {
 			expect(cleanUp).toBeGreaterThan(script);
 			expect(command.match(/\$ok = /g)).toHaveLength(2);
 			expect(command.slice(cleanUp)).toBe(
-				`} finally { Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon ${action} did not finish." }`,
+				`} finally { ${action === "install" ? "$env:PATCHMON_API_KEY = $null; " : ""}Remove-Item -LiteralPath $d -Recurse -Force }; if (-not $ok) { throw "The PatchMon ${action} did not finish." }`,
 			);
 			expect(command).not.toMatch(/\bexit\b(?! code)/i);
 		},
@@ -90,7 +124,7 @@ describe("Windows commands", () => {
 
 	it("passes the options through", () => {
 		expect(commands["install with curl"]).toContain(
-			'curl.exe -fsS -H "X-API-ID: id1" -H "X-API-KEY: key1" -o "$d\\patchmon-install.ps1"',
+			'curl.exe -fsS -H "X-API-ID: $env:PATCHMON_API_ID" -H "X-API-KEY: $env:PATCHMON_API_KEY" -o "$d\\patchmon-install.ps1"',
 		);
 		expect(commands["install with curl ignoring SSL"]).toContain(
 			"curl.exe -k -fsS",

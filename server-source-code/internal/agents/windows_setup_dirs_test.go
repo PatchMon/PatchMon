@@ -84,3 +84,16 @@ func TestWindowsSetupDirectoryLogic(t *testing.T) {
 	}
 	t.Logf("%s", out)
 }
+
+func TestIntuneScriptHoldsNoKey(t *testing.T) {
+	script := readScript(t, intuneDir+"install.ps1")
+	if m := regexp.MustCompile(`(?im)^\s*\$(Key|Secret)\s*=|patchmon_ae_`).FindString(script); m != "" {
+		t.Errorf("install.ps1 holds a key, and PowerShell logs its text where every user can read it: %s", m)
+	}
+	settings := readScript(t, intuneDir+"patchmon-settings.txt")
+	for _, name := range []string{"Server", "Key", "Secret"} {
+		if !regexp.MustCompile(`(?m)^` + name + ` = \S+$`).MatchString(settings) {
+			t.Errorf("patchmon-settings.txt has no line for %s", name)
+		}
+	}
+}

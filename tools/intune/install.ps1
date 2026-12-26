@@ -4,11 +4,9 @@ if ($env:PROCESSOR_ARCHITEW6432) {
 }
 
 $ErrorActionPreference = "Stop"
-$Server = "https://patchmon.example.com"
-$Key    = "patchmon_ae_xxxxxxxx"
-$Secret = "xxxxxxxx"
+# The key and secret stay out of this file: PowerShell writes its text to a log that every user can read.
+$settingsFile = Join-Path $PSScriptRoot "patchmon-settings.txt"
 
-$Server     = $Server.TrimEnd("/")
 $svcName    = "PatchMonAgent"
 $dataDir    = Join-Path $env:ProgramData "PatchMon"
 $credsFile  = Join-Path $dataDir "credentials.yml"
@@ -132,6 +130,15 @@ function Wait-Running {
     }
 }
 
+# Read without cmdlets, which record their input when module logging is on.
+function Read-Settings {
+    $values = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines($settingsFile)) {
+        if ($line -match '^\s*(Server|Key|Secret)\s*=\s*["'']?([^\s"'']+)["'']?\s*$') { $values[$Matches[1]] = $Matches[2] }
+    }
+    return $values
+}
+
 function Get-StatusCode($err) {
     if ($err.Exception.Response) { return [int]$err.Exception.Response.StatusCode }
     return 0
@@ -139,8 +146,10 @@ function Get-StatusCode($err) {
 
 function Get-Installer($apiId, $apiKey) {
     try {
-        Invoke-WebRequest -Uri "$Server/api/v1/hosts/install?os=windows" -UseBasicParsing -OutFile $installer `
+        Invoke-WebRequest -Uri "$Server/api/v1/hosts/install?os=windows&credentials=env" -UseBasicParsing -OutFile $installer `
             -Headers @{ "X-API-ID" = $apiId; "X-API-KEY" = $apiKey }
+        $env:PATCHMON_API_ID = $apiId
+        $env:PATCHMON_API_KEY = $apiKey
         return 200
     } catch {
         Write-Host "Installer download failed: $($_.Exception.Message)"
@@ -155,6 +164,14 @@ trap {
 
 Start-Log
 if (Wait-Running) { Exit-Install 0 }
+
+$settings = if ([System.IO.File]::Exists($settingsFile)) { Read-Settings } else { @{} }
+$Server, $Key, $Secret = $settings["Server"], $settings["Key"], $settings["Secret"]
+if (-not ($Server -and $Key -and $Secret)) {
+    Write-Host "$settingsFile must be there and set Server, Key and Secret."
+    Exit-Install $failed
+}
+$Server = $Server.TrimEnd("/")
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
