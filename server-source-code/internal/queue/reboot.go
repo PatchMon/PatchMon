@@ -234,6 +234,8 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	}
 	if err := sendMessageInTaskScope(h.registry, host.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("reboot_host: send failed", "reboot_id", r.ID, "host_id", host.ID, "error", err)
+		ctx, cancel := detached(ctx)
+		defer cancel()
 		return h.fail(ctx, d, p, r, host, "Could not send the reboot to the agent")
 	}
 	h.log.Info("reboot_host sent", "reboot_id", r.ID, "host_id", host.ID, "delay_seconds", r.DelaySeconds)

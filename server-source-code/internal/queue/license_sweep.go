@@ -52,7 +52,7 @@ func (h *LicenseSweepHandler) ProcessTask(ctx context.Context, _ *asynq.Task) er
 	if h.sweep == nil {
 		return nil
 	}
-	forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
+	sweepContexts(ctx, TypeLicenseSweep, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
 		if !h.sweep(hostctx.WithDB(ctx, d), host) || h.client == nil {
 			return
 		}

@@ -86,20 +86,20 @@ func PoolQueues(pool Pool) map[string]int {
 
 // Workers runs every pool on the same handlers.
 type Workers struct {
-	servers []*asynq.Server
+	servers map[Pool]*asynq.Server
 }
 
 // NewWorkers creates the pools; register module tasks first.
 func NewWorkers(opts asynq.RedisClientOpt) *Workers {
-	w := &Workers{}
+	w := &Workers{servers: map[Pool]*asynq.Server{}}
 	for pool, workers := range poolWorkers {
-		w.servers = append(w.servers, asynq.NewServer(opts, asynq.Config{
+		w.servers[pool] = asynq.NewServer(opts, asynq.Config{
 			Concurrency:              workers,
 			RetryDelayFunc:           retryDelay,
 			IsFailure:                isFailure,
 			DelayedTaskCheckInterval: time.Second,
 			Queues:                   PoolQueues(pool),
-		}))
+		})
 	}
 	return w
 }
@@ -107,8 +107,12 @@ func NewWorkers(opts asynq.RedisClientOpt) *Workers {
 // Start starts every pool, with the share of a context counted in each. It does not listen for signals: the caller must call Shutdown before the process ends.
 func (w *Workers) Start(h asynq.Handler) error {
 	var errs []error
-	for _, srv := range w.servers {
-		errs = append(errs, srv.Start(shareWorkers(h)))
+	for pool, srv := range w.servers {
+		handler := h
+		if pool == PoolCritical {
+			handler = limitCriticalJobs(h)
+		}
+		errs = append(errs, srv.Start(shareWorkers(handler)))
 	}
 	return errors.Join(errs...)
 }

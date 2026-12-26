@@ -1070,6 +1070,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	})
 	if err != nil {
+		if claimed {
+			h.undoDispatch(ctx, p.PatchRunID, run.Status)
+		}
 		return err
 	}
 	if !claimed {
@@ -1089,9 +1092,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("run_patch: write failed", "host_id", p.HostID, "error", err)
-		if uerr := h.patchRuns.UndoDispatch(ctx, p.PatchRunID, run.Status); uerr != nil {
-			h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", p.PatchRunID, "error", uerr)
-		}
+		h.undoDispatch(ctx, p.PatchRunID, run.Status)
 		if agentregistry.IsSendTimeout(err) {
 			return h.waitForAgent(ctx, p)
 		}
@@ -1109,6 +1110,15 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		}
 	}
 	return nil
+}
+
+// undoDispatch returns a claimed run that was not sent, also when the claim's outcome is unknown.
+func (h *RunPatchHandler) undoDispatch(ctx context.Context, runID, status string) {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if err := h.patchRuns.UndoDispatch(ctx, runID, status); err != nil {
+		h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", runID, "error", err)
+	}
 }
 
 // waitForAgent queues the run again for an agent that is offline.
