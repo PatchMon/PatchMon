@@ -1015,8 +1015,8 @@ func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http
 		writeValidation(w, []policy.FieldError{{Field: "kind", Message: "send either ids or kind, not both"}})
 		return
 	case b.Kind != "":
-		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" {
-			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group or legacy_integrations"}})
+		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" && b.Kind != "patch_exclusion" {
+			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group, legacy_integrations or patch_exclusion"}})
 			return
 		}
 		n, err = h.store.AcknowledgeUpgradeNotesOfKind(r.Context(), b.Kind)

@@ -53,6 +53,13 @@ const TABS = [
 ];
 
 const NOTE_KINDS = {
+	patch_exclusion: {
+		title: (n) =>
+			`${n} ${n === 1 ? "host was" : "hosts were"} excluded from a patch policy before the upgrade`,
+		body: "Host Policies have no exclusions, so the upgrade set the trigger of these hosts to Manual in a host override: no policy patches them on its own. To let a host follow its policy, set the trigger in its override to Inherit. If it should follow another policy than the one it was excluded from, assign that policy to the host itself first.",
+		detail: (note) =>
+			`Was excluded from ${note.policy_name}, trigger set to Manual`,
+	},
 	multi_group: {
 		title: (n) =>
 			`${n} ${n === 1 ? "host" : "hosts"} changed policy in the upgrade`,
@@ -177,7 +184,7 @@ const openNoteCount = (data) =>
 		0,
 	);
 
-const UpgradeNotes = ({ canWrite }) => {
+export const UpgradeNotes = ({ canWrite }) => {
 	const { data } = useQuery(policyUpgradeNotesQuery);
 	const notes = data?.notes;
 	if (!notes || notes.length === 0) return null;

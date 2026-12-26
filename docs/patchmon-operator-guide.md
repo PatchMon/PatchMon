@@ -349,6 +349,8 @@ One of its database migrations adds a unique index to the `patch_runs` table, an
 
 The same release copies each host's current Docker, compliance mode, OpenSCAP and Docker Bench settings into a host override, so the upgrade changes nothing on any host. Until those settings are removed from a host's override, or the override is removed, in **Host Policies > Host overrides**, the integration settings of the host's policies do not apply to it. From 2.1.56 the **Host Policies** page lists these hosts in an upgrade-notes banner until they are acknowledged. See Host Policies in the admin guide.
 
+Patch policies are copied into Host Policies, which have no exclusions. From 2.2.0 the upgrade sets the trigger of every host that was excluded from its group's patch policy to **Manual** in the host's own override, so no policy patches it on its own, and the same banner names these hosts. An install that already has Host Policies gets this with its upgrade to 2.2.0; a host whose override already sets a trigger is left as it is.
+
 #### Upgrading to 2.1.55: in-browser RDP removed {#upgrading-to-2-1-55-rdp-removed}
 
 PatchMon 2.1.55 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
