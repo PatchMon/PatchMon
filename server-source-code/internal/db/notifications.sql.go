@@ -11,6 +11,26 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimScheduledReportRun = `-- name: ClaimScheduledReportRun :execrows
+INSERT INTO scheduled_report_runs (id, scheduled_report_id, run_at, status, summary_hash, created_at)
+VALUES ($1, $2, NOW(), 'sending', $3, NOW())
+ON CONFLICT (id) DO NOTHING
+`
+
+type ClaimScheduledReportRunParams struct {
+	ID                string  `json:"id"`
+	ScheduledReportID string  `json:"scheduled_report_id"`
+	SummaryHash       *string `json:"summary_hash"`
+}
+
+func (q *Queries) ClaimScheduledReportRun(ctx context.Context, arg ClaimScheduledReportRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimScheduledReportRun, arg.ID, arg.ScheduledReportID, arg.SummaryHash)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const createNotificationDestination = `-- name: CreateNotificationDestination :one
 INSERT INTO notification_destinations (id, channel_type, display_name, config_encrypted, enabled, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
@@ -161,6 +181,21 @@ DELETE FROM scheduled_reports WHERE id = $1
 
 func (q *Queries) DeleteScheduledReport(ctx context.Context, id string) error {
 	_, err := q.db.Exec(ctx, deleteScheduledReport, id)
+	return err
+}
+
+const finishScheduledReportRun = `-- name: FinishScheduledReportRun :exec
+UPDATE scheduled_report_runs SET status = $2, error_message = $3 WHERE id = $1 AND status = 'sending'
+`
+
+type FinishScheduledReportRunParams struct {
+	ID           string  `json:"id"`
+	Status       string  `json:"status"`
+	ErrorMessage *string `json:"error_message"`
+}
+
+func (q *Queries) FinishScheduledReportRun(ctx context.Context, arg FinishScheduledReportRunParams) error {
+	_, err := q.db.Exec(ctx, finishScheduledReportRun, arg.ID, arg.Status, arg.ErrorMessage)
 	return err
 }
 

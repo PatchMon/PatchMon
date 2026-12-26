@@ -30,6 +30,11 @@ UPDATE host_reboots
 SET status = 'sent', sent_at = NOW(), boot_time_before = COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time_before), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND status = 'queued';
 
+-- name: UndoHostRebootSent :execrows
+UPDATE host_reboots
+SET status = 'queued', sent_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'sent';
+
 -- name: MarkHostRebootRebooting :execrows
 UPDATE host_reboots
 SET status = 'rebooting', rebooting_at = NOW(), boot_time_before = COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time_before), updated_at = NOW()

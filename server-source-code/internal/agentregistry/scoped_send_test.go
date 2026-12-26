@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -329,5 +330,104 @@ func TestForwardWithoutAScopeIsDeliveredAsBefore(t *testing.T) {
 	peer.handlePubSubMessage("agent:pod:pod-b", []byte(envelope))
 	if m, ok := received(got, 2*time.Second); !ok || m != `"plain"` {
 		t.Fatalf("the peer delivered %q, %v", m, ok)
+	}
+}
+
+func TestTimedSendsGiveUpWaitingForABusyConnection(t *testing.T) {
+	t.Parallel()
+	r := New()
+	conn, _ := newAgentSocket(t)
+	r.Register("api-1", true, "")
+	r.SetConnection("api-1", conn)
+	e := r.getEntry("api-1")
+	e.writeMu.Lock()
+	defer e.writeMu.Unlock()
+	for name, send := range map[string]func() error{
+		"SendJSONWithTimeout":       func() error { return r.SendJSONWithTimeout("api-1", "x", 50*time.Millisecond) },
+		"SendJSONScopedWithTimeout": func() error { return r.SendJSONScopedWithTimeout("api-1", "", "x", 50*time.Millisecond) },
+		"SendMessageWithTimeout": func() error {
+			return r.SendMessageWithTimeout("api-1", websocket.TextMessage, []byte("x"), 50*time.Millisecond)
+		},
+		"SendMessageScopedWithTimeout": func() error {
+			return r.SendMessageScopedWithTimeout("api-1", "", websocket.TextMessage, []byte("x"), 50*time.Millisecond)
+		},
+	} {
+		result := make(chan error, 1)
+		go func() { result <- send() }()
+		select {
+		case err := <-result:
+			if !errors.Is(err, ErrSendTimeout) {
+				t.Errorf("%s: %v, want ErrSendTimeout", name, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s still waits for the connection", name)
+		}
+	}
+}
+
+func TestASendThatTimesOutClosesTheConnection(t *testing.T) {
+	t.Parallel()
+	for name, hold := range map[string]bool{"while another write holds it": true, "while writing": false} {
+		t.Run(name, func(t *testing.T) {
+			r := New()
+			conn := newStalledSocket(t)
+			r.Register("api-1", true, "")
+			r.SetConnection("api-1", conn)
+			if hold {
+				e := r.getEntry("api-1")
+				e.writeMu.Lock()
+				defer e.writeMu.Unlock()
+			}
+			err := r.SendMessageWithTimeout("api-1", websocket.TextMessage, make([]byte, 16<<20), 100*time.Millisecond)
+			if !IsSendTimeout(err) {
+				t.Fatalf("send: %v, want a timeout", err)
+			}
+			if _, _, err := conn.ReadMessage(); !errors.Is(err, net.ErrClosed) {
+				t.Fatalf("the connection is still open: %v", err)
+			}
+		})
+	}
+	if IsSendTimeout(ErrNotConnected) || IsSendTimeout(nil) {
+		t.Fatal("an offline agent counts as a timeout")
+	}
+}
+
+func newStalledSocket(t *testing.T) *websocket.Conn {
+	t.Helper()
+	quit := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		<-quit
+		_ = c.Close()
+	}))
+	conn, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	t.Cleanup(func() { close(quit); _ = conn.Close(); srv.Close() })
+	return conn
+}
+
+func TestATimedSendLeavesNoDeadlineBehind(t *testing.T) {
+	t.Parallel()
+	r := New()
+	conn, got := newAgentSocket(t)
+	r.Register("api-1", true, "")
+	r.SetConnection("api-1", conn)
+	if err := r.SendMessageWithTimeout("api-1", websocket.TextMessage, []byte("one"), 50*time.Millisecond); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if err := r.SendMessage("api-1", websocket.TextMessage, []byte("two")); err != nil {
+		t.Fatalf("a later send failed: %v", err)
+	}
+	for _, want := range []string{"one", "two"} {
+		if m, ok := received(got, 2*time.Second); !ok || m != want {
+			t.Fatalf("the agent got %q, %v, want %q", m, ok, want)
+		}
 	}
 }

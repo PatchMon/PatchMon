@@ -16,9 +16,11 @@ import (
 // operator learns of it at startup and not from a missing alert.
 func WarnRefusedMailDestinations(ctx context.Context, defaultDB *database.DB, poolCache *hostctx.PoolCache, enc *util.Encryption, log *slog.Logger) {
 	if defaultDB != nil {
-		warnRefusedMail(ctx, defaultDB, "", enc, log)
+		guarded("mail destination check", "", log, func() { warnRefusedMail(ctx, defaultDB, "", enc, log) })
 	}
-	onceForEachContext(ctx, poolCache, func(ctx context.Context, d *database.DB, host string) { warnRefusedMail(ctx, d, host, enc, log) })
+	onceForEachContext(ctx, poolCache, func(ctx context.Context, d *database.DB, host string) {
+		guarded("mail destination check", host, log, func() { warnRefusedMail(ctx, d, host, enc, log) })
+	})
 }
 
 func warnRefusedMail(ctx context.Context, d *database.DB, contextHost string, enc *util.Encryption, log *slog.Logger) {
