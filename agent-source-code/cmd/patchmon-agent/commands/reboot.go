@@ -297,8 +297,8 @@ func performReboot(ctx context.Context, delaySeconds int, policyPath string) err
 	if err != nil {
 		return err
 	}
-	restartsUnderWay.Add(1)
-	defer restartsUnderWay.Add(-1)
+	nodeWorkUnderWay.Add(1)
+	defer nodeWorkUnderWay.Add(-1)
 	if runtime.GOOS != "windows" {
 		if err := rebootSleep(ctx, time.Duration(delaySeconds)*time.Second); err != nil {
 			return fmt.Errorf("%w: %w", privileged.ErrRebootCancelled, err)
@@ -313,11 +313,8 @@ func performReboot(ctx context.Context, delaySeconds int, policyPath string) err
 	if err := pol.Check(&privileged.Request{Op: privileged.OpSystemReboot, DelaySeconds: delaySeconds}); err != nil {
 		return fmt.Errorf("%w: %w", privileged.ErrRefusedByPolicy, err)
 	}
-	switch busy, err := guestTaskRunning(context.WithoutCancel(ctx)); {
-	case err != nil:
-		return fmt.Errorf("the host was not restarted, because PatchMon could not check whether a snapshot of a guest is under way: %w", err)
-	case busy:
-		return errors.New(msgSnapshotUnderWay)
+	if err := refuseDuringGuestTask(context.WithoutCancel(ctx), msgSnapshotUnderWay); err != nil {
+		return err
 	}
 	return runRebootCommand(context.WithoutCancel(ctx), argv)
 }
