@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 )
 
 type actionRoute struct {
@@ -69,19 +70,23 @@ func readRights(ctx context.Context, query clientscope.QueryRow, userID, clientI
 	return r, err
 }
 
-func bodyHostID(r *http.Request) (string, error) {
-	b, err := io.ReadAll(r.Body)
-	if err != nil {
-		return "", err
-	}
-	r.Body = io.NopCloser(bytes.NewReader(b))
+// bodyHostID leaves the whole body for the handler, which refuses one it cannot read.
+func bodyHostID(r *http.Request) string {
+	var read bytes.Buffer
 	var body struct {
 		HostID string `json:"host_id"`
 	}
-	if json.NewDecoder(bytes.NewReader(b)).Decode(&body) != nil {
-		return "", nil
+	full := r.Body
+	r.Body = io.NopCloser(io.TeeReader(full, &read))
+	err := jsonlimit.Decode(r, &body)
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(&read, full), full}
+	if err != nil {
+		return ""
 	}
-	return body.HostID, nil
+	return body.HostID
 }
 
 func (h *scopeHook) Act(ctx context.Context, client, normal clientscope.QueryRow, r clientscope.ActionRequest) (clientscope.Verdict, error) {
@@ -118,8 +123,8 @@ func (h *scopeHook) Act(ctx context.Context, client, normal clientscope.QueryRow
 	}
 	if act.host != "" {
 		a.HostID = r.Param(act.host)
-	} else if a.HostID, err = bodyHostID(r.Request); err != nil {
-		return v, err
+	} else {
+		a.HostID = bodyHostID(r.Request)
 	}
 	var visible bool
 	if err := client(ctx, `SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1)`, a.HostID).Scan(&visible); err != nil {

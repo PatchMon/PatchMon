@@ -172,7 +172,18 @@ const SettingsSupport = () => {
 	return (
 		<PortalLinks enabled={account.usesPortal}>
 			<div className="flex flex-col gap-6">
-				<PlanPageTitle title="Support" account={account} />
+				<PlanPageTitle title="Support" account={account}>
+					{account.cloud &&
+						account.canUseSupport &&
+						!account.settingsLoading && (
+							<PortalButton
+								href={portalBaseURL(account.settings)}
+								screen="home"
+							>
+								Open portal
+							</PortalButton>
+						)}
+				</PlanPageTitle>
 				<RefusedRenewalNotice account={account} />
 				<PurchaseWait wait={wait} />
 				{requests()}

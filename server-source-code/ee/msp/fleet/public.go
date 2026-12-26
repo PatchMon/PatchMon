@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/go-chi/chi/v5"
 )
@@ -54,7 +54,8 @@ func (a *api) public(bodyLimit int64, bucket string, perAddress int64, serve fun
 		out, err := any(nil), a.count(r.Context(), bucket, addressKey(r), perAddress)
 		if err == nil {
 			// Read before anything is decided: with "Expect: 100-continue" the caller sees whether the body was wanted.
-			body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimit)
+			body, readErr := jsonlimit.ReadAll(r)
 			if err = errRefused; readErr == nil {
 				out, err = serve(r, body)
 			}

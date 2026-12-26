@@ -34,7 +34,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import DiscordLink from "../components/DiscordLink";
-import { FORM_INPUT_CLASS } from "../components/FormInput";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import MyMcpConnections from "../components/mcp/MyMcpConnections";
 import Toggle from "../components/ui/Toggle";
@@ -47,6 +46,7 @@ import { useToast } from "../contexts/ToastContext";
 import ClientName from "../ee/msp/client/ClientName";
 import { useClientMode } from "../ee/msp/useClientMode";
 import { mcpStatusQuery } from "../queries/pageQueries";
+import { rateLimitText, retryAfterSeconds } from "../utils/accountLink";
 import {
 	authAPI,
 	discordAPI,
@@ -146,8 +146,10 @@ const Profile = () => {
 	const lastNameId = useId();
 	const currentPasswordId = useId();
 	const newPasswordId = useId();
+	const newPasswordHintId = useId();
 	const confirmPasswordId = useId();
-	const { user, updateProfile, changePassword, refetchUser } = useAuth();
+	const { user, updateProfile, changePassword, refetchUser, logout } =
+		useAuth();
 	const {
 		toggleTheme,
 		isDark,
@@ -209,11 +211,11 @@ const Profile = () => {
 		disabled: isOIDCUser,
 		readOnly: providerManaged,
 		"aria-describedby": providerManaged ? `${id}-hint` : undefined,
-		className: `${FORM_INPUT_CLASS} pl-10 ${
+		className: `input pl-10 min-h-[44px] md:min-h-0 ${
 			isOIDCUser || providerManaged
-				? "bg-secondary-100 dark:bg-secondary-800 text-secondary-500 dark:text-white cursor-not-allowed"
+				? "bg-secondary-100 dark:bg-transparent text-secondary-500 dark:text-white cursor-not-allowed"
 				: ""
-		} ${providerManaged ? "!bg-secondary-100 dark:!bg-secondary-800" : ""}`,
+		} ${providerManaged ? "!bg-secondary-100 dark:!bg-transparent" : ""}`,
 	});
 	const providerHint = (id) =>
 		providerManaged && (
@@ -350,15 +352,6 @@ const Profile = () => {
 
 		if (passwordData.newPassword !== passwordData.confirmPassword) {
 			setMessage({ type: "error", text: "New passwords do not match" });
-			setIsLoading(false);
-			return;
-		}
-
-		if (passwordData.newPassword.length < 6) {
-			setMessage({
-				type: "error",
-				text: "New password must be at least 6 characters",
-			});
 			setIsLoading(false);
 			return;
 		}
@@ -618,7 +611,7 @@ const Profile = () => {
 									<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
 										Profile Information
 									</h3>
-									<div className="grid grid-cols-1 gap-6 sm:grid-cols-2">
+									<div className="grid max-w-2xl grid-cols-1 gap-4 sm:grid-cols-2">
 										<div>
 											<label
 												htmlFor={usernameId}
@@ -691,9 +684,9 @@ const Profile = () => {
 													value={profileData.first_name}
 													onChange={handleInputChange}
 													disabled={isOIDCUser}
-													className={`${FORM_INPUT_CLASS} ${
+													className={`input min-h-[44px] md:min-h-0 ${
 														isOIDCUser
-															? "bg-secondary-100 dark:bg-secondary-800 text-secondary-500 dark:text-white cursor-not-allowed"
+															? "bg-secondary-100 dark:bg-transparent text-secondary-500 dark:text-white cursor-not-allowed"
 															: ""
 													}`}
 												/>
@@ -720,9 +713,9 @@ const Profile = () => {
 													value={profileData.last_name}
 													onChange={handleInputChange}
 													disabled={isOIDCUser}
-													className={`${FORM_INPUT_CLASS} ${
+													className={`input min-h-[44px] md:min-h-0 ${
 														isOIDCUser
-															? "bg-secondary-100 dark:bg-secondary-800 text-secondary-500 dark:text-white cursor-not-allowed"
+															? "bg-secondary-100 dark:bg-transparent text-secondary-500 dark:text-white cursor-not-allowed"
 															: ""
 													}`}
 												/>
@@ -907,11 +900,11 @@ const Profile = () => {
 									</div>
 								</div>
 
-								<div className="flex justify-end">
+								<div className="flex justify-start">
 									<button
 										type="submit"
 										disabled={isLoading || isOIDCUser}
-										className="btn-primary w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
+										className="btn-primary w-full sm:w-auto min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										<Save className="h-4 w-4 mr-2" />
 										{isLoading ? "Saving..." : "Save Changes"}
@@ -1011,7 +1004,7 @@ const Profile = () => {
 									{settingFirstPassword ? "Set a Password" : "Change Password"}
 								</h3>
 								{settingFirstPassword && (
-									<p className="-mt-2 mb-4 text-sm text-secondary-600 dark:text-secondary-300">
+									<p className="-mt-2 mb-4 max-w-2xl text-sm text-secondary-600 dark:text-secondary-300">
 										Your account has no PatchMon password yet. Set one so you
 										can also sign in with your username and password. Setting it
 										signs you out on your other devices and removes your
@@ -1019,9 +1012,11 @@ const Profile = () => {
 										{clientMode
 											? "."
 											: ", AI assistant connections and calendar feeds."}
+										{(isOIDCUser || user?.discord_id) &&
+											" It keeps working if your sign-in provider removes your access. To end it, deactivate the account in PatchMon."}
 									</p>
 								)}
-								<div className="space-y-4">
+								<div className="max-w-md space-y-4">
 									{!settingFirstPassword && (
 										<div>
 											<label
@@ -1037,14 +1032,19 @@ const Profile = () => {
 													id={currentPasswordId}
 													value={passwordData.currentPassword}
 													onChange={handleInputChange}
-													className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 pl-10 pr-10 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+													className="input pl-10 pr-10 min-h-[44px] md:min-h-0"
 													required
 												/>
 												<Key className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 												<button
 													type="button"
 													onClick={() => togglePasswordVisibility("current")}
-													className="absolute right-3 top-1/2 transform -translate-y-1/2 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
+													aria-label={
+														showPasswords.current
+															? "Hide password"
+															: "Show password"
+													}
+													className="absolute inset-y-0 right-0 flex items-center px-3 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
 												>
 													{showPasswords.current ? (
 														<EyeOff className="h-4 w-4" />
@@ -1070,15 +1070,18 @@ const Profile = () => {
 												id={newPasswordId}
 												value={passwordData.newPassword}
 												onChange={handleInputChange}
-												className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 pl-10 pr-10 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+												aria-describedby={newPasswordHintId}
+												className="input pl-10 pr-10 min-h-[44px] md:min-h-0"
 												required
-												minLength="6"
 											/>
 											<Key className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 											<button
 												type="button"
 												onClick={() => togglePasswordVisibility("new")}
-												className="absolute right-3 top-1/2 transform -translate-y-1/2 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
+												aria-label={
+													showPasswords.new ? "Hide password" : "Show password"
+												}
+												className="absolute inset-y-0 right-0 flex items-center px-3 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
 											>
 												{showPasswords.new ? (
 													<EyeOff className="h-4 w-4" />
@@ -1087,8 +1090,12 @@ const Profile = () => {
 												)}
 											</button>
 										</div>
-										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-											Must be at least 6 characters long
+										<p
+											id={newPasswordHintId}
+											className="mt-1 text-xs text-secondary-500 dark:text-secondary-300"
+										>
+											At least 8 characters, with an uppercase letter, a
+											lowercase letter, a number and a special character.
 										</p>
 									</div>
 
@@ -1106,15 +1113,19 @@ const Profile = () => {
 												id={confirmPasswordId}
 												value={passwordData.confirmPassword}
 												onChange={handleInputChange}
-												className="block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 pl-10 pr-10 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+												className="input pl-10 pr-10 min-h-[44px] md:min-h-0"
 												required
-												minLength="6"
 											/>
 											<Key className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 											<button
 												type="button"
 												onClick={() => togglePasswordVisibility("confirm")}
-												className="absolute right-3 top-1/2 transform -translate-y-1/2 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
+												aria-label={
+													showPasswords.confirm
+														? "Hide password"
+														: "Show password"
+												}
+												className="absolute inset-y-0 right-0 flex items-center px-3 text-secondary-400 dark:text-white hover:text-secondary-600 dark:hover:text-secondary-300"
 											>
 												{showPasswords.confirm ? (
 													<EyeOff className="h-4 w-4" />
@@ -1140,7 +1151,7 @@ const Profile = () => {
 												maxLength={6}
 												value={firstPasswordCode}
 												onChange={(e) => setFirstPasswordCode(e.target.value)}
-												className="mt-1 block w-full border-secondary-300 dark:border-secondary-600 rounded-md shadow-sm focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+												className="input mt-1 w-40 min-h-[44px] md:min-h-0"
 												required
 											/>
 											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
@@ -1161,29 +1172,42 @@ const Profile = () => {
 										For your security, sign in again before you set a password.
 										You come back to this page afterwards.
 									</p>
-									<button
-										type="button"
-										onClick={() => {
-											markPortalReauth();
-											window.location.href = PORTAL_LOGIN_URL;
-										}}
-										className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"
-									>
-										<img
-											src="/assets/logo_square_default.svg"
-											alt=""
-											className="h-5 w-5"
-										/>
-										{PORTAL_BUTTON_TEXT}
-									</button>
+									{isOIDCUser || user?.discord_id ? (
+										<button
+											type="button"
+											onClick={async () => {
+												await logout();
+												markPortalReauth();
+											}}
+											className="btn-outline mt-3 min-h-[44px] md:min-h-0"
+										>
+											Sign in again
+										</button>
+									) : (
+										<button
+											type="button"
+											onClick={() => {
+												markPortalReauth();
+												window.location.href = PORTAL_LOGIN_URL;
+											}}
+											className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"
+										>
+											<img
+												src="/assets/logo_square_default.svg"
+												alt=""
+												className="h-5 w-5"
+											/>
+											{PORTAL_BUTTON_TEXT}
+										</button>
+									)}
 								</div>
 							)}
 
-							<div className="flex justify-end">
+							<div className="flex justify-start">
 								<button
 									type="submit"
 									disabled={isLoading}
-									className="btn-primary w-full sm:w-auto disabled:opacity-50 disabled:cursor-not-allowed"
+									className="btn-primary w-full sm:w-auto min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 								>
 									<Key className="h-4 w-4 mr-2" />
 									{settingFirstPassword
@@ -1335,15 +1359,21 @@ const Profile = () => {
 	);
 };
 
+const limitText = (error) =>
+	error.response?.status === 429 && rateLimitText(retryAfterSeconds(error));
+
 // TFA Tab Component
 const TfaTab = () => {
 	const { user } = useAuth();
 	const isOIDCUser = user?.oidc_sub || user?.oidc_provider;
 	const verificationTokenId = useId();
 	const disablePasswordId = useId();
-	const [setupStep, setSetupStep] = useState("status"); // 'status', 'setup', 'verify', 'backup-codes'
+	const newCodesId = useId();
+	const newCodesHelpId = useId();
+	const [setupStep, setSetupStep] = useState("status"); // 'status', 'setup', 'verify', 'new-codes', 'backup-codes', 'disable'
 	const [verificationToken, setVerificationToken] = useState("");
 	const [password, setPassword] = useState("");
+	const [newCodesSecret, setNewCodesSecret] = useState("");
 	const [backupCodes, setBackupCodes] = useState([]);
 	const [message, setMessage] = useState({ type: "", text: "" });
 	const queryClient = useQueryClient();
@@ -1405,16 +1435,22 @@ const TfaTab = () => {
 		onError: (error) => {
 			setMessage({
 				type: "error",
-				text: error.response?.data?.error || "Failed to disable TFA",
+				text:
+					limitText(error) ||
+					error.response?.data?.error ||
+					"Failed to disable TFA",
 			});
 		},
 	});
 
 	// Regenerate backup codes mutation
 	const regenerateBackupCodesMutation = useMutation({
-		mutationFn: () => tfaAPI.regenerateBackupCodes().then((res) => res.data),
+		mutationFn: (data) =>
+			tfaAPI.regenerateBackupCodes(data).then((res) => res.data),
+		onSettled: () => setNewCodesSecret(""),
 		onSuccess: (data) => {
 			setBackupCodes(data.backupCodes);
+			setSetupStep("backup-codes");
 			setMessage({
 				type: "success",
 				text: "Backup codes have been regenerated successfully!",
@@ -1424,7 +1460,9 @@ const TfaTab = () => {
 			setMessage({
 				type: "error",
 				text:
-					error.response?.data?.error || "Failed to regenerate backup codes",
+					limitText(error) ||
+					error.response?.data?.error ||
+					"Failed to regenerate backup codes",
 			});
 		},
 	});
@@ -1457,8 +1495,19 @@ const TfaTab = () => {
 		disableMutation.mutate({ password });
 	};
 
-	const handleRegenerateBackupCodes = () => {
-		regenerateBackupCodesMutation.mutate();
+	const newCodesField = user?.has_password ? "password" : "token";
+
+	const askForNewCodes = () => {
+		setNewCodesSecret("");
+		setMessage({ type: "", text: "" });
+		setSetupStep("new-codes");
+	};
+
+	const handleRegenerateBackupCodes = (e) => {
+		e.preventDefault();
+		const value = newCodesSecret.trim();
+		if (!value) return;
+		regenerateBackupCodesMutation.mutate({ [newCodesField]: value });
 	};
 
 	const copyToClipboard = async (text) => {
@@ -1663,16 +1712,11 @@ const TfaTab = () => {
 							</p>
 							<button
 								type="button"
-								onClick={handleRegenerateBackupCodes}
-								disabled={regenerateBackupCodesMutation.isPending}
+								onClick={askForNewCodes}
 								className="btn-outline w-full sm:w-auto"
 							>
-								<RefreshCw
-									className={`h-4 w-4 mr-2 ${regenerateBackupCodesMutation.isPending ? "animate-spin" : ""}`}
-								/>
-								{regenerateBackupCodesMutation.isPending
-									? "Regenerating..."
-									: "Regenerate Codes"}
+								<RefreshCw className="h-4 w-4 mr-2" />
+								Regenerate Codes
 							</button>
 						</div>
 					)}
@@ -1762,7 +1806,7 @@ const TfaTab = () => {
 										)
 									}
 									placeholder="000000"
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white text-center text-base md:text-lg font-mono tracking-widest"
+									className="input w-40 min-h-[44px] md:min-h-0 text-center font-mono tracking-widest"
 									maxLength="6"
 									required
 								/>
@@ -1789,6 +1833,81 @@ const TfaTab = () => {
 							</div>
 						</form>
 					</div>
+				</div>
+			)}
+
+			{setupStep === "new-codes" && (
+				<div className="bg-white dark:bg-secondary-800 border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 md:p-6">
+					<h4 className="text-base md:text-lg font-medium text-secondary-900 dark:text-white mb-4">
+						Regenerate Backup Codes
+					</h4>
+					<p className="text-sm text-secondary-600 dark:text-white mb-4">
+						{newCodesField === "password"
+							? "Enter your password to get new backup codes."
+							: "Enter a code from your authenticator app to get new backup codes."}{" "}
+						Your current backup codes stop working.
+					</p>
+					<form onSubmit={handleRegenerateBackupCodes} className="space-y-4">
+						<div>
+							<label
+								htmlFor={newCodesId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								{newCodesField === "password"
+									? "Current Password"
+									: "Authenticator code"}
+							</label>
+							<input
+								key={newCodesField}
+								id={newCodesId}
+								{...(newCodesField === "password"
+									? { type: "password", autoComplete: "current-password" }
+									: {
+											type: "text",
+											autoComplete: "one-time-code",
+											maxLength: 6,
+											"aria-describedby": newCodesHelpId,
+										})}
+								value={newCodesSecret}
+								onChange={(e) => setNewCodesSecret(e.target.value)}
+								className={`input min-h-[44px] md:min-h-0 ${
+									newCodesField === "password"
+										? "max-w-md"
+										: "w-40 text-center font-mono tracking-widest"
+								}`}
+								required
+							/>
+							{newCodesField === "token" && (
+								<p
+									id={newCodesHelpId}
+									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
+								>
+									Six characters from your authenticator app, or a backup code.
+								</p>
+							)}
+						</div>
+						<div className="flex flex-col sm:flex-row gap-3">
+							<button
+								type="submit"
+								disabled={
+									regenerateBackupCodesMutation.isPending ||
+									!newCodesSecret.trim()
+								}
+								className="btn-primary w-full sm:w-auto"
+							>
+								{regenerateBackupCodesMutation.isPending
+									? "Regenerating..."
+									: "Regenerate Codes"}
+							</button>
+							<button
+								type="button"
+								onClick={() => setSetupStep("status")}
+								className="btn-outline w-full sm:w-auto"
+							>
+								Cancel
+							</button>
+						</div>
+					</form>
 				</div>
 			)}
 
@@ -1867,7 +1986,7 @@ const TfaTab = () => {
 									type="password"
 									value={password}
 									onChange={(e) => setPassword(e.target.value)}
-									className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+									className="input max-w-md min-h-[44px] md:min-h-0"
 									required
 								/>
 							</div>

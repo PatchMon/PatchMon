@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -297,9 +298,10 @@ func TestSSOAccountsNobodyAssigned(t *testing.T) {
 	h, users := newAdminEditHandler(d, d, d)
 	h.db = d
 	super := seedEditUser(t, users, "superadmin")
+	defaultRole := "user"
 	sso := func(sync bool) *OidcHandler {
 		return &OidcHandler{cfg: &config.Config{}, users: users, entries: map[string]*oidcContextEntry{"": {
-			resolved:        &config.ResolvedOidcConfig{IssuerURL: "https://idp.example", AutoCreateUsers: true, DefaultRole: "user", SyncRoles: sync, AdminGroup: "admins"},
+			resolved:        &config.ResolvedOidcConfig{IssuerURL: "https://idp.example", AutoCreateUsers: true, DefaultRole: defaultRole, SyncRoles: sync, AdminGroup: "admins"},
 			configuredValid: true, expiresAt: time.Now().Add(time.Hour),
 		}}}
 	}
@@ -347,6 +349,11 @@ func TestSSOAccountsNobodyAssigned(t *testing.T) {
 	want("a new account in an admin group, with role sync", signIn(true, "grouped2", "admins"), "admin")
 	want("a new account in an unknown group", signIn(true, "other", "sales"), models.RoleMSPClient)
 	want("a staff account from before, without role sync", signIn(false, "early"), "user")
+
+	defaultRole = "superadmin"
+	for _, sync := range []bool{false, true, true} {
+		want(fmt.Sprintf("the default role is superadmin, role sync %v", sync), signIn(sync, "bydefault"), models.RoleMSPClient)
+	}
 }
 
 func TestTokensOfClientUsersAnswer409(t *testing.T) {

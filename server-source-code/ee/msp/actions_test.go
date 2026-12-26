@@ -362,3 +362,20 @@ func TestTheSecondPersonIsStaffAndStaffRunsAreReadOnly(t *testing.T) {
 		t.Errorf("a policy's run: %d %s", code, body)
 	}
 }
+
+func TestAClientsRequestHasTheLimitsOfOtherRequests(t *testing.T) {
+	x := newActors(t)
+	deep := `,"later":` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "}"
+	x.unchanged("a request over the limits", func() {
+		for name, host := range map[string]string{"own": x.host, "foreign": x.r.beta.hosts[0]} {
+			for _, body := range []string{`{"host_id":"` + host + `","patch_type":"patch_all"` + deep, `{"patch_type":"patch_all","later":"` + strings.Repeat("x", 6<<20) + `","host_id":"` + host + `"}`} {
+				if code, _, answer := x.post(x.me, "/patching/trigger", body); code != http.StatusRequestEntityTooLarge && code != http.StatusBadRequest {
+					t.Errorf("%s: %d %s", name, code, answer)
+				}
+			}
+			if code, _, answer := x.post(x.me, "/patching/trigger", `{"host_id":"`+host+`","patch_type":"patch_all"`+deep); code != http.StatusRequestEntityTooLarge || !strings.Contains(answer, "100 levels") {
+				t.Errorf("%s, too deep: %d %s", name, code, answer)
+			}
+		}
+	})
+}

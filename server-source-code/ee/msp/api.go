@@ -2,7 +2,6 @@ package msp
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -18,6 +17,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -102,7 +102,7 @@ func (a *api) fail(w http.ResponseWriter, what string, err error) {
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+	if jsonlimit.Decode(r, v) != nil {
 		refuse(w, http.StatusBadRequest, "invalid_request", "Invalid request body")
 		return false
 	}
@@ -268,12 +268,12 @@ func (a *api) loginsReady(w http.ResponseWriter, r *http.Request) bool {
 
 func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Username  string  `json:"username"`
-		Email     string  `json:"email"`
+		Username  string  `json:"username" max:"255"`
+		Email     string  `json:"email" max:"255"`
 		Password  string  `json:"password"`
-		FirstName *string `json:"first_name"`
-		LastName  *string `json:"last_name"`
-		Role      string  `json:"role"`
+		FirstName *string `json:"first_name" max:"255"`
+		LastName  *string `json:"last_name" max:"255"`
+		Role      string  `json:"role" max:"255"`
 		MayAct    *bool   `json:"may_act"`
 	}
 	if !decode(w, r, &req) {
@@ -351,8 +351,8 @@ func adminAct(r *http.Request, u *models.User) store.AdminAct {
 
 func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ClientID string `json:"client_id"`
-		Role     string `json:"role"`
+		ClientID string `json:"client_id" max:"255"`
+		Role     string `json:"role" max:"255"`
 		MayAct   *bool  `json:"may_act"`
 	}
 	if !decode(w, r, &req) {
@@ -390,7 +390,7 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Role string `json:"role"`
+		Role string `json:"role" max:"255"`
 	}
 	if !decode(w, r, &req) {
 		return

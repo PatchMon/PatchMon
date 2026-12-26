@@ -196,7 +196,7 @@ func TestParallelLinkPasswordsStayWithinTheLimit(t *testing.T) {
 		"sso_link_invalid_password": func() int {
 			return f.call(http.MethodPost, cookie, map[string]string{"password": "wrong"}).Code
 		},
-		"discord_link_invalid_password": func() int {
+		"own_password_invalid": func() int {
 			rec := httptest.NewRecorder()
 			if dh.linkPasswordFits(rec, httptest.NewRequest(http.MethodPost, "/", nil), u, "wrong") {
 				t.Error("a wrong password fits")

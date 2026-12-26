@@ -167,7 +167,10 @@ func TestTokensOfClientUsersAnswerErrTokenOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := func(name string, active bool) error {
-		return s.Update(ctx, db.UpdateAutoEnrollmentTokenParams{ID: "off", TokenName: name, IsActive: active, AllowedIpRanges: []string{}, UpdatedAt: pgtime.Now()})
+		return s.Edit(ctx, "off", func(t *db.AutoEnrollmentToken) error {
+			t.TokenName, t.IsActive = name, active
+			return nil
+		})
 	}
 	if err := update("off", true); !errors.Is(err, ErrTokenOwner) {
 		t.Errorf("switched on: %v", err)
@@ -198,7 +201,10 @@ func TestEditingATokenWaitsForItsOwnersDeletion(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- s.Update(ctx, db.UpdateAutoEnrollmentTokenParams{ID: "tok", TokenName: "b", IsActive: true, AllowedIpRanges: []string{}, UpdatedAt: pgtime.Now()})
+		done <- s.Edit(ctx, "tok", func(t *db.AutoEnrollmentToken) error {
+			t.TokenName, t.IsActive = "b", true
+			return nil
+		})
 	}()
 	select {
 	case err := <-done:

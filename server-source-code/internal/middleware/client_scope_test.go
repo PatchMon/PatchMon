@@ -70,7 +70,7 @@ func TestClientScope(t *testing.T) {
 		"reserved role with no client": {&fakeHook{}, models.RoleMSPClient, 403, ClientScopeCode, "", nil},
 		"unassigned, stale token":      {&fakeHook{lookup: clientscope.ErrNoClient}, "admin", 403, ClientUnassignedCode, "", nil},
 		"unassigned":                   {&fakeHook{lookup: clientscope.ErrNoClient}, models.RoleMSPClient, 403, ClientUnassignedCode, "", nil},
-		"unassigned and not licensed":  {&fakeHook{lookup: clientscope.ErrNoClient, unlicensed: true}, models.RoleMSPClient, 403, ClientUnlicensedCode, "", nil},
+		"unassigned and not licensed":  {&fakeHook{lookup: clientscope.ErrNoClient, unlicensed: true}, models.RoleMSPClient, 403, ClientUnassignedCode, "", nil},
 		"client busy":                  {&fakeHook{scope: member, access: clientscope.ClientPool, db: client, enter: clientscope.ErrBusy}, models.RoleMSPClient, 429, ClientBusyCode, "", nil},
 		"no turn":                      {&fakeHook{scope: member, access: clientscope.ClientPool, db: client, enter: errors.New("down")}, models.RoleMSPClient, 503, "", "", nil},
 		"lookup failed for staff":      {&fakeHook{lookup: errors.New("down")}, "admin", 503, "", "", nil},

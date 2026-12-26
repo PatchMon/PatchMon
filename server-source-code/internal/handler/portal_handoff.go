@@ -24,7 +24,7 @@ import (
 const (
 	portalStateCookie = "pm_portal_state"
 	portalCookiePath  = "/api/v1/auth/portal"
-	portalStateTTL    = 5 * time.Minute
+	portalStateTTL    = 20 * time.Minute
 	portalBodyLimit   = 16 << 10
 	portalButtonText  = "Continue with your PatchMon account"
 	portalSuccessPath = "/?portal=success"
@@ -121,6 +121,12 @@ func (h *PortalHandoffHandler) signInBlock(ctx context.Context) (string, error) 
 	return "", nil
 }
 
+// settingUp lets a hand-off start although portal sign-in is blocked. Callback then admits the owner who sets the context up, nobody else.
+func (h *PortalHandoffHandler) settingUp(ctx context.Context) bool {
+	done, err := h.users.SetupCompleted(ctx)
+	return err == nil && !done
+}
+
 func (h *PortalHandoffHandler) signInAllowed(ctx context.Context) bool {
 	if h.audience(ctx) == "" {
 		return false
@@ -133,10 +139,8 @@ func (h *PortalHandoffHandler) Config(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	enabled, setupViaPortal := false, false
 	if h.audience(ctx) != "" {
-		enabled = h.signInAllowed(ctx)
-		if done, err := h.users.SetupCompleted(ctx); err == nil && !done {
-			setupViaPortal = true
-		}
+		setupViaPortal = h.settingUp(ctx)
+		enabled = setupViaPortal || h.signInAllowed(ctx)
 	}
 	JSON(w, http.StatusOK, map[string]any{"enabled": enabled, "buttonText": portalButtonText, "setupViaPortal": setupViaPortal})
 }
@@ -164,7 +168,7 @@ func (h *PortalHandoffHandler) Login(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?error="+url.QueryEscape(portalMsgUnavailable), http.StatusFound)
 		return
 	}
-	if block != "" {
+	if block != "" && !h.settingUp(ctx) {
 		http.Redirect(w, r, "/login?error="+url.QueryEscape(portalBlockMessages[block]), http.StatusFound)
 		return
 	}
@@ -208,7 +212,7 @@ func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
 		return
 	}
-	if block != "" {
+	if block != "" && !h.settingUp(ctx) {
 		h.logRefusal(r, block, nil)
 		Error(w, http.StatusForbidden, portalBlockMessages[block])
 		return
@@ -256,7 +260,19 @@ func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	user, outcome, reason, err := h.resolveUser(r, claims)
+	var user *models.User
+	var outcome portalOutcome
+	var reason string
+	switch {
+	case block == "":
+		user, outcome, reason, err = h.resolveUser(r, claims)
+	case claims.Owner:
+		if user, outcome, _, err = h.createOwner(r, claims); outcome != portalOwnerCreated {
+			reason = block
+		}
+	default:
+		reason = "no_matching_user"
+	}
 	if err != nil {
 		h.logError("portal user lookup failed", err)
 		Error(w, http.StatusServiceUnavailable, portalMsgUnavailable)
@@ -273,7 +289,11 @@ func (h *PortalHandoffHandler) Callback(w http.ResponseWriter, r *http.Request) 
 			Error(w, http.StatusForbidden, "Account is disabled")
 			return
 		}
-		Error(w, http.StatusForbidden, portalMsgNoAccount)
+		msg := portalMsgNoAccount
+		if reason == block {
+			msg = portalBlockMessages[block]
+		}
+		Error(w, http.StatusForbidden, msg)
 		return
 	case outcome == portalReconfirm:
 		h.refuse(r, claims, user.ID, "email_mismatch")

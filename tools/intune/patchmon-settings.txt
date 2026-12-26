@@ -1,0 +1,3 @@
+Server = https://patchmon.example.com
+Key = patchmon_ae_xxxxxxxx
+Secret = xxxxxxxx

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
 import { openInPortal } from "../../utils/portalOpen";
 import { readDraft, writeDraft } from "../../utils/ticketDrafts";
+import { memoryStorage } from "../memoryStorage";
 import { blankTab } from "../portalTab";
 
 const json = (status, body) =>
@@ -13,11 +14,12 @@ const json = (status, body) =>
 		json: () => Promise.resolve(body),
 	});
 
-const MARKER = "account_link_started";
+const MARKER = "patchmon.account_link.state-1";
 const KEY = ["license", "account-link"];
 let auth;
 let profile;
 let client;
+let stored;
 
 const Probe = () => {
 	auth = useAuth();
@@ -44,7 +46,9 @@ beforeEach(async () => {
 		expect(screen.getByTestId("user")).toHaveTextContent("u1"),
 	);
 	client.setQueryData([...KEY, "u1", "status"], "u1 figures");
-	sessionStorage.setItem(MARKER, "{}");
+	stored = memoryStorage();
+	stored.setItem(MARKER, "{}");
+	stored.setItem("theme", "dark");
 });
 
 afterEach(() => {
@@ -53,17 +57,22 @@ afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-it("clears the Connect marker and the figures on sign-out", async () => {
+it("clears the Connect markers and the figures on sign-out", async () => {
+	vi.stubGlobal("localStorage", stored);
 	await act(() => auth.logout());
-	expect(sessionStorage.getItem(MARKER)).toBeNull();
+	vi.unstubAllGlobals();
+	expect(stored.getItem(MARKER)).toBeNull();
+	expect(stored.getItem("theme")).toBe("dark");
 	expect(cached("u1")).toBeUndefined();
 });
 
-it("clears the Connect marker and the figures when the session expires", () => {
+it("clears the figures when the session expires, and keeps the marker so that the return can explain itself", () => {
+	vi.stubGlobal("localStorage", stored);
 	act(() => {
 		window.dispatchEvent(new CustomEvent("auth:session-expired"));
 	});
-	expect(sessionStorage.getItem(MARKER)).toBeNull();
+	vi.unstubAllGlobals();
+	expect(stored.getItem(MARKER)).toBe("{}");
 	expect(cached("u1")).toBeUndefined();
 });
 

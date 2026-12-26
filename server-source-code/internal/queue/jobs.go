@@ -16,6 +16,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
@@ -860,6 +861,30 @@ func (h *RunPatchHandler) windowClosed(ctx context.Context, p RunPatchPayload) (
 	return true, nil
 }
 
+// manualTrigger cancels a run its policy queued and nobody approved when the host's trigger is Manual by
+// now, and reports whether it did; the caller then drops the task.
+func (h *RunPatchHandler) manualTrigger(ctx context.Context, p RunPatchPayload) (bool, error) {
+	d := hostctx.DBFromContext(ctx)
+	if d == nil {
+		d = h.defaultDB
+	}
+	if h.patchRuns == nil || d == nil || p.DryRun {
+		return false, nil
+	}
+	if own, err := h.patchRuns.UnapprovedPolicyRun(ctx, p.PatchRunID); err != nil || !own {
+		return false, err
+	}
+	trigger, err := policy.TriggerFor(ctx, d.Queries, p.HostID)
+	if err != nil || trigger != "manual" {
+		return false, err
+	}
+	cancelled, err := h.patchRuns.CancelUnapprovedPolicyRun(ctx, p.PatchRunID)
+	if cancelled {
+		h.log.Info("run_patch: the host's trigger is Manual now, cancelled its policy's run", "patch_run_id", p.PatchRunID, "host_id", p.HostID)
+	}
+	return cancelled, err
+}
+
 // PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
 type PatchGuardFunc func(ctx context.Context, hostID string) string
 
@@ -949,6 +974,10 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 
 	if closed, err := h.windowClosed(ctx, p); err != nil || closed {
+		return err
+	}
+
+	if cancelled, err := h.manualTrigger(ctx, p); err != nil || cancelled {
 		return err
 	}
 

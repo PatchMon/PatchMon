@@ -119,7 +119,7 @@ func TestAIKeyIsSavedWithoutSpaces(t *testing.T) {
 	h := NewAIHandler(settings, ai.NewService(enc), enc, &hostctx.RedisResolver{})
 	for _, sent := range []string{`" the-key\n"`, `"  "`} {
 		rec := httptest.NewRecorder()
-		h.UpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/ai/settings", strings.NewReader(`{"ai_api_key":`+sent+`}`)))
+		h.UpdateSettings(rec, httptest.NewRequest(http.MethodPut, "/ai/settings", strings.NewReader(`{"ai_provider":"openai","ai_api_key":`+sent+`}`)))
 		s, err := settings.GetFirst(t.Context())
 		if err != nil || rec.Code != http.StatusOK || s.AiAPIKey == nil {
 			t.Fatalf("%s: %d %s, %v", sent, rec.Code, rec.Body, err)

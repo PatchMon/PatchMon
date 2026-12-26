@@ -342,7 +342,7 @@ func writeValidation(w http.ResponseWriter, fields []policy.FieldError) {
 
 func decodeLimited(w http.ResponseWriter, r *http.Request, v any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, maxPolicyBody)
-	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+	if err := decodeJSON(r, v); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid JSON body")
 		return false
 	}
@@ -994,7 +994,7 @@ func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Reques
 	out := make([]map[string]any, 0, len(notes))
 	for _, n := range notes {
 		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "friendly_name": n.HostFriendlyName, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
-			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
+			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "outcome": n.Outcome, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
 	}
 	JSON(w, http.StatusOK, map[string]any{"notes": out, "counts": counts, "per_kind_limit": upgradeNotesPerKind})
 }
@@ -1015,8 +1015,8 @@ func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http
 		writeValidation(w, []policy.FieldError{{Field: "kind", Message: "send either ids or kind, not both"}})
 		return
 	case b.Kind != "":
-		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" {
-			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group or legacy_integrations"}})
+		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" && b.Kind != "patch_exclusion" {
+			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group, legacy_integrations or patch_exclusion"}})
 			return
 		}
 		n, err = h.store.AcknowledgeUpgradeNotesOfKind(r.Context(), b.Kind)
@@ -1031,7 +1031,7 @@ func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http
 		return
 	}
 	if n > 0 {
-		h.record(r, auditEventUpgradeNotesAcked, map[string]any{"count": n})
+		h.record(r, auditEventUpgradeNotesAcked, map[string]any{"count": n, "kind": b.Kind})
 	}
 	JSON(w, http.StatusOK, map[string]any{"acknowledged": n})
 }

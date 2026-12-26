@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -143,7 +142,7 @@ func (h *LicenseHandler) Upload(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Licence string `json:"licence"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		if err := decodeJSON(r, &req); err != nil {
 			Error(w, http.StatusBadRequest, "Invalid request body")
 			return
 		}

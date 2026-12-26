@@ -57,6 +57,10 @@ func TestRefusedCodesAllLookTheSame(t *testing.T) {
 	_, open := home.addClient("Open", false)
 	padded, _ := json.Marshal(rawJoin(open))
 	tooLarge := string(padded) + strings.Repeat(" ", smallBodyLimit)
+	tooDeep := strings.TrimSuffix(string(padded), "}") + `,"later":` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "}"
+	if out := home.api("POST", "/fleet/clients", tooDeep); out.status != 413 {
+		t.Errorf("too deep, from staff: %d %s", out.status, out.body)
+	}
 
 	var want []byte
 	for _, c := range []struct {
@@ -78,6 +82,7 @@ func TestRefusedCodesAllLookTheSame(t *testing.T) {
 		{"malformed", home, joinPath, `{"secret":`},
 		{"bad hash", home, joinPath, bad},
 		{"too large", home, joinPath, tooLarge},
+		{"too deep", home, joinPath, tooDeep},
 		{"no module", bare, joinPath, rawJoin(noModule)},
 		{"no module lookup", bare, lookupPath, lookupRequest{Secret: rawJoin(noModule).Secret}},
 		{"no token", home, reportPath, reportRequest{Number: 1, ID: randomText(reportIDBytes), Summary: testSummary()}},
@@ -290,6 +295,7 @@ func TestMalformedAndOversizedReports(t *testing.T) {
 		"label text":           edit(func(_, s map[string]any) { s["labels"] = []clientRow{{Label: "a\u202eb"}} }),
 		"too many labels":      edit(func(_, s map[string]any) { s["labels"] = labels }),
 		"oversized":            edit(func(_, _ map[string]any) {}) + strings.Repeat(" ", reportBodyLimit),
+		"too deep":             strings.TrimSuffix(edit(func(_, _ map[string]any) {}), "}") + `,"later":` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "}",
 	} {
 		if out := home.public(reportPath, token, body); out.status != 403 || out.code() != codeRefusedByHome {
 			t.Errorf("%s: %d %s", name, out.status, out.body)
@@ -299,7 +305,7 @@ func TestMalformedAndOversizedReports(t *testing.T) {
 	if v.get("client.member.paused") != nil || home.count(`SELECT report_number FROM msp_fleet_members`) != 0 {
 		t.Fatalf("a refused report changed the member: %s", v.body)
 	}
-	good := edit(func(_, s map[string]any) { s["labels"] = []clientRow{{Label: "Acme Bakery", Hosts: 4}} })
+	good := strings.TrimSuffix(edit(func(_, s map[string]any) { s["labels"] = []clientRow{{Label: "Acme Bakery", Hosts: 4}} }), "}") + `,"later":` + strings.Repeat("[", 99) + strings.Repeat("]", 99) + "}"
 	if out := home.public(reportPath, token, good); out.status != 200 || string(out.body) != "{\"report_interval\":300}\n" {
 		t.Fatalf("a good report: %d %s", out.status, out.body)
 	}

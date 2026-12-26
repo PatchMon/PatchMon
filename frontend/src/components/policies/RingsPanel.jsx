@@ -143,7 +143,7 @@ const RolloutModal = ({ rolloutId, onClose, canWrite }) => {
 			},
 			override: {
 				title: "Start the next ring now",
-				message: `Ring ${ring} has not passed. Start ring ${ring + 1} anyway, with the versions ring 1 verified?`,
+				message: `Ring ${ring} has not passed. Start ring ${ring + 1} anyway? Its hosts install only versions that ring 1 verified. A host for which ring 1 verified none is skipped.`,
 				confirmLabel: "Start next ring",
 				variant: "primary",
 				subtitle: null,

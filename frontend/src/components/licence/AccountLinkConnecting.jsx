@@ -11,7 +11,53 @@ import {
 } from "../../utils/accountLink";
 import AccountLinkError from "./AccountLinkError";
 
-const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
+const NOT_CONFIRMED = "Your PatchMon account could not be confirmed";
+
+const STOPPED = {
+	signed_out: {
+		title: "Sign in to PatchMon first",
+		text: "You are not signed in to PatchMon in this browser any more, so your account was not connected. Sign in, then press Connect again on the",
+		to: "/login",
+		label: "Sign in",
+	},
+	other_user: {
+		title: "Your PatchMon account was not connected",
+		text: "Somebody else is signed in to PatchMon in this browser now. Sign in as yourself, then press Connect again on the",
+		to: "/",
+		label: "Open PatchMon",
+	},
+	expired: {
+		title: NOT_CONFIRMED,
+		text: "This attempt has expired. Press Connect again on the",
+	},
+};
+
+const Stopped = ({ why, returnPath, Shell }) => {
+	const page = returnPathLabel(returnPath);
+	const {
+		title,
+		text,
+		to = returnPath,
+		label = `Back to ${page}`,
+	} = STOPPED[why];
+	return (
+		<Shell title={title}>
+			<div className="space-y-6">
+				<p
+					role="alert"
+					className="text-sm text-secondary-700 dark:text-secondary-200"
+				>
+					{text} {page} page.
+				</p>
+				<Link to={to} replace className="btn-primary w-full min-h-[44px]">
+					{label}
+				</Link>
+			</div>
+		</Shell>
+	);
+};
+
+const Connecting = ({ request, returnPath, Shell }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { isLoading: settingsLoading } = useSettings();
@@ -109,7 +155,7 @@ const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
 	}
 
 	return (
-		<Shell title="Your PatchMon account could not be confirmed">
+		<Shell title={NOT_CONFIRMED}>
 			<div className="space-y-6">
 				<AccountLinkError error={error} returnPath={returnPath} />
 				{signedOut ? (
@@ -123,5 +169,8 @@ const AccountLinkConnecting = ({ request, returnPath, Shell }) => {
 		</Shell>
 	);
 };
+
+const AccountLinkConnecting = ({ stopped, ...link }) =>
+	stopped ? <Stopped why={stopped} {...link} /> : <Connecting {...link} />;
 
 export default AccountLinkConnecting;

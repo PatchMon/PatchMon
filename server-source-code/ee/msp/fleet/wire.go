@@ -162,11 +162,5 @@ func decodeOne(dec *json.Decoder, v any) error {
 	return nil
 }
 
-func decodeStrict(r io.Reader, v any) error {
-	dec := json.NewDecoder(r)
-	dec.DisallowUnknownFields()
-	return decodeOne(dec, v)
-}
-
 // decodePeer ignores unknown fields, because homes and members are updated at different times.
 func decodePeer(r io.Reader, v any) error { return decodeOne(json.NewDecoder(r), v) }

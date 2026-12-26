@@ -12,7 +12,7 @@ import { AUTH_PHASES, isAuthPhase } from "../constants/authPhases";
 import { isClientUser } from "../ee/msp/clientUser";
 import { mspMeQuery } from "../ee/msp/mspApi";
 import { licenseEntitlementsQuery } from "../queries/pageQueries";
-import { clearAccountLinkMarker } from "../utils/accountLink";
+import { clearAccountLinkMarkers } from "../utils/accountLink";
 import { isCorsError } from "../utils/api";
 import { clearDiscordLinkStarted } from "../utils/discordLink";
 import {
@@ -198,7 +198,6 @@ export const AuthProvider = ({ children }) => {
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
-			clearAccountLinkMarker();
 			stopSends();
 			stopOpening();
 			localStorage.removeItem("token");
@@ -570,7 +569,7 @@ export const AuthProvider = ({ children }) => {
 			setPermissions(null);
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
-			clearAccountLinkMarker();
+			clearAccountLinkMarkers();
 			clearDiscordLinkStarted();
 			localStorage.removeItem("token");
 			localStorage.removeItem("user");

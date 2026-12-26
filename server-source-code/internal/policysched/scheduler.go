@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -169,6 +170,8 @@ type target struct {
 	row db.ListPolicyScheduleLayersRow
 	run Run
 	eff *policy.Effective
+	// ownWindow is the zone of the host's own recurring window, nil when it follows its policy's schedule.
+	ownWindow *time.Location
 }
 
 type fireKey struct {
@@ -274,21 +277,20 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 			}
 			rp := ringPolicies[policyID]
 			if rp == nil {
-				rp = &ringPolicy{id: policyID, name: policyName, hosts: map[string]target{}, sched: e.Schedule, loc: policy.Location(e.Schedule.Timezone, orgTZ)}
+				if rp, err = s.ringPolicy(row, def, defSrc, orgTZ); err != nil {
+					s.log.Warn("policy scheduler: unreadable policy settings", "policy_id", policyID, "error", err)
+					s.res.Failures++
+					continue
+				}
 				ringPolicies[policyID] = rp
 				ringOrder = append(ringOrder, policyID)
 			}
 			t.run.Delay, t.run.DispatchWait = availableTiming(e)
-			rp.hosts[row.HostID] = t
-			if row.HostStatus == "pending" {
-				continue
+			if e.Schedule.Trigger == "recurring" && !sameWindow(e.Schedule, rp.sched) {
+				t.ownWindow = policy.Location(e.Schedule.Timezone, orgTZ)
 			}
-			switch e.Schedule.Trigger {
-			case "recurring":
-				if at, ok := policy.OpenWindow(e.Schedule, s.now, policy.Location(e.Schedule.Timezone, orgTZ)); ok && rp.fireAt == nil {
-					rp.fireAt = &at
-				}
-			case "on_available", "on_available_delay":
+			rp.hosts[row.HostID] = t
+			if row.HostStatus != "pending" && onAvailable(rp.sched) && onAvailable(e.Schedule) {
 				rp.available = append(rp.available, t)
 			}
 			continue
@@ -385,11 +387,37 @@ func Sweep(ctx context.Context, d *database.DB, contextHost, onlyHost string, de
 				s.res.Failures++
 			}
 		}
-		if err := s.advanceRollouts(ctx, ringPolicies); err != nil {
+		if err := s.advanceRollouts(ctx, ringPolicies, def); err != nil {
 			return s.res, err
 		}
 	}
 	return s.res, ctx.Err()
+}
+
+// ringPolicy is the policy of a host as its rollouts follow it, without the host's own override.
+func (s *sweep) ringPolicy(row db.ListPolicyScheduleLayersRow, def *policy.Settings, defSrc policy.Source, orgTZ string) (*ringPolicy, error) {
+	row.OverrideSettings = []byte(`{}`)
+	e, id, name, err := policy.FromScheduleLayers(row, def, defSrc)
+	if err != nil {
+		return nil, err
+	}
+	rp := &ringPolicy{id: id, name: name, hosts: map[string]target{}, sched: e.Schedule, loc: policy.Location(e.Schedule.Timezone, orgTZ)}
+	if at, ok := policyWindow(rp, s.now); ok {
+		rp.fireAt = &at
+	}
+	return rp, nil
+}
+
+func onAvailable(sc policy.ScheduleSettings) bool {
+	return sc.Trigger == "on_available" || sc.Trigger == "on_available_delay"
+}
+
+func sameWindow(a, b policy.ScheduleSettings) bool {
+	window := func(sc policy.ScheduleSettings) policy.ScheduleSettings {
+		return policy.ScheduleSettings{Trigger: sc.Trigger, Recurrence: sc.Recurrence, Weekdays: sc.Weekdays, Monthday: sc.Monthday, WindowStart: sc.WindowStart,
+			WindowMinutes: sc.WindowMinutes, Timezone: sc.Timezone, Nth: sc.Nth, Weekday: sc.Weekday, OffsetDays: sc.OffsetDays}
+	}
+	return reflect.DeepEqual(window(a), window(b))
 }
 
 // securityDue: a security-scoped host is worth a run when it has security updates pending, or when it

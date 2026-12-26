@@ -336,7 +336,7 @@ func TestEvictDuringTheRecheckOfAnExpiredPool(t *testing.T) {
 			t.Fatal(err)
 		}
 		started, gate := make(chan struct{}), make(chan struct{})
-		r.pc.recheck = func(*Entry) error { close(started); <-gate; return nil }
+		r.pc.recheck = func(stdctx.Context, *Entry) error { close(started); <-gate; return nil }
 		r.expire(host)
 		got := make(chan *database.DB, 1)
 		go func() {
@@ -373,7 +373,7 @@ func TestPoolCacheUnderMovesEvictionsAndExpiry(t *testing.T) {
 	a, b := Entry{ID: "a", Host: host, DatabaseURL: "db-a"}, Entry{ID: "b", Host: host, DatabaseURL: "db-b"}
 	r := newPoolRig(t, a)
 	r.pc.grace = time.Millisecond
-	r.pc.recheck = func(*Entry) error { time.Sleep(100 * time.Microsecond); return nil }
+	r.pc.recheck = func(stdctx.Context, *Entry) error { time.Sleep(100 * time.Microsecond); return nil }
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for _, disturb := range []func(i int){

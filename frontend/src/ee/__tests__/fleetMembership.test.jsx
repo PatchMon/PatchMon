@@ -459,12 +459,44 @@ describe("a join that brings a licence", () => {
 		],
 		["own", "Your hosts, data and licence stay as they are."],
 	])("Leave says what happens to a licence that is %s", async (state, text) => {
-		open({ [GET]: joined({ licence: { state, last_error: null } }) });
+		open({
+			[GET]: joined({
+				licence: { state, last_error: null },
+				leaves_only_here: false,
+			}),
+		});
 		fireEvent.click(await screen.findByRole("button", { name: "Leave fleet" }));
-		expect(
-			(await dialog()).getByText(/stops sending its summary/),
-		).toHaveTextContent(text);
+		const message = (await dialog()).getByText(/stops sending its summary/);
+		expect(message).toHaveTextContent(text);
+		expect(message).not.toHaveTextContent("moved or restored");
 	});
+
+	it.each([
+		[
+			"installed",
+			"The licence they provide stays on this server until you choose Remove licence.",
+		],
+		["own", "Your hosts, data and licence stay as they are."],
+	])(
+		"Leave on a server that was moved, with a licence that is %s",
+		async (state, text) => {
+			open({
+				[GET]: joined({
+					licence: { state, last_error: null },
+					leaves_only_here: true,
+				}),
+			});
+			fireEvent.click(
+				await screen.findByRole("button", { name: "Leave fleet" }),
+			);
+			const message = (await dialog()).getByText(/stops sending its summary/);
+			expect(message).toHaveTextContent(text);
+			expect(message).toHaveTextContent(
+				`It was moved or restored from a backup, so ${HOME.host} is not told.`,
+			);
+			expect(message).not.toHaveTextContent("straight away");
+		},
+	);
 });
 
 describe("the states of the card", () => {

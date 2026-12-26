@@ -527,6 +527,30 @@ describe("cover", () => {
 		expect(screen.getByRole("link", { name: "New ticket" })).toBeVisible();
 	});
 
+	it.each([
+		["unknown", { unknown: true }],
+		["without a count", cover({ unlimited: true, allowed: null, used: null })],
+	])(
+		"says nothing about the number on an unlimited plan when the cover is %s",
+		async (_name, answer) => {
+			supportTicketsAPI.getCover.mockResolvedValue(
+				ok({ as_of: NOW, stale: false, ...answer }),
+			);
+			renderPage("", "cloud_paid");
+			expect(
+				await screen.findByText("Unlimited support tickets"),
+			).toBeInTheDocument();
+			await waitFor(() =>
+				expect(supportTicketsAPI.getCover).toHaveBeenCalled(),
+			);
+			await settle();
+			expect(
+				screen.queryByText(/cannot be shown|raised this|Licence year/),
+			).toBeNull();
+			expect(screen.getByRole("link", { name: "New ticket" })).toBeVisible();
+		},
+	);
+
 	it("dates an old cover", async () => {
 		supportTicketsAPI.getCover.mockResolvedValue(
 			ok(cover({ stale: true, as_of: "2026-12-22T11:05:00Z" })),
@@ -762,7 +786,7 @@ describe("list", () => {
 		expect(await screen.findByText(/Try again in 2 minutes/)).toBeVisible();
 		expect(screen.getByRole("button", { name: "Try again" })).toBeDisabled();
 		expect(screen.getByRole("link", { name: "New ticket" })).toBeVisible();
-		expect(screen.getByRole("link", { name: /^Open in portal/ })).toBeVisible();
+		expect(screen.getByRole("link", { name: /^Open portal/ })).toBeVisible();
 		expectHelp();
 	});
 });
@@ -836,8 +860,8 @@ describe("one ticket", () => {
 		if (state === "merged") {
 			expect(screen.getByText("Closed")).toHaveClass("badge-secondary");
 			expect(
-				screen.getAllByRole("link", { name: /^Open in portal/ }),
-			).toHaveLength(1);
+				screen.queryByRole("link", { name: /^Open in portal/ }),
+			).toBeNull();
 		}
 		expect(screen.queryByRole("textbox")).toBeNull();
 	});
