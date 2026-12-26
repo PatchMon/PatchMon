@@ -43,6 +43,7 @@ func newFakeHost(t *testing.T, ini Init) *fakeHost {
 	h.write(t, "/usr/sbin/nologin", "", 0o755)
 	h.write(t, "/etc/patchmon/config.yml", "patchmon_server: https://pm\n", 0o600)
 	h.write(t, "/etc/patchmon/credentials.yml", "api_id: x\napi_key: y\n", 0o600)
+	h.write(t, "/etc/patchmon/guest-list-sent", "", 0o600)
 	h.write(t, "/etc/patchmon/logs/patchmon-agent.log", "log\n", 0o600)
 	switch ini {
 	case InitSystemd:
@@ -289,6 +290,7 @@ func TestHardenSystemdConvertsAndIsIdempotent(t *testing.T) {
 		"/etc/patchmon":                         {0, 990},
 		"/etc/patchmon/config.yml":              agent,
 		"/etc/patchmon/credentials.yml":         agent,
+		"/etc/patchmon/guest-list-sent":         agent,
 		"/etc/patchmon/logs":                    agent,
 		"/etc/patchmon/logs/patchmon-agent.log": agent,
 		"/var/lib/patchmon":                     agent,

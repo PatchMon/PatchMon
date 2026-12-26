@@ -358,6 +358,28 @@ jobs:
       run: npm ci
     - name: Run tests
       run: npm run test:run --workspace=frontend
+  licences:
+    name: Third-party notices
+    runs-on: docker
+    steps:
+    - name: Checkout code
+      uses: https://github.com/actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+    - name: Set up Node
+      uses: https://github.com/actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
+      with:
+        node-version-file: package.json
+        cache: npm
+    - name: Set up Go
+      uses: https://github.com/actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417
+      with:
+        go-version-file: server-source-code/go.mod
+        cache-dependency-path: server-source-code/go.sum
+    - name: Compare the notices with the installed dependencies
+      run: |
+        npm ci --ignore-scripts
+        (cd agent-source-code && go mod download)
+        (cd server-source-code && go mod download)
+        node tools/licences/notices.mjs --check
   vuln-check:
     name: Dependency vulnerabilities (npm audit, govulncheck)
     runs-on: docker

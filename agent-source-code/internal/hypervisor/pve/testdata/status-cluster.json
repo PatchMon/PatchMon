@@ -1,0 +1,30 @@
+[
+	{
+		"id": "cluster",
+		"name": "office",
+		"nodes": 2,
+		"quorate": 1,
+		"type": "cluster",
+		"version": 2
+	},
+	{
+		"id": "node/pve2",
+		"ip": "192.0.2.11",
+		"level": "",
+		"local": 0,
+		"name": "pve2",
+		"nodeid": 2,
+		"online": 1,
+		"type": "node"
+	},
+	{
+		"id": "node/pve1",
+		"ip": "192.0.2.10",
+		"level": "",
+		"local": 1,
+		"name": "pve1",
+		"nodeid": 1,
+		"online": 1,
+		"type": "node"
+	}
+]

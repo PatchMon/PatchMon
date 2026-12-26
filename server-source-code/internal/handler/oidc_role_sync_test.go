@@ -40,7 +40,7 @@ func TestSyncOidcRoleSessionRoleMatchesStoredRole(t *testing.T) {
 
 	check := func(name string, u *models.User, mapped, wantRole, wantFail string) {
 		t.Helper()
-		role, fail := h.syncOidcRole(r, u, info, mapped)
+		role, fail := h.syncOidcRole(r, u, info, mapped, false)
 		if role != wantRole || fail != wantFail {
 			t.Fatalf("%s: role %q fail %q, want %q %q", name, role, fail, wantRole, wantFail)
 		}

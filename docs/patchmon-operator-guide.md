@@ -449,6 +449,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 - **Hosts you had excluded from a patch policy.** Host Policies have no exclusions. The **Host Policies** page lists each of these hosts with what the upgrade did. Read the list before you give a policy an automatic trigger: see [below](#upgrading-rollout-rings).
 - **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
 - **Proxmox hosts.** Once their agent is updated, they are listed as Proxmox VE, Proxmox Backup Server or Proxmox Mail Gateway instead of Debian. Change saved filters and integrations that look for `Debian`.
+- **Guest names on Proxmox VE nodes.** The agent on a node sends PatchMon the names of all virtual machines and containers on it, and everyone who can view hosts sees them. To turn that off for a node, set `allow_guest_inventory: false` in its `policy.yaml`: see *Guest list of a Proxmox VE node* under [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 - **Log searches.** Server logs name an agent by `host_id` or by a short `agent_ref` instead of its API ID. See [Following One Agent in the Server Log](#following-one-agent-in-the-server-log).
 
 #### What the upgrade to 2.2.0 changes in the database and in Host Policies {#upgrading-rollout-rings}
@@ -4791,6 +4792,7 @@ allow_package_cleanup: true # let policy runs remove unused packages and clean t
 allow_package_purge: false  # let that removal also delete configuration files
 allow_hooks: false          # reserved, not used
 hooks_remote_managed: false # reserved, not used
+allow_guest_inventory: true # Proxmox VE nodes: send PatchMon the list of guests
 revocation_url: ""              # optional HTTPS URL for signing key revocations
 ```
 
@@ -4810,6 +4812,7 @@ revocation_url: ""              # optional HTTPS URL for signing key revocations
 | `allow_package_purge` | `false` | Lets the `purge` run option also delete the configuration files of the packages `autoremove` removes (apt, and pacman's `-Rns`). Because it deletes configuration, it is off unless written as `true` in this file, in every mode, and it also needs `allow_package_cleanup`. Without it, `autoremove` still runs and keeps the files |
 | `allow_hooks` | `false` | Reserved. Nothing uses it |
 | `hooks_remote_managed` | `false` | Reserved. Nothing uses it |
+| `allow_guest_inventory` | `true` | Proxmox VE nodes only. Lets the agent send PatchMon the list of virtual machines and containers on the node. It is `true` in `full` mode even when the key is not in the file, which includes every node whose agent was installed before this key existed. In `security-only` and `report-only` mode it must be written as `true`. See [Guest list of a Proxmox VE node](#agent-privilege-separation) |
 | `revocation_url` | empty | An `https://` URL the helper checks, at most once every 6 hours, for a signed list of key revocations and endorsements (see [Signing key revocation](#agent-privilege-separation)). Empty turns this off; there is no default URL |
 
 If the file is missing, these defaults apply, and a file written by an older installer that lacks the newer keys gets their defaults. On macOS, installing the agent's service (by `PatchMonAgent.pkg`, the install script, or `sudo patchmon-agent service install`) on a Mac with no `policy.yaml` writes one containing only `macos_mas_drop_root: true` and `macos_appstore_install: true` (root:wheel, `0644`), so a new Mac install has both on and every other key at the default above; an existing file is never changed. The agent reports the effective values to PatchMon on every check-in, so the host page shows what the host allows. PatchMon cannot change any of these keys; you change them by editing the file on the host. These keys, except `allow_docker_socket`, also apply to hosts whose agent runs as root (FreeBSD, macOS, `run_as_root`), where the agent checks the same file itself. On Windows the file is `%ProgramData%\PatchMon\policy.yaml`, and PatchMon reboots the host with `shutdown /r /t <delay>`. Cancelling a pending reboot from PatchMon on Windows runs `shutdown /a`, which cancels any shutdown pending on the host, including one started outside PatchMon.
@@ -4831,6 +4834,22 @@ Within a minute the agent sees the change, the helper adds `patchmon` to the `do
 The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run this one again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
 
 A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`. So is a file with a second hard link, but only when somebody other than root can write to `/etc/patchmon` or a folder above it. `harden` will not convert the host until the file is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
+
+**Guest list of a Proxmox VE node**
+
+With server and agent 2.2.0 or later, the agent on a Proxmox VE node sends PatchMon the list of guests on that node, when it connects and every 15 minutes. PatchMon uses it to show which hypervisor a host runs on. For each guest it sends the ID, name, type, state, hardware UUID, MAC addresses and the ID Proxmox gives the guest internally. It does not send disks, notes, tags, IP addresses or other settings, and it leaves templates out.
+
+**The list is on by default, and everyone who can view hosts in PatchMon sees the names of all guests on the node**, including guests that have no PatchMon agent. To turn it off, set this as root in `/etc/patchmon/policy.yaml` on the node:
+
+```yaml
+allow_guest_inventory: false
+```
+
+PatchMon deletes the stored list at the agent's next report, within 15 minutes. The node still sends its name, its Proxmox version, whether it is in a cluster, the cluster's name and a fingerprint of the cluster's CA certificate.
+
+If the cluster has no quorum, or any part of the list cannot be read, the agent sends nothing. PatchMon keeps the last list for 7 days and then deletes it. The agent's log then has a warning that starts with `guest inventory: not sent`.
+
+One node can have 10,000 MAC addresses, and all nodes together 20,000 guests with 100,000 MAC addresses. When there is no room, guests that PatchMon already has stay, and new ones wait. The node's **Guests** tab says how many were left out, and the server's log has a warning.
 
 **Keeping the agent running as root**
 
@@ -4951,6 +4970,7 @@ patchmon-agent [command] [flags]
 | `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only). Refused on an enrolled Mac while [enrolment is locked](#macos-enrolment-lock) | Yes |
 | `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only). `service uninstall` is refused while enrolment is locked | Yes |
 | `service status` | Print the launchd service state as JSON, including `enrolment_locked` (macOS only) | No |
+| `licences` | Print the licence of the agent and the licences of the third-party software in it | No |
 | `--version` | Print the agent version. A flag, not a subcommand | No |
 
 On Linux with systemd or OpenRC the agent runs as the user `patchmon` by default. On such a host `serve`, `check-version` and `update-agent` stop with "this host runs the PatchMon agent as the patchmon user, so this command is refused as root". Restart the service instead of running `serve`, and use **Force Agent Version Upgrade** on the host page to update.
@@ -7917,6 +7937,7 @@ docker compose exec server env | grep REDIS_
 - Agent reports fail with HTTP 413 `Request Entity Too Large`.
 - A host shows a red **Report rejected** badge in the Hosts list and a **Package data is out of date** warning on its page, while its Reporting status stays green.
 - Web UI pages showing very large tables (huge Docker inventory, thousands of packages) return 413 on save.
+- Agent uploads fail with HTTP 503 and `The server is busy with other large requests`.
 
 #### Cause
 
@@ -7953,7 +7974,7 @@ COMPLIANCE_BODY_LIMIT=32
 
 `32` is the highest value accepted. All four are also editable from **Settings > Environment** in the web UI, which takes effect without a restart.
 
-After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages; no limit change fixes that one.
+After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists or texts is too long; no limit change fixes those.
 
 Apply it:
 
@@ -7966,6 +7987,42 @@ If you are fronting PatchMon with Nginx, also raise its limit, otherwise Nginx 4
 ```nginx
 client_max_body_size 40m;
 ```
+
+#### Limits on List Entries and Texts
+
+The server counts the entries of every list in an agent's upload before it reads the upload. Above a limit it answers 413 with the name of the list. The limits are fixed, and well above what large hosts send:
+
+| Upload | Most entries |
+|--------|--------------|
+| Host report | 10,000 packages, 10,000 repositories, 1,000 DNS servers. Network interfaces and disks: 100,000 each, counting every value inside them, which is about 5,000 interfaces |
+| Check-in | 20,000 disks |
+| Compliance scan | 5,000 scans and 50,000 rule results in one upload |
+| Docker | 10,000 containers, 20,000 images, 20,000 volumes, 10,000 networks, 200,000 container labels |
+| Patch results | 5,000 updates |
+
+One text in an upload can have 1 MB, and the output of a patch run 8 MB. The longest rule text in the OpenSCAP content that ships with PatchMon has about 55 KB.
+
+A refused host report shows on the host page (see [Package report refused as too large](https://patchmon.net/docs/patchmon-admin-guide#package-report-refused-as-too-large) in the Admin Guide). The others appear as an error in the host's Agent Activity. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
+
+#### Large Uploads at the Same Time
+
+The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after 10 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 if another one waits for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
+
+Host reports have their own share of this memory, so that compliance scans and Docker data, which take longer to store, do not hold them up. Ordinary check-ins do not need any of it.
+
+If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
+
+#### Limiting the Memory of the Server Container
+
+`GOMEMLIMIT` (`256MiB` in the image) is the size the server tries to stay under. It is not a hard limit. To make sure that the server cannot take memory from the database on the same machine, set a limit on the container in a `docker-compose.override.yml` next to your `docker-compose.yml`:
+
+```yaml
+services:
+  server:
+    mem_limit: 1g
+```
+
+Use at least 1 GB, and at least three times `GOMEMLIMIT` if you raised it. Docker stops a container that goes over its limit and the restart policy starts it again, so a limit that is too low causes restarts. Watch `docker stats` for a few days before you lower it.
 
 ### 8. Slow Queries / Database Pressure
 
@@ -8659,6 +8716,24 @@ You do not need any of this to run PatchMon. It matters if you are subject to su
 SBOMs are CycloneDX JSON.
 
 From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI finds them in the attestation store by the digest of the image. Tools that look for attestations in the registry, and `gh attestation verify --bundle-from-oci`, find none.
+
+### Licence texts
+
+The licence of PatchMon and the licences of the third-party software in it are handed out with it:
+
+| What you have | Where the texts are |
+|---------------|---------------------|
+| Server image | `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
+| Agent, any operating system | `patchmon-agent licences` prints all of them |
+| Agent installed with `PatchMonAgent.pkg` | Also as files in `/usr/local/libexec/patchmon/` |
+
+To copy them out of an image without starting it:
+
+```bash
+cid=$(docker create ghcr.io/patchmon/patchmon-server:2.2.0)
+docker cp "$cid:/app/licences" .
+docker rm "$cid"
+```
 
 ### Prerequisites
 

@@ -169,6 +169,7 @@ patchmon-agent [command] [flags]
 | `check-version` | Check if an agent update is available | Yes |
 | `update-agent` | Download and install the latest agent version | Yes |
 | `diagnostics` | Show detailed system and agent diagnostics | No |
+| `licences` | Print the licences of the agent and of the software in it | No |
 | `enroll` | Enrol a Mac (macOS only; secrets on stdin) | Yes |
 | `service install\|uninstall\|status` | Manage the launchd service (macOS only) | Yes (`status`: No) |
 

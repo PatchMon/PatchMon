@@ -523,9 +523,9 @@ func (h *OidcHandler) Callback(w http.ResponseWriter, r *http.Request) {
 // finishOidcSignIn applies role sync and records the login for a resolved user; a non-empty result is where to send the browser instead.
 func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userInfo *oidc.UserInfo) string {
 	effectiveRole := user.Role // preserve existing role by default
-	syncRole := false
+	syncRole, onlyKeepsSuperadmin := false, false
 	if h.oidcSyncRoles(r.Context()) {
-		mappedRole := h.mapGroupsToRole(r.Context(), userInfo.Groups, user.Role)
+		mappedRole, onlyKeeps := h.mapGroupsToRole(r.Context(), userInfo.Groups)
 		if h.log != nil && len(userInfo.Groups) == 0 {
 			h.log.Warn("oidc no groups in token", "email", userInfo.Email, "hint", "Create a Scope Mapping in Authentik to add 'groups' claim")
 		}
@@ -543,11 +543,11 @@ func (h *OidcHandler) finishOidcSignIn(r *http.Request, user *models.User, userI
 			}
 		} else {
 			effectiveRole = mappedRole
-			syncRole = true
+			syncRole, onlyKeepsSuperadmin = true, onlyKeeps
 		}
 	}
 	if syncRole {
-		role, failURL := h.syncOidcRole(r, user, userInfo, effectiveRole)
+		role, failURL := h.syncOidcRole(r, user, userInfo, effectiveRole, onlyKeepsSuperadmin)
 		if failURL != "" {
 			return failURL
 		}
@@ -574,11 +574,12 @@ const (
 	defaultOidcScopes             = "openid email profile groups"
 )
 
-func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, mapped string) (string, string) {
-	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName), VerifiedEmail: verifiedEmail(userInfo)}
+func (h *OidcHandler) syncOidcRole(r *http.Request, user *models.User, userInfo *oidc.UserInfo, mapped string, onlyKeepsSuperadmin bool) (string, string) {
+	p := store.OidcLoginProfile{AvatarURL: strPtr(userInfo.Picture), FirstName: strPtr(userInfo.GivenName), LastName: strPtr(userInfo.FamilyName), VerifiedEmail: verifiedEmail(userInfo), OnlyKeepsSuperadmin: onlyKeepsSuperadmin}
 	refused := newAuditEntry(r, auditEventOidcRoleSyncRefused, user.ID, user.ID, false, nil)
 	res, err := h.users.ApplyOidcRoleSync(r.Context(), user.ID, p, mapped, refused)
 	role := res.Role
+	mapped = res.MappedRole
 	switch {
 	case err == nil:
 	case errors.Is(err, store.ErrLastSuperadmin), errors.Is(err, store.ErrLastAdmin), errors.Is(err, store.ErrLastWayIn):
@@ -993,6 +994,7 @@ func customSSOChange(before, after *models.Settings) bool {
 func (h *OidcHandler) withCustomSSOLock(ctx context.Context, res map[string]interface{}) map[string]interface{} {
 	locked := !h.lic.CustomSSOAllowed(ctx)
 	res["custom_sso_locked"] = locked
+	res["managed_server"] = h.managed(ctx)
 	res["managed_by_server"] = h.managed(ctx) && config.ConfiguredViaEnv(h.cfg)
 	if u := h.lic.CustomSSOUpgradeURL(); locked && u != "" {
 		res["upgrade_url"] = u
@@ -1324,16 +1326,21 @@ func (h *OidcHandler) oidcSuperadminGroup(ctx context.Context) string {
 	return strings.TrimSpace(h.cfg.OidcSuperadminGroup)
 }
 
-// mapGroupsToRole never makes anybody a superadmin through the default role that a context on a managed server has stored.
-func (h *OidcHandler) mapGroupsToRole(ctx context.Context, groups []string, current string) string {
-	if r := h.resolvedSnapshot(ctx); r != nil {
-		resolved := *r
-		if !r.ConfiguredViaEnv && r.DefaultRole == "superadmin" && current != "superadmin" && h.managed(ctx) {
-			resolved.DefaultRole = "user"
-		}
-		return mapGroupsToRoleFromResolved(groups, &resolved)
+// mapGroupsToRole reports onlyKeepsSuperadmin for the default role that a managed server has stored: it makes nobody a superadmin.
+func (h *OidcHandler) mapGroupsToRole(ctx context.Context, groups []string) (role string, onlyKeepsSuperadmin bool) {
+	r := h.resolvedSnapshot(ctx)
+	if r == nil {
+		return mapGroupsToRoleFromConfig(groups, h.cfg), false
 	}
-	return mapGroupsToRoleFromConfig(groups, h.cfg)
+	if r.ConfiguredViaEnv || r.DefaultRole != "superadmin" || !h.managed(ctx) {
+		return mapGroupsToRoleFromResolved(groups, r), false
+	}
+	byGroup := *r
+	byGroup.DefaultRole = ""
+	if role = mapGroupsToRoleFromResolved(groups, &byGroup); role != "" {
+		return role, false
+	}
+	return "superadmin", true
 }
 
 func mapGroupsToRoleFromResolved(groups []string, r *config.ResolvedOidcConfig) string {
@@ -1469,7 +1476,10 @@ func (h *OidcHandler) createOidcUser(ctx context.Context, info *oidc.UserInfo) *
 			break
 		}
 	}
-	role := h.mapGroupsToRole(ctx, info.Groups, "")
+	role, onlyKeepsSuperadmin := h.mapGroupsToRole(ctx, info.Groups)
+	if onlyKeepsSuperadmin {
+		role = "user"
+	}
 	if h.log != nil && len(info.Groups) == 0 && h.oidcSyncRoles(ctx) {
 		h.log.Warn("oidc no groups in token for new user", "email", info.Email, "hint", "Create a Scope Mapping in Authentik to add 'groups' claim")
 	}

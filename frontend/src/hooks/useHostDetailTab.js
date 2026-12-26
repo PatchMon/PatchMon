@@ -8,6 +8,7 @@ export const HOST_DETAIL_TABS = [
 	"activity",
 	"notes",
 	"policy",
+	"guests",
 	"reporting",
 	"docker",
 	"patching",
@@ -30,6 +31,8 @@ const ACTIVITY_FILTER_PARAMS = [
 	"q",
 	"page",
 ];
+
+const GUEST_FILTER_PARAMS = ["guest_filter", "guest_search", "guest_page"];
 
 const normaliseTab = (tab) => {
 	if (!tab) return null;
@@ -55,6 +58,9 @@ export const useHostDetailTab = () => {
 					next.set("tab", tab);
 					if (tab !== "activity") {
 						for (const key of ACTIVITY_FILTER_PARAMS) next.delete(key);
+					}
+					if (tab !== "guests") {
+						for (const key of GUEST_FILTER_PARAMS) next.delete(key);
 					}
 					return next;
 				},

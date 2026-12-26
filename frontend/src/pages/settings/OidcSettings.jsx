@@ -829,6 +829,11 @@ const OidcSettings = () => {
 											<p className="text-xs text-secondary-500 mt-1">
 												Role when no IdP group matches
 											</p>
+											{settings?.managed_server && (
+												<p className="text-xs text-secondary-500 mt-1">
+													As the default role, superadmin counts as user.
+												</p>
+											)}
 										</td>
 									</tr>
 									{sortedRoles.map((r) => {

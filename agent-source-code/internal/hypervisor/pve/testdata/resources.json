@@ -1,0 +1,85 @@
+[
+	{
+		"cpu": 0.01,
+		"disk": 0,
+		"id": "qemu/131",
+		"maxcpu": 1,
+		"maxdisk": 8589934592,
+		"maxmem": 1073741824,
+		"mem": 0,
+		"name": "test-7",
+		"node": "pve1",
+		"status": "stopped",
+		"template": 0,
+		"type": "qemu",
+		"uptime": 0,
+		"vmid": 131
+	},
+	{
+		"cpu": 0.02,
+		"disk": 0,
+		"id": "qemu/104",
+		"lock": "backup",
+		"maxcpu": 2,
+		"maxdisk": 34359738368,
+		"maxmem": 2147483648,
+		"mem": 913428480,
+		"name": "db-01",
+		"node": "pve1",
+		"status": "running",
+		"template": 0,
+		"type": "qemu",
+		"uptime": 86400,
+		"vmid": 104
+	},
+	{
+		"cpu": 0,
+		"disk": 734003200,
+		"id": "lxc/112",
+		"maxcpu": 1,
+		"maxdisk": 8589934592,
+		"maxmem": 536870912,
+		"mem": 52428800,
+		"name": "web-02",
+		"node": "pve1",
+		"status": "running",
+		"tags": "web",
+		"template": 0,
+		"type": "lxc",
+		"uptime": 3600,
+		"vmid": 112
+	},
+	{
+		"id": "qemu/9000",
+		"name": "debian-template",
+		"node": "pve1",
+		"status": "stopped",
+		"template": 1,
+		"type": "qemu",
+		"vmid": 9000
+	},
+	{
+		"id": "qemu/205",
+		"name": "elsewhere",
+		"node": "pve2",
+		"status": "running",
+		"template": 0,
+		"type": "qemu",
+		"vmid": 205
+	},
+	{
+		"id": "qemu/140",
+		"node": "pve1",
+		"status": "unknown",
+		"type": "qemu",
+		"vmid": "140"
+	},
+	{
+		"id": "qemu/150",
+		"name": "migrated-away",
+		"node": "pve1",
+		"status": "running",
+		"type": "qemu",
+		"vmid": 150
+	}
+]

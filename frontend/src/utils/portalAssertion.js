@@ -4,7 +4,8 @@ export const PORTAL_CONFIG_URL = "/api/v1/auth/portal/config";
 export const PORTAL_BUTTON_TEXT = "Continue with your PatchMon account";
 export const PORTAL_REAUTH_RETURN = "/settings/profile?tab=password";
 
-const REAUTH_KEY = "portal_reauth_at";
+const REAUTH_KEY = "patchmon.portal_reauth";
+const REAUTH_TAB_KEY = "portal_reauth_here";
 const AUTO_KEY = "portal_auto_started_at";
 const AUTO_GUARD_MS = 2 * 60 * 1000;
 
@@ -21,7 +22,7 @@ export const claimPortalAutoStart = (now = Date.now()) => {
 	sessionStorage.setItem(AUTO_KEY, String(now));
 	return true;
 };
-const REAUTH_TTL_MS = 10 * 60 * 1000;
+const REAUTH_TTL_MS = 20 * 60 * 1000;
 
 let captured = null;
 
@@ -60,20 +61,39 @@ export const isSameOriginPath = (value) => {
 	return true;
 };
 
-export const markPortalReauth = () => {
+// The answer can open in another tab, from an emailed link: the marker is shared, and the tab the answer reaches takes it.
+export const expectPortalReauth = () => {
 	try {
-		sessionStorage.setItem(REAUTH_KEY, String(Date.now()));
-	} catch {
-		// Storage unavailable: the user lands on the dashboard instead.
-	}
+		sessionStorage.setItem(REAUTH_TAB_KEY, "1");
+	} catch {}
 };
 
-export const takePortalReauth = () => {
+export const markPortalReauth = (userId) => {
 	try {
-		const at = Number(sessionStorage.getItem(REAUTH_KEY));
-		sessionStorage.removeItem(REAUTH_KEY);
-		const age = Date.now() - at;
-		return at > 0 && age >= 0 && age < REAUTH_TTL_MS;
+		localStorage.setItem(
+			REAUTH_KEY,
+			JSON.stringify({ userId, at: Date.now() }),
+		);
+	} catch {}
+	expectPortalReauth();
+};
+
+export const clearPortalReauth = () => {
+	try {
+		localStorage.removeItem(REAUTH_KEY);
+	} catch {}
+};
+
+export const takePortalReauth = (userId) => {
+	try {
+		const expected = sessionStorage.getItem(REAUTH_TAB_KEY);
+		sessionStorage.removeItem(REAUTH_TAB_KEY);
+		if (!expected) return false;
+		const stored = localStorage.getItem(REAUTH_KEY);
+		clearPortalReauth();
+		const marker = JSON.parse(stored);
+		const age = Date.now() - marker?.at;
+		return marker?.userId === userId && age >= 0 && age < REAUTH_TTL_MS;
 	} catch {
 		return false;
 	}
