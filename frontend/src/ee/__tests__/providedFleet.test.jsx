@@ -160,6 +160,10 @@ describe("Provide the licence on Add client", () => {
 		["no_msp_licence", /does not include licences for clients/],
 		["licence_inactive", /is not active/],
 		["copy_suspected", /in use on two servers/],
+		[
+			"server_copied",
+			"This looks like a copy of another server, so it sends nothing about client licences. If you moved PatchMon here, enter your licence key again under Licence.",
+		],
 	])("is off and locked on %s, with the reason", async (notice, text) => {
 		const server = open({
 			[LIST]: fleet([], { family: family({ notice }) }),
@@ -210,6 +214,7 @@ describe("a licence that is refused at the last moment", () => {
 		no_msp_licence: /^This server's licence does not include licences/,
 		licence_inactive: /^This server's licence is not active/,
 		copy_suspected: /^This server's licence seems to be in use on two servers/,
+		server_copied: /^This looks like a copy of another server/,
 	};
 	const ROWS = [
 		["licences_unknown", "unknown", CHECKING],

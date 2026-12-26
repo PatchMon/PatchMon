@@ -16,6 +16,8 @@ const FAMILY_NOTICES = {
 		"This server's licence is not active, so it cannot provide new licences for clients.",
 	copy_suspected:
 		"This server's licence seems to be in use on two servers, so new licences for clients wait. Contact us.",
+	server_copied:
+		"This looks like a copy of another server, so it sends nothing about client licences. If you moved PatchMon here, enter your licence key again under Licence.",
 	unreachable:
 		"The PatchMon portal did not answer. New licences and changes are sent again by themselves.",
 };
