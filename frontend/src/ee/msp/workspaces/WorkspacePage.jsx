@@ -44,7 +44,7 @@ const Facts = ({ workspace }) => {
 		["Database size", sizeText(workspace.size_bytes)],
 		[
 			"Database connections",
-			connections && `${connections.used} of ${connections.limit} in use`,
+			connections && `${connections.used} open, at most ${connections.limit}`,
 		],
 		["Created", workspace.created_at && formatDate(workspace.created_at)],
 		["Opened", workspace.active_at && formatDate(workspace.active_at)],

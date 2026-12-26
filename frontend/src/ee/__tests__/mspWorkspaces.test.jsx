@@ -286,6 +286,14 @@ describe("one workspace", () => {
 		expect(screen.queryByText("Suspended")).toBeNull();
 	});
 
+	it("does not call idle database connections in use", async () => {
+		const { mock } = createWorkspaceServer({
+			workspaces: [workspace({ connections: { used: 5, limit: 5 } })],
+		});
+		openApp(mock, PAGE);
+		expect(await screen.findByText("5 open, at most 5")).toBeInTheDocument();
+	});
+
 	it("shows the server's reason once, and resumes", async () => {
 		const reason =
 			"This server does not serve the workspace. Resume it to try again.";
