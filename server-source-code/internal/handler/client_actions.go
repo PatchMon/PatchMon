@@ -3,10 +3,10 @@ package handler
 import (
 	"context"
 	"net/http"
+	"slices"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -18,6 +18,10 @@ const (
 
 func accessChanged() *runRequestError {
 	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": "Your access changed while this was being processed; reload and try again", "code": "access_changed"}}
+}
+
+func hostNotAvailable() *runRequestError {
+	return &runRequestError{Status: http.StatusPaymentRequired, Body: map[string]interface{}{"error": "This host cannot be changed at the moment. Contact your provider", "code": "host_not_available"}}
 }
 
 func setPackagesRemoved(m map[string]interface{}, output string) {
@@ -46,13 +50,25 @@ func (h *PatchingHandler) addPackagesRemovedForClient(ctx context.Context, runID
 	return nil
 }
 
-// clientApprovalReason is why a client user cannot approve a run that anyone else in their place could, or nil.
-func clientApprovalReason(run *db.GetPatchRunByIDRow, outcome string) interface{} {
-	switch {
-	case runRequester(run) == nil:
-		return notYourRun
-	case outcome == fourEyesPassed:
-		return staffApprovalRequired
+// markOwnRuns tells a client user which runs their own side asked for. It answers the request and returns false on an error.
+func (h *PatchingHandler) markOwnRuns(w http.ResponseWriter, r *http.Request, runs []map[string]interface{}) bool {
+	s, client := clientscope.From(r.Context())
+	normal := clientscope.Normal(r.Context())
+	if !client || normal == nil {
+		return true
 	}
-	return nil
+	ids := make([]string, len(runs))
+	for i, run := range runs {
+		ids[i], _ = run["id"].(string)
+	}
+	own, err := clientscope.OwnRuns(r.Context(), normal.RawQueryRow, s.ClientID, ids...)
+	if err != nil {
+		h.log.Error("patching: failed to read who asked for the runs", "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch runs"})
+		return false
+	}
+	for i, run := range runs {
+		run["own"] = slices.Contains(own, ids[i])
+	}
+	return true
 }

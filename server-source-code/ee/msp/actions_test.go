@@ -197,8 +197,122 @@ func TestAClientPatchesAndRebootsItsOwnHost(t *testing.T) {
 	}
 }
 
+func (x *actors) runs(token string) map[string]map[string]any {
+	x.r.t.Helper()
+	out := map[string]map[string]any{}
+	var list struct{ Runs []map[string]any }
+	var board struct {
+		Recent []map[string]any `json:"recent_runs"`
+		Active []map[string]any `json:"active_runs"`
+	}
+	for path, to := range map[string]any{"/runs?limit=200": &list, "/dashboard": &board} {
+		if rec := x.r.do(token, http.MethodGet, "/api/v1/patching"+path, ""); rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), to) != nil {
+			x.r.t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+	for _, run := range append(append(list.Runs, board.Recent...), board.Active...) {
+		id := run["id"].(string)
+		if seen := out[id]; seen != nil && seen["own"] != run["own"] {
+			x.r.t.Errorf("run %s: own is %v and %v", id, seen["own"], run["own"])
+		}
+		if out[id] == nil {
+			out[id] = run
+		}
+	}
+	for id, run := range out {
+		var one map[string]any
+		if err := json.Unmarshal(x.r.do(token, http.MethodGet, "/api/v1/patching/runs/"+id, "").Body.Bytes(), &one); err != nil {
+			x.r.t.Fatal(err)
+		}
+		if one["own"] != run["own"] {
+			x.r.t.Errorf("run %s: own is %v in the list and %v on its page", id, run["own"], one["own"])
+		}
+	}
+	return out
+}
+
+func TestARunIsTheClientsOwnByWhoAskedForIt(t *testing.T) {
+	x := newActors(t)
+	mine := x.trigger(x.me, x.host, "")
+	x.r.exec(`UPDATE patch_runs SET triggered_by_user_id = $2, requested_by_user_id_snapshot = $2, policy_snapshot = policy_snapshot - 'client_id' WHERE id = $1`, x.r.alpha.runs[0], x.meID)
+	asStaff := x.r.alpha.runs[0]
+	check := func(when string) {
+		t.Helper()
+		for id, run := range x.runs(x.mate) {
+			if run["own"] != (id == mine) {
+				t.Errorf("%s, run %s: own is %v", when, id, run["own"])
+			}
+		}
+		if a, _ := x.runs(x.mate)[mine]["approval"].(map[string]any); a["reason"] != "staff_approval_required" || a["second_person_required"] != true {
+			t.Errorf("%s: approval %v", when, a)
+		}
+		if code, out, body := x.post(x.mate, "/patching/runs/"+mine+"/approve", `{}`); code != http.StatusForbidden || out["code"] != "staff_approval_required" {
+			t.Errorf("%s, approve: %d %s", when, code, body)
+		}
+		if code, out, body := x.post(x.mate, "/patching/runs/"+asStaff+"/retry", `{}`); code != http.StatusForbidden || out["code"] != "not_your_run" {
+			t.Errorf("%s, a run they asked for as staff: %d %s", when, code, body)
+		}
+	}
+	check("requester there")
+	x.r.exec(`UPDATE msp_client_users SET client_id = $2 WHERE user_id = $1`, x.meID, x.r.beta.clientID)
+	check("requester moved to another client")
+	x.r.exec(`DELETE FROM users WHERE id = $1`, x.meID)
+	check("requester deleted")
+	for id, run := range x.runs(x.staff) {
+		if _, told := run["own"]; told {
+			t.Errorf("staff are told whose run %s is", id)
+		}
+	}
+
+	x.secondPerson(false)
+	x.r.exec(`UPDATE patch_runs SET approval_required_by_policy = false WHERE id = $1`, mine)
+	code, out, body := x.post(x.mate, "/patching/runs/"+mine+"/approve", `{}`)
+	next, _ := out["patch_run_id"].(string)
+	if code != http.StatusOK || next == "" {
+		t.Fatalf("approve after the requester left: %d %s", code, body)
+	}
+	if got, err := x.r.hook.RunRefusal(t.Context(), x.r.d.RawQueryRow, next); err != nil || got != "" {
+		t.Errorf("the run its approver answers for: %q %v", got, err)
+	}
+	x.r.exec(`UPDATE msp_client_users SET may_act = false`)
+	if got, err := x.r.hook.RunRefusal(t.Context(), x.r.d.RawQueryRow, next); err != nil || got == "" {
+		t.Errorf("the approver may no longer act: %q %v", got, err)
+	}
+}
+
+func TestARunThatStaffApprovedStaysTheClients(t *testing.T) {
+	x := newActors(t)
+	x.r.exec(`UPDATE role_permissions SET can_reboot_hosts = false WHERE role = 'patcher'`)
+	asked := x.trigger(x.me, x.host, "")
+	code, out, body := x.post(x.staff, "/patching/runs/"+asked+"/approve", `{"reboot_policy":"always"}`)
+	run, _ := out["patch_run_id"].(string)
+	if code != http.StatusOK || run == "" {
+		t.Fatalf("approve: %d %s", code, body)
+	}
+	if own := x.runs(x.me)[run]["own"]; own != true {
+		t.Errorf("own is %v after a staff approval", own)
+	}
+	if got, err := x.r.hook.RunRefusal(t.Context(), x.r.d.RawQueryRow, run); err != nil || got != "" {
+		t.Errorf("staff chose the reboot, but: %q %v", got, err)
+	}
+	x.r.exec(`UPDATE msp_client_users SET may_act = false`)
+	if got, err := x.r.hook.RunRefusal(t.Context(), x.r.d.RawQueryRow, run); err != nil || got == "" {
+		t.Errorf("the requester may no longer act: %q %v", got, err)
+	}
+}
+
 func TestALicenceRefusalTellsAClientNothingAboutTheLicence(t *testing.T) {
 	x := newActors(t)
+	x.r.exec(`UPDATE hosts SET read_only_at = NOW() WHERE id = $1`, x.host)
+	for _, a := range []attempt{attempts(x.host, "")[0], attempts(x.host, "")[7]} {
+		if code, out, body := x.post(x.me, a.path, a.body); code != http.StatusPaymentRequired || out["code"] != "host_not_available" || len(out) != 2 || strings.Contains(body, "limit") {
+			t.Errorf("%s on a read-only host: %d %s", a.name, code, body)
+		}
+		if code, out, body := x.post(x.staff, a.path, a.body); code != http.StatusPaymentRequired || out["code"] != "host_read_only" {
+			t.Errorf("staff, %s on a read-only host: %d %s", a.name, code, body)
+		}
+	}
+	x.r.exec(`UPDATE hosts SET read_only_at = NULL WHERE id = $1`, x.host)
 	x.r.exec(`UPDATE hosts SET license_refused_platform = $2 WHERE id = $1`, x.host, private)
 	if code, out, body := x.post(x.me, "/patching/trigger", `{"host_id":"`+x.host+`","patch_type":"patch_all"}`); code != http.StatusPaymentRequired || out["code"] != "host_not_available" || len(out) != 2 {
 		t.Errorf("%d %s", code, body)

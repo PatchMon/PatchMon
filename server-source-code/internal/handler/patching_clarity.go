@@ -209,13 +209,17 @@ func (v *approvalView) mustNow(ctx context.Context, hostID string) (bool, error)
 	return on, err
 }
 
-func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow) map[string]interface{} {
+// forRun says whether the caller can approve run. own only counts for client users, who are not shown every requester.
+func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow, own bool) map[string]interface{} {
 	if !awaitingApprovalStatuses[run.Status] {
 		return nil
 	}
 	outcome, err := v.h.fourEyesWith(ctx, run, v.userID, v.mustNow)
 	if err != nil {
 		v.h.log.Error("patching: could not resolve the host policy for an approval check", "patch_run_id", run.ID, "error", err)
+	}
+	if own && outcome == fourEyesNoRequester {
+		outcome = fourEyesPassed
 	}
 	var reason interface{}
 	switch {
@@ -225,10 +229,12 @@ func (v *approvalView) forRun(ctx context.Context, run *db.GetPatchRunByIDRow) m
 		reason = "window_closed"
 	case err != nil:
 		reason = "unknown"
+	case v.policies != nil && !own:
+		reason = notYourRun
 	case outcome == fourEyesRefused:
 		reason = "approver_is_requester"
-	case v.policies != nil:
-		reason = clientApprovalReason(run, outcome)
+	case v.policies != nil && outcome == fourEyesPassed:
+		reason = staffApprovalRequired
 	}
 	return map[string]interface{}{
 		"can_approve":            reason == nil,

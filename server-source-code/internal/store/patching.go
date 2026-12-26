@@ -1547,16 +1547,30 @@ func (s *PatchRunsStore) QueryRow(ctx context.Context) clientscope.QueryRow {
 
 // clientSnapshot notes in a run's policy snapshot which client asked for it, so the queue can check again before it starts.
 func clientSnapshot(ctx context.Context, snapshot []byte) []byte {
-	s, ok := clientscope.From(ctx)
-	if !ok {
-		return snapshot
+	if s, ok := clientscope.From(ctx); ok {
+		return withRunClient(snapshot, s.ClientID)
 	}
+	return snapshot
+}
+
+// KeepRunClient copies the client a run was requested by into the snapshot of the run that replaces it.
+func KeepRunClient(from, to []byte) []byte {
+	var was struct {
+		ClientID string `json:"client_id"`
+	}
+	if json.Unmarshal(from, &was) != nil || was.ClientID == "" {
+		return to
+	}
+	return withRunClient(to, was.ClientID)
+}
+
+func withRunClient(snapshot []byte, clientID string) []byte {
 	m := map[string]json.RawMessage{}
 	_ = json.Unmarshal(snapshot, &m)
 	if m == nil {
 		m = map[string]json.RawMessage{}
 	}
-	m["client_id"], _ = json.Marshal(s.ClientID)
+	m["client_id"], _ = json.Marshal(clientID)
 	out, _ := json.Marshal(m)
 	return out
 }

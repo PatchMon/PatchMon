@@ -98,15 +98,18 @@ func (h *scopeHook) Act(ctx context.Context, client, normal clientscope.QueryRow
 	a := clientscope.Action{Name: act.name, Rights: may.all, IP: r.IP, UserAgent: r.UserAgent()}
 	if act.run != "" {
 		a.RunID = r.Param(act.run)
-		var own bool
-		err := client(ctx, `SELECT host_id, COALESCE(triggered_by_user_id, requested_by_user_id_snapshot) IS NOT NULL FROM patch_runs WHERE id = $1`, a.RunID).Scan(&a.HostID, &own)
+		err := client(ctx, `SELECT host_id FROM patch_runs WHERE id = $1`, a.RunID).Scan(&a.HostID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return v, nil
 		}
 		if err != nil {
 			return v, err
 		}
-		if !own {
+		own, err := clientscope.OwnRuns(ctx, normal, s.ClientID, a.RunID)
+		if err != nil {
+			return v, err
+		}
+		if len(own) == 0 {
 			v.Refusal = &clientscope.Refusal{Code: "not_your_run", Message: "Your provider started this run, so only they can change it"}
 			return v, nil
 		}
@@ -172,8 +175,13 @@ func (h *scopeHook) stillAllowed(ctx context.Context, query clientscope.QueryRow
 }
 
 func (h *scopeHook) RunRefusal(ctx context.Context, query clientscope.QueryRow, runID string) (string, error) {
-	var clientID, hostID, userID, reboots string
-	err := query(ctx, `SELECT COALESCE(policy_snapshot->>'client_id', ''), host_id, COALESCE(triggered_by_user_id, requested_by_user_id_snapshot, ''), reboot_policy FROM public.patch_runs WHERE id = $1`, runID).
+	var clientID, hostID, userID string
+	var reboots bool
+	// A client user who approved the run answers for it. After a staff approval the requester still needs access,
+	// but the reboot was the staff's choice.
+	err := query(ctx, `SELECT COALESCE(r.policy_snapshot->>'client_id', ''), r.host_id, COALESCE(a.id, r.triggered_by_user_id, r.requested_by_user_id_snapshot, ''),
+			r.reboot_policy <> 'never' AND (a.id IS NOT NULL OR r.approved_by_user_id IS NULL)
+		FROM public.patch_runs r LEFT JOIN public.users a ON a.id = r.approved_by_user_id AND a.role = 'patchmon_msp_client' WHERE r.id = $1`, runID).
 		Scan(&clientID, &hostID, &userID, &reboots)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && clientID == "" {
 		return "", nil
@@ -181,7 +189,7 @@ func (h *scopeHook) RunRefusal(ctx context.Context, query clientscope.QueryRow, 
 	if err != nil {
 		return "", err
 	}
-	return h.stillAllowed(ctx, query, userID, clientID, hostID, true, reboots != "never")
+	return h.stillAllowed(ctx, query, userID, clientID, hostID, true, reboots)
 }
 
 func (h *scopeHook) RebootRefusal(ctx context.Context, query clientscope.QueryRow, rebootID string) (string, error) {

@@ -833,7 +833,11 @@ func (h *PatchingHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	recentResp := patchRunsToResponse(recent)
 	activeResp := patchRunsActiveToResponse(active)
-	h.attachPackageIDs(r.Context(), append(append([]map[string]interface{}{}, recentResp...), activeResp...))
+	all := append(append([]map[string]interface{}{}, recentResp...), activeResp...)
+	if !h.markOwnRuns(w, r, all) {
+		return
+	}
+	h.attachPackageIDs(r.Context(), all)
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"summary":     summary,
 		"run_groups":  runGroupCounts(allByStatus),
@@ -966,6 +970,9 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		pages++
 	}
 	runsResp := patchRunsListToResponse(runs)
+	if !h.markOwnRuns(w, r, runsResp) {
+		return
+	}
 	approvals := h.newApprovalView(r)
 	subjects := make([]*db.GetPatchRunByIDRow, len(runs))
 	for i := range runs {
@@ -973,7 +980,7 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	approvals.prefetch(r.Context(), subjects)
 	for i := range runs {
-		runsResp[i]["approval"] = approvals.forRun(r.Context(), subjects[i])
+		runsResp[i]["approval"] = approvals.forRun(r.Context(), subjects[i], runsResp[i]["own"] == true)
 	}
 	h.attachPackageIDs(r.Context(), runsResp)
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -1000,6 +1007,9 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := patchRunToResponse(run)
+	if !h.markOwnRuns(w, r, []map[string]interface{}{resp}) {
+		return
+	}
 	if err := h.addPackagesRemovedForClient(r.Context(), run.ID, resp); err != nil {
 		h.log.Error("patching: failed to read the packages a run removes", "patch_run_id", run.ID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
@@ -1012,7 +1022,7 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["items"] = patchRunItemsToResponse(items)
-	resp["approval"] = h.newApprovalView(r).forRun(r.Context(), run)
+	resp["approval"] = h.newApprovalView(r).forRun(r.Context(), run, resp["own"] == true)
 	resp["last_activity_at"] = pgTimeToISO(run.UpdatedAt)
 	h.attachPackageIDs(r.Context(), []map[string]interface{}{resp})
 	if hosts, ok := resp["hosts"].(map[string]interface{}); ok {
@@ -1087,7 +1097,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if clientscope.IsClient(r.Context()) && fourEyes == fourEyesPassed {
+	if clientscope.IsClient(r.Context()) && fourEyes != fourEyesNotRequired {
 		JSON(w, http.StatusForbidden, map[string]string{"error": staffApprovalMessage, "code": staffApprovalRequired})
 		return
 	}
@@ -1215,6 +1225,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	policySnap = store.KeepRunClient(valRun.PolicySnapshot, policySnap)
 	if delayMs < 0 {
 		delayMs = 0
 	}
@@ -2873,7 +2884,7 @@ func refusePatchByLicence(w http.ResponseWriter, r *http.Request, host *models.H
 func patchLicenceRefusalError(ctx context.Context, host *models.Host) *runRequestError {
 	check := patchLicenceCheck(ctx, host)
 	if check != patchLicenceAllowed && clientscope.IsClient(ctx) {
-		return &runRequestError{Status: http.StatusPaymentRequired, Body: map[string]interface{}{"error": "This host cannot be patched at the moment. Contact your provider", "code": "host_not_available"}}
+		return hostNotAvailable()
 	}
 	switch check {
 	case patchLicenceHostRefused:

@@ -83,3 +83,9 @@ func Begin(ctx context.Context, begin func(context.Context) (pgx.Tx, error)) (pg
 	}
 	return tx, nil
 }
+
+// OwnRuns returns which of the runs a user of the client asked for, also when that user was moved or deleted since.
+func OwnRuns(ctx context.Context, query QueryRow, clientID string, ids ...string) (own []string, err error) {
+	err = query(ctx, `SELECT COALESCE(array_agg(id), '{}') FROM public.patch_runs WHERE id = ANY($1) AND policy_snapshot->>'client_id' = $2`, ids, clientID).Scan(&own)
+	return own, err
+}

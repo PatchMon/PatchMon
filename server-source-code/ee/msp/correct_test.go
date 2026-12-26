@@ -218,6 +218,10 @@ var allowedDifferences = strings.Fields(`
 var allowedOnOnePage = []string{
 	"patching/runs .runs[].approval.reason",
 	"patching/runs/{id} .approval.reason",
+	"patching/dashboard .recent_runs[].own",
+	"patching/dashboard .active_runs[].own",
+	"patching/runs .runs[].own",
+	"patching/runs/{id} .own",
 	"host-groups ",
 	"packages/categories/list ",
 	"dashboard/stats .cards.totalUsers",
