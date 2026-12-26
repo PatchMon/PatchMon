@@ -105,6 +105,27 @@ func beginPatchRun() (end func(), ok bool) {
 	}, true
 }
 
+// closeWhenIdle closes the agent's connection once no patch run is active, because the server takes a lost connection
+// for the end of the run's agent. It gives up when done is closed.
+func closeWhenIdle(closeConn func(), done <-chan struct{}) {
+	for {
+		patchUpdateMu.Lock()
+		idle := patchRunsIdle
+		if idle == nil {
+			closeConn()
+			patchUpdateMu.Unlock()
+			return
+		}
+		patchUpdateMu.Unlock()
+		logger.Info("Reconnecting once the current patch run has finished")
+		select {
+		case <-idle:
+		case <-done:
+			return
+		}
+	}
+}
+
 // patchRunRefusal is why beginPatchRun refuses a run now.
 func patchRunRefusal() string {
 	patchUpdateMu.Lock()

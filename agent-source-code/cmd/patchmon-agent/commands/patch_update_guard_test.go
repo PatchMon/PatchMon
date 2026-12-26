@@ -2,7 +2,10 @@ package commands
 
 import (
 	"errors"
+	"os"
+	"strings"
 	"testing"
+	"time"
 )
 
 func stubAgentUpdater(t *testing.T) *int {
@@ -104,5 +107,59 @@ func TestDeferredUpdateBlocksNewRunsUntilItReturns(t *testing.T) {
 		t.Fatal("runs must be allowed after the deferred update failed")
 	} else {
 		e()
+	}
+}
+
+func TestAReconnectWaitsForThePatchRun(t *testing.T) {
+	closed := make(chan struct{}, 1)
+	closeConn := func() { closed <- struct{}{} }
+	closeWhenIdle(closeConn, nil)
+	if len(closed) != 1 {
+		t.Fatal("an idle agent must reconnect at once")
+	}
+	<-closed
+
+	end, ok := beginPatchRun()
+	if !ok {
+		t.Fatal("the patch run was refused")
+	}
+	done, returned := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(returned)
+		closeWhenIdle(closeConn, done)
+	}()
+	select {
+	case <-closed:
+		t.Fatal("the connection was closed during a patch run")
+	case <-time.After(100 * time.Millisecond):
+	}
+	end()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("no reconnect after the patch run")
+	}
+	<-returned
+
+	end, ok = beginPatchRun()
+	if !ok {
+		t.Fatal("the patch run was refused")
+	}
+	defer end()
+	close(done)
+	closeWhenIdle(closeConn, done)
+	if len(closed) != 0 {
+		t.Fatal("a connection that is already gone was closed again")
+	}
+}
+
+func TestAPolicyChangeReconnectsThroughTheGuard(t *testing.T) {
+	src, err := os.ReadFile("serve.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, call, ok := strings.Cut(string(src), ".WatchCapability(")
+	if !ok || !strings.HasPrefix(strings.TrimSpace(call[strings.Index(call, "{")+1:]), "closeWhenIdle(") {
+		t.Fatal("the reconnect after a change of policy.yaml must wait for the patch run")
 	}
 }

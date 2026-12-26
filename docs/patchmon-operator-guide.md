@@ -335,7 +335,7 @@ The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as 
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write:
 
 ```bash
-sudo sh -c 'cd /etc/patchmon && rm -f policy.yaml.new && umask 022 && set -C && cat policy.yaml > policy.yaml.new && mv policy.yaml.new policy.yaml'
+sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
 
 Once an agent runs 2.2.0, it tells you itself what it makes of the file. `sudo patchmon-agent diagnostics` (on Windows, `& 'C:\Program Files\PatchMon\patchmon-agent.exe' diagnostics` as administrator) has a **Host Policy** section with the mode, whether patch runs are allowed, and the reason and the fix when they are not.
@@ -4688,6 +4688,8 @@ The helper never accepts a command line. The agent sends a typed request (for ex
 - **Fresh install:** the install script runs `patchmon-agent harden` before it starts the service.
 - **Upgrade:** when an agent that runs as root updates itself to a version with privilege separation, the new agent converts the host on its first start and restarts as `patchmon`. Nothing needs to be done by hand. It only converts when its own service manager started it: systemd, or OpenRC's `supervise-daemon`. On systemd older than 232, such as Amazon Linux 2 and CentOS 7, the agent recognises its service from the `patchmon-agent.service` control group. Running `patchmon-agent serve` by hand from a shell never converts the host. On those older systemd versions the agent's service gets a weaker sandbox: systemd cannot make the whole file system read-only, so `/usr`, `/boot` and `/etc` (apart from `/etc/patchmon`) are read-only but the rest, including `/var`, stays writable by the `patchmon` user's normal permissions, and several of the kernel and namespace restrictions are not available.
 - **Re-running:** `sudo patchmon-agent harden` is safe to run again. If any step fails, the agent service is left running as root and the reason is printed and written to the agent log.
+- **Check before the switch:** before it changes the agent's service, `harden` starts a short check service, `patchmon-agent-check`, with the same user, sandbox and drop-in files (`patchmon-agent.service.d/`). A drop-in that replaces `ExecStart`, for example with a wrapper, must end in `patchmon-agent serve`; `harden` refuses any other command because it cannot check it. If the check service cannot start, for example because a drop-in runs a command that needs root, nothing changes: the agent keeps running as it did before, the reason is in the agent log, and the check is repeated when the agent next starts.
+- **Hosts that cannot set up the sandbox:** some hosts do not let a service set up its own mounts, for example a privileged LXC container with nesting turned off. The agent then still runs as `patchmon` with the helper, without extra capabilities, but without the eight systemd options that need such mounts: the read-only file system with its list of writable folders (`ProtectSystem`, `ReadWritePaths`), read-only home folders (`ProtectHome`), a `/tmp` of its own (`PrivateTmp`), and the protection of kernel settings, kernel modules, the kernel log and control groups (`ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectControlGroups`). The agent log says so at the conversion, and `sudo patchmon-agent harden --status` and `patchmon-agent diagnostics` show which sandbox the service has. Once the host allows it, for example after you turn nesting on and restart the container, run `sudo patchmon-agent harden` to get the full sandbox. If you turn nesting off later, or move the container to a host without it, the agent's service no longer starts (`status=226/NAMESPACE`): run `sudo patchmon-agent harden` in the container to bring it back.
 - **Re-installing:** on a host that is already converted, the install script keeps the `patchmon` service. If `harden` fails there, the script stops with an error instead of switching the agent back to root.
 
 **Root commands on a converted host**
@@ -4856,6 +4858,8 @@ ls -l /run/patchmon/helper.sock              # should be srw-rw---- root patchmo
 - **A request is refused by host policy:** the message names the `policy.yaml` key or mode. Change the file as root; no restart is needed, except for `allow_docker_socket`.
 - **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the agent log and, on a converted Linux host, the helper log.
 - **A scan reports that the SCAP content is not trusted:** the server has no signed content for this host's datastream. Use a server image built with signed content, then trigger an SSG update from the host's Compliance tab.
+- **The install script ends with "its service does not run":** it checks for up to 60 seconds that the agent's service keeps running, and prints the last log lines when it does not. Fix the cause and run the script again.
+- **The install script starts an agent you had stopped:** a host counts as installed only when its agent service runs, so the install and enrolment scripts reinstall a host whose service has not run for 15 seconds. Do not run them on a host whose agent should stay off. The Proxmox script skips a container whose agent service is disabled and names it in its summary. An agent that belongs to another PatchMon server is left alone as long as it can reach that server.
 - **The agent still runs as root after an upgrade:** check the agent log for a `harden` message, fix the cause and run `sudo patchmon-agent harden`.
 
 ### Table of Contents
@@ -4900,6 +4904,7 @@ patchmon-agent [command] [flags]
 | `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only). Refused on an enrolled Mac while [enrolment is locked](#macos-enrolment-lock) | Yes |
 | `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only). `service uninstall` is refused while enrolment is locked | Yes |
 | `service status` | Print the launchd service state as JSON, including `enrolment_locked` (macOS only) | No |
+| `licences` | Print the licence of the agent and the licences of the third-party software in it | No |
 | `--version` | Print the agent version. A flag, not a subcommand | No |
 
 `enroll` reads secrets from standard input, never from arguments. It takes exactly one of `--bootstrap-token-stdin` (with `--url`), `--auto-enroll-key <key> --auto-enroll-secret-stdin` (with `--url`), `--enrollment-code-stdin` (a code from the PatchMon UI) or `--from-managed-prefs` (the MDM profile). It refuses to replace existing credentials unless you pass `--force`, and restarts the service afterwards unless you pass `--no-restart`. For example:
@@ -5365,6 +5370,8 @@ sudo systemctl is-active patchmon-agent
 sudo systemctl daemon-reload
 ```
 
+Where the agent runs as root, do not stop or restart its service while a patch run is at work on the host: systemd then ends everything the agent has started, and a package can be left half installed. Restarts that PatchMon starts itself wait for the run.
+
 ##### Reading systemd Journal Logs
 
 ```bash
@@ -5543,6 +5550,8 @@ For the **Background Items Added** notification, see [Installing on macOS](#inst
 #### Windows Service Manager
 
 On Windows the agent runs as a native Windows Service managed by Service Control Manager (SCM). The installer registers it as `PatchMonAgent` with `StartupType=Automatic` so it starts with the OS.
+
+A Windows update or app that goes past its own time limit can still be installing after the patch run has ended, and PatchMon then no longer holds back a reboot. Check the host before you restart it.
 
 ##### Service File Location
 
@@ -8724,6 +8733,24 @@ You do not need any of this to run PatchMon. It matters if you are subject to su
 SBOMs are CycloneDX JSON.
 
 From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI finds them in the attestation store by the digest of the image. Tools that look for attestations in the registry, and `gh attestation verify --bundle-from-oci`, find none.
+
+### Licence texts
+
+The licence of PatchMon and the licences of the third-party software in it are handed out with it:
+
+| What you have | Where the texts are |
+|---------------|---------------------|
+| Server image | `/app/licences/`: `LICENSE`, `LICENSE-ENTERPRISE` and `THIRD-PARTY-NOTICES` |
+| Agent, any operating system | `patchmon-agent licences` prints all of them |
+| Agent installed with `PatchMonAgent.pkg` | Also as files in `/usr/local/libexec/patchmon/` |
+
+To copy them out of an image without starting it:
+
+```bash
+cid=$(docker create ghcr.io/patchmon/patchmon-server:2.2.0)
+docker cp "$cid:/app/licences" .
+docker rm "$cid"
+```
 
 ### Prerequisites
 

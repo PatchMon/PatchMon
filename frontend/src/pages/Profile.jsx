@@ -1146,7 +1146,7 @@ const Profile = () => {
 											type="button"
 											onClick={async () => {
 												await logout();
-												markPortalReauth();
+												markPortalReauth(user.id);
 											}}
 											className="btn-outline mt-3 min-h-[44px] md:min-h-0"
 										>
@@ -1156,7 +1156,7 @@ const Profile = () => {
 										<button
 											type="button"
 											onClick={() => {
-												markPortalReauth();
+												markPortalReauth(user.id);
 												window.location.href = PORTAL_LOGIN_URL;
 											}}
 											className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"

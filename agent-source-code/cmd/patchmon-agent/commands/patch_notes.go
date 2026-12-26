@@ -150,13 +150,17 @@ var runsInAgentService = func() bool {
 
 // inAgentServiceCgroup reads systemd's own cgroup line, so systemd before 232 (no INVOCATION_ID) is still detected.
 func inAgentServiceCgroup(cgroup string) bool {
+	return inServiceCgroup(cgroup, privileged.AgentService)
+}
+
+func inServiceCgroup(cgroup string, services ...string) bool {
 	for _, line := range strings.Split(cgroup, "\n") {
 		f := strings.SplitN(line, ":", 3)
 		if len(f) != 3 {
 			continue
 		}
 		if f[1] == "name=systemd" || (f[0] == "0" && f[1] == "") {
-			if strings.HasSuffix(f[2], "/"+privileged.AgentService+".service") {
+			if slices.ContainsFunc(services, func(s string) bool { return strings.HasSuffix(f[2], "/"+s+".service") }) {
 				return true
 			}
 		}

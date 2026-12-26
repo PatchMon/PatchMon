@@ -71,6 +71,14 @@ pre-commit:
         - merge
         - run: git diff --cached --quiet -- :/package.json :/package-lock.json :/frontend/package.json :/server-source-code/go.mod :/server-source-code/go.sum :/agent-source-code/go.mod :/agent-source-code/go.sum :/tools/govulncheck :/lefthook.yml
 
+    licences-check:
+      run: node tools/licences/notices.mjs --check
+      stage_fixed: false
+      fail_text: "The third-party notices do not match the installed dependencies. Run npm ci if asked, then node tools/licences/notices.mjs, and stage both THIRD-PARTY-NOTICES files."
+      skip:
+        - merge
+        - run: git diff --cached --quiet -- :/package-lock.json :/server-source-code/go.mod :/server-source-code/go.sum :/agent-source-code/go.mod :/agent-source-code/go.sum :/tools/licences :/THIRD-PARTY-NOTICES :/agent-source-code/THIRD-PARTY-NOTICES :/agent-source-code/packaging/macos/mas/mas.pin :/docker/ssg-release.pin :/frontend/public/fonts :/lefthook.yml
+
     frontend-check:
       run: |
         echo "Running frontend tests..."

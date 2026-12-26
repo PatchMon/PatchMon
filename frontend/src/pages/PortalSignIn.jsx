@@ -8,10 +8,9 @@ import { useForcedDark, useTheme } from "../contexts/ThemeContext";
 import { takeAccountLinkMarker } from "../utils/accountLink";
 import { accountLinkAPI, portalAPI } from "../utils/api";
 import {
+	expectPortalReauth,
 	isSameOriginPath,
-	PORTAL_REAUTH_RETURN,
 	takePortalAssertion,
-	takePortalReauth,
 } from "../utils/portalAssertion";
 
 const MISSING = Symbol("missing assertion");
@@ -76,7 +75,10 @@ const begin = (userId) => {
 	const assertion = takePortalAssertion();
 	if (!assertion) return { request: Promise.reject(MISSING) };
 	const marker = takeAccountLinkMarker(assertion);
-	if (!marker) return { request: portalAPI.callback(assertion).then(answer) };
+	if (!marker) {
+		expectPortalReauth();
+		return { request: portalAPI.callback(assertion).then(answer) };
+	}
 	const { returnPath } = marker;
 	const stopped =
 		(!userId && "signed_out") ||
@@ -128,9 +130,7 @@ const PortalSignIn = () => {
 					return;
 				}
 				sessionStorage.removeItem("explicit_logout");
-				window.location.replace(
-					takePortalReauth() ? PORTAL_REAUTH_RETURN : target,
-				);
+				window.location.replace(target);
 			},
 			(err) => {
 				if (cancelled) return;

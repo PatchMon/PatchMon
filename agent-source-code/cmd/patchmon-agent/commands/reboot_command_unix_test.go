@@ -20,6 +20,7 @@ func TestRestartCommandIsStoppedAtItsLimit(t *testing.T) {
 	if took := time.Since(started); took > 20*time.Second {
 		t.Fatalf("a command that hangs was waited for %v", took)
 	}
+	rebootCommandLimit = time.Minute
 	if err := runRebootCommand(t.Context(), []string{"/bin/sh", "-c", "echo busy; exit 3"}); err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Fatalf("a failing command must keep its output: %v", err)
 	}

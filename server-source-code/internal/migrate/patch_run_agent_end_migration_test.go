@@ -14,7 +14,7 @@ func TestPatchRunAgentEndMigration(t *testing.T) {
 }
 
 func testPatchRunAgentEndMigration(t *testing.T, zone string) {
-	const version = 128
+	const version = 127
 	ctx := context.Background()
 	dbURL, conn := scratchDatabase(t)
 	exec := func(sql string, args ...any) {

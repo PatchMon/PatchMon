@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 )
@@ -158,6 +160,104 @@ func TestAnInterruptedRunKeepsItsOutputAndFails(t *testing.T) {
 				if tc.event {
 					t.Fatal("an open run page was not told")
 				}
+			}
+		})
+	}
+}
+
+func TestARunThatIsStoppingHoldsTheHostUntilItsEnd(t *testing.T) {
+	f := newPostPatchFixture(t)
+	reboot := func(hostID string) *runRequestError {
+		_, err := f.h.reboots.schedule(f.ctx, mustHost(t, f.d, hostID), rebootRequest{source: store.RebootSourceManual})
+		return err
+	}
+	get := func(runID string) map[string]any {
+		t.Helper()
+		run, err := f.runs.GetByID(f.ctx, runID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return patchRunToResponse(run)
+	}
+
+	hostID := newAgentHost(t, f.d)
+	runID := f.runningRun(hostID, store.RebootPolicyNever)
+	if get(runID)["stopping"] != false {
+		t.Fatal("a running run is not stopping")
+	}
+	f.complete(hostID, runID, `{"stage":"stopping"}`)
+	if got := get(runID); got["status"] != "running" || got["stopping"] != true {
+		t.Fatalf("status %v, stopping %v", got["status"], got["stopping"])
+	}
+	if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET updated_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, runID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.d.Queries.MarkPatchRunsTimedOut(f.ctx, db.MarkPatchRunsTimedOutParams{StaleBefore: pgtime.From(time.Now().UTC().Add(-time.Hour))}); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(runID); got["status"] != "timed_out" {
+		t.Fatalf("status %v", got["status"])
+	}
+	if err := reboot(hostID); err == nil || err.Status != http.StatusConflict {
+		t.Fatalf("reboot while the package manager finishes: %+v, want 409", err)
+	}
+	f.complete(hostID, runID, `{"stage":"failed","output":"done","error_message":"Stopped by the agent"}`)
+	if got := get(runID); got["status"] != "failed" || got["stopping"] != false {
+		t.Fatalf("status %v, stopping %v", got["status"], got["stopping"])
+	}
+	if err := reboot(hostID); err != nil {
+		t.Fatalf("reboot after the end: %+v", err.Body)
+	}
+
+	hostID = newAgentHost(t, f.d)
+	runID = f.runningRun(hostID, store.RebootPolicyNever)
+	if n, err := f.runs.Cancel(f.ctx, runID, "Cancelled by user"); err != nil || n != 1 {
+		t.Fatalf("cancel: %d %v", n, err)
+	}
+	if got := get(runID); got["stopping"] != true {
+		t.Fatalf("a run a user stopped: stopping %v", got["stopping"])
+	}
+	f.complete(hostID, runID, `{"stage":"cancelled","output":"done"}`)
+	f.complete(hostID, runID, `{"stage":"stopping"}`)
+	if got := get(runID); got["status"] != "cancelled" || got["stopping"] != false {
+		t.Fatalf("after its end: status %v, stopping %v", got["status"], got["stopping"])
+	}
+}
+
+func TestALateResultClearsTheTextOfTheLostRun(t *testing.T) {
+	f := newPostPatchFixture(t)
+	for name, tc := range map[string]struct {
+		status, osType, stage, report string
+		dryRun                        bool
+		want                          string
+	}{
+		"completed after a disconnect":  {status: "agent_disconnected", osType: "linux", stage: "completed"},
+		"completed after a timeout":     {status: "timed_out", osType: "linux", stage: "completed"},
+		"on Windows":                    {status: "agent_disconnected", osType: "windows", stage: "completed"},
+		"dry run":                       {status: "agent_disconnected", osType: "linux", stage: "dry_run_completed", dryRun: true},
+		"never lost":                    {status: "running", osType: "linux", stage: "completed", want: "earlier"},
+		"completed with a text its own": {status: "agent_disconnected", osType: "windows", stage: "completed", report: "1 skipped", want: "1 skipped"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostID := newAgentHost(t, f.d)
+			runID := f.runningRun(hostID, store.RebootPolicyNever)
+			if _, err := f.d.Exec(f.ctx, `UPDATE hosts SET os_type = $2 WHERE id = $1`, hostID, tc.osType); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET status = $2, dry_run = $3, error_message = 'earlier' WHERE id = $1`, runID, tc.status, tc.dryRun); err != nil {
+				t.Fatal(err)
+			}
+			f.complete(hostID, runID, `{"stage":"`+tc.stage+`","output":"done","error_message":"`+tc.report+`"}`)
+			run, err := f.runs.GetByID(f.ctx, runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if run.ErrorMessage != nil {
+				got = *run.ErrorMessage
+			}
+			if want := map[bool]string{true: "validated", false: "completed"}[tc.dryRun]; run.Status != want || got != tc.want {
+				t.Fatalf("status %s, text %q, want %s and %q", run.Status, got, want, tc.want)
 			}
 		})
 	}

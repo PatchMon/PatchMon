@@ -256,7 +256,7 @@ The `superadmin`, `admin` and `user` roles cannot be edited. The other two built
 Your own account settings. Every authenticated user has access. Covers:
 
 - First name, last name, email
-- Password change (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password. It needs a sign-in within the last 15 minutes (otherwise sign in again with **Continue with your PatchMon account**) and your authenticator code if two-factor authentication is on; setting it signs you out on your other devices, as a password change does. The dashboard reminds you to do this: see [Set a Backup Password](#backup-password)
+- Password change (rate-limited; by default 5 attempts per 15-minute window). On PatchMon Cloud, an account that signs in only through the client portal sees **Set a Password** instead, with no current-password field, until it has a password. It needs a sign-in within the last 15 minutes (otherwise sign in again with **Continue with your PatchMon account**; within 20 minutes you come back to this page, also when the sign-in opens in a new tab) and your authenticator code if two-factor authentication is on; setting it signs you out on your other devices, as a password change does. The dashboard reminds you to do this: see [Set a Backup Password](#backup-password)
 - **Two-Factor Authentication**: enable or disable TOTP, regenerate backup codes
 - **Trusted Devices**: list and revoke "remember this device" exemptions from MFA challenges
 - **Dashboard preferences**: light/dark mode, card layout, default landing tab
@@ -2015,7 +2015,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `running` | The agent is currently executing the package manager command on the host. This is the status that opens the live WebSocket stream. |
 | `completed` | The run finished successfully. The persisted `shell_output` is now authoritative. |
 | `dry_run_completed` | A dry-run finished successfully (terminal state for dry-runs that aren't turned into a real run). |
-| `failed` | The run finished with a non-zero exit status or the host reported an error. On Linux, FreeBSD and macOS the agent also stops a run, and reports it failed, when the package manager has printed nothing for 30 minutes (longer when the run waits for the apt lock) or the run has lasted 6 hours. The error says which limit was reached. |
+| `failed` | The run finished with a non-zero exit status or the host reported an error. On Linux, FreeBSD and macOS the agent also stops a run, and reports it failed, when the package manager has printed nothing for 30 minutes (longer when the run waits for the apt lock) or the run has lasted 6 hours. The error says which limit was reached. A package manager that is changing packages finishes first; see [Stopping a running patch](#stopping-a-running-patch). |
 | `cancelled` | The run was stopped by an operator clicking **Stop Run** (or deleted before execution), or a scheduled run was skipped because another run was active on the host when its window arrived. The cancel is applied authoritatively in the database first; if the agent is connected the server also sends a courtesy `patch_run_stop` so the running subprocess is interrupted. With this ordering, an offline or unresponsive agent can't leave the row stuck in `running`. |
 | `timed_out` | The periodic patch-run cleanup found this run in `running` state with no progress from the agent for longer than the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out. Agents from 2.2.0 report every two minutes while a run is working, even when the package manager prints nothing, so a working run is not timed out; this status means the agent stopped reporting. The cleanup also marks a `scheduled`, `queued` or `pending_validation` run timed out when it was not dispatched within 24 hours of becoming due. The cleanup sweep runs every 10 minutes. |
 | `declined` | Someone with `can_manage_patching` declined a run that was waiting for approval (`pending_approval`, `validated` or `pending_validation`), with a reason. Nothing is installed and the run is kept, with who declined it, when and why, as a record. A declined run cannot be approved, retried or deleted. |
@@ -2840,13 +2840,31 @@ The terminal normalises carriage returns. `apt-get` and `dpkg` use `\r` to overw
 
 ### Stopping a Running Patch
 
-You can stop a run while it is in the `running` state. This is a hard stop with no graceful "let it finish the current package" behaviour.
+You can stop a run while it is in the `running` state. Stop keeps the next step from starting. Once packages are being changed, the package manager runs to its end.
 
 1. On the Run Detail page, click **Stop Run** in the header.
-2. Confirm in the dialog. The warning "Partially-installed packages may leave the host in an intermediate state" is there for a reason. Interrupting `apt` or `dnf` mid-transaction can leave dpkg or rpmdb needing manual repair.
+2. Confirm in the dialog.
 3. The browser calls `POST /patching/runs/{id}/stop`. The server looks up the agent in the `agentregistry`, sends a `patch_run_stop` WebSocket message, and returns `202 Accepted`.
-4. On Linux, FreeBSD and macOS the agent sends `SIGINT` to the package manager and every process it started, collects whatever output it has, and reports a terminal `cancelled` stage back to the server. Anything still running is killed within 30 seconds. Windows runs stop between items instead (see the Windows patching section).
-5. The live stream closes and the run's final status is `cancelled`.
+4. On Linux, FreeBSD and macOS the agent (from 2.2.0) interrupts a step for as long as that is safe, and never kills a package manager. A step that changes nothing, such as refreshing the package lists or a simulation, ends at once. For an installation it depends on the package manager:
+
+   | Package manager | What Stop does during the installation step |
+   |---|---|
+   | `apt`, `yum` 3, `dnf5` | Ends it while it waits for a lock or downloads. From the first change of a package on, it runs to its end |
+   | `dnf` 4 | Interrupts it. It ends during the downloads, and otherwise finishes its transaction |
+   | `zypper`, `pacman`, `apk`, `pkg`, `freebsd-update`, `univention-upgrade` | Nothing: the step runs to its end, downloads included, and can still install everything it was started with |
+   | Homebrew, App Store apps, macOS updates | Interrupts it |
+
+   Agents before 2.2.0 end the package manager after 30 seconds. Windows runs stop between items instead (see the Windows patching section).
+5. Until the agent reports the end, the run shows as **Stopping**, **Retry** is not offered, and PatchMon does not reboot the host or send it new settings. A run that the agent stops itself, because the package manager was silent for too long or the run reached 6 hours, shows as **Stopping** in the same way.
+6. The live stream closes and the run's final status is `cancelled`.
+
+If a package script hangs, the run stays **Stopping**. Its output names the processes it waits for, with their process IDs. PatchMon stops waiting 6 hours after the run started, and the run then shows as **Cancelled**. The agent itself goes on refusing a reboot from PatchMon, and holds back its own updates and new settings, while the package manager is at work. To end it on the host:
+
+1. Find the script in the run's output, or with `ps -ef --forest`.
+2. End the script, not `apt`, `dpkg`, `dnf` or `rpm`: `sudo kill <process ID>`, and `sudo kill -9 <process ID>` if that does nothing. The package manager then goes on with the other packages or ends by itself.
+3. On Debian and Ubuntu, run `sudo dpkg --configure -a` afterwards. The package whose script you ended is not configured yet, and its script runs again.
+
+The limit of 30 minutes without output works in the same way: it does not end a package manager that is changing packages, nor `zypper`, `pacman`, `apk`, `pkg` or `freebsd-update` in their installation step. Such a run shows as **Stopping** until the step ends. On macOS the agent waits at most 10 minutes for what Homebrew has left at work after a stop, and the output of the run says so.
 
 #### When Stop Run is not available
 

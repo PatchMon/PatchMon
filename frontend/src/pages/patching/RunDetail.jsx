@@ -334,6 +334,9 @@ const RunDetail = () => {
 			if (status === "running") {
 				return isStreamOpen ? 5000 : 3000;
 			}
+			if (data?.stopping) {
+				return 5000;
+			}
 			if (
 				status === "completed" &&
 				!data?.dry_run &&
@@ -1062,7 +1065,7 @@ const RunDetail = () => {
 								<p className="text-sm text-secondary-600 dark:text-white/80">
 									{isPreparing(run)
 										? "Nothing has been installed yet, so the host stays as it is. A snapshot that is being taken is finished first, and then deleted."
-										: `The agent will be asked to interrupt the current command. Partially-installed packages may leave the host in an intermediate state; the agent will report back its final output and an updated inventory when it exits.${run.guest_snapshot?.state === "present" ? " The snapshot taken before patching is kept." : ""}`}
+										: `Stop keeps the next step from starting. While packages are being changed, the package manager runs to its end and the run shows as stopping. After that the agent sends its final output and an updated inventory.${run.guest_snapshot?.state === "present" ? " The snapshot taken before patching is kept." : ""}`}
 								</p>
 								<div className="p-3 bg-danger-50 dark:bg-danger-900/40 border border-danger-200 dark:border-danger-700 rounded-md">
 									<p className="text-sm text-danger-700 dark:text-danger-300">

@@ -2655,8 +2655,14 @@ func pgTimeToISO(t pgtype.Timestamp) string {
 	return ""
 }
 
+// runStopping reports whether a run was asked to stop and the agent has not reported yet that the package manager ended.
+func runStopping(status string, agentEndPending, dryRun bool) bool {
+	return agentEndPending && !dryRun && (status == "running" || status == "cancelled")
+}
+
 func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 	m := map[string]interface{}{
+		"stopping":              runStopping(r.Status, r.AgentEndPending, r.DryRun),
 		"id":                    r.ID,
 		"host_id":               r.HostID,
 		"job_id":                r.JobID,
@@ -2813,6 +2819,7 @@ func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interfac
 	for i, r := range rows {
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
+		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		if len(r.PackagesAffected) > 0 {
 			var pkgs []string
 			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
@@ -2828,6 +2835,7 @@ func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]in
 	for i, r := range rows {
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
+		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		if len(r.PackagesAffected) > 0 {
 			var pkgs []string
 			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
@@ -2843,6 +2851,7 @@ func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{
 	for i, r := range rows {
 		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
+		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)

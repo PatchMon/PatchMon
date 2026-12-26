@@ -36,11 +36,17 @@ func (c *Client) NotePatchRun(runID string, startedAt time.Time, service bool) e
 	if err != nil {
 		return err
 	}
+	if err := c.checkPatchDir(); err != nil {
+		return err
+	}
 	return writePatchReceipt(c.patchOutboxDir(), c.patchNotePath(runID), raw)
 }
 
 // ForgetPatchRun removes the run's note.
 func (c *Client) ForgetPatchRun(runID string) {
+	if c.checkPatchDir() != nil {
+		return
+	}
 	if err := os.Remove(c.patchNotePath(runID)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		c.logger.WithError(err).Warn("The note about a finished patch run could not be removed")
 	}
@@ -48,6 +54,9 @@ func (c *Client) ForgetPatchRun(runID string) {
 
 // LeftPatchRuns returns the runs whose note is still on disk and whose result is not. It removes every other note.
 func (c *Client) LeftPatchRuns() ([]PatchNote, error) {
+	if err := c.checkPatchDir(); err != nil {
+		return nil, err
+	}
 	dir := c.patchOutboxDir()
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {

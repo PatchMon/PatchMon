@@ -1,0 +1,173 @@
+{
+	"components": [
+		{
+			"name": "github.com/mas-cli/mas",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/mas.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/attaswift/BigInt",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/BigInt.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/KittyMac/Chronometer",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/KittyMac.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/KittyMac/Hitch",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/Hitch.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/KittyMac/Sextant",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/KittyMac.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/KittyMac/Spanker",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/KittyMac.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/apple/swift-argument-parser",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/apple-swift.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/apple/swift-atomics",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/apple-swift.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/apple/swift-collections",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/apple-swift.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/mas-cli/swift-json",
+			"usedIn": "macOS package",
+			"files": [
+				"tools/licences/texts/swift-json-and-gram.txt",
+				"tools/licences/texts/swift-json-NOTICE.txt"
+			],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/rarestype/gram",
+			"usedIn": "macOS package",
+			"files": [
+				"tools/licences/texts/swift-json-and-gram.txt",
+				"tools/licences/texts/gram-NOTICE.txt"
+			],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/scinfu/SwiftSoup",
+			"usedIn": "macOS package",
+			"files": ["tools/licences/texts/SwiftSoup.txt"],
+			"pin": {
+				"file": "agent-source-code/packaging/macos/mas/mas.pin",
+				"line": "package_resolved_sha256=57ec3e32afcf7bb9b92c231e8c01e6cd530ef986efe2a87041c7873804268ccd"
+			}
+		},
+		{
+			"name": "github.com/usnistgov/macos_security",
+			"usedIn": "macOS agent",
+			"files": [
+				"agent-source-code/internal/integrations/compliance/mscp/data/LICENSE-mSCP.md"
+			]
+		},
+		{
+			"name": "github.com/ComplianceAsCode/content",
+			"usedIn": "server image",
+			"files": ["tools/licences/texts/scap-security-guide.txt"],
+			"pin": {
+				"file": "docker/ssg-release.pin",
+				"line": "version=0.1.82"
+			}
+		},
+		{
+			"name": "github.com/swagger-api/swagger-ui",
+			"usedIn": "server",
+			"files": [
+				"tools/licences/texts/swagger-ui.txt",
+				"tools/licences/texts/swagger-ui-NOTICE.txt"
+			],
+			"pin": {
+				"file": "server-source-code/go.mod",
+				"line": "github.com/swaggo/files v1.0.1"
+			}
+		},
+		{
+			"name": "Inter font, github.com/rsms/inter",
+			"usedIn": "web interface",
+			"files": ["frontend/public/fonts/inter-final/LICENSE.txt"]
+		},
+		{
+			"name": "JetBrains Mono font, github.com/JetBrains/JetBrainsMono",
+			"usedIn": "web interface",
+			"files": ["frontend/public/fonts/jetbrains-final/OFL.txt"]
+		}
+	],
+	"npmWithoutLicenceFile": [
+		{
+			"name": "agent-base",
+			"version": "6.0.2",
+			"files": ["tools/licences/texts/nathan-rajlich.txt"]
+		},
+		{
+			"name": "https-proxy-agent",
+			"version": "5.0.1",
+			"files": ["tools/licences/texts/nathan-rajlich.txt"]
+		},
+		{
+			"name": "victory-vendor",
+			"version": "36.9.2",
+			"files": ["tools/licences/texts/victory-vendor.txt"]
+		}
+	]
+}

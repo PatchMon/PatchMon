@@ -181,6 +181,7 @@ export const RETRYABLE_STATUSES = new Set([
 export const canRetryRun = (run) =>
 	Boolean(run) &&
 	!run.dry_run &&
+	!run.stopping &&
 	!run.retried_as_run_id &&
 	run.policy_snapshot?.source !== "policy" &&
 	RETRYABLE_STATUSES.has(run.status);
@@ -250,6 +251,14 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 	const host = runHostName(run);
 	const started = ts(run.started_at) != null && run.phase !== "pre";
 	const failure = failureExplanation(run);
+	if (run.stopping) {
+		return {
+			tone: "neutral",
+			headline: `The patch on ${host} is stopping.`,
+			detail:
+				"Once packages are being changed, the package manager runs to its end. PatchMon does not reboot the host before that. The output says what it waits for.",
+		};
+	}
 	switch (run.status) {
 		case "completed": {
 			const outcome = completedOutcome(run, host);
