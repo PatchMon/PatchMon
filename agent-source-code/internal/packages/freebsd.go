@@ -1,7 +1,6 @@
 package packages
 
 import (
-	"bufio"
 	"os"
 	"os/exec"
 	"regexp"
@@ -135,9 +134,7 @@ func (m *FreeBSDManager) parsePkgQuery(output string) (map[string]string, map[st
 	installedPackages := make(map[string]string)
 	repoByName := make(map[string]string)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range textLines(output) {
 		if line == "" {
 			continue
 		}
@@ -175,9 +172,8 @@ func (m *FreeBSDManager) parsePkgQuery(output string) (map[string]string, map[st
 func (m *FreeBSDManager) parseInstalledPackagesLegacy(output string) map[string]string {
 	installedPackages := make(map[string]string)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+	for line := range textLines(output) {
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -212,11 +208,9 @@ func (m *FreeBSDManager) parseUpgradeOutput(output string, _ map[string]string) 
 	// Regex to match upgrade lines: packagename: oldversion -> newversion
 	upgradeRegex := regexp.MustCompile(`^\s+(\S+):\s+(\S+)\s+->\s+(\S+)`)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
 	inUpgradeSection := false
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range textLines(output) {
 
 		// Detect upgrade section
 		if strings.Contains(line, "to be UPGRADED") {
@@ -323,9 +317,7 @@ func (m *FreeBSDManager) parseAuditOutput(output string) map[string]bool {
 	// Match lines like: "packagename-version is vulnerable:"
 	vulnRegex := regexp.MustCompile(`^(\S+)-[\d\w._,]+ is vulnerable:`)
 
-	scanner := bufio.NewScanner(strings.NewReader(output))
-	for scanner.Scan() {
-		line := scanner.Text()
+	for line := range textLines(output) {
 		matches := vulnRegex.FindStringSubmatch(line)
 		if len(matches) >= 2 {
 			packageName := matches[1]

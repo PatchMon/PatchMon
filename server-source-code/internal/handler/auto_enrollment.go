@@ -1021,8 +1021,8 @@ func buildEnrollmentScript(script []byte, scriptType string, env enrollmentScrip
 
 	envBlock := shebang + "\n# PatchMon Auto-Enrollment Configuration (Auto-generated)\n" +
 		"export PATCHMON_URL=\"" + env.ServerURL + "\"\n" +
-		"export AUTO_ENROLLMENT_KEY=\"" + env.TokenKey + "\"\n" +
-		"export AUTO_ENROLLMENT_SECRET=\"" + env.TokenSecret + "\"\n" +
+		"AUTO_ENROLLMENT_KEY=\"" + env.TokenKey + "\"\n" +
+		"AUTO_ENROLLMENT_SECRET=\"" + env.TokenSecret + "\"\n" +
 		"export CURL_FLAGS=\"" + env.CurlFlags + "\"\n" +
 		"export FORCE_INSTALL=\"" + forceInstall + "\"\n\n"
 
