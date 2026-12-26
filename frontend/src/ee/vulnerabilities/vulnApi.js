@@ -147,7 +147,7 @@ export const limitReasonText = (reason, limit) => {
 	const n = Number.isInteger(limit) ? limit : null;
 	if (reason === "host_limit") {
 		return n === null
-			? "Your licence's hosts including Macs are all in use. Add a pack to cover more."
+			? "Your licence has no room for more hosts."
 			: `Your licence covers ${n} ${plural(n, "host", "hosts")} including Macs. Add a pack to cover more.`;
 	}
 	if (reason === "daily_limit") {

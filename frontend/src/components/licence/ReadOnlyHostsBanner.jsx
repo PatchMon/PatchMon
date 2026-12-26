@@ -2,14 +2,24 @@ import { useQuery } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { readOnlyHostsQuery } from "../../queries/pageQueries";
 import { formatDateOnly } from "../../utils/api";
 import { LICENCE_SETTINGS_PATH } from "../../utils/license";
 
-export const readOnlyHostsMessage = (summary, formatDay = formatDateOnly) => {
+export const readOnlyHostsMessage = (
+	summary,
+	formatDay = formatDateOnly,
+	inWorkspace = false,
+) => {
 	const count = summary?.read_only_hosts ?? 0;
 	if (count < 1) return "";
 	const hosts = count === 1 ? "1 host is" : `${count} hosts are`;
+	const kept =
+		"PatchMon keeps their last data but accepts no new reports from them.";
+	if (inWorkspace) {
+		return `${hosts} read-only because your licence has no room for more hosts. ${kept} Remove hosts you no longer need, or ask your provider.`;
+	}
 	const limit =
 		typeof summary.max_hosts === "number"
 			? `your plan allows ${summary.max_hosts} ${summary.max_hosts === 1 ? "host" : "hosts"}`
@@ -18,17 +28,20 @@ export const readOnlyHostsMessage = (summary, formatDay = formatDateOnly) => {
 		summary.removal_enabled && summary.removal_at
 			? ` The first will be removed on ${formatDay(summary.removal_at)}.`
 			: "";
-	return `${hosts} read-only because ${limit}. PatchMon keeps their last data but accepts no new reports from them.${removal} Upgrade your plan, or remove hosts you no longer need, to bring them back.`;
+	return `${hosts} read-only because ${limit}. ${kept}${removal} Upgrade your plan, or remove hosts you no longer need, to bring them back.`;
 };
 
 const ReadOnlyHostsBanner = () => {
 	const { canManageLicense, canViewHosts } = useAuth();
+	const inWorkspace = useInWorkspace();
 	const allowed = canManageLicense() && canViewHosts();
 	const { data: summary } = useQuery({
 		...readOnlyHostsQuery,
 		enabled: allowed,
 	});
-	const message = allowed ? readOnlyHostsMessage(summary) : "";
+	const message = allowed
+		? readOnlyHostsMessage(summary, undefined, inWorkspace)
+		: "";
 	if (!message) return null;
 
 	return (
@@ -39,7 +52,7 @@ const ReadOnlyHostsBanner = () => {
 			<Lock className="h-5 w-5 flex-shrink-0" />
 			<p className="flex-1 min-w-0">
 				{message}{" "}
-				{summary.upgrade_url ? (
+				{inWorkspace ? null : summary.upgrade_url ? (
 					<a
 						href={summary.upgrade_url}
 						target="_blank"

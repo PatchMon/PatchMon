@@ -23,17 +23,36 @@ const MANAGE = Object.fromEntries(
 		true,
 	]),
 );
-const ENTITLEMENTS = {
+const CATALOGUE = [
+	{ key: "core", label: "Core" },
+	{ key: "macos", label: "macOS agent" },
+	{ key: "pmvas", label: "CVE scanning" },
+	{ key: "msp", label: "MSP mode" },
+	{ key: "msp_clients", label: "Client logins" },
+];
+const MAIN_ENTITLEMENTS = {
 	state: "active",
-	plan: "msp_client",
-	cloud: true,
+	plan: "msp",
+	cloud: false,
 	had_clients: true,
 	has_workspaces: true,
-	modules: { msp: "active", msp_clients: "active", pmvas: "active" },
-	catalogue: [
-		{ key: "msp", label: "MSP Mode" },
-		{ key: "pmvas", label: "Vulnerabilities" },
-	],
+	modules: {
+		core: "active",
+		msp: "active",
+		msp_clients: "active",
+		pmvas: "active",
+	},
+	catalogue: CATALOGUE,
+};
+const ENTITLEMENTS = {
+	state: "",
+	trial: false,
+	modules: { core: "active", pmvas: "active" },
+	catalogue: CATALOGUE,
+	banner: null,
+	edition: "pro",
+	ui: { mac_agents: "unlicensed" },
+	cloud: false,
 };
 
 const openInside = (path, { workspace = true, cloud, writes = {} } = {}) => {
@@ -41,7 +60,12 @@ const openInside = (path, { workspace = true, cloud, writes = {} } = {}) => {
 		workspaces: null,
 		permissions: { ...EVERYTHING, ...MANAGE, can_use_support: true },
 		writes: {
-			"GET /license/entitlements": { status: 200, data: ENTITLEMENTS },
+			"GET /license/entitlements": {
+				status: 200,
+				data: workspace
+					? ENTITLEMENTS
+					: { ...MAIN_ENTITLEMENTS, cloud: cloud === true },
+			},
 			"GET /me/context": {
 				status: 200,
 				data: {
@@ -62,7 +86,9 @@ const openInside = (path, { workspace = true, cloud, writes = {} } = {}) => {
 			"GET /mcp/status": { status: 200, data: { configured: false } },
 			"GET /license/status": {
 				status: 200,
-				data: { state: "active", provided_by: "Northgate IT" },
+				data: workspace
+					? { provided_by: "Northgate IT" }
+					: { state: "active", licence: { customer: "Northgate IT" } },
 			},
 			...writes,
 		},
@@ -108,6 +134,8 @@ beforeAll(() =>
 			"OidcSettings",
 			"Patching",
 			"SettingsAgentConfig",
+			"Hosts",
+			"Vulnerabilities",
 		].map((name) => pageLoaders[name]?.()),
 	),
 );
@@ -135,7 +163,7 @@ describe("inside an own workspace", () => {
 
 	it.each([
 		["named", { status: 200, data: { provided_by: "Northgate IT" } }],
-		["not named", { status: 200, data: {} }],
+		["not named", { status: 200, data: { provided_by: null } }],
 		["not answered", { status: 404, data: { error: "Not found" } }],
 	])("the licence page says who provides it: %s", async (_, status) => {
 		openInside("/settings/licence", {
@@ -153,12 +181,24 @@ describe("inside an own workspace", () => {
 	});
 
 	it("the licence page shows what is included, and nothing to buy", async () => {
-		openInside("/settings/licence");
+		openInside("/settings/licence", {
+			writes: {
+				"GET /license/entitlements": {
+					status: 200,
+					data: {
+						...ENTITLEMENTS,
+						modules: { ...ENTITLEMENTS.modules, msp: "active" },
+					},
+				},
+			},
+		});
 		await screen.findByText(PROVIDED);
 		expect(
-			screen.getByText("Vulnerabilities", { selector: "li" }),
+			screen.getByText("CVE scanning", { selector: "li" }),
 		).toBeInTheDocument();
-		expect(screen.queryByText("MSP Mode")).toBeNull();
+		for (const other of ["MSP mode", "macOS agent"]) {
+			expect(screen.queryByText(other)).toBeNull();
+		}
 		await settle();
 		expect(pageText()).not.toMatch(
 			/PatchMon Cloud|portal|licence key|invoice/i,
@@ -220,6 +260,39 @@ describe("inside an own workspace", () => {
 				),
 			),
 		).toEqual([]);
+	});
+
+	const BUY = /add a pack|upgrade your plan|licence settings|portal/i;
+
+	it("hosts over the limit: says who can help, and sells nothing", async () => {
+		openInside("/hosts", {
+			writes: {
+				"GET /hosts/read-only-summary": {
+					status: 200,
+					data: { read_only_hosts: 3, max_hosts: null, removal_enabled: false },
+				},
+			},
+		});
+		expect(await screen.findByText(/3 hosts are read-only/)).toHaveTextContent(
+			"3 hosts are read-only because your licence has no room for more hosts. PatchMon keeps their last data but accepts no new reports from them. Remove hosts you no longer need, or ask your provider.",
+		);
+		expect(pageText()).not.toMatch(BUY);
+	});
+
+	it("hosts that are not scanned: says who can help, and sells nothing", async () => {
+		const host = { host_id: "h1", hostname: "web1", scanned: false };
+		openInside("/vulnerabilities?tab=hosts", {
+			writes: {
+				"GET /vulnerabilities/hosts": {
+					status: 200,
+					data: [{ ...host, limit_reason: "host_limit", limit_value: null }],
+				},
+			},
+		});
+		expect(await screen.findByText(/1 host is not scanned/)).toHaveTextContent(
+			"1 host is not scanned. Your licence has no room for more hosts. Ask your provider.",
+		);
+		expect(pageText()).not.toMatch(BUY);
 	});
 
 	it("the users page has no sign-up switch and no client column", async () => {

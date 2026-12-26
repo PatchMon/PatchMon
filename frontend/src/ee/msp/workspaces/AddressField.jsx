@@ -33,22 +33,26 @@ const CheckResult = ({ check, onCheck }) => {
 	return (
 		<FleetNotice>
 			<p>{current.message}</p>
-			<p className="mt-2">
-				<a
-					href={current.link}
-					target="_blank"
-					rel="noopener noreferrer"
-					className="inline-flex min-h-[44px] items-center gap-1 font-medium underline md:min-h-0"
-				>
-					Check from this browser
-					<ExternalLink className="h-4 w-4" aria-hidden="true" />
-					<span className="sr-only">in a new tab</span>
-				</a>
-			</p>
-			<p className="mt-1">
-				If a page opens that says the address reaches PatchMon, come back here:
-				this turns green by itself.
-			</p>
+			{current.problem !== "wrong_host" && (
+				<>
+					<p className="mt-2">
+						<a
+							href={current.link}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="inline-flex min-h-[44px] items-center gap-1 font-medium underline md:min-h-0"
+						>
+							Check from this browser
+							<ExternalLink className="h-4 w-4" aria-hidden="true" />
+							<span className="sr-only">in a new tab</span>
+						</a>
+					</p>
+					<p className="mt-1">
+						If a page opens that says the address reaches PatchMon, come back
+						here: this turns green by itself.
+					</p>
+				</>
+			)}
 		</FleetNotice>
 	);
 };
