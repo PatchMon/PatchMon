@@ -7,7 +7,7 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $
 -- Agent streams progress chunks during the run, then sends the final authoritative
 -- output on the terminal stage; REPLACE (not append) so the final record is never
 -- a duplicate of the streamed progress. Only an open dry run can become validated.
-UPDATE patch_runs SET status = 'validated', shell_output = sqlc.arg('shell_output'), packages_affected = sqlc.arg('packages_affected'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'validated', shell_output = sqlc.arg('shell_output'), packages_affected = sqlc.arg('packages_affected'), error_message = COALESCE(sqlc.narg('error_message')::text, CASE WHEN status IN ('agent_disconnected','timed_out') THEN NULL ELSE error_message END), completed_at = NOW(), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND dry_run
   AND status IN ('pending_validation','running','agent_disconnected','timed_out');
 
@@ -104,7 +104,7 @@ UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
 -- agent_disconnected and timed_out are intentionally NOT in the guard: both are
 -- server-side "we gave up waiting" markers, so a recovering agent posting a late
 -- genuine "completed" must be able to unwedge the row and deliver the real output.
-UPDATE patch_runs SET status = 'completed', shell_output = sqlc.arg('shell_output'), error_message = COALESCE(sqlc.narg('error_message')::text, error_message), completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'completed', shell_output = sqlc.arg('shell_output'), error_message = COALESCE(sqlc.narg('error_message')::text, CASE WHEN status IN ('agent_disconnected','timed_out') THEN NULL ELSE error_message END), completed_at = NOW(), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND NOT dry_run
   AND status IN ('queued','running','agent_disconnected','timed_out');
 

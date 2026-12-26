@@ -223,3 +223,42 @@ func TestARunThatIsStoppingHoldsTheHostUntilItsEnd(t *testing.T) {
 		t.Fatalf("after its end: status %v, stopping %v", got["status"], got["stopping"])
 	}
 }
+
+func TestALateResultClearsTheTextOfTheLostRun(t *testing.T) {
+	f := newPostPatchFixture(t)
+	for name, tc := range map[string]struct {
+		status, osType, stage, report string
+		dryRun                        bool
+		want                          string
+	}{
+		"completed after a disconnect":  {status: "agent_disconnected", osType: "linux", stage: "completed"},
+		"completed after a timeout":     {status: "timed_out", osType: "linux", stage: "completed"},
+		"on Windows":                    {status: "agent_disconnected", osType: "windows", stage: "completed"},
+		"dry run":                       {status: "agent_disconnected", osType: "linux", stage: "dry_run_completed", dryRun: true},
+		"never lost":                    {status: "running", osType: "linux", stage: "completed", want: "earlier"},
+		"completed with a text its own": {status: "agent_disconnected", osType: "windows", stage: "completed", report: "1 skipped", want: "1 skipped"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hostID := newAgentHost(t, f.d)
+			runID := f.runningRun(hostID, store.RebootPolicyNever)
+			if _, err := f.d.Exec(f.ctx, `UPDATE hosts SET os_type = $2 WHERE id = $1`, hostID, tc.osType); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.d.Exec(f.ctx, `UPDATE patch_runs SET status = $2, dry_run = $3, error_message = 'earlier' WHERE id = $1`, runID, tc.status, tc.dryRun); err != nil {
+				t.Fatal(err)
+			}
+			f.complete(hostID, runID, `{"stage":"`+tc.stage+`","output":"done","error_message":"`+tc.report+`"}`)
+			run, err := f.runs.GetByID(f.ctx, runID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if run.ErrorMessage != nil {
+				got = *run.ErrorMessage
+			}
+			if want := map[bool]string{true: "validated", false: "completed"}[tc.dryRun]; run.Status != want || got != tc.want {
+				t.Fatalf("status %s, text %q, want %s and %q", run.Status, got, want, tc.want)
+			}
+		})
+	}
+}

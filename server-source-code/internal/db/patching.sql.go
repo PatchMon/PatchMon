@@ -3240,7 +3240,7 @@ func (q *Queries) UpdatePatchRunCancelledOutput(ctx context.Context, arg UpdateP
 }
 
 const updatePatchRunCompleted = `-- name: UpdatePatchRunCompleted :execrows
-UPDATE patch_runs SET status = 'completed', shell_output = $1, error_message = COALESCE($2::text, error_message), completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'completed', shell_output = $1, error_message = COALESCE($2::text, CASE WHEN status IN ('agent_disconnected','timed_out') THEN NULL ELSE error_message END), completed_at = NOW(), updated_at = NOW()
 WHERE id = $3 AND NOT dry_run
   AND status IN ('queued','running','agent_disconnected','timed_out')
 `
@@ -3416,7 +3416,7 @@ func (q *Queries) UpdatePatchRunStarted(ctx context.Context, id string) (bool, e
 }
 
 const updatePatchRunValidated = `-- name: UpdatePatchRunValidated :execrows
-UPDATE patch_runs SET status = 'validated', shell_output = $1, packages_affected = $2, error_message = COALESCE($3::text, error_message), completed_at = NOW(), updated_at = NOW()
+UPDATE patch_runs SET status = 'validated', shell_output = $1, packages_affected = $2, error_message = COALESCE($3::text, CASE WHEN status IN ('agent_disconnected','timed_out') THEN NULL ELSE error_message END), completed_at = NOW(), updated_at = NOW()
 WHERE id = $4 AND dry_run
   AND status IN ('pending_validation','running','agent_disconnected','timed_out')
 `

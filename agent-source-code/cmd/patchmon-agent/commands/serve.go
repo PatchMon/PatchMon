@@ -1918,7 +1918,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	go runWSPingLoop(conn, wsPingPeriod, done)
 	go reportLeftRuns(done)
 	if vulnscan.Supported() {
-		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() { _ = conn.Close() }, done)
+		go vulnScanner().WatchCapability(vulnAnnounced, time.Minute, vulnscan.Capable, func() {
+			closeWhenIdle(func() { _ = conn.Close() }, done)
+		}, done)
 	}
 
 	configureWSDeadlines(conn)

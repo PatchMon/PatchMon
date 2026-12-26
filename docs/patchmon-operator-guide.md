@@ -5315,6 +5315,8 @@ sudo systemctl is-active patchmon-agent
 sudo systemctl daemon-reload
 ```
 
+Where the agent runs as root, do not stop or restart its service while a patch run is at work on the host: systemd then ends everything the agent has started, and a package can be left half installed. Restarts that PatchMon starts itself wait for the run.
+
 ##### Reading systemd Journal Logs
 
 ```bash
@@ -5493,6 +5495,8 @@ For the **Background Items Added** notification, see [Installing on macOS](#inst
 #### Windows Service Manager
 
 On Windows the agent runs as a native Windows Service managed by Service Control Manager (SCM). The installer registers it as `PatchMonAgent` with `StartupType=Automatic` so it starts with the OS.
+
+A Windows update or app that goes past its own time limit can still be installing after the patch run has ended, and PatchMon then no longer holds back a reboot. Check the host before you restart it.
 
 ##### Service File Location
 
