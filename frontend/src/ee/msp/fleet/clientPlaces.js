@@ -4,7 +4,7 @@ export const CLIENT_PLACES = [
 		name: "Shared workspace",
 		text: "Best for small clients. You give them host groups, and they see only their own hosts.",
 		login:
-			"View, and patch or reboot if you allow it. Same address for all your clients.",
+			"They see their hosts. You choose who may also patch and reboot. Same address for all your clients.",
 		note: "They can't bring their own single sign-on.",
 		next: "Name the client and choose its host groups, then add users.",
 	},

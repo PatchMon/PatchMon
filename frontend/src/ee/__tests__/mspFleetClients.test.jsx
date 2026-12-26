@@ -324,7 +324,7 @@ describe("an opened client of the shared workspace", () => {
 		});
 		expect(
 			within(await line("Coastline Cars")).getByRole("button", {
-				name: /^Delete Coastline Cars \(unavailable: move its 1 user or make them staff first\)$/,
+				name: /^Delete Coastline Cars \(unavailable: move its 1 user or make them internal first\)$/,
 			}),
 		).toBeDisabled();
 		fireEvent.click(
@@ -384,7 +384,7 @@ describe("an opened client of the shared workspace", () => {
 			},
 			[
 				"Delete Brightwell School",
-				"Delete Coastline Cars (unavailable: make its 1 user staff first)",
+				"Delete Coastline Cars (unavailable: make its 1 user internal first)",
 			],
 		],
 	])("offers only what works when staff %s", async (_, options, names) => {
@@ -497,7 +497,7 @@ describe("adding a client", () => {
 	});
 
 	const WARNING =
-		"Everybody who already has an account here is staff and sees the hosts of all clients. Check your list of users first. Once you have a client, a new account has no access until you assign it.";
+		"Everybody who already has an account here is internal and sees the hosts of all clients. Check your list of users first. Once you have a client, a new account has no access until you assign it.";
 	it("warns before the first client, not later", async () => {
 		const first = await open({
 			permissions: CLIENTS,

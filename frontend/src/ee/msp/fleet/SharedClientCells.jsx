@@ -59,8 +59,8 @@ export const SharedGroups = ({ client }) => {
 
 const deleteBlock = (users, canMove) =>
 	canMove
-		? `Move its ${plural(users, "user")} or make them staff first`
-		: `Make its ${plural(users, "user")} staff first`;
+		? `Move its ${plural(users, "user")} or make them internal first`
+		: `Make its ${plural(users, "user")} internal first`;
 
 export const SharedActions = ({ client, access, onEdit, onDelete }) => {
 	if (!access.canDelete) return null;
