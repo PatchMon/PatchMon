@@ -43,6 +43,11 @@ RETURNING id, host_id;
 -- name: UpdatePatchRunPackagesAffected :exec
 UPDATE patch_runs SET packages_affected = $2, updated_at = NOW() WHERE id = $1;
 
+-- name: LockDeletablePatchRun :one
+SELECT id FROM patch_runs
+WHERE id = $1 AND status IN ('queued', 'pending_validation', 'pending_approval', 'validated', 'approved', 'scheduled')
+FOR UPDATE;
+
 -- name: DeletePatchRun :exec
 DELETE FROM patch_runs WHERE id = $1;
 
@@ -495,6 +500,17 @@ WHERE patch_runs.id = sqlc.arg('id') AND patch_runs.status IN ('queued', 'schedu
   AND patch_runs.dispatch_deadline IS NOT NULL AND patch_runs.dispatch_deadline < LOCALTIMESTAMP
 RETURNING id, host_id, COALESCE(policy_name, '')::text AS policy_name,
           (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name;
+
+-- Keep the conditions in step with CancelUnapprovedPolicyRun.
+-- name: IsUnapprovedPolicyRun :one
+SELECT EXISTS (SELECT 1 FROM patch_runs
+    WHERE id = $1 AND status IN ('queued', 'scheduled') AND NOT dry_run
+      AND policy_snapshot ->> 'source' = 'policy' AND validation_run_id IS NULL AND approved_by_user_id IS NULL)::BOOLEAN;
+
+-- name: CancelUnapprovedPolicyRun :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = @error_message, completed_at = NOW(), updated_at = NOW()
+WHERE id = @id AND status IN ('queued', 'scheduled') AND NOT dry_run
+  AND policy_snapshot ->> 'source' = 'policy' AND validation_run_id IS NULL AND approved_by_user_id IS NULL;
 
 -- name: CloseWindowForPatchRuns :many
 UPDATE patch_runs

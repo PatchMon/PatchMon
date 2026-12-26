@@ -39,7 +39,9 @@ func (h *loggingHandlerImpl) ProcessTask(ctx context.Context, t *asynq.Task) err
 		h.log.Debug("async task started", "type", h.taskType, "payload", loggedPayload(t))
 	}
 	err := h.inner.ProcessTask(ctx, t)
-	if errors.Is(err, ErrRetryLater) {
+	if errors.Is(err, hostctx.ErrUpgrading) {
+		h.log.Debug("async task waits: its context is being upgraded", "type", h.taskType)
+	} else if errors.Is(err, ErrRetryLater) {
 		h.log.Info("async task will retry", "type", h.taskType, "reason", err)
 	} else if err != nil {
 		h.log.Error("async task failed", "type", h.taskType, "error", err, "payload", loggedPayload(t))
@@ -58,6 +60,9 @@ func loggedPayload(t *asynq.Task) string {
 }
 
 func retryDelay(n int, err error, t *asynq.Task) time.Duration {
+	if errors.Is(err, hostctx.ErrUpgrading) {
+		return upgradeRetryDelay
+	}
 	switch t.Type() {
 	case TypeRunScan:
 		return complianceScanRetryDelay
@@ -104,6 +109,7 @@ func NewServer(opts asynq.RedisClientOpt, registry *agentregistry.Registry, db *
 	srv := asynq.NewServer(opts, asynq.Config{
 		Concurrency:    10,
 		RetryDelayFunc: retryDelay,
+		IsFailure:      isFailure,
 		Queues:         queues,
 	})
 
@@ -151,7 +157,11 @@ type MuxOpts struct {
 // When log is set and LOG_LEVEL=debug, task start/complete/error are logged.
 func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux := asynq.NewServeMux()
-	mux.Use(canonicalPayloadHost(opts.PoolCache), leasePools)
+	var upgradeQueue taskQueue
+	if opts.QueueClient != nil {
+		upgradeQueue = opts.QueueClient
+	}
+	mux.Use(canonicalPayloadHost(opts.PoolCache), waitForUpgrade(upgradeQueue), leasePools)
 	registry, db, log := opts.Registry, opts.DB, opts.Log
 	wrap := func(typ string, h asynq.Handler) asynq.Handler { return loggingHandler(typ, h, log) }
 	mux.Handle(TypeReportNow, wrap(TypeReportNow, NewReportNowHandler(registry, db, opts.PoolCache, log)))
@@ -450,13 +460,5 @@ func RehydrateScheduledReports(qc *asynq.Client, defaultDB *database.DB, poolCac
 		}
 	}
 	rehydrateDB(defaultDB, "")
-	if poolCache != nil {
-		for _, host := range poolCache.ListHosts() {
-			d, err := poolCache.GetOrCreate(ctx, host)
-			if err != nil || d == nil {
-				continue
-			}
-			rehydrateDB(d, host)
-		}
-	}
+	onceForEachContext(ctx, poolCache, func(_ context.Context, d *database.DB, host string) { rehydrateDB(d, host) })
 }

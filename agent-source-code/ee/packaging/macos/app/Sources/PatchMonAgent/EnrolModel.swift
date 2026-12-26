@@ -111,8 +111,7 @@ final class EnrolModel: ObservableObject {
             let file = try SecretFile.create(contents: code.token)
             defer { file.remove() }
             let command = try PrivilegedCommand.enrol(
-                serverURL: code.serverURL.absoluteString,
-                skipSSLVerify: code.skipSSLVerify,
+                code: code,
                 tokenFile: file.path,
                 installService: !snapshot.daemonLoaded,
                 force: replacing && replaceConfirmed

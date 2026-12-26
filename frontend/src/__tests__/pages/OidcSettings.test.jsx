@@ -301,6 +301,14 @@ describe("OidcSettings refusal when no superadmin keeps a way in", () => {
 		).toHaveAttribute("aria-checked", "false");
 	});
 
+	it("says when the server manages single sign-on, without an import", async () => {
+		renderPage({ managed_by_server: true });
+		expect(
+			await screen.findByText(/^Single sign-on is managed by the server\./),
+		).toBeVisible();
+		expect(screen.queryByRole("button", { name: "Load from .env" })).toBeNull();
+	});
+
 	it("shows the refusal when importing from .env", async () => {
 		mocks.api.importFromEnv.mockRejectedValue(conflict());
 		renderPage({ configured_via_env: true });

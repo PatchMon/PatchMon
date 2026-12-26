@@ -173,7 +173,11 @@ export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
 				status: "failed",
 				packages_affected: [],
 				shell_output: run.shell_output || "",
-				error: run.error_message || "Dry run failed",
+				error:
+					run.error_message ||
+					(status === "cancelled"
+						? "The dry run was cancelled"
+						: "Dry run failed"),
 			};
 		}
 		const active = DRY_RUN_ACTIVE_STATUSES.includes(status);

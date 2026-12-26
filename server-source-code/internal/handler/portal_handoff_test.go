@@ -109,7 +109,7 @@ func (f *portalFixture) create(username, email string, password, twoFactor, acti
 		h := hardeningHash()
 		u.PasswordHash = &h
 	}
-	if err := f.users.Create(f.ctx, u); err != nil {
+	if err := store.NewUsersStore(f.d).Create(f.ctx, u); err != nil {
 		f.t.Fatal(err)
 	}
 	if twoFactor {
@@ -353,6 +353,19 @@ func TestPortalHandoffSignIn(t *testing.T) {
 			t.Fatalf("state reused: %d %s", rec.Code, rec.Body.String())
 		}
 	})
+
+	for minutes, want := range map[int]bool{16: true, 21: false} {
+		t.Run(fmt.Sprintf("the portal answers after %d minutes", minutes), func(t *testing.T) {
+			f := newPortalFixture(t)
+			f.bind(f.create("bound", "bound@example.test", true, false, true), "contact:1")
+			cookie := f.login(f.ctx)
+			f.mr.FastForward(time.Duration(minutes) * time.Minute)
+			rec := f.callback(f.ctx, cookie, f.sign(f.claims("contact:1", "bound@example.test", cookie.Value)))
+			if signedIn(rec) != want || (!want && !strings.Contains(rec.Body.String(), "expired")) {
+				t.Fatalf("%d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
 
 	t.Run("bound user signs in when the email matches, ASCII case ignored", func(t *testing.T) {
 		f := newPortalFixture(t)

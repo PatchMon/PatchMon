@@ -48,7 +48,7 @@ RETURNING portal_relink_allowed_until;
 -- name: SetFirstPassword :execrows
 UPDATE users SET password_hash = sqlc.arg(password_hash), password_change_required = false, previous_password_hash = NULL, updated_at = NOW()
 WHERE id = sqlc.arg(id) AND is_active AND password_hash IS NULL
-  AND oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL;
+  AND (role IN ('admin', 'superadmin') OR (oidc_sub IS NULL AND oidc_provider IS NULL AND discord_id IS NULL));
 
 -- name: ListActiveSuperadminSignIns :many
 SELECT id, (password_hash IS NOT NULL)::BOOLEAN AS has_password, (portal_subject IS NOT NULL)::BOOLEAN AS has_portal, oidc_sub, oidc_provider

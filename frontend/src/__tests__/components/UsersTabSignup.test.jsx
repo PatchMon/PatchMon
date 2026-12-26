@@ -6,6 +6,7 @@ import UsersTab from "../../components/settings/UsersTab";
 import { settingsAPI } from "../../utils/api";
 
 const toast = { success: vi.fn(), error: vi.fn() };
+const publicSettings = { current: {} };
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({ user: { id: "me", role: "superadmin" } }),
@@ -14,7 +15,7 @@ vi.mock("../../contexts/ConfirmContext", () => ({
 	useConfirm: () => vi.fn(),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
-	useSettings: () => ({ settings: { admin_mode: false } }),
+	useSettings: () => ({ settings: publicSettings.current }),
 }));
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => toast,
@@ -61,6 +62,7 @@ const renderTab = () => {
 describe("UsersTab self-registration switch", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
+		publicSettings.current = { admin_mode: false, signup_available: true };
 		vi.stubGlobal(
 			"fetch",
 			vi.fn(() =>
@@ -89,6 +91,23 @@ describe("UsersTab self-registration switch", () => {
 			screen.queryByLabelText(/default role for new users/i),
 		).not.toBeInTheDocument();
 	});
+
+	it.each([
+		{ admin_mode: true, signup_available: false },
+		{ admin_mode: false, signup_available: false },
+	])(
+		"hides the switch where sign-up is not available: %o",
+		async (settings) => {
+			publicSettings.current = settings;
+			renderTab();
+			await screen.findAllByText("me@x");
+			expect(
+				screen.queryByRole("switch", {
+					name: /enable user self-registration/i,
+				}),
+			).not.toBeInTheDocument();
+		},
+	);
 
 	it("keeps the new value and confirms when the save succeeds", async () => {
 		settingsAPI.update.mockResolvedValue({ data: {} });

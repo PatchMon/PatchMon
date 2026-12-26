@@ -1,6 +1,7 @@
 # PatchMon Agent Installation Script for Windows (Server-Provided Version)
 # The server injects PATCHMON_SERVER_URL, PATCHMON_BOOTSTRAP_TOKEN, PATCHMON_IGNORE_SSL
-# and PATCHMON_HOST_ID as env vars at the top of this script before serving it.
+# and PATCHMON_HOST_ID as env vars at the top of this script before serving it. The token is empty when the
+# command that runs this script sets PATCHMON_API_ID and PATCHMON_API_KEY itself.
 
 $ErrorActionPreference = "Stop"
 
@@ -578,6 +579,7 @@ $ServerURL     = $env:PATCHMON_SERVER_URL
 $BootstrapToken = $env:PATCHMON_BOOTSTRAP_TOKEN
 $APIID         = $env:PATCHMON_API_ID
 $APIKey        = $env:PATCHMON_API_KEY
+$env:PATCHMON_API_KEY = $null
 $InstallPath   = "C:\Program Files\PatchMon"
 $ConfigPath    = "C:\ProgramData\PatchMon"
 $SkipSslVerify = ($env:PATCHMON_IGNORE_SSL -eq "true" -or $env:PATCHMON_IGNORE_SSL -eq "1")
