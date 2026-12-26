@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 )
 
 // ErrUpgrading means that the context's database waits for its migrations or is running them.
@@ -191,4 +193,66 @@ func (c *PoolCache) StopUpgrades(ctx stdctx.Context) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// UpgradeResult is what UpgradeAll did for one context. From and To are core schema versions.
+type UpgradeResult struct {
+	Host     string
+	UpToDate bool
+	From, To uint
+	Took     time.Duration
+	Err      error
+}
+
+// UpgradeAll brings the database of every registered context up to date, as many at a time as the configuration allows,
+// and calls report once for each, never at the same time. When ctx ends, it reports the remaining contexts as not started.
+func (c *PoolCache) UpgradeAll(ctx stdctx.Context, report func(UpgradeResult)) {
+	hosts := c.ListHosts()
+	slices.Sort(hosts)
+	next := make(chan string)
+	results := make(chan UpgradeResult)
+	var wg sync.WaitGroup
+	for range c.upgrades.limit {
+		wg.Go(func() {
+			for host := range next {
+				results <- c.upgradeNow(ctx, host)
+			}
+		})
+	}
+	go func() {
+		for _, host := range hosts {
+			next <- host
+		}
+		close(next)
+		wg.Wait()
+		close(results)
+	}()
+	for r := range results {
+		report(r)
+	}
+}
+
+func (c *PoolCache) upgradeNow(ctx stdctx.Context, host string) UpgradeResult {
+	r := UpgradeResult{Host: host}
+	entry := c.Entry(host)
+	switch {
+	case ctx.Err() != nil:
+		r.Err = errors.New("not started")
+		return r
+	case entry == nil || entry.DatabaseURL == "":
+		r.Err = errors.New("the registry has no database for it")
+		return r
+	}
+	checkCtx, cancel := stdctx.WithTimeout(ctx, migrationCheckTimeout)
+	defer cancel()
+	if r.UpToDate, r.Err = migrate.UpToDate(checkCtx, c.migrationDSN(entry)); r.UpToDate || r.Err != nil {
+		return r
+	}
+	started := time.Now()
+	r.From, r.To, r.Err = migrate.Upgrade(ctx, c.migrationDSN(entry))
+	r.Took = time.Since(started)
+	if r.Err != nil && ctx.Err() != nil {
+		r.Err = errors.New("interrupted, run the command again")
+	}
+	return r
 }

@@ -47,6 +47,9 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "account-link" {
 		os.Exit(accountLinkCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "upgrade-contexts" {
+		os.Exit(upgradeContextsCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	warnIgnoredArgument(os.Args[1:], os.Stderr)
 	cfg, err := config.Load()
 	if err != nil {

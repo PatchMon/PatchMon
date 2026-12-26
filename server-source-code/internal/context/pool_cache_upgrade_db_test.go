@@ -361,3 +361,65 @@ func TestStoppingFinishesTheRunningMigration(t *testing.T) {
 		t.Errorf("the next server did not finish the upgrade: %v", err)
 	}
 }
+
+func TestUpgradeAllReportsEveryContextAndCanRunAgain(t *testing.T) {
+	f := newUpgradeFleet(t, 30)
+	const broken, unreachable = "ctx-07.example.com", "ctx-08.example.com"
+	conn, err := pgx.Connect(stdctx.Background(), f.reg.byHost[broken].DatabaseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(stdctx.Background(), `DROP TABLE hosts CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close(stdctx.Background())
+	f.reg.byHost[unreachable].DatabaseURL = "postgresql://someone:s3cr3t@127.0.0.1:1/none"
+
+	run := func() map[string]UpgradeResult {
+		t.Helper()
+		peak := f.watchMigrations()
+		got := map[string]UpgradeResult{}
+		f.cache(2).UpgradeAll(stdctx.Background(), func(r UpgradeResult) {
+			if _, twice := got[r.Host]; twice {
+				t.Errorf("%s reported twice", r.Host)
+			}
+			got[r.Host] = r
+		})
+		if n := peak(); n > 2 {
+			t.Errorf("%d contexts migrated at the same time, want at most 2", n)
+		}
+		if len(got) != len(f.hosts) {
+			t.Errorf("%d contexts reported, want %d", len(got), len(f.hosts))
+		}
+		for _, host := range []string{broken, unreachable} {
+			if err := got[host].Err; err == nil || strings.Contains(err.Error(), "s3cr3t") {
+				t.Errorf("%s: %v", host, err)
+			}
+			delete(got, host)
+		}
+		return got
+	}
+	for host, r := range run() {
+		if r.Err != nil || r.UpToDate || r.From != publicSchema || r.To <= publicSchema {
+			t.Errorf("first run, %s: %+v", host, r)
+		}
+	}
+	for host, r := range run() {
+		if r.Err != nil || !r.UpToDate {
+			t.Errorf("second run, %s: %+v", host, r)
+		}
+	}
+
+	stopped, cancel := stdctx.WithCancel(stdctx.Background())
+	cancel()
+	n := 0
+	f.cache(2).UpgradeAll(stopped, func(r UpgradeResult) {
+		n++
+		if r.Err == nil {
+			t.Errorf("%s reported as done after the command was interrupted", r.Host)
+		}
+	})
+	if n != len(f.hosts) {
+		t.Errorf("%d contexts reported after an interruption, want %d", n, len(f.hosts))
+	}
+}
