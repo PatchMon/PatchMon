@@ -126,6 +126,15 @@ func TestTheOwnerSetsUpAContextWhilePortalSignInIsOff(t *testing.T) {
 		t.Fatal("no hand-off of the owner signed in")
 	}
 	r.wantUsers("the owner", "superadmin/1")
+	if rec := owner.do(http.MethodGet, "/api/v1/auth/profile", nil); !strings.Contains(rec.Body.String(), `"show_backup_password_reminder":true`) {
+		t.Errorf("the owner is not asked to set a password: %s", rec.Body)
+	}
+	if rec := owner.do(http.MethodPut, "/api/v1/auth/change-password", map[string]any{"newPassword": pathsNew}); rec.Code != http.StatusOK {
+		t.Errorf("the owner's first password: %d %s", rec.Code, rec.Body)
+	}
+	if rec := r.browser("d6").login("owner@example.test", pathsNew); !isSignedIn(rec) {
+		t.Errorf("the owner's next sign-in: %d %s", rec.Code, rec.Body)
+	}
 	refused("a hand-off of the owner that started before set-up", again.backFromPortal(waiting, "contact:1", "owner@example.test", true), off)
 	refused("a hand-off of a colleague that started before set-up", colleague.backFromPortal(late, "contact:2", "colleague@example.test", false), off)
 	r.wantUsers("hand-offs that started before set-up", "superadmin/1")

@@ -27,5 +27,5 @@ func (h *AuthHandler) showBackupPasswordReminder(ctx context.Context, u *models.
 		}
 		return false
 	}
-	return s.PortalSigninEnabled && !h.localAuthConfiguredOff(ctx)
+	return (s.PortalSigninEnabled || u.Role == "superadmin") && !h.localAuthConfiguredOff(ctx)
 }

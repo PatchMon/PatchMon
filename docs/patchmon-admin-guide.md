@@ -6127,7 +6127,7 @@ While your account has no other way in, the dashboard shows **Set a backup passw
 
 To use the password, enter your email address (or your username, shown in **My Profile**) and the password on the PatchMon sign-in page, then your authenticator code if two-factor authentication is on. **Continue with your PatchMon account** keeps working as before.
 
-Only you see the reminder, and only about your own account. It goes away for good, on every device, when you set a password or dismiss it with the **X**. It is not shown if you also sign in with SSO or Discord, while **Disable local auth** is on, while **Continue with your PatchMon account** is turned off, or on a self-hosted server.
+Only you see the reminder, and only about your own account. It goes away for good, on every device, when you set a password or dismiss it with the **X**. It is not shown if you also sign in with SSO or Discord, while **Disable local auth** is on, or on a self-hosted server. While **Continue with your PatchMon account** is turned off, only a superadmin sees it.
 
 ---
 
