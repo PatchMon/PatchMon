@@ -8601,13 +8601,15 @@ You do not need any of this to run PatchMon. It matters if you are subject to su
 
 | Artefact | Where |
 |----------|-------|
-| Build provenance for the server image | Attached to the image in GHCR, and in the GitHub attestation store |
-| SBOM for the server image | Attached to the image in GHCR, and in the GitHub attestation store |
+| Build provenance for the server image | GitHub attestation store |
+| SBOM for the server image | GitHub attestation store |
 | Build provenance for release binaries | GitHub attestation store |
 | `SHA256SUMS` | Release assets on the GitHub release page |
 | `sbom-source.cdx.json` | Release assets on the GitHub release page |
 
 SBOMs are CycloneDX JSON.
+
+From 2.2.0 the attestations are not attached to the image itself. The GitHub CLI finds them in the attestation store by the digest of the image. Tools that look for attestations in the registry, and `gh attestation verify --bundle-from-oci`, find none.
 
 ### Prerequisites
 
@@ -8619,24 +8621,35 @@ gh attestation verify --help
 
 If that command is not recognised, update the CLI.
 
-Verification does not require you to be signed in to anything, and does not require the image to be pulled first.
+The CLI must be signed in to GitHub, with `gh auth login` or with a token in `GH_TOKEN`. The attestations are public, so any GitHub account will do. You do not have to sign in to the registry or pull the image first.
 
 ### Verifying the container image
 
 ```bash
 gh attestation verify \
-  oci://ghcr.io/patchmon/patchmon-server:2.0.3 \
-  --repo PatchMon/PatchMon
+  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0
 ```
 
-Replace `2.0.3` with the version you are deploying. A successful run prints the source commit and the workflow that built the image. A failure means the image was not built by our pipeline from our repository, and you should not deploy it.
+Replace `2.2.0` with the version you are deploying, in both places. The command works for every release from 2.1.3.
+
+- `--signer-workflow` accepts only an attestation signed by the workflow that builds our release images.
+- `--source-ref` accepts only a build of that release tag. Without it, a development build of the main branch passes as well.
+
+A successful run ends with "Verification succeeded!" and shows the repository, the workflow and the release tag. In a script, check the exit code: `0` means verified, and the command prints nothing when its output is not a terminal.
+
+If the command finds no attestation for the image, or the attestation does not match, do not deploy the image. See Troubleshooting below for the cases that have another cause.
 
 To pin by digest instead of tag, which is what we recommend in production because a tag can be moved:
 
 ```bash
 gh attestation verify \
   oci://ghcr.io/patchmon/patchmon-server@sha256:<digest> \
-  --repo PatchMon/PatchMon
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0
 ```
 
 ### Verifying release binaries
@@ -8657,21 +8670,20 @@ The checksum check catches a truncated or corrupted download. The attestation ch
 
 The simplest route is the release page: download `sbom-source.cdx.json` from the release assets.
 
-To pull the image SBOM out of the registry instead:
+To get the image SBOM, verify its attestation and write the contents to a file:
 
 ```bash
-gh attestation download \
-  oci://ghcr.io/patchmon/patchmon-server:2.0.3 \
-  --repo PatchMon/PatchMon
+gh attestation verify \
+  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  --repo PatchMon/PatchMon \
+  --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
+  --source-ref refs/tags/v2.2.0 \
+  --predicate-type https://cyclonedx.org/bom \
+  --format json \
+  --jq '.[0].verificationResult.statement.predicate' > sbom-image.cdx.json
 ```
 
-That writes a Sigstore bundle. The SBOM is the `predicate` field inside the signed payload:
-
-```bash
-jq -r '.dsseEnvelope.payload' <bundle-file> | base64 -d | jq '.predicate' > sbom.cdx.json
-```
-
-Both SBOMs are also kept as build artefacts on the Actions run that produced the release, under the name `sbom-server-<version>`, for as long as GitHub retains them.
+Both SBOMs are also kept as build artefacts on the Actions run that produced the release, under the name `sbom-server-v<version>`, for as long as GitHub retains them.
 
 ### Why there are two SBOMs
 
@@ -8689,7 +8701,7 @@ One component is in neither file: the SCAP security policy content used for comp
 Verification works against a digest, so you can check an image that is already on the host:
 
 ```bash
-docker image inspect ghcr.io/patchmon/patchmon-server:2.0.3 \
+docker image inspect ghcr.io/patchmon/patchmon-server:2.2.0 \
   --format '{{index .RepoDigests 0}}'
 ```
 
@@ -8697,11 +8709,22 @@ Feed the resulting `name@sha256:...` value to `gh attestation verify` with the `
 
 ### Troubleshooting
 
-**"no attestations found"**
+**"HTTP 404: Not Found" or "no attestations found"**
 
-Attestations start with the release in which this chapter first appeared. Earlier releases have none, and this is expected rather than a sign of tampering. Check the release notes for the first version that carries them.
+GitHub has no attestation for that digest. This is expected in two cases:
 
-The `edge` tag is built from the main branch and does carry attestations, but the tag moves with every merge, so verify `edge` by digest rather than by tag.
+- Images of releases before 2.1.3 have no attestation.
+- The digest is that of one platform (`linux/amd64` or `linux/arm64`). The attestation belongs to the digest of the whole image, which is the one that `docker buildx imagetools inspect ghcr.io/patchmon/patchmon-server:2.2.0` shows at the top.
+
+In any other case, do not deploy the image.
+
+**"To get started with GitHub CLI, please run: gh auth login"**
+
+The CLI is not signed in, and nothing was checked. See Prerequisites above.
+
+**Verifying the `edge` image**
+
+`ghcr.io/patchmon/patchmon-server-edge:edge` is built from the main branch, so use `--source-ref refs/heads/main`. The tag moves with every merge, so verify it by digest rather than by tag.
 
 **Verification fails on an image from a mirror or a private registry**
 
@@ -8709,7 +8732,7 @@ The attestation is bound to the image digest, not to its location, so a straight
 
 **Verifying a copy held in your own registry**
 
-Attestations are recorded in the GitHub attestation store as well as being attached to the image, so verification does not depend on where the image is stored. A copy mirrored into your own registry verifies normally, provided it was copied by digest. Point `gh attestation verify` at your own reference with the `oci://` prefix.
+Attestations are kept in the GitHub attestation store, so verification does not depend on where the image is stored. A copy mirrored into your own registry verifies normally, provided it was copied by digest. Point `gh attestation verify` at your own reference with the `oci://` prefix.
 
 ### See also
 
