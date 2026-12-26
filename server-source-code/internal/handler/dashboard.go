@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -542,13 +543,19 @@ func (h *DashboardHandler) HostQueue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Merge with DB job_history (exclude live job IDs already in data)
+	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
+	recorded := make(map[string]bool, len(dbRows))
+	for _, dbRow := range dbRows {
+		recorded[dbRow.JobID] = true
+	}
 	liveIDs := make(map[string]bool)
 	if hist, ok := data["jobHistory"].([]queue.HostJobRow); ok {
+		hist = slices.DeleteFunc(hist, func(j queue.HostJobRow) bool { return recorded[j.JobID] && !liveStateCounts(j) })
+		data["jobHistory"] = hist
 		for _, j := range hist {
 			liveIDs[j.JobID] = true
 		}
 	}
-	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
 	for _, dbRow := range dbRows {
 		if liveIDs[dbRow.JobID] {
 			continue
@@ -715,7 +722,7 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 	for _, row := range rows {
 		item := activityItemFromStore(row)
 		if row.Kind == "job" && row.JobID != nil {
-			if live, ok := liveByJobID[*row.JobID]; ok {
+			if live, ok := liveByJobID[*row.JobID]; ok && liveStateCounts(live) {
 				applyLiveJobState(&item, live)
 			}
 		}
@@ -747,6 +754,10 @@ func splitCSV(s string) []string {
 	}
 	return out
 }
+
+// liveStateCounts is false for a job the queue has finished with: an install is only sent by then, and its history row
+// has the outcome the agent reported.
+func liveStateCounts(live queue.HostJobRow) bool { return live.Status != "completed" }
 
 func applyLiveJobState(item *activityItem, live queue.HostJobRow) {
 	item.Status = live.Status

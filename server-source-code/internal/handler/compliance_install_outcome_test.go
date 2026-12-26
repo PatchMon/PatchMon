@@ -218,3 +218,47 @@ func TestAnInstallTheAgentNeverAnswersEndsAsFailed(t *testing.T) {
 	r.report(id, "done", "Installation complete")
 	r.wantRow(id, "completed", "")
 }
+
+func TestAgentActivityShowsWhatBecameOfAnInstall(t *testing.T) {
+	r := newInstallRig(t)
+	h := NewDashboardHandler(store.NewDashboardStore(r.d), store.NewHostsStore(r.d), nil, nil, nil, store.NewAgentActivityStore(r.d), r.inspector)
+	want := func(step, job, status, message string) {
+		t.Helper()
+		for page, c := range map[string]struct {
+			fn      http.HandlerFunc
+			rows    string
+			message string
+		}{"activity": {h.HostActivity, "items", "error_message"}, "queue": {h.HostQueue, "jobHistory", "error_message"}} {
+			code, body := r.call(c.fn)
+			if data, ok := body["data"].(map[string]any); ok {
+				body = data
+			}
+			rows, _ := body[c.rows].([]any)
+			found := 0
+			for _, row := range rows {
+				m, _ := row.(map[string]any)
+				if m["job_id"] != job {
+					continue
+				}
+				found++
+				got, _ := m[c.message].(string)
+				if m["status"] != status || got != message {
+					t.Errorf("%s, %s: %v %q, want %s %q", step, page, m["status"], got, status, message)
+				}
+			}
+			if code != http.StatusOK || found != 1 {
+				t.Errorf("%s, %s: status %d, %d rows of the job: %v", step, page, code, found, body)
+			}
+		}
+	}
+	job := r.install()
+	r.wantRow(job, "active", "")
+	want("still installing", job, "active", "")
+	r.report(job, "failed", "apt is locked")
+	want("failed", job, "failed", "apt is locked")
+
+	job = r.install()
+	r.wantRow(job, "active", "")
+	r.sweepAfter("21 minutes")
+	want("never answered", job, "failed", queue.InstallNotReported)
+}
