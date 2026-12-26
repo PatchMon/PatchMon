@@ -24,6 +24,9 @@ func NewScopeHook(lic *license.Service) clientscope.Hook { return &scopeHook{lic
 func (h *scopeHook) Licensed(ctx context.Context) bool { return ClientLoginsLicensed(ctx, h.lic) }
 
 func (h *scopeHook) Lookup(ctx context.Context, normal *database.DB, userID string) (*clientscope.Scope, error) {
+	if !clientLoginsAllowed(ctx) {
+		return nil, nil
+	}
 	var stored string
 	var clientID, role *string
 	err := normal.RawQueryRow(ctx, `SELECT u.role, c.client_id, c.role FROM users u LEFT JOIN msp_client_users c ON c.user_id = u.id WHERE u.id = $1`, userID).
@@ -50,4 +53,26 @@ func (h *scopeHook) ClientDB(ctx context.Context, normal *database.DB) (*databas
 		return nil, errNotAllowedHere
 	}
 	return h.pools.get(ctx, normal)
+}
+
+func (h *scopeHook) HasClients(ctx context.Context, query clientscope.QueryRow) (has bool, err error) {
+	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_clients)`).Scan(&has)
+	return has, err
+}
+
+func (h *scopeHook) BelongsToClient(ctx context.Context, query clientscope.QueryRow, userID string) (belongs bool, err error) {
+	err = query(ctx, `SELECT EXISTS (SELECT 1 FROM msp_client_users WHERE user_id = $1)`, userID).Scan(&belongs)
+	return belongs, err
+}
+
+func (h *scopeHook) Enter(ctx context.Context, normal *database.DB) (func(), error) {
+	s, ok := clientscope.From(ctx)
+	if !ok {
+		return nil, errNoScope
+	}
+	p, err := h.pools.open(normal)
+	if err != nil {
+		return nil, err
+	}
+	return p.turns.enter(ctx, s.ClientID)
 }

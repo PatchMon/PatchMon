@@ -76,7 +76,7 @@ func newPortalFixture(t *testing.T) *portalFixture {
 		loginLockout: store.NewLoginLockoutStore(rr, nil, 3, 15), tfaLockout: store.NewTfaLockoutStore(rr, nil, 3, 15), tfaReplay: store.NewTfaReplayStore(rr)}
 	auth.WithAudit(store.NewAuditLogsStore(d))
 	enc := testEncryption(t)
-	users.WithSignInPolicy(SignInPolicy(cfg, enc))
+	users.WithSignInPolicy(SignInPolicy(cfg, enc)).WithFirstUserRule(FirstUserRule(cfg, true))
 	ph := NewPortalHandoffHandler(cfg, nil, store.NewPortalHandoffStore(rr), store.NewOidcSessionStore(rr), users, store.NewSettingsStore(d).WithSignInPolicy(SignInPolicy(cfg, enc)), auth, nil)
 	oh := (&OidcHandler{cfg: &config.Config{}, users: users, auth: auth, oidcStore: store.NewOidcSessionStore(rr), entries: map[string]*oidcContextEntry{}}).WithPortalHandoff(ph)
 	secret, _, err := util.GenerateTOTPSecret("PatchMon", "test")
@@ -786,7 +786,8 @@ func TestSetupAdminClosedWhenPortalHandoffApplies(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup-admin", bytes.NewReader(body)).WithContext(ctx)
 		req.RemoteAddr = "198.51.100.32:40000"
 		rec := httptest.NewRecorder()
-		(&AuthHandler{cfg: cfg, users: f.users, sessions: store.NewSessionsStore(f.d)}).SetupAdmin(rec, req)
+		users := store.NewUsersStore(f.d).WithFirstUserRule(FirstUserRule(cfg, true))
+		(&AuthHandler{cfg: cfg, users: users, sessions: store.NewSessionsStore(f.d)}).SetupAdmin(rec, req)
 		return rec
 	}
 	if rec := post(f.ctx, f.auth.cfg, "intruder"); rec.Code != http.StatusForbidden || f.userCount() != 0 {
@@ -803,7 +804,8 @@ func TestSetupAdminClosedWhenPortalHandoffApplies(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup-admin", bytes.NewReader(body))
 		req.RemoteAddr = "198.51.100.33:40000"
 		rec := httptest.NewRecorder()
-		(&AuthHandler{cfg: g.auth.cfg, users: g.users, sessions: store.NewSessionsStore(g.d)}).SetupAdmin(rec, req)
+		users := store.NewUsersStore(g.d).WithFirstUserRule(FirstUserRule(g.auth.cfg, false))
+		(&AuthHandler{cfg: g.auth.cfg, users: users, sessions: store.NewSessionsStore(g.d)}).SetupAdmin(rec, req)
 		return rec
 	})(); rec.Code != http.StatusCreated {
 		t.Fatalf("self-hosted with the variables set but no registry entry: %d %s", rec.Code, rec.Body.String())

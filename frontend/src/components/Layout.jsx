@@ -46,7 +46,10 @@ import { useSettings } from "../contexts/SettingsContext";
 import SidebarContext from "../contexts/SidebarContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useUpdateNotification } from "../contexts/UpdateNotificationContext";
+import ClientName from "../ee/msp/client/ClientName";
+import { clientNavigation } from "../ee/msp/client/clientNavigation";
 import { useCanOpenFleet } from "../ee/msp/fleet/fleetAccess";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { useCurrentItemInView } from "../hooks/useCurrentItemInView";
 import { useLeaveUnsent } from "../hooks/useLeaveUnsent";
 import { useGlobalRefresh } from "../hooks/usePageRefresh";
@@ -190,11 +193,12 @@ const HostsNavBadge = ({ total, connected }) => {
 
 const Layout = ({ children }) => {
 	const motionAllowed = useMotionAllowed();
+	const clientMode = useClientMode();
 	const [entering] = useState(consumeShellEntrance);
 	useEffect(() => {
-		warmPages();
+		if (!clientMode) warmPages();
 		clearShellEntrance();
-	}, []);
+	}, [clientMode]);
 	// When used as a layout route, render Outlet; otherwise render children (backwards compat)
 	const content = children ?? <Outlet />;
 	const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -299,6 +303,7 @@ const Layout = ({ children }) => {
 	const { data: versionInfo } = useQuery({
 		queryKey: ["versionInfo"],
 		queryFn: () => versionAPI.getCurrent().then((res) => res.data),
+		enabled: !clientMode,
 		staleTime: 300000, // Consider data stale after 5 minutes
 	});
 
@@ -318,7 +323,7 @@ const Layout = ({ children }) => {
 	const { data: wsStatusSummary } = useQuery({
 		queryKey: ["wsStatusSummary"],
 		queryFn: () => dashboardAPI.getWsStatusSummary().then((res) => res.data),
-		enabled: canViewHostsAllowed,
+		enabled: canViewHostsAllowed && !clientMode,
 		refetchInterval: 10000,
 		staleTime: 10000,
 	});
@@ -630,7 +635,14 @@ const Layout = ({ children }) => {
 		return nav;
 	};
 
-	const navigation = buildNavigation();
+	const navigation = clientMode
+		? clientNavigation({
+				canViewDashboard,
+				canViewHosts,
+				canViewPackages,
+				hasModule,
+			})
+		: buildNavigation();
 
 	const isActive = (path) =>
 		location.pathname === path ||
@@ -729,7 +741,7 @@ const Layout = ({ children }) => {
 		};
 	}, []);
 
-	const canSearch = canViewHostsAllowed;
+	const canSearch = canViewHostsAllowed && !clientMode;
 	const hasDashboardItem = navigation.some((item) => item.name);
 
 	useEffect(() => {
@@ -1049,7 +1061,7 @@ const Layout = ({ children }) => {
 		return `${seconds}s ago`;
 	};
 
-	const isSettingsPage = isSettingsMenuPath(location.pathname);
+	const isSettingsPage = !clientMode && isSettingsMenuPath(location.pathname);
 	useScrollMore(
 		desktopNavRef,
 		`${isSettingsPage}-${sidebarCollapsed}-${expandedNav}`,
@@ -1734,6 +1746,11 @@ const Layout = ({ children }) => {
 									/>
 								</Link>
 							</div>
+							{clientMode && (
+								<div className="mt-4 px-2">
+									<ClientName />
+								</div>
+							)}
 							<nav
 								ref={mobileNavRef}
 								className="sidebar-scroll mt-8 min-h-0 flex-1 space-y-6 overflow-y-auto px-2"
@@ -1750,17 +1767,19 @@ const Layout = ({ children }) => {
 								{/* Mobile Logout Section */}
 								<div className="mt-8 pt-4 border-t border-secondary-200 dark:border-secondary-700">
 									<div className="px-2 space-y-1">
-										<button
-											type="button"
-											onClick={() => {
-												setLinksOpen(true);
-												setSidebarOpen(false);
-											}}
-											className="w-full group flex items-center px-2 py-2 text-sm font-medium rounded-md text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white min-h-[44px]"
-										>
-											<Link2 className="mr-3 h-5 w-5" />
-											Links
-										</button>
+										{!clientMode && (
+											<button
+												type="button"
+												onClick={() => {
+													setLinksOpen(true);
+													setSidebarOpen(false);
+												}}
+												className="w-full group flex items-center px-2 py-2 text-sm font-medium rounded-md text-secondary-600 dark:text-white hover:bg-secondary-50 dark:hover:bg-secondary-700 hover:text-secondary-900 dark:hover:text-white min-h-[44px]"
+											>
+												<Link2 className="mr-3 h-5 w-5" />
+												Links
+											</button>
+										)}
 										<Link
 											to="/settings/profile"
 											className={`group flex items-center px-2 py-2 text-sm font-medium rounded-md ${
@@ -1877,6 +1896,7 @@ const Layout = ({ children }) => {
 									</Link>
 								)}
 							</div>
+							{clientMode && <ClientName collapsed={sidebarCollapsed} />}
 							<nav
 								ref={desktopNavRef}
 								className={`sidebar-scroll flex-1 flex flex-col overflow-y-auto overflow-x-hidden min-h-0${
@@ -1929,16 +1949,18 @@ const Layout = ({ children }) => {
 												?
 											</kbd>
 										</button>
-										<button
-											type="button"
-											onClick={() => setLinksOpen(true)}
-											className="mb-1 flex w-full items-center gap-x-3 rounded-md px-2 py-1.5 text-left transition-all duration-200 hover:bg-secondary-50 dark:hover:bg-secondary-700"
-										>
-											<Link2 className="h-5 w-5 shrink-0 text-secondary-500 dark:text-white" />
-											<span className="text-sm leading-6 font-semibold truncate text-secondary-700 dark:text-secondary-200">
-												Links
-											</span>
-										</button>
+										{!clientMode && (
+											<button
+												type="button"
+												onClick={() => setLinksOpen(true)}
+												className="mb-1 flex w-full items-center gap-x-3 rounded-md px-2 py-1.5 text-left transition-all duration-200 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+											>
+												<Link2 className="h-5 w-5 shrink-0 text-secondary-500 dark:text-white" />
+												<span className="text-sm leading-6 font-semibold truncate text-secondary-700 dark:text-secondary-200">
+													Links
+												</span>
+											</button>
+										)}
 										<div className="flex items-center justify-between">
 											<Link
 												to="/settings/profile"
@@ -2027,16 +2049,18 @@ const Layout = ({ children }) => {
 												<Keyboard className="h-5 w-5" />
 											</button>
 										</Tooltip>
-										<Tooltip content="Links" side="right" variant="label">
-											<button
-												type="button"
-												onClick={() => setLinksOpen(true)}
-												aria-label="Links"
-												className="flex items-center justify-center w-full p-2 rounded-md transition-colors text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-700"
-											>
-												<Link2 className="h-5 w-5" />
-											</button>
-										</Tooltip>
+										{!clientMode && (
+											<Tooltip content="Links" side="right" variant="label">
+												<button
+													type="button"
+													onClick={() => setLinksOpen(true)}
+													aria-label="Links"
+													className="flex items-center justify-center w-full p-2 rounded-md transition-colors text-secondary-700 dark:text-secondary-200 hover:bg-secondary-50 dark:hover:bg-secondary-700"
+												>
+													<Link2 className="h-5 w-5" />
+												</button>
+											</Tooltip>
+										)}
 										<Link
 											to="/settings/profile"
 											className={`flex items-center justify-center p-2 rounded-md transition-colors ${
@@ -2159,18 +2183,22 @@ const Layout = ({ children }) => {
 						</main>
 					</div>
 
-					{/* Release Notes Modal */}
-					<ReleaseNotesModal
-						isOpen={showReleaseNotes}
-						onAccept={() => setShowReleaseNotes(false)}
-					/>
+					{!clientMode && (
+						<>
+							{/* Release Notes Modal */}
+							<ReleaseNotesModal
+								isOpen={showReleaseNotes}
+								onAccept={() => setShowReleaseNotes(false)}
+							/>
 
-					<LinksModal
-						isOpen={linksOpen}
-						onClose={closeLinks}
-						onDonate={openDonate}
-					/>
-					<SearchModal isOpen={searchOpen} onClose={closeSearch} />
+							<LinksModal
+								isOpen={linksOpen}
+								onClose={closeLinks}
+								onDonate={openDonate}
+							/>
+							<SearchModal isOpen={searchOpen} onClose={closeSearch} />
+						</>
+					)}
 					<KeyboardShortcuts
 						navigation={navigation}
 						onRefresh={refreshAll}

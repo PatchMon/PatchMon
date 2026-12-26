@@ -227,8 +227,12 @@ var passwordChangeRoutes = map[string]bool{
 }
 
 func writeAccountSetupRequired(w http.ResponseWriter, code, msg string) {
+	writeCodedError(w, http.StatusForbidden, code, msg)
+}
+
+func writeCodedError(w http.ResponseWriter, status int, code, msg string) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusForbidden)
+	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(map[string]string{"error": msg, "code": code})
 }
 

@@ -82,7 +82,7 @@ func (s *UsersStore) portalLinkTx(ctx context.Context, audit *AuditEntry, link f
 
 // CreateFirstPortalUser is CreateFirstAdmin for the owner's first sign-in through the portal hand-off, bound to the portal subject.
 func (s *UsersStore) CreateFirstPortalUser(ctx context.Context, u *models.User, subject string, audit AuditEntry) error {
-	return s.createFirst(ctx, u, audit, func(q *db.Queries) error {
+	return s.createFirst(ctx, u, true, audit, func(q *db.Queries) error {
 		if err := q.CreateUser(ctx, userParams(u, EmailSetByPortal)); err != nil {
 			return err
 		}

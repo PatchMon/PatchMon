@@ -15,6 +15,12 @@ import TableShell from "../../components/ui/TableShell";
 import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
+import {
+	clientVulnHost,
+	hasFailedChecks,
+	isClientInventory,
+} from "../msp/client/vulnScope";
+import { useClientMode } from "../msp/useClientMode";
 import ActionCard from "./ActionCard";
 import CveDrawer from "./CveDrawer";
 import { FindingsList } from "./ExposureTab";
@@ -77,6 +83,7 @@ const sortVulns = (rows) =>
 const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const { canManageHosts, entitlements } = useAuth();
 	const canManage = canManageHosts();
+	const clientMode = useClientMode();
 	const canScan = canManage && entitlements?.modules?.pmvas !== "read_only";
 	const [cveId, setCveId] = useState(null);
 	const [patchTarget, setPatchTarget] = useState(null);
@@ -89,8 +96,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 		queryKey: vulnKeys.host(hostId),
 		queryFn: () => vulnAPI.getHost(hostId),
 		enabled: Boolean(hostId),
+		select: clientMode ? clientVulnHost : undefined,
 	});
-	const actionsQ = useQuery(vulnActionsQuery);
+	const actionsQ = useQuery({ ...vulnActionsQuery, enabled: !clientMode });
 
 	const scan = useVulnScan();
 
@@ -148,6 +156,8 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							{limitReasonText(data.host.limit_reason, data.host.limit_value)}{" "}
 							<LicenceLimitLink />
 						</>
+					) : clientMode ? (
+						"Results show here after its first scan. Ask your provider if you expected one."
 					) : (
 						"The agent sends an inventory once a day. Results show here after the first scan."
 					)}
@@ -249,39 +259,41 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				</div>
 			</div>
 
-			<div className="card p-4 sm:p-6">
-				<SectionTitle>What to do on this host</SectionTitle>
-				{actionsQ.isLoading ? (
-					<LoadingBlock className="h-24" />
-				) : hostActions.length === 0 ? (
-					<p className="flex items-center gap-2 text-sm text-success-700 dark:text-success-300">
-						<CheckCircle className="h-4 w-4" />
-						Nothing to do on this host right now.
-					</p>
-				) : (
-					<ol className="divide-y divide-secondary-200 dark:divide-secondary-600">
-						{hostActions.map((a, i) => (
-							<ActionCard
-								key={a.id || `${a.kind}-${i}`}
-								action={{
-									...a,
-									hosts: [presetHost],
-									impact: { ...a.impact, hosts: 1 },
-								}}
-								rank={i + 1}
-								canManage={canManage}
-								onPatch={(act) =>
-									setPatchTarget({
-										packageNames: actionPackageNames(act),
-										presetHosts: [presetHost],
-									})
-								}
-								onViewCves={setCveId}
-							/>
-						))}
-					</ol>
-				)}
-			</div>
+			{!clientMode && (
+				<div className="card p-4 sm:p-6">
+					<SectionTitle>What to do on this host</SectionTitle>
+					{actionsQ.isLoading ? (
+						<LoadingBlock className="h-24" />
+					) : hostActions.length === 0 ? (
+						<p className="flex items-center gap-2 text-sm text-success-700 dark:text-success-300">
+							<CheckCircle className="h-4 w-4" />
+							Nothing to do on this host right now.
+						</p>
+					) : (
+						<ol className="divide-y divide-secondary-200 dark:divide-secondary-600">
+							{hostActions.map((a, i) => (
+								<ActionCard
+									key={a.id || `${a.kind}-${i}`}
+									action={{
+										...a,
+										hosts: [presetHost],
+										impact: { ...a.impact, hosts: 1 },
+									}}
+									rank={i + 1}
+									canManage={canManage}
+									onPatch={(act) =>
+										setPatchTarget({
+											packageNames: actionPackageNames(act),
+											presetHosts: [presetHost],
+										})
+									}
+									onViewCves={setCveId}
+								/>
+							))}
+						</ol>
+					)}
+				</div>
+			)}
 
 			<div className="card p-4 sm:p-6 flex flex-col gap-4">
 				<SectionTitle>Vulnerabilities ({vulns.length})</SectionTitle>
@@ -437,15 +449,24 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 
 			<div className="card p-4 sm:p-6 space-y-6">
 				<SectionTitle>Exposure</SectionTitle>
-				{(data?.collector_errors || []).length > 0 && (
+				{clientMode ? (
+					hasFailedChecks(data) && (
+						<p className="text-sm text-warning-700 dark:text-warning-300">
+							Some checks could not run on this host, so this section may be
+							incomplete.
+						</p>
+					)
+				) : (data?.collector_errors || []).length > 0 ? (
 					<p className="text-sm text-warning-700 dark:text-warning-300">
 						Some checks could not run on this host:{" "}
 						{data.collector_errors
 							.map((e) => `${e.collector} (${e.error})`)
 							.join("; ")}
 					</p>
-				)}
-				{INVENTORY_SECTIONS.map((s) => {
+				) : null}
+				{INVENTORY_SECTIONS.filter(
+					(s) => !clientMode || isClientInventory(s),
+				).map((s) => {
 					const rows = exposure[s.id];
 					const Icon = s.icon;
 					return (
@@ -476,6 +497,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				cveId={cveId}
 				onClose={() => setCveId(null)}
 				canManage={canManage}
+				showAdvisory={!clientMode}
 				onPatch={(target) => {
 					setCveId(null);
 					setPatchTarget({ ...target, presetHosts: [presetHost] });

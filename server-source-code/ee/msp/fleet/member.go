@@ -36,6 +36,7 @@ const (
 	failUnreachable = "home_unreachable"
 	failRefused     = "refused"
 	failBusy        = "rate_limited"
+	failToken       = "token_unreadable"
 	failCodeRefused = "code_refused"
 	failCodeInvalid = "code_invalid"
 
@@ -196,10 +197,11 @@ func endHome(ctx context.Context, q *db.Queries, row db.MspFleetHome, reason str
 
 // endHomeOn ends row. On a copied database nothing leaves this server, because the membership and the licence are those of the original.
 func endHomeOn(ctx context.Context, q *db.Queries, row db.MspFleetHome, reason string, copied bool, now time.Time) error {
-	p := db.EndFleetHomeParams{ID: row.ID, EndedAt: pgtime.From(now), EndedReason: &reason, HomeTold: !copied}
+	p := db.EndFleetHomeParams{ID: row.ID, FromState: row.State, EndedAt: pgtime.From(now), EndedReason: &reason, HomeTold: !copied}
 	switch {
 	case copied:
-	case reason == reasonLeft:
+	case reason == reasonLeft || reason == reasonRefused:
+		// A refused repeat can follow a join the home did accept, so the home is told then too.
 		p.TellHomeAt = p.EndedAt
 	case reason == reasonCancelled || reason == reasonUnreachable:
 		// A join may still be on its way: told too early, the home would accept it afterwards and keep a member that never reports.
@@ -244,7 +246,7 @@ func (m *member) join(ctx context.Context, code joinCode, with string, licence b
 		return errors.Join(err, m.noteFailure(ctx, row, failBusy, spread(busy.after)))
 	case errors.Is(err, errHomeRefused):
 		meta["reason"] = failCodeRefused
-		return errors.Join(err, inTx(ctx, m.d, func(q *db.Queries) error {
+		ending := inTx(ctx, m.d, func(q *db.Queries) error {
 			failed := failCodeRefused
 			if err := q.NoteFleetHomeFailure(ctx, db.NoteFleetHomeFailureParams{ID: row.ID, LastError: &failed, LastErrorAt: pgtime.From(m.now()), State: row.State}); err != nil {
 				return err
@@ -253,7 +255,11 @@ func (m *member) join(ctx context.Context, code joinCode, with string, licence b
 				return err
 			}
 			return audit(ctx, q, auditFleetJoinFailed, w, false, meta)
-		}))
+		})
+		if errors.Is(ending, errNotJoined) {
+			ending = nil
+		}
+		return errors.Join(err, ending)
 	case err != nil:
 		m.log.Warn("fleet: joining failed", "home", row.HomeHost, "error", err)
 		return errors.Join(err, m.noteFailure(ctx, row, failUnreachable, backoff(envJoinRetry, row.Failures+1)))
@@ -321,7 +327,7 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 	token, ok := m.unseal(row.HomeHost, deref(row.TokenEnc))
 	if !ok {
 		m.log.Error("fleet: the stored token cannot be read; leave the fleet and join again", "home", row.HomeHost)
-		return m.noteFailure(ctx, row, failRefused, maxBackoff)
+		return m.noteFailure(ctx, row, failToken, maxBackoff)
 	}
 	address, sum, err := m.reported(ctx)
 	if err != nil {

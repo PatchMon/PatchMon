@@ -1,6 +1,8 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
+import { CLIENTS_PATH } from "../ee/msp/clientsModule";
+import { stashClientsReturn, takeClientsReturn } from "../ee/msp/clientsReturn";
 import { CONNECTIONS_PATH, takeDiscordReauth } from "../utils/discordLink";
 import {
 	clearLicenceClaim,
@@ -18,13 +20,17 @@ const ProtectedRoute = ({
 	const location = useLocation();
 	const navigate = useNavigate();
 	const signedIn = !isLoading && isAuthenticated();
+	const wasSignedIn = useRef(false);
 
 	useEffect(() => {
 		if (!signedIn) return;
+		wasSignedIn.current = true;
+		const openClients = takeClientsReturn();
 		const linkDiscord = takeDiscordReauth();
 		const pending = peekLicenceClaim();
 		if (!pending) {
 			if (linkDiscord) navigate(CONNECTIONS_PATH, { replace: true });
+			else if (openClients) navigate(CLIENTS_PATH, { replace: true });
 			return;
 		}
 		clearLicenceClaim();
@@ -34,6 +40,7 @@ const ProtectedRoute = ({
 	useEffect(() => {
 		if (!isLoading && !signedIn) {
 			stashLicenceClaim(location.pathname, location.hash);
+			if (!wasSignedIn.current) stashClientsReturn(location.pathname);
 		}
 	}, [isLoading, signedIn, location.pathname, location.hash]);
 

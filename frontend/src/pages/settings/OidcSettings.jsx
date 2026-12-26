@@ -22,6 +22,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { NewSsoAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import { oidcAPI, permissionsAPI } from "../../utils/api";
 
 const SSO_FALLBACK_DOCS_URL =
@@ -506,6 +507,7 @@ const OidcSettings = () => {
 						disabled={formDisabled}
 					/>
 				</div>
+				<NewSsoAccountsNote />
 				{form.oidc_trust_unverified_email && (
 					<div className="mt-4 p-3 rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
 						<p className="text-sm font-medium text-amber-800 dark:text-amber-200">

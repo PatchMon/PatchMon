@@ -20,7 +20,10 @@ import { SettingsProvider, useSettings } from "./contexts/SettingsContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
+import ClientAccessUnavailable from "./ee/msp/client/ClientAccessUnavailable";
 import { FLEET_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
+import { useClientAccess } from "./ee/msp/useClientAccess";
+import { useClientMode } from "./ee/msp/useClientMode";
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
 import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
@@ -79,6 +82,10 @@ const PolicyEditor = lazy(pageLoaders.PolicyEditor);
 const Calendar = lazy(pageLoaders.Calendar);
 const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
 const Fleet = lazy(pageLoaders.Fleet);
+const MspClients = lazy(pageLoaders.MspClients);
+const MspClientRoutes = lazy(pageLoaders.MspClientRoutes);
+
+const SIGN_IN_PATH = /^\/login(\/|$)/;
 
 const LicenceRoute = ({ children }) => {
 	const { settings } = useSettings();
@@ -118,10 +125,21 @@ export function AppRoutes() {
 	} = useAuth();
 	const isAuth = isAuthenticated(); // Call the function to get boolean value
 	const { pathname } = useLocation();
+	const clientMode = useClientMode();
+	const clientAccess = useClientAccess();
 
 	// Mounted above the route tree so every authenticated screen beats, including
 	// the ones under SettingsLayout rather than Layout.
-	useSessionHeartbeat(isAuth);
+	useSessionHeartbeat(isAuth && !clientAccess.refused);
+
+	if (clientAccess.refused) {
+		return (
+			<ClientAccessUnavailable
+				waiting={clientAccess.waiting}
+				onSignedOut={clientAccess.clear}
+			/>
+		);
+	}
 
 	// Show loading while checking setup or initialising
 	if (
@@ -156,6 +174,14 @@ export function AppRoutes() {
 		firstTimeWizardActive
 	) {
 		return <FirstTimeWizard />;
+	}
+
+	if (clientMode && isAuth && !SIGN_IN_PATH.test(pathname)) {
+		return (
+			<Suspense fallback={<LoadingFallback />}>
+				<MspClientRoutes />
+			</Suspense>
+		);
 	}
 
 	return (
@@ -423,6 +449,16 @@ export function AppRoutes() {
 							element={
 								<ProtectedRoute requirePermission="can_view_users">
 									<SettingsUsers />
+								</ProtectedRoute>
+							}
+						/>
+						<Route
+							path="clients"
+							element={
+								<ProtectedRoute requirePermission="can_view_users">
+									<ProtectedRoute requirePermission="can_view_hosts">
+										<MspClients />
+									</ProtectedRoute>
 								</ProtectedRoute>
 							}
 						/>

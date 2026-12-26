@@ -76,7 +76,7 @@ func (m *module) tasks(lic *license.Service, multiContext bool) []queue.ModuleTa
 		Queue:  queueFleet,
 		Weight: 1,
 		Cron:   "* * * * *",
-		Unique: 55 * time.Second,
+		Unique: 2 * time.Minute,
 		Handler: func(o queue.MuxOpts) asynq.Handler {
 			return m.sweeper(o, lic, envJoinCode())
 		},

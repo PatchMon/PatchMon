@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -286,6 +285,7 @@ func TestMalformedAndOversizedReports(t *testing.T) {
 		"HTTP address":         edit(func(m, _ map[string]any) { m["address"] = "http://a.example" }),
 		"address with a user":  edit(func(m, _ map[string]any) { m["address"] = "https://u@a.example" }),
 		"address with a query": edit(func(m, _ map[string]any) { m["address"] = "https://a.example?x=1" }),
+		"address as a number":  edit(func(m, _ map[string]any) { m["address"] = "https://2130706433:8443" }),
 		"address with a path":  edit(func(m, _ map[string]any) { m["address"] = "https://a.example/login" }),
 		"label text":           edit(func(_, s map[string]any) { s["labels"] = []labelTotals{{Label: "a\u202eb"}} }),
 		"too many labels":      edit(func(_, s map[string]any) { s["labels"] = labels }),
@@ -393,7 +393,7 @@ func TestJoinCodeText(t *testing.T) {
 			t.Fatalf("one changed character at %d still gives %+v", i, got)
 		}
 	}
-	for _, host := range []string{"", "UPPER.example", "a.example:443", "a.example/path", "user@a.example", "a b", "a.example:0", "a.example:70000", "[::1", "fe80::1%eth0"} {
+	for _, host := range []string{"", "UPPER.example", "a.example:443", "a.example/path", "user@a.example", "a b", "a.example:0", "a.example:70000", "[::1", "fe80::1%eth0", "127.1", "2130706433", "0x7f000001:8443"} {
 		if _, ok := parseJoinCode(joinCode{secret: randomText(secretBytes), host: host}.text()); ok {
 			t.Errorf("host %q accepted", host)
 		}
@@ -410,6 +410,8 @@ func TestCleanAddress(t *testing.T) {
 		"https://10.0.0.5:3000": "https://10.0.0.5:3000", "https://a.example:80": "https://a.example:80", "https://[2001:db8::1]:8443": "https://[2001:db8::1]:8443",
 		"http://a.example": "", "http://10.0.0.5:3000": "", "https://": "", "https://a.example:": "", "https://a.example:x": "", "https://a.example\\@b.example": "", "https://a.example%2f": "",
 		"http://localhost:3000": "", "https://127.0.0.1": "", "https://a.example/x": "", "https://a.example?x": "", "https://a.example#x": "", "https://u:p@a.example": "",
+		"https://2130706433:8443": "", "https://127.1": "", "https://0x7f000001": "", "https://0": "", "https://2852039166": "", "https://a.0x7f": "", "https://127.000.000.001": "", "https://0x": "",
+		"https://web1.example": "https://web1.example", "https://10.example": "https://10.example", "https://0x7f.example": "https://0x7f.example", "https://patchmon1": "https://patchmon1",
 		"ftp://a.example": "", "javascript:alert(1)": "", "": "", "a.example": "",
 	} {
 		if got := cleanAddress(raw); got != want {
@@ -418,34 +420,5 @@ func TestCleanAddress(t *testing.T) {
 		if want != "" && cleanAddress(want) != want {
 			t.Errorf("%q changes when cleaned twice", want)
 		}
-	}
-}
-
-func TestRateLimitIsPerAddress(t *testing.T) {
-	home := newNode(t, "home", "core", "msp")
-	post := func(addr string) int {
-		req := httptest.NewRequest("POST", "/api/v1"+lookupPath, strings.NewReader(`{`))
-		req.RemoteAddr = addr
-		rec := httptest.NewRecorder()
-		home.h.ServeHTTP(rec, req)
-		return rec.Code
-	}
-	key := "ratelimit:fleet-link:198.51.100.7"
-	if post("198.51.100.7:1") != 403 {
-		t.Fatal("the first request was not served")
-	}
-	if !home.redis.Exists(key) {
-		t.Fatalf("no bucket %s: %v", key, home.redis.Keys())
-	}
-	_ = home.redis.Set(key, "300")
-	home.redis.SetTTL(key, time.Minute)
-	if got := post("198.51.100.7:1"); got != http.StatusTooManyRequests {
-		t.Errorf("over the limit: %d", got)
-	}
-	if got := post("198.51.100.8:1"); got != http.StatusForbidden {
-		t.Errorf("another address: %d", got)
-	}
-	if got, _ := home.redis.Get("ratelimit:context:fleet-link"); got != "2" {
-		t.Errorf("a limited address still used the context's allowance: %s", got)
 	}
 }

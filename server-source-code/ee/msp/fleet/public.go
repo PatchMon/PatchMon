@@ -1,40 +1,31 @@
 package fleet
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/go-chi/chi/v5"
 )
 
 // refusalFloor hides how far a refused request got. No database connection is held while it waits.
 const refusalFloor = 300 * time.Millisecond
 
-const limitWindow = 10 * time.Minute
-
 func (a *api) publicRoutes(r chi.Router) {
-	// The address limit comes first, so one address cannot use up the context's allowance.
-	link := chi.Chain(
-		a.refuseUnserved,
-		middleware.RateLimitFixed(a.d.Redis, "fleet-link", 300, limitWindow),
-		middleware.RateLimitPerContext(a.d.Redis, "fleet-link", 3000, limitWindow),
-	)
-	reports := chi.Chain(
-		a.refuseUnserved,
-		middleware.RateLimitFixed(a.d.Redis, "fleet-report", 3000, limitWindow),
-		middleware.RateLimitByKey(a.d.Redis, "fleet-report", 60, limitWindow, func(r *http.Request) string { return hashToken(hashToken(bearerToken(r)))[:32] }),
-		middleware.RateLimitPerContext(a.d.Redis, "fleet-report", 30000, limitWindow),
-	)
-	r.With(link...).Post(lookupPath, a.public(smallBodyLimit, true, a.serveLookup))
-	r.With(link...).Post(joinPath, a.public(smallBodyLimit, true, a.serveJoin))
-	r.With(reports...).Post(reportPath, a.public(reportBodyLimit, true, a.serveReport))
-	r.With(link...).Post(leavePath, a.public(smallBodyLimit, false, a.serveLeave))
+	r.Group(func(r chi.Router) {
+		r.Use(a.refuseUnserved)
+		r.Post(lookupPath, a.public(smallBodyLimit, "address-links", linksPerAddress, a.serveLookup))
+		r.Post(joinPath, a.public(smallBodyLimit, "address-links", linksPerAddress, a.serveJoin))
+		r.Post(reportPath, a.public(reportBodyLimit, "address-reports", reportsPerAddress, a.serveReport))
+		r.Post(leavePath, a.public(smallBodyLimit, "address-links", linksPerAddress, a.serveLeave))
+	})
 }
 
 func (a *api) refuseUnserved(next http.Handler) http.Handler {
@@ -56,14 +47,22 @@ func refuse(w http.ResponseWriter, r *http.Request, started time.Time) {
 	writeError(w, http.StatusForbidden, codeRefusedByHome, "Request refused")
 }
 
-func (a *api) public(limit int64, needsModule bool, serve func(r *http.Request) (any, error)) http.HandlerFunc {
+func (a *api) public(bodyLimit int64, bucket string, perAddress int64, serve func(r *http.Request, body []byte) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()
 		w.Header().Set("Cache-Control", "no-store")
-		r.Body = http.MaxBytesReader(w, r.Body, limit)
-		out, err := any(nil), errRefused
-		if !needsModule || (a.d.License != nil && a.d.License.Has(r.Context(), Module) == license.ModuleActive) {
-			out, err = serve(r)
+		out, err := any(nil), a.count(r.Context(), bucket, addressKey(r), perAddress)
+		if err == nil {
+			// Read before anything is decided: with "Expect: 100-continue" the caller sees whether the body was wanted.
+			body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, bodyLimit))
+			if err = errRefused; readErr == nil {
+				out, err = serve(r, body)
+			}
+		}
+		if busy, ok := errors.AsType[*tooManyError](err); ok {
+			w.Header().Set("Retry-After", strconv.Itoa(int(busy.after/time.Second)+1))
+			writeError(w, http.StatusTooManyRequests, failBusy, "Too many requests. Try again later.")
+			return
 		}
 		switch {
 		case err == nil:
@@ -76,6 +75,18 @@ func (a *api) public(limit int64, needsModule bool, serve func(r *http.Request) 
 	}
 }
 
+// moduleActive keeps an unreadable licence apart from a missing one, because a refusal makes a member give up its code for good.
+func (a *api) moduleActive(ctx context.Context) error {
+	state, err := a.d.License.HasStrict(ctx, Module)
+	if err != nil {
+		return err
+	}
+	if state != license.ModuleActive {
+		return errRefused
+	}
+	return nil
+}
+
 func waitUntil(ctx context.Context, t time.Time) {
 	timer := time.NewTimer(time.Until(t))
 	defer timer.Stop()
@@ -85,8 +96,8 @@ func waitUntil(ctx context.Context, t time.Time) {
 	}
 }
 
-func readRequest(r *http.Request, v any) error {
-	if decodePeer(r.Body, v) != nil {
+func readRequest(body []byte, v any) error {
+	if decodePeer(bytes.NewReader(body), v) != nil {
 		return errRefused
 	}
 	return nil
@@ -97,65 +108,101 @@ func bearerToken(r *http.Request) string {
 	return token
 }
 
-func (a *api) serveLookup(r *http.Request) (any, error) {
+func (a *api) serveLookup(r *http.Request, body []byte) (any, error) {
+	ctx, d := r.Context(), a.db(r)
 	var req lookupRequest
-	if err := readRequest(r, &req); err != nil {
+	if err := errors.Join(readRequest(body, &req), a.moduleActive(ctx)); err != nil {
 		return nil, err
 	}
-	c, err := lookupCode(r.Context(), a.db(r), req, a.m.now())
+	c, err := findCode(ctx, d.Queries, req.Secret)
 	if err != nil {
 		return nil, err
 	}
-	return lookupAnswer{Name: a.homeName(r.Context()), ConfirmsItself: c.ConfirmsItself, LicenceIncluded: c.LicenceIncluded, ExpiresAt: c.ExpiresAt.Time.UTC()}, nil
+	if err := a.countCode(ctx, c.ID); err != nil {
+		return nil, err
+	}
+	if err := mayLookUp(ctx, d, c, req, a.m.now()); err != nil {
+		return nil, err
+	}
+	return lookupAnswer{Name: a.homeName(ctx), ConfirmsItself: c.ConfirmsItself, LicenceIncluded: c.LicenceIncluded, ExpiresAt: c.ExpiresAt.Time.UTC()}, nil
 }
 
-func (a *api) serveJoin(r *http.Request) (any, error) {
+func (a *api) serveJoin(r *http.Request, body []byte) (any, error) {
+	ctx, d := r.Context(), a.db(r)
 	var req joinRequest
-	if err := readRequest(r, &req); err != nil {
+	if err := errors.Join(readRequest(body, &req), a.moduleActive(ctx)); err != nil {
 		return nil, err
 	}
-	own, err := a.d.License.InstallID(r.Context())
+	if !req.valid() {
+		return nil, errRefused
+	}
+	c, err := findCode(ctx, d.Queries, req.Secret)
 	if err != nil {
 		return nil, err
 	}
-	m, err := acceptJoin(r.Context(), a.db(r), req, own, whoIs(r), a.m.now())
+	if err := a.countCode(ctx, c.ID); err != nil {
+		return nil, err
+	}
+	own, err := a.d.License.InstallID(ctx)
 	if err != nil {
 		return nil, err
 	}
-	a.syncSoon(r.Context())
+	m, err := acceptJoin(ctx, d, c, req, own, whoIs(r), a.m.now())
+	if err != nil {
+		return nil, err
+	}
+	a.syncSoon(ctx)
 	every := reportEvery
 	if m.LicenceIncluded {
 		every = minReportEvery
 	}
-	return joinAnswer{MembershipID: m.ID, Name: a.homeName(r.Context()), ReportInterval: seconds(every), LicenceIncluded: m.LicenceIncluded}, nil
+	return joinAnswer{MembershipID: m.ID, Name: a.homeName(ctx), ReportInterval: seconds(every), LicenceIncluded: m.LicenceIncluded}, nil
 }
 
 func seconds(d time.Duration) int { return int(d / time.Second) }
 
-func (a *api) serveReport(r *http.Request) (any, error) {
+func (a *api) serveReport(r *http.Request, body []byte) (any, error) {
+	ctx, d, token := r.Context(), a.db(r), bearerToken(r)
 	var req reportRequest
-	if err := readRequest(r, &req); err != nil {
+	if err := errors.Join(readRequest(body, &req), a.moduleActive(ctx)); err != nil {
 		return nil, err
 	}
-	outcome, claim, every, err := acceptReport(r.Context(), a.db(r), bearerToken(r), req, whoIs(r), a.m.now())
+	if !req.valid() {
+		return nil, errRefused
+	}
+	id, err := findMember(ctx, d.Queries, token)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.countMember(ctx, id, "reports", reportsPerContext); err != nil {
+		return nil, err
+	}
+	outcome, claim, every, err := acceptReport(ctx, d, token, req, whoIs(r), a.m.now())
 	if err != nil {
 		return nil, err
 	}
 	if outcome == reportRemoved {
 		return reportAnswer{Removed: true}, nil
 	}
-	a.syncSoon(r.Context())
+	a.syncSoon(ctx)
 	return reportAnswer{ReportInterval: seconds(every), Claim: claim}, nil
 }
 
-func (a *api) serveLeave(r *http.Request) (any, error) {
-	var req struct{}
-	if err := readRequest(r, &req); err != nil {
+func (a *api) serveLeave(r *http.Request, body []byte) (any, error) {
+	ctx, d, token := r.Context(), a.db(r), bearerToken(r)
+	if err := readRequest(body, &struct{}{}); err != nil {
 		return nil, err
 	}
-	if err := acceptLeave(r.Context(), a.db(r), bearerToken(r), whoIs(r), a.m.now()); err != nil {
+	id, err := findMember(ctx, d.Queries, token)
+	if err != nil {
 		return nil, err
 	}
-	a.syncSoon(r.Context())
+	if err := a.countMember(ctx, id, "links", linksPerContext); err != nil {
+		return nil, err
+	}
+	if err := acceptLeave(ctx, d, token, whoIs(r), a.m.now()); err != nil {
+		return nil, err
+	}
+	a.syncSoon(ctx)
 	return struct{}{}, nil
 }

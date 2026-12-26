@@ -109,11 +109,12 @@ func (q *Queries) CancelFleetCode(ctx context.Context, arg CancelFleetCodeParams
 	return result.RowsAffected(), nil
 }
 
-const confirmFleetMember = `-- name: ConfirmFleetMember :exec
+const confirmFleetMember = `-- name: ConfirmFleetMember :one
 UPDATE msp_fleet_members SET address = COALESCE(new_address, address), new_address = NULL,
     confirmed_by_user_id = CASE WHEN confirmed_at IS NULL THEN $1::text ELSE confirmed_by_user_id END,
     confirmed_at = COALESCE(confirmed_at, $2)
 WHERE id = $3 AND ended_at IS NULL
+RETURNING id, client_id, code_id, token_hash, install_id, joined_at, address, new_address, confirmed_at, confirmed_by_user_id, confirmed_by_code, ended_at, ended_reason, report_number, report_ids, renumber, last_report_at, last_ip, paused_at, paused_ip, product_version, licence_state, licence_owner, hosts_total, hosts_active_30d, hosts_outdated, hosts_security, security_updates, labels, licence_included, licence_secret_hash
 `
 
 type ConfirmFleetMemberParams struct {
@@ -122,9 +123,43 @@ type ConfirmFleetMemberParams struct {
 	ID          string           `json:"id"`
 }
 
-func (q *Queries) ConfirmFleetMember(ctx context.Context, arg ConfirmFleetMemberParams) error {
-	_, err := q.db.Exec(ctx, confirmFleetMember, arg.UserID, arg.ConfirmedAt, arg.ID)
-	return err
+func (q *Queries) ConfirmFleetMember(ctx context.Context, arg ConfirmFleetMemberParams) (MspFleetMember, error) {
+	row := q.db.QueryRow(ctx, confirmFleetMember, arg.UserID, arg.ConfirmedAt, arg.ID)
+	var i MspFleetMember
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.CodeID,
+		&i.TokenHash,
+		&i.InstallID,
+		&i.JoinedAt,
+		&i.Address,
+		&i.NewAddress,
+		&i.ConfirmedAt,
+		&i.ConfirmedByUserID,
+		&i.ConfirmedByCode,
+		&i.EndedAt,
+		&i.EndedReason,
+		&i.ReportNumber,
+		&i.ReportIds,
+		&i.Renumber,
+		&i.LastReportAt,
+		&i.LastIp,
+		&i.PausedAt,
+		&i.PausedIp,
+		&i.ProductVersion,
+		&i.LicenceState,
+		&i.LicenceOwner,
+		&i.HostsTotal,
+		&i.HostsActive30d,
+		&i.HostsOutdated,
+		&i.HostsSecurity,
+		&i.SecurityUpdates,
+		&i.Labels,
+		&i.LicenceIncluded,
+		&i.LicenceSecretHash,
+	)
+	return i, err
 }
 
 const countFleetHosts = `-- name: CountFleetHosts :one
@@ -165,7 +200,7 @@ const endFleetHome = `-- name: EndFleetHome :execrows
 UPDATE msp_fleet_homes SET state = 'ended', ended_at = $2, ended_reason = $3, home_told = $4, failures = 0,
     token_enc = CASE WHEN $5::timestamp IS NOT NULL THEN token_enc END,
     next_at = $5::timestamp
-WHERE id = $1 AND state <> 'ended'
+WHERE id = $1 AND state = $6 AND state <> 'ended'
 `
 
 type EndFleetHomeParams struct {
@@ -174,6 +209,7 @@ type EndFleetHomeParams struct {
 	EndedReason *string          `json:"ended_reason"`
 	HomeTold    bool             `json:"home_told"`
 	TellHomeAt  pgtype.Timestamp `json:"tell_home_at"`
+	FromState   string           `json:"from_state"`
 }
 
 func (q *Queries) EndFleetHome(ctx context.Context, arg EndFleetHomeParams) (int64, error) {
@@ -183,6 +219,7 @@ func (q *Queries) EndFleetHome(ctx context.Context, arg EndFleetHomeParams) (int
 		arg.EndedReason,
 		arg.HomeTold,
 		arg.TellHomeAt,
+		arg.FromState,
 	)
 	if err != nil {
 		return 0, err
@@ -274,6 +311,17 @@ func (q *Queries) FindFleetCode(ctx context.Context, secretHash string) (MspFlee
 		&i.LicenceIncluded,
 	)
 	return i, err
+}
+
+const findFleetMemberByToken = `-- name: FindFleetMemberByToken :one
+SELECT id FROM msp_fleet_members WHERE token_hash = $1
+`
+
+func (q *Queries) FindFleetMemberByToken(ctx context.Context, tokenHash string) (string, error) {
+	row := q.db.QueryRow(ctx, findFleetMemberByToken, tokenHash)
+	var id string
+	err := row.Scan(&id)
+	return id, err
 }
 
 const fleetReleaseDone = `-- name: FleetReleaseDone :exec

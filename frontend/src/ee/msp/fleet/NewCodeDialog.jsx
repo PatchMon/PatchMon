@@ -1,16 +1,26 @@
 import { KeyRound } from "lucide-react";
 import { useState } from "react";
+import CodeConsent from "./CodeConsent";
 import ConfirmsItselfToggle from "./ConfirmsItselfToggle";
 import FleetDialog, { CancelButton, SubmitButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
 import { fleetAPI } from "./fleetApi";
-import { clientErrorText, memberPlace } from "./fleetText";
+import { memberPlace } from "./fleetText";
 import JoinCodeDialog from "./JoinCodeDialog";
+import ProvideLicenceToggle from "./ProvideLicenceToggle";
+import {
+	canProvide,
+	holdsLicence,
+	issueErrorText,
+	provideField,
+} from "./providedText";
 import { useFleetSave } from "./useFleetSave";
 
-const NewCodeDialog = ({ client, onClose }) => {
+const NewCodeDialog = ({ client, family, onClose }) => {
+	const [provide, setProvide] = useState(client.provide_licence === true);
 	const [confirmsItself, setConfirmsItself] = useState(false);
 	const [issued, setIssued] = useState(null);
+	const withLicence = provide && canProvide(family);
 	const save = useFleetSave((data) => fleetAPI.newCode(client.id, data), {
 		onSuccess: setIssued,
 	});
@@ -27,7 +37,11 @@ const NewCodeDialog = ({ client, onClose }) => {
 			icon={KeyRound}
 			onClose={close}
 			onSubmit={() =>
-				!save.isPending && save.mutate({ confirms_itself: confirmsItself })
+				!save.isPending &&
+				save.mutate({
+					confirms_itself: confirmsItself,
+					...provideField(family, provide),
+				})
 			}
 			footer={
 				<>
@@ -38,7 +52,7 @@ const NewCodeDialog = ({ client, onClose }) => {
 		>
 			<p className="text-sm text-secondary-700 [overflow-wrap:anywhere] dark:text-secondary-200">
 				{client.member
-					? `The current server at ${memberPlace(client.member)} stays in your fleet until the new code is used. Its membership then ends and the new server takes its place.`
+					? `The current server at ${memberPlace(client.member)} stays in your fleet until the new code is used. Its membership then ends and the new server takes its place.${holdsLicence(client) ? " Its licence from you ends then as well." : ""}`
 					: `The server that uses the code joins as ${client.name}.`}
 			</p>
 			{client.code && (
@@ -46,15 +60,22 @@ const NewCodeDialog = ({ client, onClose }) => {
 					The code that is open now stops working.
 				</p>
 			)}
+			<ProvideLicenceToggle
+				checked={provide}
+				onChange={setProvide}
+				family={family}
+			/>
 			<ConfirmsItselfToggle
+				withLicence={withLicence}
 				checked={confirmsItself}
 				onChange={setConfirmsItself}
 			/>
 			{save.error && (
 				<FleetNotice tone="danger" role="alert">
-					{clientErrorText(save.error, "Could not create a code.")}
+					{issueErrorText(save.error, family, "Could not create a code.")}
 				</FleetNotice>
 			)}
+			<CodeConsent />
 		</FleetDialog>
 	);
 };

@@ -229,6 +229,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Scopes:             scopesBytes,
 		UpdatedAt:          now,
 	})
+	if errors.Is(err, store.ErrTokenOwner) {
+		Error(w, http.StatusConflict, "A client user cannot own an active token")
+		return
+	}
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("auto-enrollment create failed", "error", err)
@@ -388,6 +392,10 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:          now,
 		ID:                 tokenID,
 	})
+	if errors.Is(err, store.ErrTokenOwner) {
+		Error(w, http.StatusConflict, "This token belongs to a client user, so it cannot be active. Delete it and create a new one")
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update token")
 		return

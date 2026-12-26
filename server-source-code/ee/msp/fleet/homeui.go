@@ -73,6 +73,8 @@ type codeView struct {
 type pausedView struct {
 	At time.Time `json:"at"`
 	IP string    `json:"ip"`
+	// IPs holds the address of the last accepted and of the clashing report, sorted: which of them is the copy is not known.
+	IPs []string `json:"ips"`
 }
 
 type endedView struct {
@@ -153,7 +155,9 @@ func viewMember(m db.MspFleetMember, sameServer bool, now time.Time) *memberView
 		},
 	}
 	if m.PausedAt.Valid {
-		v.Paused = &pausedView{At: m.PausedAt.Time.UTC(), IP: deref(m.PausedIp)}
+		ips := []string{m.LastIp, deref(m.PausedIp)}
+		slices.Sort(ips)
+		v.Paused = &pausedView{At: m.PausedAt.Time.UTC(), IP: deref(m.PausedIp), IPs: slices.Compact(ips)}
 	}
 	return v
 }
@@ -431,13 +435,16 @@ func (a *api) newCode(w http.ResponseWriter, r *http.Request) {
 	}
 	err := readBody(w, r, &req)
 	id := chi.URLParam(r, "id")
-	a.issueCode(w, r, err, req.ConfirmsItself, req.ProvideLicence, func(ctx context.Context, q *db.Queries, _ who, now time.Time) (db.MspFleetClient, error) {
+	a.issueCode(w, r, err, req.ConfirmsItself, req.ProvideLicence, func(ctx context.Context, q *db.Queries, by who, now time.Time) (db.MspFleetClient, error) {
 		c, err := lockClient(ctx, q, id)
 		if err != nil {
 			return c, err
 		}
-		_, err = q.CancelFleetCode(ctx, db.CancelFleetCodeParams{ClientID: id, CancelledAt: pgtime.From(now)})
-		return c, err
+		n, err := q.CancelFleetCode(ctx, db.CancelFleetCodeParams{ClientID: id, CancelledAt: pgtime.From(now)})
+		if err != nil || n == 0 {
+			return c, err
+		}
+		return c, audit(ctx, q, auditCodeCancelled, by, true, map[string]any{"client_id": c.ID, "client": c.Name, "reason": reasonReplaced})
 	})
 }
 
@@ -571,11 +578,12 @@ func (a *api) confirm(w http.ResponseWriter, r *http.Request) {
 		if deref(m.NewAddress) != deref(req.Address) {
 			return errMemberChanged
 		}
-		if err := q.ConfirmFleetMember(ctx, db.ConfirmFleetMemberParams{ID: m.ID, UserID: textOrNil(by.userID), ConfirmedAt: pgtime.From(now)}); err != nil {
+		stored, err := q.ConfirmFleetMember(ctx, db.ConfirmFleetMemberParams{ID: m.ID, UserID: textOrNil(by.userID), ConfirmedAt: pgtime.From(now)})
+		if err != nil {
 			return err
 		}
-		if !m.ConfirmedAt.Valid && m.LicenceSecretHash != nil {
-			if err := requestLicence(ctx, q, c, m, &licenceRequest{SecretHash: *m.LicenceSecretHash}, by, now); err != nil {
+		if !m.ConfirmedAt.Valid && stored.LicenceSecretHash != nil {
+			if err := requestLicence(ctx, q, c, stored, &licenceRequest{SecretHash: *stored.LicenceSecretHash}, by, now); err != nil {
 				return err
 			}
 		}

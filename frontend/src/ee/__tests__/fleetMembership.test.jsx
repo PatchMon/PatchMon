@@ -169,6 +169,17 @@ describe("joining", () => {
 		expect(document.querySelector("img, a")).toBeNull();
 	});
 
+	it("names the host a failed lookup could not reach", async () => {
+		open({
+			[GET]: membership(),
+			[LOOKUP]: refuse(502, "home_unreachable", { home_host: HOME.host }),
+		});
+		await enterCode();
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			`Could not reach ${HOME.host}.`,
+		);
+	});
+
 	it("asks for a code first", async () => {
 		const { server } = open({ [GET]: membership() });
 		await enterCode("");
@@ -245,6 +256,168 @@ describe("joining", () => {
 	});
 });
 
+describe("a join that brings a licence", () => {
+	const found = (over) => lookupAnswer({ licence_included: true, ...over });
+
+	it("shows the agreed points, with the provider's name", async () => {
+		open({ [GET]: membership(), [LOOKUP]: found() });
+		await reachConfirm();
+		const terms = within(
+			screen.getByRole("region", { name: "The licence you get" }),
+		);
+		expect(
+			terms.getByText("Example MSP provides a PRO licence for this server."),
+		).toBeInTheDocument();
+		expect(terms.getAllByRole("listitem")).toHaveLength(5);
+		for (const text of [
+			/About once a day, this server tells PatchMon \(9 Technology Group Ltd\) its installation ID, version, number of hosts and number of active users\. PatchMon also sees its IP address\. No host names or user names are sent\./,
+			/If CVE scanning is on, package names and versions are sent too\./,
+			/Example MSP sees this server's address, version, licence state, and how many hosts and updates it has\./,
+			/If you leave the fleet, PRO features stop straight away\. If Example MSP ends the licence, they stop within 37 days\. PatchMon and your data stay\./,
+			/Your contract for this licence is with Example MSP\. Ask them for support\./,
+		]) {
+			expect(terms.getByText(text)).toBeInTheDocument();
+		}
+		expect(terms.getByText(/By joining you accept the/)).toHaveTextContent(
+			"By joining you accept the PatchMon Enterprise Licence for the PRO features.",
+		);
+		expect(terms.getByRole("link", { name: "Privacy Policy" })).toHaveAttribute(
+			"href",
+			"https://patchmon.net/legal/privacy-policy",
+		);
+		expect(screen.queryByText(/Your licence stays as it is/)).toBeNull();
+		expect(screen.getByText(/it keeps that one/)).toBeInTheDocument();
+	});
+
+	it("uses the host when the provider has no name", async () => {
+		open({
+			[GET]: membership(),
+			[LOOKUP]: found({ home: { ...HOME, name: null } }),
+		});
+		await reachConfirm();
+		expect(
+			screen.getByText(`${HOME.host} provides a PRO licence for this server.`),
+		).toBeInTheDocument();
+	});
+
+	it("says nothing about it without a licence", async () => {
+		open({ [GET]: membership(), [LOOKUP]: lookupAnswer() });
+		await reachConfirm();
+		expect(
+			screen.queryByRole("region", { name: "The licence you get" }),
+		).toBeNull();
+	});
+
+	it.each([
+		["env", 1],
+		["page", 0],
+	])(
+		"repeats the points on the Licence page after a join by %s",
+		async (how, times) => {
+			open({
+				[GET]: joined({
+					joined_with: how,
+					licence: { state: "installed", last_error: null },
+				}),
+			});
+			await screen.findByRole("button", { name: "Leave fleet" });
+			expect(
+				screen.queryAllByRole("region", { name: "The licence you get" }),
+			).toHaveLength(times);
+		},
+	);
+
+	it.each([
+		[
+			"on_its_way",
+			null,
+			/^Licence on its way from patchmon\.example-msp\.example\. If it takes more than a day, ask them\.$/,
+		],
+		[
+			"on_its_way",
+			"claim_refused",
+			/^The licence could not be installed\. Ask patchmon\.example-msp\.example\.$/,
+		],
+		["on_its_way", "licence_service_unreachable", /tries again by itself/],
+		["on_its_way", "upgrade_required", /Update PatchMon on this server/],
+		["on_its_way", "online_disabled", /switched off on this server/],
+		[
+			"on_its_way",
+			"clock_wrong",
+			/^The clock of this server is wrong\. Correct it, then the licence can be installed\.$/,
+		],
+		["own", null, /has its own licence, so it does not use one/],
+		[
+			"own_suspended",
+			null,
+			/which is suspended\. Remove it to use the one from .*\. If it takes more than a day, ask patchmon\.example-msp\.example\.$/,
+		],
+		[
+			"own_file",
+			null,
+			/remove that setting and restart PatchMon, then choose Remove licence under Apply licence\. If it takes more/,
+		],
+		["clock_wrong", null, /^The clock of this server is wrong/],
+		["upgrade_required", null, /Update PatchMon on this server/],
+	])("explains %s %s", async (state, error, text) => {
+		open({ [GET]: joined({ licence: { state, last_error: error } }) });
+		expect(await screen.findByText(text)).toBeInTheDocument();
+	});
+
+	const STATUS = "GET /license/status";
+	it.each(
+		[
+			["clock_wrong", null],
+			["on_its_way", "clock_wrong"],
+		].flatMap(([state, error]) => [
+			[state, error, { flags: ["clock_rollback"] }, false],
+			[
+				state,
+				error,
+				{ flags: ["refresh_failing"], online: { last_error: "clock_slow" } },
+				false,
+			],
+			[state, error, { flags: [], online: { last_error: "clock_slow" } }, true],
+			[
+				state,
+				error,
+				{ flags: ["refresh_failing"], online: { last_error: "other" } },
+				true,
+			],
+		]),
+	)(
+		"%s %s with %o: says it itself: %s",
+		async (state, error, status, shown) => {
+			const { server } = open({
+				[GET]: joined({ licence: { state, last_error: error } }),
+				[STATUS]: status,
+			});
+			await screen.findByRole("button", { name: "Leave fleet" });
+			await waitFor(() => expect(server.count(STATUS)).toBe(1));
+			await waitFor(() =>
+				expect(Boolean(screen.queryByText(/clock of this server/))).toBe(shown),
+			);
+			expect(Boolean(screen.queryByText(/Licence on its way/))).toBe(
+				state === "on_its_way",
+			);
+		},
+	);
+
+	it.each([
+		[
+			"installed",
+			"PRO features stop straight away, unless you apply your own licence first.",
+		],
+		["own", "Your hosts, data and licence stay as they are."],
+	])("Leave says what happens to a licence that is %s", async (state, text) => {
+		open({ [GET]: joined({ licence: { state, last_error: null } }) });
+		fireEvent.click(await screen.findByRole("button", { name: "Leave fleet" }));
+		expect(
+			(await dialog()).getByText(/stops sending its summary/),
+		).toHaveTextContent(text);
+	});
+});
+
 describe("the states of the card", () => {
 	it("shows a join with no answer yet, and cancels it", async () => {
 		let current = membership({ state: "joining", home: HOME });
@@ -285,6 +458,10 @@ describe("the states of the card", () => {
 		["home_unreachable", "Could not reach patchmon.example-msp.example."],
 		["refused", "Your provider may have paused it"],
 		["rate_limited", "getting too many requests"],
+		[
+			"token_unreadable",
+			"This server can no longer read its fleet token. Leave the fleet and join again.",
+		],
 	])("explains the report error %s", async (code, text) => {
 		open({
 			[GET]: joined({

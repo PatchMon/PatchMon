@@ -4,7 +4,7 @@ import ClientPlaceForm from "./ClientPlaceForm";
 import JoinCodeDialog from "./JoinCodeDialog";
 import SharedWorkspaceForm from "./SharedWorkspaceForm";
 
-const AddClientDialog = ({ homeUsable, onClose }) => {
+const AddClientDialog = ({ homeUsable, family, onClose }) => {
 	const [step, setStep] = useState("place");
 	const [place, setPlace] = useState(null);
 	const [issued, setIssued] = useState(null);
@@ -15,6 +15,7 @@ const AddClientDialog = ({ homeUsable, onClose }) => {
 	if (step === "own_server") {
 		return (
 			<AddClientForm
+				family={family}
 				onClose={onClose}
 				onBack={() => setStep("place")}
 				onIssued={(answer) => {

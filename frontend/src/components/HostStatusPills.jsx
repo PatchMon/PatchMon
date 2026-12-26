@@ -10,12 +10,11 @@ import {
 import { formatRelativeTime } from "../utils/api";
 import {
 	deriveReportingState,
+	HOST_STATUS_TEXT,
 	hasRejectedReport,
 	isReadOnlyHost,
 	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
-	readOnlyTooltip,
-	rejectedReportTooltip,
 } from "../utils/hostStatus";
 import { withRebootHint } from "../utils/rebootApi";
 import Tooltip from "./ui/Tooltip";
@@ -117,6 +116,7 @@ const HostStatusPills = ({
 	compact = false,
 	onRebootClick,
 	rebootUnavailableNote,
+	statusText = HOST_STATUS_TEXT,
 }) => {
 	if (!host) return null;
 
@@ -255,7 +255,7 @@ const HostStatusPills = ({
 			icon={FileWarning}
 			label={compact ? null : REPORT_REJECTED_LABEL}
 			srLabel={REPORT_REJECTED_LABEL}
-			tooltip={rejectedReportTooltip(host, formatRelativeTime)}
+			tooltip={statusText.rejected(host, formatRelativeTime)}
 		/>
 	) : null;
 
@@ -336,7 +336,7 @@ const HostStatusPills = ({
 					icon={Lock}
 					label={compact ? null : READ_ONLY_LABEL}
 					srLabel={READ_ONLY_LABEL}
-					tooltip={readOnlyTooltip(host, formatRelativeTime)}
+					tooltip={statusText.readOnly(host, formatRelativeTime)}
 				/>
 				{updatesPill}
 			</div>
