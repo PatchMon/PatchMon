@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +30,10 @@ const (
 	guestRetryShortest  = 10 * time.Second
 	guestRetryLongest   = 10 * time.Minute
 	guestRetryMaxJitter = 30 * time.Second
+
+	// After a restart of the node Proxmox does not know its guests' states yet, so the list is sent again soon.
+	guestStateRetries = 3
+	guestStateRetry   = time.Minute
 )
 
 var isHypervisorNode = pve.Installed
@@ -75,12 +80,13 @@ func startGuestInventory(stopCh <-chan struct{}) {
 	r := &guestReporter{
 		marker: filepath.Join(filepath.Dir(cfgManager.GetConfigFile()), "guest-list-sent"),
 		isNode: isHypervisorNode,
-		send: func(ctx context.Context) error {
+		send: func(ctx context.Context) (*hypervisor.Inventory, error) {
 			return sendGuestInventory(ctx, privRunner(), client.New(cfgManager, logger))
 		},
 		sendGone: func(ctx context.Context) error {
 			return client.New(cfgManager, logger).SendNotAHypervisor(ctx)
 		},
+		sendAgain: func(after time.Duration) { time.AfterFunc(after, requestGuestInventory) },
 		goneAfter: guestInventoryInterval,
 	}
 	go guestInventoryLoop(stopCh, guestInventoryWake, guestInventoryInterval, guestInventoryMinGap, guestInventoryJitter, r.report)
@@ -88,16 +94,20 @@ func startGuestInventory(stopCh <-chan struct{}) {
 
 type guestReporter struct {
 	// marker exists while the server may hold a guest list from this host.
-	marker         string
-	isNode         func() bool
-	send, sendGone func(context.Context) error
-	goneAfter      time.Duration
+	marker    string
+	isNode    func() bool
+	send      func(context.Context) (*hypervisor.Inventory, error)
+	sendGone  func(context.Context) error
+	sendAgain func(after time.Duration)
+	goneAfter time.Duration
 
 	// unavailable: the server has no guest lists; only a new connection is worth another try.
 	unavailable bool
 	absentSince time.Time
 	// deferred counts the answers in a row that asked this host to wait.
 	deferred int
+	// unknownStates counts the lists in a row that had a guest in an unknown state.
+	unknownStates int
 }
 
 // report returns how long to wait before the next try when the server asked for a wait, otherwise zero.
@@ -111,7 +121,7 @@ func (r *guestReporter) report(woken bool) time.Duration {
 	if r.unavailable && !woken {
 		return 0
 	}
-	err := r.send(ctx)
+	inv, err := r.send(ctx)
 	var refused *client.GuestInventoryError
 	r.unavailable = errors.As(err, &refused) && refused.NotSupported()
 	wait := r.askedToWait(err)
@@ -127,8 +137,19 @@ func (r *guestReporter) report(woken bool) time.Duration {
 				logger.WithError(err).Warn("guest inventory: could not record that a list was sent")
 			}
 		}
+		r.followUp(inv)
 	}
 	return wait
+}
+
+func (r *guestReporter) followUp(inv *hypervisor.Inventory) {
+	if !slices.ContainsFunc(inv.Guests, func(g hypervisor.Guest) bool { return g.State == hypervisor.StateUnknown }) {
+		r.unknownStates = 0
+		return
+	}
+	if r.unknownStates++; r.unknownStates <= guestStateRetries {
+		r.sendAgain(guestStateRetry + rand.N(guestStateRetry+1))
+	}
 }
 
 func (r *guestReporter) askedToWait(err error) time.Duration {
@@ -205,18 +226,18 @@ func guestInventoryLoop(stopCh, wake <-chan struct{}, interval, minGap, jitter t
 	}
 }
 
-func sendGuestInventory(ctx context.Context, runner privileged.Runner, c *client.Client) error {
+func sendGuestInventory(ctx context.Context, runner privileged.Runner, c *client.Client) (*hypervisor.Inventory, error) {
 	res, err := runner.Run(ctx, &privileged.Request{Op: privileged.OpGuestList}, nil, nil)
 	if err != nil {
-		return fmt.Errorf("listing guests: %w", err)
+		return nil, fmt.Errorf("listing guests: %w", err)
 	}
 	var inv hypervisor.Inventory
 	if err := json.Unmarshal(res, &inv); err != nil {
-		return fmt.Errorf("decoding the guest list: %w", err)
+		return nil, fmt.Errorf("decoding the guest list: %w", err)
 	}
 	if err := c.SendGuestInventory(ctx, &inv); err != nil {
-		return err
+		return nil, err
 	}
 	logger.WithField("guests", len(inv.Guests)).WithField("allowed", inv.InventoryAllowed).Debug("Guest inventory sent")
-	return nil
+	return &inv, nil
 }
