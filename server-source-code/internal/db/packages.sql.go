@@ -638,7 +638,9 @@ func (q *Queries) ListHostsForPackage(ctx context.Context, arg ListHostsForPacka
 }
 
 const listNeedingUpdates = `-- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, (CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END) AS description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, 
+    (CASE WHEN row_number() OVER (PARTITION BY p.id) > 1 THEN '' WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description
+        ELSE COALESCE(left(p.description, 1000) || ' [...]', '') END)::text AS description, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -648,19 +650,20 @@ ORDER BY p.name
 `
 
 type ListNeedingUpdatesRow struct {
-	PkgID            string      `json:"pkg_id"`
-	PkgName          string      `json:"pkg_name"`
-	Description      interface{} `json:"description"`
-	Category         *string     `json:"category"`
-	LatestVersion    *string     `json:"latest_version"`
-	CurrentVersion   string      `json:"current_version"`
-	AvailableVersion *string     `json:"available_version"`
-	IsSecurityUpdate bool        `json:"is_security_update"`
-	HostID           string      `json:"host_id"`
-	FriendlyName     string      `json:"friendly_name"`
-	OsType           string      `json:"os_type"`
+	PkgID            string  `json:"pkg_id"`
+	PkgName          string  `json:"pkg_name"`
+	Description      string  `json:"description"`
+	Category         *string `json:"category"`
+	LatestVersion    *string `json:"latest_version"`
+	CurrentVersion   string  `json:"current_version"`
+	AvailableVersion *string `json:"available_version"`
+	IsSecurityUpdate bool    `json:"is_security_update"`
+	HostID           string  `json:"host_id"`
+	FriendlyName     string  `json:"friendly_name"`
+	OsType           string  `json:"os_type"`
 }
 
+// Only one row of a package has its description.
 func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error) {
 	rows, err := q.db.Query(ctx, listNeedingUpdates)
 	if err != nil {
