@@ -266,3 +266,32 @@ func TestRunStepsAFailedRunNeverShortensTheKeepTime(t *testing.T) {
 		})
 	}
 }
+
+func TestRunStepsAskAgainWhenTheNodeWasAwayForASecond(t *testing.T) {
+	for name, before := range map[string]func(l *stepLab){"proof": func(l *stepLab) {}, "check": func(l *stepLab) { l.prove() }} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			before(l)
+			l.stepOnly(id)
+			l.node.stop()
+			if err := l.h.sendJobs(l.ctx, l.d, ""); err != nil {
+				t.Fatal(err)
+			}
+			l.connect(l.node, hypervisor.CapabilityGuestJobs)
+			l.tick(61 * time.Second)
+			l.want(id, "running", "pre", "running,pending,pending", "-")
+			p := l.guest.next()
+			if p == nil || p["type"] != "guest_proof" {
+				t.Fatalf("guest got %v, want a new proof", p)
+			}
+			l.ok(l.job("read_proof"), map[string]any{"proof": p["proof"]})
+			l.tick(time.Second)
+			l.ok(l.job("check"), map[string]any{"ready": true})
+			l.tick(time.Second)
+			l.created(l.job("snapshot_create"))
+			l.tick(time.Second)
+			l.patched(id)
+		})
+	}
+}

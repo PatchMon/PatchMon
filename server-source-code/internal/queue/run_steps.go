@@ -514,16 +514,33 @@ func (r *stepRun) awaitNode(ctx context.Context, s db.PatchRunStep, why hypervis
 	return n > 0, err
 }
 
-// nodeLeft reports that a job never reached its node because the node is not connected.
-func (r *stepRun) nodeLeft(ctx context.Context, job *db.GuestJob) (*hypervisor.Reason, error) {
+// neverSent handles a job of the first step that was not sent in time, because an agent was away for a moment. It waits
+// for the node, or asks again when the agents are back. handled is false when the job failed for another reason.
+func (r *stepRun) neverSent(ctx context.Context, s db.PatchRunStep, job *db.GuestJob) (handled, moved bool, err error) {
 	if job.Status != "timed_out" || job.SentAt.Valid {
-		return nil, nil
+		return false, false, nil
 	}
-	why, err := hypervisor.Readiness(ctx, r.q, r.h.agentsIn(r.contextHost), r.now, []string{r.HostID})
-	if w := why[r.HostID]; w.Code == hypervisor.NodeOffline {
-		return &w, err
+	// Agents that keep leaving do not hold the run for ever, so the step keeps its first start.
+	inTime := r.now.Sub(s.StartedAt.Time) < guestMoveLimit
+	in := r.h.agentsIn(r.contextHost)
+	why, err := hypervisor.Readiness(ctx, r.q, in, r.now, []string{r.HostID})
+	if err != nil {
+		return false, false, err
 	}
-	return nil, err
+	w, notReady := why[r.HostID]
+	switch {
+	case w.Code == hypervisor.NodeOffline:
+		if inTime {
+			if waits, err := r.awaitNode(ctx, s, w, job.CreatedAt.Time); err != nil || waits {
+				return true, false, err
+			}
+		}
+		moved, err = r.fail(ctx, s, w, nil, true)
+		return true, moved, err
+	case !notReady && inTime && in.Online(r.ApiID):
+		return true, true, r.q.RestartGuestSteps(ctx, r.ID)
+	}
+	return false, false, nil
 }
 
 func (r *stepRun) ask(ctx context.Context, s db.PatchRunStep, g hypervisor.ActionGuest) error {
@@ -581,16 +598,8 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 		if job, err = r.job(ctx, s); err != nil || job == nil {
 			return false, err
 		}
-		if w, err := r.nodeLeft(ctx, job); err != nil {
-			return false, err
-		} else if w != nil {
-			// A node that keeps leaving does not hold the run for ever, so the step keeps its first start.
-			if r.now.Sub(s.StartedAt.Time) < guestMoveLimit {
-				if waits, err := r.awaitNode(ctx, s, *w, job.CreatedAt.Time); err != nil || waits {
-					return false, err
-				}
-			}
-			return r.fail(ctx, s, *w, nil, true)
+		if handled, moved, err := r.neverSent(ctx, s, job); err != nil || handled {
+			return moved, err
 		}
 	}
 	g, lost, err := r.guest(ctx)
