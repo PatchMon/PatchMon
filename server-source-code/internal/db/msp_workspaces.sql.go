@@ -7,6 +7,8 @@ package db
 
 import (
 	"context"
+
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const failWorkspace = `-- name: FailWorkspace :exec
@@ -26,7 +28,7 @@ func (q *Queries) FailWorkspace(ctx context.Context, arg FailWorkspaceParams) er
 const finishWorkspaceStep = `-- name: FinishWorkspaceStep :one
 UPDATE msp_workspaces SET done = array_append(array_remove(done, $1::text), $1::text), last_error = NULL, updated_at = NOW()
 WHERE id = $2 AND state = 'creating'
-RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, updated_at
+RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, usage, counted_at, updated_at
 `
 
 type FinishWorkspaceStepParams struct {
@@ -56,13 +58,15 @@ func (q *Queries) FinishWorkspaceStep(ctx context.Context, arg FinishWorkspaceSt
 		&i.ActiveAt,
 		&i.SuspendedAt,
 		&i.DeletedAt,
+		&i.Usage,
+		&i.CountedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const getWorkspace = `-- name: GetWorkspace :one
-SELECT id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, updated_at FROM msp_workspaces WHERE id = $1
+SELECT id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, usage, counted_at, updated_at FROM msp_workspaces WHERE id = $1
 `
 
 func (q *Queries) GetWorkspace(ctx context.Context, id string) (MspWorkspace, error) {
@@ -87,15 +91,28 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (MspWorkspace, er
 		&i.ActiveAt,
 		&i.SuspendedAt,
 		&i.DeletedAt,
+		&i.Usage,
+		&i.CountedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
+const hasWorkspaces = `-- name: HasWorkspaces :one
+SELECT EXISTS (SELECT 1 FROM msp_workspaces)
+`
+
+func (q *Queries) HasWorkspaces(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, hasWorkspaces)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertWorkspace = `-- name: InsertWorkspace :one
 INSERT INTO msp_workspaces (id, name, address, state, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, created_by_user_id)
 VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8, $9, $10, $11)
-RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, updated_at
+RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, usage, counted_at, updated_at
 `
 
 type InsertWorkspaceParams struct {
@@ -146,13 +163,15 @@ func (q *Queries) InsertWorkspace(ctx context.Context, arg InsertWorkspaceParams
 		&i.ActiveAt,
 		&i.SuspendedAt,
 		&i.DeletedAt,
+		&i.Usage,
+		&i.CountedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
 }
 
 const listWorkspaces = `-- name: ListWorkspaces :many
-SELECT id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, updated_at FROM msp_workspaces ORDER BY lower(name), created_at, id
+SELECT id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, usage, counted_at, updated_at FROM msp_workspaces ORDER BY lower(name), created_at, id
 `
 
 func (q *Queries) ListWorkspaces(ctx context.Context) ([]MspWorkspace, error) {
@@ -183,6 +202,8 @@ func (q *Queries) ListWorkspaces(ctx context.Context) ([]MspWorkspace, error) {
 			&i.ActiveAt,
 			&i.SuspendedAt,
 			&i.DeletedAt,
+			&i.Usage,
+			&i.CountedAt,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -203,7 +224,7 @@ UPDATE msp_workspaces SET state = $1::text, last_error = NULL, updated_at = NOW(
     password_enc = CASE WHEN $1::text IN ('deleted', 'released') THEN NULL ELSE password_enc END,
     admin_password_hash = CASE WHEN $1::text = 'creating' THEN admin_password_hash ELSE NULL END
 WHERE id = $2 AND state = ANY($3::text[])
-RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, updated_at
+RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, usage, counted_at, updated_at
 `
 
 type MoveWorkspaceParams struct {
@@ -234,6 +255,8 @@ func (q *Queries) MoveWorkspace(ctx context.Context, arg MoveWorkspaceParams) (M
 		&i.ActiveAt,
 		&i.SuspendedAt,
 		&i.DeletedAt,
+		&i.Usage,
+		&i.CountedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -278,7 +301,7 @@ func (q *Queries) RenewFirstAdministratorPassword(ctx context.Context, arg Renew
 const resetWorkspaceAdministratorStep = `-- name: ResetWorkspaceAdministratorStep :one
 UPDATE msp_workspaces SET admin_password_hash = $2, done = array_remove(done, 'administrator'), last_error = NULL, updated_at = NOW()
 WHERE id = $1 AND state = 'creating'
-RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, updated_at
+RETURNING id, name, address, state, done, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, last_error, created_by_user_id, created_at, active_at, suspended_at, deleted_at, usage, counted_at, updated_at
 `
 
 type ResetWorkspaceAdministratorStepParams struct {
@@ -308,6 +331,8 @@ func (q *Queries) ResetWorkspaceAdministratorStep(ctx context.Context, arg Reset
 		&i.ActiveAt,
 		&i.SuspendedAt,
 		&i.DeletedAt,
+		&i.Usage,
+		&i.CountedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -329,6 +354,21 @@ func (q *Queries) SetFirstAdministratorPassword(ctx context.Context, arg SetFirs
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const setWorkspaceUsage = `-- name: SetWorkspaceUsage :exec
+UPDATE msp_workspaces SET usage = $2, counted_at = $3 WHERE id = $1
+`
+
+type SetWorkspaceUsageParams struct {
+	ID        string             `json:"id"`
+	Usage     []byte             `json:"usage"`
+	CountedAt pgtype.Timestamptz `json:"counted_at"`
+}
+
+func (q *Queries) SetWorkspaceUsage(ctx context.Context, arg SetWorkspaceUsageParams) error {
+	_, err := q.db.Exec(ctx, setWorkspaceUsage, arg.ID, arg.Usage, arg.CountedAt)
+	return err
 }
 
 const workspaceAdministratorSignedIn = `-- name: WorkspaceAdministratorSignedIn :one

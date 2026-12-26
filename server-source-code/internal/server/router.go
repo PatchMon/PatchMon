@@ -131,7 +131,10 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		kr, _ := license.CompiledKeyring()
 		lic = license.NewService(store.NewLicenseStore(normalDB), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)
 		lic.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(normalDB)})
+		lic.ServeWorkspaces(workspaces, func(context.Context, string, bool) (license.Usage, error) { return license.Usage{}, nil })
 	}
+	// For a service whose caller left this out: each workspace would use a licence of its own.
+	lic.ServeWorkspaces(workspaces, nil)
 
 	// `resolved` above is read once from the default database; this resolves
 	// each context's own settings per request.

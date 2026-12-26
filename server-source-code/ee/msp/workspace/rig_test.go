@@ -57,6 +57,7 @@ type rig struct {
 	cfg    *config.Config
 	src    *flakySource
 	ws     *hostctx.Workspaces
+	lic    *license.Service
 	h      http.Handler
 	api    *api
 	queue  *asynq.Client
@@ -131,22 +132,44 @@ func newRig(t *testing.T, o rigOptions) *rig {
 	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
 	r.queue = asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close(); _ = r.queue.Close() })
-	r.h = server.NewRouter(ctx, cfg, d, rdb, nil, r.queue, nil, nil, pools, nil, nil, log, nil, licence(t, d, !o.unlicensed))
+	r.lic = licence(t, d, r.ws, !o.unlicensed)
+	r.h = server.NewRouter(ctx, cfg, d, rdb, nil, r.queue, nil, nil, pools, nil, nil, log, nil, r.lic)
 	r.api = built
-	r.api.checks.probe = func(_ context.Context, link string) (string, error) {
-		u, err := url.Parse(link)
-		if err != nil {
-			return "", err
-		}
-		return r.send(u.Host, "", http.MethodGet, u.Path, nil).Body.String(), nil
-	}
+	r.api.checks.probe = r.through(func(req *http.Request) { req.Header.Set("X-Forwarded-Host", req.Host) })
 	return r
 }
 
-func licence(t *testing.T, d *database.DB, active bool) *license.Service {
+// through sends the server's own request for an address check through a proxy.
+func (r *rig) through(proxy func(*http.Request)) func(context.Context, string) (string, error) {
+	return func(ctx context.Context, link string) (string, error) {
+		req, err := probeRequest(ctx, link)
+		if err != nil {
+			return "", err
+		}
+		proxy(req)
+		rec := httptest.NewRecorder()
+		r.h.ServeHTTP(rec, req)
+		return rec.Body.String(), nil
+	}
+}
+
+// The licence of main. Every value of it must be found again if it shows somewhere.
+const (
+	licensee      = "Example Ltd"
+	licenceMacs   = 4711
+	licenceHosts  = 5123
+	licenceIDs    = "00000000000000000000000001"
+	licenceKeyEnd = "Q7XK"
+)
+
+func licence(t *testing.T, d *database.DB, ws *hostctx.Workspaces, active bool) *license.Service {
 	t.Helper()
-	ctx := context.Background()
-	st := store.NewLicenseStore(d)
+	ctx := hostctx.WithMain(context.Background(), ws)
+	var normal database.DBProvider = d
+	if ws != nil {
+		normal = ws.NormalDB(d)
+	}
+	st := store.NewLicenseStore(normal)
 	id, err := st.InstallIdentity(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -159,15 +182,20 @@ func licence(t *testing.T, d *database.DB, active bool) *license.Service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := license.NewService(st, kr, nil, license.Config{}, nil)
+	svc := license.NewService(st, kr, nil, license.Config{UpgradeURL: "https://" + mainHost + "/upgrade"}, nil)
+	svc.ServeWorkspaces(ws, Elsewhere(d, ws, slog.New(slog.DiscardHandler)))
 	if !active {
 		return svc
 	}
 	license.RegisterModule("msp", "MSP mode", "")
-	now, hosts := time.Now().UTC().Truncate(time.Second), 5000
-	tok, err := licfmt.Sign("off-unit", &licfmt.Payload{Customer: "Example Ltd", CustomerID: "cus_00000000000000000000000001", DocID: "ldoc_00000000000000000000000001",
-		LicenceID: "lic_00000000000000000000000001", InstallID: id.InstallID, Issued: now.Add(-time.Hour), NotBefore: now.Add(-time.Hour), Expires: now.Add(720 * time.Hour),
-		TermEnd: now.Add(720 * time.Hour), GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: []string{"core", "msp"}, Plan: "community", V: licfmt.Version, OverLimit: licfmt.OverLimitWarn}, priv)
+	license.RegisterModule("pmvas", "CVE scanning", "")
+	license.KeepOnInstall("msp", "msp_clients")
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: "pmvas", External: true,
+		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }})
+	now, hosts := time.Now().UTC().Truncate(time.Second), licenceHosts
+	tok, err := licfmt.Sign("off-unit", &licfmt.Payload{Customer: licensee, CustomerID: "cus_" + licenceIDs, DocID: "ldoc_" + licenceIDs,
+		LicenceID: "lic_" + licenceIDs, InstallID: id.InstallID, Issued: now.Add(-time.Hour), NotBefore: now.Add(-time.Hour), Expires: now.Add(720 * time.Hour),
+		TermEnd: now.Add(720 * time.Hour), GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: []string{"core", "msp", "pmvas"}, Limits: map[string]int{"pmvas": licenceMacs}, Plan: "community", V: licfmt.Version, OverLimit: licfmt.OverLimitWarn}, priv)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -175,11 +175,18 @@ func TestAContextFromARegistryIsRefusedForNow(t *testing.T) {
 	}
 }
 
-// Client logins are open on main; in a workspace they stay closed.
+// On main client users see their own hosts, as on a plain install. In a workspace every route is closed to them.
 func TestClientUsersOnAServerWithWorkspaces(t *testing.T) {
 	own := pgtest.OpenEmpty(t)
 	r := newRig(t, rigOptions{modules: allModules, noRole: true, workspace: own})
 	checkSessionRoutes(t, r)
+	if st, err := msp.EnsureRole(r.main, r.d); err != nil || st.State != "ready" {
+		t.Fatalf("client role on main: %+v %v", st, err)
+	}
+	if st, err := msp.EnsureRole(hostctx.WithEntry(t.Context(), &hostctx.Entry{ID: "a", Host: workspaceAddress}), own); err != nil || st.State != "unsupported" {
+		t.Errorf("client role in a workspace: %+v %v", st, err)
+	}
+	open := msp.ClientRoutes()
 	send := func(host, token, method, path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Host = "a.example.com"
@@ -210,6 +217,21 @@ func TestClientUsersOnAServerWithWorkspaces(t *testing.T) {
 		exec(`INSERT INTO msp_clients (id, name) VALUES ('client', 'Client')`)
 		exec(`UPDATE users SET role = $1 WHERE id = 'client-user'`, models.RoleMSPClient)
 		exec(`INSERT INTO msp_client_users (user_id, client_id, role) VALUES ('client-user', 'client', 'readonly')`)
+		exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('group', 'group', now())`)
+		exec(`INSERT INTO msp_client_groups (host_group_id, client_id) VALUES ('group', 'client')`)
+		for _, id := range []string{"theirs", "strangers"} {
+			exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, updated_at) VALUES ($1, $1, 'ubuntu', '24.04', $1, $1, now())`, id)
+		}
+		exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('member', 'theirs', 'group')`)
+		exec(`INSERT INTO users (id, username, email, role, is_active, updated_at, password_hash) VALUES ('staff', 'staff', 'staff@example.test', 'superadmin', true, now(), $1)`, r.hash)
+		var staff struct{ Token string }
+		if err := json.Unmarshal(send(host, "", http.MethodPost, "/api/v1/auth/login", `{"username":"staff","password":"`+testPassword+`"}`).Body.Bytes(), &staff); err != nil || staff.Token == "" {
+			t.Fatalf("%q staff cannot sign in: %v", host, err)
+		}
+		made := send(host, staff.Token, http.MethodPost, "/api/v1/msp/clients", `{"name":"New"}`)
+		if want := map[string]int{"": http.StatusCreated, workspaceAddress: http.StatusPaymentRequired}[host]; made.Code != want {
+			t.Errorf("%q new client: %d %s, want %d", host, made.Code, made.Body, want)
+		}
 		claims := jwt.MapClaims{}
 		key := func(*jwt.Token) (any, error) { return []byte(os.Getenv("JWT_SECRET")), nil }
 		if _, err := jwt.ParseWithClaims(out.Token, claims, key); err != nil {
@@ -220,20 +242,31 @@ func TestClientUsersOnAServerWithWorkspaces(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		closed := 0
+		hosts := send(host, token, http.MethodGet, "/api/v1/hosts/options", "")
+		if seen := hosts.Code == http.StatusOK && strings.Contains(hosts.Body.String(), "theirs"); seen != (host == "") || strings.Contains(hosts.Body.String(), "strangers") {
+			t.Errorf("%q hosts of a client user: %d %s", host, hosts.Code, hosts.Body)
+		}
+		closed, served := 0, 0
 		for _, k := range walk(t, r) {
 			method, path := k[0], fill(k[1], "x")
 			if anon := send(host, "", method, path, "{}"); anon.Code != http.StatusUnauthorized || strings.TrimSpace(anon.Body.String()) != `{"error":"Unauthorized"}` {
 				continue
 			}
 			exec(`UPDATE user_sessions SET is_revoked = false`)
-			if rec := send(host, token, method, path, "{}"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"client_scope"`) {
+			rec := send(host, token, method, path, "{}")
+			refused := rec.Code == http.StatusForbidden && strings.Contains(rec.Body.String(), `"code":"client_scope"`)
+			_, allowed := open[k]
+			if refused == (host == "" && allowed) {
 				t.Errorf("%q %s %s: %d %s", host, method, path, rec.Code, rec.Body)
 			}
-			closed++
+			if refused {
+				closed++
+			} else {
+				served++
+			}
 		}
-		if closed < 250 {
-			t.Errorf("%q: only %d session routes", host, closed)
+		if closed+served < 250 || host == "" && served < 30 {
+			t.Errorf("%q: %d session routes closed, %d open", host, closed, served)
 		}
 	}
 }

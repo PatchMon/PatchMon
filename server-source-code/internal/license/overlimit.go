@@ -96,7 +96,7 @@ func (s *Service) disconnectHosts(scope string, hosts []store.SeatHost) {
 func (s *Service) entryFor(ctx context.Context) (*hostctx.Entry, bool) {
 	host := hostctx.TenantHostKey(ctx)
 	if s.registry == nil || host == "" {
-		return hostctx.EntryFromContext(ctx), true
+		return s.entry(ctx), true
 	}
 	entry := s.registry.GetByHost(host)
 	return entry, entry != nil && entry.Identity() == s.contextIdentity(ctx, host)
@@ -286,6 +286,9 @@ func (s *Service) ReadOnlySummary(ctx context.Context) (ReadOnlySummary, error) 
 	c, err := s.store.OverLimit(ctx)
 	if err != nil {
 		return ReadOnlySummary{}, err
+	}
+	if inWorkspace(ctx) {
+		return ReadOnlySummary{Hosts: c.ReadOnly}, nil
 	}
 	return s.summarise(c, s.Entitlements(ctx).BlockingMaxHosts()), nil
 }

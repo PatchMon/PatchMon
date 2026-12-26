@@ -2198,6 +2198,8 @@ CREATE TABLE IF NOT EXISTS msp_workspaces (
     active_at TIMESTAMPTZ,
     suspended_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
+    usage JSONB,
+    counted_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE UNIQUE INDEX IF NOT EXISTS msp_workspaces_address_key ON msp_workspaces (address) WHERE state <> 'released';

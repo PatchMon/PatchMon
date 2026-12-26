@@ -60,6 +60,8 @@ type rig struct {
 	beta  *owner
 	mu    sync.Mutex
 	fails []string
+	// main is the context of main, on a server with a workspace.
+	main context.Context
 }
 
 type rigOptions struct {
@@ -118,6 +120,7 @@ func newRig(t testing.TB, o rigOptions) *rig {
 	if o.workspace != nil {
 		row := hostctx.Workspace{ID: "a", Address: workspaceAddress, State: hostctx.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/a"}
 		pools = hostctxtest.Workspaces(t, hostctxtest.NewSource(row), map[string]*database.DB{workspaceAddress: o.workspace}).Pools()
+		r.main = hostctx.WithMain(context.Background(), pools.Workspaces())
 	}
 	r.h, _ = server.NewRouters(context.Background(), cfg, d, rdb, r.reg, qc, qi, nil, pools, nil, nil, log, nil, r.lic, links)
 	hash, err := bcrypt.GenerateFromPassword([]byte(testPassword), bcrypt.MinCost)

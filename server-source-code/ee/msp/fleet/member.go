@@ -133,11 +133,15 @@ func (m *member) summary(ctx context.Context) (summary, error) {
 	if err != nil {
 		return summary{}, err
 	}
+	elsewhere, err := m.lic.Elsewhere(ctx)
+	if err != nil {
+		return summary{}, err
+	}
 	return summary{
 		V: summaryVersion, Version: ownVersion(), Licence: licenceOf(m.ent(ctx).Licence),
-		Hosts: hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d),
-			Outdated: hosts.Outdated, Security: hosts.Security},
-		SecurityUpdates: hosts.SecurityUpdates,
+		Hosts: hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts + elsewhere.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d + elsewhere.ActiveHosts30d),
+			Outdated: safeconv.ClampToInt32(int(hosts.Outdated) + elsewhere.Outdated), Security: safeconv.ClampToInt32(int(hosts.Security) + elsewhere.Security)},
+		SecurityUpdates: safeconv.ClampToInt32(int(hosts.SecurityUpdates) + elsewhere.SecurityUpdates),
 	}, nil
 }
 

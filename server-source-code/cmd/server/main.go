@@ -181,6 +181,7 @@ func main() {
 	licDB := licenceDatabase(db, ctxRegistry, workspaces)
 	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
+	licSvc.ServeWorkspaces(workspaces, ee.WorkspaceUsage(db, workspaces, slog))
 	ee.Register(licSvc)
 	if ctxRegistry == nil {
 		go handler.CarryOverHostKeys(ctx, store.NewHostsStore(db), "", slog)

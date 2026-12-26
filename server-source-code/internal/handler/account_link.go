@@ -129,7 +129,7 @@ func (h *AccountLinkHandler) RequireSession(next http.Handler) http.Handler {
 
 func (h *AccountLinkHandler) Status(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if h.multi && hostctx.TenantHostKey(ctx) == "" {
+	if h.multi && hostctx.TenantHostKey(ctx) == "" || inWorkspace(ctx) {
 		linkNotFound(w)
 		return
 	}

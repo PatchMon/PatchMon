@@ -65,9 +65,37 @@ func TestTheAddressCheck(t *testing.T) {
 	if got := start().Check; got.State != "waiting" || got.Problem != problemWrongServer {
 		t.Errorf("another server answers: %+v", got)
 	}
-	c.probe = func(_ context.Context, link string) (string, error) { return open(link, mainHost).Body.String(), nil }
-	if got := start().Check; got.State != "waiting" || got.Problem != problemWrongHost {
-		t.Errorf("the proxy keeps the name to itself: %+v", got)
+	for name, proxy := range map[string]struct {
+		does     func(*http.Request)
+		finished bool
+	}{
+		"keeps the name to itself":              {func(req *http.Request) { req.Header.Set("X-Forwarded-Host", mainHost) }, false},
+		"drops the visitor's header":            {func(req *http.Request) { req.Header.Del("X-Forwarded-Host") }, true},
+		"lets the visitor's header through":     {func(*http.Request) {}, false},
+		"the same, and hides the name":          {func(req *http.Request) { req.Host = "patchmon:3000" }, false},
+		"adds the name to the visitor's header": {func(req *http.Request) { req.Header.Set("X-Forwarded-Host", forgedName+", "+acmeHost) }, true},
+	} {
+		c.probe = r.through(proxy.does)
+		got := start().Check
+		if proxy.finished {
+			if got.State != "passed" {
+				t.Errorf("a proxy that %s: %+v", name, got)
+			}
+			continue
+		}
+		if got.State != "waiting" || got.Problem != problemWrongHost || !strings.Contains(got.Message, "X-Forwarded-Host") {
+			t.Errorf("a proxy that %s: %+v", name, got)
+		}
+		if name == "keeps the name to itself" {
+			continue
+		}
+		if rec := open(got.Link, acmeHost); rec.Code != http.StatusMisdirectedRequest {
+			t.Errorf("a browser behind a proxy that %s: %d", name, rec.Code)
+		}
+		if after := get(got.ID).Check; after.State != "waiting" || after.Problem != problemWrongHost {
+			t.Errorf("a browser changed the answer about a proxy that %s: %+v", name, after)
+		}
+		r.want(r.as("root", http.MethodPost, "", createBody("Acme Ltd", acmeHost, got.ID)), http.StatusConflict, "check_missing")
 	}
 
 	for name, rec := range map[string]*httptest.ResponseRecorder{

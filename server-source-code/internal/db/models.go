@@ -987,6 +987,8 @@ type MspWorkspace struct {
 	ActiveAt          pgtype.Timestamptz `json:"active_at"`
 	SuspendedAt       pgtype.Timestamptz `json:"suspended_at"`
 	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	Usage             []byte             `json:"usage"`
+	CountedAt         pgtype.Timestamptz `json:"counted_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
 }
 

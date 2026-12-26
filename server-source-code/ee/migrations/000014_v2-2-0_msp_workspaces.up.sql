@@ -17,6 +17,8 @@ CREATE TABLE IF NOT EXISTS msp_workspaces (
     active_at TIMESTAMPTZ,
     suspended_at TIMESTAMPTZ,
     deleted_at TIMESTAMPTZ,
+    usage JSONB,
+    counted_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT msp_workspaces_served_has_password CHECK (state NOT IN ('active', 'suspended') OR password_enc IS NOT NULL),
     CONSTRAINT msp_workspaces_served_was_active CHECK (state NOT IN ('active', 'suspended') OR active_at IS NOT NULL)

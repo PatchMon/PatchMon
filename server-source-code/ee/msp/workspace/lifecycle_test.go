@@ -519,7 +519,7 @@ func TestTheServerShowsItsConnections(t *testing.T) {
 		t.Errorf("with one workspace: %+v, before %+v", after, before)
 	}
 	r.cfg.HostPoolMaxConns = before.Connections.Allowed
-	if tight := state(); tight.State != "full" || tight.Room != 0 || !strings.Contains(tight.Message, "Raise max_connections") || tight.Connections.Needed <= tight.Connections.Allowed {
+	if tight := state(); tight.State != "full" || tight.Room != 0 || !strings.Contains(tight.Message, "but PostgreSQL allows") || !strings.Contains(tight.Message, "Raise max_connections") || tight.Connections.Needed <= tight.Connections.Allowed {
 		t.Errorf("too many: %+v", tight)
 	}
 	if one := r.want(r.as("root", http.MethodGet, "/"+w.ID, nil), http.StatusOK, "").Workspace; !one.Served {

@@ -59,14 +59,16 @@ type cacheEntry struct {
 
 // Service owns licence verification, entitlements and flows for every context in the process.
 type Service struct {
-	store    *store.LicenseStore
-	keyring  licfmt.Keyring
-	registry *hostctx.Registry
-	now      func() time.Time
-	cfg      Config
-	client   *client
-	enc      *util.Encryption
-	audit    Auditor
+	store      *store.LicenseStore
+	keyring    licfmt.Keyring
+	registry   *hostctx.Registry
+	workspaces *hostctx.Workspaces
+	elsewhere  ElsewhereFunc
+	now        func() time.Time
+	cfg        Config
+	client     *client
+	enc        *util.Encryption
+	audit      Auditor
 
 	refusals   *store.AgentRefusalStore
 	disconnect func(scope string, hosts []store.SeatHost)
@@ -112,6 +114,7 @@ func (s *Service) verified(ctx context.Context, host string) Verified {
 }
 
 func (s *Service) verifiedErr(ctx context.Context, host string) (Verified, error) {
+	ctx, host = s.holder(ctx, host)
 	now := s.now().UTC()
 	identity := s.contextIdentity(ctx, host)
 	s.mu.Lock()
@@ -179,7 +182,7 @@ func (s *Service) compute(ctx context.Context, now time.Time) (*cacheEntry, erro
 
 // Entitlements returns the entitlements of the request's context.
 func (s *Service) Entitlements(ctx context.Context) Entitlements {
-	return merge(hostctx.EntryFromContext(ctx), s.verified(ctx, hostctx.TenantHostKey(ctx)))
+	return s.merged(ctx, s.entry(ctx), s.verified(ctx, hostctx.TenantHostKey(ctx)))
 }
 
 func (s *Service) entitlementsStrict(ctx context.Context) (Entitlements, error) {
@@ -187,7 +190,7 @@ func (s *Service) entitlementsStrict(ctx context.Context) (Entitlements, error) 
 	if err != nil {
 		return Entitlements{}, err
 	}
-	return merge(hostctx.EntryFromContext(ctx), v), nil
+	return s.merged(ctx, s.entry(ctx), v), nil
 }
 
 // ForHost returns the entitlements of a context in a worker, whose ctx must already carry that context's database.
@@ -197,13 +200,16 @@ func (s *Service) ForHost(ctx context.Context, host string) Entitlements {
 		host = s.registry.CanonicalHost(host)
 		entry = s.registry.GetByHost(host)
 	}
-	return merge(entry, s.verified(ctx, host))
+	return s.merged(ctx, entry, s.verified(ctx, host))
 }
 
 // CachedRevision returns the revision of a context's licence as last verified in this process, without reading the database.
 func (s *Service) CachedRevision(host string) (int64, bool) {
 	if host != "" && s.registry != nil {
 		host = s.registry.CanonicalHost(host)
+	}
+	if s.workspaces != nil {
+		host = ""
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

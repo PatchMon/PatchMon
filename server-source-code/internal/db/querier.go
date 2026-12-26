@@ -721,6 +721,7 @@ type Querier interface {
 	HasEnabledAfterRules(ctx context.Context) (bool, error)
 	HasRolloutEvent(ctx context.Context, arg HasRolloutEventParams) (bool, error)
 	HasRolloutHostEvent(ctx context.Context, arg HasRolloutHostEventParams) (bool, error)
+	HasWorkspaces(ctx context.Context) (bool, error)
 	HashSessionRefreshToken(ctx context.Context, arg HashSessionRefreshTokenParams) error
 	HashStoredRefreshTokens(ctx context.Context) error
 	// An accepted CVE inventory older than the moment scanning was turned on means the agent has not scanned since.
@@ -1197,6 +1198,7 @@ type Querier interface {
 	SetVulnFeedCursor(ctx context.Context, cursor *string) error
 	SetVulnFeedResync(ctx context.Context, arg SetVulnFeedResyncParams) error
 	SetVulnManualRequest(ctx context.Context, hostID string) error
+	SetWorkspaceUsage(ctx context.Context, arg SetWorkspaceUsageParams) error
 	// After a snapshot is delivered: the request ends, and pending values the host now has, or that a host lock
 	// held off, are cleared.
 	SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error

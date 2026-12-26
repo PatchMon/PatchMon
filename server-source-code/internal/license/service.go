@@ -94,6 +94,9 @@ func docMeta(v Verified, source string) map[string]any {
 }
 
 func (s *Service) guardMutation(ctx context.Context) error {
+	if inWorkspace(ctx) {
+		return managedElsewhere()
+	}
 	managed := flowErr(http.StatusForbidden, "license_managed", "The licence on this server is managed by PatchMon Cloud")
 	if s.cfg.AdminMode || (s.registry != nil && hostctx.EntryFromContext(ctx) == nil) {
 		return managed
@@ -173,6 +176,17 @@ func (s *Service) usage(ctx context.Context) (*usageBody, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	elsewhere, err := s.Elsewhere(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out.ActiveHosts30d += elsewhere.ActiveHosts30d
+	out.TotalHosts += elsewhere.TotalHosts
+	out.ActiveUsers += elsewhere.ActiveUsers
+	out.ByPlatform = added(out.ByPlatform, elsewhere.ByPlatform)
+	for key := range by {
+		by[key] += elsewhere.Limits[key]
 	}
 	if len(by) > 0 {
 		out.ByModule = by
@@ -1171,6 +1185,9 @@ const requestFileType = "patchmon-licence-request"
 
 // BuildRequestFile builds the offline licence request for this context.
 func (s *Service) BuildRequestFile(ctx context.Context, hostname string) (*RequestFile, error) {
+	if inWorkspace(ctx) {
+		return nil, managedElsewhere()
+	}
 	d, _, err := s.descriptor(ctx)
 	if err != nil {
 		return nil, err
@@ -1244,16 +1261,20 @@ func (s *Service) LoadEnvFile(ctx context.Context) {
 // Sweep is the periodic per-context licence maintenance; it reports whether an online refresh is due.
 func (s *Service) Sweep(ctx context.Context, host string) bool {
 	now := s.now().UTC()
+	if inWorkspace(ctx) {
+		s.prune(ctx, now)
+		return false
+	}
 	if err := s.store.AdvanceClockHighWater(ctx, now); err != nil {
 		s.log.Debug("licence clock mark not advanced", "error", err)
 	}
 	if host == "" && s.registry == nil {
 		s.LoadEnvFile(ctx)
 	}
-	if now.Minute() < 15 && now.Hour() == 3 {
-		if err := s.store.Prune(ctx); err != nil {
-			s.log.Debug("licence prune failed", "error", err)
-		}
+	s.prune(ctx, now)
+	// The counts of the workspaces are kept fresh here, for the moment one of them cannot be read.
+	if _, err := s.Elsewhere(ctx); err != nil {
+		s.log.Warn("the hosts of the workspaces were not counted", "error", err)
 	}
 	before := s.verified(ctx, host).State
 	s.EvictHost(host)
@@ -1266,6 +1287,14 @@ func (s *Service) Sweep(ctx context.Context, host string) bool {
 	return err == nil && s.refreshDue(st, now)
 }
 
+func (s *Service) prune(ctx context.Context, now time.Time) {
+	if now.Minute() < 15 && now.Hour() == 3 {
+		if err := s.store.Prune(ctx); err != nil {
+			s.log.Debug("licence prune failed", "error", err)
+		}
+	}
+}
+
 func (s *Service) refreshDue(st *store.LicenseState, now time.Time) bool {
 	return s.cfg.OnlineAvailable() &&
 		(st.Source == SourceOnline || st.Source == SourceProvisioned) &&
@@ -1274,6 +1303,9 @@ func (s *Service) refreshDue(st *store.LicenseState, now time.Time) bool {
 
 // RefreshIfDue renews an online licence when it is still due; run from the per-context refresh task.
 func (s *Service) RefreshIfDue(ctx context.Context) {
+	if inWorkspace(ctx) {
+		return
+	}
 	st, err := s.store.State(ctx)
 	if err != nil || !s.refreshDue(st, s.now().UTC()) {
 		return
@@ -1328,6 +1360,7 @@ func (s *Service) RecordPoolUsage(ctx context.Context, key string, h http.Header
 		t = t.UTC()
 		u.ResetAt = &t
 	}
+	ctx, _ = s.holder(ctx, "")
 	return s.store.RecordPoolUsage(ctx, u)
 }
 

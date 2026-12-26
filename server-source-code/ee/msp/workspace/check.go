@@ -21,6 +21,9 @@ const (
 	checkLifetime = 15 * time.Minute
 	checksKept    = 50
 	probeTimeout  = 10 * time.Second
+
+	// forgedName is sent in X-Forwarded-Host. A proxy that lets it through would let every visitor choose the workspace.
+	forgedName = "sent-by-a-visitor.invalid"
 )
 
 const (
@@ -37,13 +40,13 @@ var problemTexts = map[string]string{
 	problemConnect:     "This server could not open the address by itself. That is normal behind some routers. Open the link in your browser to check it from there.",
 	problemCertificate: "The address answers, but its certificate is not valid for this name. Agents would refuse it. Fix the certificate in your proxy, then check again.",
 	problemWrongServer: "The address answers, but not from this PatchMon server. Point it to this server in your proxy, then check again.",
-	problemWrongHost:   "The address reaches this server, but the proxy does not pass the name on. Let it send the name in the X-Forwarded-Host header, then check again.",
+	problemWrongHost:   "The address reaches this server, but the proxy does not set its name itself. Let it always set the X-Forwarded-Host header to the name that was opened, also when a visitor sent one, then check again.",
 	problemBlocked:     "This server may not open the address by itself. Open the link in your browser to check it from there.",
 }
 
 type addressCheck struct {
 	ID, Address, token, proof string
-	Passed                    bool
+	Passed, forged            bool
 	Problem                   string
 	Expires                   time.Time
 }
@@ -127,7 +130,11 @@ func (c *checks) answer(w http.ResponseWriter, r *http.Request) {
 	token := []byte(strings.TrimPrefix(r.URL.Path, hostctx.AddressCheckPath))
 	here := false
 	k, ok := c.find(func(k *addressCheck) bool { return subtle.ConstantTimeCompare([]byte(k.token), token) == 1 }, func(k *addressCheck) {
-		if here = hostctx.RequestAddress(r) == k.Address; here {
+		name := hostctx.RequestAddress(r)
+		if name == forgedName {
+			k.forged, k.Passed = true, false
+		}
+		if here = name == k.Address && !k.forged; here {
 			k.Passed, k.Problem = true, ""
 		} else if !k.Passed {
 			k.Problem = problemWrongHost
@@ -178,10 +185,18 @@ func classify(err error) string {
 	return problemConnect
 }
 
+func probeRequest(ctx context.Context, link string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+	if err == nil {
+		req.Header.Set("X-Forwarded-Host", forgedName)
+	}
+	return req, err
+}
+
 func probe(ctx context.Context, link string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, link, nil)
+	req, err := probeRequest(ctx, link)
 	if err != nil {
 		return "", err
 	}
