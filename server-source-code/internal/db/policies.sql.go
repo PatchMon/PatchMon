@@ -1499,6 +1499,26 @@ func (q *Queries) RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFire
 	return err
 }
 
+const refusePolicyFireOfRun = `-- name: RefusePolicyFireOfRun :exec
+UPDATE policy_fire_hosts c SET refusal = $1, patch_run_id = NULL
+FROM patch_runs r
+WHERE r.id = $2 AND r.policy_snapshot ->> 'source' = 'policy' AND c.host_id = r.host_id
+  AND c.policy_id = r.policy_snapshot ->> 'policy_id'
+  AND c.fire_at = CASE WHEN r.policy_snapshot ->> 'source' = 'policy' THEN (r.policy_snapshot ->> 'fire_at')::TIMESTAMPTZ AT TIME ZONE 'UTC' END
+  AND c.patch_run_id IN (r.id, r.validation_run_id)
+`
+
+type RefusePolicyFireOfRunParams struct {
+	Refusal *string `json:"refusal"`
+	RunID   string  `json:"run_id"`
+}
+
+// A run a person deletes keeps its host's claim for that window, unlike a run lost by a crash.
+func (q *Queries) RefusePolicyFireOfRun(ctx context.Context, arg RefusePolicyFireOfRunParams) error {
+	_, err := q.db.Exec(ctx, refusePolicyFireOfRun, arg.Refusal, arg.RunID)
+	return err
+}
+
 const refusePolicyHostTrigger = `-- name: RefusePolicyHostTrigger :exec
 UPDATE policy_host_triggers SET refusal = $1, patch_run_id = NULL
 WHERE host_id = $2 AND patch_run_id = $3

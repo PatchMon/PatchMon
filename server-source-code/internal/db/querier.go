@@ -1017,6 +1017,8 @@ type Querier interface {
 	RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error
 	RecordSettingsVersionCheck(ctx context.Context, arg RecordSettingsVersionCheckParams) error
 	RefusePolicyFireHost(ctx context.Context, arg RefusePolicyFireHostParams) error
+	// A run a person deletes keeps its host's claim for that window, unlike a run lost by a crash.
+	RefusePolicyFireOfRun(ctx context.Context, arg RefusePolicyFireOfRunParams) error
 	RefusePolicyHostTrigger(ctx context.Context, arg RefusePolicyHostTriggerParams) error
 	RegenerateCalendarFeedSecret(ctx context.Context, arg RegenerateCalendarFeedSecretParams) (int64, error)
 	ReissueHostApiKey(ctx context.Context, arg ReissueHostApiKeyParams) (int64, error)
@@ -1112,6 +1114,7 @@ type Querier interface {
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
 	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
 	SkipRolloutHost(ctx context.Context, arg SkipRolloutHostParams) (int64, error)
+	SkipRolloutHostOfRun(ctx context.Context, arg SkipRolloutHostOfRunParams) ([]SkipRolloutHostOfRunRow, error)
 	SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPatchRunParams) (int64, error)
 	SoakRollout(ctx context.Context, arg SoakRolloutParams) (int64, error)
 	StartRollout(ctx context.Context, arg StartRolloutParams) (int64, error)

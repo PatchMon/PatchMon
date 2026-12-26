@@ -1339,6 +1339,45 @@ func (q *Queries) SkipRolloutHost(ctx context.Context, arg SkipRolloutHostParams
 	return result.RowsAffected(), nil
 }
 
+const skipRolloutHostOfRun = `-- name: SkipRolloutHostOfRun :many
+UPDATE rollout_ring_hosts rh SET status = 'skipped', detail = $1, updated_at = NOW()
+FROM patch_runs r
+WHERE r.id = $2 AND r.policy_snapshot ->> 'source' = 'policy' AND rh.host_id = r.host_id
+  AND rh.rollout_id = r.policy_snapshot ->> 'rollout_id' AND rh.status = 'running' AND rh.patch_run_id IN (r.id, r.validation_run_id)
+RETURNING rh.rollout_id, rh.ring_ordinal, rh.host_id
+`
+
+type SkipRolloutHostOfRunParams struct {
+	Detail *string `json:"detail"`
+	RunID  string  `json:"run_id"`
+}
+
+type SkipRolloutHostOfRunRow struct {
+	RolloutID   string `json:"rollout_id"`
+	RingOrdinal int32  `json:"ring_ordinal"`
+	HostID      string `json:"host_id"`
+}
+
+func (q *Queries) SkipRolloutHostOfRun(ctx context.Context, arg SkipRolloutHostOfRunParams) ([]SkipRolloutHostOfRunRow, error) {
+	rows, err := q.db.Query(ctx, skipRolloutHostOfRun, arg.Detail, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SkipRolloutHostOfRunRow
+	for rows.Next() {
+		var i SkipRolloutHostOfRunRow
+		if err := rows.Scan(&i.RolloutID, &i.RingOrdinal, &i.HostID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const soakRollout = `-- name: SoakRollout :execrows
 UPDATE rollouts SET status = 'soaking', soak_until = $1, package_set = COALESCE($2, package_set), updated_at = NOW()
 WHERE id = $3 AND status = 'running' AND current_ring = $4

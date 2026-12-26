@@ -122,6 +122,13 @@ WHERE rh.rollout_id = @rollout_id AND rh.ring_ordinal = @ring_ordinal
 UPDATE rollout_ring_hosts SET status = 'skipped', detail = @detail, updated_at = NOW()
 WHERE rollout_id = @rollout_id AND host_id = @host_id AND ring_ordinal = @ring_ordinal AND status IN ('pending', 'running', 'failed', 'succeeded');
 
+-- name: SkipRolloutHostOfRun :many
+UPDATE rollout_ring_hosts rh SET status = 'skipped', detail = @detail, updated_at = NOW()
+FROM patch_runs r
+WHERE r.id = @run_id AND r.policy_snapshot ->> 'source' = 'policy' AND rh.host_id = r.host_id
+  AND rh.rollout_id = r.policy_snapshot ->> 'rollout_id' AND rh.status = 'running' AND rh.patch_run_id IN (r.id, r.validation_run_id)
+RETURNING rh.rollout_id, rh.ring_ordinal, rh.host_id;
+
 -- Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
 -- name: CountFailedRolloutRingHosts :one
 SELECT count(*)::INTEGER FROM rollout_ring_hosts rh

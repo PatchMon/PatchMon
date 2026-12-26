@@ -330,6 +330,15 @@ WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND p
 UPDATE policy_fire_hosts SET refusal = @refusal, patch_run_id = NULL
 WHERE policy_id = @policy_id AND fire_at = @fire_at AND host_id = @host_id AND patch_run_id = @patch_run_id;
 
+-- A run a person deletes keeps its host's claim for that window, unlike a run lost by a crash.
+-- name: RefusePolicyFireOfRun :exec
+UPDATE policy_fire_hosts c SET refusal = @refusal, patch_run_id = NULL
+FROM patch_runs r
+WHERE r.id = @run_id AND r.policy_snapshot ->> 'source' = 'policy' AND c.host_id = r.host_id
+  AND c.policy_id = r.policy_snapshot ->> 'policy_id'
+  AND c.fire_at = CASE WHEN r.policy_snapshot ->> 'source' = 'policy' THEN (r.policy_snapshot ->> 'fire_at')::TIMESTAMPTZ AT TIME ZONE 'UTC' END
+  AND c.patch_run_id IN (r.id, r.validation_run_id);
+
 -- Compare and swap: the claim only succeeds if the row is still what the sweep read.
 -- name: ClaimPolicyHostTrigger :execrows
 INSERT INTO policy_host_triggers AS t (host_id, policy_id, fingerprint, attempts, attempted_at, patch_run_id)
