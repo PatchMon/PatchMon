@@ -155,27 +155,28 @@ const renderPage = (
 	return client;
 };
 
-const expectPartA = () => {
-	expect(screen.getByRole("link", { name: /^Open in portal/ })).toHaveAttribute(
+const expectLinks = (names) => {
+	expect(screen.getByRole("link", { name: /^Open portal/ })).toHaveAttribute(
 		"href",
 		PORTAL,
 	);
-	for (const name of [/^Payment methods/, /^Invoices/]) {
+	for (const name of names) {
 		expect(screen.getByRole("link", { name })).toBeInTheDocument();
 	}
 };
-const expectOnlyPartA = () => {
-	expectPartA();
+const expectPortalLinks = () => expectLinks([/^Payment methods/, /^Invoices/]);
+const expectOnlyPortalLinks = () => {
+	expectPortalLinks();
 	expect(screen.queryByRole("button")).toBeNull();
 	expect(
 		screen.queryAllByRole("heading").map((heading) => heading.textContent),
-	).toEqual(["Billing"]);
+	).toEqual(["Billing", "Plan", "Payment and invoices"]);
 	expect(screen.queryByRole("alert")).toBeNull();
 };
 
 const settle = async (mock) => {
 	await waitFor(() => expect(mock).toHaveBeenCalled());
-	await screen.findByRole("link", { name: /^Open in portal/ });
+	await screen.findByRole("link", { name: /^Open portal/ });
 	await new Promise((r) => setTimeout(r, 20));
 };
 
@@ -209,7 +210,7 @@ afterEach(() => {
 const table = async () => within(await screen.findByRole("table"));
 
 describe("linked", () => {
-	it("shows the plan, the card, the invoices and the portal buttons", async () => {
+	it("shows the plan, the card and the invoices, each with its own way to the portal", async () => {
 		renderPage();
 		expect(await screen.findByText("PatchMon Cloud")).toBeInTheDocument();
 		expect(screen.getByText("Billed annually")).toBeInTheDocument();
@@ -224,7 +225,14 @@ describe("linked", () => {
 		expect(rows.getByText("Issued")).toHaveClass("badge-primary");
 		expect(screen.queryByText(/As of/)).toBeNull();
 		expect(screen.queryByRole("button", CONNECT)).toBeNull();
-		expectPartA();
+		expectLinks([
+			/^Change plan/,
+			/^Manage payment method/,
+			/^View invoices in portal/,
+		]);
+		expect(
+			screen.queryAllByRole("heading").map((heading) => heading.textContent),
+		).toEqual(["Billing", "Plan", "Payment method", "Invoices"]);
 	});
 
 	it("shows Direct Debit without a card", async () => {
@@ -233,6 +241,7 @@ describe("linked", () => {
 		});
 		renderPage();
 		expect(await screen.findByText("Direct Debit")).toBeInTheDocument();
+		expectLinks([/^Manage payment method/]);
 	});
 
 	it("shows the card first when both are set up", async () => {
@@ -252,8 +261,8 @@ describe("linked", () => {
 			data: billing({ card: null, plan: null, invoices: null, total: 0 }),
 		});
 		renderPage();
-		expect(await screen.findByText("No paid plan")).toBeInTheDocument();
-		expect(screen.getByText("None on file")).toBeInTheDocument();
+		expect(await screen.findByText("None yet")).toBeInTheDocument();
+		expectLinks([/^Add payment method/]);
 		expect(screen.queryByText(/Renew|Cancelled|End date/)).toBeNull();
 		expect(screen.getByText("No invoices yet.")).toBeInTheDocument();
 		expect(
@@ -300,11 +309,12 @@ describe("linked", () => {
 		auth.permissions = ["can_manage_billing", "can_manage_license"];
 		licenceEnds("2027-06-15T12:00:00Z");
 		renderPage();
-		expect(await screen.findByText("Renews on")).toBeInTheDocument();
-		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
 		expect(
-			screen.getByText(shown(formatBillingDate("2027-03-01"))),
+			await screen.findByText(
+				shown(`Renews on ${formatBillingDate("2027-03-01")}`),
+			),
 		).toBeInTheDocument();
+		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
 		expect(screen.queryByText(/Cancelled|End date/)).toBeNull();
 	});
 
@@ -319,7 +329,7 @@ describe("linked", () => {
 			),
 		).toBeInTheDocument();
 		expect(screen.getByText("Cancelled, will not renew")).toBeInTheDocument();
-		expect(screen.queryByText("Renews on")).toBeNull();
+		expect(screen.queryByText(/Renews on/)).toBeNull();
 	});
 
 	it.each([undefined, null, "", "soon", "0001-01-01T00:00:00Z"])(
@@ -332,7 +342,7 @@ describe("linked", () => {
 			expect(
 				await screen.findByText("Cancelled, will not renew"),
 			).toBeInTheDocument();
-			await screen.findByRole("link", { name: /^Invoices/ });
+			await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalled());
 			expect(screen.queryByText(/End date|Invalid|1970|Renews on/)).toBeNull();
 		},
 	);
@@ -354,7 +364,9 @@ describe("linked", () => {
 			}),
 		});
 		renderPage();
-		expect(await screen.findByText("Not available")).toBeInTheDocument();
+		expect(
+			await screen.findByText("Renewal date not available"),
+		).toBeInTheDocument();
 		expect(screen.queryByText(/Cancelled|Invalid/)).toBeNull();
 	});
 
@@ -558,7 +570,7 @@ describe("portal slow or down", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByText("Visa ending 4242")).toBeNull();
 		expect(screen.queryByText("INV-1042")).toBeNull();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it("keeps and dates the figures on screen when a refresh fails", async () => {
@@ -590,7 +602,7 @@ describe("portal slow or down", () => {
 			accountLinkAPI.getBilling.mockRejectedValue(error);
 			renderPage();
 			expect(await screen.findByText(text)).toBeInTheDocument();
-			expectPartA();
+			expectPortalLinks();
 			accountLinkAPI.getBilling.mockResolvedValue({ data: billing() });
 			fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 			expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
@@ -602,12 +614,12 @@ describe("portal slow or down", () => {
 		httpError("not_found", 404),
 		new Error("Network Error"),
 	])(
-		"falls back to the portal buttons when the status fails (%#)",
+		"falls back to the portal links when the status fails (%#)",
 		async (error) => {
 			accountLinkAPI.getStatus.mockRejectedValue(error);
 			renderPage();
 			await settle(accountLinkAPI.getStatus);
-			expectOnlyPartA();
+			expectOnlyPortalLinks();
 			expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
 		},
 	);
@@ -624,14 +636,14 @@ describe("not available", () => {
 		"self_hosted_off",
 		"something_new",
 	])(
-		"%s shows the portal buttons alone, even for a linked user",
+		"%s shows the portal links alone, even for a linked user",
 		async (reason) => {
 			accountLinkAPI.getStatus.mockResolvedValue({
 				data: status({ available: false, reason, me: { can_connect: true } }),
 			});
 			renderPage();
 			await settle(accountLinkAPI.getStatus);
-			expectOnlyPartA();
+			expectOnlyPortalLinks();
 			expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
 		},
 	);
@@ -642,7 +654,7 @@ describe("not available", () => {
 			accountLinkAPI.getBilling.mockRejectedValue(httpError(code, 409));
 			renderPage();
 			await settle(accountLinkAPI.getBilling);
-			expectOnlyPartA();
+			expectOnlyPortalLinks();
 			expect(accountLinkAPI.getStatus).toHaveBeenCalledTimes(2);
 		},
 	);
@@ -650,15 +662,15 @@ describe("not available", () => {
 	it("asks nothing on self-hosted", async () => {
 		settings.value = { admin_mode: false, client_portal_url: PORTAL };
 		renderPage({ state: "active", plan: "pro" });
-		await screen.findByRole("link", { name: /^Open in portal/ });
-		expectOnlyPartA();
+		await screen.findByRole("link", { name: /^Open portal/ });
+		expectOnlyPortalLinks();
 		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
 	});
 
 	it("asks nothing without can_manage_billing", async () => {
 		auth.permissions = [];
 		renderPage();
-		await screen.findByRole("link", { name: /^Open in portal/ });
+		await screen.findByRole("link", { name: /^Open portal/ });
 		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
 	});
 
@@ -677,7 +689,7 @@ describe("link states", () => {
 		});
 		renderPage();
 		await settle(accountLinkAPI.getStatus);
-		expectOnlyPartA();
+		expectOnlyPortalLinks();
 	});
 
 	it.each([
@@ -692,7 +704,7 @@ describe("link states", () => {
 		const client = renderPage();
 		await settle(accountLinkAPI.getStatus);
 		expect(screen.queryByRole("button", CONNECT)).toBeNull();
-		expectPartA();
+		expectPortalLinks();
 		for (const missing of [["billing"], undefined]) {
 			accountLinkAPI.getStatus.mockResolvedValue(answer(missing));
 			await client.refetchQueries({ queryKey: LICENSE_QUERY_KEY });
@@ -717,7 +729,7 @@ describe("link states", () => {
 		).toBeInTheDocument();
 		expect(screen.getByRole("button", CONNECT)).toBeEnabled();
 		expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it("hides figures already on screen after billing_role_required", async () => {
@@ -758,7 +770,7 @@ describe("link states", () => {
 		expect(await screen.findByText("Connect again")).toBeInTheDocument();
 		expect(screen.getByRole("button", CONNECT)).toBeEnabled();
 		expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it("says so when it cannot be connected again yet", async () => {
@@ -805,7 +817,7 @@ describe("link states", () => {
 			await screen.findByText("Billing is not part of your connection"),
 		).toBeInTheDocument();
 		expect(screen.queryByRole("button", CONNECT)).toBeNull();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it("offers Connect after insufficient_scope once the status allows it", async () => {
@@ -859,22 +871,19 @@ describe("link states", () => {
 		expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
 	});
 
-	it.each([
-		["cloud_paid", true],
-		["cloud_free", false],
-	])(
-		"mentions the portal for %s only if it is offered: %s",
-		async (plan, offered) => {
+	it.each(["cloud_paid", "cloud_free"])(
+		"leaves the way to the portal open for %s",
+		async (plan) => {
 			accountLinkAPI.getBilling.mockRejectedValue(
 				httpError("access_denied", 403),
 			);
 			renderPage({ state: "active", cloud: true, plan });
-			const text = await screen.findByText(
-				/did not allow PatchMon to show them/,
-			);
-			expect(text.textContent.includes("open them in the portal")).toBe(
-				offered,
-			);
+			expect(
+				await screen.findByText(
+					/did not allow PatchMon to show them. You can still open them in the portal/,
+				),
+			).toBeInTheDocument();
+			expectPortalLinks();
 		},
 	);
 
@@ -885,7 +894,7 @@ describe("link states", () => {
 			await screen.findByText(/copy of another PatchMon server/),
 		).toBeInTheDocument();
 		expect(screen.queryByRole("button", CONNECT)).toBeNull();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it("explains access_denied", async () => {
@@ -896,7 +905,7 @@ describe("link states", () => {
 		expect(
 			await screen.findByText(/did not allow PatchMon to show them/),
 		).toBeInTheDocument();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	const asBen = () => {
@@ -984,7 +993,7 @@ describe("Connect", () => {
 		expect(await screen.findByRole("alert")).toBeInTheDocument();
 		expect(assign).not.toHaveBeenCalled();
 		expect(markers()).toEqual([]);
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it.each([
@@ -1003,7 +1012,7 @@ describe("Connect", () => {
 		await press();
 		expect(await screen.findByRole("alert")).toHaveTextContent(text);
 		expect(screen.getByRole("button", CONNECT)).toBeEnabled();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it("explains the per-user limit from its header", async () => {
@@ -1089,7 +1098,7 @@ describe("this browser", () => {
 				screen.getByRole("button", PROVE),
 			]);
 			expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
-			expectPartA();
+			expectPortalLinks();
 		},
 	);
 
@@ -1104,7 +1113,7 @@ describe("this browser", () => {
 			});
 			renderPage();
 			await settle(accountLinkAPI.getStatus);
-			expectOnlyPartA();
+			expectOnlyPortalLinks();
 		},
 	);
 
@@ -1151,7 +1160,7 @@ describe("this browser", () => {
 		accountLinkAPI.getStatus.mockReturnValue(new Promise(() => {}));
 		renderPage();
 		await settle(accountLinkAPI.getStatus);
-		expectOnlyPartA();
+		expectOnlyPortalLinks();
 		expect(accountLinkAPI.getBilling).not.toHaveBeenCalled();
 	});
 
@@ -1169,7 +1178,7 @@ describe("this browser", () => {
 			screen.getByRole("link", { name: /^Open Billing there/ }),
 		).toHaveAttribute("href", `${MAIN}/settings/billing`);
 		expect(screen.queryByRole("button")).toBeNull();
-		expectPartA();
+		expectPortalLinks();
 	});
 
 	it.each([
@@ -1239,7 +1248,7 @@ describe("this browser", () => {
 		await screen.findByText("Visa ending 4242");
 		window.dispatchEvent(new Event("pagehide"));
 		expect(document.body.textContent).not.toMatch(personal);
-		expectPartA();
+		expectLinks([]);
 		act(() => {
 			window.dispatchEvent(new Event("pageshow"));
 		});

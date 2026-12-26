@@ -108,6 +108,9 @@ const show = (
 	licenseAPI.getEntitlements.mockResolvedValue({
 		data: { state, cloud, plan },
 	});
+	if (plan === "cloud_free") {
+		accountLinkAPI.getBilling.mockResolvedValue(ok({ ...billing, plan: null }));
+	}
 	client = new QueryClient();
 	return render(
 		<QueryClientProvider client={client}>
@@ -119,6 +122,11 @@ const show = (
 };
 const link = (name) => screen.findByRole("link", { name });
 const settled = () => new Promise((resolve) => setTimeout(resolve, 30));
+const paymentLink = async () => {
+	await screen.findByRole("link", { name: /payment method/i });
+	await settled();
+	return link(/^(Add payment method|Payment methods)/);
+};
 
 // fireEvent.click returns false when the page took the click over from the link.
 const click = async (element, init) => {
@@ -170,13 +178,14 @@ const asked = () =>
 describe("signed-in links", () => {
 	it.each([
 		[
-			"Payment methods",
+			"Add payment method",
 			SettingsBilling,
 			{},
-			/^Payment methods/,
+			/^Add payment method/,
 			"payment_methods",
 		],
-		["Invoices", SettingsBilling, {}, /^Invoices/, "invoices"],
+		["Invoices", SettingsBilling, {}, /^View invoices/, "invoices"],
+		["Change plan", SettingsBilling, {}, /^Change plan/, "add_packs"],
 		[
 			"Add packs on Billing",
 			SettingsBilling,
@@ -222,8 +231,8 @@ describe("signed-in links", () => {
 		const buttons = await screen.findAllByRole("link", {
 			name: /^Open in portal/,
 		});
-		expect(buttons).toHaveLength(2);
-		await click(buttons[1]);
+		expect(buttons).toHaveLength(1);
+		await click(buttons[0]);
 		await wentTo();
 		expect(asked()).toEqual([["ticket", REFERENCE]]);
 	});
@@ -243,7 +252,7 @@ describe("signed-in links", () => {
 
 	it("asks only on a click, and again for every click", async () => {
 		show(SettingsBilling);
-		const button = await link(/^Payment methods/);
+		const button = await paymentLink();
 		fireEvent.mouseOver(button);
 		fireEvent.focus(button);
 		await settled();
@@ -257,7 +266,7 @@ describe("signed-in links", () => {
 	it("keeps the address out of the page, the cache, storage and history", async () => {
 		const before = window.history.length;
 		const { container } = show(SettingsBilling);
-		await click(await link(/^Payment methods/));
+		await click(await paymentLink());
 		await wentTo();
 		const cached = JSON.stringify([
 			client
@@ -283,7 +292,7 @@ describe("signed-in links", () => {
 
 	it("leaves other kinds of click to the browser", async () => {
 		show(SettingsBilling);
-		const button = await link(/^Payment methods/);
+		const button = await paymentLink();
 		for (const init of [
 			{ metaKey: true },
 			{ ctrlKey: true },
@@ -301,7 +310,7 @@ describe("when it cannot be used", () => {
 	it("follows the plain link when the browser blocks the tab", async () => {
 		window.open.mockReturnValue(null);
 		show(SettingsBilling);
-		const button = await link(/^Payment methods/);
+		const button = await paymentLink();
 		expect(await click(button)).toBe(true);
 		expect(button).toHaveAttribute("href", go("payment-methods"));
 		expect(accountLinkAPI.portalLink).not.toHaveBeenCalled();
@@ -314,7 +323,7 @@ describe("when it cannot be used", () => {
 			}),
 		);
 		show(SettingsBilling);
-		const button = await link(/^Payment methods/);
+		const button = await paymentLink();
 		await settled();
 		accountLinkAPI.getStatus.mockResolvedValue({ data: known });
 		await click(button);
@@ -337,7 +346,7 @@ describe("when it cannot be used", () => {
 	])("shows the plain links only: %s", async (_, data) => {
 		accountLinkAPI.getStatus.mockResolvedValue({ data });
 		show(SettingsBilling);
-		const button = await link(/^Payment methods/);
+		const button = await paymentLink();
 		expect(await click(button)).toBe(true);
 		expect(button).toHaveAttribute("href", go("payment-methods"));
 		expect(screen.queryByRole("link", { name: /invoice INV/ })).toBeNull();
@@ -352,9 +361,8 @@ describe("when it cannot be used", () => {
 		});
 		await screen.findByRole("textbox", { name: "Reply" });
 		await settled();
-		expect(
-			screen.getAllByRole("link", { name: /^Open in portal/ }),
-		).toHaveLength(1);
+		expect(screen.queryByRole("link", { name: /^Open in portal/ })).toBeNull();
+		expect(screen.getByRole("link", { name: /^Open portal/ })).toBeVisible();
 	});
 
 	it.each([
@@ -409,7 +417,7 @@ describe("when it cannot be used", () => {
 		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
 		cleanup();
 		show(SettingsBilling);
-		const button = await link(/^Payment methods/);
+		const button = await paymentLink();
 		expect(await click(button)).toBe(true);
 		expect(screen.queryByRole("link", { name: /invoice INV/ })).toBeNull();
 		expect(window.open).not.toHaveBeenCalled();
@@ -418,7 +426,7 @@ describe("when it cannot be used", () => {
 	it("follows the plain link when the blocked tab comes back closed", async () => {
 		window.open.mockReturnValue({ ...blankTab(), closed: true });
 		show(SettingsBilling);
-		expect(await click(await link(/^Payment methods/))).toBe(true);
+		expect(await click(await paymentLink())).toBe(true);
 		expect(accountLinkAPI.portalLink).not.toHaveBeenCalled();
 	});
 
@@ -429,7 +437,7 @@ describe("when it cannot be used", () => {
 			}),
 		);
 		show(SettingsBilling);
-		await click(await link(/^Payment methods/));
+		await click(await paymentLink());
 		expect(await wentTo()).toBe(go("payment-methods"));
 		expect(accountLinkAPI.portalLink.mock.calls[0][2]).toMatchObject({
 			expectedUser: "u1",
@@ -440,7 +448,7 @@ describe("when it cannot be used", () => {
 	it("asks nothing on a self-hosted server", async () => {
 		settings.value = { client_portal_url: PORTAL, portal_links: true };
 		show(SettingsBilling, { cloud: false, plan: "pro" });
-		expect(await click(await link(/^Payment methods/))).toBe(true);
+		expect(await click(await paymentLink())).toBe(true);
 		expect(accountLinkAPI.getStatus).not.toHaveBeenCalled();
 		expect(window.open).not.toHaveBeenCalled();
 	});
@@ -485,9 +493,10 @@ const noTickets = { scopes: ["plan", "billing", "portal_link"] };
 
 describe("every portal button, by plan and permission", () => {
 	const paidBilling = {
-		"Open in portal": "plain",
-		"Payment methods": "payment_methods",
-		Invoices: "invoices",
+		"Open portal": "plain",
+		"Change plan": "add_packs",
+		"Add payment method": "payment_methods",
+		"View invoices in portal": "invoices",
 		"Open in portal for invoice INV-1042": "invoice 1042",
 	};
 	it.each([
@@ -503,7 +512,8 @@ describe("every portal button, by plan and permission", () => {
 			SettingsBilling,
 			{ may: [BILL], me: noBillingRole },
 			{
-				"Open in portal": "plain",
+				"Open portal": "plain",
+				"Change plan": "plain",
 				"Payment methods": "plain",
 				Invoices: "plain",
 			},
@@ -513,7 +523,10 @@ describe("every portal button, by plan and permission", () => {
 			SettingsBilling,
 			{ may: [BILL], plan: "cloud_free" },
 			{
+				"Open portal": "plain",
 				"Add packs": "add_packs",
+				"Add payment method": "payment_methods",
+				"View invoices in portal": "invoices",
 				"Open in portal for invoice INV-1042": "invoice 1042",
 			},
 		],
@@ -521,7 +534,12 @@ describe("every portal button, by plan and permission", () => {
 			"Billing, Cloud Free, no billing role at the portal",
 			SettingsBilling,
 			{ may: [BILL], plan: "cloud_free", me: noBillingRole },
-			{ "Add packs": "plain" },
+			{
+				"Open portal": "plain",
+				"Add packs": "plain",
+				"Payment methods": "plain",
+				Invoices: "plain",
+			},
 		],
 		[
 			"Licence, Cloud Free, billing only",
@@ -545,35 +563,35 @@ describe("every portal button, by plan and permission", () => {
 			"Support, tickets here",
 			SettingsSupport,
 			{ may: [HELP], plan: "cloud_free" },
-			{ "Open in portal": "plain" },
+			{ "Open portal": "plain" },
 		],
 		[
 			"Support, one ticket",
 			SettingsSupport,
-			{ may: [HELP], plan: "cloud_free", search: TICKET, last: true },
-			{ "Open in portal": `ticket ${REFERENCE}` },
+			{ may: [HELP], plan: "cloud_free", search: TICKET, one: true },
+			{ "Open portal": "plain", "Open in portal": `ticket ${REFERENCE}` },
 		],
 		[
 			"Support, no tickets here",
 			SettingsSupport,
 			{ may: [HELP], plan: "cloud_free", me: noTickets },
-			{ "Raise a request": "raise_request" },
+			{ "Open portal": "plain", "Raise a request": "raise_request" },
 		],
 		[
 			"Support, over the allowance",
 			SettingsSupport,
 			{ may: [HELP, BILL], plan: "cloud_free", over: true },
-			{ "See support plans": "support_plans", "Open in portal": "plain" },
+			{ "See support plans": "support_plans", "Open portal": "plain" },
 		],
 		[
 			"Support, over the allowance, no billing role at the portal",
 			SettingsSupport,
 			{ may: [HELP, BILL], plan: "cloud_free", over: true, me: noBillingRole },
-			{ "See support plans": "plain", "Open in portal": "plain" },
+			{ "See support plans": "plain", "Open portal": "plain" },
 		],
 	])(
 		"%s",
-		async (_, Page, { may, me, licence, over, last, ...options }, expected) => {
+		async (_, Page, { may, me, licence, over, one, ...options }, expected) => {
 			auth.permissions = may;
 			if (me) {
 				accountLinkAPI.getStatus.mockResolvedValue({
@@ -595,14 +613,13 @@ describe("every portal button, by plan and permission", () => {
 			}
 			show(Page, options);
 			await screen.findAllByRole("link");
-			if (last) await screen.findByRole("textbox", { name: "Reply" });
+			if (one) await screen.findByRole("textbox", { name: "Reply" });
 			if (may.some((p) => p !== LICENCE)) {
 				await waitFor(() =>
 					expect(accountLinkAPI.getStatus).toHaveBeenCalled(),
 				);
 			}
 			await settled();
-			// TicketsCard and the ticket both say "Open in portal": the later one counts here.
 			expect(await portalLinks()).toEqual(expected);
 		},
 	);

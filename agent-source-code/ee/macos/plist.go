@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,9 @@ func ReadPlist(path string) (any, error) {
 
 // ReadPlistContext is ReadPlist bounded by the caller's context.
 func ReadPlistContext(ctx context.Context, path string) (any, error) {
+	if runtime.GOOS != "darwin" {
+		return nil, errors.New("property lists are read only on macOS")
+	}
 	cmd := exec.CommandContext(ctx, PlutilPath, "-convert", "xml1", "-o", "-", "--", path)
 	cmd.WaitDelay = killDelay
 	out, err := cmd.Output()
