@@ -913,9 +913,22 @@ function PatchWizardSteps({
 			JSON.stringify({
 				patchType,
 				packages: isPatchAll ? null : [...packagesForTarget(target)].sort(),
-				scope: isPatchAll && isWindowsTarget(target) ? windowsScope : null,
+				scope: !isPatchAll
+					? null
+					: isWindowsTarget(target)
+						? windowsScope
+						: macosPatchAll
+							? macosScope
+							: null,
 			}),
-		[patchType, isPatchAll, packagesForTarget, windowsScope],
+		[
+			patchType,
+			isPatchAll,
+			packagesForTarget,
+			windowsScope,
+			macosPatchAll,
+			macosScope,
+		],
 	);
 
 	// Only a validation run for exactly the current selection may be approved.
@@ -1023,14 +1036,34 @@ function PatchWizardSteps({
 		? []
 		: selectedPkgs.filter((n) => effectivePackageMeta[n]?.featureUpgrade);
 
+	const forgetPassedValidations = () => {
+		setPatchAnywayIds(new Set());
+		setValidationByTarget((prev) =>
+			Object.fromEntries(
+				Object.entries(prev)
+					.filter(([, v]) => v.status !== "validated")
+					.map(([id, v]) => [
+						id,
+						v.status === "failed" && !v.earlier
+							? {
+									...v,
+									earlier: true,
+									error: `Its last dry run did not pass: ${v.error}`,
+								}
+							: v,
+					]),
+			),
+		);
+	};
+
 	const toggleScope = (key) => {
 		setWindowsScope((prev) => ({ ...prev, [key]: !prev[key] }));
-		setValidationByTarget({});
+		forgetPassedValidations();
 	};
 
 	const toggleMacosScope = (key) => {
 		setMacosScope((prev) => ({ ...prev, [key]: !prev[key] }));
-		setValidationByTarget({});
+		forgetPassedValidations();
 	};
 
 	const handleValidate = async () => {

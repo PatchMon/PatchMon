@@ -93,7 +93,11 @@ const AiSettings = () => {
 
 	const handleSaveApiKey = () => {
 		if (apiKeyInput.trim()) {
-			updateMutation.mutate({ ai_api_key: apiKeyInput.trim() });
+			updateMutation.mutate({
+				ai_provider: settings?.ai_provider || "openrouter",
+				ai_model: settings?.ai_model || selectedProvider?.defaultModel || null,
+				ai_api_key: apiKeyInput.trim(),
+			});
 		}
 	};
 

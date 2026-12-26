@@ -2567,7 +2567,7 @@ This is the richer flow and the one to use for anything security-sensitive. The 
 
     If the server has not dispatched the dry-run to the agent within 30 seconds, the host is shown as **Offline**; it will patch without validation, by approving that pending validation, once the host is back. Once the server has dispatched it to the agent, the wizard waits for the result, which matters on Windows where a Windows Update search can take several minutes. If the agent drops its connection meanwhile, the host shows **Agent reconnecting** until it returns. After 25 minutes the host is shown as **Still running**.
 
-    You can close the wizard or choose **Continue without waiting** at any point. Dry-runs already sent carry on and their results appear in Runs & History. Hosts still validating are left out when you submit; patch them from Runs & History once validation finishes. A host whose dry-run failed, was cancelled or declined, or had not started when you moved on is also left out: the **Submit** step names it with the reason, and **Patch <host> anyway** on its card patches it without a passed dry-run. If you change the package selection after validating, a validated host is patched with the new selection without validation, and an offline host is left out until you cancel or delete its old validation in Runs & History.
+    You can close the wizard or choose **Continue without waiting** at any point. Dry-runs already sent carry on and their results appear in Runs & History. Hosts still validating are left out when you submit; patch them from Runs & History once validation finishes. A host whose dry-run failed, was cancelled or declined, or had not started when you moved on is also left out: the **Submit** step names it with the reason, and **Patch <host> anyway** on its card patches it without a passed dry-run. It stays left out when you change what to include, until a new dry-run passes. If you change the package selection after validating, a validated host is patched with the new selection without validation, and an offline host is left out until you cancel or delete its old validation in Runs & History.
 5. When the dry-run completes, the run transitions to `validated` and the wizard shows:
     - The final **Packages affected** list (what would be installed, always a superset of the original request because of dependency resolution).
     - An **Extra deps** badge if dependency resolution pulled in packages you didn't originally ask for.
@@ -5739,6 +5739,8 @@ Each provider issues its own key:
 Paste the key into the **API Key** field and click **Save**. PatchMon encrypts the key with your instance's `SESSION_SECRET` before writing it to the database. The key is never returned to the browser after saving; only a boolean "is set" flag is exposed via the API.
 
 > **API Key Needs to be Re-entered.** If PatchMon later fails to decrypt the stored key (for example, because `SESSION_SECRET` was rotated or was inconsistent across restarts), the settings page shows a yellow banner. Re-enter the key to clear it.
+
+The key is saved for the provider the page shows. Over the API (`PUT /ai/settings` and `PUT /settings`), send `ai_provider` with `ai_api_key`: a key without a provider, or an unknown provider, is refused with 400.
 
 To take a key out without entering another, click **Remove key**. That also turns the assistant off.
 

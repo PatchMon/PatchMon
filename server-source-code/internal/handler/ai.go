@@ -112,6 +112,24 @@ var allowedProviders = map[string]bool{
 	"openrouter": true, "anthropic": true, "openai": true, "gemini": true,
 }
 
+// aiProviderRefusal is why a provider and key cannot be saved together, or empty.
+func aiProviderRefusal(provider, key string) string {
+	switch {
+	case provider != "" && !allowedProviders[provider]:
+		return "Unknown AI provider. Use openrouter, anthropic, openai or gemini"
+	case provider == "" && strings.TrimSpace(key) != "":
+		return "Send ai_provider with ai_api_key, so that the key is saved for the right provider"
+	}
+	return ""
+}
+
+func strOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 // setAIProvider changes the provider. A stored key belongs to the old one, so without a new key it goes.
 func setAIProvider(s *models.Settings, provider string, newKey bool) {
 	current := s.AiProvider
@@ -133,6 +151,10 @@ func (h *AIHandler) UpdateSettings(w http.ResponseWriter, r *http.Request) {
 	var req UpdateSettingsRequest
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if msg := aiProviderRefusal(strOrEmpty(req.AiProvider), strOrEmpty(req.AiAPIKey)); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
 		return
 	}
 	s, err := h.settings.Edit(r.Context(), func(_ *store.PermissionsStore, s *models.Settings) error {

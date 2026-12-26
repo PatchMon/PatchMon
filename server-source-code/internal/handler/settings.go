@@ -857,6 +857,12 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		delete(req, "signupEnabled")
 		delete(req, "signup_enabled")
 	}
+	provider, _ := getReqString(req, "ai_provider", "aiProvider")
+	aiKey, _ := getReqString(req, "ai_api_key", "aiApiKey")
+	if msg := aiProviderRefusal(provider, aiKey); msg != "" {
+		Error(w, http.StatusBadRequest, msg)
+		return
+	}
 
 	var before models.Settings
 	s, err := h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {

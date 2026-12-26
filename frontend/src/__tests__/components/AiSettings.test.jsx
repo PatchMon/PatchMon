@@ -106,8 +106,24 @@ describe("AI settings", () => {
 		);
 	});
 
-	it("removes the stored key", async () => {
+	it("saves a key together with the provider it was entered for", async () => {
+		const user = await renderPage();
+		await user.type(screen.getByLabelText("API Key"), " sk-1 ");
+		await user.click(screen.getByRole("button", { name: "Save" }));
+		await waitFor(() =>
+			expect(aiAPI.updateSettings).toHaveBeenCalledWith({
+				ai_provider: "anthropic",
+				ai_model: "claude",
+				ai_api_key: "sk-1",
+			}),
+		);
+	});
+
+	it("removes the stored key after a question", async () => {
 		const user = await renderPage({ ai_enabled: true, ai_api_key_set: true });
+		await user.click(screen.getByRole("button", { name: "Remove key" }));
+		await user.click(await screen.findByRole("button", { name: "Cancel" }));
+		expect(aiAPI.updateSettings).not.toHaveBeenCalled();
 		await user.click(screen.getByRole("button", { name: "Remove key" }));
 		const dialog = await screen.findByRole("dialog");
 		await user.click(

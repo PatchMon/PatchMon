@@ -1305,6 +1305,36 @@ describe("PatchWizard validation lifecycle", () => {
 			).toHaveTextContent("Queue & patch 1 host");
 		});
 
+		it("still leaves it out after the scope was changed", async () => {
+			await validateThenConfirmStep({
+				"v-w1": validated,
+				"v-w2": failedResult,
+			});
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Patch win-b anyway" }),
+			);
+			for (let i = 0; i < 3; i++) {
+				await clickAndSettle(screen.getByRole("button", { name: /Back/ }));
+			}
+			for (let i = 0; i < 2; i++) {
+				await clickAndSettle(
+					screen.getByRole("button", { name: /Applications \(winget\)/ }),
+				);
+			}
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Skip validation" }),
+			);
+			await nextUntilConfirm();
+			expect(
+				screen.getByText(
+					"Its last dry run did not pass: Not enough disk space",
+				),
+			).toBeInTheDocument();
+			expect(
+				screen.getByRole("button", { name: /Queue & patch/ }),
+			).toHaveTextContent("Queue & patch 1 host");
+		});
+
 		it("leaves out a host whose dry run could not be started", async () => {
 			patchingAPI.trigger.mockImplementation(async (hostId) => {
 				if (hostId === "w2") throw new Error("Agent too old");
