@@ -215,7 +215,8 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 		return
 	}
 
-	host, err := d.Queries.GetHostByApiID(ctx, apiID)
+	row, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
+	host := db.Host(row)
 	if err != nil || host.ReadOnlyAt.Valid {
 		return
 	}
@@ -286,7 +287,8 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 // Called by the agent WebSocket connect handler.
 func OnConnect(ctx context.Context, d *database.DB, apiID string, tenantHost string, emit *notifications.Emitter, log *slog.Logger) {
 	connectedAt := time.Now()
-	host, err := d.Queries.GetHostByApiID(ctx, apiID)
+	row, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
+	host := db.Host(row)
 	if err != nil {
 		return
 	}

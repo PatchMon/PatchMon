@@ -1113,6 +1113,20 @@ func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRu
 	return &row, nil
 }
 
+// GetWithoutOutput is GetByID with an empty ShellOutput.
+func (s *PatchRunsStore) GetWithoutOutput(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
+	d := s.db.DB(ctx)
+	row, err := d.Queries.GetPatchRunWithoutOutput(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	run := db.GetPatchRunByIDRow(row)
+	return &run, nil
+}
+
 // UpdateOutput updates patch run based on agent stage.
 // Valid stages: started, progress, completed, failed, dry_run_completed, cancelled.
 //

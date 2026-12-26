@@ -365,14 +365,19 @@ func (h *InstallHandler) ServeInstall(w http.ResponseWriter, r *http.Request) {
 
 	// Windows: serve PowerShell script with env vars
 	if osParam == "windows" {
-		if h.bootstrap == nil {
-			JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Bootstrap service unavailable"})
-			return
-		}
-		token, err := h.bootstrap.GenerateToken(r.Context(), host.ApiID, apiKey)
-		if err != nil {
-			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate bootstrap token"})
-			return
+		// PowerShell writes the text of this script to a log that every user of the machine can read, so a caller that
+		// hands the script its credentials in the environment gets no token in it.
+		token := ""
+		if r.Header.Get("X-PatchMon-Credentials") != "env" {
+			if h.bootstrap == nil {
+				JSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Bootstrap service unavailable"})
+				return
+			}
+			var err error
+			if token, err = h.bootstrap.GenerateToken(r.Context(), host.ApiID, apiKey); err != nil {
+				JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate bootstrap token"})
+				return
+			}
 		}
 		script := loadWindowsInstallScript()
 		if len(script) == 0 {

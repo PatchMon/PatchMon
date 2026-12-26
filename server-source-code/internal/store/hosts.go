@@ -161,6 +161,16 @@ func (s *HostsStore) Count(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
+// GetWithInventory returns a host with its disks, interfaces, DNS servers and installation events, which can take megabytes. The other
+// lookups leave them empty.
+func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.Host, error) {
+	rows, err := s.db.DB(ctx).Queries.GetHostsByIDs(ctx, []string{id})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return dbHostToModel(rows[0]), nil
+}
+
 // GetByID returns a host by ID.
 func (s *HostsStore) GetByID(ctx context.Context, id string) (*models.Host, error) {
 	hosts, err := s.GetByIDs(ctx, []string{id})
@@ -176,13 +186,13 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := d.Queries.GetHostsByIDs(ctx, ids)
+	rows, err := d.Queries.GetCompactHostsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	byID := make(map[string]models.Host)
 	for _, h := range rows {
-		byID[h.ID] = *dbHostToModel(h)
+		byID[h.ID] = *dbHostToModel(db.Host(h))
 	}
 	ordered := make([]models.Host, 0, len(ids))
 	for _, id := range ids {
@@ -196,11 +206,11 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 // GetByApiID returns a host by api_id.
 func (s *HostsStore) GetByApiID(ctx context.Context, apiID string) (*models.Host, error) {
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByApiID(ctx, apiID)
+	h, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return dbHostToModel(db.Host(h)), nil
 }
 
 // GetByMachineIDAndName returns the oldest host whose enrolment or reported
@@ -212,14 +222,14 @@ func (s *HostsStore) GetByMachineIDAndName(ctx context.Context, machineID, frien
 		return nil, nil
 	}
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByMachineIDAndName(ctx, db.GetHostByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
+	id, err := d.Queries.GetHostIDByMachineIDAndName(ctx, db.GetHostIDByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return s.GetByID(ctx, id)
 }
 
 // ListExistingApiIDs returns requested api_ids that exist in this database context.

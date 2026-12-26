@@ -284,7 +284,7 @@ func (h *ApiHostsHandler) GetHostInfo(w http.ResponseWriter, r *http.Request) {
 func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	host, err := h.hosts.GetByID(ctx, id)
+	host, err := h.hosts.GetWithInventory(ctx, id)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -318,7 +318,7 @@ func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request)
 func (h *ApiHostsHandler) GetHostSystem(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	host, err := h.hosts.GetByID(ctx, id)
+	host, err := h.hosts.GetWithInventory(ctx, id)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return

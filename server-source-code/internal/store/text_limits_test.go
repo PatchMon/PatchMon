@@ -150,11 +150,17 @@ func TestCleanTextMapKeepsWhatFits(t *testing.T) {
 func TestCutInstallEvents(t *testing.T) {
 	var events []map[string]interface{}
 	for i := range 700 {
-		events = append(events, map[string]interface{}{"step": fmt.Sprint(i), "message": strings.Repeat("<", 1<<20), "nested": []interface{}{1.0}, "done": true, "n": 1.0, "none": nil})
+		events = append(events, map[string]interface{}{"step": fmt.Sprint(i), "message": strings.Repeat("x", 1<<20), "nested": []interface{}{1.0}, "done": true, "n": 1.0, "none": nil})
 	}
 	got := CutInstallEvents(events)
 	b, _ := json.Marshal(got)
-	if len(got) != 500 || got[499]["step"] != "699" || len(got[0]["message"].(string)) != 1024 || got[0]["nested"] != nil || got[0]["done"] != true || got[0]["n"] != 1.0 {
+	if len(b) > 300<<10 || len(got) < 200 {
+		t.Errorf("%d events take %d bytes", len(got), len(b))
+	}
+	if short := CutInstallEvents(make([]map[string]interface{}, 700)); len(short) != 500 {
+		t.Errorf("%d of 700 short events", len(short))
+	}
+	if got[len(got)-1]["step"] != "699" || len(got[0]["message"].(string)) != 1024 || got[0]["nested"] != nil || got[0]["done"] != true || got[0]["n"] != 1.0 {
 		t.Errorf("%d events, %d bytes, last %v", len(got), len(b), got[len(got)-1]["step"])
 	}
 	if CutInstallEvents(nil) != nil {

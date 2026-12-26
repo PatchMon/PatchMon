@@ -881,6 +881,128 @@ func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRu
 	return i, err
 }
 
+const getPatchRunWithoutOutput = `-- name: GetPatchRunWithoutOutput :one
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, ''::text AS shell_output, pr.error_message,
+    pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id,
+    pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates,
+    pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence,
+    pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
+FROM patch_runs pr
+LEFT JOIN hosts h ON pr.host_id = h.id
+LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users au ON pr.approved_by_user_id = au.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
+WHERE pr.id = $1
+`
+
+type GetPatchRunWithoutOutputRow struct {
+	ID                          string           `json:"id"`
+	HostID                      string           `json:"host_id"`
+	JobID                       string           `json:"job_id"`
+	PatchType                   string           `json:"patch_type"`
+	PackageName                 *string          `json:"package_name"`
+	PackageNames                []byte           `json:"package_names"`
+	Status                      string           `json:"status"`
+	ShellOutput                 string           `json:"shell_output"`
+	ErrorMessage                *string          `json:"error_message"`
+	StartedAt                   pgtype.Timestamp `json:"started_at"`
+	CompletedAt                 pgtype.Timestamp `json:"completed_at"`
+	ScheduledAt                 pgtype.Timestamp `json:"scheduled_at"`
+	TriggeredByUserID           *string          `json:"triggered_by_user_id"`
+	ApprovedByUserID            *string          `json:"approved_by_user_id"`
+	DryRun                      bool             `json:"dry_run"`
+	PackagesAffected            []byte           `json:"packages_affected"`
+	PolicyID                    *string          `json:"policy_id"`
+	PolicyName                  *string          `json:"policy_name"`
+	PolicySnapshot              []byte           `json:"policy_snapshot"`
+	ValidationRunID             *string          `json:"validation_run_id"`
+	CreatedAt                   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt                   pgtype.Timestamp `json:"updated_at"`
+	RebootRequired              *bool            `json:"reboot_required"`
+	WindowsIncludeUpdates       *bool            `json:"windows_include_updates"`
+	WindowsIncludeApps          *bool            `json:"windows_include_apps"`
+	MacosScope                  []byte           `json:"macos_scope"`
+	RebootPolicy                string           `json:"reboot_policy"`
+	BatchID                     *string          `json:"batch_id"`
+	DispatchDeadline            pgtype.Timestamp `json:"dispatch_deadline"`
+	RunOptions                  []byte           `json:"run_options"`
+	PackageVersions             []byte           `json:"package_versions"`
+	ApprovalRequiredByPolicy    *bool            `json:"approval_required_by_policy"`
+	RequestedByUserIDSnapshot   *string          `json:"requested_by_user_id_snapshot"`
+	RequestedByUsernameSnapshot *string          `json:"requested_by_username_snapshot"`
+	FailureCause                *string          `json:"failure_cause"`
+	FailureEvidence             *string          `json:"failure_evidence"`
+	DeclinedByUserID            *string          `json:"declined_by_user_id"`
+	DeclinedAt                  pgtype.Timestamp `json:"declined_at"`
+	DeclineReason               *string          `json:"decline_reason"`
+	RetriedAsRunID              *string          `json:"retried_as_run_id"`
+	HostFriendlyName            *string          `json:"host_friendly_name"`
+	HostHostname                *string          `json:"host_hostname"`
+	HostOsType                  *string          `json:"host_os_type"`
+	HostPackageManager          *string          `json:"host_package_manager"`
+	TriggeredByUsername         *string          `json:"triggered_by_username"`
+	ApprovedByUsername          *string          `json:"approved_by_username"`
+	DeclinedByUsername          *string          `json:"declined_by_username"`
+}
+
+// For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+func (q *Queries) GetPatchRunWithoutOutput(ctx context.Context, id string) (GetPatchRunWithoutOutputRow, error) {
+	row := q.db.QueryRow(ctx, getPatchRunWithoutOutput, id)
+	var i GetPatchRunWithoutOutputRow
+	err := row.Scan(
+		&i.ID,
+		&i.HostID,
+		&i.JobID,
+		&i.PatchType,
+		&i.PackageName,
+		&i.PackageNames,
+		&i.Status,
+		&i.ShellOutput,
+		&i.ErrorMessage,
+		&i.StartedAt,
+		&i.CompletedAt,
+		&i.ScheduledAt,
+		&i.TriggeredByUserID,
+		&i.ApprovedByUserID,
+		&i.DryRun,
+		&i.PackagesAffected,
+		&i.PolicyID,
+		&i.PolicyName,
+		&i.PolicySnapshot,
+		&i.ValidationRunID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.RebootRequired,
+		&i.WindowsIncludeUpdates,
+		&i.WindowsIncludeApps,
+		&i.MacosScope,
+		&i.RebootPolicy,
+		&i.BatchID,
+		&i.DispatchDeadline,
+		&i.RunOptions,
+		&i.PackageVersions,
+		&i.ApprovalRequiredByPolicy,
+		&i.RequestedByUserIDSnapshot,
+		&i.RequestedByUsernameSnapshot,
+		&i.FailureCause,
+		&i.FailureEvidence,
+		&i.DeclinedByUserID,
+		&i.DeclinedAt,
+		&i.DeclineReason,
+		&i.RetriedAsRunID,
+		&i.HostFriendlyName,
+		&i.HostHostname,
+		&i.HostOsType,
+		&i.HostPackageManager,
+		&i.TriggeredByUsername,
+		&i.ApprovedByUsername,
+		&i.DeclinedByUsername,
+	)
+	return i, err
+}
+
 const getUnclassifiedFailedPatchRun = `-- name: GetUnclassifiedFailedPatchRun :one
 SELECT error_message, shell_output FROM patch_runs WHERE id = $1 AND status = 'failed' AND failure_cause IS NULL
 `

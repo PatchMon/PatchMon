@@ -258,6 +258,8 @@ type Status struct {
 	Me            PersonStatus `json:"me"`
 	CanDisconnect bool         `json:"can_disconnect"`
 	PortalURL     string       `json:"portal_url"`
+	// PortalHome says that the portal can open its start page with a linked person signed in.
+	PortalHome bool `json:"portal_home,omitempty"`
 }
 
 type ServerStatus struct {
@@ -365,6 +367,7 @@ func (s *Service) Status(ctx context.Context, v Viewer) (Status, error) {
 	}
 	offer := len(out.Me.Missing) > 0 || (out.Available && v.any() && out.Me.Browser == BrowserUnknown)
 	out.Me.CanConnect = offer && srv.Status != store.AccountLinkCopied
+	out.PortalHome = out.Available && s.offersPortalHome(ctx)
 	return out, s.showEnrolment(ctx, &out, v, link)
 }
 

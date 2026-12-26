@@ -425,6 +425,11 @@ type Querier interface {
 	GetCalendarFeedForAuth(ctx context.Context, id string) (GetCalendarFeedForAuthRow, error)
 	GetCalendarFeedOwned(ctx context.Context, arg GetCalendarFeedOwnedParams) (GetCalendarFeedOwnedRow, error)
 	GetCategories(ctx context.Context) ([]*string, error)
+	// The same columns, for the requests and connections of agents.
+	GetCompactHostByApiID(ctx context.Context, apiID string) (GetCompactHostByApiIDRow, error)
+	// A host without what can be large: disks, interfaces, DNS servers and installation events. Every column of hosts must be here, in the order of
+	// the table, so that the row converts to db.Host. GetHostsByIDs has everything.
+	GetCompactHostsByIDs(ctx context.Context, dollar_1 []string) ([]GetCompactHostsByIDsRow, error)
 	GetComplianceProfileByID(ctx context.Context, id string) (ComplianceProfile, error)
 	GetComplianceProfileByName(ctx context.Context, name string) (ComplianceProfile, error)
 	GetComplianceResultSeverityBreakdown(ctx context.Context, scanID string) ([]GetComplianceResultSeverityBreakdownRow, error)
@@ -481,7 +486,6 @@ type Querier interface {
 	GetHostAgentPermissions(ctx context.Context, id string) ([]byte, error)
 	GetHostByApiID(ctx context.Context, apiID string) (Host, error)
 	GetHostByID(ctx context.Context, id string) (Host, error)
-	GetHostByMachineIDAndName(ctx context.Context, arg GetHostByMachineIDAndNameParams) (Host, error)
 	// Single-row read used on the per-ping hot path. Returns the host's identity
 	// and the six per-section hashes the server compares against incoming agent
 	// hashes.
@@ -498,6 +502,7 @@ type Querier interface {
 	GetHostGroupByID(ctx context.Context, id string) (HostGroup, error)
 	GetHostGroupMemberships(ctx context.Context, hostID string) ([]string, error)
 	GetHostGroupsForHosts(ctx context.Context, dollar_1 []string) ([]GetHostGroupsForHostsRow, error)
+	GetHostIDByMachineIDAndName(ctx context.Context, arg GetHostIDByMachineIDAndNameParams) (string, error)
 	GetHostIDsByGroup(ctx context.Context, hostGroupID string) ([]string, error)
 	GetHostIDsByGroupIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	GetHostIDsForImage(ctx context.Context, imageID string) ([]string, error)
@@ -530,6 +535,7 @@ type Querier interface {
 	GetHostPackagesWithHostsByPackageID(ctx context.Context, packageID string) ([]GetHostPackagesWithHostsByPackageIDRow, error)
 	GetHostPackagesWithPackages(ctx context.Context, hostID string) ([]GetHostPackagesWithPackagesRow, error)
 	GetHostPolicyOverride(ctx context.Context, hostID string) (HostPolicyOverride, error)
+	GetHostPrimaryInterface(ctx context.Context, id string) (*string, error)
 	GetHostReboot(ctx context.Context, id string) (HostReboot, error)
 	GetHostRefsForPackageIDs(ctx context.Context, arg GetHostRefsForPackageIDsParams) ([]GetHostRefsForPackageIDsRow, error)
 	GetHostRepositoriesByHostID(ctx context.Context, hostID string) ([]GetHostRepositoriesByHostIDRow, error)
@@ -609,6 +615,8 @@ type Querier interface {
 	GetPatchPolicyByID(ctx context.Context, id string) (PatchPolicy, error)
 	GetPatchRunByID(ctx context.Context, id string) (GetPatchRunByIDRow, error)
 	GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error)
+	// For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+	GetPatchRunWithoutOutput(ctx context.Context, id string) (GetPatchRunWithoutOutputRow, error)
 	GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error)
 	GetPendingUpdateCountsPerHost(ctx context.Context) ([]GetPendingUpdateCountsPerHostRow, error)
 	GetPolicy(ctx context.Context, id string) (Policy, error)
