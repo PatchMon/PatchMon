@@ -836,6 +836,7 @@ type Querier interface {
 	ListDockerHostAPIIDs(ctx context.Context) ([]ListDockerHostAPIIDsRow, error)
 	ListDockerHostsPaginated(ctx context.Context, arg ListDockerHostsPaginatedParams) ([]ListDockerHostsPaginatedRow, error)
 	ListDockerImageChecksByHost(ctx context.Context, hostID string) ([]ListDockerImageChecksByHostRow, error)
+	// No wait is longer than about an hour, so a time further ahead comes from a clock that was wrong.
 	ListDueFleetHomes(ctx context.Context, nextAt pgtype.Timestamp) ([]MspFleetHome, error)
 	ListDueFleetLicences(ctx context.Context, arg ListDueFleetLicencesParams) ([]ListDueFleetLicencesRow, error)
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
@@ -1054,6 +1055,7 @@ type Querier interface {
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error)
 	NextPolicyPriority(ctx context.Context) (int32, error)
+	// An ended row keeps the error it ended with: a notice that fails later is not why the join failed.
 	NoteFleetHomeFailure(ctx context.Context, arg NoteFleetHomeFailureParams) error
 	NoteFleetLicenceInstall(ctx context.Context, arg NoteFleetLicenceInstallParams) (int64, error)
 	NoteFleetLicenceTry(ctx context.Context, arg NoteFleetLicenceTryParams) error

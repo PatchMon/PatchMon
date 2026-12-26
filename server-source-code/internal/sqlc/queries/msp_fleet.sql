@@ -105,7 +105,10 @@ UPDATE msp_fleet_homes SET state = 'joined', membership_id = $2, home_name = $3,
 WHERE id = $1 AND state = 'joining';
 
 -- name: NoteFleetHomeFailure :exec
-UPDATE msp_fleet_homes SET failures = failures + 1, last_error = $2, last_error_at = $3, next_at = $4 WHERE id = $1 AND state = $5;
+-- An ended row keeps the error it ended with: a notice that fails later is not why the join failed.
+UPDATE msp_fleet_homes SET failures = failures + 1, next_at = $4,
+    last_error = CASE WHEN state = 'ended' THEN last_error ELSE $2 END, last_error_at = CASE WHEN state = 'ended' THEN last_error_at ELSE $3 END
+WHERE id = $1 AND state = $5;
 
 -- name: EndFleetHome :execrows
 UPDATE msp_fleet_homes SET state = 'ended', ended_at = $2, ended_reason = $3, home_told = $4, failures = 0,
@@ -126,7 +129,8 @@ UPDATE msp_fleet_homes SET report_number = report_number + 1, report_id = NULL, 
 WHERE id = $1 AND state = 'joined' AND report_id = $2;
 
 -- name: ListDueFleetHomes :many
-SELECT * FROM msp_fleet_homes WHERE next_at <= $1 AND (state <> 'joining' OR joined_with = 'env') ORDER BY next_at LIMIT 10;
+-- No wait is longer than about an hour, so a time further ahead comes from a clock that was wrong.
+SELECT * FROM msp_fleet_homes WHERE (next_at <= $1 OR next_at > $1::timestamp + INTERVAL '2 hours') AND (state <> 'joining' OR joined_with = 'env') ORDER BY next_at LIMIT 10;
 
 -- name: CountFleetHosts :one
 SELECT
