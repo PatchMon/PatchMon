@@ -33,6 +33,12 @@ describe("Host row update counts", () => {
 		}
 	});
 
+	it("counts one update in the singular", () => {
+		renderCard(1, 1);
+		expect(screen.getByRole("button", { name: "1 Update" })).toBeVisible();
+		expect(screen.getByRole("button", { name: "1 Security" })).toBeVisible();
+	});
+
 	it("colours counts above zero", () => {
 		renderCard(4, 2);
 		expect(screen.getByRole("button", { name: "4 Updates" })).toHaveClass(
