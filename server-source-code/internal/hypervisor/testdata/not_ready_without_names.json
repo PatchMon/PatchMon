@@ -1,0 +1,20 @@
+[
+	{
+		"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01",
+		"reason": "snapshots_not_allowed",
+		"message": "Snapshots are not allowed on the hypervisor.",
+		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": null,
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
+		"fix": {
+			"kind": "node_policy",
+			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
+		}
+	}
+]

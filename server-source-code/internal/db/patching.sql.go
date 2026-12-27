@@ -368,8 +368,8 @@ func (q *Queries) CreatePatchPolicyExclusion(ctx context.Context, arg CreatePatc
 }
 
 const createPatchRun = `-- name: CreatePatchRun :exec
-INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), NOW(), NOW())
+INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, actions, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), $27, NOW(), NOW())
 `
 
 type CreatePatchRunParams struct {
@@ -399,6 +399,7 @@ type CreatePatchRunParams struct {
 	PackageVersions           []byte           `json:"package_versions"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
+	Actions                   []byte           `json:"actions"`
 }
 
 // patch_runs
@@ -430,6 +431,7 @@ func (q *Queries) CreatePatchRun(ctx context.Context, arg CreatePatchRunParams) 
 		arg.PackageVersions,
 		arg.ApprovalRequiredByPolicy,
 		arg.RequestedByUserIDSnapshot,
+		arg.Actions,
 	)
 	return err
 }
@@ -766,7 +768,7 @@ func (q *Queries) GetPatchPolicyByID(ctx context.Context, id string) (PatchPolic
 }
 
 const getPatchRunByID = `-- name: GetPatchRunByID :one
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, pr.agent_end_pending, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.shell_output, pr.error_message, pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id, pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, pr.agent_end_pending, pr.actions, pr.phase, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -817,6 +819,8 @@ type GetPatchRunByIDRow struct {
 	DeclineReason               *string          `json:"decline_reason"`
 	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	AgentEndPending             bool             `json:"agent_end_pending"`
+	Actions                     []byte           `json:"actions"`
+	Phase                       *string          `json:"phase"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -871,6 +875,8 @@ func (q *Queries) GetPatchRunByID(ctx context.Context, id string) (GetPatchRunBy
 		&i.DeclineReason,
 		&i.RetriedAsRunID,
 		&i.AgentEndPending,
+		&i.Actions,
+		&i.Phase,
 		&i.HostFriendlyName,
 		&i.HostHostname,
 		&i.HostOsType,
@@ -883,7 +889,7 @@ func (q *Queries) GetPatchRunByID(ctx context.Context, id string) (GetPatchRunBy
 }
 
 const getPatchRunByIDSimple = `-- name: GetPatchRunByIDSimple :one
-SELECT id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, error_message, started_at, completed_at, scheduled_at, triggered_by_user_id, approved_by_user_id, dry_run, packages_affected, policy_id, policy_name, policy_snapshot, validation_run_id, created_at, updated_at, reboot_required, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, failure_cause, failure_evidence, declined_by_user_id, declined_at, decline_reason, retried_as_run_id, agent_end_pending FROM patch_runs WHERE id = $1
+SELECT id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, error_message, started_at, completed_at, scheduled_at, triggered_by_user_id, approved_by_user_id, dry_run, packages_affected, policy_id, policy_name, policy_snapshot, validation_run_id, created_at, updated_at, reboot_required, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, failure_cause, failure_evidence, declined_by_user_id, declined_at, decline_reason, retried_as_run_id, agent_end_pending, actions, phase FROM patch_runs WHERE id = $1
 `
 
 func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error) {
@@ -931,6 +937,8 @@ func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRu
 		&i.DeclineReason,
 		&i.RetriedAsRunID,
 		&i.AgentEndPending,
+		&i.Actions,
+		&i.Phase,
 	)
 	return i, err
 }
@@ -952,7 +960,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates,
     pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence,
-    pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, pr.agent_end_pending,
+    pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, pr.agent_end_pending, pr.actions, pr.phase,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -1004,6 +1012,8 @@ type GetPatchRunWithoutOutputRow struct {
 	DeclineReason               *string          `json:"decline_reason"`
 	RetriedAsRunID              *string          `json:"retried_as_run_id"`
 	AgentEndPending             bool             `json:"agent_end_pending"`
+	Actions                     []byte           `json:"actions"`
+	Phase                       *string          `json:"phase"`
 	HostFriendlyName            *string          `json:"host_friendly_name"`
 	HostHostname                *string          `json:"host_hostname"`
 	HostOsType                  *string          `json:"host_os_type"`
@@ -1059,6 +1069,8 @@ func (q *Queries) GetPatchRunWithoutOutput(ctx context.Context, id string) (GetP
 		&i.DeclineReason,
 		&i.RetriedAsRunID,
 		&i.AgentEndPending,
+		&i.Actions,
+		&i.Phase,
 		&i.HostFriendlyName,
 		&i.HostHostname,
 		&i.HostOsType,
@@ -2754,7 +2766,7 @@ func (q *Queries) LockPatchRunForRetry(ctx context.Context, id string) (LockPatc
 
 const markPatchRunCancelledByUser = `-- name: MarkPatchRunCancelledByUser :execrows
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW(),
-    agent_end_pending = (status IN ('running', 'agent_disconnected'))
+    agent_end_pending = (status IN ('running', 'agent_disconnected') AND phase IS DISTINCT FROM 'pre')
 WHERE id = $1
   AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined','approved')
 `
@@ -2810,7 +2822,7 @@ func (q *Queries) MarkPatchRunStopping(ctx context.Context, id string) error {
 const markPatchRunsAgentDisconnected = `-- name: MarkPatchRunsAgentDisconnected :execrows
 UPDATE patch_runs
 SET status = 'agent_disconnected', error_message = $1, completed_at = NOW(), updated_at = NOW(), agent_end_pending = true
-WHERE host_id = $2 AND status = 'running'
+WHERE host_id = $2 AND status = 'running' AND phase IS DISTINCT FROM 'pre'
 `
 
 type MarkPatchRunsAgentDisconnectedParams struct {
@@ -2829,7 +2841,7 @@ func (q *Queries) MarkPatchRunsAgentDisconnected(ctx context.Context, arg MarkPa
 const markPatchRunsTimedOut = `-- name: MarkPatchRunsTimedOut :many
 UPDATE patch_runs
 SET status = 'timed_out', error_message = $1, completed_at = NOW(), updated_at = NOW(), agent_end_pending = true
-WHERE patch_runs.status = 'running'
+WHERE patch_runs.status = 'running' AND patch_runs.phase IS DISTINCT FROM 'pre'
   AND patch_runs.updated_at < $2
 RETURNING id, host_id, (SELECT COALESCE(NULLIF(h.friendly_name, ''), h.hostname, '') FROM hosts h WHERE h.id = patch_runs.host_id)::text AS host_name
 `
@@ -3213,7 +3225,7 @@ func (q *Queries) UpdatePatchPolicy(ctx context.Context, arg UpdatePatchPolicyPa
 const updatePatchRunCancelled = `-- name: UpdatePatchRunCancelled :execrows
 UPDATE patch_runs SET status = 'cancelled', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out')
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out') AND phase IS DISTINCT FROM 'pre'
 `
 
 type UpdatePatchRunCancelledParams struct {
@@ -3279,7 +3291,7 @@ func (q *Queries) UpdatePatchRunCancelledOutput(ctx context.Context, arg UpdateP
 
 const updatePatchRunCompleted = `-- name: UpdatePatchRunCompleted :execrows
 UPDATE patch_runs SET status = 'completed', shell_output = $1, error_message = COALESCE($2::text, CASE WHEN status IN ('agent_disconnected','timed_out') THEN NULL ELSE error_message END), completed_at = NOW(), updated_at = NOW()
-WHERE id = $3 AND NOT dry_run
+WHERE id = $3 AND NOT dry_run AND phase IS DISTINCT FROM 'pre'
   AND status IN ('queued','running','agent_disconnected','timed_out')
 `
 
@@ -3305,7 +3317,7 @@ const updatePatchRunCutOff = `-- name: UpdatePatchRunCutOff :execrows
 UPDATE patch_runs SET status = 'failed', error_message = $2, failure_cause = $3, failure_evidence = $4,
     completed_at = COALESCE(completed_at, NOW()), updated_at = NOW()
 WHERE id = $1
-  AND status IN ('running','agent_disconnected','timed_out')
+  AND status IN ('running','agent_disconnected','timed_out') AND phase IS DISTINCT FROM 'pre'
 `
 
 type UpdatePatchRunCutOffParams struct {
@@ -3364,7 +3376,7 @@ func (q *Queries) UpdatePatchRunFailed(ctx context.Context, arg UpdatePatchRunFa
 const updatePatchRunFailedByAgent = `-- name: UpdatePatchRunFailedByAgent :execrows
 UPDATE patch_runs SET status = 'failed', shell_output = $2, error_message = $3, failure_cause = $4, failure_evidence = $5, completed_at = NOW(), updated_at = NOW()
 WHERE id = $1
-  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out')
+  AND status IN ('queued','running','pending_validation','agent_disconnected','timed_out') AND phase IS DISTINCT FROM 'pre'
 `
 
 type UpdatePatchRunFailedByAgentParams struct {
@@ -3448,7 +3460,7 @@ UPDATE patch_runs SET status = 'running', started_at = NOW(), completed_at = NUL
     shell_output = '', packages_affected = NULL, error_message = NULL, updated_at = NOW()
 FROM prev
 WHERE patch_runs.id = $1
-  AND patch_runs.status IN ('queued','pending_validation','running','agent_disconnected')
+  AND patch_runs.status IN ('queued','pending_validation','running','agent_disconnected') AND patch_runs.phase IS DISTINCT FROM 'pre'
 RETURNING (prev.prev_started_at IS NULL)::boolean AS first_start
 `
 

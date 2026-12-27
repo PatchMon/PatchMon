@@ -11,6 +11,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const anotherHostMatchesGuest = `-- name: AnotherHostMatchesGuest :one
+SELECT EXISTS (
+    SELECT 1 FROM hypervisor_guests g
+    JOIN hosts x ON x.id <> g.node_host_id AND x.id <> $1::text
+    WHERE g.id = $2::text
+      AND ((g.kind = 'vm' AND lower(x.machine_id) = g.hardware_uuid)
+        OR EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(x.network_interfaces) = 'array' THEN x.network_interfaces ELSE '[]'::jsonb END) i
+            WHERE lower(i->>'macAddress') = ANY(g.macs)))
+)
+`
+
+type AnotherHostMatchesGuestParams struct {
+	HostID  string `json:"host_id"`
+	GuestID string `json:"guest_id"`
+}
+
+func (q *Queries) AnotherHostMatchesGuest(ctx context.Context, arg AnotherHostMatchesGuestParams) (bool, error) {
+	row := q.db.QueryRow(ctx, anotherHostMatchesGuest, arg.HostID, arg.GuestID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const anyHypervisorData = `-- name: AnyHypervisorData :one
 SELECT (EXISTS (SELECT 1 FROM hypervisors) OR EXISTS (SELECT 1 FROM host_hypervisor_links))::boolean
 `
@@ -268,7 +291,7 @@ func (q *Queries) GetHypervisorGuests(ctx context.Context, ids []string) ([]GetH
 }
 
 const getHypervisorLink = `-- name: GetHypervisorLink :one
-SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at FROM host_hypervisor_links WHERE host_id = $1
+SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at, proved_guest_id FROM host_hypervisor_links WHERE host_id = $1
 `
 
 func (q *Queries) GetHypervisorLink(ctx context.Context, hostID string) (HostHypervisorLink, error) {
@@ -290,12 +313,13 @@ func (q *Queries) GetHypervisorLink(ctx context.Context, hostID string) (HostHyp
 		&i.Problem,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProvedGuestID,
 	)
 	return i, err
 }
 
 const getHypervisorLinkByGuest = `-- name: GetHypervisorLinkByGuest :one
-SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at FROM host_hypervisor_links WHERE guest_id = $1
+SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at, proved_guest_id FROM host_hypervisor_links WHERE guest_id = $1
 `
 
 func (q *Queries) GetHypervisorLinkByGuest(ctx context.Context, guestID *string) (HostHypervisorLink, error) {
@@ -317,6 +341,7 @@ func (q *Queries) GetHypervisorLinkByGuest(ctx context.Context, guestID *string)
 		&i.Problem,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.ProvedGuestID,
 	)
 	return i, err
 }
@@ -553,6 +578,74 @@ func (q *Queries) ListGuestsForPicker(ctx context.Context, arg ListGuestsForPick
 	return items, nil
 }
 
+const listGuestsThatMatchHost = `-- name: ListGuestsThatMatchHost :many
+SELECT g.id, g.node_host_id, g.external_id, g.kind, g.hardware_uuid, g.platform_uid, g.macs, (g.gone_at IS NOT NULL)::boolean AS gone,
+    g.first_seen_at, h.cluster_key, h.node_name, h.reported_at
+FROM hypervisor_guests g
+JOIN hypervisors h ON h.host_id = g.node_host_id
+WHERE g.gone_at IS NULL AND g.node_host_id <> $1
+  AND ((g.kind = 'vm' AND g.hardware_uuid = (SELECT lower(x.machine_id) FROM hosts x WHERE x.id = $1))
+    OR g.macs && ARRAY(SELECT lower(i->>'macAddress') FROM hosts x
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(x.network_interfaces) = 'array' THEN x.network_interfaces ELSE '[]'::jsonb END) i
+        WHERE x.id = $1 AND COALESCE(i->>'macAddress', '') <> ''))
+ORDER BY (g.id = $2::text) DESC, g.id
+LIMIT $3
+`
+
+type ListGuestsThatMatchHostParams struct {
+	HostID   string `json:"host_id"`
+	Picked   string `json:"picked"`
+	RowLimit int32  `json:"row_limit"`
+}
+
+type ListGuestsThatMatchHostRow struct {
+	ID           string             `json:"id"`
+	NodeHostID   string             `json:"node_host_id"`
+	ExternalID   string             `json:"external_id"`
+	Kind         string             `json:"kind"`
+	HardwareUuid *string            `json:"hardware_uuid"`
+	PlatformUid  *string            `json:"platform_uid"`
+	Macs         []string           `json:"macs"`
+	Gone         bool               `json:"gone"`
+	FirstSeenAt  pgtype.Timestamptz `json:"first_seen_at"`
+	ClusterKey   string             `json:"cluster_key"`
+	NodeName     string             `json:"node_name"`
+	ReportedAt   pgtype.Timestamptz `json:"reported_at"`
+}
+
+func (q *Queries) ListGuestsThatMatchHost(ctx context.Context, arg ListGuestsThatMatchHostParams) ([]ListGuestsThatMatchHostRow, error) {
+	rows, err := q.db.Query(ctx, listGuestsThatMatchHost, arg.HostID, arg.Picked, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGuestsThatMatchHostRow
+	for rows.Next() {
+		var i ListGuestsThatMatchHostRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.NodeHostID,
+			&i.ExternalID,
+			&i.Kind,
+			&i.HardwareUuid,
+			&i.PlatformUid,
+			&i.Macs,
+			&i.Gone,
+			&i.FirstSeenAt,
+			&i.ClusterKey,
+			&i.NodeName,
+			&i.ReportedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostHypervisors = `-- name: ListHostHypervisors :many
 SELECT l.host_id, g.node_host_id, g.external_id, g.kind, h.platform, h.id_label,
     COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label
@@ -740,7 +833,7 @@ func (q *Queries) ListHypervisorFilterOptions(ctx context.Context) ([]ListHyperv
 }
 
 const listHypervisorLinks = `-- name: ListHypervisorLinks :many
-SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at FROM host_hypervisor_links ORDER BY host_id
+SELECT host_id, guest_id, method, trust, verified_by, verified_by_user_id, verified_at, pinned_cluster_key, pinned_external_id, pinned_uuid, pinned_uid, unlinked, problem, created_at, updated_at, proved_guest_id FROM host_hypervisor_links ORDER BY host_id
 `
 
 func (q *Queries) ListHypervisorLinks(ctx context.Context) ([]HostHypervisorLink, error) {
@@ -768,6 +861,7 @@ func (q *Queries) ListHypervisorLinks(ctx context.Context) ([]HostHypervisorLink
 			&i.Problem,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProvedGuestID,
 		); err != nil {
 			return nil, err
 		}
@@ -780,7 +874,7 @@ func (q *Queries) ListHypervisorLinks(ctx context.Context) ([]HostHypervisorLink
 }
 
 const listLinksOfGuests = `-- name: ListLinksOfGuests :many
-SELECT l.host_id, l.guest_id, l.method, l.trust, l.verified_by, l.verified_by_user_id, l.verified_at, l.pinned_cluster_key, l.pinned_external_id, l.pinned_uuid, l.pinned_uid, l.unlinked, l.problem, l.created_at, l.updated_at FROM host_hypervisor_links l
+SELECT l.host_id, l.guest_id, l.method, l.trust, l.verified_by, l.verified_by_user_id, l.verified_at, l.pinned_cluster_key, l.pinned_external_id, l.pinned_uuid, l.pinned_uid, l.unlinked, l.problem, l.created_at, l.updated_at, l.proved_guest_id FROM host_hypervisor_links l
 JOIN hypervisor_guests g ON g.id = l.guest_id
 WHERE g.node_host_id = $1 AND g.external_id = ANY($2::text[])
 ORDER BY l.host_id
@@ -816,6 +910,7 @@ func (q *Queries) ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsPa
 			&i.Problem,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.ProvedGuestID,
 		); err != nil {
 			return nil, err
 		}

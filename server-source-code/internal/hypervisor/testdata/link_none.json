@@ -10,5 +10,7 @@
 	"candidates": [],
 	"candidates_total": 0,
 	"can_verify": false,
-	"can_confirm": false
+	"can_confirm": false,
+	"problem_code": null,
+	"verifying": false
 }

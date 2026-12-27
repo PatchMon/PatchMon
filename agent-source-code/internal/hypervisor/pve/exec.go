@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
@@ -17,6 +19,8 @@ const (
 	pveshPath      = "/usr/bin/pvesh"
 	maxOutput      = 8 << 20
 	maxErrorOutput = 2000
+	maxTaskOutput  = 64 << 10
+	taskOutputDir  = "/run"
 	readTimeout    = 60 * time.Second
 )
 
@@ -53,7 +57,7 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 
 // run executes one fixed argument list, never a shell, and returns at most limit bytes of its stdout.
 func run(ctx context.Context, limit int, argv ...string) ([]byte, error) {
-	if stuckCommands.Load() > 0 {
+	if argv[0] != systemctlPath && stuckCommands.Load() > 0 {
 		return nil, errCommandStuck
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -76,6 +80,42 @@ func run(ctx context.Context, limit int, argv ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %w: %s", argv[0], err, logutil.Sanitize(strings.TrimSpace(stderr.buf.String())))
 	}
 	return stdout.buf.Bytes(), nil
+}
+
+// runTask waits for one fixed argument list without a time limit and never kills it. The output goes to a
+// file: Proxmox aborts a task whose output pipe closes, which leaves the guest locked and its disks frozen.
+func runTask(argv ...string) (string, error) {
+	return runTaskIn(taskOutputDir, argv...)
+}
+
+func runTaskIn(dir string, argv ...string) (string, error) {
+	f, err := os.CreateTemp(dir, ".patchmon-task-*")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	if err := os.Remove(f.Name()); err != nil {
+		return "", err
+	}
+	cmd := exec.Command(argv[0], argv[1:]...)
+	cmd.Env = commandEnv
+	cmd.Dir = "/"
+	cmd.Stdout, cmd.Stderr = f, f
+	err = cmd.Run()
+	return bothEnds(f), err
+}
+
+// bothEnds reads a task's output without its middle when that is too long: the freeze is at the start, the thaw at the end.
+func bothEnds(f *os.File) string {
+	part := func(from, n int64) string {
+		b, _ := io.ReadAll(io.NewSectionReader(f, from, n))
+		return string(b)
+	}
+	info, err := f.Stat()
+	if err != nil || info.Size() <= maxTaskOutput {
+		return part(0, maxTaskOutput)
+	}
+	return part(0, maxTaskOutput/2) + "\n[...]\n" + part(info.Size()-maxTaskOutput/2, maxTaskOutput/2)
 }
 
 // waitOrLeave returns once run does, or errCommandStuck when it has not ended stopGrace after ctx. While a

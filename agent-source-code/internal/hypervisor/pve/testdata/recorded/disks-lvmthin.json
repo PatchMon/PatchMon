@@ -1,0 +1,13 @@
+[
+	{
+		"ctime": "1798218808",
+		"lv": "thin",
+		"lv_size": 7516192768,
+		"lv_state": "a",
+		"lv_type": "t",
+		"metadata_size": 67108864,
+		"metadata_used": 7422240,
+		"used": 1982020032,
+		"vg": "labvg"
+	}
+]

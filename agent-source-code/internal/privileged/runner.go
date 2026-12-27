@@ -74,7 +74,12 @@ func orDiscard(w io.Writer) io.Writer {
 type RemoteError struct {
 	Code int
 	Msg  string
+	// Reason is the reason code of a guest operation, or empty.
+	Reason string
 }
+
+// ReasonCode returns the reason code the helper gave.
+func (e *RemoteError) ReasonCode() string { return e.Reason }
 
 func (e *RemoteError) Error() string {
 	if e.Msg != "" {
@@ -159,7 +164,7 @@ func (c Client) Run(ctx context.Context, req *Request, stdout, stderr io.Writer)
 			_, _ = io.WriteString(stderr, ev.D)
 		case EventExit:
 			if ev.Code != 0 || ev.Error != "" {
-				remote := &RemoteError{Code: ev.Code, Msg: ev.Error}
+				remote := &RemoteError{Code: ev.Code, Msg: ev.Error, Reason: ev.Reason}
 				if ctx.Err() != nil {
 					return nil, errors.Join(ctx.Err(), remote)
 				}

@@ -11,7 +11,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const access = vi.hoisted(() => ({ manage: true }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canManageHosts: () => access.manage }),
+	useAuth: () => ({
+		canManageHosts: () => access.manage,
+		canManagePatching: () => access.manage,
+	}),
 }));
 vi.mock("../../utils/api", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -32,6 +35,7 @@ import {
 	NONE,
 	UNLINKED,
 } from "../fixtures/hypervisor/link";
+import guestSnapshots from "../fixtures/hypervisor/server/guest_snapshots.json";
 import linkChanged from "../fixtures/hypervisor/server/link_changed.json";
 import linkWaiting from "../fixtures/hypervisor/server/link_waiting.json";
 
@@ -92,11 +96,10 @@ describe("HypervisorCard", () => {
 		).not.toBeInTheDocument();
 	});
 
-	it("says nothing about features this release does not have", async () => {
+	it("offers to verify a link that is not verified yet", async () => {
 		link = linkedTo({ can_verify: true, can_confirm: true });
-		const { container } = show();
-		await screen.findByText("VM 104");
-		expect(container.textContent).not.toMatch(/snapshot|verif/i);
+		show();
+		expect(await screen.findByRole("button", { name: "Verify" })).toBeEnabled();
 	});
 
 	it("shows a guest name as text", async () => {
@@ -176,6 +179,7 @@ describe("HypervisorCard", () => {
 		await screen.findByText(/no longer on pve1/);
 		expect(screen.queryByText("Running")).toBeNull();
 		expect(screen.queryByText(/the UUIDs match/)).toBeNull();
+		expect(screen.queryByText(/verified/i)).toBeNull();
 	});
 
 	it("lets a person end a link that waits for its guest", async () => {
@@ -195,6 +199,28 @@ describe("HypervisorCard", () => {
 		fireEvent.click(within(dialog).getByRole("button", { name: "Unlink" }));
 		await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(1));
 	});
+
+	it.each([
+		["waits for its guest", linkWaiting],
+		["is not linked any more", NONE],
+	])(
+		"still shows the snapshot of a host that %s, so that it can be deleted",
+		async (_n, data) => {
+			link = data;
+			api.get.mockImplementation((url) =>
+				Promise.resolve({
+					data: url.endsWith("/guest-snapshots")
+						? { snapshots: guestSnapshots.snapshots }
+						: link,
+				}),
+			);
+			show();
+			expect(
+				await screen.findByText("PatchMon snapshot of this host"),
+			).toBeVisible();
+			expect(screen.getByText(guestSnapshots.snapshots[0].name)).toBeVisible();
+		},
+	);
 
 	it("does not say that a changed guest matches", async () => {
 		link = linkedTo({ problem: "changed" });

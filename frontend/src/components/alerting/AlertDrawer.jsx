@@ -17,7 +17,7 @@ import {
 	metadataRows,
 	userLabel,
 } from "../../utils/alertHandling";
-import { ASSIGNMENT_ACTIONS } from "../../utils/alertLabels";
+import { ASSIGNMENT_ACTIONS, alertGuide } from "../../utils/alertLabels";
 import {
 	alertsAPI,
 	dashboardAPI,
@@ -28,6 +28,7 @@ import {
 import { failedUnknown } from "../../utils/loadErrors";
 import HostStatusPills from "../HostStatusPills";
 import LoadError from "../LoadError";
+import GuideLink from "../ui/GuideLink";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import { SeverityBadge, StatusBadge, TypeBadge } from "./alertBadges";
@@ -249,6 +250,7 @@ const AlertDrawer = ({
 	const hostId =
 		typeof alert?.metadata?.host_id === "string" ? alert.metadata.host_id : "";
 	const rows = metadataRows(alert?.metadata);
+	const guide = alertGuide(alert?.type);
 	const busy = mutations.performAction.isPending || mutations.assign.isPending;
 	const assignTo = (user) =>
 		mutations.assign.mutate({ alertId, user: user || null });
@@ -295,6 +297,7 @@ const AlertDrawer = ({
 						{alert.message}
 					</p>
 				)}
+				{guide && <GuideLink href={guide.href}>{guide.label}</GuideLink>}
 
 				{hostId && <AlertHostCard hostId={hostId} />}
 

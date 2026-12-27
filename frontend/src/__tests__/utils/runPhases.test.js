@@ -36,6 +36,33 @@ const phasesOf = (r, viewer = null, opts = {}) =>
 const shape = (list) => list.map((p) => [p.id, p.state, p.title]);
 
 describe("runPhases", () => {
+	it("says why a run waits before its snapshot", () => {
+		const waiting = (step) =>
+			phasesOf(
+				run({
+					status: "running",
+					phase: "pre",
+					hosts: { id: "h1", friendly_name: "db-01" },
+					steps: [
+						{ kind: "guest_check", status: "pending", ...step },
+						{ kind: "guest_snapshot", status: "pending" },
+						{ kind: "health_check", status: "pending" },
+					],
+				}),
+			).find((p) => p.id === "snapshot");
+		expect(
+			waiting({ code: "node_offline", params: { node: "pve1" } }),
+		).toMatchObject({
+			state: PHASE.CURRENT,
+			title: "Waiting for the hypervisor",
+			note: "The agent on pve1 is offline. PatchMon waits up to 2 minutes for it.",
+		});
+		expect(waiting({ code: null })).toMatchObject({
+			title: "Getting ready for a snapshot",
+			note: null,
+		});
+	});
+
 	it("returns nothing without a run", () => {
 		expect(runPhases(null)).toEqual([]);
 		expect(runPhases({})).toEqual([]);

@@ -34,6 +34,7 @@ var jobQueues = map[string][]string{
 	TypeLicenseRefresh:         {QueueLicense},
 
 	TypeReportNow:                {QueueAgentCommands},
+	TypeAdvanceRunSteps:          {QueueContextWork},
 	TypeRefreshIntegrationStatus: {QueueAgentCommands},
 	TypeDockerInventoryRefresh:   {QueueAgentCommands},
 	TypeUpdateAgent:              {QueueAgentCommands},

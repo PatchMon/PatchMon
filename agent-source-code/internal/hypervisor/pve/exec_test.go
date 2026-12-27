@@ -5,6 +5,8 @@ package pve
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -39,6 +41,23 @@ func TestRunIsBoundedAndClean(t *testing.T) {
 	}
 }
 
+func TestRunTaskWritesToAFileNotAPipe(t *testing.T) {
+	dir := t.TempDir()
+	out, err := runTaskIn(dir, "/bin/echo", "a; $(id)\nb")
+	if err != nil || out != "a; $(id)\nb\n" {
+		t.Errorf("%q %v", out, err)
+	}
+	if out, err = runTaskIn(dir, "/bin/sh", "-c", "[ -f /dev/fd/1 ] && [ -f /dev/fd/2 ] && echo files; echo late >&2; exit 3"); err == nil || out != "files\nlate\n" {
+		t.Errorf("%q %v", out, err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Errorf("left %v", left)
+	}
+	if _, err := runTaskIn(filepath.Join(dir, "missing"), "/bin/echo"); err == nil {
+		t.Error("a task without a place for its output must not start")
+	}
+}
+
 func TestACommandThatCannotBeStoppedIsLeftOnce(t *testing.T) {
 	prev := stopGrace
 	stopGrace = 10 * time.Millisecond
@@ -51,6 +70,9 @@ func TestACommandThatCannotBeStoppedIsLeftOnce(t *testing.T) {
 	}
 	if _, err := run(context.Background(), 100, "/bin/echo", "x"); !errors.Is(err, errCommandStuck) {
 		t.Errorf("another command was started behind a stuck one: %v", err)
+	}
+	if _, err := run(context.Background(), 100, systemctlPath, "--version"); errors.Is(err, errCommandStuck) {
+		t.Error("a hung Proxmox command must not hide whether a snapshot task is running")
 	}
 	close(release)
 	for range 500 {

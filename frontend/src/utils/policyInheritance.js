@@ -1,5 +1,6 @@
 import {
 	APPROVAL_OPTIONS,
+	actionsSummary,
 	COMPLIANCE_MODE_OPTIONS,
 	formatMinutes,
 	NTH_OPTIONS,
@@ -130,7 +131,27 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 		}
 		return `Inherits the built-in ${v}.`;
 	};
-	return { label: mode === "default" ? "Not set" : "Inherit", hint };
+	const actionsHint = () => {
+		if (mode === "default") return "Built-in: Off.";
+		if (mode === "policy") {
+			return Array.isArray(defaultSettings?.actions)
+				? `Inherits from the Default policy: ${actionsSummary(defaultSettings.actions)}.`
+				: "Inherits the built-in Off.";
+		}
+		const src = effective?.sources?.actions;
+		if (!Array.isArray(effective?.actions) || ownOverride(src))
+			return "Inherits from the host's policy.";
+		const from =
+			src?.kind === "default"
+				? "the Default policy"
+				: src?.policy_name || "the host's policy";
+		return `Inherits from ${from}: ${actionsSummary(effective.actions)}.`;
+	};
+	return {
+		label: mode === "default" ? "Not set" : "Inherit",
+		hint,
+		actionsHint,
+	};
 };
 
 const RECURRING_KEYS = new Set([
@@ -148,6 +169,7 @@ const BATCH_KEYS = new Set(["max_concurrent", "stagger_seconds"]);
 
 export const cardForErrorKey = (key) => {
 	const [section, field] = String(key).split(".");
+	if (section.startsWith("actions")) return "snapshot";
 	if (section === "schedule") {
 		if (field === "approval") return "approval";
 		if (RECURRING_KEYS.has(field)) return "recurring-window";

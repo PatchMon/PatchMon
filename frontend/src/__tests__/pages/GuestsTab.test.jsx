@@ -11,7 +11,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const access = vi.hoisted(() => ({ manage: true }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canManageHosts: () => access.manage }),
+	useAuth: () => ({
+		canManageHosts: () => access.manage,
+		canManagePatching: () => true,
+	}),
 }));
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
@@ -23,12 +26,15 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 	dashboardAPI: { getHostOptions: vi.fn() },
 }));
 
+import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import GuestsTab from "../../pages/hostdetail/GuestsTab";
 import api, { dashboardAPI } from "../../utils/api";
 import { guestList, NOT_A_HYPERVISOR } from "../fixtures/hypervisor/guests";
 import { linkedTo, NONE } from "../fixtures/hypervisor/link";
+import guestSnapshots from "../fixtures/hypervisor/server/guest_snapshots.json";
 import serverGuests from "../fixtures/hypervisor/server/guests.json";
+import readiness from "../fixtures/hypervisor/server/readiness.json";
 
 let list;
 let hostLink;
@@ -47,12 +53,14 @@ const show = (entry = "/hosts/node-1?tab=guests") =>
 		>
 			<ToastProvider>
 				<MemoryRouter initialEntries={[entry]}>
-					<GuestsTab
-						hostId="node-1"
-						host={{ id: "node-1", friendly_name: "pve1" }}
-						platform="proxmox"
-					/>
-					<Probe />
+					<ConfirmProvider>
+						<GuestsTab
+							hostId="node-1"
+							host={{ id: "node-1", friendly_name: "pve1" }}
+							platform="proxmox"
+						/>
+						<Probe />
+					</ConfirmProvider>
 				</MemoryRouter>
 			</ToastProvider>
 		</QueryClientProvider>,
@@ -215,6 +223,106 @@ describe("GuestsTab", () => {
 		expect(
 			await screen.findByText(/has not sent its guest list for over an hour/),
 		).toBeVisible();
+	});
+
+	it("lists snapshots of deleted hosts, and only those, also without a guest list", async () => {
+		const base = guestSnapshots.snapshots[0];
+		list = NOT_A_HYPERVISOR;
+		api.get.mockImplementation((url) =>
+			Promise.resolve({
+				data: url.endsWith("/guest-snapshots")
+					? {
+							snapshots: [
+								{ ...base, id: "s1", host_id: null, host_name: "old-db" },
+								{ ...base, id: "s2", name: "other", host_name: "db-01" },
+							],
+						}
+					: list,
+			}),
+		);
+		show();
+		expect(await screen.findByText("old-db")).toBeVisible();
+		expect(
+			screen.getAllByRole("button", { name: /^Delete snapshot/ }),
+		).toHaveLength(1);
+		expect(screen.queryByText("other")).toBeNull();
+	});
+
+	it("says which links could not be checked", async () => {
+		api.post.mockResolvedValue({
+			data: { queued: 1, not_ready: [readiness.hosts[1]] },
+		});
+		show();
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Verify all links" }),
+		);
+		expect(
+			await screen.findByText(
+				/1 host could not be checked\. Snapshots are not allowed on pve1/,
+			),
+		).toBeVisible();
+	});
+
+	it("does not speak of patching when a host is offline for the check", async () => {
+		api.post.mockResolvedValue({
+			data: {
+				queued: 0,
+				not_ready: [
+					{
+						...readiness.hosts[1],
+						host_name: "db-01",
+						reason: "guest_offline",
+					},
+				],
+			},
+		});
+		show();
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Verify all links" }),
+		);
+		expect(
+			await screen.findByText(
+				/1 host could not be checked\. The agent on db-01 is offline, so PatchMon cannot check the link\./,
+			),
+		).toBeVisible();
+	});
+
+	it("speaks of no policy or later patching for a deleted host", async () => {
+		const base = guestSnapshots.snapshots[0];
+		list = NOT_A_HYPERVISOR;
+		api.get.mockImplementation((url) =>
+			Promise.resolve({
+				data: url.endsWith("/guest-snapshots")
+					? {
+							snapshots: [
+								{ ...base, id: "s1", host_id: null, host_name: "old-db" },
+								{
+									...base,
+									id: "s2",
+									host_id: null,
+									host_name: "old-web",
+									stuck_code: "guest_frozen",
+									stuck_at: base.taken_at,
+									thawed: null,
+								},
+							],
+						}
+					: list,
+			}),
+		);
+		const { container } = show();
+		expect(await screen.findByText("old-web")).toBeVisible();
+		expect(container.textContent).toMatch(/not only the updates\./);
+		expect(container.textContent).toMatch(/PatchMon does not repair this\./);
+		expect(container.textContent).not.toMatch(
+			/next scheduled run|patches nothing on this host/,
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: "The guest is running again" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog).toHaveTextContent("PatchMon then closes the alert.");
+		expect(dialog).not.toHaveTextContent("patch this host again");
 	});
 
 	it("offers no linking to someone who cannot manage hosts", async () => {

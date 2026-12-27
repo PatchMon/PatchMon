@@ -10,7 +10,10 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useReadinessNotice } from "../../hooks/useReadinessNotice";
 import { adminHostsAPI } from "../../utils/api";
+import { isHostsNotReady } from "../../utils/hypervisorApi";
+import { notReadySentences } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
 import {
 	fieldErrors,
@@ -20,10 +23,12 @@ import {
 } from "../../utils/policiesApi";
 import { inheritanceFor } from "../../utils/policyInheritance";
 import {
+	actionsSummary,
 	emptySettings,
 	inheritedLoaded,
 	scheduleScope,
 	scheduleSummary,
+	setActions,
 	setSetting,
 	settingsEqual,
 	settingsForWrite,
@@ -32,8 +37,10 @@ import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
 import LoadError from "../LoadError";
 import PageHeader from "../layout/PageHeader";
 import TableShell from "../ui/TableShell";
+import ActionsSection from "./ActionsSection";
 import { refusalWithHosts } from "./AssignmentsPanel";
 import InheritedNotice from "./InheritedNotice";
+import { useNotReadyGate } from "./NotReadyModal";
 import Pager, { PAGE_SIZE } from "./Pager";
 import PendingApplyBar from "./PendingApplyBar";
 import {
@@ -109,6 +116,11 @@ const EffectiveSummary = ({ effective }) => {
 			src["schedule.trigger"],
 		],
 		[
+			"Snapshot before patching",
+			actionsSummary(effective.actions),
+			src.actions,
+		],
+		[
 			"Reboot after patching",
 			REBOOT_POLICY_OPTIONS.find(
 				(o) => o.value === effective.reboot?.reboot_policy,
@@ -180,6 +192,8 @@ const OverrideEditor = ({ host }) => {
 		useAuth();
 	const canWrite = canManagePolicies();
 	const once = useSingleFlight();
+	const gate = useNotReadyGate();
+	const noticeReadiness = useReadinessNotice();
 	const [settings, setSettings] = useState(null);
 	const [errors, setErrors] = useState({});
 	const [applyResult, setApplyResult] = useState(null);
@@ -230,13 +244,15 @@ const OverrideEditor = ({ host }) => {
 		queryClient.invalidateQueries({ queryKey: policyKeys.effective(host.id) });
 		queryClient.invalidateQueries({ queryKey: ["host-integrations", host.id] });
 		queryClient.invalidateQueries({ queryKey: ["policies", "overrides"] });
+		queryClient.invalidateQueries({ queryKey: ["snapshot-readiness"] });
 	};
 
 	const save = useMutation({
-		mutationFn: () =>
+		mutationFn: (extra) =>
 			policyOverridesAPI.put(
 				host.id,
 				settingsForWrite(current, { override: true, inherited }),
+				extra,
 			),
 		onSuccess: () => {
 			setApplyResult(null);
@@ -244,7 +260,12 @@ const OverrideEditor = ({ host }) => {
 			setErrors({});
 			toast.success(`Override saved for ${host.name}`);
 		},
-		onError: (err) => {
+		onError: (err, extra) => {
+			if (isHostsNotReady(err)) {
+				setErrors({});
+				if (!extra) openNotReady(err);
+				return;
+			}
 			setErrors(fieldErrors(err));
 			toast.error(
 				refusalWithHosts(err, hostName, "Could not save the override"),
@@ -253,11 +274,27 @@ const OverrideEditor = ({ host }) => {
 		onSettled: invalidate,
 	});
 
+	const openNotReady = (error) =>
+		gate.open(error, {
+			verb: "Save",
+			fallback: "Could not save the override",
+			send: async (extra, counts) => {
+				await save.mutateAsync(extra);
+				const text = notReadySentences(counts).join(" ");
+				if (text) toast.warning(text);
+			},
+			recheck: () => ({
+				host_ids: [host.id],
+				...(Array.isArray(current.actions) ? { actions: current.actions } : {}),
+			}),
+		});
+
 	const clear = useMutation({
 		mutationFn: () => policyOverridesAPI.delete(host.id),
 		onSuccess: () => {
 			setSettings(null);
 			toast.success(`${host.name} follows its policy again`);
+			noticeReadiness({ host_ids: [host.id] });
 		},
 		onError: (err) =>
 			toast.error(
@@ -433,6 +470,12 @@ const OverrideEditor = ({ host }) => {
 				</aside>
 				<div className="space-y-6 min-w-0">
 					<ScheduleSection {...sectionProps} inherited={inherited} />
+					<ActionsSection
+						{...sectionProps}
+						onActionsChange={(actions) =>
+							setSettings((s) => setActions(s ?? stored, actions))
+						}
+					/>
 					<RebootSection {...sectionProps} />
 					<RunOptionsSection {...sectionProps} />
 					<IntegrationsSection
@@ -445,6 +488,7 @@ const OverrideEditor = ({ host }) => {
 					/>
 				</div>
 			</div>
+			{gate.modal}
 		</div>
 	);
 };
@@ -455,6 +499,7 @@ const SECTION_NAMES = {
 	run_options: "Run options",
 	integrations: "Integrations",
 	approval: "Approval",
+	actions: "Snapshot before patching",
 };
 
 const sectionList = (sections) =>

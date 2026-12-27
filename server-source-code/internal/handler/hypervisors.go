@@ -45,6 +45,8 @@ type HypervisorsHandler struct {
 	permissions *store.PermissionsStore
 	agents      agentOnlineSource
 	now         func() time.Time
+	jobs        *store.GuestSnapshotsStore
+	queue       *asynq.Client
 	matcher     *HypervisorMatcher
 }
 
@@ -201,18 +203,20 @@ type linkCandidate struct {
 }
 
 type linkResponse struct {
-	State      string          `json:"state"`
-	Node       *linkNode       `json:"node"`
-	Guest      *store.GuestRef `json:"guest"`
-	Method     *string         `json:"method"`
-	Trust      *string         `json:"trust"`
-	VerifiedBy *string         `json:"verified_by"`
-	VerifiedAt *time.Time      `json:"verified_at"`
-	Problem    *string         `json:"problem"`
-	Candidates []linkCandidate `json:"candidates"`
-	Total      int             `json:"candidates_total"`
-	CanVerify  bool            `json:"can_verify"`
-	CanConfirm bool            `json:"can_confirm"`
+	State       string          `json:"state"`
+	Node        *linkNode       `json:"node"`
+	Guest       *store.GuestRef `json:"guest"`
+	Method      *string         `json:"method"`
+	Trust       *string         `json:"trust"`
+	VerifiedBy  *string         `json:"verified_by"`
+	VerifiedAt  *time.Time      `json:"verified_at"`
+	Problem     *string         `json:"problem"`
+	Candidates  []linkCandidate `json:"candidates"`
+	Total       int             `json:"candidates_total"`
+	ProblemCode *string         `json:"problem_code"`
+	Verifying   bool            `json:"verifying"`
+	CanVerify   bool            `json:"can_verify"`
+	CanConfirm  bool            `json:"can_confirm"`
 }
 
 func (h *HypervisorsHandler) online(ctx context.Context, apiID string) bool {
@@ -253,6 +257,18 @@ func (h *HypervisorsHandler) writeLink(w http.ResponseWriter, r *http.Request, h
 		out.VerifiedBy = v.Link.VerifiedBy
 		if v.Link.Trust == hypervisor.TrustVerified {
 			out.VerifiedAt = v.Link.VerifiedAt
+		}
+		if h.jobs != nil {
+			st, err := h.jobs.VerifyState(r.Context(), hostID, h.now().UTC())
+			if err != nil {
+				slog.Error("hypervisor: could not load the verification", "host_id", hostID, "error", err)
+				Error(w, http.StatusInternalServerError, "Failed to load the hypervisor link")
+				return
+			}
+			out.CanVerify, out.CanConfirm, out.Verifying = st.CanVerify, st.CanConfirm, st.Verifying
+			if st.ProblemCode != "" {
+				out.ProblemCode = &st.ProblemCode
+			}
 		}
 	case v.Link.Problem != nil && *v.Link.Problem == hypervisor.ProblemAmbiguous:
 		out.State, out.Problem = "ambiguous", v.Link.Problem
@@ -320,9 +336,7 @@ func (h *HypervisorsHandler) DetectLink(w http.ResponseWriter, r *http.Request) 
 }
 
 func (h *HypervisorsHandler) writeChanged(w http.ResponseWriter, r *http.Request, hostID string, err error) {
-	if errors.Is(err, store.ErrMatchingBusy) {
-		w.Header().Set("Retry-After", "10")
-		Error(w, http.StatusServiceUnavailable, "PatchMon is still processing guest lists. Try again in a moment")
+	if matchingBusy(w, err) {
 		return
 	}
 	if err != nil {
@@ -331,6 +345,15 @@ func (h *HypervisorsHandler) writeChanged(w http.ResponseWriter, r *http.Request
 		return
 	}
 	h.writeLink(w, r, hostID)
+}
+
+func matchingBusy(w http.ResponseWriter, err error) bool {
+	if !errors.Is(err, store.ErrMatchingBusy) {
+		return false
+	}
+	w.Header().Set("Retry-After", "10")
+	Error(w, http.StatusServiceUnavailable, "PatchMon is still processing guest lists. Try again in a moment")
+	return true
 }
 
 func (h *HypervisorsHandler) mayViewHosts(r *http.Request) bool {
@@ -464,11 +487,11 @@ func (h *InstallHandler) matchHypervisorGuest(ctx context.Context, before *model
 
 // dropNodePermissions removes the permissions only a hypervisor node can give from any other host's report.
 func (h *InstallHandler) dropNodePermissions(ctx context.Context, hostID string, p *models.HostPermissions) {
-	if p == nil || p.AllowGuestInventory == nil || h.hvLinks == nil {
+	if p == nil || h.hvLinks == nil || (p.AllowGuestInventory == nil && p.AllowGuestSnapshots == nil && p.GuestSnapshotMaxUsedPercent == nil) {
 		return
 	}
 	if node, err := h.hvLinks.IsNode(ctx, hostID); err != nil || !node {
-		p.AllowGuestInventory = nil
+		p.AllowGuestInventory, p.AllowGuestSnapshots, p.GuestSnapshotMaxUsedPercent = nil, nil, nil
 	}
 }
 

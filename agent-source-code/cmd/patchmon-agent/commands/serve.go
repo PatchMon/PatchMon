@@ -470,6 +470,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 	}
 	vulnScanner().Start(effectiveStopCh, apiID)
 	startGuestInventory(effectiveStopCh)
+	removeGuestProof("")
 
 	for {
 		select {
@@ -587,6 +588,8 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				}
 				go func(msg wsMsg) {
 					defer endPatchRun()
+					nodeWork.RLock()
+					defer nodeWork.RUnlock()
 					err := runNotedPatch(msg)
 					switch {
 					case errors.Is(err, errPatchRunStopped):
@@ -1882,7 +1885,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 	header := http.Header{}
 	header.Set("X-API-ID", apiID)
 	header.Set("X-API-KEY", apiKey)
-	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions, capabilitySSHProxyOwnAddress}
+	caps := []string{capabilityPatchRunOptions, capabilityPinnedVersions, capabilitySSHProxyOwnAddress, capabilityGuestProof}
 	if runtime.GOOS == "darwin" {
 		caps = append(caps, capabilityMacOSConfirmedUpdates)
 	}
@@ -1891,7 +1894,7 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		caps = append(caps, "vuln-inventory")
 	}
 	if isHypervisorNode() {
-		caps = append(caps, capabilityGuestInventory)
+		caps = append(caps, capabilityGuestInventory, capabilityGuestJobs)
 	}
 	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
 
@@ -2189,6 +2192,12 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				"reason":    payload.Reason,
 			})).Info("reboot_host received")
 			dispatchWSMessage(out, wsMsg{kind: "reboot_host", rebootID: payload.RebootID, rebootDelaySeconds: payload.DelaySeconds})
+		case "guest_job":
+			if isHypervisorNode() {
+				guestJobs().handle(data)
+			}
+		case "guest_proof":
+			handleGuestProof(data)
 		case "reboot_cancel":
 			if !rebootIDPattern.MatchString(payload.RebootID) {
 				logger.Warn("reboot_cancel missing or invalid reboot_id")

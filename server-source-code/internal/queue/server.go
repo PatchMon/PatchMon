@@ -176,7 +176,9 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRunScan, wrap(TypeRunScan, NewRunScanHandler(registry, db, opts.PoolCache, complianceStore, integrationStatusStore, log)))
 	mux.Handle(TypeInstallComplianceTools, wrap(TypeInstallComplianceTools, NewInstallComplianceToolsHandler(registry, db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	patchRunsStore := store.NewPatchRunsStore(&hostctx.DBResolver{Default: db})
-	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithClosedWindow(opts.ClosedWindow).WithEmitter(opts.Emit).WithDefaultDB(db)))
+	runPatch := NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithClosedWindow(opts.ClosedWindow).WithEmitter(opts.Emit).WithDefaultDB(db)
+	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, runPatch))
+	mux.Handle(TypeAdvanceRunSteps, wrap(TypeAdvanceRunSteps, NewRunStepsHandler(db, opts.PoolCache, registry, runPatch, opts.Emit, log)))
 	rebootHost := NewRebootHostHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.Emit, log).WithClosedWindow(opts.ClosedWindow)
 	rebootHost.enabled = opts.RebootsEnabled
 	mux.Handle(TypeRebootHost, wrap(TypeRebootHost, rebootHost))
@@ -299,6 +301,11 @@ func NewScheduler(opts asynq.RedisClientOpt, db *database.DB, log *slog.Logger) 
 
 	policySchedulerTask := asynq.NewTask(TypePolicyScheduler, nil)
 	if _, err := scheduler.Register("* * * * *", policySchedulerTask, asynq.Queue(QueuePolicyScheduler), asynq.MaxRetry(0), asynq.Retention(AutomationRetention)); err != nil {
+		return nil, err
+	}
+
+	runStepsTask := asynq.NewTask(TypeAdvanceRunSteps, nil)
+	if _, err := scheduler.Register("* * * * *", runStepsTask, asynq.Queue(QueueContextWork), asynq.MaxRetry(0), asynq.Unique(runStepsUniqueWindow)); err != nil {
 		return nil, err
 	}
 

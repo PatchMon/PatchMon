@@ -17,6 +17,8 @@ const (
 	TimedOut             = "timed_out"
 	WindowClosed         = "window_closed"
 	Cancelled            = "cancelled"
+	NoSnapshot           = "no_snapshot"
+	WentOffline          = "went_offline"
 	Unknown              = "unknown"
 )
 
@@ -28,6 +30,8 @@ type rule struct {
 }
 
 var rules = []rule{
+	{NoSnapshot, []string{"the snapshot before patching could not be taken"}},
+	{WentOffline, []string{"agent was offline when patching should have started"}},
 	{DpkgInterrupted, []string{"dpkg was interrupted", "dpkg --configure -a"}},
 	{PackageManagerLocked, []string{
 		"could not get lock", "unable to acquire the dpkg frontend lock", "is held by process",
