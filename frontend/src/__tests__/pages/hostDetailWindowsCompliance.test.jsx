@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
@@ -87,17 +87,30 @@ vi.mock("../../utils/hostPolicy", async (importOriginal) => {
 	};
 });
 
-const NOTICE = "OpenSCAP compliance scanning is not available on Windows.";
+const NOTICE =
+	"This agent cannot scan Windows yet. Update the agent to check this server against Microsoft's Azure security baseline.";
+const NO_BASELINE =
+	"No security baseline for this system: the baseline covers Windows Server, not Windows desktop";
 const FAILED = "All compliance tools failed to install";
 
 const renderCompliance = (
 	osType,
 	status,
-	{ tab = "compliance", components } = {},
+	{
+		tab = "compliance",
+		components,
+		message = FAILED,
+		scanner_info,
+		loadError,
+	} = {},
 ) => {
-	adminHostsAPI.getIntegrationSetupStatus.mockResolvedValue({
-		data: { status: { status, components, message: FAILED } },
-	});
+	adminHostsAPI.getIntegrationSetupStatus.mockImplementation(() =>
+		loadError
+			? Promise.reject(loadError)
+			: Promise.resolve({
+					data: { status: { status, components, message, scanner_info } },
+				}),
+	);
 	dashboardAPI.getHostDetail.mockResolvedValue({
 		data: {
 			id: "h1",
@@ -152,9 +165,78 @@ afterEach(() => {
 	vi.unstubAllGlobals();
 });
 
+describe("Compliance tab on a Windows host", () => {
+	it("offers a scan and shows what the server is checked as", async () => {
+		renderCompliance("Windows Server 2022", "ready", {
+			components: {
+				"windows-baseline": "ready",
+				"docker-bench": "unavailable",
+			},
+			scanner_info: {
+				windows_baseline_available: true,
+				windows_baseline_version: "azure-docs c0102f05, osconfig d0fbae55",
+				windows_baseline_os: "Windows Server 2022 (domain member)",
+				available_profiles: [
+					{
+						id: "ms_azure_server",
+						xccdf_id: "ms_azure_server",
+						name: "Windows Server baseline (adapted from Microsoft Azure)",
+						type: "windows-baseline",
+					},
+				],
+			},
+		});
+		expect(
+			await screen.findByText("Windows Server 2022 (domain member)"),
+		).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Run scan now" })).toBeEnabled();
+		expect(screen.queryByText(NOTICE)).toBeNull();
+		expect(document.body.textContent).not.toMatch(/install scanner|SSG/i);
+	});
+
+	it("does not ask for an agent update while compliance is off", async () => {
+		adminHostsAPI.getIntegrations.mockResolvedValueOnce({
+			data: { data: { integrations: { compliance: false } } },
+		});
+		renderCompliance("Windows Server 2022", "error", {
+			components: { openscap: "failed" },
+		});
+		await waitFor(() =>
+			expect(adminHostsAPI.getIntegrationSetupStatus).toHaveBeenCalled(),
+		);
+		await screen.findAllByText("alpha");
+		expect(screen.queryByText(NOTICE)).toBeNull();
+	});
+
+	it("says that the scanner status is unknown when it could not be loaded", async () => {
+		renderCompliance("Windows Server 2022", undefined, {
+			loadError: Object.assign(new Error("unavailable"), {
+				response: { status: 503, data: {} },
+			}),
+		});
+		expect(
+			await screen.findByTitle("The scanner status could not be loaded"),
+		).toBeDisabled();
+		expect(
+			screen.getByText("Compliance scanner").nextElementSibling,
+		).toHaveTextContent("Unknown");
+		expect(screen.queryByText("Not reported yet")).toBeNull();
+	});
+
+	it("explains why a Windows desktop has no scan", async () => {
+		renderCompliance("Windows 11 Pro", "error", {
+			components: { "windows-baseline": "unavailable" },
+			message: NO_BASELINE,
+		});
+		expect(await screen.findAllByText(NO_BASELINE)).not.toHaveLength(0);
+		await screen.findByText("Not available");
+		expect(screen.queryByText(NOTICE)).toBeNull();
+	});
+});
+
 describe("Compliance tab scanner install", () => {
 	it.each(["error", "partial"])(
-		"is not offered on Windows (status %s)",
+		"is not offered on Windows with an older agent (status %s)",
 		async (status) => {
 			renderCompliance("Windows Server 2022", status);
 			expect(await screen.findAllByText(NOTICE)).not.toHaveLength(0);
@@ -183,7 +265,7 @@ describe("Policy tab compliance status", () => {
 		[{ openscap: "failed", "docker-bench": "unavailable" }],
 		[undefined],
 	])(
-		"says OpenSCAP is not available on Windows (components %j)",
+		"asks for an agent update on Windows (components %j)",
 		async (components) => {
 			renderCompliance("Windows Server 2022", "error", {
 				tab: "policy",
@@ -210,7 +292,7 @@ describe("Policy tab compliance status", () => {
 		},
 	);
 
-	it("shows Docker Bench as ready when only OpenSCAP is missing on Windows", async () => {
+	it("shows Docker Bench as ready on Windows with an older agent", async () => {
 		renderCompliance("Windows Server 2022", "partial", {
 			tab: "policy",
 			components: {

@@ -844,8 +844,8 @@ func upgradeSSGContent(targetVersion string) error {
 }
 
 func upgradeSSGContentWith(targetVersion string, force bool) error {
-	if runtime.GOOS == "darwin" {
-		logger.Info("SSG content is not used on macOS; ignoring upgrade_ssg")
+	if s, _, _ := builtInBenchmark(); s != nil {
+		logger.Info("SSG content is not used on this platform; ignoring upgrade_ssg")
 		return nil
 	}
 	httpClient := client.New(cfgManager, logger)
@@ -980,8 +980,8 @@ const installRefusedMessage = "Compliance is disabled on this host; scanner inst
 // runInstallScanner installs OpenSCAP and SSG content (apt/dnf install, update SSG) and reports status via HTTP
 // Sends granular install events so the frontend can display real-time progress.
 func runInstallScanner() error {
-	if runtime.GOOS == "darwin" {
-		return runInstallMSCP()
+	if s, name, step := builtInBenchmark(); s != nil {
+		return runInstallBuiltIn(s, name, step)
 	}
 	httpClient := client.New(cfgManager, logger)
 	ctx := context.Background()
@@ -1253,9 +1253,11 @@ func reportIntegrationStatus(ctx context.Context) {
 	httpClient := client.New(cfgManager, logger)
 
 	// Report compliance integration status if enabled
-	if cfgManager.IsIntegrationEnabled("compliance") && runtime.GOOS == "darwin" {
-		reportMSCPIntegrationStatus(ctx, httpClient)
-	} else if cfgManager.IsIntegrationEnabled("compliance") {
+	complianceOn := cfgManager.IsIntegrationEnabled("compliance")
+	builtIn, _, _ := builtInBenchmark()
+	if complianceOn && builtIn != nil {
+		reportBuiltInIntegrationStatus(ctx, httpClient, builtIn)
+	} else if complianceOn {
 		// Create scanners to check actual availability
 		openscapScanner := compliance.NewOpenSCAPScanner(logger)
 		dockerBenchScanner := compliance.NewDockerBenchScanner(logger)
@@ -3410,8 +3412,15 @@ func runComplianceScanWithOptions(ctx context.Context, options *models.Complianc
 
 	// Send progress: evaluating
 	evaluatingMsg := "Running OpenSCAP evaluation (this may take several minutes)..."
-	if runtime.GOOS == "darwin" {
+	switch runtime.GOOS {
+	case "darwin":
 		evaluatingMsg = "Running NIST mSCP evaluation (this may take a few minutes)..."
+	case "windows":
+		if options.ProfileID != "docker-bench" {
+			evaluatingMsg = "Checking the server against Microsoft's Azure security baseline..."
+		} else {
+			evaluatingMsg = "Running Docker Bench..."
+		}
 	}
 	sendComplianceProgress("evaluating", profileName, evaluatingMsg, 15, "")
 

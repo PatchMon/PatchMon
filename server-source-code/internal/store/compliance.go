@@ -30,13 +30,13 @@ func NewComplianceStore(db database.DBProvider) *ComplianceStore {
 var (
 	ValidResultStatuses = []string{"pass", "fail", "warn", "skip", "notapplicable", "skipped", "error"}
 	ValidSeverities     = []string{"low", "medium", "high", "critical", "unknown"}
-	ValidProfileTypes   = []string{"openscap", "docker-bench", "oscap-docker", "mscp", "all"}
+	ValidProfileTypes   = []string{"openscap", "docker-bench", "oscap-docker", BenchmarkMSCP, BenchmarkWindows, "all"}
 )
 
 // IsOSBenchmarkProfileType reports whether scans of this type are governed by the
-// compliance_openscap_enabled toggle, which on macOS hosts means mSCP.
+// compliance_openscap_enabled toggle.
 func IsOSBenchmarkProfileType(t string) bool {
-	return t == "openscap" || t == "mscp"
+	return t == BenchmarkOpenSCAP || t == BenchmarkMSCP || t == BenchmarkWindows
 }
 
 // Status priority for deduplication: fail > warn > pass > skip > notapplicable > error
@@ -111,6 +111,12 @@ func (s *ComplianceStore) GetOrCreateProfile(ctx context.Context, name, profileT
 	})
 	if err != nil {
 		return nil, err
+	}
+	if isWindowsProfile(created.Name) && created.Type != BenchmarkWindows {
+		if err := d.Queries.SetComplianceProfileType(ctx, db.SetComplianceProfileTypeParams{ID: created.ID, Type: BenchmarkWindows}); err != nil {
+			return nil, err
+		}
+		created.Type = BenchmarkWindows
 	}
 	return &models.ComplianceProfile{
 		ID:          created.ID,
@@ -212,6 +218,12 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 			ID:   profileRow.ID,
 			Name: profileRow.Name,
 			Type: profileRow.Type,
+		}
+		if isWindowsProfile(profile.Name) && profile.Type != BenchmarkWindows {
+			if err := q.SetComplianceProfileType(ctx, db.SetComplianceProfileTypeParams{ID: profile.ID, Type: BenchmarkWindows}); err != nil {
+				return nil, fmt.Errorf("set compliance profile type: %w", err)
+			}
+			profile.Type = BenchmarkWindows
 		}
 		// An existing profile keeps its stored type.
 		if profile.Type != "" {
@@ -343,9 +355,18 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 				ruleRefs = append(ruleRefs, ref)
 			}
 			slices.Sort(ruleRefs)
+			// Rule texts are shared by all hosts, and this scanner has no remediation texts.
+			if profileType == BenchmarkWindows {
+				if err := q.ClearComplianceRuleRemediation(ctx, profile.ID); err != nil {
+					return nil, fmt.Errorf("clear rule remediation: %w", err)
+				}
+			}
 
 			for _, ruleRef := range ruleRefs {
 				r := deduped[ruleRef]
+				if profileType == BenchmarkWindows {
+					r.Remediation = ""
+				}
 				ruleID, err := q.UpsertComplianceRule(ctx, db.UpsertComplianceRuleParams{
 					ID:        uuid.New().String(),
 					ProfileID: profile.ID,
@@ -363,8 +384,8 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 					return nil, fmt.Errorf("upsert compliance rule %q: %w", ruleRef, err)
 				}
 				statusVal := normalizeResultStatus(r.Status)
-				if statusVal == "" {
-					statusVal = r.Status
+				if !slices.Contains(ValidResultStatuses, statusVal) {
+					statusVal = "error"
 				}
 				_, err = q.CreateComplianceResult(ctx, db.CreateComplianceResultParams{
 					ID:          uuid.New().String(),

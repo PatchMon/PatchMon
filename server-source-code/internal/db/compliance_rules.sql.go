@@ -9,6 +9,15 @@ import (
 	"context"
 )
 
+const clearComplianceRuleRemediation = `-- name: ClearComplianceRuleRemediation :exec
+UPDATE compliance_rules SET remediation = NULL WHERE profile_id = $1 AND remediation IS NOT NULL
+`
+
+func (q *Queries) ClearComplianceRuleRemediation(ctx context.Context, profileID string) error {
+	_, err := q.db.Exec(ctx, clearComplianceRuleRemediation, profileID)
+	return err
+}
+
 const createComplianceRule = `-- name: CreateComplianceRule :one
 INSERT INTO compliance_rules (id, profile_id, rule_ref, title, description, rationale, severity, section, remediation)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

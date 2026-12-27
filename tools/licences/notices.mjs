@@ -231,6 +231,7 @@ ${GENERATED}`,
 		[
 			"agent",
 			"macOS agent",
+			"Windows agent",
 			"macOS package",
 			"server",
 			"web interface",
@@ -250,7 +251,7 @@ The source code of a Go module is at https://pkg.go.dev/<name>. The versions are
 in go.mod of the agent's source code.
 
 ${GENERATED}`,
-		["agent", "macOS agent", "macOS package"],
+		["agent", "macOS agent", "Windows agent", "macOS package"],
 	),
 };
 

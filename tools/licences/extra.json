@@ -122,6 +122,13 @@
 			]
 		},
 		{
+			"name": "github.com/MicrosoftDocs/azure-docs and github.com/microsoft/osconfig",
+			"usedIn": "Windows agent",
+			"files": [
+				"agent-source-code/internal/integrations/compliance/winbaseline/data/LICENSE-microsoft-baselines.md"
+			]
+		},
+		{
 			"name": "github.com/ComplianceAsCode/content",
 			"usedIn": "server image",
 			"files": ["tools/licences/texts/scap-security-guide.txt"],

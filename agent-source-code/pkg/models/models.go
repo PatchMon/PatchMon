@@ -382,6 +382,11 @@ type ComplianceScannerDetails struct {
 	MSCPVersion   string `json:"mscp_version,omitempty"`
 	MSCPOS        string `json:"mscp_os,omitempty"`
 
+	// Microsoft baseline info (Windows Server)
+	WindowsBaselineAvailable bool   `json:"windows_baseline_available,omitempty"`
+	WindowsBaselineVersion   string `json:"windows_baseline_version,omitempty"`
+	WindowsBaselineOS        string `json:"windows_baseline_os,omitempty"`
+
 	// OS info for content matching
 	OSName    string `json:"os_name,omitempty"`
 	OSVersion string `json:"os_version,omitempty"`

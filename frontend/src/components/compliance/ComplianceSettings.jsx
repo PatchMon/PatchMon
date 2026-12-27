@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
-import { useHasMacHosts } from "../../hooks/useHasMacHosts";
+import { useHasMacHosts, useHasWindowsHosts } from "../../hooks/useHasMacHosts";
 import { settingsAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 import { failedToLoad } from "../../utils/loadErrors";
@@ -31,6 +31,7 @@ const SUPPORTED_PROFILES = [
 
 const ComplianceSettings = () => {
 	const hasMacHosts = useHasMacHosts();
+	const hasWindowsHosts = useHasWindowsHosts();
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const defaultComplianceModeId = useId();
@@ -261,6 +262,13 @@ const ComplianceSettings = () => {
 					</button>
 				</div>
 
+				{hasWindowsHosts && (
+					<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-2">
+						Windows Servers are checked against Microsoft's Azure security
+						baseline instead of OpenSCAP. The rules are part of the Windows
+						agent, so nothing is downloaded from this server.
+					</p>
+				)}
 				{hasMacHosts && (
 					<p className="text-xs text-secondary-500 dark:text-secondary-400 mt-2">
 						macOS hosts use NIST mSCP instead of OpenSCAP. The mSCP content is

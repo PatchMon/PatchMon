@@ -118,7 +118,11 @@ const (
 	complianceActionRemediate
 )
 
-func macOSComplianceRefusal(host *models.Host, action complianceAction) string {
+// builtInScannerRefusal explains why an action does not apply to a host whose scanner is part of the agent.
+func builtInScannerRefusal(host *models.Host, action complianceAction) string {
+	if host != nil && store.IsWindowsOSType(host.OSType) {
+		return windowsComplianceRefusal(action)
+	}
 	if !isMacOSHost(host) {
 		return ""
 	}
@@ -129,6 +133,18 @@ func macOSComplianceRefusal(host *models.Host, action complianceAction) string {
 		return "macOS hosts use NIST mSCP content built into the agent, not SSG content"
 	case complianceActionRemediate:
 		return "Remediation is not supported for macOS in this release"
+	}
+	return ""
+}
+
+func windowsComplianceRefusal(action complianceAction) string {
+	switch action {
+	case complianceActionInstallScanner:
+		return "Windows hosts need no scanner install: the checks are built into the agent"
+	case complianceActionUpgradeSSG:
+		return "Windows hosts use the baseline built into the agent, not SSG content"
+	case complianceActionRemediate:
+		return "Fixing settings is not supported on Windows in this release"
 	}
 	return ""
 }

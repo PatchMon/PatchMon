@@ -326,6 +326,10 @@ jobs:
       working-directory: agent-source-code
       run: go run ./ee/mscp/gen -check -cache "$MSCP_CACHE"
       if: ${{ !cancelled() }}
+    - name: Regenerate and diff embedded Windows baseline data
+      working-directory: agent-source-code
+      run: go run ./internal/integrations/compliance/winbaseline/gen -check
+      if: ${{ !cancelled() }}
   agent-test:
     name: Agent Tests
     runs-on: docker

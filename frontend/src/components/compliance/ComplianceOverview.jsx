@@ -32,7 +32,6 @@ import {
 	complianceDashboardQuery,
 } from "../../queries/pageQueries";
 import {
-	PROFILE_TYPE_LABELS,
 	PROFILE_TYPES,
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
@@ -79,6 +78,9 @@ const CustomTooltip = ({ active, payload, label, type }) => {
 					} else if (name === "mscp") {
 						name = "mSCP (macOS)";
 						color = "#8b5cf6";
+					} else if (name === "windows-baseline") {
+						name = "Windows baseline";
+						color = "#06b6d4";
 					} else if (name === "count") {
 						name = "Scans";
 					} else if (name === "host_count") {
@@ -195,22 +197,15 @@ const ComplianceOverview = () => {
 	} = dashboard || {};
 
 	const activeScans = activeScansData?.activeScans || [];
-	const openscapStats = profile_type_stats?.find((p) => p.type === "openscap");
-	const dockerBenchStats = profile_type_stats?.find(
-		(p) => p.type === "docker-bench",
-	);
-	const mscpStats = profile_type_stats?.find((p) => p.type === "mscp");
+	const statsFor = (type) => profile_type_stats?.find((p) => p.type === type);
+	const openscapStats = statsFor("openscap");
+	const dockerBenchStats = statsFor("docker-bench");
 
 	const getFilteredSummary = () => {
 		if (profileTypeFilter === "all") {
 			return summary;
 		}
-		const stats =
-			profileTypeFilter === "openscap"
-				? openscapStats
-				: profileTypeFilter === "mscp"
-					? mscpStats
-					: dockerBenchStats;
+		const stats = statsFor(profileTypeFilter);
 		if (!stats) return null;
 		const passRate =
 			stats.total_rules > 0
@@ -281,7 +276,9 @@ const ComplianceOverview = () => {
 										? "bg-blue-900/20 border-blue-700/50 hover:border-blue-500"
 										: scan.profileType === "mscp"
 											? "bg-purple-900/20 border-purple-700/50 hover:border-purple-500"
-											: "bg-green-900/20 border-green-700/50 hover:border-green-500"
+											: scan.profileType === "windows-baseline"
+												? "bg-cyan-900/20 border-cyan-700/50 hover:border-cyan-500"
+												: "bg-green-900/20 border-green-700/50 hover:border-green-500"
 								}`}
 							>
 								<div className="flex items-center justify-between mb-2">
@@ -307,12 +304,12 @@ const ComplianceOverview = () => {
 												? "bg-blue-900/50 text-blue-300"
 												: scan.profileType === "mscp"
 													? "bg-purple-900/50 text-purple-300"
-													: "bg-green-900/50 text-green-300"
+													: scan.profileType === "windows-baseline"
+														? "bg-cyan-900/50 text-cyan-300"
+														: "bg-green-900/50 text-green-300"
 										}`}
 									>
-										{PROFILE_TYPE_LABELS[scan.profileType] ||
-											scan.profileType ||
-											"Scanning..."}
+										{profileTypeLabel(scan.profileType, "Scanning...")}
 									</span>
 									<span className="text-xs">
 										{scanWaitsForHost(scan) ? "Queued" : "Started"}{" "}
@@ -336,6 +333,8 @@ const ComplianceOverview = () => {
 								<Server className="h-5 w-5 text-green-400" />
 							) : profileTypeFilter === "mscp" ? (
 								<Laptop className="h-5 w-5 text-purple-400" />
+							) : profileTypeFilter === "windows-baseline" ? (
+								<Server className="h-5 w-5 text-cyan-400" />
 							) : (
 								<Container className="h-5 w-5 text-blue-400" />
 							)}
@@ -352,7 +351,9 @@ const ComplianceOverview = () => {
 								? "border-green-700/50"
 								: profileTypeFilter === "mscp"
 									? "border-purple-700/50"
-									: "border-blue-700/50"
+									: profileTypeFilter === "windows-baseline"
+										? "border-cyan-700/50"
+										: "border-blue-700/50"
 						}`}
 					>
 						<div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-6">

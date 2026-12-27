@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useHasMacHosts } from "../../hooks/useHasMacHosts";
+import { useHasMacHosts, useHasWindowsHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
 import {
 	profileTypeBadgeClass,
@@ -42,6 +42,7 @@ const ScanResultsTab = ({
 	initialFilters,
 }) => {
 	const hasMacHosts = useHasMacHosts();
+	const hasWindowsHosts = useHasWindowsHosts();
 	const [search, setSearch] = useState("");
 	const [severity_filter, set_severity_filter] = useState("");
 	const [status_filter, set_status_filter] = useState("");
@@ -266,6 +267,9 @@ const ScanResultsTab = ({
 							<option value="openscap">OpenSCAP</option>
 							<option value="docker-bench">Docker Bench</option>
 							{hasMacHosts && <option value="mscp">mSCP (macOS)</option>}
+							{hasWindowsHosts && (
+								<option value="windows-baseline">Windows baseline</option>
+							)}
 						</select>
 					)}
 

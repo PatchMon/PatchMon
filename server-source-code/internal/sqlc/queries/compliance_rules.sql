@@ -54,3 +54,6 @@ SET title = COALESCE(sqlc.narg('title')::text, title),
     section = COALESCE(sqlc.narg('section')::text, section),
     remediation = COALESCE(sqlc.narg('remediation')::text, remediation)
 WHERE id = sqlc.arg('id');
+
+-- name: ClearComplianceRuleRemediation :exec
+UPDATE compliance_rules SET remediation = NULL WHERE profile_id = $1 AND remediation IS NOT NULL;

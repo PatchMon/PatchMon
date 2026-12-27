@@ -150,6 +150,20 @@ func (q *Queries) ListComplianceProfiles(ctx context.Context) ([]ComplianceProfi
 	return items, nil
 }
 
+const setComplianceProfileType = `-- name: SetComplianceProfileType :exec
+UPDATE compliance_profiles SET type = $2, updated_at = NOW() WHERE id = $1
+`
+
+type SetComplianceProfileTypeParams struct {
+	ID   string `json:"id"`
+	Type string `json:"type"`
+}
+
+func (q *Queries) SetComplianceProfileType(ctx context.Context, arg SetComplianceProfileTypeParams) error {
+	_, err := q.db.Exec(ctx, setComplianceProfileType, arg.ID, arg.Type)
+	return err
+}
+
 const upsertComplianceProfile = `-- name: UpsertComplianceProfile :one
 INSERT INTO compliance_profiles (id, name, type, os_family, version, description, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())

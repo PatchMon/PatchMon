@@ -70,6 +70,9 @@ type ComplianceScannerInfo struct {
 	MSCPAvailable        bool     `json:"mscp_available,omitempty"`
 	MSCPVersion          string   `json:"mscp_version,omitempty"`
 	AvailableProfiles    []string `json:"available_profiles,omitempty"`
+
+	WindowsBaselineAvailable bool   `json:"windows_baseline_available,omitempty"`
+	WindowsBaselineVersion   string `json:"windows_baseline_version,omitempty"`
 }
 
 // CompliancePayload represents the payload sent to the compliance endpoint

@@ -161,6 +161,7 @@ type Querier interface {
 	// Nothing is removed while the guest may be stuck: the node does not look at that when it removes a snapshot.
 	ClaimSnapshotDelete(ctx context.Context, id string) (int64, error)
 	ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotParams) (int64, error)
+	ClearComplianceRuleRemediation(ctx context.Context, profileID string) error
 	ClearHostComplianceHashOnEnable(ctx context.Context, arg ClearHostComplianceHashOnEnableParams) error
 	// Force a fresh docker payload on next check-in by NULLing the hash whenever
 	// the operator re-enables docker. If the agent was already streaming docker
@@ -1385,6 +1386,7 @@ type Querier interface {
 	SetAccountLinkUserScopes(ctx context.Context, arg SetAccountLinkUserScopesParams) error
 	SetAccountLinkUsersReconnectExcept(ctx context.Context, arg SetAccountLinkUsersReconnectExceptParams) error
 	SetAuditActor(ctx context.Context, actorID string) error
+	SetComplianceProfileType(ctx context.Context, arg SetComplianceProfileTypeParams) error
 	SetCoordinationLoopWarnings(ctx context.Context, arg SetCoordinationLoopWarningsParams) error
 	SetFirstAdministratorPassword(ctx context.Context, arg SetFirstAdministratorPasswordParams) (string, error)
 	SetFirstPassword(ctx context.Context, arg SetFirstPasswordParams) (int64, error)

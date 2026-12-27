@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	pickComplianceProfile,
+	profileTypeBadgeClass,
+	profileTypeLabel,
 	readStoredComplianceProfile,
+	reportOnlyNote,
 	storeComplianceProfile,
+	windowsScannerNotice,
 } from "../../utils/complianceProfiles";
 
 const rhelProfiles = [
@@ -120,4 +124,41 @@ describe("stored compliance profile", () => {
 		});
 		expect(readStoredComplianceProfile("host-a")).toBe("");
 	});
+});
+
+describe("windowsScannerNotice", () => {
+	it.each([
+		[undefined, null],
+		[{ status: "ready", components: { "windows-baseline": "ready" } }, null],
+		[
+			{
+				status: "error",
+				message: "No baseline",
+				components: { "windows-baseline": "unavailable" },
+			},
+			"No baseline",
+		],
+	])("for %j is %j", (status, want) => {
+		expect(windowsScannerNotice(status)).toBe(want);
+	});
+
+	it("asks for an agent update when the agent does not know the scanner", () => {
+		expect(
+			windowsScannerNotice({
+				status: "error",
+				components: { openscap: "failed" },
+			}),
+		).toMatch(/Update the agent/);
+	});
+});
+
+describe("profile types from a host", () => {
+	it.each(["__proto__", "constructor", "toString"])(
+		"%s is shown as plain text",
+		(type) => {
+			expect(profileTypeLabel(type)).toBe(type);
+			expect(typeof profileTypeBadgeClass(type)).toBe("string");
+			expect(reportOnlyNote(type)).toBeUndefined();
+		},
+	);
 });

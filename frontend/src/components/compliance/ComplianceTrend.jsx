@@ -37,6 +37,9 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 		(t) => t.compliance_profiles?.type === "docker-bench",
 	);
 	const hasMscp = trends.some((t) => t.compliance_profiles?.type === "mscp");
+	const hasWindows = trends.some(
+		(t) => t.compliance_profiles?.type === "windows-baseline",
+	);
 
 	// Group data by date and profile type
 	const dateMap = new Map();
@@ -50,6 +53,7 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 				openscap: null,
 				dockerBench: null,
 				mscp: null,
+				windows: null,
 			});
 		}
 
@@ -61,6 +65,8 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 			entry.dockerBench = t.score;
 		} else if (type === "mscp") {
 			entry.mscp = t.score;
+		} else if (type === "windows-baseline") {
+			entry.windows = t.score;
 		}
 	});
 
@@ -148,7 +154,18 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 								connectNulls
 							/>
 						)}
-						{(hasOpenSCAP || hasDockerBench || hasMscp) && (
+						{hasWindows && (
+							<Line
+								type="monotone"
+								dataKey="windows"
+								name="Windows baseline"
+								stroke="#06b6d4"
+								strokeWidth={2}
+								dot={{ fill: "#06b6d4", r: 4 }}
+								connectNulls
+							/>
+						)}
+						{(hasOpenSCAP || hasDockerBench || hasMscp || hasWindows) && (
 							<Legend
 								wrapperStyle={{ paddingTop: "10px" }}
 								formatter={(value) => (

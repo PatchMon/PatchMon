@@ -27,11 +27,10 @@ import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
 import { complianceAPI } from "../../utils/complianceApi";
 import {
-	isReportOnlyProfileType,
-	MSCP_REPORT_ONLY_NOTE,
 	MSCP_WARN_FINDING,
 	profileTypeBadgeClass,
 	profileTypeLabel,
+	reportOnlyNote,
 } from "../../utils/complianceProfiles";
 import { failedToLoad } from "../../utils/loadErrors";
 
@@ -363,9 +362,9 @@ export default function RuleDetail() {
 								</button>
 							)}
 						</div>
-						{isReportOnlyProfileType(rule.profile_type) && (
+						{reportOnlyNote(rule.profile_type) && (
 							<p className="mb-3 text-xs text-secondary-600 dark:text-secondary-300">
-								{MSCP_REPORT_ONLY_NOTE}
+								{reportOnlyNote(rule.profile_type)}
 							</p>
 						)}
 						{rule.remediation ? (
@@ -374,7 +373,9 @@ export default function RuleDetail() {
 							</pre>
 						) : (
 							<p className="text-sm text-secondary-500 dark:text-white">
-								No remediation steps available.
+								{rule.profile_type === "windows-baseline"
+									? "See the description for where the setting is stored, and the host results for the expected value."
+									: "No remediation steps available."}
 							</p>
 						)}
 					</div>
@@ -409,7 +410,9 @@ export default function RuleDetail() {
 							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600 text-sm">
 								{affected_hosts.map((host) => {
 									const config =
-										STATUS_CONFIG[host.status] || STATUS_CONFIG.skip;
+										(Object.hasOwn(STATUS_CONFIG, host.status) &&
+											STATUS_CONFIG[host.status]) ||
+										STATUS_CONFIG.skip;
 									const StatusIcon = config.icon;
 									const why_text =
 										host.finding ||

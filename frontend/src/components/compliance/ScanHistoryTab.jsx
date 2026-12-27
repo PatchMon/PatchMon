@@ -13,11 +13,11 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { useHasMacHosts } from "../../hooks/useHasMacHosts";
+import { useHasMacHosts, useHasWindowsHosts } from "../../hooks/useHasMacHosts";
 import { complianceAPI } from "../../utils/complianceApi";
 import {
-	PROFILE_TYPE_LABELS,
 	profileTypeBadgeClass,
+	profileTypeLabel,
 } from "../../utils/complianceProfiles";
 import { failedToLoad } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
@@ -62,6 +62,7 @@ const format_duration = (ms) => {
 
 const ScanHistoryTab = ({ scanned_hosts }) => {
 	const hasMacHosts = useHasMacHosts();
+	const hasWindowsHosts = useHasWindowsHosts();
 	const [page, set_page] = useState(0);
 	const [status_filter, set_status_filter] = useState("");
 	const [type_filter, set_type_filter] = useState("");
@@ -153,6 +154,9 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 						<option value="openscap">OpenSCAP</option>
 						<option value="docker-bench">Docker Bench</option>
 						{hasMacHosts && <option value="mscp">mSCP (macOS)</option>}
+						{hasWindowsHosts && (
+							<option value="windows-baseline">Windows baseline</option>
+						)}
 					</select>
 
 					{host_options.length > 0 && (
@@ -285,8 +289,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 															scan.profile_type,
 														)}`}
 													>
-														{PROFILE_TYPE_LABELS[scan.profile_type] ||
-															scan.profile_type}
+														{profileTypeLabel(scan.profile_type, "")}
 													</span>
 													<span className="text-sm text-secondary-500 dark:text-white truncate max-w-[180px]">
 														{scan.profile_name}

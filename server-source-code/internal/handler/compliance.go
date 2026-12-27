@@ -352,6 +352,14 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	for _, s := range scansToProcess {
+		if msg := store.ScanProfileProblem(s.ProfileName, s.ProfileType); msg != "" {
+			slog.Warn("compliance scan refused", "host_id", host.ID, "reason", msg)
+			JSON(w, http.StatusBadRequest, map[string]string{"error": msg})
+			return
+		}
+	}
+
 	// Convert to store format
 	storeScans := make([]store.SubmittedScan, 0, len(scansToProcess))
 	for _, s := range scansToProcess {
@@ -1130,7 +1138,7 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 	if req.ProfileType != "" {
 		profileType = req.ProfileType
 	}
-	if err := queue.ValidateComplianceScanReadiness([]byte(host.ComplianceScannerStatus), profileType, req.ProfileID, host.ComplianceOpenscapEnabled, host.ComplianceDockerBenchEnabled, store.IsMacOSHost(host.PackageManager, host.OSType)); err != nil {
+	if err := queue.ValidateComplianceScanReadiness([]byte(host.ComplianceScannerStatus), profileType, req.ProfileID, host.ComplianceOpenscapEnabled, host.ComplianceDockerBenchEnabled, store.OSBenchmark(host.PackageManager, host.OSType)); err != nil {
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -1213,7 +1221,7 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 			})
 			continue
 		}
-		if err := queue.ValidateComplianceScanReadiness([]byte(host.ComplianceScannerStatus), "all", nil, host.ComplianceOpenscapEnabled, host.ComplianceDockerBenchEnabled, store.IsMacOSHost(host.PackageManager, host.OSType)); err != nil {
+		if err := queue.ValidateComplianceScanReadiness([]byte(host.ComplianceScannerStatus), "all", nil, host.ComplianceOpenscapEnabled, host.ComplianceDockerBenchEnabled, store.OSBenchmark(host.PackageManager, host.OSType)); err != nil {
 			skipped++
 			skipErrors = append(skipErrors, map[string]string{
 				"hostId": hostID,
@@ -1324,12 +1332,8 @@ func (h *ComplianceHandler) InstallScanner(w http.ResponseWriter, r *http.Reques
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	if msg := macOSComplianceRefusal(host, complianceActionInstallScanner); msg != "" {
+	if msg := builtInScannerRefusal(host, complianceActionInstallScanner); msg != "" {
 		Error(w, http.StatusBadRequest, msg)
-		return
-	}
-	if store.IsWindowsOSType(host.OSType) {
-		Error(w, http.StatusBadRequest, "OpenSCAP compliance scanning is not available on Windows")
 		return
 	}
 	if h.installInProgress(r.Context(), hostID, host.ApiID) {
@@ -1719,7 +1723,7 @@ func (h *ComplianceHandler) UpgradeSSG(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	if msg := macOSComplianceRefusal(host, complianceActionUpgradeSSG); msg != "" {
+	if msg := builtInScannerRefusal(host, complianceActionUpgradeSSG); msg != "" {
 		Error(w, http.StatusBadRequest, msg)
 		return
 	}
@@ -1950,7 +1954,7 @@ func (h *ComplianceHandler) RemediateRule(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	if msg := macOSComplianceRefusal(host, complianceActionRemediate); msg != "" {
+	if msg := builtInScannerRefusal(host, complianceActionRemediate); msg != "" {
 		Error(w, http.StatusBadRequest, msg)
 		return
 	}

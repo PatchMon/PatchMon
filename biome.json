@@ -16,6 +16,7 @@
 			"!**/*.css",
 			"!**/swagger_output.json",
 			"!**/compliance/mscp/data",
+			"!**/compliance/winbaseline/data",
 			"!**/internal/license/licfmt/testdata",
 			"!**/internal/auth/portalhandoff/testdata"
 		]

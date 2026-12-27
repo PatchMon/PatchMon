@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,8 @@ const (
 	maxScanRequeueAttempts = 30 // ~30 minutes at 1-minute intervals
 )
 
+var errWindowsScannerNotReported = errors.New("this host has not reported its Windows scanner yet. If its agent is older than this server, update the agent, then try again")
+
 type complianceScannerStatusPayload struct {
 	Components  map[string]string `json:"components"`
 	ScannerInfo struct {
@@ -43,15 +46,16 @@ type complianceScannerStatusPayload struct {
 }
 
 // ValidateComplianceScanReadiness checks scanner state the agent has already reported.
-// Unknown or absent scanner status is allowed so older agents are not blocked.
-// On macOS the OS-benchmark toggle (openscapEnabled) selects mSCP and Docker Bench is unavailable.
-func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, profileID *string, openscapEnabled, dockerBenchEnabled, macOS bool) error {
-	requested := requestedComplianceScanners(profileType, profileID, macOS)
+// Unknown or absent scanner status is allowed so older agents are not blocked, except for the Windows
+// scanner: an agent that does not report it does not have it.
+// benchmark is the host's scanner type from store.OSBenchmark; openscapEnabled is its toggle.
+func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, profileID *string, openscapEnabled, dockerBenchEnabled bool, benchmark string) error {
+	requested := requestedComplianceScanners(profileType, profileID, benchmark)
 	if len(requested) == 0 {
 		if openscapEnabled {
-			requested = append(requested, osBenchmarkScanner(macOS))
+			requested = append(requested, benchmark)
 		}
-		if dockerBenchEnabled && !macOS {
+		if dockerBenchEnabled && benchmark != store.BenchmarkMSCP {
 			requested = append(requested, "docker-bench")
 		}
 		if len(requested) == 0 {
@@ -61,12 +65,12 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 
 	for _, scanner := range requested {
 		switch scanner {
-		case "openscap", "mscp":
+		case store.BenchmarkOpenSCAP, store.BenchmarkMSCP, store.BenchmarkWindows:
 			if !openscapEnabled {
 				return fmt.Errorf("%s scanner is disabled for this host", scannerDisplayName(scanner))
 			}
 		case "docker-bench":
-			if macOS {
+			if benchmark == store.BenchmarkMSCP {
 				return fmt.Errorf("docker-bench scanner is not supported on macOS")
 			}
 			if !dockerBenchEnabled {
@@ -76,6 +80,9 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 	}
 
 	status, ok := parseComplianceScannerStatus(scannerStatus)
+	if slices.Contains(requested, store.BenchmarkWindows) && status.Components[store.BenchmarkWindows] == "" {
+		return errWindowsScannerNotReported
+	}
 	if !ok {
 		return nil
 	}
@@ -87,14 +94,7 @@ func ValidateComplianceScanReadiness(scannerStatus []byte, profileType string, p
 	return nil
 }
 
-func osBenchmarkScanner(macOS bool) string {
-	if macOS {
-		return "mscp"
-	}
-	return "openscap"
-}
-
-func requestedComplianceScanners(profileType string, profileID *string, macOS bool) []string {
+func requestedComplianceScanners(profileType string, profileID *string, benchmark string) []string {
 	if profileID != nil && strings.TrimSpace(*profileID) == "docker-bench" {
 		return []string{"docker-bench"}
 	}
@@ -105,7 +105,7 @@ func requestedComplianceScanners(profileType string, profileID *string, macOS bo
 	case "", "all":
 		return nil
 	default:
-		return []string{osBenchmarkScanner(macOS)}
+		return []string{benchmark}
 	}
 }
 
@@ -144,6 +144,27 @@ func blockedScannerStatus(status complianceScannerStatusPayload, scanner string)
 	return "", false
 }
 
+// effectiveScanType resolves the requested type for a host whose own scanner is benchmark. It
+// reports false when nothing that was asked for is enabled.
+func effectiveScanType(requested, benchmark string, osEnabled, dockerBenchEnabled bool) (string, bool) {
+	all := requested == "" || requested == "all"
+	switch {
+	case requested == "docker-bench":
+		return requested, true
+	case benchmark == store.BenchmarkMSCP:
+		return benchmark, osEnabled
+	case !all && benchmark == store.BenchmarkWindows:
+		return benchmark, true
+	case !all:
+		return requested, true
+	case osEnabled && dockerBenchEnabled:
+		return "all", true
+	case dockerBenchEnabled:
+		return "docker-bench", true
+	}
+	return benchmark, osEnabled
+}
+
 func scannerDisplayName(scanner string) string {
 	switch scanner {
 	case "openscap":
@@ -152,6 +173,8 @@ func scannerDisplayName(scanner string) string {
 		return "Docker Bench"
 	case "mscp":
 		return "mSCP (macOS)"
+	case store.BenchmarkWindows:
+		return "Windows Server baseline"
 	default:
 		return scanner
 	}
@@ -255,46 +278,28 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 
 	openscapEnabled := true
 	dockerBenchEnabled := false
-	macOS := false
+	benchmark := store.BenchmarkOpenSCAP
 	host, err := d.Queries.GetHostByID(ctx, p.HostID)
 	if err == nil {
 		openscapEnabled = host.ComplianceOpenscapEnabled
 		dockerBenchEnabled = host.ComplianceDockerBenchEnabled
-		macOS = store.IsMacOSHost(host.PackageManager, host.OsType)
+		benchmark = store.OSBenchmark(host.PackageManager, host.OsType)
 	}
 
-	effectiveProfileType := p.ProfileType
-	if macOS {
+	effectiveProfileType, enabled := effectiveScanType(p.ProfileType, benchmark, openscapEnabled, dockerBenchEnabled)
+	if !enabled {
+		h.log.Warn("run_scan: no enabled scanner, skipping", "host_id", p.HostID, "scanner", benchmark)
+		if taskID != "" && d != nil {
+			_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
+		}
+		return nil
+	}
+	if benchmark == store.BenchmarkMSCP {
 		dockerBenchEnabled = false
-		switch {
-		case effectiveProfileType == "docker-bench":
-		case !openscapEnabled:
-			h.log.Warn("run_scan: mSCP scanner disabled, skipping", "host_id", p.HostID)
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-			}
-			return nil
-		default:
-			effectiveProfileType = "mscp"
-		}
-	} else if effectiveProfileType == "" || effectiveProfileType == "all" {
-		if openscapEnabled && !dockerBenchEnabled {
-			effectiveProfileType = "openscap"
-		} else if !openscapEnabled && dockerBenchEnabled {
-			effectiveProfileType = "docker-bench"
-		} else if !openscapEnabled && !dockerBenchEnabled {
-			h.log.Warn("run_scan: both scanners disabled, skipping", "host_id", p.HostID)
-			if taskID != "" && d != nil {
-				_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
-			}
-			return nil
-		} else {
-			effectiveProfileType = "all"
-		}
 	}
 
 	if err == nil {
-		if readinessErr := ValidateComplianceScanReadiness(host.ComplianceScannerStatus, effectiveProfileType, p.ProfileID, openscapEnabled, dockerBenchEnabled, macOS); readinessErr != nil {
+		if readinessErr := ValidateComplianceScanReadiness(host.ComplianceScannerStatus, effectiveProfileType, p.ProfileID, openscapEnabled, dockerBenchEnabled, benchmark); readinessErr != nil {
 			h.log.Warn("run_scan: scanner not ready", "host_id", p.HostID, "error", readinessErr)
 			if taskID != "" && d != nil {
 				msg := readinessErr.Error()
@@ -358,7 +363,7 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 	}
 
 	profilesToUse := []string{}
-	if effectiveProfileType == "all" || effectiveProfileType == "openscap" {
+	if effectiveProfileType == store.BenchmarkOpenSCAP || (effectiveProfileType == "all" && benchmark == store.BenchmarkOpenSCAP) {
 		prof, err := h.compliance.GetOrCreateProfile(ctx, "OpenSCAP Scan", "openscap")
 		if err != nil {
 			h.log.Warn("run_scan: could not resolve OpenSCAP profile", "host_id", p.HostID, "error", err)
@@ -370,6 +375,14 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 		prof, err := h.compliance.GetOrCreateProfile(ctx, "mSCP Scan", "mscp")
 		if err != nil {
 			h.log.Warn("run_scan: could not resolve mSCP profile", "host_id", p.HostID, "error", err)
+		} else {
+			profilesToUse = append(profilesToUse, prof.ID)
+		}
+	}
+	if effectiveProfileType == store.BenchmarkWindows || (effectiveProfileType == "all" && benchmark == store.BenchmarkWindows) {
+		prof, err := h.compliance.GetOrCreateProfile(ctx, store.WindowsRunningProfileName, store.BenchmarkWindows)
+		if err != nil {
+			h.log.Warn("run_scan: could not resolve Windows baseline profile", "host_id", p.HostID, "error", err)
 		} else {
 			profilesToUse = append(profilesToUse, prof.ID)
 		}

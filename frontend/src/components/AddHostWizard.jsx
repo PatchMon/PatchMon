@@ -28,7 +28,10 @@ import {
 	hostGroupsAPI,
 	settingsAPI,
 } from "../utils/api";
-import { MSCP_SCANNER_LABEL } from "../utils/complianceProfiles";
+import {
+	MSCP_SCANNER_LABEL,
+	WINDOWS_SCANNER_LABEL,
+} from "../utils/complianceProfiles";
 import { isLicenseLimitError, LICENCE_SETTINGS_PATH } from "../utils/license";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { windowsInstallCommand } from "../utils/windowsScript";
@@ -687,6 +690,11 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 												{platform === MACOS_PLATFORM && (
 													<span className="text-xs text-secondary-500 dark:text-secondary-300">
 														{MSCP_SCANNER_LABEL}
+													</span>
+												)}
+												{platform === "windows" && (
+													<span className="text-xs text-secondary-500 dark:text-secondary-300">
+														{WINDOWS_SCANNER_LABEL}
 													</span>
 												)}
 											</span>
