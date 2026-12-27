@@ -141,6 +141,65 @@ func TestAGuestIsNotAskedWhileATaskHoldsIt(t *testing.T) {
 	}
 }
 
+func TestAContainerWhoseFreezeCannotBeReadIsNotSnapshotted(t *testing.T) {
+	for name, c := range map[string]struct {
+		status string
+		ready  bool
+	}{"running": {"running", false}, "stopped": {"stopped", true}} {
+		s := newSimulated(t, ct)
+		s.status = c.status
+		if err := os.RemoveAll(filepath.Join(s.cgroups, "lxc")); err != nil {
+			t.Fatal(err)
+		}
+		r, err := s.Check(ctx(t), ct)
+		if err != nil || r.Ready != c.ready || !c.ready && (r.Code == nil || *r.Code != "snapshots_not_supported") {
+			t.Errorf("%s: %+v %v", name, r, err)
+		}
+		if _, err = s.CreateSnapshot(ctx(t), ct, newSnapshot); c.ready {
+			if err != nil {
+				t.Errorf("%s: %v", name, err)
+			}
+			continue
+		}
+		wantCode(t, name, err, "snapshots_not_supported")
+		if len(s.tasks) != 0 {
+			t.Errorf("%s: touched the container: %q", name, s.tasks)
+		}
+	}
+}
+
+func TestAChangedGuestWithoutTheSnapshotStillSaysWhatIsWrong(t *testing.T) {
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		for name, c := range map[string]struct {
+			lock, fs, qmp, code, problem string
+			thawed                       bool
+		}{
+			"nothing":          {fs: "thawed", qmp: "running", thawed: true},
+			"frozen":           {fs: "frozen", qmp: "running", problem: "guest_frozen"},
+			"paused":           {fs: "", qmp: "save-vm", problem: map[string]string{"vm": "guest_paused"}[g.Kind]},
+			"locked":           {lock: "snapshot", fs: "thawed", qmp: "running", code: "identity_changed"},
+			"held by a backup": {lock: "backup", fs: "thawed", qmp: "running", code: "identity_changed"},
+		} {
+			s := newSimulated(t, g)
+			s.conf["smbios1"], s.conf["net0"] = "uuid=6c1d1a6f-1e1c-4a1f-8b66-4a2a5d2a8a21", "hwaddr=BC:24:11:00:00:01"
+			if s.fs, s.qmp = c.fs, c.qmp; c.lock != "" {
+				s.conf["lock"] = c.lock
+			}
+			s.freezeGroups(t)
+			st, err := s.SnapshotStatus(ctx(t), g, newSnapshot)
+			errDelete := s.DeleteSnapshot(ctx(t), g, oldSnapshot)
+			if c.code != "" {
+				wantCode(t, g.Kind+" status, "+name, err, c.code)
+				wantCode(t, g.Kind+" delete, "+name, errDelete, c.code)
+				continue
+			}
+			if err != nil || errDelete != nil || st.State != "absent" || problem(st) != c.problem || (st.Thawed != nil && *st.Thawed) != c.thawed {
+				t.Errorf("%s, %s: %+v %q %v, delete %v", g.Kind, name, st, problem(st), err, errDelete)
+			}
+		}
+	}
+}
+
 func TestASnapshotGoneFromAGuestThatChanged(t *testing.T) {
 	for _, g := range []hypervisor.Identity{vm, ct} {
 		for name, c := range map[string]struct {
