@@ -356,7 +356,8 @@ func (s *UsersStore) ListForAssignment(ctx context.Context) ([]models.User, erro
 	}
 	out := make([]models.User, len(rows))
 	for i := range rows {
-		out[i] = dbUserToModel(rows[i])
+		u := rows[i]
+		out[i] = models.User{ID: u.ID, Username: u.Username, Email: u.Email, FirstName: u.FirstName, LastName: u.LastName, IsActive: u.IsActive}
 	}
 	return out, nil
 }

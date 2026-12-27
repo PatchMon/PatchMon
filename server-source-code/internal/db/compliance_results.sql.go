@@ -324,15 +324,19 @@ func (q *Queries) GetComplianceResultsReadSize(ctx context.Context, arg GetCompl
 }
 
 const getRuleAggregationsFromScans = `-- name: GetRuleAggregationsFromScans :many
-SELECT cr.rule_id, crules.rule_ref, crules.title, crules.severity, crules.section,
-       cs.profile_id, cp.type as profile_type, cp.name as profile_name,
-       cr.status
+SELECT cr.rule_id, crules.rule_ref, left(crules.title, 1000)::text AS title, crules.severity, crules.section,
+       MIN(cs.profile_id)::text AS profile_id, cp.type as profile_type, MIN(cp.name)::text AS profile_name,
+       COUNT(*)::int AS total_hosts,
+       COUNT(*) FILTER (WHERE cr.status IN ('pass', 'passed'))::int AS hosts_passed,
+       COUNT(*) FILTER (WHERE cr.status IN ('fail', 'failed', 'failure'))::int AS hosts_failed,
+       COUNT(*) FILTER (WHERE cr.status IN ('warn', 'warning', 'warned'))::int AS hosts_warned
 FROM compliance_results cr
 JOIN compliance_rules crules ON crules.id = cr.rule_id
 JOIN compliance_scans cs ON cs.id = cr.scan_id
 JOIN compliance_profiles cp ON cp.id = cs.profile_id
 WHERE cr.scan_id = ANY($1::text[])
   AND ($2::text IS NULL OR crules.severity = $2)
+GROUP BY cr.rule_id, crules.id, cp.type
 ORDER BY cr.rule_id
 `
 
@@ -350,9 +354,13 @@ type GetRuleAggregationsFromScansRow struct {
 	ProfileID   string  `json:"profile_id"`
 	ProfileType string  `json:"profile_type"`
 	ProfileName string  `json:"profile_name"`
-	Status      string  `json:"status"`
+	TotalHosts  int32   `json:"total_hosts"`
+	HostsPassed int32   `json:"hosts_passed"`
+	HostsFailed int32   `json:"hosts_failed"`
+	HostsWarned int32   `json:"hosts_warned"`
 }
 
+// One row for each rule and type of profile, with the number of hosts.
 func (q *Queries) GetRuleAggregationsFromScans(ctx context.Context, arg GetRuleAggregationsFromScansParams) ([]GetRuleAggregationsFromScansRow, error) {
 	rows, err := q.db.Query(ctx, getRuleAggregationsFromScans, arg.Column1, arg.SeverityFilter)
 	if err != nil {
@@ -371,7 +379,10 @@ func (q *Queries) GetRuleAggregationsFromScans(ctx context.Context, arg GetRuleA
 			&i.ProfileID,
 			&i.ProfileType,
 			&i.ProfileName,
-			&i.Status,
+			&i.TotalHosts,
+			&i.HostsPassed,
+			&i.HostsFailed,
+			&i.HostsWarned,
 		); err != nil {
 			return nil, err
 		}

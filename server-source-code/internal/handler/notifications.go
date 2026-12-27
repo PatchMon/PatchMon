@@ -66,7 +66,7 @@ func (h *NotificationsHandler) timezoneForRequest(ctx context.Context) string {
 
 // ListDestinations GET /notifications/destinations
 func (h *NotificationsHandler) ListDestinations(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.q(r.Context()).ListNotificationDestinations(r.Context())
+	rows, err := h.q(r.Context()).ListNotificationDestinationNames(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list destinations")
 		return
@@ -78,7 +78,7 @@ func (h *NotificationsHandler) ListDestinations(w http.ResponseWriter, r *http.R
 			"channel_type": d.ChannelType,
 			"display_name": d.DisplayName,
 			"enabled":      d.Enabled,
-			"has_secret":   d.ConfigEncrypted != "",
+			"has_secret":   d.HasSecret,
 			"created_at":   pgTime(d.CreatedAt),
 			"updated_at":   pgTime(d.UpdatedAt),
 		}
@@ -268,6 +268,11 @@ func (h *NotificationsHandler) DeleteDestination(w http.ResponseWriter, r *http.
 
 // ListRoutes GET /notifications/routes
 func (h *NotificationsHandler) ListRoutes(w http.ResponseWriter, r *http.Request) {
+	place := placeForRows(w, r, h.db, `SELECT event_types, host_group_ids, host_ids, match_rules FROM notification_routes`)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.q(r.Context()).ListNotificationRoutes(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list routes")
@@ -290,7 +295,7 @@ func (h *NotificationsHandler) ListRoutes(w http.ResponseWriter, r *http.Request
 			"updated_at":               pgTime(row.UpdatedAt),
 		}
 	}
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 func jsonOrEmpty(b []byte) json.RawMessage {
@@ -692,6 +697,11 @@ func (h *NotificationsHandler) scheduledReportToMap(row db.ScheduledReport) map[
 
 // ListScheduledReports GET /notifications/scheduled-reports
 func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *http.Request) {
+	place := placeForRows(w, r, h.db, `SELECT name, definition, destination_ids FROM scheduled_reports`)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.q(r.Context()).ListScheduledReports(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list")
@@ -701,7 +711,7 @@ func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *ht
 	for i := range rows {
 		out[i] = h.scheduledReportToMap(rows[i])
 	}
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 // reportDestinations returns the IDs to store: each existing destination once. It answers the request when there are too many.

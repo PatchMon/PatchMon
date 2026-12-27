@@ -197,7 +197,7 @@ func (h *HostGroupsHandler) GetHosts(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusOK, []store.HostSummary{})
 		return
 	}
-	hostsList, err := h.hosts.GetByIDs(r.Context(), hostIDs)
+	hostsList, err := h.hosts.List(r.Context(), hostIDs...)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return

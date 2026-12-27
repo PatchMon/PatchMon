@@ -7,6 +7,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -84,6 +85,13 @@ func (p *readPlace) json(v any) { p.send(func() { JSON(p.w, http.StatusOK, v) })
 func placeForHost(w http.ResponseWriter, r *http.Request, hosts *store.HostsStore, id string) *readPlace {
 	n, err := hosts.ReadSize(r.Context(), id)
 	return placeToRead(w, r, readJSONCopies*n.InventoryBytes, err)
+}
+
+// placeForRows is placeToRead for the rows that query selects.
+func placeForRows(w http.ResponseWriter, r *http.Request, d database.DBProvider, query string, args ...any) *readPlace {
+	var rows, text int64
+	err := d.DB(r.Context()).RawQueryRow(r.Context(), `SELECT COUNT(*), COALESCE(SUM(octet_length(t::text)), 0)::bigint FROM (`+query+`) t`, args...).Scan(&rows, &text)
+	return placeToRead(w, r, readListRow*rows+readTextBytes*text, err)
 }
 
 func placeForRun(w http.ResponseWriter, r *http.Request, runs *store.PatchRunsStore, id string) *readPlace {

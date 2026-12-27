@@ -146,7 +146,7 @@ func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, s
 				run = exec
 			}
 		}
-		items, err := runs.ListItems(ctx, run.ID)
+		items, err := runs.ListFirstItems(ctx, run.ID, 101)
 		if err != nil {
 			return nil, nil, errors.New("unable to read patch items")
 		}

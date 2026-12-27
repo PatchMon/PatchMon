@@ -1,3 +1,8 @@
+-- name: ListNotificationDestinationNames :many
+-- Without the configuration, which can have 64 KB.
+SELECT id, channel_type, display_name, enabled, (config_encrypted <> '')::boolean AS has_secret, created_at, updated_at
+FROM notification_destinations ORDER BY display_name;
+
 -- name: ListNotificationDestinations :many
 SELECT * FROM notification_destinations ORDER BY display_name;
 

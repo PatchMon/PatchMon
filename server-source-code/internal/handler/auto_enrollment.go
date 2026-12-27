@@ -96,6 +96,11 @@ func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *sto
 
 // List handles GET /auto-enrollment/tokens
 func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
+	place := placeForRows(w, r, h.tokens, `SELECT allowed_ip_ranges, metadata, scopes FROM auto_enrollment_tokens`)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.tokens.List(r.Context())
 	if err != nil {
 		if h.log != nil {
@@ -108,7 +113,7 @@ func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, row := range rows {
 		items[i] = store.RowToTokenListItem(row)
 	}
-	JSON(w, http.StatusOK, items)
+	place.json(items)
 }
 
 // GetByID handles GET /auto-enrollment/tokens/{tokenId}

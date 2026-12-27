@@ -391,6 +391,50 @@ func (q *Queries) ListNotificationDeliveryLog(ctx context.Context, arg ListNotif
 	return items, nil
 }
 
+const listNotificationDestinationNames = `-- name: ListNotificationDestinationNames :many
+SELECT id, channel_type, display_name, enabled, (config_encrypted <> '')::boolean AS has_secret, created_at, updated_at
+FROM notification_destinations ORDER BY display_name
+`
+
+type ListNotificationDestinationNamesRow struct {
+	ID          string           `json:"id"`
+	ChannelType string           `json:"channel_type"`
+	DisplayName string           `json:"display_name"`
+	Enabled     bool             `json:"enabled"`
+	HasSecret   bool             `json:"has_secret"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+// Without the configuration, which can have 64 KB.
+func (q *Queries) ListNotificationDestinationNames(ctx context.Context) ([]ListNotificationDestinationNamesRow, error) {
+	rows, err := q.db.Query(ctx, listNotificationDestinationNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNotificationDestinationNamesRow
+	for rows.Next() {
+		var i ListNotificationDestinationNamesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChannelType,
+			&i.DisplayName,
+			&i.Enabled,
+			&i.HasSecret,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNotificationDestinations = `-- name: ListNotificationDestinations :many
 SELECT id, channel_type, display_name, config_encrypted, enabled, created_at, updated_at FROM notification_destinations ORDER BY display_name
 `

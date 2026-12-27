@@ -29,6 +29,7 @@ type ReportDefinition struct {
 const (
 	maxReportRows  = 500
 	maxReportBytes = 10 << 20
+	maxReportReads = 32 << 20
 )
 
 type reportTooLarge struct{}
@@ -161,13 +162,45 @@ func scopeAlertsToHostGroup(alerts []store.AlertWithDetails, groupHostIDs map[st
 	return filtered
 }
 
+// oneReport lets one report at a time be built: with maxReportReads each takes more than 100 MB.
+var oneReport = make(chan struct{}, 1)
+
+func reportSize(ctx context.Context, d *database.DB, sections []string) (size int64, err error) {
+	for section, query := range map[string]string{
+		"open_alerts":      `SELECT COALESCE(SUM(octet_length(title) + octet_length(message) + COALESCE(octet_length(metadata::text), 0)), 0)::bigint FROM alerts`,
+		"hosts_by_updates": `SELECT COALESCE(SUM(octet_length(notes)), 0)::bigint FROM hosts`,
+	} {
+		if !slices.Contains(sections, section) {
+			continue
+		}
+		var n int64
+		if err := d.RawQueryRow(ctx, query).Scan(&n); err != nil {
+			return 0, err
+		}
+		size += n
+	}
+	return size, nil
+}
+
 // BuildScheduledReport produces HTML and CSV for a scheduled report.
+// It returns ErrReportTooLarge when the alerts and notes it reads have more than maxReportReads.
 func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string, defJSON []byte, branding ReportBranding) (subject string, html string, csvOut string, err error) {
+	select {
+	case oneReport <- struct{}{}:
+		defer func() { <-oneReport }()
+	case <-ctx.Done():
+		return "", "", "", ctx.Err()
+	}
 	var def ReportDefinition
 	if len(defJSON) > 0 {
 		_ = json.Unmarshal(defJSON, &def)
 	}
 	top := def.rows()
+	if size, err := reportSize(ctx, d, def.sections()); err != nil {
+		return "", "", "", fmt.Errorf("read report size: %w", err)
+	} else if size > maxReportReads {
+		return "", "", "", ErrReportTooLarge
+	}
 
 	esc := TemplateEscape
 	baseURL := strings.TrimRight(branding.ServerURL, "/")

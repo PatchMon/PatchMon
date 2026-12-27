@@ -172,7 +172,7 @@ func TestProxyTargetAllowed(t *testing.T) {
 
 	ip := "203.0.113.5"
 	hostname := "web01.example.com"
-	interfaces := func(match func(string) bool) bool { return match("10.1.2.3/24") }
+	interfaces := func(match func(string) bool) (bool, error) { return match("10.1.2.3/24"), nil }
 	host := &models.Host{IP: &ip, Hostname: &hostname}
 
 	tests := []struct {
@@ -196,12 +196,23 @@ func TestProxyTargetAllowed(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := proxyTargetAllowed(host, tc.proxyHost, false, interfaces); got != tc.oldAgent {
+			if got, err := proxyTargetAllowed(host, tc.proxyHost, false, interfaces); err != nil || got != tc.oldAgent {
 				t.Fatalf("agent without the check: proxyTargetAllowed(%q) = %v, want %v", tc.proxyHost, got, tc.oldAgent)
 			}
-			if got := proxyTargetAllowed(host, tc.proxyHost, true, interfaces); got != tc.newAgent {
+			if got, err := proxyTargetAllowed(host, tc.proxyHost, true, interfaces); err != nil || got != tc.newAgent {
 				t.Fatalf("agent with the check: proxyTargetAllowed(%q) = %v, want %v", tc.proxyHost, got, tc.newAgent)
 			}
 		})
+	}
+}
+
+func TestProxyTargetNotChecked(t *testing.T) {
+	failed := errors.New("no database")
+	interfaces := func(func(string) bool) (bool, error) { return false, failed }
+	if ok, err := proxyTargetAllowed(&models.Host{}, "10.1.2.3", true, interfaces); ok || !errors.Is(err, failed) {
+		t.Errorf("an address that could not be checked: %v %v", ok, err)
+	}
+	if ok, err := proxyTargetAllowed(&models.Host{}, "localhost", true, interfaces); !ok || err != nil {
+		t.Errorf("localhost: %v %v", ok, err)
 	}
 }

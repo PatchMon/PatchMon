@@ -725,6 +725,7 @@ type Querier interface {
 	GetRolePermissionsForShare(ctx context.Context, role string) (RolePermission, error)
 	GetRollout(ctx context.Context, id string) (Rollout, error)
 	GetRolloutPackageSet(ctx context.Context, id string) ([]byte, error)
+	// One row for each rule and type of profile, with the number of hosts.
 	GetRuleAggregationsFromScans(ctx context.Context, arg GetRuleAggregationsFromScansParams) ([]GetRuleAggregationsFromScansRow, error)
 	GetScheduledReportByID(ctx context.Context, id string) (ScheduledReport, error)
 	GetSessionAuthState(ctx context.Context, arg GetSessionAuthStateParams) (GetSessionAuthStateRow, error)
@@ -858,7 +859,7 @@ type Querier interface {
 	ListActiveRollouts(ctx context.Context) ([]ListActiveRolloutsRow, error)
 	ListActiveSuperadminSignIns(ctx context.Context) ([]ListActiveSuperadminSignInsRow, error)
 	ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error)
-	ListActiveUsers(ctx context.Context) ([]User, error)
+	ListActiveUsers(ctx context.Context) ([]ListActiveUsersRow, error)
 	ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error)
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
@@ -909,6 +910,7 @@ type Querier interface {
 	ListDueFleetLicences(ctx context.Context, arg ListDueFleetLicencesParams) ([]ListDueFleetLicencesRow, error)
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
+	ListFirstPatchRunItems(ctx context.Context, arg ListFirstPatchRunItemsParams) ([]PatchRunItem, error)
 	// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name.
 	ListFleetClientRows(ctx context.Context, arg ListFleetClientRowsParams) ([]ListFleetClientRowsRow, error)
 	ListFleetClients(ctx context.Context, id *string) ([]MspFleetClient, error)
@@ -980,6 +982,8 @@ type Querier interface {
 	ListNodeGuestIdentities(ctx context.Context, nodeHostID string) ([]ListNodeGuestIdentitiesRow, error)
 	ListNodeGuests(ctx context.Context, arg ListNodeGuestsParams) ([]ListNodeGuestsRow, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
+	// Without the configuration, which can have 64 KB.
+	ListNotificationDestinationNames(ctx context.Context) ([]ListNotificationDestinationNamesRow, error)
 	ListNotificationDestinations(ctx context.Context) ([]NotificationDestination, error)
 	ListNotificationRoutes(ctx context.Context) ([]ListNotificationRoutesRow, error)
 	ListNotificationRoutesForEvent(ctx context.Context, dollar_1 string) ([]ListNotificationRoutesForEventRow, error)

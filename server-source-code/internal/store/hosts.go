@@ -176,7 +176,7 @@ func (s *HostsStore) AnyInterfaceAddress(ctx context.Context, id string, match f
 	rows, err := s.db.DB(ctx).Raw(ctx, `SELECT a->>'address' FROM hosts h,
 		jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]' END) i,
 		jsonb_array_elements(CASE WHEN jsonb_typeof(i->'addresses') = 'array' THEN i->'addresses' ELSE '[]' END) a
-		WHERE h.id = $1 AND a->>'address' IS NOT NULL`, id)
+		WHERE h.id = $1 AND jsonb_typeof(a->'address') = 'string'`, id)
 	if err != nil {
 		return false, err
 	}

@@ -193,7 +193,17 @@ func (h *PoliciesHandler) GetRollout(w http.ResponseWriter, r *http.Request) {
 	h.writeRollout(w, r, chi.URLParam(r, "rolloutId"), int32(limit), int32(offset), r.URL.Query().Get("include") == "package_set")
 }
 
+// rolloutTexts selects what a rollout reads: itself, its hosts with their runs, and a page of its events.
+const rolloutTexts = `SELECT r::text FROM rollouts r WHERE id = $1
+	UNION ALL SELECT concat(rh.planned, rh.detail, pr.package_names, pr.error_message) FROM rollout_ring_hosts rh LEFT JOIN patch_runs pr ON pr.id = rh.patch_run_id WHERE rh.rollout_id = $1
+	UNION ALL (SELECT detail::text FROM rollout_events WHERE rollout_id = $1 ORDER BY created_at, id LIMIT $2 OFFSET $3)`
+
 func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, id string, limit, offset int32, withSet bool) {
+	place := placeForRows(w, r, h.store, rolloutTexts, id, limit, offset)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	d, err := h.store.Rollout(r.Context(), id, limit, offset)
 	if err != nil {
 		h.writeRolloutError(w, r, "", id, err)
@@ -222,7 +232,7 @@ func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, i
 	out := rolloutJSON(&d.Rollout, withSet)
 	out["hosts"], out["events"] = hostOut, eventOut
 	out["events_total"], out["events_limit"], out["events_offset"] = d.EventsTotal, limit, offset
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 // writeRolloutError writes the error of a rollout read or action; a refused action (event set) is audited.
