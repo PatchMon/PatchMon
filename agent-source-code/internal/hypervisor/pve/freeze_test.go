@@ -95,6 +95,30 @@ func TestASnapshotCountsOnlyWhenItsGuestIsThawed(t *testing.T) {
 	}
 }
 
+func TestAFailedSnapshotStillNeedsAThawedGuest(t *testing.T) {
+	const froze = "freeze guest filesystem\nthaw guest filesystem\n"
+	const cleanup = "snapshot create failed: starting cleanup\nno space left\n"
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		for name, c := range map[string]struct{ output, fs, code string }{
+			"thawed":                      {froze, "thawed", "snapshot_failed"},
+			"no answer":                   {froze, "", "guest_frozen"},
+			"still frozen":                {froze, "frozen", "guest_frozen"},
+			"a thaw problem":              {froze + "guest-fsfreeze-thaw problems - x\n", "", "guest_frozen"},
+			"failed before it was frozen": {"", "", "snapshot_failed"},
+			"freeze refused":              {"freeze guest filesystem\nunable to freeze guest fs - disabled\nthaw guest filesystem\n", "", "snapshot_failed"},
+		} {
+			s := newSimulated(t, g)
+			s.onTask = func(string) (string, error) {
+				s.fs = c.fs
+				s.freezeGroups(t)
+				return c.output + cleanup, errors.New("exit status 255")
+			}
+			_, err := s.CreateSnapshot(ctx(t), g, newSnapshot)
+			wantCode(t, g.Kind+", "+name, err, c.code)
+		}
+	}
+}
+
 func (s *simulated) freezeGroups(t *testing.T) {
 	for _, group := range []string{"112", "112/ns"} {
 		s.cgroup(t, group, map[string]string{"thawed": "0", "frozen": "1", "": "?"}[s.fs])
