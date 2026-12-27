@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -133,31 +134,49 @@ func TestOpeningAPoolCountsTowardsTheContextsPart(t *testing.T) {
 
 func TestATimeLimitDuringTheSendReturnsTheRun(t *testing.T) {
 	prev := taskSendTimeout
-	taskSendTimeout = 1500 * time.Millisecond
 	t.Cleanup(func() { taskSendTimeout = prev })
-	f := newDeadlineFixture(t)
-	hostID, runID := f.run(nil, nil)
-	stallAgent(t, f.reg, hostID)
-	ctx, cancel := context.WithCancel(f.ctx)
-	defer cancel()
-	go func() {
-		for ctx.Err() == nil {
-			var status string
-			if f.d.RawQueryRow(f.ctx, `SELECT status FROM patch_runs WHERE id = $1`, runID).Scan(&status) == nil && status == "running" {
-				cancel()
-				return
+	// The job's limit passes while it writes to an agent that does not read. A machine so slow that the write ends before this is seen gets more time.
+	for taskSendTimeout = 500 * time.Millisecond; ; taskSendTimeout *= 2 {
+		f := newDeadlineFixture(t)
+		hostID, runID := f.run(nil, nil)
+		stallAgent(t, f.reg, hostID)
+		ctx, cancel := context.WithCancel(f.ctx)
+		sent := make(chan struct{})
+		go func() {
+			for ctx.Err() == nil {
+				select {
+				case <-sent:
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
+				if sendsToAnAgent() {
+					cancel()
+				}
 			}
-			time.Sleep(10 * time.Millisecond)
+		}()
+		payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
+		err := f.h.ProcessTask(ctx, asynq.NewTask(TypeRunPatch, payload))
+		close(sent)
+		inTime := errors.Is(ctx.Err(), context.Canceled)
+		cancel()
+		if !inTime && taskSendTimeout < 8*time.Second {
+			continue
 		}
-	}()
-	payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
-	if err := f.h.ProcessTask(ctx, asynq.NewTask(TypeRunPatch, payload)); err != nil {
-		t.Fatal(err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !inTime {
+			t.Fatal("the job ended before its limit")
+		}
+		if status, _ := f.status(runID); status != "queued" {
+			t.Errorf("run is %s, want queued", status)
+		}
+		return
 	}
-	if !errors.Is(ctx.Err(), context.Canceled) {
-		t.Fatal("the job ended before its limit")
-	}
-	if status, _ := f.status(runID); status != "queued" {
-		t.Errorf("run is %s, want queued", status)
-	}
+}
+
+// sendsToAnAgent says whether a job is in the middle of a send with a time limit.
+func sendsToAnAgent() bool {
+	stacks := make([]byte, 1<<20)
+	return bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("agentregistry.(*agentConn).writeWithin("))
 }

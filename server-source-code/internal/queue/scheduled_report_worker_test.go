@@ -22,9 +22,10 @@ import (
 )
 
 type reportHooks struct {
-	mu    sync.Mutex
-	hits  []string
-	delay time.Duration
+	mu       sync.Mutex
+	hits     []string
+	answered int
+	delay    time.Duration
 }
 
 func (h *reportHooks) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
@@ -34,6 +35,9 @@ func (h *reportHooks) ServeHTTP(_ http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	select {
 	case <-time.After(h.delay):
+		h.mu.Lock()
+		h.answered++
+		h.mu.Unlock()
 	case <-r.Context().Done():
 	}
 }
@@ -66,13 +70,18 @@ func reportFixture(t *testing.T, hooks *reportHooks, destinations int, ids func(
 
 func runReport(t *testing.T, h *ScheduledReportRunHandler) {
 	t.Helper()
+	if err := processReport(t, h); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func processReport(t *testing.T, h *ScheduledReportRunHandler) error {
+	t.Helper()
 	task, err := NewScheduledReportRunTask(ScheduledReportRunPayload{ReportID: "rep"}, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := h.ProcessTask(context.Background(), task); err != nil {
-		t.Fatal(err)
-	}
+	return h.ProcessTask(context.Background(), task)
 }
 
 func lastReportRun(t *testing.T, d *database.DB) (status, note string) {
@@ -112,28 +121,34 @@ func TestScheduledReportStopsAtTheDestinationLimit(t *testing.T) {
 }
 
 func TestScheduledReportStopsAtTheTimeLimitAndKeepsItsSchedule(t *testing.T) {
-	hooks := &reportHooks{delay: 2 * time.Second}
-	d := reportFixture(t, hooks, 5, func(all []string) []string { return all })
-	_, client, inspector := newMiniredisClient(t)
-	h := NewScheduledReportRunHandler(d, nil, client, nil, discardLog())
-	h.workTime = 500 * time.Millisecond
-	started := time.Now()
-	runReport(t, h)
-	if took := time.Since(started); took > 1900*time.Millisecond {
-		t.Errorf("the report ran for %s, want it to stop at the limit", took)
-	}
-	if len(hooks.hits) != 1 {
-		t.Errorf("sent to %v, want one slow destination", hooks.hits)
-	}
-	if status, note := lastReportRun(t, d); status != "failed" || note != "the time limit passed before 4 of 5 destinations were sent to" {
-		t.Errorf("run = %q %q", status, note)
-	}
-	var planned bool
-	if err := d.RawQueryRow(context.Background(), `SELECT next_run_at > now() FROM scheduled_reports WHERE id = 'rep'`).Scan(&planned); err != nil || !planned {
-		t.Errorf("next run planned = %v (%v)", planned, err)
-	}
-	if next, err := inspector.ListScheduledTasks(QueueScheduledReports); err != nil || len(next) != 1 {
-		t.Errorf("next runs queued = %d (%v), want 1", len(next), err)
+	// The first destination answers only long after the limit. A machine so slow that the limit passes before it is asked gets more time.
+	for limit := 500 * time.Millisecond; ; limit *= 2 {
+		hooks := &reportHooks{delay: limit + 5*time.Second}
+		d := reportFixture(t, hooks, 5, func(all []string) []string { return all })
+		_, client, inspector := newMiniredisClient(t)
+		h := NewScheduledReportRunHandler(d, nil, client, nil, discardLog())
+		h.workTime = limit
+		err := processReport(t, h)
+		if len(hooks.hits) == 0 && limit < 8*time.Second {
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(hooks.hits, []string{"dest-00"}) || hooks.answered != 0 {
+			t.Errorf("sent to %v, %d answered; want one that was cut off", hooks.hits, hooks.answered)
+		}
+		if status, note := lastReportRun(t, d); status != "failed" || note != "the time limit passed before 4 of 5 destinations were sent to" {
+			t.Errorf("run = %q %q", status, note)
+		}
+		var planned bool
+		if err := d.RawQueryRow(context.Background(), `SELECT next_run_at > now() FROM scheduled_reports WHERE id = 'rep'`).Scan(&planned); err != nil || !planned {
+			t.Errorf("next run planned = %v (%v)", planned, err)
+		}
+		if next, err := inspector.ListScheduledTasks(QueueScheduledReports); err != nil || len(next) != 1 {
+			t.Errorf("next runs queued = %d (%v), want 1", len(next), err)
+		}
+		return
 	}
 }
 
