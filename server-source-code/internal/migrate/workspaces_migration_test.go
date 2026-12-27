@@ -44,7 +44,7 @@ func TestTheWorkspacesMigrationOnAServerThatNeverUsesIt(t *testing.T) {
 	name := strings.TrimPrefix(u.Path, "/")
 	role := owner + name[strings.LastIndex(name, "_"):]
 	dropOwner = func() {
-		c, err := pgx.Connect(ctx, os.Getenv(pgtest.EnvURL))
+		c, err := pgtest.Conn(ctx, os.Getenv(pgtest.EnvURL))
 		if err == nil {
 			_, err = c.Exec(ctx, `DROP ROLE IF EXISTS `+pgx.Identifier{role}.Sanitize())
 			_ = c.Close(ctx)

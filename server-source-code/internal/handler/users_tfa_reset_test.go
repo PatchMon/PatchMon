@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -692,7 +691,7 @@ func openSecondTestDB(t *testing.T) *database.DB {
 	admin := *u
 	admin.Path = "/postgres"
 	exec := func(sql string) {
-		conn, err := pgx.Connect(context.Background(), admin.String())
+		conn, err := pgtest.Conn(context.Background(), admin.String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -706,7 +705,7 @@ func openSecondTestDB(t *testing.T) *database.DB {
 	if err := migrate.Run(u.String(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
-	d, err := database.NewFromURL(context.Background(), u.String(), 2, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(context.Background(), u.String(), 2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

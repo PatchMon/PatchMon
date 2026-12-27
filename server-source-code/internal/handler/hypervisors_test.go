@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -728,7 +727,7 @@ func smallPool(t *testing.T) *database.DB {
 	q := u.Query()
 	q.Set("application_name", smallPoolName)
 	u.RawQuery = q.Encode()
-	d, err := database.NewFromURL(ctx, u.String(), 5, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(ctx, u.String(), 5, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

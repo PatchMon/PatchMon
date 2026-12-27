@@ -50,7 +50,7 @@ func TestEveryPoolSwitchesJITOff(t *testing.T) {
 		t.Skipf("the test server itself has jit = %s", server)
 	}
 
-	cfg := &config.Config{DatabaseURL: dbURL, DBConnectionLimit: 3, DBConnectTimeout: 5, DBConnMaxAttempts: 1}
+	cfg := &config.Config{DatabaseURL: dbURL, DBConnectionLimit: 3, DBConnectTimeout: pgtest.ConnectTimeout, DBConnMaxAttempts: 1}
 	main, err := database.NewDB(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)

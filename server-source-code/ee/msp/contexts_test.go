@@ -19,7 +19,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -130,7 +129,7 @@ func TestDatabasesWithTheSameIDsNeverCross(t *testing.T) {
 		t.Errorf("client pool on a closed database: %v", err)
 	}
 	check("secondmark")
-	replaced, err := database.NewFromURL(t.Context(), again, 4, 0, &config.Config{DBConnectTimeout: 5})
+	replaced, err := pgtest.Connect(t.Context(), again, 4, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

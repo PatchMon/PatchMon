@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"io"
 	"math/rand"
 	"net/url"
@@ -876,7 +875,7 @@ func TestBuildsNeverHoldTwoConnections(t *testing.T) {
 		{KindPatchRun, KindApprovalDeadline, KindRolloutRing}}
 	for _, conns := range []int{1, 2, 5} {
 		for _, builds := range []int{conns, conns + 2} {
-			small, err := database.NewFromURL(context.Background(), u.String(), conns, 0, &config.Config{DBConnectTimeout: 5})
+			small, err := pgtest.Connect(context.Background(), u.String(), conns, 0)
 			if err != nil {
 				t.Fatal(err)
 			}

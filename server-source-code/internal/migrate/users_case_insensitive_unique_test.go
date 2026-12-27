@@ -32,7 +32,7 @@ func freshDatabase(t *testing.T) string {
 	admin := func(sql string) {
 		t.Helper()
 		ctx := context.Background()
-		conn, err := pgx.Connect(ctx, shared)
+		conn, err := pgtest.Conn(ctx, shared)
 		if err != nil {
 			t.Fatal(err)
 		}

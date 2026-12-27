@@ -15,7 +15,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
@@ -760,7 +759,7 @@ func TestRefreshIfDueRenewsOnAOneConnectionPool(t *testing.T) {
 	cfg := Config{ServerURL: f.URL, Online: true, AdminMode: true, MultiContext: true, allowLocalHTTP: true}
 	entry := &hostctx.Entry{Host: "pool.example.invalid", Status: "active"}
 	wide := pgtest.Open(t)
-	narrow, err := database.NewFromURL(context.Background(), pgtest.URL(t), 1, 1, &config.Config{DBConnectTimeout: 5})
+	narrow, err := pgtest.Connect(context.Background(), pgtest.URL(t), 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
