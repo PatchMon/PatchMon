@@ -41,7 +41,7 @@ func scratchDatabase(t *testing.T) (string, *pgx.Conn) {
 	}
 	name := "patchmon_test_policies_" + hex.EncodeToString(b[:])
 	ctx := context.Background()
-	admin, err := pgx.Connect(ctx, base)
+	admin, err := pgtest.Conn(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func scratchDatabase(t *testing.T) (string, *pgx.Conn) {
 	u, _ := url.Parse(base)
 	u.Path = "/" + name
 	dbURL := u.String()
-	conn, err := pgx.Connect(ctx, dbURL)
+	conn, err := pgtest.Conn(ctx, dbURL)
 	if err != nil {
 		t.Fatal(err)
 	}

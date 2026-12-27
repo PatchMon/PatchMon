@@ -20,7 +20,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink/accountlinktest"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
@@ -449,7 +448,7 @@ func poolOf(t *testing.T, d *database.DB, size int) *database.DB {
 		t.Fatal(err)
 	}
 	u.Path = "/" + name
-	small, err := database.NewFromURL(context.Background(), u.String(), size, 1, &config.Config{DBConnectTimeout: 5})
+	small, err := pgtest.Connect(context.Background(), u.String(), size, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

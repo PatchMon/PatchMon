@@ -11,7 +11,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -36,7 +35,7 @@ func TestAgentRunLookupSeparatesMissingFromFailure(t *testing.T) {
 	if code := agentRunStatus(t, pgtest.Open(t), uuid.NewString()); code != http.StatusNotFound {
 		t.Fatalf("missing run: %d, want 404", code)
 	}
-	broken, err := database.NewFromURL(context.Background(), pgtest.URL(t), 1, 1, &config.Config{DBConnectTimeout: 5})
+	broken, err := pgtest.Connect(context.Background(), pgtest.URL(t), 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

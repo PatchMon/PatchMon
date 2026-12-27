@@ -127,7 +127,7 @@ func TestMovedCommandOnRealDatabases(t *testing.T) {
 	run := func(a movedArgs) string {
 		t.Helper()
 		var out strings.Builder
-		failed, err := runMoved(ctx, &config.Config{DBConnectTimeout: 5}, reg, rdb, slog.New(slog.DiscardHandler), a, &out)
+		failed, err := runMoved(ctx, &config.Config{DBConnectTimeout: pgtest.ConnectTimeout}, reg, rdb, slog.New(slog.DiscardHandler), a, &out)
 		if err != nil || failed != 0 {
 			t.Fatalf("failed %d, %v\n%s", failed, err, out.String())
 		}
@@ -167,7 +167,7 @@ func TestMovedCommandOnRealDatabases(t *testing.T) {
 	broken := hostctxtest.Registry(t, &hostctx.Entry{ID: "3", Slug: "third", Host: "third.example.test", DatabaseURL: third.url},
 		&hostctx.Entry{ID: "4", Slug: "down", Host: "down.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/none"})
 	var out strings.Builder
-	failed, err := runMoved(ctx, &config.Config{DBConnectTimeout: 5}, broken, rdb, slog.New(slog.DiscardHandler), movedArgs{all: true, from: "old", apply: true}, &out)
+	failed, err := runMoved(ctx, &config.Config{DBConnectTimeout: pgtest.ConnectTimeout}, broken, rdb, slog.New(slog.DiscardHandler), movedArgs{all: true, from: "old", apply: true}, &out)
 	if err != nil || failed == 0 || third.dump(t) != thirdBefore || !strings.Contains(out.String(), "could not read down.example.test") {
 		t.Errorf("an unreadable context did not stop --all: failed %d, %v\n%s", failed, err, out.String())
 	}

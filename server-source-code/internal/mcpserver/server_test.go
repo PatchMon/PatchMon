@@ -17,7 +17,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -404,7 +403,7 @@ func TestContextDatabaseIsolation(t *testing.T) {
 	f := newFixture(t)
 	token := f.token(f.authorizeQuery())
 	ctx := context.Background()
-	admin, err := pgx.Connect(ctx, os.Getenv(pgtest.EnvURL))
+	admin, err := pgtest.Conn(ctx, os.Getenv(pgtest.EnvURL))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +424,7 @@ func TestContextDatabaseIsolation(t *testing.T) {
 	if err = migrate.Run(u.String(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
-	other, err := database.NewFromURL(ctx, u.String(), 2, 1, &config.Config{DBConnectTimeout: 5})
+	other, err := pgtest.Connect(ctx, u.String(), 2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
