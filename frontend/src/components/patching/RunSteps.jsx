@@ -219,6 +219,10 @@ export const SnapshotDetails = ({
 	);
 	const present = snapshot.state === "present" && !stuck;
 	const due = Date.parse(snapshot.delete_after) <= Date.now();
+	const givenUp = snapshot.last_code === "not_our_snapshot";
+	const triesAgain =
+		!givenUp && Boolean(snapshot.last_code || snapshot.last_error);
+	const dueText = triesAgain ? "Waits for the next try" : "Due now";
 	const mounts = snapshot.uncovered_mounts ?? 0;
 	const problem = stuck
 		? reasonInfo(stuck, {
@@ -246,15 +250,19 @@ export const SnapshotDetails = ({
 				{snapshot.taken_at && (
 					<Row label="Taken">{formatDate(snapshot.taken_at)}</Row>
 				)}
-				{present && !unused && !orphan && snapshot.delete_after && (
-					<Row label="Deleted automatically">
-						<span title={formatDate(snapshot.delete_after)}>
-							{due
-								? `Due since ${formatDate(snapshot.delete_after)}`
-								: `${formatDate(snapshot.delete_after)} (${formatRelativeTime(snapshot.delete_after)})`}
-						</span>
-					</Row>
-				)}
+				{present &&
+					!unused &&
+					!orphan &&
+					!(due && givenUp) &&
+					snapshot.delete_after && (
+						<Row label="Deleted automatically">
+							<span title={formatDate(snapshot.delete_after)}>
+								{due
+									? dueText
+									: `${formatDate(snapshot.delete_after)} (${formatRelativeTime(snapshot.delete_after)})`}
+							</span>
+						</Row>
+					)}
 			</dl>
 			{earlier && live && !stuck && !orphan && (
 				<p className="text-sm text-secondary-700 dark:text-secondary-200">
@@ -319,8 +327,7 @@ export const SnapshotDetails = ({
 							? `PatchMon tried ${snapshot.attempts} times to delete this snapshot and could not.`
 							: "PatchMon tried to delete this snapshot and could not."}{" "}
 						{deleteProblem(snapshot)}
-						{snapshot.last_code !== "not_our_snapshot" &&
-							" It tries again by itself."}
+						{triesAgain && " It tries again by itself."}
 					</p>
 				)
 			)}

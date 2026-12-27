@@ -268,7 +268,7 @@ describe("a snapshot that cannot be deleted", () => {
 	])("says why after several tries: %s", (last_code, sentence) => {
 		const card = text(due({ last_code, last_error: "raw" }));
 		expect(card).toHaveTextContent(sentence);
-		expect(card).toHaveTextContent(/Due since/);
+		expect(card).toHaveTextContent("Waits for the next try");
 		expect(card).not.toHaveTextContent(/The snapshot of this host/);
 	});
 
@@ -277,7 +277,9 @@ describe("a snapshot that cannot be deleted", () => {
 		expect(card).toHaveTextContent(
 			"It was changed outside PatchMon. Delete it on pve1 if you no longer need it.",
 		);
-		expect(card).not.toHaveTextContent(/tries again/);
+		expect(card).not.toHaveTextContent(
+			/tries again|next try|Due now|Deleted automatically/,
+		);
 	});
 
 	const orphan = (changes) =>
