@@ -183,8 +183,16 @@ FROM host_security_findings f
 JOIN hosts h ON h.id = f.host_id
 WHERE (sqlc.narg(kind)::text IS NULL OR f.kind = sqlc.narg(kind)::text)
   AND (sqlc.narg(host_id)::text IS NULL OR f.host_id = sqlc.narg(host_id)::text)
+  AND (sqlc.narg(after_rank)::int IS NULL OR ((CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END), h.friendly_name, f.kind, f.ref, f.host_id)
+      > (sqlc.narg(after_rank)::int, sqlc.arg(after_name)::text, sqlc.arg(after_kind)::text, sqlc.arg(after_ref)::text, sqlc.arg(after_host)::text))
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
-         h.friendly_name, f.kind, f.ref;
+         h.friendly_name, f.kind, f.ref, f.host_id
+LIMIT sqlc.narg('row_limit')::int;
+
+-- name: CountFindings :one
+SELECT COUNT(*)::int FROM host_security_findings f
+WHERE (sqlc.narg(kind)::text IS NULL OR f.kind = sqlc.narg(kind)::text)
+  AND (sqlc.narg(host_id)::text IS NULL OR f.host_id = sqlc.narg(host_id)::text);
 
 -- name: UpsertVulnHostState :exec
 INSERT INTO vuln_host_state (host_id, risk, cves, critical, high, medium, low, kev, fixable, no_fix, reboot,

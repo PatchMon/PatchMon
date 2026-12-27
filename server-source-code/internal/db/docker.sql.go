@@ -403,7 +403,12 @@ func (q *Queries) GetContainersByHostID(ctx context.Context, hostID string) ([]D
 }
 
 const getContainersByStatus = `-- name: GetContainersByStatus :many
-SELECT status, COUNT(*)::int as count FROM docker_containers GROUP BY status
+WITH counted AS (
+    SELECT status, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, status) <= 50 AS named
+    FROM docker_containers
+    GROUP BY status
+)
+SELECT (CASE WHEN named THEN status ELSE 'other' END)::text AS status, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1
 `
 
 type GetContainersByStatusRow struct {
@@ -411,6 +416,7 @@ type GetContainersByStatusRow struct {
 	Count  int32  `json:"count"`
 }
 
+// The 50 most frequent, and 'other' for the rest: the texts come from agents.
 func (q *Queries) GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error) {
 	rows, err := q.db.Query(ctx, getContainersByStatus)
 	if err != nil {
@@ -970,9 +976,13 @@ func (q *Queries) GetImagesByIDs(ctx context.Context, dollar_1 []string) ([]Dock
 }
 
 const getImagesBySource = `-- name: GetImagesBySource :many
-SELECT source, COUNT(*)::int as count FROM docker_images di
-WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
-GROUP BY source
+WITH counted AS (
+    SELECT source, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, source) <= 50 AS named
+    FROM docker_images di
+    WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
+    GROUP BY source
+)
+SELECT (CASE WHEN named THEN source ELSE 'other' END)::text AS source, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1
 `
 
 type GetImagesBySourceRow struct {
@@ -980,6 +990,7 @@ type GetImagesBySourceRow struct {
 	Count  int32  `json:"count"`
 }
 
+// The 50 most frequent, and 'other' for the rest: the texts come from agents.
 func (q *Queries) GetImagesBySource(ctx context.Context) ([]GetImagesBySourceRow, error) {
 	rows, err := q.db.Query(ctx, getImagesBySource)
 	if err != nil {

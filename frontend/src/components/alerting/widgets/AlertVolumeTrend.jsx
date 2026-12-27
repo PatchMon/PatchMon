@@ -32,7 +32,7 @@ const SEVERITY_COLORS = {
 	informational: { border: "#3b82f6", bg: "rgba(59, 130, 246, 0.08)" },
 };
 
-const AlertVolumeTrend = ({ alerts }) => {
+const AlertVolumeTrend = ({ overview }) => {
 	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const [period, setPeriod] = useState("7d");
@@ -41,63 +41,27 @@ const AlertVolumeTrend = ({ alerts }) => {
 
 	const { labels, new_counts, resolved_counts, severity_counts, has_data } =
 		useMemo(() => {
-			const now = new Date();
-			const day_labels = [];
-			const new_by_day = [];
-			const resolved_by_day = [];
-			const sev = {
-				critical: [],
-				error: [],
-				warning: [],
-				informational: [],
-			};
-			let any_data = false;
-
-			for (let i = days - 1; i >= 0; i--) {
-				const date = new Date(now);
-				date.setDate(date.getDate() - i);
-				date.setHours(0, 0, 0, 0);
-				const next_day = new Date(date);
-				next_day.setDate(next_day.getDate() + 1);
-
-				const label =
-					days <= 7
-						? date.toLocaleDateString("en-US", { weekday: "short" })
-						: date.toLocaleDateString("en-US", {
-								month: "short",
-								day: "numeric",
-							});
-				day_labels.push(label);
-
-				const day_alerts = (alerts || []).filter((a) => {
-					const created = new Date(a.created_at);
-					return created >= date && created < next_day;
-				});
-
-				new_by_day.push(day_alerts.length);
-
-				const resolved_count = (alerts || []).filter((a) => {
-					if (!a.resolved_at) return false;
-					const resolved = new Date(a.resolved_at);
-					return resolved >= date && resolved < next_day;
-				}).length;
-				resolved_by_day.push(resolved_count);
-
-				for (const key of Object.keys(sev)) {
-					sev[key].push(day_alerts.filter((a) => a.severity === key).length);
-				}
-
-				if (day_alerts.length > 0 || resolved_count > 0) any_data = true;
-			}
-
+			const shown = (overview?.days || []).slice(-days);
 			return {
-				labels: day_labels,
-				new_counts: new_by_day,
-				resolved_counts: resolved_by_day,
-				severity_counts: sev,
-				has_data: any_data,
+				labels: shown.map(({ day }) =>
+					new Date(`${day}T00:00:00`).toLocaleDateString(
+						"en-US",
+						days <= 7
+							? { weekday: "short" }
+							: { month: "short", day: "numeric" },
+					),
+				),
+				new_counts: shown.map((d) => d.created),
+				resolved_counts: shown.map((d) => d.resolved),
+				severity_counts: Object.fromEntries(
+					Object.keys(SEVERITY_COLORS).map((key) => [
+						key,
+						shown.map((d) => d[key]),
+					]),
+				),
+				has_data: shown.some((d) => d.created > 0 || d.resolved > 0),
 			};
-		}, [alerts, days]);
+		}, [overview, days]);
 
 	const volume_datasets = [
 		{

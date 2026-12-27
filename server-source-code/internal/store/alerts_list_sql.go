@@ -6,8 +6,7 @@ import (
 )
 
 // AlertListParams bundles the filter, sort and pagination inputs for the
-// Alerts list page. A zero Limit means "no LIMIT" — the unbounded path the
-// overview widgets and the scheduled report renderer still rely on.
+// Alerts list page. A zero Limit means "no LIMIT".
 type AlertListParams struct {
 	Page      int
 	Limit     int
@@ -21,6 +20,10 @@ type AlertListParams struct {
 	// means no assignment filter.
 	Assignment string
 	Handling   []string
+	ActiveOnly bool
+	// HostIDs, when not nil, keeps the alerts of these hosts. Alerts without a host are dropped except release notices:
+	// user events can name accounts outside the group.
+	HostIDs []string
 }
 
 // Assignment filter values that select a group rather than a single user.
@@ -82,6 +85,16 @@ func alertsListWhereSQL(p AlertListParams) (where string, args []any, needsHisto
 	addArg := func(v any) string {
 		args = append(args, v)
 		return "$" + strconv.Itoa(len(args))
+	}
+
+	if p.ActiveOnly {
+		b.WriteString(" AND a.is_active")
+	}
+
+	if p.HostIDs != nil {
+		b.WriteString(" AND CASE WHEN jsonb_typeof(a.metadata->'host_id') = 'string' AND a.metadata->>'host_id' <> '' THEN a.metadata->>'host_id' = ANY(")
+		b.WriteString(addArg(p.HostIDs))
+		b.WriteString("::text[]) ELSE a.type IN ('server_update', 'agent_update') END")
 	}
 
 	if p.Search != "" {

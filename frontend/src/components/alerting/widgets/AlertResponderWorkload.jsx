@@ -2,49 +2,34 @@ import { ChevronRight, User, UserCheck, Users } from "lucide-react";
 import { useMemo } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
-const AlertResponderWorkload = ({ alerts, users }) => {
+const AlertResponderWorkload = ({ overview, users }) => {
 	const navigate = useNavigate();
 	const { responders, unassigned_count, avg_load } = useMemo(() => {
-		const user_map = {};
-		let _unassigned = 0;
-
-		for (const alert of alerts || []) {
-			const action = alert.current_state?.action?.toLowerCase() || "";
-			const is_terminal = ["done", "resolved"].includes(action);
-			if (is_terminal) continue;
-
-			if (alert.assigned_to_user_id) {
-				if (!user_map[alert.assigned_to_user_id]) {
-					const user = (users || []).find(
-						(u) => u.id === alert.assigned_to_user_id,
-					);
-					user_map[alert.assigned_to_user_id] = {
-						id: alert.assigned_to_user_id,
-						name: user
-							? `${user.first_name || ""} ${user.last_name || ""}`.trim() ||
-								user.username ||
-								user.email
-							: alert.assigned_to_user_id.slice(0, 8),
-						count: 0,
-					};
-				}
-				user_map[alert.assigned_to_user_id].count++;
-			} else {
-				_unassigned++;
-			}
-		}
-
-		const sorted = Object.values(user_map).sort((a, b) => b.count - a.count);
+		const open = overview?.open_by_assignee || [];
+		const sorted = open
+			.filter((o) => o.user_id)
+			.map(({ user_id, count }) => {
+				const user = (users || []).find((u) => u.id === user_id);
+				return {
+					id: user_id,
+					name: user
+						? `${user.first_name || ""} ${user.last_name || ""}`.trim() ||
+							user.username ||
+							user.email
+						: user_id.slice(0, 8),
+					count,
+				};
+			});
 		const total_assigned = sorted.reduce((sum, r) => sum + r.count, 0);
 		const _avg =
 			sorted.length > 0 ? Math.round(total_assigned / sorted.length) : 0;
 
 		return {
 			responders: sorted.slice(0, 5),
-			unassigned_count: _unassigned,
+			unassigned_count: open.find((o) => !o.user_id)?.count ?? 0,
 			avg_load: _avg,
 		};
-	}, [alerts, users]);
+	}, [overview, users]);
 
 	const max_count = responders.length > 0 ? responders[0].count : 1;
 

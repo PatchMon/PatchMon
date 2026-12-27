@@ -5,7 +5,7 @@ import { usePageRefresh } from "../../hooks/usePageRefresh";
 import {
 	alertAssigneesQuery,
 	alertStatsQuery,
-	alertsAllQuery,
+	alertsOverviewQuery,
 } from "../../queries/pageQueries";
 import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
 import AlertStats from "./AlertStats";
@@ -20,7 +20,7 @@ import {
 
 const AlertsOverview = () => {
 	const navigate = useNavigate();
-	const { data: allAlertsData } = useQuery(alertsAllQuery);
+	const { data: overview } = useQuery(alertsOverviewQuery);
 	const { data: statsData, isLoading: statsLoading } =
 		useQuery(alertStatsQuery);
 	const { data: usersData } = useQuery(alertAssigneesQuery);
@@ -29,7 +29,6 @@ const AlertsOverview = () => {
 		["alert-stats"],
 	]);
 
-	const allAlerts = allAlertsData || [];
 	const stats = statsData || {};
 
 	const openAlerts = (severity) => {
@@ -56,10 +55,10 @@ const AlertsOverview = () => {
 			<div className="motion-stagger grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6 auto-rows-[320px]">
 				<DeliveryByDestination />
 				<AlertSeverityDoughnut stats={stats} />
-				<AlertVolumeTrend alerts={allAlerts} />
-				<AlertsByType alerts={allAlerts} />
-				<RecentAlerts alerts={allAlerts} />
-				<AlertResponderWorkload alerts={allAlerts} users={usersData} />
+				<AlertVolumeTrend overview={overview} />
+				<AlertsByType overview={overview} />
+				<RecentAlerts overview={overview} />
+				<AlertResponderWorkload overview={overview} users={usersData} />
 			</div>
 		</div>
 	);
