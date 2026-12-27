@@ -48,7 +48,7 @@ func envJoinCode() string { return strings.TrimSpace(os.Getenv(EnvJoinCode)) }
 // Register installs the fleet routes and the report job.
 func Register(lic *license.Service) {
 	m := &module{portal: newPortal(), now: func() time.Time { return time.Now().UTC() }}
-	m.register(lic, hostctx.MultiContextEnabled())
+	m.register(lic, hostctx.ProcessMode() == hostctx.ModeCloud)
 }
 
 func (m *module) register(lic *license.Service, multiContext bool) {
@@ -115,7 +115,7 @@ func (a *api) db(r *http.Request) *database.DB { return a.d.DB.DB(r.Context()) }
 
 // serves also refuses a request without a registered context, which would otherwise reach the default database.
 func (a *api) serves(ctx context.Context) bool {
-	return a.m.available(a.d.MultiContext) && (!a.d.MultiContext || hostctx.EntryFromContext(ctx) != nil)
+	return a.m.available(a.d.MultiContext) && (!a.d.MultiContext || hostctx.EntryFromContext(ctx) != nil) && hostctx.KindOf(ctx) != hostctx.KindWorkspace
 }
 
 func (a *api) requireServed(next http.Handler) http.Handler {

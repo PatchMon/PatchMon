@@ -24,6 +24,8 @@ import ClientAccessUnavailable from "./ee/msp/client/ClientAccessUnavailable";
 import { FLEET_PAGE_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
 import { useClientAccess } from "./ee/msp/useClientAccess";
 import { useClientMode } from "./ee/msp/useClientMode";
+import MainOnly from "./ee/msp/workspaces/MainOnly";
+import MovedWorkspaces from "./ee/msp/workspaces/MovedWorkspaces";
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
 import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
@@ -83,6 +85,7 @@ const PolicyEditor = lazy(pageLoaders.PolicyEditor);
 const Calendar = lazy(pageLoaders.Calendar);
 const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
 const Fleet = lazy(pageLoaders.Fleet);
+const MspWorkspaces = lazy(pageLoaders.MspWorkspaces);
 const MspClientRoutes = lazy(pageLoaders.MspClientRoutes);
 
 const SIGN_IN_PATH = /^\/login(\/|$)/;
@@ -216,7 +219,21 @@ export function AppRoutes() {
 						path="/fleet"
 						element={
 							<ProtectedRoute requireAnyPermissions={FLEET_PAGE_PERMISSIONS}>
-								<Fleet />
+								<MainOnly>
+									<Fleet />
+								</MainOnly>
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/fleet/workspaces/*"
+						element={
+							<ProtectedRoute requirePermission="can_view_users">
+								<ProtectedRoute requirePermission="can_view_hosts">
+									<MainOnly>
+										<MspWorkspaces />
+									</MainOnly>
+								</ProtectedRoute>
 							</ProtectedRoute>
 						}
 					/>
@@ -282,7 +299,9 @@ export function AppRoutes() {
 						path="/automation"
 						element={
 							<ProtectedRoute requirePermission="can_view_dashboard">
-								<Automation />
+								<MainOnly>
+									<Automation />
+								</MainOnly>
 							</ProtectedRoute>
 						}
 					/>
@@ -454,6 +473,7 @@ export function AppRoutes() {
 							}
 						/>
 						<Route path="clients" element={<Navigate to="/fleet" replace />} />
+						<Route path="clients/workspaces/*" element={<MovedWorkspaces />} />
 						<Route
 							path="roles"
 							element={
@@ -575,7 +595,9 @@ export function AppRoutes() {
 							path="metrics"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<SettingsMetrics />
+									<MainOnly>
+										<SettingsMetrics />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>
@@ -609,7 +631,9 @@ export function AppRoutes() {
 								<ProtectedRoute
 									requireAnyPermissions={BILLING_PAGE_PERMISSIONS}
 								>
-									<SettingsBilling />
+									<MainOnly>
+										<SettingsBilling />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>
@@ -619,7 +643,9 @@ export function AppRoutes() {
 								<ProtectedRoute
 									requireAnyPermissions={SUPPORT_PAGE_PERMISSIONS}
 								>
-									<SettingsSupport />
+									<MainOnly>
+										<SettingsSupport />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>

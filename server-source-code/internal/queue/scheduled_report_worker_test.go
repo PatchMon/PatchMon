@@ -43,7 +43,7 @@ func reportFixture(t *testing.T, hooks *reportHooks, destinations int, ids func(
 	srv := httptest.NewServer(hooks)
 	t.Cleanup(srv.Close)
 	prev := outboundClient
-	outboundClient = func(d time.Duration) *http.Client { return &http.Client{Timeout: d} }
+	outboundClient = func(_ context.Context, d time.Duration) *http.Client { return &http.Client{Timeout: d} }
 	t.Cleanup(func() { outboundClient = prev })
 
 	d := pgtest.OpenEmpty(t)

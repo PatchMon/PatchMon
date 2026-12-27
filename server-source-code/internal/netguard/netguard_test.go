@@ -1,6 +1,7 @@
 package netguard
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -43,7 +44,7 @@ func TestValidateOutboundURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateOutboundURL(tt.raw)
+			err := ValidateOutboundURL(context.Background(), tt.raw)
 			if tt.wantErr && err == nil {
 				t.Fatalf("ValidateOutboundURL(%q) = nil, want error", tt.raw)
 			}
@@ -55,7 +56,7 @@ func TestValidateOutboundURL(t *testing.T) {
 }
 
 func TestValidateOutboundURLBlockedSentinel(t *testing.T) {
-	err := ValidateOutboundURL("http://169.254.169.254/latest/meta-data/")
+	err := ValidateOutboundURL(context.Background(), "http://169.254.169.254/latest/meta-data/")
 	if !errors.Is(err, ErrBlockedAddress) {
 		t.Fatalf("got %v, want ErrBlockedAddress", err)
 	}
@@ -67,7 +68,7 @@ func TestGuardedClientBlocksLoopbackDial(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	resp, err := GuardedClient(5 * time.Second).Get(srv.URL)
+	resp, err := GuardedClient(context.Background(), 5*time.Second).Get(srv.URL)
 	if err == nil {
 		_ = resp.Body.Close()
 		t.Fatal("guarded client dialled a loopback server, want refusal")
@@ -75,7 +76,7 @@ func TestGuardedClientBlocksLoopbackDial(t *testing.T) {
 }
 
 func TestGuardedClientConfigured(t *testing.T) {
-	c := GuardedClient(30 * time.Second)
+	c := GuardedClient(context.Background(), 30*time.Second)
 	if c.Timeout != 30*time.Second {
 		t.Fatalf("timeout = %v, want 30s", c.Timeout)
 	}

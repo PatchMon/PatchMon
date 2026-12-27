@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"net/http/httptest"
 	"testing"
 
@@ -49,11 +50,11 @@ func TestClientPortalURLFollowsTheHandOffPortal(t *testing.T) {
 	}
 	for in, want := range cases {
 		h := &SettingsHandler{cfg: &config.Config{PortalHandoffURL: in}}
-		if got := h.clientPortalURL(); got != want {
+		if got := h.clientPortalURL(context.Background()); got != want {
 			t.Errorf("%q: got %q, want %q", in, got, want)
 		}
 	}
-	if got := (&SettingsHandler{}).clientPortalURL(); got != "https://portal.patchmon.net" {
+	if got := (&SettingsHandler{}).clientPortalURL(context.Background()); got != "https://portal.patchmon.net" {
 		t.Errorf("no config: %q", got)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -144,11 +145,48 @@ func rowLabel(c db.CountFleetHostsPerClientRow) string {
 	return "Client " + c.ID
 }
 
+// tableRow has no numbers for an own workspace that was never counted.
 type tableRow struct {
-	ServerID *string `json:"server_id"`
-	Server   string  `json:"server"`
-	Licence  string  `json:"licence"`
-	clientRowView
+	ServerID  *string `json:"server_id"`
+	Workspace bool    `json:"workspace,omitempty"`
+	Server    string  `json:"server"`
+	Licence   string  `json:"licence"`
+	Name      *string `json:"name"`
+	Hosts     *int32  `json:"hosts"`
+	Active30d *int32  `json:"active_30d"`
+	Outdated  *int32  `json:"outdated"`
+	Security  *int32  `json:"security"`
+}
+
+// workspaceRow is an own workspace on this server, with its last counts or none.
+type workspaceRow struct {
+	Address   string `json:"address"`
+	Label     string `json:"label"`
+	Hosts     *int32 `json:"hosts"`
+	Active30d *int32 `json:"active_30d"`
+	Outdated  *int32 `json:"outdated"`
+	Security  *int32 `json:"security"`
+	at        time.Time
+}
+
+func workspaceRows(ctx context.Context, d *database.DB) ([]workspaceRow, error) {
+	counted, err := workspace.LastCounts(ctx, d)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]workspaceRow, 0, len(counted))
+	for _, c := range counted {
+		r := workspaceRow{Address: c.Address, Label: cleanText(c.Name, maxNameRunes), at: c.At}
+		if r.Label == "" {
+			r.Label = c.Address
+		}
+		if c.Known {
+			number := func(n int) *int32 { v := safeconv.ClampToInt32(n); return &v }
+			r.Hosts, r.Active30d, r.Outdated, r.Security = number(c.Usage.TotalHosts), number(c.Usage.ActiveHosts30d), number(c.Usage.Outdated), number(c.Usage.Security)
+		}
+		out = append(out, r)
+	}
+	return out, nil
 }
 
 type tablePage struct {
@@ -160,6 +198,8 @@ type ownServer struct {
 	name    string
 	summary summary
 	rows    []clientRow
+	// workspaces are not in summary: each has a database of its own.
+	workspaces []workspaceRow
 }
 
 type ownView struct {
@@ -180,7 +220,11 @@ func loadTable(ctx context.Context, d *database.DB, own ownServer, search string
 	if err != nil {
 		return tablePage{}, err
 	}
-	p := db.ListFleetClientRowsParams{Search: search, PageStart: start, PageSize: size, OwnName: own.name, OwnLicence: own.summary.Licence.Owner, OwnRows: raw}
+	workspaces, err := json.Marshal(append([]workspaceRow{}, own.workspaces...))
+	if err != nil {
+		return tablePage{}, err
+	}
+	p := db.ListFleetClientRowsParams{Workspaces: workspaces, Search: search, PageStart: start, PageSize: size, OwnName: own.name, OwnLicence: own.summary.Licence.Owner, OwnRows: raw}
 	found, err := d.Queries.ListFleetClientRows(ctx, p)
 	if err != nil {
 		return tablePage{}, err
@@ -188,8 +232,14 @@ func loadTable(ctx context.Context, d *database.DB, own ownServer, search string
 	out := tablePage{Rows: make([]tableRow, 0, len(found))}
 	for _, r := range found {
 		out.Total = r.Total
-		out.Rows = append(out.Rows, tableRow{ServerID: textOrNil(r.ServerID), Server: r.Server, Licence: r.Licence,
-			clientRowView: clientRow{Label: r.Name, Hosts: r.Hosts, Active30d: r.Active30d, Outdated: r.Outdated, Security: r.Security}.view()})
+		number := func(n int32) *int32 {
+			if n < 0 {
+				return nil
+			}
+			return &n
+		}
+		out.Rows = append(out.Rows, tableRow{ServerID: textOrNil(r.ServerID), Workspace: r.Workspace, Server: r.Server, Licence: r.Licence, Name: textOrNil(r.Name),
+			Hosts: number(r.Hosts), Active30d: number(r.Active30d), Outdated: number(r.Outdated), Security: number(r.Security)})
 	}
 	if len(found) == 0 && start > 0 {
 		p.PageStart, p.PageSize = 0, 1
@@ -232,7 +282,8 @@ func (a *api) own(ctx context.Context, d *database.DB) (ownServer, error) {
 		s.name = host
 	}
 	s.rows, _ = withRest(c.hosts, c.rows)
-	return s, nil
+	s.workspaces, err = workspaceRows(ctx, d)
+	return s, err
 }
 
 func memberRows(ctx context.Context, d *database.DB, membershipID string) ([]clientRowView, error) {

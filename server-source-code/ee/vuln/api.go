@@ -143,13 +143,17 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	q := a.q(r)
 	if lim, ok := a.limit(r, "pmvas"); ok {
-		claimed, err := a.claimHostSlot(r, host.ID, lim)
+		elsewhere, err := a.d.License.Elsewhere(ctx)
+		claimed := false
+		if err == nil {
+			claimed, err = a.claimHostSlot(r, host.ID, lim-elsewhere.Limits["pmvas"])
+		}
 		if err != nil {
 			handler.Error(w, http.StatusServiceUnavailable, "Could not check the CVE scanning host limit")
 			return
 		}
 		if !claimed && a.overLimitBlocks(r, "pmvas", lim) {
-			handler.JSON(w, http.StatusAccepted, limitSkip(skipHostLimit, lim))
+			handler.JSON(w, http.StatusAccepted, limitSkip(skipHostLimit, shownLimit(ctx, lim)))
 			return
 		}
 	}
@@ -159,7 +163,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lim, ok := a.limit(r, "pmvas_scans_day"); ok && int(count) > lim && a.overLimitBlocks(r, "pmvas_scans_day", lim) {
-		handler.JSON(w, http.StatusAccepted, limitSkip(skipDailyLimit, lim))
+		handler.JSON(w, http.StatusAccepted, limitSkip(skipDailyLimit, shownLimit(ctx, lim)))
 		return
 	}
 	collected, err := time.Parse(time.RFC3339, inv.CollectedAt)
@@ -204,28 +208,43 @@ func optionalText(v string) any {
 	return v
 }
 
-func limitSkip(reason string, lim int) map[string]any {
+func limitSkip(reason string, lim any) map[string]any {
 	return map[string]any{"status": "skipped", "reason": reason, "limit": lim}
+}
+
+// shownLimit is nil in a workspace, which is not told the numbers of the licence.
+func shownLimit(ctx context.Context, lim int) any {
+	if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
+		return nil
+	}
+	return lim
 }
 
 type scanLimits struct {
 	host, day       int
 	hasHost, hasDay bool
 	scanned         int64
+	hidden          bool
 }
 
 func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
 	var l scanLimits
 	l.host, l.hasHost = a.limit(r, "pmvas")
 	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
+	l.hidden = hostctx.KindOf(r.Context()) == hostctx.KindWorkspace
 	if l.hasHost {
 		l.scanned, _ = q.CountMacOrVulnHosts(r.Context(), "")
+		elsewhere, _ := a.d.License.KnownElsewhere(r.Context())
+		l.scanned += int64(elsewhere.Limits["pmvas"])
 	}
 	return l
 }
 
-func (l scanLimits) value(reason string) int {
-	if reason == skipDailyLimit {
+func (l scanLimits) value(reason string) any {
+	switch {
+	case l.hidden:
+		return nil
+	case reason == skipDailyLimit:
 		return l.day
 	}
 	return l.host
@@ -529,7 +548,9 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	var lookups *lookupUsage
 	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil {
 		doc, usage, err := a.fetchFull(r, id)
-		lookups = usage
+		if hostctx.KindOf(ctx) != hostctx.KindWorkspace {
+			lookups = usage
+		}
 		if errors.Is(err, errLookupsExhausted) {
 			handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Licence limit reached: CVE lookups per month", "code": "module_limit_reached", "limit_key": "pmvas_lookups_month"})
 			return
@@ -628,7 +649,7 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 	handler.JSON(w, http.StatusOK, map[string]any{"items": aggregatePackages(rows)})
 }
 
-func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue int) map[string]any {
+func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue any) map[string]any {
 	var value any
 	if limitReason != "" {
 		value = limitValue
@@ -894,11 +915,8 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	queued, skipped := []map[string]any{}, []map[string]any{}
 	skip := func(s db.ListVulnHostStatesRow, reason string) {
 		entry := map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason}
-		switch reason {
-		case skipHostLimit:
-			entry["limit"] = hostLimit
-		case skipDailyLimit:
-			entry["limit"] = dayLimit
+		if reason == skipHostLimit || reason == skipDailyLimit {
+			entry["limit"] = limits.value(reason)
 		}
 		skipped = append(skipped, entry)
 	}

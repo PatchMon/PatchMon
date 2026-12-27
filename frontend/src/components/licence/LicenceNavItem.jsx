@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../../contexts/AuthContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { licenseStatusQuery } from "../../queries/pageQueries";
 import {
 	COMMUNITY_REGISTERED_LABEL,
@@ -70,13 +71,14 @@ export const licenceNavLabel = (edition, status) =>
 
 export const useLicenceNav = () => {
 	const { entitlements, canManageLicense } = useAuth();
-	const mayReadStatus = canManageLicense();
+	const inWorkspace = useInWorkspace();
+	const mayReadStatus = canManageLicense() && !inWorkspace;
 	const { data } = useQuery({
 		...licenseStatusQuery,
 		enabled: mayReadStatus,
 		staleTime: 5 * 60 * 1000,
 	});
-	const edition = licenceEditionText(entitlements);
+	const edition = inWorkspace ? null : licenceEditionText(entitlements);
 	const status = mayReadStatus ? licenceNavStatus(data) : null;
 	const named = managerName(entitlements) ? editionText(entitlements) : edition;
 	return { edition, status, label: licenceNavLabel(named, status) };

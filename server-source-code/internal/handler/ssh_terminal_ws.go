@@ -451,7 +451,7 @@ func (h *SshTerminalWSHandler) handleConnection(ctx context.Context, conn *webso
 				continue
 			}
 
-			client, err := dialSSH(sshAddr, config)
+			client, err := dialSSH(ctx, sshAddr, config)
 			if err != nil {
 				h.log.Warn("ssh-terminal direct connection failed", "host_id", host.ID, "port", sshPort, "error", err)
 				send(map[string]string{"type": "error", "message": directSSHMessage(err)})
@@ -614,8 +614,8 @@ func (h *SshTerminalWSHandler) handleConnection(ctx context.Context, conn *webso
 	}
 }
 
-func dialSSH(addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
-	conn, err := netguard.DeploymentDialer(0).Dial("tcp", addr)
+func dialSSH(ctx context.Context, addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	conn, err := netguard.DeploymentDialer(ctx, 0).Dial("tcp", addr)
 	if err != nil {
 		return nil, err
 	}

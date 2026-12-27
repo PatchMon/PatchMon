@@ -2,6 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import { useToast } from "../../contexts/ToastContext";
+import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
 import {
 	invalidateVulnData,
 	scanErrorMessage,
@@ -15,6 +16,7 @@ const POLL_FOR_MS = 3 * 60 * 1000;
 export const useVulnScan = () => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
+	const workspacesOn = useWorkspacesOn();
 	const [pollUntil, setPollUntil] = useState(null);
 
 	useEffect(() => {
@@ -46,7 +48,7 @@ export const useVulnScan = () => {
 			invalidateVulnData(queryClient);
 			if (res?.queued?.length) setPollUntil(Date.now() + POLL_FOR_MS);
 		},
-		onError: (error) => toast.error(scanErrorMessage(error)),
+		onError: (error) => toast.error(scanErrorMessage(error, workspacesOn)),
 	});
 
 	return {

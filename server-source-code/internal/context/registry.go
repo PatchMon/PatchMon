@@ -98,6 +98,8 @@ type Registry struct {
 
 	aliasErr  string
 	refreshMu sync.Mutex
+
+	workspaces *Workspaces
 }
 
 // NewRegistryFromSource returns a registry loaded once from src, with no poller.

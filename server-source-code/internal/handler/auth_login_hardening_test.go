@@ -416,7 +416,7 @@ func TestOidcProviderNeedsTwoFailuresInARow(t *testing.T) {
 	}
 }
 
-func TestOidcLocalAuthDisabledRequiresWorkingSSOConfig(t *testing.T) {
+func TestOidcLocalAuthDisabledRequiresWorkingContextConfig(t *testing.T) {
 	t.Parallel()
 
 	entry := func(valid, disable bool) *OidcHandler {

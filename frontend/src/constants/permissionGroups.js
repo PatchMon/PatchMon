@@ -279,10 +279,10 @@ export const withPermissionDefaults = (roleObj) => {
 	return role;
 };
 
-export const countPermissions = (roleObj) => {
+export const countPermissions = (roleObj, groups = PERMISSION_GROUPS) => {
 	let enabled = 0;
 	let total = 0;
-	for (const group of PERMISSION_GROUPS) {
+	for (const group of groups) {
 		for (const perm of group.permissions) {
 			total++;
 			if (roleObj[perm.key]) enabled++;

@@ -27,9 +27,10 @@ func FirstUserRule(cfg *config.Config, registry bool) store.FirstUserRule {
 	}
 }
 
-// managedServer reports a server that a platform runs: managed mode, or a registry of contexts, also for a request that names none of them.
+// managedServer reports a server that somebody else runs for the context: managed mode, a registry of contexts, also for a request that names none of
+// them, or a workspace.
 func managedServer(ctx context.Context, cfg *config.Config) bool {
-	return cfg != nil && (cfg.AdminMode || cfg.RegistryDatabaseURL != "") || hostctx.EntryFromContext(ctx) != nil
+	return cfg != nil && (cfg.AdminMode || cfg.RegistryDatabaseURL != "") || hostctx.EntryFromContext(ctx) != nil || inWorkspace(ctx)
 }
 
 func signUpOpen(ctx context.Context, cfg *config.Config, s *models.Settings) bool {
@@ -53,7 +54,7 @@ func SignInPolicy(cfg *config.Config, enc *util.Encryption) store.SignInPolicyFu
 		if portalHandoffEntry(ctx, cfg) == nil || s == nil {
 			return store.SignInPolicy{}
 		}
-		r, _ := config.ResolveOidcConfig(ctx, cfg, func(context.Context) (*models.Settings, error) { return s, nil })
+		r, _ := config.ResolveOidcConfig(ctx, ContextConfig(ctx, cfg), func(context.Context) (*models.Settings, error) { return s, nil })
 		secret, _ := OidcClientSecret(r, enc)
 		sso := r.Enabled && r.IssuerURL != "" && r.ClientID != "" && secret != "" && r.RedirectURI != ""
 		issuer := r.IssuerURL

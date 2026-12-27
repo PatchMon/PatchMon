@@ -26,6 +26,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	canOpenBillingPage,
@@ -62,6 +63,7 @@ export const buildSettingsNavigation = ({
 	canManageBilling = false,
 	canUseSupport = false,
 	isAdminMode,
+	inWorkspace = false,
 	mcpConfigured = false,
 	canViewAutomation = false,
 }) => {
@@ -154,18 +156,26 @@ export const buildSettingsNavigation = ({
 
 	const serverItems = [];
 	if (canManageSettings) {
+		if (!isAdminMode && !inWorkspace) {
+			serverItems.push({
+				name: "Server URL",
+				href: "/settings/server-url",
+				icon: Wrench,
+			});
+		}
 		if (!isAdminMode) {
-			serverItems.push(
-				{ name: "Server URL", href: "/settings/server-url", icon: Wrench },
-				{ name: "Environment", href: "/settings/environment", icon: Variable },
-			);
+			serverItems.push({
+				name: "Environment",
+				href: "/settings/environment",
+				icon: Variable,
+			});
 		}
 		serverItems.push({
 			name: "Branding",
 			href: "/settings/branding",
 			icon: Image,
 		});
-		if (!isAdminMode) {
+		if (!isAdminMode && !inWorkspace) {
 			serverItems.push(
 				{
 					name: "Server Version",
@@ -177,7 +187,7 @@ export const buildSettingsNavigation = ({
 		}
 	}
 	// Automation shows asynq queue activity for every context in the process.
-	if (canViewAutomation && !isAdminMode) {
+	if (canViewAutomation && !isAdminMode && !inWorkspace) {
 		serverItems.push({
 			name: "Automation",
 			href: AUTOMATION_HREF,
@@ -200,14 +210,14 @@ export const buildSettingsNavigation = ({
 			icon: BadgeCheck,
 		});
 	}
-	if (canOpenBillingPage(access)) {
+	if (canOpenBillingPage(access) && !inWorkspace) {
 		serverItems.push({
 			name: "Billing",
 			href: "/settings/billing",
 			icon: CreditCard,
 		});
 	}
-	if (canOpenSupportPage(access)) {
+	if (canOpenSupportPage(access) && !inWorkspace) {
 		serverItems.push({
 			name: "Support",
 			href: SUPPORT_HREF,
@@ -248,6 +258,7 @@ export const useSettingsNavigation = () => {
 	} = useAuth();
 	const { settings } = useSettings();
 	const mayManageSettings = canManageSettings();
+	const inWorkspace = useInWorkspace();
 	const { data: mcpStatus } = useQuery({
 		...mcpStatusQuery,
 		enabled: mayManageSettings,
@@ -261,6 +272,7 @@ export const useSettingsNavigation = () => {
 		canManageBilling: hasPermission("can_manage_billing"),
 		canUseSupport: hasPermission("can_use_support"),
 		isAdminMode: Boolean(settings?.admin_mode),
+		inWorkspace,
 		mcpConfigured: mcpStatus?.configured === true,
 		canViewAutomation: canViewAutomationNav({
 			canViewHosts: canViewHosts?.() ?? false,
