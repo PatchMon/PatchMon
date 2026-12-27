@@ -155,16 +155,28 @@ func TestStatusSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
 			t.Errorf("%s: %+v %v", what, st, err)
 		}
 	}
+	silent := func(what string, s *simulated, state string) {
+		t.Helper()
+		st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot)
+		b, _ := json.Marshal(st)
+		if err != nil || st.State != state || strings.Contains(string(b), "can_freeze") {
+			t.Errorf("%s: %s %v", what, b, err)
+		}
+	}
 	for agent, want := range map[string]bool{"1": true, "0": false} {
 		s := newSimulated(t, vm)
 		s.conf["agent"] = agent
 		says("absent, agent "+agent, s, vm, "absent", want)
 		s.active = "active"
-		says("our task, agent "+agent, s, vm, "creating", want)
+		silent("our task creates, agent "+agent, s, "creating")
+		deleting := ours()
+		deleting["snapstate"] = "delete"
+		s.snaps = []map[string]any{deleting}
+		silent("our task deletes, agent "+agent, s, "deleting")
 		s.active, s.snaps = "inactive", []map[string]any{ours()}
 		says("ready, agent "+agent, s, vm, "ready", want)
 		s.snaps, s.conf["meta"] = nil, "uid=aaaaaaaaaaaaaaaaaaaa"
-		says("changed guest, agent "+agent, s, vm, "absent", want)
+		silent("changed guest, agent "+agent, s, "absent")
 	}
 	says("container", newSimulated(t, ct), ct, "absent", true)
 	s := newSimulated(t, vm)
@@ -181,10 +193,6 @@ func TestStatusSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
 		return run(ctx, limit, argv...)
 	}
 	says("switched on between the two looks", s, vm, "absent", true)
-	b, err := json.Marshal(hypervisor.State{})
-	if err != nil || strings.Contains(string(b), "can_freeze") {
-		t.Errorf("unknown settings: %s %v", b, err)
-	}
 }
 
 func TestAStartedFreezeIsReportedWhenProxmoxCannotBeReadAfterwards(t *testing.T) {

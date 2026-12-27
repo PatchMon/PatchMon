@@ -756,8 +756,10 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	} else if err := d.lookAtGuest(ctx, g, e, qemu, &st); err != nil {
 		return hypervisor.State{}, err
 	}
-	canFreeze := g.canFreeze()
-	st.CanFreeze = &canFreeze
+	if !busy {
+		canFreeze := g.canFreeze()
+		st.CanFreeze = &canFreeze
+	}
 	if e == nil {
 		st.State = hypervisor.SnapshotAbsent
 		if busy {
@@ -855,8 +857,6 @@ func (d *Driver) statusOfChangedGuest(ctx context.Context, g *guest, changed err
 	if g.conf["lock"] != "" {
 		return hypervisor.State{}, changed
 	}
-	canFreeze := g.canFreeze()
-	st.CanFreeze = &canFreeze
 	return st, nil
 }
 

@@ -112,7 +112,7 @@ type State struct {
 	Since *string `json:"since"`
 	// Thawed is nil when it is not known whether the guest's file systems are frozen.
 	Thawed *bool `json:"thawed"`
-	// CanFreeze is as in Readiness, and missing when the guest's settings could not be read.
+	// CanFreeze is as in Readiness, and missing while a task of ours runs and when the guest is not the expected one.
 	CanFreeze *bool `json:"can_freeze,omitempty"`
 }
 
