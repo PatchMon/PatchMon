@@ -524,6 +524,11 @@ func (s *DockerStore) ListHosts(ctx context.Context, page, limit int) ([]HostWit
 	return out, total, nil
 }
 
+// HostReadSize returns how much GetHostDockerDetail reads for a host.
+func (s *DockerStore) HostReadSize(ctx context.Context, hostID string) (db.GetHostDockerReadSizeRow, error) {
+	return s.db.DB(ctx).Queries.GetHostDockerReadSize(ctx, hostID)
+}
+
 // GetHostDockerDetail returns host with containers, images, volumes, networks.
 func (s *DockerStore) GetHostDockerDetail(ctx context.Context, hostID string) (*HostDockerDetail, error) {
 	d := s.db.DB(ctx)

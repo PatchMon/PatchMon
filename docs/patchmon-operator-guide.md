@@ -8159,6 +8159,8 @@ Host reports, compliance scans with Docker data, and patch results each have the
 
 Requests over 64 KB from the web interface, such as a logo or an action on several thousand hosts, have a share of their own too. They wait up to 4 seconds for it to receive the request and up to 4 seconds more to process it, then the page shows `The server is busy with other large requests. Try again in a few seconds`.
 
+Pages and API answers with a lot of data, such as a host with thousands of packages, a patch run with a long output, or the list of all packages with updates, also wait for memory of their own. After about 6 seconds without it they get the same 503. Smaller pages do not wait behind them.
+
 If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
 
 #### Limiting the Memory of the Server Container

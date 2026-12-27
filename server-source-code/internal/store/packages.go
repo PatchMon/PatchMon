@@ -719,6 +719,16 @@ func (s *PackagesStore) GetCategories(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// CountNeedingUpdates returns how many rows ListNeedingUpdates reads.
+func (s *PackagesStore) CountNeedingUpdates(ctx context.Context) (int64, error) {
+	return s.db.DB(ctx).Queries.CountNeedingUpdates(ctx)
+}
+
+// TopSecurity returns the packages with security updates that are pending on the most hosts, of hostIDs only when it is not nil.
+func (s *PackagesStore) TopSecurity(ctx context.Context, hostIDs []string, limit int) ([]db.TopSecurityPackagesRow, error) {
+	return s.db.DB(ctx).Queries.TopSecurityPackages(ctx, db.TopSecurityPackagesParams{HostIds: hostIDs, RowLimit: safeconv.ClampToInt32(limit)})
+}
+
 // ListNeedingUpdates returns packages that need updates with affected hosts (for dashboard).
 func (s *PackagesStore) ListNeedingUpdates(ctx context.Context) ([]map[string]interface{}, error) {
 	d := s.db.DB(ctx)

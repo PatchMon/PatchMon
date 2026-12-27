@@ -935,6 +935,17 @@ func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRu
 	return i, err
 }
 
+const getPatchRunOutputSize = `-- name: GetPatchRunOutputSize :one
+SELECT octet_length(shell_output)::bigint FROM patch_runs WHERE id = $1
+`
+
+func (q *Queries) GetPatchRunOutputSize(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRow(ctx, getPatchRunOutputSize, id)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getPatchRunWithoutOutput = `-- name: GetPatchRunWithoutOutput :one
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, ''::text AS shell_output, pr.error_message,
     pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id,
@@ -1002,7 +1013,7 @@ type GetPatchRunWithoutOutputRow struct {
 	DeclinedByUsername          *string          `json:"declined_by_username"`
 }
 
-// For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+// For everything that does not show the output, which can have 2 MB. Same columns as GetPatchRunByID.
 func (q *Queries) GetPatchRunWithoutOutput(ctx context.Context, id string) (GetPatchRunWithoutOutputRow, error) {
 	row := q.db.QueryRow(ctx, getPatchRunWithoutOutput, id)
 	var i GetPatchRunWithoutOutputRow

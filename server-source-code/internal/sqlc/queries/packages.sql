@@ -7,6 +7,21 @@ UNION
 SELECT category FROM host_packages WHERE category IS NOT NULL AND category != ''
 ORDER BY category;
 
+-- name: CountNeedingUpdates :one
+-- How many rows ListNeedingUpdates reads.
+SELECT COUNT(*) FROM host_packages WHERE needs_update = true;
+
+-- name: TopSecurityPackages :many
+-- The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
+SELECT p.id, p.name, p.category, p.latest_version, COUNT(*)::int AS affected_hosts
+FROM packages p
+JOIN host_packages hp ON hp.package_id = p.id AND hp.needs_update = true
+WHERE sqlc.narg('host_ids')::text[] IS NULL OR hp.host_id = ANY(sqlc.narg('host_ids')::text[])
+GROUP BY p.id
+HAVING bool_or(hp.is_security_update)
+ORDER BY affected_hosts DESC, p.name
+LIMIT sqlc.arg('row_limit')::int;
+
 -- name: ListNeedingUpdates :many
 SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,

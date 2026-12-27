@@ -60,8 +60,11 @@ LEFT JOIN users au ON pr.approved_by_user_id = au.id
 LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE pr.id = $1;
 
+-- name: GetPatchRunOutputSize :one
+SELECT octet_length(shell_output)::bigint FROM patch_runs WHERE id = $1;
+
 -- name: GetPatchRunWithoutOutput :one
--- For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+-- For everything that does not show the output, which can have 2 MB. Same columns as GetPatchRunByID.
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, ''::text AS shell_output, pr.error_message,
     pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id,
     pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates,
