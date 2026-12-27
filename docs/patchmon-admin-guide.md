@@ -3199,6 +3199,8 @@ A link you confirmed by hand must be confirmed again after the guest moves to an
 
 **What can be snapshotted**
 
+Snapshots need Proxmox VE 9.1 or newer. On an older node PatchMon takes none, but it still deletes snapshots it took earlier. Linking and verifying a host work on older nodes too.
+
 | Guest | Snapshot |
 |---|---|
 | All disks on LVM-thin or local ZFS | Yes |

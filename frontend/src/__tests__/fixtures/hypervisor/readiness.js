@@ -33,6 +33,7 @@ export const REASON_ENTRIES = {
 	host_agent_too_old: entry("host_agent_too_old"),
 	inventory_not_allowed: entry("inventory_not_allowed", { fix: NODE_FIX }),
 	snapshots_not_allowed: entry("snapshots_not_allowed", { fix: NODE_FIX }),
+	hypervisor_too_old: entry("hypervisor_too_old", { fix: null }),
 	snapshots_not_supported: entry("snapshots_not_supported", { fix: null }),
 	storage_unsupported: entry("storage_unsupported", { fix: null }),
 	storage_too_full: entry("storage_too_full", {

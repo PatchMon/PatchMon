@@ -13,6 +13,8 @@ const rollbackCommand = (guest, name) =>
 const PLATFORM_TEXT = {
 	proxmox: {
 		policyPath: "/etc/patchmon/policy.yaml",
+		snapshotsNeed: "Proxmox VE 9.1 or newer",
+		updateNode: (node) => `Update Proxmox VE on ${node}`,
 		storageFix:
 			"PatchMon supports LVM-thin and local ZFS. Proxmox VE cannot snapshot a container with a bind mount at all, so remove the bind mount or turn the snapshot off for this host.",
 		stuckFix:
@@ -35,6 +37,8 @@ const PLATFORM_TEXT = {
 
 const NEUTRAL_TEXT = {
 	policyPath: "policy.yaml",
+	snapshotsNeed: "a newer version of the hypervisor",
+	updateNode: (node) => `Update ${node}`,
 	storageFix: null,
 	frozenFix:
 		"Check in the hypervisor whether the file systems of this guest are frozen, and thaw them.",
@@ -250,6 +254,10 @@ const REASONS = {
 		text: `Snapshots are not allowed on ${node}.`,
 		fix: `As root on ${node}, set this line in ${platformText(platform).policyPath}:`,
 		line: "allow_guest_snapshots: true",
+	}),
+	hypervisor_too_old: ({ node, platform }) => ({
+		text: `Snapshots need ${platformText(platform).snapshotsNeed}. ${startSentence(node)} runs an older version.`,
+		fix: `${platformText(platform).updateNode(node)}, or turn the snapshot off for this host.`,
 	}),
 	snapshots_not_supported: ({ node }) => ({
 		text: `PatchMon cannot take snapshots on ${node}.`,
