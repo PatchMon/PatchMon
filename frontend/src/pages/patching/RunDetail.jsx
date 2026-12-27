@@ -43,7 +43,12 @@ import {
 	snapshotWarningText,
 } from "../../utils/hypervisorText";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
-import { hasExtraDependencies, runMessageNotice } from "../../utils/patchRun";
+import {
+	hasExtraDependencies,
+	noOutputText,
+	runMessageNotice,
+	TERMINAL_STATUSES,
+} from "../../utils/patchRun";
 import { rebootAPI } from "../../utils/rebootApi";
 import {
 	canRetryRun,
@@ -64,19 +69,6 @@ import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
 // Statuses where we should open the live WebSocket stream and show the Stop
 // Run affordance. Everything else is already terminal or still scheduled.
 const isLiveRun = (run) => run?.status === "running" || Boolean(run?.stopping);
-
-// Statuses that indicate the run has reached a final state and we should stop
-// any open live stream.
-const TERMINAL_STATUSES = new Set([
-	"completed",
-	"failed",
-	"cancelled",
-	"validated",
-	"dry_run_completed",
-	"timed_out",
-	"agent_disconnected",
-	"declined",
-]);
 
 // PostPatchReportPill renders one of two pills next to the run status:
 //
@@ -543,7 +535,7 @@ const RunDetail = () => {
 	// a readable scrollback.
 	const shellDisplay = rawShell
 		? rawShell.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
-		: "(No output yet)";
+		: noOutputText(run);
 
 	const canStop =
 		run.status === "running" &&

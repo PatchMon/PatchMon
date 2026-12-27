@@ -141,11 +141,43 @@ func (s *Service) joinedOn(ctx context.Context, prev *store.LicenseState) (strin
 
 // heldByFleet reports whether v is provided by a fleet that this server is still in, so that only leaving ends it.
 func (s *Service) heldByFleet(ctx context.Context, v Verified) (bool, error) {
-	joined := registeredFleet().Joined
-	if !v.Provided() || joined == nil {
+	if !v.Provided() {
 		return false, nil
 	}
-	return joined(ctx, s.store.Database(ctx))
+	home, err := s.fleetHome(ctx)
+	return home != nil, err
+}
+
+func (s *Service) fleetHome(ctx context.Context) (*FleetHome, error) {
+	lookup := registeredFleet().Home
+	if lookup == nil {
+		return nil, nil
+	}
+	return lookup(ctx, s.store.Database(ctx))
+}
+
+// managedBy returns the MSP that looks after this server and is the one to ask about a licence, or nil.
+func (s *Service) managedBy(ctx context.Context, v Verified) *FleetHome {
+	if s.registry != nil || s.cfg.MultiContext || s.cfg.AdminMode || dealsWithUs(v) {
+		return nil
+	}
+	home, err := s.fleetHome(ctx)
+	if err != nil {
+		s.log.Warn("licence: could not tell whether this server is in a fleet", "error", err)
+		return nil
+	}
+	return home
+}
+
+// dealsWithUs reports whether this server has business of its own with PatchMon: a working licence, a paid one that may be due, or one that needs repair.
+func dealsWithUs(v Verified) bool {
+	switch {
+	case v.State == StateUnlicensed, v.Provided():
+		return false
+	case v.State != StateReadOnly, v.Reason == ReasonClockRollback:
+		return true
+	}
+	return !v.Trial() && v.Payload.Plan != communityPlan
 }
 
 // PlatformRefresh renews the request's context licence now, on behalf of the platform.

@@ -207,6 +207,15 @@ export const providedSupportText = (provider) =>
 export const providedBillingText = (provider) =>
 	`Your licence is provided by ${provider || PROVIDER}, so there is nothing to pay here. Ask them about billing.`;
 
+export const managedText = (manager) =>
+	`${manager} looks after this PatchMon. Ask them about PRO features.`;
+
+export const managedSupportText = (manager) =>
+	`${manager} looks after this PatchMon. Ask them for support.`;
+
+export const managedBillingText = (manager) =>
+	`${manager} looks after this PatchMon, so there is nothing to pay here. Ask them about billing.`;
+
 export const providedRefusalText = (refused, provider) => {
 	const end = formatLicenceDate(refused.features_end);
 	return [

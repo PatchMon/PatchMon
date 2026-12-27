@@ -738,6 +738,11 @@ JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1
 ORDER BY hp.needs_update DESC;
 
+-- name: GetHostPackagesReadSize :one
+-- How much GetHostPackagesForScopedApi reads: its rows, and the bytes of the descriptions.
+SELECT COUNT(*)::bigint AS row_count, COALESCE(SUM(LEAST(octet_length(p.description), 1000)), 0)::bigint AS text_bytes
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id WHERE hp.host_id = $1;
+
 -- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,

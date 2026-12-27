@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -125,6 +126,15 @@ func notReadyJSON(reasons []hypervisor.Reason, names bool) []notReadyHost {
 		out = append(out, h)
 	}
 	return out
+}
+
+// notReadyFor is why a host is not ready, for the person who starts a run. A client user learns nothing about the hypervisor.
+func (h *PatchingHandler) notReadyFor(ctx context.Context, why hypervisor.Reason) []notReadyHost {
+	if clientscope.IsClient(ctx) {
+		return []notReadyHost{{HostID: why.HostID, Reason: hypervisor.SnapshotNotReady, Outcome: why.Outcome,
+			Message: "This host needs a snapshot before patching, and none can be taken now. Ask your provider."}}
+	}
+	return notReadyJSON([]hypervisor.Reason{why}, h.namesHosts(ctx))
 }
 
 // skippedNotReady is a host a bulk trigger left out because it needs a snapshot first.
@@ -472,7 +482,7 @@ func (h *PatchingHandler) snapshotPlan(ctx context.Context, contextHost, hostID 
 	}
 	if !p.mayPatch {
 		return p, &runRequestError{Status: http.StatusConflict, Body: map[string]any{"error": notReadySentence(1), "code": hypervisor.SnapshotNotReady, "total": 1,
-			"hosts": notReadyJSON([]hypervisor.Reason{*p.reason}, h.namesHosts(ctx))}, notReady: p.reason}
+			"hosts": h.notReadyFor(ctx, *p.reason)}, notReady: p.reason}
 	}
 	return p, nil
 }
@@ -480,6 +490,6 @@ func (h *PatchingHandler) snapshotPlan(ctx context.Context, contextHost, hostID 
 // addSnapshotWarning says in a success response that the run may patch without a snapshot.
 func (h *PatchingHandler) addSnapshotWarning(ctx context.Context, resp map[string]interface{}, why *hypervisor.Reason) {
 	if why != nil {
-		resp["snapshot_warnings"] = notReadyJSON([]hypervisor.Reason{*why}, h.namesHosts(ctx))
+		resp["snapshot_warnings"] = h.notReadyFor(ctx, *why)
 	}
 }

@@ -240,6 +240,11 @@ func TestSchemaChangesStayHiddenFromClients(t *testing.T) {
 			t.Errorf("hosts page%s: %d %s", path, rec.Code, rec.Body)
 		}
 	}
+	for _, host := range r.alpha.hosts[:2] {
+		if rec := r.do(r.alpha.token, http.MethodGet, "/api/v1/dashboard/hosts/"+host, ""); rec.Code != http.StatusOK || leaks(rec.Body.String(), []string{private}) != "" {
+			t.Errorf("the page of a host: %d %s", rec.Code, leaks(rec.Body.String(), []string{private}))
+		}
+	}
 }
 
 func TestRemovedColumnClosesClientLogins(t *testing.T) {

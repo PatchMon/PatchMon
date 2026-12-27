@@ -1,28 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { Building2, ExternalLink, RefreshCw } from "lucide-react";
 import { useId, useState } from "react";
-import { Link } from "react-router-dom";
-import { CLIENTS_PATH } from "../clientsModule";
-import { mspClientsQuery } from "../mspApi";
-import { useClientsAccess } from "../useClientsAccess";
+import { FLEET_PATH } from "../clientsModule";
 import FleetDialog, { CancelButton } from "./FleetDialog";
 import FleetNotice from "./FleetNotice";
 import { fleetClientsQuery } from "./fleetApi";
 import { openableAddress } from "./fleetText";
 
-const HERE = "here";
-const LOGINS_HERE = ["ready", "not_set_up", "needs_admin"];
 const STEPS = ["Add the client.", "Choose its host groups.", "Add its users."];
 const OPEN = "btn-primary min-h-[44px] gap-2 md:min-h-0";
 
 const useWorkspaceServers = () => {
-	const { canView: mayOpenHere } = useClientsAccess();
 	const fleet = useQuery(fleetClientsQuery);
-	const logins = useQuery({
-		...mspClientsQuery,
-		enabled: mayOpenHere,
-		retry: false,
-	});
 	const servers = (fleet.data?.clients ?? [])
 		.filter(({ member }) => member?.confirmed_at)
 		.map(({ id, name, member }) => ({
@@ -31,29 +20,21 @@ const useWorkspaceServers = () => {
 			address: openableAddress(member.address),
 		}))
 		.filter(({ address }) => address);
-	if (mayOpenHere && LOGINS_HERE.includes(logins.data?.logins?.state)) {
-		servers.unshift({ id: HERE, name: "This server" });
-	}
-	return { servers, checking: logins.isLoading };
+	return { servers, checking: fleet.isLoading };
 };
 
-const OpenClients = ({ server }) =>
-	server.id === HERE ? (
-		<Link to={CLIENTS_PATH} className={OPEN}>
-			Open Clients
-		</Link>
-	) : (
-		<a
-			href={new URL(CLIENTS_PATH, server.address).href}
-			target="_blank"
-			rel="noopener noreferrer"
-			aria-label={`Open Clients on ${server.name} in a new tab`}
-			className={OPEN}
-		>
-			Open Clients
-			<ExternalLink className="h-4 w-4" aria-hidden="true" />
-		</a>
-	);
+const OpenFleet = ({ server }) => (
+	<a
+		href={new URL(FLEET_PATH, server.address).href}
+		target="_blank"
+		rel="noopener noreferrer"
+		aria-label={`Open the Fleet page of ${server.name} in a new tab`}
+		className={OPEN}
+	>
+		Open its Fleet page
+		<ExternalLink className="h-4 w-4" aria-hidden="true" />
+	</a>
+);
 
 const SharedWorkspaceForm = ({ homeUsable, onAddInstall, onBack, onClose }) => {
 	const selectId = useId();
@@ -83,7 +64,7 @@ const SharedWorkspaceForm = ({ homeUsable, onAddInstall, onBack, onClose }) => {
 							Add the client install
 						</button>
 					)}
-					{!checking && server && <OpenClients server={server} />}
+					{!checking && server && <OpenFleet server={server} />}
 				</>
 			}
 		>
@@ -128,7 +109,7 @@ const SharedWorkspaceForm = ({ homeUsable, onAddInstall, onBack, onClose }) => {
 							)}
 							{servers.map(({ id, name, address }) => (
 								<option key={id} value={id}>
-									{address ? `${name}, ${address}` : name}
+									{`${name}, ${address}`}
 								</option>
 							))}
 						</select>
@@ -144,8 +125,8 @@ const SharedWorkspaceForm = ({ homeUsable, onAddInstall, onBack, onClose }) => {
 						</ol>
 					</div>
 					<p className="text-sm text-secondary-600 dark:text-secondary-300">
-						You finish it there. Nothing is added to the Fleet page, and you
-						need no join code.
+						You finish it there. Nothing is added to this page, and you need no
+						join code.
 					</p>
 				</>
 			)}

@@ -3716,7 +3716,7 @@ vault_patchmon_token_secret: "def456ghi789..."
 | `409` | Conflict | Enrolment refused; see the `code` field |
 | `429` | Too Many Requests | Token's daily host creation limit exceeded, or enrolment re-issue cooldown (`reenrol_cooldown`) |
 | `500` | Internal Server Error | Unexpected server error |
-| `503` | Service Unavailable | The database or the licence check is not available; try again after `Retry-After` seconds |
+| `503` | Service Unavailable | The database or the licence check is not available, or the server is busy with other large requests; try again after `Retry-After` seconds |
 
 #### Error Response Formats
 

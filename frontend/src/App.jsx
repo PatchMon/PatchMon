@@ -21,7 +21,7 @@ import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
 import ClientAccessUnavailable from "./ee/msp/client/ClientAccessUnavailable";
-import { FLEET_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
+import { FLEET_PAGE_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
 import { useClientAccess } from "./ee/msp/useClientAccess";
 import { useClientMode } from "./ee/msp/useClientMode";
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
@@ -83,7 +83,6 @@ const PolicyEditor = lazy(pageLoaders.PolicyEditor);
 const Calendar = lazy(pageLoaders.Calendar);
 const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
 const Fleet = lazy(pageLoaders.Fleet);
-const MspClients = lazy(pageLoaders.MspClients);
 const MspClientRoutes = lazy(pageLoaders.MspClientRoutes);
 
 const SIGN_IN_PATH = /^\/login(\/|$)/;
@@ -216,7 +215,7 @@ export function AppRoutes() {
 					<Route
 						path="/fleet"
 						element={
-							<ProtectedRoute requireAnyPermissions={FLEET_PERMISSIONS}>
+							<ProtectedRoute requireAnyPermissions={FLEET_PAGE_PERMISSIONS}>
 								<Fleet />
 							</ProtectedRoute>
 						}
@@ -454,16 +453,7 @@ export function AppRoutes() {
 								</ProtectedRoute>
 							}
 						/>
-						<Route
-							path="clients"
-							element={
-								<ProtectedRoute requirePermission="can_view_users">
-									<ProtectedRoute requirePermission="can_view_hosts">
-										<MspClients />
-									</ProtectedRoute>
-								</ProtectedRoute>
-							}
-						/>
+						<Route path="clients" element={<Navigate to="/fleet" replace />} />
 						<Route
 							path="roles"
 							element={

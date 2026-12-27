@@ -915,10 +915,11 @@ type McpSetting struct {
 }
 
 type MspClient struct {
-	ID        string             `json:"id"`
-	Name      string             `json:"name"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID               string             `json:"id"`
+	Name             string             `json:"name"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	ActOutsideWindow bool               `json:"act_outside_window"`
 }
 
 type MspClientGroup struct {
@@ -933,6 +934,7 @@ type MspClientUser struct {
 	Role      string             `json:"role"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	MayAct    bool               `json:"may_act"`
 }
 
 type MspFleetClient struct {

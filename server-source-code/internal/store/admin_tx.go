@@ -110,6 +110,18 @@ func (t *AdminTx) SetRole(ctx context.Context, role string) error {
 	return t.s.adminsRemain(ctx, t.Q, before, after)
 }
 
+// EndClientReboots cancels the reboots that the client user of ChangeRevoking asked for and that are not sent yet.
+func (t *AdminTx) EndClientReboots(ctx context.Context) error {
+	if t.userID == "" {
+		return ErrUncheckedChange
+	}
+	return endClientReboots(ctx, t.Q, t.userID)
+}
+
+func endClientReboots(ctx context.Context, q *db.Queries, userID string) error {
+	return q.CancelQueuedRebootsAskedForBy(ctx, db.CancelQueuedRebootsAskedForByParams{UserID: userID, Reason: "The client user who asked for this no longer has access to the host"})
+}
+
 func (t *AdminTx) Audit(ctx context.Context, e AuditEntry) error {
 	return insertAuditLog(ctx, t.Q, e)
 }

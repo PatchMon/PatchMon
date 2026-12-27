@@ -51,7 +51,7 @@ SELECT * FROM msp_fleet_members WHERE token_hash = $1 FOR UPDATE;
 SELECT * FROM msp_fleet_members WHERE client_id = $1 AND ended_at IS NULL FOR UPDATE;
 
 -- name: EndFleetMember :exec
-UPDATE msp_fleet_members SET ended_at = $2, ended_reason = $3 WHERE id = $1 AND ended_at IS NULL;
+UPDATE msp_fleet_members SET ended_at = $2, ended_reason = $3, labels = NULL WHERE id = $1 AND ended_at IS NULL;
 
 -- name: SaveFleetReport :exec
 UPDATE msp_fleet_members SET report_number = $2, report_ids = $3, renumber = false, new_address = $4, last_report_at = $5, last_ip = $6,
@@ -73,7 +73,10 @@ WHERE id = sqlc.arg(id) AND ended_at IS NULL
 RETURNING *;
 
 -- name: ListLatestFleetMembers :many
-SELECT DISTINCT ON (m.client_id) sqlc.embed(m),
+-- Without labels: they can be 60 MB for a large fleet. client_count is -1 when the member shares none.
+SELECT DISTINCT ON (m.client_id) m.id, m.client_id, m.joined_at, m.address, m.new_address, m.confirmed_at, m.confirmed_by_code, m.ended_at, m.ended_reason, m.last_report_at, m.last_ip,
+    m.paused_at, m.paused_ip, m.product_version, m.licence_state, m.licence_owner, m.hosts_total, m.hosts_active_30d, m.hosts_outdated, m.hosts_security, m.security_updates,
+    COALESCE(CASE WHEN m.confirmed_at IS NOT NULL THEN jsonb_array_length(m.labels) - (NOT COALESCE(jsonb_exists(m.labels->-1, 'label'), true))::int END, -1)::int AS client_count,
     (m.ended_at IS NULL AND EXISTS (SELECT 1 FROM msp_fleet_members o WHERE o.install_id = m.install_id AND o.ended_at IS NULL AND o.id <> m.id))::boolean AS same_server
 FROM msp_fleet_members m JOIN msp_fleet_clients c ON c.id = m.client_id
 WHERE c.removed_at IS NULL AND (sqlc.narg(client_id)::text IS NULL OR m.client_id = sqlc.narg(client_id))

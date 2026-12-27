@@ -72,11 +72,15 @@ func TestAdminTxEnforcesItsRules(t *testing.T) {
 				return tx.SetRole(ctx, "readonly")
 			})
 		}, ErrUncheckedChange},
-		"role: above the caller":                {func() error { return setRole("helper", target("viewer"), "docker", "docker") }, ErrCallerChanged},
-		"role: admin gives superadmin":          {func() error { return setRole("admin", target("viewer"), "superadmin", "superadmin") }, ErrCallerChanged},
-		"role: admin gives admin":               {func() error { return setRole("admin", target("viewer"), "admin", "admin") }, ErrCallerChanged},
-		"role: caller may not manage users":     {func() error { return setRole("viewer", target("viewer"), "viewer", "viewer") }, ErrCallerChanged},
-		"target: above the caller":              {func() error { return setRole("helper", target("docker"), "viewer", "viewer") }, ErrCallerChanged},
+		"role: above the caller":            {func() error { return setRole("helper", target("viewer"), "docker", "docker") }, ErrCallerChanged},
+		"role: admin gives superadmin":      {func() error { return setRole("admin", target("viewer"), "superadmin", "superadmin") }, ErrCallerChanged},
+		"role: admin gives admin":           {func() error { return setRole("admin", target("viewer"), "admin", "admin") }, ErrCallerChanged},
+		"role: caller may not manage users": {func() error { return setRole("viewer", target("viewer"), "viewer", "viewer") }, ErrCallerChanged},
+		"target: above the caller":          {func() error { return setRole("helper", target("docker"), "viewer", "viewer") }, ErrCallerChanged},
+		"target: above the caller, no grant asked": {func() error {
+			u := target("docker")
+			return users.ChangeRevoking(ctx, u.ID, AccessRevocation{By: &AdminAct{Expect: AdminEditExpect{Role: u.Role, IsActive: true}, Caller: as("helper")}}, none)
+		}, ErrCallerChanged},
 		"target: admin changes admin":           {func() error { return setRole("admin", target("admin"), "viewer", "viewer") }, ErrCallerChanged},
 		"target: admin changes superadmin":      {func() error { return setRole("admin", target("superadmin"), "viewer", "viewer") }, ErrCallerChanged},
 		"target: helper changes client user":    {func() error { return setRole("helper", seedClientUser(t, d, "viewer"), "viewer", models.RoleMSPClient) }, ErrCallerChanged},

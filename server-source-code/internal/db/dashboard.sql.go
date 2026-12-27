@@ -757,6 +757,24 @@ func (q *Queries) GetHostPackagesForScopedApi(ctx context.Context, hostID string
 	return items, nil
 }
 
+const getHostPackagesReadSize = `-- name: GetHostPackagesReadSize :one
+SELECT COUNT(*)::bigint AS row_count, COALESCE(SUM(LEAST(octet_length(p.description), 1000)), 0)::bigint AS text_bytes
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id WHERE hp.host_id = $1
+`
+
+type GetHostPackagesReadSizeRow struct {
+	RowCount  int64 `json:"row_count"`
+	TextBytes int64 `json:"text_bytes"`
+}
+
+// How much GetHostPackagesForScopedApi reads: its rows, and the bytes of the descriptions.
+func (q *Queries) GetHostPackagesReadSize(ctx context.Context, hostID string) (GetHostPackagesReadSizeRow, error) {
+	row := q.db.QueryRow(ctx, getHostPackagesReadSize, hostID)
+	var i GetHostPackagesReadSizeRow
+	err := row.Scan(&i.RowCount, &i.TextBytes)
+	return i, err
+}
+
 const getHostPackagesWithPackages = `-- name: GetHostPackagesWithPackages :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,

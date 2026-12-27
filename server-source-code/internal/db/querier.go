@@ -143,6 +143,7 @@ type Querier interface {
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelFleetCode(ctx context.Context, arg CancelFleetCodeParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
+	CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQueuedRebootsAskedForByParams) error
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
 	CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error)
 	// A snapshot is only made of the guest that passed the proof.
@@ -236,7 +237,10 @@ type Querier interface {
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
 	// Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
 	CountFailedRolloutRingHosts(ctx context.Context, arg CountFailedRolloutRingHostsParams) (int32, error)
+	CountFleetClients(ctx context.Context) (int32, error)
 	CountFleetHosts(ctx context.Context) (CountFleetHostsRow, error)
+	// Every client, also without hosts. A host in the groups of two clients counts for neither. The 30-day rule is the one of CountLicenseSeats.
+	CountFleetHostsPerClient(ctx context.Context, most int64) ([]CountFleetHostsPerClientRow, error)
 	CountHostPolicyOverrides(ctx context.Context) (int32, error)
 	CountHostWindowsUpdateRows(ctx context.Context, hostID string) (CountHostWindowsUpdateRowsRow, error)
 	CountHosts(ctx context.Context) (int64, error)
@@ -248,6 +252,8 @@ type Querier interface {
 	CountImages(ctx context.Context, arg CountImagesParams) (int32, error)
 	CountLicenseSeats(ctx context.Context) (int64, error)
 	CountMacOrVulnHosts(ctx context.Context, excludeHostID string) (int64, error)
+	// How many rows ListNeedingUpdates reads.
+	CountNeedingUpdates(ctx context.Context) (int64, error)
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
 	CountNodeGuests(ctx context.Context, arg CountNodeGuestsParams) (CountNodeGuestsRow, error)
@@ -527,6 +533,7 @@ type Querier interface {
 	GetFleetLicence(ctx context.Context, membershipID string) (MspFleetLicence, error)
 	GetFleetLicenceRequest(ctx context.Context, homeID string) (MspFleetLicenceRequest, error)
 	GetFleetMemberByCode(ctx context.Context, codeID string) (MspFleetMember, error)
+	GetFleetMemberRows(ctx context.Context, id string) ([]byte, error)
 	// The policy a host would get from joining only this group; keep the ORDER BY in step with ListPolicyScheduleLayers.
 	GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error)
 	GetGuestJob(ctx context.Context, id string) (GuestJob, error)
@@ -566,6 +573,8 @@ type Querier interface {
 	// the browser. $1 = stale threshold, $2 = down threshold (timestamps).
 	GetHostCounts(ctx context.Context, arg GetHostCountsParams) (GetHostCountsRow, error)
 	GetHostCountsForRepos(ctx context.Context, dollar_1 []string) ([]GetHostCountsForReposRow, error)
+	// How many containers, images, volumes and networks a host has, and the bytes of their labels, ports and options.
+	GetHostDockerReadSize(ctx context.Context, hostID string) (GetHostDockerReadSizeRow, error)
 	GetHostDockerStats(ctx context.Context, hostID string) (GetHostDockerStatsRow, error)
 	GetHostGroupByID(ctx context.Context, id string) (HostGroup, error)
 	GetHostGroupMemberships(ctx context.Context, hostID string) ([]string, error)
@@ -577,6 +586,8 @@ type Querier interface {
 	GetHostPackageStats(ctx context.Context, hostID string) (GetHostPackageStatsRow, error)
 	GetHostPackageStatsByHostIDs(ctx context.Context, dollar_1 []string) ([]GetHostPackageStatsByHostIDsRow, error)
 	GetHostPackagesForScopedApi(ctx context.Context, hostID string) ([]GetHostPackagesForScopedApiRow, error)
+	// How much GetHostPackagesForScopedApi reads: its rows, and the bytes of the descriptions.
+	GetHostPackagesReadSize(ctx context.Context, hostID string) (GetHostPackagesReadSizeRow, error)
 	// ListPackages and CountPackages are intentionally NOT defined here.
 	// They live as raw SQL builders in internal/store/packages_list_sql.go.
 	//
@@ -604,6 +615,8 @@ type Querier interface {
 	GetHostPackagesWithPackages(ctx context.Context, hostID string) ([]GetHostPackagesWithPackagesRow, error)
 	GetHostPolicyOverride(ctx context.Context, hostID string) (HostPolicyOverride, error)
 	GetHostPrimaryInterface(ctx context.Context, id string) (*string, error)
+	// How large the parts of a host are that GetHostsByIDs and the host page read. Client logins have no Docker tables, so those are not here.
+	GetHostReadSize(ctx context.Context, id string) (GetHostReadSizeRow, error)
 	GetHostReboot(ctx context.Context, id string) (HostReboot, error)
 	GetHostRefsForPackageIDs(ctx context.Context, arg GetHostRefsForPackageIDsParams) ([]GetHostRefsForPackageIDsRow, error)
 	// The MAC addresses alone, because the interfaces of one host can take 5 MB.
@@ -698,7 +711,8 @@ type Querier interface {
 	GetPatchPolicyByID(ctx context.Context, id string) (PatchPolicy, error)
 	GetPatchRunByID(ctx context.Context, id string) (GetPatchRunByIDRow, error)
 	GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error)
-	// For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+	GetPatchRunOutputSize(ctx context.Context, id string) (int64, error)
+	// For everything that does not show the output, which can have 2 MB. Same columns as GetPatchRunByID.
 	GetPatchRunWithoutOutput(ctx context.Context, id string) (GetPatchRunWithoutOutputRow, error)
 	GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error)
 	GetPendingUpdateCountsPerHost(ctx context.Context) ([]GetPendingUpdateCountsPerHostRow, error)
@@ -933,9 +947,12 @@ type Querier interface {
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	ListExpiredGuestJobs(ctx context.Context, now pgtype.Timestamptz) ([]string, error)
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
+	// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name.
+	ListFleetClientRows(ctx context.Context, arg ListFleetClientRowsParams) ([]ListFleetClientRowsRow, error)
 	ListFleetClients(ctx context.Context, id *string) ([]MspFleetClient, error)
 	ListFleetLicences(ctx context.Context, clientID *string) ([]MspFleetLicence, error)
 	ListFleetReleases(ctx context.Context) ([]MspFleetLicenceRequest, error)
+	ListFleetServersForCSV(ctx context.Context) ([]ListFleetServersForCSVRow, error)
 	ListFreshVulnCveIDs(ctx context.Context, arg ListFreshVulnCveIDsParams) ([]string, error)
 	ListGroupsOfOtherMSPClients(ctx context.Context, arg ListGroupsOfOtherMSPClientsParams) ([]string, error)
 	ListGuestReadsUnderWay(ctx context.Context) ([]ListGuestReadsUnderWayRow, error)
@@ -983,6 +1000,7 @@ type Querier interface {
 	ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryByApiIDParams) ([]JobHistory, error)
 	ListKnownVulnCveIDs(ctx context.Context, ids []string) ([]string, error)
 	ListLatestFleetCodes(ctx context.Context, clientID *string) ([]MspFleetCode, error)
+	// Without labels: they can be 60 MB for a large fleet. client_count is -1 when the member shares none.
 	ListLatestFleetMembers(ctx context.Context, clientID *string) ([]ListLatestFleetMembersRow, error)
 	ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsParams) ([]HostHypervisorLink, error)
 	ListListedGuests(ctx context.Context, arg ListListedGuestsParams) ([]ListListedGuestsRow, error)
@@ -1252,7 +1270,6 @@ type Querier interface {
 	RemoveFleetClient(ctx context.Context, arg RemoveFleetClientParams) error
 	RemoveMSPClientGroupsExcept(ctx context.Context, arg RemoveMSPClientGroupsExceptParams) error
 	RenameFleetClient(ctx context.Context, arg RenameFleetClientParams) error
-	RenameMSPClient(ctx context.Context, arg RenameMSPClientParams) error
 	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
@@ -1363,6 +1380,7 @@ type Querier interface {
 	// held off, are cleared.
 	SettleDeliveredSnapshot(ctx context.Context, arg SettleDeliveredSnapshotParams) error
 	SetupCompleted(ctx context.Context) (*bool, error)
+	ShareFleetClients(ctx context.Context, arg ShareFleetClientsParams) error
 	SkipOpenPatchRunSteps(ctx context.Context, arg SkipOpenPatchRunStepsParams) error
 	SkipOpenRolloutHosts(ctx context.Context, arg SkipOpenRolloutHostsParams) (int64, error)
 	SkipPendingRolloutHosts(ctx context.Context, arg SkipPendingRolloutHostsParams) (int64, error)
@@ -1388,6 +1406,8 @@ type Querier interface {
 	SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
+	// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
+	TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error)
 	TouchCalendarFeed(ctx context.Context, arg TouchCalendarFeedParams) error
 	TouchMCPOAuthGrant(ctx context.Context, id string) error
 	// An empty progress report is the agent's heartbeat while the package manager is silent.
@@ -1444,6 +1464,7 @@ type Querier interface {
 	UpdateJobHistoryDelayed(ctx context.Context, jobID string) error
 	UpdateJobHistoryFailed(ctx context.Context, arg UpdateJobHistoryFailedParams) error
 	UpdateLastLogin(ctx context.Context, arg UpdateLastLoginParams) error
+	UpdateMSPClient(ctx context.Context, arg UpdateMSPClientParams) error
 	UpdateNotificationDestination(ctx context.Context, arg UpdateNotificationDestinationParams) (NotificationDestination, error)
 	UpdateNotificationRoute(ctx context.Context, arg UpdateNotificationRouteParams) (NotificationRoute, error)
 	UpdateOidcSettings(ctx context.Context, arg UpdateOidcSettingsParams) error

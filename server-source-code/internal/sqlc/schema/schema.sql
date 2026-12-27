@@ -1929,7 +1929,8 @@ CREATE TABLE IF NOT EXISTS msp_clients (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL CONSTRAINT msp_clients_name_not_blank CHECK (btrim(name) <> ''),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    act_outside_window BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_clients_name_key ON msp_clients (lower(btrim(name)));
@@ -1963,7 +1964,8 @@ CREATE TABLE IF NOT EXISTS msp_client_users (
     role TEXT NOT NULL CONSTRAINT msp_client_users_role_allowed CHECK (btrim(role) <> '' AND role NOT IN ('admin', 'superadmin', 'patchmon_msp_client'))
         CONSTRAINT msp_client_users_role_fkey REFERENCES role_permissions(role) ON UPDATE CASCADE ON DELETE RESTRICT,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    may_act BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE INDEX IF NOT EXISTS msp_client_users_client_id_idx ON msp_client_users (client_id);

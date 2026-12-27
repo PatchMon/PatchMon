@@ -33,6 +33,7 @@ const (
 	auditFleetJoinFailed = "fleet_join_failed"
 	auditFleetLeft       = "fleet_left"
 	auditFleetRemoved    = "fleet_removed_by_home"
+	auditFleetShares     = "fleet_client_totals_changed"
 )
 
 type who struct {

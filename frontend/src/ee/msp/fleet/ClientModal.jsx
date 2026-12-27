@@ -6,23 +6,29 @@ import {
 	fieldProps,
 	ModalShell,
 } from "../../../components/settings/UsersTab";
+import Toggle from "../../../components/ui/Toggle";
 import { useAuth } from "../../../contexts/AuthContext";
 import { hostGroupsQuery } from "../../../queries/pageQueries";
+import FormButtons from "../manage/FormButtons";
+import FormError from "../manage/FormError";
+import { mspErrorText, useMspSave } from "../manage/useMspSave";
 import { mspAPI, mspClientsQuery } from "../mspApi";
 import FirstClientWarning from "./FirstClientWarning";
-import FormButtons from "./FormButtons";
-import FormError from "./FormError";
-import { mspErrorText, useMspSave } from "./useMspSave";
+import { OUTSIDE_WINDOW_LABEL } from "./sharedClients";
 
 const SEARCH_FROM = 9;
 
-const ClientModal = ({ client, onClose }) => {
+const ClientModal = ({ client, onClose, onOtherServer }) => {
 	const nameId = useId();
-	const { canViewUsers } = useAuth();
+	const { canViewUsers, canManagePolicies } = useAuth();
+	const mayLiftWindow = canManagePolicies();
 	const nameRef = useRef(null);
 	const [name, setName] = useState(client?.name ?? "");
 	const [groupIds, setGroupIds] = useState(
 		() => client?.host_groups?.map((group) => group.id) ?? [],
+	);
+	const [outsideWindow, setOutsideWindow] = useState(
+		client?.act_outside_window === true,
 	);
 	const [search, setSearch] = useState("");
 	const [submitted, setSubmitted] = useState(false);
@@ -59,7 +65,11 @@ const ClientModal = ({ client, onClose }) => {
 		event.preventDefault();
 		setSubmitted(true);
 		if (!name.trim() || save.isPending) return;
-		save.mutate({ name: name.trim(), host_group_ids: groupIds });
+		save.mutate({
+			name: name.trim(),
+			host_group_ids: groupIds,
+			act_outside_window: outsideWindow,
+		});
 	};
 
 	return (
@@ -87,6 +97,21 @@ const ClientModal = ({ client, onClose }) => {
 					onChange={(e) => setName(e.target.value)}
 				/>
 			</Field>
+
+			{!client && (
+				<p className="text-sm text-secondary-600 dark:text-secondary-300">
+					The client gets a place in the shared workspace on this server.
+					{onOtherServer && (
+						<button
+							type="button"
+							onClick={onOtherServer}
+							className="ml-1 min-h-[44px] font-medium text-primary-600 underline dark:text-primary-400 md:min-h-0"
+						>
+							Add it on another server instead
+						</button>
+					)}
+				</p>
+			)}
 
 			<fieldset>
 				<legend className="label mb-1">Host groups</legend>
@@ -150,6 +175,14 @@ const ClientModal = ({ client, onClose }) => {
 					</ul>
 				)}
 			</fieldset>
+
+			<Toggle
+				checked={outsideWindow}
+				onChange={setOutsideWindow}
+				disabled={!mayLiftWindow}
+				label={OUTSIDE_WINDOW_LABEL}
+				description={`Off: while the window of a host's policy is closed, this client's users can only check what a patch would change.${mayLiftWindow ? "" : " Your role needs Manage Policies to change this."}`}
+			/>
 
 			{!client && data?.clients?.length === 0 && (
 				<FirstClientWarning canOpenUsers={canViewUsers()} />

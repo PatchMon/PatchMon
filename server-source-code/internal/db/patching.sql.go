@@ -943,6 +943,17 @@ func (q *Queries) GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRu
 	return i, err
 }
 
+const getPatchRunOutputSize = `-- name: GetPatchRunOutputSize :one
+SELECT octet_length(shell_output)::bigint FROM patch_runs WHERE id = $1
+`
+
+func (q *Queries) GetPatchRunOutputSize(ctx context.Context, id string) (int64, error) {
+	row := q.db.QueryRow(ctx, getPatchRunOutputSize, id)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getPatchRunWithoutOutput = `-- name: GetPatchRunWithoutOutput :one
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, ''::text AS shell_output, pr.error_message,
     pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id,
@@ -1012,7 +1023,7 @@ type GetPatchRunWithoutOutputRow struct {
 	DeclinedByUsername          *string          `json:"declined_by_username"`
 }
 
-// For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+// For everything that does not show the output, which can have 2 MB. Same columns as GetPatchRunByID.
 func (q *Queries) GetPatchRunWithoutOutput(ctx context.Context, id string) (GetPatchRunWithoutOutputRow, error) {
 	row := q.db.QueryRow(ctx, getPatchRunWithoutOutput, id)
 	var i GetPatchRunWithoutOutputRow
@@ -1408,7 +1419,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -1457,6 +1468,7 @@ type ListPatchRunsRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -1512,6 +1524,7 @@ func (q *Queries) ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -1629,7 +1642,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -1678,6 +1691,7 @@ type ListPatchRunsOrderByCompletedAtRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -1730,6 +1744,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -1760,7 +1775,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -1809,6 +1824,7 @@ type ListPatchRunsOrderByCompletedAtAscRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -1861,6 +1877,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -1891,7 +1908,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -1940,6 +1957,7 @@ type ListPatchRunsOrderByCreatedAtAscRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -1992,6 +2010,7 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -2022,7 +2041,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -2071,6 +2090,7 @@ type ListPatchRunsOrderByStartedAtRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -2123,6 +2143,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -2153,7 +2174,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -2202,6 +2223,7 @@ type ListPatchRunsOrderByStartedAtAscRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -2254,6 +2276,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -2284,7 +2307,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -2333,6 +2356,7 @@ type ListPatchRunsOrderByStatusRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -2385,6 +2409,7 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -2415,7 +2440,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
-    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
@@ -2464,6 +2489,7 @@ type ListPatchRunsOrderByStatusDescRow struct {
 	WindowsIncludeApps        *bool            `json:"windows_include_apps"`
 	MacosScope                []byte           `json:"macos_scope"`
 	DispatchDeadline          pgtype.Timestamp `json:"dispatch_deadline"`
+	RebootPolicy              string           `json:"reboot_policy"`
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	FailureCause              *string          `json:"failure_cause"`
@@ -2516,6 +2542,7 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 			&i.WindowsIncludeApps,
 			&i.MacosScope,
 			&i.DispatchDeadline,
+			&i.RebootPolicy,
 			&i.ApprovalRequiredByPolicy,
 			&i.RequestedByUserIDSnapshot,
 			&i.FailureCause,
@@ -2741,7 +2768,7 @@ const markPatchRunCancelledByUser = `-- name: MarkPatchRunCancelledByUser :execr
 UPDATE patch_runs SET status = 'cancelled', error_message = $2, completed_at = NOW(), updated_at = NOW(),
     agent_end_pending = (status IN ('running', 'agent_disconnected') AND phase IS DISTINCT FROM 'pre')
 WHERE id = $1
-  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined')
+  AND status NOT IN ('cancelled','timed_out','completed','failed','validated','dry_run_completed','declined','approved')
 `
 
 type MarkPatchRunCancelledByUserParams struct {

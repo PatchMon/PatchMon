@@ -128,9 +128,15 @@ const SHARES = {
 	outdated_hosts: "How many hosts have updates waiting",
 	security_updates:
 		"How many security updates are waiting, and on how many hosts",
+	client_totals: "Totals per client, with their names",
 };
 
 export const shareText = (key) => pick(SHARES, key) ?? humaniseIdentifier(key);
+
+export const clientTotalsProblem = ({ problem, clients }) =>
+	problem === "too_many_clients"
+		? `Totals per client are not sent. This server has ${clients} clients, and either there are too many of them or their names are too long for one report. Everything else is still reported.`
+		: "Totals per client are not sent at the moment. Everything else is still reported.";
 
 export const errorCode = (error) => error?.response?.data?.code;
 

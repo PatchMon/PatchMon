@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -107,6 +108,7 @@ type taskEnqueuer interface {
 
 // RebootHostHandler dispatches reboot_host tasks to connected agents.
 type RebootHostHandler struct {
+	closed    ClosedWindowFunc
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
 	registry  agentSender
@@ -117,6 +119,12 @@ type RebootHostHandler struct {
 	emit      *notifications.Emitter
 	log       *slog.Logger
 	enabled   func(context.Context) (bool, error)
+}
+
+// WithClosedWindow holds the reboots of client users to the host's maintenance window.
+func (h *RebootHostHandler) WithClosedWindow(f ClosedWindowFunc) *RebootHostHandler {
+	h.closed = f
+	return h
 }
 
 // NewRebootHostHandler creates a reboot_host handler.
@@ -171,6 +179,18 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	if host == nil {
 		_, err := h.reboots.End(ctx, r.ID, r.HostID, store.RebootStatusFailed, "Host not found")
 		return err
+	}
+	if hook := clientscope.Installed(); hook != nil && d != nil {
+		reason, err := hook.RebootRefusal(ctx, d.RawQueryRow, r.ID)
+		if err == nil && reason == "" {
+			reason, err = outsideWindow(ctx, h.closed, d.RawQueryRow, "", r.ID, time.Duration(r.DelaySeconds)*time.Second)
+		}
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			return h.fail(ctx, d, p, r, host, reason)
+		}
 	}
 	if h.enabled != nil {
 		ok, err := h.enabled(ctx)

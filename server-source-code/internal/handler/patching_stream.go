@@ -2,10 +2,12 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
@@ -52,7 +54,12 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 
 	// Tenant-scoped lookup. If the run doesn't exist in this tenant's DB we
 	// reject the upgrade instead of completing it.
-	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
+	place := placeForRun(w, r, h.patchRuns, patchRunID)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	run, err := h.patchRuns.GetWithOutput(r.Context(), patchRunID)
 	if err != nil || run == nil {
 		http.Error(w, "Patch run not found", http.StatusNotFound)
 		return
@@ -108,9 +115,11 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 		"shell_output":  run.ShellOutput,
 		"error_message": stringPtrValue(run.ErrorMessage),
 	}
-	if err := writeJSONWithDeadline(conn, snapshot); err != nil {
+	place.send(func() { err = writeJSONWithDeadline(conn, snapshot) })
+	if err != nil {
 		return
 	}
+	place.done()
 
 	// If the run is already in a terminal state when the client connects,
 	// there is nothing live to wait for; emit a synthetic done and return.
@@ -189,6 +198,10 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 	// (sweeper, agent disconnect handler, late agent message) already
 	// terminated this run since we read it above.
 	rows, err := h.patchRuns.Cancel(r.Context(), patchRunID, "Cancelled by user")
+	if errors.Is(err, clientscope.ErrAccessChanged) {
+		writeRunRequestError(w, accessChanged())
+		return
+	}
 	if err != nil {
 		h.log.Error("patching: failed to mark run cancelled", "patch_run_id", patchRunID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to cancel run"})
@@ -238,7 +251,7 @@ func writeJSONWithDeadline(conn *websocket.Conn, v any) error {
 // isTerminalPatchStatus reports whether a run has already reached a final state.
 func isTerminalPatchStatus(status string) bool {
 	switch status {
-	case "completed", "failed", "cancelled", "timed_out", "agent_disconnected", "validated", "dry_run_completed", "declined":
+	case "completed", "failed", "cancelled", "timed_out", "agent_disconnected", "validated", "dry_run_completed", "declined", "approved":
 		return true
 	default:
 		return false

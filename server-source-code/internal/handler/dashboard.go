@@ -24,15 +24,16 @@ import (
 
 // DashboardHandler handles dashboard routes.
 type DashboardHandler struct {
-	dashboard *store.DashboardStore
-	hosts     *store.HostsStore
-	packages  *store.PackagesStore
-	users     *store.UsersStore
-	docker    *store.DockerStore
-	activity  *store.AgentActivityStore
-	inspector *asynq.Inspector
-	agents    connectedAgents
-	reboots   *RebootAvailability
+	clientWindow func(ctx context.Context, hostID string) map[string]interface{}
+	dashboard    *store.DashboardStore
+	hosts        *store.HostsStore
+	packages     *store.PackagesStore
+	users        *store.UsersStore
+	docker       *store.DockerStore
+	activity     *store.AgentActivityStore
+	inspector    *asynq.Inspector
+	agents       connectedAgents
+	reboots      *RebootAvailability
 }
 
 // WithRebootAvailability adds the caller's reboot availability to the hosts list and host detail.
@@ -115,6 +116,11 @@ func (h *DashboardHandler) attachConnectedAgents(r *http.Request, p *store.Hosts
 	if h.agents != nil {
 		p.ConnectedAPIIDs = h.agents.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context()))
 	}
+}
+
+// WithClientWindow shows client users the maintenance window they keep to on a host.
+func (h *DashboardHandler) WithClientWindow(p *PatchingHandler) {
+	h.clientWindow = p.ClientWindow
 }
 
 // NewDashboardHandler creates a new dashboard handler.
@@ -364,6 +370,16 @@ func (h *DashboardHandler) HostCounts(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, counts)
 }
 
+func (h *DashboardHandler) placeForPage(w http.ResponseWriter, r *http.Request, hostID string, withDocker bool) *readPlace {
+	n, err := h.hosts.ReadSize(r.Context(), hostID)
+	size := readJSONCopies*n.InventoryBytes + readPackageRow*n.Packages
+	if withDocker && err == nil {
+		docker, dockerErr := h.docker.HostReadSize(r.Context(), hostID)
+		size, err = size+readJSONCopies*docker.TextBytes+readDockerItem*docker.Items, dockerErr
+	}
+	return placeToRead(w, r, size, err)
+}
+
 // HostDetail handles GET /dashboard/hosts/:hostId.
 func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
@@ -374,6 +390,12 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	offset := clampOffset(parseIntQuery(r, "offset", 0))
 	include := r.URL.Query().Get("include")
 
+	withDocker := include == "docker" && h.docker != nil && !clientscope.IsClient(r.Context())
+	place := h.placeForPage(w, r, hostID, withDocker)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	detail, err := h.dashboard.GetHostDetail(r.Context(), hostID, limit, offset)
 	if err != nil || detail == nil {
 		Error(w, http.StatusNotFound, "Host not found")
@@ -384,9 +406,14 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
 	unknownToClients(r.Context(), detail)
+	if h.clientWindow != nil {
+		if window := h.clientWindow(r.Context(), hostID); window != nil {
+			detail["maintenance_window"] = window
+		}
+	}
 
 	// Include Docker data when requested (matches Node dashboard API)
-	if include == "docker" && h.docker != nil && !clientscope.IsClient(r.Context()) {
+	if withDocker {
 		dockerDetail, err := h.docker.GetHostDockerDetail(r.Context(), hostID)
 		if err == nil && dockerDetail != nil {
 			containers := make([]map[string]interface{}, len(dockerDetail.Containers))
@@ -471,7 +498,7 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	JSON(w, http.StatusOK, detail)
+	place.json(detail)
 }
 
 // formatBytes formats bytes as human-readable string (e.g. "1.5 GB").
@@ -490,12 +517,18 @@ func formatBytes(b int64) string {
 
 // Packages handles GET /dashboard/packages.
 func (h *DashboardHandler) Packages(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.packages.CountNeedingUpdates(r.Context())
+	place := placeToRead(w, r, readListRow*rows, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	pkgs, err := h.dashboard.GetPackagesWithHosts(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load packages")
 		return
 	}
-	JSON(w, http.StatusOK, pkgs)
+	place.json(pkgs)
 }
 
 // PackageTrends handles GET /dashboard/package-trends.

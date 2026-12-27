@@ -308,6 +308,7 @@ const CredentialsModal = ({ host, isOpen, onClose, plaintextApiKey }) => {
 								{macGate.locked ? (
 									<MacLicenceNotice
 										destination={macGate.destination}
+										message={macGate.message}
 										onOpen={() => {
 											if (macGate.redirect()) onClose();
 										}}

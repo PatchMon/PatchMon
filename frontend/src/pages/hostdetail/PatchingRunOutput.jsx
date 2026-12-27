@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
 import { patchingAPI } from "../../utils/patchingApi";
-import { runMessageNotice } from "../../utils/patchRun";
+import { noOutputText, runMessageNotice } from "../../utils/patchRun";
 
 const PatchingRunOutput = ({ runId }) => {
 	const {
@@ -39,7 +39,7 @@ const PatchingRunOutput = ({ runId }) => {
 	const shellDisplay =
 		run.shell_output != null && run.shell_output !== ""
 			? run.shell_output.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
-			: "(No output yet)";
+			: noOutputText(run);
 
 	const notice = runMessageNotice(run);
 

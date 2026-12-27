@@ -87,17 +87,18 @@ var changedColumns = map[string]string{
 	"packages":     "description category latest_version created_at updated_at",
 	"repositories": "all but id",
 	"patch_runs": `shell_output error_message failure_evidence run_options batch_id policy_id policy_name policy_snapshot decline_reason
-		triggered_by_user_id approved_by_user_id declined_by_user_id requested_by_user_id_snapshot requested_by_username_snapshot agent_end_pending
+		triggered_by_user_id approved_by_user_id declined_by_user_id requested_by_user_id_snapshot requested_by_username_snapshot
 		actions phase`,
 	"patch_run_items":        "message",
 	"update_history":         "error_message",
 	"users":                  "all but id username first_name last_name is_active created_at updated_at",
-	"role_permissions":       "all but id role can_view_dashboard can_view_hosts can_view_packages created_at updated_at",
+	"role_permissions":       "all but id role can_view_dashboard can_view_hosts can_view_packages can_manage_patching can_reboot_hosts created_at updated_at",
 	"settings":               "all but id update_interval reboots_enabled created_at updated_at",
 	"host_security_findings": "data",
 	"vuln_host_state":        "findings",
 	"vuln_cves":              "rejected exploit_sources fixed_in_count windows_fixes_count fetched_at full_fetched_at",
 	"vuln_inventories":       "inventory",
+	"msp_clients":            "act_outside_window",
 }
 
 func TestEveryOtherColumnHoldsItsRealValue(t *testing.T) {
@@ -219,6 +220,10 @@ var allowedDifferences = strings.Fields(`
 var allowedOnOnePage = []string{
 	"patching/runs .runs[].approval.reason",
 	"patching/runs/{id} .approval.reason",
+	"patching/dashboard .recent_runs[].own",
+	"patching/dashboard .active_runs[].own",
+	"patching/runs .runs[].own",
+	"patching/runs/{id} .own",
 	"host-groups ",
 	"packages/categories/list ",
 	"dashboard/stats .cards.totalUsers",

@@ -952,6 +952,14 @@ func UpdateIntervalMinutes(ctx context.Context, s *DashboardStore) int {
 	return UpdateIntervalMinutesFromDB(ctx, s.db)
 }
 
+// StoredList passes a JSON list from the database on as it is, without decoding it. Anything else is null.
+func StoredList(list models.JSON) json.RawMessage {
+	if len(list) == 0 || list[0] != '[' {
+		return nil
+	}
+	return json.RawMessage(list)
+}
+
 // GetHostDetail returns host detail with packages and history for dashboard (matches Node structure).
 func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, historyLimit, historyOffset int) (map[string]interface{}, error) {
 	d := s.db.DB(ctx)
@@ -972,14 +980,6 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 	var dnsServers []string
 	if len(host.DNSServers) > 0 {
 		_ = json.Unmarshal(host.DNSServers, &dnsServers)
-	}
-	var networkInterfaces []interface{}
-	if len(host.NetworkInterfaces) > 0 {
-		_ = json.Unmarshal(host.NetworkInterfaces, &networkInterfaces)
-	}
-	var diskDetails interface{}
-	if len(host.DiskDetails) > 0 {
-		_ = json.Unmarshal(host.DiskDetails, &diskDetails)
 	}
 	var loadAverage interface{}
 	if len(host.LoadAverage) > 0 {
@@ -1010,8 +1010,8 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"cpu_cores": host.CPUCores, "cpu_model": host.CPUModel,
 		"ram_installed": host.RamInstalled, "swap_size": host.SwapSize,
 		"selinux_status": host.SelinuxStatus, "created_at": host.CreatedAt, "updated_at": host.UpdatedAt,
-		"dns_servers": dnsServers, "network_interfaces": networkInterfaces,
-		"disk_details": diskDetails, "load_average": loadAverage,
+		"dns_servers": dnsServers, "network_interfaces": StoredList(host.NetworkInterfaces),
+		"disk_details": host.DiskDetails, "load_average": loadAverage,
 		"host_group_memberships": hg, "primary_interface": host.PrimaryInterface,
 		"package_manager": host.PackageManager,
 		// Until the agent checks in, os_type is "unknown", so the install

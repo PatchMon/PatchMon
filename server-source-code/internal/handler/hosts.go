@@ -581,6 +581,11 @@ func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	place := placeForHost(w, r, h.hosts, hostID)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
@@ -1248,6 +1253,11 @@ func (h *HostsHandler) GetIntegrationStatus(w http.ResponseWriter, r *http.Reque
 		Error(w, http.StatusBadRequest, "Invalid integration name")
 		return
 	}
+	place := placeForHost(w, r, h.hosts, hostID)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")

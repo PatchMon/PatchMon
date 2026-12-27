@@ -25,6 +25,22 @@ func (q *Queries) CancelHostReboot(ctx context.Context, id string) (int64, error
 	return result.RowsAffected(), nil
 }
 
+const cancelQueuedRebootsAskedForBy = `-- name: CancelQueuedRebootsAskedForBy :exec
+UPDATE host_reboots
+SET status = 'cancelled', error_message = $1::text, completed_at = NOW(), updated_at = NOW()
+WHERE requested_by_user_id = $2::text AND source = 'manual' AND status = 'queued'
+`
+
+type CancelQueuedRebootsAskedForByParams struct {
+	Reason string `json:"reason"`
+	UserID string `json:"user_id"`
+}
+
+func (q *Queries) CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQueuedRebootsAskedForByParams) error {
+	_, err := q.db.Exec(ctx, cancelQueuedRebootsAskedForBy, arg.Reason, arg.UserID)
+	return err
+}
+
 const completeHostRebootsAfterBoot = `-- name: CompleteHostRebootsAfterBoot :many
 WITH target AS (
     SELECT r.id FROM host_reboots r

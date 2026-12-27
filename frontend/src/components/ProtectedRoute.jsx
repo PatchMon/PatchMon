@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
-import { CLIENTS_PATH } from "../ee/msp/clientsModule";
+import { FLEET_PATH } from "../ee/msp/clientsModule";
 import { stashClientsReturn, takeClientsReturn } from "../ee/msp/clientsReturn";
 import { CONNECTIONS_PATH, takeDiscordReauth } from "../utils/discordLink";
 import {
@@ -37,7 +37,7 @@ const ProtectedRoute = ({
 		if (!pending) {
 			if (linkDiscord) navigate(CONNECTIONS_PATH, { replace: true });
 			else if (setPassword) navigate(PORTAL_REAUTH_RETURN, { replace: true });
-			else if (openClients) navigate(CLIENTS_PATH, { replace: true });
+			else if (openClients) navigate(FLEET_PATH, { replace: true });
 			return;
 		}
 		clearLicenceClaim();
