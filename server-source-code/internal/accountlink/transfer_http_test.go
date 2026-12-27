@@ -686,16 +686,35 @@ func TestARefusedStalledUploadIsAnsweredSoon(t *testing.T) {
 	}
 	req.Header.Set("X-Context", accountlink.TestHostA)
 	req.Header.Set("X-Expected-User", "somebody-else")
-	start := time.Now()
 	w.remember(req)
 	resp, err := w.srv.Client().Do(req)
 	if err != nil {
-		t.Fatalf("%v after %v", err, time.Since(start))
+		t.Fatalf("no answer while the upload is still open: %v", err)
 	}
 	_ = resp.Body.Close()
-	if d := time.Since(start); d > 4*time.Second || resp.StatusCode != http.StatusConflict {
-		t.Errorf("%d after %v", resp.StatusCode, d)
+	if resp.StatusCode != http.StatusConflict {
+		t.Errorf("%d", resp.StatusCode)
 	}
+
+	h := handler.NewAccountLinkHandler(w.Service, nil, nil, nil, nil, nil, w.Recorder(), true, slog.New(slog.DiscardHandler))
+	direct := httptest.NewRequest(http.MethodPost, "/tickets", untouched{t}).WithContext(context.WithValue(w.A, middleware.UserIDKey, "u1"))
+	direct.Header.Set("X-Expected-User", "somebody-else")
+	rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+	before := time.Now()
+	h.CreateTicket(rec, direct)
+	if after := time.Now(); rec.Code != http.StatusConflict || rec.reads.Before(before) || rec.reads.After(after.Add(2*time.Second)) {
+		t.Errorf("%d, and the server reads on until %s, now %s; want at most 2 seconds", rec.Code, rec.reads, after)
+	}
+}
+
+type deadlineRecorder struct {
+	*httptest.ResponseRecorder
+	reads time.Time
+}
+
+func (r *deadlineRecorder) SetReadDeadline(t time.Time) error {
+	r.reads = t
+	return nil
 }
 
 func TestOneTransferAtATimePerUser(t *testing.T) {
