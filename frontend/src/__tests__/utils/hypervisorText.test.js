@@ -57,6 +57,10 @@ const EXPECTED = {
 		"As root on pve1, set this line in /etc/patchmon/policy.yaml:",
 		"allow_guest_snapshots: true",
 	],
+	hypervisor_too_old: [
+		"Snapshots need Proxmox VE 9.1 or newer. pve1 runs an older version.",
+		"Update Proxmox VE on pve1, or turn the snapshot off for this host.",
+	],
 	snapshots_not_supported: ["PatchMon cannot take snapshots on pve1."],
 	storage_unsupported: [
 		"A disk or mount of db-01 is on storage PatchMon cannot snapshot.",
@@ -166,6 +170,9 @@ describe("reason texts", () => {
 		expect(
 			reasonInfo("storage_unsupported", { platform: "constructor" }).fix,
 		).toBeNull();
+		expect(reasonInfo("hypervisor_too_old").text).toBe(
+			"Snapshots need a newer version of the hypervisor. The hypervisor runs an older version.",
+		);
 	});
 });
 
