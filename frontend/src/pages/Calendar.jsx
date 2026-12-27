@@ -448,8 +448,14 @@ const Calendar = () => {
 	const [searchParams] = useSearchParams();
 	const prefs = useCalendarPrefs();
 	const needsSaved = !hasFilterParams(searchParams);
+	const [openedWithFilters] = useState(!needsSaved);
 	if (needsSaved && !prefs.ready) return <LoadingBlock />;
-	return <CalendarPage prefs={prefs} />;
+	return (
+		<CalendarPage
+			key={openedWithFilters || prefs.loaded ? "saved" : "unsaved"}
+			prefs={prefs}
+		/>
+	);
 };
 
 export default Calendar;
