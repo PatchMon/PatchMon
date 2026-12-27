@@ -55,9 +55,11 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 		? support.canCheckAll
 		: names.length <= support.checkLimit;
 	const closed = windowClosedText(host);
-	const ends = windowEndText(host);
 	const dryRun = canCheck && (check || Boolean(closed));
 	const blocked = restartBlocked(host, canReboot);
+	const ends = windowEndText(host, {
+		rebootAfter: !blocked && restart !== "never",
+	});
 	const hint = all ? support.removalHint : support.partialHint;
 
 	const patch = useClientAction({

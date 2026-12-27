@@ -2065,9 +2065,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		if e != nil {
 			return nil, e
 		}
-		if clientEnd = end; end != nil {
-			createOpts.DispatchDeadline = end
-		}
+		clientEnd = end
 	}
 	fourEyes := ""
 	selfApproved := false
@@ -2135,8 +2133,11 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	case extraDelay > 0 && !body.PendingApproval:
 		runAt = time.Now().Add(delay)
 	}
-	if clientEnd != nil && runAt.After(*clientEnd) {
-		return nil, windowEndsFirst(*clientEnd)
+	if clientEnd != nil && !body.PendingApproval {
+		if runAt.After(*clientEnd) {
+			return nil, windowEndsFirst(*clientEnd)
+		}
+		createOpts.DispatchDeadline = clientEnd
 	}
 
 	patchRunID := uuid.New().String()

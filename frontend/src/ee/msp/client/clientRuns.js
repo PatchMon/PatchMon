@@ -69,7 +69,9 @@ export const reviewLines = (run, username) => {
 			run.status !== "validated" &&
 			isProxmox(run.hosts?.os_type) &&
 			"This is a Proxmox host, so a full upgrade can also remove packages. Which ones is not known until the patch starts.",
-		windowEndText(run),
+		windowEndText(run, {
+			rebootAfter: ["if_required", "always"].includes(run.reboot_policy),
+		}),
 		restartNote(run.reboot_policy),
 	].filter(Boolean);
 };

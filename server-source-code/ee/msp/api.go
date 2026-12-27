@@ -445,6 +445,7 @@ func (a *api) writeError(w http.ResponseWriter, what string, err error) {
 		{errUserLimit, http.StatusForbidden, "user_limit", "User limit reached for this host's package"},
 		{store.ErrRoleGone, http.StatusConflict, "role_gone", "The role no longer exists; choose another role and try again"},
 		{store.ErrUserChanged, http.StatusConflict, "user_changed", "User was changed by someone else; reload and try again"},
+		{errNeedsPolicies, http.StatusForbidden, "policies_required", "Changing whether a client may act outside the maintenance window needs the permission to manage host policies"},
 		{store.ErrCallerChanged, http.StatusConflict, "caller_changed", "Your role or account status has changed since you signed in; sign in again and retry"},
 		{errOwnsAPITokens, http.StatusConflict, "owns_api_tokens", "This user owns active API tokens. Delete or disable them first"},
 		{store.ErrLastSuperadmin, http.StatusConflict, "last_superadmin", "The last active superadmin cannot become a client user"},

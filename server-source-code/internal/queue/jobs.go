@@ -901,8 +901,9 @@ func (h *RunPatchHandler) manualTrigger(ctx context.Context, p RunPatchPayload) 
 // PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
 type PatchGuardFunc func(ctx context.Context, hostID string) string
 
-// ClosedWindowFunc returns why a client user's run or reboot may not start on hostID now, or ""; ctx carries the context's database.
-type ClosedWindowFunc func(ctx context.Context, hostID string) (string, error)
+// ClosedWindowFunc returns why a client user's run or reboot may not go to hostID now, or "". delay is how long the
+// host waits after it; ctx carries the context's database.
+type ClosedWindowFunc func(ctx context.Context, hostID string, delay time.Duration) (string, error)
 
 // WithClosedWindow holds the runs of client users to the host's maintenance window.
 func (h *RunPatchHandler) WithClosedWindow(f ClosedWindowFunc) *RunPatchHandler {
@@ -911,7 +912,7 @@ func (h *RunPatchHandler) WithClosedWindow(f ClosedWindowFunc) *RunPatchHandler 
 }
 
 // outsideWindow asks closed for the host that a client user's waiting run or reboot has to keep to the window of.
-func outsideWindow(ctx context.Context, closed ClosedWindowFunc, query clientscope.QueryRow, runID, rebootID string) (string, error) {
+func outsideWindow(ctx context.Context, closed ClosedWindowFunc, query clientscope.QueryRow, runID, rebootID string, delay time.Duration) (string, error) {
 	hook := clientscope.Installed()
 	if hook == nil || closed == nil {
 		return "", nil
@@ -920,7 +921,7 @@ func outsideWindow(ctx context.Context, closed ClosedWindowFunc, query clientsco
 	if err != nil || hostID == "" {
 		return "", err
 	}
-	return closed(ctx, hostID)
+	return closed(ctx, hostID, delay)
 }
 
 // WithGuard checks every run against the licence before it is activated or sent.
@@ -997,7 +998,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	if hook := clientscope.Installed(); hook != nil {
 		reason, err := hook.RunRefusal(ctx, h.patchRuns.QueryRow(ctx), p.PatchRunID)
 		if err == nil && reason == "" {
-			reason, err = outsideWindow(ctx, h.closed, h.patchRuns.QueryRow(ctx), p.PatchRunID, "")
+			reason, err = outsideWindow(ctx, h.closed, h.patchRuns.QueryRow(ctx), p.PatchRunID, "", 0)
 		}
 		if err != nil {
 			return err
