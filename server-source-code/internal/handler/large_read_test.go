@@ -15,8 +15,11 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -389,6 +392,38 @@ func TestLongTextsWaitForAPlace(t *testing.T) {
 		rec := f.get(path)
 		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "u003c") || rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Type") != "application/json" {
 			t.Errorf("%s: %d %.200s", path, rec.Code, rec.Body)
+		}
+	}
+}
+
+func TestAClientWaitsOnlyForTheOutputOfARunItSees(t *testing.T) {
+	all, client := pgtest.OpenEmpty(t), pgtest.OpenEmpty(t)
+	insert := func(d *database.DB, id, output string) {
+		for _, sql := range []string{
+			`INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at) VALUES ('h', 'h', 'debian', '13', 'active', 'h', 'h', NOW(), NOW()) ON CONFLICT DO NOTHING`,
+			`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, shell_output, created_at, updated_at) VALUES ('` + id + `', 'h', 'j', 'patch_all', 'completed', '` + output + `', NOW(), NOW())`,
+		} {
+			if _, err := d.Exec(t.Context(), sql); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	own, foreign := uuid.NewString(), uuid.NewString()
+	insert(all, own, strings.Repeat("x", 2*mib))
+	insert(all, foreign, strings.Repeat("x", 2*mib))
+	insert(client, own, "")
+	shrinkReadLane(t, 32*mib, 200*time.Millisecond, time.Minute)
+	release, err := readLane.acquire(context.Background(), "", 32*mib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	ctx := clientscope.WithNormal(hostctx.WithDB(t.Context(), client), all)
+	for id, code := range map[string]int{own: http.StatusServiceUnavailable, foreign: http.StatusOK, uuid.NewString(): http.StatusOK} {
+		rec := httptest.NewRecorder()
+		place := placeForRun(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(ctx), store.NewPatchRunsStore(&hostctx.DBResolver{Default: client}), id)
+		if rec.Code != code || (place == nil) != (code != http.StatusOK) {
+			t.Errorf("own run %v, foreign run %v: %d, want %d", id == own, id == foreign, rec.Code, code)
 		}
 	}
 }
