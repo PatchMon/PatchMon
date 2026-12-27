@@ -16,8 +16,8 @@ import (
 func (ws *Workspaces) Middleware(mainDB *database.DB, rdb *redis.Client) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if check := ws.check.Load(); check != nil && strings.HasPrefix(r.URL.Path, AddressCheckPath) {
-				(*check)(w, r)
+			if check := ws.check.Load(); check != nil && strings.HasPrefix(r.URL.Path, AddressCheckPath) && check.Open() {
+				check.Answer(w, r)
 				return
 			}
 			ctx := hostctx.WithRedis(r.Context(), rdb)

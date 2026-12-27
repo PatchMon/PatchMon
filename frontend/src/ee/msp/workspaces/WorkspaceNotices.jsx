@@ -58,8 +58,8 @@ const NEEDS = {
 			</p>
 			<p>
 				Your licence includes them, but with * every unknown address would open
-				this PatchMon. Set CORS_ORIGIN to the address of this server, for
-				example https://patchmon.example.com. Then run{" "}
+				this PatchMon. Set CORS_ORIGIN to every address you open this PatchMon
+				at, for example https://patchmon.example.com. Then run{" "}
 				<Command>docker compose up -d --force-recreate server</Command>
 			</p>
 		</>

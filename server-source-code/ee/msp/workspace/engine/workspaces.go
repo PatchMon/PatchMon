@@ -73,7 +73,7 @@ type Workspaces struct {
 	lives  sync.Map
 	// known holds every address ever used, and whether requests to it may open main.
 	known atomic.Pointer[map[string]bool]
-	check atomic.Pointer[http.HandlerFunc]
+	check atomic.Pointer[AddressChecks]
 	count ElsewhereFunc
 	kept  string
 
@@ -232,7 +232,13 @@ func (w *Workspaces) Config() *config.Config { return w.cfg }
 // AddressCheckPath is answered for every address, whatever it belongs to and before CORS_ORIGIN applies.
 const AddressCheckPath = "/api/v1/msp/address-check/"
 
-func (w *Workspaces) AnswerAddressChecks(h http.HandlerFunc) { w.check.Store(&h) }
+type AddressChecks struct {
+	// Open reports whether an answer is expected. Without one the path is like any other, so nobody can tell from outside that this server serves workspaces.
+	Open   func() bool
+	Answer http.HandlerFunc
+}
+
+func (w *Workspaces) AnswerAddressChecks(c AddressChecks) { w.check.Store(&c) }
 
 // InOrigins is the first address in a CORS_ORIGIN value that a workspace has or had, or "".
 func (w *Workspaces) InOrigins(origins string) string {

@@ -194,7 +194,7 @@ func TestMainAnswersTheSameWhenTheLicenceTurnsWorkspacesOn(t *testing.T) {
 				out["wrong password"+at] = ask(direct, name, "", http.MethodPost, "/api/v1/auth/login", `{"username":"root","password":"x"}`, map[string]string{"Content-Type": "application/json"})
 				out["ping"+at] = ask(direct, name, "", http.MethodPost, "/api/v1/hosts/ping", `{}`, agent)
 				out["report"+at] = ask(direct, name, "", http.MethodPost, "/api/v1/hosts/update", `{"hostname":"till","osType":"Ubuntu","osVersion":"24.04","architecture":"x86_64","packages":[{"name":"curl","currentVersion":"1","needsUpdate":false}],"repositories":[]}`, agent)
-				for _, path := range []string{"/health", "/api/v1/auth/profile", "/api/v1/dashboard/hosts", "/api/v1/settings/login-settings"} {
+				for _, path := range []string{"/health", "/api/v1/auth/profile", "/api/v1/dashboard/hosts", "/api/v1/settings/login-settings", engine.AddressCheckPath + "x"} {
 					out[path+at] = ask(direct, name, r.tokens["root"], http.MethodGet, path, "", nil)
 				}
 			}

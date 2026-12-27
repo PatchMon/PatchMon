@@ -77,6 +77,13 @@ func (c *checks) add(address string) addressCheck {
 	return *n
 }
 
+func (c *checks) open() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.expire()
+	return len(c.list) > 0
+}
+
 func (c *checks) expire() {
 	kept := c.list[:0]
 	for _, k := range c.list {

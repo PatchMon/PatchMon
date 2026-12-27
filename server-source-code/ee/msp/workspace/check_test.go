@@ -111,8 +111,8 @@ func TestTheAddressCheck(t *testing.T) {
 	}
 	c.now = func() time.Time { return time.Now().Add(checkLifetime) }
 	r.want(r.as("root", http.MethodGet, "/address-checks/"+k.ID, nil), http.StatusNotFound, "check_not_found")
-	if rec := open(k.Link, acmeHost); rec.Code != http.StatusNotFound {
-		t.Errorf("after its time: %d", rec.Code)
+	if rec := open(k.Link, acmeHost); rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "address check") {
+		t.Errorf("after its time, like any other path: %d %s", rec.Code, rec.Body)
 	}
 }
 

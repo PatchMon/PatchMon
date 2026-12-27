@@ -420,6 +420,7 @@ func TestTheLicenceStartsWorkspaces(t *testing.T) {
 		{"set", config.Config{MSPWorkspacesEnabled: true}, none, never, own, true, false, ""},
 		{"set, one was deleted", config.Config{MSPWorkspacesEnabled: true}, deleted, never, own, true, false, ""},
 		{"Cloud", config.Config{RegistryDatabaseURL: "postgresql://registry"}, deleted, never, own, false, false, ""},
+		{"a typo on Cloud", config.Config{RegistryDatabaseURL: "postgresql://registry", MSPWorkspacesOff: true, MSPWorkspacesUnknown: "True"}, deleted, never, own, false, false, ""},
 		{"licensed, one was deleted", config.Config{}, deleted, yes, own, true, false, ""},
 		{"licence gone, one was deleted", config.Config{}, deleted, no, own, true, false, engine.WorkspacesStayOn},
 		{"licensed, any origin", config.Config{}, none, yes, "*", false, false, "CORS_ORIGIN is *"},

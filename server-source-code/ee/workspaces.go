@@ -12,12 +12,13 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 // StartWorkspaces returns nil on PatchMon Cloud and on a plain install, and the pools of the workspaces otherwise. An error must stop the start.
-func StartWorkspaces(ctx context.Context, cfg *config.Config, db *database.DB, origins string, log *slog.Logger) (*hostctx.PoolCache, error) {
-	ws, err := engine.StartWorkspaces(ctx, cfg, engine.Main{DB: db, Origins: origins, Licensed: licensed(db)}, workspace.NewSource(db, cfg), log)
+func StartWorkspaces(ctx context.Context, cfg *config.Config, db *database.DB, origins string, kr licfmt.Keyring, log *slog.Logger) (*hostctx.PoolCache, error) {
+	ws, err := engine.StartWorkspaces(ctx, cfg, engine.Main{DB: db, Origins: origins, Licensed: licensed(db, kr)}, workspace.NewSource(db, cfg), log)
 	if err != nil || ws == nil {
 		return nil, err
 	}
@@ -30,12 +31,8 @@ func StartWorkspaces(ctx context.Context, cfg *config.Config, db *database.DB, o
 }
 
 // licensed reads whether main's stored licence turns workspaces on: MSP mode does, client logins alone do not.
-func licensed(db *database.DB) func(context.Context) (bool, error) {
+func licensed(db *database.DB, kr licfmt.Keyring) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
-		kr, err := license.CompiledKeyring()
-		if err != nil {
-			return false, err
-		}
 		return license.StoredModule(ctx, store.NewLicenseStore(db), kr, "msp")
 	}
 }

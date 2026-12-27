@@ -199,7 +199,7 @@ func TestContextsUpgradeAFewAtATime(t *testing.T) {
 	peak := f.watchMigrations()
 	var wg sync.WaitGroup
 	var slow atomic.Int64
-	deadline := time.Now().Add(5 * time.Minute)
+	deadline := time.Now().Add(2 * time.Minute)
 	for i, host := range f.hosts {
 		for range 2 {
 			wg.Go(func() {
