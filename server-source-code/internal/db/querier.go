@@ -1046,7 +1046,7 @@ type Querier interface {
 	ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsParams) ([]HostHypervisorLink, error)
 	ListListedGuests(ctx context.Context, arg ListListedGuestsParams) ([]ListListedGuestsRow, error)
 	ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *string) ([]GuestSnapshot, error)
-	// One row for each storage, from the guest that reports it fullest. The order by name keeps the same storages in the list while their fill level changes.
+	// One row for each storage, from the guest that reports it fullest.
 	ListLiveSnapshotStorage(ctx context.Context, arg ListLiveSnapshotStorageParams) ([]ListLiveSnapshotStorageRow, error)
 	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListMCPAdminClients(ctx context.Context) ([]ListMCPAdminClientsRow, error)

@@ -1129,6 +1129,7 @@ func TestAFullServerRefusesTheWholePolicyWrite(t *testing.T) {
 		return f.text(`SELECT (SELECT string_agg(p::text, ',' ORDER BY p.id) FROM policies p) || (SELECT string_agg(a::text, ',' ORDER BY a.target_id) FROM policy_assignments a)
 			|| (SELECT count(*) FROM host_policy_overrides) || '/' || (SELECT count(*) FROM audit_logs)`)
 	}
+	f.exec(`UPDATE hosts SET status = 'pending'`)
 	fill := swapReadLanes(t, 50*time.Millisecond)
 	release, before := fill(), state()
 	for name, call := range map[string]func() *httptest.ResponseRecorder{

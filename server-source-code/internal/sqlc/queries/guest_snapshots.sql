@@ -262,11 +262,11 @@ ORDER BY s.delete_after, s.id LIMIT 500;
 -- name: ListOverdueSnapshots :many
 SELECT * FROM guest_snapshots WHERE state IN ('creating', 'present', 'deleting') AND delete_after < sqlc.arg('before')::timestamptz ORDER BY delete_after, id LIMIT 500;
 
--- One row for each storage, from the guest that reports it fullest. The order by name keeps the same storages in the list while their fill level changes.
+-- One row for each storage, from the guest that reports it fullest.
 -- name: ListLiveSnapshotStorage :many
 SELECT f.host_name, f.node_host_id, f.node_name, f.storage, f.used
 FROM (
-    SELECT o.*, row_number() OVER (PARTITION BY o.node_host_id ORDER BY o.storage) AS place
+    SELECT o.*, row_number() OVER (PARTITION BY o.node_host_id ORDER BY o.used DESC, o.storage) AS place
     FROM (
         SELECT DISTINCT ON (s.node_host_id, st->>'name') s.host_name, s.node_host_id, s.node_name, COALESCE(st->>'name', '')::text AS storage, u.used::float8 AS used
         FROM guest_snapshots s
@@ -278,7 +278,7 @@ FROM (
     ) o
 ) f
 WHERE f.place <= sqlc.arg('per_node')::int
-ORDER BY f.node_host_id, f.storage LIMIT 5000;
+ORDER BY f.used DESC, f.node_host_id, f.storage LIMIT sqlc.arg('most')::int;
 
 -- A node also lists what it holds of hosts that are no longer in PatchMon.
 -- name: ListHostSnapshots :many

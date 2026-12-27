@@ -41,6 +41,7 @@ const (
 	storageHighPercent  = 90
 	storageClearPercent = 88
 	storagesPerNode     = 50
+	maxStorages         = 1000
 
 	alertSnapshotOverdue = "guest_snapshot_overdue"
 	alertStorageHigh     = "guest_storage_high"
@@ -1228,7 +1229,7 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 	if err := h.raise(ctx, d, contextHost, alertSnapshotOverdue, "warning", alertOncePer, due, nil); err != nil {
 		return err
 	}
-	rows, err := jobs.SnapshotStorage(ctx, storageClearPercent, storagesPerNode)
+	rows, err := jobs.SnapshotStorage(ctx, storageClearPercent, storagesPerNode, maxStorages)
 	if err != nil {
 		return err
 	}
@@ -1247,10 +1248,11 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 		raised[key] = true
 		ofNode[node]++
 	}
-	high, keep := map[string]notifications.Event{}, map[string]bool{}
+	high, listed, ofList := map[string]notifications.Event{}, map[string]bool{}, map[string]int{}
 	for _, row := range rows {
 		key := deref(row.NodeHostID) + "/" + row.Storage
-		keep[key] = true
+		listed[key] = true
+		ofList[deref(row.NodeHostID)]++
 		if row.Used < storageHighPercent {
 			continue
 		}
@@ -1268,7 +1270,11 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 			Metadata: map[string]any{"alert_key": key, "host_id": deref(row.NodeHostID), "host_name": row.NodeName, "storage": row.Storage, "used_percent": int(row.Used)},
 		}
 	}
-	return h.raise(ctx, d, contextHost, alertStorageHigh, "warning", alertOncePer, high, keep)
+	return h.raise(ctx, d, contextHost, alertStorageHigh, "warning", alertOncePer, high, func(key string) bool {
+		// A list that reached its limit does not show that a storage has room again.
+		node, _, _ := strings.Cut(key, "/")
+		return listed[key] || len(rows) >= maxStorages || ofList[node] >= storagesPerNode
+	})
 }
 
 func alertLease(alertType, key string) string { return "alert:" + alertType + ":" + key }
@@ -1285,7 +1291,7 @@ func alertKey(metadata []byte) string {
 
 // raise sends an event for each due key and resolves alerts whose key is neither due nor kept. An open alert is not sent
 // again, except a critical one: that is repeated until it is resolved.
-func (h *RunStepsHandler) raise(ctx context.Context, d *database.DB, contextHost, alertType, severity string, oncePer time.Duration, due map[string]notifications.Event, keep map[string]bool) error {
+func (h *RunStepsHandler) raise(ctx context.Context, d *database.DB, contextHost, alertType, severity string, oncePer time.Duration, due map[string]notifications.Event, keep func(key string) bool) error {
 	active, err := d.Queries.ListActiveAlertsByType(ctx, alertType)
 	if err != nil {
 		return err
@@ -1299,7 +1305,7 @@ func (h *RunStepsHandler) raise(ctx context.Context, d *database.DB, contextHost
 		if key == "" {
 			continue
 		}
-		if _, still := due[key]; !still && !keep[key] {
+		if _, still := due[key]; !still && (keep == nil || !keep(key)) {
 			if err := alertsStore.UpdateResolved(ctx, a.ID, nil); err != nil {
 				return err
 			}

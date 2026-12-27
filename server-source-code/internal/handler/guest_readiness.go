@@ -176,7 +176,7 @@ func (h *PoliciesHandler) placeForReadiness(w http.ResponseWriter, r *http.Reque
 	if h.readiness == nil {
 		return placeToRead(w, r, 0, nil)
 	}
-	hosts, err := h.readiness.db.DB(r.Context()).Queries.CountHosts(r.Context())
+	hosts, err := h.readiness.db.DB(r.Context()).Queries.CountAllHosts(r.Context())
 	return placeToRead(w, r, readinessRead+readinessReadHost*int64(hosts), err)
 }
 
