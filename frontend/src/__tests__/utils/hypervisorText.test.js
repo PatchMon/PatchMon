@@ -253,6 +253,31 @@ describe("starting a run", () => {
 		expect(snapshotSkipText({ reason: "offline" })).toBeNull();
 	});
 
+	it("shows a client user the server's message", () => {
+		const message =
+			"This host needs a snapshot before patching, and none can be taken now. Ask your provider.";
+		const neutral = {
+			host_id: "h1",
+			reason: "snapshot_not_ready",
+			message,
+			waits: false,
+			fix: null,
+			outcome: "not_patched",
+			params: { node: null, id: null, label: null, n: null, m: null },
+		};
+		expect(
+			snapshotRefusalText({
+				response: { data: { code: "snapshot_not_ready", hosts: [neutral] } },
+			}),
+		).toBe(message);
+		expect(snapshotSkipText({ ...neutral, code: "snapshot_not_ready" })).toBe(
+			message,
+		);
+		expect(snapshotWarningText([neutral])).toBe(
+			`This run patches without a snapshot. ${message}`,
+		);
+	});
+
 	it("warns when a run goes on without a snapshot", () => {
 		expect(snapshotWarningText([entry])).toMatch(
 			/^This run patches without a snapshot\. db-01 is not linked/,

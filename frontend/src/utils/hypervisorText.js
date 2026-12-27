@@ -591,18 +591,23 @@ const entrySentence = (entry) => {
 	return [text, fix, line].filter(Boolean).join(" ");
 };
 
+const refusedSentence = (entries) => {
+	const why = entries.map(entrySentence).join(" ");
+	return entries.every((e) => e.reason === "snapshot_not_ready" && e.message)
+		? why
+		: `Not patched, because no snapshot can be taken first. ${why}`;
+};
+
 export const snapshotRefusalText = (error) => {
 	const data = error?.response?.data;
 	if (data?.code !== "snapshot_not_ready") return null;
 	const hosts = refusedHosts(error);
 	if (hosts.length === 0) return data.error || "Not ready for a snapshot.";
-	return `Not patched, because no snapshot can be taken first. ${hosts.map(entrySentence).join(" ")}`;
+	return refusedSentence(hosts);
 };
 
 export const snapshotSkipText = (skipped) =>
-	skipped?.code === "snapshot_not_ready"
-		? `Not patched, because no snapshot can be taken first. ${entrySentence(skipped)}`
-		: null;
+	skipped?.code === "snapshot_not_ready" ? refusedSentence([skipped]) : null;
 
 export const snapshotWarningText = (warnings) => {
 	const list = (warnings ?? []).filter((w) => w?.reason);
