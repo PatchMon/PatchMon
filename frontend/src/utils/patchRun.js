@@ -110,3 +110,22 @@ export const hasExtraDependencies = (run) =>
 		.includes("windows") &&
 	(extraDependencies(run).length > 0 ||
 		(run.packages_affected_count ?? 0) > requestedPackageNames(run).length);
+
+export const TERMINAL_STATUSES = new Set([
+	"completed",
+	"failed",
+	"cancelled",
+	"validated",
+	"dry_run_completed",
+	"timed_out",
+	"agent_disconnected",
+	"declined",
+]);
+
+// A host that reconnects can still send the output of its run.
+export const noOutputText = (run) =>
+	TERMINAL_STATUSES.has(run?.status) &&
+	run.status !== "agent_disconnected" &&
+	!run.stopping
+		? "(There was no output)"
+		: "(No output yet)";

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -158,32 +159,6 @@ func scopeAlertsToHostGroup(alerts []store.AlertWithDetails, groupHostIDs map[st
 		}
 	}
 	return filtered
-}
-
-func scopePackagesToHostGroup(pkgs []map[string]interface{}, groupHostIDs map[string]struct{}) []map[string]interface{} {
-	result := make([]map[string]interface{}, 0, len(pkgs))
-	for _, p := range pkgs {
-		hosts, _ := p["affectedHosts"].([]map[string]interface{})
-		filtered := make([]map[string]interface{}, 0, len(hosts))
-		isSecurity := false
-		for _, h := range hosts {
-			hostID, _ := h["hostId"].(string)
-			if _, ok := groupHostIDs[hostID]; ok {
-				filtered = append(filtered, h)
-				if sec, _ := h["isSecurityUpdate"].(bool); sec {
-					isSecurity = true
-				}
-			}
-		}
-		if len(filtered) == 0 {
-			continue
-		}
-		p["affectedHosts"] = filtered
-		p["affectedHostsCount"] = len(filtered)
-		p["isSecurityUpdate"] = isSecurity
-		result = append(result, p)
-	}
-	return result
 }
 
 // BuildScheduledReport produces HTML and CSV for a scheduled report.
@@ -566,66 +541,30 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "top_security_packages":
 			body.WriteString(sectionHeader("Top Outdated Security Packages"))
-			pkgStore := store.NewPackagesStore(d)
-			pkgs, e := pkgStore.ListNeedingUpdates(ctx)
-			if e == nil && groupHostIDs != nil {
-				pkgs = scopePackagesToHostGroup(pkgs, groupHostIDs)
-			}
+			pkgs, e := store.NewPackagesStore(d).TopSecurity(ctx, groupHostIDList, top)
 			if e == nil && len(pkgs) > 0 {
-				// Filter to security updates and sort by affected hosts count
-				var secPkgs []map[string]interface{}
-				for _, p := range pkgs {
-					if isSec, ok := p["isSecurityUpdate"].(bool); ok && isSec {
-						secPkgs = append(secPkgs, p)
+				body.WriteString(tableOpen([]string{"Package", "Category", "Affected Hosts", "Latest Version"}))
+				for n, p := range pkgs {
+					if left < 0 {
+						break
 					}
-				}
-				sort.Slice(secPkgs, func(i, j int) bool {
-					ci, _ := secPkgs[i]["affectedHostsCount"].(int)
-					cj, _ := secPkgs[j]["affectedHostsCount"].(int)
-					return ci > cj
-				})
-
-				if len(secPkgs) > 0 {
-					body.WriteString(tableOpen([]string{"Package", "Category", "Affected Hosts", "Latest Version"}))
-					n := 0
-					for _, p := range secPkgs {
-						if n >= top || left < 0 {
-							break
+					text := func(v *string) string {
+						if v == nil || *v == "" {
+							return "-"
 						}
-						name := ""
-						if v, ok := p["name"].(string); ok {
-							name = v
-						}
-						category := "-"
-						if v, ok := p["category"].(*string); ok && v != nil {
-							category = *v
-						} else if v, ok := p["category"].(string); ok && v != "" {
-							category = v
-						}
-						affected := "0"
-						if v, ok := p["affectedHostsCount"].(int); ok {
-							affected = fmt.Sprintf("%d", v)
-						}
-						latest := "-"
-						if v, ok := p["latestVersion"].(*string); ok && v != nil {
-							latest = *v
-						} else if v, ok := p["latestVersion"].(string); ok && v != "" {
-							latest = v
-						}
-						pkgLink := esc(name)
-						if baseURL != "" {
-							if pid, ok := p["id"].(string); ok {
-								pkgLink = fmt.Sprintf(`<a href="%s/packages/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(pid), esc(name))
-							}
-						}
-						body.WriteString(tableRow([]string{pkgLink, esc(category), esc(affected), esc(latest)}, n%2 == 1))
-						_ = cw.Write([]string{"top_security_package", name, affected})
-						n++
+						return *v
 					}
-					body.WriteString(`</table>`)
-				} else {
-					body.WriteString(`<p style="color:#64748b;font-size:14px;">No outstanding security packages.</p>`)
+					affected := strconv.Itoa(int(p.AffectedHosts))
+					pkgLink := esc(p.Name)
+					if baseURL != "" {
+						pkgLink = fmt.Sprintf(`<a href="%s/packages/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(p.ID), esc(p.Name))
+					}
+					body.WriteString(tableRow([]string{pkgLink, esc(text(p.Category)), esc(affected), esc(text(p.LatestVersion))}, n%2 == 1))
+					_ = cw.Write([]string{"top_security_package", p.Name, affected})
 				}
+				body.WriteString(`</table>`)
+			} else if e == nil {
+				body.WriteString(`<p style="color:#64748b;font-size:14px;">No outstanding security packages.</p>`)
 			} else {
 				body.WriteString(`<p style="color:#64748b;font-size:14px;">No package data available.</p>`)
 			}

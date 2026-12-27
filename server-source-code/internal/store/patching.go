@@ -1103,8 +1103,8 @@ func (s *PatchRunsStore) ExecutionRunID(ctx context.Context, id string) (string,
 	return run, err
 }
 
-// GetByID returns a patch run by ID with host info.
-func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
+// GetWithOutput returns a patch run by ID with host info and its output, which can take 2 MB. GetByID leaves the output empty.
+func (s *PatchRunsStore) GetWithOutput(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
 	d := s.db.DB(ctx)
 	row, err := d.Queries.GetPatchRunByID(ctx, id)
 	if err != nil {
@@ -1116,8 +1116,8 @@ func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRu
 	return &row, nil
 }
 
-// GetWithoutOutput is GetByID with an empty ShellOutput.
-func (s *PatchRunsStore) GetWithoutOutput(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
+// GetByID returns a patch run by ID with host info, and an empty ShellOutput.
+func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
 	d := s.db.DB(ctx)
 	row, err := d.Queries.GetPatchRunWithoutOutput(ctx, id)
 	if err != nil {
@@ -1135,6 +1135,15 @@ const StageStopping = "stopping"
 
 // StageInterrupted is reported by an agent that finds, after a start, a run it had not ended.
 const StageInterrupted = "interrupted"
+
+// OutputSize returns how many bytes of output a patch run has, 0 when there is no such run.
+func (s *PatchRunsStore) OutputSize(ctx context.Context, id string) (int64, error) {
+	n, err := s.db.DB(ctx).Queries.GetPatchRunOutputSize(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
 
 // UpdateOutput updates patch run based on agent stage.
 // Valid stages: started, progress, completed, failed, dry_run_completed, cancelled, stopping, interrupted.

@@ -653,6 +653,31 @@ func (q *Queries) GetDockerImageCheckStats(ctx context.Context) (GetDockerImageC
 	return i, err
 }
 
+const getHostDockerReadSize = `-- name: GetHostDockerReadSize :one
+SELECT COUNT(*)::bigint AS items, COALESCE(SUM(size), 0)::bigint AS text_bytes FROM (
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ports::text), 0) AS size FROM docker_containers WHERE docker_containers.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(options::text), 0) FROM docker_volumes WHERE docker_volumes.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ipam::text), 0) FROM docker_networks WHERE docker_networks.host_id = $1
+    UNION ALL
+    SELECT 0 FROM docker_host_images WHERE docker_host_images.host_id = $1
+) items
+`
+
+type GetHostDockerReadSizeRow struct {
+	Items     int64 `json:"items"`
+	TextBytes int64 `json:"text_bytes"`
+}
+
+// How many containers, images, volumes and networks a host has, and the bytes of their labels, ports and options.
+func (q *Queries) GetHostDockerReadSize(ctx context.Context, hostID string) (GetHostDockerReadSizeRow, error) {
+	row := q.db.QueryRow(ctx, getHostDockerReadSize, hostID)
+	var i GetHostDockerReadSizeRow
+	err := row.Scan(&i.Items, &i.TextBytes)
+	return i, err
+}
+
 const getHostDockerStats = `-- name: GetHostDockerStats :one
 SELECT
     COUNT(*)::int,

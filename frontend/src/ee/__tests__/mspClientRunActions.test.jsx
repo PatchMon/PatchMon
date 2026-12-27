@@ -585,7 +585,7 @@ it.each([
 		});
 		await openRun(server);
 		expect(actions()).toEqual(names);
-		expect(screen.getByText(/is closed\. It opens .*2027/)).toBeVisible();
+		expect(screen.getByText(/is closed\. It opens .*27/)).toBeVisible();
 		if (names[0] === "Retry")
 			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
 	},

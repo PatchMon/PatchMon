@@ -115,7 +115,7 @@ Changes made while signed in to the web UI (saving, deleting, triggering patches
 
 After first login, go to **Settings** in the PatchMon UI to configure the server URL that agents use to connect back (protocol, host, port). These are stored in the database, not in `.env`. The Settings page is also where you configure update intervals, auto-update behaviour, and other server-level options.
 
-> **Tip:** Do not edit the `docker-compose.yml` file to add env vars. The compose file uses `env_file: .env` to pass your entire `.env` into each container. All configuration lives in `.env`.
+> **Tip:** Do not edit the `docker-compose.yml` file to add env vars. The compose file uses `env_file: .env` to pass your entire `.env` into each container, except the [fleet join code](#fleet-join-code), which only the server gets. All configuration lives in `.env`.
 
 For the full list of available environment variables (rate limiting, logging, OIDC SSO, TOTP, database pool tuning, session timeouts, and more), see the [PatchMon Environment Variables Reference](#patchmon-environment-variables-reference).
 
@@ -195,6 +195,8 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      PATCHMON_FLEET_JOIN: ""
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -214,6 +216,8 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      PATCHMON_FLEET_JOIN: ""
     command: redis-server --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data
@@ -2884,6 +2888,7 @@ These variables are read from the environment only. They are not shown or editab
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL` | _(off)_ | No | Set to `on` (any other value leaves it off) to delete hosts that have stayed read-only for the removal period. This deletes the host and all its data and cannot be undone. Each removal is logged at warning level and written to the audit log as `license.read_only_host_removed`. |
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS` | `30` | No | Days a host stays read-only before it is removed, 1 to 3650. Used only while removal is on. |
 | `PATCHMON_LICENSE_READ_ONLY_WARNING_DAYS` | `7` | No | Days before removal at which the warning date reported to the licence service falls, 0 up to the removal period. PatchMon itself sends no warning email. |
+| `PATCHMON_FLEET_JOIN` | _(none)_ | No | One-time join code (`pmjoin1_...`) from your IT provider. The server uses it once, after it starts, to join the provider's fleet. It does nothing on a server that is in a fleet already or has used the code, and is ignored when `REGISTRY_DATABASE_URL` is set. See [Joining your IT provider's fleet](#fleet-join-code). |
 
 #### Hosts over the limit
 
@@ -2916,6 +2921,62 @@ services:
 ```
 
 To replace the licence, replace the file; the server picks it up within 15 minutes.
+
+#### Joining your IT provider's fleet {#fleet-join-code}
+
+If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join.
+
+**Whoever controls `.env` agrees to the join.** The server does not ask again. It gives the provider its install ID when it joins, and from then on regularly sends its address, PatchMon version, licence state, host counts, how many hosts have updates or security updates waiting, and how many different packages have security updates. It does not send host names, users or package names. **Settings → Licence** lists exactly what this server shares. There you can also leave the fleet.
+
+**One server**
+
+- **New server:** the setup script asks for the code and saves it in `.env`. If you set up by hand, add `PATCHMON_FLEET_JOIN=pmjoin1_...` to `.env` before the first start.
+- **Running server:** go to **Settings → Licence** and click **Join a fleet**. Or add the line to `.env` and run `docker compose up -d`; `docker compose restart` does not read `.env` again.
+
+A used code can stay in `.env`. It does nothing. Remove a code that was never used: if the server leaves its fleet, it tries that code.
+
+**Many servers, with Ansible or a similar tool**
+
+Ask your provider for one code per server. Before you install, create the folder `/opt/patchmon` on each server and write `/opt/patchmon/.env`, owned by root with mode `600`:
+
+```env
+CORS_ORIGIN=https://patchmon.client.example
+PATCHMON_FLEET_JOIN=pmjoin1_...
+```
+
+Write it only if it does not exist yet: the setup script adds the secrets to this file, and a second run of your tool must not remove them. Then run `setup-docker.sh` as root and without a terminal, or it waits for answers. Ansible opens a terminal unless pipelining is on, so switch it on for that task:
+
+```yaml
+- name: Write .env once
+  ansible.builtin.template:
+    src: patchmon.env.j2
+    dest: /opt/patchmon/.env
+    owner: root
+    mode: "600"
+    force: false
+
+- name: Install PatchMon
+  ansible.builtin.command:
+    cmd: bash /root/setup-docker.sh
+    creates: /opt/patchmon/docker-compose.yml
+  vars:
+    ansible_pipelining: true
+```
+
+The script keeps the two lines, adds the other settings and generates the secrets. Do not put the code in a command or in Ansible's `environment:`, because other users on the server can see it there in the process list.
+
+If the install stops half-way, for example because an image could not be downloaded, `docker-compose.yml` is already there. Ansible then skips the task the next time and reports success although PatchMon is not running. To finish such an install, run `docker compose up -d` in `/opt/patchmon`. It is a good idea to end your playbook with a check that PatchMon answers.
+
+**Compose files from before 2.2.0**
+
+An older `docker-compose.yml` also passes the code to the database and Redis containers. `setup-docker.sh --update` does not change that file. To stop it, add this to both the `database` and the `redis` service before you put a code in `.env`:
+
+```yaml
+    environment:
+      PATCHMON_FLEET_JOIN: ""
+```
+
+> **Moving the server to a new machine:** stop the old server first (`docker compose stop server`), then copy the database and `.env`, and do not start the old one again. The server cannot read its fleet membership without the keys in `.env`. If two servers report as one, or the new one starts from a backup older than the last report, the provider's server pauses it until the provider resumes it.
 
 #### CVE scanning
 
@@ -8097,6 +8158,8 @@ The server sets aside a fixed amount of memory for large agent uploads. When it 
 Host reports, compliance scans with Docker data, and patch results each have their own share of this memory, so that they do not hold up each other. Check-ins of up to 64 KB do not need any of it.
 
 Requests over 64 KB from the web interface, such as a logo or an action on several thousand hosts, have a share of their own too. They wait up to 4 seconds for it to receive the request and up to 4 seconds more to process it, then the page shows `The server is busy with other large requests. Try again in a few seconds`.
+
+Pages and API answers with a lot of data, such as a host with thousands of packages, a patch run with a long output, or the list of all packages with updates, also wait for memory of their own. After about 6 seconds without it they get the same 503. Smaller pages do not wait behind them.
 
 If agents often get this 503, give the server more memory: set `GOMEMLIMIT` in `.env`, for example `GOMEMLIMIT=1GiB`, and run `docker compose up -d`. The memory for uploads grows with it, up to a `GOMEMLIMIT` of `2GiB`. Below `256MiB` it stays the same.
 

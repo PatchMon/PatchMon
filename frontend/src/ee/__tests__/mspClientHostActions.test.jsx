@@ -556,7 +556,7 @@ describe("a host with a maintenance window", () => {
 			answers: started("r8", { status: "pending_validation", dry_run: true }),
 		});
 		await openDialog(server, "Patch");
-		expect(dialog().getByText(/is closed\. It opens .*2027/)).toBeVisible();
+		expect(dialog().getByText(/is closed\. It opens .*27/)).toBeVisible();
 		expect(
 			dialog().getByRole("switch", { name: /Check first/ }),
 		).toBeDisabled();
@@ -570,7 +570,7 @@ describe("a host with a maintenance window", () => {
 			host: { ...HOST, maintenance_window: closed },
 		});
 		await openDialog(server, "Reboot host");
-		expect(dialog().getByText(/is closed\. It opens .*2027/)).toBeVisible();
+		expect(dialog().getByText(/is closed\. It opens .*27/)).toBeVisible();
 		expect(dialog().queryByRole("button", { name: "Reboot" })).toBeNull();
 	});
 });

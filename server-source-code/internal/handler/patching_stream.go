@@ -54,7 +54,12 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 
 	// Tenant-scoped lookup. If the run doesn't exist in this tenant's DB we
 	// reject the upgrade instead of completing it.
-	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
+	place := placeForRun(w, r, h.patchRuns, patchRunID)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	run, err := h.patchRuns.GetWithOutput(r.Context(), patchRunID)
 	if err != nil || run == nil {
 		http.Error(w, "Patch run not found", http.StatusNotFound)
 		return
@@ -110,9 +115,11 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 		"shell_output":  run.ShellOutput,
 		"error_message": stringPtrValue(run.ErrorMessage),
 	}
-	if err := writeJSONWithDeadline(conn, snapshot); err != nil {
+	place.send(func() { err = writeJSONWithDeadline(conn, snapshot) })
+	if err != nil {
 		return
 	}
+	place.done()
 
 	// If the run is already in a terminal state when the client connects,
 	// there is nothing live to wait for; emit a synthetic done and return.

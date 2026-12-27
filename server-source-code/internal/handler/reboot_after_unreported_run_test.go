@@ -131,7 +131,7 @@ func TestAnInterruptedRunKeepsItsOutputAndFails(t *testing.T) {
 
 			f.complete(hostID, runID, report)
 
-			run, err := f.runs.GetByID(f.ctx, runID)
+			run, err := f.runs.GetWithOutput(f.ctx, runID)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -171,6 +171,37 @@ func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.H
 	return dbHostToModel(rows[0]), nil
 }
 
+// AnyInterfaceAddress reports whether match holds for an address of the host's interfaces. It keeps one address at a time.
+func (s *HostsStore) AnyInterfaceAddress(ctx context.Context, id string, match func(string) bool) (bool, error) {
+	rows, err := s.db.DB(ctx).Raw(ctx, `SELECT a->>'address' FROM hosts h,
+		jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]' END) i,
+		jsonb_array_elements(CASE WHEN jsonb_typeof(i->'addresses') = 'array' THEN i->'addresses' ELSE '[]' END) a
+		WHERE h.id = $1 AND a->>'address' IS NOT NULL`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return false, err
+		}
+		if match(address) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// ReadSize returns how much GetWithInventory and the host page read for a host, all 0 when there is no such host.
+func (s *HostsStore) ReadSize(ctx context.Context, id string) (db.GetHostReadSizeRow, error) {
+	size, err := s.db.DB(ctx).Queries.GetHostReadSize(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return size, nil
+	}
+	return size, err
+}
+
 // GetByID returns a host by ID.
 func (s *HostsStore) GetByID(ctx context.Context, id string) (*models.Host, error) {
 	hosts, err := s.GetByIDs(ctx, []string{id})
