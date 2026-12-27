@@ -112,13 +112,36 @@ func placeForRun(w http.ResponseWriter, r *http.Request, runs *store.PatchRunsSt
 	return placeToRead(w, r, readOutputBytes*n, err)
 }
 
+// maxStoredEntries is how many entries fields=id,name shows.
+const maxStoredEntries = 1000
+
 // placeForStored is placeToRead for all entries of a list with a limit. More than that can be there from before the limit: what no place is large
-// enough for is refused.
-func placeForStored(w http.ResponseWriter, r *http.Request, d database.DBProvider, l store.BoundedList, remove string) *readPlace {
+// enough for is refused. With fields=id,name it answers itself, however large the list is, and returns nil.
+func placeForStored(w http.ResponseWriter, r *http.Request, d database.DBProvider, l store.BoundedList) *readPlace {
+	short := func(limit int) []store.StoredEntry {
+		entries, err := l.Largest(r.Context(), d.DB(r.Context()), limit)
+		if err != nil {
+			slog.Error("could not read the short form of a list", "list", l.Name(), "error", err)
+			return nil
+		}
+		return entries
+	}
+	if r.URL.Query().Get("fields") == "id,name" {
+		entries := short(maxStoredEntries)
+		if entries == nil {
+			Error(w, http.StatusInternalServerError, "Failed to list the "+l.Name())
+			return nil
+		}
+		JSON(w, http.StatusOK, entries)
+		return nil
+	}
 	rows, bytes, err := l.Size(r.Context(), d.DB(r.Context()))
 	if most := max(17<<20, readLane.limit/4); bytes > most {
-		Error(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("All %s together have %d MB, more than the server can list with its memory (%d MB). Delete some with DELETE %s/{id}, or raise GOMEMLIMIT",
-			l.Name(), bytes>>20, most>>20, remove))
+		JSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+			"error": fmt.Sprintf("There is too much to show: your %s have %d MB of settings, and this server can show %d MB. Delete the largest ones, or give the server more memory",
+				l.Name(), bytes>>20, most>>20),
+			"code": "list_too_large", "largest": short(5),
+		})
 		return nil
 	}
 	return placeToRead(w, r, readListRow*rows+readTextBytes*bytes, err)

@@ -268,7 +268,7 @@ func (h *NotificationsHandler) DeleteDestination(w http.ResponseWriter, r *http.
 
 // ListRoutes GET /notifications/routes
 func (h *NotificationsHandler) ListRoutes(w http.ResponseWriter, r *http.Request) {
-	place := placeForStored(w, r, h.db, store.EventRules, "/api/v1/notifications/routes")
+	place := placeForStored(w, r, h.db, store.EventRules)
 	if place == nil {
 		return
 	}
@@ -712,7 +712,7 @@ func (h *NotificationsHandler) scheduledReportToMap(row db.ScheduledReport) map[
 
 // ListScheduledReports GET /notifications/scheduled-reports
 func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *http.Request) {
-	place := placeForStored(w, r, h.db, store.ScheduledReports, "/api/v1/notifications/scheduled-reports")
+	place := placeForStored(w, r, h.db, store.ScheduledReports)
 	if place == nil {
 		return
 	}
