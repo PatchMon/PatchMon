@@ -137,6 +137,9 @@ export const claimedNote = (link) => {
 	return `${names.charAt(0).toUpperCase()}${names.slice(1)} ${verb} this host too. That does not affect this link.`;
 };
 
+const FOLLOWS_BY_ITSELF =
+	"PatchMon finds it there by itself, usually within 15 minutes.";
+
 export const linkProblemText = (link, hostName) => {
 	switch (link?.problem) {
 		case "ambiguous": {
@@ -159,14 +162,19 @@ export const linkProblemText = (link, hostName) => {
 				text: `${hostName} matches another guest, not the one it is linked to.`,
 				fix: "If the linked guest is wrong, choose another, or detect again to link the guest that matches.",
 			};
-		case "gone":
-			return {
-				text:
-					link.guest && link.node
-						? `${idLabel(link.guest)} ${link.guest.external_id} is no longer on ${link.node.name || "its hypervisor"}.`
-						: `PatchMon no longer finds the guest that ${hostName} was linked to.`,
-				fix: "Detect again to look for a match, or choose the right guest.",
-			};
+		case "gone": {
+			const fix =
+				"Detect again to look for a match, or choose the right guest.";
+			return link.guest && link.node
+				? {
+						text: `${idLabel(link.guest)} ${link.guest.external_id} is no longer on ${link.node.name || "its hypervisor"}.`,
+						fix: `If the guest was moved to another node, ${FOLLOWS_BY_ITSELF} Otherwise: ${fix}`,
+					}
+				: {
+						text: `PatchMon no longer finds the guest that ${hostName} was linked to.`,
+						fix,
+					};
+		}
 		default:
 			return null;
 	}
@@ -227,7 +235,7 @@ const REASONS = {
 		text: id
 			? `${label} ${id} is no longer on ${node}.`
 			: `The guest linked to ${host} is no longer on ${node}.`,
-		fix: `Link ${host} again.`,
+		fix: `If ${host} was moved to another node, ${FOLLOWS_BY_ITSELF} If it was deleted or restored, link it again.`,
 	}),
 	node_offline: ({ node }) => ({
 		text: `The agent on ${node} is offline.`,
