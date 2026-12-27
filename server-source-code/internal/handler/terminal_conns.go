@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"math"
 	"sync"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -53,12 +54,28 @@ func terminalEntryKey(e *hostctx.Entry) string {
 }
 
 func (t *TerminalConns) add(ctx context.Context, userID, sessionID string, closeFn func(reason string)) func() {
+	remove, _ := t.addUpTo(ctx, userID, sessionID, closeFn, math.MaxInt)
+	return remove
+}
+
+// addUpTo is add, or false when the request's context has most connections open already.
+func (t *TerminalConns) addUpTo(ctx context.Context, userID, sessionID string, closeFn func(reason string), most int) (func(), bool) {
 	if t == nil {
-		return func() {}
+		return func() {}, true
 	}
 	k := terminalKey{context: terminalContextKey(ctx), user: userID}
 	c := &terminalConn{session: sessionID, close: closeFn}
 	t.mu.Lock()
+	open := 0
+	for other, set := range t.m {
+		if other.context == k.context {
+			open += len(set)
+		}
+	}
+	if open >= most {
+		t.mu.Unlock()
+		return func() {}, false
+	}
 	set := t.m[k]
 	if set == nil {
 		set = map[*terminalConn]struct{}{}
@@ -75,7 +92,7 @@ func (t *TerminalConns) add(ctx context.Context, userID, sessionID string, close
 				delete(t.m, k)
 			}
 		}
-	}
+	}, true
 }
 
 // CloseUser closes every terminal the user opened in the request's context with

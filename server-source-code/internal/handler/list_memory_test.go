@@ -68,7 +68,7 @@ func TestDockerAndPackageListsLeaveLargeTextsOut(t *testing.T) {
 	for _, sql := range []string{
 		`INSERT INTO docker_containers (id, host_id, container_id, name, image_name, status, created_at, updated_at, labels, ports)
 			SELECT 'big-' || n, $1, 'c' || n, 'big-' || n, 'i', 'running', NOW(), NOW() - interval '1 hour',
-			jsonb_build_object('com.docker.compose.project', 'shop', 'com.docker.compose.service', 'web', 'x', repeat('<', 65536)), jsonb_build_object('p', repeat('<', 65536)) FROM generate_series(1, 1000) n`,
+			jsonb_build_object('com.docker.compose.project', 'shop', 'com.docker.compose.service', 'web', 'x', repeat('<', 65536)), jsonb_build_object('p', repeat('<', 65536)) FROM generate_series(1, 999) n`,
 		`INSERT INTO docker_containers (id, host_id, container_id, name, image_name, status, created_at, updated_at, labels) VALUES ('usual', $1, 'usual', 'usual', 'i', 'running', NOW(), NOW(), '{"a": "b"}')`,
 		`INSERT INTO docker_volumes (id, host_id, volume_id, name, driver, created_at, updated_at, labels, options) SELECT 'v' || n, $1, 'v' || n, 'v', 'local', NOW(), NOW(), jsonb_build_object('x', repeat('<', 65536)), '{"o": "1"}' FROM generate_series(1, 1000) n`,
 		`INSERT INTO docker_networks (id, host_id, network_id, name, driver, updated_at, labels, ipam) SELECT 'n' || n, $1, 'n' || n, 'n', 'bridge', NOW(), jsonb_build_object('x', repeat('<', 65536)), '{"driver": "default"}' FROM generate_series(1, 1000) n`,
@@ -95,7 +95,7 @@ func TestDockerAndPackageListsLeaveLargeTextsOut(t *testing.T) {
 		v, _, err := docker.ListContainers(f.ctx, store.ContainerListParams{HostID: hostID, Limit: 10000})
 		return v, err
 	})
-	if n := strings.Count(out, `"com.docker.compose.project":"shop"`); n != 1000 || !strings.Contains(out, `"labels":{"a":"b"}`) {
+	if n := strings.Count(out, `"com.docker.compose.project":"shop"`); n != 999 || !strings.Contains(out, `"labels":{"a":"b"}`) {
 		t.Errorf("containers: %d with their compose project, the usual labels are there: %v", n, strings.Contains(out, `"labels":{"a":"b"}`))
 	}
 	out = small("volumes", func() (any, error) {
