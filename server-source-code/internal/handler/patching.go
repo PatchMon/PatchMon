@@ -382,7 +382,7 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid patch run ID"})
 		return nil, false
 	}
-	run, err := h.patchRuns.GetWithoutOutput(r.Context(), patchRunID)
+	run, err := h.patchRuns.GetByID(r.Context(), patchRunID)
 	if err != nil {
 		if h.log != nil {
 			h.log.Error("agent patch run lookup failed", "patch_run_id", patchRunID, "error", err)
@@ -1026,7 +1026,12 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid run ID"})
 		return
 	}
-	run, err := h.patchRuns.GetByID(r.Context(), id)
+	place := placeForRun(w, r, h.patchRuns, id)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	run, err := h.patchRuns.GetWithOutput(r.Context(), id)
 	if err != nil || run == nil {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
 		return
@@ -1057,7 +1062,7 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	JSON(w, http.StatusOK, resp)
+	place.json(resp)
 }
 
 // ApproveRun handles POST /patching/runs/:id/approve.

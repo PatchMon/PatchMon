@@ -429,3 +429,15 @@ ON CONFLICT (host_id, network_id) DO UPDATE SET
   container_count = EXCLUDED.container_count,
   updated_at = EXCLUDED.updated_at,
   last_checked = EXCLUDED.last_checked;
+
+-- name: GetHostDockerReadSize :one
+-- How many containers, images, volumes and networks a host has, and the bytes of their labels, ports and options.
+SELECT COUNT(*)::bigint AS items, COALESCE(SUM(size), 0)::bigint AS text_bytes FROM (
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ports::text), 0) AS size FROM docker_containers WHERE docker_containers.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(options::text), 0) FROM docker_volumes WHERE docker_volumes.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ipam::text), 0) FROM docker_networks WHERE docker_networks.host_id = $1
+    UNION ALL
+    SELECT 0 FROM docker_host_images WHERE docker_host_images.host_id = $1
+) items;

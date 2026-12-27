@@ -171,6 +171,15 @@ func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.H
 	return dbHostToModel(rows[0]), nil
 }
 
+// ReadSize returns how much GetWithInventory and the host page read for a host, all 0 when there is no such host.
+func (s *HostsStore) ReadSize(ctx context.Context, id string) (db.GetHostReadSizeRow, error) {
+	size, err := s.db.DB(ctx).Queries.GetHostReadSize(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return size, nil
+	}
+	return size, err
+}
+
 // GetByID returns a host by ID.
 func (s *HostsStore) GetByID(ctx context.Context, id string) (*models.Host, error) {
 	hosts, err := s.GetByIDs(ctx, []string{id})

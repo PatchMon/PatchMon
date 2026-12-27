@@ -237,6 +237,8 @@ type Querier interface {
 	CountImages(ctx context.Context, arg CountImagesParams) (int32, error)
 	CountLicenseSeats(ctx context.Context) (int64, error)
 	CountMacOrVulnHosts(ctx context.Context, excludeHostID string) (int64, error)
+	// How many rows ListNeedingUpdates reads.
+	CountNeedingUpdates(ctx context.Context) (int64, error)
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
 	CountNodeGuests(ctx context.Context, arg CountNodeGuestsParams) (CountNodeGuestsRow, error)
@@ -545,6 +547,8 @@ type Querier interface {
 	// the browser. $1 = stale threshold, $2 = down threshold (timestamps).
 	GetHostCounts(ctx context.Context, arg GetHostCountsParams) (GetHostCountsRow, error)
 	GetHostCountsForRepos(ctx context.Context, dollar_1 []string) ([]GetHostCountsForReposRow, error)
+	// How many containers, images, volumes and networks a host has, and the bytes of their labels, ports and options.
+	GetHostDockerReadSize(ctx context.Context, hostID string) (GetHostDockerReadSizeRow, error)
 	GetHostDockerStats(ctx context.Context, hostID string) (GetHostDockerStatsRow, error)
 	GetHostGroupByID(ctx context.Context, id string) (HostGroup, error)
 	GetHostGroupMemberships(ctx context.Context, hostID string) ([]string, error)
@@ -556,6 +560,8 @@ type Querier interface {
 	GetHostPackageStats(ctx context.Context, hostID string) (GetHostPackageStatsRow, error)
 	GetHostPackageStatsByHostIDs(ctx context.Context, dollar_1 []string) ([]GetHostPackageStatsByHostIDsRow, error)
 	GetHostPackagesForScopedApi(ctx context.Context, hostID string) ([]GetHostPackagesForScopedApiRow, error)
+	// How much GetHostPackagesForScopedApi reads: its rows, and the bytes of the descriptions.
+	GetHostPackagesReadSize(ctx context.Context, hostID string) (GetHostPackagesReadSizeRow, error)
 	// ListPackages and CountPackages are intentionally NOT defined here.
 	// They live as raw SQL builders in internal/store/packages_list_sql.go.
 	//
@@ -583,6 +589,8 @@ type Querier interface {
 	GetHostPackagesWithPackages(ctx context.Context, hostID string) ([]GetHostPackagesWithPackagesRow, error)
 	GetHostPolicyOverride(ctx context.Context, hostID string) (HostPolicyOverride, error)
 	GetHostPrimaryInterface(ctx context.Context, id string) (*string, error)
+	// How large the parts of a host are that GetHostsByIDs and the host page read. Client logins have no Docker tables, so those are not here.
+	GetHostReadSize(ctx context.Context, id string) (GetHostReadSizeRow, error)
 	GetHostReboot(ctx context.Context, id string) (HostReboot, error)
 	GetHostRefsForPackageIDs(ctx context.Context, arg GetHostRefsForPackageIDsParams) ([]GetHostRefsForPackageIDsRow, error)
 	// The MAC addresses alone, because the interfaces of one host can take 5 MB.
@@ -673,7 +681,8 @@ type Querier interface {
 	GetPatchPolicyByID(ctx context.Context, id string) (PatchPolicy, error)
 	GetPatchRunByID(ctx context.Context, id string) (GetPatchRunByIDRow, error)
 	GetPatchRunByIDSimple(ctx context.Context, id string) (PatchRun, error)
-	// For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+	GetPatchRunOutputSize(ctx context.Context, id string) (int64, error)
+	// For everything that does not show the output, which can have 2 MB. Same columns as GetPatchRunByID.
 	GetPatchRunWithoutOutput(ctx context.Context, id string) (GetPatchRunWithoutOutputRow, error)
 	GetPendingConfig(ctx context.Context, hostID string) (HostPendingConfig, error)
 	GetPendingUpdateCountsPerHost(ctx context.Context) ([]GetPendingUpdateCountsPerHostRow, error)
@@ -1287,6 +1296,8 @@ type Querier interface {
 	SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
+	// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
+	TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error)
 	TouchCalendarFeed(ctx context.Context, arg TouchCalendarFeedParams) error
 	TouchMCPOAuthGrant(ctx context.Context, id string) error
 	// An empty progress report is the agent's heartbeat while the package manager is silent.

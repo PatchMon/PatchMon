@@ -29,6 +29,15 @@ SELECT * FROM hosts WHERE id = $1;
 -- name: GetHostsByIDs :many
 SELECT * FROM hosts WHERE id = ANY($1::text[]);
 
+-- name: GetHostReadSize :one
+-- How large the parts of a host are that GetHostsByIDs and the host page read. Client logins have no Docker tables, so those are not here.
+SELECT
+    (COALESCE(octet_length(h.disk_details::text), 0) + COALESCE(octet_length(h.network_interfaces::text), 0)
+        + COALESCE(octet_length(h.dns_servers::text), 0) + COALESCE(octet_length(h.compliance_scanner_status::text), 0))::bigint AS inventory_bytes,
+    (SELECT COUNT(*) FROM host_packages hp WHERE hp.host_id = h.id)::bigint AS packages
+FROM hosts h
+WHERE h.id = $1;
+
 -- name: GetCompactHostsByIDs :many
 -- A host without what can be large: disks, interfaces, DNS servers and installation events. Every column of hosts must be here, in the order of
 -- the table, so that the row converts to db.Host. GetHostsByIDs has everything.

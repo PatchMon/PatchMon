@@ -217,7 +217,7 @@ func TestAgentRequestsAndGroupsReadCompactHosts(t *testing.T) {
 		"100 pieces of output": func() error {
 			kept := make([]*db.GetPatchRunByIDRow, 100)
 			for i := range kept {
-				run, err := store.NewPatchRunsStore(f.d).GetWithoutOutput(f.ctx, runID)
+				run, err := store.NewPatchRunsStore(f.d).GetByID(f.ctx, runID)
 				if err != nil || run == nil || run.ShellOutput != "" || run.HostID != agent.ID || run.Status != "running" {
 					return fmt.Errorf("run %+v, %v", run, err)
 				}
