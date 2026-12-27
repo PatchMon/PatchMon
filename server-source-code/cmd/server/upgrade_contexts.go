@@ -18,6 +18,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 const upgradeContextsUsage = `usage: patchmon-server upgrade-contexts [--limit <1 to 8>] [--suspended]
@@ -65,7 +66,7 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(1, err)
 	}
-	if cfg.RegistryDatabaseURL == "" && !cfg.MSPWorkspacesEnabled {
+	if cfg.RegistryDatabaseURL == "" && !cfg.MSPWorkspacesEnabled && !hasWorkspaces(cfg) {
 		return fail(1, errors.New("upgrade-contexts is for servers with a context registry or with MSP_WORKSPACES_ENABLED only; any other server upgrades its database when it starts. If this server still has workspaces, set MSP_WORKSPACES_ENABLED=true for this command"))
 	}
 	if a.limit > 0 {
@@ -116,6 +117,19 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// hasWorkspaces is false when the database cannot tell; with the setting on, the command then says why.
+func hasWorkspaces(cfg *config.Config) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := database.NewDB(ctx, cfg)
+	if err != nil {
+		return false
+	}
+	defer db.Close()
+	has, err := store.NewUsersStore(db).HasWorkspaces(ctx)
+	return err == nil && has
 }
 
 // registryToUpgrade lists the contexts of a Cloud server, or the workspaces of an install, which are in main's database.

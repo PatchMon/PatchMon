@@ -163,7 +163,11 @@ func main() {
 		redisCache = hostctx.NewRedisCache(ctxRegistry, rdb, cfg.HostCacheTTLMin, slog)
 		slog.Info("multi-host mode enabled", "registry_poll_interval", "60s")
 	}
-	workspacePools, err := ee.StartWorkspaces(ctx, cfg, db, resolved.CORSOrigin, slog)
+	licKeyring, licErr := license.CompiledKeyring()
+	if licErr != nil {
+		fatal(slog, "licence keyring", licErr)
+	}
+	workspacePools, err := ee.StartWorkspaces(ctx, cfg, db, resolved.CORSOrigin, licKeyring, slog)
 	if err != nil {
 		fatal(slog, "workspaces", err)
 	}
@@ -171,9 +175,6 @@ func main() {
 	if workspaces != nil {
 		poolCache = workspacePools
 		redisCache = hostctx.NewRedisCache(nil, rdb, cfg.HostCacheTTLMin, slog)
-		if !cfg.MSPWorkspacesEnabled {
-			_, _ = fmt.Fprintf(os.Stderr, "[warn] %s\n", ee.WorkspacesStayOn)
-		}
 		slog.Info("this server has workspaces", "active", len(poolCache.ListHosts()))
 	}
 
@@ -187,10 +188,6 @@ func main() {
 		slog.Warn(msg, "reason", w)
 	}
 
-	licKeyring, licErr := license.CompiledKeyring()
-	if licErr != nil {
-		fatal(slog, "licence keyring", licErr)
-	}
 	licDB := licenceDatabase(db, ctxRegistry, workspaces)
 	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})

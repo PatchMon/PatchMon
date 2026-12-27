@@ -80,7 +80,7 @@ func newAPI(d server.ModuleDeps) *api {
 	if ws, _ := d.Workspaces.(*engine.Workspaces); ws != nil {
 		main := d.DB.DB(context.Background())
 		a.svc = &service{ws: ws, db: main, audit: store.NewAuditLogsStore(main), log: d.Log}
-		ws.AnswerAddressChecks(a.checks.answer)
+		ws.AnswerAddressChecks(engine.AddressChecks{Open: a.checks.open, Answer: a.checks.answer})
 	}
 	return a
 }

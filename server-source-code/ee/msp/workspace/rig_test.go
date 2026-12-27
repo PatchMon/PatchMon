@@ -23,7 +23,9 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -49,20 +51,24 @@ func TestMain(m *testing.M) {
 		built = newAPI(d)
 		built.routes(r)
 	}})
+	msp.Register(nil)
 	os.Exit(pgtest.Main(m))
 }
 
 type rig struct {
-	t      *testing.T
-	d      *database.DB
-	cfg    *config.Config
-	src    *flakySource
-	ws     *engine.Workspaces
-	lic    *license.Service
-	h      http.Handler
-	api    *api
-	queue  *asynq.Client
-	tokens map[string]string
+	t       *testing.T
+	d       *database.DB
+	cfg     *config.Config
+	src     *flakySource
+	ws      *engine.Workspaces
+	lic     *license.Service
+	h       http.Handler
+	api     *api
+	queue   *asynq.Client
+	tokens  map[string]string
+	keyring licfmt.Keyring
+	// hold stores a licence that began age ago and runs for 30 days, without the checks of an upload.
+	hold func(modules []string, plan string, age time.Duration)
 }
 
 type flakySource struct {
@@ -79,6 +85,10 @@ func (s *flakySource) Workspaces(ctx context.Context) ([]engine.Workspace, error
 
 type rigOptions struct {
 	off, unlicensed bool
+	// modules and plan replace those of the licence. clients adds client logins.
+	modules []string
+	plan    string
+	clients bool
 	// origins is the CORS_ORIGIN the server started with, when a test needs the workspaces to know it.
 	origins string
 }
@@ -133,7 +143,14 @@ func newRig(t *testing.T, o rigOptions) *rig {
 	rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
 	r.queue = asynq.NewClient(asynq.RedisClientOpt{Addr: mr.Addr()})
 	t.Cleanup(func() { _ = rdb.Close(); _ = r.queue.Close() })
-	r.lic = licence(t, d, r.ws, !o.unlicensed)
+	r.lic, r.keyring, r.hold = licence(t, d, r.ws, !o.unlicensed)
+	if o.modules != nil {
+		r.hold(o.modules, o.plan, time.Hour)
+	}
+	if o.clients {
+		clientscope.Install(msp.NewScopeHook(r.lic))
+		t.Cleanup(func() { clientscope.Install(nil) })
+	}
 	r.h = server.NewRouter(ctx, cfg, d, rdb, nil, r.queue, nil, nil, pools, nil, nil, log, nil, r.lic)
 	r.api = built
 	r.api.checks.probe = r.through(func(req *http.Request) { req.Header.Set("X-Forwarded-Host", req.Host) })
@@ -163,7 +180,7 @@ const (
 	licenceKeyEnd = "Q7XK"
 )
 
-func licence(t *testing.T, d *database.DB, ws *engine.Workspaces, active bool) *license.Service {
+func licence(t *testing.T, d *database.DB, ws *engine.Workspaces, active bool) (*license.Service, licfmt.Keyring, func([]string, string, time.Duration)) {
 	t.Helper()
 	var serving hostctx.Workspaces
 	var normal database.DBProvider = d
@@ -187,24 +204,36 @@ func licence(t *testing.T, d *database.DB, ws *engine.Workspaces, active bool) *
 	}
 	svc := license.NewService(st, kr, nil, license.Config{UpgradeURL: "https://" + mainHost + "/upgrade"}, nil)
 	svc.ServeWorkspaces(serving)
-	if !active {
-		return svc
-	}
 	license.RegisterModule("msp", "MSP mode", "")
+	license.RegisterModule("msp_clients", "Client logins", "")
 	license.RegisterModule("pmvas", "CVE scanning", "")
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: "pmvas", External: true,
 		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }})
-	now, hosts := time.Now().UTC().Truncate(time.Second), licenceHosts
-	tok, err := licfmt.Sign("off-unit", &licfmt.Payload{Customer: licensee, CustomerID: "cus_" + licenceIDs, DocID: "ldoc_" + licenceIDs,
-		LicenceID: "lic_" + licenceIDs, InstallID: id.InstallID, Issued: now.Add(-time.Hour), NotBefore: now.Add(-time.Hour), Expires: now.Add(720 * time.Hour),
-		TermEnd: now.Add(720 * time.Hour), GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: []string{"core", "msp", "pmvas"}, Limits: map[string]int{"pmvas": licenceMacs}, Plan: "community", V: licfmt.Version, OverLimit: licfmt.OverLimitWarn}, priv)
-	if err != nil {
-		t.Fatal(err)
+	hosts := licenceHosts
+	token := func(modules []string, plan string, age time.Duration) string {
+		start := time.Now().UTC().Truncate(time.Second).Add(-age)
+		end := start.Add(720 * time.Hour)
+		tok, err := licfmt.Sign("off-unit", &licfmt.Payload{Customer: licensee, CustomerID: "cus_" + licenceIDs, DocID: "ldoc_" + licenceIDs,
+			LicenceID: "lic_" + licenceIDs, InstallID: id.InstallID, Issued: start, NotBefore: start, Expires: end,
+			TermEnd: end, GraceDays: 14, MaxHosts: &hosts, Mode: licfmt.ModeOffline, Modules: modules, Limits: map[string]int{"pmvas": licenceMacs}, Plan: plan, V: licfmt.Version, OverLimit: licfmt.OverLimitWarn}, priv)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
 	}
-	if err := svc.Upload(ctx, "", tok); err != nil {
-		t.Fatal(err)
+	hold := func(modules []string, plan string, age time.Duration) {
+		t.Helper()
+		if _, err := d.Exec(ctx, `UPDATE license_state SET revision = revision + 1, source = 'file', token = $1`, token(modules, plan, age)); err != nil {
+			t.Fatal(err)
+		}
+		svc.EvictHost("")
 	}
-	return svc
+	if active {
+		if err := svc.Upload(ctx, "", token([]string{"core", "msp", "pmvas"}, "community", time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return svc, kr, hold
 }
 
 // dropAll removes what the test created on the database server.

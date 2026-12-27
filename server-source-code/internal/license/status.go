@@ -337,9 +337,19 @@ type EntitlementsView struct {
 	HadClients bool `json:"had_clients,omitempty"`
 	// OwnWorkspaces is for the same staff, on a server that can have workspaces.
 	OwnWorkspaces bool `json:"own_workspaces,omitempty"`
+	// OwnWorkspacesNeed is why a server with MSP Mode has no own workspaces: one of the Needs values.
+	OwnWorkspacesNeed string `json:"own_workspaces_need,omitempty"`
 	// HasWorkspaces is for the same staff, once this server has or had a workspace.
 	HasWorkspaces bool `json:"has_workspaces,omitempty"`
 }
+
+// Values of EntitlementsView.OwnWorkspacesNeed.
+const (
+	NeedsRestart = "restart"
+	NeedsOrigins = "cors_origin"
+	NeedsLicence = "licence_ended"
+	NeedsClock   = "clock"
+)
 
 // View builds the entitlements body; the banner is only computed for licence managers.
 func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {

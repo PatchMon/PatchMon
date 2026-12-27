@@ -17,8 +17,9 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 )
 
-func TestNothingOfWorkspacesWithoutTheSetting(t *testing.T) {
+func TestNothingOfWorkspacesWhenTheyAreOff(t *testing.T) {
 	t.Run("plain", func(t *testing.T) {
+		t.Setenv("MSP_WORKSPACES_ENABLED", "false")
 		n := newNode(t, "plain", "core", "msp")
 		nothingOfWorkspaces(t, n, n.d, n.token, nil, config.Config{})
 	})

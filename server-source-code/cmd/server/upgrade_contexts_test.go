@@ -365,12 +365,17 @@ func TestUpgradeContextsCommandOnAServerWithWorkspaces(t *testing.T) {
 		}
 	}
 	run(1, "this server has no active workspace")
+	t.Setenv("MSP_WORKSPACES_ENABLED", "")
+	run(1, "or with MSP_WORKSPACES_ENABLED only")
+	t.Setenv("MSP_WORKSPACES_ENABLED", "true")
 	exec(`INSERT INTO msp_workspaces (id, name, address, state, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, active_at)
 		VALUES ('w', 'Acme', 'acme.example.test', 'active', $1, $2, 'ana', 'ana@example.test', 'Ana', 'A', now())`, name, password)
 	exec(`UPDATE schema_migrations SET version = version - 1`)
 	run(1, "start the server first")
 	exec(`UPDATE schema_migrations SET version = version + 1`)
 	run(0, "active [1/1] acme.example.test: done, schema 0 to ")
+	run(0, "active [1/1] acme.example.test: already up to date")
+	t.Setenv("MSP_WORKSPACES_ENABLED", "")
 	run(0, "active [1/1] acme.example.test: already up to date")
 	exec(`UPDATE msp_workspaces SET state = 'suspended', suspended_at = now()`)
 	run(0, "suspended [1/1] acme.example.test: already up to date", "--suspended")

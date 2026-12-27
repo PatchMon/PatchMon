@@ -154,6 +154,10 @@ type Config struct {
 	ContextMigrationLimit int
 	BlockPrivateOutbound  bool
 	MSPWorkspacesEnabled  bool
+	// MSPWorkspacesOff is any other value than true. With an empty one the licence decides.
+	MSPWorkspacesOff bool
+	// MSPWorkspacesUnknown is the value when it is neither true nor false.
+	MSPWorkspacesUnknown string
 
 	// OIDC (OpenID Connect / SSO)
 	OidcEnabled          bool
@@ -352,8 +356,16 @@ func Load() (*Config, error) {
 		HostPoolMaxConns:      getEnvInt("HOST_POOL_MAX_CONNS", 5),
 		HostPoolMinConns:      getEnvInt("HOST_POOL_MIN_CONNS", 1),
 		HostCacheTTLMin:       getEnvInt("HOST_CACHE_TTL_MINUTES", 10),
-		MSPWorkspacesEnabled:  getEnv("MSP_WORKSPACES_ENABLED", "") == "true",
 		ContextMigrationLimit: clampContextMigrations(getEnvInt("CONTEXT_MIGRATION_LIMIT", DefaultContextMigrations)),
+	}
+	switch v := os.Getenv("MSP_WORKSPACES_ENABLED"); {
+	case v == "true":
+		cfg.MSPWorkspacesEnabled = true
+	case strings.TrimSpace(v) != "":
+		cfg.MSPWorkspacesOff = true
+		if v != "false" {
+			cfg.MSPWorkspacesUnknown = v
+		}
 	}
 	cfg.BlockPrivateOutbound = blockPrivateOutbound(os.Getenv("OUTBOUND_BLOCK_PRIVATE_ADDRESSES"), cfg.RegistryDatabaseURL != "")
 

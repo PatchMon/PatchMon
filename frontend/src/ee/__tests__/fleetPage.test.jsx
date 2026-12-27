@@ -21,7 +21,11 @@ import {
 	unconfirmed,
 } from "./fleetServer";
 
-const auth = vi.hoisted(() => ({ permissions: [], msp: "active" }));
+const auth = vi.hoisted(() => ({
+	permissions: [],
+	msp: "active",
+	need: undefined,
+}));
 const copyText = vi.hoisted(() => vi.fn());
 
 vi.mock("../../contexts/AuthContext", () => ({
@@ -30,6 +34,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		return {
 			entitlements: {
 				modules: { msp: auth.msp },
+				own_workspaces_need: auth.need,
 				catalogue: [{ key: "msp", label: "Fleet" }],
 			},
 			hasModule: () => ["active", "read_only"].includes(auth.msp),
@@ -89,7 +94,48 @@ const rowButtons = (row) =>
 beforeEach(() => {
 	auth.permissions = ["can_manage_fleet"];
 	auth.msp = "active";
+	auth.need = undefined;
 	copyText.mockReset().mockResolvedValue(true);
+});
+
+describe("own workspaces that the licence includes but that are off", () => {
+	it.each([
+		["restart", /^Restart this server once/, "docker compose restart server"],
+		[
+			"licence_ended",
+			/off because your licence has ended\.$/,
+			"docker compose restart server",
+		],
+		[
+			"clock",
+			/off because the clock of this server is wrong\.$/,
+			"docker compose restart server",
+		],
+		[
+			"cors_origin",
+			/CORS_ORIGIN is \*\.$/,
+			"docker compose up -d --force-recreate server",
+		],
+	])(
+		"%s: says what to do, and how to leave them off",
+		async (need, title, command) => {
+			auth.need = need;
+			serve({ [LIST]: fleet([]) });
+			open();
+			expect(await screen.findByText(title)).toBeInTheDocument();
+			expect(screen.getByText(command)).toBeInTheDocument();
+			expect(
+				screen.getByText("MSP_WORKSPACES_ENABLED=false"),
+			).toBeInTheDocument();
+		},
+	);
+
+	it("says nothing otherwise", async () => {
+		serve({ [LIST]: fleet([]) });
+		open();
+		await screen.findByText("No clients yet");
+		expect(document.body).not.toHaveTextContent(/own workspaces/i);
+	});
 });
 
 const STATUSES = [
