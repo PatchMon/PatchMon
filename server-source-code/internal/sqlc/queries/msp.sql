@@ -6,7 +6,7 @@ WITH hosts_of AS (
     SELECT client_id, COUNT(*) FILTER (WHERE clients = 1) AS own, COUNT(*) FILTER (WHERE clients > 1) AS shared
     FROM hosts_of GROUP BY client_id
 )
-SELECT c.id, c.name, COALESCE(n.own, 0)::int AS host_count, COALESCE(n.shared, 0)::int AS conflict_count,
+SELECT c.id, c.name, c.act_outside_window, COALESCE(n.own, 0)::int AS host_count, COALESCE(n.shared, 0)::int AS conflict_count,
     (SELECT COUNT(*) FROM msp_client_users u WHERE u.client_id = c.id)::int AS user_count
 FROM msp_clients c LEFT JOIN counted n ON n.client_id = c.id
 WHERE sqlc.narg(only_id)::text IS NULL OR c.id = sqlc.narg(only_id)
@@ -31,10 +31,10 @@ FROM (
 ORDER BY h.friendly_name, h.id;
 
 -- name: CreateMSPClient :exec
-INSERT INTO msp_clients (id, name) VALUES (sqlc.arg(id), sqlc.arg(name));
+INSERT INTO msp_clients (id, name, act_outside_window) VALUES (sqlc.arg(id), sqlc.arg(name), COALESCE(sqlc.narg(act_outside_window)::boolean, false));
 
--- name: RenameMSPClient :exec
-UPDATE msp_clients SET name = sqlc.arg(name), updated_at = NOW() WHERE id = sqlc.arg(id);
+-- name: UpdateMSPClient :exec
+UPDATE msp_clients SET name = sqlc.arg(name), act_outside_window = COALESCE(sqlc.narg(act_outside_window)::boolean, act_outside_window), updated_at = NOW() WHERE id = sqlc.arg(id);
 
 -- name: GetMSPClientForUpdate :one
 SELECT id, name FROM msp_clients WHERE id = $1 FOR UPDATE;

@@ -22,6 +22,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -1056,6 +1057,11 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 	}
 	resp["items"] = patchRunItemsToResponse(items)
 	resp["approval"] = h.newApprovalView(r).forRun(r.Context(), run, resp["own"] == true)
+	if resp["own"] == true {
+		if window := h.ClientWindow(r.Context(), run.HostID); window != nil {
+			resp["maintenance_window"] = window
+		}
+	}
 	resp["last_activity_at"] = pgTimeToISO(run.UpdatedAt)
 	h.attachPackageIDs(r.Context(), []map[string]interface{}{resp})
 	if hosts, ok := resp["hosts"].(map[string]interface{}); ok {
@@ -1166,6 +1172,14 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if e := selectedPatchRefusal(host, valRun.PatchType); e != nil {
 		writeRunRequestError(w, e)
 		return
+	}
+	end, e := h.ClientWindowEnd(r.Context(), host.ID)
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	if end != nil && (!valRun.DispatchDeadline.Valid || valRun.DispatchDeadline.Time.After(*end)) {
+		valRun.DispatchDeadline = pgtime.From(*end)
 	}
 
 	var pkgName *string
@@ -2045,6 +2059,16 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	} else if origin.deadline != nil {
 		createOpts.DispatchDeadline = origin.deadline
 	}
+	var clientEnd *time.Time
+	if !body.DryRun {
+		end, e := h.ClientWindowEnd(ctx, host.ID)
+		if e != nil {
+			return nil, e
+		}
+		if clientEnd = end; end != nil {
+			createOpts.DispatchDeadline = end
+		}
+	}
 	fourEyes := ""
 	selfApproved := false
 	if origin.by != nil && *origin.by != "" {
@@ -2110,6 +2134,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		runAt = time.Now()
 	case extraDelay > 0 && !body.PendingApproval:
 		runAt = time.Now().Add(delay)
+	}
+	if clientEnd != nil && runAt.After(*clientEnd) {
+		return nil, windowEndsFirst(*clientEnd)
 	}
 
 	patchRunID := uuid.New().String()

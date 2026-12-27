@@ -6,6 +6,7 @@ import {
 	fieldProps,
 	ModalShell,
 } from "../../../components/settings/UsersTab";
+import Toggle from "../../../components/ui/Toggle";
 import { useAuth } from "../../../contexts/AuthContext";
 import { hostGroupsQuery } from "../../../queries/pageQueries";
 import FormButtons from "../manage/FormButtons";
@@ -13,6 +14,7 @@ import FormError from "../manage/FormError";
 import { mspErrorText, useMspSave } from "../manage/useMspSave";
 import { mspAPI, mspClientsQuery } from "../mspApi";
 import FirstClientWarning from "./FirstClientWarning";
+import { OUTSIDE_WINDOW_LABEL } from "./sharedClients";
 
 const SEARCH_FROM = 9;
 
@@ -23,6 +25,9 @@ const ClientModal = ({ client, onClose, onOtherServer }) => {
 	const [name, setName] = useState(client?.name ?? "");
 	const [groupIds, setGroupIds] = useState(
 		() => client?.host_groups?.map((group) => group.id) ?? [],
+	);
+	const [outsideWindow, setOutsideWindow] = useState(
+		client?.act_outside_window === true,
 	);
 	const [search, setSearch] = useState("");
 	const [submitted, setSubmitted] = useState(false);
@@ -59,7 +64,11 @@ const ClientModal = ({ client, onClose, onOtherServer }) => {
 		event.preventDefault();
 		setSubmitted(true);
 		if (!name.trim() || save.isPending) return;
-		save.mutate({ name: name.trim(), host_group_ids: groupIds });
+		save.mutate({
+			name: name.trim(),
+			host_group_ids: groupIds,
+			act_outside_window: outsideWindow,
+		});
 	};
 
 	return (
@@ -165,6 +174,13 @@ const ClientModal = ({ client, onClose, onOtherServer }) => {
 					</ul>
 				)}
 			</fieldset>
+
+			<Toggle
+				checked={outsideWindow}
+				onChange={setOutsideWindow}
+				label={OUTSIDE_WINDOW_LABEL}
+				description="Off: while the window of a host's policy is closed, this client's users can only check what a patch would change."
+			/>
 
 			{!client && data?.clients?.length === 0 && (
 				<FirstClientWarning canOpenUsers={canViewUsers()} />

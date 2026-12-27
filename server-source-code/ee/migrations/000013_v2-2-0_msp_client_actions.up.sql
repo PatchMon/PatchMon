@@ -1,1 +1,2 @@
 ALTER TABLE msp_client_users ADD COLUMN IF NOT EXISTS may_act BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE msp_clients ADD COLUMN IF NOT EXISTS act_outside_window BOOLEAN NOT NULL DEFAULT false;

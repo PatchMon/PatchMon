@@ -12,6 +12,7 @@ import FleetDialog, { CancelButton, SubmitButton } from "../fleet/FleetDialog";
 import FleetNotice from "../fleet/FleetNotice";
 import ClientRefusal from "./ClientRefusal";
 import { REBOOT_BLOCKED, useClientAction } from "./clientActions";
+import { windowClosedText, windowEndText } from "./clientWindow";
 
 const ClientRebootDialog = ({ host, connected, onClose }) => {
 	const delayId = useId();
@@ -30,7 +31,9 @@ const ClientRebootDialog = ({ host, connected, onClose }) => {
 		},
 	});
 
-	if (!state.available) {
+	const closed = windowClosedText(host);
+	const ends = windowEndText(host);
+	if (closed || !state.available) {
 		return (
 			<FleetDialog
 				title={`Reboot ${name}`}
@@ -39,7 +42,8 @@ const ClientRebootDialog = ({ host, connected, onClose }) => {
 				footer={<CancelButton onClick={onClose}>Close</CancelButton>}
 			>
 				<FleetNotice tone="info">
-					{REBOOT_BLOCKED[state.reason] ||
+					{closed ||
+						REBOOT_BLOCKED[state.reason] ||
 						"This host cannot be rebooted now. Ask your provider about it."}
 				</FleetNotice>
 			</FleetDialog>
@@ -65,6 +69,7 @@ const ClientRebootDialog = ({ host, connected, onClose }) => {
 					are signed in to it are cut off.
 				</p>
 				{guests && <p className="mt-1">{guests}</p>}
+				{ends && <p className="mt-1">{ends}</p>}
 			</FleetNotice>
 			<div>
 				<label htmlFor={delayId} className="label mb-1">

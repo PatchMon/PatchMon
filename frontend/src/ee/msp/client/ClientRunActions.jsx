@@ -24,6 +24,7 @@ import {
 	useClientAction,
 } from "./clientActions";
 import { reviewLines, runActions, stopWarning } from "./clientRuns";
+import { windowClosedText } from "./clientWindow";
 
 const ActionButton = ({
 	icon: Icon,
@@ -52,7 +53,7 @@ const ActionButton = ({
 const ReviewCard = ({ run, approve, onDecline }) => {
 	const titleId = useId();
 	const { user } = useAuth();
-	const blocked = approvalRefusal(run.approval);
+	const blocked = approvalRefusal(run.approval) || windowClosedText(run);
 	return (
 		<section
 			aria-labelledby={titleId}
@@ -139,6 +140,7 @@ const ClientRunActions = ({ run }) => {
 		onRefused,
 	});
 
+	const closed = windowClosedText(run);
 	const refused = approve.error || stop.error || retry.error;
 
 	const askStop = async () => {
@@ -174,6 +176,11 @@ const ClientRunActions = ({ run }) => {
 			{can.cause && (
 				<FleetNotice tone="info">Likely cause: {can.cause}.</FleetNotice>
 			)}
+			{can.retry && closed && (
+				<FleetNotice tone="info" role="status">
+					{closed}
+				</FleetNotice>
+			)}
 			{(can.stop || can.retry) && (
 				<div className="flex flex-col gap-2 sm:flex-row">
 					{can.stop && (
@@ -190,6 +197,7 @@ const ClientRunActions = ({ run }) => {
 						<ActionButton
 							icon={RotateCcw}
 							pending={retry.isPending}
+							disabled={Boolean(closed)}
 							onClick={() => retry.mutate()}
 							className="btn-primary"
 						>

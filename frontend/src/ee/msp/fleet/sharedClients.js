@@ -47,3 +47,6 @@ export const fleetTotals = (servers, shared) => {
 		security: (servers?.security ?? 0) + sum(shared, "security"),
 	};
 };
+
+export const OUTSIDE_WINDOW_LABEL =
+	"May patch and reboot outside the maintenance window";

@@ -37,8 +37,8 @@ const (
 	accessEnded       = "The client user who asked for this no longer has access to the host"
 
 	// rightsSQL has a row only for an active user of client $2 who may act.
-	rightsSQL = `SELECT concat_ws(' ', m.role, p.can_manage_patching, p.can_reboot_hosts), p.can_manage_patching, p.can_reboot_hosts
-		FROM public.users u JOIN public.msp_client_users m ON m.user_id = u.id JOIN public.role_permissions p ON p.role = m.role
+	rightsSQL = `SELECT concat_ws(' ', m.role, p.can_manage_patching, p.can_reboot_hosts, c.act_outside_window), p.can_manage_patching, p.can_reboot_hosts, c.act_outside_window
+		FROM public.users u JOIN public.msp_client_users m ON m.user_id = u.id JOIN public.role_permissions p ON p.role = m.role JOIN public.msp_clients c ON c.id = m.client_id
 		WHERE u.id = $1 AND u.is_active AND u.role = 'patchmon_msp_client' AND m.client_id = $2 AND m.may_act`
 )
 
@@ -48,8 +48,8 @@ func hostOfClient(column, client string) string {
 }
 
 type rights struct {
-	all           string
-	patch, reboot bool
+	all                    string
+	patch, reboot, outside bool
 }
 
 func (r rights) has(permission string) bool {
@@ -63,7 +63,7 @@ func (r rights) has(permission string) bool {
 }
 
 func readRights(ctx context.Context, query clientscope.QueryRow, userID, clientID string) (r rights, err error) {
-	err = query(ctx, rightsSQL, userID, clientID).Scan(&r.all, &r.patch, &r.reboot)
+	err = query(ctx, rightsSQL, userID, clientID).Scan(&r.all, &r.patch, &r.reboot, &r.outside)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return rights{}, nil
 	}
@@ -147,7 +147,7 @@ func (h *scopeHook) StillMay(ctx context.Context, tx pgx.Tx, s clientscope.Scope
 		return false, err
 	}
 	now, err := readRights(ctx, tx.QueryRow, s.UserID, s.ClientID)
-	if err != nil || now.all == "" || now.all != a.Rights {
+	if err != nil || now.all == "" || now.all != a.Rights || now.outside != s.OutsideWindow {
 		return false, err
 	}
 	var own bool
@@ -220,4 +220,15 @@ func (h *scopeHook) RebootRefusal(ctx context.Context, query clientscope.QueryRo
 		return "", err
 	}
 	return h.stillAllowed(ctx, query, userID, clientID, hostID, false, true)
+}
+
+func (h *scopeHook) HeldToWindow(ctx context.Context, query clientscope.QueryRow, runID, rebootID string) (hostID string, err error) {
+	// A run that staff approved is theirs, a check changes nothing, and the reboot after a run follows the run.
+	err = query(ctx, `SELECT COALESCE(
+		(SELECT r.host_id FROM public.patch_runs r JOIN public.msp_clients c ON c.id = r.policy_snapshot->>'client_id'
+			WHERE r.id = $1 AND NOT r.dry_run AND NOT c.act_outside_window
+				AND (r.approved_by_user_id IS NULL OR EXISTS (SELECT 1 FROM public.msp_client_users a WHERE a.user_id = r.approved_by_user_id))),
+		(SELECT b.host_id FROM public.host_reboots b JOIN public.msp_client_users m ON m.user_id = b.requested_by_user_id JOIN public.msp_clients c ON c.id = m.client_id
+			WHERE b.id = $2 AND b.source = 'manual' AND NOT c.act_outside_window), '')`, runID, rebootID).Scan(&hostID)
+	return hostID, err
 }

@@ -27,16 +27,17 @@ func (q *Queries) AddMSPClientGroups(ctx context.Context, arg AddMSPClientGroups
 }
 
 const createMSPClient = `-- name: CreateMSPClient :exec
-INSERT INTO msp_clients (id, name) VALUES ($1, $2)
+INSERT INTO msp_clients (id, name, act_outside_window) VALUES ($1, $2, COALESCE($3::boolean, false))
 `
 
 type CreateMSPClientParams struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	ActOutsideWindow *bool  `json:"act_outside_window"`
 }
 
 func (q *Queries) CreateMSPClient(ctx context.Context, arg CreateMSPClientParams) error {
-	_, err := q.db.Exec(ctx, createMSPClient, arg.ID, arg.Name)
+	_, err := q.db.Exec(ctx, createMSPClient, arg.ID, arg.Name, arg.ActOutsideWindow)
 	return err
 }
 
@@ -230,7 +231,7 @@ WITH hosts_of AS (
     SELECT client_id, COUNT(*) FILTER (WHERE clients = 1) AS own, COUNT(*) FILTER (WHERE clients > 1) AS shared
     FROM hosts_of GROUP BY client_id
 )
-SELECT c.id, c.name, COALESCE(n.own, 0)::int AS host_count, COALESCE(n.shared, 0)::int AS conflict_count,
+SELECT c.id, c.name, c.act_outside_window, COALESCE(n.own, 0)::int AS host_count, COALESCE(n.shared, 0)::int AS conflict_count,
     (SELECT COUNT(*) FROM msp_client_users u WHERE u.client_id = c.id)::int AS user_count
 FROM msp_clients c LEFT JOIN counted n ON n.client_id = c.id
 WHERE $1::text IS NULL OR c.id = $1
@@ -238,11 +239,12 @@ ORDER BY LOWER(c.name), c.id
 `
 
 type ListMSPClientsRow struct {
-	ID            string `json:"id"`
-	Name          string `json:"name"`
-	HostCount     int32  `json:"host_count"`
-	ConflictCount int32  `json:"conflict_count"`
-	UserCount     int32  `json:"user_count"`
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	ActOutsideWindow bool   `json:"act_outside_window"`
+	HostCount        int32  `json:"host_count"`
+	ConflictCount    int32  `json:"conflict_count"`
+	UserCount        int32  `json:"user_count"`
 }
 
 func (q *Queries) ListMSPClients(ctx context.Context, onlyID *string) ([]ListMSPClientsRow, error) {
@@ -257,6 +259,7 @@ func (q *Queries) ListMSPClients(ctx context.Context, onlyID *string) ([]ListMSP
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
+			&i.ActOutsideWindow,
 			&i.HostCount,
 			&i.ConflictCount,
 			&i.UserCount,
@@ -324,20 +327,6 @@ func (q *Queries) RemoveMSPClientGroupsExcept(ctx context.Context, arg RemoveMSP
 	return err
 }
 
-const renameMSPClient = `-- name: RenameMSPClient :exec
-UPDATE msp_clients SET name = $1, updated_at = NOW() WHERE id = $2
-`
-
-type RenameMSPClientParams struct {
-	Name string `json:"name"`
-	ID   string `json:"id"`
-}
-
-func (q *Queries) RenameMSPClient(ctx context.Context, arg RenameMSPClientParams) error {
-	_, err := q.db.Exec(ctx, renameMSPClient, arg.Name, arg.ID)
-	return err
-}
-
 const saveMSPClientUser = `-- name: SaveMSPClientUser :exec
 INSERT INTO msp_client_users (user_id, client_id, role, may_act) VALUES ($1, $2, $3, COALESCE($4::boolean, false))
 ON CONFLICT (user_id) DO UPDATE SET client_id = EXCLUDED.client_id, role = EXCLUDED.role, may_act = COALESCE($4::boolean, msp_client_users.may_act), updated_at = NOW()
@@ -357,5 +346,20 @@ func (q *Queries) SaveMSPClientUser(ctx context.Context, arg SaveMSPClientUserPa
 		arg.Role,
 		arg.MayAct,
 	)
+	return err
+}
+
+const updateMSPClient = `-- name: UpdateMSPClient :exec
+UPDATE msp_clients SET name = $1, act_outside_window = COALESCE($2::boolean, act_outside_window), updated_at = NOW() WHERE id = $3
+`
+
+type UpdateMSPClientParams struct {
+	Name             string `json:"name"`
+	ActOutsideWindow *bool  `json:"act_outside_window"`
+	ID               string `json:"id"`
+}
+
+func (q *Queries) UpdateMSPClient(ctx context.Context, arg UpdateMSPClientParams) error {
+	_, err := q.db.Exec(ctx, updateMSPClient, arg.Name, arg.ActOutsideWindow, arg.ID)
 	return err
 }

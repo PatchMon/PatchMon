@@ -20,6 +20,7 @@ import {
 	restartBlocked,
 	windowsPackagesQuery,
 } from "./clientPatch";
+import { windowClosedText, windowEndText } from "./clientWindow";
 
 const Hint = ({ children }) => (
 	<p className="text-sm text-secondary-600 dark:text-secondary-300">
@@ -53,7 +54,9 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 	const canCheck = all
 		? support.canCheckAll
 		: names.length <= support.checkLimit;
-	const dryRun = canCheck && check;
+	const closed = windowClosedText(host);
+	const ends = windowEndText(host);
+	const dryRun = canCheck && (check || Boolean(closed));
 	const blocked = restartBlocked(host, canReboot);
 	const hint = all ? support.removalHint : support.partialHint;
 
@@ -72,7 +75,7 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 			navigate(`/patching/runs/${result.patch_run_id}`);
 		},
 	});
-	const ready = all || names.length > 0;
+	const ready = (all || names.length > 0) && (dryRun || !closed);
 
 	return (
 		<FleetDialog
@@ -89,6 +92,11 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 				</>
 			}
 		>
+			{closed && (
+				<FleetNotice tone="info" role="status">
+					{closed} Until then you can only check what a patch would change.
+				</FleetNotice>
+			)}
 			{canChoose ? (
 				<ClientChoice
 					legend="What to install"
@@ -123,7 +131,8 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 
 			{canCheck ? (
 				<Toggle
-					checked={check}
+					checked={dryRun}
+					disabled={Boolean(closed)}
 					onChange={setCheck}
 					label="Check first"
 					description="The host reports what would change. Nothing is installed until you approve it."
@@ -131,8 +140,8 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 			) : (
 				<Hint>
 					{canChoose
-						? `This patch starts without a check first. A check is possible for up to ${support.checkLimit} chosen packages.`
-						: "This patch starts without a check first."}
+						? `This patch ${closed ? "would start" : "starts"} without a check first. A check is possible for up to ${support.checkLimit} chosen packages.`
+						: `This patch ${closed ? "would start" : "starts"} without a check first.`}
 				</Hint>
 			)}
 
@@ -146,10 +155,7 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 					options={RESTART_CHOICES}
 				/>
 			)}
-			<Hint>
-				The patch starts straight away, or at the time your provider has set for
-				this host.
-			</Hint>
+			{ends && !dryRun && <Hint>{ends}</Hint>}
 			<ClientRefusal error={patch.error} fallback="Could not start the patch" />
 		</FleetDialog>
 	);

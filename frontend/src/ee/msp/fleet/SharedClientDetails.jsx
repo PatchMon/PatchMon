@@ -5,7 +5,11 @@ import { humaniseIdentifier } from "../../../utils/humanise";
 import { MAY_ACT_LABEL } from "../manage/MayActField";
 import { mspClientUsersQuery, usersQuery } from "../mspApi";
 import { MUTED } from "./fleetCells";
-import { addUserToClient, usersOfClient } from "./sharedClients";
+import {
+	addUserToClient,
+	OUTSIDE_WINDOW_LABEL,
+	usersOfClient,
+} from "./sharedClients";
 
 const LINK = "btn-outline min-h-[44px] w-fit gap-2 md:min-h-0";
 const TITLE = "text-sm font-medium text-secondary-900 dark:text-white";
@@ -92,6 +96,10 @@ const SharedClientDetails = ({ client, conflicts, canAddUsers }) => (
 					))}
 				</ul>
 			)}
+		</div>
+		<div>
+			<h3 className={TITLE}>{OUTSIDE_WINDOW_LABEL}</h3>
+			<p className={MUTED}>{client.act_outside_window ? "Yes" : "No"}</p>
 		</div>
 		<HiddenHosts client={client} conflicts={conflicts} />
 		<div className="flex flex-col gap-2">

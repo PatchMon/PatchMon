@@ -572,3 +572,21 @@ it("keeps the decline text when a refresh fails, and drops a run that is gone", 
 		await screen.findByText("This patch run could not be found."),
 	).toBeVisible();
 });
+
+it.each([
+	["approve", checked(), ["Decline"]],
+	["retry", own({ status: "failed" }), ["Retry"]],
+])(
+	"says when the window opens before a client can %s",
+	async (_, theRun, names) => {
+		const { server } = createServer({
+			...theRun,
+			maintenance_window: { open: false, opens_at: "2027-01-03T02:00:00Z" },
+		});
+		await openRun(server);
+		expect(actions()).toEqual(names);
+		expect(screen.getByText(/is closed\. It opens .*2027/)).toBeVisible();
+		if (names[0] === "Retry")
+			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
+	},
+);

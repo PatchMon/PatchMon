@@ -161,26 +161,26 @@ func (a *api) listUsers(w http.ResponseWriter, r *http.Request) {
 type clientBody struct {
 	Name         string    `json:"name"`
 	HostGroupIDs *[]string `json:"host_group_ids"`
+	// ActOutsideWindow left out is off for a new client and unchanged for an existing one.
+	ActOutsideWindow *bool `json:"act_outside_window"`
 }
 
-func readClient(w http.ResponseWriter, r *http.Request, groupsRequired bool) (name string, groups []string, ok bool) {
-	var req clientBody
+func readClient(w http.ResponseWriter, r *http.Request, groupsRequired bool) (req clientBody, groups []string, ok bool) {
 	if !decode(w, r, &req) {
-		return "", nil, false
+		return req, nil, false
 	}
-	name = strings.TrimSpace(req.Name)
-	if name == "" || utf8.RuneCountInString(name) > maxClientName || strings.ContainsFunc(name, unicode.IsControl) {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || utf8.RuneCountInString(req.Name) > maxClientName || strings.ContainsFunc(req.Name, unicode.IsControl) {
 		refuse(w, http.StatusBadRequest, "invalid_name", "Enter a client name of up to 200 characters")
-		return "", nil, false
+		return req, nil, false
 	}
-	if req.HostGroupIDs == nil {
-		if groupsRequired {
-			refuse(w, http.StatusBadRequest, "invalid_request", "host_group_ids is required; send an empty list to remove every host group")
-			return "", nil, false
-		}
-		return name, nil, true
+	if req.HostGroupIDs != nil {
+		return req, *req.HostGroupIDs, true
 	}
-	return name, *req.HostGroupIDs, true
+	if groupsRequired {
+		refuse(w, http.StatusBadRequest, "invalid_request", "host_group_ids is required; send an empty list to remove every host group")
+	}
+	return req, nil, !groupsRequired
 }
 
 func mayManageClients(c store.RoleCheck) bool {
@@ -196,11 +196,11 @@ func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, "logins_not_available", notAvailableHere)
 		return
 	}
-	name, groups, ok := readClient(w, r, false)
+	req, groups, ok := readClient(w, r, false)
 	if !ok {
 		return
 	}
-	c, err := a.clients.Create(r.Context(), name, groups, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientCreated))
+	c, err := a.clients.Create(r.Context(), req.Name, groups, req.ActOutsideWindow, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientCreated))
 	if err != nil {
 		a.writeError(w, "create the client", err)
 		return
@@ -209,11 +209,11 @@ func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) updateClient(w http.ResponseWriter, r *http.Request) {
-	name, groups, ok := readClient(w, r, true)
+	req, groups, ok := readClient(w, r, true)
 	if !ok {
 		return
 	}
-	c, err := a.clients.Update(r.Context(), chi.URLParam(r, "id"), name, groups, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientUpdated))
+	c, err := a.clients.Update(r.Context(), chi.URLParam(r, "id"), req.Name, groups, req.ActOutsideWindow, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientUpdated))
 	if err != nil {
 		a.writeError(w, "update the client", err)
 		return

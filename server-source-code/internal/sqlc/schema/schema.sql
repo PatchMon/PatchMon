@@ -1928,7 +1928,8 @@ CREATE TABLE IF NOT EXISTS msp_clients (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL CONSTRAINT msp_clients_name_not_blank CHECK (btrim(name) <> ''),
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    act_outside_window BOOLEAN NOT NULL DEFAULT false
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS msp_clients_name_key ON msp_clients (lower(btrim(name)));

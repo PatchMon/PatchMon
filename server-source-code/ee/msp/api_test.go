@@ -263,14 +263,14 @@ func TestManagementAPIAnswers(t *testing.T) {
 		t.Errorf("new user: %s\nwant %s", made.body, want)
 	}
 	list := x.must(http.StatusOK, http.MethodGet, "/clients", nil)
-	want := fmt.Sprintf(`{"clients":[{"id":%q,"name":"Acme","host_groups":[{"id":%q,"name":"Acme servers"}],"host_count":1,"conflict_count":1,"user_count":1,"active_30d":1,"outdated":0,"security":0},{"id":%q,"name":"Beta","host_groups":[{"id":%q,"name":"Beta servers"}],"host_count":0,"conflict_count":1,"user_count":0,"active_30d":0,"outdated":0,"security":0}],"conflicts":[{"host_id":"h1","friendly_name":"web-h1","clients":["Acme","Beta"]}],"logins":{"state":"ready","message":""}}`, acme, g1, beta, g2)
+	want := fmt.Sprintf(`{"clients":[{"id":%q,"name":"Acme","host_groups":[{"id":%q,"name":"Acme servers"}],"host_count":1,"conflict_count":1,"user_count":1,"act_outside_window":false,"active_30d":1,"outdated":0,"security":0},{"id":%q,"name":"Beta","host_groups":[{"id":%q,"name":"Beta servers"}],"host_count":0,"conflict_count":1,"user_count":0,"act_outside_window":false,"active_30d":0,"outdated":0,"security":0}],"conflicts":[{"host_id":"h1","friendly_name":"web-h1","clients":["Acme","Beta"]}],"logins":{"state":"ready","message":""}}`, acme, g1, beta, g2)
 	if list.body != want {
 		t.Errorf("list: %s\nwant %s", list.body, want)
 	}
 	if u := x.must(http.StatusOK, http.MethodGet, "/client-users", nil); u.body != fmt.Sprintf(`{"users":[{"user_id":%q,"client_id":%q,"client_name":"Acme","role":"readonly","may_act":false}]}`, alice, acme) {
 		t.Errorf("users: %s", u.body)
 	}
-	if u := x.must(http.StatusOK, http.MethodPut, "/clients/"+beta, map[string]any{"name": "Beta Ltd", "host_group_ids": []string{}}); u.body != fmt.Sprintf(`{"client":{"id":%q,"name":"Beta Ltd","host_groups":[],"host_count":0,"conflict_count":0,"user_count":0}}`, beta) {
+	if u := x.must(http.StatusOK, http.MethodPut, "/clients/"+beta, map[string]any{"name": "Beta Ltd", "host_group_ids": []string{}}); u.body != fmt.Sprintf(`{"client":{"id":%q,"name":"Beta Ltd","host_groups":[],"host_count":0,"conflict_count":0,"user_count":0,"act_outside_window":false}}`, beta) {
 		t.Errorf("update: %s", u.body)
 	}
 	staff := x.user("user")
@@ -891,5 +891,30 @@ func TestLettingANewClientUserActNeedsWhatAClientUserCanHold(t *testing.T) {
 	}
 	if n := x.text(`SELECT COUNT(*) FROM msp_client_users`); n != "2" {
 		t.Errorf("%s client users, want 2", n)
+	}
+}
+
+func TestTheWindowSwitchOfAClient(t *testing.T) {
+	x := newAPIRig(t, Module)
+	get := func(id string) string {
+		return x.text(`SELECT act_outside_window::text || ' ' || (SELECT concat_ws(' ', details::jsonb->>'previous_act_outside_window', details::jsonb->>'act_outside_window') FROM audit_logs WHERE details::jsonb->>'client_id' = $1 ORDER BY created_at DESC, id LIMIT 1) FROM msp_clients WHERE id = $1`, id)
+	}
+	id := x.newClient("Acme")
+	if got := get(id); got != "false false" {
+		t.Errorf("a new client: %s", got)
+	}
+	for _, step := range []struct {
+		set  any
+		want string
+	}{{true, "true false true"}, {nil, "true true true"}, {false, "false true false"}} {
+		x.exec(`DELETE FROM audit_logs`)
+		body := map[string]any{"name": "Acme", "host_group_ids": []string{}}
+		if step.set != nil {
+			body["act_outside_window"] = step.set
+		}
+		x.must(http.StatusOK, http.MethodPut, "/clients/"+id, body)
+		if got := get(id); got != step.want {
+			t.Errorf("set to %v: %s, want %s", step.set, got, step.want)
+		}
 	}
 }

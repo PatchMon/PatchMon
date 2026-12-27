@@ -539,3 +539,38 @@ describe("pages that staff use too", () => {
 		expect(global.WebSocket).not.toHaveBeenCalled();
 	});
 });
+
+describe("a host with a maintenance window", () => {
+	const closed = {
+		open: false,
+		opens_at: "2027-01-03T02:00:00Z",
+		closes_at: "2027-01-03T03:00:00Z",
+	};
+	it("only checks while the window is closed, and says when it opens", async () => {
+		const { server, sent } = createServer({
+			host: {
+				...HOST,
+				os_type: "Windows Server 2022",
+				maintenance_window: closed,
+			},
+			answers: started("r8", { status: "pending_validation", dry_run: true }),
+		});
+		await openDialog(server, "Patch");
+		expect(dialog().getByText(/is closed\. It opens .*2027/)).toBeVisible();
+		expect(
+			dialog().getByRole("switch", { name: /Check first/ }),
+		).toBeDisabled();
+		fireEvent.click(dialog().getByRole("button", { name: "Start check" }));
+		await waitFor(() => expect(sent).toHaveLength(1));
+		expect(sent[0][1]).toMatchObject({ dry_run: true });
+	});
+
+	it("does not offer a reboot while the window is closed", async () => {
+		const { server } = createServer({
+			host: { ...HOST, maintenance_window: closed },
+		});
+		await openDialog(server, "Reboot host");
+		expect(dialog().getByText(/is closed\. It opens .*2027/)).toBeVisible();
+		expect(dialog().queryByRole("button", { name: "Reboot" })).toBeNull();
+	});
+});

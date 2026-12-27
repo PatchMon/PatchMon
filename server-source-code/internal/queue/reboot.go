@@ -108,6 +108,7 @@ type taskEnqueuer interface {
 
 // RebootHostHandler dispatches reboot_host tasks to connected agents.
 type RebootHostHandler struct {
+	closed    ClosedWindowFunc
 	defaultDB *database.DB
 	poolCache *hostctx.PoolCache
 	registry  agentSender
@@ -118,6 +119,12 @@ type RebootHostHandler struct {
 	emit      *notifications.Emitter
 	log       *slog.Logger
 	enabled   func(context.Context) (bool, error)
+}
+
+// WithClosedWindow holds the reboots of client users to the host's maintenance window.
+func (h *RebootHostHandler) WithClosedWindow(f ClosedWindowFunc) *RebootHostHandler {
+	h.closed = f
+	return h
 }
 
 // NewRebootHostHandler creates a reboot_host handler.
@@ -175,6 +182,9 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	}
 	if hook := clientscope.Installed(); hook != nil && d != nil {
 		reason, err := hook.RebootRefusal(ctx, d.RawQueryRow, r.ID)
+		if err == nil && reason == "" {
+			reason, err = outsideWindow(ctx, h.closed, d.RawQueryRow, "", r.ID)
+		}
 		if err != nil {
 			return err
 		}

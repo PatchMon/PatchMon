@@ -6,6 +6,7 @@ import {
 import { isProxmox } from "../../../utils/proxmox";
 import { canRetryRun, FAILURE_CAUSES } from "../../../utils/runOutcome";
 import { restartNote } from "../../../utils/windowsPatching";
+import { windowEndText } from "./clientWindow";
 
 const DECIDABLE = ["validated", "pending_approval"];
 const STOPPABLE = ["queued", "scheduled", "pending_validation", "running"];
@@ -68,7 +69,7 @@ export const reviewLines = (run, username) => {
 			run.status !== "validated" &&
 			isProxmox(run.hosts?.os_type) &&
 			"This is a Proxmox host, so a full upgrade can also remove packages. Which ones is not known until the patch starts.",
-		"Once approved, it starts straight away, or at the time your provider has set for this host.",
+		windowEndText(run),
 		restartNote(run.reboot_policy),
 	].filter(Boolean);
 };

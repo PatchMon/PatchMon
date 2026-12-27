@@ -40,6 +40,8 @@ type client struct {
 	HostCount     int         `json:"host_count"`
 	ConflictCount int         `json:"conflict_count"`
 	UserCount     int         `json:"user_count"`
+	// ActOutsideWindow lets the client's users patch and reboot while a host's policy window is closed.
+	ActOutsideWindow bool `json:"act_outside_window"`
 }
 
 // listedClient adds the totals of the hosts that belong to this client only.
@@ -126,7 +128,7 @@ func listMSPClients(ctx context.Context, q *db.Queries, onlyID *string) ([]clien
 	}
 	out := make([]client, 0, len(rows))
 	for _, r := range rows {
-		c := client{ID: r.ID, Name: r.Name, HostGroups: byClient[r.ID], HostCount: int(r.HostCount), ConflictCount: int(r.ConflictCount), UserCount: int(r.UserCount)}
+		c := client{ID: r.ID, Name: r.Name, HostGroups: byClient[r.ID], HostCount: int(r.HostCount), ConflictCount: int(r.ConflictCount), UserCount: int(r.UserCount), ActOutsideWindow: r.ActOutsideWindow}
 		if c.HostGroups == nil {
 			c.HostGroups = []hostGroup{}
 		}
@@ -186,10 +188,10 @@ func mspClientUser(ctx context.Context, q *db.Queries, userID string) (*clientUs
 	return &u, nil
 }
 
-func (s *clientStore) Create(ctx context.Context, name string, groupIDs []string, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
+func (s *clientStore) Create(ctx context.Context, name string, groupIDs []string, outsideWindow *bool, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
 	id := uuid.NewString()
 	return s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
-		if err := q.CreateMSPClient(ctx, db.CreateMSPClientParams{ID: id, Name: name}); err != nil {
+		if err := q.CreateMSPClient(ctx, db.CreateMSPClientParams{ID: id, Name: name, ActOutsideWindow: outsideWindow}); err != nil {
 			return nil, nil, err
 		}
 		if err := mapHostGroups(ctx, q, id, groupIDs); err != nil {
@@ -200,20 +202,20 @@ func (s *clientStore) Create(ctx context.Context, name string, groupIDs []string
 	})
 }
 
-func (s *clientStore) Update(ctx context.Context, id, name string, groupIDs []string, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
+func (s *clientStore) Update(ctx context.Context, id, name string, groupIDs []string, outsideWindow *bool, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
 	return s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
 		before, err := lockMSPClient(ctx, q, id)
 		if err != nil {
 			return nil, nil, err
 		}
-		if err := q.RenameMSPClient(ctx, db.RenameMSPClientParams{ID: id, Name: name}); err != nil {
+		if err := q.UpdateMSPClient(ctx, db.UpdateMSPClientParams{ID: id, Name: name, ActOutsideWindow: outsideWindow}); err != nil {
 			return nil, nil, err
 		}
 		if err := mapHostGroups(ctx, q, id, groupIDs); err != nil {
 			return nil, nil, err
 		}
 		c, err := oneMSPClient(ctx, q, id)
-		return c, map[string]any{"previous_name": before.Name, "previous_host_groups": before.HostGroups}, err
+		return c, map[string]any{"previous_name": before.Name, "previous_host_groups": before.HostGroups, "previous_act_outside_window": before.ActOutsideWindow}, err
 	})
 }
 
@@ -240,7 +242,7 @@ func (s *clientStore) write(ctx context.Context, caller store.CallerExpect, audi
 			return err
 		}
 		out = c
-		meta["client_id"], meta["client_name"], meta["host_groups"] = c.ID, c.Name, c.HostGroups
+		meta["client_id"], meta["client_name"], meta["host_groups"], meta["act_outside_window"] = c.ID, c.Name, c.HostGroups, c.ActOutsideWindow
 		audit.Metadata = meta
 		return tx.Audit(ctx, audit)
 	})

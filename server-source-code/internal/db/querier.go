@@ -1183,7 +1183,6 @@ type Querier interface {
 	RemoveFleetClient(ctx context.Context, arg RemoveFleetClientParams) error
 	RemoveMSPClientGroupsExcept(ctx context.Context, arg RemoveMSPClientGroupsExceptParams) error
 	RenameFleetClient(ctx context.Context, arg RenameFleetClientParams) error
-	RenameMSPClient(ctx context.Context, arg RenameMSPClientParams) error
 	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
 	RequestPendingApply(ctx context.Context, hostID string) (int64, error)
@@ -1351,6 +1350,7 @@ type Querier interface {
 	UpdateJobHistoryDelayed(ctx context.Context, jobID string) error
 	UpdateJobHistoryFailed(ctx context.Context, arg UpdateJobHistoryFailedParams) error
 	UpdateLastLogin(ctx context.Context, arg UpdateLastLoginParams) error
+	UpdateMSPClient(ctx context.Context, arg UpdateMSPClientParams) error
 	UpdateNotificationDestination(ctx context.Context, arg UpdateNotificationDestinationParams) (NotificationDestination, error)
 	UpdateNotificationRoute(ctx context.Context, arg UpdateNotificationRouteParams) (NotificationRoute, error)
 	UpdateOidcSettings(ctx context.Context, arg UpdateOidcSettingsParams) error

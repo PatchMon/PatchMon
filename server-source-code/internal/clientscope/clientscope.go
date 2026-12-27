@@ -15,6 +15,8 @@ type Scope struct {
 	ClientID string
 	Role     string
 	UserID   string
+	// OutsideWindow lets the client's users act while the maintenance window of a host's policy is closed.
+	OutsideWindow bool
 }
 
 // Access says which database a route is served from for a client user.
@@ -65,6 +67,8 @@ type Hook interface {
 	RunRefusal(ctx context.Context, query QueryRow, runID string) (string, error)
 	// RebootRefusal is RunRefusal for a reboot.
 	RebootRefusal(ctx context.Context, query QueryRow, rebootID string) (string, error)
+	// HeldToWindow returns the host whose maintenance window a client user's waiting run or reboot has to keep to, or "".
+	HeldToWindow(ctx context.Context, query QueryRow, runID, rebootID string) (hostID string, err error)
 	// Enter waits for a turn of the client in ctx. Call leave when the request ends.
 	Enter(ctx context.Context, normal *database.DB) (leave func(), err error)
 }

@@ -376,7 +376,14 @@ describe("an opened client of the shared workspace", () => {
 		);
 		await waitFor(() =>
 			expect(sent).toEqual([
-				["PUT /msp/clients/c1", { name: "Coastline", host_group_ids: ["g1"] }],
+				[
+					"PUT /msp/clients/c1",
+					{
+						name: "Coastline",
+						host_group_ids: ["g1"],
+						act_outside_window: false,
+					},
+				],
 				["DELETE /msp/clients/c2", undefined],
 			]),
 		);
@@ -429,12 +436,19 @@ describe("adding a client", () => {
 			target: { value: "  Harbour Hotel " },
 		});
 		fireEvent.click(dialog().getByRole("button", { name: "Test machines" }));
+		fireEvent.click(
+			dialog().getByRole("switch", { name: /outside the maintenance window/ }),
+		);
 		fireEvent.click(dialog().getByRole("button", { name: "Create client" }));
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	};
 	const CREATED = [
 		"POST /msp/clients",
-		{ name: "Harbour Hotel", host_group_ids: ["g3"] },
+		{
+			name: "Harbour Hotel",
+			host_group_ids: ["g3"],
+			act_outside_window: true,
+		},
 	];
 
 	it("asks where it lives, and makes a shared one right here", async () => {

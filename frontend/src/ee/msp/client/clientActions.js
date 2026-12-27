@@ -32,7 +32,7 @@ export const REFUSALS = {
 	window_closed:
 		"The time for this run has passed, so it can no longer start. Start a new one.",
 	window_ends_first:
-		"This run would start too late for the time your provider has set. Ask your provider about it.",
+		"This would start after the maintenance window of this host has ended. Ask your provider about it.",
 	approval_rule_changed:
 		"The approval rules for this host have just changed. Try again.",
 	access_changed: ACCESS_CHANGED,

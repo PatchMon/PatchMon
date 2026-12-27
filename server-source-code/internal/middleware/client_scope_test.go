@@ -49,6 +49,10 @@ func (*fakeHook) BelongsToClient(context.Context, clientscope.QueryRow, string) 
 	return false, nil
 }
 
+func (*fakeHook) HeldToWindow(context.Context, clientscope.QueryRow, string, string) (string, error) {
+	return "", nil
+}
+
 func (f *fakeHook) Enter(context.Context, *database.DB) (func(), error) {
 	return func() { f.left = true }, f.enter
 }
