@@ -922,6 +922,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			// Alerts / Reporting (static paths before {id} to avoid conflicts)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts", alertsHandler.List)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/stats", alertsHandler.GetStats)
+			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/overview", alertsHandler.Overview)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/actions", alertsHandler.GetAvailableActions)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/types", alertsHandler.ListTypes)
 			r.With(middleware.RequirePermission("can_manage_alerts", permissionsStore)).Post("/alerts/bulk-delete", alertsHandler.BulkDelete)

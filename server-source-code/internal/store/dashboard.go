@@ -489,6 +489,13 @@ func HostsListSortKey(sort string) (string, bool) {
 	return key, ok
 }
 
+// CountHostRows returns how many hosts there are in any state, up to most.
+func (s *DashboardStore) CountHostRows(ctx context.Context, most int) (int64, error) {
+	var n int64
+	err := s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM hosts LIMIT $1) h`, most).Scan(&n)
+	return n, err
+}
+
 // GetHostsWithCounts returns a page of hosts with package counts plus the
 // total matching the same filters. Backwards-compat: callers that pass
 // a zero Limit get the default (100), matching the previous "all rows"

@@ -62,7 +62,9 @@ INSERT INTO notification_delivery_log (
 RETURNING *;
 
 -- name: ListNotificationDeliveryLog :many
-SELECT * FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2;
+SELECT id, event_fingerprint, reference_type, reference_id, destination_id, event_type, status, COALESCE(left(error_message, 1024), '')::text AS error_message,
+    attempt_count, provider_message_id, created_at, updated_at
+FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2;
 
 -- name: ListScheduledReports :many
 SELECT * FROM scheduled_reports ORDER BY name;

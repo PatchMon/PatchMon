@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import StatTileGrid from "../../compliance/widgets/StatTileGrid";
 
-const AlertStatusBoxes = ({ stats, alerts }) => {
+const AlertStatusBoxes = ({ stats, overview }) => {
 	const active =
 		(stats?.critical ?? 0) +
 		(stats?.error ?? 0) +
@@ -15,14 +15,7 @@ const AlertStatusBoxes = ({ stats, alerts }) => {
 	const critical = stats?.critical ?? 0;
 	const warnings = stats?.warning ?? 0;
 
-	// Count alerts resolved today
-	const today = new Date();
-	today.setHours(0, 0, 0, 0);
-	const resolved_today = (alerts || []).filter((a) => {
-		if (!a.resolved_at) return false;
-		const resolved = new Date(a.resolved_at);
-		return resolved >= today;
-	}).length;
+	const resolved_today = overview?.days?.at(-1)?.resolved ?? 0;
 
 	const boxes = [
 		{

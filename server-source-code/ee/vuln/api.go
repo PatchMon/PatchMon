@@ -3,11 +3,13 @@ package vuln
 import (
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -756,6 +758,26 @@ func findingRows(fs []db.ListFindingsRow) []map[string]any {
 	return out
 }
 
+// findingCursor names the last row of a page in the order of ListFindings, so that rows which come or go do not move the next page.
+func findingCursor(f db.ListFindingsRow) string {
+	b, _ := json.Marshal([]string{f.Severity, f.Hostname, f.Kind, f.Ref, f.HostID})
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func readFindingCursor(s string, p *db.ListFindingsParams) bool {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	var v []string
+	if err != nil || json.Unmarshal(b, &v) != nil || len(v) != 5 || strings.ContainsRune(strings.Join(v, ""), 0) {
+		return false
+	}
+	rank := int32(4)
+	if i := slices.Index([]string{"critical", "high", "medium", "low"}, v[0]); i >= 0 {
+		rank = int32(i)
+	}
+	p.AfterRank, p.AfterName, p.AfterKind, p.AfterRef, p.AfterHost = &rank, v[1], v[2], v[3], v[4]
+	return true
+}
+
 func (a *api) listFindings(w http.ResponseWriter, r *http.Request) {
 	p := db.ListFindingsParams{}
 	if k := r.URL.Query().Get("kind"); k != "" {
@@ -764,12 +786,30 @@ func (a *api) listFindings(w http.ResponseWriter, r *http.Request) {
 	if h := r.URL.Query().Get("host_id"); h != "" {
 		p.HostID = &h
 	}
+	_, size := pageParams(r, 500)
+	limit := int32(size + 1)
+	p.RowLimit = &limit
+	if after := r.URL.Query().Get("after"); after != "" && !readFindingCursor(after, &p) {
+		handler.Error(w, http.StatusBadRequest, "Invalid after value")
+		return
+	}
+	total, err := a.q(r).CountFindings(r.Context(), db.CountFindingsParams{Kind: p.Kind, HostID: p.HostID})
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
+		return
+	}
 	fs, err := a.q(r).ListFindings(r.Context(), p)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
 		return
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{"items": findingRows(fs)})
+	var next *string
+	if len(fs) > size {
+		fs = fs[:size]
+		cursor := findingCursor(fs[size-1])
+		next = &cursor
+	}
+	handler.JSON(w, http.StatusOK, map[string]any{"items": findingRows(fs), "total": total, "page_size": size, "next": next})
 }
 
 func (a *api) listScans(w http.ResponseWriter, r *http.Request) {

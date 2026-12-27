@@ -283,11 +283,11 @@ export const complianceDashboardQuery = {
 	staleTime: 60 * 1000,
 };
 
-export const alertsAllQuery = {
-	queryKey: ["alerts", "all"],
+export const alertsOverviewQuery = {
+	queryKey: ["alerts", "overview"],
 	queryFn: async () => {
-		const response = await alertsAPI.getAlerts();
-		return response.data.data || [];
+		const response = await alertsAPI.getAlertOverview();
+		return response.data.data || {};
 	},
 	refetchInterval: 30000,
 	refetchOnWindowFocus: true,

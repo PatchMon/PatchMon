@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	alertAssigneesQuery,
 	alertStatsQuery,
-	alertsAllQuery,
+	alertsOverviewQuery,
 	complianceActiveScansQuery,
 	complianceDashboardQuery,
 	dashboardAttentionQuery,
@@ -54,7 +54,7 @@ describe("dashboard tab prefetch", () => {
 		prefetchRoute("/?tab=alerts");
 		const keys = prefetchedKeys(spy);
 		expect(keys).toEqual([
-			JSON.stringify(alertsAllQuery.queryKey),
+			JSON.stringify(alertsOverviewQuery.queryKey),
 			JSON.stringify(alertStatsQuery.queryKey),
 		]);
 		expect(keys).not.toContain(JSON.stringify(alertAssigneesQuery.queryKey));
