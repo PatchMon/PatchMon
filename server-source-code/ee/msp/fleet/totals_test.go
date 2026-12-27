@@ -342,7 +342,7 @@ func TestTableOfAllClients(t *testing.T) {
 
 func TestCSV(t *testing.T) {
 	r, own := mixedFleet(t)
-	r.exec(`UPDATE msp_fleet_clients SET name = '=HYPERLINK("http://evil","x")' WHERE id = 's2'`)
+	r.exec(`UPDATE msp_fleet_clients SET name = '=1+HYPERLINK("http://evil","x")' WHERE id = 's2'`)
 	billed := func(m db.ListFleetServersForCSVRow) (int32, bool) { return 21, m.MembershipID == "s1" }
 	raw, err := writeCSV(context.Background(), r.d, own, billed, time.Date(2026, 12, 26, 6, 0, 0, 0, time.UTC))
 	if err != nil {
@@ -356,7 +356,7 @@ func TestCSV(t *testing.T) {
 		t.Fatal(err)
 	}
 	const report = "2026-12-26T05:00:00Z"
-	formula := `'=HYPERLINK("http://evil","x")`
+	formula := `'=1+HYPERLINK("http://evil","x")`
 	want := [][]string{
 		{"Coastline Cars", "home.example", "own", "20", "20", "0", "0", "2026-12-26T06:00:00Z"},
 		{"Not assigned to a client", "home.example", "own", "4", "4", "0", "0", "2026-12-26T06:00:00Z"},

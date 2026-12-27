@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -86,6 +87,14 @@ func placeForHost(w http.ResponseWriter, r *http.Request, hosts *store.HostsStor
 }
 
 func placeForRun(w http.ResponseWriter, r *http.Request, runs *store.PatchRunsStore, id string) *readPlace {
-	n, err := runs.OutputSize(r.Context(), id)
+	ctx := r.Context()
+	if normal := clientscope.Normal(ctx); normal != nil {
+		// A client's own connection hides the output. Only for a run that it shows may the size be read elsewhere.
+		if run, err := runs.GetByID(ctx, id); err != nil || run == nil {
+			return placeToRead(w, r, 0, nil)
+		}
+		ctx = hostctx.WithDB(ctx, normal)
+	}
+	n, err := runs.OutputSize(ctx, id)
 	return placeToRead(w, r, readOutputBytes*n, err)
 }
