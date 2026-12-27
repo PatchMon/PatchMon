@@ -3328,6 +3328,26 @@ cat /sys/fs/cgroup/lxc/112/cgroup.events
 
 If the node cannot tell whether the guest is running again, for example a virtual machine without a working guest agent, PatchMon keeps the alert open. Check that programs in the guest can write to its disks. Then select **The guest is running again** on the patch run or the host page (needs `can_manage_patching`). That closes the alert.
 
+**If the guest's own thaw script fails.** The QEMU guest agent can run a script in the guest before the file systems are frozen and after they are thawed, for example for a database. If that script ends with an error after the thaw, Proxmox VE reports a problem, although programs can write again. PatchMon then patches nothing, also with **Patch anyway**, and sends the alert. The alert closes by itself when the node says that the file systems are thawed. A script that always fails stops every run in the same way, so the host is never patched while its policy takes snapshots.
+
+You recognise it by three things together:
+
+- The patch run says that the file systems may still be frozen.
+- `qm agent 104 fsfreeze-status` says `thawed`.
+- In Proxmox VE, the log of the snapshot task in the guest's **Task History** contains `guest-fsfreeze-thaw problems`.
+
+Then do one of these:
+
+- **Repair the script in the guest.** It is one of these, unless the guest agent was set up with another one:
+
+  | Guest | Script | Its log |
+  |---|---|---|
+  | Debian | `/etc/qemu/fsfreeze-hook` | `/var/log/qga-fsfreeze-hook.log` |
+  | Rocky Linux | `/etc/qemu-ga/fsfreeze-hook` | `/var/log/qemu-ga/qga-fsfreeze-hook.log` |
+
+  As it comes with the package, this script never ends with an error, even if a script in the folder `fsfreeze-hook.d` next to it fails. So look first for changes to `fsfreeze-hook` itself.
+- **Turn the snapshot off for this host** with a host override. Updates are then installed with no snapshot to go back to.
+
 ##### A snapshot task that does not end {#snapshot-task-hanging}
 
 PatchMon does not stop the task, because that can leave the guest locked, paused or frozen.
