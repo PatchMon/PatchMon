@@ -3332,11 +3332,13 @@ Do not go by `cgroup.events` alone: it can say `frozen 0` for a container that i
 
 - **A snapshot or backup task of this container is still running:** do not thaw it here. For a snapshot, go on with [a snapshot task that does not end](#snapshot-task-hanging).
 - **The first file says `1`:** `lxc-unfreeze -n 112` thaws the container.
-- **The second file says `1`:** a snapshot has frozen it. `lxc-unfreeze` does not help here: it ends without an error and changes nothing. Take the freeze off this way:
+- **The second file says `1`:** a snapshot has frozen it. `lxc-unfreeze` does not help here: it changes nothing, even if it ends without an error, or it hangs. Take the freeze off this way:
 
   ```bash
   echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
   ```
+
+  If `pct status 112` does not answer after that, write `1` into the same file, then `0` again. In our test it then answered.
 
 If the node cannot tell whether the guest is running again, for example a virtual machine without a working guest agent, PatchMon keeps the alert open. Check that programs in the guest can write to its disks. Then select **The guest is running again** on the patch run or the host page (needs `can_manage_patching`). That closes the alert.
 
@@ -3365,10 +3367,32 @@ Then do one of these:
 PatchMon does not stop the task, because that can leave the guest locked, paused or frozen.
 
 1. In Proxmox VE, open the guest's **Task History** and read the log of the snapshot task. Usual causes are a QEMU guest agent that does not answer, or a FUSE or network mount in a container that no longer responds.
-2. Remove the cause. The task then ends by itself, and the snapshot is complete. We saw this with a virtual machine whose slow freeze script finished after 13 minutes, and with a container whose FUSE mount was ended.
-   - A FUSE mount has to be ended from the node. It is not enough to let its process go on: the container is frozen, so that process cannot answer.
-   - Do not use `lxc-unfreeze` while the task is running. In our tests it hung and did not thaw the container.
-3. Only if the cause cannot be removed, stop the task in Proxmox VE. We have not tested this step. Then check the guest in this order: first whether it is [frozen](#guest-frozen), and thaw it. After that, follow the steps for a locked or paused guest above.
+2. Remove the cause. The task then ends by itself, and the snapshot is complete. We saw this with a virtual machine whose slow freeze script finished after 13 minutes, and with a container that has a FUSE mount, see below.
+3. Only if the cause cannot be removed, stop the task in Proxmox VE. There is then no complete snapshot, and the guest stays locked and can stay frozen. Check first whether it is [frozen](#guest-frozen), and thaw it. After that, follow the steps for a locked or paused guest above. In our test, deleting the unfinished snapshot of a container on ZFS needed the step with `--force 1`.
+
+**A container with a FUSE mount.** The snapshot freezes the container, and with it the process that has to answer for the mount. Do not use `lxc-unfreeze` while the task is running: in our tests it hung and did not thaw the container. Do this as root on the node:
+
+1. If the process of the mount was stopped, let it go on. Then take the freeze off for a few seconds and put it back:
+
+   ```bash
+   echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
+   sleep 5
+   echo 1 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
+   ```
+
+   In our tests the task then ended within 2 seconds, the container was thawed, and the mount still worked.
+
+2. If the task still does not end, end the mount. The container loses it until you mount it again. Find the number of its connection first. This example is for a mount of the program `bindfs`:
+
+   ```bash
+   for p in $(pgrep -x bindfs); do awk -v p=$p '$9 ~ /^fuse/ || $8 ~ /^fuse/ {split($3,a,":"); print p, a[2], $5}' /proc/$p/mountinfo; done
+   ```
+
+   Each line shows a process, the number of the connection and the folder, for example `7818 57 /mnt/f`. The command finds the processes of all containers on the node, so make sure that `cat /proc/7818/cgroup` names `lxc/112`. Do not guess the number: other containers use such connections too. Then end it:
+
+   ```bash
+   echo 1 > /sys/fs/fuse/connections/57/abort
+   ```
 
 ---
 
