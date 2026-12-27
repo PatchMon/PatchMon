@@ -112,20 +112,15 @@ ORDER BY warn_count DESC
 LIMIT 10;
 
 -- name: GetRuleAggregationsFromScans :many
--- One row for each rule and type of profile, with the number of hosts.
-SELECT cr.rule_id, crules.rule_ref, left(crules.title, 1000)::text AS title, crules.severity, crules.section,
-       MIN(cs.profile_id)::text AS profile_id, cp.type as profile_type, MIN(cp.name)::text AS profile_name,
-       COUNT(*)::int AS total_hosts,
-       COUNT(*) FILTER (WHERE cr.status IN ('pass', 'passed'))::int AS hosts_passed,
-       COUNT(*) FILTER (WHERE cr.status IN ('fail', 'failed', 'failure'))::int AS hosts_failed,
-       COUNT(*) FILTER (WHERE cr.status IN ('warn', 'warning', 'warned'))::int AS hosts_warned
+SELECT cr.rule_id, crules.rule_ref, crules.title, crules.severity, crules.section,
+       cs.profile_id, cp.type as profile_type, cp.name as profile_name,
+       cr.status
 FROM compliance_results cr
 JOIN compliance_rules crules ON crules.id = cr.rule_id
 JOIN compliance_scans cs ON cs.id = cr.scan_id
 JOIN compliance_profiles cp ON cp.id = cs.profile_id
 WHERE cr.scan_id = ANY($1::text[])
   AND (sqlc.narg('severity_filter')::text IS NULL OR crules.severity = sqlc.narg('severity_filter'))
-GROUP BY cr.rule_id, crules.id, cp.type
 ORDER BY cr.rule_id;
 
 -- name: CountComplianceWarningsBySection :many

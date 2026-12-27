@@ -59,21 +59,32 @@ func (s *ComplianceStore) ListRules(ctx context.Context, severity, statusFilter,
 		return nil, 0, err
 	}
 
-	ruleCounts := make(map[string]*RuleWithCounts, len(allResults))
+	ruleCounts := make(map[string]*RuleWithCounts)
 	for _, r := range allResults {
-		ruleCounts[r.RuleID+":"+r.ProfileType] = &RuleWithCounts{
-			ID:          r.RuleID,
-			RuleRef:     r.RuleRef,
-			Title:       r.Title,
-			Severity:    r.Severity,
-			Section:     r.Section,
-			ProfileID:   r.ProfileID,
-			ProfileType: &r.ProfileType,
-			ProfileName: &r.ProfileName,
-			TotalHosts:  int(r.TotalHosts),
-			HostsPassed: int(r.HostsPassed),
-			HostsFailed: int(r.HostsFailed),
-			HostsWarned: int(r.HostsWarned),
+		key := r.RuleID + ":" + r.ProfileType
+		if ruleCounts[key] == nil {
+			profType := r.ProfileType
+			profName := r.ProfileName
+			ruleCounts[key] = &RuleWithCounts{
+				ID:          r.RuleID,
+				RuleRef:     r.RuleRef,
+				Title:       r.Title,
+				Severity:    r.Severity,
+				Section:     r.Section,
+				ProfileID:   r.ProfileID,
+				ProfileType: &profType,
+				ProfileName: &profName,
+			}
+		}
+		rc := ruleCounts[key]
+		rc.TotalHosts++
+		switch r.Status {
+		case "pass", "passed":
+			rc.HostsPassed++
+		case "fail", "failed", "failure":
+			rc.HostsFailed++
+		case "warn", "warning", "warned":
+			rc.HostsWarned++
 		}
 	}
 

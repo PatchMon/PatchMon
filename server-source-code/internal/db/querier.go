@@ -734,7 +734,6 @@ type Querier interface {
 	GetRolePermissionsForShare(ctx context.Context, role string) (RolePermission, error)
 	GetRollout(ctx context.Context, id string) (Rollout, error)
 	GetRolloutPackageSet(ctx context.Context, id string) ([]byte, error)
-	// One row for each rule and type of profile, with the number of hosts.
 	GetRuleAggregationsFromScans(ctx context.Context, arg GetRuleAggregationsFromScansParams) ([]GetRuleAggregationsFromScansRow, error)
 	GetScheduledReportByID(ctx context.Context, id string) (ScheduledReport, error)
 	GetSessionAuthState(ctx context.Context, arg GetSessionAuthStateParams) (GetSessionAuthStateRow, error)
