@@ -2,8 +2,11 @@ import { describe, expect, it } from "vitest";
 import { queryRetryDelay, shouldRetryQuery } from "../../utils/license";
 import {
 	failedToLoad,
+	failedUnknown,
 	fetchError,
+	isUnknown,
 	loadErrorText,
+	loadState,
 	nullWhenMissing,
 } from "../../utils/loadErrors";
 
@@ -62,5 +65,29 @@ describe("lists that could not be loaded", () => {
 		expect(loadErrorText(error)).toBe("Busy");
 		expect(shouldRetryQuery(1, error)).toBe(true);
 		expect(queryRetryDelay(0, error)).toBeGreaterThanOrEqual(5000);
+	});
+});
+
+describe("what is known of a query", () => {
+	const failed = (status) => ({ isError: true, error: answer(status, {}) });
+
+	it.each([
+		["ready", { data: [] }],
+		["ready", { data: null }],
+		["ready", { data: [1], ...failed(503) }],
+		["ready", { data: [1], ...failed(403) }],
+		["forbidden", failed(403)],
+		["forbidden", { isEnabled: false }],
+		["unknown", { isEnabled: true }],
+		["unknown", failed(503)],
+		["unknown", failed(413)],
+		["unknown", failed(500)],
+		["unknown", { isError: true, error: new Error("Network Error") }],
+	])("is %s for %o", (state, query) => {
+		expect(loadState(query)).toBe(state);
+		expect(isUnknown({ data: 1 }, query)).toBe(state === "unknown");
+		expect(failedUnknown({ data: 1 }, query)).toBe(
+			state === "unknown" && query.isError === true,
+		);
 	});
 });

@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
-import { failedToLoad } from "../../utils/loadErrors";
+import { failedUnknown } from "../../utils/loadErrors";
 import { patchingAPI } from "../../utils/patchingApi";
 import { RUN_GROUPS } from "../../utils/runOutcome";
 import LoadError from "../LoadError";
@@ -19,7 +19,7 @@ const RunsNeedYou = ({ onShowGroup }) => {
 		queryFn: () => patchingAPI.getRunsNeedingYou(),
 		staleTime: 15 * 1000,
 	});
-	if (failedToLoad(query)) {
+	if (failedUnknown(query)) {
 		return <LoadError query={query} what="the runs that need you" compact />;
 	}
 	const counts = needsYouCounts(query.data);

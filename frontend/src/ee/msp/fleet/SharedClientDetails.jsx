@@ -3,7 +3,7 @@ import { UserPlus, Users } from "lucide-react";
 import { Link } from "react-router-dom";
 import LoadError from "../../../components/LoadError";
 import { humaniseIdentifier } from "../../../utils/humanise";
-import { failedToLoad } from "../../../utils/loadErrors";
+import { failedUnknown } from "../../../utils/loadErrors";
 import { MAY_ACT_LABEL } from "../manage/MayActField";
 import { mspClientUsersQuery, usersQuery } from "../mspApi";
 import { MUTED } from "./fleetCells";
@@ -26,7 +26,7 @@ const ClientPeople = ({ client }) => {
 			...entry,
 			account: accounts?.find(({ id }) => id === entry.user_id),
 		}));
-	if (failedToLoad(peopleQuery)) {
+	if (failedUnknown(peopleQuery)) {
 		return <LoadError query={peopleQuery} what="the users" compact />;
 	}
 	if (people.length === 0) {

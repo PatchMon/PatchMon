@@ -48,7 +48,12 @@ import {
 	hostGroupsAPI,
 	notificationsAPI,
 } from "../../utils/api";
-import { failedToLoad, loadErrorText } from "../../utils/loadErrors";
+import {
+	failedToLoad,
+	isUnknown,
+	loadErrorText,
+	loadState,
+} from "../../utils/loadErrors";
 import {
 	detectWebhookFormat,
 	WEBHOOK_FORMATS,
@@ -854,10 +859,12 @@ const RouteModal = ({
 	const toast = useToast();
 
 	const missingLists = ["the host groups", "the hosts"]
-		.filter((_, i) => listQueries[i].isError)
+		.filter(
+			(_, i) =>
+				listQueries[i].isError && loadState(listQueries[i]) !== "forbidden",
+		)
 		.join(" and ");
-	const unknownHosts =
-		!editingRoute && listQueries.some((q) => q.isLoading || failedToLoad(q));
+	const unknownHosts = !editingRoute && isUnknown(...listQueries);
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen, onClose });
@@ -1170,8 +1177,7 @@ const ReportModal = ({
 	});
 	const toast = useToast();
 
-	const unknownHosts =
-		!editingReport && (groupsQuery.isLoading || failedToLoad(groupsQuery));
+	const unknownHosts = !editingReport && isUnknown(groupsQuery);
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen, onClose });

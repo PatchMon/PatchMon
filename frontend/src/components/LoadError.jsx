@@ -3,7 +3,7 @@ import {
 	failedToLoad,
 	largestEntries,
 	loadErrorText,
-	notAllowed,
+	loadState,
 } from "../utils/loadErrors";
 import ErrorPanel from "./ErrorPanel";
 import LargestEntries from "./LargestEntries";
@@ -11,10 +11,12 @@ import LargestEntries from "./LargestEntries";
 const sentence = (text) => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 const LoadError = ({ query, what, note, onDelete, compact = false }) => {
-	const failed = [query].flat().filter((q) => q.isError);
+	const failed = [query]
+		.flat()
+		.filter((q) => q.isError && !(compact && loadState(q) === "forbidden"));
 	if (failed.length === 0) return null;
 	const { error } = failed.find((q) => failedToLoad(q)) ?? failed[0];
-	const again = failed.filter((q) => !notAllowed(q));
+	const again = failed.filter((q) => loadState(q) !== "forbidden");
 	const retry =
 		again.length > 0 &&
 		(() => {

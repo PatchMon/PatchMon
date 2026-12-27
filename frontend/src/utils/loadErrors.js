@@ -29,8 +29,18 @@ export const loadRetryDelay = (failureCount, error) => {
 export const failedToLoad = (...queries) =>
 	queries.some((q) => q.isError && q.data === undefined);
 
-export const notAllowed = (query) =>
-	failedToLoad(query) && query.error?.response?.status === 403;
+export const loadState = (query) => {
+	if (query.data !== undefined) return "ready";
+	return query.isEnabled === false || query.error?.response?.status === 403
+		? "forbidden"
+		: "unknown";
+};
+
+export const isUnknown = (...queries) =>
+	queries.some((q) => loadState(q) === "unknown");
+
+export const failedUnknown = (...queries) =>
+	queries.some((q) => q.isError && isUnknown(q));
 
 export const nullWhenMissing = (error) => {
 	if (error?.response?.status === 404) return null;

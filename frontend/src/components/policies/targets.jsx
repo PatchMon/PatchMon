@@ -3,7 +3,7 @@ import { FolderOpen, Plus, RefreshCw, Search, Server, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { hostGroupsQuery, hostNamesQuery } from "../../queries/pageQueries";
 import { dashboardAPI } from "../../utils/api";
-import { failedToLoad } from "../../utils/loadErrors";
+import { failedUnknown } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
 import SegmentedControl from "../ui/SegmentedControl";
 import { controlClass } from "./PolicyFields";
@@ -160,7 +160,7 @@ export const TargetPicker = ({
 				}));
 	const loading = type === "group" ? groups.isLoading : hosts.isFetching;
 	const query = type === "group" ? groups : hosts;
-	const failed = failedToLoad(query);
+	const failed = failedUnknown(query);
 
 	return (
 		<div className="space-y-2">

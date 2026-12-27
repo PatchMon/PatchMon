@@ -7,7 +7,7 @@ import {
 	PROFILE_TYPE_LABELS,
 	profileTypeBadgeClass,
 } from "../../../utils/complianceProfiles";
-import { failedToLoad } from "../../../utils/loadErrors";
+import { failedUnknown } from "../../../utils/loadErrors";
 import LoadError from "../../LoadError";
 
 const DISPLAY_LIMIT = 5;
@@ -43,7 +43,7 @@ const ActiveBenchmarkScans = () => {
 				<div className="flex items-center justify-center h-24 flex-1 min-h-0">
 					<RefreshCw className="h-5 w-5 animate-spin text-secondary-400" />
 				</div>
-			) : failedToLoad(query) ? (
+			) : failedUnknown(query) ? (
 				<LoadError query={query} what="the running scans" compact />
 			) : scans.length === 0 ? (
 				<div className="flex flex-col items-center justify-center py-6 text-secondary-400 dark:text-white flex-1">
