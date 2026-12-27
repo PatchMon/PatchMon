@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -78,15 +77,7 @@ func (p *readPlace) send(write func()) {
 	write()
 }
 
-func (p *readPlace) json(v any) {
-	p.send(func() {
-		p.w.Header().Set("Content-Type", "application/json")
-		p.w.WriteHeader(http.StatusOK)
-		enc := json.NewEncoder(p.w)
-		enc.SetEscapeHTML(false)
-		_ = enc.Encode(v)
-	})
-}
+func (p *readPlace) json(v any) { p.send(func() { JSON(p.w, http.StatusOK, v) }) }
 
 // placeForHost is placeToRead for a host with its inventory.
 func placeForHost(w http.ResponseWriter, r *http.Request, hosts *store.HostsStore, id string) *readPlace {

@@ -481,6 +481,8 @@ type Querier interface {
 	GetComplianceResultStatusBreakdown(ctx context.Context, scanID string) ([]GetComplianceResultStatusBreakdownRow, error)
 	// One row for each host, so the texts are cut here. The results of a scan have them whole.
 	GetComplianceResultsForRuleFromScans(ctx context.Context, arg GetComplianceResultsForRuleFromScansParams) ([]GetComplianceResultsForRuleFromScansRow, error)
+	// How many bytes of text the same page of ListComplianceResultsByScan has. Keep the filters and the order alike.
+	GetComplianceResultsReadSize(ctx context.Context, arg GetComplianceResultsReadSizeParams) (int64, error)
 	GetComplianceRuleByID(ctx context.Context, id string) (GetComplianceRuleByIDRow, error)
 	GetComplianceRuleByProfileAndRef(ctx context.Context, arg GetComplianceRuleByProfileAndRefParams) (ComplianceRule, error)
 	GetComplianceScanByID(ctx context.Context, id string) (GetComplianceScanByIDRow, error)
@@ -607,6 +609,8 @@ type Querier interface {
 	// These operate on host_packages rows where category='Windows Update' and wua_guid IS NOT NULL
 	// Returns all Windows Update entries for a host, most recently checked first.
 	GetHostWindowsUpdates(ctx context.Context, hostID string) ([]GetHostWindowsUpdatesRow, error)
+	// How many rows GetHostWindowsUpdates reads, and the bytes of their texts.
+	GetHostWindowsUpdatesReadSize(ctx context.Context, hostID string) (GetHostWindowsUpdatesReadSizeRow, error)
 	GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host, error)
 	GetHostsForPackageTrends(ctx context.Context) ([]GetHostsForPackageTrendsRow, error)
 	// Paginated host list for the Hosts UI. Filtering and ordering happen

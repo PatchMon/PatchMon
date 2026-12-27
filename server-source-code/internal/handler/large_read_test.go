@@ -39,6 +39,10 @@ func newReadFixture(t *testing.T) *readFixture {
 	f.mux.Get("/api/{id}/system", api.GetHostSystem)
 	f.mux.Get("/hosts/{hostId}/integrations/{integrationName}/status", inventory.GetIntegrationStatus)
 	f.mux.Patch("/hosts/{hostId}/primary-interface", inventory.SetPrimaryInterface)
+	compliance := NewComplianceHandler(store.NewComplianceStore(f.d), hosts, nil, nil, nil, nil, "", nil, nil)
+	f.mux.Get("/scans/{hostId}/latest", compliance.GetLatestScan)
+	f.mux.Get("/results/{scanId}", compliance.GetScanResults)
+	f.mux.Get("/windows-updates/{hostId}", NewWindowsUpdatesHandler(hosts, f.d).ListForHost)
 	f.mux.Get("/runs/{id}", f.h.GetRun)
 	f.mux.Get("/runs/{id}/stream", f.h.ServeRunStream)
 	return f
@@ -335,5 +339,56 @@ func TestAnAnswerOfUnknownSizeTakesTheLargestPlace(t *testing.T) {
 	defer release()
 	if rec := f.get(page); rec.Code != http.StatusServiceUnavailable {
 		t.Errorf("without a place: %d %.200s", rec.Code, rec.Body)
+	}
+}
+
+// scan stores a scan with n failed results whose texts have size bytes each, and a passed one with short texts.
+func (f *readFixture) scan(hostID string, n, size int) string {
+	id := uuid.NewString()
+	f.exec(`INSERT INTO compliance_profiles (id, name, type, updated_at) VALUES ($1, $1, 'openscap', NOW())`, id)
+	f.exec(`INSERT INTO compliance_scans (id, host_id, profile_id, started_at, completed_at, status, updated_at) VALUES ($1, $2, $1, NOW(), NOW(), 'completed', NOW())`, id, hostID)
+	f.exec(`WITH r AS (INSERT INTO compliance_rules (id, profile_id, rule_ref, title, description, remediation) SELECT gen_random_uuid(), $1, 'r' || i, 't', repeat('<', $3::int), repeat('<', $3::int) FROM generate_series(1, $2::int) i RETURNING id)
+		INSERT INTO compliance_results (id, scan_id, rule_id, status, finding, actual) SELECT gen_random_uuid(), $1, id, 'fail', repeat('<', $3::int), repeat('<', $3::int) FROM r`, id, n, size)
+	f.exec(`WITH r AS (INSERT INTO compliance_rules (id, profile_id, rule_ref, title) VALUES (gen_random_uuid(), $1, 'short', 't') RETURNING id)
+		INSERT INTO compliance_results (id, scan_id, rule_id, status) SELECT gen_random_uuid(), $1, id, 'pass' FROM r`, id)
+	return id
+}
+
+func TestLongTextsWaitForAPlace(t *testing.T) {
+	f := newReadFixture(t)
+	large, usual := f.host("[]"), f.host("[]")
+	largeScan, usualScan := f.scan(large, 40, 100<<10), f.scan(usual, 40, 1000)
+	for host, size := range map[string]int{large: 100 << 10, usual: 500} {
+		f.exec(`WITH p AS (INSERT INTO packages (id, name, description, updated_at) SELECT gen_random_uuid(), $1::text || i, repeat('<', $2::int), NOW() FROM generate_series(1, 40) i RETURNING id)
+			INSERT INTO host_packages (id, host_id, package_id, current_version, wua_guid, wua_description) SELECT gen_random_uuid(), $1::text, id, '1', id, repeat('<', $2::int) FROM p`, host, size)
+	}
+	long := []string{"/scans/" + large + "/latest", "/results/" + largeScan + "?limit=100", "/windows-updates/" + large}
+	short := []string{"/scans/" + usual + "/latest", "/results/" + usualScan + "?limit=100", "/windows-updates/" + usual, "/results/" + largeScan + "?status=pass", "/results/" + largeScan + "?limit=5&offset=40"}
+
+	shrinkReadLane(t, 1<<40, time.Second, time.Minute)
+	for _, path := range long {
+		out := &discardedAnswer{h: http.Header{}}
+		live := int64(peakHeap(func() { f.ServeHTTP(out, httptest.NewRequest(http.MethodGet, path, nil)) }))
+		t.Logf("%s: %d, answer %.1f MiB, asked for %.1f MiB, took %.1f MiB", path, out.code, float64(out.n)/mib, float64(out.place)/mib, float64(live)/mib)
+		if out.code != http.StatusOK || out.n < 7*mib || out.place < usualRead || live > out.place*3/2+3*mib {
+			t.Errorf("%s: %d, it took more than it asked for", path, out.code)
+		}
+	}
+	shrinkReadLane(t, 32*mib, 200*time.Millisecond, time.Minute)
+	release, err := readLane.acquire(context.Background(), "", 32*mib)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	for _, path := range long {
+		if rec := f.get(path); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "5" {
+			t.Errorf("%s without a place: %d", path, rec.Code)
+		}
+	}
+	for _, path := range short {
+		rec := f.get(path)
+		if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "u003c") || rec.Header().Get("X-Content-Type-Options") != "nosniff" || rec.Header().Get("Content-Type") != "application/json" {
+			t.Errorf("%s: %d %.200s", path, rec.Code, rec.Body)
+		}
 	}
 }
