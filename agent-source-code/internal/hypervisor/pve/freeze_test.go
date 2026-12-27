@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -144,6 +145,45 @@ func TestCheckSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
 	s := newSimulated(t, ct)
 	if r, err := s.Check(ctx(t), ct); err != nil || !r.CanFreeze {
 		t.Errorf("container: %+v %v", r, err)
+	}
+}
+
+func TestStatusSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
+	says := func(what string, s *simulated, g hypervisor.Identity, state string, want bool) {
+		t.Helper()
+		if st, err := s.SnapshotStatus(ctx(t), g, newSnapshot); err != nil || st.State != state || st.CanFreeze == nil || *st.CanFreeze != want {
+			t.Errorf("%s: %+v %v", what, st, err)
+		}
+	}
+	for agent, want := range map[string]bool{"1": true, "0": false} {
+		s := newSimulated(t, vm)
+		s.conf["agent"] = agent
+		says("absent, agent "+agent, s, vm, "absent", want)
+		s.active = "active"
+		says("our task, agent "+agent, s, vm, "creating", want)
+		s.active, s.snaps = "inactive", []map[string]any{ours()}
+		says("ready, agent "+agent, s, vm, "ready", want)
+		s.snaps, s.conf["meta"] = nil, "uid=aaaaaaaaaaaaaaaaaaaa"
+		says("changed guest, agent "+agent, s, vm, "absent", want)
+	}
+	says("container", newSimulated(t, ct), ct, "absent", true)
+	s := newSimulated(t, vm)
+	s.conf["agent"], s.qmp = "0", "save-vm"
+	run, reads := s.run, 0
+	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+		if strings.HasSuffix(argv[2], "/config") {
+			if reads++; reads == 2 {
+				s.mu.Lock()
+				s.conf["agent"] = "1"
+				s.mu.Unlock()
+			}
+		}
+		return run(ctx, limit, argv...)
+	}
+	says("switched on between the two looks", s, vm, "absent", true)
+	b, err := json.Marshal(hypervisor.State{})
+	if err != nil || strings.Contains(string(b), "can_freeze") {
+		t.Errorf("unknown settings: %s %v", b, err)
 	}
 }
 
