@@ -2,6 +2,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSettings } from "../../contexts/SettingsContext";
 import { licenseAPI } from "../../utils/api";
+import { managerName } from "../../utils/edition";
 import {
 	installUsage,
 	portalBaseURL,
@@ -25,6 +26,7 @@ const loadLicence = async () => {
 export const activateAllowed = ({ status, entitlements }, adminMode) =>
 	!adminMode &&
 	entitlements?.cloud !== true &&
+	!managerName(entitlements) &&
 	status?.managed !== true &&
 	status?.state === "unlicensed" &&
 	Boolean(status?.install?.install_id);

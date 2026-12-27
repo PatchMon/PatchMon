@@ -29,6 +29,15 @@ const (
 	shownFindings = `('firewall', 'port', 'website', 'kernel', 'unmanaged')`
 )
 
+// actionPermissions are true only for a user who may act. No other permission can be.
+func actionPermissions() map[string]string {
+	out := map[string]string{}
+	for _, p := range []string{"can_manage_patching", "can_reboot_hosts"} {
+		out[p] = `(t.` + p + ` AND EXISTS (SELECT 1 FROM public.msp_client_users c WHERE c.user_id = ` + currentUser + ` AND c.client_id = ` + currentClient + ` AND c.may_act))`
+	}
+	return out
+}
+
 func on(rule, column string) string { return fmt.Sprintf(rule, column) }
 
 // clientView is the only thing a client user's connection can read for its table.
@@ -77,7 +86,7 @@ var clientViews = []clientView{
 		show: "id"},
 	{name: "patch_runs", where: on(ownHost, "t.host_id"), show: `id host_id job_id patch_type package_name package_names packages_affected package_versions
 		status dry_run started_at completed_at scheduled_at dispatch_deadline created_at updated_at validation_run_id retried_as_run_id
-		reboot_required reboot_policy windows_include_updates windows_include_apps macos_scope failure_cause declined_at approval_required_by_policy`,
+		reboot_required reboot_policy windows_include_updates windows_include_apps macos_scope failure_cause declined_at approval_required_by_policy agent_end_pending`,
 		computed: map[string]string{
 			"triggered_by_user_id":          ownUserID("triggered_by_user_id"),
 			"approved_by_user_id":           ownUserID("approved_by_user_id"),
@@ -90,10 +99,10 @@ var clientViews = []clientView{
 		timestamp status report_type sections_sent sections_unchanged agent_execution_ms`},
 	{name: "users", where: on(ownUser, "t.id"), show: "id username first_name last_name is_active created_at updated_at"},
 	{name: "role_permissions", where: currentClient + " IS NOT NULL AND t.role = " + currentRole,
-		show: "id role created_at updated_at " + clientPermissions},
+		show: "id role created_at updated_at " + clientPermissions, computed: actionPermissions()},
 	{name: "settings", where: currentClient + " IS NOT NULL", show: "id update_interval reboots_enabled created_at updated_at"},
 	{name: "msp_clients", where: "t.id = " + currentClient, show: "id name created_at updated_at"},
-	{name: "msp_client_users", where: on(ownUser, "t.user_id") + " AND t.user_id = " + currentUser, show: "user_id client_id role created_at updated_at"},
+	{name: "msp_client_users", where: on(ownUser, "t.user_id") + " AND t.user_id = " + currentUser, show: "user_id client_id role may_act created_at updated_at"},
 	{name: "system_statistics", where: hidden},
 
 	{name: "host_vulnerabilities", where: on(ownHost, "t.host_id"), show: `host_id cve_id package_name source_package installed_version fixed_version

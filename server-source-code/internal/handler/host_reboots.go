@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -60,6 +61,13 @@ type HostRebootsHandler struct {
 	enabled func(context.Context) bool
 	tasks   rebootTaskRemover
 	onEnd   func(ctx context.Context, hostID, apiID string)
+	window  func(ctx context.Context, hostID string) (*time.Time, *runRequestError)
+}
+
+// WithClientWindow holds the reboots of client users to the host's maintenance window.
+func (h *HostRebootsHandler) WithClientWindow(p *PatchingHandler) *HostRebootsHandler {
+	h.window = p.ClientWindowEnd
+	return h
 }
 
 // WithRebootEndHook runs fn once a reboot has ended without a restart of the host; it must not block.
@@ -284,6 +292,9 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 	if errors.Is(err, store.ErrHostHasActiveReboot) {
 		return nil, rebootConflict(activeRebootMessage)
 	}
+	if errors.Is(err, clientscope.ErrAccessChanged) {
+		return nil, accessChanged()
+	}
 	if err != nil {
 		h.log.Error("reboot: create failed", "host_id", host.ID, "error", err)
 		return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to record the reboot"}}
@@ -424,9 +435,23 @@ func (h *HostRebootsHandler) Reboot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if scheduledAt != nil && clientscope.IsClient(r.Context()) {
+		JSON(w, http.StatusBadRequest, map[string]string{"error": "A reboot cannot be planned for later from this account", "code": "schedule_not_available"})
+		return
+	}
 	host, ok := loadHost(w, r, h.hosts, chi.URLParam(r, "hostId"))
 	if !ok {
 		return
+	}
+	if h.window != nil {
+		end, e := h.window(r.Context(), host.ID)
+		if e == nil && end != nil && time.Now().Add(time.Duration(delay)*time.Second).After(*end) {
+			e = windowEndsFirst(*end)
+		}
+		if e != nil {
+			writeRunRequestError(w, e)
+			return
+		}
 	}
 	row, reqErr := h.schedule(r.Context(), host, rebootRequest{
 		contextHost: hostFromRequest(r),

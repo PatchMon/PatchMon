@@ -15,10 +15,11 @@ export const serve = (routes) => {
 	api.defaults.adapter = async (config) => {
 		const key = `${config.method.toUpperCase()} ${config.url}`;
 		const sent = config.data ? JSON.parse(config.data) : undefined;
-		calls.push({ key, sent });
+		calls.push({ key, sent, params: config.params });
 		const route = routes[key];
 		if (route === undefined) throw new Error(`No answer set for ${key}`);
-		const answer = typeof route === "function" ? await route(sent) : route;
+		const answer =
+			typeof route === "function" ? await route(sent, config.params) : route;
 		const response = {
 			status: 200,
 			data: answer,
@@ -33,6 +34,7 @@ export const serve = (routes) => {
 	};
 	return {
 		sent: (key) => calls.filter((c) => c.key === key).map((c) => c.sent),
+		asked: (key) => calls.filter((c) => c.key === key).map((c) => c.params),
 		count: (key) => calls.filter((c) => c.key === key).length,
 	};
 };
@@ -49,6 +51,7 @@ export const member = (over = {}) => ({
 	last_report_at: "2026-12-25T19:45:10Z",
 	paused: null,
 	same_server: false,
+	client_count: null,
 	...over,
 	summary: {
 		version: "2.2.0",
@@ -100,6 +103,16 @@ export const family = (over = {}) => ({
 	...over,
 });
 
+export const ownServer = (clients = []) => ({
+	summary: {
+		version: "2.2.0",
+		licence: { state: "active", owner: "own" },
+		hosts: { total: 5, active_30d: 5, outdated: 1, security: 0 },
+		security_updates: 0,
+	},
+	clients,
+});
+
 export const fleet = (clients, over = {}) => ({
 	clients,
 	totals: {
@@ -114,6 +127,16 @@ export const fleet = (clients, over = {}) => ({
 	},
 	home: { address: "https://patchmon.example-msp.example", usable: true },
 	family: family(),
+	own: ownServer(),
+	...over,
+});
+
+export const clientRow = (name, hosts, over = {}) => ({
+	name,
+	hosts,
+	active_30d: hosts + 1,
+	outdated: 2,
+	security: 1,
 	...over,
 });
 
@@ -133,6 +156,13 @@ const SHARES = [
 	"security_updates",
 ];
 
+export const clientTotals = (over = {}) => ({
+	enabled: false,
+	clients: 3,
+	problem: null,
+	...over,
+});
+
 export const membership = (over = {}) => ({
 	available: true,
 	state: "none",
@@ -144,6 +174,7 @@ export const membership = (over = {}) => ({
 	join_error: null,
 	last: null,
 	licence: null,
+	client_totals: null,
 	...over,
 });
 
@@ -159,7 +190,14 @@ export const joined = (over = {}) =>
 			failures: 0,
 			last_error: null,
 		},
+		client_totals: clientTotals(),
 		...over,
+	});
+
+export const sharing = (over = {}) =>
+	joined({
+		shares: [...SHARES, "client_totals"],
+		client_totals: clientTotals({ enabled: true, ...over }),
 	});
 
 export const lookupAnswer = (over = {}) => ({

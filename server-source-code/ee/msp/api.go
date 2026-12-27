@@ -161,26 +161,26 @@ func (a *api) listUsers(w http.ResponseWriter, r *http.Request) {
 type clientBody struct {
 	Name         string    `json:"name"`
 	HostGroupIDs *[]string `json:"host_group_ids"`
+	// ActOutsideWindow left out is off for a new client and unchanged for an existing one.
+	ActOutsideWindow *bool `json:"act_outside_window"`
 }
 
-func readClient(w http.ResponseWriter, r *http.Request, groupsRequired bool) (name string, groups []string, ok bool) {
-	var req clientBody
+func readClient(w http.ResponseWriter, r *http.Request, groupsRequired bool) (req clientBody, groups []string, ok bool) {
 	if !decode(w, r, &req) {
-		return "", nil, false
+		return req, nil, false
 	}
-	name = strings.TrimSpace(req.Name)
-	if name == "" || utf8.RuneCountInString(name) > maxClientName || strings.ContainsFunc(name, unicode.IsControl) {
+	req.Name = strings.TrimSpace(req.Name)
+	if req.Name == "" || utf8.RuneCountInString(req.Name) > maxClientName || strings.ContainsFunc(req.Name, unicode.IsControl) {
 		refuse(w, http.StatusBadRequest, "invalid_name", "Enter a client name of up to 200 characters")
-		return "", nil, false
+		return req, nil, false
 	}
-	if req.HostGroupIDs == nil {
-		if groupsRequired {
-			refuse(w, http.StatusBadRequest, "invalid_request", "host_group_ids is required; send an empty list to remove every host group")
-			return "", nil, false
-		}
-		return name, nil, true
+	if req.HostGroupIDs != nil {
+		return req, *req.HostGroupIDs, true
 	}
-	return name, *req.HostGroupIDs, true
+	if groupsRequired {
+		refuse(w, http.StatusBadRequest, "invalid_request", "host_group_ids is required; send an empty list to remove every host group")
+	}
+	return req, nil, !groupsRequired
 }
 
 func mayManageClients(c store.RoleCheck) bool {
@@ -196,11 +196,11 @@ func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusConflict, "logins_not_available", notAvailableHere)
 		return
 	}
-	name, groups, ok := readClient(w, r, false)
+	req, groups, ok := readClient(w, r, false)
 	if !ok {
 		return
 	}
-	c, err := a.clients.Create(r.Context(), name, groups, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientCreated))
+	c, err := a.clients.Create(r.Context(), req.Name, groups, req.ActOutsideWindow, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientCreated))
 	if err != nil {
 		a.writeError(w, "create the client", err)
 		return
@@ -209,11 +209,11 @@ func (a *api) createClient(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) updateClient(w http.ResponseWriter, r *http.Request) {
-	name, groups, ok := readClient(w, r, true)
+	req, groups, ok := readClient(w, r, true)
 	if !ok {
 		return
 	}
-	c, err := a.clients.Update(r.Context(), chi.URLParam(r, "id"), name, groups, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientUpdated))
+	c, err := a.clients.Update(r.Context(), chi.URLParam(r, "id"), req.Name, groups, req.ActOutsideWindow, handler.CallerExpect(r, mayEditClients), handler.NewAuditEntry(r, auditClientUpdated))
 	if err != nil {
 		a.writeError(w, "update the client", err)
 		return
@@ -273,12 +273,17 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 		FirstName *string `json:"first_name" max:"255"`
 		LastName  *string `json:"last_name" max:"255"`
 		Role      string  `json:"role" max:"255"`
+		MayAct    *bool   `json:"may_act"`
 	}
 	if !decode(w, r, &req) {
 		return
 	}
 	role, ok := a.clientRole(w, r, req.Role)
 	if !ok {
+		return
+	}
+	if req.MayAct != nil && *req.MayAct && !a.d.Users.MayChangeRoleOf(r, &models.User{Role: models.RoleMSPClient}) {
+		refuse(w, http.StatusForbidden, "user_not_allowed", "Letting a client user patch and reboot needs every permission a client user can hold")
 		return
 	}
 	if problem := a.d.Users.NewUserProblem(r.Context(), req.Username, &req.Email, &req.Password); problem != "" {
@@ -299,7 +304,7 @@ func (a *api) createUser(w http.ResponseWriter, r *http.Request) {
 	if entry := hostctx.EntryFromContext(r.Context()); entry != nil {
 		maxUsers = entry.MaxUsers
 	}
-	out, err := createClientUser(r.Context(), a.d.Users.Store(), u, chi.URLParam(r, "id"), role, maxUsers, handler.CallerExpect(r, mayManageClients), handler.NewAuditEntry(r, auditUserCreated))
+	out, err := createClientUser(r.Context(), a.d.Users.Store(), u, chi.URLParam(r, "id"), role, req.MayAct, maxUsers, handler.CallerExpect(r, mayManageClients), handler.NewAuditEntry(r, auditUserCreated))
 	if err != nil {
 		a.writeError(w, "create the user", err)
 		return
@@ -345,8 +350,9 @@ func adminAct(r *http.Request, u *models.User) store.AdminAct {
 
 func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		ClientID string `json:"client_id"`
-		Role     string `json:"role"`
+		ClientID string `json:"client_id" max:"255"`
+		Role     string `json:"role" max:"255"`
+		MayAct   *bool  `json:"may_act"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -368,14 +374,14 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 	if current == nil && !a.loginsReady(w, r) {
 		return
 	}
-	out, err := setClientUser(r.Context(), a.d.Users.Store(), u.ID, adminAct(r, u), req.ClientID, role, handler.NewAuditEntry(r, auditUserSet))
+	out, err := setClientUser(r.Context(), a.d.Users.Store(), u.ID, adminAct(r, u), req.ClientID, role, req.MayAct, handler.NewAuditEntry(r, auditUserSet))
 	if err != nil {
 		a.writeError(w, "change the user", err)
 		return
 	}
 	if wasStaff {
 		a.live.CloseLiveConnections(r, u.ID)
-		a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from the staff role "+u.Role+" to a user of client "+out.ClientName+" with role "+role+".",
+		a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from the internal role "+u.Role+" to a user of client "+out.ClientName+" with role "+role+".",
 			map[string]any{"old_role": u.Role, "new_role": role, "client_id": out.ClientID, "changed_by": callerID(r)})
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"user": out})
@@ -383,7 +389,7 @@ func (a *api) setUser(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Role string `json:"role"`
+		Role string `json:"role" max:"255"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -398,7 +404,7 @@ func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 	}
 	role := strings.TrimSpace(req.Role)
 	if role == "" || role == models.RoleMSPClient {
-		refuse(w, http.StatusBadRequest, "invalid_role", "Choose the staff role this user will have")
+		refuse(w, http.StatusBadRequest, "invalid_role", "Choose the internal role this user will have")
 		return
 	}
 	if !a.mayGrant(w, r, role) || !a.mayChange(w, r, u) {
@@ -409,9 +415,9 @@ func (a *api) releaseUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.live.CloseLiveConnections(r, u.ID)
-	a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from a client user to the staff role "+role+".",
+	a.notify(r, "user_role_changed", "warning", "User Role Changed", u, "User "+u.Username+" changed from a client user to the internal role "+role+".",
 		map[string]any{"old_role": u.Role, "new_role": role, "changed_by": callerID(r)})
-	handler.JSON(w, http.StatusOK, map[string]string{"message": "User is now a staff user", "role": role})
+	handler.JSON(w, http.StatusOK, map[string]string{"message": "User is now an internal user", "role": role})
 }
 
 func (a *api) notify(r *http.Request, event, severity, title string, u *models.User, msg string, meta map[string]any) {
@@ -439,6 +445,7 @@ func (a *api) writeError(w http.ResponseWriter, what string, err error) {
 		{errUserLimit, http.StatusForbidden, "user_limit", "User limit reached for this host's package"},
 		{store.ErrRoleGone, http.StatusConflict, "role_gone", "The role no longer exists; choose another role and try again"},
 		{store.ErrUserChanged, http.StatusConflict, "user_changed", "User was changed by someone else; reload and try again"},
+		{errNeedsPolicies, http.StatusForbidden, "policies_required", "Changing whether a client may act outside the maintenance window needs the permission to manage host policies"},
 		{store.ErrCallerChanged, http.StatusConflict, "caller_changed", "Your role or account status has changed since you signed in; sign in again and retry"},
 		{errOwnsAPITokens, http.StatusConflict, "owns_api_tokens", "This user owns active API tokens. Delete or disable them first"},
 		{store.ErrLastSuperadmin, http.StatusConflict, "last_superadmin", "The last active superadmin cannot become a client user"},

@@ -47,7 +47,7 @@ import { PortalLinks } from "../../contexts/PortalLinksContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
 import FleetMembershipCard from "../../ee/msp/fleet/FleetMembershipCard";
-import { providedByText } from "../../ee/msp/fleet/providedText";
+import { managedText, providedByText } from "../../ee/msp/fleet/providedText";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseEntitlementsQuery } from "../../queries/pageQueries";
@@ -57,7 +57,12 @@ import {
 	COMMUNITY_OFFER_TEXT,
 	COMMUNITY_OFFER_TITLE,
 } from "../../utils/communityOffer";
-import { editionBadge, licenceLabel, planName } from "../../utils/edition";
+import {
+	editionBadge,
+	editionText,
+	licenceLabel,
+	planName,
+} from "../../utils/edition";
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	installUsage,
@@ -305,11 +310,13 @@ const Notice = ({ tone = "warning", children }) => {
 const StatusDetails = ({
 	status,
 	cloud,
+	manager = null,
 	withLabel = false,
 	withExtras = false,
 }) => {
 	const licence = status.licence;
-	const summary = statusSummary(status);
+	const summary =
+		manager && status.state === "unlicensed" ? null : statusSummary(status);
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
 	const supportText = licence
 		? supportAccess(
@@ -353,6 +360,9 @@ const StatusDetails = ({
 				)
 			)}
 			{summary && <p>{summary}</p>}
+			{manager && !status.provided_by && (
+				<p className="[overflow-wrap:anywhere]">{managedText(manager)}</p>
+			)}
 			{licenceDates(status).map((line) => (
 				<p key={line}>{line}</p>
 			))}
@@ -598,6 +608,8 @@ const TABLE_LIMITS = ["pmvas", "pmvas_scans_day", "pmvas_live"];
 const StatusBar = ({
 	status,
 	cloud,
+	manager,
+	managedLabel,
 	onApply,
 	canApply,
 	onBuy,
@@ -621,6 +633,7 @@ const StatusBar = ({
 	const pillLimits = limits.filter((l) => !TABLE_LIMITS.includes(l.key));
 	const notice = overLimitNotice(status, limits);
 	const displayLabel = licence ? licenceLabel(licence.label, licence.plan) : "";
+	const namesLicence = !manager || Boolean(status.provided_by);
 
 	const handleCopy = async () => {
 		const ok = await copyToClipboard(installId);
@@ -637,13 +650,22 @@ const StatusBar = ({
 			<div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
 				<div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-w-0">
 					<span className="flex flex-wrap items-center gap-2">
-						<span className={badge.className}>{badge.label}</span>
-						{displayLabel && (
-							<span className={licenceLabelClass(licence.label_colour)}>
-								{displayLabel}
+						{manager && (
+							<span className="badge-primary [overflow-wrap:anywhere]">
+								{managedLabel}
 							</span>
 						)}
-						{mode && <span className="badge-primary">{mode}</span>}
+						{namesLicence && (
+							<>
+								<span className={badge.className}>{badge.label}</span>
+								{displayLabel && (
+									<span className={licenceLabelClass(licence.label_colour)}>
+										{displayLabel}
+									</span>
+								)}
+								{mode && <span className="badge-primary">{mode}</span>}
+							</>
+						)}
 					</span>
 					<span className="flex items-center gap-1.5 text-sm text-secondary-700 dark:text-secondary-200">
 						<Server className="h-4 w-4 text-primary-600 dark:text-primary-400" />
@@ -692,7 +714,7 @@ const StatusBar = ({
 							Pay or renew
 						</PortalButton>
 					)}
-					{licensed && !status.provided_by && (
+					{licensed && !status.provided_by && !manager && (
 						<a
 							href={portalBase}
 							target="_blank"
@@ -702,7 +724,7 @@ const StatusBar = ({
 							Manage in portal
 						</a>
 					)}
-					{lapsed === "trial" && (
+					{lapsed === "trial" && !manager && (
 						<button
 							type="button"
 							onClick={onBuy}
@@ -712,7 +734,7 @@ const StatusBar = ({
 							Register free
 						</button>
 					)}
-					{(!licensed || trialCanBuy) && (
+					{(!licensed || trialCanBuy) && !manager && (
 						<button
 							type="button"
 							onClick={onBuy}
@@ -725,7 +747,12 @@ const StatusBar = ({
 				</div>
 			</div>
 
-			<StatusDetails status={status} cloud={cloud} withExtras />
+			<StatusDetails
+				status={status}
+				cloud={cloud}
+				manager={manager}
+				withExtras
+			/>
 
 			{pillLimits.length > 0 && (
 				<div className={statPillGridClass(pillLimits.length)}>
@@ -1465,7 +1492,9 @@ const SettingsLicence = () => {
 		);
 	}
 
-	if (isLoading) return <LicencePageLoading />;
+	if (isLoading || account.entitlementsQuery.isLoading) {
+		return <LicencePageLoading />;
+	}
 
 	if (error || !status) {
 		return (
@@ -1524,7 +1553,8 @@ const SettingsLicence = () => {
 	const buy = () =>
 		startSignup(portalBase, status.install?.install_id, installUsage(status));
 	const plan = currentPlan(status);
-	const offers = !isInactiveState(status.state) && !account.refused;
+	const offers =
+		!isInactiveState(status.state) && !account.refused && !account.manager;
 	const securityHosts =
 		status.limits?.find((l) => l?.key === "pmvas")?.limit ?? COMMUNITY_HOSTS;
 	const signupAction = (label, primary) => ({
@@ -1568,6 +1598,8 @@ const SettingsLicence = () => {
 			<StatusBar
 				status={viewStatus}
 				cloud={account.cloud}
+				manager={account.manager}
+				managedLabel={editionText(entitlements)}
 				onApply={() => setApplying(true)}
 				canApply={canApply}
 				onBuy={buy}
@@ -1608,7 +1640,7 @@ const SettingsLicence = () => {
 
 			<FleetMembershipCard />
 
-			{!account.provided && (
+			{!account.provided && !account.manager && (
 				<PlanComparison
 					current={plan}
 					notes={planUsage(status)}

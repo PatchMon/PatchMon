@@ -270,9 +270,9 @@ func TestMalformedAndOversizedReports(t *testing.T) {
 		b, _ = json.Marshal(m)
 		return string(b)
 	}
-	labels := make([]labelTotals, maxLabels+1)
+	labels := make([]clientRow, maxLabels+1)
 	for i := range labels {
-		labels[i] = labelTotals{Label: fmt.Sprintf("c%d", i)}
+		labels[i] = clientRow{Label: fmt.Sprintf("c%d", i)}
 	}
 	for name, body := range map[string]string{
 		"not JSON":             `hello`,
@@ -292,7 +292,7 @@ func TestMalformedAndOversizedReports(t *testing.T) {
 		"address with a query": edit(func(m, _ map[string]any) { m["address"] = "https://a.example?x=1" }),
 		"address as a number":  edit(func(m, _ map[string]any) { m["address"] = "https://2130706433:8443" }),
 		"address with a path":  edit(func(m, _ map[string]any) { m["address"] = "https://a.example/login" }),
-		"label text":           edit(func(_, s map[string]any) { s["labels"] = []labelTotals{{Label: "a\u202eb"}} }),
+		"label text":           edit(func(_, s map[string]any) { s["labels"] = []clientRow{{Label: "a\u202eb"}} }),
 		"too many labels":      edit(func(_, s map[string]any) { s["labels"] = labels }),
 		"oversized":            edit(func(_, _ map[string]any) {}) + strings.Repeat(" ", reportBodyLimit),
 		"too deep":             strings.TrimSuffix(edit(func(_, _ map[string]any) {}), "}") + `,"later":` + strings.Repeat("[", 100) + strings.Repeat("]", 100) + "}",
@@ -305,7 +305,7 @@ func TestMalformedAndOversizedReports(t *testing.T) {
 	if v.get("client.member.paused") != nil || home.count(`SELECT report_number FROM msp_fleet_members`) != 0 {
 		t.Fatalf("a refused report changed the member: %s", v.body)
 	}
-	good := strings.TrimSuffix(edit(func(_, s map[string]any) { s["labels"] = []labelTotals{{Label: "Acme Bakery", Hosts: 4}} }), "}") + `,"later":` + strings.Repeat("[", 99) + strings.Repeat("]", 99) + "}"
+	good := strings.TrimSuffix(edit(func(_, s map[string]any) { s["labels"] = []clientRow{{Label: "Acme Bakery", Hosts: 4}} }), "}") + `,"later":` + strings.Repeat("[", 99) + strings.Repeat("]", 99) + "}"
 	if out := home.public(reportPath, token, good); out.status != 200 || string(out.body) != "{\"report_interval\":300}\n" {
 		t.Fatalf("a good report: %d %s", out.status, out.body)
 	}

@@ -36,6 +36,8 @@ const (
 	ownerNone     = "none"
 	ownerProvided = "provided"
 	unknown       = "unknown"
+
+	sharedClients = "client_totals"
 )
 
 var (
@@ -45,6 +47,7 @@ var (
 	licenceOwners = []string{ownerOwn, ownerNone, ownerProvided}
 
 	// shared is what a member sends, as named to the person who joins it. Change it with summary and joinRequest.
+	// sharedClients comes on top while the member shares the totals of its clients.
 	shared = []string{"address", "install_id", "version", "licence", "host_counts", "outdated_hosts", "security_updates"}
 )
 
@@ -60,20 +63,14 @@ type hostCounts struct {
 	Security  int32 `json:"security"`
 }
 
-type labelTotals struct {
-	Label    string `json:"label"`
-	Hosts    int32  `json:"hosts"`
-	Outdated int32  `json:"outdated"`
-	Security int32  `json:"security"`
-}
-
 type summary struct {
-	V               int           `json:"v"`
-	Version         string        `json:"version"`
-	Licence         licenceInfo   `json:"licence"`
-	Hosts           hostCounts    `json:"hosts"`
-	SecurityUpdates int32         `json:"security_updates"`
-	Labels          []labelTotals `json:"labels,omitempty"`
+	V               int         `json:"v"`
+	Version         string      `json:"version"`
+	Licence         licenceInfo `json:"licence"`
+	Hosts           hostCounts  `json:"hosts"`
+	SecurityUpdates int32       `json:"security_updates"`
+	// Labels is nil while the member does not share its clients, and empty when it shares them but has none.
+	Labels []clientRow `json:"labels,omitzero"`
 }
 
 func validCounts(counts ...int32) bool {
@@ -85,9 +82,13 @@ func (s summary) valid() bool {
 		!validCounts(s.Hosts.Total, s.Hosts.Active30d, s.Hosts.Outdated, s.Hosts.Security, s.SecurityUpdates) || len(s.Labels) > maxLabels {
 		return false
 	}
-	return !slices.ContainsFunc(s.Labels, func(l labelTotals) bool {
-		return l.Label == "" || cleanText(l.Label, maxNameRunes) != l.Label || !validCounts(l.Hosts, l.Outdated, l.Security)
-	})
+	if slices.ContainsFunc(s.Labels, func(l clientRow) bool {
+		return l.Label == "" || cleanText(l.Label, maxNameRunes) != l.Label || !validCounts(l.Hosts, l.Active30d, l.Outdated, l.Security)
+	}) {
+		return false
+	}
+	_, fit := withRest(s.Hosts, s.Labels)
+	return fit
 }
 
 func knownOr(v string, known []string) string {

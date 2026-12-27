@@ -17,6 +17,7 @@ import { useTick } from "../../../hooks/useTick";
 import { dashboardAPI, formatLiveUptime } from "../../../utils/api";
 import { vulnKeys } from "../../vulnerabilities/vulnApi";
 import { HostVulnerabilitiesTab, LoadingBlock } from "../vulnParts";
+import ClientHostActions from "./ClientHostActions";
 import ClientHostOverview from "./ClientHostOverview";
 import ClientHostPackages from "./ClientHostPackages";
 import ClientHostRuns from "./ClientHostRuns";
@@ -81,7 +82,7 @@ const ClientHostDetail = () => {
 
 	if (isLoading) return <LoadingBlock />;
 
-	if (error || !host) {
+	if (!host || [403, 404].includes(error?.response?.status)) {
 		return (
 			<div className="flex flex-col gap-4">
 				{back}
@@ -121,13 +122,19 @@ const ClientHostDetail = () => {
 					/>
 				}
 				actions={
-					<HeaderIconButton
-						icon={RefreshCw}
-						label="Refresh host data"
-						onClick={() => refresh()}
-						disabled={isRefreshing}
-						spinning={isRefreshing}
-					/>
+					<>
+						<ClientHostActions
+							host={host}
+							connected={connection?.connected ?? host.ws_status?.connected}
+						/>
+						<HeaderIconButton
+							icon={RefreshCw}
+							label="Refresh host data"
+							onClick={() => refresh()}
+							disabled={isRefreshing}
+							spinning={isRefreshing}
+						/>
+					</>
 				}
 			/>
 

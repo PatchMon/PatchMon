@@ -24,15 +24,16 @@ import (
 
 // DashboardHandler handles dashboard routes.
 type DashboardHandler struct {
-	dashboard *store.DashboardStore
-	hosts     *store.HostsStore
-	packages  *store.PackagesStore
-	users     *store.UsersStore
-	docker    *store.DockerStore
-	activity  *store.AgentActivityStore
-	inspector *asynq.Inspector
-	agents    connectedAgents
-	reboots   *RebootAvailability
+	clientWindow func(ctx context.Context, hostID string) map[string]interface{}
+	dashboard    *store.DashboardStore
+	hosts        *store.HostsStore
+	packages     *store.PackagesStore
+	users        *store.UsersStore
+	docker       *store.DockerStore
+	activity     *store.AgentActivityStore
+	inspector    *asynq.Inspector
+	agents       connectedAgents
+	reboots      *RebootAvailability
 }
 
 // WithRebootAvailability adds the caller's reboot availability to the hosts list and host detail.
@@ -115,6 +116,11 @@ func (h *DashboardHandler) attachConnectedAgents(r *http.Request, p *store.Hosts
 	if h.agents != nil {
 		p.ConnectedAPIIDs = h.agents.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context()))
 	}
+}
+
+// WithClientWindow shows client users the maintenance window they keep to on a host.
+func (h *DashboardHandler) WithClientWindow(p *PatchingHandler) {
+	h.clientWindow = p.ClientWindow
 }
 
 // NewDashboardHandler creates a new dashboard handler.
@@ -400,6 +406,11 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	}
 	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
 	unknownToClients(r.Context(), detail)
+	if h.clientWindow != nil {
+		if window := h.clientWindow(r.Context(), hostID); window != nil {
+			detail["maintenance_window"] = window
+		}
+	}
 
 	// Include Docker data when requested (matches Node dashboard API)
 	if withDocker {

@@ -15,7 +15,9 @@ vi.mock("../../contexts/AuthContext", () => ({
 	}),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
-	useSettings: () => ({ settings: { portal_url: "https://portal.example" } }),
+	useSettings: () => ({
+		settings: { client_portal_url: "https://portal.example" },
+	}),
 }));
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
