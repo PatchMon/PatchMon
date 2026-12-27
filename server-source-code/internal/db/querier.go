@@ -264,6 +264,7 @@ type Querier interface {
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
 	CountResolvedAlertsPerDay(ctx context.Context, starts []pgtype.Timestamp) ([]CountResolvedAlertsPerDayRow, error)
+	CountRoles(ctx context.Context) (int32, error)
 	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
 	CountRolloutRingHosts(ctx context.Context, arg CountRolloutRingHostsParams) (int32, error)
 	// Keep the approval statuses in step with awaitingApprovalStatuses and the failed ones with runStatusGroups["failed"].

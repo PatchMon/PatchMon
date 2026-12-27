@@ -96,7 +96,16 @@ func TestRolesHaveALimit(t *testing.T) {
 	if code, body := put("one-more"); code != http.StatusBadRequest || !strings.Contains(body, "at most 200 roles") {
 		t.Errorf("a role too many: %d %s", code, body)
 	}
-	if code, body := put("r1"); code != http.StatusOK {
+	f.exec(`DELETE FROM role_permissions WHERE role IN ('r1', 'r2', 'r3', 'r4', 'r5')`)
+	var wg sync.WaitGroup
+	for i := range 30 {
+		wg.Go(func() { put(fmt.Sprintf("at-once-%d", i)) })
+	}
+	wg.Wait()
+	if n := f.count(`SELECT COUNT(*) FROM role_permissions`); n != 200 {
+		t.Errorf("30 new roles at once with room for 5: %d roles", n)
+	}
+	if code, body := put("r6"); code != http.StatusOK {
 		t.Errorf("a role that exists: %d %s", code, body)
 	}
 	if rec := f.get("/roles"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), old) {
@@ -111,9 +120,9 @@ func TestTheHistoryOfAnAlertComesInPages(t *testing.T) {
 	f.mux.Post("/alerts/{id}/action", h.PerformAction)
 	f.alerts(1)
 	f.exec(`INSERT INTO alert_history (id, alert_id, action, metadata, created_at) SELECT 'h' || n, 'a1', 'silenced', jsonb_build_object('reason', repeat('r', 300), 'a', repeat('x', 16000)), NOW() - n * interval '1 minute' FROM generate_series(1, 450) n`)
-	f.exec(`INSERT INTO alert_history (id, alert_id, action, metadata, created_at) VALUES ('short', 'a1', 'resolved', '{"resolved_reason": "Host came back", "n": 1}', NOW())`)
+	f.exec(`INSERT INTO alert_history (id, alert_id, action, metadata, created_at) VALUES ('short', 'a1', 'resolved', '{"resolved_reason": "Host came back", "n": 1}', NOW()), ('none', 'a1', 'silenced', NULL, NOW() - interval '1 day')`)
 	seen := map[string]bool{}
-	for page, want := range map[int]int{1: 200, 2: 200, 3: 51, 4: 0} {
+	for page, want := range map[int]int{1: 200, 2: 200, 3: 52, 4: 0} {
 		var out struct {
 			Data []struct {
 				ID       string         `json:"id"`
@@ -122,17 +131,20 @@ func TestTheHistoryOfAnAlertComesInPages(t *testing.T) {
 			Total int `json:"total"`
 		}
 		rec := f.get(fmt.Sprintf("/alerts/a1/history?page=%d", page))
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Data) != want || out.Total != 451 || rec.Body.Len() > 200<<10 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Data) != want || out.Total != 452 || rec.Body.Len() > 200<<10 {
 			t.Errorf("page %d: %d of %d entries, %d bytes, %v", page, len(out.Data), out.Total, rec.Body.Len(), err)
 		}
 		for _, e := range out.Data {
 			seen[e.ID] = true
+			if e.ID == "none" && e.Metadata["cut"] != nil {
+				t.Errorf("no metadata: %v", e.Metadata)
+			}
 			if e.ID == "short" && e.Metadata["resolved_reason"] != "Host came back" || e.ID == "h1" && (e.Metadata["reason"] != strings.Repeat("r", 200) || e.Metadata["cut"] != true || e.Metadata["a"] != nil) {
 				t.Errorf("%s: %v", e.ID, e.Metadata)
 			}
 		}
 	}
-	if len(seen) != 451 {
+	if len(seen) != 452 {
 		t.Errorf("%d different entries", len(seen))
 	}
 	for size, want := range map[int]int{900: http.StatusOK, 1100: http.StatusBadRequest} {

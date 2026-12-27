@@ -49,13 +49,6 @@ func (s *PermissionsStore) ListRoles(ctx context.Context) ([]models.RolePermissi
 	return out, nil
 }
 
-// CountRoles returns how many roles there are.
-func (s *PermissionsStore) CountRoles(ctx context.Context) (int, error) {
-	var n int
-	err := s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*) FROM role_permissions`).Scan(&n)
-	return n, err
-}
-
 // UpsertRole creates or updates role permissions.
 func (s *PermissionsStore) UpsertRole(ctx context.Context, p *models.RolePermission) error {
 	existing, _ := s.GetByRole(ctx, p.Role)

@@ -73,3 +73,6 @@ SELECT id FROM users WHERE role = $1;
 
 -- name: GetRolePermissionsForShare :one
 SELECT * FROM role_permissions WHERE role = $1 FOR SHARE;
+
+-- name: CountRoles :one
+SELECT COUNT(*)::int FROM role_permissions;
