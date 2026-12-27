@@ -305,6 +305,15 @@ func jsonOrEmpty(b []byte) json.RawMessage {
 	return json.RawMessage(b)
 }
 
+// The bytes of all others: every entry but the one with ID $1.
+const (
+	storedRoutes = `SELECT COALESCE(SUM(octet_length(event_types::text) + COALESCE(octet_length(host_group_ids::text), 0) + COALESCE(octet_length(host_ids::text), 0) + COALESCE(octet_length(match_rules::text), 0)), 0)::bigint
+		FROM notification_routes WHERE id <> $1`
+	storedReports = `SELECT COALESCE(SUM(octet_length(definition::text) + octet_length(destination_ids::text)), 0)::bigint FROM scheduled_reports WHERE id <> $1`
+	storedTokens  = `SELECT COALESCE(SUM(octet_length(allowed_ip_ranges::text) + COALESCE(octet_length(metadata::text), 0) + COALESCE(octet_length(scopes::text), 0)), 0)::bigint
+		FROM auto_enrollment_tokens WHERE id <> $1`
+)
+
 // CreateRoute POST /notifications/routes
 func (h *NotificationsHandler) CreateRoute(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -343,6 +352,9 @@ func (h *NotificationsHandler) CreateRoute(w http.ResponseWriter, r *http.Reques
 	en := true
 	if req.Enabled != nil {
 		en = *req.Enabled
+	}
+	if noRoom(w, r, h.db, "event rules", 0, len(eventTypes)+len(hostGroupIDs)+len(hostIDs)+len(rules), storedRoutes, "") {
+		return
 	}
 	row, err := h.q(r.Context()).CreateNotificationRoute(r.Context(), db.CreateNotificationRouteParams{
 		ID:            uuid.New().String(),
@@ -409,6 +421,10 @@ func (h *NotificationsHandler) UpdateRoute(w http.ResponseWriter, r *http.Reques
 	en := existing.Enabled
 	if req.Enabled != nil {
 		en = *req.Enabled
+	}
+	before := len(existing.EventTypes) + len(existing.HostGroupIds) + len(existing.HostIds) + len(existing.MatchRules)
+	if noRoom(w, r, h.db, "event rules", before, len(eventTypes)+len(hostGroupIDs)+len(hostIDs)+len(rules), storedRoutes, id) {
+		return
 	}
 	row, err := h.q(r.Context()).UpdateNotificationRoute(r.Context(), db.UpdateNotificationRouteParams{
 		ID:            id,
@@ -774,6 +790,9 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 		return
 	}
 	id := uuid.New().String()
+	if noRoom(w, r, h.db, "scheduled reports", 0, len(def)+len(dest), storedReports, "") {
+		return
+	}
 	row, err := h.q(r.Context()).CreateScheduledReport(r.Context(), db.CreateScheduledReportParams{
 		ID:             id,
 		Name:           req.Name,
@@ -853,6 +872,9 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 		if n, err := notifications.NextCronRun(cron, tz, time.Now()); err == nil {
 			nextAt = pgtime.From(n)
 		}
+	}
+	if noRoom(w, r, h.db, "scheduled reports", len(ex.Definition)+len(ex.DestinationIds), len(def)+len(dest), storedReports, id) {
+		return
 	}
 	row, err := h.q(r.Context()).UpdateScheduledReport(r.Context(), db.UpdateScheduledReportParams{
 		ID:             id,

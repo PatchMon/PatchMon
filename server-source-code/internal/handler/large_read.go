@@ -106,3 +106,24 @@ func placeForRun(w http.ResponseWriter, r *http.Request, runs *store.PatchRunsSt
 	n, err := runs.OutputSize(ctx, id)
 	return placeToRead(w, r, readOutputBytes*n, err)
 }
+
+// maxStoredList is what all entries of one kind may have together. They are listed at once, so more would take the memory of the server.
+const maxStoredList = 8 << 20
+
+// noRoom answers 409 when others, the bytes that query counts, and added are more than maxStoredList. An entry that does not grow is let through.
+func noRoom(w http.ResponseWriter, r *http.Request, d database.DBProvider, what string, before, added int, query string, args ...any) bool {
+	if added <= before {
+		return false
+	}
+	var others int64
+	if err := d.DB(r.Context()).RawQueryRow(r.Context(), query, args...).Scan(&others); err != nil {
+		slog.Error("size of a stored list unknown", "what", what, "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to check the size of all "+what)
+		return true
+	}
+	if others+int64(added) <= maxStoredList {
+		return false
+	}
+	Error(w, http.StatusConflict, "All "+what+" together can have 8 MB. Delete one, or make this one shorter")
+	return true
+}

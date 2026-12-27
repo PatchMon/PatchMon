@@ -1043,6 +1043,8 @@ type Querier interface {
 	ListRoles(ctx context.Context) ([]RolePermission, error)
 	ListRolloutEvents(ctx context.Context, arg ListRolloutEventsParams) ([]ListRolloutEventsRow, error)
 	ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]string, error)
+	// For the page of a rollout. A long list of planned packages is left out: there is one for each host.
+	ListRolloutPageHosts(ctx context.Context, rolloutID string) ([]ListRolloutPageHostsRow, error)
 	// An approved validation run is followed by the run its approval created.
 	ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingHostsParams) ([]ListRolloutRingHostsRow, error)
 	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error)

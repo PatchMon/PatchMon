@@ -165,6 +165,11 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	ranges, _ := json.Marshal(req.AllowedIPRanges)
+	if noRoom(w, r, h.tokens, "tokens", 0, len(ranges)+len(req.Metadata)+len(req.Scopes), storedTokens, "") {
+		return
+	}
+
 	// Parse metadata to check integration_type for scope validation
 	var metaMap map[string]interface{}
 	if len(req.Metadata) > 0 {
@@ -343,6 +348,12 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if h.groupRefused(w, r, *req.DefaultHostGroupID) {
+			return
+		}
+	}
+	if ranges, _ := json.Marshal(req.AllowedIPRanges); req.AllowedIPRanges != nil || len(req.Scopes) > 0 {
+		// The old size is not known here, so an entry of a usual size is always let through.
+		if noRoom(w, r, h.tokens, "tokens", 4096, len(ranges)+len(req.Scopes), storedTokens, tokenID) {
 			return
 		}
 	}

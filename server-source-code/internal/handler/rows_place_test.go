@@ -99,3 +99,47 @@ func TestListsOfLongTextsWaitForAPlace(t *testing.T) {
 		}
 	}
 }
+
+func TestStoredListsHaveAnEnd(t *testing.T) {
+	f := newReadFixture(t)
+	notify := &NotificationsHandler{db: f.d}
+	tokens := &AutoEnrollmentHandler{tokens: store.NewAutoEnrollmentStore(f.d)}
+	f.mux.Post("/routes", notify.CreateRoute)
+	f.mux.Put("/routes/{id}", notify.UpdateRoute)
+	f.mux.Put("/reports/{id}", notify.UpdateScheduledReport)
+	f.mux.Post("/tokens", tokens.Create)
+	f.exec(`INSERT INTO notification_destinations (id, channel_type, display_name, config_encrypted, updated_at) VALUES ('d', 'webhook', 'd', 'c', NOW())`)
+	f.exec(`INSERT INTO notification_routes (id, destination_id, min_severity, event_types, host_ids, match_rules, updated_at)
+		SELECT i, 'd', 'low', '["*"]', jsonb_build_array(repeat('h', 1000000)), '{}', NOW() FROM generate_series(1, 11) i`)
+	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, definition, destination_ids, updated_at) SELECT i, 'r', '0 9 * * *', jsonb_build_object('x', repeat('d', 500000)), '[]', NOW() FROM generate_series(1, 20) i`)
+	f.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, allowed_ip_ranges, metadata, updated_at) SELECT i, 't', i, 's', '{}', jsonb_build_object('x', repeat('m', 1000000)), NOW() FROM generate_series(1, 11) i`)
+	send := func(method, path string, body any) (int, string) {
+		raw, _ := json.Marshal(body)
+		rec := httptest.NewRecorder()
+		f.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(string(raw))))
+		return rec.Code, rec.Body.String()
+	}
+	long := []string{strings.Repeat("h", 1_000_010)}
+	for name, c := range map[string]struct {
+		method, path string
+		body         any
+		want         int
+	}{
+		"another rule":          {http.MethodPost, "/routes", map[string]any{"destination_id": "d"}, http.StatusConflict},
+		"a longer rule":         {http.MethodPut, "/routes/1", map[string]any{"host_ids": long}, http.StatusConflict},
+		"a shorter rule":        {http.MethodPut, "/routes/1", map[string]any{"host_ids": []string{"h"}, "enabled": false}, http.StatusOK},
+		"a report as it was":    {http.MethodPut, "/reports/1", map[string]any{"name": "new"}, http.StatusOK},
+		"a token beside others": {http.MethodPost, "/tokens", map[string]any{"token_name": "t"}, http.StatusConflict},
+	} {
+		if code, body := send(c.method, c.path, c.body); code != c.want || (c.want == http.StatusConflict && !strings.Contains(body, "together can have 8 MB")) {
+			t.Errorf("%s: %d %.200s", name, code, body)
+		}
+	}
+	f.exec(`DELETE FROM notification_routes WHERE id NOT IN ('2', '3', '4', '5', '6')`)
+	f.exec(`DELETE FROM auto_enrollment_tokens WHERE id NOT IN ('2', '3', '4', '5', '6')`)
+	for path, body := range map[string]any{"/routes": map[string]any{"destination_id": "d", "host_ids": long}, "/tokens": map[string]any{"token_name": "t"}} {
+		if code, answer := send(http.MethodPost, path, body); code != http.StatusCreated {
+			t.Errorf("%s with room: %d %.200s", path, code, answer)
+		}
+	}
+}

@@ -195,7 +195,7 @@ func (h *PoliciesHandler) GetRollout(w http.ResponseWriter, r *http.Request) {
 
 // rolloutTexts selects what a rollout reads: itself, its hosts with their runs, and a page of its events.
 const rolloutTexts = `SELECT r::text FROM rollouts r WHERE id = $1
-	UNION ALL SELECT concat(rh.planned, rh.detail, pr.package_names, pr.error_message) FROM rollout_ring_hosts rh LEFT JOIN patch_runs pr ON pr.id = rh.patch_run_id WHERE rh.rollout_id = $1
+	UNION ALL SELECT concat(CASE WHEN octet_length(planned::text) <= 8000 THEN planned END, detail) FROM rollout_ring_hosts WHERE rollout_id = $1
 	UNION ALL (SELECT detail::text FROM rollout_events WHERE rollout_id = $1 ORDER BY created_at, id LIMIT $2 OFFSET $3)`
 
 func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, id string, limit, offset int32, withSet bool) {
@@ -215,6 +215,9 @@ func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, i
 			"run_status": hr.RunStatus, "platform": hr.Platform}
 		if len(hr.Planned) > 0 {
 			m["planned"] = json.RawMessage(hr.Planned)
+		}
+		if hr.PlannedLeftOut {
+			m["planned_left_out"] = true
 		}
 		if hr.WaitingReason != nil && d.Rollout.Status == policysched.RolloutRunning && hr.RingOrdinal == d.Rollout.CurrentRing {
 			m["waiting_reason"] = *hr.WaitingReason

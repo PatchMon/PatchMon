@@ -118,7 +118,7 @@ func RolloutWithoutSet(r db.ListRolloutsForPolicyRow) db.Rollout {
 // RolloutDetail is a rollout with its hosts and one page of its events.
 type RolloutDetail struct {
 	Rollout     db.Rollout
-	Hosts       []db.ListRolloutRingHostsRow
+	Hosts       []db.ListRolloutPageHostsRow
 	Events      []db.ListRolloutEventsRow
 	EventsTotal int32
 }
@@ -134,7 +134,7 @@ func (s *PoliciesStore) Rollout(ctx context.Context, id string, limit, offset in
 		return nil, err
 	}
 	out := &RolloutDetail{Rollout: r}
-	if out.Hosts, err = q.ListRolloutRingHosts(ctx, db.ListRolloutRingHostsParams{RolloutID: id}); err != nil {
+	if out.Hosts, err = q.ListRolloutPageHosts(ctx, id); err != nil {
 		return nil, err
 	}
 	if out.Events, err = q.ListRolloutEvents(ctx, db.ListRolloutEventsParams{RolloutID: id, Lim: limit, Off: offset}); err != nil {

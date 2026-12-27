@@ -69,6 +69,20 @@ LEFT JOIN patch_runs pr ON pr.id = COALESCE(ap.id, rh.patch_run_id)
 WHERE rh.rollout_id = @rollout_id AND (sqlc.narg(ring_ordinal)::INTEGER IS NULL OR rh.ring_ordinal = sqlc.narg(ring_ordinal)::INTEGER)
 ORDER BY rh.ring_ordinal, rh.host_id;
 
+-- name: ListRolloutPageHosts :many
+-- For the page of a rollout. A long list of planned packages is left out: there is one for each host.
+SELECT rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.detail, rh.waiting_reason,
+       (CASE WHEN octet_length(rh.planned::text) <= 8000 THEN rh.planned END)::jsonb AS planned,
+       COALESCE(octet_length(rh.planned::text) > 8000, false)::boolean AS planned_left_out,
+       COALESCE(pr.status, '')::TEXT AS run_status
+FROM rollout_ring_hosts rh
+JOIN hosts h ON h.id = rh.host_id
+LEFT JOIN patch_runs pv ON pv.id = rh.patch_run_id
+LEFT JOIN LATERAL (SELECT a.id FROM patch_runs a WHERE pv.status = 'approved' AND a.validation_run_id = pv.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) ap ON true
+LEFT JOIN patch_runs pr ON pr.id = COALESCE(ap.id, rh.patch_run_id)
+WHERE rh.rollout_id = @rollout_id
+ORDER BY rh.ring_ordinal, rh.host_id;
+
 -- name: CountRolloutRingHosts :one
 SELECT count(*)::INTEGER FROM rollout_ring_hosts WHERE rollout_id = @rollout_id AND ring_ordinal = @ring_ordinal;
 
