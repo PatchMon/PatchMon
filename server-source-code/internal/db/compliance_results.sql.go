@@ -275,6 +275,54 @@ func (q *Queries) GetComplianceResultsForRuleFromScans(ctx context.Context, arg 
 	return items, nil
 }
 
+const getComplianceResultsReadSize = `-- name: GetComplianceResultsReadSize :one
+SELECT COALESCE(SUM(size), 0)::bigint FROM (
+SELECT COALESCE(octet_length(cr.finding), 0) + COALESCE(octet_length(cr.actual), 0) + COALESCE(octet_length(cr.expected), 0) + COALESCE(octet_length(cr.remediation), 0)
+    + octet_length(crules.title) + COALESCE(octet_length(crules.description), 0) + COALESCE(octet_length(crules.rationale), 0) + COALESCE(octet_length(crules.remediation), 0) AS size
+FROM compliance_results cr
+JOIN compliance_rules crules ON crules.id = cr.rule_id
+WHERE cr.scan_id = $1
+  AND ($4::text IS NULL OR cr.status = $4)
+  AND ($5::text IS NULL OR crules.severity = $5)
+ORDER BY
+  CASE cr.status
+    WHEN 'fail' THEN 1 WHEN 'failed' THEN 1 WHEN 'failure' THEN 1
+    WHEN 'warn' THEN 2 WHEN 'warning' THEN 2 WHEN 'warned' THEN 2
+    WHEN 'pass' THEN 3 WHEN 'passed' THEN 3
+    ELSE 4
+  END,
+  CASE COALESCE(crules.severity, 'unknown')
+    WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4
+    ELSE 5
+  END,
+  crules.rule_ref,
+  cr.id
+LIMIT $2 OFFSET $3
+) page
+`
+
+type GetComplianceResultsReadSizeParams struct {
+	ScanID         string  `json:"scan_id"`
+	Limit          int32   `json:"limit"`
+	Offset         int32   `json:"offset"`
+	StatusFilter   *string `json:"status_filter"`
+	SeverityFilter *string `json:"severity_filter"`
+}
+
+// How many bytes of text the same page of ListComplianceResultsByScan has. Keep the filters and the order alike.
+func (q *Queries) GetComplianceResultsReadSize(ctx context.Context, arg GetComplianceResultsReadSizeParams) (int64, error) {
+	row := q.db.QueryRow(ctx, getComplianceResultsReadSize,
+		arg.ScanID,
+		arg.Limit,
+		arg.Offset,
+		arg.StatusFilter,
+		arg.SeverityFilter,
+	)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getRuleAggregationsFromScans = `-- name: GetRuleAggregationsFromScans :many
 SELECT cr.rule_id, crules.rule_ref, crules.title, crules.severity, crules.section,
        cs.profile_id, cp.type as profile_type, cp.name as profile_name,

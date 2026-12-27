@@ -21,6 +21,32 @@ ORDER BY
   cr.id
 LIMIT $2 OFFSET $3;
 
+-- name: GetComplianceResultsReadSize :one
+-- How many bytes of text the same page of ListComplianceResultsByScan has. Keep the filters and the order alike.
+SELECT COALESCE(SUM(size), 0)::bigint FROM (
+SELECT COALESCE(octet_length(cr.finding), 0) + COALESCE(octet_length(cr.actual), 0) + COALESCE(octet_length(cr.expected), 0) + COALESCE(octet_length(cr.remediation), 0)
+    + octet_length(crules.title) + COALESCE(octet_length(crules.description), 0) + COALESCE(octet_length(crules.rationale), 0) + COALESCE(octet_length(crules.remediation), 0) AS size
+FROM compliance_results cr
+JOIN compliance_rules crules ON crules.id = cr.rule_id
+WHERE cr.scan_id = $1
+  AND (sqlc.narg('status_filter')::text IS NULL OR cr.status = sqlc.narg('status_filter'))
+  AND (sqlc.narg('severity_filter')::text IS NULL OR crules.severity = sqlc.narg('severity_filter'))
+ORDER BY
+  CASE cr.status
+    WHEN 'fail' THEN 1 WHEN 'failed' THEN 1 WHEN 'failure' THEN 1
+    WHEN 'warn' THEN 2 WHEN 'warning' THEN 2 WHEN 'warned' THEN 2
+    WHEN 'pass' THEN 3 WHEN 'passed' THEN 3
+    ELSE 4
+  END,
+  CASE COALESCE(crules.severity, 'unknown')
+    WHEN 'critical' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 WHEN 'low' THEN 4
+    ELSE 5
+  END,
+  crules.rule_ref,
+  cr.id
+LIMIT $2 OFFSET $3
+) page;
+
 -- name: CountComplianceResultsByScan :one
 SELECT COUNT(*)
 FROM compliance_results cr

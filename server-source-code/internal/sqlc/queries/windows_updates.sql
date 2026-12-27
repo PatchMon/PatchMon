@@ -15,6 +15,15 @@ WHERE hp.host_id = $1
   AND hp.wua_guid IS NOT NULL
 ORDER BY hp.needs_update DESC, hp.is_security_update DESC, p.name ASC;
 
+-- name: GetHostWindowsUpdatesReadSize :one
+-- How many rows GetHostWindowsUpdates reads, and the bytes of their texts.
+SELECT COUNT(*)::bigint AS row_count, COALESCE(SUM(COALESCE(octet_length(hp.wua_description), 0) + COALESCE(octet_length(hp.wua_support_url), 0)
+    + COALESCE(octet_length(hp.wua_categories::text), 0) + COALESCE(octet_length(p.description), 0)), 0)::bigint AS text_bytes
+FROM host_packages hp
+JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = $1
+  AND hp.wua_guid IS NOT NULL;
+
 -- name: CountWindowsUpdatesByHostID :one
 -- Counts pending Windows Updates for a host (for dashboard/stats).
 SELECT
