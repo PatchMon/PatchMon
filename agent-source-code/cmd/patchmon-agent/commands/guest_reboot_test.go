@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -111,6 +112,12 @@ func performTestReboot(ctx context.Context, t *testing.T, duringCountdown func()
 	t.Helper()
 	prevSleep, prevCommand := rebootSleep, runRebootCommand
 	t.Cleanup(func() { rebootSleep, runRebootCommand = prevSleep, prevCommand })
+	// A container has no reboot command, and performReboot looks for one first.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "shutdown"), []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	rebootSleep = func(context.Context, time.Duration) error { duringCountdown(); return nil }
 	runRebootCommand = func(context.Context, []string) error { commands++; return nil }
 	err = performReboot(ctx, 5, "")
@@ -179,6 +186,7 @@ func TestNoRestartWhileAPatchRunOutlivesItsAgent(t *testing.T) {
 	if n != 0 || err == nil || err.Error() != msgPatchRunWaitEnd {
 		t.Errorf("during the run: %d restarts, %v", n, err)
 	}
+	end = func() { t.Error("the countdown never ran") }
 	n, err = performTestReboot(t.Context(), t, func() { end = patch() })
 	end()
 	if n != 0 || err == nil || err.Error() != msgPatchRunWaitEnd {
