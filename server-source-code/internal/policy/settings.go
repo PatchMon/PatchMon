@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
@@ -26,6 +27,9 @@ const (
 	MaxMaxConcurrent      = 50
 	MaxStaggerSeconds     = 3600
 	MaxOffsetDays         = 27
+
+	maxTimeOfDay = len("HH:MM:SS")
+	maxTimezone  = 64
 )
 
 // Settings is the JSON document stored in policies.settings and host_policy_overrides.settings.
@@ -298,6 +302,7 @@ func ParseForWrite(raw []byte) (Settings, error) {
 		return Settings{}, &ValidationError{Fields: []FieldError{{Field: "version", Message: fmt.Sprintf("must be %d", SettingsVersion)}}}
 	}
 	s.fillActions()
+	s.trimTimes()
 	if errs := s.Validate(); len(errs) > 0 {
 		return Settings{}, &ValidationError{Fields: errs}
 	}
@@ -316,6 +321,18 @@ func (s *Settings) fillActions() {
 		}
 		if a.KeepDays == 0 {
 			a.KeepDays = hypervisor.DefaultKeepDays
+		}
+	}
+}
+
+// trimTimes drops the spaces that ParseHHMM ignores, so they are not stored.
+func (s *Settings) trimTimes() {
+	if s.Schedule == nil {
+		return
+	}
+	for _, v := range []*string{s.Schedule.WindowStart, s.Schedule.FixedTimeUTC} {
+		if v != nil {
+			*v = strings.Clone(strings.TrimSpace(*v))
 		}
 	}
 }
@@ -350,7 +367,7 @@ func (s Settings) Validate() []FieldError {
 		if v == nil {
 			return
 		}
-		if _, _, _, err := store.ParseHHMM(*v); err != nil {
+		if _, _, _, err := store.ParseHHMM(*v); err != nil || len(*v) > maxTimeOfDay {
 			bad(field, "must be a time of day as HH:MM")
 		}
 	}
@@ -378,7 +395,7 @@ func (s Settings) Validate() []FieldError {
 		hhmm("schedule.window_start", sc.WindowStart)
 		between("schedule.window_minutes", sc.WindowMinutes, 1, MaxWindowMinutes)
 		if sc.Timezone != nil {
-			if _, err := time.LoadLocation(*sc.Timezone); err != nil || *sc.Timezone == "" || *sc.Timezone == "Local" {
+			if _, err := time.LoadLocation(*sc.Timezone); err != nil || *sc.Timezone == "" || *sc.Timezone == "Local" || len(*sc.Timezone) > maxTimezone {
 				bad("schedule.timezone", "must be an IANA time zone name")
 			}
 		}
