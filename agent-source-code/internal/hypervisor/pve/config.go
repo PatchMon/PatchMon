@@ -66,6 +66,21 @@ func (c guestConfig) template() bool {
 	return c["template"] == "1"
 }
 
+// agentOff reports whether Proxmox certainly does not talk to a VM's guest agent. Its "freeze-fs" option is not looked at,
+// because older versions freeze for a snapshot whatever it says.
+func (c guestConfig) agentOff() bool {
+	for part := range strings.SplitSeq(c["agent"], ",") {
+		k, v, named := strings.Cut(strings.TrimSpace(part), "=")
+		if !named {
+			k, v = "enabled", k
+		}
+		if k == "enabled" {
+			return slices.Contains([]string{"", "0", "off", "no", "false"}, strings.ToLower(v))
+		}
+	}
+	return true
+}
+
 func (c guestConfig) hardwareUUID() *string {
 	u := strings.ToLower(property(c["smbios1"], "uuid"))
 	if !uuidPattern.MatchString(u) || u == nilUUID {

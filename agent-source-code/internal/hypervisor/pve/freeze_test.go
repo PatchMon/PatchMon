@@ -2,6 +2,7 @@ package pve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -122,6 +123,94 @@ func TestAFailedSnapshotStillNeedsAThawedGuest(t *testing.T) {
 func (s *simulated) freezeGroups(t *testing.T) {
 	for _, group := range []string{"112", "112/ns"} {
 		s.cgroup(t, group, map[string]string{"thawed": "0", "frozen": "1", "": "?"}[s.fs])
+	}
+}
+
+func TestCheckSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
+	for agent, want := range map[string]bool{"1": true, "enabled=1": true, "enabled=0": false, "0": false, "off,type=virtio": false, "No": false, "on": true, "fstrim_cloned_disks=1,enabled=1": true,
+		"fstrim_cloned_disks=1": false, "": false, "enabled=what": true, "1,freeze-fs=0": true} {
+		s := newSimulated(t, vm)
+		s.conf["agent"], s.fs = agent, ""
+		if agent == "" {
+			delete(s.conf, "agent")
+		}
+		if r, err := s.Check(ctx(t), vm); err != nil || r.CanFreeze != want {
+			t.Errorf("agent %q: %+v %v", agent, r, err)
+		}
+		s.conf["lock"] = "backup"
+		if r, err := s.Check(ctx(t), vm); err != nil || r.Ready || r.CanFreeze != want {
+			t.Errorf("agent %q, locked: %+v %v", agent, r, err)
+		}
+	}
+	s := newSimulated(t, ct)
+	if r, err := s.Check(ctx(t), ct); err != nil || !r.CanFreeze {
+		t.Errorf("container: %+v %v", r, err)
+	}
+}
+
+func TestStatusSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
+	says := func(what string, s *simulated, g hypervisor.Identity, state string, want bool) {
+		t.Helper()
+		if st, err := s.SnapshotStatus(ctx(t), g, newSnapshot); err != nil || st.State != state || st.CanFreeze == nil || *st.CanFreeze != want {
+			t.Errorf("%s: %+v %v", what, st, err)
+		}
+	}
+	silent := func(what string, s *simulated, state string) {
+		t.Helper()
+		st, err := s.SnapshotStatus(ctx(t), vm, newSnapshot)
+		b, _ := json.Marshal(st)
+		if err != nil || st.State != state || strings.Contains(string(b), "can_freeze") {
+			t.Errorf("%s: %s %v", what, b, err)
+		}
+	}
+	for agent, want := range map[string]bool{"1": true, "0": false} {
+		s := newSimulated(t, vm)
+		s.conf["agent"] = agent
+		says("absent, agent "+agent, s, vm, "absent", want)
+		s.active = "active"
+		silent("our task creates, agent "+agent, s, "creating")
+		deleting := ours()
+		deleting["snapstate"] = "delete"
+		s.snaps = []map[string]any{deleting}
+		silent("our task deletes, agent "+agent, s, "deleting")
+		s.active, s.snaps = "inactive", []map[string]any{ours()}
+		says("ready, agent "+agent, s, vm, "ready", want)
+		s.snaps, s.conf["meta"] = nil, "uid=aaaaaaaaaaaaaaaaaaaa"
+		silent("changed guest, agent "+agent, s, "absent")
+	}
+	says("container", newSimulated(t, ct), ct, "absent", true)
+	s := newSimulated(t, vm)
+	s.conf["agent"], s.qmp = "0", "save-vm"
+	run, reads := s.run, 0
+	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+		if strings.HasSuffix(argv[2], "/config") {
+			if reads++; reads == 2 {
+				s.mu.Lock()
+				s.conf["agent"] = "1"
+				s.mu.Unlock()
+			}
+		}
+		return run(ctx, limit, argv...)
+	}
+	says("switched on between the two looks", s, vm, "absent", true)
+}
+
+func TestAStartedFreezeIsReportedWhenProxmoxCannotBeReadAfterwards(t *testing.T) {
+	for output, code := range map[string]string{"freeze guest filesystem\nthaw guest filesystem\n": "guest_frozen", "": "snapshot_timeout"} {
+		s := newSimulated(t, vm)
+		run, blind := s.run, false
+		s.onTask = func(string) (string, error) { blind = true; return output, nil }
+		s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+			s.mu.Lock()
+			fail := blind && argv[0] != systemctlPath
+			s.mu.Unlock()
+			if fail {
+				return nil, errors.New("no answer from Proxmox")
+			}
+			return run(ctx, limit, argv...)
+		}
+		_, err := s.CreateSnapshot(ctx(t), vm, newSnapshot)
+		wantCode(t, output, err, code)
 	}
 }
 

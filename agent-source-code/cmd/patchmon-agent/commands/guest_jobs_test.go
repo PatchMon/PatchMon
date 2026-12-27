@@ -156,7 +156,7 @@ func contractJob(t *testing.T, name string) *guestJob {
 func TestGuestJobsAnswerAsTheContractSays(t *testing.T) {
 	cases := map[string]string{
 		"job_read_proof.json":      `{"proof":"` + testProof + `"}`,
-		"job_check.json":           `{"code":null,"locked":false,"ready":true,"storage":[],"uncovered_mounts":0}`,
+		"job_check.json":           `{"can_freeze":false,"code":null,"locked":false,"ready":true,"storage":[],"uncovered_mounts":0}`,
 		"job_snapshot_create.json": `{"frozen":true,"ref":"patchmon-20261230T0200-1a2b3c4d","taken_at":"2026-12-30T02:00:14Z","uncovered_mounts":0}`,
 		"job_snapshot_status.json": `{"problem":null,"since":null,"state":"absent","taken_at":null,"thawed":null}`,
 		"job_snapshot_delete.json": `{"deleted":true}`,
