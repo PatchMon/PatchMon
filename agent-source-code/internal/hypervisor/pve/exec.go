@@ -102,8 +102,20 @@ func runTaskIn(dir string, argv ...string) (string, error) {
 	cmd.Dir = "/"
 	cmd.Stdout, cmd.Stderr = f, f
 	err = cmd.Run()
-	out, _ := io.ReadAll(io.NewSectionReader(f, 0, maxTaskOutput))
-	return string(out), err
+	return bothEnds(f), err
+}
+
+// bothEnds reads a task's output without its middle when that is too long: the freeze is at the start, the thaw at the end.
+func bothEnds(f *os.File) string {
+	part := func(from, n int64) string {
+		b, _ := io.ReadAll(io.NewSectionReader(f, from, n))
+		return string(b)
+	}
+	info, err := f.Stat()
+	if err != nil || info.Size() <= maxTaskOutput {
+		return part(0, maxTaskOutput)
+	}
+	return part(0, maxTaskOutput/2) + "\n[...]\n" + part(info.Size()-maxTaskOutput/2, maxTaskOutput/2)
 }
 
 // waitOrLeave returns once run does, or errCommandStuck when it has not ended stopGrace after ctx. While a

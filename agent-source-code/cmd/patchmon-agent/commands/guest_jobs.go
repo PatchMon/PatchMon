@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +28,7 @@ const (
 	guestJobWaiting     = 200
 	guestJobParallel    = 4
 	guestJobMaxError    = 2000
+	guestJobKeptError   = 500
 	guestJobClientExtra = 15 * time.Second
 
 	jobStarted   = "started"
@@ -97,32 +99,48 @@ func (s *guestJobStore) load() error {
 	if s.loaded {
 		return nil
 	}
-	s.records, s.running = map[string]*guestJobRecord{}, map[string]bool{}
-	info, err := os.Stat(s.path)
-	if os.IsNotExist(err) {
-		s.loaded = true
-		return nil
-	}
+	records, err := readGuestJobs(s.path)
 	if err != nil {
-		return err
+		aside := s.path + ".broken"
+		if moveErr := os.Rename(s.path, aside); moveErr != nil {
+			return fmt.Errorf("%w; it could not be moved aside: %w", err, moveErr)
+		}
+		logger.WithError(err).Warn("guest_job: the list of earlier jobs cannot be used; it was moved to " + aside + " and a new one starts empty")
+		records = nil
 	}
-	if info.Size() > guestJobMaxFile {
-		return fmt.Errorf("%s is too large", s.path)
+	if records == nil {
+		records = map[string]*guestJobRecord{}
 	}
-	data, err := os.ReadFile(s.path)
+	s.records, s.running, s.loaded = records, map[string]bool{}, true
+	return nil
+}
+
+func readGuestJobs(path string) (map[string]*guestJobRecord, error) {
+	info, err := os.Lstat(path)
+	switch {
+	case os.IsNotExist(err):
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a regular file", path)
+	case info.Size() > guestJobMaxFile:
+		return nil, fmt.Errorf("%s is too large", path)
+	}
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := json.Unmarshal(data, &s.records); err != nil {
-		return fmt.Errorf("reading %s: %w", s.path, err)
+	var records map[string]*guestJobRecord
+	if err := json.Unmarshal(data, &records); err != nil {
+		return nil, fmt.Errorf("reading %s: %w", path, err)
 	}
-	for id, r := range s.records {
+	for id, r := range records {
 		if r == nil {
-			delete(s.records, id)
+			delete(records, id)
 		}
 	}
-	s.loaded = true
-	return nil
+	return records, nil
 }
 
 func (s *guestJobStore) save() error {
@@ -177,11 +195,24 @@ func (s *guestJobStore) finish(id string, res *client.GuestJobResult) {
 			// A proof is used once and does not belong on disk.
 			kept = *failedGuestJob(hypervisor.CodeProofFailed, "this proof was already read")
 		}
+		if kept.Error != nil {
+			short := shortError(*kept.Error)
+			kept.Error = &short
+		}
 		r.Result = &kept
 		if err := s.save(); err != nil {
 			logger.WithError(err).Warn("guest_job: the result could not be stored")
 		}
 	}
+}
+
+// shortError cuts an error to guestJobKeptError bytes, so that guestJobMaxRecords of them stay far below guestJobMaxFile.
+func shortError(msg string) string {
+	msg = logutil.Sanitize(strings.ToValidUTF8(msg, ""))
+	if len(msg) <= guestJobKeptError {
+		return msg
+	}
+	return strings.ToValidUTF8(msg[:guestJobKeptError], "")
 }
 
 func failedGuestJob(code, msg string) *client.GuestJobResult {

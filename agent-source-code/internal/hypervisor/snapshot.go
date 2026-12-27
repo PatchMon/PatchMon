@@ -15,6 +15,8 @@ const (
 	CodeGuestNotHere       = "guest_not_here"
 	CodeGuestLocked        = "guest_locked"
 	CodeGuestPaused        = "guest_paused"
+	CodeGuestFrozen        = "guest_frozen"
+	CodeTaskHanging        = "task_hanging"
 	CodeGuestProtected     = "guest_protected"
 	CodeNotSupported       = "snapshots_not_supported"
 	CodeStorageUnsupported = "storage_unsupported"
@@ -101,8 +103,13 @@ type Ref struct {
 type State struct {
 	State   string  `json:"state"`
 	TakenAt *string `json:"taken_at"`
-	// Problem is CodeGuestLocked or CodeGuestPaused when an interrupted snapshot task left the guest so.
+	// Problem is what a snapshot task did to the guest that a person has to look at: CodeTaskHanging,
+	// CodeGuestPaused, CodeGuestFrozen or CodeGuestLocked.
 	Problem *string `json:"problem"`
+	// Since is when a hanging task was started.
+	Since *string `json:"since"`
+	// Thawed is nil when it is not known whether the guest's file systems are frozen.
+	Thawed *bool `json:"thawed"`
 }
 
 var (

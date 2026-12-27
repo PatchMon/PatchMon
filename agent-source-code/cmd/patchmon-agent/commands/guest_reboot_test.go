@@ -157,6 +157,47 @@ func TestNoRestartWhileASnapshotTaskOutlivesItsAgent(t *testing.T) {
 	}
 }
 
+func TestNoRestartWhileAPatchRunOutlivesItsAgent(t *testing.T) {
+	resetPatchGuard(t)
+	useHypervisor(t, &snapshotHypervisor{}, allowed)
+	patch := func() (end func()) {
+		started, release, done := make(chan struct{}), make(chan struct{}), make(chan error)
+		go func() {
+			done <- patchBesideNoSnapshot(context.WithoutCancel(t.Context()), false, func() error { close(started); <-release; return nil })
+		}()
+		<-started
+		return func() {
+			close(release)
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	end := patch()
+	n, err := performTestReboot(t.Context(), t, func() {})
+	end()
+	if n != 0 || err == nil || err.Error() != msgPatchRunWaitEnd {
+		t.Errorf("during the run: %d restarts, %v", n, err)
+	}
+	n, err = performTestReboot(t.Context(), t, func() { end = patch() })
+	end()
+	if n != 0 || err == nil || err.Error() != msgPatchRunWaitEnd {
+		t.Errorf("a run that started during the countdown: %d restarts, %v", n, err)
+	}
+	if n, err := performTestReboot(t.Context(), t, func() { patch()() }); n != 1 || err != nil {
+		t.Errorf("after the run: %d restarts, %v", n, err)
+	}
+	if err := patchBesideNoSnapshot(t.Context(), true, func() error {
+		n, err := performTestReboot(t.Context(), t, func() {})
+		if n != 1 {
+			t.Errorf("beside a dry run: %d restarts", n)
+		}
+		return err
+	}); err != nil {
+		t.Error(err)
+	}
+}
+
 func TestNoSnapshotDuringTheCountdownOfARestart(t *testing.T) {
 	resetPatchGuard(t)
 	hv := &snapshotHypervisor{}

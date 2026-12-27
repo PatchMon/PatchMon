@@ -158,7 +158,7 @@ func TestGuestJobsAnswerAsTheContractSays(t *testing.T) {
 		"job_read_proof.json":      `{"proof":"` + testProof + `"}`,
 		"job_check.json":           `{"code":null,"locked":false,"ready":true,"storage":[],"uncovered_mounts":0}`,
 		"job_snapshot_create.json": `{"frozen":true,"ref":"patchmon-20261230T0200-1a2b3c4d","taken_at":"2026-12-30T02:00:14Z","uncovered_mounts":0}`,
-		"job_snapshot_status.json": `{"problem":null,"state":"absent","taken_at":null}`,
+		"job_snapshot_status.json": `{"problem":null,"since":null,"state":"absent","taken_at":null,"thawed":null}`,
 		"job_snapshot_delete.json": `{"deleted":true}`,
 	}
 	for name, result := range cases {
@@ -206,13 +206,60 @@ func TestAJobCutShortByARestartIsNotRunAgain(t *testing.T) {
 	if got := js.finals(); hv.count() != 0 || len(got) != 1 || !strings.Contains(got[0], `"code":"snapshot_timeout"`) {
 		t.Errorf("ran %d times, answered %v", hv.count(), got)
 	}
-	if err := os.WriteFile(path, []byte("{broken"), 0o600); err != nil {
-		t.Fatal(err)
+}
+
+func TestAnUnusableJobFileIsMovedAside(t *testing.T) {
+	for name, spoil := range map[string]func(path string) error{
+		"broken": func(path string) error { return os.WriteFile(path, []byte("{broken"), 0o600) },
+		"too large": func(path string) error {
+			return errors.Join(os.WriteFile(path, []byte("{}"), 0o600), os.Truncate(path, guestJobMaxFile+1))
+		},
+		"a link":   func(path string) error { return os.Symlink("/etc/hostname", path) },
+		"a folder": func(path string) error { return os.Mkdir(path, 0o700) },
+	} {
+		hv := &snapshotHypervisor{}
+		useHypervisor(t, hv, allowed)
+		path := filepath.Join(t.TempDir(), "jobs.json")
+		if err := spoil(path); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			r, js := newJobRunner(t, path)
+			r.process(contractJob(t, "job_snapshot_create.json"))
+			if got := js.finals(); hv.count() != 1 || len(got) != 1 || !strings.Contains(got[0], `"status":"succeeded"`) {
+				t.Errorf("%s: ran %d times, answered %v", name, hv.count(), got)
+			}
+		}
+		if after, err := os.Lstat(path + ".broken"); err != nil || after.Mode() != before.Mode() || after.Size() != before.Size() {
+			t.Errorf("%s: moved aside as %v, %v", name, after, err)
+		}
 	}
-	r, js = newJobRunner(t, path)
-	r.process(contractJob(t, "job_snapshot_create.json"))
-	if got := js.finals(); hv.count() != 0 || len(got) != 1 || !strings.Contains(got[0], `"status":"failed"`) {
-		t.Errorf("without its record a job must not run: %d %v", hv.count(), got)
+}
+
+func TestTheKeptErrorsOfAFullDayStayReadable(t *testing.T) {
+	for name, msg := range map[string]string{
+		"escaped by JSON": strings.Repeat("<", 5000),
+		"four bytes each": strings.Repeat("\U0001F600", 5000),
+		"not text":        strings.Repeat("\xff\x1b[31m\u2028", 5000),
+	} {
+		path := filepath.Join(t.TempDir(), "jobs.json")
+		s := newGuestJobRunner(path).store
+		if _, _, err := s.claim(jobID); err != nil {
+			t.Fatal(err)
+		}
+		s.finish(jobID, failedGuestJob(hypervisor.CodeSnapshotFailed, msg))
+		info, err := os.Stat(path)
+		if err != nil || info.Size()*guestJobMaxRecords > guestJobMaxFile {
+			t.Errorf("%s: %v bytes for one job, %v", name, info.Size(), err)
+		}
+		_, again, err := newGuestJobRunner(path).store.claim(jobID)
+		if err != nil || again == nil || again.Error == nil || len(*again.Error) > guestJobKeptError || *again.Code != hypervisor.CodeSnapshotFailed {
+			t.Errorf("%s: %+v %v", name, again, err)
+		}
 	}
 }
 

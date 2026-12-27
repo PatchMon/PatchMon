@@ -29,9 +29,12 @@ func recorded(t *testing.T) *Driver {
 		files["/nodes/pve1/"+g+"/snapshot"] = name + "-snapshots"
 		files["/nodes/pve1/"+g+"/feature"] = name + "-feature-snapshot"
 	}
-	d := &Driver{root: t.TempDir(), poll: time.Millisecond, maxUsedPercent: 85, run: func(_ context.Context, _ int, argv ...string) ([]byte, error) {
+	d := &Driver{root: t.TempDir(), poll: time.Millisecond, now: time.Now, cgroups: t.TempDir(), thawPatience: 20 * time.Millisecond, maxUsedPercent: 85, run: func(_ context.Context, _ int, argv ...string) ([]byte, error) {
 		if argv[0] == systemctlPath {
-			return []byte("inactive\n"), nil
+			return scopeAnswer("inactive", "", time.Time{}), nil
+		}
+		if argv[2] == "/nodes/pve1/qemu/101/agent/fsfreeze-status" {
+			return []byte(`{"result":"thawed"}`), nil
 		}
 		f, ok := files[argv[2]]
 		if !ok {
@@ -49,6 +52,13 @@ func recorded(t *testing.T) *Driver {
 		}
 	}
 	if err := os.WriteFile(filepath.Join(d.root, "pve-root-ca.pem"), []byte(testdata(t, "pve-root-ca.txt")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	group := filepath.Join(d.cgroups, "lxc", "102")
+	if err := os.MkdirAll(group, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(group, "cgroup.events"), []byte("populated 1\nfrozen 0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return d

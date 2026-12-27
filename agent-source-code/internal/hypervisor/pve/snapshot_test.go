@@ -22,6 +22,8 @@ const (
 	snapTime = 1798596014
 )
 
+var testNow = time.Date(2026, 12, 30, 2, 0, 0, 0, time.UTC)
+
 var (
 	vm = hypervisor.Identity{ExternalID: "104", Kind: "vm", HardwareUUID: "5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10", PlatformUID: "k2v9x0q7m4c8b1z6t3ha", MACs: []string{"bc:24:11:aa:bb:cc"}}
 	ct = hypervisor.Identity{ExternalID: "112", Kind: "container", MACs: []string{"bc:24:11:aa:bb:dd"}}
@@ -38,7 +40,11 @@ type simulated struct {
 	conf    map[string]any
 	snaps   []map[string]any
 	active  string
+	taskOf  string
+	started time.Time
 	qmp     string
+	fs      string
+	status  string
 	calls   []string
 	failAt  int
 	tasks   []string
@@ -52,7 +58,7 @@ func ours() map[string]any {
 func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 	t.Helper()
 	n := newNode(t)
-	s := &simulated{active: "inactive", failAt: -1, replies: map[string]string{
+	s := &simulated{active: "inactive", taskOf: g.ExternalID, started: testNow, fs: "thawed", status: "running", failAt: -1, replies: map[string]string{
 		"/cluster/status":           testdata(t, "status-standalone.json"),
 		"/cluster/ha/resources":     "[]",
 		"/cluster/replication":      "[]",
@@ -63,7 +69,7 @@ func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 	}}
 	if g.Kind == "vm" {
 		s.qmp = "running"
-		s.conf = map[string]any{"name": "db-01", "ostype": "l26", "smbios1": "uuid=" + g.HardwareUUID, "net0": "virtio=BC:24:11:AA:BB:CC,bridge=vmbr0", "meta": "ctime=1,uid=" + g.PlatformUID, "scsi0": "local-lvm:vm-104-disk-0,size=32G", "ide2": "local:iso/debian.iso,media=cdrom", "cores": 2}
+		s.conf = map[string]any{"name": "db-01", "ostype": "l26", "smbios1": "uuid=" + g.HardwareUUID, "net0": "virtio=BC:24:11:AA:BB:CC,bridge=vmbr0", "meta": "ctime=1,uid=" + g.PlatformUID, "agent": "enabled=1,fstrim_cloned_disks=1", "scsi0": "local-lvm:vm-104-disk-0,size=32G", "ide2": "local:iso/debian.iso,media=cdrom", "cores": 2}
 		s.replies["file"] = `{"content":"` + proof + `\n","bytes-read":65}`
 	} else {
 		s.conf = map[string]any{"hostname": "web-02", "net0": "name=eth0,hwaddr=BC:24:11:AA:BB:DD,type=veth", "rootfs": "tank:subvol-112-disk-0,size=8G", "mp0": "tank:subvol-112-disk-1,mp=/data", "lxc": [][]string{{"lxc.mount.entry", "/srv/x srv/x none bind"}, {"lxc.mount.entry", "/dev/net/tun dev/net/tun none bind,create=file"}, {"lxc.apparmor.profile", "unconfined"}}}
@@ -77,8 +83,29 @@ func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 		s.snaps = nil
 		return "", nil
 	}
-	s.Driver = &Driver{root: n.root, poll: time.Millisecond, maxUsedPercent: 85, run: s.answer, task: s.runTask}
+	s.Driver = &Driver{root: n.root, poll: time.Millisecond, maxUsedPercent: 85, run: s.answer, task: s.runTask, now: func() time.Time { return testNow }, cgroups: t.TempDir(), thawPatience: 20 * time.Millisecond}
+	s.cgroup(t, "112", "0")
+	s.cgroup(t, "112/ns", "0")
 	return s
+}
+
+func (s *simulated) cgroup(t *testing.T, group, frozen string) {
+	t.Helper()
+	dir := filepath.Join(s.cgroups, "lxc", filepath.FromSlash(group))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cgroup.events"), []byte("populated 1\nfrozen "+frozen+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func scopeAnswer(active, guest string, started time.Time) []byte {
+	description := taskUnit
+	if active != "inactive" {
+		description = "PatchMon snapshot task for guest " + guest + " started " + started.Format(time.RFC3339)
+	}
+	return []byte("ActiveState=" + active + "\nDescription=" + description + "\n")
 }
 
 func (s *simulated) answer(_ context.Context, limit int, argv ...string) ([]byte, error) {
@@ -90,7 +117,7 @@ func (s *simulated) answer(_ context.Context, limit int, argv ...string) ([]byte
 		return nil, errors.New("injected failure")
 	}
 	if argv[0] == systemctlPath {
-		return []byte(s.active + "\n"), nil
+		return scopeAnswer(s.active, s.taskOf, s.started), nil
 	}
 	if argv[0] == pctPath {
 		if limit != 256 {
@@ -106,9 +133,14 @@ func (s *simulated) answer(_ context.Context, limit int, argv ...string) ([]byte
 	case strings.HasSuffix(path, "/snapshot"):
 		out = append([]map[string]any{{"name": "current", "description": "You are here!", "running": 1}}, s.snaps...)
 	case strings.HasSuffix(path, "/status/current"):
-		out = map[string]any{"status": "running", "qmpstatus": s.qmp}
+		out = map[string]any{"status": s.status, "qmpstatus": s.qmp}
 	case strings.HasSuffix(path, "/feature"):
 		return []byte(s.replies["feature"]), nil
+	case strings.HasSuffix(path, "/agent/fsfreeze-status"):
+		if s.fs == "" {
+			return nil, errors.New("QEMU guest agent is not running")
+		}
+		out = map[string]any{"result": s.fs}
 	case strings.HasSuffix(path, "/agent/file-read"):
 		return []byte(s.replies["file"]), nil
 	default:
@@ -162,7 +194,8 @@ func TestCreateStatusDelete(t *testing.T) {
 		if g.Kind == "container" {
 			api, vmstate = "lxc/112", ""
 		}
-		scope := "/usr/bin/systemd-run --scope --quiet --collect --unit=patchmon-guest-snapshot.scope -- /usr/bin/pvesh "
+		scope := "/usr/bin/systemd-run --scope --quiet --collect --unit=patchmon-guest-snapshot.scope --description=PatchMon snapshot task for guest " +
+			g.ExternalID + " started 2026-12-30T02:00:00Z -- /usr/bin/pvesh "
 		want := []string{
 			scope + "create /nodes/pve1/" + api + "/snapshot --snapname " + snapName + " --description Taken by PatchMon before patching.\npatchmon-run: " + runID +
 				"\nPatchMon removes it after 2027-01-02T02:00:00Z. It is safe to delete." + vmstate + " --output-format json",
@@ -429,6 +462,9 @@ func TestFailureAtEveryCallIsAnErrorAndNeverSuccess(t *testing.T) {
 				t.Fatalf("%s %s: %v", g.Kind, op, err)
 			}
 			for i := range clean.calls {
+				if strings.Contains(clean.calls[i], "fsfreeze-status") {
+					continue
+				}
 				s := setup()
 				s.failAt = i
 				err := operations(s, g)[op](ctx(t))
@@ -590,7 +626,7 @@ func TestStatus(t *testing.T) {
 			t.Errorf("%+v: status changed something: %q", c, s.tasks)
 		}
 		for _, call := range s.calls {
-			if !strings.HasPrefix(call, pveshPath+" get ") && !strings.HasPrefix(call, systemctlPath+" show ") {
+			if !strings.HasPrefix(call, pveshPath+" get ") && !strings.HasPrefix(call, systemctlPath+" show ") && call != pveshPath+" create /nodes/pve1/qemu/104/agent/fsfreeze-status --output-format json" {
 				t.Errorf("%+v: status only reads, but ran %q", c, call)
 			}
 		}
