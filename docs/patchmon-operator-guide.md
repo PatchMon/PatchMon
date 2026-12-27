@@ -320,10 +320,11 @@ PatchMon 2.2.0 changes the database the first time it starts, and an earlier ver
 **1. Back up the database**
 
 ```bash
+[ -e patchmon-before-2.2.0.sql ] && echo 'STOP: this file exists already' || \
 docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-before-2.2.0.sql
 ```
 
-Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`. If you installed PatchMon with the Proxmox community script, follow [Community-script installs](#before-you-upgrade-community-script) instead of this step.
+The command never overwrites an existing backup. If it says `STOP`, you have made this backup already: keep it. Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`. If you installed PatchMon with the Proxmox community script, follow [Community-script installs](#before-you-upgrade-community-script) instead of this step.
 
 Then check that the file is complete:
 
@@ -331,16 +332,24 @@ Then check that the file is complete:
 grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && echo complete
 ```
 
-This must print `complete`. If it prints nothing, the file is empty or cut off, for example because the disk was full: make the backup again before you continue. A backup you made yourself with `pg_dump -Fc` needs another check, which must print `complete` too: `docker compose exec -T database pg_restore -f /dev/null < file.dump && echo complete`.
+This must print `complete`. If it prints nothing, the file is empty or cut off, for example because the disk was full. Only then, and only while your old version is still running, delete the file and make the backup again before you continue. A backup you made yourself with `pg_dump -Fc` needs another check, which must print `complete` too: `docker compose exec -T database pg_restore -f /dev/null < file.dump && echo complete`.
+
+##### Going Back to Your Old Version {#going-back-from-2-2-0}
+
+**Do not run the backup command above again.** You need the backup you made before the upgrade. One made with 2.2.0 does not work with an older version.
 
 Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack.
 
 **If you have a PatchMon PRO licence, remove it before you go back,** while 2.2.0 is still running: **Remove licence** under **Settings → Licence** (see [Licence](https://patchmon.net/docs/patchmon-admin-guide#licence) in the admin guide). This releases the licence, and works only while the licence service can be reached. After you upgrade again, enter your licence key. If you don't have it, if PatchMon says the licence is in use on another server, or if 2.2.0 no longer starts, contact us at support@patchmon.net.
 
+If your licence comes from your IT provider, skip this step and do not leave the fleet; ask your provider for a new code after you have upgraded again.
+
 Then restore:
 
 ```bash
-grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && \
+{ grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql || { echo 'STOP: the backup is missing or incomplete'; false; }; } && \
+N=$(awk '/^COPY public.schema_migrations /{getline; print $1; exit}' patchmon-before-2.2.0.sql) && \
+{ [ "${N:-0}" -le 63 ] || { echo 'STOP: this backup was made with 2.2.0, not before it'; false; }; } && \
 P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
 docker compose down && \
 docker volume rm -f "${P}_postgres_data" "${P}_redis_data" && \
@@ -351,7 +360,7 @@ docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d p
 docker compose up -d
 ```
 
-Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
+Paste it as one block. It first checks the backup, and stops before it deletes anything if something is wrong with it. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
 
 If it says that a volume is still there, your volumes have names of their own: find them with `docker volume ls`, remove them with `docker volume rm`, and paste the block again. If your compose file declares the volumes as `external` or keeps the data in folders instead of volumes, the block cannot tell: remove the volumes, or empty the folders, of `database` and `redis` yourself after `docker compose down`.
 
@@ -648,10 +657,11 @@ The script does **not** start the new stack, and it does **not** back up your da
 - Back up the database while the 1.4.2 stack is still running. The 2.0.0 server migrates the schema on first start, so restoring the old compose files alone is not enough to go back:
 
   ```bash
+  [ -e patchmon-1.4.2.sql ] && echo 'STOP: this file exists already' || \
   docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-1.4.2.sql
   ```
 
-  Check that the file is complete. This must print `complete`; if it prints nothing, make the backup again:
+  Check that the file is complete. This must print `complete`. If it prints nothing, delete the file and make the backup again, while 1.4.2 is still running:
 
   ```bash
   grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql && echo complete
@@ -685,10 +695,12 @@ If the server exits straight after the `applied successfully` line, check the se
 
 **Roll back**
 
+**Do not run the backup command above again.** You need the backup you made with 1.4.2.
+
 If the script fails part-way, it prints the commands to restore your original files from the backup folder. If 2.0.0 has already started against your database, restore the database as well:
 
 ```bash
-grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql && \
+{ grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql || { echo 'STOP: the backup is missing or incomplete'; false; }; } && \
 P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
 docker compose down && \
 cp backup-1-4-2-<timestamp>/docker-compose.yml docker-compose.yml && \
@@ -700,7 +712,7 @@ docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d p
 docker compose up -d
 ```
 
-Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
+Paste it as one block. It first checks the backup, and stops before it deletes anything if something is wrong with it. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
 
 Replace `<timestamp>` with the one of your backup folder. If you had no `.env` before migrating, replace the line that copies `.env` with `rm -f .env && \`.
 
@@ -8484,6 +8496,7 @@ Log in with local credentials, fix the OIDC config, and flip it back.
 > **Always take a database backup before running `UPDATE` statements.** The last command must print `complete` before you continue.
 >
 > ```bash
+> [ -e patchmon-backup-$(date +%F).sql ] && echo 'STOP: this file exists already' || \
 > docker compose exec -T database sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > patchmon-backup-$(date +%F).sql
 > grep -q '^-- PostgreSQL database dump complete' patchmon-backup-$(date +%F).sql && echo complete
 > ```
