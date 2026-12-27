@@ -183,8 +183,9 @@ WHERE id = sqlc.arg('id') AND state IN ('creating', 'present') AND stuck_code = 
 UPDATE guest_snapshots SET state = 'missing', deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, ask_at = NULL
 WHERE host_id IS NULL AND node_host_id IS NULL AND state IN ('creating', 'present', 'deleting') RETURNING *;
 
+-- Without the errors: a node can have 2,000 guests, and an error can take 8 KB.
 -- name: ListOpenSnapshotsOnNode :many
-SELECT * FROM guest_snapshots WHERE node_host_id = sqlc.arg('node_host_id')::text AND state IN ('creating', 'present', 'deleting') ORDER BY host_name, id;
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, NULL::text AS last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE node_host_id = sqlc.arg('node_host_id')::text AND state IN ('creating', 'present', 'deleting') ORDER BY host_name, id;
 
 -- name: ClearSnapshotStuck :exec
 UPDATE guest_snapshots SET stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, ask_at = NULL WHERE id = $1;

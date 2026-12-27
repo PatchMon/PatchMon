@@ -1101,7 +1101,12 @@ func (s *GuestSnapshotsStore) Snapshot(ctx context.Context, id string) (*db.Gues
 
 // OnNode lists the snapshots that are still open on a node. They stay there when it is deleted from PatchMon.
 func (s *GuestSnapshotsStore) OnNode(ctx context.Context, nodeHostID string) ([]db.GuestSnapshot, error) {
-	return s.db.DB(ctx).Queries.ListOpenSnapshotsOnNode(ctx, nodeHostID)
+	rows, err := s.db.DB(ctx).Queries.ListOpenSnapshotsOnNode(ctx, nodeHostID)
+	out := make([]db.GuestSnapshot, len(rows))
+	for i, r := range rows {
+		out[i] = db.GuestSnapshot(r)
+	}
+	return out, err
 }
 
 // ErrNotToConfirm is returned when a guest is not waiting for a person's word that it was thawed, or its node says it is frozen.

@@ -1029,7 +1029,8 @@ type Querier interface {
 	ListNotificationDestinations(ctx context.Context) ([]NotificationDestination, error)
 	ListNotificationRoutes(ctx context.Context) ([]ListNotificationRoutesRow, error)
 	ListNotificationRoutesForEvent(ctx context.Context, dollar_1 string) ([]ListNotificationRoutesForEventRow, error)
-	ListOpenSnapshotsOnNode(ctx context.Context, nodeHostID string) ([]GuestSnapshot, error)
+	// Without the errors: a node can have 2,000 guests, and an error can take 8 KB.
+	ListOpenSnapshotsOnNode(ctx context.Context, nodeHostID string) ([]ListOpenSnapshotsOnNodeRow, error)
 	ListOrphanedContainers(ctx context.Context) ([]ListOrphanedContainersRow, error)
 	ListOrphanedImages(ctx context.Context) ([]ListOrphanedImagesRow, error)
 	ListOrphanedPackages(ctx context.Context) ([]string, error)

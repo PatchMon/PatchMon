@@ -1187,18 +1187,56 @@ func (q *Queries) ListLiveSnapshotStorage(ctx context.Context) ([]ListLiveSnapsh
 }
 
 const listOpenSnapshotsOnNode = `-- name: ListOpenSnapshotsOnNode :many
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE node_host_id = $1::text AND state IN ('creating', 'present', 'deleting') ORDER BY host_name, id
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, NULL::text AS last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE node_host_id = $1::text AND state IN ('creating', 'present', 'deleting') ORDER BY host_name, id
 `
 
-func (q *Queries) ListOpenSnapshotsOnNode(ctx context.Context, nodeHostID string) ([]GuestSnapshot, error) {
+type ListOpenSnapshotsOnNodeRow struct {
+	ID              string             `json:"id"`
+	HostID          *string            `json:"host_id"`
+	NodeHostID      *string            `json:"node_host_id"`
+	PatchRunID      *string            `json:"patch_run_id"`
+	RunID           string             `json:"run_id"`
+	HostName        string             `json:"host_name"`
+	NodeName        string             `json:"node_name"`
+	ExternalID      string             `json:"external_id"`
+	Kind            string             `json:"kind"`
+	Platform        string             `json:"platform"`
+	IDLabel         string             `json:"id_label"`
+	Identity        []byte             `json:"identity"`
+	Name            string             `json:"name"`
+	Ref             *string            `json:"ref"`
+	State           string             `json:"state"`
+	Healthy         *bool              `json:"healthy"`
+	Frozen          *bool              `json:"frozen"`
+	UncoveredMounts *int32             `json:"uncovered_mounts"`
+	TakenAt         pgtype.Timestamptz `json:"taken_at"`
+	DeleteAfter     pgtype.Timestamptz `json:"delete_after"`
+	DeletedAt       pgtype.Timestamptz `json:"deleted_at"`
+	Attempts        int32              `json:"attempts"`
+	NextAttemptAt   pgtype.Timestamptz `json:"next_attempt_at"`
+	LastCode        *string            `json:"last_code"`
+	LastError       *string            `json:"last_error"`
+	AskAt           pgtype.Timestamptz `json:"ask_at"`
+	StuckCode       *string            `json:"stuck_code"`
+	StuckAt         pgtype.Timestamptz `json:"stuck_at"`
+	StuckAnswers    int32              `json:"stuck_answers"`
+	Thawed          *bool              `json:"thawed"`
+	CanFreeze       *bool              `json:"can_freeze"`
+	ThawNeeded      bool               `json:"thaw_needed"`
+	ThawConfirmed   bool               `json:"thaw_confirmed"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+}
+
+// Without the errors: a node can have 2,000 guests, and an error can take 8 KB.
+func (q *Queries) ListOpenSnapshotsOnNode(ctx context.Context, nodeHostID string) ([]ListOpenSnapshotsOnNodeRow, error) {
 	rows, err := q.db.Query(ctx, listOpenSnapshotsOnNode, nodeHostID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GuestSnapshot
+	var items []ListOpenSnapshotsOnNodeRow
 	for rows.Next() {
-		var i GuestSnapshot
+		var i ListOpenSnapshotsOnNodeRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.HostID,
