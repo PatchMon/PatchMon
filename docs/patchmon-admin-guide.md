@@ -3199,7 +3199,7 @@ A link you confirmed by hand must be confirmed again after the guest moves to an
 
 **What can be snapshotted**
 
-Snapshots need Proxmox VE 9.1 or newer. On an older node PatchMon takes none, but it still deletes snapshots it took earlier. Linking and verifying a host work on older nodes too.
+Snapshots need Proxmox VE 9.1 or newer; Proxmox VE 8 has been [out of support since August 2026](https://pve.proxmox.com/pve-docs/pve-faq-plain.html). On an older node PatchMon takes none, but it still deletes snapshots it took earlier. Linking and verifying a host work on older nodes too.
 
 | Guest | Snapshot |
 |---|---|
@@ -3255,10 +3255,11 @@ Check this in Proxmox VE first:
 - The guest's **Task History** shows no snapshot task that is still running. If one is, wait for it.
 - `qm status 104` shows the real state of a virtual machine. `save-vm` means that the snapshot paused it, although the web interface can show it as running.
 - A virtual machine can also run while its file systems are frozen, so that everything that writes to a disk waits. `qm agent 104 fsfreeze-status` then says `frozen`.
+- A container can be partly frozen in the same way. [File systems that may be frozen](#guest-frozen) says how to check it.
 
 Then run these steps as root on the node, in this order, with your guest's ID and the snapshot's name. The patch run shows both.
 
-> **Do not unlock a virtual machine first.** Once it is neither locked nor paused, PatchMon closes the alert, even if its file systems are still frozen.
+> **Do not unlock the guest first.** Once it is neither locked nor paused, PatchMon can close the alert, even if the guest is still frozen.
 
 **Virtual machine**
 
@@ -3290,6 +3291,8 @@ Then run these steps as root on the node, in this order, with your guest's ID an
 
 **Container**
 
+Check first that it is [not frozen](#guest-frozen), and thaw it if it is. Then:
+
 ```bash
 pct unlock 112
 pct delsnapshot 112 <snapshot name>
@@ -3316,15 +3319,24 @@ Programs in the guest wait as soon as they write to a disk. Do this as root on t
 qm agent 104 fsfreeze-thaw
 ```
 
-If the guest agent does not answer, the last resort is `qm reset 104`, which works like the reset button: data that was not yet written to disk is lost. We have not tested this case.
+A guest agent that was only silent for a while can thaw the machine by itself when it comes back, so ask for the status again before you do more. If it stays silent, the last resort is `qm reset 104`, which works like the reset button: everything that programs wanted to write since the freeze is lost. In our test the machine started again with a clean file system.
 
-**Container:** `frozen 1` in this file means that the container is frozen:
+**Container:** read these two files. A `1` in either of them means that the container still has to be thawed:
 
 ```bash
-cat /sys/fs/cgroup/lxc/112/cgroup.events
+cat /sys/fs/cgroup/lxc/112/cgroup.freeze
+cat /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
 ```
 
-`lxc-unfreeze -n 112` thaws it. We have not tested this on Proxmox VE yet.
+Do not go by `cgroup.events` alone: it can say `frozen 0` for a container that is only partly frozen.
+
+- **A snapshot task of this container is still running:** do not thaw it here. Go on with [a snapshot task that does not end](#snapshot-task-hanging).
+- **The first file says `1`:** `lxc-unfreeze -n 112` thaws the container.
+- **The second file says `1`:** a snapshot has frozen it. Take the freeze off:
+
+  ```bash
+  echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
+  ```
 
 If the node cannot tell whether the guest is running again, for example a virtual machine without a working guest agent, PatchMon keeps the alert open. Check that programs in the guest can write to its disks. Then select **The guest is running again** on the patch run or the host page (needs `can_manage_patching`). That closes the alert.
 
@@ -3334,7 +3346,7 @@ You recognise it by three things together:
 
 - The patch run says that the file systems may still be frozen.
 - `qm agent 104 fsfreeze-status` says `thawed`.
-- In Proxmox VE, the log of the snapshot task in the guest's **Task History** contains `guest-fsfreeze-thaw problems`.
+- In Proxmox VE, the log of the snapshot task in the guest's **Task History** has a line with `guest-fsfreeze-thaw problems` and `failed to execute fsfreeze hook`. With `got timeout` in that line, the guest agent did not answer in time, and the script is not the cause.
 
 Then do one of these:
 
@@ -3353,8 +3365,10 @@ Then do one of these:
 PatchMon does not stop the task, because that can leave the guest locked, paused or frozen.
 
 1. In Proxmox VE, open the guest's **Task History** and read the log of the snapshot task. Usual causes are a QEMU guest agent that does not answer, or a FUSE or network mount in a container that no longer responds.
-2. Fix the cause if you can. The task should then end by itself; we have not tested this.
-3. Only if that does not help, stop the task in Proxmox VE. Then check the guest: first for [frozen file systems](#guest-frozen), then follow the steps for a locked or paused guest above.
+2. Remove the cause. The task then ends by itself, and the snapshot is complete. We saw this with a virtual machine whose freeze script took too long, and with a container whose FUSE mount was ended.
+   - A FUSE mount has to be ended from the node. It is not enough to let its process go on: the container is frozen, so that process cannot answer.
+   - Do not use `lxc-unfreeze` while the task is running. In our tests it hung and did not thaw the container.
+3. Only if the cause cannot be removed, stop the task in Proxmox VE. We have not tested this step. Then check the guest in this order: first whether it is [frozen](#guest-frozen), and thaw it. After that, follow the steps for a locked or paused guest above.
 
 ---
 
