@@ -488,10 +488,10 @@ const listNotificationRoutes = `-- name: ListNotificationRoutes :many
 SELECT
     r.id, r.destination_id, r.event_types, r.min_severity, r.host_group_ids, r.host_ids, r.match_rules, r.enabled AS route_enabled,
     r.created_at, r.updated_at,
-    d.channel_type, d.display_name AS destination_display_name
+    d.channel_type, left(d.display_name, 255)::text AS destination_display_name
 FROM notification_routes r
 JOIN notification_destinations d ON d.id = r.destination_id
-ORDER BY d.display_name
+ORDER BY destination_display_name
 `
 
 type ListNotificationRoutesRow struct {

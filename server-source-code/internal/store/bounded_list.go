@@ -25,7 +25,7 @@ type BoundedList struct {
 var (
 	EventRules = BoundedList{"event rules", "notification_routes",
 		"octet_length(event_types::text) + COALESCE(octet_length(host_group_ids::text), 0) + COALESCE(octet_length(host_ids::text), 0) + COALESCE(octet_length(match_rules::text), 0)",
-		"COALESCE((SELECT display_name FROM notification_destinations d WHERE d.id = destination_id), '')"}
+		"COALESCE((SELECT left(display_name, 255) FROM notification_destinations d WHERE d.id = destination_id), '')"}
 	ScheduledReports = BoundedList{"scheduled reports", "scheduled_reports", "octet_length(definition::text) + octet_length(destination_ids::text)", "name"}
 	EnrolmentTokens  = BoundedList{"tokens", "auto_enrollment_tokens",
 		"octet_length(allowed_ip_ranges::text) + COALESCE(octet_length(metadata::text), 0) + COALESCE(octet_length(scopes::text), 0)", "token_name"}

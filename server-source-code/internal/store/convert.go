@@ -579,7 +579,7 @@ func dbHostGroupToModel(r db.GetHostGroupsForHostsRow) models.HostGroup {
 	return models.HostGroup{
 		ID:          r.ID,
 		Name:        r.Name,
-		Description: r.Description,
+		Description: nilIfEmpty(r.Description),
 		Color:       r.Color,
 		CreatedAt:   pgTime(r.CreatedAt),
 		UpdatedAt:   pgTime(r.UpdatedAt),

@@ -189,8 +189,8 @@ LEFT JOIN LATERAL (
 func alertsListSelectSQL() string {
 	return `SELECT a.id, a.type, a.severity, a.title, a.message, a.metadata, a.is_active,
        a.assigned_to_user_id, a.resolved_at, a.resolved_by_user_id, a.created_at, a.updated_at,
-       u.id, u.username, u.email, u.first_name, u.last_name,
-       h.action, h.created_at, hu.id, hu.username, hu.email, hu.first_name, hu.last_name,
+       u.id, left(u.username, 255), left(u.email, 255), left(u.first_name, 255), left(u.last_name, 255),
+       h.action, h.created_at, hu.id, left(hu.username, 255), left(hu.email, 255), left(hu.first_name, 255), left(hu.last_name, 255),
        ` + severityRankSQL + ` AS severity_rank,
        ` + alertHandlingSQL + ` AS handling_state,
        ` + alertHandlingRankSQL + ` AS handling_rank
