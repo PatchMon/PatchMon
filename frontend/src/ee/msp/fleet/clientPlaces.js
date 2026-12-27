@@ -20,7 +20,9 @@ export const CLIENT_PLACES = [
 	{
 		key: "own_server",
 		name: "Own server",
-		text: "Best for clients who want their own server, location or updates. They get a PatchMon of their own, and it shows on your Fleet page.",
+		text: "Best for clients who want their own database. They get a PatchMon of their own, and it shows on your Fleet page.",
+		textBesideWorkspaces:
+			"Best for clients who want their own server, location or updates. They get a PatchMon of their own, and it shows on your Fleet page.",
 		login:
 			"Everything their role allows, at their own address, with their own single sign-on if they want it.",
 		note: "One more server to run and update.",

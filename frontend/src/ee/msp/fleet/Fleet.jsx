@@ -19,6 +19,7 @@ import LoginsState from "../manage/LoginsState";
 import { mspErrorText, useMspSave } from "../manage/useMspSave";
 import { mspAPI, mspClientsQuery } from "../mspApi";
 import { useWorkspaces } from "../workspaces/useWorkspaces";
+import { useWorkspacesOn } from "../workspaces/useWorkspacesOn";
 import {
 	DeletedWorkspaces,
 	WorkspaceWarnings,
@@ -243,8 +244,8 @@ const SharedFailed = ({
 	</FleetNotice>
 );
 
-const addText = (servers, shared, own) => {
-	if (servers) {
+const addText = (servers, shared, own, workspacesOn) => {
+	if (servers || !workspacesOn) {
 		return "Add a client to this server's shared workspace, or get a join code for one with their own PatchMon.";
 	}
 	if (!own) {
@@ -255,22 +256,25 @@ const addText = (servers, shared, own) => {
 		: "Add a client with its own workspace on this server.";
 };
 
-const NoClients = ({ canAdd, servers, shared, own, addButton }) => (
-	<div className="card px-4 py-12 text-center">
-		<Building2 className="mx-auto mb-4 h-12 w-12 text-secondary-400" />
-		<h2 className="mb-2 text-lg font-medium text-secondary-900 dark:text-white">
-			{canAdd || servers ? "No clients yet" : "No clients"}
-		</h2>
-		{(canAdd || servers) && (
-			<p className="mx-auto max-w-md text-secondary-600 dark:text-secondary-300">
-				{canAdd
-					? addText(servers, shared, own)
-					: "Clients show up here once they are added."}
-			</p>
-		)}
-		{canAdd && <div className="mt-6 inline-flex">{addButton}</div>}
-	</div>
-);
+const NoClients = ({ canAdd, servers, shared, own, addButton }) => {
+	const workspacesOn = useWorkspacesOn();
+	return (
+		<div className="card px-4 py-12 text-center">
+			<Building2 className="mx-auto mb-4 h-12 w-12 text-secondary-400" />
+			<h2 className="mb-2 text-lg font-medium text-secondary-900 dark:text-white">
+				{canAdd || servers ? "No clients yet" : "No clients"}
+			</h2>
+			{(canAdd || servers) && (
+				<p className="mx-auto max-w-md text-secondary-600 dark:text-secondary-300">
+					{canAdd
+						? addText(servers, shared, own, workspacesOn)
+						: "Clients show up here once they are added."}
+				</p>
+			)}
+			{canAdd && <div className="mt-6 inline-flex">{addButton}</div>}
+		</div>
+	);
+};
 
 const FleetPage = ({ parts }) => {
 	const confirm = useConfirm();

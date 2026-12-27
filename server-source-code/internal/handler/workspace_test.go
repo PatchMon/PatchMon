@@ -182,3 +182,12 @@ func TestAWorkspaceHasNoPortalSignIn(t *testing.T) {
 		t.Error("a workspace accepts people from the client portal")
 	}
 }
+
+func TestOnlyPeopleInAWorkspaceAreToldSoAtSignIn(t *testing.T) {
+	inEveryKind(t, func(t *testing.T, kind hostctx.Kind, ctx context.Context) {
+		told, there := (&AuthHandler{}).buildUserResponse(ctx, &models.User{ID: "u1"})["workspace"]
+		if there != (kind == hostctx.KindWorkspace) || (there && told != true) {
+			t.Errorf("workspace: %v %v", told, there)
+		}
+	})
+}

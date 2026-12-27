@@ -20,7 +20,12 @@ import { familyText } from "../msp/fleet/providedText";
 import { fleetTotals } from "../msp/fleet/sharedClients";
 import { fleet } from "./fleetServer";
 import { address, openApp, pageText } from "./mspApp";
-import { createWorkspaceServer, creating, workspace } from "./workspaceServer";
+import {
+	createWorkspaceServer,
+	creating,
+	STAFF,
+	workspace,
+} from "./workspaceServer";
 
 vi.mock("../../utils/clipboard", () => ({ copyText: vi.fn(async () => true) }));
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
@@ -203,7 +208,11 @@ describe("own workspaces in the client list on Fleet", () => {
 
 	it.each([
 		["on", "ready", "Add a client and choose where it lives."],
-		["off", "ready", /^Add a client and choose its host groups\./],
+		[
+			"off",
+			"ready",
+			"Add a client to this server's shared workspace, or get a join code for one with their own PatchMon.",
+		],
 		[
 			"on",
 			"unsupported",
@@ -302,6 +311,55 @@ describe("own workspaces in the client list on Fleet", () => {
 	});
 });
 
+describe("texts that own workspaces change", () => {
+	const HOST = {
+		host_id: "h1",
+		hostname: "web1",
+		scanned: false,
+		limit_reason: "host_limit",
+		limit_value: null,
+	};
+	const ON = [];
+	const OFF = null;
+
+	it.each([
+		[
+			"off",
+			OFF,
+			"Your licence's hosts including Macs are all in use. Add a pack to cover more.",
+		],
+		["on", ON, "Your licence has no room for more hosts."],
+	])("the limit of CVE scanning, %s", async (_, workspaces, text) => {
+		const { mock } = createWorkspaceServer({
+			workspaces,
+			modules: { msp: "active", pmvas: "active" },
+			writes: { "GET /vulnerabilities/hosts": { status: 200, data: [HOST] } },
+		});
+		openApp(mock, "/vulnerabilities?tab=hosts");
+		expect(await screen.findByText(/1 host is not scanned/)).toHaveTextContent(
+			text,
+		);
+	});
+
+	it("setting up two-factor authentication, off", async () => {
+		const { mock } = createWorkspaceServer({
+			workspaces: OFF,
+			writes: {
+				"GET /auth/profile": {
+					status: 200,
+					data: { user: { ...STAFF, tfa_enrolment_required: true } },
+				},
+			},
+		});
+		openApp(mock, "/");
+		expect(
+			await screen.findByText(
+				"An administrator reset two-factor authentication on morgan. Set it up again with your authenticator app to continue.",
+			),
+		).toBeInTheDocument();
+	});
+});
+
 describe("the choice on the Fleet page", () => {
 	const ask = async (over = {}) => {
 		const { mock } = createWorkspaceServer({
@@ -325,6 +383,18 @@ describe("the choice on the Fleet page", () => {
 			.getAllByRole("radio")
 			.map((radio) => radio.getAttribute("aria-label"));
 	};
+
+	it.each([
+		["off", null, "their own database"],
+		["on", [], "their own server, location or updates"],
+	])("the card of an own server, %s", async (_, workspaces, wants) => {
+		await ask({ workspaces });
+		expect(
+			dialog().getByText(
+				`Best for clients who want ${wants}. They get a PatchMon of their own, and it shows on your Fleet page.`,
+			),
+		).toBeInTheDocument();
+	});
 
 	it("offers an own workspace on this server and opens the form", async () => {
 		expect(await ask()).toEqual([

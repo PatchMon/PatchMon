@@ -69,7 +69,7 @@ export const READY = {
 	connections: { needed: 35, allowed: 100 },
 };
 
-const STAFF = {
+export const STAFF = {
 	id: "u-staff",
 	username: "morgan",
 	email: "morgan@provider.example",

@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { pageLoaders } from "../../utils/routePrefetch";
 import { address, openApp, pageText } from "./mspApp";
-import { createWorkspaceServer } from "./workspaceServer";
+import { createWorkspaceServer, STAFF } from "./workspaceServer";
 
 vi.mock("canvas-confetti", () => ({ default: vi.fn() }));
 vi.mock("react-chartjs-2", () => ({
@@ -296,6 +296,24 @@ describe("inside an own workspace", () => {
 			"1 host is not scanned. Your licence has no room for more hosts. Ask your provider.",
 		);
 		expect(pageText()).not.toMatch(BUY);
+	});
+
+	it("setting up two-factor authentication names nobody who did it", async () => {
+		openInside("/", {
+			writes: {
+				"GET /auth/profile": {
+					status: 200,
+					data: {
+						user: { ...STAFF, tfa_enrolment_required: true, workspace: true },
+					},
+				},
+			},
+		});
+		expect(
+			await screen.findByText(
+				"morgan needs two-factor authentication. Set it up with your authenticator app to continue.",
+			),
+		).toBeInTheDocument();
 	});
 
 	it("the environment page does not talk about a file only the provider has", async () => {

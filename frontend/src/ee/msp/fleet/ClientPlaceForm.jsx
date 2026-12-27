@@ -1,5 +1,6 @@
 import { Building2 } from "lucide-react";
 import { useId } from "react";
+import { useWorkspacesOn } from "../workspaces/useWorkspacesOn";
 import { CLIENT_PLACES } from "./clientPlaces";
 import FleetDialog, { CancelButton, SubmitButton } from "./FleetDialog";
 
@@ -11,6 +12,7 @@ const FACTS = [
 
 const PlaceCard = ({ place, group, checked, refused, onChoose }) => {
 	const disabled = Boolean(refused);
+	const workspacesOn = useWorkspacesOn();
 	return (
 		<label
 			className={`flex flex-1 flex-col gap-3 rounded-lg border-2 p-4 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-primary-500 has-[:focus-visible]:ring-offset-2 dark:has-[:focus-visible]:ring-offset-secondary-900 ${
@@ -37,7 +39,9 @@ const PlaceCard = ({ place, group, checked, refused, onChoose }) => {
 				id={`${group}-${place.key}`}
 				className="flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200"
 			>
-				<span>{place.text}</span>
+				<span>
+					{(workspacesOn && place.textBesideWorkspaces) || place.text}
+				</span>
 				{FACTS.map(([key, label]) => (
 					<span key={key} className="flex flex-col">
 						<span className="text-xs font-medium text-secondary-500 dark:text-secondary-400">

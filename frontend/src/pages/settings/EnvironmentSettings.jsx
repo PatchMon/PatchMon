@@ -5,6 +5,7 @@ import { TimezoneSelect } from "../../components/TimezoneSelect";
 import InfoTooltip from "../../components/ui/InfoTooltip";
 import TableShell from "../../components/ui/TableShell";
 import { useToast } from "../../contexts/ToastContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { settingsAPI } from "../../utils/api";
 
 const sourceLabels = {
@@ -119,9 +120,10 @@ const EnvironmentSettings = () => {
 
 	const variables = data?.variables || [];
 	const hasConflict = variables.some((v) => v.conflict);
-	const usesEnvFile = variables.some(
-		(v) => !v.editable || v.effectiveSource === "env",
-	);
+	const inWorkspace = useInWorkspace();
+	const usesEnvFile =
+		!inWorkspace ||
+		variables.some((v) => !v.editable || v.effectiveSource === "env");
 
 	// Group variables by category (preserve backend order, matches .env.example)
 	const categoryOrder = [

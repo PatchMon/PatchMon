@@ -2439,5 +2439,8 @@ func (h *AuthHandler) buildUserResponse(ctx context.Context, u *models.User) map
 	}
 	res := userToResponse(u, accepted)
 	res["show_backup_password_reminder"] = h.showBackupPasswordReminder(ctx, u)
+	if inWorkspace(ctx) {
+		res["workspace"] = true
+	}
 	return res
 }

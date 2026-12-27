@@ -150,7 +150,7 @@ const pagePrefetchers = {
 					qc.prefetchQuery(mspClientsQuery),
 					...(qc.getQueryData(licenseEntitlementsQuery.queryKey)
 						?.own_workspaces === true
-						? [qc.prefetchQuery(workspacesQuery)]
+						? [qc.prefetchQuery(workspacesQuery), pageLoaders.MspWorkspaces()]
 						: []),
 				]
 			: []),
@@ -253,7 +253,9 @@ export const warmPages = () => {
 	if (warmed) return;
 	warmed = true;
 	const run = () => {
-		for (const load of Object.values(pageLoaders)) load().catch(() => {});
+		for (const [name, load] of Object.entries(pageLoaders)) {
+			if (name !== "MspWorkspaces") load().catch(() => {});
+		}
 	};
 	if (typeof window.requestIdleCallback === "function") {
 		window.requestIdleCallback(run);
