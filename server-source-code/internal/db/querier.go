@@ -899,7 +899,7 @@ type Querier interface {
 	ListDueFleetLicences(ctx context.Context, arg ListDueFleetLicencesParams) ([]ListDueFleetLicencesRow, error)
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
-	// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name.
+	// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name. A number of an own workspace that was never counted is -1.
 	ListFleetClientRows(ctx context.Context, arg ListFleetClientRowsParams) ([]ListFleetClientRowsRow, error)
 	ListFleetClients(ctx context.Context, id *string) ([]MspFleetClient, error)
 	ListFleetLicences(ctx context.Context, clientID *string) ([]MspFleetLicence, error)

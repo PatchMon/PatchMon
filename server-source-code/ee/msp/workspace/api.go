@@ -22,6 +22,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
@@ -265,6 +266,30 @@ type countsBody struct {
 	Outdated  int     `json:"outdated"`
 	Security  int     `json:"security"`
 	CountedAt *string `json:"counted_at"`
+}
+
+// Counted is a workspace that has hosts, for the lists of the MSP's clients. Known is false until it was counted once.
+type Counted struct {
+	Name, Address string
+	Usage         license.Usage
+	Known         bool
+	At            time.Time
+}
+
+// LastCounts reads what is stored and opens no database of a workspace.
+func LastCounts(ctx context.Context, main *database.DB) ([]Counted, error) {
+	rows, err := main.Queries.ListWorkspaces(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []Counted
+	for _, row := range rows {
+		if slices.Contains([]string{active, suspended, deleting}, row.State) {
+			u, known := lastUsage(row)
+			out = append(out, Counted{Name: row.Name, Address: row.Address, Usage: u, Known: known, At: row.CountedAt.Time})
+		}
+	}
+	return out, nil
 }
 
 func lastCounts(row db.MspWorkspace) *countsBody {
