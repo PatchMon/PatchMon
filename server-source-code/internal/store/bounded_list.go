@@ -18,19 +18,20 @@ const (
 
 // BoundedList is a kind of entry whose long settings are always listed together, so that all of them have one limit in each context.
 type BoundedList struct {
-	name, table, size string
+	name, table, size, label string
 }
 
-// The lists with a limit. size is the bytes of an entry's settings.
+// The lists with a limit. size is the bytes of an entry's settings, label what the page calls it.
 var (
 	EventRules = BoundedList{"event rules", "notification_routes",
-		"octet_length(event_types::text) + COALESCE(octet_length(host_group_ids::text), 0) + COALESCE(octet_length(host_ids::text), 0) + COALESCE(octet_length(match_rules::text), 0)"}
-	ScheduledReports = BoundedList{"scheduled reports", "scheduled_reports", "octet_length(definition::text) + octet_length(destination_ids::text)"}
+		"octet_length(event_types::text) + COALESCE(octet_length(host_group_ids::text), 0) + COALESCE(octet_length(host_ids::text), 0) + COALESCE(octet_length(match_rules::text), 0)",
+		"COALESCE((SELECT display_name FROM notification_destinations d WHERE d.id = destination_id), '')"}
+	ScheduledReports = BoundedList{"scheduled reports", "scheduled_reports", "octet_length(definition::text) + octet_length(destination_ids::text)", "name"}
 	EnrolmentTokens  = BoundedList{"tokens", "auto_enrollment_tokens",
-		"octet_length(allowed_ip_ranges::text) + COALESCE(octet_length(metadata::text), 0) + COALESCE(octet_length(scopes::text), 0)"}
+		"octet_length(allowed_ip_ranges::text) + COALESCE(octet_length(metadata::text), 0) + COALESCE(octet_length(scopes::text), 0)", "token_name"}
 	// A group or policy can be so short that its row takes more than its texts, so 200 bytes count for each.
-	HostGroups = BoundedList{"host groups", "host_groups", "200 + octet_length(name) + COALESCE(octet_length(description), 0) + COALESCE(octet_length(color), 0)"}
-	Policies   = BoundedList{"policies", "policies", "200 + octet_length(name) + COALESCE(octet_length(description), 0) + octet_length(settings::text)"}
+	HostGroups = BoundedList{"host groups", "host_groups", "200 + octet_length(name) + COALESCE(octet_length(description), 0) + COALESCE(octet_length(color), 0)", "name"}
+	Policies   = BoundedList{"policies", "policies", "200 + octet_length(name) + COALESCE(octet_length(description), 0) + octet_length(settings::text)", "name"}
 )
 
 // NoRoomError refuses an entry that makes its list too large.
@@ -46,6 +47,22 @@ func (l BoundedList) Name() string { return l.name }
 func (l BoundedList) Size(ctx context.Context, d *database.DB) (rows, bytes int64, err error) {
 	err = d.RawQueryRow(ctx, fmt.Sprintf(`SELECT COUNT(*), COALESCE(SUM(%s), 0)::bigint FROM %s`, l.size, l.table)).Scan(&rows, &bytes)
 	return rows, bytes, err
+}
+
+// StoredEntry is what is always shown of an entry, however large its list is.
+type StoredEntry struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Bytes int64  `json:"size_bytes"`
+}
+
+// Largest returns the entries with the longest settings, the longest first.
+func (l BoundedList) Largest(ctx context.Context, d *database.DB, limit int) ([]StoredEntry, error) {
+	rows, err := d.Raw(ctx, fmt.Sprintf(`SELECT id, %s, (%s)::bigint AS size FROM %s ORDER BY size DESC, id LIMIT $1`, l.label, l.size, l.table), limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[StoredEntry])
 }
 
 // lock keeps every other write of the list out until tx ends. It comes before any row lock.

@@ -96,7 +96,7 @@ func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *sto
 
 // List handles GET /auto-enrollment/tokens
 func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
-	place := placeForStored(w, r, h.tokens, store.EnrolmentTokens, "/api/v1/auto-enrollment/tokens")
+	place := placeForStored(w, r, h.tokens, store.EnrolmentTokens)
 	if place == nil {
 		return
 	}

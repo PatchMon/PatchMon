@@ -257,8 +257,20 @@ func TestAListAboveEveryPlaceIsRefused(t *testing.T) {
 		if out.code != http.StatusRequestEntityTooLarge || live > 2*mib {
 			t.Errorf("%s above it: %d, %d KB", l.name, out.code, live>>10)
 		}
-		if body := l.get(l.path).Body.String(); !strings.Contains(body, "All "+l.name+" together have 18 MB, more than the server can list with its memory (17 MB)") {
-			t.Errorf("%s: %.300s", l.name, body)
+		l.exec(`UPDATE ` + l.table + ` SET id = 'the-short-one' WHERE id = 'e7'`)
+		column := map[string]string{"notification_routes": "host_ids = '[]'", "scheduled_reports": "definition = '{}'", "auto_enrollment_tokens": "allowed_ip_ranges = '{}'"}[l.table]
+		l.exec(`UPDATE ` + l.table + ` SET ` + column + ` WHERE id = 'the-short-one'`)
+		var refused struct {
+			Error, Code string
+			Largest     []store.StoredEntry
+		}
+		if err := json.Unmarshal(l.get(l.path).Body.Bytes(), &refused); err != nil || refused.Code != "list_too_large" || len(refused.Largest) != 5 ||
+			!strings.HasPrefix(refused.Error, "There is too much to show: your "+l.name+" have 18 MB of settings, and this server can show 17 MB. Delete the largest ones") {
+			t.Errorf("%s: %+v %v", l.name, refused, err)
+		}
+		var all []store.StoredEntry
+		if err := json.Unmarshal(l.get(l.path+"?fields=id,name").Body.Bytes(), &all); err != nil || len(all) != 190 || all[189].ID != "the-short-one" || all[0].Bytes < 100000 || all[0].Name == "" {
+			t.Errorf("%s, the short form: %d entries, %+v, %v", l.name, len(all), all[:min(1, len(all))], err)
 		}
 	}
 }
