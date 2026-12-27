@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-PatchMon-Enterprise
+
 package config
 
 import (

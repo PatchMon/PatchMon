@@ -106,7 +106,11 @@ func WithMain(ctx stdctx.Context, ws Workspaces) stdctx.Context {
 	return stdctx.WithValue(ctx, mainContextKey, ws)
 }
 
+// mainWorkspaces is nil unless this process serves workspaces, whatever ctx carries: a nil engine in the interface is not nil.
 func mainWorkspaces(ctx stdctx.Context) Workspaces {
+	if ProcessMode() != ModeWorkspaces {
+		return nil
+	}
 	ws, _ := ctx.Value(mainContextKey).(Workspaces)
 	return ws
 }

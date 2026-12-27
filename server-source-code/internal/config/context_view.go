@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-PatchMon-Enterprise
+
 package config
 
 func (c *Config) isWorkspace() bool { return c != nil && c.workspace }
