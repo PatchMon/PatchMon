@@ -354,7 +354,7 @@ Replace `<project>` with your Compose project name (`patchmon` unless you change
 
 The block also deletes the Redis data, because jobs that 2.2.0 left there could otherwise still start on your hosts. With it go waiting jobs, the job history under **Automation** and alerts that were not sent yet. Your accounts, hosts and settings are in the database.
 
-Patch runs that were waiting when you made the backup still show as **Queued**, but no longer start, and they block new runs on their hosts for up to 24 hours. Delete them under **Patching** and start them again.
+Patch runs that were waiting or planned for later when you made the backup still show as **Queued** or **Scheduled**, but no longer start. A queued one also blocks new runs on its host for up to 24 hours. Delete them all under **Patching** and create them again.
 
 **2. Check for duplicate usernames and emails**
 
