@@ -118,3 +118,25 @@ it("passes on a refused change without any notice", async () => {
 	await settle();
 	expect(asked()).toHaveLength(1);
 });
+
+it.each([
+	["fails", { response: { status: 503, data: {} } }, true],
+	["is not for this role", { response: { status: 403, data: {} } }, false],
+])(
+	"makes the change and says so when the policy list %s",
+	async (_name, error, told) => {
+		api.get.mockImplementation(() => Promise.reject(error));
+		const change = vi.fn(() => Promise.resolve("done"));
+		const withReadiness = setup();
+		let result;
+		await act(async () => {
+			result = await withReadiness(change);
+		});
+		await settle();
+		expect(result).toBe("done");
+		expect(change).toHaveBeenCalledTimes(1);
+		expect(screen.queryAllByText(/could not check whether/)).toHaveLength(
+			told ? 1 : 0,
+		);
+	},
+);

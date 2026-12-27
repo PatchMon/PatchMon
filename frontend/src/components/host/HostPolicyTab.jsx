@@ -25,6 +25,7 @@ import {
 } from "../../utils/hostPolicy";
 import { readinessQuery } from "../../utils/hypervisorApi";
 import { PATCHED_WITHOUT } from "../../utils/hypervisorText";
+import { failedUnknown, loadErrorText } from "../../utils/loadErrors";
 import {
 	CONNECTED_AGENTS_NOTE,
 	pendingApplyState,
@@ -118,11 +119,11 @@ const HostPolicyTab = ({
 		enabled: !!hostId,
 	});
 
-	const { data: readiness } = useQuery({
+	const readinessState = useQuery({
 		...readinessQuery({ host_ids: [hostId] }),
 		enabled: Boolean(hostId) && Boolean(effective?.actions?.length),
 	});
-	const notReady = readiness?.hosts?.[0];
+	const notReady = readinessState.data?.hosts?.[0];
 
 	const pending = pendingApplyState(integrationsData);
 	const follows = winningPolicyText(effective?.winning_policy);
@@ -194,6 +195,22 @@ const HostPolicyTab = ({
 			)}
 
 			<div className="flex flex-col gap-3">
+				{failedUnknown(readinessState) && (
+					<StatusRow
+						icon={AlertTriangle}
+						tone="warning"
+						title="PatchMon could not check whether this host is ready for a snapshot"
+					>
+						<p>{loadErrorText(readinessState.error)}</p>
+						<button
+							type="button"
+							onClick={() => readinessState.refetch()}
+							className="min-h-[44px] md:min-h-0 font-medium underline"
+						>
+							Try again
+						</button>
+					</StatusRow>
+				)}
 				{notReady && (
 					<StatusRow
 						icon={AlertTriangle}

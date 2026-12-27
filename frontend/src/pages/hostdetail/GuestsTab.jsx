@@ -17,6 +17,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import HostSnapshots from "../../components/host/HostSnapshots";
 import { ChooseHostDialog } from "../../components/host/LinkGuestDialogs";
+import LoadError from "../../components/LoadError";
 import Pager from "../../components/policies/Pager";
 import SegmentedControl from "../../components/ui/SegmentedControl";
 import TableShell from "../../components/ui/TableShell";
@@ -42,6 +43,7 @@ import {
 	platformText,
 	verifyEntryInfo,
 } from "../../utils/hypervisorText";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const PAGE_SIZE = 50;
 const FILTERS = [
@@ -153,12 +155,14 @@ const GuestList = ({ hostId, host, platform }) => {
 		limit: PAGE_SIZE,
 		offset: (page - 1) * PAGE_SIZE,
 	};
-	const { data, isLoading, error, refetch } = useQuery({
+	const guestsQuery = useQuery({
 		queryKey: [...hypervisorKeys.guests(hostId), "list", params],
 		queryFn: () => hypervisorAPI.listNodeGuests(hostId, params),
 		placeholderData: keepPreviousData,
 		refetchInterval: 60 * 1000,
 	});
+
+	const { data, isLoading } = guestsQuery;
 
 	const toast = useToast();
 	const queryClient = useQueryClient();
@@ -202,22 +206,8 @@ const GuestList = ({ hostId, host, platform }) => {
 			</div>
 		);
 	}
-	if (error && !data) {
-		return (
-			<div
-				role="alert"
-				className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4 text-sm text-danger-800 dark:text-danger-200"
-			>
-				<p>{apiErrorText(error, "Could not load the guests.")}</p>
-				<button
-					type="button"
-					onClick={() => refetch()}
-					className="mt-2 btn-danger text-xs min-h-[44px] md:min-h-0"
-				>
-					Try again
-				</button>
-			</div>
-		);
+	if (failedToLoad(guestsQuery)) {
+		return <LoadError query={guestsQuery} what="the guests" />;
 	}
 	if (!data?.reported_at) {
 		return (

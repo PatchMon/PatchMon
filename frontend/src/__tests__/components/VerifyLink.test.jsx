@@ -102,6 +102,19 @@ describe("VerifyLink", () => {
 		expect(screen.getByText("Verified.")).toBeVisible();
 	});
 
+	it("says when the answer could not be asked for, and goes on", async () => {
+		show({ ...LINK, verifying: true });
+		hypervisorAPI.getLink.mockImplementation(() =>
+			Promise.reject({ response: { status: 503, data: {} } }),
+		);
+		await seconds(40);
+		expect(screen.getByText(/Could not refresh the answer/)).toBeVisible();
+		link = { ...LINK, ...PROVEN };
+		hypervisorAPI.getLink.mockImplementation(() => Promise.resolve(link));
+		await seconds(5);
+		expect(screen.getByText("Verified.")).toBeVisible();
+	});
+
 	it("follows a check that was already running when the page was opened", async () => {
 		show({ ...LINK, verifying: true });
 		link = { ...LINK, verifying: false, problem_code: "proof_failed" };

@@ -24,6 +24,7 @@ import {
 	verifyEndedReason,
 	verifyReason,
 } from "../../utils/hypervisorText";
+import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 
@@ -192,7 +193,7 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 	const verifying = link.verifying === true;
 	const busy = asking || verifying;
 	const slow = useSlow(busy);
-	useQuery({
+	const linkQuery = useQuery({
 		...hypervisorLinkQuery(hostId),
 		enabled: verifying,
 		refetchInterval: POLL_MS,
@@ -276,6 +277,7 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 					</p>
 				)}
 			</div>
+			{busy && <LoadError query={linkQuery} what="the answer" compact />}
 			{canManage ? (
 				<div className="flex flex-wrap gap-2">
 					{link.can_verify && (
