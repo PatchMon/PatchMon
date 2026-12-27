@@ -78,7 +78,7 @@ func (q *Queries) GetHostGroupByID(ctx context.Context, id string) (HostGroup, e
 }
 
 const getHostGroupsForHosts = `-- name: GetHostGroupsForHosts :many
-SELECT hgm.host_id, hg.id, hg.name, hg.description, hg.color, hg.created_at, hg.updated_at
+SELECT hgm.host_id, hg.id, left(hg.name, 255)::text AS name, COALESCE(left(hg.description, 2000), '')::text AS description, hg.color, hg.created_at, hg.updated_at
 FROM host_group_memberships hgm
 JOIN host_groups hg ON hg.id = hgm.host_group_id
 WHERE hgm.host_id = ANY($1::text[])
@@ -89,7 +89,7 @@ type GetHostGroupsForHostsRow struct {
 	HostID      string           `json:"host_id"`
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
-	Description *string          `json:"description"`
+	Description string           `json:"description"`
 	Color       *string          `json:"color"`
 	CreatedAt   pgtype.Timestamp `json:"created_at"`
 	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
