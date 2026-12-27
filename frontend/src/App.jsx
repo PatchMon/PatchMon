@@ -25,6 +25,7 @@ import { FLEET_PAGE_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
 import { useClientAccess } from "./ee/msp/useClientAccess";
 import { useClientMode } from "./ee/msp/useClientMode";
 import MainOnly from "./ee/msp/workspaces/MainOnly";
+import MovedWorkspaces from "./ee/msp/workspaces/MovedWorkspaces";
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
 import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
@@ -221,6 +222,18 @@ export function AppRoutes() {
 								<MainOnly>
 									<Fleet />
 								</MainOnly>
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/fleet/workspaces/*"
+						element={
+							<ProtectedRoute requirePermission="can_view_users">
+								<ProtectedRoute requirePermission="can_view_hosts">
+									<MainOnly>
+										<MspWorkspaces />
+									</MainOnly>
+								</ProtectedRoute>
 							</ProtectedRoute>
 						}
 					/>
@@ -460,18 +473,7 @@ export function AppRoutes() {
 							}
 						/>
 						<Route path="clients" element={<Navigate to="/fleet" replace />} />
-						<Route
-							path="clients/workspaces/*"
-							element={
-								<ProtectedRoute requirePermission="can_view_users">
-									<ProtectedRoute requirePermission="can_view_hosts">
-										<MainOnly>
-											<MspWorkspaces />
-										</MainOnly>
-									</ProtectedRoute>
-								</ProtectedRoute>
-							}
-						/>
+						<Route path="clients/workspaces/*" element={<MovedWorkspaces />} />
 						<Route
 							path="roles"
 							element={

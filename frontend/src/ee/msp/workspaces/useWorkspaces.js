@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useClientsAccess } from "../useClientsAccess";
 import { workspacesQuery } from "./workspacesApi";
+import { isGone } from "./workspaceText";
 
 // onPage: a page of its own asks without a licence too, because suspending and deleting work without one.
 export const useWorkspaces = ({ onPage = false } = {}) => {
@@ -10,11 +11,17 @@ export const useWorkspaces = ({ onPage = false } = {}) => {
 		enabled: onPage || canOpenPage,
 	});
 	const { data } = query;
+	const canManage = data?.can_manage === true;
+	const workspaces = data?.workspaces ?? [];
 	return {
 		...query,
 		available: Boolean(data),
-		canManage: data?.can_manage === true,
+		canManage,
+		canAdd: canManage && data.server.state === "ready",
+		offered: canManage && data.server.state !== "off",
 		server: data?.server,
-		workspaces: data?.workspaces ?? [],
+		workspaces,
+		current: workspaces.filter((entry) => !isGone(entry)),
+		gone: workspaces.filter(isGone),
 	};
 };

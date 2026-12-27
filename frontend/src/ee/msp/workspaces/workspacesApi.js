@@ -38,19 +38,27 @@ export const workspacesAPI = {
 };
 
 const RUNNING_MS = 2 * 1000;
-const isRunning = (entry) => entry?.creation?.running === true;
+const UPGRADING_MS = 10 * 1000;
+const FLEET_MS = 30 * 1000;
+
+const nextLook = (entries, otherwise) => {
+	if (entries.some((entry) => entry?.creation?.running)) return RUNNING_MS;
+	return entries.some((entry) => entry?.problem === "upgrading")
+		? UPGRADING_MS
+		: otherwise;
+};
 
 export const workspacesQuery = {
 	queryKey: ["msp", "workspaces"],
 	queryFn: workspacesAPI.list,
 	refetchInterval: ({ state }) =>
-		state.data?.workspaces?.some(isRunning) ? RUNNING_MS : false,
+		nextLook(state.data?.workspaces ?? [], state.data ? FLEET_MS : false),
 };
 
 export const workspaceQuery = (id) => ({
 	queryKey: ["msp", "workspaces", id],
 	queryFn: () => workspacesAPI.get(id),
-	refetchInterval: ({ state }) => (isRunning(state.data) ? RUNNING_MS : false),
+	refetchInterval: ({ state }) => nextLook([state.data], false),
 });
 
 export const addressCheckQuery = (check) => ({

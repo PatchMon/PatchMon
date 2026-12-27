@@ -22,6 +22,13 @@ export const workspace = (over = {}) => ({
 		signed_in: false,
 	},
 	hosts: 12,
+	counts: {
+		total: 12,
+		active_30d: 10,
+		outdated: 3,
+		security: 1,
+		counted_at: "2026-12-26T03:00:00Z",
+	},
 	connections: { used: 3, limit: 5 },
 	size_bytes: 25165824,
 	problem: null,
@@ -38,6 +45,7 @@ export const creating = (done, over = {}, creation = {}) =>
 		state: "creating",
 		served: false,
 		hosts: null,
+		counts: null,
 		active_at: null,
 		administrator: {
 			username: "ana",

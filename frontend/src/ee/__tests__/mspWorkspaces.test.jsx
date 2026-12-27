@@ -14,9 +14,10 @@ import {
 	it,
 	vi,
 } from "vitest";
-import { settingsActiveHref } from "../../components/settings/settingsNav";
 import { copyText } from "../../utils/clipboard";
 import { pageLoaders } from "../../utils/routePrefetch";
+import { familyText } from "../msp/fleet/providedText";
+import { fleetTotals } from "../msp/fleet/sharedClients";
 import { fleet } from "./fleetServer";
 import { address, openApp, pageText } from "./mspApp";
 import { createWorkspaceServer, creating, workspace } from "./workspaceServer";
@@ -30,8 +31,8 @@ vi.mock("react-chartjs-2", () => ({
 	Pie: () => null,
 }));
 
-const LIST = "/settings/clients";
-const PAGE = "/settings/clients/workspaces/w1";
+const LIST = "/fleet";
+const PAGE = "/fleet/workspaces/w1";
 const button = (name) => screen.getByRole("button", { name });
 const actionNames = () =>
 	[
@@ -54,66 +55,172 @@ afterEach(() => {
 	vi.useRealTimers();
 });
 
-// Waits for the list of own workspaces on the Fleet page.
-describe.skip("own workspaces on the Clients page", () => {
-	it("lists them with address, state, hosts and size, and links to each", async () => {
+const lines = async () =>
+	within(await screen.findByRole("table", { name: "Clients" }))
+		.getAllByRole("row")
+		.slice(1);
+const line = async (name) =>
+	(await lines()).find((row) => within(row).queryByText(name));
+const cells = (row) =>
+	within(row)
+		.getAllByRole("cell")
+		.map((cell) => cell.textContent);
+const addClient = async () =>
+	fireEvent.click(
+		(await screen.findAllByRole("button", { name: "Add client" }))[0],
+	);
+
+describe("own workspaces in the client list on Fleet", () => {
+	const SHARED = {
+		id: "c1",
+		name: "Brook Farm",
+		host_groups: [{ id: "g1", name: "Farm" }],
+		host_count: 4,
+		user_count: 1,
+		active_30d: 4,
+		outdated: 2,
+		security: 0,
+	};
+
+	it("lists them between the other clients, with address, state and counts", async () => {
 		const { mock } = createWorkspaceServer({
+			clients: [SHARED],
 			workspaces: [
-				workspace(),
+				workspace({ id: "w5", name: "Eps", state: "deleted", served: false }),
 				creating(2, { id: "w2", name: "Beta" }),
 				creating(1, { id: "w3", name: "Gamma" }, { running: false }),
 				workspace({ id: "w4", name: "Delta", served: false }),
-				workspace({ id: "w5", name: "Eps", state: "deleted", served: false }),
+				workspace(),
 			],
 		});
 		openApp(mock, LIST);
-		const section = within(
-			await screen.findByRole("region", { name: "Own workspaces" }),
-		);
-		const line = section
-			.getAllByRole("link", { name: "Acme Ltd" })
-			.map((link) => link.closest("tr"))
-			.find(Boolean);
-		for (const text of ["acme.example.com", "Active", "12", "24.0 MB"]) {
-			expect(line).toHaveTextContent(text);
+		const rows = await lines();
+		expect(rows.map((row) => cells(row)[0])).toEqual([
+			expect.stringContaining("Acme Ltd"),
+			expect.stringContaining("Beta"),
+			expect.stringContaining("Brook Farm"),
+			expect.stringContaining("Delta"),
+			expect.stringContaining("Gamma"),
+		]);
+		const [name, state, hosts, outdated, security, counted] = cells(rows[0]);
+		expect(name).toBe("Acme Ltdacme.example.comOwn workspace");
+		expect(state).toBe("ActiveNobody has signed in yet");
+		expect([hosts, outdated, security]).toEqual(["1210 in 30 days", "3", "1"]);
+		expect(counted).toMatch(/^Counted .*Database: 24\.0 MB$/);
+		for (const link of within(rows[0]).getAllByRole("link")) {
+			expect(link).toHaveAttribute("href", PAGE);
 		}
-		expect(within(line).getByRole("link")).toHaveAttribute("href", PAGE);
-		for (const text of ["Being created", "Creation stopped", "Not reachable"]) {
-			expect(section.getAllByText(text).length).toBeGreaterThan(0);
-		}
-		expect(section.queryByText("Eps")).toBeNull();
-		fireEvent.click(
-			section.getByRole("button", { name: "Deleted workspaces (1)" }),
+		expect(cells(rows[1]).slice(1, 5)).toEqual([
+			"Being created",
+			"-",
+			"-",
+			"-",
+		]);
+		expect(rows[3]).toHaveTextContent("Not reachable");
+		expect(rows[4]).toHaveTextContent("Creation stopped");
+		expect(screen.queryByText("Eps")).toBeNull();
+		fireEvent.click(button("Deleted workspaces (1)"));
+		expect(screen.getByText("Eps")).toHaveAttribute(
+			"href",
+			"/fleet/workspaces/w5",
 		);
-		expect(section.getAllByText("Eps").length).toBeGreaterThan(0);
-		expect(section.getByText(/Check your backup/)).toBeInTheDocument();
+		expect(screen.getByText(/your backup has to cover/)).toBeInTheDocument();
 		expect(pageText()).not.toMatch(/tenant|\bcontext\b/i);
+	});
+
+	it("says Upgrading, not Not reachable, during an upgrade", async () => {
+		const upgrade = {
+			served: false,
+			problem: "upgrading",
+			last_error: "This workspace is being upgraded.",
+		};
+		const { mock } = createWorkspaceServer({
+			workspaces: [workspace(upgrade)],
+		});
+		const { unmount } = openApp(mock, LIST);
+		const row = await line("Acme Ltd");
+		expect(row).toHaveTextContent("Upgrading");
+		expect(pageText()).not.toContain("Not reachable");
+		unmount();
+		openApp(mock, PAGE);
+		expect(await screen.findByText(upgrade.last_error)).toBeInTheDocument();
+		expect(screen.getByText("Upgrading")).toBeInTheDocument();
+		expect(actionNames()).toEqual([]);
+	});
+
+	it("adds every host once, and says what is counted", async () => {
+		const { mock } = createWorkspaceServer({
+			clients: [SHARED],
+			workspaces: [
+				workspace(),
+				workspace({ id: "w2", name: "Beta", counts: null }),
+				workspace({ id: "w3", name: "Eps", state: "deleted", served: false }),
+			],
+		});
+		openApp(mock, LIST);
+		await lines();
+		const counts = fleetTotals(
+			undefined,
+			[SHARED],
+			[workspace(), workspace({ counts: null })],
+		);
+		expect(counts).toMatchObject({
+			clients: 3,
+			hosts: 16,
+			hosts_active_30d: 14,
+			outdated: 5,
+			security: 1,
+			needs_attention: 0,
+		});
+		expect(pageText()).toContain(
+			"They also cover the own workspaces on this server, from their last count. 1 own workspace is not counted yet.",
+		);
+	});
+
+	it("says that the licence number contains them already", () => {
+		const family = { hosts: 40, home_hosts: 30, min_hosts: 10 };
+		expect(familyText(family, true)).toBe(
+			"Hosts on your licence: 30 on this server with its own workspaces and 10 on servers that you provide a licence for. Clients with their own licence are not counted.",
+		);
+		expect(familyText(family)).not.toContain("workspaces");
+	});
+
+	it("finds them by their address", async () => {
+		const { mock } = createWorkspaceServer({ clients: [SHARED] });
+		openApp(mock, `${LIST}?search=ACME.example`);
+		expect((await lines()).map((row) => cells(row)[0])).toEqual([
+			"Acme Ltdacme.example.comOwn workspace",
+		]);
 	});
 
 	it.each([
 		["there is no such page on this server", null],
 		["there are none", []],
-	])("shows nothing when %s", async (_, workspaces) => {
+	])("shows nothing of them when %s", async (_, workspaces) => {
 		const { mock } = createWorkspaceServer({ workspaces });
 		openApp(mock, LIST);
 		await screen.findByText("No clients yet");
-		await waitFor(() => expect(mock.calls).toContain("GET /msp/workspaces"));
-		expect(screen.queryByText("Own workspaces")).toBeNull();
+		expect(mock.calls).toContain("GET /msp/workspaces");
+		expect(pageText()).not.toMatch(/own workspaces?/i);
 		expect(screen.queryByText(/could not load/i)).toBeNull();
+	});
+
+	it.each(["w1", "new"])("the old address leads to %s", async (page) => {
+		const { mock } = createWorkspaceServer();
+		openApp(mock, `/settings/clients/workspaces/${page}`);
+		await waitFor(() => expect(address()).toBe(`/fleet/workspaces/${page}`));
 	});
 
 	it("asks where the client should live, and opens the shared form", async () => {
 		const { mock } = createWorkspaceServer({ workspaces: [] });
 		openApp(mock, LIST);
-		await screen.findByText("No clients yet");
-		await waitFor(() => expect(mock.calls).toContain("GET /msp/workspaces"));
-		fireEvent.click(screen.getAllByRole("button", { name: "Add client" })[0]);
+		await addClient();
 		expect(
-			dialog().getByRole("radio", { name: "Shared workspace" }),
-		).toBeChecked();
-		expect(
-			dialog().getByRole("radio", { name: "Own workspace" }),
-		).toBeEnabled();
+			dialog()
+				.getAllByRole("radio")
+				.map((radio) => radio.getAttribute("aria-label")),
+		).toEqual(["Shared workspace", "Own workspace"]);
+		fireEvent.click(dialog().getByRole("radio", { name: "Shared workspace" }));
 		fireEvent.click(dialog().getByRole("button", { name: "Continue" }));
 		expect(await dialog().findByLabelText(/^Name/)).toBeInTheDocument();
 	});
@@ -124,9 +231,7 @@ describe.skip("own workspaces on the Clients page", () => {
 			server: { state: "off", message: "Switched off.", room: 0 },
 		});
 		openApp(mock, LIST);
-		await screen.findByText("No clients yet");
-		await waitFor(() => expect(mock.calls).toContain("GET /msp/workspaces"));
-		fireEvent.click(screen.getAllByRole("button", { name: "Add client" })[0]);
+		await addClient();
 		expect(dialog().getByLabelText(/^Name/)).toBeInTheDocument();
 		expect(dialog().queryByRole("radio")).toBeNull();
 	});
@@ -138,9 +243,7 @@ describe.skip("own workspaces on the Clients page", () => {
 			server: { state: "no_rights", message, room: 0 },
 		});
 		openApp(mock, LIST);
-		await screen.findByText("No clients yet");
-		await waitFor(() => expect(mock.calls).toContain("GET /msp/workspaces"));
-		fireEvent.click(screen.getAllByRole("button", { name: "Add client" })[0]);
+		await addClient();
 		expect(
 			dialog().getByRole("radio", { name: "Own workspace" }),
 		).toBeDisabled();
@@ -150,9 +253,9 @@ describe.skip("own workspaces on the Clients page", () => {
 	it("does not ask staff who cannot make one", async () => {
 		const { mock } = createWorkspaceServer({ canManage: false });
 		openApp(mock, LIST);
-		await screen.findByRole("region", { name: "Own workspaces" });
-		expect(screen.queryByText(/Check your backup/)).toBeNull();
-		fireEvent.click(screen.getAllByRole("button", { name: "Add client" })[0]);
+		await lines();
+		expect(screen.queryByText(/your backup has to cover/)).toBeNull();
+		await addClient();
 		expect(dialog().getByLabelText(/^Name/)).toBeInTheDocument();
 	});
 });
@@ -193,7 +296,7 @@ describe("the choice on the Fleet page", () => {
 		expect(
 			await screen.findByLabelText(/^Name of the client/),
 		).toBeInTheDocument();
-		expect(address()).toBe("/settings/clients/workspaces/new");
+		expect(address()).toBe("/fleet/workspaces/new");
 	});
 
 	it.each([
@@ -417,11 +520,6 @@ describe("one workspace", () => {
 		expect(actionNames()).toEqual([]);
 	});
 
-	it.each(["w1", "new"])("%s keeps Clients marked in the menu", (page) => {
-		expect(settingsActiveHref(`${LIST}/workspaces/${page}`)).toBe(LIST);
-		expect(settingsActiveHref("/settings/users")).toBe("/settings/users");
-	});
-
 	it("says so when it is not there", async () => {
 		const { mock } = createWorkspaceServer({ workspaces: [] });
 		openApp(mock, PAGE);
@@ -466,10 +564,10 @@ describe("without a licence", () => {
 		]);
 	});
 
-	it.skip("the menu and the list stay while the server has workspaces", async () => {
+	it("the menu and the list stay while the server has workspaces", async () => {
 		const { mock } = unlicensed({ entitlements: { has_workspaces: true } });
 		openApp(mock, LIST);
-		await screen.findByRole("region", { name: "Own workspaces" });
+		expect(await line("Acme Ltd")).toHaveTextContent("Active");
 		expect(
 			screen.getAllByRole("link").map((link) => link.getAttribute("href")),
 		).toContain(LIST);
@@ -496,14 +594,13 @@ describe("without a licence", () => {
 	});
 });
 
-describe.skip("too many database connections", () => {
+describe("too many database connections", () => {
 	const over = { needed: 120, allowed: 100 };
 	const text = "may open 120 database connections, but PostgreSQL allows 100";
 	const open = async (options) => {
 		openApp(createWorkspaceServer(options).mock, LIST);
-		return within(
-			await screen.findByRole("region", { name: "Own workspaces" }),
-		);
+		await lines();
+		return screen;
 	};
 
 	it("shows the server's words", async () => {
@@ -631,7 +728,7 @@ describe("the first password", () => {
 	});
 });
 describe("making an own workspace", () => {
-	const NEW = "/settings/clients/workspaces/new";
+	const NEW = "/fleet/workspaces/new";
 	const PASSWORD = "First-Pass-1";
 	const check = (over = {}) => ({
 		id: "k1",
@@ -683,7 +780,7 @@ describe("making an own workspace", () => {
 			await vi.advanceTimersByTimeAsync(count * 1000);
 		});
 
-	it.skip("goes from the Clients page to a ready workspace with its password", async () => {
+	it("goes from the Fleet page to a ready workspace with its password", async () => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
 		const app = setUp();
 		app.state.writes["POST /msp/workspaces"] = {
@@ -783,10 +880,9 @@ describe("making an own workspace", () => {
 		},
 	);
 
-	it.skip("goes straight to the form when client logins are not possible here", async () => {
+	it("goes straight to the form when client logins are not possible here", async () => {
 		const app = setUp({ logins: "unsupported" });
 		openApp(app.mock, LIST);
-		await screen.findByText("No clients");
 		fireEvent.click(
 			(await screen.findAllByRole("button", { name: "Add client" }))[0],
 		);

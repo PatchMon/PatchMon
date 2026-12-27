@@ -1,4 +1,4 @@
-export const WORKSPACES_PATH = "/settings/clients/workspaces";
+export const WORKSPACES_PATH = "/fleet/workspaces";
 export const workspacePath = (id) =>
 	`${WORKSPACES_PATH}/${encodeURIComponent(id)}`;
 
@@ -15,6 +15,7 @@ const STATES = {
 	running: { label: "Being created", tone: "badge-primary" },
 	stopped: { label: "Creation stopped", tone: "badge-warning" },
 	active: { label: "Active", tone: "badge-success" },
+	upgrading: { label: "Upgrading", tone: "badge-primary" },
 	unreachable: { label: "Not reachable", tone: "badge-danger" },
 	suspended: { label: "Suspended", tone: "badge-secondary" },
 	still_open: { label: "Still open", tone: "badge-danger" },
@@ -23,9 +24,11 @@ const STATES = {
 	released: { label: "Deleted, address free", tone: "badge-secondary" },
 };
 
-export const conditionOf = ({ state, served, creation }) => {
+export const conditionOf = ({ state, served, creation, problem }) => {
 	if (state === "creating") return creation?.running ? "running" : "stopped";
-	if (state === "active") return served ? "active" : "unreachable";
+	if (state === "active" && !served) {
+		return problem === "upgrading" ? "upgrading" : "unreachable";
+	}
 	if (state === "suspended") return served ? "still_open" : "suspended";
 	return state;
 };
@@ -35,6 +38,10 @@ export const stateOf = (workspace) =>
 		label: workspace.state,
 		tone: "badge-secondary",
 	};
+
+const ATTENTION = ["stopped", "unreachable", "still_open", "deleting"];
+export const needsAttention = (workspace) =>
+	ATTENTION.includes(conditionOf(workspace));
 
 export const isGone = ({ state }) => ["deleted", "released"].includes(state);
 

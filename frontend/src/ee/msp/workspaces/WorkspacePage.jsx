@@ -40,7 +40,7 @@ const Facts = ({ workspace }) => {
 				.filter(Boolean)
 				.join(", "),
 		],
-		["Hosts", workspace.hosts],
+		["Hosts", workspace.hosts ?? workspace.counts?.total],
 		["Database size", sizeText(workspace.size_bytes)],
 		[
 			"Database connections",
@@ -244,7 +244,7 @@ const WorkspacePage = ({ first, onPassword }) => {
 			</div>
 
 			{(notice || reason) && (
-				<FleetNotice>
+				<FleetNotice tone={condition === "upgrading" ? "info" : undefined}>
 					{notice && <p>{notice}</p>}
 					{reason && <p className={notice ? "mt-1" : ""}>{reason}</p>}
 				</FleetNotice>
