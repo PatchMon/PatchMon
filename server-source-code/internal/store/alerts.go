@@ -103,17 +103,26 @@ func pgTimePtrToTime(t pgtype.Timestamp) *time.Time {
 	return nil
 }
 
-// List returns every alert, optionally restricted to one assignee. Includes
-// inactive (resolved) alerts. Callers that render a page of alerts should use
-// ListFiltered instead — this unbounded form exists for the scheduled report
-// renderer, which aggregates over the whole set.
-func (s *AlertsStore) List(ctx context.Context, assignedToUserID *string) ([]AlertWithDetails, error) {
-	p := AlertListParams{}
-	if assignedToUserID != nil {
-		p.Assignment = *assignedToUserID
+// CountOpenBySeverity counts the active, unresolved alerts of each severity, in lower case.
+func (s *AlertsStore) CountOpenBySeverity(ctx context.Context, p AlertListParams) (map[string]int, error) {
+	p.ActiveOnly = true
+	where, args, _ := alertsListWhereSQL(p)
+	rows, err := s.db.DB(ctx).Raw(ctx, "SELECT LOWER(a.severity), COUNT(*)::int FROM alerts a WHERE "+where+
+		" AND a.resolved_at IS NULL AND LOWER(a.severity) IN ('critical', 'error', 'warning', 'informational') GROUP BY 1", args...)
+	if err != nil {
+		return nil, err
 	}
-	alerts, _, err := s.ListFiltered(ctx, p)
-	return alerts, err
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var severity string
+		var n int
+		if err := rows.Scan(&severity, &n); err != nil {
+			return nil, err
+		}
+		out[severity] = n
+	}
+	return out, rows.Err()
 }
 
 // AlertOverview has the numbers of the alert widgets over every alert.

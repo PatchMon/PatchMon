@@ -498,6 +498,7 @@ type Querier interface {
 	GetContainerByID(ctx context.Context, id string) (DockerContainer, error)
 	GetContainerCountsByImageIDs(ctx context.Context, dollar_1 []string) ([]GetContainerCountsByImageIDsRow, error)
 	GetContainersByHostID(ctx context.Context, hostID string) ([]DockerContainer, error)
+	// The 50 most frequent, and 'other' for the rest: the texts come from agents.
 	GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error)
 	GetCoordinationRule(ctx context.Context, id string) (CoordinationRule, error)
 	GetCurrentFleetHome(ctx context.Context) (MspFleetHome, error)
@@ -641,6 +642,7 @@ type Querier interface {
 	GetImageChecksByImageID(ctx context.Context, imageID string) ([]GetImageChecksByImageIDRow, error)
 	GetImagesByHostID(ctx context.Context, hostID string) ([]DockerImage, error)
 	GetImagesByIDs(ctx context.Context, dollar_1 []string) ([]DockerImage, error)
+	// The 50 most frequent, and 'other' for the rest: the texts come from agents.
 	GetImagesBySource(ctx context.Context) ([]GetImagesBySourceRow, error)
 	GetInstallIdentity(ctx context.Context) (GetInstallIdentityRow, error)
 	GetIntegrationsReapply(ctx context.Context, id string) (pgtype.Timestamptz, error)
