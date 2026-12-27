@@ -16,7 +16,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
 	countPermissions,
 	NEW_ROLE_PERMISSIONS,
-	PERMISSION_GROUPS,
 	ROLE_PRESETS,
 	riskBadgeClasses,
 	riskBorderColor,
@@ -27,6 +26,7 @@ import {
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { usePermissionGroups } from "../../ee/msp/workspaces/usePermissionGroups";
 import { permissionsAPI } from "../../utils/api";
 import {
 	calendarAPI,
@@ -75,6 +75,7 @@ export const confirmRoleFeedLoss = async (confirm, role, permissions) => {
 };
 
 const RolesTab = () => {
+	const permissionGroups = usePermissionGroups();
 	const confirm = useConfirm();
 	const toast = useToast();
 	const [editingRole, setEditingRole] = useState(null);
@@ -277,7 +278,10 @@ const RolesTab = () => {
 								{roles &&
 									Array.isArray(roles) &&
 									roles.map((r) => {
-										const { enabled, total } = countPermissions(r);
+										const { enabled, total } = countPermissions(
+											r,
+											permissionGroups,
+										);
 										return (
 											<th
 												key={r.role}
@@ -310,7 +314,7 @@ const RolesTab = () => {
 							{roles &&
 								Array.isArray(roles) &&
 								roles.length > 0 &&
-								PERMISSION_GROUPS.map((group) => {
+								permissionGroups.map((group) => {
 									const GroupIcon = group.icon;
 									return [
 										/* Group header row */
@@ -423,6 +427,7 @@ const RolePermissionsCard = ({
 	onSave,
 	onDelete,
 }) => {
+	const permissionGroups = usePermissionGroups();
 	const [permissions, setPermissions] = useState(role);
 
 	// Sync permissions state with role prop when it changes
@@ -542,7 +547,7 @@ const RolePermissionsCard = ({
 			</div>
 
 			<div className="px-6 py-4 space-y-6">
-				{PERMISSION_GROUPS.map((group) => {
+				{permissionGroups.map((group) => {
 					const GroupIcon = group.icon;
 					return (
 						<div key={group.id}>
@@ -603,6 +608,7 @@ const RolePermissionsCard = ({
 
 // Add Role Modal Component
 const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
+	const permissionGroups = usePermissionGroups();
 	const confirm = useConfirm();
 	const roleNameInputId = useId();
 	const [formData, setFormData] = useState({
@@ -660,7 +666,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 	const isGroupAllSelected = (group) =>
 		group.permissions.every((p) => formData[p.key]);
 
-	const { enabled, total } = countPermissions(formData);
+	const { enabled, total } = countPermissions(formData, permissionGroups);
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, {
@@ -746,7 +752,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 
 					{/* Grouped permissions */}
 					<div className="space-y-5">
-						{PERMISSION_GROUPS.map((group) => {
+						{permissionGroups.map((group) => {
 							const GroupIcon = group.icon;
 							const allSelected = isGroupAllSelected(group);
 							return (

@@ -104,12 +104,17 @@ WITH server AS (
     WHERE s.labels IS NOT NULL
     UNION ALL
     SELECT s.server_id, s.server, s.licence, s.server, s.hosts, s.active_30d, s.outdated, s.security FROM server s WHERE s.labels IS NULL
+), every AS (
+    SELECT false AS workspace, r.server_id, r.server, r.licence, r.name, r.hosts, r.active_30d, r.outdated, r.security FROM row_of r
+    UNION ALL
+    SELECT true, NULL, item->>'address', $5::text, item->>'label', (item->>'hosts')::int, (item->>'active_30d')::int, (item->>'outdated')::int, (item->>'security')::int
+    FROM jsonb_array_elements($7::jsonb) AS item
 )
-SELECT COALESCE(r.server_id, '')::text AS server_id, r.server::text AS server, r.licence::text AS licence, COALESCE(r.name, '')::text AS name, r.hosts::int AS hosts, r.active_30d::int AS active_30d, r.outdated::int AS outdated, r.security::int AS security,
+SELECT r.workspace, COALESCE(r.server_id, '')::text AS server_id, r.server::text AS server, r.licence::text AS licence, COALESCE(r.name, '')::text AS name, COALESCE(r.hosts, -1)::int AS hosts, COALESCE(r.active_30d, -1)::int AS active_30d, COALESCE(r.outdated, -1)::int AS outdated, COALESCE(r.security, -1)::int AS security,
     (COUNT(*) OVER ())::int AS total
-FROM row_of r
+FROM every r
 WHERE $1::text = '' OR POSITION(LOWER($1) IN LOWER(r.name)) > 0 OR POSITION(LOWER($1) IN LOWER(r.server)) > 0
-ORDER BY r.hosts DESC, NULLIF(LOWER(r.name), '') NULLS LAST, LOWER(r.server), r.server_id
+ORDER BY r.hosts DESC NULLS LAST, NULLIF(LOWER(r.name), '') NULLS LAST, LOWER(r.server), r.server_id
 LIMIT $3 OFFSET $2
 `
 
@@ -120,9 +125,11 @@ type ListFleetClientRowsParams struct {
 	OwnName    string `json:"own_name"`
 	OwnLicence string `json:"own_licence"`
 	OwnRows    []byte `json:"own_rows"`
+	Workspaces []byte `json:"workspaces"`
 }
 
 type ListFleetClientRowsRow struct {
+	Workspace bool   `json:"workspace"`
 	ServerID  string `json:"server_id"`
 	Server    string `json:"server"`
 	Licence   string `json:"licence"`
@@ -134,7 +141,7 @@ type ListFleetClientRowsRow struct {
 	Total     int32  `json:"total"`
 }
 
-// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name.
+// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name. A number of an own workspace that was never counted is -1.
 func (q *Queries) ListFleetClientRows(ctx context.Context, arg ListFleetClientRowsParams) ([]ListFleetClientRowsRow, error) {
 	rows, err := q.db.Query(ctx, listFleetClientRows,
 		arg.Search,
@@ -143,6 +150,7 @@ func (q *Queries) ListFleetClientRows(ctx context.Context, arg ListFleetClientRo
 		arg.OwnName,
 		arg.OwnLicence,
 		arg.OwnRows,
+		arg.Workspaces,
 	)
 	if err != nil {
 		return nil, err
@@ -152,6 +160,7 @@ func (q *Queries) ListFleetClientRows(ctx context.Context, arg ListFleetClientRo
 	for rows.Next() {
 		var i ListFleetClientRowsRow
 		if err := rows.Scan(
+			&i.Workspace,
 			&i.ServerID,
 			&i.Server,
 			&i.Licence,

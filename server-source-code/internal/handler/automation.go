@@ -33,10 +33,10 @@ func (h *AutomationHandler) WithConfig(cfg *config.Config) *AutomationHandler {
 	return h
 }
 
-// adminModeGuard returns true (and writes a 403) when AdminMode is active.
+// adminModeGuard returns true (and writes a 403) under ADMIN_MODE and in a workspace.
 // Queue totals are process-wide, so they are not shown per context.
-func (h *AutomationHandler) adminModeGuard(w http.ResponseWriter) bool {
-	if h.cfg != nil && h.cfg.AdminMode {
+func (h *AutomationHandler) adminModeGuard(w http.ResponseWriter, r *http.Request) bool {
+	if h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context()) {
 		Error(w, http.StatusForbidden, "Automation is not available in managed mode")
 		return true
 	}
@@ -208,7 +208,7 @@ func (h *AutomationHandler) getQueueLastRunInfo(queueName string) (lastRun strin
 
 // Overview handles GET /automation/overview.
 func (h *AutomationHandler) Overview(w http.ResponseWriter, r *http.Request) {
-	if h.adminModeGuard(w) {
+	if h.adminModeGuard(w, r) {
 		return
 	}
 	queues := []string{
@@ -301,7 +301,7 @@ func (h *AutomationHandler) Overview(w http.ResponseWriter, r *http.Request) {
 
 // Stats handles GET /automation/stats.
 func (h *AutomationHandler) Stats(w http.ResponseWriter, r *http.Request) {
-	if h.adminModeGuard(w) {
+	if h.adminModeGuard(w, r) {
 		return
 	}
 	queues := []string{
@@ -333,7 +333,7 @@ func (h *AutomationHandler) Stats(w http.ResponseWriter, r *http.Request) {
 
 // Jobs handles GET /automation/jobs/:queueName.
 func (h *AutomationHandler) Jobs(w http.ResponseWriter, r *http.Request) {
-	if h.adminModeGuard(w) {
+	if h.adminModeGuard(w, r) {
 		return
 	}
 	queueName := chi.URLParam(r, "queueName")

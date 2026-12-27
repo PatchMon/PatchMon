@@ -313,16 +313,16 @@ func NewPatchingHandler(
 // policy in the wrong zone.
 func (h *PatchingHandler) resolveOrgTimezone(ctx context.Context) string {
 	if h.settings == nil {
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
 	s, err := h.settings.GetFirst(ctx)
 	if err != nil || s == nil {
 		if err != nil {
 			h.log.Warn("patching: resolve org timezone settings load failed", "error", err)
 		}
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
-	return config.ResolveTimezone(s.Timezone, h.cfg)
+	return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, h.cfg))
 }
 
 func isValidPatchUUID(s string) bool {
@@ -2885,10 +2885,17 @@ func setAffectedPackages(m map[string]interface{}, names []byte, count int32) {
 	}
 }
 
+func nonEmptyText(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, nonEmptyText(r.ErrorMessage), r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
@@ -2900,7 +2907,7 @@ func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interfac
 func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, nonEmptyText(r.ErrorMessage), r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
@@ -2912,13 +2919,13 @@ func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]in
 func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, nonEmptyText(r.ErrorMessage), r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
-		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage)
+		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, nonEmptyText(r.ErrorMessage))
 		setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
 		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m

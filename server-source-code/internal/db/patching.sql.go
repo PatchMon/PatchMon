@@ -1124,7 +1124,7 @@ func (q *Queries) IsUnapprovedPolicyRun(ctx context.Context, id string) (bool, e
 }
 
 const listActivePatchRuns = `-- name: ListActivePatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -1148,7 +1148,7 @@ type ListActivePatchRunsRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -1413,7 +1413,7 @@ func (q *Queries) ListPatchPolicyExclusions(ctx context.Context, patchPolicyID s
 }
 
 const listPatchRuns = `-- name: ListPatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -1453,7 +1453,7 @@ type ListPatchRunsRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -1636,7 +1636,7 @@ func (q *Queries) ListPatchRunsByStatus(ctx context.Context, hostIds []string) (
 }
 
 const listPatchRunsOrderByCompletedAt = `-- name: ListPatchRunsOrderByCompletedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -1676,7 +1676,7 @@ type ListPatchRunsOrderByCompletedAtRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -1769,7 +1769,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 }
 
 const listPatchRunsOrderByCompletedAtAsc = `-- name: ListPatchRunsOrderByCompletedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -1809,7 +1809,7 @@ type ListPatchRunsOrderByCompletedAtAscRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -1902,7 +1902,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 }
 
 const listPatchRunsOrderByCreatedAtAsc = `-- name: ListPatchRunsOrderByCreatedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -1942,7 +1942,7 @@ type ListPatchRunsOrderByCreatedAtAscRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -2035,7 +2035,7 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 }
 
 const listPatchRunsOrderByStartedAt = `-- name: ListPatchRunsOrderByStartedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -2075,7 +2075,7 @@ type ListPatchRunsOrderByStartedAtRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -2168,7 +2168,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 }
 
 const listPatchRunsOrderByStartedAtAsc = `-- name: ListPatchRunsOrderByStartedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -2208,7 +2208,7 @@ type ListPatchRunsOrderByStartedAtAscRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -2301,7 +2301,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 }
 
 const listPatchRunsOrderByStatus = `-- name: ListPatchRunsOrderByStatus :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -2341,7 +2341,7 @@ type ListPatchRunsOrderByStatusRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -2434,7 +2434,7 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 }
 
 const listPatchRunsOrderByStatusDesc = `-- name: ListPatchRunsOrderByStatusDesc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -2474,7 +2474,7 @@ type ListPatchRunsOrderByStatusDescRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`
@@ -2567,7 +2567,7 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 }
 
 const listRecentPatchRuns = `-- name: ListRecentPatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -2601,7 +2601,7 @@ type ListRecentPatchRunsRow struct {
 	PackageName               *string          `json:"package_name"`
 	PackageNames              []byte           `json:"package_names"`
 	Status                    string           `json:"status"`
-	ErrorMessage              *string          `json:"error_message"`
+	ErrorMessage              string           `json:"error_message"`
 	StartedAt                 pgtype.Timestamp `json:"started_at"`
 	CompletedAt               pgtype.Timestamp `json:"completed_at"`
 	ScheduledAt               pgtype.Timestamp `json:"scheduled_at"`

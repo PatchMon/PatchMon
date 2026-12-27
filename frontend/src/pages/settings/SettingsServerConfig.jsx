@@ -6,16 +6,18 @@ import BrandingTab from "../../components/settings/BrandingTab";
 import ProtocolUrlTab from "../../components/settings/ProtocolUrlTab";
 import VersionUpdateTab from "../../components/settings/VersionUpdateTab";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 
 const SettingsServerConfig = () => {
 	const location = useLocation();
 	const navigate = useNavigate();
 	const { settings: publicSettings } = useSettings();
-	const isAdminMode = publicSettings?.admin_mode;
+	const inWorkspace = useInWorkspace();
+	const runByOthers = publicSettings?.admin_mode || inWorkspace;
 
 	const allTabs = useMemo(() => {
 		const tabs = [];
-		if (!isAdminMode) {
+		if (!runByOthers) {
 			tabs.push({
 				id: "protocol",
 				name: "Server URL",
@@ -29,7 +31,7 @@ const SettingsServerConfig = () => {
 			icon: Image,
 			href: "/settings/branding",
 		});
-		if (!isAdminMode) {
+		if (!runByOthers) {
 			tabs.push({
 				id: "version",
 				name: "Server Version",
@@ -38,12 +40,12 @@ const SettingsServerConfig = () => {
 			});
 		}
 		return tabs;
-	}, [isAdminMode]);
+	}, [runByOthers]);
 
 	// Determine initial tab from route, falling back to first available tab.
 	const resolveTab = useCallback(
 		(pathname) => {
-			if (!isAdminMode) {
+			if (!runByOthers) {
 				if (
 					pathname === "/settings/server-version" ||
 					pathname === "/settings/server-config/version"
@@ -58,7 +60,7 @@ const SettingsServerConfig = () => {
 			if (pathname === "/settings/branding") return "branding";
 			return allTabs[0]?.id ?? "branding";
 		},
-		[isAdminMode, allTabs],
+		[runByOthers, allTabs],
 	);
 
 	const [activeTab, setActiveTab] = useState(() =>

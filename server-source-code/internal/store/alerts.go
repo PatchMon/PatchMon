@@ -103,17 +103,100 @@ func pgTimePtrToTime(t pgtype.Timestamp) *time.Time {
 	return nil
 }
 
-// List returns every alert, optionally restricted to one assignee. Includes
-// inactive (resolved) alerts. Callers that render a page of alerts should use
-// ListFiltered instead — this unbounded form exists for the overview widgets
-// and the scheduled report renderer, which aggregate over the whole set.
-func (s *AlertsStore) List(ctx context.Context, assignedToUserID *string) ([]AlertWithDetails, error) {
-	p := AlertListParams{}
-	if assignedToUserID != nil {
-		p.Assignment = *assignedToUserID
+// CountOpenBySeverity counts the active, unresolved alerts of each severity, in lower case.
+func (s *AlertsStore) CountOpenBySeverity(ctx context.Context, p AlertListParams) (map[string]int, error) {
+	p.ActiveOnly = true
+	where, args, _ := alertsListWhereSQL(p)
+	rows, err := s.db.DB(ctx).Raw(ctx, "SELECT LOWER(a.severity), COUNT(*)::int FROM alerts a WHERE "+where+
+		" AND a.resolved_at IS NULL AND LOWER(a.severity) IN ('critical', 'error', 'warning', 'informational') GROUP BY 1", args...)
+	if err != nil {
+		return nil, err
 	}
-	alerts, _, err := s.ListFiltered(ctx, p)
-	return alerts, err
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var severity string
+		var n int
+		if err := rows.Scan(&severity, &n); err != nil {
+			return nil, err
+		}
+		out[severity] = n
+	}
+	return out, rows.Err()
+}
+
+// AlertOverview has the numbers of the alert widgets over every alert.
+type AlertOverview struct {
+	Days           []AlertDay                        `json:"days"`
+	ByType         []db.CountAlertsByTypeRow         `json:"by_type"`
+	OpenByAssignee []db.CountOpenAlertsByAssigneeRow `json:"open_by_assignee"`
+	Recent         []AlertWithDetails                `json:"recent"`
+}
+
+// AlertDay has the new and resolved alerts of one day, and the severities of the new ones.
+type AlertDay struct {
+	Day           string `json:"day"`
+	Created       int32  `json:"created"`
+	Resolved      int32  `json:"resolved"`
+	Critical      int32  `json:"critical"`
+	Error         int32  `json:"error"`
+	Warning       int32  `json:"warning"`
+	Informational int32  `json:"informational"`
+}
+
+const alertOverviewDays = 30
+
+// Overview counts days in the time zone tz, or in UTC when tz is unknown. The borders are worked out here because
+// databases differ in the old zone names they know, such as Asia/Calcutta, which browsers still send.
+func (s *AlertsStore) Overview(ctx context.Context, tz string, now time.Time) (AlertOverview, error) {
+	var o AlertOverview
+	q := s.db.DB(ctx).Queries
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		loc = time.UTC
+	}
+	today := now.In(loc)
+	o.Days = make([]AlertDay, alertOverviewDays)
+	starts := make([]pgtype.Timestamp, alertOverviewDays)
+	for i := range starts {
+		day := time.Date(today.Year(), today.Month(), today.Day()-alertOverviewDays+1+i, 0, 0, 0, 0, loc)
+		o.Days[i].Day = time.Date(today.Year(), today.Month(), today.Day()-alertOverviewDays+1+i, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
+		// Where clocks change at midnight, the day starts at the change.
+		if day.Format(time.DateOnly) < o.Days[i].Day {
+			_, day = day.ZoneBounds()
+		}
+		starts[i] = pgtime.From(day.UTC())
+	}
+	created, err := q.CountNewAlertsPerDay(ctx, starts)
+	if err != nil {
+		return o, err
+	}
+	for _, r := range created {
+		d := &o.Days[r.Bucket-1]
+		d.Created, d.Critical, d.Error, d.Warning, d.Informational = r.Total, r.Critical, r.Error, r.Warning, r.Informational
+	}
+	resolved, err := q.CountResolvedAlertsPerDay(ctx, starts)
+	if err != nil {
+		return o, err
+	}
+	for _, r := range resolved {
+		o.Days[r.Bucket-1].Resolved = r.Total
+	}
+	if o.ByType, err = q.CountAlertsByType(ctx); err != nil {
+		return o, err
+	}
+	if o.OpenByAssignee, err = q.CountOpenAlertsByAssignee(ctx); err != nil {
+		return o, err
+	}
+	o.Recent, _, err = s.ListFiltered(ctx, AlertListParams{Limit: 5})
+	return o, err
+}
+
+// Count returns how many alerts there are, up to most.
+func (s *AlertsStore) Count(ctx context.Context, most int) (int64, error) {
+	var n int64
+	err := s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM alerts LIMIT $1) a`, most).Scan(&n)
+	return n, err
 }
 
 // ListFiltered returns a filtered, sorted page of alerts plus the total

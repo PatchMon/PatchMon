@@ -2,6 +2,7 @@ package ee
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -15,6 +16,9 @@ func TestEveryModuleQueueIsInExactlyOnePool(t *testing.T) {
 	}
 	critical, slow := queue.PoolQueues(queue.PoolCritical), queue.PoolQueues(queue.PoolSlow)
 	for _, task := range tasks {
+		if strings.Contains(task.Type, "workspace") {
+			t.Errorf("%s: a server without workspaces would have this job too", task.Type)
+		}
 		_, inCritical := critical[task.Queue]
 		_, inSlow := slow[task.Queue]
 		if inCritical == inSlow {

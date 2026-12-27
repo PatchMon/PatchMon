@@ -13,6 +13,7 @@ import remarkGfm from "remark-gfm";
 import { useAuth } from "../contexts/AuthContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useThemeOptional } from "../contexts/ThemeContext";
+import { useInWorkspace } from "../ee/msp/workspaces/useInWorkspace";
 import { authAPI, versionAPI } from "../utils/api";
 import { useMotionAllowed } from "./glass/useMotionAllowed";
 import ModalPortal from "./ui/ModalPortal";
@@ -24,6 +25,8 @@ import { useDialogFocus } from "./ui/useDialogFocus";
 const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 	const { acceptReleaseNotes, user } = useAuth();
 	const { settings: publicSettings } = useSettings();
+	const inWorkspace = useInWorkspace();
+	const runByOthers = publicSettings?.admin_mode || inWorkspace;
 
 	// Steps are captured when the modal opens so mid-session context updates
 	// don't reshape `steps` under the current `stepIndex`. Newsletter signup
@@ -31,8 +34,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 	// refetch profile mid-wizard. The subscribe step is self-hosted only and
 	// omitted when `admin_mode` or already subscribed at open.
 	const buildSteps = () => {
-		const showSubscribeStep =
-			!publicSettings?.admin_mode && !user?.newsletter_subscribed;
+		const showSubscribeStep = !runByOthers && !user?.newsletter_subscribed;
 		return [
 			"whatsNew",
 			...(showSubscribeStep ? ["subscribe"] : []),
@@ -472,7 +474,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 								</div>
 							</div>
 
-							{!publicSettings?.admin_mode && (
+							{!runByOthers && (
 								<div className="border-t border-secondary-200 dark:border-secondary-600 pt-6">
 									<div className="space-y-3">
 										<h3 className="text-base font-medium text-secondary-900 dark:text-white">
@@ -547,7 +549,7 @@ const ReleaseNotesModal = ({ isOpen, onAccept }) => {
 					className={`${footerCls} sm:flex sm:flex-row-reverse sm:items-center sm:gap-3`}
 					style={fadeStyle}
 				>
-					{publicSettings?.admin_mode ? (
+					{runByOthers ? (
 						<button
 							type="button"
 							onClick={handleClose}

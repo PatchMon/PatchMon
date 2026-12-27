@@ -239,6 +239,7 @@ var allowedOnOnePage = []string{
 	"vulnerabilities/hosts/{id} .collector_errors[].error",
 	"vulnerabilities/hosts/{id} .firewall.rules",
 	"vulnerabilities/findings .items",
+	"vulnerabilities/findings .total",
 }
 
 func compareAnswers(path string, staff, client any, out map[string]string) {

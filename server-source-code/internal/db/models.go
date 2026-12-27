@@ -1081,6 +1081,30 @@ type MspHadClient struct {
 	Since     pgtype.Timestamptz `json:"since"`
 }
 
+type MspWorkspace struct {
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	Address           string             `json:"address"`
+	State             string             `json:"state"`
+	Done              []string           `json:"done"`
+	DatabaseName      string             `json:"database_name"`
+	PasswordEnc       *string            `json:"password_enc"`
+	AdminUsername     string             `json:"admin_username"`
+	AdminEmail        string             `json:"admin_email"`
+	AdminFirstName    string             `json:"admin_first_name"`
+	AdminLastName     string             `json:"admin_last_name"`
+	AdminPasswordHash *string            `json:"admin_password_hash"`
+	LastError         *string            `json:"last_error"`
+	CreatedByUserID   *string            `json:"created_by_user_id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	ActiveAt          pgtype.Timestamptz `json:"active_at"`
+	SuspendedAt       pgtype.Timestamptz `json:"suspended_at"`
+	DeletedAt         pgtype.Timestamptz `json:"deleted_at"`
+	Usage             []byte             `json:"usage"`
+	CountedAt         pgtype.Timestamptz `json:"counted_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
 type MvPackageStat struct {
 	PackageID       string `json:"package_id"`
 	TotalInstalls   int32  `json:"total_installs"`

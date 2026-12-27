@@ -49,9 +49,12 @@ export const provideField = (family, provide) =>
 export const overPool = (family) =>
 	family?.hosts != null && family.pool != null && family.hosts > family.pool;
 
-export const familyText = ({ hosts, home_hosts: home, min_hosts: min }) =>
+export const familyText = (
+	{ hosts, home_hosts: home, min_hosts: min },
+	withWorkspaces = false,
+) =>
 	[
-		`Hosts on your licence: ${home} on this server and ${hosts - home} on servers that you provide a licence for. Clients with their own licence are not counted.`,
+		`Hosts on your licence: ${home} on this server${withWorkspaces ? " with its own workspaces" : ""} and ${hosts - home} on servers that you provide a licence for. Clients with their own licence are not counted.`,
 		min > hosts && `Your minimum is ${min} hosts.`,
 	]
 		.filter(Boolean)

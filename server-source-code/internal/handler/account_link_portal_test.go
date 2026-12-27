@@ -29,4 +29,13 @@ func TestSettingsNameSignedInLinksOnlyWhereTheyWork(t *testing.T) {
 			t.Errorf("%s: %v", name, got)
 		}
 	}
+	t.Cleanup(hostctx.EnableWorkspaces())
+	if got := addPortalLinks(on, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(in), map[string]interface{}{}); len(got) != 0 {
+		t.Errorf("in a workspace: %v", got)
+	}
+	rec := httptest.NewRecorder()
+	NewAccountLinkHandler(nil, nil, nil, nil, nil, nil, nil, false, nil).Status(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(in))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("account link in a workspace: %d", rec.Code)
+	}
 }

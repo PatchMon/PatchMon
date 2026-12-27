@@ -3,6 +3,13 @@ import { Fragment, useState } from "react";
 import InfoTooltip from "../../../components/ui/InfoTooltip";
 import TableShell from "../../../components/ui/TableShell";
 import { formatDate, formatRelativeTime } from "../../../utils/api";
+import {
+	WorkspaceActions,
+	WorkspaceCounted,
+	WorkspaceHosts,
+	WorkspaceName,
+	WorkspaceStatus,
+} from "../workspaces/WorkspaceCells";
 import ClientActions from "./ClientActions";
 import { ActiveHostsInfo, Count, MUTED, TD, TH } from "./fleetCells";
 import { clientStatus, licenceText, memberPlace } from "./fleetText";
@@ -202,9 +209,12 @@ const FleetList = ({
 	const canRename = access.canManage && !access.ended;
 	const [openId, setOpenId] = useState(null);
 	const onlyShared = rows.every(({ place }) => place === "shared");
+	const anyServer = rows.some(({ place }) => place === "own_server");
 	const columns = [
 		...COLUMNS,
-		{ label: onlyShared ? "Host groups" : "Last report" },
+		{
+			label: anyServer ? "Last report" : onlyShared ? "Host groups" : "Details",
+		},
 	];
 	const toggle = (id) => setOpenId((current) => (current === id ? null : id));
 	const sharedActions = (client) => (
@@ -240,6 +250,43 @@ const FleetList = ({
 		<>
 			<ul className="grid gap-3 md:grid-cols-2 xl:hidden" data-glass-table>
 				{rows.map(({ place, client }) => {
+					if (place === "own_workspace") {
+						return (
+							<li key={client.id} className="card flex flex-col gap-3 p-4">
+								<WorkspaceName client={client} />
+								<WorkspaceStatus client={client} />
+								<dl className="grid grid-cols-2 gap-3 text-sm text-secondary-900 dark:text-white">
+									<div>
+										<dt className={MUTED}>
+											Hosts <ActiveHostsInfo />
+										</dt>
+										<dd>
+											<WorkspaceHosts client={client} />
+										</dd>
+									</div>
+									<div>
+										<dt className={MUTED}>Outdated hosts</dt>
+										<dd>
+											<Count value={client.counts?.outdated} tone="warning" />
+										</dd>
+									</div>
+									<div>
+										<dt className={MUTED}>Hosts with security updates</dt>
+										<dd>
+											<Count value={client.counts?.security} tone="danger" />
+										</dd>
+									</div>
+									<div>
+										<dt className={MUTED}>Last count</dt>
+										<dd>
+											<WorkspaceCounted client={client} />
+										</dd>
+									</div>
+								</dl>
+								<WorkspaceActions client={client} />
+							</li>
+						);
+					}
 					if (place === "shared") {
 						return (
 							<li key={client.id} className="card flex flex-col gap-3 p-4">
@@ -380,6 +427,36 @@ const FleetList = ({
 						</thead>
 						<tbody className="divide-y divide-secondary-200 bg-white dark:divide-secondary-600 dark:bg-secondary-800">
 							{rows.map(({ place, client }) => {
+								if (place === "own_workspace") {
+									return (
+										<tr
+											key={client.id}
+											className="transition-colors hover:bg-secondary-50 dark:hover:bg-secondary-700"
+										>
+											<td className={`${TD} min-w-[10.5rem] max-w-[18rem]`}>
+												<WorkspaceName client={client} />
+											</td>
+											<td className={`${TD} min-w-[9rem] max-w-[14rem]`}>
+												<WorkspaceStatus client={client} />
+											</td>
+											<td className={TD}>
+												<WorkspaceHosts client={client} />
+											</td>
+											<td className={TD}>
+												<Count value={client.counts?.outdated} tone="warning" />
+											</td>
+											<td className={TD}>
+												<Count value={client.counts?.security} tone="danger" />
+											</td>
+											<td className={`${TD} min-w-[8.5rem] max-w-[14rem]`}>
+												<WorkspaceCounted client={client} />
+											</td>
+											<td className={`${TD} min-w-[13.5rem]`}>
+												<WorkspaceActions client={client} />
+											</td>
+										</tr>
+									);
+								}
 								if (place === "shared") {
 									const open = openId === client.id;
 									return (

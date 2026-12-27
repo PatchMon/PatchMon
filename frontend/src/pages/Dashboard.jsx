@@ -98,7 +98,10 @@ import ClientNoHosts from "../ee/msp/client/ClientNoHosts";
 import { isClientCard } from "../ee/msp/client/clientDashboard";
 import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-import { dashboardStatsQuery } from "../queries/pageQueries";
+import {
+	alertsOverviewQuery,
+	dashboardStatsQuery,
+} from "../queries/pageQueries";
 import {
 	adminUsersAPI,
 	alertsAPI,
@@ -108,6 +111,7 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
+import { groupCardsByType } from "../utils/dashboardGroups";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { securityUpdatesCoverage } from "../utils/securityCoverage";
@@ -503,14 +507,9 @@ const Dashboard = ({ onEditModeChange }) => {
 		cardPreferences.some(
 			(c) => ALERTING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
 		);
-	const { data: alerting_alerts } = useQuery({
-		queryKey: ["alerts"],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlerts();
-			return response.data.data || [];
-		},
+	const { data: alerting_overview } = useQuery({
+		...alertsOverviewQuery,
 		staleTime: 30 * 1000,
-		refetchInterval: 30 * 1000,
 		enabled: is_any_alerting_card_enabled,
 	});
 	const { data: alerting_stats } = useQuery({
@@ -1282,25 +1281,28 @@ const Dashboard = ({ onEditModeChange }) => {
 
 			case "alertStatusBoxes":
 				return (
-					<AlertStatusBoxes stats={alerting_stats} alerts={alerting_alerts} />
+					<AlertStatusBoxes
+						stats={alerting_stats}
+						overview={alerting_overview}
+					/>
 				);
 
 			case "alertSeverityDoughnut":
 				return <AlertSeverityDoughnut stats={alerting_stats} />;
 
 			case "alertVolumeTrend":
-				return <AlertVolumeTrend alerts={alerting_alerts} />;
+				return <AlertVolumeTrend overview={alerting_overview} />;
 
 			case "alertsByType":
-				return <AlertsByType alerts={alerting_alerts} />;
+				return <AlertsByType overview={alerting_overview} />;
 
 			case "recentAlerts":
-				return <RecentAlerts alerts={alerting_alerts} />;
+				return <RecentAlerts overview={alerting_overview} />;
 
 			case "alertResponderWorkload":
 				return (
 					<AlertResponderWorkload
-						alerts={alerting_alerts}
+						overview={alerting_overview}
 						users={alerting_users}
 					/>
 				);
@@ -2200,20 +2202,7 @@ const Dashboard = ({ onEditModeChange }) => {
 							const all_cards = edit_mode_order.filter((c) =>
 								cardPermitted(c.cardId),
 							);
-							const card_groups = [];
-							let current_group = null;
-							all_cards.forEach((card) => {
-								const card_type = getCardType(card.cardId);
-								if (!current_group || current_group.type !== card_type) {
-									current_group = {
-										type: card_type,
-										cards: [card],
-									};
-									card_groups.push(current_group);
-								} else {
-									current_group.cards.push(card);
-								}
-							});
+							const card_groups = groupCardsByType(all_cards, getCardType);
 							// Within each group: enabled first (by order), then hidden at the end (by order)
 							card_groups.forEach((group) => {
 								group.cards.sort((a, b) => {
@@ -2237,7 +2226,7 @@ const Dashboard = ({ onEditModeChange }) => {
 								<>
 									{card_groups.map((group) => (
 										<div
-											key={`edit-group-${group.type}`}
+											key={group.key}
 											className={getGroupClassNameForLayout(group.type, layout)}
 										>
 											{group.cards.map((card) => {
@@ -2388,28 +2377,13 @@ const Dashboard = ({ onEditModeChange }) => {
 						.sort((a, b) => a.order - b.order);
 
 					// Group consecutive cards of the same type for proper layout
-					const cardGroups = [];
-					let currentGroup = null;
-
-					enabledCards.forEach((card) => {
-						const cardType = getCardType(card.cardId);
-
-						if (!currentGroup || currentGroup.type !== cardType) {
-							currentGroup = {
-								type: cardType,
-								cards: [card],
-							};
-							cardGroups.push(currentGroup);
-						} else {
-							currentGroup.cards.push(card);
-						}
-					});
+					const cardGroups = groupCardsByType(enabledCards, getCardType);
 
 					return (
 						<>
 							{cardGroups.map((group) => (
 								<div
-									key={`group-${group.type}`}
+									key={group.key}
 									className={`${getGroupClassName(group.type)} motion-stagger`}
 								>
 									{group.cards.map((card) => (

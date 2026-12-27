@@ -114,10 +114,20 @@ export const vulnAPI = {
 		api
 			.get(`${BASE}/hosts/${encodeURIComponent(hostId)}`)
 			.then((res) => normaliseHostView(res.data)),
-	getFindings: (kind) =>
-		api
-			.get(`${BASE}/findings`, { params: clean({ kind }) })
-			.then((res) => asItems(res.data)),
+	getFindings: async (kind) => {
+		const all = new Map();
+		let after;
+		do {
+			const { data } = await api.get(`${BASE}/findings`, {
+				params: clean({ kind, page_size: 500, after }),
+			});
+			for (const f of asItems(data)) {
+				all.set(JSON.stringify([f.host_id, f.kind, f.ref]), f);
+			}
+			after = data?.next;
+		} while (after);
+		return [...all.values()];
+	},
 	getScans: () =>
 		api
 			.get(`${BASE}/scans`, { params: { page_size: 100 } })
@@ -143,11 +153,13 @@ export const isLimitReason = (reason) =>
 
 const plural = (n, one, many) => (n === 1 ? one : many);
 
-export const limitReasonText = (reason, limit) => {
+export const limitReasonText = (reason, limit, workspacesOn = false) => {
 	const n = Number.isInteger(limit) ? limit : null;
 	if (reason === "host_limit") {
 		return n === null
-			? "Your licence's hosts including Macs are all in use. Add a pack to cover more."
+			? workspacesOn
+				? "Your licence has no room for more hosts."
+				: "Your licence's hosts including Macs are all in use. Add a pack to cover more."
 			: `Your licence covers ${n} ${plural(n, "host", "hosts")} including Macs. Add a pack to cover more.`;
 	}
 	if (reason === "daily_limit") {
@@ -217,7 +229,7 @@ export const scanResultMessage = (res, body) => {
 	};
 };
 
-export const scanErrorMessage = (error) => {
+export const scanErrorMessage = (error, workspacesOn = false) => {
 	const status = error?.response?.status;
 	const msg = error?.response?.data?.error;
 	const limit = error?.response?.data?.limit;
@@ -230,7 +242,7 @@ export const scanErrorMessage = (error) => {
 		);
 	}
 	if (status === 402 && error?.response?.data?.limit_key === "pmvas")
-		return limitReasonText("host_limit", limit);
+		return limitReasonText("host_limit", limit, workspacesOn);
 	if (status === 402)
 		return (
 			msg || "Your licence host limit for vulnerability scanning is reached."

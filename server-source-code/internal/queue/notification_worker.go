@@ -23,6 +23,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mailer"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
@@ -834,7 +835,7 @@ func (h *NotificationDeliverHandler) sendWebhook(ctx context.Context, plain stri
 		sig := hex.EncodeToString(mac.Sum(nil))
 		req.Header.Set("X-PatchMon-Signature", "sha256="+sig)
 	}
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return notifications.NewDeliveryError(err)
@@ -1170,7 +1171,7 @@ func (h *NotificationDeliverHandler) sendNtfy(ctx context.Context, plain string,
 		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
 
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return notifications.NewDeliveryError(err)
@@ -1333,6 +1334,9 @@ func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context,
 	return false
 }
 
+// maxDeliveryError is what the log keeps of the answer of a mail server or webhook.
+const maxDeliveryError = 1024
+
 func (h *NotificationDeliverHandler) logDelivery(ctx context.Context, d *database.DB, p notifications.NotificationDeliverPayload, status string, logErr error, errMsg string) {
 	if d == nil {
 		return
@@ -1341,6 +1345,7 @@ func (h *NotificationDeliverHandler) logDelivery(ctx context.Context, d *databas
 	if logErr != nil {
 		em = logErr.Error()
 	}
+	em = store.CutText(em, maxDeliveryError)
 	var emPtr *string
 	if em != "" {
 		emPtr = &em

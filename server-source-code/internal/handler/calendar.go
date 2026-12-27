@@ -195,13 +195,13 @@ func (h *CalendarHandler) settingsFor(ctx context.Context) (*models.Settings, er
 func (h *CalendarHandler) env(r *http.Request, s *models.Settings) calendar.Env {
 	env := calendar.Env{ContextHost: contextHostName(r)}
 	if h.cfg != nil {
-		env.AdminMode = h.cfg.AdminMode
+		env.AdminMode = h.cfg.AdminMode || inWorkspace(r.Context())
 	}
 	if s != nil {
 		env.AlertsEnabled = s.AlertsEnabled
-		env.OrgTimezone = config.ResolveTimezone(s.Timezone, h.cfg)
+		env.OrgTimezone = config.ResolveTimezone(s.Timezone, ContextConfig(r.Context(), h.cfg))
 	} else {
-		env.OrgTimezone = config.ResolveTimezone(nil, h.cfg)
+		env.OrgTimezone = config.ResolveTimezone(nil, ContextConfig(r.Context(), h.cfg))
 	}
 	return env
 }

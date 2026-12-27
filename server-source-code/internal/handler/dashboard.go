@@ -237,6 +237,12 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 			params.Limit = hostsListAPIPageLimit
 		}
 	}
+	rows, err := h.dashboard.CountHostRows(r.Context(), params.Limit)
+	place := placeToRead(w, r, readHostRow*rows, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	res, err := h.dashboard.GetHostsWithCounts(r.Context(), params)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load hosts")
@@ -251,10 +257,10 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	unknownToClients(r.Context(), res.Items...)
 	if limitRaw == "" {
 		// Legacy unwrapped shape — the bare array.
-		JSON(w, http.StatusOK, res.Items)
+		place.json(res.Items)
 		return
 	}
-	JSON(w, http.StatusOK, res)
+	place.json(res)
 }
 
 // hostsListParamsFromQuery parses the parameters shared by the hosts list and
@@ -762,6 +768,11 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	place := placeToRead(w, r, readActivityRow*int64(limit), nil)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, total, err := h.activity.List(r.Context(), store.ListAgentActivityParams{
 		HostID:    hostID,
 		Direction: direction,
@@ -788,7 +799,7 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 		items = append(items, item)
 	}
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"hostId":       hostID,
 		"apiId":        host.ApiID,
 		"friendlyName": host.FriendlyName,

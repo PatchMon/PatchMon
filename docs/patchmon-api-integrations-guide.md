@@ -4224,6 +4224,10 @@ You can give a credential only what your own role may do. `get` needs `can_view_
 
 ---
 
+### Lists of the Web Interface's API
+
+The endpoints below return complete lists. Some lists of the API that the web interface uses have an end since 2.2.0: 1,000 alerts, 500 CVE findings and 1,000 rows of a Docker list in one answer. If a script of yours reads them, see [Most Rows in One Answer](https://patchmon.net/docs/patchmon-operator-guide#most-rows-in-one-answer) in the Operator Guide for how to get the rest.
+
 ### API Endpoints
 
 All endpoints are prefixed with `/api/v1/api` and require Basic Authentication with a credential that has the appropriate scope.

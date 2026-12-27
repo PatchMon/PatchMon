@@ -31,6 +31,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
@@ -79,6 +80,7 @@ func TestMain(m *testing.M) {
 	testUnit = &module{net: network{roots: world.roots, dial: world.dial},
 		now: func() time.Time { return time.Now().UTC().Add(time.Duration(clock.Load())) }}
 	testUnit.register(nil, false)
+	workspace.Register()
 	code := pgtest.Main(m)
 	if code != 0 && testing.Verbose() {
 		_, _ = os.Stderr.WriteString(logs.String())

@@ -11,6 +11,143 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAlertsByType = `-- name: CountAlertsByType :many
+SELECT COALESCE(NULLIF(type, ''), 'unknown')::text AS type, COUNT(*)::int AS count FROM alerts GROUP BY 1 ORDER BY 2 DESC, 1
+`
+
+type CountAlertsByTypeRow struct {
+	Type  string `json:"type"`
+	Count int32  `json:"count"`
+}
+
+func (q *Queries) CountAlertsByType(ctx context.Context) ([]CountAlertsByTypeRow, error) {
+	rows, err := q.db.Query(ctx, countAlertsByType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountAlertsByTypeRow
+	for rows.Next() {
+		var i CountAlertsByTypeRow
+		if err := rows.Scan(&i.Type, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countNewAlertsPerDay = `-- name: CountNewAlertsPerDay :many
+SELECT width_bucket(created_at, $1::timestamp[])::int AS bucket, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical,
+    COUNT(*) FILTER (WHERE severity = 'error')::int AS error, COUNT(*) FILTER (WHERE severity = 'warning')::int AS warning,
+    COUNT(*) FILTER (WHERE severity = 'informational')::int AS informational
+FROM alerts WHERE created_at >= ($1::timestamp[])[1] GROUP BY 1
+`
+
+type CountNewAlertsPerDayRow struct {
+	Bucket        int32 `json:"bucket"`
+	Total         int32 `json:"total"`
+	Critical      int32 `json:"critical"`
+	Error         int32 `json:"error"`
+	Warning       int32 `json:"warning"`
+	Informational int32 `json:"informational"`
+}
+
+// bucket 1 starts at the first of starts. The last one has no end.
+func (q *Queries) CountNewAlertsPerDay(ctx context.Context, starts []pgtype.Timestamp) ([]CountNewAlertsPerDayRow, error) {
+	rows, err := q.db.Query(ctx, countNewAlertsPerDay, starts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountNewAlertsPerDayRow
+	for rows.Next() {
+		var i CountNewAlertsPerDayRow
+		if err := rows.Scan(
+			&i.Bucket,
+			&i.Total,
+			&i.Critical,
+			&i.Error,
+			&i.Warning,
+			&i.Informational,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countOpenAlertsByAssignee = `-- name: CountOpenAlertsByAssignee :many
+SELECT COALESCE(a.assigned_to_user_id, '')::text AS user_id, COUNT(*)::int AS count
+FROM alerts a
+LEFT JOIN LATERAL (SELECT ah.action FROM alert_history ah WHERE ah.alert_id = a.id ORDER BY ah.created_at DESC, ah.id DESC LIMIT 1) h ON TRUE
+WHERE h.action IS NULL OR LOWER(h.action) NOT IN ('done', 'resolved')
+GROUP BY 1 ORDER BY 2 DESC, 1
+`
+
+type CountOpenAlertsByAssigneeRow struct {
+	UserID string `json:"user_id"`
+	Count  int32  `json:"count"`
+}
+
+// Open like the status filter of the list: no action, or one that does not end the alert. ” stands for nobody.
+func (q *Queries) CountOpenAlertsByAssignee(ctx context.Context) ([]CountOpenAlertsByAssigneeRow, error) {
+	rows, err := q.db.Query(ctx, countOpenAlertsByAssignee)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountOpenAlertsByAssigneeRow
+	for rows.Next() {
+		var i CountOpenAlertsByAssigneeRow
+		if err := rows.Scan(&i.UserID, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countResolvedAlertsPerDay = `-- name: CountResolvedAlertsPerDay :many
+SELECT width_bucket(resolved_at, $1::timestamp[])::int AS bucket, COUNT(*)::int AS total
+FROM alerts WHERE resolved_at >= ($1::timestamp[])[1] GROUP BY 1
+`
+
+type CountResolvedAlertsPerDayRow struct {
+	Bucket int32 `json:"bucket"`
+	Total  int32 `json:"total"`
+}
+
+func (q *Queries) CountResolvedAlertsPerDay(ctx context.Context, starts []pgtype.Timestamp) ([]CountResolvedAlertsPerDayRow, error) {
+	rows, err := q.db.Query(ctx, countResolvedAlertsPerDay, starts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountResolvedAlertsPerDayRow
+	for rows.Next() {
+		var i CountResolvedAlertsPerDayRow
+		if err := rows.Scan(&i.Bucket, &i.Total); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createAlert = `-- name: CreateAlert :one
 INSERT INTO alerts (id, type, severity, title, message, metadata, is_active, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, COALESCE($6::jsonb, '{}'::jsonb), COALESCE($7, true), NOW(), NOW())

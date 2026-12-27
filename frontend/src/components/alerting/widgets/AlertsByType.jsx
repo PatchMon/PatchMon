@@ -23,20 +23,13 @@ const TYPE_COLORS = {
 	host_reenrolled: "#f59e0b",
 };
 
-const AlertsByType = ({ alerts }) => {
+const AlertsByType = ({ overview }) => {
 	const { isDark, isGlass } = useTheme();
 	const navigate = useNavigate();
 	const chart_ref = useRef(null);
 
 	const { labels, counts, colors, type_keys, has_data } = useMemo(() => {
-		const type_map = {};
-		for (const alert of alerts || []) {
-			const type = alert.type || "unknown";
-			type_map[type] = (type_map[type] || 0) + 1;
-		}
-
-		// Sort by count descending
-		const sorted = Object.entries(type_map).sort((a, b) => b[1] - a[1]);
+		const sorted = (overview?.by_type || []).map((t) => [t.type, t.count]);
 		const _labels = sorted.map(([type]) => formatAlertType(type));
 		const _counts = sorted.map(([, count]) => count);
 		const _colors = sorted.map(([type]) => TYPE_COLORS[type] || "#6b7280");
@@ -49,7 +42,7 @@ const AlertsByType = ({ alerts }) => {
 			type_keys: _keys,
 			has_data: sorted.length > 0,
 		};
-	}, [alerts]);
+	}, [overview]);
 
 	const chart_data = {
 		labels: has_data ? labels : ["No alerts"],

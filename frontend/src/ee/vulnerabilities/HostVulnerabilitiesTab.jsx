@@ -21,6 +21,7 @@ import {
 	isClientInventory,
 } from "../msp/client/vulnScope";
 import { useClientMode } from "../msp/useClientMode";
+import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
 import ActionCard from "./ActionCard";
 import CveDrawer from "./CveDrawer";
 import { FindingsList } from "./ExposureTab";
@@ -82,6 +83,7 @@ const sortVulns = (rows) =>
 
 const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const { canManageHosts, entitlements } = useAuth();
+	const workspacesOn = useWorkspacesOn();
 	const canManage = canManageHosts();
 	const clientMode = useClientMode();
 	const canScan = canManage && entitlements?.modules?.pmvas !== "read_only";
@@ -153,7 +155,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 					{data?.host?.limit_reason ? (
 						<>
 							Not scanned.{" "}
-							{limitReasonText(data.host.limit_reason, data.host.limit_value)}{" "}
+							{limitReasonText(
+								data.host.limit_reason,
+								data.host.limit_value,
+								workspacesOn,
+							)}{" "}
 							<LicenceLimitLink />
 						</>
 					) : clientMode ? (
@@ -222,7 +228,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						</span>
 						{host.limit_reason && (
 							<span className="text-xs text-warning-700 dark:text-warning-300">
-								{limitReasonText(host.limit_reason, host.limit_value)}{" "}
+								{limitReasonText(
+									host.limit_reason,
+									host.limit_value,
+									workspacesOn,
+								)}{" "}
 								<LicenceLimitLink />
 							</span>
 						)}

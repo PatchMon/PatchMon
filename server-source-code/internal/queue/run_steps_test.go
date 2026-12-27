@@ -14,6 +14,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
@@ -2652,4 +2653,55 @@ func (l *stepLab) stepDone(sql string) {
 	l.t.Helper()
 	l.exec(`UPDATE patch_run_steps SET status = 'succeeded', finished_at = NOW() WHERE kind = 'guest_check'`)
 	l.exec(sql)
+}
+
+func TestTheSnapshotSweepVisitsEachContextOnce(t *testing.T) {
+	const a, b = "a.example.test", "b.example.test"
+	entries := []*hostctx.Entry{{ID: "ca", Host: a, DatabaseURL: "postgresql://u:p@127.0.0.1:1/a"}, {ID: "cb", Host: b, DatabaseURL: "postgresql://u:p@127.0.0.1:1/b"}}
+	for name, tc := range map[string]struct {
+		pools func(t *testing.T, dbs map[string]*database.DB) *hostctx.PoolCache
+		all   bool
+	}{
+		"plain": {func(*testing.T, map[string]*database.DB) *hostctx.PoolCache { return nil }, false},
+		"cloud": {func(t *testing.T, dbs map[string]*database.DB) *hostctx.PoolCache {
+			setMultiContext(t, true)
+			return hostctxtest.PoolCache(hostctxtest.Registry(t, entries...), dbs)
+		}, true},
+		"own workspaces": {func(t *testing.T, dbs map[string]*database.DB) *hostctx.PoolCache {
+			return hostctxtest.Workspaces(t, hostctxtest.NewSource(workspaceRow("a", a, hostctx.WorkspaceActive), workspaceRow("b", b, hostctx.WorkspaceActive)), dbs).Pools()
+		}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dbs := map[string]*database.DB{"": pgtest.OpenEmpty(t), a: pgtest.OpenEmpty(t), b: pgtest.OpenEmpty(t)}
+			for host, d := range dbs {
+				for _, sql := range []string{
+					`INSERT INTO install_state (id, setup_completed_at) VALUES (1, NOW()) ON CONFLICT DO NOTHING`,
+					`CREATE TABLE visits (n INT)`,
+					`CREATE FUNCTION visited() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO visits VALUES (1); RETURN NULL; END $$`,
+					`CREATE TRIGGER visited AFTER UPDATE ON guest_snapshots FOR EACH STATEMENT EXECUTE FUNCTION visited()`,
+				} {
+					if _, err := d.Exec(t.Context(), sql); err != nil {
+						t.Fatalf("%q: %v", host, err)
+					}
+				}
+			}
+			reg := agentregistry.New()
+			h := NewRunStepsHandler(dbs[""], tc.pools(t, dbs), reg, nil, nil, slog.New(slog.DiscardHandler))
+			if err := h.ProcessTask(t.Context(), asynq.NewTask(TypeAdvanceRunSteps, nil)); err != nil {
+				t.Fatal(err)
+			}
+			for host, d := range dbs {
+				var n, want int
+				if err := d.RawQueryRow(t.Context(), `SELECT count(*) FROM visits`).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if host == "" || tc.all {
+					want = 1
+				}
+				if n != want {
+					t.Errorf("%q was visited %d times, want %d", host, n, want)
+				}
+			}
+		})
+	}
 }

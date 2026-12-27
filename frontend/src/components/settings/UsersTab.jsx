@@ -45,6 +45,7 @@ import {
 	useNewAccountsWait,
 	useUserAccess,
 } from "../../ee/msp/manage/useClientDirectory";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	adminUsersAPI,
@@ -418,8 +419,11 @@ const UsersTab = () => {
 	});
 	const showMcp = mayManageUsers && mcpStatus?.configured === true;
 	const { settings: publicSettings } = useSettings();
+	const inWorkspace = useInWorkspace();
 	const signupHidden =
-		publicSettings?.admin_mode || publicSettings?.signup_available === false;
+		inWorkspace ||
+		publicSettings?.admin_mode ||
+		publicSettings?.signup_available === false;
 	const defaultRoleId = useId();
 	const [signupFormData, setSignupFormData] = useState({
 		signupEnabled: false,

@@ -183,6 +183,11 @@ func (s *UsersStore) HadClients(ctx context.Context) (bool, error) {
 	return hook.HasClients(ctx, s.db.DB(ctx).RawQueryRow)
 }
 
+// HasWorkspaces reports whether this server has or ever had a workspace, deleted ones included.
+func (s *UsersStore) HasWorkspaces(ctx context.Context) (bool, error) {
+	return s.db.DB(ctx).Queries.HasWorkspaces(ctx)
+}
+
 func oidcUserParams(u *models.User, oidcSub, oidcProvider string, avatarURL *string) db.CreateOidcUserParams {
 	if u.ID == "" {
 		u.ID = uuid.New().String()

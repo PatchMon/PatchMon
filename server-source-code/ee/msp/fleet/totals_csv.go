@@ -60,6 +60,19 @@ func writeCSV(ctx context.Context, d *database.DB, own ownServer, billed billedF
 		}
 	}
 	split(own.name, own.summary.Licence.Owner, own.rows, now)
+	for _, r := range own.workspaces {
+		n := func(v *int32) string {
+			if v == nil {
+				return ""
+			}
+			return strconv.FormatInt(int64(*v), 10)
+		}
+		at := ""
+		if r.Hosts != nil {
+			at = r.at.UTC().Format(time.RFC3339)
+		}
+		_ = w.Write([]string{plainCell(r.Label), plainCell(r.Address), own.summary.Licence.Owner, n(r.Hosts), n(r.Active30d), n(r.Outdated), n(r.Security), at})
+	}
 	for i := range servers {
 		s := servers[i]
 		servers[i].Labels = nil

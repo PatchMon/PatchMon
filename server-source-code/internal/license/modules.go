@@ -53,6 +53,7 @@ type registry struct {
 	limits  []LimitInfo
 	uiFlags map[string]func(Entitlements) string
 	fleet   Fleet
+	install []string
 }
 
 var reg = &registry{}
@@ -78,6 +79,19 @@ func RegisterModule(key, label, description string) {
 		return
 	}
 	reg.modules = append(reg.modules, ModuleInfo{Key: key, Label: label, Description: description, EE: true})
+}
+
+// KeepOnInstall names modules for whoever runs the server, which a workspace never has; only ee.Register calls it.
+func KeepOnInstall(keys ...string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.install = keys
+}
+
+func installModules() []string {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.install
 }
 
 // FleetHome is the server of the MSP whose fleet this server is in.
@@ -176,4 +190,5 @@ func resetRegistryForTest() {
 	reg.modules = nil
 	reg.limits = nil
 	reg.uiFlags = nil
+	reg.install = nil
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
@@ -161,4 +162,42 @@ func TestOpenTerminalsAreFewAndSmall(t *testing.T) {
 	waitFor(t, "the closed terminal to give its place back", func() bool { return count("a") == maxTerminals-1 })
 	open("a")
 	waitFor(t, "a terminal in its place", func() bool { return count("a") == maxTerminals })
+}
+
+func TestTheDockerDashboardHasFewGroups(t *testing.T) {
+	f := newListReadFixture(t)
+	f.mux.Get("/docker/dashboard", NewDockerHandler(store.NewDockerStore(f.d), nil).Dashboard)
+	hostID := uuid.NewString()
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at) VALUES ($1, 'h', 'debian', '12', 'active', $1, $1, NOW(), NOW())`, hostID)
+	f.exec(`INSERT INTO docker_containers (id, host_id, container_id, name, image_name, status, created_at, updated_at)
+		SELECT 'c' || n, $1, 'c' || n, 'c', 'i', CASE WHEN n <= 500 THEN 'running' WHEN n <= 700 THEN 'exited' ELSE 's' || n END, NOW(), NOW() FROM generate_series(1, 3000) n`, hostID)
+	f.exec(`INSERT INTO docker_images (id, repository, tag, image_id, source, created_at, updated_at) SELECT 'i' || n, 'r' || n, '1', 'i' || n, CASE WHEN n <= 9 THEN 'docker-hub' ELSE 's' || n END, NOW(), NOW() FROM generate_series(1, 400) n`)
+	f.exec(`INSERT INTO docker_host_images (host_id, image_id, last_seen) SELECT $1, id, NOW() FROM docker_images`, hostID)
+	type group struct {
+		Status, Source string
+		Count          int `json:"_count"`
+	}
+	var out struct {
+		Statuses []group `json:"containersByStatus"`
+		Sources  []group `json:"imagesBySource"`
+	}
+	if err := json.Unmarshal(f.get("/docker/dashboard").Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		groups []group
+		total  int
+		first  group
+	}{
+		"statuses": {out.Statuses, 3000, group{Status: "running", Count: 500}},
+		"sources":  {out.Sources, 400, group{Source: "docker-hub", Count: 9}},
+	} {
+		total := 0
+		for _, g := range c.groups {
+			total += g.Count
+		}
+		if len(c.groups) != 51 || total != c.total || c.groups[0] != c.first || c.groups[50].Status+c.groups[50].Source != "other" {
+			t.Errorf("%s: %d groups, %d in all, first %+v", name, len(c.groups), total, c.groups[0])
+		}
+	}
 }

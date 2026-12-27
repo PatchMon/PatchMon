@@ -13,8 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
 func TestParseUpgradeContextsArgs(t *testing.T) {
@@ -173,7 +176,7 @@ func TestTheFirstSignalStopsAndTheSecondEndsTheCommand(t *testing.T) {
 func TestUpgradeContextsCommandRefusesAServerWithoutARegistry(t *testing.T) {
 	upgradeCommandEnv(t, "")
 	var out, errs strings.Builder
-	if code := upgradeContextsCommand(nil, &out, &errs); code != 1 || !strings.Contains(errs.String(), "context registry only") || out.Len() != 0 {
+	if code := upgradeContextsCommand(nil, &out, &errs); code != 1 || !strings.Contains(errs.String(), "or with MSP_WORKSPACES_ENABLED only") || out.Len() != 0 {
 		t.Errorf("code %d, out %q, err %q", code, out.String(), errs.String())
 	}
 	if code := upgradeContextsCommand([]string{"--all"}, &out, &errs); code != 2 || !strings.Contains(errs.String(), "exit codes:") {
@@ -318,4 +321,58 @@ func TestTheCommandOutlivesItsTerminal(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestUpgradeContextsCommandOnAServerWithWorkspaces(t *testing.T) {
+	ctx := context.Background()
+	main := pgtest.OpenEmpty(t)
+	exec := func(sql string, args ...any) {
+		t.Helper()
+		if _, err := main.Exec(ctx, sql, args...); err != nil {
+			t.Fatalf("%v in %s", err, sql)
+		}
+	}
+	u, err := url.Parse(pgtest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := main.RawQueryRow(ctx, `SELECT '/' || current_database()`).Scan(&u.Path); err != nil {
+		t.Fatal(err)
+	}
+	name := "patchmon_ws_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	upgradeCommandEnv(t, "")
+	t.Setenv("DATABASE_URL", u.String())
+	t.Setenv("MSP_WORKSPACES_ENABLED", "true")
+	enc, err := util.NewEncryption()
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, err := enc.Encrypt("workspace-pass")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`CREATE ROLE ` + name + ` LOGIN PASSWORD 'workspace-pass'`)
+	t.Cleanup(func() {
+		exec(`DROP DATABASE IF EXISTS ` + name + ` WITH (FORCE)`)
+		exec(`DROP ROLE ` + name)
+	})
+	exec(`CREATE DATABASE ` + name + ` OWNER ` + name + ` TEMPLATE template0`)
+	run := func(code int, text string, args ...string) {
+		t.Helper()
+		var out, errs strings.Builder
+		if got := upgradeContextsCommand(args, &out, &errs); got != code || !strings.Contains(out.String()+errs.String(), text) {
+			t.Errorf("%v: code %d, want %d and %q\n%s%s", args, got, code, text, out.String(), errs.String())
+		}
+	}
+	run(1, "this server has no active workspace")
+	exec(`INSERT INTO msp_workspaces (id, name, address, state, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, active_at)
+		VALUES ('w', 'Acme', 'acme.example.test', 'active', $1, $2, 'ana', 'ana@example.test', 'Ana', 'A', now())`, name, password)
+	exec(`UPDATE schema_migrations SET version = version - 1`)
+	run(1, "start the server first")
+	exec(`UPDATE schema_migrations SET version = version + 1`)
+	run(0, "active [1/1] acme.example.test: done, schema 0 to ")
+	run(0, "active [1/1] acme.example.test: already up to date")
+	exec(`UPDATE msp_workspaces SET state = 'suspended', suspended_at = now()`)
+	run(0, "suspended [1/1] acme.example.test: already up to date", "--suspended")
+	run(1, "this server has no active workspace")
 }

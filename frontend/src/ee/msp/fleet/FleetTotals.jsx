@@ -23,7 +23,26 @@ const COVERS = {
 	both: "Host totals cover confirmed clients with their own server, and the clients in this server's shared workspace. A host in the groups of two clients, or of none, is not counted.",
 };
 
-const FleetTotals = ({ totals, family, covers = "servers" }) => {
+const workspacesCovered = (workspaces, alone) => {
+	if (workspaces.length === 0) return "";
+	const missing = workspaces.filter(({ counts }) => !counts).length;
+	return [
+		alone
+			? "Host totals cover the own workspaces on this server, from their last count."
+			: "They also cover the own workspaces on this server, from their last count.",
+		missing > 0 &&
+			`${missing} own ${missing === 1 ? "workspace is" : "workspaces are"} not counted yet.`,
+	]
+		.filter(Boolean)
+		.join(" ");
+};
+
+const FleetTotals = ({
+	totals,
+	family,
+	covers = "servers",
+	workspaces = [],
+}) => {
 	const licensed = family?.hosts != null;
 	const pills = [
 		{
@@ -85,9 +104,9 @@ const FleetTotals = ({ totals, family, covers = "servers" }) => {
 				))}
 			</div>
 			<p className="text-xs text-secondary-600 dark:text-secondary-300">
-				{COVERS[covers]}{" "}
+				{COVERS[covers]} {workspacesCovered(workspaces, !COVERS[covers])}{" "}
 				{licensed
-					? familyText(family)
+					? familyText(family, workspaces.length > 0)
 					: "Licences use the number for the last 30 days."}{" "}
 				{ACTIVE_HOSTS_TEXT}
 				{licensed && family.read_at && (
