@@ -341,16 +341,21 @@ Then restore:
 
 ```bash
 grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && \
+P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
 docker compose down && \
-docker volume rm <project>_postgres_data <project>_redis_data && \
+docker volume rm -f "${P}_postgres_data" "${P}_redis_data" && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=postgres_data)" ] || { echo 'STOP: the database volume is still there'; false; }; } && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=redis_data)" ] || { echo 'STOP: the Redis volume is still there'; false; }; } && \
 docker compose up -d --wait database && \
-docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql && \
+docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql && \
 docker compose up -d
 ```
 
-Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete.
+Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
 
-Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). Anything recorded after the backup was taken is lost.
+If it says that a volume is still there, your volumes have names of their own: find them with `docker volume ls`, remove them with `docker volume rm`, and paste the block again. If your compose file keeps the data in folders instead of volumes, empty the folders of `database` and `redis` yourself after `docker compose down`.
+
+Anything recorded after the backup was taken is lost.
 
 The block also deletes the Redis data, because jobs that 2.2.0 left there could otherwise still start on your hosts. With it go waiting jobs, the job history under **Automation** and alerts that were not sent yet. Your accounts, hosts and settings are in the database.
 
@@ -665,18 +670,20 @@ If the script fails part-way, it prints the commands to restore your original fi
 
 ```bash
 grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql && \
+P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
 docker compose down && \
 cp backup-1-4-2-<timestamp>/docker-compose.yml docker-compose.yml && \
 cp backup-1-4-2-<timestamp>/.env .env && \
-docker volume rm <project>_postgres_data && \
+docker volume rm -f "${P}_postgres_data" && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=postgres_data)" ] || { echo 'STOP: the database volume is still there'; false; }; } && \
 docker compose up -d --wait database && \
-docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-1.4.2.sql && \
+docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d patchmon_db < patchmon-1.4.2.sql && \
 docker compose up -d
 ```
 
-Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete.
+Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
 
-Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). If you had no `.env` before migrating, replace the line that copies `.env` with `rm .env && \`.
+Replace `<timestamp>` with the one of your backup folder. If you had no `.env` before migrating, replace the line that copies `.env` with `rm -f .env && \`.
 
 **Clean up**
 
