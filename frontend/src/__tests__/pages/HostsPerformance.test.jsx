@@ -251,6 +251,7 @@ describe("Hosts row memoisation", () => {
 
 	it("re-renders only the toggled row, not the whole page of 200", async () => {
 		const container = await showFleetAt("2026-12-27T08:19:30Z");
+		vi.setSystemTime(new Date("2026-12-27T08:19:35Z"));
 		expect(rendersOfClick(container, 5)).toBe(1);
 		expect(rendersOfClick(container, 6)).toBe(1);
 		expect(rendersOfClick(container, 5)).toBe(1);
