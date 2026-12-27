@@ -96,6 +96,24 @@ func (q *Queries) ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotPa
 	return count, err
 }
 
+const countFindings = `-- name: CountFindings :one
+SELECT COUNT(*)::int FROM host_security_findings f
+WHERE ($1::text IS NULL OR f.kind = $1::text)
+  AND ($2::text IS NULL OR f.host_id = $2::text)
+`
+
+type CountFindingsParams struct {
+	Kind   *string `json:"kind"`
+	HostID *string `json:"host_id"`
+}
+
+func (q *Queries) CountFindings(ctx context.Context, arg CountFindingsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countFindings, arg.Kind, arg.HostID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countVulnLookupsThisMonth = `-- name: CountVulnLookupsThisMonth :one
 SELECT COUNT(*) FROM vuln_lookup_log WHERE fetched_at >= date_trunc('month', NOW())
 `
@@ -598,12 +616,15 @@ JOIN hosts h ON h.id = f.host_id
 WHERE ($1::text IS NULL OR f.kind = $1::text)
   AND ($2::text IS NULL OR f.host_id = $2::text)
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
-         h.friendly_name, f.kind, f.ref
+         h.friendly_name, f.kind, f.ref, f.host_id
+LIMIT $4::int OFFSET $3::int
 `
 
 type ListFindingsParams struct {
-	Kind   *string `json:"kind"`
-	HostID *string `json:"host_id"`
+	Kind      *string `json:"kind"`
+	HostID    *string `json:"host_id"`
+	RowOffset int32   `json:"row_offset"`
+	RowLimit  *int32  `json:"row_limit"`
 }
 
 type ListFindingsRow struct {
@@ -620,7 +641,12 @@ type ListFindingsRow struct {
 }
 
 func (q *Queries) ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error) {
-	rows, err := q.db.Query(ctx, listFindings, arg.Kind, arg.HostID)
+	rows, err := q.db.Query(ctx, listFindings,
+		arg.Kind,
+		arg.HostID,
+		arg.RowOffset,
+		arg.RowLimit,
+	)
 	if err != nil {
 		return nil, err
 	}

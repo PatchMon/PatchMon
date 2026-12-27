@@ -973,6 +973,10 @@ export const alertsAPI = {
 		return api.get(url);
 	},
 	getAlertStats: () => api.get("/alerts/stats"),
+	getAlertOverview: () =>
+		api.get("/alerts/overview", {
+			params: { tz: Intl.DateTimeFormat().resolvedOptions().timeZone },
+		}),
 	getAlertTypes: () => api.get("/alerts/types"),
 	getAlert: (id) => api.get(`/alerts/${id}`),
 	getAlertHistory: (id) => api.get(`/alerts/${id}/history`),

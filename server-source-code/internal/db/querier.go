@@ -199,6 +199,7 @@ type Querier interface {
 	// The since_ts arg uses sqlc.narg (nullable) on both branches; pgx encodes
 	// pgtype.Timestamp{Valid:false} as SQL NULL, which the IS NULL guard catches.
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
+	CountAlertsByType(ctx context.Context) ([]CountAlertsByTypeRow, error)
 	CountAllHosts(ctx context.Context) (int64, error)
 	CountAllPatchRunsByStatus(ctx context.Context) ([]CountAllPatchRunsByStatusRow, error)
 	CountAttentionHosts(ctx context.Context, arg CountAttentionHostsParams) (CountAttentionHostsRow, error)
@@ -228,6 +229,7 @@ type Querier interface {
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
 	// Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
 	CountFailedRolloutRingHosts(ctx context.Context, arg CountFailedRolloutRingHostsParams) (int32, error)
+	CountFindings(ctx context.Context, arg CountFindingsParams) (int32, error)
 	CountFleetClients(ctx context.Context) (int32, error)
 	CountFleetHosts(ctx context.Context) (CountFleetHostsRow, error)
 	// Every client, also without hosts. A host in the groups of two clients counts for neither. The 30-day rule is the one of CountLicenseSeats.
@@ -248,6 +250,8 @@ type Querier interface {
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
 	CountNodeGuests(ctx context.Context, arg CountNodeGuestsParams) (CountNodeGuestsRow, error)
+	// Open like the status filter of the list: no action, or one that does not end the alert. '' stands for nobody.
+	CountOpenAlertsByAssignee(ctx context.Context) ([]CountOpenAlertsByAssigneeRow, error)
 	CountOpenBatchRuns(ctx context.Context, batchID *string) (int32, error)
 	CountPatchRuns(ctx context.Context, arg CountPatchRunsParams) (int64, error)
 	CountPatchRunsTotal(ctx context.Context, hostIds []string) (int64, error)
@@ -863,6 +867,8 @@ type Querier interface {
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
 	ListAlertConfig(ctx context.Context) ([]ListAlertConfigRow, error)
+	// New and resolved alerts for each of the last 30 days in a time zone.
+	ListAlertDays(ctx context.Context, tz string) ([]ListAlertDaysRow, error)
 	ListAlertHistoryByAlertID(ctx context.Context, alertID string) ([]ListAlertHistoryByAlertIDRow, error)
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
@@ -979,7 +985,7 @@ type Querier interface {
 	ListNetworks(ctx context.Context, arg ListNetworksParams) ([]ListNetworksRow, error)
 	ListNodeGuestIdentities(ctx context.Context, nodeHostID string) ([]ListNodeGuestIdentitiesRow, error)
 	ListNodeGuests(ctx context.Context, arg ListNodeGuestsParams) ([]ListNodeGuestsRow, error)
-	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error)
+	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]ListNotificationDeliveryLogRow, error)
 	ListNotificationDestinations(ctx context.Context) ([]NotificationDestination, error)
 	ListNotificationRoutes(ctx context.Context) ([]ListNotificationRoutesRow, error)
 	ListNotificationRoutesForEvent(ctx context.Context, dollar_1 string) ([]ListNotificationRoutesForEventRow, error)

@@ -27,6 +27,9 @@ func NewAlertsHandler(alerts *store.AlertsStore, alertConfig *store.AlertConfigS
 }
 
 // successData wraps response for Node/frontend compatibility.
+// maxAlertsAtOnce is for a request without a page. Its total says how many alerts there are.
+const maxAlertsAtOnce = 1000
+
 func successData(w http.ResponseWriter, data interface{}) {
 	JSON(w, http.StatusOK, map[string]interface{}{"success": true, "data": data})
 }
@@ -56,8 +59,7 @@ var alertListStatuses = map[string]bool{
 //
 // Sending `page` or `limit` opts into server-side pagination: the response
 // gains a `pagination` object and only that page of rows is returned. Without
-// either the full list comes back as before, which the dashboard and overview
-// widgets rely on to aggregate across every alert.
+// either it returns the first maxAlertsAtOnce rows and the total.
 func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
@@ -97,6 +99,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	pageParam, limitParam := q.Get("page"), q.Get("limit")
 	paginated := pageParam != "" || limitParam != ""
+	params.Limit = maxAlertsAtOnce
 	if paginated {
 		page, _ := strconv.Atoi(pageParam)
 		if page <= 0 {
@@ -113,6 +116,12 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 		params.Page = clampPageForLimit(page, limit)
 	}
 
+	rows, err := h.alerts.Count(r.Context(), params.Limit)
+	place := placeToRead(w, r, readAlertRow*rows, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	alerts, total, err := h.alerts.ListFiltered(r.Context(), params)
 	if err != nil {
 		slog.Error("alerts: list failed", "error", err)
@@ -121,7 +130,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !paginated {
-		successData(w, alerts)
+		place.json(map[string]interface{}{"success": true, "data": alerts, "total": total})
 		return
 	}
 
@@ -129,7 +138,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	if pages < 1 {
 		pages = 1
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"success": true,
 		"data":    alerts,
 		"pagination": map[string]interface{}{
@@ -139,6 +148,17 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 			"pages": pages,
 		},
 	})
+}
+
+// Overview handles GET /alerts/overview.
+func (h *AlertsHandler) Overview(w http.ResponseWriter, r *http.Request) {
+	overview, err := h.alerts.Overview(r.Context(), truncateUTF8(r.URL.Query().Get("tz"), 64))
+	if err != nil {
+		slog.Error("alerts: overview failed", "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to fetch the alert overview")
+		return
+	}
+	successData(w, overview)
 }
 
 // ListTypes handles GET /alerts/types. The paginated list can no longer

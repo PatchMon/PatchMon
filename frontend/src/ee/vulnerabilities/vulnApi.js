@@ -114,10 +114,17 @@ export const vulnAPI = {
 		api
 			.get(`${BASE}/hosts/${encodeURIComponent(hostId)}`)
 			.then((res) => normaliseHostView(res.data)),
-	getFindings: (kind) =>
-		api
-			.get(`${BASE}/findings`, { params: clean({ kind }) })
-			.then((res) => asItems(res.data)),
+	getFindings: async (kind) => {
+		const all = [];
+		for (let page = 1; ; page++) {
+			const { data } = await api.get(`${BASE}/findings`, {
+				params: clean({ kind, page, page_size: 500 }),
+			});
+			const items = asItems(data);
+			all.push(...items);
+			if (items.length === 0 || all.length >= (data?.total ?? 0)) return all;
+		}
+	},
 	getScans: () =>
 		api
 			.get(`${BASE}/scans`, { params: { page_size: 100 } })

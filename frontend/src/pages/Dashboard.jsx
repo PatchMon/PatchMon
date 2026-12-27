@@ -98,7 +98,10 @@ import ClientNoHosts from "../ee/msp/client/ClientNoHosts";
 import { isClientCard } from "../ee/msp/client/clientDashboard";
 import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
-import { dashboardStatsQuery } from "../queries/pageQueries";
+import {
+	alertsOverviewQuery,
+	dashboardStatsQuery,
+} from "../queries/pageQueries";
 import {
 	adminUsersAPI,
 	alertsAPI,
@@ -503,14 +506,9 @@ const Dashboard = ({ onEditModeChange }) => {
 		cardPreferences.some(
 			(c) => ALERTING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
 		);
-	const { data: alerting_alerts } = useQuery({
-		queryKey: ["alerts"],
-		queryFn: async () => {
-			const response = await alertsAPI.getAlerts();
-			return response.data.data || [];
-		},
+	const { data: alerting_overview } = useQuery({
+		...alertsOverviewQuery,
 		staleTime: 30 * 1000,
-		refetchInterval: 30 * 1000,
 		enabled: is_any_alerting_card_enabled,
 	});
 	const { data: alerting_stats } = useQuery({
@@ -1282,25 +1280,28 @@ const Dashboard = ({ onEditModeChange }) => {
 
 			case "alertStatusBoxes":
 				return (
-					<AlertStatusBoxes stats={alerting_stats} alerts={alerting_alerts} />
+					<AlertStatusBoxes
+						stats={alerting_stats}
+						overview={alerting_overview}
+					/>
 				);
 
 			case "alertSeverityDoughnut":
 				return <AlertSeverityDoughnut stats={alerting_stats} />;
 
 			case "alertVolumeTrend":
-				return <AlertVolumeTrend alerts={alerting_alerts} />;
+				return <AlertVolumeTrend overview={alerting_overview} />;
 
 			case "alertsByType":
-				return <AlertsByType alerts={alerting_alerts} />;
+				return <AlertsByType overview={alerting_overview} />;
 
 			case "recentAlerts":
-				return <RecentAlerts alerts={alerting_alerts} />;
+				return <RecentAlerts overview={alerting_overview} />;
 
 			case "alertResponderWorkload":
 				return (
 					<AlertResponderWorkload
-						alerts={alerting_alerts}
+						overview={alerting_overview}
 						users={alerting_users}
 					/>
 				);

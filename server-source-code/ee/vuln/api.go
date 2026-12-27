@@ -743,12 +743,20 @@ func (a *api) listFindings(w http.ResponseWriter, r *http.Request) {
 	if h := r.URL.Query().Get("host_id"); h != "" {
 		p.HostID = &h
 	}
+	page, size := pageParams(r, 500)
+	limit := int32(size)
+	p.RowLimit, p.RowOffset = &limit, int32(min(page-1, 1_000_000)*size)
+	total, err := a.q(r).CountFindings(r.Context(), db.CountFindingsParams{Kind: p.Kind, HostID: p.HostID})
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
+		return
+	}
 	fs, err := a.q(r).ListFindings(r.Context(), p)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
 		return
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{"items": findingRows(fs)})
+	handler.JSON(w, http.StatusOK, map[string]any{"items": findingRows(fs), "total": total, "page": page, "page_size": size})
 }
 
 func (a *api) listScans(w http.ResponseWriter, r *http.Request) {

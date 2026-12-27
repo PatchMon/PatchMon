@@ -116,6 +116,43 @@ func (s *AlertsStore) List(ctx context.Context, assignedToUserID *string) ([]Ale
 	return alerts, err
 }
 
+// AlertOverview has the numbers of the alert widgets over every alert.
+type AlertOverview struct {
+	Days           []db.ListAlertDaysRow             `json:"days"`
+	ByType         []db.CountAlertsByTypeRow         `json:"by_type"`
+	OpenByAssignee []db.CountOpenAlertsByAssigneeRow `json:"open_by_assignee"`
+	Recent         []AlertWithDetails                `json:"recent"`
+}
+
+// Overview counts days in the time zone tz, and in UTC when the database does not know it.
+func (s *AlertsStore) Overview(ctx context.Context, tz string) (AlertOverview, error) {
+	var o AlertOverview
+	q := s.db.DB(ctx).Queries
+	days, err := q.ListAlertDays(ctx, tz)
+	if err != nil && ctx.Err() == nil {
+		days, err = q.ListAlertDays(ctx, "UTC")
+	}
+	if err != nil {
+		return o, err
+	}
+	o.Days = days
+	if o.ByType, err = q.CountAlertsByType(ctx); err != nil {
+		return o, err
+	}
+	if o.OpenByAssignee, err = q.CountOpenAlertsByAssignee(ctx); err != nil {
+		return o, err
+	}
+	o.Recent, _, err = s.ListFiltered(ctx, AlertListParams{Limit: 5})
+	return o, err
+}
+
+// Count returns how many alerts there are, up to most.
+func (s *AlertsStore) Count(ctx context.Context, most int) (int64, error) {
+	var n int64
+	err := s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM alerts LIMIT $1) a`, most).Scan(&n)
+	return n, err
+}
+
 // ListFiltered returns a filtered, sorted page of alerts plus the total
 // number of alerts matching the filters (ignoring the page window). When
 // p.Limit is zero every match is returned and the total is simply the row

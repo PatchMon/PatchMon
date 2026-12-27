@@ -30,11 +30,9 @@ const STATUS_INDICATORS = {
 	resolved: { color: "bg-gray-400", pulse: false, label: "Resolved" },
 };
 
-const RecentAlerts = ({ alerts }) => {
+const RecentAlerts = ({ overview }) => {
 	const navigate = useNavigate();
-	const recent = (alerts || [])
-		.sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
-		.slice(0, DISPLAY_LIMIT);
+	const recent = (overview?.recent || []).slice(0, DISPLAY_LIMIT);
 
 	const getStatus = (alert) => {
 		const action = alert.current_state?.action?.toLowerCase() || "open";

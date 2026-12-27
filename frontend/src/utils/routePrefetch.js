@@ -10,7 +10,7 @@ import { mspClientsQuery } from "../ee/msp/mspApi";
 import {
 	accountLinkStatusQuery,
 	alertStatsQuery,
-	alertsAllQuery,
+	alertsOverviewQuery,
 	alertsPageQuery,
 	calendarEventsQuery,
 	complianceActiveScansQuery,
@@ -107,7 +107,7 @@ const dashboardTabPrefetchers = {
 	],
 	vulnerabilities: vulnPrefetch,
 	alerts: (qc) => [
-		qc.prefetchQuery({ ...alertsAllQuery, staleTime: 30 * 1000 }),
+		qc.prefetchQuery({ ...alertsOverviewQuery, staleTime: 30 * 1000 }),
 		qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
 	],
 };

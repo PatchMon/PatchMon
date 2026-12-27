@@ -11,6 +11,69 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAlertsByType = `-- name: CountAlertsByType :many
+SELECT COALESCE(NULLIF(type, ''), 'unknown')::text AS type, COUNT(*)::int AS count FROM alerts GROUP BY 1 ORDER BY 2 DESC, 1
+`
+
+type CountAlertsByTypeRow struct {
+	Type  string `json:"type"`
+	Count int32  `json:"count"`
+}
+
+func (q *Queries) CountAlertsByType(ctx context.Context) ([]CountAlertsByTypeRow, error) {
+	rows, err := q.db.Query(ctx, countAlertsByType)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountAlertsByTypeRow
+	for rows.Next() {
+		var i CountAlertsByTypeRow
+		if err := rows.Scan(&i.Type, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const countOpenAlertsByAssignee = `-- name: CountOpenAlertsByAssignee :many
+SELECT COALESCE(a.assigned_to_user_id, '')::text AS user_id, COUNT(*)::int AS count
+FROM alerts a
+LEFT JOIN LATERAL (SELECT ah.action FROM alert_history ah WHERE ah.alert_id = a.id ORDER BY ah.created_at DESC, ah.id DESC LIMIT 1) h ON TRUE
+WHERE h.action IS NULL OR LOWER(h.action) NOT IN ('done', 'resolved')
+GROUP BY 1 ORDER BY 2 DESC, 1
+`
+
+type CountOpenAlertsByAssigneeRow struct {
+	UserID string `json:"user_id"`
+	Count  int32  `json:"count"`
+}
+
+// Open like the status filter of the list: no action, or one that does not end the alert. ” stands for nobody.
+func (q *Queries) CountOpenAlertsByAssignee(ctx context.Context) ([]CountOpenAlertsByAssigneeRow, error) {
+	rows, err := q.db.Query(ctx, countOpenAlertsByAssignee)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountOpenAlertsByAssigneeRow
+	for rows.Next() {
+		var i CountOpenAlertsByAssigneeRow
+		if err := rows.Scan(&i.UserID, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createAlert = `-- name: CreateAlert :one
 INSERT INTO alerts (id, type, severity, title, message, metadata, is_active, created_at, updated_at)
 VALUES ($1, $2, $3, $4, $5, COALESCE($6::jsonb, '{}'::jsonb), COALESCE($7, true), NOW(), NOW())
@@ -276,6 +339,63 @@ func (q *Queries) ListActiveAlertsByType(ctx context.Context, type_ string) ([]L
 			&i.Type,
 			&i.Metadata,
 			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlertDays = `-- name: ListAlertDays :many
+WITH days AS (
+    SELECT (NOW() AT TIME ZONE $1::text)::date - n AS day FROM generate_series(0, 29) n
+), created AS (
+    SELECT ((created_at AT TIME ZONE 'UTC') AT TIME ZONE $1::text)::date AS day, COUNT(*) AS total, COUNT(*) FILTER (WHERE severity = 'critical') AS critical,
+        COUNT(*) FILTER (WHERE severity = 'error') AS error, COUNT(*) FILTER (WHERE severity = 'warning') AS warning, COUNT(*) FILTER (WHERE severity = 'informational') AS informational
+    FROM alerts WHERE created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '32 days' GROUP BY 1
+), resolved AS (
+    SELECT ((resolved_at AT TIME ZONE 'UTC') AT TIME ZONE $1::text)::date AS day, COUNT(*) AS total
+    FROM alerts WHERE resolved_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '32 days' GROUP BY 1
+)
+SELECT to_char(days.day, 'YYYY-MM-DD')::text AS day, COALESCE(created.total, 0)::int AS created, COALESCE(resolved.total, 0)::int AS resolved,
+    COALESCE(created.critical, 0)::int AS critical, COALESCE(created.error, 0)::int AS error, COALESCE(created.warning, 0)::int AS warning,
+    COALESCE(created.informational, 0)::int AS informational
+FROM days LEFT JOIN created ON created.day = days.day LEFT JOIN resolved ON resolved.day = days.day
+ORDER BY days.day
+`
+
+type ListAlertDaysRow struct {
+	Day           string `json:"day"`
+	Created       int32  `json:"created"`
+	Resolved      int32  `json:"resolved"`
+	Critical      int32  `json:"critical"`
+	Error         int32  `json:"error"`
+	Warning       int32  `json:"warning"`
+	Informational int32  `json:"informational"`
+}
+
+// New and resolved alerts for each of the last 30 days in a time zone.
+func (q *Queries) ListAlertDays(ctx context.Context, tz string) ([]ListAlertDaysRow, error) {
+	rows, err := q.db.Query(ctx, listAlertDays, tz)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAlertDaysRow
+	for rows.Next() {
+		var i ListAlertDaysRow
+		if err := rows.Scan(
+			&i.Day,
+			&i.Created,
+			&i.Resolved,
+			&i.Critical,
+			&i.Error,
+			&i.Warning,
+			&i.Informational,
 		); err != nil {
 			return nil, err
 		}

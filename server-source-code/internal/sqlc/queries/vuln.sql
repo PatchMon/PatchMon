@@ -184,7 +184,13 @@ JOIN hosts h ON h.id = f.host_id
 WHERE (sqlc.narg(kind)::text IS NULL OR f.kind = sqlc.narg(kind)::text)
   AND (sqlc.narg(host_id)::text IS NULL OR f.host_id = sqlc.narg(host_id)::text)
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
-         h.friendly_name, f.kind, f.ref;
+         h.friendly_name, f.kind, f.ref, f.host_id
+LIMIT sqlc.narg('row_limit')::int OFFSET sqlc.arg('row_offset')::int;
+
+-- name: CountFindings :one
+SELECT COUNT(*)::int FROM host_security_findings f
+WHERE (sqlc.narg(kind)::text IS NULL OR f.kind = sqlc.narg(kind)::text)
+  AND (sqlc.narg(host_id)::text IS NULL OR f.host_id = sqlc.narg(host_id)::text);
 
 -- name: UpsertVulnHostState :exec
 INSERT INTO vuln_host_state (host_id, risk, cves, critical, high, medium, low, kev, fixable, no_fix, reboot,
