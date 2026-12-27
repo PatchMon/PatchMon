@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -100,48 +102,163 @@ func TestListsOfLongTextsWaitForAPlace(t *testing.T) {
 	}
 }
 
-func TestStoredListsHaveAnEnd(t *testing.T) {
+type listFixture struct {
+	*readFixture
+	name, path, table string
+	entry             func(size int) map[string]any
+	method            string
+}
+
+// boundedLists are the three lists with a limit, each with a request whose entry has about size bytes of settings.
+func boundedLists(t *testing.T) []listFixture {
 	f := newReadFixture(t)
 	notify := &NotificationsHandler{db: f.d}
 	tokens := &AutoEnrollmentHandler{tokens: store.NewAutoEnrollmentStore(f.d)}
 	f.mux.Post("/routes", notify.CreateRoute)
+	f.mux.Get("/routes", notify.ListRoutes)
 	f.mux.Put("/routes/{id}", notify.UpdateRoute)
+	f.mux.Post("/reports", notify.CreateScheduledReport)
+	f.mux.Get("/reports", notify.ListScheduledReports)
 	f.mux.Put("/reports/{id}", notify.UpdateScheduledReport)
 	f.mux.Post("/tokens", tokens.Create)
+	f.mux.Get("/tokens", tokens.List)
+	f.mux.Patch("/tokens/{tokenId}", tokens.Update)
 	f.exec(`INSERT INTO notification_destinations (id, channel_type, display_name, config_encrypted, updated_at) VALUES ('d', 'webhook', 'd', 'c', NOW())`)
-	f.exec(`INSERT INTO notification_routes (id, destination_id, min_severity, event_types, host_ids, match_rules, updated_at)
-		SELECT i, 'd', 'low', '["*"]', jsonb_build_array(repeat('h', 1000000)), '{}', NOW() FROM generate_series(1, 11) i`)
-	f.exec(`INSERT INTO notification_routes (id, destination_id, min_severity, event_types, host_ids, match_rules, updated_at) VALUES ('short', 'd', 'low', '["*"]', '[]', '{}', NOW())`)
-	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, definition, destination_ids, updated_at) SELECT i, 'r', '0 9 * * *', jsonb_build_object('x', repeat('d', 500000)), '[]', NOW() FROM generate_series(1, 20) i`)
-	f.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, allowed_ip_ranges, metadata, updated_at) SELECT i, 't', i, 's', '{}', jsonb_build_object('x', repeat('m', 1000000)), NOW() FROM generate_series(1, 11) i`)
-	send := func(method, path string, body any) (int, string) {
-		raw, _ := json.Marshal(body)
-		rec := httptest.NewRecorder()
-		f.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(string(raw))))
-		return rec.Code, rec.Body.String()
+	return []listFixture{
+		{f, "event rules", "/routes", "notification_routes", func(n int) map[string]any {
+			return map[string]any{"destination_id": "d", "host_ids": []string{strings.Repeat("h", n)}}
+		}, http.MethodPut},
+		{f, "scheduled reports", "/reports", "scheduled_reports", func(n int) map[string]any {
+			return map[string]any{"name": "r", "cron_expr": "0 9 * * *", "enabled": false, "destination_ids": []string{"d"}, "definition": map[string]any{"version": 1, "sections": []string{"open_alerts"}, "note": strings.Repeat("n", n)}}
+		}, http.MethodPut},
+		{f, "tokens", "/tokens", "auto_enrollment_tokens", func(n int) map[string]any {
+			return map[string]any{"token_name": "t", "allowed_ip_ranges": []string{strings.Repeat("1", n)}}
+		}, http.MethodPatch},
 	}
-	long := []string{strings.Repeat("h", 1_040_000)}
-	for name, c := range map[string]struct {
-		method, path string
-		body         any
-		want         int
-	}{
-		"another rule":            {http.MethodPost, "/routes", map[string]any{"destination_id": "d"}, http.StatusConflict},
-		"a much longer rule":      {http.MethodPut, "/routes/short", map[string]any{"host_ids": long}, http.StatusConflict},
-		"a shorter rule":          {http.MethodPut, "/routes/1", map[string]any{"host_ids": []string{"h"}, "enabled": false}, http.StatusOK},
-		"one more host in a rule": {http.MethodPut, "/routes/2", map[string]any{"host_ids": []string{strings.Repeat("h", 1_000_000), "one-more-host"}}, http.StatusOK},
-		"a report as it was":      {http.MethodPut, "/reports/1", map[string]any{"name": "new"}, http.StatusOK},
-		"a token beside others":   {http.MethodPost, "/tokens", map[string]any{"token_name": "t"}, http.StatusConflict},
-	} {
-		if code, body := send(c.method, c.path, c.body); code != c.want || (c.want == http.StatusConflict && !strings.Contains(body, "together can have 8 MB")) {
-			t.Errorf("%s: %d %.200s", name, code, body)
+}
+
+func (l listFixture) send(method, path string, body map[string]any) (int, string) {
+	raw, _ := json.Marshal(body)
+	rec := httptest.NewRecorder()
+	l.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(string(raw))))
+	return rec.Code, rec.Body.String()
+}
+
+// fill leaves the list with n entries of about 100 KB, and returns the ID of one.
+func (l listFixture) fill(n int) (id string) {
+	l.t.Helper()
+	l.exec(`DELETE FROM ` + l.table)
+	switch l.table {
+	case "notification_routes":
+		l.exec(`INSERT INTO notification_routes (id, destination_id, min_severity, event_types, host_ids, match_rules, updated_at) SELECT 'e' || i, 'd', 'low', '["*"]', jsonb_build_array(repeat('h', 100000)), '{}', NOW() FROM generate_series(1, $1::int) i`, n)
+	case "scheduled_reports":
+		l.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, definition, destination_ids, updated_at) SELECT 'e' || i, 'r', '0 9 * * *', jsonb_build_object('note', repeat('n', 100000)), '["d"]', NOW() FROM generate_series(1, $1::int) i`, n)
+	default:
+		l.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, allowed_ip_ranges, metadata, updated_at) SELECT 'e' || i, 't', 'k' || i, 's', ARRAY[repeat('1', 100000)], '{}', NOW() FROM generate_series(1, $1::int) i`, n)
+	}
+	return "e1"
+}
+
+func (l listFixture) stored() (rows int, bytes int64) {
+	l.t.Helper()
+	column := map[string]string{"notification_routes": "host_ids", "scheduled_reports": "definition", "auto_enrollment_tokens": "allowed_ip_ranges"}[l.table]
+	if err := l.d.RawQueryRow(l.ctx, `SELECT COUNT(*), COALESCE(SUM(octet_length(`+column+`::text)), 0)::bigint FROM `+l.table).Scan(&rows, &bytes); err != nil {
+		l.t.Fatal(err)
+	}
+	return rows, bytes
+}
+
+func TestStoredListsHaveAnEnd(t *testing.T) {
+	for _, l := range boundedLists(t) {
+		for _, c := range []struct {
+			what    string
+			entries int
+			create  bool
+			size    int
+			want    int
+		}{
+			{"a new one with room", 70, true, 10, http.StatusCreated},
+			{"a new one above 8 MB", 90, true, 10, http.StatusConflict},
+			{"one much longer with room", 10, false, 60000, http.StatusOK},
+			{"a little longer above 8 MB", 90, false, 150000, http.StatusOK},
+			{"much longer above 8 MB", 90, false, 170000, http.StatusConflict},
+			{"longer above 16 MB", 170, false, 100200, http.StatusConflict},
+			{"shorter above 16 MB", 170, false, 99000, http.StatusOK},
+		} {
+			if l.table == "auto_enrollment_tokens" && c.size > 60000 {
+				continue // a token has a limit of its own of 64 KB
+			}
+			id := l.fill(c.entries)
+			before, bytes := l.stored()
+			method, path := l.method, l.path+"/"+id
+			if c.create {
+				method, path = http.MethodPost, l.path
+			}
+			code, body := l.send(method, path, l.entry(c.size))
+			if code != c.want || (code == http.StatusConflict && !strings.Contains(body, "All "+l.name+" together can have 8 MB")) {
+				t.Errorf("%s, %s: %d %.200s", l.name, c.what, code, body)
+			}
+			if after, now := l.stored(); code == http.StatusConflict && (after != before || now != bytes) {
+				t.Errorf("%s, %s: refused, and %d entries with %d bytes are now %d with %d", l.name, c.what, before, bytes, after, now)
+			}
 		}
 	}
-	f.exec(`DELETE FROM notification_routes WHERE id NOT IN ('2', '3', '4', '5', '6')`)
-	f.exec(`DELETE FROM auto_enrollment_tokens WHERE id NOT IN ('2', '3', '4', '5', '6')`)
-	for path, body := range map[string]any{"/routes": map[string]any{"destination_id": "d", "host_ids": long}, "/tokens": map[string]any{"token_name": "t"}} {
-		if code, answer := send(http.MethodPost, path, body); code != http.StatusCreated {
-			t.Errorf("%s with room: %d %.200s", path, code, answer)
+}
+
+func TestATokenCannotGrowPastTheLimit(t *testing.T) {
+	l := boundedLists(t)[2]
+	id := l.fill(170)
+	l.exec(`UPDATE auto_enrollment_tokens SET allowed_ip_ranges = '{10.0.0.1}' WHERE id = $1`, id)
+	for size, want := range map[int]int{7: http.StatusOK, 50000: http.StatusConflict} {
+		if code, body := l.send(http.MethodPatch, "/tokens/"+id, map[string]any{"allowed_ip_ranges": []string{strings.Repeat("1", size)}}); code != want {
+			t.Errorf("%d bytes: %d %.200s", size, code, body)
+		}
+	}
+	if code, body := l.send(http.MethodPatch, "/tokens/"+id, map[string]any{"is_active": false}); code != http.StatusOK {
+		t.Errorf("turning a token off: %d %.200s", code, body)
+	}
+}
+
+func TestSavesAtOnceKeepTheLimit(t *testing.T) {
+	for _, l := range boundedLists(t) {
+		l.fill(75)
+		size := 60000
+		var wg sync.WaitGroup
+		var made atomic.Int32
+		for range 40 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				switch code, body := l.send(http.MethodPost, l.path, l.entry(size)); code {
+				case http.StatusCreated:
+					made.Add(1)
+				case http.StatusConflict:
+				default:
+					t.Errorf("%s: %d %.200s", l.name, code, body)
+				}
+			}()
+		}
+		wg.Wait()
+		if rows, bytes := l.stored(); bytes > 8<<20 || made.Load() == 0 || rows != 75+int(made.Load()) {
+			t.Errorf("%s: %d made, %d entries with %d bytes", l.name, made.Load(), rows, bytes)
+		}
+	}
+}
+
+func TestAListAboveEveryPlaceIsRefused(t *testing.T) {
+	for _, l := range boundedLists(t) {
+		l.fill(165)
+		if rec := l.get(l.path); rec.Code != http.StatusOK {
+			t.Errorf("%s at its limit: %d %.200s", l.name, rec.Code, rec.Body)
+		}
+		l.fill(190)
+		out := &discardedAnswer{h: http.Header{}}
+		live := peakHeap(func() { l.ServeHTTP(out, httptest.NewRequest(http.MethodGet, l.path, nil)) })
+		if out.code != http.StatusRequestEntityTooLarge || live > 2*mib {
+			t.Errorf("%s above it: %d, %d KB", l.name, out.code, live>>10)
+		}
+		if body := l.get(l.path).Body.String(); !strings.Contains(body, "All "+l.name+" together have 18 MB, more than the server can list with its memory (17 MB)") {
+			t.Errorf("%s: %.300s", l.name, body)
 		}
 	}
 }

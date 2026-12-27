@@ -1452,7 +1452,7 @@ This page covers creating, editing, and deleting groups, assigning hosts to them
 
 **Permission required:** `can_manage_hosts` to open the Host Groups page, to create / edit / delete groups, and to change which groups a host belongs to. You do not need `can_manage_settings`: a role with `can_manage_hosts` sees **Host Groups** in the settings menu even if it has no other settings pages.
 
-All host groups together can have 8 MB of names and descriptions, and so can all host policies with their settings. That is room for thousands of each. A new one beyond the limit, or an edit that makes one longer, is refused with a message; what is stored stays and can be made shorter or deleted.
+All host groups together can have 8 MB of names and descriptions, and so can all host policies with their settings. That is room for thousands of each. A new one beyond the limit is refused with a message. What is stored stays and can be edited; above 16 MB it can only stay as long or get shorter.
 
 ### Where to Find Host Groups
 
@@ -5174,7 +5174,7 @@ A **scheduled report** is a periodic fleet summary that PatchMon renders to HTML
 
 Scheduled reports are managed under **Reporting → Scheduled Reports**. They share the same destinations as event-driven notifications, so any email, webhook, or ntfy destination you have already set up can receive reports too.
 
-All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. That is room for thousands of each; only rules with long lists of single hosts get near it, so choose host groups there. A new one beyond the limit is refused with a message. What is stored already stays and can be edited; beyond the limit, an edit that makes an event rule or a report more than 64 KB longer is refused as well.
+All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. That is room for thousands of each; only rules with long lists of single hosts get near it, so choose host groups there. A new one beyond the limit is refused with a message. What is stored already stays. Between 8 and 16 MB an existing event rule, report or token can still be edited, but one edit can make it 64 KB longer at most; above 16 MB it can only stay as long or get shorter. A list with more than the server can show, which can only be left from an older version, is refused with a message that names how to delete entries.
 
 ### Permissions
 

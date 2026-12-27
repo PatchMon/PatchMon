@@ -209,9 +209,17 @@ func TestGroupsAndPoliciesHaveALimitForAllTogether(t *testing.T) {
 		if code, out := send(http.MethodPut, "/x1", body("x1", 500)); code != http.StatusOK {
 			t.Errorf("%s, a shorter one: %d %s", kind, code, out)
 		}
-		if code, _ := send(http.MethodPut, "/x1", body("x1", 600)); code != http.StatusConflict {
-			t.Errorf("%s, a longer one: %d", kind, code)
+		if code, out := send(http.MethodPut, "/x1", body("x1", 900)); code != http.StatusOK {
+			t.Errorf("%s, a usual edit between the levels: %d %s", kind, code, out)
 		}
+		f.exec(`INSERT INTO ` + table + ` (id, name, description, created_at, updated_at) SELECT 'y' || n, 'y' || n, repeat('d', 2000), NOW(), NOW() FROM generate_series(1, 4000) n`)
+		if code, _ := send(http.MethodPut, "/x1", body("x1", 950)); code != http.StatusConflict {
+			t.Errorf("%s, a longer one above both: %d", kind, code)
+		}
+		if code, out := send(http.MethodPut, "/x1", body("x1", 100)); code != http.StatusOK {
+			t.Errorf("%s, a shorter one above both: %d %s", kind, code, out)
+		}
+		f.exec(`DELETE FROM ` + table + ` WHERE id LIKE 'y%'`)
 		shrinkReadLane(t, 1<<40, time.Second, time.Minute)
 		out := &discardedAnswer{h: http.Header{}}
 		live := int64(peakHeap(func() { f.ServeHTTP(out, httptest.NewRequest(http.MethodGet, kind+"/", nil)) }))

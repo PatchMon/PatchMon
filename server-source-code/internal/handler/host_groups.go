@@ -82,12 +82,6 @@ func (h *HostGroupsHandler) List(w http.ResponseWriter, r *http.Request) {
 	place.json(data)
 }
 
-const storedGroups = `SELECT COALESCE(SUM(octet_length(name) + COALESCE(octet_length(description), 0) + COALESCE(octet_length(color), 0) + 200), 0)::bigint FROM host_groups WHERE id <> $1`
-
-func groupSize(g *models.HostGroup) int {
-	return len(g.Name) + len(strDeref(g.Description)) + len(strDeref(g.Color)) + storedText
-}
-
 // GetByID handles GET /host-groups/:id.
 func (h *HostGroupsHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
@@ -123,10 +117,10 @@ func (h *HostGroupsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Description: req.Description,
 		Color:       &color,
 	}
-	if noRoom(w, r, h.hostGroups, "host groups", 0, groupSize(g), storedGroups, "") {
-		return
-	}
 	if err := h.hostGroups.Create(r.Context(), g); err != nil {
+		if writeNoRoom(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create host group")
 		return
 	}
@@ -150,7 +144,6 @@ func (h *HostGroupsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusBadRequest, "Invalid request body")
 		return
 	}
-	before := groupSize(group)
 	if req.Name != nil {
 		group.Name = *req.Name
 	}
@@ -160,10 +153,10 @@ func (h *HostGroupsHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if req.Color != nil {
 		group.Color = req.Color
 	}
-	if size := groupSize(group); size > before && noRoom(w, r, h.hostGroups, "host groups", 0, size, storedGroups, id) {
-		return
-	}
 	if err := h.hostGroups.Update(r.Context(), group); err != nil {
+		if writeNoRoom(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update host group")
 		return
 	}
