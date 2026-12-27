@@ -475,7 +475,7 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **Licence in the main menu.** The left sidebar shows only the logo; your edition is shown by **Licence** in the **System** section of the main menu, which opens **Settings > Licence**. Next to the word it names your edition: **Community** when there is no licence, **Registered** for the free registered licence (Community Registered), **PRO trial** during a trial, **PRO** for a licence without a name that holds a PRO module, otherwise the licence's own name; on PatchMon Cloud your licence's label, such as **Cloud Free** or **Cloud Pro**, or **Cloud** when it has none. A long name is cut short with an ellipsis. Under it, a status appears only when it needs attention: **Trial: N days left** (amber in the last 7 days), **Expires in N days** (only once the licence service reports that the term is ending, so a licence that renews automatically never shows it; red in the last 7 days), **Over limit** (red), **Trial ended** (red) when a trial has ended, and **Read-only** (red) when a licence has become read-only. The item has no payment status. When the sidebar is collapsed, the item is an icon with a small amber or red dot for a warning; hover over it for the edition and status. The item is shown to everyone who can see **Settings**. For users who can open the Licence page (`can_manage_license`, or on PatchMon Cloud also `can_manage_billing`) it is a link; for everyone else it is plain text showing the edition. Only `can_manage_license` sees the status, because it comes from the licence status, which needs that permission.
 
-**A server that an IT provider looks after.** If this server has joined a provider's fleet and has no working licence of its own, the page says **Managed by** and the provider's name, and shows no plans or offers. The menu says **Managed**.
+**A server that an IT provider looks after.** If this server has joined a provider's fleet and has no working licence of its own, the page says **Managed by** and the provider's name, and shows no plans or offers. The menu says **Managed**. See the Operator Guide, [Joining your IT provider's fleet](https://patchmon.net/docs/patchmon-operator-guide#fleet-join-code).
 
 **macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers. Anyone else sees a message asking them to contact an administrator.
 
@@ -6031,8 +6031,8 @@ Organisation-wide control.
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
-| `can_view_fleet` | View Fleet | Open the **Fleet** page: every client's name, address, status and counts. Needs a licence with MSP Mode. Granted to `superadmin` and `admin` only, including on upgrade. |
-| `can_manage_fleet` | Manage Fleet | Add clients to the fleet, confirm the servers that join, and remove them. Also opens the **Fleet** page. Granted to `superadmin` and `admin` only, including on upgrade. |
+| `can_view_fleet` | View Fleet | For IT providers with MSP Mode: see the clients with their own server on the **Fleet** page. |
+| `can_manage_fleet` | Manage Fleet | For IT providers with MSP Mode: add, confirm and remove those clients on the **Fleet** page. |
 | `can_export_data` | Export Data | Reserved. It does not currently restrict exports: anyone who can view a list can export it |
 
 > **Billing:** `can_manage_billing` opens **Settings > Billing**, on PatchMon Cloud and on self-hosted installs. On PatchMon Cloud it also opens **Settings > Licence**, where a role without `can_manage_license` sees the plan but not the licence details. A role with `can_manage_license` alone sees the licence without the Billing page. See [Billing](#billing).
@@ -6889,3 +6889,6 @@ If your administrator has turned subscriptions off, the window says so instead o
 
 ---
 
+## MSP Mode for IT Providers {#for-it-providers}
+
+MSP Mode is for IT providers who look after the servers of several clients. If your licence includes it, you find its guide in the customer portal under **Help & guides**. MSP Mode is not available on PatchMon Cloud.
