@@ -153,6 +153,80 @@ describe("a list that could not be loaded", () => {
 		expect(screen.queryByText("Could not load the event rules")).toBeNull();
 	});
 
+	it.each([
+		[
+			"event rules",
+			<NotificationPanel key="1" panel="routes" />,
+			"/notifications/routes",
+			"Delete route",
+			/for the destination "Big one"/,
+		],
+		[
+			"scheduled reports",
+			<NotificationPanel key="2" panel="reports" />,
+			"/notifications/scheduled-reports",
+			"Delete report",
+			/scheduled report "Big one"/,
+		],
+		[
+			"tokens",
+			<Integrations key="3" />,
+			"/auto-enrollment/tokens",
+			"Delete token",
+			/the token "Big one"/,
+		],
+	])(
+		"offers to delete the largest %s when there are too many to show",
+		async (_n, page, path, button, question) => {
+			const largest = [
+				{ id: "x1", name: "Big one", size_bytes: 9 * 1024 * 1024 },
+				{ id: "x2", name: "", size_bytes: 300 * 1024 },
+			];
+			api.get.mockImplementation((url) =>
+				url.split("?")[0] !== path
+					? Promise.resolve({ data: [] })
+					: largest.length === 2
+						? Promise.reject(
+								Object.assign(new Error("x"), {
+									response: {
+										status: 413,
+										data: {
+											error: "There is too much to show",
+											code: "list_too_large",
+											largest: [...largest],
+										},
+									},
+								}),
+							)
+						: Promise.resolve({ data: [] }),
+			);
+			const remove = vi.spyOn(api, "delete").mockImplementation(() => {
+				largest.pop();
+				return Promise.resolve({ data: {} });
+			});
+			show(page);
+			expect(
+				await screen.findByText("There is too much to show"),
+			).toBeVisible();
+			expect(
+				screen.getByRole("button", { name: "Delete Without a name, 300 KB" }),
+			).toBeEnabled();
+			fireEvent.click(
+				screen.getByRole("button", { name: "Delete Big one, 9.0 MB" }),
+			);
+			const dialog = await screen.findByRole("dialog");
+			expect(dialog).toHaveTextContent(question);
+			expect(remove).not.toHaveBeenCalled();
+			fireEvent.click(within(dialog).getByRole("button", { name: button }));
+			await waitFor(() => expect(remove).toHaveBeenCalledTimes(1));
+			expect(remove.mock.calls[0][0]).toMatch(new RegExp(`${path}/x1$`));
+			await waitFor(() =>
+				expect(screen.queryByText("There is too much to show")).toBeNull(),
+			);
+			remove.mockRestore();
+		},
+	);
+
 	it("keeps what was loaded before", () => {
 		const refetch = vi.fn();
 		render(

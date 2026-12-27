@@ -43,3 +43,10 @@ export const fetchError = async (response) =>
 			data: await response.json().catch(() => null),
 		},
 	});
+
+export const largestEntries = (error) => {
+	const data = error?.response?.data;
+	return data?.code === "list_too_large" && Array.isArray(data.largest)
+		? data.largest
+		: [];
+};

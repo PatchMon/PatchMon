@@ -279,10 +279,6 @@ const Integrations = () => {
 	const tokens = tokensQuery.data ?? [];
 	const loading = tokensQuery.isLoading;
 	const load_tokens = () => tokensQuery.refetch();
-	const tokens_error = (
-		<LoadError query={tokensQuery} what="the tokens and API keys" />
-	);
-
 	const groupsQuery = useQuery({
 		queryKey: ["host-groups"],
 		queryFn: () => api.get("/host-groups").then((res) => res.data ?? []),
@@ -370,12 +366,20 @@ const Integrations = () => {
 		try {
 			await api.delete(`/auto-enrollment/tokens/${id}`);
 			toast.success(`Token "${name}" deleted`);
-			load_tokens();
+			await load_tokens();
 		} catch (error) {
 			console.error("Failed to delete token:", error);
 			toast.error(error.response?.data?.error || "Failed to delete token");
 		}
 	};
+
+	const tokens_error = (
+		<LoadError
+			query={tokensQuery}
+			what="the tokens and API keys"
+			onDelete={({ id, name }) => delete_token(id, name)}
+		/>
+	);
 
 	const toggle_token_active = async (id, current_status) => {
 		try {

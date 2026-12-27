@@ -1654,6 +1654,15 @@ export const NotificationPanel = ({ panel }) => {
 			toast.error(err.response?.data?.error || "Failed to delete"),
 	});
 
+	const askDeleteRoute = async (id, message) => {
+		const ok = await confirm({
+			title: "Delete route",
+			message,
+			confirmLabel: "Delete route",
+		});
+		if (ok) await deleteRoute.mutateAsync(id).catch(() => {});
+	};
+
 	const createReport = useMutation({
 		mutationFn: (body) => notificationsAPI.createScheduledReport(body),
 		onSuccess: () => {
@@ -1684,6 +1693,14 @@ export const NotificationPanel = ({ panel }) => {
 		onError: (err) =>
 			toast.error(err.response?.data?.error || "Failed to delete"),
 	});
+	const askDeleteReport = async ({ id, name }) => {
+		const ok = await confirm({
+			title: "Delete scheduled report",
+			message: `Delete the scheduled report "${name}"?`,
+			confirmLabel: "Delete report",
+		});
+		if (ok) await deleteReport.mutateAsync(id).catch(() => {});
+	};
 	const runReportNow = useMutation({
 		mutationFn: (id) => notificationsAPI.runScheduledReportNow(id),
 		onSuccess: () => {
@@ -1927,7 +1944,18 @@ export const NotificationPanel = ({ panel }) => {
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
-					<LoadError query={routesQuery} what="the event rules" />
+					<LoadError
+						query={routesQuery}
+						what="the event rules"
+						onDelete={({ id, name }) =>
+							askDeleteRoute(
+								id,
+								name
+									? `Delete this event rule for the destination "${name}"?`
+									: "Delete this event rule?",
+							)
+						}
+					/>
 					<LoadError query={destQuery} what="the destinations" compact />
 
 					{!routesLoading &&
@@ -2037,16 +2065,9 @@ export const NotificationPanel = ({ panel }) => {
 												<button
 													type="button"
 													className="text-red-600 hover:text-red-700 inline-flex items-center gap-1 text-xs"
-													onClick={async () => {
-														if (
-															await confirm({
-																title: "Delete route",
-																message: "Delete this event route?",
-																confirmLabel: "Delete route",
-															})
-														)
-															deleteRoute.mutate(row.id);
-													}}
+													onClick={() =>
+														askDeleteRoute(row.id, "Delete this event route?")
+													}
 												>
 													<Trash2 className="h-3.5 w-3.5" />
 												</button>
@@ -2081,7 +2102,11 @@ export const NotificationPanel = ({ panel }) => {
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
-					<LoadError query={reportsQuery} what="the scheduled reports" />
+					<LoadError
+						query={reportsQuery}
+						what="the scheduled reports"
+						onDelete={askDeleteReport}
+					/>
 					<LoadError query={destQuery} what="the destinations" compact />
 
 					{!reportsLoading &&
@@ -2158,16 +2183,7 @@ export const NotificationPanel = ({ panel }) => {
 												<button
 													type="button"
 													className="text-red-600 hover:text-red-700 inline-flex items-center gap-1 text-xs"
-													onClick={async () => {
-														if (
-															await confirm({
-																title: "Delete scheduled report",
-																message: `Delete the scheduled report "${r.name}"?`,
-																confirmLabel: "Delete report",
-															})
-														)
-															deleteReport.mutate(r.id);
-													}}
+													onClick={() => askDeleteReport(r)}
 												>
 													<Trash2 className="h-3.5 w-3.5" />
 												</button>
