@@ -16,6 +16,7 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 
 import HostPolicyTab from "../../components/host/HostPolicyTab";
 import HostSnapshots from "../../components/host/HostSnapshots";
+import OpenSnapshotsWarning from "../../components/host/OpenSnapshotsWarning";
 import { SnapshotDetails } from "../../components/patching/RunSteps";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
@@ -84,6 +85,33 @@ it("says so when it is not known which hosts are nodes, and asks again", async (
 		await screen.findByText(/has a snapshot of web-02 on this node/),
 	).toBeVisible();
 	expect(screen.queryByText(/could not check/)).toBeNull();
+});
+
+it("names the nodes it could not check before the snapshots it knows", async () => {
+	dashboardAPI.getHostFilterOptions.mockResolvedValue({
+		data: {
+			hypervisors: ["pve1", "pve2"].map((name) => ({
+				node_host_id: name,
+				node_name: name,
+			})),
+		},
+	});
+	api.get.mockImplementation((url) =>
+		url.includes("pve2")
+			? Promise.reject(new Error("down"))
+			: Promise.resolve({ data: deletedHost }),
+	);
+	wrap(<OpenSnapshotsWarning hostIds={["pve1", "pve2", "h1"]} />);
+	await screen.findByText(/could not check/);
+	const lines = screen.getAllByRole("listitem").map((li) => li.textContent);
+	expect(lines).toHaveLength(2);
+	expect(lines[0]).toBe(
+		"PatchMon could not check whether it has snapshots on pve2. They would stay there.",
+	);
+	expect(lines[1]).toMatch(/^PatchMon has a snapshot of web-02 on pve1/);
+	expect(screen.getByRole("list")).not.toContainElement(
+		screen.getByRole("button", { name: "Try again" }),
+	);
 });
 
 it("says that it is still checking", async () => {

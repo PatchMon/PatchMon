@@ -23,16 +23,9 @@ const OpenSnapshotsWarning = ({ hostIds }) => {
 			{(open.length > 0 || unchecked.length > 0) && (
 				<div
 					role="alert"
-					className="my-3 max-h-40 overflow-y-auto space-y-1 rounded-md border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3 text-sm text-warning-800 dark:text-warning-200 [overflow-wrap:anywhere]"
+					className="my-3 space-y-1 rounded-md border border-warning-300 dark:border-warning-600 bg-warning-50 dark:bg-warning-900/20 p-3 text-sm text-warning-800 dark:text-warning-200 [overflow-wrap:anywhere]"
 				>
-					<ul className="space-y-1">
-						{open.map((s) => (
-							<li key={s.id}>
-								PatchMon has a snapshot of {s.host_name || "a deleted host"} on{" "}
-								{nodes.length > 1 && s.node_name ? s.node_name : "this node"}.
-								It stays there and has to be deleted by hand.
-							</li>
-						))}
+					<ul className="max-h-40 overflow-y-auto space-y-1">
 						{failed.map((n) => (
 							<li key={n.node_host_id}>
 								PatchMon could not check whether it has snapshots on{" "}
@@ -46,6 +39,13 @@ const OpenSnapshotsWarning = ({ hostIds }) => {
 								stay there.
 							</li>
 						)}
+						{open.map((s) => (
+							<li key={s.id}>
+								PatchMon has a snapshot of {s.host_name || "a deleted host"} on{" "}
+								{nodes.length > 1 && s.node_name ? s.node_name : "this node"}.
+								It stays there and has to be deleted by hand.
+							</li>
+						))}
 					</ul>
 					{unchecked.length > 0 && (
 						<button
