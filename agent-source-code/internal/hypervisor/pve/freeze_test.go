@@ -590,7 +590,7 @@ func TestAGuestReplacedOnTheWayIsNotSnapshotted(t *testing.T) {
 func TestTheProofOnAnOlderProxmox(t *testing.T) {
 	s := newSimulated(t, vm)
 	run := s.run
-	refusal := errors.New("/usr/bin/pvesh: exit status 255: 400 Parameter verification failed. count: property is not defined in schema and the schema does not allow additional properties")
+	refusal := errors.New(`/usr/bin/pvesh: exit status 2: Unknown option: count\n400 unable to parse option\npvesh get <api_path> --file <string> [OPTIONS] [FORMAT_OPTIONS]`)
 	s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
 		out, err := run(ctx, limit, argv...)
 		if strings.Contains(strings.Join(argv, " "), "--count") {
