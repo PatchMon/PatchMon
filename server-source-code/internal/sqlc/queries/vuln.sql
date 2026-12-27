@@ -34,6 +34,18 @@ WHERE status = 'matching' AND COALESCE(touched_at, started_at) < @before;
 -- name: TouchVulnScan :exec
 UPDATE vuln_scans SET touched_at = NOW() WHERE id = @id AND status = 'matching';
 
+-- name: RestartVulnScan :exec
+UPDATE vuln_scans SET status = 'matching', finished_at = NULL, error = NULL, touched_at = NOW() WHERE id = @id;
+
+-- name: VulnScanStopped :one
+-- Whether the server stopped while it ran this scan, or while it ran another one of the same inventory.
+SELECT (COALESCE((SELECT status = 'matching' AND touched_at IS NOT NULL FROM vuln_scans s WHERE s.id = @id), FALSE) AND @tried::bool
+    OR EXISTS (SELECT 1 FROM vuln_scans s JOIN vuln_inventories i ON i.host_id = s.host_id
+        WHERE s.host_id = @host_id AND s.id <> @id AND s.error = @message::text AND s.started_at >= i.received_at))::bool;
+
+-- name: GetLastVulnScanResult :one
+SELECT status, error, finished_at FROM vuln_scans WHERE host_id = @host_id AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1;
+
 -- name: ListVulnScans :many
 SELECT s.id, s.host_id, h.friendly_name AS hostname, s.trigger, s.status, s.started_at, s.finished_at,
        s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.items_unanswered, s.error

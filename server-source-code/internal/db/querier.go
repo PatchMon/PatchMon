@@ -653,6 +653,7 @@ type Querier interface {
 	GetIntegrationsReapply(ctx context.Context, id string) (pgtype.Timestamptz, error)
 	GetLastFleetHome(ctx context.Context) (MspFleetHome, error)
 	GetLastFleetJoin(ctx context.Context) (MspFleetHome, error)
+	GetLastVulnScanResult(ctx context.Context, hostID string) (GetLastVulnScanResultRow, error)
 	GetLatestCompletedScans(ctx context.Context) ([]GetLatestCompletedScansRow, error)
 	GetLatestCompletedScansByHostAllTypes(ctx context.Context, hostID string) ([]GetLatestCompletedScansByHostAllTypesRow, error)
 	GetLatestCompletedScansByProfile(ctx context.Context, profileID string) ([]GetLatestCompletedScansByProfileRow, error)
@@ -1250,6 +1251,7 @@ type Querier interface {
 	ResolveDockerImageIDs(ctx context.Context, arg ResolveDockerImageIDsParams) ([]ResolveDockerImageIDsRow, error)
 	ResolvePatchRunPendingReboot(ctx context.Context, arg ResolvePatchRunPendingRebootParams) (int64, error)
 	ResolveWindowsPatchTargets(ctx context.Context, arg ResolveWindowsPatchTargetsParams) ([]ResolveWindowsPatchTargetsRow, error)
+	RestartVulnScan(ctx context.Context, id string) error
 	RestoreHostAwaitingPostPatchReport(ctx context.Context, arg RestoreHostAwaitingPostPatchReportParams) (int64, error)
 	RestorePolicyHostTrigger(ctx context.Context, arg RestorePolicyHostTriggerParams) error
 	ResumeDelayedJobHistory(ctx context.Context, arg ResumeDelayedJobHistoryParams) error
@@ -1552,6 +1554,8 @@ type Querier interface {
 	UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error
 	UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskHistoryParams) error
 	UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int64, error)
+	// Whether the server stopped while it ran this scan, or while it ran another one of the same inventory.
+	VulnScanStopped(ctx context.Context, arg VulnScanStoppedParams) (bool, error)
 	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)
 	WorkspaceSignedIn(ctx context.Context) (bool, error)

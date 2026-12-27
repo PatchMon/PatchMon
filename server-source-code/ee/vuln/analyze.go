@@ -1,6 +1,7 @@
 package vuln
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net/url"
@@ -23,18 +24,42 @@ const (
 )
 
 type plannedItem struct {
-	key           string
-	kind          string
-	role          itemRole
-	pkg           string
-	sourcePkg     string
-	installed     string
-	family        string
-	macOS         bool
-	exposed       bool
-	candidate     string
-	changelogCVEs map[string]bool
-	owners        []owner
+	key       string
+	kind      string
+	role      itemRole
+	pkg       string
+	sourcePkg string
+	installed string
+	family    string
+	macOS     bool
+	exposed   bool
+	candidate string
+	changelog changelogSet
+	owners    []owner
+}
+
+// idSet is a set of CVE ids that items share.
+type idSet struct{ ids map[string]bool }
+
+func (s *idSet) has(id string) bool { return s != nil && s.ids[id] }
+
+func (s *idSet) add(id string) { s.ids[id] = true }
+
+func newIDSet() *idSet { return &idSet{ids: map[string]bool{}} }
+
+// changelogSet is what an update of an item fixes: the ids of its own changelog and those of every package of its source.
+type changelogSet struct{ own, source *idSet }
+
+func (c changelogSet) has(id string) bool { return c.own.has(id) || c.source.has(id) }
+
+func (c changelogSet) sets() []*idSet {
+	out := make([]*idSet, 0, 2)
+	for _, s := range []*idSet{c.source, c.own} {
+		if s != nil && len(s.ids) > 0 {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // owner is one running binary that carries an unmanaged component.
@@ -166,7 +191,7 @@ func reachable(fw Firewall, l Listener) bool {
 // planItems turns an inventory into the distinct match items to look up, with the context each hit is classified in.
 func planItems(inv *Inventory) []plannedItem {
 	candidates := map[string]string{}
-	changelog := map[string]map[string]bool{}
+	changelog := map[string]*idSet{}
 	kernelCandidate := ""
 	for _, p := range inv.PendingFixCVEs {
 		candidates[p.Package] = p.CandidateVersion
@@ -176,9 +201,9 @@ func planItems(inv *Inventory) []plannedItem {
 			}
 		}
 		if len(p.CVEs) > 0 {
-			set := map[string]bool{}
+			set := newIDSet()
 			for _, c := range p.CVEs {
-				set[strings.ToUpper(c)] = true
+				set.add(strings.ToUpper(c))
 			}
 			changelog[p.Package] = set
 		}
@@ -189,20 +214,20 @@ func planItems(inv *Inventory) []plannedItem {
 			sourceOf[p.Name] = p.Source
 		}
 	}
-	bySource := map[string]map[string]bool{}
-	kernelFixes := map[string]bool{}
+	bySource := map[string]*idSet{}
+	kernelFixes := newIDSet()
 	for name, set := range changelog {
 		src := sourceOf[name]
 		if src == "" {
 			continue
 		}
 		if bySource[src] == nil {
-			bySource[src] = map[string]bool{}
+			bySource[src] = newIDSet()
 		}
-		for c := range set {
-			bySource[src][c] = true
+		for c := range set.ids {
+			bySource[src].add(c)
 			if kernelSource(src) {
-				kernelFixes[c] = true
+				kernelFixes.add(c)
 			}
 		}
 	}
@@ -309,7 +334,7 @@ func planItems(inv *Inventory) []plannedItem {
 		}
 		add(plannedItem{
 			key: key, kind: "purl", role: role, pkg: p.Name, sourcePkg: src, installed: installed,
-			family: fam, exposed: exposedPkg[p.Name], candidate: cand, changelogCVEs: itemChangelog(role, changelog[p.Name], bySource[src], kernelFixes),
+			family: fam, exposed: exposedPkg[p.Name], candidate: cand, changelog: itemChangelog(role, changelog[p.Name], bySource[src], kernelFixes),
 		})
 	}
 	for _, u := range inv.Unmanaged {
@@ -362,24 +387,11 @@ func kernelSource(src string) bool {
 	return src == "linux" || strings.HasPrefix(src, "linux-")
 }
 
-func itemChangelog(role itemRole, own, source, kernel map[string]bool) map[string]bool {
+func itemChangelog(role itemRole, own, source, kernel *idSet) changelogSet {
 	if role == roleKernelRunning {
-		return kernel
+		return changelogSet{own: kernel}
 	}
-	if len(source) == 0 {
-		return own
-	}
-	if len(own) == 0 {
-		return source
-	}
-	out := make(map[string]bool, len(own)+len(source))
-	for c := range own {
-		out[c] = true
-	}
-	for c := range source {
-		out[c] = true
-	}
-	return out
+	return changelogSet{own: own, source: source}
 }
 
 func debKernelMeta(name string) bool {
@@ -424,44 +436,106 @@ func compareFamily(family string) string {
 	return "deb"
 }
 
-// classify turns cached hits into host vulnerability rows; newestKernel is the version of a newer installed, not running, kernel.
-// A CVE named only by a changelog becomes a row when known is nil or holds it, so ids the CVE service does not know are left out.
+// classifier turns cached hits into host vulnerability rows. It takes the items in any number of parts.
+type classifier struct {
+	// newestKernel is the version of a newer installed, not running, kernel.
+	newestKernel string
+	// known, when not nil, holds the ids the CVE service knows: a CVE that only a changelog names needs to be in it.
+	known map[string]bool
+	// keep, when not nil, holds the ids that become rows. max, when not 0, ends the rows.
+	keep map[string]bool
+	max  int
+
+	rows  []vulnRow
+	seen  map[string]bool
+	named map[*idSet][]string
+}
+
 func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel string, known map[string]bool) []vulnRow {
-	var rows []vulnRow
-	seen := map[string]bool{}
-	for _, it := range items {
+	c := &classifier{newestKernel: newestKernel, known: known}
+	c.add(items, hits)
+	return c.sorted()
+}
+
+func (c *classifier) kept(id string) bool { return c.keep == nil || c.keep[id] }
+
+func (c *classifier) knows(id string) bool { return c.known == nil || c.known[id] }
+
+// skipHit reports a hit that does not apply to the item.
+func skipHit(it *plannedItem, h *cachedHit) bool {
+	return it.macOS && it.kind == "cpe" && (h.NotMacOS || (h.Range == "*" && it.role == roleApplication))
+}
+
+func (it *plannedItem) allOwners() []owner {
+	if len(it.owners) > 0 {
+		return it.owners
+	}
+	return []owner{{it.sourcePkg, it.exposed}}
+}
+
+func (it *plannedItem) source() string {
+	switch it.role {
+	case roleKernelRunning:
+		return "kernel"
+	case roleUnmanaged:
+		return "unmanaged"
+	case roleWebsite:
+		return "website"
+	case roleApplication:
+		return "application"
+	}
+	return "package"
+}
+
+// namedBy returns the ids of a changelog that become rows, worked out once for all items that share it.
+func (c *classifier) namedBy(s *idSet) []string {
+	ids, ok := c.named[s]
+	if !ok {
+		for id := range s.ids {
+			if c.knows(id) && c.kept(id) {
+				ids = append(ids, id)
+			}
+		}
+		c.named[s] = ids
+	}
+	return ids
+}
+
+func (c *classifier) row(key string, r vulnRow) {
+	if c.seen[key] || (c.max > 0 && len(c.rows) >= c.max) {
+		return
+	}
+	c.seen[key] = true
+	c.rows = append(c.rows, r)
+}
+
+func (c *classifier) add(items []plannedItem, hits map[string][]cachedHit) {
+	if c.seen == nil {
+		c.seen, c.named = map[string]bool{}, map[*idSet][]string{}
+	}
+	for i := range items {
+		it := &items[i]
 		if it.role == roleKernelNewest {
 			continue
 		}
-		source := "package"
-		switch it.role {
-		case roleKernelRunning:
-			source = "kernel"
-		case roleUnmanaged:
-			source = "unmanaged"
-		case roleWebsite:
-			source = "website"
-		case roleApplication:
-			source = "application"
-		}
-		owners := it.owners
-		if len(owners) == 0 {
-			owners = []owner{{it.sourcePkg, it.exposed}}
-		}
-		fam := compareFamily(it.family)
+		source, owners, fam := it.source(), it.allOwners(), compareFamily(it.family)
 		matched := map[string]bool{}
-		for _, h := range hits[it.key] {
-			if it.macOS && it.kind == "cpe" && (h.NotMacOS || (h.Range == "*" && it.role == roleApplication)) {
+		for j := range hits[it.key] {
+			h := &hits[it.key][j]
+			if skipHit(it, h) {
 				continue
 			}
 			matched[h.ID] = true
+			if !c.kept(h.ID) {
+				continue
+			}
 			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
 			status := statusNoFix
 			distro := it.kind == "purl" && (it.role == rolePackage || it.role == roleKernelRunning)
 			switch {
-			case it.role == roleKernelRunning && newestKernel != "" && fixed != "" && compareVersions(fam, newestKernel, fixed) >= 0:
+			case it.role == roleKernelRunning && c.newestKernel != "" && fixed != "" && compareVersions(fam, c.newestKernel, fixed) >= 0:
 				status = statusRebootRequired
-			case it.candidate != "" && it.changelogCVEs[h.ID]:
+			case it.candidate != "" && it.changelog.has(h.ID):
 				status = statusFixable
 			case fixed != "" && it.candidate != "" && compareVersions(fam, it.candidate, fixed) >= 0:
 				status = statusFixable
@@ -475,32 +549,27 @@ func classify(items []plannedItem, hits map[string][]cachedHit, newestKernel str
 				if it.role == roleUnmanaged {
 					k += "\x00" + o.path
 				}
-				if seen[k] {
-					continue
-				}
-				seen[k] = true
-				rows = append(rows, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: o.path, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: o.exposed})
+				c.row(k, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: o.path, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: o.exposed})
 			}
 		}
-		for cve := range it.changelogCVEs {
-			k := cve + "\x00" + it.pkg
-			if it.candidate == "" || matched[cve] || seen[k] || (known != nil && !known[cve]) {
-				continue
+		if it.candidate == "" {
+			continue
+		}
+		for _, set := range it.changelog.sets() {
+			for _, cve := range c.namedBy(set) {
+				if !matched[cve] {
+					c.row(cve+"\x00"+it.pkg, vulnRow{CVE: cve, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: it.candidate, Candidate: it.candidate, Source: source, Status: statusFixable, Exposed: it.exposed})
+				}
 			}
-			seen[k] = true
-			rows = append(rows, vulnRow{CVE: cve, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: it.candidate, Candidate: it.candidate, Source: source, Status: statusFixable, Exposed: it.exposed})
 		}
 	}
-	slices.SortFunc(rows, func(a, b vulnRow) int {
-		if c := strings.Compare(a.CVE, b.CVE); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.Package, b.Package); c != 0 {
-			return c
-		}
-		return strings.Compare(a.SourcePkg, b.SourcePkg)
+}
+
+func (c *classifier) sorted() []vulnRow {
+	slices.SortFunc(c.rows, func(a, b vulnRow) int {
+		return cmp.Or(strings.Compare(a.CVE, b.CVE), strings.Compare(a.Package, b.Package), strings.Compare(a.SourcePkg, b.SourcePkg))
 	})
-	return rows
+	return c.rows
 }
 
 func trimV(in []string) []string {
@@ -662,7 +731,7 @@ func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
 		}
 		out = append(out, finding{Kind: "website", Ref: w.TLS.CertPath, Severity: sev, Title: title,
 			Detail: "Renew the certificate and reload the web server.",
-			Data:   map[string]any{"server": w.Server, "server_names": w.ServerNames, "not_after": w.TLS.NotAfter, "issuer": w.TLS.Issuer, "cert_path": w.TLS.CertPath, "days_left": days}})
+			Data:   map[string]any{"server": w.Server, "server_names": w.ServerNames[:min(len(w.ServerNames), maxFindingNames)], "server_names_total": len(w.ServerNames), "not_after": w.TLS.NotAfter, "issuer": w.TLS.Issuer, "cert_path": w.TLS.CertPath, "days_left": days}})
 	}
 
 	unmanagedCVEs := map[string]int{}

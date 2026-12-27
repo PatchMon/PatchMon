@@ -552,6 +552,27 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		).toBeInTheDocument();
 	});
 
+	it.each([
+		["partial", /The last scan is incomplete: the host has more than 60,000/],
+		["failed", /The last scan did not finish, so this list can be out of date/],
+	])("says on the host page that the last scan is %s", async (status, text) => {
+		vulnAPI.getHost.mockResolvedValueOnce({
+			host: { host_id: "h1", hostname: "web1", scanned: true },
+			last_scan: { status, error: "the host has more than 60,000 entries" },
+		});
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<MemoryRouter>
+					<HostVulnerabilitiesTab hostId="h1" hostName="web1" />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		expect(await screen.findByText(text)).toBeInTheDocument();
+	});
+
 	it("says how many hosts the empty action plan covers", async () => {
 		renderPage("/vulnerabilities?tab=actions");
 		await screen.findByText("No actions needed");

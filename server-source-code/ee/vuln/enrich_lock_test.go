@@ -32,7 +32,7 @@ func TestEnrichLockSkipsWhenHeldAndDedupes(t *testing.T) {
 	for _, id := range ids {
 		cl[id] = true
 	}
-	items := []plannedItem{{key: "pkg:deb/ubuntu/linux@1", candidate: "2", changelogCVEs: cl}}
+	items := []plannedItem{{key: "pkg:deb/ubuntu/linux@1", candidate: "2", changelog: changelogSet{own: &idSet{ids: cl}}}}
 	cred := credential{header: "Bearer k"}
 	now := time.Now().UTC()
 

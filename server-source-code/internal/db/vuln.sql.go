@@ -242,6 +242,23 @@ func (q *Queries) FinishVulnScan(ctx context.Context, arg FinishVulnScanParams) 
 	return err
 }
 
+const getLastVulnScanResult = `-- name: GetLastVulnScanResult :one
+SELECT status, error, finished_at FROM vuln_scans WHERE host_id = $1 AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1
+`
+
+type GetLastVulnScanResultRow struct {
+	Status     string             `json:"status"`
+	Error      *string            `json:"error"`
+	FinishedAt pgtype.Timestamptz `json:"finished_at"`
+}
+
+func (q *Queries) GetLastVulnScanResult(ctx context.Context, hostID string) (GetLastVulnScanResultRow, error) {
+	row := q.db.QueryRow(ctx, getLastVulnScanResult, hostID)
+	var i GetLastVulnScanResultRow
+	err := row.Scan(&i.Status, &i.Error, &i.FinishedAt)
+	return i, err
+}
+
 const getLatestVulnScanID = `-- name: GetLatestVulnScanID :one
 SELECT id FROM vuln_scans WHERE host_id = $1 ORDER BY started_at DESC, id DESC LIMIT 1
 `
@@ -1385,6 +1402,15 @@ func (q *Queries) ResetVulnCveFeedLists(ctx context.Context, ids []string) error
 	return err
 }
 
+const restartVulnScan = `-- name: RestartVulnScan :exec
+UPDATE vuln_scans SET status = 'matching', finished_at = NULL, error = NULL, touched_at = NOW() WHERE id = $1
+`
+
+func (q *Queries) RestartVulnScan(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, restartVulnScan, id)
+	return err
+}
+
 const saveVulnFeedState = `-- name: SaveVulnFeedState :exec
 INSERT INTO vuln_feed_state (id, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at, updated_at)
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, NOW())
@@ -1846,4 +1872,30 @@ func (q *Queries) UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskH
 		arg.High,
 	)
 	return err
+}
+
+const vulnScanStopped = `-- name: VulnScanStopped :one
+SELECT (COALESCE((SELECT status = 'matching' AND touched_at IS NOT NULL FROM vuln_scans s WHERE s.id = $1), FALSE) AND $2::bool
+    OR EXISTS (SELECT 1 FROM vuln_scans s JOIN vuln_inventories i ON i.host_id = s.host_id
+        WHERE s.host_id = $3 AND s.id <> $1 AND s.error = $4::text AND s.started_at >= i.received_at))::bool
+`
+
+type VulnScanStoppedParams struct {
+	ID      string `json:"id"`
+	Tried   bool   `json:"tried"`
+	HostID  string `json:"host_id"`
+	Message string `json:"message"`
+}
+
+// Whether the server stopped while it ran this scan, or while it ran another one of the same inventory.
+func (q *Queries) VulnScanStopped(ctx context.Context, arg VulnScanStoppedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, vulnScanStopped,
+		arg.ID,
+		arg.Tried,
+		arg.HostID,
+		arg.Message,
+	)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

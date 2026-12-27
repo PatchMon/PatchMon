@@ -741,7 +741,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"host": row, "collected_at": nil, "os": nil, "kernel": nil, "vulnerabilities": []any{}, "findings": []any{},
-		"listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
+		"last_scan": a.lastScan(ctx, q, hostID), "listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
 	if inv, err := q.GetVulnInventory(ctx, hostID); err == nil {
 		var parsed Inventory
 		if json.Unmarshal(inv.Inventory, &parsed) == nil {

@@ -308,6 +308,14 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 
 			<div className="card p-4 sm:p-6 flex flex-col gap-4">
 				<SectionTitle>Vulnerabilities ({vulns.length})</SectionTitle>
+				{["partial", "failed"].includes(data?.last_scan?.status) && (
+					<p className="text-sm text-warning-700 dark:text-warning-300">
+						{data.last_scan.status === "partial"
+							? "The last scan is incomplete: "
+							: "The last scan did not finish, so this list can be out of date: "}
+						{data.last_scan.error || "no reason was given"}.
+					</p>
+				)}
 				{vulns.length === 0 ? (
 					<EmptyState
 						icon={CheckCircle}
