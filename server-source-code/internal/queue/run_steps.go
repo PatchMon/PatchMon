@@ -624,7 +624,7 @@ func (r *stepRun) jobFailed(ctx context.Context, s db.PatchRunStep, job *db.Gues
 	switch {
 	case job.Op == store.GuestJobReadProof && !r.h.agentsIn(r.contextHost).Online(r.ApiID):
 		code = hypervisor.GuestOffline
-	case job.Op != store.GuestJobReadProof && job.Status == "timed_out" && job.SentAt.Valid:
+	case code == hypervisor.SnapshotTimeout:
 		code = hypervisor.NodeNoAnswer
 	case code == hypervisor.IdentityChanged:
 		code = hypervisor.LinkChanged

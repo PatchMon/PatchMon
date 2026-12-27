@@ -250,6 +250,40 @@ func TestRunStepsSayThatTheNodeGaveNoAnswer(t *testing.T) {
 	}
 }
 
+func TestRunStepsSayThatTheNodeGaveUpOnAQuestion(t *testing.T) {
+	for _, op := range []string{"read_proof", "check", "snapshot_status"} {
+		for _, action := range []string{blockAction, continueAction} {
+			t.Run(op+" "+strings.Split(action, `"`)[11], func(t *testing.T) {
+				l := newStepLab(t)
+				older := op == "snapshot_status"
+				if older {
+					l.patchedOnce("failed")
+				}
+				id := l.run(l.guest.id, action)
+				if op == "read_proof" {
+					l.tick(0)
+				} else {
+					l.prove()
+					l.tick(time.Second)
+				}
+				if older {
+					l.ok(l.job("check"), map[string]any{"ready": true})
+					l.tick(time.Second)
+				}
+				l.refuse(l.job(op), hypervisor.SnapshotTimeout)
+				l.tick(time.Second)
+				if got := l.text(`SELECT code || '|' || detail FROM patch_run_steps WHERE patch_run_id = $1 AND status IN ('failed', 'warned')`, id); !strings.HasPrefix(got, "node_no_answer|pve1 did not answer in time, so PatchMon did not start a snapshot.") {
+					t.Errorf("the run says %q", got)
+				}
+				if action == continueAction {
+					l.patched(id)
+				}
+				l.noNames(id)
+			})
+		}
+	}
+}
+
 func TestRunStepsAFailedRunNeverShortensTheKeepTime(t *testing.T) {
 	for days, want := range map[int]time.Duration{3: 7 * 24 * time.Hour, 8: 8 * 24 * time.Hour, 14: 14 * 24 * time.Hour} {
 		t.Run(fmt.Sprint(days, " days"), func(t *testing.T) {
