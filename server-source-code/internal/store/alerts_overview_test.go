@@ -33,3 +33,21 @@ func TestAlertDaysStartAtMidnightInTheTimeZone(t *testing.T) {
 		}
 	}
 }
+
+func TestAlertDaysWhereClocksChangeAtMidnight(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(t.Context(), `INSERT INTO alerts (id, type, severity, title, message, created_at, updated_at) VALUES
+		('before', 't', 'error', 't', 'm', '2026-09-06 03:59:59', NOW()), ('after', 't', 'error', 't', 'm', '2026-09-06 04:00:00', NOW()), ('late', 't', 'error', 't', 'm', '2026-09-07 02:59:59', NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	o, err := NewAlertsStore(d).Overview(t.Context(), "America/Santiago", time.Date(2026, 9, 10, 12, 0, 0, 0, time.UTC))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int32{"2026-09-05": 1, "2026-09-06": 2}
+	for i, day := range o.Days {
+		if name := time.Date(2026, 8, 12+i, 0, 0, 0, 0, time.UTC).Format(time.DateOnly); day.Day != name || day.Created != want[name] {
+			t.Errorf("day %d: %+v, want %s with %d", i, day, name, want[name])
+		}
+	}
+}

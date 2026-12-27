@@ -160,7 +160,11 @@ func (s *AlertsStore) Overview(ctx context.Context, tz string, now time.Time) (A
 	starts := make([]pgtype.Timestamp, alertOverviewDays)
 	for i := range starts {
 		day := time.Date(today.Year(), today.Month(), today.Day()-alertOverviewDays+1+i, 0, 0, 0, 0, loc)
-		o.Days[i].Day = day.Format(time.DateOnly)
+		o.Days[i].Day = time.Date(today.Year(), today.Month(), today.Day()-alertOverviewDays+1+i, 0, 0, 0, 0, time.UTC).Format(time.DateOnly)
+		// Where clocks change at midnight, the day starts at the change.
+		if day.Format(time.DateOnly) < o.Days[i].Day {
+			_, day = day.ZoneBounds()
+		}
 		starts[i] = pgtime.From(day.UTC())
 	}
 	created, err := q.CountNewAlertsPerDay(ctx, starts)
