@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -26,10 +27,10 @@ func NewAlertsHandler(alerts *store.AlertsStore, alertConfig *store.AlertConfigS
 	return &AlertsHandler{alerts: alerts, alertConfig: alertConfig, db: db}
 }
 
-// successData wraps response for Node/frontend compatibility.
 // maxAlertsAtOnce is for a request without a page. Its total says how many alerts there are.
 const maxAlertsAtOnce = 1000
 
+// successData wraps response for Node/frontend compatibility.
 func successData(w http.ResponseWriter, data interface{}) {
 	JSON(w, http.StatusOK, map[string]interface{}{"success": true, "data": data})
 }
@@ -152,7 +153,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 // Overview handles GET /alerts/overview.
 func (h *AlertsHandler) Overview(w http.ResponseWriter, r *http.Request) {
-	overview, err := h.alerts.Overview(r.Context(), truncateUTF8(r.URL.Query().Get("tz"), 64))
+	overview, err := h.alerts.Overview(r.Context(), truncateUTF8(r.URL.Query().Get("tz"), 64), time.Now())
 	if err != nil {
 		slog.Error("alerts: overview failed", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to fetch the alert overview")

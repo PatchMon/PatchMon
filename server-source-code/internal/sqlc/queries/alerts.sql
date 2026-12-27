@@ -78,23 +78,16 @@ SELECT id, type, metadata, created_at FROM alerts WHERE type = $1 AND is_active 
 SELECT id, type, created_at FROM alerts
 WHERE type = $1 AND is_active = true AND created_at < $2;
 
--- name: ListAlertDays :many
--- New and resolved alerts for each of the last 30 days in a time zone.
-WITH days AS (
-    SELECT (NOW() AT TIME ZONE sqlc.arg('tz')::text)::date - n AS day FROM generate_series(0, 29) n
-), created AS (
-    SELECT ((created_at AT TIME ZONE 'UTC') AT TIME ZONE sqlc.arg('tz')::text)::date AS day, COUNT(*) AS total, COUNT(*) FILTER (WHERE severity = 'critical') AS critical,
-        COUNT(*) FILTER (WHERE severity = 'error') AS error, COUNT(*) FILTER (WHERE severity = 'warning') AS warning, COUNT(*) FILTER (WHERE severity = 'informational') AS informational
-    FROM alerts WHERE created_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '32 days' GROUP BY 1
-), resolved AS (
-    SELECT ((resolved_at AT TIME ZONE 'UTC') AT TIME ZONE sqlc.arg('tz')::text)::date AS day, COUNT(*) AS total
-    FROM alerts WHERE resolved_at >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '32 days' GROUP BY 1
-)
-SELECT to_char(days.day, 'YYYY-MM-DD')::text AS day, COALESCE(created.total, 0)::int AS created, COALESCE(resolved.total, 0)::int AS resolved,
-    COALESCE(created.critical, 0)::int AS critical, COALESCE(created.error, 0)::int AS error, COALESCE(created.warning, 0)::int AS warning,
-    COALESCE(created.informational, 0)::int AS informational
-FROM days LEFT JOIN created ON created.day = days.day LEFT JOIN resolved ON resolved.day = days.day
-ORDER BY days.day;
+-- name: CountNewAlertsPerDay :many
+-- bucket 1 starts at the first of starts. The last one has no end.
+SELECT width_bucket(created_at, sqlc.arg('starts')::timestamp[])::int AS bucket, COUNT(*)::int AS total, COUNT(*) FILTER (WHERE severity = 'critical')::int AS critical,
+    COUNT(*) FILTER (WHERE severity = 'error')::int AS error, COUNT(*) FILTER (WHERE severity = 'warning')::int AS warning,
+    COUNT(*) FILTER (WHERE severity = 'informational')::int AS informational
+FROM alerts WHERE created_at >= (sqlc.arg('starts')::timestamp[])[1] GROUP BY 1;
+
+-- name: CountResolvedAlertsPerDay :many
+SELECT width_bucket(resolved_at, sqlc.arg('starts')::timestamp[])::int AS bucket, COUNT(*)::int AS total
+FROM alerts WHERE resolved_at >= (sqlc.arg('starts')::timestamp[])[1] GROUP BY 1;
 
 -- name: CountAlertsByType :many
 SELECT COALESCE(NULLIF(type, ''), 'unknown')::text AS type, COUNT(*)::int AS count FROM alerts GROUP BY 1 ORDER BY 2 DESC, 1;

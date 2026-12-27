@@ -249,6 +249,8 @@ type Querier interface {
 	CountNeedingUpdates(ctx context.Context) (int64, error)
 	CountNetworks(ctx context.Context, arg CountNetworksParams) (int32, error)
 	CountNetworksByHostID(ctx context.Context, hostID string) (int32, error)
+	// bucket 1 starts at the first of starts. The last one has no end.
+	CountNewAlertsPerDay(ctx context.Context, starts []pgtype.Timestamp) ([]CountNewAlertsPerDayRow, error)
 	CountNodeGuests(ctx context.Context, arg CountNodeGuestsParams) (CountNodeGuestsRow, error)
 	// Open like the status filter of the list: no action, or one that does not end the alert. '' stands for nobody.
 	CountOpenAlertsByAssignee(ctx context.Context) ([]CountOpenAlertsByAssigneeRow, error)
@@ -260,6 +262,7 @@ type Querier interface {
 	CountPolicyGovernedHosts(ctx context.Context, policyID string) (CountPolicyGovernedHostsRow, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
+	CountResolvedAlertsPerDay(ctx context.Context, starts []pgtype.Timestamp) ([]CountResolvedAlertsPerDayRow, error)
 	CountRolloutEvents(ctx context.Context, rolloutID string) (int32, error)
 	CountRolloutRingHosts(ctx context.Context, arg CountRolloutRingHostsParams) (int32, error)
 	// Keep the approval statuses in step with awaitingApprovalStatuses and the failed ones with runStatusGroups["failed"].
@@ -867,8 +870,6 @@ type Querier interface {
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
 	ListAlertConfig(ctx context.Context) ([]ListAlertConfigRow, error)
-	// New and resolved alerts for each of the last 30 days in a time zone.
-	ListAlertDays(ctx context.Context, tz string) ([]ListAlertDaysRow, error)
 	ListAlertHistoryByAlertID(ctx context.Context, alertID string) ([]ListAlertHistoryByAlertIDRow, error)
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)

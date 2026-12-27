@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/google/uuid"
 
@@ -53,7 +54,7 @@ func TestAlertsWithoutAPageHaveAnEnd(t *testing.T) {
 		t.Errorf("%d alerts of %d, %v", len(list.Data), list.Total, err)
 	}
 
-	for _, tz := range []string{"Asia/Kolkata", "America/Los_Angeles", "Not/AZone", ""} {
+	for _, tz := range []string{"Asia/Kolkata", "Asia/Calcutta", "Europe/Kiev", "America/Los_Angeles", "Not/AZone", ""} {
 		var o struct {
 			Data store.AlertOverview `json:"data"`
 		}

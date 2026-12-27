@@ -105,8 +105,8 @@ func pgTimePtrToTime(t pgtype.Timestamp) *time.Time {
 
 // List returns every alert, optionally restricted to one assignee. Includes
 // inactive (resolved) alerts. Callers that render a page of alerts should use
-// ListFiltered instead — this unbounded form exists for the overview widgets
-// and the scheduled report renderer, which aggregate over the whole set.
+// ListFiltered instead — this unbounded form exists for the scheduled report
+// renderer, which aggregates over the whole set.
 func (s *AlertsStore) List(ctx context.Context, assignedToUserID *string) ([]AlertWithDetails, error) {
 	p := AlertListParams{}
 	if assignedToUserID != nil {
@@ -118,24 +118,57 @@ func (s *AlertsStore) List(ctx context.Context, assignedToUserID *string) ([]Ale
 
 // AlertOverview has the numbers of the alert widgets over every alert.
 type AlertOverview struct {
-	Days           []db.ListAlertDaysRow             `json:"days"`
+	Days           []AlertDay                        `json:"days"`
 	ByType         []db.CountAlertsByTypeRow         `json:"by_type"`
 	OpenByAssignee []db.CountOpenAlertsByAssigneeRow `json:"open_by_assignee"`
 	Recent         []AlertWithDetails                `json:"recent"`
 }
 
-// Overview counts days in the time zone tz, and in UTC when the database does not know it.
-func (s *AlertsStore) Overview(ctx context.Context, tz string) (AlertOverview, error) {
+// AlertDay has the new and resolved alerts of one day, and the severities of the new ones.
+type AlertDay struct {
+	Day           string `json:"day"`
+	Created       int32  `json:"created"`
+	Resolved      int32  `json:"resolved"`
+	Critical      int32  `json:"critical"`
+	Error         int32  `json:"error"`
+	Warning       int32  `json:"warning"`
+	Informational int32  `json:"informational"`
+}
+
+const alertOverviewDays = 30
+
+// Overview counts days in the time zone tz, or in UTC when tz is unknown. The borders are worked out here because
+// databases differ in the old zone names they know, such as Asia/Calcutta, which browsers still send.
+func (s *AlertsStore) Overview(ctx context.Context, tz string, now time.Time) (AlertOverview, error) {
 	var o AlertOverview
 	q := s.db.DB(ctx).Queries
-	days, err := q.ListAlertDays(ctx, tz)
-	if err != nil && ctx.Err() == nil {
-		days, err = q.ListAlertDays(ctx, "UTC")
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		loc = time.UTC
 	}
+	today := now.In(loc)
+	o.Days = make([]AlertDay, alertOverviewDays)
+	starts := make([]pgtype.Timestamp, alertOverviewDays)
+	for i := range starts {
+		day := time.Date(today.Year(), today.Month(), today.Day()-alertOverviewDays+1+i, 0, 0, 0, 0, loc)
+		o.Days[i].Day = day.Format(time.DateOnly)
+		starts[i] = pgtime.From(day.UTC())
+	}
+	created, err := q.CountNewAlertsPerDay(ctx, starts)
 	if err != nil {
 		return o, err
 	}
-	o.Days = days
+	for _, r := range created {
+		d := &o.Days[r.Bucket-1]
+		d.Created, d.Critical, d.Error, d.Warning, d.Informational = r.Total, r.Critical, r.Error, r.Warning, r.Informational
+	}
+	resolved, err := q.CountResolvedAlertsPerDay(ctx, starts)
+	if err != nil {
+		return o, err
+	}
+	for _, r := range resolved {
+		o.Days[r.Bucket-1].Resolved = r.Total
+	}
 	if o.ByType, err = q.CountAlertsByType(ctx); err != nil {
 		return o, err
 	}

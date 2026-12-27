@@ -615,15 +615,21 @@ FROM host_security_findings f
 JOIN hosts h ON h.id = f.host_id
 WHERE ($1::text IS NULL OR f.kind = $1::text)
   AND ($2::text IS NULL OR f.host_id = $2::text)
+  AND ($3::int IS NULL OR ((CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END), h.friendly_name, f.kind, f.ref, f.host_id)
+      > ($3::int, $4::text, $5::text, $6::text, $7::text))
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
          h.friendly_name, f.kind, f.ref, f.host_id
-LIMIT $4::int OFFSET $3::int
+LIMIT $8::int
 `
 
 type ListFindingsParams struct {
 	Kind      *string `json:"kind"`
 	HostID    *string `json:"host_id"`
-	RowOffset int32   `json:"row_offset"`
+	AfterRank *int32  `json:"after_rank"`
+	AfterName string  `json:"after_name"`
+	AfterKind string  `json:"after_kind"`
+	AfterRef  string  `json:"after_ref"`
+	AfterHost string  `json:"after_host"`
 	RowLimit  *int32  `json:"row_limit"`
 }
 
@@ -644,7 +650,11 @@ func (q *Queries) ListFindings(ctx context.Context, arg ListFindingsParams) ([]L
 	rows, err := q.db.Query(ctx, listFindings,
 		arg.Kind,
 		arg.HostID,
-		arg.RowOffset,
+		arg.AfterRank,
+		arg.AfterName,
+		arg.AfterKind,
+		arg.AfterRef,
+		arg.AfterHost,
 		arg.RowLimit,
 	)
 	if err != nil {

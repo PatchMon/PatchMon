@@ -4,27 +4,24 @@ import { vulnAPI } from "../vulnerabilities/vulnApi";
 
 vi.mock("../../utils/api", () => ({ default: { get: vi.fn() } }));
 
+const row = (n) => ({ host_id: "h", kind: "port", ref: `r${n}` });
+
 beforeEach(() => {
 	api.get.mockReset();
 });
 
-it("loads every page of findings", async () => {
-	const rows = Array.from({ length: 1200 }, (_, i) => ({ ref: `r${i}` }));
-	api.get.mockImplementation(async (_url, { params }) => ({
-		data: {
-			items: rows.slice((params.page - 1) * 500, params.page * 500),
-			total: rows.length,
-		},
-	}));
-	expect(await vulnAPI.getFindings("port")).toEqual(rows);
-	expect(api.get).toHaveBeenCalledTimes(3);
-	expect(api.get.mock.calls[2][1].params).toMatchObject({
-		kind: "port",
-		page: 3,
-	});
+it("follows next until the last page and keeps each finding once", async () => {
+	api.get
+		.mockResolvedValueOnce({ data: { items: [row(1), row(2)], next: "a" } })
+		.mockResolvedValueOnce({ data: { items: [row(2), row(3)], next: null } });
+	expect(await vulnAPI.getFindings("port")).toEqual([row(1), row(2), row(3)]);
+	expect(api.get.mock.calls.map((c) => c[1].params.after)).toEqual([
+		undefined,
+		"a",
+	]);
 });
 
-it("stops when a page is empty", async () => {
+it("reads one page when there is no next", async () => {
 	api.get.mockResolvedValue({ data: { items: [], total: 7 } });
 	expect(await vulnAPI.getFindings("port")).toEqual([]);
 	expect(api.get).toHaveBeenCalledTimes(1);

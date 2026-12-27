@@ -2,7 +2,6 @@ package vuln
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -22,7 +21,7 @@ func TestFindingsComeInPages(t *testing.T) {
 		}
 	}
 	a := &api{d: server.ModuleDeps{DB: d}}
-	page := func(query string) (hosts []string, total int) {
+	page := func(query string) (rows []string, total int, next string) {
 		t.Helper()
 		rec := httptest.NewRecorder()
 		a.listFindings(rec, httptest.NewRequest(http.MethodGet, "/?"+query, nil))
@@ -31,36 +30,63 @@ func TestFindingsComeInPages(t *testing.T) {
 				Host string `json:"host_id"`
 				Kind string `json:"kind"`
 			} `json:"items"`
-			Total int `json:"total"`
+			Total int    `json:"total"`
+			Next  string `json:"next"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || rec.Code != http.StatusOK {
 			t.Fatalf("%d %s", rec.Code, rec.Body)
 		}
 		for _, i := range out.Items {
-			hosts = append(hosts, i.Host+i.Kind)
+			rows = append(rows, i.Host+i.Kind)
 		}
-		return hosts, out.Total
+		return rows, out.Total, out.Next
 	}
-	if got, total := page(""); len(got) != 500 || total != 1200 {
-		t.Errorf("without a page: %d of %d", len(got), total)
+	if got, total, next := page(""); len(got) != 500 || total != 1200 || next == "" {
+		t.Errorf("without a page: %d of %d, next %q", len(got), total, next)
 	}
-	seen := map[string]bool{}
-	for n := 1; n <= 3; n++ {
-		got, total := page(fmt.Sprintf("kind=port&page=%d&page_size=500", n))
-		if total != 600 {
-			t.Errorf("page %d: total %d", n, total)
-		}
-		for _, h := range got {
-			seen[h] = true
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := d.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if len(seen) != 600 {
-		t.Errorf("%d different findings on all pages, want 600", len(seen))
+	for _, c := range []struct {
+		name, between string
+		want          int
+	}{
+		{"some go", `DELETE FROM host_security_findings WHERE kind = 'port' AND host_id IN (SELECT host_id FROM host_security_findings WHERE kind = 'port' ORDER BY host_id LIMIT 10)`, 600},
+		{"some come", `INSERT INTO host_security_findings (host_id, kind, ref, severity, title) SELECT 'h' || n, 'port', 'new', 'critical', 't' FROM generate_series(11, 20) n`, 590},
+	} {
+		seen := map[string]int{}
+		got, _, next := page("kind=port&page_size=200")
+		for changed := false; ; got, _, next = page("kind=port&page_size=200&after=" + next) {
+			for _, h := range got {
+				seen[h]++
+			}
+			if next == "" {
+				break
+			}
+			if !changed {
+				exec(c.between)
+				changed = true
+			}
+		}
+		if len(seen) != c.want {
+			t.Errorf("%s between two pages: %d findings", c.name, len(seen))
+		}
+		for h, n := range seen {
+			if n != 1 {
+				t.Errorf("%s between two pages: %s %d times", c.name, h, n)
+			}
+		}
 	}
-	if got, total := page("host_id=h7"); len(got) != 2 || total != 2 {
-		t.Errorf("one host: %d of %d", len(got), total)
+	if got, total, next := page("host_id=h7&kind=user"); len(got) != 1 || total != 1 || next != "" {
+		t.Errorf("one host: %d of %d, next %q", len(got), total, next)
 	}
-	if got, _ := page("page=9223372036854775807&page_size=500"); len(got) != 0 {
-		t.Errorf("a page far away: %d", len(got))
+	for _, after := range []string{"x", "W10", "WyJhIl0", "bnVsbA"} {
+		rec := httptest.NewRecorder()
+		if a.listFindings(rec, httptest.NewRequest(http.MethodGet, "/?after="+after, nil)); rec.Code != http.StatusBadRequest {
+			t.Errorf("after=%s: %d", after, rec.Code)
+		}
 	}
 }

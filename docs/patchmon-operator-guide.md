@@ -8151,6 +8151,18 @@ What the server stores is shorter still. It cuts a longer text and does not refu
 
 A refused host report shows on the host page (see [Package report refused as too large](https://patchmon.net/docs/patchmon-admin-guide#package-report-refused-as-too-large) in the Admin Guide). Refused check-ins, Docker data and compliance scans appear as an error in the host's Agent Activity. Refused patch results are only in the agent's log. A host that reaches one of these limits usually has a fault of its own, such as leftover network interfaces or volumes.
 
+#### Most Rows in One Answer
+
+Since 2.2.0 these lists of the web interface's API have an end. A script that reads them needs more than one request to get everything:
+
+| Request | Most rows | The rest |
+|---------|-----------|----------|
+| `GET /api/v1/alerts` without `page` or `limit` | 1,000, the newest first. `total` is the number of all alerts | `page` and `limit` (up to 500) |
+| `GET /api/v1/vulnerabilities/findings` | 500. `total` is the number of all findings | Send the `next` value of the answer as `after`, until `next` is `null` |
+| `GET /api/v1/docker/containers`, `images`, `volumes`, `networks` and `hosts` | 1,000 | `page` and `limit` |
+
+The list of patch runs and the delivery log of notifications show the first 1,024 characters of an error. `GET /api/v1/patching/runs/{id}` has the whole error of a run.
+
 #### Large Uploads at the Same Time
 
 The server sets aside a fixed amount of memory for large agent uploads. When it is in use, further uploads wait, and after about 20 seconds they get a 503 with a `Retry-After` header. An upload that is still arriving after 5 seconds also gets the 503 once another one has waited 5 seconds for its place. The agent sends its host report and Docker data again at the next check-in. It tries a compliance upload up to three times, and after that a scheduled scan runs again at the next check-in, while a scan started by hand shows as failed and can be started again.
