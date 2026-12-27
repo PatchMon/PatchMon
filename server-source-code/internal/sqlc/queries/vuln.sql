@@ -137,23 +137,24 @@ ON CONFLICT (host_id, cve_id, package_name, source_package) DO UPDATE SET
 DELETE FROM host_vulnerabilities WHERE host_id = @host_id AND last_seen < @seen_at;
 
 -- name: ListHostVulnerabilities :many
+-- Without the summary of the CVE: a host has the same CVE in many packages.
 SELECT hv.cve_id, hv.package_name, hv.source_package, hv.installed_version, hv.fixed_version, hv.candidate_version,
-       hv.source, hv.status, hv.exposed, hv.first_seen,
-       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, COALESCE(c.kev, FALSE)::bool AS kev, c.summary
+       hv.source, hv.status, hv.exposed,
+       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, COALESCE(c.kev, FALSE)::bool AS kev
 FROM host_vulnerabilities hv
 LEFT JOIN vuln_cves c ON c.id = hv.cve_id
 WHERE hv.host_id = @host_id
 ORDER BY COALESCE(c.cvss, 0) DESC, hv.cve_id, hv.package_name;
 
--- name: ListAllHostVulnerabilities :many
-SELECT hv.host_id, h.friendly_name AS hostname, hv.cve_id, hv.package_name, hv.source_package, hv.installed_version,
-       hv.fixed_version, hv.candidate_version, hv.source, hv.status, hv.exposed,
-       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, c.epss_percentile,
-       COALESCE(c.kev, FALSE)::bool AS kev, COALESCE(c.has_exploit, FALSE)::bool AS has_exploit,
-       c.published, c.summary
-FROM host_vulnerabilities hv
-JOIN hosts h ON h.id = hv.host_id
-LEFT JOIN vuln_cves c ON c.id = hv.cve_id;
+-- name: ListHostCveSummaries :many
+SELECT id, summary FROM vuln_cves WHERE summary IS NOT NULL AND id IN (SELECT cve_id FROM host_vulnerabilities WHERE host_id = @host_id);
+
+-- name: GetVulnHostPageSize :one
+-- The rows of a host's page, the bytes of its texts, and the bytes of its inventory.
+SELECT (v.n + f.n)::bigint AS row_count, (v.bytes + f.bytes)::bigint AS text_bytes,
+       COALESCE((SELECT octet_length(inventory::text) FROM vuln_inventories i WHERE i.host_id = @host_id), 0)::bigint AS inventory_bytes
+FROM (SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(c.summary)), 0) AS bytes FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id WHERE hv.host_id = @host_id) v,
+     (SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(title) + octet_length(detail) + COALESCE(octet_length(data::text), 0)), 0) AS bytes FROM host_security_findings WHERE host_id = @host_id) f;
 
 -- name: ListCveAffected :many
 SELECT hv.host_id, h.friendly_name AS hostname, hv.package_name, hv.source_package, hv.installed_version,
@@ -246,6 +247,7 @@ SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.
           OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')), FALSE)::bool AS counted_mac
 FROM hosts h
 LEFT JOIN vuln_host_state s ON s.host_id = h.id
+WHERE sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text
 ORDER BY CASE WHEN s.matched_at IS NULL THEN -1 ELSE s.risk END DESC, h.friendly_name;
 
 -- name: CountVulnScannedHosts :one

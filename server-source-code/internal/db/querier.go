@@ -775,6 +775,8 @@ type Querier interface {
 	GetVolumesByHostID(ctx context.Context, hostID string) ([]DockerVolume, error)
 	GetVulnCve(ctx context.Context, id string) (GetVulnCveRow, error)
 	GetVulnFeedState(ctx context.Context) (GetVulnFeedStateRow, error)
+	// The rows of a host's page, the bytes of its texts, and the bytes of its inventory.
+	GetVulnHostPageSize(ctx context.Context, hostID string) (GetVulnHostPageSizeRow, error)
 	GetVulnInventory(ctx context.Context, hostID string) (VulnInventory, error)
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
 	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
@@ -884,7 +886,6 @@ type Querier interface {
 	ListAlertHistoryByAlertID(ctx context.Context, arg ListAlertHistoryByAlertIDParams) ([]ListAlertHistoryByAlertIDRow, error)
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
-	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)
 	ListAttentionFailedRuns(ctx context.Context, arg ListAttentionFailedRunsParams) ([]ListAttentionFailedRunsRow, error)
 	ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error)
 	ListAttentionPendingApprovalRuns(ctx context.Context, arg ListAttentionPendingApprovalRunsParams) ([]ListAttentionPendingApprovalRunsRow, error)
@@ -939,6 +940,7 @@ type Querier interface {
 	ListGuestsForMatching(ctx context.Context) ([]ListGuestsForMatchingRow, error)
 	ListGuestsForPicker(ctx context.Context, arg ListGuestsForPickerParams) ([]ListGuestsForPickerRow, error)
 	ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHeldVulnCvesRow, error)
+	ListHostCveSummaries(ctx context.Context, hostID string) ([]ListHostCveSummariesRow, error)
 	ListHostGroups(ctx context.Context) ([]HostGroup, error)
 	ListHostGroupsWithHostCount(ctx context.Context) ([]ListHostGroupsWithHostCountRow, error)
 	ListHostHypervisors(ctx context.Context, hostIds []string) ([]ListHostHypervisorsRow, error)
@@ -957,6 +959,7 @@ type Querier interface {
 	ListHostReboots(ctx context.Context, arg ListHostRebootsParams) ([]ListHostRebootsRow, error)
 	ListHostSecurityUpdateNames(ctx context.Context, hostID string) ([]string, error)
 	ListHostUpdateFingerprints(ctx context.Context, hostIds []string) ([]ListHostUpdateFingerprintsRow, error)
+	// Without the summary of the CVE: a host has the same CVE in many packages.
 	ListHostVulnerabilities(ctx context.Context, hostID string) ([]ListHostVulnerabilitiesRow, error)
 	ListHostWingetVersions(ctx context.Context, arg ListHostWingetVersionsParams) ([]ListHostWingetVersionsRow, error)
 	// All hosts at once, so only short columns: GetRecentHosts has the same ones, and GetHostByID reads one host whole.
@@ -1085,7 +1088,7 @@ type Querier interface {
 	ListVulnCveHostSample(ctx context.Context, arg ListVulnCveHostSampleParams) ([]ListVulnCveHostSampleRow, error)
 	ListVulnCveIDsAfter(ctx context.Context, arg ListVulnCveIDsAfterParams) ([]string, error)
 	ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVulnCveInfoRow, error)
-	ListVulnHostStates(ctx context.Context) ([]ListVulnHostStatesRow, error)
+	ListVulnHostStates(ctx context.Context, hostID *string) ([]ListVulnHostStatesRow, error)
 	ListVulnHostsForCves(ctx context.Context, ids []string) ([]string, error)
 	ListVulnPendingFixes(ctx context.Context, hostIds []string) ([]ListVulnPendingFixesRow, error)
 	ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error)

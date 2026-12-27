@@ -31,52 +31,42 @@ type cveAgg struct {
 	Hosts          []hostRef  `json:"hosts"`
 	Packages       []string   `json:"packages"`
 	exposed        bool
-	hostSet        map[string]bool
-	pkgSet         map[string]bool
+	summaryFound   bool
 }
 
 var statusRank = map[string]int{statusFixable: 4, statusRebootRequired: 3, statusNoFix: 2, statusUnconfirmed: 1}
 
-func aggregateCVEs(rows []db.ListAllHostVulnerabilitiesRow) []*cveAgg {
-	by := map[string]*cveAgg{}
-	var order []string
-	for _, r := range rows {
-		a := by[r.CveID]
-		if a == nil {
-			a = &cveAgg{ID: r.CveID, Severity: r.Severity, CVSS: r.Cvss, EPSS: r.Epss, EPSSPercentile: r.EpssPercentile, KEV: r.Kev,
-				HasExploit: r.HasExploit, Summary: r.Summary, Hosts: []hostRef{}, Packages: []string{}, hostSet: map[string]bool{}, pkgSet: map[string]bool{}}
-			if r.Published.Valid {
-				t := r.Published.Time
-				a.Published = &t
-			}
-			by[r.CveID] = a
-			order = append(order, r.CveID)
-		}
-		if statusRank[r.Status] > statusRank[a.Status] {
-			a.Status = r.Status
-		}
-		if a.FixedIn == nil && r.FixedVersion != nil && *r.FixedVersion != "" {
-			a.FixedIn = r.FixedVersion
-		}
-		if r.Exposed {
-			a.exposed = true
-		}
-		if !a.hostSet[r.HostID] {
-			a.hostSet[r.HostID] = true
-			a.Hosts = append(a.Hosts, hostRef{ID: r.HostID, Hostname: r.Hostname})
-		}
-		if !a.pkgSet[r.PackageName] {
-			a.pkgSet[r.PackageName] = true
-			a.Packages = append(a.Packages, r.PackageName)
-		}
+// cveSum adds up vulnerabilities by CVE. They come in the order of eachGroup.
+type cveSum struct {
+	all []*cveAgg
+}
+
+func (s *cveSum) add(g *vulnGroup) {
+	var a *cveAgg
+	if n := len(s.all); n > 0 && s.all[n-1].ID == g.CveID {
+		a = s.all[n-1]
+	} else {
+		a = &cveAgg{ID: g.CveID, Severity: g.cve.Severity, CVSS: g.cve.CVSS, EPSS: g.cve.EPSS, EPSSPercentile: g.cve.EPSSPercentile, KEV: g.cve.KEV,
+			HasExploit: g.cve.HasExploit, Published: g.cve.Published, Hosts: []hostRef{}, Packages: []string{}, summaryFound: g.cve.summaryFound}
+		s.all = append(s.all, a)
 	}
-	out := make([]*cveAgg, 0, len(order))
-	for _, id := range order {
-		a := by[id]
-		a.HostCount = len(a.Hosts)
-		out = append(out, a)
+	if statusRank[g.Status] > statusRank[a.Status] {
+		a.Status = g.Status
 	}
-	slices.SortFunc(out, func(a, b *cveAgg) int {
+	if a.FixedIn == nil && g.FixedVersion != nil && *g.FixedVersion != "" {
+		a.FixedIn = g.FixedVersion
+	}
+	if g.Exposed {
+		a.exposed = true
+	}
+	if n := len(a.Packages); n == 0 || a.Packages[n-1] != g.PackageName {
+		a.Packages = append(a.Packages, g.PackageName)
+	}
+}
+
+// sorted returns the CVEs, the worst first.
+func (s *cveSum) sorted() []*cveAgg {
+	slices.SortFunc(s.all, func(a, b *cveAgg) int {
 		if a.KEV != b.KEV {
 			if a.KEV {
 				return -1
@@ -91,7 +81,7 @@ func aggregateCVEs(rows []db.ListAllHostVulnerabilitiesRow) []*cveAgg {
 		}
 		return strings.Compare(b.ID, a.ID)
 	})
-	return out
+	return s.all
 }
 
 func f32(p *float32) float32 {
@@ -118,61 +108,66 @@ type packageAgg struct {
 	Unconfirmed int      `json:"unconfirmed"`
 	unconf      map[string]bool
 	cves        map[string]string
-	hosts       map[string]bool
 	bins        map[string]bool
 	fixable     map[string]bool
 	noFix       map[string]bool
 	kev         map[string]bool
 }
 
-func packageKey(r db.ListAllHostVulnerabilitiesRow) string {
+// packageKeySQL is packageKey for a row of host_vulnerabilities.
+const packageKeySQL = `CASE WHEN source IN ('package', 'kernel') AND source_package <> '' THEN source_package ELSE package_name END`
+
+func packageKey(r *vulnGroup) string {
 	if (r.Source == "package" || r.Source == "kernel") && r.SourcePackage != "" {
 		return r.SourcePackage
 	}
 	return r.PackageName
 }
 
-func aggregatePackages(rows []db.ListAllHostVulnerabilitiesRow) []*packageAgg {
-	by := map[string]*packageAgg{}
-	for _, r := range rows {
-		k := packageKey(r)
-		p := by[k]
-		if p == nil {
-			p = &packageAgg{Name: k, Binaries: []string{}, MaxSeverity: "unknown", cves: map[string]string{}, hosts: map[string]bool{}, bins: map[string]bool{}, fixable: map[string]bool{}, noFix: map[string]bool{}, kev: map[string]bool{}, unconf: map[string]bool{}}
-			by[k] = p
-		}
-		p.hosts[r.HostID] = true
-		if !p.bins[r.PackageName] {
-			p.bins[r.PackageName] = true
-			p.Binaries = append(p.Binaries, r.PackageName)
-		}
-		if r.Status == statusUnconfirmed {
-			p.unconf[r.CveID] = true
-			continue
-		}
-		p.cves[r.CveID] = r.Severity
-		switch r.Status {
-		case statusFixable, statusRebootRequired:
-			p.fixable[r.CveID] = true
-		case statusNoFix:
-			p.noFix[r.CveID] = true
-		}
-		if r.Kev {
-			p.kev[r.CveID] = true
-		}
-		if severityRank[r.Severity] > severityRank[p.MaxSeverity] {
-			p.MaxSeverity = r.Severity
-		}
-		if r.FixedVersion != nil && *r.FixedVersion != "" {
-			fv := *r.FixedVersion
-			if p.FixVersion == nil || compareVersions(rowFamily(r), fv, *p.FixVersion) > 0 {
-				p.FixVersion = &fv
-			}
+// packageSum adds up vulnerabilities by package.
+type packageSum map[string]*packageAgg
+
+func (by packageSum) add(r *vulnGroup) {
+	k := packageKey(r)
+	p := by[k]
+	if p == nil {
+		p = &packageAgg{Name: k, Binaries: []string{}, MaxSeverity: "unknown", cves: map[string]string{}, bins: map[string]bool{}, fixable: map[string]bool{}, noFix: map[string]bool{}, kev: map[string]bool{}, unconf: map[string]bool{}}
+		by[k] = p
+	}
+	if !p.bins[r.PackageName] {
+		p.bins[r.PackageName] = true
+		p.Binaries = append(p.Binaries, r.PackageName)
+	}
+	if r.Status == statusUnconfirmed {
+		p.unconf[r.CveID] = true
+		return
+	}
+	p.cves[r.CveID] = r.cve.Severity
+	switch r.Status {
+	case statusFixable, statusRebootRequired:
+		p.fixable[r.CveID] = true
+	case statusNoFix:
+		p.noFix[r.CveID] = true
+	}
+	if r.cve.KEV {
+		p.kev[r.CveID] = true
+	}
+	if severityRank[r.cve.Severity] > severityRank[p.MaxSeverity] {
+		p.MaxSeverity = r.cve.Severity
+	}
+	if r.FixedVersion != nil && *r.FixedVersion != "" {
+		fv := *r.FixedVersion
+		if p.FixVersion == nil || compareVersions(rowFamily(r), fv, *p.FixVersion) > 0 {
+			p.FixVersion = &fv
 		}
 	}
+}
+
+// sorted returns the packages, the worst first. hosts is how many hosts have each.
+func (by packageSum) sorted(hosts map[string]int) []*packageAgg {
 	out := make([]*packageAgg, 0, len(by))
 	for _, p := range by {
-		p.CVEs, p.Hosts, p.KEV = len(p.cves), len(p.hosts), len(p.kev)
+		p.CVEs, p.Hosts, p.KEV = len(p.cves), hosts[p.Name], len(p.kev)
 		for _, sev := range p.cves {
 			switch sev {
 			case "critical":
@@ -239,11 +234,11 @@ type action struct {
 	CanPatch bool         `json:"can_patch"`
 	exposed  bool
 	allCVEs  []string
-	cveInfo  map[string]db.ListAllHostVulnerabilitiesRow
+	cveInfo  map[string]*cveFacts
 }
 
 type actionGroup struct {
-	cves     map[string]db.ListAllHostVulnerabilitiesRow
+	cves     map[string]*cveFacts
 	hosts    map[string]string
 	pkgs     map[string]bool
 	targets  map[string]bool
@@ -252,7 +247,7 @@ type actionGroup struct {
 	maxFixed string
 }
 
-func rowFamily(r db.ListAllHostVulnerabilitiesRow) string {
+func rowFamily(r *vulnGroup) string {
 	if r.Source == "unmanaged" {
 		return "golang"
 	}
@@ -260,14 +255,11 @@ func rowFamily(r db.ListAllHostVulnerabilitiesRow) string {
 }
 
 func newGroup() *actionGroup {
-	return &actionGroup{cves: map[string]db.ListAllHostVulnerabilitiesRow{}, hosts: map[string]string{}, pkgs: map[string]bool{}, targets: map[string]bool{}}
+	return &actionGroup{cves: map[string]*cveFacts{}, hosts: map[string]string{}, pkgs: map[string]bool{}, targets: map[string]bool{}}
 }
 
-func (g *actionGroup) add(r db.ListAllHostVulnerabilitiesRow) {
-	if old, ok := g.cves[r.CveID]; !ok || severityRank[r.Severity] > severityRank[old.Severity] {
-		g.cves[r.CveID] = r
-	}
-	g.hosts[r.HostID] = r.Hostname
+func (g *actionGroup) add(r *vulnGroup) {
+	g.cves[r.CveID] = r.cve
 	g.pkgs[r.PackageName] = true
 	if r.Exposed {
 		g.exposed = true
@@ -302,11 +294,11 @@ func (g *actionGroup) build(id, kind string) action {
 	}
 	var list []c
 	for id, r := range g.cves {
-		list = append(list, c{id, severityRank[r.Severity], r.Kev})
+		list = append(list, c{id, severityRank[r.Severity], r.KEV})
 		if r.Severity == "critical" {
 			a.Impact.Critical++
 		}
-		if r.Kev {
+		if r.KEV {
 			a.Impact.KEV++
 		}
 	}
@@ -398,51 +390,61 @@ func cvePriority(a action, sev int) int {
 	}
 }
 
-func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFindingsRow, states []db.ListVulnHostStatesRow) []action {
-	upgrade := map[string]*actionGroup{}
-	noFix := map[string]*actionGroup{}
-	unmanaged := map[string]*actionGroup{}
-	apps := map[string]*actionGroup{}
-	reboot := newGroup()
-	kernels := map[string]*actionGroup{}
-	for _, r := range rows {
-		switch {
-		case r.Source == "kernel" && r.Status == statusFixable:
-			k := ""
-			if r.CandidateVersion != nil {
-				k = *r.CandidateVersion
-			}
-			if kernels[k] == nil {
-				kernels[k] = newGroup()
-			}
-			kernels[k].add(r)
-		case r.Status == statusRebootRequired:
-			reboot.add(r)
-		case r.Source == "application" && r.Status == statusFixable:
-			if apps[r.PackageName] == nil {
-				apps[r.PackageName] = newGroup()
-			}
-			apps[r.PackageName].add(r)
-		case r.Source == "unmanaged" || r.Source == "website":
-			k := r.SourcePackage
-			if unmanaged[k] == nil {
-				unmanaged[k] = newGroup()
-			}
-			unmanaged[k].add(r)
-		case r.Status == statusFixable:
-			k := packageKey(r)
-			if upgrade[k] == nil {
-				upgrade[k] = newGroup()
-			}
-			upgrade[k].add(r)
-		case r.Status == statusNoFix && severityRank[r.Severity] >= 3:
-			k := packageKey(r)
-			if noFix[k] == nil {
-				noFix[k] = newGroup()
-			}
-			noFix[k].add(r)
+// actionSum adds up vulnerabilities by what to do about them.
+type actionSum struct {
+	upgrade, noFix, unmanaged, apps, kernels map[string]*actionGroup
+	reboot                                   *actionGroup
+}
+
+func newActionSum() *actionSum {
+	return &actionSum{upgrade: map[string]*actionGroup{}, noFix: map[string]*actionGroup{}, unmanaged: map[string]*actionGroup{}, apps: map[string]*actionGroup{},
+		kernels: map[string]*actionGroup{}, reboot: newGroup()}
+}
+
+// group is where r belongs, or nil when there is nothing to do about it.
+func (s *actionSum) group(r *vulnGroup) *actionGroup {
+	of := func(m map[string]*actionGroup, k string) *actionGroup {
+		if m[k] == nil {
+			m[k] = newGroup()
 		}
+		return m[k]
 	}
+	switch {
+	case r.Source == "kernel" && r.Status == statusFixable:
+		k := ""
+		if r.CandidateVersion != nil {
+			k = *r.CandidateVersion
+		}
+		return of(s.kernels, k)
+	case r.Status == statusRebootRequired:
+		return s.reboot
+	case r.Source == "application" && r.Status == statusFixable:
+		return of(s.apps, r.PackageName)
+	case r.Source == "unmanaged" || r.Source == "website":
+		return of(s.unmanaged, r.SourcePackage)
+	case r.Status == statusFixable:
+		return of(s.upgrade, packageKey(r))
+	case r.Status == statusNoFix && severityRank[r.cve.Severity] >= 3:
+		return of(s.noFix, packageKey(r))
+	}
+	return nil
+}
+
+func (s *actionSum) add(r *vulnGroup) {
+	if g := s.group(r); g != nil {
+		g.add(r)
+	}
+}
+
+// addHost notes that a host has r.
+func (s *actionSum) addHost(r *vulnGroup, id, name string) {
+	if g := s.group(r); g != nil {
+		g.hosts[id] = name
+	}
+}
+
+func (s *actionSum) build(findings []db.ListFindingsRow, states []db.ListVulnHostStatesRow) []action {
+	upgrade, noFix, unmanaged, apps, kernels, reboot := s.upgrade, s.noFix, s.unmanaged, s.apps, s.kernels, s.reboot
 	var out []action
 	for name, g := range upgrade {
 		a := g.build("upgrade_package:"+name, "upgrade_package")
@@ -634,7 +636,7 @@ func buildActions(rows []db.ListAllHostVulnerabilitiesRow, findings []db.ListFin
 			}
 			seen[id] = true
 			out[i].Impact.NewCVEs++
-			if c := out[i].cveInfo[id]; c.Kev {
+			if c := out[i].cveInfo[id]; c.KEV {
 				out[i].Impact.NewKEV++
 			}
 			if out[i].cveInfo[id].Severity == "critical" {

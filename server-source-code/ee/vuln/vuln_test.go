@@ -3,8 +3,6 @@ package vuln
 import (
 	"testing"
 	"time"
-
-	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
 func TestDpkgCompare(t *testing.T) {
@@ -242,13 +240,13 @@ func TestSourceVersionPURL(t *testing.T) {
 
 func TestActionNewCVEsAreDistinct(t *testing.T) {
 	cand := "1.1"
-	rows := []db.ListAllHostVulnerabilitiesRow{
-		{HostID: "h", Hostname: "h", CveID: "CVE-1", PackageName: "a", SourcePackage: "a", Source: "package", Status: statusFixable, Severity: "high", CandidateVersion: &cand},
-		{HostID: "h", Hostname: "h", CveID: "CVE-1", PackageName: "b", SourcePackage: "b", Source: "package", Status: statusFixable, Severity: "high", CandidateVersion: &cand},
-		{HostID: "h", Hostname: "h", CveID: "CVE-2", PackageName: "b", SourcePackage: "b", Source: "package", Status: statusFixable, Severity: "high", CandidateVersion: &cand},
+	rows := []hostVuln{
+		{"h", "h", vulnGroup{CveID: "CVE-1", PackageName: "a", SourcePackage: "a", Source: "package", Status: statusFixable, cve: &cveFacts{Severity: "high"}, CandidateVersion: &cand}},
+		{"h", "h", vulnGroup{CveID: "CVE-1", PackageName: "b", SourcePackage: "b", Source: "package", Status: statusFixable, cve: &cveFacts{Severity: "high"}, CandidateVersion: &cand}},
+		{"h", "h", vulnGroup{CveID: "CVE-2", PackageName: "b", SourcePackage: "b", Source: "package", Status: statusFixable, cve: &cveFacts{Severity: "high"}, CandidateVersion: &cand}},
 	}
 	sum, newSum := 0, 0
-	for _, a := range buildActions(rows, nil, nil) {
+	for _, a := range actionsOf(rows) {
 		sum += a.Impact.CVEs
 		newSum += a.Impact.NewCVEs
 	}
@@ -304,4 +302,18 @@ func TestSemverCompare(t *testing.T) {
 			t.Errorf("semverCompare(%q,%q)=%d want %d", c.a, c.b, got, c.want)
 		}
 	}
+}
+
+type hostVuln struct {
+	id, name string
+	vulnGroup
+}
+
+func actionsOf(rows []hostVuln) []action {
+	sum := newActionSum()
+	for _, r := range rows {
+		sum.add(&r.vulnGroup)
+		sum.addHost(&r.vulnGroup, r.id, r.name)
+	}
+	return sum.build(nil, nil)
 }

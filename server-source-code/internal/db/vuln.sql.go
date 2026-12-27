@@ -341,6 +341,27 @@ func (q *Queries) GetVulnFeedState(ctx context.Context) (GetVulnFeedStateRow, er
 	return i, err
 }
 
+const getVulnHostPageSize = `-- name: GetVulnHostPageSize :one
+SELECT (v.n + f.n)::bigint AS row_count, (v.bytes + f.bytes)::bigint AS text_bytes,
+       COALESCE((SELECT octet_length(inventory::text) FROM vuln_inventories i WHERE i.host_id = $1), 0)::bigint AS inventory_bytes
+FROM (SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(c.summary)), 0) AS bytes FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id WHERE hv.host_id = $1) v,
+     (SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(title) + octet_length(detail) + COALESCE(octet_length(data::text), 0)), 0) AS bytes FROM host_security_findings WHERE host_id = $1) f
+`
+
+type GetVulnHostPageSizeRow struct {
+	RowCount       int64 `json:"row_count"`
+	TextBytes      int64 `json:"text_bytes"`
+	InventoryBytes int64 `json:"inventory_bytes"`
+}
+
+// The rows of a host's page, the bytes of its texts, and the bytes of its inventory.
+func (q *Queries) GetVulnHostPageSize(ctx context.Context, hostID string) (GetVulnHostPageSizeRow, error) {
+	row := q.db.QueryRow(ctx, getVulnHostPageSize, hostID)
+	var i GetVulnHostPageSizeRow
+	err := row.Scan(&i.RowCount, &i.TextBytes, &i.InventoryBytes)
+	return i, err
+}
+
 const getVulnInventory = `-- name: GetVulnInventory :one
 SELECT host_id, collected_at, received_at, agent_version, inventory
 FROM vuln_inventories WHERE host_id = $1
@@ -480,79 +501,6 @@ func (q *Queries) IsVulnHostScanned(ctx context.Context, hostID string) (bool, e
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
-}
-
-const listAllHostVulnerabilities = `-- name: ListAllHostVulnerabilities :many
-SELECT hv.host_id, h.friendly_name AS hostname, hv.cve_id, hv.package_name, hv.source_package, hv.installed_version,
-       hv.fixed_version, hv.candidate_version, hv.source, hv.status, hv.exposed,
-       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, c.epss_percentile,
-       COALESCE(c.kev, FALSE)::bool AS kev, COALESCE(c.has_exploit, FALSE)::bool AS has_exploit,
-       c.published, c.summary
-FROM host_vulnerabilities hv
-JOIN hosts h ON h.id = hv.host_id
-LEFT JOIN vuln_cves c ON c.id = hv.cve_id
-`
-
-type ListAllHostVulnerabilitiesRow struct {
-	HostID           string             `json:"host_id"`
-	Hostname         string             `json:"hostname"`
-	CveID            string             `json:"cve_id"`
-	PackageName      string             `json:"package_name"`
-	SourcePackage    string             `json:"source_package"`
-	InstalledVersion string             `json:"installed_version"`
-	FixedVersion     *string            `json:"fixed_version"`
-	CandidateVersion *string            `json:"candidate_version"`
-	Source           string             `json:"source"`
-	Status           string             `json:"status"`
-	Exposed          bool               `json:"exposed"`
-	Severity         string             `json:"severity"`
-	Cvss             *float32           `json:"cvss"`
-	Epss             *float32           `json:"epss"`
-	EpssPercentile   *float32           `json:"epss_percentile"`
-	Kev              bool               `json:"kev"`
-	HasExploit       bool               `json:"has_exploit"`
-	Published        pgtype.Timestamptz `json:"published"`
-	Summary          *string            `json:"summary"`
-}
-
-func (q *Queries) ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error) {
-	rows, err := q.db.Query(ctx, listAllHostVulnerabilities)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListAllHostVulnerabilitiesRow
-	for rows.Next() {
-		var i ListAllHostVulnerabilitiesRow
-		if err := rows.Scan(
-			&i.HostID,
-			&i.Hostname,
-			&i.CveID,
-			&i.PackageName,
-			&i.SourcePackage,
-			&i.InstalledVersion,
-			&i.FixedVersion,
-			&i.CandidateVersion,
-			&i.Source,
-			&i.Status,
-			&i.Exposed,
-			&i.Severity,
-			&i.Cvss,
-			&i.Epss,
-			&i.EpssPercentile,
-			&i.Kev,
-			&i.HasExploit,
-			&i.Published,
-			&i.Summary,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listCveAffected = `-- name: ListCveAffected :many
@@ -767,10 +715,39 @@ func (q *Queries) ListHeldVulnCves(ctx context.Context, ids []string) ([]ListHel
 	return items, nil
 }
 
+const listHostCveSummaries = `-- name: ListHostCveSummaries :many
+SELECT id, summary FROM vuln_cves WHERE summary IS NOT NULL AND id IN (SELECT cve_id FROM host_vulnerabilities WHERE host_id = $1)
+`
+
+type ListHostCveSummariesRow struct {
+	ID      string  `json:"id"`
+	Summary *string `json:"summary"`
+}
+
+func (q *Queries) ListHostCveSummaries(ctx context.Context, hostID string) ([]ListHostCveSummariesRow, error) {
+	rows, err := q.db.Query(ctx, listHostCveSummaries, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHostCveSummariesRow
+	for rows.Next() {
+		var i ListHostCveSummariesRow
+		if err := rows.Scan(&i.ID, &i.Summary); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostVulnerabilities = `-- name: ListHostVulnerabilities :many
 SELECT hv.cve_id, hv.package_name, hv.source_package, hv.installed_version, hv.fixed_version, hv.candidate_version,
-       hv.source, hv.status, hv.exposed, hv.first_seen,
-       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, COALESCE(c.kev, FALSE)::bool AS kev, c.summary
+       hv.source, hv.status, hv.exposed,
+       COALESCE(c.severity, 'unknown')::text AS severity, c.cvss, c.epss, COALESCE(c.kev, FALSE)::bool AS kev
 FROM host_vulnerabilities hv
 LEFT JOIN vuln_cves c ON c.id = hv.cve_id
 WHERE hv.host_id = $1
@@ -778,23 +755,22 @@ ORDER BY COALESCE(c.cvss, 0) DESC, hv.cve_id, hv.package_name
 `
 
 type ListHostVulnerabilitiesRow struct {
-	CveID            string             `json:"cve_id"`
-	PackageName      string             `json:"package_name"`
-	SourcePackage    string             `json:"source_package"`
-	InstalledVersion string             `json:"installed_version"`
-	FixedVersion     *string            `json:"fixed_version"`
-	CandidateVersion *string            `json:"candidate_version"`
-	Source           string             `json:"source"`
-	Status           string             `json:"status"`
-	Exposed          bool               `json:"exposed"`
-	FirstSeen        pgtype.Timestamptz `json:"first_seen"`
-	Severity         string             `json:"severity"`
-	Cvss             *float32           `json:"cvss"`
-	Epss             *float32           `json:"epss"`
-	Kev              bool               `json:"kev"`
-	Summary          *string            `json:"summary"`
+	CveID            string   `json:"cve_id"`
+	PackageName      string   `json:"package_name"`
+	SourcePackage    string   `json:"source_package"`
+	InstalledVersion string   `json:"installed_version"`
+	FixedVersion     *string  `json:"fixed_version"`
+	CandidateVersion *string  `json:"candidate_version"`
+	Source           string   `json:"source"`
+	Status           string   `json:"status"`
+	Exposed          bool     `json:"exposed"`
+	Severity         string   `json:"severity"`
+	Cvss             *float32 `json:"cvss"`
+	Epss             *float32 `json:"epss"`
+	Kev              bool     `json:"kev"`
 }
 
+// Without the summary of the CVE: a host has the same CVE in many packages.
 func (q *Queries) ListHostVulnerabilities(ctx context.Context, hostID string) ([]ListHostVulnerabilitiesRow, error) {
 	rows, err := q.db.Query(ctx, listHostVulnerabilities, hostID)
 	if err != nil {
@@ -814,12 +790,10 @@ func (q *Queries) ListHostVulnerabilities(ctx context.Context, hostID string) ([
 			&i.Source,
 			&i.Status,
 			&i.Exposed,
-			&i.FirstSeen,
 			&i.Severity,
 			&i.Cvss,
 			&i.Epss,
 			&i.Kev,
-			&i.Summary,
 		); err != nil {
 			return nil, err
 		}
@@ -1040,6 +1014,7 @@ SELECT h.id AS host_id, h.friendly_name AS hostname, h.os_type, h.os_version, h.
           OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos')), FALSE)::bool AS counted_mac
 FROM hosts h
 LEFT JOIN vuln_host_state s ON s.host_id = h.id
+WHERE $1::text IS NULL OR h.id = $1::text
 ORDER BY CASE WHEN s.matched_at IS NULL THEN -1 ELSE s.risk END DESC, h.friendly_name
 `
 
@@ -1076,8 +1051,8 @@ type ListVulnHostStatesRow struct {
 	CountedMac          bool               `json:"counted_mac"`
 }
 
-func (q *Queries) ListVulnHostStates(ctx context.Context) ([]ListVulnHostStatesRow, error) {
-	rows, err := q.db.Query(ctx, listVulnHostStates)
+func (q *Queries) ListVulnHostStates(ctx context.Context, hostID *string) ([]ListVulnHostStatesRow, error) {
+	rows, err := q.db.Query(ctx, listVulnHostStates, hostID)
 	if err != nil {
 		return nil, err
 	}
