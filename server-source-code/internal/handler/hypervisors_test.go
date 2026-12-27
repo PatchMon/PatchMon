@@ -22,6 +22,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -29,6 +30,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 type hvLab struct {
@@ -722,12 +724,40 @@ func smallPool(t *testing.T) *database.DB {
 		t.Fatal(err)
 	}
 	u.Path = "/" + name
+	q := u.Query()
+	q.Set("application_name", smallPoolName)
+	u.RawQuery = q.Encode()
 	d, err := database.NewFromURL(ctx, u.String(), 5, 1, &config.Config{DBConnectTimeout: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(d.Close)
 	return d
+}
+
+const smallPoolName = "hv-small-pool"
+
+// reaches waits for a state. Its limit only ends a test that hangs.
+func reaches(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(time.Minute); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("waited a minute for %s", what)
+		}
+	}
+}
+
+// waitingForLocks counts the connections to tx's database that wait for a lock.
+func waitingForLocks(t *testing.T, tx pgx.Tx) (n int) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, `SELECT pg_stat_clear_snapshot()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
 func TestHypervisorBurstLeavesThePoolFree(t *testing.T) {
@@ -776,19 +806,19 @@ func TestHypervisorBurstLeavesThePoolFree(t *testing.T) {
 			worst = max(worst, time.Since(start))
 		}
 	}
-	for changed, name := range []string{"first lists", "changed lists"} {
+	for i, name := range []string{"first lists", "changed lists", "repeated lists"} {
 		start := time.Now()
-		worst := send(changed)
-		t.Logf("%s: %d nodes in %s, an unrelated query waited at most %s", name, nodes, time.Since(start), worst)
-		if worst > 250*time.Millisecond {
-			t.Errorf("%s: an unrelated query waited %s", name, worst)
+		worst := send(min(i, 1))
+		var opened int
+		if err := d.RawQueryRow(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND application_name = $1`, smallPoolName).Scan(&opened); err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("%s: %d nodes in %s, an unrelated query waited at most %s, %d connections opened", name, nodes, time.Since(start), worst, opened)
+		// The pool opens its fifth and last connection only when the other four are in use at once.
+		if opened < 1 || opened > 4 {
+			t.Fatalf("%s: %d connections opened, want one of the five never needed", name, opened)
 		}
 	}
-	start := time.Now()
-	if worst := send(1); worst > 250*time.Millisecond {
-		t.Errorf("repeated lists: an unrelated query waited %s", worst)
-	}
-	t.Logf("repeated lists: %d nodes in %s", nodes, time.Since(start))
 }
 
 func TestHypervisorRepeatedMACsStayCheap(t *testing.T) {
@@ -811,6 +841,10 @@ func TestHypervisorRepeatedMACsStayCheap(t *testing.T) {
 	guests[0]["macs"] = []string{hvMACCt, hvMACCt}
 	l.report(victim, "", hvMACCt)
 	l.inventory(node, func(inv map[string]any) { inv["guests"] = guests })
+	known := []string{hvMACCt}
+	for j := range 32 {
+		known = append(known, mac(j))
+	}
 	// 32 different addresses stay below the cap per host; one address repeated is a case of its own; 40 are above it.
 	for _, tc := range []struct{ interfaces, addresses int }{{4000, 1}, {4000, 32}, {4000, 40}, {19000, 32}} {
 		interfaces := make([]map[string]any, tc.interfaces)
@@ -827,8 +861,12 @@ func TestHypervisorRepeatedMACsStayCheap(t *testing.T) {
 		}
 		took := time.Since(start)
 		t.Logf("%d interfaces with %d addresses, a report of %d KB: matched in %s", tc.interfaces, tc.addresses, len(report)>>10, took)
-		if took > 2*time.Second {
-			t.Errorf("matching took %s", took)
+		rows, err := l.d.Queries.ListHostsWithMACs(context.Background(), db.ListHostsWithMACsParams{Macs: known, Most: hypervisor.MaxShared})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := 1 + min(tc.addresses, 32); len(rows) != want {
+			t.Errorf("%d interfaces with %d addresses: %d rows to compare with the guests, want %d", tc.interfaces, tc.addresses, len(rows), want)
 		}
 		if got := l.link(victim); got["state"] != "linked" {
 			t.Errorf("the honest host: %v", got)
@@ -856,11 +894,23 @@ func TestHypervisorLockedMatchingLeavesThePoolFree(t *testing.T) {
 	for _, n := range nodes {
 		wg.Go(func() { l.inventoryAs(n) })
 	}
-	time.Sleep(200 * time.Millisecond)
-	start := time.Now()
+	waiting := 0
+	reaches(t, "every list to be stored", func() bool {
+		var stored int
+		if err := held.QueryRow(ctx, `SELECT count(*) FROM hypervisors`).Scan(&stored); err != nil {
+			t.Fatal(err)
+		}
+		waiting = max(waiting, waitingForLocks(t, held))
+		return waiting > 1 || waiting == 1 && stored == len(nodes)
+	})
+	if waiting > 1 {
+		t.Errorf("%d connections wait for the matching lock, want 1", waiting)
+	}
+	var gaveUp atomic.Bool
+	giveUp := time.AfterFunc(20*time.Second, func() { gaveUp.Store(true); _ = held.Rollback(ctx) })
 	l.link(h)
-	if took := time.Since(start); took > time.Second {
-		t.Errorf("reading a link took %s while matching was locked", took)
+	if giveUp.Stop(); gaveUp.Load() {
+		t.Error("reading a link waited until the matching lock was free")
 	}
 	_ = held.Rollback(ctx)
 	wg.Wait()
@@ -1530,8 +1580,9 @@ func TestHypervisorBurstLeavesOtherContextsAlone(t *testing.T) {
 		}
 	}
 	t.Logf("%d lists of another context during the burst, the slowest in %s", lists, worst)
-	if worst > 500*time.Millisecond {
-		t.Errorf("a list of another context took %s", worst)
+	// Counted and not timed, so a slow machine does not matter: about 35 on their own, at most 14 when the contexts share a queue or a pool.
+	if lists < len(nodes)/3 {
+		t.Errorf("another context got only %d lists through during a burst of %d", lists, len(nodes))
 	}
 }
 
@@ -1584,9 +1635,10 @@ func TestHypervisorWaitingListsAreNotRead(t *testing.T) {
 			}
 		})
 		if i == 0 {
-			time.Sleep(100 * time.Millisecond)
+			reaches(t, "the first list to wait for its row", func() bool { return waitingForLocks(t, held) == 1 })
 		}
 	}
+	reaches(t, "eight lists to be read", func() bool { return most.Load() >= 8 })
 	time.Sleep(300 * time.Millisecond)
 	if n := most.Load(); n != 8 {
 		t.Errorf("%d lists were read while the first waited, want 8", n)

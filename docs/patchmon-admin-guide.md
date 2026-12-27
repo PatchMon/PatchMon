@@ -2213,7 +2213,7 @@ Windows hosts are patched from the same places as Linux hosts: Host Detail, the 
 | Windows Updates: cumulative, security, .NET, definition, driver and optional updates, and feature upgrades | The Windows Update Agent on the host, from the host's configured update source (Microsoft Update or WSUS) | Source **Windows Update** |
 | Applications that winget can upgrade | winget, by the app's exact winget Id, from the winget source winget matched the app to | Source **winget**, or the name of that source |
 | Applications found only in the registry | Nothing | **Not patchable** |
-| Microsoft Store apps, on a host running agent 2.1.9 or later | The Microsoft Store install service on the host, asked by the agent | Source **winget**; selectable with **Patch selected** |
+| Microsoft Store apps, on a host running agent 2.2.0 or later | The Microsoft Store install service on the host, asked by the agent | Source **winget**; selectable with **Patch selected** |
 | Microsoft Store apps, on a host running an older agent | Nothing | The available update, with a **Microsoft Store app** badge; not selectable |
 | Apps pinned with `winget pin` | Nothing until the pin is removed | The available update, with a **Pinned in winget** badge; not selectable |
 
@@ -2225,16 +2225,16 @@ Hosts without winget (it ships with the App Installer package, which Windows Ser
 
 **Windows Server 2019** needs agent 2.2.0 or later for application patching. An older agent lists the apps but shows them all as up to date, even when winget has an update. Update the agent on the host, then wait for its next report.
 
-**Microsoft Store apps** (apps installed from the Store or as MSIX packages) are not upgraded with winget, because winget run as the Local System account only updates the machine's staged copy, never the copy each user runs. On a host running agent 2.1.9 or later the agent asks the Microsoft Store install service to update the app instead, waits for it to finish and checks the installed version. This works when automatic Store updates are turned off by policy. Select Store apps individually with **Patch selected**; **Patch all** leaves them out. In a run, Store apps are updated after the apps winget upgrades, and App Installer (the package that contains winget) goes last.
+**Microsoft Store apps** (apps installed from the Store or as MSIX packages) are not upgraded with winget, because winget run as the Local System account only updates the machine's staged copy, never the copy each user runs. On a host running agent 2.2.0 or later the agent asks the Microsoft Store install service to update the app instead, waits for it to finish and checks the installed version. This works when automatic Store updates are turned off by policy. Select Store apps individually with **Patch selected**; **Patch all** leaves them out. In a run, Store apps are updated after the apps winget upgrades, and App Installer (the package that contains winget) goes last.
 
-Agent 2.1.9 and later also read the host's Microsoft Store update queue, so a Store app with an update waiting there is listed with an update available even when winget does not know about it, including apps installed for a single user. Windows' own scheduled Store scan fills the queue; the agent only reads it and never starts a scan or a download. Apps listed only from the queue show no available version, because the Store does not say which version it will install.
+Agent 2.2.0 and later also read the host's Microsoft Store update queue, so a Store app with an update waiting there is listed with an update available even when winget does not know about it, including apps installed for a single user. Windows' own scheduled Store scan fills the queue; the agent only reads it and never starts a scan or a download. Apps listed only from the queue show no available version, because the Store does not say which version it will install.
 
 - If a user is signed in, the update is installed for them and the item ends **Installed** with "Updated through the Microsoft Store".
 - If nobody who has the app is signed in, the Store stages the new version for the whole machine and each user gets it the next time they sign in. The item ends **Installed** with "Updated through the Microsoft Store; each user gets the new version at their next sign-in".
 - If the Store has no update for the app, the item ends **Not applicable** with "No Microsoft Store update available".
 - If the Store reports an error, pauses the update (for example on a metered connection) or does not finish within 30 minutes, the item ends **Failed** with the Store's error code where there is one. A timed-out update may still finish later.
 
-On a host running an older agent, Store apps keep showing their available update with a **Microsoft Store app** badge and cannot be selected: "Microsoft Store app: update the PatchMon agent on this host to v2.1.9 or later to patch it".
+On a host running an older agent, Store apps keep showing their available update with a **Microsoft Store app** badge and cannot be selected: "Microsoft Store app: update the PatchMon agent on this host to v2.2.0 or later to patch it".
 
 **Pinned apps.** An app you have pinned on the host with `winget pin add` also keeps showing its update, with a **Pinned in winget** badge, and cannot be selected: "Pinned with winget pin; remove the pin on the host to update it". Pinned apps are left out of Patch all. Remove the pin (`winget pin remove`) and wait for the next report to patch it.
 

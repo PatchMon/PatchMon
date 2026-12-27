@@ -226,7 +226,7 @@ func TestAReportOnItsLastTryKeepsItsRunThroughAnUpgrade(t *testing.T) {
 
 	lastTry := &queuedTasks{}
 	ctx := context.Background()
-	done := make(chan error, 1)
+	done := make(chan struct{}, 1)
 	srv := asynq.NewServer(asynq.RedisClientOpt{Addr: mr.Addr()}, asynq.Config{Concurrency: 1, Queues: map[string]int{"last-try": 1}, LogLevel: asynq.FatalLevel, IsFailure: isFailure,
 		DelayedTaskCheckInterval: 20 * time.Millisecond, RetryDelayFunc: func(int, error, *asynq.Task) time.Duration { return time.Millisecond }})
 	tries := 0
@@ -234,7 +234,7 @@ func TestAReportOnItsLastTryKeepsItsRunThroughAnUpgrade(t *testing.T) {
 		if tries++; tries == 1 {
 			return errors.New("no connection")
 		}
-		defer func() { done <- nil }()
+		defer func() { done <- struct{}{} }()
 		return hostctx.ErrUpgrading
 	}))); err != nil {
 		t.Fatal(err)

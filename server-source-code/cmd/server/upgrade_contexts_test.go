@@ -189,7 +189,14 @@ func TestUpgradeContextsProcess(t *testing.T) {
 	if os.Getenv("UPGRADE_CONTEXTS_PROCESS") == "" {
 		t.Skip("only as a child process")
 	}
-	os.Exit(upgradeContextsCommand([]string{"--limit", "1"}, os.Stdout, os.Stderr))
+	code := upgradeContextsCommand([]string{"--limit", "1"}, os.Stdout, os.Stderr)
+	if os.Getenv("UPGRADE_CONTEXTS_LATE_HANGUP") != "" {
+		if self, err := os.FindProcess(os.Getpid()); err == nil {
+			_ = self.Signal(syscall.SIGHUP)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	os.Exit(code)
 }
 
 func emptyContexts(t *testing.T, n int) (registryURL string, dbs []*database.DB) {
@@ -267,6 +274,16 @@ func TestTheCommandOutlivesItsTerminal(t *testing.T) {
 			if version, dirty := schemaOf(d); version < 100 || dirty {
 				t.Errorf("context %d is at %d, dirty %v", i, version, dirty)
 			}
+		}
+	})
+
+	t.Run("hang-up after the last line", func(t *testing.T) {
+		registryURL, _ := emptyContexts(t, 0)
+		cmd := process(registryURL)
+		cmd.Env = append(cmd.Env, "UPGRADE_CONTEXTS_LATE_HANGUP=1")
+		_ = cmd.Run()
+		if code := cmd.ProcessState.ExitCode(); code != 1 {
+			t.Errorf("exit code %d, want 1", code)
 		}
 	})
 
