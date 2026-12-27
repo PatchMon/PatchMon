@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import {
 	Cpu,
 	EyeOff,
@@ -91,7 +91,14 @@ export const findingContext = (f) => {
 				.filter(Boolean)
 				.join(", ");
 		case "website":
-			return [(d.server_names || []).join(", "), d.server, d.server_version]
+			return [
+				(d.server_names || []).join(", "),
+				d.server_names_total > (d.server_names || []).length
+					? `and ${d.server_names_total - d.server_names.length} more,`
+					: null,
+				d.server,
+				d.server_version,
+			]
 				.filter(Boolean)
 				.join(" ");
 		case "unmanaged":
@@ -130,6 +137,46 @@ const sortFindings = (rows) =>
 
 const findingKey = (f) => `${f.host_id}-${f.kind}-${f.ref ?? f.title}`;
 
+const ServerNames = ({ finding }) => {
+	const total = finding.data?.server_names_total;
+	const names = useInfiniteQuery({
+		queryKey: vulnKeys.serverNames(finding),
+		queryFn: ({ pageParam }) => vulnAPI.getServerNames(finding, pageParam),
+		initialPageParam: 1,
+		getNextPageParam: (last) =>
+			last.page * last.page_size < last.total ? last.page + 1 : undefined,
+		enabled: false,
+	});
+	const shown = finding.data?.server_names?.length ?? 0;
+	if (finding.kind !== "website" || !(total > shown)) return null;
+	const loaded = (names.data?.pages || []).flatMap((p) => p.items);
+	const done = names.data && !names.hasNextPage;
+	return (
+		<div className="basis-full space-y-1">
+			{loaded.length > 0 && (
+				<p className="max-h-60 overflow-auto">{loaded.join(", ")}</p>
+			)}
+			{done ? (
+				loaded.length < total && (
+					<p>
+						The first {loaded.length} of {total} names are stored.
+					</p>
+				)
+			) : (
+				<button
+					type="button"
+					onClick={() => names.fetchNextPage()}
+					disabled={names.isFetching}
+					className="text-primary-700 dark:text-primary-300 hover:underline min-h-[44px] md:min-h-0 disabled:opacity-50"
+				>
+					{loaded.length > 0 ? "Show more names" : `Show all ${total} names`}
+				</button>
+			)}
+			{names.error && <p>Could not load the names. Try again.</p>}
+		</div>
+	);
+};
+
 const HostLink = ({ row }) => (
 	<Link
 		to={`/hosts/${row.host_id}?tab=vulnerabilities`}
@@ -151,7 +198,7 @@ const CertBadge = ({ finding }) => {
 	);
 };
 
-export const FindingsList = ({ rows }) => {
+export const FindingsList = ({ rows, allNames = true }) => {
 	const sorted = sortFindings(rows);
 	return (
 		<>
@@ -196,6 +243,7 @@ export const FindingsList = ({ rows }) => {
 									<div className="flex flex-wrap items-center gap-2">
 										<span>{findingContext(f) || "-"}</span>
 										<CertBadge finding={f} />
+										{allNames && <ServerNames finding={f} />}
 									</div>
 								</td>
 								<td
@@ -232,6 +280,11 @@ export const FindingsList = ({ rows }) => {
 							</p>
 						)}
 						<CertBadge finding={f} />
+						{allNames && (
+							<div className="font-mono text-xs text-secondary-500 dark:text-white/70 [overflow-wrap:anywhere]">
+								<ServerNames finding={f} />
+							</div>
+						)}
 					</li>
 				))}
 			</ul>

@@ -71,6 +71,8 @@ vi.mock("../vulnerabilities/vulnApi", async (importOriginal) => {
 			getActions: vi.fn(),
 			getCves: vi.fn(),
 			getCve: vi.fn(),
+			getAllAffected: vi.fn(),
+			getServerNames: vi.fn(),
 			getPackages: vi.fn(() => Promise.resolve([])),
 			getHosts: vi.fn(() => Promise.resolve([])),
 			getHost: vi.fn(),
@@ -216,6 +218,46 @@ describe("Vulnerabilities page", () => {
 		expect(vulnAPI.getCve).toHaveBeenLastCalledWith("CVE-2026-0001", {
 			full: true,
 		});
+	});
+
+	it("shows the affected rows of a CVE in pages and patches all of them", async () => {
+		const row = (n, status = "fixable") => ({
+			host_id: `h${n}`,
+			hostname: `host-${n}`,
+			package: `pkg-${n}`,
+			installed_version: "1",
+			fixed_version: "2",
+			status,
+		});
+		const page = (affected, n) => ({
+			...cveDetailFixture,
+			affected,
+			total: 3,
+			page: n,
+			page_size: 2,
+			hosts: 3,
+			fixable_hosts: 2,
+			fixed_versions: ["2", "3"],
+		});
+		vulnAPI.getCve.mockImplementation(async (_, { page: n = 1 } = {}) =>
+			n === 1 ? page([row(1), row(2, "no_fix")], 1) : page([row(3)], 2),
+		);
+		vulnAPI.getAllAffected.mockResolvedValue([
+			row(1),
+			row(2, "no_fix"),
+			row(3),
+		]);
+		renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		expect(await within(dialog).findByText("2 of 3 shown")).toBeInTheDocument();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Show more" }));
+		expect(
+			(await within(dialog).findAllByText("host-3")).length,
+		).toBeGreaterThan(0);
+		expect(within(dialog).queryByText(/of 3 shown/)).not.toBeInTheDocument();
+		expect(
+			within(dialog).getByRole("button", { name: "Patch 2 hosts" }),
+		).toBeInTheDocument();
 	});
 
 	it("passes CVE filters from the URL to the API", async () => {

@@ -449,6 +449,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				<div className="card p-4 sm:p-6 flex flex-col gap-4">
 					<SectionTitle>Other findings ({data.findings.length})</SectionTitle>
 					<FindingsList
+						allNames={!clientMode}
 						rows={data.findings.map((f) => ({
 							...f,
 							host_id: f.host_id || hostId,

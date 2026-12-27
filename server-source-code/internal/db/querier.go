@@ -221,6 +221,8 @@ type Querier interface {
 	// that just finished and has no reboot row yet, and a queued post-patch reboot until it ends or expires (24 h).
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
 	CountCoordinationRules(ctx context.Context) (int32, error)
+	// All rows of a CVE, its hosts, and how large the texts of one row get.
+	CountCveAffected(ctx context.Context, cveID string) (CountCveAffectedRow, error)
 	CountDefaultPolicyGovernedHosts(ctx context.Context) (CountDefaultPolicyGovernedHostsRow, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
@@ -230,6 +232,7 @@ type Querier interface {
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
 	// Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
 	CountFailedRolloutRingHosts(ctx context.Context, arg CountFailedRolloutRingHostsParams) (int32, error)
+	CountFindingServerNames(ctx context.Context, arg CountFindingServerNamesParams) (int32, error)
 	CountFindings(ctx context.Context, arg CountFindingsParams) (int32, error)
 	CountFleetClients(ctx context.Context) (int32, error)
 	CountFleetHosts(ctx context.Context) (CountFleetHostsRow, error)
@@ -519,6 +522,8 @@ type Querier interface {
 	GetDockerHostsByIDs(ctx context.Context, dollar_1 []string) ([]GetDockerHostsByIDsRow, error)
 	GetDockerHostsMinimalByIDs(ctx context.Context, dollar_1 []string) ([]GetDockerHostsMinimalByIDsRow, error)
 	GetDockerImageCheckStats(ctx context.Context) (GetDockerImageCheckStatsRow, error)
+	// The rows of the page that ListFindings returns, and the bytes of their texts.
+	GetFindingsPageSize(ctx context.Context, arg GetFindingsPageSizeParams) (GetFindingsPageSizeRow, error)
 	GetFirstComplianceProfileByType(ctx context.Context, type_ string) (ComplianceProfile, error)
 	GetFirstSettings(ctx context.Context) (Setting, error)
 	GetFirstSettingsForUpdate(ctx context.Context) (Setting, error)
@@ -774,6 +779,7 @@ type Querier interface {
 	GetVolumeByID(ctx context.Context, id string) (DockerVolume, error)
 	GetVolumesByHostID(ctx context.Context, hostID string) ([]DockerVolume, error)
 	GetVulnCve(ctx context.Context, id string) (GetVulnCveRow, error)
+	GetVulnCveSize(ctx context.Context, id string) (GetVulnCveSizeRow, error)
 	GetVulnFeedState(ctx context.Context) (GetVulnFeedStateRow, error)
 	// The rows of a host's page, the bytes of its texts, and the bytes of its inventory.
 	GetVulnHostPageSize(ctx context.Context, hostID string) (GetVulnHostPageSizeRow, error)
@@ -916,7 +922,8 @@ type Querier interface {
 	ListCoordinationRules(ctx context.Context) ([]CoordinationRule, error)
 	// The rules that cover a host as a member, oldest first by ID so locks are always taken in one order.
 	ListCoordinationRulesForHost(ctx context.Context, hostID string) ([]ListCoordinationRulesForHostRow, error)
-	ListCveAffected(ctx context.Context, cveID string) ([]ListCveAffectedRow, error)
+	ListCveAffected(ctx context.Context, arg ListCveAffectedParams) ([]ListCveAffectedRow, error)
+	ListCveFixedVersions(ctx context.Context, cveID string) ([]string, error)
 	ListDashboardPreferencesByUserID(ctx context.Context, userID string) ([]DashboardPreference, error)
 	// The hosts no non-default policy reaches, which the default policy governs.
 	ListDefaultPolicyGovernedHosts(ctx context.Context, arg ListDefaultPolicyGovernedHostsParams) ([]ListDefaultPolicyGovernedHostsRow, error)
@@ -927,6 +934,8 @@ type Querier interface {
 	ListDueFleetHomes(ctx context.Context, nextAt pgtype.Timestamp) ([]MspFleetHome, error)
 	ListDueFleetLicences(ctx context.Context, arg ListDueFleetLicencesParams) ([]ListDueFleetLicencesRow, error)
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
+	ListFindingServerNames(ctx context.Context, arg ListFindingServerNamesParams) ([]string, error)
+	// A website shows its first 50 names, and how many it has.
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
 	ListFirstPatchRunItems(ctx context.Context, arg ListFirstPatchRunItemsParams) ([]PatchRunItem, error)
 	// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name. A number of an own workspace that was never counted is -1.
@@ -1090,7 +1099,6 @@ type Querier interface {
 	ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVulnCveInfoRow, error)
 	ListVulnHostStates(ctx context.Context, hostID *string) ([]ListVulnHostStatesRow, error)
 	ListVulnHostsForCves(ctx context.Context, ids []string) ([]string, error)
-	ListVulnPendingFixes(ctx context.Context, hostIds []string) ([]ListVulnPendingFixesRow, error)
 	ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error)
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)

@@ -31,6 +31,9 @@ func vulnPages(t *testing.T, seed ...string) http.Handler {
 	r.Get("/cves", a.listCVEs)
 	r.Get("/packages", a.listPackages)
 	r.Get("/hosts/{hostId}", a.getHost)
+	r.Get("/cves/{id}", a.getCVE)
+	r.Get("/findings", a.listFindings)
+	r.Get("/findings/server-names", a.listServerNames)
 	return r
 }
 
@@ -132,20 +135,137 @@ func TestVulnerabilityPagesAddUpTheRows(t *testing.T) {
 	}
 }
 
+func getJSON(t *testing.T, pages http.Handler, path string, out any) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	pages.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), out); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAffectedRowsOfACVEComeInPages(t *testing.T) {
+	pages := vulnPages(t, seedVulnHosts,
+		`INSERT INTO vuln_cves (id, severity, doc, full_doc) VALUES ('CVE-1', 'high', '{}', '{"details":"all"}')`,
+		`INSERT INTO host_vulnerabilities (host_id, cve_id, package_name, source, status, fixed_version)
+			SELECT h, 'CVE-1', 'p' || n, 'package', CASE WHEN h = 'c' THEN 'no_fix' ELSE 'fixable' END, NULLIF('2.' || n % 3, '2.0') FROM unnest(ARRAY['a', 'b', 'c']) h, generate_series(1, 50) n`)
+	seen := map[string]bool{}
+	for page := 1; page <= 4; page++ {
+		var out struct {
+			CVE struct {
+				Full json.RawMessage `json:"full_doc"`
+			}
+			Affected []struct {
+				Host    string `json:"host_id"`
+				Package string
+			}
+			Total, Hosts int
+			Fixable      int      `json:"fixable_hosts"`
+			Fixed        []string `json:"fixed_versions"`
+		}
+		getJSON(t, pages, fmt.Sprintf("/cves/CVE-1?page_size=60&page=%d", page), &out)
+		if want := []int{60, 60, 30, 0}[page-1]; len(out.Affected) != want || out.Total != 150 || out.Hosts != 3 || out.Fixable != 2 || !slices.Equal(out.Fixed, []string{"2.1", "2.2"}) {
+			t.Errorf("page %d: %d rows, want %d; %d, %d, %d, %q", page, len(out.Affected), want, out.Total, out.Hosts, out.Fixable, out.Fixed)
+		}
+		if full := string(out.CVE.Full) != "null"; full != (page == 1) {
+			t.Errorf("page %d has the full record: %v", page, full)
+		}
+		for _, a := range out.Affected {
+			seen[a.Host+a.Package] = true
+		}
+	}
+	if len(seen) != 150 {
+		t.Errorf("%d different rows, want 150", len(seen))
+	}
+}
+
+func TestServerNamesOfAFindingComeInPages(t *testing.T) {
+	names := func(n int) string {
+		return fmt.Sprintf(`(SELECT jsonb_agg('n' || k ORDER BY k) FROM generate_series(1, %d) k)`, n)
+	}
+	pages := vulnPages(t, seedVulnHosts, `INSERT INTO host_security_findings (host_id, kind, ref, severity, title, data) VALUES
+		('a', 'website', 'few', 'high', 't', jsonb_build_object('server', 'nginx', 'server_names', `+names(50)+`)),
+		('a', 'website', 'many', 'high', 't', jsonb_build_object('server', 'nginx', 'server_names', `+names(700)+`)),
+		('a', 'website', 'cut', 'high', 't', jsonb_build_object('server_names', `+names(60)+`, 'server_names_total', 5000)),
+		('a', 'website', 'none', 'high', 't', '{"server_names":null}'), ('a', 'port', 'port', 'low', 't', NULL)`)
+	want := map[string]string{"few": "50 of 0", "many": "50 of 700", "cut": "50 of 5000", "none": "0 of 0", "port": "0 of 0"}
+	for path, key := range map[string]string{"/findings": "items", "/hosts/a": "findings"} {
+		var out map[string]json.RawMessage
+		getJSON(t, pages, path, &out)
+		var items []struct {
+			Ref  string
+			Data struct {
+				Names []string `json:"server_names"`
+				Total int      `json:"server_names_total"`
+			}
+		}
+		if err := json.Unmarshal(out[key], &items); err != nil || len(items) != len(want) {
+			t.Fatalf("%s: %d findings, %v", path, len(items), err)
+		}
+		for _, f := range items {
+			if got := fmt.Sprintf("%d of %d", len(f.Data.Names), f.Data.Total); got != want[f.Ref] || len(f.Data.Names) > 0 && f.Data.Names[len(f.Data.Names)-1] != "n50" {
+				t.Errorf("%s: %s has %s, want %s", path, f.Ref, got, want[f.Ref])
+			}
+		}
+	}
+	for query, want := range map[string]string{"ref=many": "500 n1 of 700", "ref=many&page=2": "200 n501 of 700", "ref=many&page=2&page_size=10": "10 n11 of 700"} {
+		var out struct {
+			Items []string
+			Total int
+		}
+		getJSON(t, pages, "/findings/server-names?host_id=a&"+query, &out)
+		if got := fmt.Sprintf("%d %s of %d", len(out.Items), out.Items[0], out.Total); got != want {
+			t.Errorf("%s: %s, want %s", query, got, want)
+		}
+	}
+	rec := httptest.NewRecorder()
+	pages.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/findings/server-names?host_id=b&ref=many", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("names of a finding that is not there: %d", rec.Code)
+	}
+}
+
+func TestKernelActionsNameThePendingPackages(t *testing.T) {
+	pages := vulnPages(t, seedVulnHosts,
+		`INSERT INTO host_vulnerabilities (host_id, cve_id, package_name, source, status, candidate_version) VALUES
+			('a', 'CVE-1', 'linux', 'kernel', 'fixable', '6.8.0-9.9'), ('b', 'CVE-1', 'linux', 'kernel', 'fixable', '6.8.0-9.9'), ('c', 'CVE-1', 'linux', 'kernel', 'fixable', '6.8.0-7.7')`,
+		`INSERT INTO vuln_inventories (host_id, collected_at, inventory) VALUES
+			('a', NOW(), '{"pending_fix_cves":[{"package":"linux-image-generic","candidate_version":"6.8.0.9.9"},{"package":"linux-libc-dev","candidate_version":"6.8.0-9.9"},{"package":"curl","candidate_version":"6.8.0-9.9"},{"package":"linux-aws","candidate_version":"6.8.0-7.7"}]}'),
+			('b', NOW(), '{"pending_fix_cves":null}'), ('c', NOW(), '{"pending_fix_cves":[{"package":"linux-aws","candidate_version":"6.8.0-7.7"},{"package":"linux-virtual"}]}')`)
+	var out struct{ Items []action }
+	getJSON(t, pages, "/actions", &out)
+	got := map[string][]string{}
+	for _, a := range out.Items {
+		got[a.ID] = a.Packages
+	}
+	for id, want := range map[string][]string{"upgrade_kernel:6.8.0-9.9": {"linux-image-generic"}, "upgrade_kernel:6.8.0-7.7": {"linux-aws"}} {
+		if !slices.Equal(got[id], want) {
+			t.Errorf("%s has %q, want %q (all: %q)", id, got[id], want, got)
+		}
+	}
+}
+
 func TestVulnerabilityPagesWaitForMemory(t *testing.T) {
-	pages := vulnPages(t, seedVulnHosts, `INSERT INTO host_vulnerabilities (host_id, cve_id, package_name, source, status) SELECT 'a', 'CVE-' || n, 'p', 'package', 'fixable' FROM generate_series(1, 60000) n`)
+	pages := vulnPages(t, seedVulnHosts,
+		`INSERT INTO vuln_cves (id, doc, full_doc) VALUES ('CVE-1', '{}', jsonb_build_object('details', repeat('x', 1000000)))`,
+		`INSERT INTO host_vulnerabilities (host_id, cve_id, package_name, source, status) SELECT 'a', 'CVE-' || n, 'p' || n, 'package', 'fixable' FROM generate_series(1, 20000) n`,
+		`INSERT INTO host_security_findings (host_id, kind, ref, severity, title, data) SELECT 'a', 'website', 'r' || n, 'high', 't', jsonb_build_object('server_names', (SELECT jsonb_agg(repeat('n', 500)) FROM generate_series(1, 60)))
+			FROM generate_series(1, 200) n`)
 	place := handler.PlaceToRead(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), 0, errors.New("unknown"))
 	if place == nil {
 		t.Fatal("no place for the first answer")
 	}
 	t.Cleanup(place.Done)
-	for _, path := range []string{"/summary", "/actions", "/cves", "/packages", "/hosts/a"} {
+	for path, want := range map[string]int{"/actions": 503, "/packages": 503, "/hosts/a": 503, "/findings": 503, "/summary": 200, "/cves": 200} {
 		t.Run(path, func(t *testing.T) {
 			t.Parallel()
 			rec := httptest.NewRecorder()
 			pages.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
-			if rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
-				t.Errorf("%d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+			if rec.Code != want || (want == 503) != (rec.Header().Get("Retry-After") != "") {
+				t.Errorf("%d, want %d; Retry-After %q", rec.Code, want, rec.Header().Get("Retry-After"))
 			}
 		})
 	}

@@ -26,3 +26,18 @@ it("reads one page when there is no next", async () => {
 	expect(await vulnAPI.getFindings("port")).toEqual([]);
 	expect(api.get).toHaveBeenCalledTimes(1);
 });
+
+it("reads every page of the affected rows of a CVE", async () => {
+	api.get
+		.mockResolvedValueOnce({ data: { affected: [row(1), row(2)], total: 3 } })
+		.mockResolvedValueOnce({ data: { affected: [row(3)], total: 3 } });
+	expect(await vulnAPI.getAllAffected("CVE-1")).toEqual([
+		row(1),
+		row(2),
+		row(3),
+	]);
+	expect(api.get.mock.calls.map((c) => c[1].params)).toEqual([
+		{ page: 1, page_size: 500 },
+		{ page: 2, page_size: 500 },
+	]);
+});

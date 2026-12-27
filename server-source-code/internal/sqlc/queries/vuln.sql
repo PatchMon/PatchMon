@@ -101,9 +101,13 @@ ON CONFLICT (id) DO UPDATE SET
     rejected = COALESCE(sqlc.narg(rejected)::bool, vuln_cves.rejected)
 RETURNING (vuln_cves.rejected AND NOT COALESCE((SELECT rejected FROM prev), FALSE))::bool AS newly_rejected;
 
+-- name: GetVulnCveSize :one
+SELECT (full_doc IS NOT NULL)::bool AS has_full, (COALESCE(octet_length(summary), 0) + COALESCE(octet_length(full_doc::text), 0))::bigint AS text_bytes
+FROM vuln_cves WHERE id = @id;
+
 -- name: GetVulnCve :one
 SELECT id, severity, cvss, cvss_vector, epss, epss_percentile, kev, kev_ransomware, has_exploit, remote,
-       published, summary, doc, full_doc, full_fetched_at, fetched_at
+       published, summary, full_doc, full_fetched_at, fetched_at
 FROM vuln_cves WHERE id = @id;
 
 -- name: SetVulnCveFullDoc :exec
@@ -153,7 +157,8 @@ SELECT id, summary FROM vuln_cves WHERE summary IS NOT NULL AND id IN (SELECT cv
 -- The rows of a host's page, the bytes of its texts, and the bytes of its inventory.
 SELECT (v.n + f.n)::bigint AS row_count, (v.bytes + f.bytes)::bigint AS text_bytes,
        COALESCE((SELECT octet_length(inventory::text) FROM vuln_inventories i WHERE i.host_id = @host_id), 0)::bigint AS inventory_bytes
-FROM (SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(c.summary)), 0) AS bytes FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id WHERE hv.host_id = @host_id) v,
+FROM (SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(octet_length(c.summary), 0) + octet_length(hv.package_name) + octet_length(hv.source_package) + octet_length(hv.installed_version)
+             + COALESCE(octet_length(hv.fixed_version), 0) + COALESCE(octet_length(hv.candidate_version), 0)), 0) AS bytes FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id WHERE hv.host_id = @host_id) v,
      (SELECT COUNT(*) AS n, COALESCE(SUM(octet_length(title) + octet_length(detail) + COALESCE(octet_length(data::text), 0)), 0) AS bytes FROM host_security_findings WHERE host_id = @host_id) f;
 
 -- name: ListCveAffected :many
@@ -162,7 +167,20 @@ SELECT hv.host_id, h.friendly_name AS hostname, hv.package_name, hv.source_packa
 FROM host_vulnerabilities hv
 JOIN hosts h ON h.id = hv.host_id
 WHERE hv.cve_id = @cve_id
-ORDER BY h.friendly_name, hv.package_name;
+ORDER BY h.friendly_name, hv.package_name, hv.host_id, hv.source_package
+LIMIT @lim OFFSET @off;
+
+-- name: CountCveAffected :one
+-- All rows of a CVE, its hosts, and how large the texts of one row get.
+SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv.host_id) FILTER (WHERE hv.status = 'fixable') AS fixable_hosts,
+       COALESCE(MAX(octet_length(h.friendly_name) + octet_length(hv.package_name) + octet_length(hv.source_package) + octet_length(hv.installed_version)
+           + COALESCE(octet_length(hv.fixed_version), 0) + COALESCE(octet_length(hv.candidate_version), 0)), 0)::bigint AS row_bytes
+FROM host_vulnerabilities hv
+JOIN hosts h ON h.id = hv.host_id
+WHERE hv.cve_id = @cve_id;
+
+-- name: ListCveFixedVersions :many
+SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = @cve_id AND fixed_version <> '' ORDER BY 1 LIMIT 50;
 
 -- name: UpsertHostFinding :exec
 INSERT INTO host_security_findings (host_id, kind, ref, severity, title, detail, data, first_seen, last_seen)
@@ -178,7 +196,12 @@ ON CONFLICT (host_id, kind, ref) DO UPDATE SET
 DELETE FROM host_security_findings WHERE host_id = @host_id AND last_seen < @seen_at;
 
 -- name: ListFindings :many
-SELECT f.host_id, h.friendly_name AS hostname, f.kind, f.ref, f.severity, f.title, f.detail, f.data,
+-- A website shows its first 50 names, and how many it has.
+SELECT f.host_id, h.friendly_name AS hostname, f.kind, f.ref, f.severity, f.title, f.detail,
+       (CASE WHEN jsonb_path_exists(f.data, '$.server_names[50]')
+           THEN f.data || jsonb_build_object('server_names', jsonb_path_query_array(f.data, '$.server_names[0 to 49]'),
+               'server_names_total', COALESCE(f.data->'server_names_total', jsonb_path_query_first(f.data, '$.server_names.size()')))
+           ELSE f.data END)::jsonb AS data,
        f.first_seen, f.last_seen
 FROM host_security_findings f
 JOIN hosts h ON h.id = f.host_id
@@ -189,6 +212,35 @@ WHERE (sqlc.narg(kind)::text IS NULL OR f.kind = sqlc.narg(kind)::text)
 ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
          h.friendly_name, f.kind, f.ref, f.host_id
 LIMIT sqlc.narg('row_limit')::int;
+
+-- name: GetFindingsPageSize :one
+-- The rows of the page that ListFindings returns, and the bytes of their texts.
+SELECT COUNT(*) AS row_count, COALESCE(SUM(p.bytes), 0)::bigint AS text_bytes FROM (
+SELECT octet_length(h.friendly_name) + octet_length(f.ref) + octet_length(f.title) + octet_length(f.detail)
+       + COALESCE(octet_length((CASE WHEN jsonb_path_exists(f.data, '$.server_names[50]')
+           THEN f.data || jsonb_build_object('server_names', jsonb_path_query_array(f.data, '$.server_names[0 to 49]'),
+               'server_names_total', COALESCE(f.data->'server_names_total', jsonb_path_query_first(f.data, '$.server_names.size()')))
+           ELSE f.data END)::text), 0) AS bytes
+FROM host_security_findings f
+JOIN hosts h ON h.id = f.host_id
+WHERE (sqlc.narg(kind)::text IS NULL OR f.kind = sqlc.narg(kind)::text)
+  AND (sqlc.narg(host_id)::text IS NULL OR f.host_id = sqlc.narg(host_id)::text)
+  AND (sqlc.narg(after_rank)::int IS NULL OR ((CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END), h.friendly_name, f.kind, f.ref, f.host_id)
+      > (sqlc.narg(after_rank)::int, sqlc.arg(after_name)::text, sqlc.arg(after_kind)::text, sqlc.arg(after_ref)::text, sqlc.arg(after_host)::text))
+ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END,
+         h.friendly_name, f.kind, f.ref, f.host_id
+LIMIT sqlc.narg('row_limit')::int
+) p;
+
+-- name: ListFindingServerNames :many
+SELECT n.name::text AS name FROM host_security_findings f, jsonb_path_query_array(f.data, '$.server_names[*]') a(names),
+     jsonb_array_elements_text(a.names) WITH ORDINALITY AS n(name, place)
+WHERE f.host_id = @host_id AND f.kind = 'website' AND f.ref = @ref
+ORDER BY n.place LIMIT @lim OFFSET @off;
+
+-- name: CountFindingServerNames :one
+SELECT COALESCE(jsonb_path_query_first(f.data, '$.server_names.size()'), '0')::int AS stored
+FROM host_security_findings f WHERE f.host_id = @host_id AND f.kind = 'website' AND f.ref = @ref;
 
 -- name: CountFindings :one
 SELECT COUNT(*)::int FROM host_security_findings f
@@ -314,10 +366,6 @@ WITH ins AS (
     RETURNING host_id
 )
 SELECT COUNT(*) FROM ins;
-
--- name: ListVulnPendingFixes :many
-SELECT host_id, COALESCE(inventory->'pending_fix_cves', '[]'::jsonb)::jsonb AS pending
-FROM vuln_inventories WHERE host_id = ANY(@host_ids::text[]);
 
 -- name: PruneVulnScans :exec
 DELETE FROM vuln_scans WHERE started_at < NOW() - INTERVAL '90 days';

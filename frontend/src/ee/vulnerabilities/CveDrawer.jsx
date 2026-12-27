@@ -1,4 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	useInfiniteQuery,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import {
 	ArrowUpRight,
 	Bug,
@@ -60,6 +65,25 @@ const fullReferences = (full, stored) => {
 	return [...new Set(refs)].slice(0, 20);
 };
 
+const patchTarget = (affected) => {
+	const fixable = affected.filter((a) => a.status === "fixable");
+	return {
+		presetHosts: [
+			...new Map(
+				fixable
+					.filter((a) => a.host_id)
+					.map((a) => [
+						a.host_id,
+						{ id: a.host_id, hostname: a.hostname, friendly_name: a.hostname },
+					]),
+			).values(),
+		],
+		packageNames: [
+			...new Set(fixable.filter((a) => a.package).map((a) => a.package)),
+		],
+	};
+};
+
 const CveDrawer = ({
 	cveId,
 	onClose,
@@ -94,11 +118,30 @@ const CveDrawer = ({
 		retry: false,
 	});
 
+	const more = useInfiniteQuery({
+		queryKey: vulnKeys.cveMore(cveId),
+		queryFn: ({ pageParam }) => vulnAPI.getCve(cveId, { page: pageParam }),
+		initialPageParam: 2,
+		getNextPageParam: (last) =>
+			last.page * last.page_size < last.total ? last.page + 1 : undefined,
+		enabled: false,
+		gcTime: 0,
+	});
+	const patch = useMutation({
+		mutationFn: async ({ affected, total }) =>
+			affected.length < total ? vulnAPI.getAllAffected(cveId) : affected,
+		onSuccess: (rows) => onPatch(patchTarget(rows)),
+	});
+
 	if (!cveId) return null;
 
 	const data = stored.data?.cve?.full ? stored.data : full.data || stored.data;
 	const cve = data?.cve || data || {};
-	const affected = data?.affected || [];
+	const affected = [
+		...(data?.affected || []),
+		...(more.data?.pages || []).flatMap((p) => p.affected),
+	];
+	const total = data?.total ?? affected.length;
 	const fullDoc = cve.full || null;
 	const hasFull = Boolean(fullDoc);
 	const description = (fullText(fullDoc) || cve.summary || "")
@@ -108,27 +151,14 @@ const CveDrawer = ({
 	const nvd = nvdUrl(cveId);
 	const fixedIn =
 		cve.fixed_in ||
-		[...new Set(affected.map((a) => a.fixed_version).filter(Boolean))].join(
-			", ",
-		);
+		(
+			data?.fixed_versions || [
+				...new Set(affected.map((a) => a.fixed_version).filter(Boolean)),
+			]
+		).join(", ");
 	const published = cve.published ? new Date(cve.published) : null;
-	const patchHosts = [
-		...new Map(
-			affected
-				.filter((a) => a.status === "fixable" && a.host_id)
-				.map((a) => [
-					a.host_id,
-					{ id: a.host_id, hostname: a.hostname, friendly_name: a.hostname },
-				]),
-		).values(),
-	];
-	const patchPackages = [
-		...new Set(
-			affected
-				.filter((a) => a.status === "fixable" && a.package)
-				.map((a) => a.package),
-		),
-	];
+	const patchHosts =
+		data?.fixable_hosts ?? patchTarget(affected).presetHosts.length;
 
 	return (
 		<ModalPortal>
@@ -210,7 +240,10 @@ const CveDrawer = ({
 												})
 											: "-"}
 									</Fact>
-									<Fact label="Hosts">{affected.length}</Fact>
+									<Fact label="Hosts">
+										{data?.hosts ??
+											new Set(affected.map((a) => a.host_id)).size}
+									</Fact>
 								</dl>
 
 								<div className="rounded-lg bg-secondary-50 dark:bg-white/5 px-3 py-2">
@@ -236,21 +269,22 @@ const CveDrawer = ({
 									)
 								)}
 
-								{canManage && onPatch && patchHosts.length > 0 && (
+								{canManage && onPatch && patchHosts > 0 && (
 									<button
 										type="button"
-										onClick={() =>
-											onPatch({
-												presetHosts: patchHosts,
-												packageNames: patchPackages,
-											})
-										}
-										className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px]"
+										onClick={() => patch.mutate({ affected, total })}
+										disabled={patch.isPending}
+										className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										<Wrench className="h-4 w-4" />
-										Patch {patchHosts.length}{" "}
-										{patchHosts.length === 1 ? "host" : "hosts"}
+										Patch {patchHosts} {patchHosts === 1 ? "host" : "hosts"}
 									</button>
+								)}
+								{patch.error && (
+									<ErrorPanel
+										error={patch.error}
+										title="Could not load the affected hosts"
+									/>
 								)}
 
 								<div>
@@ -326,6 +360,29 @@ const CveDrawer = ({
 													</li>
 												))}
 											</ul>
+											{affected.length < total && (
+												<div className="mt-3 flex items-center justify-between gap-3">
+													<p className="text-xs text-secondary-500 dark:text-white/70">
+														{affected.length} of {total} shown
+													</p>
+													<button
+														type="button"
+														onClick={() => more.fetchNextPage()}
+														disabled={more.isFetching}
+														className="btn-outline min-h-[44px] sm:min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
+													>
+														Show more
+													</button>
+												</div>
+											)}
+											{more.error && (
+												<div className="mt-3">
+													<ErrorPanel
+														error={more.error}
+														onRetry={() => more.fetchNextPage()}
+													/>
+												</div>
+											)}
 										</>
 									)}
 								</div>

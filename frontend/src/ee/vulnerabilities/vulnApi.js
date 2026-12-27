@@ -98,12 +98,22 @@ export const vulnAPI = {
 			...res.data,
 			items: asItems(res.data).map(normaliseCveRow),
 		})),
-	getCve: (id, { full = false } = {}) =>
+	getCve: (id, { full = false, page, page_size } = {}) =>
 		api
 			.get(`${BASE}/cves/${encodeURIComponent(id)}`, {
-				params: full ? { full: 1 } : {},
+				params: clean({ full: full ? 1 : undefined, page, page_size }),
 			})
 			.then((res) => normaliseCveDetail(res.data)),
+	getAllAffected: async (id) => {
+		const all = [];
+		let total;
+		for (let page = 1; ; page++) {
+			const data = await vulnAPI.getCve(id, { page, page_size: 500 });
+			all.push(...data.affected);
+			total = data.total ?? all.length;
+			if (data.affected.length === 0 || all.length >= total) return all;
+		}
+	},
 	getPackages: () =>
 		api.get(`${BASE}/packages`).then((res) => asItems(res.data)),
 	getHosts: () =>
@@ -128,6 +138,10 @@ export const vulnAPI = {
 		} while (after);
 		return [...all.values()];
 	},
+	getServerNames: ({ host_id, ref }, page) =>
+		api
+			.get(`${BASE}/findings/server-names`, { params: { host_id, ref, page } })
+			.then((res) => res.data),
 	getScans: () =>
 		api
 			.get(`${BASE}/scans`, { params: { page_size: 100 } })
@@ -178,10 +192,12 @@ export const vulnKeys = {
 	actions: [VULN_KEY, "actions"],
 	cves: (params) => [VULN_KEY, "cves", params],
 	cve: (id, full) => [VULN_KEY, "cve", id, full ? "full" : "stored"],
+	cveMore: (id) => [VULN_KEY, "cve", id, "more"],
 	packages: [VULN_KEY, "packages"],
 	hosts: [VULN_KEY, "hosts"],
 	host: (hostId) => [VULN_KEY, "host", hostId],
 	findings: (kind) => [VULN_KEY, "findings", kind],
+	serverNames: (f) => [VULN_KEY, "server-names", f.host_id, f.ref],
 	scans: [VULN_KEY, "scans"],
 };
 
