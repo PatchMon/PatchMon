@@ -1351,6 +1351,63 @@ func (q *Queries) SetHostPatchRebootPending(ctx context.Context, arg SetHostPatc
 	return err
 }
 
+const topHostsByUpdates = `-- name: TopHostsByUpdates :many
+SELECT h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update,
+    COUNT(hp.id)::int AS updates_count, COUNT(hp.id) FILTER (WHERE hp.is_security_update)::int AS security_count
+FROM hosts h
+LEFT JOIN host_packages hp ON hp.host_id = h.id AND hp.needs_update = true
+WHERE $1::text[] IS NULL OR h.id = ANY($1::text[])
+GROUP BY h.id
+ORDER BY updates_count DESC, h.friendly_name, h.id
+LIMIT $2::int
+`
+
+type TopHostsByUpdatesParams struct {
+	HostIds  []string `json:"host_ids"`
+	RowLimit int32    `json:"row_limit"`
+}
+
+type TopHostsByUpdatesRow struct {
+	ID            string           `json:"id"`
+	FriendlyName  string           `json:"friendly_name"`
+	Hostname      *string          `json:"hostname"`
+	ApiID         string           `json:"api_id"`
+	Status        string           `json:"status"`
+	LastUpdate    pgtype.Timestamp `json:"last_update"`
+	UpdatesCount  int32            `json:"updates_count"`
+	SecurityCount int32            `json:"security_count"`
+}
+
+// What a report prints of the hosts with the most pending updates, of all hosts or of host_ids.
+func (q *Queries) TopHostsByUpdates(ctx context.Context, arg TopHostsByUpdatesParams) ([]TopHostsByUpdatesRow, error) {
+	rows, err := q.db.Query(ctx, topHostsByUpdates, arg.HostIds, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TopHostsByUpdatesRow
+	for rows.Next() {
+		var i TopHostsByUpdatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FriendlyName,
+			&i.Hostname,
+			&i.ApiID,
+			&i.Status,
+			&i.LastUpdate,
+			&i.UpdatesCount,
+			&i.SecurityCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateHostApiCredentials = `-- name: UpdateHostApiCredentials :exec
 UPDATE hosts SET
     api_id = $1,

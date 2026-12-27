@@ -54,8 +54,9 @@ func (s *AutoEnrollmentStore) DailyLimitReached(ctx context.Context, id string) 
 }
 
 func (s *AutoEnrollmentStore) Create(ctx context.Context, arg db.CreateAutoEnrollmentTokenParams) error {
-	d := s.db.DB(ctx)
-	return tokenOwnerError(d.Queries.CreateAutoEnrollmentToken(ctx, arg))
+	return EnrolmentTokens.Write(ctx, s.db.DB(ctx), arg.ID, func(q *db.Queries) error {
+		return tokenOwnerError(q.CreateAutoEnrollmentToken(ctx, arg))
+	})
 }
 
 // Edit applies change to the locked token and saves it, unless change returns an error. change must not use another connection:
@@ -67,6 +68,9 @@ func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := EnrolmentTokens.lock(ctx, tx); err != nil {
+		return err
+	}
 	// The owner is locked before the token, as deleting or converting the owner does.
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM users WHERE id = (SELECT created_by_user_id FROM auto_enrollment_tokens WHERE id = $1) FOR SHARE`, id); err != nil {
 		return err
@@ -79,18 +83,20 @@ func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t
 	if err := change(&t); err != nil {
 		return err
 	}
-	if err := q.UpdateAutoEnrollmentToken(ctx, db.UpdateAutoEnrollmentTokenParams{
-		TokenName:          t.TokenName,
-		IsActive:           t.IsActive,
-		MaxHostsPerDay:     t.MaxHostsPerDay,
-		AllowedIpRanges:    t.AllowedIpRanges,
-		ExpiresAt:          t.ExpiresAt,
-		DefaultHostGroupID: t.DefaultHostGroupID,
-		Scopes:             t.Scopes,
-		UpdatedAt:          pgtime.Now(),
-		ID:                 id,
+	if err := EnrolmentTokens.guarded(ctx, tx, id, func() error {
+		return tokenOwnerError(q.UpdateAutoEnrollmentToken(ctx, db.UpdateAutoEnrollmentTokenParams{
+			TokenName:          t.TokenName,
+			IsActive:           t.IsActive,
+			MaxHostsPerDay:     t.MaxHostsPerDay,
+			AllowedIpRanges:    t.AllowedIpRanges,
+			ExpiresAt:          t.ExpiresAt,
+			DefaultHostGroupID: t.DefaultHostGroupID,
+			Scopes:             t.Scopes,
+			UpdatedAt:          pgtime.Now(),
+			ID:                 id,
+		}))
 	}); err != nil {
-		return tokenOwnerError(err)
+		return err
 	}
 	return tx.Commit(ctx)
 }

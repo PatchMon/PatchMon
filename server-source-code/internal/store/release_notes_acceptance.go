@@ -51,10 +51,10 @@ func (s *ReleaseNotesAcceptanceStore) Upsert(ctx context.Context, userID, versio
 		}
 		return err
 	}
-	return nil
+	return d.Queries.DeleteOldReleaseNotesAcceptances(ctx, userID)
 }
 
-// GetAcceptedVersions returns the list of versions the user has accepted.
+// GetAcceptedVersions returns the newest 50 versions the user has accepted.
 func (s *ReleaseNotesAcceptanceStore) GetAcceptedVersions(ctx context.Context, userID string) ([]string, error) {
 	d := s.db.DB(ctx)
 	return d.Queries.GetAcceptedVersionsByUserID(ctx, userID)

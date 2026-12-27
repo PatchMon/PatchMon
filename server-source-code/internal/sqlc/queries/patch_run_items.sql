@@ -10,6 +10,12 @@ SELECT
 FROM jsonb_to_recordset(sqlc.arg('payload')::jsonb)
     AS t(kind text, identifier text, revision_number int, title text, kb text);
 
+-- name: ListFirstPatchRunItems :many
+SELECT * FROM patch_run_items
+WHERE patch_run_id = $1
+ORDER BY kind DESC, title ASC, identifier ASC
+LIMIT $2;
+
 -- name: ListPatchRunItems :many
 SELECT * FROM patch_run_items
 WHERE patch_run_id = $1

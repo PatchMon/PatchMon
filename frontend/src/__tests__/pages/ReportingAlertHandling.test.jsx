@@ -88,6 +88,7 @@ vi.mock("../../utils/api", async (importOriginal) => {
 					created_at: ago(3 * 3600_000),
 				},
 			],
+			total: 950,
 		}),
 		performAlertAction: vi.fn(),
 		assignAlert: vi.fn(),
@@ -183,6 +184,9 @@ describe("Alert drawer", () => {
 		).toBeInTheDocument();
 		expect(
 			await within(dialog).findByText("Assigned to Sam by the system"),
+		).toBeInTheDocument();
+		expect(
+			within(dialog).getByText("Showing the newest 1 of 950 entries."),
 		).toBeInTheDocument();
 		expect(
 			within(dialog).getByText("Nobody has acknowledged it yet."),

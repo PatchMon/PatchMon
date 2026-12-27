@@ -327,7 +327,7 @@ func (s *AlertsStore) GetByID(ctx context.Context, id string) (*AlertWithDetails
 	if err != nil {
 		return nil, err
 	}
-	history, _ := d.Queries.ListAlertHistoryByAlertID(ctx, id)
+	history, _ := d.Queries.ListAlertHistoryByAlertID(ctx, db.ListAlertHistoryByAlertIDParams{AlertID: id, RowLimit: 1})
 	var latest *db.ListAlertHistoryByAlertIDRow
 	if len(history) > 0 {
 		latest = &history[0]

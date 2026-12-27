@@ -70,7 +70,7 @@ func (s *HostGroupsStore) Create(ctx context.Context, g *models.HostGroup) error
 		CreatedAt:   pgtime.From(now),
 		UpdatedAt:   pgtime.From(now),
 	}
-	return d.Queries.CreateHostGroup(ctx, arg)
+	return HostGroups.Write(ctx, d, g.ID, func(q *db.Queries) error { return q.CreateHostGroup(ctx, arg) })
 }
 
 // Update updates a host group.
@@ -84,7 +84,7 @@ func (s *HostGroupsStore) Update(ctx context.Context, g *models.HostGroup) error
 		UpdatedAt:   pgtime.From(g.UpdatedAt),
 		ID:          g.ID,
 	}
-	return d.Queries.UpdateHostGroup(ctx, arg)
+	return HostGroups.Write(ctx, d, g.ID, func(q *db.Queries) error { return q.UpdateHostGroup(ctx, arg) })
 }
 
 // Delete deletes a host group.

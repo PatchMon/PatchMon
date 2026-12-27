@@ -25,7 +25,7 @@ func WarnRefusedMailDestinations(ctx context.Context, defaultDB *database.DB, po
 }
 
 func warnRefusedMail(ctx context.Context, d *database.DB, contextHost string, enc *util.Encryption, log *slog.Logger) {
-	rows, err := d.Queries.ListNotificationDestinations(ctx)
+	rows, err := d.Queries.ListNotificationDestinationNames(ctx)
 	if err != nil {
 		log.Warn("saved email destinations not checked", "context", contextHost, "error", err)
 		return
@@ -34,7 +34,11 @@ func warnRefusedMail(ctx context.Context, d *database.DB, contextHost string, en
 		if !row.Enabled || !strings.EqualFold(row.ChannelType, "email") {
 			continue
 		}
-		plain, err := decryptNotifConfig(enc, row.ConfigEncrypted)
+		dest, err := d.Queries.GetNotificationDestinationByID(ctx, row.ID)
+		if err != nil {
+			continue
+		}
+		plain, err := decryptNotifConfig(enc, dest.ConfigEncrypted)
 		if err != nil {
 			continue
 		}

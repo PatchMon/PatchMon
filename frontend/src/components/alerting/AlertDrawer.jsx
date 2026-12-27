@@ -194,7 +194,10 @@ const AlertDrawer = ({
 	const history = useQuery({
 		queryKey: ["alert-history", alertId],
 		queryFn: () =>
-			alertsAPI.getAlertHistory(alertId).then((r) => r.data.data || []),
+			alertsAPI.getAlertHistory(alertId).then((r) => ({
+				entries: r.data.data || [],
+				total: r.data.total ?? 0,
+			})),
 		enabled: Boolean(alertId),
 	});
 
@@ -205,11 +208,12 @@ const AlertDrawer = ({
 	);
 
 	const alert = detail.data;
+	const entries = history.data?.entries || [];
 	const people = {};
 	for (const u of users) people[u.id] = userLabel(u);
 	if (alert?.users_assigned?.id)
 		people[alert.users_assigned.id] = userLabel(alert.users_assigned);
-	for (const e of history.data || []) {
+	for (const e of entries) {
 		if (e.user?.id) people[e.user.id] = userLabel(e.user);
 	}
 	const ctx = {
@@ -423,13 +427,13 @@ const AlertDrawer = ({
 						<p className="text-sm text-secondary-500 dark:text-secondary-300">
 							Loading history...
 						</p>
-					) : (history.data || []).length === 0 ? (
+					) : entries.length === 0 ? (
 						<p className="text-sm text-secondary-500 dark:text-secondary-300">
 							No history recorded.
 						</p>
 					) : (
 						<ol className="space-y-2">
-							{history.data.map((entry) => {
+							{entries.map((entry) => {
 								const note = historyNote(entry);
 								return (
 									<li
@@ -463,6 +467,12 @@ const AlertDrawer = ({
 								);
 							})}
 						</ol>
+					)}
+					{history.data?.total > entries.length && (
+						<p className="mt-2 text-xs text-secondary-500 dark:text-secondary-400">
+							Showing the newest {entries.length} of {history.data.total}{" "}
+							entries.
+						</p>
 					)}
 				</section>
 			</>

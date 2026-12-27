@@ -6,6 +6,17 @@ FROM hosts
 WHERE COALESCE(cardinality(sqlc.arg('ids')::text[]), 0) = 0 OR id = ANY(sqlc.arg('ids')::text[])
 ORDER BY friendly_name;
 
+-- name: TopHostsByUpdates :many
+-- What a report prints of the hosts with the most pending updates, of all hosts or of host_ids.
+SELECT h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update,
+    COUNT(hp.id)::int AS updates_count, COUNT(hp.id) FILTER (WHERE hp.is_security_update)::int AS security_count
+FROM hosts h
+LEFT JOIN host_packages hp ON hp.host_id = h.id AND hp.needs_update = true
+WHERE sqlc.narg('host_ids')::text[] IS NULL OR h.id = ANY(sqlc.narg('host_ids')::text[])
+GROUP BY h.id
+ORDER BY updates_count DESC, h.friendly_name, h.id
+LIMIT sqlc.arg('row_limit')::int;
+
 -- name: ListHostsPaginated :many
 SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, last_update, status, api_id, agent_version, auto_update, created_at, notes, system_uptime, boot_time, needs_reboot, docker_enabled, compliance_enabled
 FROM hosts

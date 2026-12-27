@@ -227,6 +227,11 @@ func (h *HostsHandler) AdminList(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := (page - 1) * pageSize
 
+	place := placeForRows(w, r, h.hosts, `SELECT friendly_name, hostname, notes FROM hosts ORDER BY created_at DESC LIMIT $1 OFFSET $2`, pageSize, offset)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	hosts, err := h.hosts.ListPaginated(r.Context(), pageSize, offset)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load hosts")
@@ -263,7 +268,7 @@ func (h *HostsHandler) AdminList(w http.ResponseWriter, r *http.Request) {
 		pageSize = total
 	}
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"data": data,
 		"pagination": map[string]interface{}{
 			"total": total, "page": page, "pageSize": pageSize, "totalPages": totalPages,

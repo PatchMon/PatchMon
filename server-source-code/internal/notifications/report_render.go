@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -407,85 +406,34 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "hosts_by_updates":
 			body.WriteString(sectionHeader("Hosts by Outstanding Updates"))
-			dashStore := store.NewDashboardStore(d)
-			// Pull as wide a page as the store allows so the report
-			// covers the whole fleet at typical sizes. We then sort +
-			// truncate to `top` below.
-			listParams := store.HostsListParams{Limit: store.HostsListMaxLimit}
-			if groupHostIDList != nil {
-				listParams.Filter = "selected"
-				listParams.SelectedIDs = groupHostIDList
-			}
-			hostsData, e := dashStore.GetHostsWithCounts(ctx, listParams)
-			if e == nil && hostsData != nil && len(hostsData.Items) > 0 {
-				items := hostsData.Items
-				// Sort by updates count descending
-				sort.Slice(items, func(i, j int) bool {
-					ci, _ := items[i]["updatesCount"].(int64)
-					cj, _ := items[j]["updatesCount"].(int64)
-					if ci == 0 {
-						if v, ok := items[i]["updatesCount"].(int32); ok {
-							ci = int64(v)
-						}
-					}
-					if cj == 0 {
-						if v, ok := items[j]["updatesCount"].(int32); ok {
-							cj = int64(v)
-						}
-					}
-					return ci > cj
-				})
-
+			hostsStore := store.NewHostsStore(d)
+			hosts, e := hostsStore.TopByUpdates(ctx, groupHostIDList, top)
+			if e == nil && len(hosts) > 0 {
+				staleCutoff := hostsStore.StaleCutoff(ctx)
 				body.WriteString(tableOpen([]string{"Host", "Outstanding Updates", "Security Updates", "Status", "Last Seen"}))
-				n := 0
-				for _, h := range items {
-					if n >= top || left < 0 {
+				for n, h := range hosts {
+					if left < 0 {
 						break
 					}
-					name := ""
-					if fn, ok := h["friendly_name"].(string); ok && fn != "" {
-						name = fn
-					} else if hn, ok := h["hostname"].(*string); ok && hn != nil {
-						name = *hn
+					name := h.FriendlyName
+					if name == "" && h.Hostname != nil {
+						name = *h.Hostname
 					}
 					if name == "" {
-						if apiID, ok := h["api_id"].(string); ok {
-							name = apiID
-						}
+						name = h.ApiID
 					}
-					updatesCount := "0"
-					if v, ok := h["updatesCount"].(int64); ok {
-						updatesCount = fmt.Sprintf("%d", v)
-					} else if v, ok := h["updatesCount"].(int32); ok {
-						updatesCount = fmt.Sprintf("%d", v)
-					}
-					secCount := "0"
-					if v, ok := h["securityUpdatesCount"].(int64); ok {
-						secCount = fmt.Sprintf("%d", v)
-					} else if v, ok := h["securityUpdatesCount"].(int32); ok {
-						secCount = fmt.Sprintf("%d", v)
-					}
-					status := ""
-					if s, ok := h["effectiveStatus"].(string); ok {
-						status = s
-					} else if s, ok := h["status"].(string); ok {
-						status = s
-					}
-					lastSeen := "-"
-					if lu, ok := h["last_update"].(string); ok && lu != "" {
-						if t, err := time.Parse(time.RFC3339, lu); err == nil {
-							lastSeen = t.Format("Jan 2, 15:04 UTC")
-						}
+					updatesCount, secCount := strconv.Itoa(int(h.UpdatesCount)), strconv.Itoa(int(h.SecurityCount))
+					status, lastSeen := h.Status, "-"
+					if h.LastUpdate.Valid {
+						status = store.EffectiveStatus(h.Status, h.LastUpdate.Time, staleCutoff)
+						lastSeen = h.LastUpdate.Time.Format("Jan 2, 15:04 UTC")
 					}
 					hostLink := esc(name)
 					if baseURL != "" {
-						if hid, ok := h["id"].(string); ok {
-							hostLink = fmt.Sprintf(`<a href="%s/hosts/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(hid), esc(name))
-						}
+						hostLink = fmt.Sprintf(`<a href="%s/hosts/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(h.ID), esc(name))
 					}
 					body.WriteString(tableRow([]string{hostLink, esc(updatesCount), esc(secCount), statusBadgeHTML(status), esc(lastSeen)}, n%2 == 1))
 					_ = cw.Write([]string{"hosts_by_updates", name, updatesCount + "|" + secCount})
-					n++
 				}
 				body.WriteString(`</table>`)
 			} else {
