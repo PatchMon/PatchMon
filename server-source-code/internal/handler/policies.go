@@ -512,6 +512,11 @@ func (h *PoliciesHandler) Get(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Policy not found")
 		return
 	}
+	place := h.placeForReadiness(w, r)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	out := policyJSON(p)
 	g, err := h.store.PolicyGovernedHosts(r.Context(), p, 0, 0)
 	if err != nil {
@@ -525,7 +530,7 @@ func (h *PoliciesHandler) Get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.NotReadyCount = &notReady
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 const maxPolicyPage = 500
@@ -664,6 +669,11 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if h.settingsRefusal(w, r, &stored, in.Settings) {
 		return
 	}
+	place := h.placeForReadiness(w, r)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	var before map[string]bool
 	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
@@ -790,6 +800,11 @@ func (h *PoliciesHandler) AddAssignment(w http.ResponseWriter, r *http.Request) 
 		writeValidation(w, errs)
 		return
 	}
+	place := h.placeForReadiness(w, r)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	before := h.flips.Before(r.Context(), h.targetHosts(r.Context(), b.TargetType, b.TargetID))
 	ready := h.readyCheck(r, h.check(r, targetLister(b.TargetType, b.TargetID)), b.acknowledgement, func(ctx context.Context, q *db.Queries) ([]string, error) {
 		if b.TargetType == "host" {

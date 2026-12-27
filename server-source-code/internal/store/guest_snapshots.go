@@ -1384,7 +1384,14 @@ func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	for _, listed := range slices.Concat(unsettled, ask, due) {
+	all := unsettled
+	for _, r := range ask {
+		all = append(all, db.ListUnsettledSnapshotsRow(r))
+	}
+	for _, r := range due {
+		all = append(all, db.ListUnsettledSnapshotsRow(r))
+	}
+	for _, listed := range all {
 		if err := s.Tx(ctx, func(q *db.Queries) error {
 			snap, err := q.LockGuestSnapshot(ctx, listed.ID)
 			if err != nil {
@@ -1469,9 +1476,9 @@ func StuckSnapshotOf(ctx context.Context, q *db.Queries, hostID string) (*db.Gue
 	return nilIfNoRows(&row, err)
 }
 
-// SnapshotStorage lists what each guest with a snapshot last reported about its storage.
-func (s *GuestSnapshotsStore) SnapshotStorage(ctx context.Context) ([]db.ListLiveSnapshotStorageRow, error) {
-	return s.db.DB(ctx).Queries.ListLiveSnapshotStorage(ctx)
+// SnapshotStorage lists the storages of guests with a snapshot that were last reported to be from percent full.
+func (s *GuestSnapshotsStore) SnapshotStorage(ctx context.Context, from float64) ([]db.ListLiveSnapshotStorageRow, error) {
+	return s.db.DB(ctx).Queries.ListLiveSnapshotStorage(ctx, from)
 }
 
 // UnhealthyUntil is how long a snapshot is kept when its run did not end well.

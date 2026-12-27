@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -267,6 +268,9 @@ func KnownCode(code, fallback string) string {
 	return fallback
 }
 
+// HostsAtATime is how many hosts are read at once, so that a list of thousands takes no more memory than a short one.
+const HostsAtATime = 200
+
 // Readiness returns why each host is not ready for a snapshot before patching; hosts that are ready, or do not
 // exist, are left out. It reads the database and the live connections only and never asks the node.
 func Readiness(ctx context.Context, q *db.Queries, agents Agents, now time.Time, hostIDs []string) (map[string]Reason, error) {
@@ -274,13 +278,15 @@ func Readiness(ctx context.Context, q *db.Queries, agents Agents, now time.Time,
 	if len(hostIDs) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListReadinessRows(ctx, hostIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		if why := notReady(r, agents, now); why.Code != "" {
-			out[r.HostID] = why
+	for ids := range slices.Chunk(hostIDs, HostsAtATime) {
+		rows, err := q.ListReadinessRows(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			if why := notReady(r, agents, now); why.Code != "" {
+				out[r.HostID] = why
+			}
 		}
 	}
 	return out, nil
@@ -293,27 +299,29 @@ func CannotProve(ctx context.Context, q *db.Queries, agents Agents, hostIDs []st
 	if len(hostIDs) == 0 {
 		return out, nil
 	}
-	rows, err := q.ListReadinessRows(ctx, hostIDs)
-	if err != nil {
-		return nil, err
-	}
-	for _, r := range rows {
-		code := ""
-		switch {
-		case r.GuestID == nil:
-			continue
-		case !agents.Online(r.NodeApiID):
-			code = NodeOffline
-		case !agents.HasCapability(r.NodeApiID, CapabilityGuestJobs):
-			code = NodeAgentTooOld
-		case !agents.Online(r.HostApiID):
-			code = GuestOffline
-		case !agents.HasCapability(r.HostApiID, CapabilityGuestProof):
-			code = HostAgentTooOld
-		default:
-			continue
+	for ids := range slices.Chunk(hostIDs, HostsAtATime) {
+		rows, err := q.ListReadinessRows(ctx, ids)
+		if err != nil {
+			return nil, err
 		}
-		out[r.HostID] = reasonFor(r, code)
+		for _, r := range rows {
+			code := ""
+			switch {
+			case r.GuestID == nil:
+				continue
+			case !agents.Online(r.NodeApiID):
+				code = NodeOffline
+			case !agents.HasCapability(r.NodeApiID, CapabilityGuestJobs):
+				code = NodeAgentTooOld
+			case !agents.Online(r.HostApiID):
+				code = GuestOffline
+			case !agents.HasCapability(r.HostApiID, CapabilityGuestProof):
+				code = HostAgentTooOld
+			default:
+				continue
+			}
+			out[r.HostID] = reasonFor(r, code)
+		}
 	}
 	return out, nil
 }
@@ -380,39 +388,18 @@ func notReady(r db.ListReadinessRowsRow, agents Agents, now time.Time) Reason {
 	if r.VerifiedBy != nil && *r.VerifiedBy == VerifiedByProof && agents.Online(r.HostApiID) && !agents.HasCapability(r.HostApiID, CapabilityGuestProof) {
 		return no(HostAgentTooOld)
 	}
-	var snap GuestSnapshot
-	if len(r.Snapshot) == 0 || json.Unmarshal(r.Snapshot, &snap) != nil {
-		return no(SnapshotsNotSupported)
-	}
-	if !snap.Supported {
-		code := SnapshotsNotSupported
-		if snap.Reason != nil {
-			code = KnownCode(*snap.Reason, SnapshotsNotSupported)
-		}
-		return no(code)
+	if !r.SnapshotSupported {
+		return no(KnownCode(r.SnapshotReason, SnapshotsNotSupported))
 	}
 	why.MaxPercent = defaultMaxUsedPercent
 	if r.MaxUsedPercent != nil {
 		why.MaxPercent = int(*r.MaxUsedPercent)
 	}
-	if used := snap.UsedPercent(); used >= float64(why.MaxPercent) {
+	if used := r.StorageUsed; used >= float64(why.MaxPercent) {
 		why.UsedPercent = int(math.Floor(used))
 		return no(StorageTooFull)
 	}
 	return Reason{}
-}
-
-// UsedPercent is the fullest of the guest's storages, data or metadata.
-func (s *GuestSnapshot) UsedPercent() float64 {
-	used := 0.0
-	for _, st := range s.Storage {
-		for _, p := range []*float64{st.UsedPercent, st.MetadataPercent} {
-			if p != nil {
-				used = max(used, *p)
-			}
-		}
-	}
-	return used
 }
 
 func pinsMatch(r db.ListReadinessRowsRow) bool {

@@ -1044,7 +1044,7 @@ type Querier interface {
 	ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsParams) ([]HostHypervisorLink, error)
 	ListListedGuests(ctx context.Context, arg ListListedGuestsParams) ([]ListListedGuestsRow, error)
 	ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *string) ([]GuestSnapshot, error)
-	ListLiveSnapshotStorage(ctx context.Context) ([]ListLiveSnapshotStorageRow, error)
+	ListLiveSnapshotStorage(ctx context.Context, fromPercent float64) ([]ListLiveSnapshotStorageRow, error)
 	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListMCPAdminClients(ctx context.Context) ([]ListMCPAdminClientsRow, error)
 	ListMCPHostGroups(ctx context.Context, arg ListMCPHostGroupsParams) ([]ListMCPHostGroupsRow, error)
@@ -1107,6 +1107,8 @@ type Querier interface {
 	ListPendingConfigHostIDs(ctx context.Context) ([]string, error)
 	ListPendingPatchRunItems(ctx context.Context, patchRunID string) ([]PatchRunItem, error)
 	ListPolicies(ctx context.Context) ([]ListPoliciesRow, error)
+	// Only what the actions of a host come from. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	ListPolicyActionLayers(ctx context.Context, hostIds []string) ([]ListPolicyActionLayersRow, error)
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListPolicyApprovalLayers(ctx context.Context, hostIds []string) ([]ListPolicyApprovalLayersRow, error)
 	ListPolicyAssignments(ctx context.Context, policyID string) ([]ListPolicyAssignmentsRow, error)
@@ -1121,6 +1123,7 @@ type Querier interface {
 	ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
 	ListProgressingRollouts(ctx context.Context) ([]ListProgressingRolloutsRow, error)
 	ListQueuedGuestJobs(ctx context.Context, now pgtype.Timestamptz) ([]ListQueuedGuestJobsRow, error)
+	// The snapshot itself is not read: with its storages it can take 200 KB for one guest.
 	ListReadinessRows(ctx context.Context, hostIds []string) ([]ListReadinessRowsRow, error)
 	ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRunsParams) ([]ListRecentPatchRunsRow, error)
 	ListRecentVulnManualRequests(ctx context.Context, hostIds []string) ([]string, error)
@@ -1144,8 +1147,8 @@ type Querier interface {
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
 	ListSelectedHostUpdates(ctx context.Context, arg ListSelectedHostUpdatesParams) ([]ListSelectedHostUpdatesRow, error)
 	ListSessionsByUserID(ctx context.Context, userID string) ([]UserSession, error)
-	ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
-	ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
+	ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timestamptz) ([]ListSnapshotsToAskAboutRow, error)
+	ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestamptz) ([]ListSnapshotsToDeleteRow, error)
 	ListStalledComplianceScans(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansRow, error)
 	ListStalledComplianceScansWithDetails(ctx context.Context, startedAt pgtype.Timestamp) ([]ListStalledComplianceScansWithDetailsRow, error)
 	// A guest counts as stuck from two answers.
@@ -1154,7 +1157,7 @@ type Querier interface {
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
 	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perKind int32) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
 	ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit int32) ([]ListUnclassifiedFailedPatchRunsRow, error)
-	ListUnsettledSnapshots(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
+	ListUnsettledSnapshots(ctx context.Context, now pgtype.Timestamptz) ([]ListUnsettledSnapshotsRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
 	ListUserIDsByRole(ctx context.Context, role string) ([]string, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)

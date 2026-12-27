@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"hash"
+	"io"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -56,45 +58,126 @@ func (a scopedAgents) HasCapability(apiID, capability string) bool {
 	return a.Online(apiID) && a.reg.Get(apiID).HasCapability(capability)
 }
 
-func (g *GuestReadiness) reasons(ctx context.Context, q *db.Queries, hostIDs []string) ([]hypervisor.Reason, error) {
-	return g.reasonsIn(ctx, q, hostctx.TenantHostKey(ctx), hostIDs)
+func (g *GuestReadiness) reasonsIn(ctx context.Context, q *db.Queries, contextHost string, hostIDs []string) (map[string]hypervisor.Reason, error) {
+	return hypervisor.Readiness(ctx, q, scopedAgents{reg: g.agents, scope: contextHost}, g.now(), hostIDs)
 }
 
-func (g *GuestReadiness) reasonsIn(ctx context.Context, q *db.Queries, contextHost string, hostIDs []string) ([]hypervisor.Reason, error) {
-	m, err := hypervisor.Readiness(ctx, q, scopedAgents{reg: g.agents, scope: contextHost}, g.now(), hostIDs)
-	if err != nil {
-		return nil, err
+// byName orders reasons as every list of hosts that are not ready does.
+func byName(a, b hypervisor.Reason) int {
+	if c := strings.Compare(strings.ToLower(a.HostName), strings.ToLower(b.HostName)); c != 0 {
+		return c
 	}
-	out := make([]hypervisor.Reason, 0, len(m))
-	for _, r := range m {
-		out = append(out, r)
-	}
-	slices.SortFunc(out, func(a, b hypervisor.Reason) int {
-		if c := strings.Compare(strings.ToLower(a.HostName), strings.ToLower(b.HostName)); c != 0 {
-			return c
-		}
-		return strings.Compare(a.HostID, b.HostID)
-	})
-	return out, nil
+	return strings.Compare(a.HostID, b.HostID)
 }
 
-// unready lists the hosts whose policy wants a snapshot that they cannot have now, each with what happens instead.
-func (g *GuestReadiness) unready(ctx context.Context, q *db.Queries, hostIDs []string, preview *policy.ActionsPreview, keep func(string, policy.HostActions) bool) ([]hypervisor.Reason, error) {
-	actions, err := policy.ActionsFor(ctx, q, hostIDs, preview)
-	if err != nil {
-		return nil, err
+// firstReasons keeps the first reasons by name of any number of them, and counts them all.
+type firstReasons struct {
+	limit, total int
+	list         []hypervisor.Reason
+}
+
+func (f *firstReasons) add(r hypervisor.Reason) {
+	f.total++
+	if f.list = append(f.list, r); len(f.list) >= 2*f.limit {
+		f.first()
 	}
-	var ids []string
-	for id, a := range actions {
-		if a.WantsSnapshot() && (keep == nil || keep(id, a)) {
-			ids = append(ids, id)
+}
+
+func (f *firstReasons) first() []hypervisor.Reason {
+	slices.SortFunc(f.list, byName)
+	if len(f.list) > f.limit {
+		clear(f.list[f.limit:])
+		f.list = f.list[:f.limit]
+	}
+	return f.list
+}
+
+// notReadyHosts is what is kept of the hosts that are not ready: how many there are, the ones that are shown, and a check of them all.
+type notReadyHosts struct {
+	firstReasons
+	sum hash.Hash
+}
+
+func newNotReadyHosts() *notReadyHosts {
+	return &notReadyHosts{firstReasons: firstReasons{limit: maxNotReadyHosts}, sum: sha256.New()}
+}
+
+// add takes the hosts in the order of checkKey.
+func (n *notReadyHosts) add(r hypervisor.Reason) {
+	if n.total > 0 {
+		_, _ = io.WriteString(n.sum, "\n")
+	}
+	_, _ = io.WriteString(n.sum, checkKey(r.HostID)+r.Code+":"+r.Outcome)
+	n.firstReasons.add(r)
+}
+
+func checkKey(hostID string) string { return hostID + ":" }
+
+// check identifies the list of hosts and reasons, so an answer to an older list is refused.
+func (n *notReadyHosts) check() string { return hex.EncodeToString(n.sum.Sum(nil)) }
+
+// eachNotReady calls fn for every host whose policy wants a snapshot that it cannot have now, with what happens instead, in the
+// order of checkKey. It holds a few hosts at a time, however long the list is.
+func (g *GuestReadiness) eachNotReady(ctx context.Context, q *db.Queries, hostIDs []string, actionsOf func([]string) (map[string]policy.HostActions, error), keep func(string, policy.HostActions) bool, fn func(hypervisor.Reason)) error {
+	ids := slices.Clone(hostIDs)
+	slices.SortFunc(ids, func(a, b string) int { return strings.Compare(checkKey(a), checkKey(b)) })
+	ids = slices.Compact(ids)
+	for some := range slices.Chunk(ids, hypervisor.HostsAtATime) {
+		actions, err := actionsOf(some)
+		if err != nil {
+			return err
+		}
+		wanted := make([]string, 0, len(some))
+		for _, id := range some {
+			if a, known := actions[id]; known && a.WantsSnapshot() && (keep == nil || keep(id, a)) {
+				wanted = append(wanted, id)
+			}
+		}
+		reasons, err := g.reasonsIn(ctx, q, hostctx.TenantHostKey(ctx), wanted)
+		if err != nil {
+			return err
+		}
+		for _, id := range wanted {
+			if r, notReady := reasons[id]; notReady {
+				r.Outcome = actions[id].Outcome()
+				fn(r)
+			}
 		}
 	}
-	reasons, err := g.reasons(ctx, q, ids)
-	for i := range reasons {
-		reasons[i].Outcome = actions[reasons[i].HostID].Outcome()
+	return nil
+}
+
+func policyActions(ctx context.Context, q *db.Queries, preview *policy.ActionsPreview) func([]string) (map[string]policy.HostActions, error) {
+	return func(ids []string) (map[string]policy.HostActions, error) {
+		return policy.ActionsFor(ctx, q, ids, preview)
 	}
-	return reasons, err
+}
+
+// sameActions gives every host the same actions.
+func sameActions(a policy.HostActions) func([]string) (map[string]policy.HostActions, error) {
+	return func(ids []string) (map[string]policy.HostActions, error) {
+		out := make(map[string]policy.HostActions, len(ids))
+		for _, id := range ids {
+			out[id] = a
+		}
+		return out, nil
+	}
+}
+
+// What a check of many hosts takes in memory: for all of them together, and for each.
+const (
+	readinessRead     = 1 << 20
+	readinessReadHost = 400
+)
+
+// placeForReadiness is placeToRead for a check of up to every host. A write takes it before it begins, so that a full server refuses the
+// whole write.
+func (h *PoliciesHandler) placeForReadiness(w http.ResponseWriter, r *http.Request) *readPlace {
+	if h.readiness == nil {
+		return placeToRead(w, r, 0, nil)
+	}
+	hosts, err := h.readiness.db.DB(r.Context()).Queries.CountHosts(r.Context())
+	return placeToRead(w, r, readinessRead+readinessReadHost*int64(hosts), err)
 }
 
 type notReadyFix struct {
@@ -146,17 +229,6 @@ type skippedNotReady struct {
 	notReadyHost
 }
 
-// notReadyCheck identifies a list of hosts and reasons, so an answer to an older list is refused.
-func notReadyCheck(reasons []hypervisor.Reason) string {
-	pairs := make([]string, len(reasons))
-	for i, r := range reasons {
-		pairs[i] = r.HostID + ":" + r.Code + ":" + r.Outcome
-	}
-	slices.Sort(pairs)
-	sum := sha256.Sum256([]byte(strings.Join(pairs, "\n")))
-	return hex.EncodeToString(sum[:])
-}
-
 func notReadySentence(n int) string {
 	if n == 1 {
 		return "1 host is not ready for a snapshot before patching"
@@ -165,19 +237,19 @@ func notReadySentence(n int) string {
 }
 
 type hostsNotReadyError struct {
-	reasons []hypervisor.Reason
-	names   bool
+	hosts *notReadyHosts
+	names bool
 }
 
-func (e *hostsNotReadyError) Error() string { return notReadySentence(len(e.reasons)) }
+func (e *hostsNotReadyError) Error() string { return notReadySentence(e.hosts.total) }
 
 func writeHostsNotReady(w http.ResponseWriter, err error) bool {
 	var e *hostsNotReadyError
 	if !errors.As(err, &e) {
 		return false
 	}
-	JSON(w, http.StatusConflict, map[string]any{"error": e.Error(), "code": hypervisor.HostsNotReady, "check": notReadyCheck(e.reasons),
-		"total": len(e.reasons), "hosts": notReadyJSON(e.reasons, e.names)})
+	JSON(w, http.StatusConflict, map[string]any{"error": e.Error(), "code": hypervisor.HostsNotReady, "check": e.hosts.check(),
+		"total": e.hosts.total, "hosts": notReadyJSON(e.hosts.first(), e.names)})
 	return true
 }
 
@@ -198,7 +270,7 @@ type readyCheck struct {
 	names     bool
 
 	before  map[string]string
-	left    []hypervisor.Reason
+	left    firstReasons
 	without []string
 }
 
@@ -215,14 +287,16 @@ func (c *readyCheck) Before(ctx context.Context, q *db.Queries) error {
 	if err != nil || len(ids) == 0 {
 		return err
 	}
-	actions, err := policy.ActionsFor(ctx, q, ids, nil)
-	if err != nil {
-		return err
-	}
-	c.before = make(map[string]string, len(actions))
-	for id, a := range actions {
-		if a.WantsSnapshot() {
-			c.before[id] = a.Outcome()
+	c.before = map[string]string{}
+	for some := range slices.Chunk(ids, hypervisor.HostsAtATime) {
+		actions, err := policy.ActionsFor(ctx, q, some, nil)
+		if err != nil {
+			return err
+		}
+		for id, a := range actions {
+			if a.WantsSnapshot() {
+				c.before[id] = a.Outcome()
+			}
 		}
 	}
 	return nil
@@ -241,25 +315,32 @@ func (c *readyCheck) After(ctx context.Context, q *db.Queries) error {
 	if err != nil {
 		return err
 	}
-	if ids == nil {
-		ids = []string{}
-	}
 	// A host that already had this action with this failure rule is not asked about again, so a rename goes through.
 	changed := func(id string, a policy.HostActions) bool {
 		return (c.keep == nil || c.keep(id, a)) && c.before[id] != a.Outcome()
 	}
-	reasons, err := c.readiness.unready(ctx, q, ids, nil, changed)
-	if err != nil || len(reasons) == 0 {
+	acked := make(map[string]bool, len(c.ack.WithoutSnapshot))
+	for _, id := range c.ack.WithoutSnapshot {
+		acked[id] = true
+	}
+	hosts, without := newNotReadyHosts(), []hypervisor.Reason{}
+	c.left = firstReasons{limit: maxAuditedNotReadyIDs}
+	err = c.readiness.eachNotReady(ctx, q, ids, policyActions(ctx, q, nil), changed, func(r hypervisor.Reason) {
+		hosts.add(r)
+		if acked[r.HostID] {
+			without = append(without, r)
+		} else {
+			c.left.add(r)
+		}
+	})
+	if err != nil || hosts.total == 0 {
 		return err
 	}
-	if c.ack.Acknowledge != notReadyCheck(reasons) {
-		return &hostsNotReadyError{reasons: reasons, names: c.names}
+	if c.ack.Acknowledge != hosts.check() {
+		return &hostsNotReadyError{hosts: hosts, names: c.names}
 	}
-	for _, r := range reasons {
-		if !slices.Contains(c.ack.WithoutSnapshot, r.HostID) {
-			c.left = append(c.left, r)
-			continue
-		}
+	slices.SortFunc(without, byName)
+	for _, r := range without {
 		if err := overrideWithoutActions(ctx, q, r.HostID); err != nil {
 			return err
 		}
@@ -291,12 +372,13 @@ func overrideWithoutActions(ctx context.Context, q *db.Queries, hostID string) e
 
 // recordReady audits what a person accepted when they saved with hosts that are not ready.
 func (h *PoliciesHandler) recordReady(r *http.Request, c *readyCheck, meta map[string]any) {
-	if len(c.left) > 0 {
-		ids := make([]string, 0, min(len(c.left), maxAuditedNotReadyIDs))
-		for _, x := range c.left[:min(len(c.left), maxAuditedNotReadyIDs)] {
+	if c.left.total > 0 {
+		first := c.left.first()
+		ids := make([]string, 0, len(first))
+		for _, x := range first {
 			ids = append(ids, x.HostID)
 		}
-		m := map[string]any{"hosts": len(c.left), "host_ids": ids}
+		m := map[string]any{"hosts": c.left.total, "host_ids": ids}
 		for k, v := range meta {
 			m[k] = v
 		}
@@ -340,8 +422,9 @@ func (h *PoliciesHandler) notReadyCount(ctx context.Context, p *db.Policy) (int,
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
-	reasons, err := h.readiness.unready(ctx, q, ids, nil, actionsFrom(p.ID))
-	return len(reasons), err
+	n := 0
+	err = h.readiness.eachNotReady(ctx, q, ids, policyActions(ctx, q, nil), actionsFrom(p.ID), func(hypervisor.Reason) { n++ })
+	return n, err
 }
 
 // Readiness handles POST /policies/readiness: which hosts would not be patched, for a policy as saved or as edited.
@@ -366,6 +449,11 @@ func (h *PoliciesHandler) Readiness(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusServiceUnavailable, "The readiness check is not available")
 		return
 	}
+	place := h.placeForReadiness(w, r)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	var preview *policy.ActionsPreview
 	if len(b.Actions) > 0 && string(b.Actions) != "null" {
 		s, err := policy.ParseForWrite(append(append([]byte(`{"version":1,"actions":`), b.Actions...), '}'))
@@ -402,27 +490,17 @@ func (h *PoliciesHandler) Readiness(w http.ResponseWriter, r *http.Request) {
 			keep = actionsFrom(p.ID)
 		}
 	}
-	if ids == nil {
-		ids = []string{}
-	}
-	var reasons []hypervisor.Reason
-	var err error
+	actionsOf := policyActions(ctx, q, preview)
 	if preview != nil && b.PolicyID == "" {
-		if a := (policy.HostActions{Actions: preview.Actions}); a.WantsSnapshot() {
-			reasons, err = h.readiness.reasons(ctx, q, ids)
-			for i := range reasons {
-				reasons[i].Outcome = a.Outcome()
-			}
-		}
-	} else {
-		reasons, err = h.readiness.unready(ctx, q, ids, preview, keep)
+		actionsOf = sameActions(policy.HostActions{Actions: preview.Actions})
 	}
-	if err != nil {
+	hosts := newNotReadyHosts()
+	if err := h.readiness.eachNotReady(ctx, q, ids, actionsOf, keep, hosts.add); err != nil {
 		slog.Error("policies: readiness check failed", "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to check the hosts")
 		return
 	}
-	JSON(w, http.StatusOK, map[string]any{"total": len(reasons), "check": notReadyCheck(reasons), "hosts": notReadyJSON(reasons, h.hasPermission(r, "can_view_hosts"))})
+	place.json(map[string]any{"total": hosts.total, "check": hosts.check(), "hosts": notReadyJSON(hosts.first(), h.hasPermission(r, "can_view_hosts"))})
 }
 
 // snapshotPlan is what a host's policy says about a real run that is about to be created.
@@ -450,11 +528,12 @@ func (g *GuestReadiness) plan(ctx context.Context, contextHost, hostID string) (
 		return p, nil
 	}
 	reasons, err := g.reasonsIn(ctx, q, contextHost, []string{hostID})
-	if err != nil || len(reasons) == 0 {
+	why, notReady := reasons[hostID]
+	if err != nil || !notReady {
 		return p, err
 	}
-	reasons[0].Outcome = a.Outcome()
-	p.reason, p.mayPatch = &reasons[0], a.Outcome() == hypervisor.OutcomeWithoutSnapshot
+	why.Outcome = a.Outcome()
+	p.reason, p.mayPatch = &why, a.Outcome() == hypervisor.OutcomeWithoutSnapshot
 	return p, nil
 }
 

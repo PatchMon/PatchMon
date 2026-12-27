@@ -1141,25 +1141,25 @@ func (q *Queries) ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *str
 }
 
 const listLiveSnapshotStorage = `-- name: ListLiveSnapshotStorage :many
-SELECT s.id, s.host_id, s.host_name, s.node_host_id, s.node_name, s.external_id, g.snapshot
+SELECT s.host_name, s.node_host_id, s.node_name, COALESCE(st->>'name', '')::text AS storage, u.used::float8 AS used
 FROM guest_snapshots s
 JOIN hypervisor_guests g ON g.node_host_id = s.node_host_id AND g.external_id = s.external_id AND g.gone_at IS NULL
-WHERE s.state IN ('creating', 'present', 'deleting') AND g.snapshot IS NOT NULL
-ORDER BY s.node_host_id, s.id
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) WITH ORDINALITY AS e(st, place)
+CROSS JOIN LATERAL (SELECT GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END) AS used) u
+WHERE s.state IN ('creating', 'present', 'deleting') AND u.used >= $1::float8
+ORDER BY s.node_host_id, s.id, e.place
 `
 
 type ListLiveSnapshotStorageRow struct {
-	ID         string  `json:"id"`
-	HostID     *string `json:"host_id"`
 	HostName   string  `json:"host_name"`
 	NodeHostID *string `json:"node_host_id"`
 	NodeName   string  `json:"node_name"`
-	ExternalID string  `json:"external_id"`
-	Snapshot   []byte  `json:"snapshot"`
+	Storage    string  `json:"storage"`
+	Used       float64 `json:"used"`
 }
 
-func (q *Queries) ListLiveSnapshotStorage(ctx context.Context) ([]ListLiveSnapshotStorageRow, error) {
-	rows, err := q.db.Query(ctx, listLiveSnapshotStorage)
+func (q *Queries) ListLiveSnapshotStorage(ctx context.Context, fromPercent float64) ([]ListLiveSnapshotStorageRow, error) {
+	rows, err := q.db.Query(ctx, listLiveSnapshotStorage, fromPercent)
 	if err != nil {
 		return nil, err
 	}
@@ -1168,13 +1168,11 @@ func (q *Queries) ListLiveSnapshotStorage(ctx context.Context) ([]ListLiveSnapsh
 	for rows.Next() {
 		var i ListLiveSnapshotStorageRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.HostID,
 			&i.HostName,
 			&i.NodeHostID,
 			&i.NodeName,
-			&i.ExternalID,
-			&i.Snapshot,
+			&i.Storage,
+			&i.Used,
 		); err != nil {
 			return nil, err
 		}
@@ -1427,7 +1425,10 @@ func (q *Queries) ListQueuedGuestJobs(ctx context.Context, now pgtype.Timestampt
 const listReadinessRows = `-- name: ListReadinessRows :many
 SELECT h.id AS host_id, h.friendly_name AS host_name, h.api_id AS host_api_id,
     l.guest_id, l.trust, l.verified_by, l.unlinked, l.problem, l.pinned_external_id, l.pinned_uuid, l.pinned_uid,
-    COALESCE(g.external_id, '')::text AS external_id, COALESCE(g.kind, '')::text AS kind, g.hardware_uuid, g.platform_uid, g.macs, g.snapshot, g.gone_at,
+    COALESCE(g.external_id, '')::text AS external_id, COALESCE(g.kind, '')::text AS kind, g.hardware_uuid, g.platform_uid, g.macs, g.gone_at,
+    COALESCE(g.snapshot->'supported' = 'true'::jsonb, false)::boolean AS snapshot_supported, COALESCE(g.snapshot->>'reason', '')::text AS snapshot_reason,
+    COALESCE((SELECT max(GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END))
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) st), 0)::float8 AS storage_used,
     COALESCE(hv.host_id, '')::text AS node_host_id, COALESCE(hv.id_label, '')::text AS id_label, COALESCE(hv.inventory_allowed, false)::boolean AS inventory_allowed,
     COALESCE(hv.snapshots_allowed, false)::boolean AS snapshots_allowed, hv.max_used_percent, hv.capabilities, hv.reported_at,
     COALESCE(NULLIF(n.friendly_name, ''), hv.node_name, '')::text AS node_name, COALESCE(n.api_id, '')::text AS node_api_id
@@ -1442,35 +1443,38 @@ ORDER BY h.id
 `
 
 type ListReadinessRowsRow struct {
-	HostID           string             `json:"host_id"`
-	HostName         string             `json:"host_name"`
-	HostApiID        string             `json:"host_api_id"`
-	GuestID          *string            `json:"guest_id"`
-	Trust            *string            `json:"trust"`
-	VerifiedBy       *string            `json:"verified_by"`
-	Unlinked         *bool              `json:"unlinked"`
-	Problem          *string            `json:"problem"`
-	PinnedExternalID *string            `json:"pinned_external_id"`
-	PinnedUuid       *string            `json:"pinned_uuid"`
-	PinnedUid        *string            `json:"pinned_uid"`
-	ExternalID       string             `json:"external_id"`
-	Kind             string             `json:"kind"`
-	HardwareUuid     *string            `json:"hardware_uuid"`
-	PlatformUid      *string            `json:"platform_uid"`
-	Macs             []string           `json:"macs"`
-	Snapshot         []byte             `json:"snapshot"`
-	GoneAt           pgtype.Timestamptz `json:"gone_at"`
-	NodeHostID       string             `json:"node_host_id"`
-	IDLabel          string             `json:"id_label"`
-	InventoryAllowed bool               `json:"inventory_allowed"`
-	SnapshotsAllowed bool               `json:"snapshots_allowed"`
-	MaxUsedPercent   *int32             `json:"max_used_percent"`
-	Capabilities     []byte             `json:"capabilities"`
-	ReportedAt       pgtype.Timestamptz `json:"reported_at"`
-	NodeName         string             `json:"node_name"`
-	NodeApiID        string             `json:"node_api_id"`
+	HostID            string             `json:"host_id"`
+	HostName          string             `json:"host_name"`
+	HostApiID         string             `json:"host_api_id"`
+	GuestID           *string            `json:"guest_id"`
+	Trust             *string            `json:"trust"`
+	VerifiedBy        *string            `json:"verified_by"`
+	Unlinked          *bool              `json:"unlinked"`
+	Problem           *string            `json:"problem"`
+	PinnedExternalID  *string            `json:"pinned_external_id"`
+	PinnedUuid        *string            `json:"pinned_uuid"`
+	PinnedUid         *string            `json:"pinned_uid"`
+	ExternalID        string             `json:"external_id"`
+	Kind              string             `json:"kind"`
+	HardwareUuid      *string            `json:"hardware_uuid"`
+	PlatformUid       *string            `json:"platform_uid"`
+	Macs              []string           `json:"macs"`
+	GoneAt            pgtype.Timestamptz `json:"gone_at"`
+	SnapshotSupported bool               `json:"snapshot_supported"`
+	SnapshotReason    string             `json:"snapshot_reason"`
+	StorageUsed       float64            `json:"storage_used"`
+	NodeHostID        string             `json:"node_host_id"`
+	IDLabel           string             `json:"id_label"`
+	InventoryAllowed  bool               `json:"inventory_allowed"`
+	SnapshotsAllowed  bool               `json:"snapshots_allowed"`
+	MaxUsedPercent    *int32             `json:"max_used_percent"`
+	Capabilities      []byte             `json:"capabilities"`
+	ReportedAt        pgtype.Timestamptz `json:"reported_at"`
+	NodeName          string             `json:"node_name"`
+	NodeApiID         string             `json:"node_api_id"`
 }
 
+// The snapshot itself is not read: with its storages it can take 200 KB for one guest.
 func (q *Queries) ListReadinessRows(ctx context.Context, hostIds []string) ([]ListReadinessRowsRow, error) {
 	rows, err := q.db.Query(ctx, listReadinessRows, hostIds)
 	if err != nil {
@@ -1497,8 +1501,10 @@ func (q *Queries) ListReadinessRows(ctx context.Context, hostIds []string) ([]Li
 			&i.HardwareUuid,
 			&i.PlatformUid,
 			&i.Macs,
-			&i.Snapshot,
 			&i.GoneAt,
+			&i.SnapshotSupported,
+			&i.SnapshotReason,
+			&i.StorageUsed,
 			&i.NodeHostID,
 			&i.IDLabel,
 			&i.InventoryAllowed,
@@ -1544,57 +1550,27 @@ func (q *Queries) ListRunsWithOpenSteps(ctx context.Context) ([]string, error) {
 }
 
 const listSnapshotsToAskAbout = `-- name: ListSnapshotsToAskAbout :many
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.state FROM guest_snapshots s
 WHERE s.state = 'present' AND s.ask_at <= $1::timestamptz AND s.node_host_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.ask_at, s.id LIMIT 500
 `
 
-func (q *Queries) ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error) {
+type ListSnapshotsToAskAboutRow struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+}
+
+func (q *Queries) ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timestamptz) ([]ListSnapshotsToAskAboutRow, error) {
 	rows, err := q.db.Query(ctx, listSnapshotsToAskAbout, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GuestSnapshot
+	var items []ListSnapshotsToAskAboutRow
 	for rows.Next() {
-		var i GuestSnapshot
-		if err := rows.Scan(
-			&i.ID,
-			&i.HostID,
-			&i.NodeHostID,
-			&i.PatchRunID,
-			&i.RunID,
-			&i.HostName,
-			&i.NodeName,
-			&i.ExternalID,
-			&i.Kind,
-			&i.Platform,
-			&i.IDLabel,
-			&i.Identity,
-			&i.Name,
-			&i.Ref,
-			&i.State,
-			&i.Healthy,
-			&i.Frozen,
-			&i.UncoveredMounts,
-			&i.TakenAt,
-			&i.DeleteAfter,
-			&i.DeletedAt,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LastCode,
-			&i.LastError,
-			&i.AskAt,
-			&i.StuckCode,
-			&i.StuckAt,
-			&i.StuckAnswers,
-			&i.Thawed,
-			&i.CanFreeze,
-			&i.ThawNeeded,
-			&i.ThawConfirmed,
-			&i.CreatedAt,
-		); err != nil {
+		var i ListSnapshotsToAskAboutRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1606,7 +1582,7 @@ func (q *Queries) ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timest
 }
 
 const listSnapshotsToDelete = `-- name: ListSnapshotsToDelete :many
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.state FROM guest_snapshots s
 WHERE s.state = 'present' AND s.delete_after <= $1::timestamptz AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= $1::timestamptz)
   AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL AND NOT s.thaw_needed
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
@@ -1615,51 +1591,21 @@ WHERE s.state = 'present' AND s.delete_after <= $1::timestamptz AND (s.next_atte
 ORDER BY s.delete_after, s.id LIMIT 500
 `
 
-func (q *Queries) ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error) {
+type ListSnapshotsToDeleteRow struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+}
+
+func (q *Queries) ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestamptz) ([]ListSnapshotsToDeleteRow, error) {
 	rows, err := q.db.Query(ctx, listSnapshotsToDelete, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GuestSnapshot
+	var items []ListSnapshotsToDeleteRow
 	for rows.Next() {
-		var i GuestSnapshot
-		if err := rows.Scan(
-			&i.ID,
-			&i.HostID,
-			&i.NodeHostID,
-			&i.PatchRunID,
-			&i.RunID,
-			&i.HostName,
-			&i.NodeName,
-			&i.ExternalID,
-			&i.Kind,
-			&i.Platform,
-			&i.IDLabel,
-			&i.Identity,
-			&i.Name,
-			&i.Ref,
-			&i.State,
-			&i.Healthy,
-			&i.Frozen,
-			&i.UncoveredMounts,
-			&i.TakenAt,
-			&i.DeleteAfter,
-			&i.DeletedAt,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LastCode,
-			&i.LastError,
-			&i.AskAt,
-			&i.StuckCode,
-			&i.StuckAt,
-			&i.StuckAnswers,
-			&i.Thawed,
-			&i.CanFreeze,
-			&i.ThawNeeded,
-			&i.ThawConfirmed,
-			&i.CreatedAt,
-		); err != nil {
+		var i ListSnapshotsToDeleteRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1735,57 +1681,27 @@ func (q *Queries) ListStuckSnapshots(ctx context.Context) ([]GuestSnapshot, erro
 }
 
 const listUnsettledSnapshots = `-- name: ListUnsettledSnapshots :many
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.state FROM guest_snapshots s
 WHERE s.state = 'creating' AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= $1::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.created_at, s.id LIMIT 500
 `
 
-func (q *Queries) ListUnsettledSnapshots(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error) {
+type ListUnsettledSnapshotsRow struct {
+	ID    string `json:"id"`
+	State string `json:"state"`
+}
+
+func (q *Queries) ListUnsettledSnapshots(ctx context.Context, now pgtype.Timestamptz) ([]ListUnsettledSnapshotsRow, error) {
 	rows, err := q.db.Query(ctx, listUnsettledSnapshots, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []GuestSnapshot
+	var items []ListUnsettledSnapshotsRow
 	for rows.Next() {
-		var i GuestSnapshot
-		if err := rows.Scan(
-			&i.ID,
-			&i.HostID,
-			&i.NodeHostID,
-			&i.PatchRunID,
-			&i.RunID,
-			&i.HostName,
-			&i.NodeName,
-			&i.ExternalID,
-			&i.Kind,
-			&i.Platform,
-			&i.IDLabel,
-			&i.Identity,
-			&i.Name,
-			&i.Ref,
-			&i.State,
-			&i.Healthy,
-			&i.Frozen,
-			&i.UncoveredMounts,
-			&i.TakenAt,
-			&i.DeleteAfter,
-			&i.DeletedAt,
-			&i.Attempts,
-			&i.NextAttemptAt,
-			&i.LastCode,
-			&i.LastError,
-			&i.AskAt,
-			&i.StuckCode,
-			&i.StuckAt,
-			&i.StuckAnswers,
-			&i.Thawed,
-			&i.CanFreeze,
-			&i.ThawNeeded,
-			&i.ThawConfirmed,
-			&i.CreatedAt,
-		); err != nil {
+		var i ListUnsettledSnapshotsRow
+		if err := rows.Scan(&i.ID, &i.State); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

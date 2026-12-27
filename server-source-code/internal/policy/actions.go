@@ -32,13 +32,13 @@ type ActionsPreview struct {
 	Actions  []ActionDoc
 }
 
-// ActionsFor returns the effective actions of the hosts (every host when hostIDs is nil), read through q so a caller
-// inside a transaction sees its own uncommitted changes.
+// ActionsFor returns the effective actions of the hosts, read through q so a caller inside a transaction sees its own
+// uncommitted changes. The caller limits how many hosts it asks for at a time.
 func ActionsFor(ctx context.Context, q *db.Queries, hostIDs []string, preview *ActionsPreview) (map[string]HostActions, error) {
-	if hostIDs != nil && len(hostIDs) == 0 {
+	if len(hostIDs) == 0 {
 		return map[string]HostActions{}, nil
 	}
-	rows, err := q.ListPolicyScheduleLayers(ctx, hostIDs)
+	rows, err := q.ListPolicyActionLayers(ctx, hostIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -52,13 +52,10 @@ func ActionsFor(ctx context.Context, q *db.Queries, hostIDs []string, preview *A
 		def = &edited
 	}
 	out := make(map[string]HostActions, len(rows))
-	for _, row := range rows {
+	for _, r := range rows {
+		row := db.ListPolicyScheduleLayersRow{HostID: r.HostID, OverrideSettings: r.OverrideSettings, PolicyID: r.PolicyID, PolicyName: r.PolicyName, PolicySettings: r.PolicySettings, TargetType: r.TargetType}
 		if preview != nil && row.PolicyID != "" && row.PolicyID == preview.PolicyID {
-			s, err := Parse(row.PolicySettings)
-			if err != nil {
-				return nil, err
-			}
-			s.Actions = &preview.Actions
+			s := Settings{Version: SettingsVersion, Actions: &preview.Actions}
 			if row.PolicySettings, err = s.Marshal(); err != nil {
 				return nil, err
 			}

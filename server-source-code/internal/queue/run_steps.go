@@ -1226,31 +1226,22 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 	if err := h.raise(ctx, d, contextHost, alertSnapshotOverdue, "warning", alertOncePer, due, nil); err != nil {
 		return err
 	}
-	rows, err := jobs.SnapshotStorage(ctx)
+	rows, err := jobs.SnapshotStorage(ctx, storageClearPercent)
 	if err != nil {
 		return err
 	}
 	high, keep := map[string]notifications.Event{}, map[string]bool{}
 	for _, row := range rows {
-		var snap hypervisor.GuestSnapshot
-		if json.Unmarshal(row.Snapshot, &snap) != nil {
+		key := deref(row.NodeHostID) + "/" + row.Storage
+		keep[key] = true
+		if row.Used < storageHighPercent {
 			continue
 		}
-		for _, st := range snap.Storage {
-			used := (&hypervisor.GuestSnapshot{Storage: []hypervisor.Storage{st}}).UsedPercent()
-			key := deref(row.NodeHostID) + "/" + st.Name
-			if used >= storageClearPercent {
-				keep[key] = true
-			}
-			if used < storageHighPercent {
-				continue
-			}
-			high[key] = notifications.Event{
-				Title:         "Storage Almost Full - " + row.NodeName,
-				Message:       fmt.Sprintf("The storage %s on %s is %d%% full and holds a PatchMon snapshot of %s.", st.Name, row.NodeName, int(used), row.HostName),
-				ReferenceType: "host", ReferenceID: deref(row.NodeHostID),
-				Metadata: map[string]any{"alert_key": key, "host_id": deref(row.NodeHostID), "host_name": row.NodeName, "storage": st.Name, "used_percent": int(used)},
-			}
+		high[key] = notifications.Event{
+			Title:         "Storage Almost Full - " + row.NodeName,
+			Message:       fmt.Sprintf("The storage %s on %s is %d%% full and holds a PatchMon snapshot of %s.", row.Storage, row.NodeName, int(row.Used), row.HostName),
+			ReferenceType: "host", ReferenceID: deref(row.NodeHostID),
+			Metadata: map[string]any{"alert_key": key, "host_id": deref(row.NodeHostID), "host_name": row.NodeName, "storage": row.Storage, "used_percent": int(row.Used)},
 		}
 	}
 	return h.raise(ctx, d, contextHost, alertStorageHigh, "warning", alertOncePer, high, keep)

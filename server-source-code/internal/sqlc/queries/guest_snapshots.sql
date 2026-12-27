@@ -1,7 +1,11 @@
+-- The snapshot itself is not read: with its storages it can take 200 KB for one guest.
 -- name: ListReadinessRows :many
 SELECT h.id AS host_id, h.friendly_name AS host_name, h.api_id AS host_api_id,
     l.guest_id, l.trust, l.verified_by, l.unlinked, l.problem, l.pinned_external_id, l.pinned_uuid, l.pinned_uid,
-    COALESCE(g.external_id, '')::text AS external_id, COALESCE(g.kind, '')::text AS kind, g.hardware_uuid, g.platform_uid, g.macs, g.snapshot, g.gone_at,
+    COALESCE(g.external_id, '')::text AS external_id, COALESCE(g.kind, '')::text AS kind, g.hardware_uuid, g.platform_uid, g.macs, g.gone_at,
+    COALESCE(g.snapshot->'supported' = 'true'::jsonb, false)::boolean AS snapshot_supported, COALESCE(g.snapshot->>'reason', '')::text AS snapshot_reason,
+    COALESCE((SELECT max(GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END))
+        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) st), 0)::float8 AS storage_used,
     COALESCE(hv.host_id, '')::text AS node_host_id, COALESCE(hv.id_label, '')::text AS id_label, COALESCE(hv.inventory_allowed, false)::boolean AS inventory_allowed,
     COALESCE(hv.snapshots_allowed, false)::boolean AS snapshots_allowed, hv.max_used_percent, hv.capabilities, hv.reported_at,
     COALESCE(NULLIF(n.friendly_name, ''), hv.node_name, '')::text AS node_name, COALESCE(n.api_id, '')::text AS node_api_id
@@ -194,7 +198,7 @@ UPDATE guest_snapshots SET stuck_code = NULL, stuck_at = NULL, stuck_answers = 0
 UPDATE guest_snapshots SET ask_at = CASE WHEN stuck_code IS NOT NULL THEN sqlc.arg('at')::timestamptz END WHERE id = sqlc.arg('id') AND state = 'present';
 
 -- name: ListSnapshotsToAskAbout :many
-SELECT s.* FROM guest_snapshots s
+SELECT s.id, s.state FROM guest_snapshots s
 WHERE s.state = 'present' AND s.ask_at <= sqlc.arg('now')::timestamptz AND s.node_host_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.ask_at, s.id LIMIT 500;
@@ -241,13 +245,13 @@ WHERE id = sqlc.arg('id') AND state IN ('creating', 'present', 'deleting') AND h
 UPDATE guest_snapshots SET delete_after = LEAST(delete_after, sqlc.arg('now')::timestamptz) WHERE patch_run_id = $1 AND state IN ('creating', 'present') AND delete_after > sqlc.arg('now')::timestamptz;
 
 -- name: ListUnsettledSnapshots :many
-SELECT s.* FROM guest_snapshots s
+SELECT s.id, s.state FROM guest_snapshots s
 WHERE s.state = 'creating' AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= sqlc.arg('now')::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.created_at, s.id LIMIT 500;
 
 -- name: ListSnapshotsToDelete :many
-SELECT s.* FROM guest_snapshots s
+SELECT s.id, s.state FROM guest_snapshots s
 WHERE s.state = 'present' AND s.delete_after <= sqlc.arg('now')::timestamptz AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= sqlc.arg('now')::timestamptz)
   AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL AND NOT s.thaw_needed
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
@@ -259,11 +263,13 @@ ORDER BY s.delete_after, s.id LIMIT 500;
 SELECT * FROM guest_snapshots WHERE state IN ('creating', 'present', 'deleting') AND delete_after < sqlc.arg('before')::timestamptz ORDER BY delete_after, id LIMIT 500;
 
 -- name: ListLiveSnapshotStorage :many
-SELECT s.id, s.host_id, s.host_name, s.node_host_id, s.node_name, s.external_id, g.snapshot
+SELECT s.host_name, s.node_host_id, s.node_name, COALESCE(st->>'name', '')::text AS storage, u.used::float8 AS used
 FROM guest_snapshots s
 JOIN hypervisor_guests g ON g.node_host_id = s.node_host_id AND g.external_id = s.external_id AND g.gone_at IS NULL
-WHERE s.state IN ('creating', 'present', 'deleting') AND g.snapshot IS NOT NULL
-ORDER BY s.node_host_id, s.id;
+CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) WITH ORDINALITY AS e(st, place)
+CROSS JOIN LATERAL (SELECT GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END) AS used) u
+WHERE s.state IN ('creating', 'present', 'deleting') AND u.used >= sqlc.arg('from_percent')::float8
+ORDER BY s.node_host_id, s.id, e.place;
 
 -- A node also lists what it holds of hosts that are no longer in PatchMon.
 -- name: ListHostSnapshots :many
