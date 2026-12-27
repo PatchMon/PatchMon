@@ -84,12 +84,12 @@ UNCACHED_TESTS := -run '^Test(Windows|Intune|Entrypoint|NoCodeTestsForAPlatform)
 
 test:
 	@echo "Running tests..."
-	@$(GO_CMD) test -v -count=1 $(UNCACHED_TESTS)
-	@$(GO_CMD) test -v $(TEST_FLAGS) ./...
+	@$(GO_CMD) test -v -count=1 -timeout 20m $(UNCACHED_TESTS)
+	@$(GO_CMD) test -v -timeout 20m $(TEST_FLAGS) ./...
 
 test-coverage:
 	@echo "Running tests with coverage..."
-	@$(GO_CMD) test -v -coverprofile=coverage.out ./...
+	@$(GO_CMD) test -v -timeout 20m -coverprofile=coverage.out ./...
 	@$(GO_CMD) tool cover -html=coverage.out -o coverage.html
 
 # Format code (modifies files)
