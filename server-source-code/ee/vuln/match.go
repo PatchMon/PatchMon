@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"runtime/debug"
 	"slices"
@@ -34,8 +35,9 @@ const (
 	cveCacheTTL    = 7 * 24 * time.Hour
 	staleScanAfter = 2 * time.Hour
 	fetchLockWait  = 30 * time.Second
-	deferDelay     = 45 * time.Second
-	maxDeferrals   = 40
+	// A waiting scan looks for a slot again after deferDelay to twice that, for about half an hour.
+	deferDelay   = 5 * time.Second
+	maxDeferrals = 240
 )
 
 var errFetchBusy = errors.New("another scan in this context is fetching from the CVE service")
@@ -94,14 +96,29 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	}
 	stats, err := func() (matchStats, error) {
 		defer slots.leave(p.Host)
-		scanCtx, cancel := context.WithTimeoutCause(ctx, maxScanTime, errScanTooSlow)
+		scanCtx, end := context.WithCancelCause(ctx)
+		defer end(nil)
+		scanCtx, cancel := context.WithTimeoutCause(scanCtx, maxScanTime, errScanTooSlow)
 		defer cancel()
+		defer context.AfterFunc(ctx, func() { end(errServerStops) })()
+		go func() {
+			select {
+			case <-queue.Stopping(ctx):
+				end(errServerStops)
+			case <-scanCtx.Done():
+			}
+		}()
 		st, err := m.run(scanCtx, d, p)
-		if err != nil && errors.Is(context.Cause(scanCtx), errScanTooSlow) {
-			err = errScanTooSlow
+		if cause := context.Cause(scanCtx); err != nil && (errors.Is(cause, errScanTooSlow) || errors.Is(cause, errServerStops)) {
+			err = cause
 		}
 		return st, err
 	}()
+	if errors.Is(err, errServerStops) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return m.deferScan(ctx, d, p)
+	}
 	if errors.Is(err, errFetchBusy) || errors.Is(err, errLargeScanBusy) {
 		return m.deferScan(ctx, d, p)
 	}
@@ -148,7 +165,7 @@ func (m *matcher) deferScan(ctx context.Context, d *database.DB, p matchPayload)
 		_ = d.Queries.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: p.ScanID, Status: "failed", Error: &msg})
 		return nil
 	}
-	delay := min(5*time.Second<<min(p.Deferrals, 4), deferDelay)
+	delay := deferDelay + rand.N(deferDelay)
 	p.Deferrals++
 	t, err := newMatchTask(p, asynq.ProcessIn(delay))
 	if err == nil && m.queue != nil {
@@ -207,7 +224,7 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	q := d.Queries
 	now := time.Now().UTC()
 	_ = q.RestartVulnScan(ctx, p.ScanID)
-	_ = q.FailStaleVulnScans(ctx, ts(now.Add(-staleScanAfter)))
+	_ = q.FailStaleVulnScans(ctx, db.FailStaleVulnScansParams{Before: ts(now.Add(-staleScanAfter)), Stopped: scanStopped})
 	if m.lic != nil && m.lic.ForHost(ctx, p.Host).Module(Module) != license.ModuleActive {
 		return st, errors.New("the pmvas module is not active for this context")
 	}
@@ -283,12 +300,26 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			known[id] = true
 		}
 	}
-	rows, left, err := hostRows(ctx, q, slices.DeleteFunc(items, func(it plannedItem) bool {
+	items = slices.DeleteFunc(items, func(it plannedItem) bool {
 		_, ok := answers[it.key]
 		return !ok && it.candidate == ""
-	}), answers, newestVersion, known, now)
-	if err != nil {
-		return st, err
+	})
+	var rows []vulnRow
+	for try := 0; ; try++ {
+		var lost []plannedItem
+		if rows, left, lost, err = hostRows(ctx, q, items, answers, newestVersion, known, now); err != nil {
+			return st, err
+		}
+		if len(lost) == 0 {
+			break
+		}
+		if try == maxRereads {
+			st.unanswered += len(lost)
+			break
+		}
+		if err := m.answerAgain(ctx, d, p.Host, lost, now, answers, &st); err != nil {
+			return st, err
+		}
 	}
 	if left > 0 {
 		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d entries of a CVE in a package, and about %d of the less severe and older ones are left out", maxHostRows, left))

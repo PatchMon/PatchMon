@@ -195,12 +195,17 @@ func (q *Queries) DeleteVulnLookup(ctx context.Context, id int64) error {
 }
 
 const failStaleVulnScans = `-- name: FailStaleVulnScans :exec
-UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = 'Matching did not finish'
-WHERE status = 'matching' AND COALESCE(touched_at, started_at) < $1
+UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = CASE WHEN running_since IS NULL THEN 'Matching did not finish' ELSE $1::text END
+WHERE status = 'matching' AND COALESCE(touched_at, started_at) < $2
 `
 
-func (q *Queries) FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error {
-	_, err := q.db.Exec(ctx, failStaleVulnScans, before)
+type FailStaleVulnScansParams struct {
+	Stopped string             `json:"stopped"`
+	Before  pgtype.Timestamptz `json:"before"`
+}
+
+func (q *Queries) FailStaleVulnScans(ctx context.Context, arg FailStaleVulnScansParams) error {
+	_, err := q.db.Exec(ctx, failStaleVulnScans, arg.Stopped, arg.Before)
 	return err
 }
 
@@ -213,6 +218,7 @@ UPDATE vuln_scans SET
     cache_hits = $4,
     cves_found = $5,
     items_unanswered = $6,
+    running_since = NULL,
     error = $7
 WHERE id = $8
 `
@@ -1403,7 +1409,7 @@ func (q *Queries) ResetVulnCveFeedLists(ctx context.Context, ids []string) error
 }
 
 const restartVulnScan = `-- name: RestartVulnScan :exec
-UPDATE vuln_scans SET status = 'matching', finished_at = NULL, error = NULL, touched_at = NOW() WHERE id = $1
+UPDATE vuln_scans SET status = 'matching', finished_at = NULL, error = NULL, touched_at = NOW(), running_since = NOW() WHERE id = $1
 `
 
 func (q *Queries) RestartVulnScan(ctx context.Context, id string) error {
@@ -1527,7 +1533,7 @@ func (q *Queries) TouchVulnCveStubs(ctx context.Context, ids []string) error {
 }
 
 const touchVulnScan = `-- name: TouchVulnScan :exec
-UPDATE vuln_scans SET touched_at = NOW() WHERE id = $1 AND status = 'matching'
+UPDATE vuln_scans SET touched_at = NOW(), running_since = NULL WHERE id = $1 AND status = 'matching'
 `
 
 func (q *Queries) TouchVulnScan(ctx context.Context, id string) error {
@@ -1875,26 +1881,20 @@ func (q *Queries) UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskH
 }
 
 const vulnScanStopped = `-- name: VulnScanStopped :one
-SELECT (COALESCE((SELECT status = 'matching' AND touched_at IS NOT NULL FROM vuln_scans s WHERE s.id = $1), FALSE) AND $2::bool
+SELECT (EXISTS (SELECT 1 FROM vuln_scans s WHERE s.id = $1 AND s.running_since IS NOT NULL)
     OR EXISTS (SELECT 1 FROM vuln_scans s JOIN vuln_inventories i ON i.host_id = s.host_id
-        WHERE s.host_id = $3 AND s.id <> $1 AND s.error = $4::text AND s.started_at >= i.received_at))::bool
+        WHERE s.host_id = $2 AND s.id <> $1 AND s.error = $3::text AND s.started_at >= i.received_at))::bool
 `
 
 type VulnScanStoppedParams struct {
 	ID      string `json:"id"`
-	Tried   bool   `json:"tried"`
 	HostID  string `json:"host_id"`
 	Message string `json:"message"`
 }
 
-// Whether the server stopped while it ran this scan, or while it ran another one of the same inventory.
+// Whether the server stopped hard while it ran this scan, or while it ran another one of the same inventory.
 func (q *Queries) VulnScanStopped(ctx context.Context, arg VulnScanStoppedParams) (bool, error) {
-	row := q.db.QueryRow(ctx, vulnScanStopped,
-		arg.ID,
-		arg.Tried,
-		arg.HostID,
-		arg.Message,
-	)
+	row := q.db.QueryRow(ctx, vulnScanStopped, arg.ID, arg.HostID, arg.Message)
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err

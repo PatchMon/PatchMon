@@ -1,6 +1,7 @@
 package queue
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"sync"
@@ -118,9 +119,24 @@ func (w *Workers) Start(h asynq.Handler) error {
 		if pool == PoolCritical {
 			handler = limitCriticalJobs(h)
 		}
-		errs = append(errs, srv.Start(shareWorkers(newPoolLine(poolWorkers[pool], PoolQueues(pool), w.closing), handler)))
+		errs = append(errs, srv.Start(shareWorkers(newPoolLine(poolWorkers[pool], PoolQueues(pool), w.closing), w.tellStopping(handler))))
 	}
 	return errors.Join(errs...)
+}
+
+type stoppingKey struct{}
+
+func (w *Workers) tellStopping(next asynq.Handler) asynq.Handler {
+	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+		return next.ProcessTask(context.WithValue(ctx, stoppingKey{}, w.closing), t)
+	})
+}
+
+// Stopping is closed when the server begins to stop. A long job that ends then can go back to its queue in an orderly way, before asynq
+// takes it off its worker.
+func Stopping(ctx context.Context) <-chan struct{} {
+	c, _ := ctx.Value(stoppingKey{}).(chan struct{})
+	return c
 }
 
 // Shutdown stops every pool taking jobs and waits for running ones at the same time in all of them; a job that

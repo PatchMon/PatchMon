@@ -6,12 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/hibiken/asynq"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -43,6 +42,8 @@ const (
 	tasksInFlight  = 2
 	largeScanItems = 6000
 	maxSlowScans   = 3
+	// maxRereads is how often a scan asks again for answers that a live update took out of the cache.
+	maxRereads = 2
 )
 
 // fetchPause lets the other scans of a context have the fetch lock between two parts of a long one.
@@ -53,6 +54,7 @@ var (
 
 var (
 	errLargeScanBusy = errors.New("another large scan is running")
+	errServerStops   = errors.New("the server is stopping")
 	errScanTooSlow   = errors.New("the scan did not finish in its time")
 )
 
@@ -60,8 +62,7 @@ var (
 const scanStopped = "The server stopped while it matched this host. The next inventory from this host starts a new scan"
 
 func (m *matcher) stopped(ctx context.Context, q *db.Queries, p matchPayload) bool {
-	tries, _ := asynq.GetRetryCount(ctx)
-	stopped, err := q.VulnScanStopped(ctx, db.VulnScanStoppedParams{ID: p.ScanID, HostID: p.HostID, Tried: tries > 0, Message: scanStopped})
+	stopped, err := q.VulnScanStopped(ctx, db.VulnScanStoppedParams{ID: p.ScanID, HostID: p.HostID, Message: scanStopped})
 	if err != nil || !stopped {
 		return false
 	}
@@ -92,7 +93,7 @@ func (s *scanSlots) enter(host string, now time.Time) bool {
 	defer s.mu.Unlock()
 	othersWait := false
 	for h, at := range s.waited {
-		if now.Sub(at) > 2*deferDelay {
+		if now.Sub(at) > 4*deferDelay {
 			delete(s.waited, h)
 		} else if h != host {
 			othersWait = true
@@ -313,28 +314,49 @@ func readHits(ctx context.Context, q *db.Queries, keys []string, now time.Time, 
 	return hits, nil
 }
 
-// eachPart reads the hits of the items part by part, so that they are never in memory together.
-func eachPart(ctx context.Context, q *db.Queries, items []plannedItem, answers map[string]itemAnswer, now time.Time, do func([]plannedItem, map[string][]cachedHit)) error {
+// answerAgain asks again for items whose answers have left the cache. Those the service does not answer now count as unanswered.
+func (m *matcher) answerAgain(ctx context.Context, d *database.DB, host string, lost []plannedItem, now time.Time, answers map[string]itemAnswer, st *matchStats) error {
+	for _, it := range lost {
+		delete(answers, it.key)
+	}
+	var again matchStats
+	got, err := m.answer(ctx, d, host, lost, now, &again)
+	if err != nil {
+		return err
+	}
+	maps.Copy(answers, got)
+	st.sent += again.sent
+	st.unanswered += len(lost) - len(got)
+	return nil
+}
+
+// eachPart reads the hits of the items part by part, so that they are never in memory together. It returns the items whose hits are gone.
+func eachPart(ctx context.Context, q *db.Queries, items []plannedItem, answers map[string]itemAnswer, now time.Time, do func([]plannedItem, map[string][]cachedHit)) (lost []plannedItem, err error) {
 	ids := map[string]string{}
 	for part := range slices.Chunk(items, readBatch) {
 		keys := slices.DeleteFunc(itemKeys(part), func(k string) bool { return answers[k].hits == 0 })
 		hits := map[string][]cachedHit{}
 		if len(keys) > 0 {
-			var err error
 			if hits, err = readHits(ctx, q, keys, now, ids); err != nil {
-				return err
+				return nil, err
+			}
+		}
+		for _, it := range part {
+			if _, ok := hits[it.key]; !ok && answers[it.key].hits > 0 {
+				lost = append(lost, it)
 			}
 		}
 		do(part, hits)
 	}
-	return nil
+	return lost, nil
 }
 
 // rowCount counts the rows each CVE will have, without making them.
 type rowCount struct {
 	perCVE map[string]int
-	// sharing is how many items a changelog counts for.
+	// sharing is how many items the ids of a source count for, alone the same for ids that only a changelog of the item's own name has.
 	sharing map[*idSet]int
+	alone   map[changelogSet]int
 	known   map[string]bool
 	more    int
 }
@@ -366,11 +388,11 @@ func (c *rowCount) add(items []plannedItem, hits map[string][]cachedHit) {
 			c.count(h.ID, n)
 		}
 		if it.candidate != "" {
-			for _, set := range it.changelog.sets() {
-				c.sharing[set]++
-				if set == it.changelog.source {
-					break
-				}
+			if it.changelog.source != nil {
+				c.sharing[it.changelog.source]++
+			}
+			if it.changelog.own != nil {
+				c.alone[it.changelog]++
 			}
 		}
 	}
@@ -384,7 +406,14 @@ func (c *rowCount) total() int {
 			}
 		}
 	}
-	c.sharing = nil
+	for log, n := range c.alone {
+		for id := range log.own.ids {
+			if c.known[id] && !log.source.has(id) {
+				c.count(id, n)
+			}
+		}
+	}
+	c.sharing, c.alone = nil, nil
 	total := c.more
 	for _, n := range c.perCVE {
 		total += n
@@ -416,43 +445,46 @@ func mostSevere(perCVE map[string]int, info map[string]cveInfo, limit int) map[s
 	return keep
 }
 
-// hostRows returns the rows of a host, at most maxHostRows of them, and about how many it left out.
-func hostRows(ctx context.Context, q *db.Queries, items []plannedItem, answers map[string]itemAnswer, newestKernel string, known map[string]bool, now time.Time) ([]vulnRow, int, error) {
-	n := &rowCount{perCVE: map[string]int{}, sharing: map[*idSet]int{}, known: known}
-	if err := eachPart(ctx, q, items, answers, now, n.add); err != nil {
-		return nil, 0, err
+// hostRows returns the rows of a host, at most maxHostRows of them, about how many it left out, and the items whose answers are gone.
+func hostRows(ctx context.Context, q *db.Queries, items []plannedItem, answers map[string]itemAnswer, newestKernel string, known map[string]bool, now time.Time) (rows []vulnRow, left int, lost []plannedItem, err error) {
+	n := &rowCount{perCVE: map[string]int{}, sharing: map[*idSet]int{}, alone: map[changelogSet]int{}, known: known}
+	if lost, err = eachPart(ctx, q, items, answers, now, n.add); err != nil {
+		return nil, 0, nil, err
 	}
 	c := &classifier{newestKernel: newestKernel, known: known, max: maxHostRows}
 	total := n.total()
 	if total > maxHostRows {
-		ids := make([]string, 0, len(n.perCVE))
-		for id := range n.perCVE {
-			ids = append(ids, id)
-		}
-		info, err := loadCVEInfo(ctx, q, ids)
+		info, err := loadCVEInfo(ctx, q, slices.Collect(maps.Keys(n.perCVE)))
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, nil, err
 		}
 		c.keep = mostSevere(n.perCVE, info, maxHostRows)
 	}
-	if err := eachPart(ctx, q, items, answers, now, c.add); err != nil {
-		return nil, 0, err
+	gone, err := eachPart(ctx, q, items, answers, now, c.add)
+	if err != nil {
+		return nil, 0, nil, err
 	}
-	left := 0
-	if c.keep != nil {
-		left = total - len(c.rows)
+	if len(gone) > len(lost) {
+		lost = gone
 	}
-	return c.sorted(), left, nil
+	if c.keep != nil || c.full {
+		left = max(total-len(c.rows), 1)
+	}
+	return c.sorted(), left, lost, nil
 }
 
-// lastScan is how the last scan of a host ended, or nil, also for a client login. Its error says what the host's page leaves out.
+// lastScan is how the last scan of a host ended, or nil. Its error says what the host's page leaves out; a client login does not get it.
 func (a *api) lastScan(ctx context.Context, q *db.Queries, hostID string) map[string]any {
-	if clientscope.IsClient(ctx) {
-		return nil
+	client := clientscope.IsClient(ctx)
+	if normal := clientscope.Normal(ctx); client && normal != nil {
+		q = normal.Queries
 	}
 	s, err := q.GetLastVulnScanResult(ctx, hostID)
 	if err != nil {
 		return nil
+	}
+	if client {
+		s.Error = nil
 	}
 	return map[string]any{"status": s.Status, "error": s.Error, "finished_at": tsPtr(s.FinishedAt)}
 }

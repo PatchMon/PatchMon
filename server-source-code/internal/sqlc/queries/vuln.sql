@@ -24,22 +24,23 @@ UPDATE vuln_scans SET
     cache_hits = @cache_hits,
     cves_found = @cves_found,
     items_unanswered = @items_unanswered,
+    running_since = NULL,
     error = sqlc.narg(error)
 WHERE id = @id;
 
 -- name: FailStaleVulnScans :exec
-UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = 'Matching did not finish'
+UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = CASE WHEN running_since IS NULL THEN 'Matching did not finish' ELSE @stopped::text END
 WHERE status = 'matching' AND COALESCE(touched_at, started_at) < @before;
 
 -- name: TouchVulnScan :exec
-UPDATE vuln_scans SET touched_at = NOW() WHERE id = @id AND status = 'matching';
+UPDATE vuln_scans SET touched_at = NOW(), running_since = NULL WHERE id = @id AND status = 'matching';
 
 -- name: RestartVulnScan :exec
-UPDATE vuln_scans SET status = 'matching', finished_at = NULL, error = NULL, touched_at = NOW() WHERE id = @id;
+UPDATE vuln_scans SET status = 'matching', finished_at = NULL, error = NULL, touched_at = NOW(), running_since = NOW() WHERE id = @id;
 
 -- name: VulnScanStopped :one
--- Whether the server stopped while it ran this scan, or while it ran another one of the same inventory.
-SELECT (COALESCE((SELECT status = 'matching' AND touched_at IS NOT NULL FROM vuln_scans s WHERE s.id = @id), FALSE) AND @tried::bool
+-- Whether the server stopped hard while it ran this scan, or while it ran another one of the same inventory.
+SELECT (EXISTS (SELECT 1 FROM vuln_scans s WHERE s.id = @id AND s.running_since IS NOT NULL)
     OR EXISTS (SELECT 1 FROM vuln_scans s JOIN vuln_inventories i ON i.host_id = s.host_id
         WHERE s.host_id = @host_id AND s.id <> @id AND s.error = @message::text AND s.started_at >= i.received_at))::bool;
 

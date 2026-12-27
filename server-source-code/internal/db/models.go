@@ -1738,6 +1738,7 @@ type VulnScan struct {
 	Error           *string            `json:"error"`
 	ItemsUnanswered int32              `json:"items_unanswered"`
 	TouchedAt       pgtype.Timestamptz `json:"touched_at"`
+	RunningSince    pgtype.Timestamptz `json:"running_since"`
 }
 
 type VulnScanRequest struct {

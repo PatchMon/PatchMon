@@ -1339,6 +1339,7 @@ CREATE TABLE IF NOT EXISTS vuln_manual_requests (
 
 -- CVE threat map (EE migration 000007)
 ALTER TABLE vuln_scans ADD COLUMN IF NOT EXISTS touched_at TIMESTAMPTZ;
+ALTER TABLE vuln_scans ADD COLUMN IF NOT EXISTS running_since TIMESTAMPTZ;
 ALTER TABLE vuln_host_state ADD COLUMN IF NOT EXISTS matched_at TIMESTAMPTZ;
 
 CREATE TABLE IF NOT EXISTS vuln_lookup_log (

@@ -18,11 +18,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/hibiken/asynq"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 )
 
 func peakHeap(fn func()) int {
@@ -56,6 +58,8 @@ type scanRig struct {
 	d     *database.DB
 	m     *matcher
 	asked atomic.Int32
+	// hold runs before an answer about packages, searched before one about ids.
+	hold, searched func()
 }
 
 var wanted = regexp.MustCompile(`hits=(\d+)&base=(\d+)`)
@@ -72,6 +76,12 @@ func newScanRig(t *testing.T) *scanRig {
 			IDs   []string    `json:"ids"`
 		}
 		_ = json.NewDecoder(req.Body).Decode(&in)
+		if r.hold != nil && len(in.Items) > 0 {
+			r.hold()
+		}
+		if r.searched != nil && len(in.IDs) > 0 {
+			r.searched()
+		}
 		results := []any{}
 		for _, id := range in.IDs {
 			n, _ := strconv.Atoi(id[len("CVE-2026-"):])
@@ -226,41 +236,164 @@ func TestAScanOfAnOrdinaryHostIsComplete(t *testing.T) {
 
 func TestAScanThatStoppedTheServerIsNotRunAgain(t *testing.T) {
 	r := newScanRig(t)
-	r.report("h", packages(1, 1, true, "", 0, 0))
-	r.start("h", "s1")
-	stopped := func(scan string, tried bool) bool {
+	run := func(host, scan string) (status, note string, asked int32) {
 		t.Helper()
-		got, err := r.d.Queries.VulnScanStopped(t.Context(), db.VulnScanStoppedParams{ID: scan, HostID: "h", Tried: tried, Message: scanStopped})
-		if err != nil {
+		before := r.asked.Load()
+		payload, _ := json.Marshal(matchPayload{HostID: host, ScanID: scan})
+		if err := r.m.ProcessTask(t.Context(), asynq.NewTask(taskMatch, payload)); err != nil {
 			t.Fatal(err)
 		}
-		return got
+		status, note = r.state(scan)
+		return status, note, r.asked.Load() - before
 	}
-	if stopped("s1", false) || stopped("s1", true) {
-		t.Error("a scan that never began counts as stopped")
+	ask := func(host string) {
+		inv := packages(1, 1, true, "", 0, 0)
+		inv.Packages[0].PURL += "&host=" + host + strconv.FormatInt(time.Now().UnixNano(), 10)
+		r.report(host, inv)
 	}
-	if err := r.d.Queries.RestartVulnScan(t.Context(), "s1"); err != nil {
+
+	ask("waited")
+	r.start("waited", "w1")
+	if err := r.d.Queries.TouchVulnScan(t.Context(), "w1"); err != nil {
 		t.Fatal(err)
 	}
-	if stopped("s1", false) || !stopped("s1", true) {
-		t.Error("a second try of a scan that neither ended nor failed is not recognised")
+	if status, note, asked := run("waited", "w1"); status != "completed" || asked != 1 {
+		t.Errorf("a scan that had only waited: %s, %s, %d items", status, note, asked)
 	}
-	msg := scanStopped
-	if err := r.d.Queries.FinishVulnScan(t.Context(), db.FinishVulnScanParams{ID: "s1", Status: "failed", Error: &msg}); err != nil {
-		t.Fatal(err)
+
+	for _, late := range []bool{false, true} {
+		host := fmt.Sprint("h", late)
+		ask(host)
+		r.start(host, host+"1")
+		if err := r.d.Queries.RestartVulnScan(t.Context(), host+"1"); err != nil {
+			t.Fatal(err)
+		}
+		if late {
+			r.exec(`UPDATE vuln_scans SET touched_at = NOW() - interval '3 hours', started_at = NOW() - interval '3 hours' WHERE id = $1`, host+"1")
+			r.exec(`UPDATE vuln_inventories SET received_at = NOW() - interval '4 hours' WHERE host_id = $1`, host)
+			if err := r.d.Queries.FailStaleVulnScans(t.Context(), db.FailStaleVulnScansParams{Before: ts(time.Now().Add(-staleScanAfter)), Stopped: scanStopped}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if status, note, asked := run(host, host+"1"); status != "failed" || note != scanStopped || asked != 0 {
+			t.Errorf("late %v, after a hard stop: %s, %s, %d items", late, status, note, asked)
+		}
+		r.start(host, host+"2")
+		if status, note, asked := run(host, host+"2"); status != "failed" || note != scanStopped || asked != 0 {
+			t.Errorf("late %v, another scan of the same inventory: %s, %s, %d items", late, status, note, asked)
+		}
+		ask(host)
+		r.start(host, host+"3")
+		if status, note, asked := run(host, host+"3"); status != "completed" || asked != 1 {
+			t.Errorf("late %v, a new inventory: %s, %s, %d items", late, status, note, asked)
+		}
 	}
-	if err := r.m.ProcessTask(t.Context(), r.start("h", "s2")); err != nil || r.asked.Load() != 0 {
-		t.Errorf("the same inventory was scanned again: %d items, %v", r.asked.Load(), err)
-	}
-	if status, note := r.state("s2"); status != "failed" || note != scanStopped {
-		t.Errorf("%s, %s", status, note)
-	}
+}
+
+func TestAScanGoesBackToItsQueueWhenTheServerStops(t *testing.T) {
+	r := newScanRig(t)
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	r.m.queue = asynq.NewClient(opt)
+	defer func() { _ = r.m.queue.Close() }()
+	queue.RegisterModuleTask(queue.ModuleTask{Type: taskMatch, Queue: queueVuln, Pool: queue.PoolSlow, Handler: func(queue.MuxOpts) asynq.Handler { return r.m }})
+	mux := asynq.NewServeMux()
+	mux.Handle(taskMatch, r.m)
+
+	arrived, answer := make(chan struct{}, 10), make(chan struct{})
+	r.hold = func() { arrived <- struct{}{}; <-answer }
+	defer func() { r.hold = nil }()
 	r.report("h", packages(1, 1, true, "", 0, 0))
-	if err := r.m.ProcessTask(t.Context(), r.start("h", "s3")); err != nil {
+	if _, err := r.m.queue.Enqueue(r.start("h", "s")); err != nil {
 		t.Fatal(err)
 	}
-	if status, _ := r.state("s3"); status != "completed" {
-		t.Errorf("a new inventory: %s", status)
+	workers := queue.NewWorkers(opt)
+	if err := workers.Start(mux); err != nil {
+		t.Fatal(err)
+	}
+	<-arrived
+	if n := r.count(`SELECT COUNT(*) FROM vuln_scans WHERE running_since IS NOT NULL`); n != 1 {
+		t.Errorf("%d scans are marked as running", n)
+	}
+	began := time.Now()
+	workers.Shutdown()
+	if took := time.Since(began); took > 5*time.Second {
+		t.Errorf("the stop took %s", took)
+	}
+	if status, note := r.state("s"); status != "matching" || note != "" || r.count(`SELECT COUNT(*) FROM vuln_scans WHERE running_since IS NOT NULL`) != 0 {
+		t.Errorf("after a normal stop: %s, %s", status, note)
+	}
+	close(answer)
+
+	workers = queue.NewWorkers(opt)
+	if err := workers.Start(mux); err != nil {
+		t.Fatal(err)
+	}
+	defer workers.Shutdown()
+	status, note := "", ""
+	for until := time.Now().Add(20 * time.Second); status != "completed" && time.Now().Before(until); time.Sleep(200 * time.Millisecond) {
+		status, note = r.state("s")
+	}
+	if status != "completed" || r.count(`SELECT COUNT(*) FROM host_vulnerabilities`) != 1 {
+		t.Errorf("after the next start: %s, %s", status, note)
+	}
+}
+
+func TestAnswersThatLeaveTheCacheAreAskedForAgain(t *testing.T) {
+	for name, always := range map[string]bool{"once": false, "each time": true} {
+		r := newScanRig(t)
+		inv := packages(100, 3, false, "", 0, 0)
+		inv.PendingFixCVEs = []PendingFix{{Package: "libpk-1", CandidateVersion: "3.0", CVEs: []string{"CVE-2026-700000"}}}
+		r.report("h", inv)
+		if always {
+			r.exec(`CREATE FUNCTION forget() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN DELETE FROM vuln_match_cache WHERE item_key LIKE '%libpk-5@%'; RETURN NULL; END $$`)
+			r.exec(`CREATE TRIGGER forget AFTER INSERT OR UPDATE ON vuln_match_cache FOR EACH STATEMENT EXECUTE FUNCTION forget()`)
+		} else {
+			r.searched = func() { r.exec(`DELETE FROM vuln_match_cache WHERE item_key LIKE '%libpk-5%'`) }
+		}
+		if err := r.m.ProcessTask(t.Context(), r.start("h", "s")); err != nil {
+			t.Fatal(err)
+		}
+		status, note := r.state("s")
+		rows := r.count(`SELECT COUNT(*) FROM host_vulnerabilities WHERE cve_id <> 'CVE-2026-700000'`)
+		if !always && (status != "completed" || rows != 300) {
+			t.Errorf("%s: %s, %s, %d rows", name, status, note, rows)
+		}
+		if always && (status != "partial" || !strings.Contains(note, "1 items not answered") || rows != 297) {
+			t.Errorf("%s: %s, %s, %d rows", name, status, note, rows)
+		}
+	}
+}
+
+func TestRowsOfAnUnusualSourceAreCounted(t *testing.T) {
+	r := newScanRig(t)
+	r.exec(`INSERT INTO vuln_cves (id, severity, doc, fetched_at) SELECT 'CVE-2026-' || n, CASE WHEN n % 20 = 0 THEN 'critical' ELSE 'low' END, '{"x": 1}', NOW() FROM generate_series(500000, 509999) n`)
+	inv := &Inventory{}
+	for v := range 12 {
+		inv.Packages = append(inv.Packages, Package{Name: "one", Version: fmt.Sprint(v), PURL: fmt.Sprintf("pkg:deb/debian/one@%d", v)})
+	}
+	named := PendingFix{Package: "one", CandidateVersion: "99"}
+	for i := range 5000 {
+		named.CVEs = append(named.CVEs, fmt.Sprintf("CVE-2026-%d", 500000+i))
+	}
+	inv.PendingFixCVEs = append(inv.PendingFixCVEs, named)
+	inv.Packages = append(inv.Packages, Package{Name: "two", Version: "1", Source: "one", PURL: "pkg:deb/debian/two@1"})
+	inv.PendingFixCVEs = append(inv.PendingFixCVEs, PendingFix{Package: "two", CandidateVersion: "99", CVEs: []string{"CVE-2026-509999"}})
+
+	items := planItems(inv)
+	known := map[string]bool{}
+	for i := range 10000 {
+		known[fmt.Sprintf("CVE-2026-%d", 500000+i)] = true
+	}
+	n := &rowCount{perCVE: map[string]int{}, sharing: map[*idSet]int{}, alone: map[changelogSet]int{}, known: known}
+	n.add(items, nil)
+	if got, made := n.total(), len(classify(items, nil, "", known)); got < made || got < 60000 {
+		t.Errorf("counted %d, and %d rows were made", got, made)
+	}
+	c := &classifier{known: known, max: 100}
+	c.add(items, nil)
+	if len(c.rows) != 100 || !c.full {
+		t.Errorf("%d rows, full %v", len(c.rows), c.full)
 	}
 }
 
@@ -300,7 +433,7 @@ func TestScanSlotsAreShared(t *testing.T) {
 	if s.enter("a", now.Add(time.Second)) {
 		t.Error("a context got its second slot again while another one waits")
 	}
-	if !s.enter("b", now.Add(time.Minute)) {
+	if !s.enter("b", now.Add(8*time.Second)) {
 		t.Error("the waiting context got no slot")
 	}
 	s.leave("b")

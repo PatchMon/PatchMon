@@ -445,6 +445,8 @@ type classifier struct {
 	// keep, when not nil, holds the ids that become rows. max, when not 0, ends the rows.
 	keep map[string]bool
 	max  int
+	// full is set when max left a row out.
+	full bool
 
 	rows  []vulnRow
 	seen  map[string]bool
@@ -502,7 +504,11 @@ func (c *classifier) namedBy(s *idSet) []string {
 }
 
 func (c *classifier) row(key string, r vulnRow) {
-	if c.seen[key] || (c.max > 0 && len(c.rows) >= c.max) {
+	if c.seen[key] {
+		return
+	}
+	if c.max > 0 && len(c.rows) >= c.max {
+		c.full = true
 		return
 	}
 	c.seen[key] = true

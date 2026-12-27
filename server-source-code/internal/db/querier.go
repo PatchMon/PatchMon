@@ -439,7 +439,7 @@ type Querier interface {
 	// Keep the limit in step with GetHoldingPatchRun.
 	ExpirePatchRunAgentEnds(ctx context.Context) (int64, error)
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
-	FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error
+	FailStaleVulnScans(ctx context.Context, arg FailStaleVulnScansParams) error
 	FailUnansweredJobHistory(ctx context.Context, arg FailUnansweredJobHistoryParams) (int64, error)
 	FailUnfinishedJobHistory(ctx context.Context, arg FailUnfinishedJobHistoryParams) error
 	FailWorkspace(ctx context.Context, arg FailWorkspaceParams) error
@@ -1554,7 +1554,7 @@ type Querier interface {
 	UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error
 	UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskHistoryParams) error
 	UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int64, error)
-	// Whether the server stopped while it ran this scan, or while it ran another one of the same inventory.
+	// Whether the server stopped hard while it ran this scan, or while it ran another one of the same inventory.
 	VulnScanStopped(ctx context.Context, arg VulnScanStoppedParams) (bool, error)
 	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)

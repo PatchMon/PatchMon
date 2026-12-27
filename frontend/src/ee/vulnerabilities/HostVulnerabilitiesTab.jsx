@@ -311,9 +311,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				{["partial", "failed"].includes(data?.last_scan?.status) && (
 					<p className="text-sm text-warning-700 dark:text-warning-300">
 						{data.last_scan.status === "partial"
-							? "The last scan is incomplete: "
-							: "The last scan did not finish, so this list can be out of date: "}
-						{data.last_scan.error || "no reason was given"}.
+							? "The last scan is incomplete"
+							: "The last scan did not finish, so this list can be out of date"}
+						{data.last_scan.error ? `: ${data.last_scan.error}` : ""}.
 					</p>
 				)}
 				{vulns.length === 0 ? (
