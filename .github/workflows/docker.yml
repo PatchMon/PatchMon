@@ -812,7 +812,7 @@ jobs:
       ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
     outputs:
       ghcr: ${{ env.PUSHED == 'true' && steps.build.outputs.digest != '' && format('{0}@{1}', steps.img.outputs.ghcr, steps.build.outputs.digest) || '' }}
-      staging: ${{ github.event_name == 'pull_request_target' && steps.build-harbor.outputs.digest != '' && format('{0}/pr/patchmon-server@{1}', env.HARBOR_REGISTRY, steps.build-harbor.outputs.digest) || '' }}
+      staging: ${{ github.event_name == 'pull_request_target' && steps.build-harbor.outputs.digest != '' && format('{0}@{1}', fromJSON(steps.meta-harbor.outputs.json).tags[0], steps.build-harbor.outputs.digest) || '' }}
       macos: ${{ steps.darwin.outputs.macos }}
     steps:
       - name: Checkout repository
@@ -1210,6 +1210,14 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
+      - name: Log in to Harbor
+        if: github.event.repository.private && needs.build-server.outputs.staging != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ${{ env.HARBOR_REGISTRY }}
+          username: ${{ secrets.HARBOR_USERNAME }}
+          password: ${{ secrets.HARBOR_TOKEN }}
+
       - name: Check the server in the image offers every agent with this version
         env:
           IMAGE: ${{ needs.build-server.outputs.ghcr || needs.build-server.outputs.staging }}
@@ -1219,7 +1227,9 @@ jobs:
           set -euo pipefail
           args=()
           if [ "$MACOS" != "true" ]; then echo "::warning::This image has no macOS agents."; args+=(--without-macos); fi
-          docker run --rm --network none --read-only --cap-drop ALL --platform linux/amd64 --entrypoint ./patchmon-server "$IMAGE" agent-files "${args[@]}" "$VERSION"
+          docker pull --quiet --platform linux/amd64 "$IMAGE"
+          docker logout "${IMAGE%%/*}"
+          docker run --rm --pull never --network none --read-only --cap-drop ALL --platform linux/amd64 --entrypoint ./patchmon-server "$IMAGE" agent-files "${args[@]}" "$VERSION"
 
   # Release publish runs only. Pushes to GHCR with the token held in the release-publish
   # environment, so no GITHUB_TOKEN in a publish run can write packages.
