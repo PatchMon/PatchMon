@@ -3210,7 +3210,9 @@ Snapshots need Proxmox VE 9.1 or newer. On an older node PatchMon takes none, bu
 | Guest that uses high availability or replication | No |
 | Virtual machine without a UUID in its settings (`smbios1`) | No |
 
-**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests that moved to the other node before and during a run. We have not tested larger clusters or physical ones. While a cluster has no quorum, PatchMon starts no snapshot on its nodes. Your choice under "If a snapshot cannot be taken" then applies.
+**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests that moved to the other node before and during a run. We have not tested larger clusters or physical ones.
+
+If the cluster has no quorum, PatchMon cannot take a snapshot, and your choice under "If a snapshot cannot be taken" applies. The run can then say that the node could not confirm which guest the host is, although the link is fine. Run `pvecm status` on the node. If it says `Quorate: No`, bring the cluster back first, then start the run again.
 
 PatchMon takes no snapshot when the storage is 85% full or more. You can change that limit on the node, see `guest_snapshot_max_used_percent` in the Operator Guide. Memory is not included. With the QEMU guest agent, Proxmox VE pauses the file systems of a virtual machine for a moment, so the files are consistent. Without it, a machine starts after going back as it would after a power cut.
 
