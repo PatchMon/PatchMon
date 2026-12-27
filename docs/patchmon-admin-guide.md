@@ -5170,7 +5170,7 @@ A **scheduled report** is a periodic fleet summary that PatchMon renders to HTML
 
 Scheduled reports are managed under **Reporting → Scheduled Reports**. They share the same destinations as event-driven notifications, so any email, webhook, or ntfy destination you have already set up can receive reports too.
 
-All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. That is room for thousands of each; only rules with long lists of single hosts get near it, so choose host groups there. A new one beyond the limit is refused with a message. What is stored already stays and can be edited.
+All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. That is room for thousands of each; only rules with long lists of single hosts get near it, so choose host groups there. A new one beyond the limit is refused with a message. What is stored already stays and can be edited; beyond the limit, an edit that makes an event rule or a report more than 64 KB longer is refused as well.
 
 ### Permissions
 
