@@ -92,7 +92,7 @@ func localRefusalText(goos string, pol privileged.Policy, warnings []string, ref
 	fix := "correct its settings, and as root replace it with a copy only root can write: " + replacePolicyCommand
 	switch {
 	case goos == "windows":
-		fix = "correct its settings from an administrator prompt, let only SYSTEM and Administrators open it, and run the PatchMon install command again"
+		fix = "correct its settings from an administrator prompt, let only SYSTEM and Administrators open it, save a copy of it, run the PatchMon install command again, and put the file back if it is missing"
 	case strings.HasSuffix(reason, " is a symlink"), strings.HasSuffix(reason, " is not a regular file"):
 		fix = "remove it as root and create it again as a file of its own with your settings"
 	}
