@@ -590,3 +590,23 @@ it.each([
 			expect(screen.getByRole("button", { name: "Retry" })).toBeDisabled();
 	},
 );
+
+it.each([
+	["never", false],
+	["if_required", true],
+])(
+	"says that a reboot after the run can come after the window, policy %s",
+	async (reboot_policy, said) => {
+		const { server } = createServer({
+			...checked({ reboot_policy }),
+			maintenance_window: { open: true, closes_at: "2027-01-03T03:00:00Z" },
+		});
+		await openRun(server);
+		const line = screen.getByText(
+			/It has to start before the maintenance window/,
+		);
+		expect(/The reboot after it can come later/.test(line.textContent)).toBe(
+			said,
+		);
+	},
+);

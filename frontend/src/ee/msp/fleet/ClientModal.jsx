@@ -20,7 +20,8 @@ const SEARCH_FROM = 9;
 
 const ClientModal = ({ client, onClose, onOtherServer }) => {
 	const nameId = useId();
-	const { canViewUsers } = useAuth();
+	const { canViewUsers, canManagePolicies } = useAuth();
+	const mayLiftWindow = canManagePolicies();
 	const nameRef = useRef(null);
 	const [name, setName] = useState(client?.name ?? "");
 	const [groupIds, setGroupIds] = useState(
@@ -178,8 +179,9 @@ const ClientModal = ({ client, onClose, onOtherServer }) => {
 			<Toggle
 				checked={outsideWindow}
 				onChange={setOutsideWindow}
+				disabled={!mayLiftWindow}
 				label={OUTSIDE_WINDOW_LABEL}
-				description="Off: while the window of a host's policy is closed, this client's users can only check what a patch would change."
+				description={`Off: while the window of a host's policy is closed, this client's users can only check what a patch would change.${mayLiftWindow ? "" : " Your role needs Manage Policies to change this."}`}
 			/>
 
 			{!client && data?.clients?.length === 0 && (

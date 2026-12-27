@@ -8,7 +8,13 @@ export const windowClosedText = ({ maintenance_window: window }) => {
 		: "The maintenance window of this host is closed. Ask your provider when it opens.";
 };
 
-export const windowEndText = ({ maintenance_window: window }) =>
-	window?.open
-		? `It has to start before the maintenance window ends, ${formatDate(window.closes_at)}.`
-		: null;
+export const windowEndText = (
+	{ maintenance_window: window },
+	{ rebootAfter = false } = {},
+) => {
+	if (!window?.open) return null;
+	const text = `It has to start before the maintenance window ends, ${formatDate(window.closes_at)}.`;
+	return rebootAfter
+		? `${text} The reboot after it can come later than that.`
+		: text;
+};

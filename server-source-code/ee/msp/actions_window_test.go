@@ -164,3 +164,57 @@ func TestAWaitingClientRunOrRebootKeepsToTheWindow(t *testing.T) {
 	}
 	_ = agent
 }
+
+func TestARequestThatWaitsForApprovalOutlivesTheWindow(t *testing.T) {
+	x := newActors(t)
+	x.window(true)
+	x.secondPerson(true)
+	approve := func(token, run string) (int, map[string]any, string) {
+		return x.post(token, "/patching/runs/"+run+"/approve", `{}`)
+	}
+	run := x.trigger(x.me, x.host, "")
+	if got := x.value(`SELECT concat_ws(' ', status, dispatch_deadline) FROM patch_runs WHERE id = $1`, run); got != "pending_approval" {
+		t.Errorf("the request: %s", got)
+	}
+	x.window(false)
+	x.secondPerson(true)
+	code, out, body := approve(x.staff, run)
+	if code != http.StatusOK || x.value(`SELECT concat_ws(' ', status, dispatch_deadline) FROM patch_runs WHERE id = $1`, out["patch_run_id"]) != "queued" {
+		t.Errorf("staff approve after the window: %d %s", code, body)
+	}
+
+	x.window(true)
+	x.free()
+	run = x.trigger(x.me, x.host, "")
+	x.r.exec(`UPDATE patch_runs SET status = 'pending_approval', dispatch_deadline = NULL, approval_required_by_policy = false WHERE id = $1`, run)
+	x.window(false)
+	if code, out, body := approve(x.mate, run); code != http.StatusConflict || out["code"] != "outside_window" {
+		t.Errorf("a colleague approves after the window: %d %s", code, body)
+	}
+	x.window(true)
+	code, out, body = approve(x.mate, run)
+	if code != http.StatusOK || x.value(`SELECT dispatch_deadline IS NOT NULL FROM patch_runs WHERE id = $1`, out["patch_run_id"]) != "true" {
+		t.Errorf("a colleague approves in the window: %d %s", code, body)
+	}
+}
+
+func TestADelayedRebootHeldInTheQueueStillHasToFitTheWindow(t *testing.T) {
+	x := newActors(t)
+	x.window(true)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	closed := handler.NewSchedulerPatchingHandler(x.r.d, &config.Config{}, nil, nil, nil, log).ClosedWindow
+	reboots := queue.NewRebootHostHandler(x.r.reg, x.r.d, nil, nil, nil, log).WithClosedWindow(closed)
+	x.connectAgent()
+	for delay, want := range map[int]string{60: "sent: ", 3600: "failed: The host's maintenance window ends before this would happen"} {
+		x.free()
+		id := uuid.NewString()
+		x.r.exec(`INSERT INTO host_reboots (id, host_id, status, source, requested_by_user_id, delay_seconds, created_at, updated_at) VALUES ($1, $2, 'queued', 'manual', $3, $4, NOW(), NOW())`, id, x.host, x.meID, delay)
+		payload, _ := json.Marshal(queue.RebootHostPayload{HostID: x.host, ApiID: x.r.alpha.apis[1], RebootID: id})
+		if err := reboots.ProcessTask(t.Context(), asynq.NewTask(queue.TypeRebootHost, payload)); err != nil {
+			t.Fatal(err)
+		}
+		if got := x.value(`SELECT status || ': ' || COALESCE(error_message, '') FROM host_reboots WHERE id = $1`, id); !strings.HasPrefix(got, want) {
+			t.Errorf("a delay of %d seconds: %s", delay, got)
+		}
+	}
+}

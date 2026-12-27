@@ -918,3 +918,34 @@ func TestTheWindowSwitchOfAClient(t *testing.T) {
 		}
 	}
 }
+
+func TestTheWindowSwitchNeedsTheRightToManagePolicies(t *testing.T) {
+	x := newAPIRig(t, Module)
+	x.role("keeper", keeperFlags...)
+	x.role("policies", append([]string{"can_manage_policies"}, keeperFlags...)...)
+	keeper, policies := x.user("keeper"), x.user("policies")
+	body := func(name string, on any) map[string]any {
+		return map[string]any{"name": name, "host_group_ids": []string{}, "act_outside_window": on}
+	}
+	id := x.newClient("Acme")
+	refused := func(what, method, path string, b map[string]any) {
+		t.Helper()
+		if a := x.as(keeper, method, path, b); a.status != http.StatusForbidden || a.code() != "policies_required" {
+			t.Errorf("%s: %d %s", what, a.status, a.body)
+		}
+	}
+	allowed := func(what, caller, method, path string, b map[string]any, on bool) {
+		t.Helper()
+		a := x.as(caller, method, path, b)
+		if a.status >= 300 || a.json["client"].(map[string]any)["act_outside_window"] != on {
+			t.Errorf("%s: %d %s", what, a.status, a.body)
+		}
+	}
+	refused("create with it", http.MethodPost, "/clients", body("New", true))
+	refused("switch on", http.MethodPut, "/clients/"+id, body("Acme", true))
+	allowed("create without it", keeper, http.MethodPost, "/clients", body("New", false), false)
+	allowed("switch on with the right", policies, http.MethodPut, "/clients/"+id, body("Acme", true), true)
+	refused("switch off", http.MethodPut, "/clients/"+id, body("Acme", false))
+	allowed("rename, switch sent unchanged", keeper, http.MethodPut, "/clients/"+id, body("Acme Ltd", true), true)
+	allowed("rename, switch left out", keeper, http.MethodPut, "/clients/"+id, body("Acme", nil), true)
+}

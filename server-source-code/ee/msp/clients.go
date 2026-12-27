@@ -21,6 +21,7 @@ var (
 	errHostGroupGone   = errors.New("host group does not exist")
 	errOwnsAPITokens   = errors.New("user owns active API tokens")
 	errUserLimit       = errors.New("user limit reached")
+	errNeedsPolicies   = errors.New("the maintenance window switch needs can_manage_policies")
 )
 
 type hostGroupsTakenError struct{ IDs []string }
@@ -190,7 +191,10 @@ func mspClientUser(ctx context.Context, q *db.Queries, userID string) (*clientUs
 
 func (s *clientStore) Create(ctx context.Context, name string, groupIDs []string, outsideWindow *bool, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
 	id := uuid.NewString()
-	return s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
+	return s.write(ctx, caller, audit, func(q *db.Queries, mayManagePolicies bool) (*client, map[string]any, error) {
+		if outsideWindow != nil && *outsideWindow && !mayManagePolicies {
+			return nil, nil, errNeedsPolicies
+		}
 		if err := q.CreateMSPClient(ctx, db.CreateMSPClientParams{ID: id, Name: name, ActOutsideWindow: outsideWindow}); err != nil {
 			return nil, nil, err
 		}
@@ -203,10 +207,13 @@ func (s *clientStore) Create(ctx context.Context, name string, groupIDs []string
 }
 
 func (s *clientStore) Update(ctx context.Context, id, name string, groupIDs []string, outsideWindow *bool, caller store.CallerExpect, audit store.AuditEntry) (*client, error) {
-	return s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
+	return s.write(ctx, caller, audit, func(q *db.Queries, mayManagePolicies bool) (*client, map[string]any, error) {
 		before, err := lockMSPClient(ctx, q, id)
 		if err != nil {
 			return nil, nil, err
+		}
+		if outsideWindow != nil && *outsideWindow != before.ActOutsideWindow && !mayManagePolicies {
+			return nil, nil, errNeedsPolicies
 		}
 		if err := q.UpdateMSPClient(ctx, db.UpdateMSPClientParams{ID: id, Name: name, ActOutsideWindow: outsideWindow}); err != nil {
 			return nil, nil, err
@@ -221,7 +228,7 @@ func (s *clientStore) Update(ctx context.Context, id, name string, groupIDs []st
 
 // Delete removes a client without users. Its host groups stay and lose their client.
 func (s *clientStore) Delete(ctx context.Context, id string, caller store.CallerExpect, audit store.AuditEntry) error {
-	_, err := s.write(ctx, caller, audit, func(q *db.Queries) (*client, map[string]any, error) {
+	_, err := s.write(ctx, caller, audit, func(q *db.Queries, mayManagePolicies bool) (*client, map[string]any, error) {
 		before, err := lockMSPClient(ctx, q, id)
 		if err != nil {
 			return nil, nil, err
@@ -231,13 +238,21 @@ func (s *clientStore) Delete(ctx context.Context, id string, caller store.Caller
 	return err
 }
 
-func (s *clientStore) write(ctx context.Context, caller store.CallerExpect, audit store.AuditEntry, change func(*db.Queries) (*client, map[string]any, error)) (*client, error) {
+func (s *clientStore) write(ctx context.Context, caller store.CallerExpect, audit store.AuditEntry, change func(q *db.Queries, mayManagePolicies bool) (*client, map[string]any, error)) (*client, error) {
 	var out *client
+	// A superadmin is never asked about single permissions.
+	mayManagePolicies := caller.Role == "superadmin"
+	if own := caller.StillAuthorised; own != nil {
+		caller.StillAuthorised = func(c store.RoleCheck) bool {
+			mayManagePolicies = c.Caller != nil && c.Caller.CanManagePolicies
+			return own(c)
+		}
+	}
 	err := s.users.AdminTx(ctx, caller, func(tx *store.AdminTx) error {
 		if err := tx.CheckCaller(ctx); err != nil {
 			return err
 		}
-		c, meta, err := change(tx.Q)
+		c, meta, err := change(tx.Q, mayManagePolicies)
 		if err != nil {
 			return err
 		}

@@ -183,7 +183,7 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	if hook := clientscope.Installed(); hook != nil && d != nil {
 		reason, err := hook.RebootRefusal(ctx, d.RawQueryRow, r.ID)
 		if err == nil && reason == "" {
-			reason, err = outsideWindow(ctx, h.closed, d.RawQueryRow, "", r.ID)
+			reason, err = outsideWindow(ctx, h.closed, d.RawQueryRow, "", r.ID, time.Duration(r.DelaySeconds)*time.Second)
 		}
 		if err != nil {
 			return err

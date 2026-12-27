@@ -54,13 +54,20 @@ func (h *PatchingHandler) ClientWindow(ctx context.Context, hostID string) map[s
 	return w.clientView()
 }
 
-// ClosedWindow says why a client user's waiting run or reboot on a host may not start now, or "". ctx carries the context's database.
-func (h *PatchingHandler) ClosedWindow(ctx context.Context, hostID string) (string, error) {
-	w, err := h.maintenanceWindow(ctx, hostID, time.Now())
-	if err != nil || !w.restricted || w.open {
+// ClosedWindow says why a client user's waiting run or reboot may not go to a host now, or "". delay is how long the host
+// waits after it, and ctx carries the context's database.
+func (h *PatchingHandler) ClosedWindow(ctx context.Context, hostID string, delay time.Duration) (string, error) {
+	now := time.Now()
+	w, err := h.maintenanceWindow(ctx, hostID, now)
+	switch {
+	case err != nil || !w.restricted:
 		return "", err
+	case !w.open:
+		return w.closedForClient(), nil
+	case now.Add(delay).After(w.end):
+		return "The host's maintenance window ends before this would happen, on " + w.end.In(w.loc).Format(windowTimeFormat), nil
 	}
-	return w.closedForClient(), nil
+	return "", nil
 }
 
 func windowEndsFirst(end time.Time) *runRequestError {

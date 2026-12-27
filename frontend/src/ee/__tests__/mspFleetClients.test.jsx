@@ -43,6 +43,7 @@ const CLIENTS = {
 	can_view_hosts: true,
 	can_manage_users: true,
 	can_manage_hosts: true,
+	can_manage_policies: true,
 };
 const DENTAL = client("ok", {
 	id: "f1",
@@ -387,6 +388,26 @@ describe("an opened client of the shared workspace", () => {
 				["DELETE /msp/clients/c2", undefined],
 			]),
 		);
+	});
+
+	it("locks the window switch without Manage Policies, and nothing else", async () => {
+		const { sent } = await open({
+			permissions: { ...CLIENTS, can_manage_policies: false },
+		});
+		fireEvent.click(
+			within(await line("Coastline Cars")).getByRole("button", {
+				name: "Edit Coastline Cars",
+			}),
+		);
+		expect(
+			await dialog().findByRole("switch", {
+				name: /outside the maintenance window/,
+			}),
+		).toBeDisabled();
+		expect(dialog().getByText(/needs Manage Policies/)).toBeVisible();
+		fireEvent.click(dialog().getByRole("button", { name: "Save client" }));
+		await waitFor(() => expect(sent).toHaveLength(1));
+		expect(sent[0][1]).toMatchObject({ act_outside_window: false });
 	});
 
 	const CHANGES = /^(add client|edit|delete) ?/i;
