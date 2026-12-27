@@ -2587,7 +2587,8 @@ func TestRunStepsLostCreateOfAGuestThatCannotFreeze(t *testing.T) {
 	}{
 		"off and off, taken":     {off, off, values{"state": "ready", "thawed": nil}, "", false},
 		"off and off, failed":    {off, off, values{"state": "failed", "thawed": nil}, "", false},
-		"off and off, absent":    {off, off, values{"state": "absent", "thawed": nil}, "", true},
+		"off and off, absent":    {off, off, values{"state": "absent", "thawed": nil}, "", false},
+		"missing after, absent":  {off, missing, values{"state": "absent", "thawed": nil}, "", true},
 		"off and on":             {off, on, values{"state": "ready", "thawed": nil}, "", true},
 		"on and off":             {on, off, values{"state": "ready", "thawed": nil}, "", true},
 		"missing before":         {missing, off, values{"state": "ready", "thawed": nil}, "", true},
