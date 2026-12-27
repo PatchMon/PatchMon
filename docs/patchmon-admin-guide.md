@@ -3332,7 +3332,7 @@ Do not go by `cgroup.events` alone: it can say `frozen 0` for a container that i
 
 - **A snapshot or backup task of this container is still running:** do not thaw it here. For a snapshot, go on with [a snapshot task that does not end](#snapshot-task-hanging).
 - **The first file says `1`:** `lxc-unfreeze -n 112` thaws the container.
-- **The second file says `1`:** a snapshot has frozen it. Take the freeze off:
+- **The second file says `1`:** a snapshot has frozen it. `lxc-unfreeze` does not help here: it ends without an error and changes nothing. Take the freeze off this way:
 
   ```bash
   echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
