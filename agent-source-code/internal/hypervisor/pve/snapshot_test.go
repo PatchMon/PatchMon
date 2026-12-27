@@ -60,6 +60,7 @@ func newSimulated(t *testing.T, g hypervisor.Identity) *simulated {
 	n := newNode(t)
 	s := &simulated{active: "inactive", taskOf: g.ExternalID, started: testNow, fs: "thawed", status: "running", failAt: -1, replies: map[string]string{
 		"/cluster/status":           testdata(t, "status-standalone.json"),
+		"/version":                  testdata(t, "version.json"),
 		"/cluster/ha/resources":     "[]",
 		"/cluster/replication":      "[]",
 		"/storage":                  `[{"storage":"local","type":"dir","path":"/var/lib/vz"},{"storage":"local-lvm","type":"lvmthin","vgname":"pve","thinpool":"data"},{"storage":"tank","type":"zfspool","pool":"tank"}]`,

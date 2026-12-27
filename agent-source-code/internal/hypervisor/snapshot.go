@@ -19,6 +19,7 @@ const (
 	CodeTaskHanging        = "task_hanging"
 	CodeGuestProtected     = "guest_protected"
 	CodeNotSupported       = "snapshots_not_supported"
+	CodeHypervisorTooOld   = "hypervisor_too_old"
 	CodeStorageUnsupported = "storage_unsupported"
 	CodeStorageTooFull     = "storage_too_full"
 	CodeProofFailed        = "proof_failed"

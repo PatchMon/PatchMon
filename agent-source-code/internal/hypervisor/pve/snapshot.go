@@ -33,6 +33,9 @@ const (
 
 	// snapshotsOnClusters is turned off if the two-node test has not passed.
 	snapshotsOnClusters = true
+
+	// minSnapshotRelease is the oldest Proxmox VE on which snapshots have been tested.
+	minSnapshotRelease = "9.1"
 )
 
 // taskUnit holds the pvesh that creates or deletes a snapshot. Outside the helper's own cgroup it
@@ -354,11 +357,40 @@ func (d *Driver) protected(ctx context.Context) (map[string]bool, error) {
 	return out, nil
 }
 
+func (d *Driver) tooOldForSnapshots(ctx context.Context) (bool, error) {
+	var version struct {
+		Version scalar `json:"version"`
+	}
+	if err := d.get(ctx, &version, "/version"); err != nil {
+		return false, err
+	}
+	return olderRelease(string(version.Version), minSnapshotRelease), nil
+}
+
+// olderRelease compares the first two numbers. A version it cannot read counts as older.
+func olderRelease(version, than string) bool {
+	numbers := func(v string) []int {
+		var major, minor int
+		if n, _ := fmt.Sscanf(v, "%d.%d", &major, &minor); n != 2 {
+			return nil
+		}
+		return []int{major, minor}
+	}
+	return slices.Compare(numbers(version), numbers(than)) < 0
+}
+
 func (d *Driver) readiness(ctx context.Context, g *guest) (hypervisor.Readiness, error) {
 	r := hypervisor.Readiness{Locked: g.conf["lock"] != "", Storage: []hypervisor.Storage{}, CanFreeze: g.canFreeze()}
 	refuse := func(code string) (hypervisor.Readiness, error) {
 		r.Code = &code
 		return r, nil
+	}
+	tooOld, err := d.tooOldForSnapshots(ctx)
+	if err != nil {
+		return r, err
+	}
+	if tooOld {
+		return refuse(hypervisor.CodeHypervisorTooOld)
 	}
 	if g.conf.template() || g.clustered && !snapshotsOnClusters {
 		return refuse(hypervisor.CodeNotSupported)

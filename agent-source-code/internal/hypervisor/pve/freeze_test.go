@@ -148,6 +148,50 @@ func (s *simulated) freezeGroups(t *testing.T) {
 	}
 }
 
+func TestSnapshotsNeedATestedProxmox(t *testing.T) {
+	for version, tooOld := range map[string]bool{"9.1": false, "9.1.0~3": false, "9.3.1": false, "9.10.2": false, "10.0": false, "9.0.18": true, "8.4.21": true, "8.10.1": true, "": true, "x": true, "9": true} {
+		if got := olderRelease(version, "9.1"); got != tooOld {
+			t.Errorf("%q: %t", version, got)
+		}
+	}
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		s := newSimulated(t, g)
+		s.replies["/version"] = `{"release":"8.4","version":"8.4.21"}`
+		r, err := s.Check(ctx(t), g)
+		if err != nil || r.Ready || r.Code == nil || *r.Code != "hypervisor_too_old" {
+			t.Errorf("%s: %+v %v", g.Kind, r, err)
+		}
+		_, err = s.CreateSnapshot(ctx(t), g, newSnapshot)
+		wantCode(t, g.Kind, err, "hypervisor_too_old")
+		if len(s.tasks) != 0 {
+			t.Errorf("%s: touched the guest: %q", g.Kind, s.tasks)
+		}
+		s.snaps = []map[string]any{ours()}
+		if st, err := s.SnapshotStatus(ctx(t), g, newSnapshot); err != nil || st.State != "ready" {
+			t.Errorf("%s status: %+v %v", g.Kind, st, err)
+		}
+		if err := s.DeleteSnapshot(ctx(t), g, oldSnapshot); err != nil || len(s.snaps) != 0 {
+			t.Errorf("%s delete: %v", g.Kind, err)
+		}
+	}
+}
+
+func TestTheGuestListSaysThatProxmoxIsTooOld(t *testing.T) {
+	for version, want := range map[string]bool{"8.4.21": true, "9.1.1": false} {
+		s := newSimulated(t, vm)
+		s.replies["/version"], s.replies["/cluster/resources"] = `{"version":"`+version+`"}`, testdata(t, "resources.json")
+		guests, err := s.List(ctx(t), true)
+		if err != nil || len(guests) == 0 {
+			t.Fatal(guests, err)
+		}
+		for _, g := range guests {
+			if tooOld := g.Snapshot.Reason != nil && *g.Snapshot.Reason == "hypervisor_too_old"; tooOld != want || want && g.Snapshot.Supported {
+				t.Errorf("%s, guest %s: %+v", version, g.ExternalID, g.Snapshot)
+			}
+		}
+	}
+}
+
 func TestCheckSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
 	for agent, want := range map[string]bool{"1": true, "enabled=1": true, "enabled=0": false, "0": false, "off,type=virtio": false, "No": false, "on": true, "fstrim_cloned_disks=1,enabled=1": true,
 		"fstrim_cloned_disks=1": false, "": false, "enabled=what": true, "1,freeze-fs=0": true} {
