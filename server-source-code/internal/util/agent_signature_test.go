@@ -226,3 +226,102 @@ func TestAgentFilesCommand(t *testing.T) {
 		t.Errorf("not a version: code %d, want 1", code)
 	}
 }
+
+func embedSignature(t *testing.T, name, text string) {
+	t.Helper()
+	previous := embeddedSignature
+	embeddedSignature = func(n string) string {
+		if n == name {
+			return text
+		}
+		return ""
+	}
+	t.Cleanup(func() { embeddedSignature = previous })
+}
+
+func TestAgentSignature_EmbeddedStandsInForAMissingFile(t *testing.T) {
+	path := buildFixtureAgent(t, "windows", "arm64", "2.2.0", "-trimpath")
+	hash := fileHash(t, path)
+	embedded := signatureText("windows", "arm64", "2.2.0", hash)
+	embedSignature(t, "patchmon-agent-windows-arm64.exe", embedded)
+
+	if got := agentVersionAt(t, path); got != "2.2.0" {
+		t.Errorf("version = %q, want 2.2.0", got)
+	}
+	if got := AgentSignature(path, hash); got != embedded {
+		t.Errorf("signature = %q, want the embedded one", got)
+	}
+
+	onDisk := signatureText("windows", "arm64", "2.2.1", hash)
+	writeFile(t, path+".sig", onDisk)
+	if got := AgentSignature(path, hash); got != onDisk {
+		t.Errorf("signature = %q, want the file", got)
+	}
+	if got := agentVersionAt(t, path); got != "2.2.1" {
+		t.Errorf("version = %q, want the file's 2.2.1", got)
+	}
+
+	for label, unfit := range map[string]string{
+		"older release": signatureText("windows", "arm64", "2.1.55", strings.Repeat("a", 64)),
+		"other os":      signatureText("linux", "arm64", "2.2.0", hash),
+		"junk":          "junk",
+		"empty":         "",
+		"huge":          onDisk + strings.Repeat("\n", MaxSignatureFileBytes),
+	} {
+		writeFile(t, path+".sig", unfit)
+		if got := AgentSignature(path, hash); got != embedded {
+			t.Errorf("%s: signature = %q, want the embedded one", label, got)
+		}
+		if got := agentVersionAt(t, path); got != "2.2.0" {
+			t.Errorf("%s: version = %q, want the embedded 2.2.0", label, got)
+		}
+	}
+}
+
+func TestAgentSignature_NothingFits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "patchmon-agent-linux-386")
+	writeFile(t, path, "agent")
+	old := signatureText("linux", "386", "2.1.55", strings.Repeat("a", 64))
+	writeFile(t, path+".sig", old)
+	embedSignature(t, "patchmon-agent-linux-386", signatureText("linux", "386", "2.2.0", strings.Repeat("b", 64)))
+	if got := AgentSignature(path, fileHash(t, path)); got != old {
+		t.Errorf("signature = %q, want the file as it is", got)
+	}
+	if got := agentVersionAt(t, path); got != "" {
+		t.Errorf("version = %q, want none", got)
+	}
+}
+
+func TestAgentSignature_EmbeddedMustNameExactlyThisBinary(t *testing.T) {
+	const name = "patchmon-agent-freebsd-amd64"
+	content := "agent"
+	sum := sha256.Sum256([]byte(content))
+	hash := hex.EncodeToString(sum[:])
+	for label, text := range map[string]string{
+		"none":          "",
+		"other hash":    signatureText("freebsd", "amd64", "2.2.0", strings.Repeat("0", 64)),
+		"other os":      signatureText("linux", "amd64", "2.2.0", hash),
+		"other arch":    signatureText("freebsd", "arm64", "2.2.0", hash),
+		"other version": signatureText("freebsd", "amd64", "latest", hash),
+	} {
+		t.Run(label, func(t *testing.T) {
+			embedSignature(t, name, text)
+			path := filepath.Join(t.TempDir(), name)
+			writeFile(t, path, content)
+			if got := AgentSignature(path, hash); got != "" {
+				t.Errorf("signature = %q, want none", got)
+			}
+			if got := agentVersionAt(t, path); got != "" {
+				t.Errorf("version = %q, want none", got)
+			}
+		})
+	}
+}
+
+func TestEmbeddedSignature_UnknownNames(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../signature_file.go", "patchmon-agent-plan9-amd64", "/etc/passwd"} {
+		if got := embeddedSignature(name); got != "" {
+			t.Errorf("embeddedSignature(%q) = %q, want none", name, got)
+		}
+	}
+}
