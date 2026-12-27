@@ -18,6 +18,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { adminHostsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	fieldErrors,
 	policyKeys,
@@ -35,6 +36,7 @@ import {
 	settingsForWrite,
 } from "../../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
+import LoadError from "../LoadError";
 import PageHeader from "../layout/PageHeader";
 import TableShell from "../ui/TableShell";
 import { refusalWithHosts } from "./AssignmentsPanel";
@@ -474,11 +476,12 @@ const sectionList = (sections) =>
 
 const OverridesList = ({ onOpen }) => {
 	const [offset, setOffset] = useState(0);
-	const { data, isLoading, error } = useQuery({
+	const listQuery = useQuery({
 		queryKey: policyKeys.overrides(offset),
 		queryFn: () => policyOverridesAPI.list({ limit: PAGE_SIZE, offset }),
 		placeholderData: keepPreviousData,
 	});
+	const { data, isLoading } = listQuery;
 	const rows = data?.overrides ?? [];
 	const total = data?.total ?? 0;
 	const open = (row) =>
@@ -497,10 +500,8 @@ const OverridesList = ({ onOpen }) => {
 				<div className="flex items-center justify-center h-24">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
-			) : error ? (
-				<p className="text-sm text-danger-600 dark:text-danger-400">
-					{refusalMessage(error, "Could not load the overrides")}
-				</p>
+			) : failedToLoad(listQuery) ? (
+				<LoadError query={listQuery} what="the overrides" />
 			) : rows.length === 0 ? (
 				<p className="text-sm text-secondary-500 dark:text-white">
 					No host has an override. Every host follows its policy.

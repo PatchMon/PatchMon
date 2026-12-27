@@ -3,6 +3,8 @@ import { FolderOpen, Plus, RefreshCw, Search, Server, X } from "lucide-react";
 import { useEffect, useId, useMemo, useState } from "react";
 import { hostGroupsQuery, hostNamesQuery } from "../../queries/pageQueries";
 import { dashboardAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import SegmentedControl from "../ui/SegmentedControl";
 import { controlClass } from "./PolicyFields";
 
@@ -13,9 +15,17 @@ export const useTargetNames = () => {
 		const groupMap = new Map((groups.data || []).map((g) => [g.id, g]));
 		const hostMap = new Map((hosts.data || []).map((h) => [h.id, h]));
 		const nameOf = (type, id) => {
-			if (type === "group") return groupMap.get(id)?.name ?? "Unknown group";
+			if (type === "group")
+				return (
+					groupMap.get(id)?.name ??
+					(groups.isError ? "Group (name not loaded)" : "Unknown group")
+				);
 			const h = hostMap.get(id);
-			return h?.friendly_name || h?.hostname || "Unknown host";
+			return (
+				h?.friendly_name ||
+				h?.hostname ||
+				(hosts.isError ? "Host (name not loaded)" : "Unknown host")
+			);
 		};
 		return {
 			nameOf,
@@ -23,7 +33,14 @@ export const useTargetNames = () => {
 			groups: groups.data || [],
 			loading: groups.isLoading || hosts.isLoading,
 		};
-	}, [groups.data, hosts.data, groups.isLoading, hosts.isLoading]);
+	}, [
+		groups.data,
+		hosts.data,
+		groups.isLoading,
+		hosts.isLoading,
+		groups.isError,
+		hosts.isError,
+	]);
 };
 
 export const TargetChip = ({ type, name, onRemove, removeLabel, tone }) => {
@@ -142,6 +159,8 @@ export const TargetPicker = ({
 					sub: h.hostname && h.hostname !== h.friendly_name ? h.hostname : "",
 				}));
 	const loading = type === "group" ? groups.isLoading : hosts.isFetching;
+	const query = type === "group" ? groups : hosts;
+	const failed = failedToLoad(query);
 
 	return (
 		<div className="space-y-2">
@@ -186,7 +205,16 @@ export const TargetPicker = ({
 						Loading
 					</li>
 				)}
-				{!loading && results.length === 0 && (
+				{!loading && failed && (
+					<li className="px-3 py-2">
+						<LoadError
+							query={query}
+							what={type === "group" ? "the groups" : "the hosts"}
+							compact
+						/>
+					</li>
+				)}
+				{!loading && !failed && results.length === 0 && (
 					<li className="px-3 py-2 text-sm text-secondary-500 dark:text-secondary-300">
 						{type === "group" ? "No groups match" : "No hosts match"}
 					</li>

@@ -19,6 +19,7 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	fieldErrors,
 	policiesAPI,
@@ -27,6 +28,7 @@ import {
 	rolloutsAPI,
 } from "../../utils/policiesApi";
 import { moveItem } from "../../utils/policySettings";
+import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
@@ -87,12 +89,14 @@ const RolloutModal = ({ rolloutId, onClose, canWrite }) => {
 	const queryClient = useQueryClient();
 	const { hostName } = useTargetNames();
 	useDialogFocus(panelRef, { isOpen: true, onClose });
-	const { data: ro, isLoading } = useQuery({
+	const rolloutQuery = useQuery({
 		queryKey: policyKeys.rollout(rolloutId),
 		queryFn: () => rolloutsAPI.get(rolloutId),
 		refetchInterval: (q) =>
 			ACTIVE_ROLLOUT.includes(q.state.data?.status) ? 15000 : false,
 	});
+
+	const { data: ro, isLoading } = rolloutQuery;
 
 	const act = useMutation({
 		mutationFn: ({ kind, hostId }) => {
@@ -209,7 +213,9 @@ const RolloutModal = ({ rolloutId, onClose, canWrite }) => {
 						</button>
 					</div>
 					<div className="px-6 py-4 flex-1 overflow-y-auto space-y-4">
-						{isLoading || !ro ? (
+						{failedToLoad(rolloutQuery) ? (
+							<LoadError query={rolloutQuery} what="the rollout" />
+						) : isLoading || !ro ? (
 							<div className="flex items-center justify-center h-32">
 								<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 							</div>
@@ -395,7 +401,7 @@ const RolloutsList = ({ policyId, canWrite, id }) => {
 	const { canManagePatching } = useAuth();
 	const canAct = canWrite && canManagePatching();
 	const [open, setOpen] = useState(null);
-	const { data: rollouts, isLoading } = useQuery({
+	const rolloutsQuery = useQuery({
 		queryKey: policyKeys.rollouts(policyId),
 		queryFn: () => policiesAPI.listRollouts(policyId),
 		refetchInterval: (q) =>
@@ -403,6 +409,7 @@ const RolloutsList = ({ policyId, canWrite, id }) => {
 				? 30000
 				: false,
 	});
+	const { data: rollouts, isLoading } = rolloutsQuery;
 	return (
 		<section
 			id={id}
@@ -415,6 +422,8 @@ const RolloutsList = ({ policyId, canWrite, id }) => {
 				<div className="flex items-center justify-center h-24">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
+			) : failedToLoad(rolloutsQuery) ? (
+				<LoadError query={rolloutsQuery} what="the rollouts" />
 			) : (rollouts || []).length === 0 ? (
 				<p className="text-sm text-secondary-500 dark:text-white">
 					No rollouts yet. One starts when the schedule fires for a policy with
@@ -525,14 +534,16 @@ const RolloutsList = ({ policyId, canWrite, id }) => {
 	);
 };
 
-const RingsPanel = ({ policy, canWrite, idPrefix = "" }) => {
+const RingsPanel = ({ policy, canWrite: mayWrite, idPrefix = "" }) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const { nameOf } = useTargetNames();
-	const { data: rings, isLoading } = useQuery({
+	const ringsQuery = useQuery({
 		queryKey: policyKeys.rings(policy.id),
 		queryFn: () => policiesAPI.getRings(policy.id),
 	});
+	const { data: rings, isLoading } = ringsQuery;
+	const canWrite = mayWrite && rings !== undefined;
 	const once = useSingleFlight();
 	const [draft, setDraft] = useState(null);
 	const [errors, setErrors] = useState({});
@@ -604,6 +615,8 @@ const RingsPanel = ({ policy, canWrite, idPrefix = "" }) => {
 					<div className="flex items-center justify-center h-24">
 						<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 					</div>
+				) : failedToLoad(ringsQuery) ? (
+					<LoadError query={ringsQuery} what="the rings" />
 				) : current.length === 0 ? (
 					<p className="text-sm text-secondary-500 dark:text-white">
 						No rings. The policy patches all its hosts at once.
@@ -773,7 +786,7 @@ const RingsPanel = ({ policy, canWrite, idPrefix = "" }) => {
 			</section>
 			<RolloutsList
 				policyId={policy.id}
-				canWrite={canWrite}
+				canWrite={mayWrite}
 				id={idPrefix ? `${idPrefix}rollouts` : undefined}
 			/>
 		</div>

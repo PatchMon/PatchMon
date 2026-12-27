@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PortalSignInSettings, {
 	portalSettingsQuery,
 } from "../../components/settings/PortalSignInSettings";
@@ -113,10 +114,12 @@ const OidcSettings = () => {
 		portalSettings.isLoading && portalSettings.errorUpdateCount === 0;
 
 	// Fetch roles for dynamic role mapping table
-	const { data: rolesData } = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
+
+	const rolesData = rolesQuery.data;
 
 	// Sort roles: superadmin > admin > host_manager > user > readonly, then custom alphabetically
 	const sortedRoles = useMemo(() => {
@@ -799,6 +802,7 @@ const OidcSettings = () => {
 								</p>
 							</div>
 						)}
+						<LoadError query={rolesQuery} what="the roles" compact />
 						<div className="overflow-x-auto rounded-xl border border-secondary-200 dark:border-secondary-600">
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">

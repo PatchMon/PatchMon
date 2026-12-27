@@ -25,7 +25,9 @@ import {
 	formatRelativeTime,
 	settingsAPI,
 } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import HostStatusPills from "../HostStatusPills";
+import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import { SeverityBadge, StatusBadge, TypeBadge } from "./alertBadges";
@@ -427,6 +429,8 @@ const AlertDrawer = ({
 						<p className="text-sm text-secondary-500 dark:text-secondary-300">
 							Loading history...
 						</p>
+					) : failedToLoad(history) ? (
+						<LoadError query={history} what="the history" compact />
 					) : entries.length === 0 ? (
 						<p className="text-sm text-secondary-500 dark:text-secondary-300">
 							No history recorded.

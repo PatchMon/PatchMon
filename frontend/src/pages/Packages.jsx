@@ -4,7 +4,6 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	ArrowDown,
 	ArrowUp,
 	ArrowUpDown,
@@ -29,6 +28,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
@@ -63,6 +63,7 @@ import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useRangeSelect } from "../hooks/useRangeSelect";
 import { dashboardAPI, packagesAPI } from "../utils/api";
 import { isMacOSHost } from "../utils/hostPlatform";
+import { failedToLoad } from "../utils/loadErrors";
 import { packageCategoryLabel } from "../utils/packageCategory";
 import { patchRunsToast } from "../utils/patchingApi";
 import {
@@ -327,12 +328,7 @@ const Packages = () => {
 		}
 	}, [filterParam]);
 
-	const {
-		data: packagesResponse,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery({
+	const packagesQuery = useQuery({
 		queryKey: [
 			"packages",
 			hostFilter,
@@ -383,6 +379,8 @@ const Packages = () => {
 		staleTime: 5 * 60 * 1000, // Data stays fresh for 5 minutes
 	});
 
+	const { data: packagesResponse, isLoading } = packagesQuery;
+
 	// Extract packages from the response and normalise the data structure
 	const packages = useMemo(() => {
 		if (!packagesResponse?.packages) return [];
@@ -405,17 +403,22 @@ const Packages = () => {
 	const endIndex = Math.min(startIndex + packages.length, totalPackages);
 
 	// Fetch dashboard stats for card counts (consistent with homepage)
-	const { data: dashboardStats } = useQuery({
+	const statsQuery = useQuery({
 		queryKey: ["dashboardStats"],
 		queryFn: () => dashboardAPI.getStats().then((res) => res.data),
 		enabled: !dashboardClosed,
 	});
 
-	const { data: categories = [] } = useQuery({
+	const { data: dashboardStats } = statsQuery;
+	const statsFailed = failedToLoad(statsQuery);
+
+	const categoriesQuery = useQuery({
 		queryKey: ["packageCategories"],
 		queryFn: () => packagesAPI.getCategories().then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 	});
+
+	const { data: categories = [] } = categoriesQuery;
 
 	const { refresh: handleRefresh, isRefreshing } = usePageRefresh(
 		PACKAGES_REFRESH_KEYS,
@@ -482,7 +485,7 @@ const Packages = () => {
 	};
 
 	// Lightweight host options for the host filter and patch wizard labels.
-	const { data: hosts } = useQuery({
+	const hostOptionsQuery = useQuery({
 		queryKey: ["hostOptions", "packages"],
 		queryFn: () =>
 			dashboardAPI.getHostOptions({ limit: 5000 }).then((res) => res.data),
@@ -490,6 +493,8 @@ const Packages = () => {
 		staleTime: 5 * 60 * 1000, // Data stays fresh for 5 minutes
 		refetchOnWindowFocus: false, // Don't refetch when window regains focus
 	});
+
+	const { data: hosts } = hostOptionsQuery;
 
 	const patchModalHostName =
 		hosts?.find((h) => h.id === hostFilter)?.friendly_name ||
@@ -503,7 +508,7 @@ const Packages = () => {
 	// Host-scoped card figures. The fleet numbers come from a periodic
 	// system_statistics snapshot and are never host-aware, so a single host
 	// needs its own live counts.
-	const { data: scopedHost } = useQuery({
+	const scopedHostQuery = useQuery({
 		queryKey: ["packagesHostStats", hostFilter],
 		queryFn: () =>
 			dashboardAPI
@@ -512,6 +517,10 @@ const Packages = () => {
 		enabled: isHostScoped && !hostsClosed,
 		staleTime: 60 * 1000,
 	});
+
+	const { data: scopedHost } = scopedHostQuery;
+	const noHostFigure = failedToLoad(scopedHostQuery) ? "-" : 0;
+	const noFleetFigure = dashboardClosed || statsFailed ? "-" : 0;
 
 	const selectHostFilter = (value) => {
 		const next = new URLSearchParams(searchParams);
@@ -873,7 +882,7 @@ const Packages = () => {
 	// summary move as you click through it is how "12" and "19" ended up side by
 	// side meaning different things.
 	const totalPackagesCount = isHostScoped
-		? (scopedHost?.stats?.total_packages ?? 0)
+		? (scopedHost?.stats?.total_packages ?? noHostFigure)
 		: totalPackages;
 
 	// Backend aggregate across the whole filtered set, not just this page. Only
@@ -882,13 +891,12 @@ const Packages = () => {
 	const totalInstallationsCount = packagesResponse?.totalInstalls ?? 0;
 
 	const outdatedPackagesCount = isHostScoped
-		? (scopedHost?.stats?.outdated_packages ?? 0)
-		: (dashboardStats?.cards?.totalOutdatedPackages ??
-			(dashboardClosed ? "-" : 0));
+		? (scopedHost?.stats?.outdated_packages ?? noHostFigure)
+		: (dashboardStats?.cards?.totalOutdatedPackages ?? noFleetFigure);
 
 	const securityUpdatesCount = isHostScoped
-		? (scopedHost?.stats?.security_updates ?? 0)
-		: (dashboardStats?.cards?.securityUpdates ?? (dashboardClosed ? "-" : 0));
+		? (scopedHost?.stats?.security_updates ?? noHostFigure)
+		: (dashboardStats?.cards?.securityUpdates ?? noFleetFigure);
 	const securityCoverage = isHostScoped
 		? null
 		: securityUpdatesCoverage(dashboardStats);
@@ -1079,6 +1087,11 @@ const Packages = () => {
 											</>
 										)}
 									</select>
+									<LoadError
+										query={categoriesQuery}
+										what="the categories"
+										compact
+									/>
 								</div>
 								<div>
 									<label htmlFor={updateStatusFilterId} className={labelClass}>
@@ -1119,6 +1132,11 @@ const Packages = () => {
 											</option>
 										))}
 									</select>
+									<LoadError
+										query={hostOptionsQuery}
+										what="the hosts"
+										compact
+									/>
 								</div>
 								{hasMacHosts && (
 									<Toggle
@@ -1179,31 +1197,8 @@ const Packages = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="space-y-6">
-				<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-					<div className="flex">
-						<AlertTriangle className="h-5 w-5 text-danger-400" />
-						<div className="ml-3">
-							<h3 className="text-sm font-medium text-danger-800">
-								Error loading packages
-							</h3>
-							<p className="text-sm text-danger-700 mt-1">
-								{error.message || "Failed to load packages"}
-							</p>
-							<button
-								type="button"
-								onClick={() => refetch()}
-								className="mt-2 btn-danger text-xs"
-							>
-								Try again
-							</button>
-						</div>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(packagesQuery)) {
+		return <LoadError query={packagesQuery} what="the packages" />;
 	}
 
 	return (

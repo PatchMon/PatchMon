@@ -363,7 +363,7 @@ describe("Compliance Dashboard", () => {
 
 			await waitFor(() => {
 				expect(
-					screen.getByText(/Failed to load compliance dashboard/i),
+					screen.getByText(/Could not load the compliance dashboard/i),
 				).toBeInTheDocument();
 			});
 		});

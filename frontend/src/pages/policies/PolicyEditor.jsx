@@ -13,6 +13,7 @@ import {
 	useParams,
 	useSearchParams,
 } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import AssignmentsPanel, {
 	refusalWithHosts,
@@ -44,6 +45,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { policiesListQuery } from "../../queries/pageQueries";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	applyResultMessage,
 	fieldErrors,
@@ -119,11 +121,13 @@ const PolicyEditor = ({ id }) => {
 	const inherited = policy?.is_default
 		? undefined
 		: defaults.data?.find((p) => p.is_default)?.settings?.schedule;
-	const { data: assignments } = useQuery({
+	const assignmentsQuery = useQuery({
 		queryKey: policyKeys.assignments(id),
 		queryFn: () => policiesAPI.listAssignments(id),
 		enabled: Boolean(policy) && !policy?.is_default,
 	});
+
+	const assignments = assignmentsQuery.data;
 
 	const [form, setForm] = useState(() => formFrom(policy));
 	const once = useSingleFlight();
@@ -308,7 +312,7 @@ const PolicyEditor = ({ id }) => {
 			</div>
 		);
 	}
-	if (error || !policy) {
+	if (!policy) {
 		return (
 			<div className="space-y-4">
 				<Link
@@ -374,6 +378,8 @@ const PolicyEditor = ({ id }) => {
 					</p>
 					<CoordinationRules embedded />
 				</>
+			) : failedToLoad(assignmentsQuery) ? (
+				<LoadError query={assignmentsQuery} what="this policy's assignments" />
 			) : (
 				<CoordinationRules
 					embedded

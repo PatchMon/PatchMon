@@ -24,6 +24,7 @@ import {
 import { useMemo, useRef, useState } from "react";
 import { SiDiscord, SiNtfy } from "react-icons/si";
 import { Link } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
@@ -47,6 +48,7 @@ import {
 	hostGroupsAPI,
 	notificationsAPI,
 } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	detectWebhookFormat,
 	WEBHOOK_FORMATS,
@@ -820,6 +822,11 @@ const DestinationModal = ({
 
 /* ───────────────── Route Modal ───────────────── */
 
+const restrictionNote = (chosen, what) =>
+	chosen > 0
+		? `The hosts and groups chosen before stay in this ${what}.`
+		: `Without a choice, this ${what} covers all hosts.`;
+
 const RouteModal = ({
 	isOpen,
 	onClose,
@@ -828,6 +835,8 @@ const RouteModal = ({
 	destinations,
 	hostGroups,
 	hosts,
+	listQueries,
+	destQuery,
 	isPending,
 }) => {
 	const parseArr = (v) => (Array.isArray(v) ? v : []);
@@ -949,6 +958,7 @@ const RouteModal = ({
 								</option>
 							))}
 						</select>
+						<LoadError query={destQuery} what="the destinations" compact />
 					</div>
 
 					<div>
@@ -998,6 +1008,16 @@ const RouteModal = ({
 							))}
 						</select>
 					</div>
+
+					<LoadError
+						query={listQueries}
+						what="the host groups and hosts to choose from"
+						note={restrictionNote(
+							form.host_group_ids.length + form.host_ids.length,
+							"rule",
+						)}
+						compact
+					/>
 
 					{hostGroups.length > 0 && (
 						<div>
@@ -1091,6 +1111,8 @@ const ReportModal = ({
 	editingReport,
 	destinations,
 	hostGroups,
+	groupsQuery,
+	destQuery,
 	isPending,
 }) => {
 	const defRow = editingReport?.definition || {};
@@ -1353,7 +1375,13 @@ const ReportModal = ({
 						<label className="block text-sm font-medium text-secondary-700 dark:text-white mb-2">
 							Deliver to
 						</label>
-						{destinations.length === 0 ? (
+						<LoadError
+							query={destQuery}
+							what="the destinations"
+							note="The ones chosen before stay in this report."
+							compact
+						/>
+						{failedToLoad(destQuery) ? null : destinations.length === 0 ? (
 							<p className="text-xs text-secondary-500">
 								Add a destination first.
 							</p>
@@ -1376,6 +1404,13 @@ const ReportModal = ({
 							</div>
 						)}
 					</div>
+
+					<LoadError
+						query={groupsQuery}
+						what="the host groups to choose from"
+						note={restrictionNote(form.host_group_ids.length, "report")}
+						compact
+					/>
 
 					{hostGroups.length > 0 && (
 						<div>
@@ -1472,18 +1507,22 @@ export const NotificationPanel = ({ panel }) => {
 	const logPageSize = 50;
 
 	// Queries
-	const { data: destinations = [], isLoading: destLoading } = useQuery({
+	const destQuery = useQuery({
 		queryKey: ["notifications", "destinations"],
 		queryFn: () => notificationsAPI.listDestinations().then((r) => r.data),
 		enabled: canManage,
 	});
-	const { data: routes = [], isLoading: routesLoading } = useQuery({
+	const { data: destinations = [], isLoading: destLoading } = destQuery;
+	const destFailed = failedToLoad(destQuery);
+	const routesQuery = useQuery({
 		queryKey: ["notifications", "routes"],
 		queryFn: () => notificationsAPI.listRoutes().then((r) => r.data),
 		enabled: canManage,
 	});
+	const { data: routes = [], isLoading: routesLoading } = routesQuery;
+	const routesFailed = failedToLoad(routesQuery);
 	const unroutedFailures = unroutedFailureEvents(routes);
-	const { data: deliveryLog = [], isLoading: logLoading } = useQuery({
+	const logQuery = useQuery({
 		queryKey: ["notifications", "delivery-log", logPage],
 		queryFn: () =>
 			notificationsAPI
@@ -1491,21 +1530,27 @@ export const NotificationPanel = ({ panel }) => {
 				.then((r) => r.data),
 		enabled: canLog,
 	});
-	const { data: scheduledReports = [], isLoading: reportsLoading } = useQuery({
+	const { data: deliveryLog = [], isLoading: logLoading } = logQuery;
+	const reportsQuery = useQuery({
 		queryKey: ["notifications", "scheduled-reports"],
 		queryFn: () => notificationsAPI.listScheduledReports().then((r) => r.data),
 		enabled: canManage,
 	});
-	const { data: hostGroups = [] } = useQuery({
+	const { data: scheduledReports = [], isLoading: reportsLoading } =
+		reportsQuery;
+	const groupsQuery = useQuery({
 		queryKey: ["host-groups"],
 		queryFn: () => hostGroupsAPI.list().then((r) => r.data ?? []),
 		enabled: canManage && canListHostGroups,
 	});
-	const { data: hostsData } = useQuery({
+	const { data: hostGroups = [] } = groupsQuery;
+	const hostsQuery = useQuery({
 		queryKey: ["hosts-list"],
 		queryFn: () => adminHostsAPI.list().then((r) => r.data),
 		enabled: canManage && canListHostGroups,
 	});
+
+	const { data: hostsData } = hostsQuery;
 
 	const hostGroupOptions = useMemo(
 		() => (Array.isArray(hostGroups) ? hostGroups : []),
@@ -1758,7 +1803,9 @@ export const NotificationPanel = ({ panel }) => {
 
 					{destLoading && <Loader2 className="h-5 w-5 animate-spin mx-auto" />}
 
-					{!destLoading && destinations.length === 0 && (
+					<LoadError query={destQuery} what="the destinations" />
+
+					{!destLoading && !destFailed && destinations.length === 0 && (
 						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
 							<p className="text-sm text-blue-800 dark:text-blue-200">
 								No destinations yet. Add one to start receiving notifications.
@@ -1880,7 +1927,11 @@ export const NotificationPanel = ({ panel }) => {
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
+					<LoadError query={routesQuery} what="the event rules" />
+					<LoadError query={destQuery} what="the destinations" compact />
+
 					{!routesLoading &&
+						!routesFailed &&
 						destinations.some((d) => d.id === INTERNAL_ALERTS_ID) &&
 						unroutedFailures.length > 0 && (
 							<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
@@ -1902,13 +1953,16 @@ export const NotificationPanel = ({ panel }) => {
 							</div>
 						)}
 
-					{!routesLoading && routes.length === 0 && destinations.length > 0 && (
-						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
-							<p className="text-sm text-blue-800 dark:text-blue-200">
-								No event rules yet. Event rules map events to destinations.
-							</p>
-						</div>
-					)}
+					{!routesLoading &&
+						!routesFailed &&
+						routes.length === 0 &&
+						destinations.length > 0 && (
+							<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									No event rules yet. Event rules map events to destinations.
+								</p>
+							</div>
+						)}
 
 					{routes.length > 0 && (
 						<TableShell>
@@ -2027,13 +2081,18 @@ export const NotificationPanel = ({ panel }) => {
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
-					{!reportsLoading && scheduledReports.length === 0 && (
-						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
-							<p className="text-sm text-blue-800 dark:text-blue-200">
-								No scheduled reports yet.
-							</p>
-						</div>
-					)}
+					<LoadError query={reportsQuery} what="the scheduled reports" />
+					<LoadError query={destQuery} what="the destinations" compact />
+
+					{!reportsLoading &&
+						!failedToLoad(reportsQuery) &&
+						scheduledReports.length === 0 && (
+							<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									No scheduled reports yet.
+								</p>
+							</div>
+						)}
 
 					{scheduledReports.length > 0 && (
 						<TableShell>
@@ -2132,7 +2191,10 @@ export const NotificationPanel = ({ panel }) => {
 						{logLoading && <Loader2 className="h-5 w-5 animate-spin" />}
 					</div>
 
-					{!logLoading && deliveryLog.length === 0 ? (
+					<LoadError query={logQuery} what="the delivery log" />
+
+					{failedToLoad(logQuery) ? null : !logLoading &&
+						deliveryLog.length === 0 ? (
 						<p className="text-sm text-secondary-500">
 							No delivery entries yet.
 						</p>
@@ -2265,6 +2327,8 @@ export const NotificationPanel = ({ panel }) => {
 				destinations={destinations}
 				hostGroups={hostGroupOptions}
 				hosts={hostOptions}
+				listQueries={[groupsQuery, hostsQuery]}
+				destQuery={destQuery}
 				isPending={createRoute.isPending || updateRoute.isPending}
 			/>
 			<ReportModal
@@ -2274,6 +2338,8 @@ export const NotificationPanel = ({ panel }) => {
 				onSave={handleReportSave}
 				editingReport={reportModal.editing}
 				destinations={destinations}
+				groupsQuery={groupsQuery}
+				destQuery={destQuery}
 				hostGroups={hostGroupOptions}
 				isPending={createReport.isPending || updateReport.isPending}
 			/>

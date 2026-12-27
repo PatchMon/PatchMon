@@ -1,0 +1,217 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	fireEvent,
+	render,
+	screen,
+	waitFor,
+	within,
+} from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import InlineMultiGroupEdit from "../../components/InlineMultiGroupEdit";
+import LoadError from "../../components/LoadError";
+import AssignmentsPanel from "../../components/policies/AssignmentsPanel";
+import RingsPanel from "../../components/policies/RingsPanel";
+import { TargetPicker } from "../../components/policies/targets";
+import { ConfirmProvider } from "../../contexts/ConfirmContext";
+import { ToastProvider } from "../../contexts/ToastContext";
+import { NotificationPanel } from "../../pages/settings/AlertChannels";
+import Integrations from "../../pages/settings/Integrations";
+import SettingsHostGroups from "../../pages/settings/SettingsHostGroups";
+import api from "../../utils/api";
+
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({
+		entitlements: { ui: {} },
+		canManageLicense: () => false,
+		canManageNotifications: () => true,
+		canViewNotificationLogs: () => true,
+		canManagePatching: () => true,
+		canManagePolicies: () => true,
+		canViewHosts: () => true,
+		hasPermission: () => true,
+	}),
+	useAuthOptional: () => null,
+}));
+vi.mock("../../contexts/ThemeContext", () => ({
+	useTheme: () => ({ isGlass: false }),
+	useThemeOptional: () => null,
+}));
+vi.mock("../../contexts/SettingsContext", () => ({
+	useSettings: () => ({ settings: {} }),
+}));
+
+const TOO_LARGE = "This list is too large to show at once";
+const DESTINATION = {
+	id: "d1",
+	channel_type: "email",
+	display_name: "Ops mail",
+	enabled: true,
+};
+const RULE = {
+	id: "r1",
+	destination_id: "d1",
+	destination_display_name: "Ops mail",
+	event_types: ["host_down"],
+	min_severity: "warning",
+	host_group_ids: ["g1"],
+	host_ids: ["h1"],
+	enabled: true,
+};
+
+let answers;
+const refuse = (status = 503, error = TOO_LARGE) =>
+	Promise.reject(
+		Object.assign(new Error("Request failed"), {
+			response: { status, data: { error } },
+		}),
+	);
+
+beforeEach(() => {
+	answers = {};
+	vi.spyOn(api, "get").mockImplementation((url) => {
+		const path = url.split("?")[0];
+		return path in answers
+			? Promise.resolve({ data: answers[path] })
+			: refuse();
+	});
+	vi.spyOn(api, "put").mockResolvedValue({ data: {} });
+});
+
+const show = (node, entry = "/") =>
+	render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<ToastProvider>
+				<MemoryRouter initialEntries={[entry]}>
+					<ConfirmProvider>{node}</ConfirmProvider>
+				</MemoryRouter>
+			</ToastProvider>
+		</QueryClientProvider>,
+	);
+
+describe("a list that could not be loaded", () => {
+	it.each([
+		[
+			"event rules",
+			<NotificationPanel key="1" panel="routes" />,
+			"Could not load the event rules",
+			/No event rules yet/,
+		],
+		[
+			"destinations",
+			<NotificationPanel key="2" panel="destinations" />,
+			"Could not load the destinations",
+			/No destinations yet/,
+		],
+		[
+			"scheduled reports",
+			<NotificationPanel key="3" panel="reports" />,
+			"Could not load the scheduled reports",
+			/No scheduled reports yet/,
+		],
+		[
+			"enrolment tokens",
+			<Integrations key="4" />,
+			"Could not load the tokens and API keys",
+			/created yet|Create a token/,
+		],
+		[
+			"host groups",
+			<SettingsHostGroups key="5" />,
+			"Could not load the host groups",
+			/No host groups found|first host group/,
+		],
+		[
+			"assignments",
+			<AssignmentsPanel key="6" policy={{ id: "p1" }} canWrite={false} />,
+			"Could not load the assignments",
+			/Not assigned yet/,
+		],
+	])(
+		"%s: says so, and not that there are none",
+		async (_n, page, title, none) => {
+			const { container } = show(page);
+			expect(await screen.findByText(title)).toBeVisible();
+			expect(screen.getAllByText(TOO_LARGE)[0]).toBeVisible();
+			expect(container.textContent).not.toMatch(none);
+		},
+	);
+
+	it("comes back with Try again", async () => {
+		show(<NotificationPanel panel="routes" />);
+		const panel = (
+			await screen.findByText("Could not load the event rules")
+		).closest('[role="alert"]');
+		answers["/notifications/routes"] = [RULE];
+		answers["/notifications/destinations"] = [DESTINATION];
+		fireEvent.click(within(panel).getByRole("button", { name: "Try again" }));
+		expect(await screen.findByText("Ops mail")).toBeVisible();
+		expect(screen.queryByText("Could not load the event rules")).toBeNull();
+	});
+
+	it("keeps what was loaded before", () => {
+		const refetch = vi.fn();
+		render(
+			<LoadError
+				query={{ isError: true, data: [1], error: new Error("x"), refetch }}
+				what="the rules"
+			/>,
+		);
+		expect(screen.getByRole("status")).toHaveTextContent(
+			"Could not refresh the rules. You see what was loaded before.",
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(refetch).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("a form whose list could not be loaded", () => {
+	it("keeps the hosts and groups an event rule has", async () => {
+		answers["/notifications/routes"] = [RULE];
+		answers["/notifications/destinations"] = [DESTINATION];
+		show(<NotificationPanel panel="routes" />);
+		fireEvent.click(await screen.findByRole("button", { name: /Edit/ }));
+		const dialog = await screen.findByRole("dialog");
+		await waitFor(() =>
+			expect(dialog).toHaveTextContent(
+				/Could not load the host groups and hosts.*chosen before stay in this rule/,
+			),
+		);
+		fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+		await waitFor(() => expect(api.put).toHaveBeenCalledTimes(1));
+		expect(api.put.mock.calls[0][1]).toMatchObject({
+			host_group_ids: ["g1"],
+			host_ids: ["h1"],
+		});
+	});
+
+	it("does not offer to write rings over rings it does not know", async () => {
+		show(<RingsPanel policy={{ id: "p1" }} canWrite />);
+		expect(await screen.findByText("Could not load the rings")).toBeVisible();
+		expect(screen.queryByRole("button", { name: "Add ring" })).toBeNull();
+		expect(screen.queryByText(/No rings\./)).toBeNull();
+		expect(
+			await screen.findByText("Could not load the rollouts"),
+		).toBeVisible();
+		expect(screen.queryByText(/No rollouts yet/)).toBeNull();
+	});
+
+	it("says in a picker that the groups could not be loaded", async () => {
+		show(<TargetPicker picked={[]} onPick={vi.fn()} />);
+		expect(await screen.findByText(/Could not load the groups/)).toBeVisible();
+		expect(screen.queryByText("No groups match")).toBeNull();
+	});
+
+	it("does not call a host ungrouped before its groups are loaded", () => {
+		show(<InlineMultiGroupEdit value={["g1"]} onSave={vi.fn()} />);
+		expect(screen.getByText("1 group")).toBeVisible();
+		expect(screen.queryByText("Ungrouped")).toBeNull();
+		fireEvent.click(screen.getByTitle("Edit groups"));
+		fireEvent.click(screen.getByRole("button", { name: "1 group selected" }));
+		expect(screen.getByText(/The host keeps the ones it has/)).toBeVisible();
+	});
+});

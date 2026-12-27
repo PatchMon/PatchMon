@@ -1,15 +1,19 @@
 import { AlertTriangle } from "lucide-react";
+import { loadErrorText } from "../utils/loadErrors";
 
 const ErrorPanel = ({ error, onRetry, title = "Could not load data" }) => (
-	<div className="bg-danger-50 dark:bg-danger-900/20 border border-danger-200 dark:border-danger-700 rounded-md p-4">
+	<div
+		role="alert"
+		className="bg-danger-50 dark:bg-danger-900/20 border border-danger-200 dark:border-danger-700 rounded-md p-4"
+	>
 		<div className="flex">
 			<AlertTriangle className="h-5 w-5 flex-shrink-0 text-danger-400" />
-			<div className="ml-3">
+			<div className="ml-3 min-w-0">
 				<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
 					{title}
 				</h3>
-				<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-					{error?.response?.data?.error || error?.message || "Unknown error"}
+				<p className="text-sm text-danger-700 dark:text-danger-300 mt-1 [overflow-wrap:anywhere]">
+					{loadErrorText(error)}
 				</p>
 				{onRetry && (
 					<button

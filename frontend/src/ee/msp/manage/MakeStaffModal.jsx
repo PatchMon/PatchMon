@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { UserCog } from "lucide-react";
 import { useId, useState } from "react";
+import LoadError from "../../../components/LoadError";
 import {
 	Field,
 	fieldProps,
@@ -17,7 +18,7 @@ const MakeStaffModal = ({ user, onClose }) => {
 	const id = useId();
 	const [role, setRole] = useState("");
 	const [submitted, setSubmitted] = useState(false);
-	const { data } = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
@@ -59,12 +60,13 @@ const MakeStaffModal = ({ user, onClose }) => {
 					onChange={(e) => setRole(e.target.value)}
 				>
 					<option value="">Choose a role</option>
-					{(data ?? []).map((option) => (
+					{(rolesQuery.data ?? []).map((option) => (
 						<option key={option.role} value={option.role}>
 							{humaniseIdentifier(option.role)}
 						</option>
 					))}
 				</select>
+				<LoadError query={rolesQuery} what="the roles" compact />
 			</Field>
 			<FormError>
 				{save.error && mspErrorText(save.error, "Could not change the user")}

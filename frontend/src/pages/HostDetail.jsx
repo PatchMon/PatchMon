@@ -49,6 +49,7 @@ import React, {
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { compactScanTime } from "../components/compliance/scanTime";
 import UpdateStatusBadge from "../components/docker/UpdateStatusBadge";
+import ErrorPanel from "../components/ErrorPanel";
 import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import HostStatusPills from "../components/HostStatusPills";
@@ -68,6 +69,7 @@ import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
 import UpgradeMethodField from "../components/host/UpgradeMethodField";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
+import LoadError from "../components/LoadError";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
@@ -120,6 +122,7 @@ import {
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
 import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
+import { failedToLoad, nullWhenMissing } from "../utils/loadErrors";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
@@ -445,7 +448,7 @@ const HostDetail = () => {
 	}, [host?.api_id]);
 
 	// Fetch repository count for this host
-	const { data: repositories, isLoading: isLoadingRepos } = useQuery({
+	const reposQuery = useQuery({
 		queryKey: ["host-repositories", hostId],
 		queryFn: () => repositoryAPI.getByHost(hostId).then((res) => res.data),
 		staleTime: 5 * 60 * 1000, // 5 minutes - data stays fresh longer
@@ -453,6 +456,8 @@ const HostDetail = () => {
 	});
 
 	// Fetch host groups for multi-select
+	const { data: repositories, isLoading: isLoadingRepos } = reposQuery;
+
 	const { data: hostGroups } = useQuery({
 		queryKey: ["host-groups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
@@ -796,7 +801,7 @@ const HostDetail = () => {
 	});
 
 	// Fetch integration status
-	const { data: integrationsData, refetch: refetchIntegrations } = useQuery({
+	const integrationsQuery = useQuery({
 		queryKey: ["host-integrations", hostId],
 		queryFn: () =>
 			adminHostsAPI.getIntegrations(hostId).then((res) => res.data),
@@ -804,18 +809,22 @@ const HostDetail = () => {
 		enabled: !!hostId, // Always fetch to control tab visibility
 	});
 
+	const { data: integrationsData, refetch: refetchIntegrations } =
+		integrationsQuery;
+
 	// Fetch latest compliance scan for quick view (after integrationsData so enabled can use it); reuse same key as ComplianceTab
-	const { data: complianceLatest, isLoading: _isLoadingCompliance } = useQuery({
+	const complianceLatestQuery = useQuery({
 		queryKey: ["compliance-latest", hostId, null],
 		queryFn: () =>
 			complianceAPI
 				.getLatestScan(hostId)
 				.then((res) => res.data)
-				.catch(() => null),
+				.catch(nullWhenMissing),
 		staleTime: 2 * 60 * 1000, // 2 minutes
 		enabled: !!hostId && !!integrationsData?.data?.integrations?.compliance,
-		retry: false, // Don't retry if compliance not enabled
 	});
+
+	const { data: complianceLatest } = complianceLatestQuery;
 
 	const { data: complianceLastScan } = useQuery({
 		queryKey: ["compliance-latest", hostId, "last-scan"],
@@ -823,33 +832,36 @@ const HostDetail = () => {
 			complianceAPI
 				.getHostScans(hostId, { limit: 1 })
 				.then((res) => res.data?.scans?.[0] ?? null)
-				.catch(() => null),
+				.catch(nullWhenMissing),
 		staleTime: 2 * 60 * 1000,
 		enabled: !!hostId && !!integrationsData?.data?.integrations?.compliance,
 		retry: false,
 	});
 
 	// Poll for compliance setup status only when compliance integration is enabled
+	const complianceSetupQuery = useQuery({
+		queryKey: ["compliance-setup-status", hostId],
+		queryFn: () =>
+			adminHostsAPI
+				.getIntegrationSetupStatus(hostId, "compliance")
+				.then((res) => res.data),
+		staleTime: 60 * 1000, // 1 min when not installing/removing
+		refetchInterval: (query) => {
+			// Poll every 2 seconds while status is "installing" or "removing"
+			const status = query.state?.data?.status?.status;
+			if (status === "installing" || status === "removing") {
+				return 2000; // Poll faster during installation
+			}
+			return false; // Stop polling when done
+		},
+		// Also fetched while compliance is disabled, so the page can tell
+		// whether the scanning tools are still installed on the host.
+		enabled: !!hostId,
+	});
 	const { data: complianceSetupStatus, refetch: refetchComplianceStatus } =
-		useQuery({
-			queryKey: ["compliance-setup-status", hostId],
-			queryFn: () =>
-				adminHostsAPI
-					.getIntegrationSetupStatus(hostId, "compliance")
-					.then((res) => res.data),
-			staleTime: 60 * 1000, // 1 min when not installing/removing
-			refetchInterval: (query) => {
-				// Poll every 2 seconds while status is "installing" or "removing"
-				const status = query.state?.data?.status?.status;
-				if (status === "installing" || status === "removing") {
-					return 2000; // Poll faster during installation
-				}
-				return false; // Stop polling when done
-			},
-			// Also fetched while compliance is disabled, so the page can tell
-			// whether the scanning tools are still installed on the host.
-			enabled: !!hostId,
-		});
+		complianceSetupQuery;
+	const setupFailed = failedToLoad(complianceSetupQuery);
+
 	const { data: serverSSGInfo } = useQuery({
 		queryKey: ["server-ssg-info"],
 		queryFn: () => complianceAPI.getSSGInfo(),
@@ -1027,11 +1039,7 @@ const HostDetail = () => {
 	]);
 
 	// Fetch Docker data for this host
-	const {
-		data: dockerData,
-		isLoading: isLoadingDocker,
-		refetch: refetchDocker,
-	} = useQuery({
+	const dockerQuery = useQuery({
 		queryKey: ["docker", "host", hostId],
 		queryFn: () =>
 			dashboardAPI
@@ -1042,11 +1050,16 @@ const HostDetail = () => {
 			!!hostId &&
 			(activeTab === "docker" || integrationsData?.data?.integrations?.docker),
 	});
+	const {
+		data: dockerData,
+		isLoading: isLoadingDocker,
+		refetch: refetchDocker,
+	} = dockerQuery;
 	const { ref: dockerSubTabRef, indicator: dockerSubTabIndicator } =
 		useGlassSegmented([dockerSubTab, activeTab, !!dockerData]);
 
 	// Fetch patch runs for this host (Patching tab)
-	const { data: patchingRunsData } = useQuery({
+	const runsQuery = useQuery({
 		queryKey: [
 			"patching-runs",
 			hostId,
@@ -1070,6 +1083,8 @@ const HostDetail = () => {
 		staleTime: 15 * 1000,
 		enabled: !!hostId && activeTab === "patching",
 	});
+
+	const patchingRunsData = runsQuery.data;
 
 	// Fetch global alert config for host_down. The metadata.threshold (seconds)
 	// drives both the host-down alert evaluator and the WS pill amber→red flip
@@ -1530,7 +1545,7 @@ const HostDetail = () => {
 		);
 	}
 
-	if (error) {
+	if (error && !host) {
 		return (
 			<div className="space-y-6">
 				<div className="flex items-center justify-between">
@@ -1544,26 +1559,11 @@ const HostDetail = () => {
 					</div>
 				</div>
 
-				<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-					<div className="flex">
-						<AlertTriangle className="h-5 w-5 text-danger-400" />
-						<div className="ml-3">
-							<h3 className="text-sm font-medium text-danger-800">
-								Error loading host
-							</h3>
-							<p className="text-sm text-danger-700 mt-1">
-								{error.message || "Failed to load host details"}
-							</p>
-							<button
-								type="button"
-								onClick={() => refetch()}
-								className="mt-2 btn-danger text-xs"
-							>
-								Try again
-							</button>
-						</div>
-					</div>
-				</div>
+				<ErrorPanel
+					title="Could not load the host"
+					error={error}
+					onRetry={refetch}
+				/>
 			</div>
 		);
 	}
@@ -1907,7 +1907,13 @@ const HostDetail = () => {
 					label="Repos"
 					value={
 						<CountUp
-							value={isLoadingRepos ? "..." : repositories?.length || 0}
+							value={
+								isLoadingRepos
+									? "..."
+									: failedToLoad(reposQuery)
+										? "-"
+										: repositories?.length || 0
+							}
 						/>
 					}
 					onClick={() => navigate(`/repositories?host=${hostId}`)}
@@ -2001,7 +2007,7 @@ const HostDetail = () => {
 														groupIds: newGroupIds,
 													})
 												}
-												options={hostGroups || []}
+												options={hostGroups}
 												placeholder="Select groups..."
 												disabled={!canManageHosts()}
 												className="w-full"
@@ -2956,7 +2962,7 @@ const HostDetail = () => {
 															groupIds: newGroupIds,
 														})
 													}
-													options={hostGroups || []}
+													options={hostGroups}
 													placeholder="Select groups..."
 													disabled={!canManageHosts()}
 													className="w-full"
@@ -3725,6 +3731,8 @@ const HostDetail = () => {
 									<div className="flex items-center justify-center h-32">
 										<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 									</div>
+								) : failedToLoad(dockerQuery) ? (
+									<LoadError query={dockerQuery} what="the Docker data" />
 								) : !dockerData ? (
 									<div className="text-center py-8">
 										<Database className="h-12 w-12 text-gray-400 mx-auto mb-4" />
@@ -4387,15 +4395,17 @@ const HostDetail = () => {
 										<option value="declined">Declined</option>
 									</select>
 								</div>
-								{(patchingRunsData?.runs?.length === 0 ||
-									!patchingRunsData?.runs) && (
-									<div className="text-center py-8">
-										<Package className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
-										<p className="text-secondary-500 dark:text-white">
-											No patch runs for this host yet
-										</p>
-									</div>
-								)}
+								<LoadError query={runsQuery} what="the patch runs" />
+								{!failedToLoad(runsQuery) &&
+									(patchingRunsData?.runs?.length === 0 ||
+										!patchingRunsData?.runs) && (
+										<div className="text-center py-8">
+											<Package className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+											<p className="text-secondary-500 dark:text-white">
+												No patch runs for this host yet
+											</p>
+										</div>
+									)}
 								{(patchingRunsData?.runs?.length ?? 0) > 0 && (
 									<div className="card overflow-hidden">
 										<TableShell>
@@ -4647,6 +4657,10 @@ const HostDetail = () => {
 									</div>
 								)}
 
+								<LoadError
+									query={complianceLatestQuery}
+									what="the latest scan"
+								/>
 								{complianceLatest && (
 									<div className={statPillGridClass(4)}>
 										<StatPill
@@ -4767,7 +4781,7 @@ const HostDetail = () => {
 														colorClass =
 															"bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300";
 													} else {
-														label = "Not installed";
+														label = setupFailed ? "Unknown" : "Not installed";
 														colorClass =
 															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
 													}

@@ -7,17 +7,20 @@ import {
 	PROFILE_TYPE_LABELS,
 	profileTypeBadgeClass,
 } from "../../../utils/complianceProfiles";
+import { failedToLoad } from "../../../utils/loadErrors";
+import LoadError from "../../LoadError";
 
 const DISPLAY_LIMIT = 5;
 
 const ActiveBenchmarkScans = () => {
-	const { data, isLoading } = useQuery({
+	const query = useQuery({
 		queryKey: ["compliance-active-scans"],
 		queryFn: () => complianceAPI.getActiveScans().then((res) => res.data),
 		staleTime: 15 * 1000,
 		refetchInterval: 20 * 1000,
 	});
 
+	const { data, isLoading } = query;
 	const scans = data?.activeScans || [];
 	const displayScans = scans.slice(0, DISPLAY_LIMIT);
 	const hasMore = scans.length > DISPLAY_LIMIT;
@@ -40,6 +43,8 @@ const ActiveBenchmarkScans = () => {
 				<div className="flex items-center justify-center h-24 flex-1 min-h-0">
 					<RefreshCw className="h-5 w-5 animate-spin text-secondary-400" />
 				</div>
+			) : failedToLoad(query) ? (
+				<LoadError query={query} what="the running scans" compact />
 			) : scans.length === 0 ? (
 				<div className="flex flex-col items-center justify-center py-6 text-secondary-400 dark:text-white flex-1">
 					<ShieldCheck className="h-8 w-8 mb-2" />

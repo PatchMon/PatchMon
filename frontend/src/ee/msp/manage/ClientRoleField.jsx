@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId } from "react";
+import LoadError from "../../../components/LoadError";
 import { Field, fieldProps } from "../../../components/settings/UsersTab";
 import { permissionsAPI } from "../../../utils/api";
 import { humaniseIdentifier } from "../../../utils/humanise";
@@ -32,11 +33,11 @@ const Effect = ({ role, mayAct }) => {
 
 const ClientRoleField = ({ value, mayAct, onChange, error }) => {
 	const id = useId();
-	const { data } = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
-	const roles = clientRoles(data);
+	const roles = clientRoles(rolesQuery.data);
 	const selected = roles.find((role) => role.role === value);
 	return (
 		<div>
@@ -54,6 +55,7 @@ const ClientRoleField = ({ value, mayAct, onChange, error }) => {
 					))}
 				</select>
 			</Field>
+			<LoadError query={rolesQuery} what="the roles" compact />
 			{selected && <Effect role={selected} mayAct={mayAct} />}
 		</div>
 	);

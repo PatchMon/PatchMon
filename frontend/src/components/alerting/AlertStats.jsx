@@ -3,7 +3,13 @@ import CountUp from "../glass/CountUp";
 import PageStats from "../layout/PageStats";
 import StatPill from "../ui/StatPill";
 
-const AlertStats = ({ stats = {}, loading, selectedFilter, onSelect }) => (
+const AlertStats = ({
+	stats = {},
+	loading,
+	failed = false,
+	selectedFilter,
+	onSelect,
+}) => (
 	<PageStats count={5}>
 		{[
 			{
@@ -56,7 +62,9 @@ const AlertStats = ({ stats = {}, loading, selectedFilter, onSelect }) => (
 					iconClass={card.color}
 					label={card.label}
 					short={card.short}
-					value={loading ? "..." : <CountUp value={card.value} />}
+					value={
+						loading ? "..." : <CountUp value={failed ? "-" : card.value} />
+					}
 					aria-pressed={selected}
 					className={selected ? "ring-2 ring-primary-500" : ""}
 					onClick={() => onSelect(card.filter)}

@@ -34,6 +34,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import DiscordLink from "../components/DiscordLink";
+import LoadError from "../components/LoadError";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import MyMcpConnections from "../components/mcp/MyMcpConnections";
 import Toggle from "../components/ui/Toggle";
@@ -66,6 +67,7 @@ import {
 import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
 import { humaniseIdentifier } from "../utils/humanise";
+import { failedToLoad, fetchError } from "../utils/loadErrors";
 import {
 	markPortalReauth,
 	PORTAL_BUTTON_TEXT,
@@ -2023,20 +2025,21 @@ const SessionsTab = () => {
 	const [message, setMessage] = useState({ type: "", text: "" });
 
 	// Fetch user sessions
-	const {
-		data: sessionsData,
-		isLoading: sessionsLoading,
-		refetch,
-	} = useQuery({
+	const sessionsQuery = useQuery({
 		queryKey: ["user-sessions"],
 		queryFn: async () => {
 			const response = await fetch("/api/v1/auth/sessions", {
 				credentials: "include",
 			});
-			if (!response.ok) throw new Error("Failed to fetch sessions");
+			if (!response.ok) throw await fetchError(response);
 			return response.json();
 		},
 	});
+	const {
+		data: sessionsData,
+		isLoading: sessionsLoading,
+		refetch,
+	} = sessionsQuery;
 
 	// Revoke individual session mutation
 	const revokeSessionMutation = useMutation({
@@ -2154,6 +2157,8 @@ const SessionsTab = () => {
 				<div className="flex items-center justify-center py-8">
 					<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600"></div>
 				</div>
+			) : failedToLoad(sessionsQuery) ? (
+				<LoadError query={sessionsQuery} what="your sessions" />
 			) : sessionsData?.sessions?.length > 0 ? (
 				<div className="space-y-4">
 					{/* Revoke All Button */}
@@ -2273,17 +2278,14 @@ const TrustedDevicesTab = () => {
 	const confirm = useConfirm();
 	const [message, setMessage] = useState({ type: "", text: "" });
 
-	const {
-		data: devicesData,
-		isLoading,
-		refetch,
-	} = useQuery({
+	const devicesQuery = useQuery({
 		queryKey: ["trusted-devices"],
 		queryFn: async () => {
 			const res = await trustedDevicesAPI.list();
 			return res.data;
 		},
 	});
+	const { data: devicesData, isLoading, refetch } = devicesQuery;
 
 	const revokeMutation = useMutation({
 		mutationFn: (id) => trustedDevicesAPI.revoke(id),
@@ -2375,6 +2377,8 @@ const TrustedDevicesTab = () => {
 				<div className="flex items-center justify-center py-8">
 					<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 				</div>
+			) : failedToLoad(devicesQuery) ? (
+				<LoadError query={devicesQuery} what="your trusted devices" />
 			) : devices.length > 0 ? (
 				<div className="space-y-4">
 					{devices.length > 1 && (

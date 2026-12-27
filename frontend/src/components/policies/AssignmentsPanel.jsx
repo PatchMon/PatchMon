@@ -10,6 +10,7 @@ import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { getGlobalTimezone } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	policiesAPI,
 	policyKeys,
@@ -23,6 +24,7 @@ import {
 	windowProblems,
 } from "../../utils/policySettings";
 import { invalidateHostScope } from "../../utils/queryScopes";
+import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
@@ -47,13 +49,14 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy }) => {
 	const titleId = useId();
 	const [offset, setOffset] = useState(0);
 	useDialogFocus(panelRef, { isOpen, onClose });
-	const { data, isLoading, isFetching, error } = useQuery({
+	const hostsQuery = useQuery({
 		queryKey: policyKeys.hosts(policy?.id, offset),
 		queryFn: () =>
 			policiesAPI.governedHosts(policy.id, { limit: PAGE_SIZE, offset }),
 		enabled: isOpen && Boolean(policy?.id),
 		placeholderData: keepPreviousData,
 	});
+	const { data, isLoading, isFetching } = hostsQuery;
 	if (!isOpen) return null;
 	const hosts = data?.hosts ?? [];
 	const total = data?.total ?? 0;
@@ -105,10 +108,8 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy }) => {
 							<div className="flex items-center justify-center h-24">
 								<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 							</div>
-						) : error ? (
-							<p className="text-sm text-danger-600 dark:text-danger-400">
-								{refusalMessage(error, "Could not load the hosts")}
-							</p>
+						) : failedToLoad(hostsQuery) ? (
+							<LoadError query={hostsQuery} what="the hosts" />
 						) : hosts.length === 0 ? (
 							<p className="text-sm text-secondary-500 dark:text-white">
 								No hosts follow this policy.
@@ -218,11 +219,13 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 	const confirm = useConfirm();
 	const { hostName, nameOf, groups } = useTargetNames();
 	const [preview, setPreview] = useState(false);
-	const { data: assignments, isLoading } = useQuery({
+	const assignmentsQuery = useQuery({
 		queryKey: policyKeys.assignments(policy.id),
 		queryFn: () => policiesAPI.listAssignments(policy.id),
 		enabled: !policy.is_default,
 	});
+
+	const { data: assignments, isLoading } = assignmentsQuery;
 
 	const settled = () => {
 		queryClient.invalidateQueries({
@@ -332,6 +335,8 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 				<div className="flex items-center justify-center h-24">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
+			) : failedToLoad(assignmentsQuery) ? (
+				<LoadError query={assignmentsQuery} what="the assignments" />
 			) : (assignments || []).length === 0 ? (
 				<p className="text-sm text-secondary-500 dark:text-white">
 					Not assigned yet. Until it is, this policy applies to no hosts.

@@ -31,6 +31,7 @@ import {
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
@@ -40,6 +41,7 @@ import TableShell from "../components/ui/TableShell";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { dashboardAPI, repositoryAPI } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 import { getOSIcon } from "../utils/osIcons.jsx";
 import { getRepoOsInfo } from "../utils/repoOsIcon";
 
@@ -240,15 +242,13 @@ const Repositories = () => {
 	]);
 
 	// Fetch repositories
-	const {
-		data: repositoriesResponse,
-		isLoading,
-		error,
-	} = useQuery({
+	const repositoriesQuery = useQuery({
 		queryKey: ["repositories", repoQueryParams],
 		queryFn: () => repositoryAPI.list(repoQueryParams).then((res) => res.data),
 		placeholderData: keepPreviousData,
 	});
+
+	const { data: repositoriesResponse, isLoading } = repositoriesQuery;
 
 	const { refresh: refreshRepositories, isRefreshing } = usePageRefresh(
 		REPOSITORIES_REFRESH_KEYS,
@@ -264,10 +264,13 @@ const Repositories = () => {
 	);
 
 	// Fetch repository statistics
-	const { data: stats } = useQuery({
+	const statsQuery = useQuery({
 		queryKey: ["repository-stats"],
 		queryFn: () => repositoryAPI.getStats().then((res) => res.data),
 	});
+
+	const stats = statsQuery.data;
+	const noFigure = failedToLoad(statsQuery) ? "-" : 0;
 
 	// Fetch host information when filtering by host. The fetch is
 	// filter-independent, so the key must be too: keying it on `hostFilter`
@@ -430,17 +433,8 @@ const Repositories = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">
-				<div className="flex items-center">
-					<AlertTriangle className="h-5 w-5 text-red-400 mr-2" />
-					<span className="text-red-700 dark:text-red-300">
-						Failed to load repositories: {error.message}
-					</span>
-				</div>
-			</div>
-		);
+	if (failedToLoad(repositoriesQuery)) {
+		return <LoadError query={repositoriesQuery} what="the repositories" />;
 	}
 
 	const clearHostFilter = () => {
@@ -731,7 +725,7 @@ const Repositories = () => {
 					iconClass="text-primary-600"
 					label="Total Repositories"
 					short="Total"
-					value={<CountUp value={stats?.totalRepositories || 0} />}
+					value={<CountUp value={stats?.totalRepositories || noFigure} />}
 					onClick={() => {
 						setFilterType("all");
 						setFilterStatus("all");
@@ -745,7 +739,7 @@ const Repositories = () => {
 					iconClass="text-success-600"
 					label="Active Repositories"
 					short="Active"
-					value={<CountUp value={stats?.activeRepositories || 0} />}
+					value={<CountUp value={stats?.activeRepositories || noFigure} />}
 					onClick={() => {
 						setFilterStatus("active");
 						setFilterStale(false);
@@ -759,7 +753,7 @@ const Repositories = () => {
 					iconClass="text-warning-600"
 					label="Secure (HTTPS)"
 					short="HTTPS"
-					value={<CountUp value={stats?.secureRepositories || 0} />}
+					value={<CountUp value={stats?.secureRepositories || noFigure} />}
 					onClick={() => {
 						setFilterType("secure");
 						setFilterStale(false);
@@ -773,7 +767,7 @@ const Repositories = () => {
 					iconClass="text-secondary-500"
 					label="Stale Repositories"
 					short="Stale"
-					value={<CountUp value={stats?.staleRepositories || 0} />}
+					value={<CountUp value={stats?.staleRepositories || noFigure} />}
 					onClick={() => {
 						setFilterStale(true);
 						setFilterType("all");
@@ -787,7 +781,15 @@ const Repositories = () => {
 					iconClass="text-danger-600"
 					label="Security Score"
 					short="Score"
-					value={<CountUp value={`${stats?.securityPercentage || 0}%`} />}
+					value={
+						<CountUp
+							value={
+								failedToLoad(statsQuery)
+									? "-"
+									: `${stats?.securityPercentage || 0}%`
+							}
+						/>
+					}
 				/>
 			</PageStats>
 

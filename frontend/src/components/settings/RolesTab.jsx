@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	Check,
 	CheckSquare,
 	Edit,
@@ -34,6 +33,8 @@ import {
 	feedDeletionMessage,
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import InfoTooltip from "../ui/InfoTooltip";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
@@ -111,14 +112,12 @@ const RolesTab = () => {
 	}, [isOIDCSyncRoles]);
 
 	// Fetch all role permissions
-	const {
-		data: rolesData,
-		isLoading,
-		error,
-	} = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
+
+	const { data: rolesData, isLoading } = rolesQuery;
 
 	// Sort roles by permission level: superadmin > admin > host_manager > user > readonly
 	// Custom roles come after built-in roles, sorted alphabetically
@@ -193,20 +192,8 @@ const RolesTab = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading permissions
-						</h3>
-						<p className="mt-1 text-sm text-danger-700">{error.message}</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(rolesQuery)) {
+		return <LoadError query={rolesQuery} what="the roles" />;
 	}
 
 	return (

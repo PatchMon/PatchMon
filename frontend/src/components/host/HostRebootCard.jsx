@@ -10,6 +10,7 @@ import {
 	rebootAction,
 	rebootNeed,
 } from "../../utils/hostRebootCard";
+import { failedToLoad } from "../../utils/loadErrors";
 import { rebootAPI } from "../../utils/rebootApi";
 import { latestRebootQueryKey } from "../reboot/LatestRebootStatus";
 
@@ -37,11 +38,12 @@ const HostRebootCard = ({
 	const titleId = useId();
 	const noteId = useId();
 	const now = useTick(60000);
-	const { data: reboots } = useQuery({
+	const rebootsQuery = useQuery({
 		queryKey: latestRebootQueryKey(hostId),
 		queryFn: () => rebootAPI.listForHost(hostId, 1),
 		enabled: Boolean(hostId),
 	});
+	const reboots = rebootsQuery.data;
 	const need = rebootNeed(host);
 	const kernels = kernelMismatch(host);
 	const last = lastRebootSummary(reboots?.[0], now);
@@ -162,7 +164,9 @@ const HostRebootCard = ({
 						</div>
 					) : (
 						<span className="text-secondary-500 dark:text-secondary-300">
-							None requested from PatchMon
+							{failedToLoad(rebootsQuery)
+								? "Could not be loaded"
+								: "None requested from PatchMon"}
 						</span>
 					)}
 				</Row>

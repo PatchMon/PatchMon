@@ -18,6 +18,7 @@ import {
 
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import {
 	PackageListDisplay,
@@ -36,6 +37,7 @@ import { useAuthOptional } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { MacSkippedNotice } from "../../ee/macos/lazy";
 import { formatDate } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
 import {
 	hasExtraDependencies,
@@ -282,11 +284,7 @@ const RunDetail = () => {
 		}
 	};
 
-	const {
-		data: run,
-		isLoading,
-		error,
-	} = useQuery({
+	const runQuery = useQuery({
 		queryKey: ["patching-run", id],
 		queryFn: () => patchingAPI.getRunById(id),
 		enabled: !!id,
@@ -326,6 +324,8 @@ const RunDetail = () => {
 			return false;
 		},
 	});
+
+	const { data: run, isLoading, error } = runQuery;
 
 	const { data: runReboots } = useQuery({
 		queryKey: ["host-reboots", run?.host_id, "run", id],
@@ -452,7 +452,11 @@ const RunDetail = () => {
 		);
 	}
 
-	if (error || !run) {
+	if (failedToLoad(runQuery) && error.response?.status !== 404) {
+		return <LoadError query={runQuery} what="the patch run" />;
+	}
+
+	if (!run) {
 		return (
 			<div className="bg-danger-50 border border-danger-200 rounded-md p-4 dark:bg-danger-900/30 dark:border-danger-700">
 				<div className="flex">
@@ -462,7 +466,7 @@ const RunDetail = () => {
 							Patch run not found
 						</h3>
 						<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-							The requested patch run either doesn't exist or failed to load.
+							The requested patch run doesn't exist.
 						</p>
 						<Link
 							to="/patching?tab=runs"

@@ -77,7 +77,9 @@ import SortableDashboardCard, {
 	EDIT_CONTROLS_POSITION,
 	useEditModeSensors,
 } from "../components/dashboard/SortableDashboardCard";
+import FailedCard from "../components/FailedCard";
 import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import {
 	PATCHING_WIDGET_CARD_IDS,
@@ -99,11 +101,11 @@ import { isClientCard } from "../ee/msp/client/clientDashboard";
 import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import {
+	alertAssigneesQuery,
 	alertsOverviewQuery,
 	dashboardStatsQuery,
 } from "../queries/pageQueries";
 import {
-	adminUsersAPI,
 	alertsAPI,
 	dashboardAPI,
 	dashboardPreferencesAPI,
@@ -111,7 +113,8 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
-import { groupCardsByType } from "../utils/dashboardGroups";
+import { cardName, groupCardsByType } from "../utils/dashboardGroups";
+import { failedToLoad } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { securityUpdatesCoverage } from "../utils/securityCoverage";
@@ -401,12 +404,8 @@ const Dashboard = ({ onEditModeChange }) => {
 		}
 	};
 
-	const {
-		data: stats,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery(dashboardStatsQuery);
+	const statsQuery = useQuery(dashboardStatsQuery);
+	const { data: stats, isLoading } = statsQuery;
 
 	// The header button refreshes the whole screen, not just this query.
 	const { refresh: refreshDashboard, isRefreshing } = usePageRefresh(
@@ -414,13 +413,7 @@ const Dashboard = ({ onEditModeChange }) => {
 	);
 
 	// Package trends data query
-	const {
-		data: packageTrendsData,
-		isLoading: packageTrendsLoading,
-		error: _packageTrendsError,
-		refetch: refetchPackageTrends,
-		isFetching: packageTrendsFetching,
-	} = useQuery({
+	const trendsQuery = useQuery({
 		queryKey: ["packageTrends", packageTrendsPeriod, packageTrendsHost],
 		queryFn: ({ queryKey }) => {
 			const [, period, host] = queryKey;
@@ -439,6 +432,13 @@ const Dashboard = ({ onEditModeChange }) => {
 		enabled: cardPermitted("packageTrends"),
 	});
 
+	const {
+		data: packageTrendsData,
+		isLoading: packageTrendsLoading,
+		refetch: refetchPackageTrends,
+		isFetching: packageTrendsFetching,
+	} = trendsQuery;
+
 	const trendsHost = packageTrendsData?.hosts?.find(
 		(h) => h.id === packageTrendsHost,
 	);
@@ -447,11 +447,13 @@ const Dashboard = ({ onEditModeChange }) => {
 		: undefined;
 
 	// Fetch user's dashboard preferences (must be fetched before recentUsers query)
-	const { data: preferences } = useQuery({
+	const preferencesQuery = useQuery({
 		queryKey: ["dashboardPreferences"],
 		queryFn: () => dashboardPreferencesAPI.get().then((res) => res.data),
 		staleTime: 5 * 60 * 1000, // Consider data fresh for 5 minutes
 	});
+
+	const preferences = preferencesQuery.data;
 
 	// Fetch recent users (permission protected server-side)
 	// Only fetch if user has permission AND the card is enabled in user's preferences
@@ -459,7 +461,7 @@ const Dashboard = ({ onEditModeChange }) => {
 	const isRecentUsersCardEnabled = cardPreferences.some(
 		(card) => card.cardId === "recentUsers" && card.enabled,
 	);
-	const { data: recentUsers } = useQuery({
+	const recentUsersQuery = useQuery({
 		queryKey: ["dashboardRecentUsers"],
 		queryFn: () => dashboardAPI.getRecentUsers().then((res) => res.data),
 		staleTime: 60 * 1000,
@@ -469,31 +471,37 @@ const Dashboard = ({ onEditModeChange }) => {
 			preferences !== undefined, // Only fetch if user has permission, card is enabled, and preferences are loaded
 	});
 
+	const recentUsers = recentUsersQuery.data;
+
 	// Fetch recent collection (permission protected server-side)
-	const { data: recentCollection } = useQuery({
+	const recentCollectionQuery = useQuery({
 		queryKey: ["dashboardRecentCollection"],
 		queryFn: () => dashboardAPI.getRecentCollection().then((res) => res.data),
 		staleTime: 60 * 1000,
 		enabled: cardPermitted("recentCollection"),
 	});
 
+	const recentCollection = recentCollectionQuery.data;
+
 	const is_any_compliance_card_enabled =
 		cardPreferences.some(
 			(c) => COMPLIANCE_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
 		) ||
 		cardPreferences.some((c) => c.cardId === "complianceStats" && c.enabled);
-	const { data: compliance_dashboard } = useQuery({
+	const complianceQuery = useQuery({
 		queryKey: ["compliance-dashboard"],
 		queryFn: () => complianceAPI.getDashboard().then((res) => res.data),
 		staleTime: 60 * 1000,
 		enabled: cardPermitted("complianceStats") && is_any_compliance_card_enabled,
 	});
 
+	const compliance_dashboard = complianceQuery.data;
+
 	// Fetch patching dashboard only when at least one patching card is enabled
 	const is_any_patching_card_enabled = cardPreferences.some(
 		(c) => PATCHING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
 	);
-	const { data: patching_dashboard } = useQuery({
+	const patchingQuery = useQuery({
 		queryKey: ["patching-dashboard"],
 		queryFn: () => patchingAPI.getDashboard(),
 		staleTime: 30 * 1000,
@@ -501,18 +509,21 @@ const Dashboard = ({ onEditModeChange }) => {
 		enabled: cardPermitted("patchingRunStatus") && is_any_patching_card_enabled,
 	});
 
+	const patching_dashboard = patchingQuery.data;
+
 	// Fetch alerting data only when at least one alerting card is enabled
 	const is_any_alerting_card_enabled =
 		cardPermitted("alertStatusBoxes") &&
 		cardPreferences.some(
 			(c) => ALERTING_WIDGET_CARD_IDS.includes(c.cardId) && c.enabled,
 		);
-	const { data: alerting_overview } = useQuery({
+	const alertOverviewQuery = useQuery({
 		...alertsOverviewQuery,
 		staleTime: 30 * 1000,
 		enabled: is_any_alerting_card_enabled,
 	});
-	const { data: alerting_stats } = useQuery({
+	const alerting_overview = alertOverviewQuery.data;
+	const alertStatsQuery = useQuery({
 		queryKey: ["alert-stats"],
 		queryFn: async () => {
 			const response = await alertsAPI.getAlertStats();
@@ -522,17 +533,9 @@ const Dashboard = ({ onEditModeChange }) => {
 		refetchInterval: 30 * 1000,
 		enabled: is_any_alerting_card_enabled,
 	});
+	const alerting_stats = alertStatsQuery.data;
 	const { data: alerting_users } = useQuery({
-		queryKey: ["users", "for-assignment"],
-		queryFn: async () => {
-			try {
-				const response = await adminUsersAPI.listForAssignment();
-				return response.data.data || [];
-			} catch (_e) {
-				return [];
-			}
-		},
-		staleTime: 5 * 60 * 1000,
+		...alertAssigneesQuery,
 		enabled:
 			is_any_alerting_card_enabled && permissions?.can_view_users === true,
 	});
@@ -545,11 +548,14 @@ const Dashboard = ({ onEditModeChange }) => {
 	});
 
 	// Fetch default card configuration
-	const { data: defaultCards } = useQuery({
+	const defaultCardsQuery = useQuery({
 		queryKey: ["dashboardDefaultCards"],
 		queryFn: () =>
 			dashboardPreferencesAPI.getDefaults().then((res) => res.data),
 	});
+
+	const defaultCards = defaultCardsQuery.data;
+	const cardQueriesFailed = failedToLoad(preferencesQuery, defaultCardsQuery);
 
 	// Fetch dashboard row layout (column counts per row type)
 	const { data: dashboard_layout } = useQuery({
@@ -876,7 +882,29 @@ const Dashboard = ({ onEditModeChange }) => {
 	const securityCoverage = securityUpdatesCoverage(stats);
 
 	// Helper function to render a card by ID
+	const cardQueries = {
+		...Object.fromEntries(
+			COMPLIANCE_WIDGET_CARD_IDS.map((id) => [id, [complianceQuery]]),
+		),
+		complianceActiveBenchmarkScans: [],
+		...Object.fromEntries(
+			PATCHING_WIDGET_CARD_IDS.map((id) => [id, [patchingQuery]]),
+		),
+		...Object.fromEntries(
+			ALERTING_WIDGET_CARD_IDS.map((id) => [id, [alertOverviewQuery]]),
+		),
+		alertStatusBoxes: [alertStatsQuery, alertOverviewQuery],
+		alertSeverityDoughnut: [alertStatsQuery],
+		deliveryByDestination: [],
+		recentUsers: [recentUsersQuery],
+		recentCollection: [recentCollectionQuery],
+	};
+
 	const renderCard = (cardId) => {
+		const queries = cardQueries[cardId] ?? [];
+		if (failedToLoad(...queries)) {
+			return <FailedCard title={cardName(cardId)} query={queries} />;
+		}
 		switch (cardId) {
 			case "hostsNeedingReboot":
 				return (
@@ -1002,7 +1030,13 @@ const Dashboard = ({ onEditModeChange }) => {
 						}
 						label="Compliance"
 						value={
-							<CountUp value={`${compliance_compliant}/${compliance_total}`} />
+							<CountUp
+								value={
+									failedToLoad(complianceQuery)
+										? "-"
+										: `${compliance_compliant}/${compliance_total}`
+								}
+							/>
 						}
 						suffix={compliance_total === 1 ? "host" : "hosts"}
 						onClick={handleComplianceClick}
@@ -1409,7 +1443,9 @@ const Dashboard = ({ onEditModeChange }) => {
 											<option disabled>
 												{packageTrendsLoading
 													? "Loading hosts..."
-													: "No hosts available"}
+													: failedToLoad(trendsQuery)
+														? "Could not load hosts"
+														: "No hosts available"}
 											</option>
 										)}
 									</select>
@@ -1438,6 +1474,8 @@ const Dashboard = ({ onEditModeChange }) => {
 										/>
 									</div>
 								</div>
+							) : failedToLoad(trendsQuery) ? (
+								<LoadError query={trendsQuery} what="the trends" compact />
 							) : (
 								<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white/70">
 									No data available
@@ -1626,29 +1664,8 @@ const Dashboard = ({ onEditModeChange }) => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading dashboard
-						</h3>
-						<p className="text-sm text-danger-700 mt-1">
-							{error.message || "Failed to load dashboard statistics"}
-						</p>
-						<button
-							type="button"
-							onClick={() => refetch()}
-							className="mt-2 btn-danger text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(statsQuery)) {
+		return <LoadError query={statsQuery} what="the dashboard" />;
 	}
 
 	const chartOptions = {
@@ -2027,7 +2044,8 @@ const Dashboard = ({ onEditModeChange }) => {
 						<button
 							type="button"
 							onClick={handle_enter_edit_mode}
-							className="hidden md:inline-flex btn-outline items-center gap-2"
+							disabled={cardQueriesFailed}
+							className="hidden md:inline-flex btn-outline items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<Settings className="h-4 w-4" />
 							<span>Edit dashboard</span>
@@ -2041,6 +2059,11 @@ const Dashboard = ({ onEditModeChange }) => {
 						/>
 					</>
 				}
+			/>
+			<LoadError
+				query={[preferencesQuery, defaultCardsQuery]}
+				what="your choice of dashboard cards"
+				compact
 			/>
 
 			{!clientMode &&
