@@ -476,7 +476,7 @@ func (h *PoliciesHandler) hostsForPolicy(ctx context.Context, p *db.Policy) []st
 
 // List handles GET /policies.
 func (h *PoliciesHandler) List(w http.ResponseWriter, r *http.Request) {
-	place := placeForRows(w, r, h.store, `SELECT name, description, settings FROM policies`)
+	place := placeForStored(w, r, h.store, store.Policies, "/api/v1/policies")
 	if place == nil {
 		return
 	}

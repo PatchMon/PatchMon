@@ -45,7 +45,7 @@ func NewHostGroupsHandler(hostGroups *store.HostGroupsStore, hosts *store.HostsS
 
 // List handles GET /host-groups.
 func (h *HostGroupsHandler) List(w http.ResponseWriter, r *http.Request) {
-	place := placeForRows(w, r, h.hostGroups, `SELECT name, description, color FROM host_groups`)
+	place := placeForStored(w, r, h.hostGroups, store.HostGroups, "/api/v1/host-groups")
 	if place == nil {
 		return
 	}

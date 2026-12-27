@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -226,6 +228,37 @@ func TestGroupsAndPoliciesHaveALimitForAllTogether(t *testing.T) {
 		t.Logf("%s: asked for %.1f MiB, took %.1f MiB", kind, float64(out.place)/mib, float64(live)/mib)
 		if out.code != http.StatusOK || out.place < 40*mib || live > out.place*3/2+3*mib {
 			t.Errorf("%s: %d, asked for %d, took %d", kind, out.code, out.place, live)
+		}
+		f.exec(`INSERT INTO ` + table + ` (id, name, description, created_at, updated_at) SELECT 'z' || n, 'z' || n, repeat('d', 2000), NOW(), NOW() FROM generate_series(1, 5000) n`)
+		shrinkReadLane(t, 64*mib, time.Second, time.Minute)
+		if rec := f.get(kind + "/"); rec.Code != http.StatusRequestEntityTooLarge || !strings.Contains(rec.Body.String(), "DELETE /api/v1/") {
+			t.Errorf("%s above every place: %d %.200s", kind, rec.Code, rec.Body)
+		}
+		f.exec(`DELETE FROM ` + table + ` WHERE id LIKE 'z%' OR id LIKE 'x%'`)
+
+		list := map[string]store.BoundedList{"/groups": store.HostGroups, "/policies": store.Policies}[kind]
+		f.exec(`INSERT INTO ` + table + ` (id, name, description, created_at, updated_at) SELECT 'x' || n, 'x' || n, repeat('d', 2000), NOW(), NOW() FROM generate_series(1, 3790) n`)
+		_, before, err := list.Size(f.ctx, f.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var made atomic.Int64
+		for i := range 40 {
+			wg.Go(func() {
+				switch code, out := send(http.MethodPost, "/", body(fmt.Sprintf("at-once-%d", i), 900)); code {
+				case http.StatusCreated:
+					made.Add(1)
+				case http.StatusConflict:
+				default:
+					t.Errorf("%s, 40 at once: %d %.200s", kind, code, out)
+				}
+			})
+		}
+		wg.Wait()
+		_, after, err := list.Size(f.ctx, f.d)
+		if err != nil || after > 8*mib || after+1200 < 8*mib || made.Load() == 40 {
+			t.Errorf("%s, 40 at once: %d made, %d bytes before, %d after, %v", kind, made.Load(), before, after, err)
 		}
 		f.exec(`DELETE FROM ` + table + ` WHERE id LIKE 'x%'`)
 		if code, out := send(http.MethodPost, "/", body("second", 10)); code != http.StatusCreated {
