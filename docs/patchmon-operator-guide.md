@@ -323,7 +323,7 @@ PatchMon 2.2.0 changes the database the first time it starts, and an earlier ver
 docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-before-2.2.0.sql
 ```
 
-Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`. On a community-script install (Proxmox LXC, bare-metal Postgres) the equivalent is `sudo -u postgres pg_dump -d patchmon_db > patchmon-before-2.2.0.sql`.
+Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`. If you installed PatchMon with the Proxmox community script, follow [Community-script installs](#before-you-upgrade-community-script) instead of this step.
 
 Then check that the file is complete:
 
@@ -355,6 +355,49 @@ Replace `<project>` with your Compose project name (`patchmon` unless you change
 The block also deletes the Redis data, because jobs that 2.2.0 left there could otherwise still start on your hosts. With it go waiting jobs, the job history under **Automation** and alerts that were not sent yet. Your accounts, hosts and settings are in the database.
 
 Patch runs that were waiting or planned for later when you made the backup still show as **Queued** or **Scheduled**, but no longer start. A queued one also blocks new runs on its host for up to 24 hours. Delete them all under **Patching** and create them again.
+
+##### Community-Script Installs (Proxmox LXC) {#before-you-upgrade-community-script}
+
+The community script always installs the newest version. It cannot install an older one, so your way back is a Proxmox backup of the whole container.
+
+**Before the upgrade**
+
+1. In the container, as root, stop PatchMon and keep it from starting by itself. A container restored from the backup then starts without it:
+
+   ```bash
+   systemctl disable --now patchmon-server
+   ```
+
+2. In Proxmox, back up the container: select it, open **Backup** and click **Backup now**, or use `vzdump`. Check that the backup finished without an error.
+3. In the container, switch the service on again:
+
+   ```bash
+   systemctl enable patchmon-server
+   ```
+
+4. Do steps 2 to 9 below, then run the script's update. It starts PatchMon. Instead of `docker compose exec database psql ...`, use `sudo -u postgres psql -d patchmon_db`. Step 10 is for Docker only.
+
+**Going back**
+
+1. If you have a PatchMon PRO licence, remove it first, as described above.
+2. In Proxmox, restore the backup and start the container. PatchMon stays off.
+3. In the container, as root, clear the Redis data of PatchMon. Otherwise patch runs that have come due since the backup start at once:
+
+   ```bash
+   redis-cli -n 0 FLUSHDB
+   redis-cli SAVE
+   ```
+
+   This deletes everything in database number 0. The script gives PatchMon a Redis of its own, so nothing else is in it. If you changed the Redis settings in `/opt/patchmon/.env`, use the number from `REDIS_DB` after `-n`, and add `-h`, `-p`, `--user` or `--askpass` to both commands to match the others. Never use `FLUSHALL`.
+4. Start PatchMon:
+
+   ```bash
+   systemctl enable --now patchmon-server
+   ```
+
+Anything recorded after the backup is lost. Patch runs that show as **Queued** or **Scheduled** no longer start: delete them and create them again.
+
+> We tried the Redis commands in a container, but not the whole way back on a community-script install. If you can, try it on a copy of the container first, with its network disconnected.
 
 **2. Check for duplicate usernames and emails**
 
