@@ -218,6 +218,7 @@ export const SnapshotDetails = ({
 		orphan && snapshot.state !== "present" ? "unknown" : known,
 	);
 	const present = snapshot.state === "present" && !stuck;
+	const due = Date.parse(snapshot.delete_after) <= Date.now();
 	const mounts = snapshot.uncovered_mounts ?? 0;
 	const problem = stuck
 		? reasonInfo(stuck, {
@@ -248,9 +249,9 @@ export const SnapshotDetails = ({
 				{present && !unused && !orphan && snapshot.delete_after && (
 					<Row label="Deleted automatically">
 						<span title={formatDate(snapshot.delete_after)}>
-							{Date.parse(snapshot.delete_after) > Date.now()
-								? `${formatDate(snapshot.delete_after)} (${formatRelativeTime(snapshot.delete_after)})`
-								: `Due since ${formatDate(snapshot.delete_after)}`}
+							{due
+								? `Due since ${formatDate(snapshot.delete_after)}`
+								: `${formatDate(snapshot.delete_after)} (${formatRelativeTime(snapshot.delete_after)})`}
 						</span>
 					</Row>
 				)}
@@ -265,7 +266,7 @@ export const SnapshotDetails = ({
 					Nothing was patched, so PatchMon deletes this snapshot.
 				</p>
 			)}
-			{present && !orphan && snapshot.healthy === false && (
+			{present && !orphan && !due && snapshot.healthy === false && (
 				<p className="text-sm text-warning-700 dark:text-warning-300">
 					{keptReason(runStatus)} PatchMon keeps the snapshot
 					{snapshot.delete_after
