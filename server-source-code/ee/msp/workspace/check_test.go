@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
 
@@ -31,7 +31,7 @@ func TestTheAddressCheck(t *testing.T) {
 		return "", &net.OpError{Op: "dial", Err: errors.New("no route")}
 	}
 	k := start().Check
-	if k.State != "waiting" || k.Problem != problemConnect || k.Message == "" || !strings.HasPrefix(k.Link, "https://"+acmeHost+hostctx.AddressCheckPath) {
+	if k.State != "waiting" || k.Problem != problemConnect || k.Message == "" || !strings.HasPrefix(k.Link, "https://"+acmeHost+engine.AddressCheckPath) {
 		t.Fatalf("behind a router: %+v", k)
 	}
 	get := func(id string) answer {
@@ -99,8 +99,8 @@ func TestTheAddressCheck(t *testing.T) {
 	}
 
 	for name, rec := range map[string]*httptest.ResponseRecorder{
-		"unknown token": r.send(acmeHost, "", http.MethodGet, hostctx.AddressCheckPath+"x", nil),
-		"no token":      r.send(acmeHost, "", http.MethodGet, hostctx.AddressCheckPath, nil),
+		"unknown token": r.send(acmeHost, "", http.MethodGet, engine.AddressCheckPath+"x", nil),
+		"no token":      r.send(acmeHost, "", http.MethodGet, engine.AddressCheckPath, nil),
 	} {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s: %d", name, rec.Code)

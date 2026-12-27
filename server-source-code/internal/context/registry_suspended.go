@@ -22,7 +22,7 @@ func (r *Registry) Active() []*Entry {
 // Suspended reads the suspended contexts from the registry database. The server itself never serves them.
 func (r *Registry) Suspended(ctx stdctx.Context) ([]*Entry, error) {
 	if r != nil && r.workspaces != nil {
-		return r.workspaces.suspended(ctx)
+		return r.workspaces.Suspended(ctx)
 	}
 	if r == nil || r.pool == nil {
 		return nil, nil

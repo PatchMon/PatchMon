@@ -39,7 +39,7 @@ func inEveryKind(t *testing.T, check func(t *testing.T, kind hostctx.Kind, ctx c
 	}
 	run(hostctx.KindPlain, bg)
 	run(hostctx.KindCloud, entry)
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	ws := hostctxtest.Workspaces(t, nil, nil)
 	run(hostctx.KindMain, hostctx.WithMain(bg, ws))
 	run(hostctx.KindWorkspace, entry)
 }
@@ -174,7 +174,7 @@ func TestSettingsThatEndPasswordSignIn(t *testing.T) {
 
 func TestAWorkspaceHasNoPortalSignIn(t *testing.T) {
 	cfg := &config.Config{PortalHandoffPublicKeys: "k", PortalHandoffIssuer: "https://portal.example.test", PortalHandoffURL: "https://portal.example.test/x"}
-	entry, err := hostctxtest.Workspaces(t, hostctxtest.NewSource(hostctx.Workspace{ID: "a", Address: "acme.example.test", State: hostctx.WorkspaceActive, DatabaseURL: "postgresql://u:p@db/a"}), nil).JobEntry("acme.example.test")
+	entry, err := hostctxtest.Workspaces(t, nil, nil, &hostctx.Entry{ID: "a", Host: "acme.example.test", DatabaseURL: "postgresql://u:p@db/a"}).JobEntry("acme.example.test")
 	if err != nil || entry == nil {
 		t.Fatal(err)
 	}

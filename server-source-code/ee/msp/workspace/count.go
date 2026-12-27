@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -38,7 +39,7 @@ type counter struct {
 }
 
 // Elsewhere counts for the licence of a server with workspaces. A workspace that cannot be read counts with its last known use.
-func Elsewhere(d *database.DB, ws *hostctx.Workspaces, log *slog.Logger) license.ElsewhereFunc {
+func Elsewhere(d *database.DB, ws *engine.Workspaces, log *slog.Logger) engine.ElsewhereFunc {
 	if ws == nil {
 		return nil
 	}

@@ -3,8 +3,14 @@ package hostctxtest
 
 import (
 	"context"
-	"sync"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"slices"
 	"testing"
+
+	"github.com/hibiken/asynq"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -52,49 +58,74 @@ func PoolCache(reg *hostctx.Registry, dbs map[string]*database.DB) *hostctx.Pool
 	})
 }
 
-// Source is a list of workspaces in memory.
-type Source struct {
-	mu   sync.Mutex
-	rows []hostctx.Workspace
-	err  error
+// Engine stands in for the engine of workspaces, which is in ee. It serves the entries it was made with, refuses the
+// jobs of closed addresses and gives everything else to main. It has none of the engine's rules.
+type Engine struct {
+	t      testing.TB
+	reg    *hostctx.Registry
+	pools  *hostctx.PoolCache
+	closed []string
 }
 
-func NewSource(rows ...hostctx.Workspace) *Source { return &Source{rows: rows} }
+var errClosed = errors.New("the workspace is closed")
 
-func (s *Source) Workspaces(context.Context) ([]hostctx.Workspace, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]hostctx.Workspace(nil), s.rows...), s.err
-}
-
-// Set replaces the list; Reload makes it count.
-func (s *Source) Set(rows ...hostctx.Workspace) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.rows = rows
-}
-
-// Fail makes every read return err, until Fail(nil).
-func (s *Source) Fail(err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.err = err
-}
-
-// Workspaces loads src, serves dbs by address and opens nothing else. A real database needs an administrator, a zero one does not. The process is a server with workspaces until the test ends.
-func Workspaces(t testing.TB, src *Source, dbs map[string]*database.DB) *hostctx.Workspaces {
+// Workspaces makes the process a server with workspaces until the test ends. dbs are served by address.
+func Workspaces(t testing.TB, dbs map[string]*database.DB, closed []string, entries ...*hostctx.Entry) *Engine {
 	t.Helper()
-	ws, err := hostctx.NewWorkspaces(context.Background(), src, &config.Config{}, hostctx.Main{}, nil)
+	w := &Engine{t: t, closed: closed}
+	var err error
+	w.reg, w.pools, err = hostctx.NewWorkspacePools(context.Background(), w, source(entries), &config.Config{}, nil,
+		func(_ context.Context, e *hostctx.Entry, _ func(context.Context, *hostctx.Entry) (*database.DB, error)) (*database.DB, error) {
+			return dbs[e.Host], nil
+		})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ws.Pools().WithOpener(func(ctx context.Context, e *hostctx.Entry) (*database.DB, error) {
-		d := dbs[e.Host]
-		if d.MaxConns() == 0 {
-			return d, nil
-		}
-		return d, hostctx.RequireAdministrator(ctx, d)
-	})
+	w.pools.WithOpener(func(_ context.Context, e *hostctx.Entry) (*database.DB, error) { return dbs[e.Host], nil })
 	t.Cleanup(hostctx.EnableWorkspaces())
-	return ws
+	return w
 }
+
+func (w *Engine) Pools() *hostctx.PoolCache { return w.pools }
+
+func (w *Engine) Middleware(*database.DB, *redis.Client) func(http.Handler) http.Handler {
+	w.t.Fatal("this stand-in serves no requests, use enginetest in ee")
+	return nil
+}
+
+func (w *Engine) JobEntry(host string) (*hostctx.Entry, error) {
+	if slices.Contains(w.closed, host) {
+		return nil, errClosed
+	}
+	return w.reg.GetByHost(host), nil
+}
+
+func (w *Engine) JobMiddleware(next asynq.Handler) asynq.Handler {
+	return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
+		var p struct {
+			Host string `json:"host"`
+		}
+		_ = json.Unmarshal(t.Payload(), &p)
+		if p.Host == "" {
+			ctx = hostctx.WithMain(ctx, w)
+		}
+		return next.ProcessTask(ctx, t)
+	})
+}
+
+func (w *Engine) JobDB(ctx context.Context, host string, mainDB *database.DB) (context.Context, *database.DB, error) {
+	entry, err := w.JobEntry(host)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if entry == nil {
+		return hostctx.WithMain(ctx, w), mainDB, nil
+	}
+	db, err := w.pools.ForEntry(ctx, entry)
+	return hostctx.WithEntry(ctx, entry), db, err
+}
+
+func (w *Engine) InOrigins(string) string { return "" }
+
+func (w *Engine) Suspended(context.Context) ([]*hostctx.Entry, error) { return nil, nil }
+func (w *Engine) OnStop(func(*hostctx.Entry))                         {}

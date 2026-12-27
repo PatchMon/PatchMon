@@ -59,16 +59,15 @@ type cacheEntry struct {
 
 // Service owns licence verification, entitlements and flows for every context in the process.
 type Service struct {
-	store      *store.LicenseStore
-	keyring    licfmt.Keyring
-	registry   *hostctx.Registry
-	workspaces *hostctx.Workspaces
-	elsewhere  ElsewhereFunc
-	now        func() time.Time
-	cfg        Config
-	client     *client
-	enc        *util.Encryption
-	audit      Auditor
+	store    *store.LicenseStore
+	keyring  licfmt.Keyring
+	registry *hostctx.Registry
+	shared   Shared
+	now      func() time.Time
+	cfg      Config
+	client   *client
+	enc      *util.Encryption
+	audit    Auditor
 
 	refusals   *store.AgentRefusalStore
 	disconnect func(scope string, hosts []store.SeatHost)
@@ -209,7 +208,7 @@ func (s *Service) CachedRevision(host string) (int64, bool) {
 	if host != "" && s.registry != nil {
 		host = s.registry.CanonicalHost(host)
 	}
-	if s.workspaces != nil {
+	if s.shared != nil {
 		host = ""
 	}
 	s.mu.Lock()

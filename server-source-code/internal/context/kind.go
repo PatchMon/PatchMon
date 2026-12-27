@@ -96,7 +96,7 @@ func KindOf(ctx stdctx.Context) Kind {
 const mainContextKey contextKey = "main_context"
 
 // WithMain marks ctx as main's on a server with workspaces. It returns ctx unchanged when ws is nil.
-func WithMain(ctx stdctx.Context, ws *Workspaces) stdctx.Context {
+func WithMain(ctx stdctx.Context, ws Workspaces) stdctx.Context {
 	if ws == nil {
 		return ctx
 	}
@@ -106,7 +106,7 @@ func WithMain(ctx stdctx.Context, ws *Workspaces) stdctx.Context {
 	return stdctx.WithValue(ctx, mainContextKey, ws)
 }
 
-func mainWorkspaces(ctx stdctx.Context) *Workspaces {
-	ws, _ := ctx.Value(mainContextKey).(*Workspaces)
+func mainWorkspaces(ctx stdctx.Context) Workspaces {
+	ws, _ := ctx.Value(mainContextKey).(Workspaces)
 	return ws
 }
