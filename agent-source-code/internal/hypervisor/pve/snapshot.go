@@ -54,7 +54,7 @@ var (
 	vmDiskPattern      = regexp.MustCompile(`^(?:(?:ide|sata|scsi|virtio)[0-9]{1,2}|efidisk[0-9]|tpmstate[0-9])$`)
 	mountPattern       = regexp.MustCompile(`^mp[0-9]{1,3}$`)
 	// countUnknownPattern is the answer of qemu-server before 9.1.5, which always reads a whole file.
-	countUnknownPattern = regexp.MustCompile(`count: property is not defined in schema`)
+	countUnknownPattern = regexp.MustCompile(`Unknown option: count\b`)
 )
 
 func hypervisorError(code, format string, args ...any) error {
