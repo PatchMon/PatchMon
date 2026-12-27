@@ -6871,4 +6871,4 @@ If your administrator has turned subscriptions off, the window says so instead o
 
 ## MSP Mode for IT Providers {#for-it-providers}
 
-MSP Mode is for IT providers who look after the servers of several clients. If your licence includes it, you find its guide in the customer portal, under **Help & guides**.
+MSP Mode is for IT providers who look after the servers of several clients. If your licence includes it, you find its guide in the customer portal under **Help & guides**.
