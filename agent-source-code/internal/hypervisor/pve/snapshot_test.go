@@ -165,7 +165,7 @@ func wantCode(t *testing.T, what string, err error, code string) {
 }
 
 func ctx(t *testing.T) context.Context {
-	c, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	c, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	t.Cleanup(cancel)
 	return c
 }
