@@ -123,7 +123,12 @@ import {
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
 import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
-import { failedToLoad, loadState, nullWhenMissing } from "../utils/loadErrors";
+import {
+	failedToLoad,
+	failedUnknown,
+	loadState,
+	nullWhenMissing,
+} from "../utils/loadErrors";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
@@ -373,15 +378,19 @@ const HostDetail = () => {
 	const { refresh: refreshHost, isRefreshing } =
 		usePageRefresh(hostRefreshKeys);
 
-	const { data: nodeSummary, isPending: nodeSummaryPending } = useQuery({
+	const nodeSummaryState = useQuery({
 		...nodeSummaryQuery(hostId),
 		enabled: !!hostId,
 	});
-	const isHypervisor = Boolean(nodeSummary?.reported_at);
+	const { data: nodeSummary, isPending: nodeSummaryPending } = nodeSummaryState;
 	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
-	const hypervisorPlatform = hostFilterOptions?.hypervisors?.find(
+	const listedNode = hostFilterOptions?.hypervisors?.find(
 		(h) => h.node_host_id === hostId,
-	)?.platform;
+	);
+	const hypervisorPlatform = listedNode?.platform;
+	const isHypervisor =
+		Boolean(nodeSummary?.reported_at) ||
+		(failedUnknown(nodeSummaryState) && Boolean(listedNode));
 	const mobileGuestsRef = useRef(null);
 	const openGuestsOnMobile =
 		!isDesktop && isHypervisor && activeTab === "guests" && Boolean(host);
@@ -1631,7 +1640,8 @@ const HostDetail = () => {
 		{ id: "policy", label: "Policy" },
 		isHypervisor && {
 			id: "guests",
-			label: nodeSummary.total > 0 ? `Guests (${nodeSummary.total})` : "Guests",
+			label:
+				nodeSummary?.total > 0 ? `Guests (${nodeSummary.total})` : "Guests",
 		},
 		settings?.alerts_enabled !== false && {
 			id: "reporting",

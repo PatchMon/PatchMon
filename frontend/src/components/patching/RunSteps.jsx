@@ -32,6 +32,7 @@ import {
 	failedStep,
 	patchedWithoutSnapshot,
 } from "../../utils/runPhases";
+import LoadError from "../LoadError";
 import GuideLink from "../ui/GuideLink";
 
 const LABEL = "text-xs text-secondary-600 dark:text-secondary-300";
@@ -44,6 +45,9 @@ const Row = ({ label, children }) => (
 		<dd className={VALUE}>{children}</dd>
 	</div>
 );
+
+const OUTDATED =
+	"PatchMon could not load the present state of this snapshot, so this may be out of date.";
 
 const deleteDialog = (snapshot) => {
 	if (nodeIsGone(snapshot)) {
@@ -90,9 +94,11 @@ export const useDeleteSnapshot = (onDeleted) => {
 			queryClient.invalidateQueries({ queryKey: ["patching-run"] });
 		},
 	});
-	const ask = async (snapshot) => {
+	const ask = async (snapshot, outdated) => {
+		const dialog = deleteDialog(snapshot);
 		const ok = await confirm({
-			...deleteDialog(snapshot),
+			...dialog,
+			message: outdated ? `${OUTDATED} ${dialog.message}` : dialog.message,
 			confirmLabel: "Delete snapshot",
 		});
 		if (ok) mutation.mutate(snapshot);
@@ -202,6 +208,7 @@ export const SnapshotDetails = ({
 	runStatus,
 	unused = false,
 	earlier = false,
+	outdated = false,
 }) => {
 	const live = UNSETTLED.has(snapshot.state);
 	const stuck = live ? stuckCode(snapshot) : null;
@@ -301,6 +308,8 @@ export const SnapshotDetails = ({
 				canManage &&
 				snapshot.id &&
 				snapshot.stuck_code === "guest_frozen" &&
+				!outdated &&
+				snapshot.thawed !== undefined &&
 				snapshot.thawed !== false && <ConfirmThawed snapshot={snapshot} />}
 			{orphan ? (
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
@@ -333,7 +342,7 @@ export const SnapshotDetails = ({
 				(canManage ? (
 					<button
 						type="button"
-						onClick={() => onDelete(snapshot)}
+						onClick={() => onDelete(snapshot, outdated)}
 						disabled={deleting}
 						aria-label={`Delete snapshot ${snapshot.name}`}
 						className="btn-outline gap-2 w-fit text-danger-600 dark:text-danger-400 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
@@ -357,7 +366,8 @@ export const SnapshotDetails = ({
 
 const NOT_ABOUT_SNAPSHOT = new Set(["window_closed", "guest_offline"]);
 
-const SnapshotCard = ({ run, canManage }) => {
+const SnapshotCard = ({ run, canManage, runQuery }) => {
+	const outdated = runQuery?.isError === true;
 	const titleId = useId();
 	const { ask, pending } = useDeleteSnapshot();
 	const platform = useHypervisorPlatform(
@@ -402,6 +412,7 @@ const SnapshotCard = ({ run, canManage }) => {
 				<Camera className="h-5 w-5 text-primary-600" />
 				Snapshot before patching
 			</h3>
+			{outdated && <LoadError query={runQuery} what="this run" compact />}
 			{info && (
 				<div
 					className={`flex items-start gap-2 text-sm ${
@@ -452,6 +463,7 @@ const SnapshotCard = ({ run, canManage }) => {
 					onDelete={ask}
 					deleting={pending}
 					stuckShown={stuck}
+					outdated={outdated}
 					runStatus={own ? run.status : undefined}
 					unused={own && endedBeforePatching(run)}
 					earlier={Boolean(snapshot.patch_run_id) && !own}
@@ -474,9 +486,9 @@ const SnapshotCard = ({ run, canManage }) => {
 	);
 };
 
-const RunSteps = ({ run, canManage }) =>
+const RunSteps = ({ run, canManage, runQuery }) =>
 	run.steps?.length > 0 || run.guest_snapshot ? (
-		<SnapshotCard run={run} canManage={canManage} />
+		<SnapshotCard run={run} canManage={canManage} runQuery={runQuery} />
 	) : null;
 
 export default RunSteps;

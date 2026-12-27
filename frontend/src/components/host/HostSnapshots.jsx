@@ -3,6 +3,8 @@ import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { hypervisorAPI, hypervisorKeys } from "../../utils/hypervisorApi";
 import { nodeIsGone } from "../../utils/hypervisorText";
+import { failedUnknown } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import { SnapshotDetails, useDeleteSnapshot } from "../patching/RunSteps";
 
 const SHOWN = new Set(["creating", "present", "deleting"]);
@@ -10,25 +12,30 @@ const SHOWN = new Set(["creating", "present", "deleting"]);
 const HostSnapshots = ({ hostId, ofDeletedHosts = false }) => {
 	const { canManagePatching } = useAuth();
 	const { ask, pending } = useDeleteSnapshot();
-	const { data, isError } = useQuery({
+	const query = useQuery({
 		queryKey: hypervisorKeys.snapshots(hostId),
 		queryFn: () => hypervisorAPI.listSnapshots(hostId),
 		staleTime: 30 * 1000,
-		refetchInterval: (query) =>
-			query.state.data?.some(
+		refetchInterval: ({ state }) =>
+			state.data?.some(
 				(s) => s.state !== "present" && SHOWN.has(s.state) && !nodeIsGone(s),
 			)
 				? 5000
 				: false,
 	});
-	if (isError) {
-		return (
-			<p className="text-sm text-danger-700 dark:text-danger-300">
-				Could not load this host's snapshots.
-			</p>
-		);
-	}
-	const current = (data ?? []).filter(
+	const loadError = (
+		<LoadError
+			query={query}
+			what={
+				ofDeletedHosts
+					? "the snapshots of deleted hosts"
+					: "this host's snapshots"
+			}
+			compact
+		/>
+	);
+	if (failedUnknown(query)) return loadError;
+	const current = (query.data ?? []).filter(
 		(s) => SHOWN.has(s.state) && (s.host_id === null) === ofDeletedHosts,
 	);
 	if (current.length === 0) return null;
@@ -39,6 +46,7 @@ const HostSnapshots = ({ hostId, ofDeletedHosts = false }) => {
 					? "Snapshots of hosts that were deleted from PatchMon"
 					: "PatchMon snapshot of this host"}
 			</h4>
+			{loadError}
 			{current.map((snapshot) => (
 				<div key={snapshot.id} className="flex flex-col gap-3">
 					{ofDeletedHosts && snapshot.host_name && (
@@ -51,6 +59,7 @@ const HostSnapshots = ({ hostId, ofDeletedHosts = false }) => {
 						canManage={canManagePatching()}
 						onDelete={ask}
 						deleting={pending}
+						outdated={query.isError}
 					/>
 					{snapshot.patch_run_id && (
 						<Link

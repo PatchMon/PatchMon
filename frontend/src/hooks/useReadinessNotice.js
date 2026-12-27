@@ -75,7 +75,13 @@ export const useReadinessChange = () => {
 		async (change, { deletes } = {}) => {
 			const policies = await queryClient
 				.fetchQuery({ ...policiesListQuery, staleTime: 30 * 1000 })
-				.catch(() => []);
+				.catch((err) => (err?.response?.status === 403 ? [] : null));
+			if (policies === null) {
+				const result = await change();
+				queryClient.invalidateQueries({ queryKey: ["snapshot-readiness"] });
+				toast.warning(UNCHECKED);
+				return result;
+			}
 			const sources = policies
 				.filter((p) => snapshotAction(p.settings?.actions))
 				.map((p) => p.id);

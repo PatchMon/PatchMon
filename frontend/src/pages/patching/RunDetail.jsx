@@ -950,7 +950,7 @@ const RunDetail = () => {
 
 					{!notice && <MacSkippedNotice run={run} />}
 
-					<RunSteps run={run} canManage={canManage} />
+					<RunSteps run={run} canManage={canManage} runQuery={runQuery} />
 
 					<RemovedPackagesNotice run={run} />
 

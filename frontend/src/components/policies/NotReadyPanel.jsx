@@ -7,16 +7,18 @@ import {
 	notReadySentences,
 	outcomeCounts,
 } from "../../utils/hypervisorText";
+import LoadError from "../LoadError";
 import NotReadyList from "./NotReadyList";
 
 const NotReadyPanel = ({ policyId, count }) => {
 	const listId = useId();
 	const titleId = useId();
 	const [open, setOpen] = useState(true);
-	const { data, isFetching, isError, refetch } = useQuery({
+	const readiness = useQuery({
 		...readinessQuery({ policy_id: policyId }),
 		enabled: count > 0,
 	});
+	const { data, isFetching, refetch } = readiness;
 	const total = data?.total ?? count;
 	if (!total) return null;
 	const hosts = data?.hosts ?? [];
@@ -78,16 +80,11 @@ const NotReadyPanel = ({ policyId, count }) => {
 				</div>
 			</div>
 			<div id={listId} hidden={!open} className="space-y-2">
-				{isError && !data ? (
-					<p className="text-sm text-danger-700 dark:text-danger-300">
-						Could not load the list. Check again.
-					</p>
-				) : (
-					hosts.length > 0 && (
-						<div className="max-h-96 overflow-y-auto">
-							<NotReadyList hosts={hosts} />
-						</div>
-					)
+				<LoadError query={readiness} what="the list of these hosts" compact />
+				{hosts.length > 0 && (
+					<div className="max-h-96 overflow-y-auto">
+						<NotReadyList hosts={hosts} />
+					</div>
 				)}
 				{hosts.length > 0 && total > hosts.length && (
 					<p className="text-sm text-secondary-600 dark:text-secondary-300">
