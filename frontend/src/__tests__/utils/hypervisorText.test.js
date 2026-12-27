@@ -81,9 +81,10 @@ describe("reason texts", () => {
 			text: "pve1 did not answer in time, so PatchMon did not start a snapshot.",
 			fix: "Check the agent on pve1, then patch db-01 again.",
 		});
-		expect(reasonInfo("old_snapshot_not_removed", names).text).toBe(
-			"The older snapshot of db-01 could not be deleted, so PatchMon did not take a new one.",
-		);
+		expect(reasonInfo("old_snapshot_not_removed", names)).toMatchObject({
+			text: "The older snapshot of db-01 could not be deleted, so PatchMon did not take a new one.",
+			fix: "The list of snapshots on the host's page says why.",
+		});
 	});
 
 	it("covers every code in the fixtures", () => {

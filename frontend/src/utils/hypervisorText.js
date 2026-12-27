@@ -332,7 +332,7 @@ const REASONS = {
 	}),
 	old_snapshot_not_removed: ({ host }) => ({
 		text: `The older snapshot of ${host} could not be deleted, so PatchMon did not take a new one.`,
-		fix: "The list of snapshots on the host's page says why. PatchMon tries again by itself.",
+		fix: "The list of snapshots on the host's page says why.",
 	}),
 	not_our_snapshot: ({ node }) => ({
 		text: "This snapshot was changed outside PatchMon, so PatchMon does not delete it.",
