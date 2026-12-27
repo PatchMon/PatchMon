@@ -414,18 +414,23 @@ sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && ca
 
 ##### Windows Hosts With a `policy.yaml` {#windows-policy-file}
 
-The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer made. Until you have run that installer, it refuses patch runs on the host. **The installer replaces an older data folder and does not bring `policy.yaml` back. Without the file, PatchMon may patch and reboot the host.** So save the file first and put it back straight after the install. Do this once your server runs 2.2.0, and make sure no patch run is queued or due for the host until you have finished. Use one PowerShell window, opened as administrator:
+The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer made. Until you have run that installer, it refuses patch runs on the host. **The installer moves an older data folder aside and does not bring `policy.yaml` back. Without the file, the host is patched and may be rebooted.** So save the file first and put it back straight after the install. Do this once your server runs 2.2.0, and make sure no patch run is queued or due for the host until you have finished. Use one PowerShell window, opened as administrator:
 
-1. Save the file:
+
+
+1. Save the file in a new folder that only administrators can open:
 
    ```powershell
-   Copy-Item -LiteralPath "$env:ProgramData\PatchMon\policy.yaml" -Destination "$env:USERPROFILE\patchmon-policy.yaml" -ErrorAction Stop
+   $save = "$env:ProgramFiles\PatchMon-policy-copy"
+   New-Item -ItemType Directory -Path $save -ErrorAction Stop | Out-Null
+   icacls $save /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+   Copy-Item -LiteralPath "$env:ProgramData\PatchMon\policy.yaml" -Destination "$save\policy.yaml" -ErrorAction Stop
    ```
 
-2. Read the copy and check that it holds the settings you want. If this shows an error or nothing, stop here:
+2. Read the copy and check every setting, because on an old install other people may have been able to change the file. If something is wrong, correct it in the copy. If this shows an error or nothing, stop here:
 
    ```powershell
-   Get-Content -LiteralPath "$env:USERPROFILE\patchmon-policy.yaml"
+   Get-Content -LiteralPath "$save\policy.yaml"
    ```
 
 3. On the host's page in PatchMon, click the key icon (**View host credentials**), then **Regenerate** on the **Quick Install** tab. Copy the install command and run it in the PowerShell window.
@@ -434,7 +439,7 @@ The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer m
 
    ```powershell
    Stop-Service PatchMonAgent
-   Copy-Item -LiteralPath "$env:USERPROFILE\patchmon-policy.yaml" -Destination "$env:ProgramData\PatchMon\policy.yaml" -ErrorAction Stop
+   Copy-Item -LiteralPath "$save\policy.yaml" -Destination "$env:ProgramData\PatchMon\policy.yaml" -ErrorAction Stop
    icacls "$env:ProgramData\PatchMon\policy.yaml" /reset
    icacls "$env:ProgramData\PatchMon\policy.yaml" /setowner "*S-1-5-32-544"
    Start-Service PatchMonAgent
@@ -447,6 +452,12 @@ The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer m
    ```
 
    The **Host Policy** section must show the mode from your file. If it says that the file does not exist or is not trusted, do step 4 again.
+
+6. When it is right, delete the copy:
+
+   ```powershell
+   Remove-Item -LiteralPath $save -Recurse
+   ```
 
 Later installs keep the file, because the folder is then the new one.
 
