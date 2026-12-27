@@ -96,11 +96,21 @@ const FAILED = "All compliance tools failed to install";
 const renderCompliance = (
 	osType,
 	status,
-	{ tab = "compliance", components, message = FAILED, scanner_info } = {},
+	{
+		tab = "compliance",
+		components,
+		message = FAILED,
+		scanner_info,
+		loadError,
+	} = {},
 ) => {
-	adminHostsAPI.getIntegrationSetupStatus.mockResolvedValue({
-		data: { status: { status, components, message, scanner_info } },
-	});
+	adminHostsAPI.getIntegrationSetupStatus.mockImplementation(() =>
+		loadError
+			? Promise.reject(loadError)
+			: Promise.resolve({
+					data: { status: { status, components, message, scanner_info } },
+				}),
+	);
 	dashboardAPI.getHostDetail.mockResolvedValue({
 		data: {
 			id: "h1",
@@ -196,6 +206,21 @@ describe("Compliance tab on a Windows host", () => {
 		);
 		await screen.findAllByText("alpha");
 		expect(screen.queryByText(NOTICE)).toBeNull();
+	});
+
+	it("says that the scanner status is unknown when it could not be loaded", async () => {
+		renderCompliance("Windows Server 2022", undefined, {
+			loadError: Object.assign(new Error("unavailable"), {
+				response: { status: 503, data: {} },
+			}),
+		});
+		expect(
+			await screen.findByTitle("The scanner status could not be loaded"),
+		).toBeDisabled();
+		expect(
+			screen.getByText("Compliance scanner").nextElementSibling,
+		).toHaveTextContent("Unknown");
+		expect(screen.queryByText("Not reported yet")).toBeNull();
 	});
 
 	it("explains why a Windows desktop has no scan", async () => {

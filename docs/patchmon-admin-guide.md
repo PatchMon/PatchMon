@@ -4207,7 +4207,7 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 **This is not a CIS assessment.** The rules and expected values are adapted from Microsoft's, so the score cannot be compared with a CIS score or with Microsoft's own result. Microsoft does not endorse PatchMon or this adaptation.
 
-**Report-only.** The agent never changes a setting, and the **Remediate** action is refused. Change the setting in Group Policy, or on the server itself if it is not in a domain, then scan again.
+**Report-only.** The agent never changes a setting: the server refuses to remediate a single rule, and a scan started with `enable_remediation` runs as a normal scan. Change the setting in Group Policy, or on the server itself if it is not in a domain, then scan again.
 
 **Default per-host state:** Windows uses the same `compliance_openscap_enabled` flag as OpenSCAP, so scanning is on whenever compliance is on for the server.
 
@@ -4462,7 +4462,7 @@ The **Scanners** column of the Hosts tab shows which integrations are on for the
 
 #### Default profile
 
-The default profile is only the one preselected under **Profile** on the host's **Compliance** tab, and it is set through the API. Scheduled scans and **All Profiles** scans always run CIS Level 1 Server (CIS Level 1 on a Mac). To scan against another profile, choose it under **Profile** and click **Run scan now**.
+The default profile is only the one preselected under **Profile** on the host's **Compliance** tab, and it is set through the API. Scheduled scans and **All Profiles** scans always run CIS Level 1 Server (CIS Level 1 on a Mac, the Windows Server baseline on Windows Server). To scan against another profile, choose it under **Profile** and click **Run scan now**.
 
 On a Mac the list holds the NIST mSCP baselines instead, and a scan with no profile runs `cis_lvl1` (**CIS Level 1 (via NIST mSCP mapping)**). Until the Mac has reported its profiles, the picker offers CIS Level 1, CIS Level 2 and NIST 800-53r5 Moderate. On Windows Server the list holds one profile, Microsoft's Azure security baseline.
 

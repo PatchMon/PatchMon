@@ -4808,9 +4808,11 @@ const HostDetail = () => {
 														colorClass =
 															"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
 													} else if (isWindowsHost) {
-														label = scannerStatus
-															? "Not available"
-															: "Not reported yet";
+														label = setupFailed
+															? "Unknown"
+															: scannerStatus
+																? "Not available"
+																: "Not reported yet";
 														colorClass =
 															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
 													} else if (scannerStatus === "error") {
@@ -4991,9 +4993,11 @@ const HostDetail = () => {
 																	"ready" &&
 																complianceSetupStatus?.status?.status !==
 																	"partial"
-																	? isWindowsHost
-																		? "No compliance scanner is available on this host"
-																		: "Install scanner first"
+																	? setupFailed
+																		? "The scanner status could not be loaded"
+																		: isWindowsHost
+																			? "No compliance scanner is available on this host"
+																			: "Install scanner first"
 																	: wsStatus?.connected
 																		? "Start compliance scan on this host"
 																		: "Queue scan to run when agent is back online (max 1 per host)"

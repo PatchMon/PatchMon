@@ -41,6 +41,8 @@ func TestScanProfileProblem(t *testing.T) {
 		{WindowsProfileName, "", false},
 		{WindowsRunningProfileName, BenchmarkWindows, false},
 		{WindowsRunningProfileName, "openscap", false},
+		{WindowsProfileName + "\x00", "docker-bench", false},
+		{WindowsRunningProfileName + "\x00", "docker-bench", false},
 		{"level1_server", BenchmarkWindows, false},
 		{"anything", "__proto__", false},
 		{"anything", "all", false},

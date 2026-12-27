@@ -19,6 +19,7 @@ const (
 // ScanProfileProblem explains why a submitted scan's profile name and type cannot be stored, or
 // returns an empty string. Profile names are unique across types.
 func ScanProfileProblem(name, profileType string) string {
+	name, profileType = sanitizeText(name), sanitizeText(profileType)
 	if profileType != "" && !slices.Contains(submittedTypes, profileType) {
 		return "Unknown profile type"
 	}
