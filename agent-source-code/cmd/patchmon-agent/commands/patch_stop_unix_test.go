@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -431,5 +432,35 @@ func TestTheCommandsTheAgentBuildsAreToldApart(t *testing.T) {
 		if got := stopRuleFor(cmd).signal; got != tc.want {
 			t.Errorf("%s %v: %v, want %v", tc.tool, tc.args, got, tc.want)
 		}
+	}
+}
+
+func TestAnAgentStartedInTheBackgroundCanStopAStep(t *testing.T) {
+	if os.Getenv("STARTED_IN_BACKGROUND") == "" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$0" -test.run '^TestAnAgentStartedInTheBackgroundCanStopAStep$' -test.timeout 60s`, self)
+		cmd.Env = append(os.Environ(), "STARTED_IN_BACKGROUND=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	if !signal.Ignored(syscall.SIGINT) {
+		t.Fatal("this process does not ignore SIGINT, so it shows nothing")
+	}
+	shortStepWait(t)
+	dir := t.TempDir()
+	tool := fakeTool(t, dir, "apt-get", trapInterrupt+`: > "$D/started"
+sleep 5 &
+wait
+: > "$D/finished"`)
+	if _, err := stopOnceStarted(t, dir, tool, "update"); err == nil {
+		t.Fatal("a stopped step reported success")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "finished")); err == nil {
+		t.Fatal("the step has inherited that SIGINT is ignored")
 	}
 }
