@@ -451,12 +451,12 @@ describe("RunSteps", () => {
 	});
 
 	it.each([
-		["2099-01-02T02:00:00Z", 1],
-		[null, 1],
-		["2020-01-02T02:00:00Z", 0],
+		["2099-01-02T02:00:00Z", 1, 0],
+		[null, 1, 0],
+		["2020-01-02T02:00:00Z", 0, 1],
 	])(
 		"says that it keeps the snapshot only until it is due (%s)",
-		(delete_after, times) => {
+		(delete_after, kept, waits) => {
 			show(
 				run({
 					status: "completed",
@@ -469,11 +469,24 @@ describe("RunSteps", () => {
 				}),
 			);
 			expect(screen.queryAllByText(/PatchMon keeps the snapshot/)).toHaveLength(
-				times,
+				kept,
+			);
+			expect(screen.queryAllByText("Waits for the next try")).toHaveLength(
+				waits,
 			);
 			expect(screen.getByText(/It tries again by itself/)).toBeVisible();
 		},
 	);
+
+	it("says that a snapshot is due now when nothing was tried yet", () => {
+		show(
+			run({
+				guest_snapshot: { ...SNAPSHOT, delete_after: "2020-01-02T02:00:00Z" },
+			}),
+		);
+		expect(screen.getByText("Due now")).toBeVisible();
+		expect(screen.queryByText(/2020/)).toBeNull();
+	});
 
 	it("offers no delete when the snapshot has no ID to delete", () => {
 		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));
