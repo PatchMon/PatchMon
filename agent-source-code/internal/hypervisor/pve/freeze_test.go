@@ -184,32 +184,6 @@ func TestNoTaskStartsAfterTheTimeLimit(t *testing.T) {
 	}
 }
 
-func TestNoTaskStartsAfterTheNodeWasSuspended(t *testing.T) {
-	for asleep, starts := range map[time.Duration]bool{0: true, 10 * time.Minute: true, 10*time.Minute + time.Second: false, 26 * time.Hour: false} {
-		s := newSimulated(t, vm)
-		clock := testNow
-		s.now = func() time.Time { return clock }
-		run := s.run
-		s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
-			if strings.HasSuffix(argv[2], "/feature") {
-				clock = clock.Add(asleep)
-			}
-			return run(ctx, limit, argv...)
-		}
-		_, err := s.CreateSnapshot(context.WithoutCancel(t.Context()), vm, newSnapshot)
-		if starts {
-			if err != nil || len(s.tasks) != 1 {
-				t.Errorf("%s: %v, %d tasks", asleep, err, len(s.tasks))
-			}
-			continue
-		}
-		wantCode(t, asleep.String(), err, "snapshot_timeout")
-		if len(s.tasks) != 0 {
-			t.Errorf("%s: started %q", asleep, s.tasks)
-		}
-	}
-}
-
 func TestSnapshotsNeedATestedProxmox(t *testing.T) {
 	for version, tooOld := range map[string]bool{"9.1": false, "9.1.0~3": false, "9.3.1": false, "9.10.2": false, "10.0": false, "9.0.18": true, "8.4.21": true, "8.10.1": true, "": true, "x": true, "9": true} {
 		if got := olderRelease(version, "9.1"); got != tooOld {

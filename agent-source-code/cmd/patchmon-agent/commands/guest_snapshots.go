@@ -52,15 +52,10 @@ var (
 
 // guestTaskRunning runs where root is, and also sees a snapshot task that outlived the process that started it.
 var guestTaskRunning = func(ctx context.Context) (bool, error) {
-	if guestMutating.Load() {
+	switch {
+	case guestMutating.Load():
 		return true, nil
-	}
-	return proxmoxTaskRunning(ctx)
-}
-
-// proxmoxTaskRunning looks only for the task itself, not for a snapshot this process is still preparing.
-var proxmoxTaskRunning = func(ctx context.Context) (bool, error) {
-	if !isHypervisorNode() {
+	case !isHypervisorNode():
 		return false, nil
 	}
 	return pve.New(hypervisor.DefaultMaxUsedPercent).TaskRunning(ctx)
@@ -108,10 +103,7 @@ func runGuestOperation(ctx context.Context, req *privileged.Request, policyPath 
 		return codedResult(p.CreateSnapshot(ctx, *req.Guest, *req.Snapshot))
 	case privileged.OpGuestSnapshotStatus:
 		if inHand := snapshotInHand.Load(); inHand != nil && *inHand == snapshotKey(req) {
-			// A running task is reported as such, because it may hang.
-			if running, err := proxmoxTaskRunning(ctx); err != nil || !running {
-				return hypervisor.State{State: hypervisor.SnapshotCreating}, nil
-			}
+			return hypervisor.State{State: hypervisor.SnapshotCreating}, nil
 		}
 		return codedResult(p.SnapshotStatus(ctx, *req.Guest, *req.Snapshot))
 	case privileged.OpGuestSnapshotDelete:

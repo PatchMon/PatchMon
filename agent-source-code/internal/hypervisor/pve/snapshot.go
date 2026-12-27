@@ -47,9 +47,6 @@ const taskUnit = "patchmon-guest-snapshot.scope"
 // the guest locked or frozen.
 const taskLimit = 10 * time.Minute
 
-// startLimit is how old a request may be when its task starts. The server asks for the outcome after 11 minutes.
-const startLimit = 10 * time.Minute
-
 var taskDescription = regexp.MustCompile(`^PatchMon snapshot task for guest ([1-9][0-9]{2,8}) started ([0-9TZ:-]{20})$`)
 
 var (
@@ -681,7 +678,6 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 
 // CreateSnapshot implements hypervisor.Provider.
 func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s hypervisor.Snapshot) (hypervisor.Ref, error) {
-	began := d.now().Round(0)
 	if err := s.Validate(true, false); err != nil {
 		return hypervisor.Ref{}, hypervisorError(hypervisor.CodeSnapshotFailed, "%v", err)
 	}
@@ -723,8 +719,7 @@ func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s
 	if err := g.confirmIdentity(); err != nil {
 		return hypervisor.Ref{}, err
 	}
-	// Wall time, because the clock behind ctx stands still while the node is suspended.
-	if ctx.Err() != nil || d.now().Round(0).Sub(began) > startLimit {
+	if ctx.Err() != nil {
 		return hypervisor.Ref{}, hypervisorError(hypervisor.CodeSnapshotTimeout, "the time limit passed before the snapshot was started")
 	}
 	couldFreeze := g.canFreeze()
