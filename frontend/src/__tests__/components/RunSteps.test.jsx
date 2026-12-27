@@ -450,6 +450,31 @@ describe("RunSteps", () => {
 		expect(new Set(texts).size).toBe(1);
 	});
 
+	it.each([
+		["2099-01-02T02:00:00Z", 1],
+		[null, 1],
+		["2020-01-02T02:00:00Z", 0],
+	])(
+		"says that it keeps the snapshot only until it is due (%s)",
+		(delete_after, times) => {
+			show(
+				run({
+					status: "completed",
+					guest_snapshot: {
+						...SNAPSHOT,
+						healthy: false,
+						delete_after,
+						last_code: "node_no_answer",
+					},
+				}),
+			);
+			expect(screen.queryAllByText(/PatchMon keeps the snapshot/)).toHaveLength(
+				times,
+			);
+			expect(screen.getByText(/It tries again by itself/)).toBeVisible();
+		},
+	);
+
 	it("offers no delete when the snapshot has no ID to delete", () => {
 		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));
 		expect(screen.getByText(SNAPSHOT.name)).toBeVisible();
