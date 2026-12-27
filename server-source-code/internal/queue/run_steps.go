@@ -623,6 +623,8 @@ func (r *stepRun) jobFailed(ctx context.Context, s db.PatchRunStep, job *db.Gues
 		code = hypervisor.GuestOffline
 	case code == hypervisor.SnapshotTimeout:
 		code = hypervisor.NodeNoAnswer
+	case code == hypervisor.SnapshotFailed:
+		code = hypervisor.CheckFailed
 	case code == hypervisor.IdentityChanged:
 		code = hypervisor.LinkChanged
 	}
@@ -1156,6 +1158,8 @@ func notRemovedText(s db.GuestSnapshot) string {
 		return "Deleting it on " + s.NodeName + " failed."
 	case hypervisor.SnapshotTimeout:
 		return "Deleting it on " + s.NodeName + " did not finish in time."
+	case hypervisor.CheckFailed:
+		return s.NodeName + " ran into an error when it checked the guest."
 	case hypervisor.NodeNoAnswer:
 		return s.NodeName + " did not answer in time."
 	case hypervisor.NotOurSnapshot:

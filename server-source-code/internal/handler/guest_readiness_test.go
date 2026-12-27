@@ -206,22 +206,28 @@ func TestVerifyAndConfirm(t *testing.T) {
 	if got := l.link(l.db01); got["trust"] != "linked" || got["problem_code"] != hypervisor.ProofFailed {
 		t.Errorf("after a wrong proof: %v", got)
 	}
-	for name, end := range map[string]func(job string){
-		"no answer": func(string) {
+	for name, end := range map[string]func(job string) string{
+		"no answer": func(string) string {
 			l.now = l.now.Add(3 * time.Minute)
 			if err := store.NewGuestSnapshotsStore(l.d).Expire(context.Background(), l.now); err != nil {
 				t.Fatal(err)
 			}
+			return hypervisor.NodeNoAnswer
 		},
-		"gave up": func(job string) {
+		"gave up": func(job string) string {
 			l.result(l.node, job, map[string]any{"status": "failed", "code": hypervisor.SnapshotTimeout})
+			return hypervisor.NodeNoAnswer
+		},
+		"an error": func(job string) string {
+			l.result(l.node, job, map[string]any{"status": "failed", "code": hypervisor.SnapshotFailed, "error": "could not record this job"})
+			return hypervisor.CheckFailed
 		},
 	} {
 		l.now = l.now.Add(time.Second)
 		job = l.want(http.StatusAccepted, http.MethodPost, link+"/verify", "")["job_id"].(string)
 		l.send(job, store.GuestJobReadProof)
-		end(job)
-		if got := l.link(l.db01); got["problem_code"] != hypervisor.NodeNoAnswer || got["verifying"] != false {
+		want := end(job)
+		if got := l.link(l.db01); got["problem_code"] != want || got["verifying"] != false {
 			t.Errorf("%s: %v", name, got)
 		}
 	}

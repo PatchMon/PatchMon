@@ -254,36 +254,44 @@ func TestRunStepsSayThatTheNodeGaveNoAnswer(t *testing.T) {
 	}
 }
 
-func TestRunStepsSayThatTheNodeGaveUpOnAQuestion(t *testing.T) {
-	for _, op := range []string{"read_proof", "check", "snapshot_status"} {
-		for _, action := range []string{blockAction, continueAction} {
-			t.Run(op+" "+strings.Split(action, `"`)[11], func(t *testing.T) {
-				l := newStepLab(t)
-				older := op == "snapshot_status"
-				if older {
-					l.patchedOnce("failed")
-				}
-				id := l.run(l.guest.id, action)
-				if op == "read_proof" {
-					l.tick(0)
-				} else {
-					l.prove()
+func TestRunStepsSayWhyAQuestionFailed(t *testing.T) {
+	for code, says := range map[string]string{
+		hypervisor.SnapshotTimeout: "node_no_answer|pve1 did not answer in time, so PatchMon did not start a snapshot.",
+		hypervisor.SnapshotFailed:  "check_failed|pve1 could not check db-01, so PatchMon did not start a snapshot.",
+	} {
+		for _, op := range []string{"read_proof", "check", "snapshot_status"} {
+			for _, action := range []string{blockAction, continueAction} {
+				t.Run(code+" "+op+" "+strings.Split(action, `"`)[11], func(t *testing.T) {
+					l := newStepLab(t)
+					older := op == "snapshot_status"
+					if older {
+						l.patchedOnce("failed")
+					}
+					id := l.run(l.guest.id, action)
+					if op == "read_proof" {
+						l.tick(0)
+					} else {
+						l.prove()
+						l.tick(time.Second)
+					}
+					if older {
+						l.ok(l.job("check"), map[string]any{"ready": true})
+						l.tick(time.Second)
+					}
+					l.refuse(l.job(op), code)
 					l.tick(time.Second)
-				}
-				if older {
-					l.ok(l.job("check"), map[string]any{"ready": true})
-					l.tick(time.Second)
-				}
-				l.refuse(l.job(op), hypervisor.SnapshotTimeout)
-				l.tick(time.Second)
-				if got := l.text(`SELECT code || '|' || detail FROM patch_run_steps WHERE patch_run_id = $1 AND status IN ('failed', 'warned')`, id); !strings.HasPrefix(got, "node_no_answer|pve1 did not answer in time, so PatchMon did not start a snapshot.") {
-					t.Errorf("the run says %q", got)
-				}
-				if action == continueAction {
-					l.patched(id)
-				}
-				l.noNames(id)
-			})
+					if got := l.text(`SELECT code || '|' || detail FROM patch_run_steps WHERE patch_run_id = $1 AND status IN ('failed', 'warned')`, id); !strings.HasPrefix(got, says) {
+						t.Errorf("the run says %q", got)
+					}
+					if action == continueAction {
+						l.patched(id)
+					}
+					l.noNames(id)
+					if n := l.text(`SELECT count(*)::text FROM guest_jobs WHERE op = 'snapshot_create' AND patch_run_id = $1`, id); n != "0" {
+						t.Errorf("%s snapshots started", n)
+					}
+				})
+			}
 		}
 	}
 }

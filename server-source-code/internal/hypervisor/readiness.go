@@ -61,8 +61,9 @@ const (
 	GuestElsewhere  = "guest_on_another_node"
 	ClusterSilent   = "cluster_not_reporting"
 	HostsNotReady   = "hosts_not_ready"
-	// NodeNoAnswer is a question the node was asked before anything was started on it, and OldSnapshotKept an older
+	// CheckFailed and NodeNoAnswer end a question the node was asked before anything was started on it, and OldSnapshotKept an older
 	// snapshot that is in the way of a new one.
+	CheckFailed      = "check_failed"
 	NodeNoAnswer     = "node_no_answer"
 	OldSnapshotKept  = "old_snapshot_not_removed"
 	SnapshotNotReady = "snapshot_not_ready"
@@ -229,6 +230,8 @@ func (r Reason) message(names bool) string {
 		return "The snapshot of " + host + " did not finish in time."
 	case NotOurSnapshot:
 		return "The snapshot on " + node + " is not one PatchMon made."
+	case CheckFailed:
+		return node + " could not check " + host + ", so PatchMon did not start a snapshot."
 	case NodeNoAnswer:
 		return node + " did not answer in time, so PatchMon did not start a snapshot."
 	case OldSnapshotKept:
