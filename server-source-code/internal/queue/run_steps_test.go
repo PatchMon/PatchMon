@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -917,7 +918,7 @@ func (l *stepLab) sentText(text string) (n int) {
 		l.t.Fatal(err)
 	}
 	for _, q := range queues {
-		tasks, err := l.tasks.ListPendingTasks(q)
+		tasks, err := l.tasks.ListPendingTasks(q, asynq.PageSize(500))
 		if err != nil {
 			l.t.Fatal(err)
 		}
@@ -969,6 +970,50 @@ func TestRunStepsAlerts(t *testing.T) {
 	l.tick(time.Minute)
 	if n := l.sent("guest_snapshot_overdue"); n != 1 {
 		t.Errorf("%d overdue alerts, want 1", n)
+	}
+}
+
+func TestStorageAlertsOfInventedNamesEnd(t *testing.T) {
+	l := newStepLab(t)
+	l.exec(`DELETE FROM notification_routes`)
+	l.exec(`INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('d', 'webhook', 'test')`)
+	l.exec(`INSERT INTO notification_routes (destination_id, event_types) VALUES ('d', '["guest_storage_high"]')`)
+	l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, first_seen_at, last_seen_at) VALUES ('second', $1, '105', 'x', 'vm', 'running', NOW(), NOW())`, l.node.id)
+	l.exec(`INSERT INTO guest_snapshots (id, run_id, host_name, node_host_id, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at)
+		SELECT 'second', 'second', 'second', node_host_id, node_name, '105', kind, platform, id_label, identity, name || '-2', 'present', delete_after, created_at FROM guest_snapshots`)
+	report := func(guest, prefix string, n int, used float64) {
+		t.Helper()
+		l.exec(`UPDATE hypervisor_guests SET snapshot = jsonb_build_object('supported', true, 'storage', (SELECT jsonb_agg(jsonb_build_object('name', $2 || lpad(i::text, 3, '0'), 'used_percent', $4::float8)) FROM generate_series(1, $3::int) i))
+			WHERE external_id = $1`, guest, prefix, n, used)
+	}
+	leases := func() string {
+		return l.text(`SELECT count(*)::text FROM policy_scheduler_leases WHERE name LIKE 'alert:guest_storage_high:%'`)
+	}
+
+	report("104", "real", 1, 91)
+	report("105", "real", 1, 97)
+	rows, err := store.NewGuestSnapshotsStore(l.d).SnapshotStorage(l.ctx, storageClearPercent, storagesPerNode)
+	if err != nil || len(rows) != 1 || rows[0].Used != 97 || rows[0].HostName != "second" {
+		t.Fatalf("one storage of two guests: %+v %v", rows, err)
+	}
+	l.tick(time.Second)
+	if n := l.sent("guest_storage_high"); n != 1 || leases() != "1" {
+		t.Fatalf("%d alerts, %s leases", n, leases())
+	}
+	for _, prefix := range []string{"a", "b", "c"} {
+		report("104", prefix, 120, 99)
+		l.tick(time.Second)
+	}
+	if n := l.sent("guest_storage_high"); n != storagesPerNode || leases() != strconv.Itoa(storagesPerNode) {
+		t.Errorf("%d alerts and %s leases of invented names, want %d", n, leases(), storagesPerNode)
+	}
+	l.exec(`UPDATE policy_scheduler_leases SET expires_at = NOW() - interval '1 minute' WHERE name LIKE 'alert:guest_storage_high:%'`)
+	report("104", "real", 1, 91)
+	l.tick(time.Second)
+	if n := l.sent("guest_storage_high"); n != storagesPerNode+1 || leases() != "1" {
+		t.Errorf("a day later: %d alerts, %s leases", n, leases())
 	}
 }
 

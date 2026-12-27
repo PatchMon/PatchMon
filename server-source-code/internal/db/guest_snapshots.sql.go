@@ -1141,14 +1141,27 @@ func (q *Queries) ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *str
 }
 
 const listLiveSnapshotStorage = `-- name: ListLiveSnapshotStorage :many
-SELECT s.host_name, s.node_host_id, s.node_name, COALESCE(st->>'name', '')::text AS storage, u.used::float8 AS used
-FROM guest_snapshots s
-JOIN hypervisor_guests g ON g.node_host_id = s.node_host_id AND g.external_id = s.external_id AND g.gone_at IS NULL
-CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) WITH ORDINALITY AS e(st, place)
-CROSS JOIN LATERAL (SELECT GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END) AS used) u
-WHERE s.state IN ('creating', 'present', 'deleting') AND u.used >= $1::float8
-ORDER BY s.node_host_id, s.id, e.place
+SELECT f.host_name, f.node_host_id, f.node_name, f.storage, f.used
+FROM (
+    SELECT o.host_name, o.node_host_id, o.node_name, o.storage, o.used, row_number() OVER (PARTITION BY o.node_host_id ORDER BY o.storage) AS place
+    FROM (
+        SELECT DISTINCT ON (s.node_host_id, st->>'name') s.host_name, s.node_host_id, s.node_name, COALESCE(st->>'name', '')::text AS storage, u.used::float8 AS used
+        FROM guest_snapshots s
+        JOIN hypervisor_guests g ON g.node_host_id = s.node_host_id AND g.external_id = s.external_id AND g.gone_at IS NULL
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) st
+        CROSS JOIN LATERAL (SELECT GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END) AS used) u
+        WHERE s.state IN ('creating', 'present', 'deleting') AND u.used >= $1::float8
+        ORDER BY s.node_host_id, st->>'name', u.used DESC, s.id
+    ) o
+) f
+WHERE f.place <= $2::int
+ORDER BY f.node_host_id, f.storage LIMIT 5000
 `
+
+type ListLiveSnapshotStorageParams struct {
+	FromPercent float64 `json:"from_percent"`
+	PerNode     int32   `json:"per_node"`
+}
 
 type ListLiveSnapshotStorageRow struct {
 	HostName   string  `json:"host_name"`
@@ -1158,8 +1171,9 @@ type ListLiveSnapshotStorageRow struct {
 	Used       float64 `json:"used"`
 }
 
-func (q *Queries) ListLiveSnapshotStorage(ctx context.Context, fromPercent float64) ([]ListLiveSnapshotStorageRow, error) {
-	rows, err := q.db.Query(ctx, listLiveSnapshotStorage, fromPercent)
+// One row for each storage, from the guest that reports it fullest. The order by name keeps the same storages in the list while their fill level changes.
+func (q *Queries) ListLiveSnapshotStorage(ctx context.Context, arg ListLiveSnapshotStorageParams) ([]ListLiveSnapshotStorageRow, error) {
+	rows, err := q.db.Query(ctx, listLiveSnapshotStorage, arg.FromPercent, arg.PerNode)
 	if err != nil {
 		return nil, err
 	}

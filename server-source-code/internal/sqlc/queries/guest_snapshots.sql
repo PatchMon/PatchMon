@@ -262,14 +262,23 @@ ORDER BY s.delete_after, s.id LIMIT 500;
 -- name: ListOverdueSnapshots :many
 SELECT * FROM guest_snapshots WHERE state IN ('creating', 'present', 'deleting') AND delete_after < sqlc.arg('before')::timestamptz ORDER BY delete_after, id LIMIT 500;
 
+-- One row for each storage, from the guest that reports it fullest. The order by name keeps the same storages in the list while their fill level changes.
 -- name: ListLiveSnapshotStorage :many
-SELECT s.host_name, s.node_host_id, s.node_name, COALESCE(st->>'name', '')::text AS storage, u.used::float8 AS used
-FROM guest_snapshots s
-JOIN hypervisor_guests g ON g.node_host_id = s.node_host_id AND g.external_id = s.external_id AND g.gone_at IS NULL
-CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) WITH ORDINALITY AS e(st, place)
-CROSS JOIN LATERAL (SELECT GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END) AS used) u
-WHERE s.state IN ('creating', 'present', 'deleting') AND u.used >= sqlc.arg('from_percent')::float8
-ORDER BY s.node_host_id, s.id, e.place;
+SELECT f.host_name, f.node_host_id, f.node_name, f.storage, f.used
+FROM (
+    SELECT o.*, row_number() OVER (PARTITION BY o.node_host_id ORDER BY o.storage) AS place
+    FROM (
+        SELECT DISTINCT ON (s.node_host_id, st->>'name') s.host_name, s.node_host_id, s.node_name, COALESCE(st->>'name', '')::text AS storage, u.used::float8 AS used
+        FROM guest_snapshots s
+        JOIN hypervisor_guests g ON g.node_host_id = s.node_host_id AND g.external_id = s.external_id AND g.gone_at IS NULL
+        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(g.snapshot->'storage') = 'array' THEN g.snapshot->'storage' ELSE '[]'::jsonb END) st
+        CROSS JOIN LATERAL (SELECT GREATEST(CASE WHEN jsonb_typeof(st->'used_percent') = 'number' THEN (st->>'used_percent')::float8 END, CASE WHEN jsonb_typeof(st->'metadata_percent') = 'number' THEN (st->>'metadata_percent')::float8 END) AS used) u
+        WHERE s.state IN ('creating', 'present', 'deleting') AND u.used >= sqlc.arg('from_percent')::float8
+        ORDER BY s.node_host_id, st->>'name', u.used DESC, s.id
+    ) o
+) f
+WHERE f.place <= sqlc.arg('per_node')::int
+ORDER BY f.node_host_id, f.storage LIMIT 5000;
 
 -- A node also lists what it holds of hosts that are no longer in PatchMon.
 -- name: ListHostSnapshots :many

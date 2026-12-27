@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -39,6 +40,7 @@ const (
 
 	storageHighPercent  = 90
 	storageClearPercent = 88
+	storagesPerNode     = 50
 
 	alertSnapshotOverdue = "guest_snapshot_overdue"
 	alertStorageHigh     = "guest_storage_high"
@@ -1226,9 +1228,24 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 	if err := h.raise(ctx, d, contextHost, alertSnapshotOverdue, "warning", alertOncePer, due, nil); err != nil {
 		return err
 	}
-	rows, err := jobs.SnapshotStorage(ctx, storageClearPercent)
+	rows, err := jobs.SnapshotStorage(ctx, storageClearPercent, storagesPerNode)
 	if err != nil {
 		return err
+	}
+	leases := alertLease(alertStorageHigh, "")
+	if err := d.Queries.DeleteExpiredLeases(ctx, leases); err != nil {
+		return err
+	}
+	sent, err := d.Queries.ListLeases(ctx, leases)
+	if err != nil {
+		return err
+	}
+	raised, ofNode := map[string]bool{}, map[string]int{}
+	for _, name := range sent {
+		key := strings.TrimPrefix(name, leases)
+		node, _, _ := strings.Cut(key, "/")
+		raised[key] = true
+		ofNode[node]++
 	}
 	high, keep := map[string]notifications.Event{}, map[string]bool{}
 	for _, row := range rows {
@@ -1236,6 +1253,13 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 		keep[key] = true
 		if row.Used < storageHighPercent {
 			continue
+		}
+		// The names come from the node, so a node that keeps sending new ones must not raise an alert for each.
+		if node := deref(row.NodeHostID); !raised[key] {
+			if ofNode[node] >= storagesPerNode {
+				continue
+			}
+			ofNode[node]++
 		}
 		high[key] = notifications.Event{
 			Title:         "Storage Almost Full - " + row.NodeName,
@@ -1246,6 +1270,8 @@ func (h *RunStepsHandler) snapshotAlerts(ctx context.Context, d *database.DB, co
 	}
 	return h.raise(ctx, d, contextHost, alertStorageHigh, "warning", alertOncePer, high, keep)
 }
+
+func alertLease(alertType, key string) string { return "alert:" + alertType + ":" + key }
 
 func alertKey(metadata []byte) string {
 	var meta struct {
@@ -1288,7 +1314,7 @@ func (h *RunStepsHandler) raise(ctx context.Context, d *database.DB, contextHost
 	}
 	for key, ev := range due {
 		// Without the internal alerts destination no alert row stops the next sweep, so a lease limits how often each event is sent.
-		_, err := d.Queries.ClaimPolicySchedulerLease(ctx, db.ClaimPolicySchedulerLeaseParams{Name: "alert:" + alertType + ":" + key, Holder: uuid.NewString(), TtlSeconds: oncePer.Seconds()})
+		_, err := d.Queries.ClaimPolicySchedulerLease(ctx, db.ClaimPolicySchedulerLeaseParams{Name: alertLease(alertType, key), Holder: uuid.NewString(), TtlSeconds: oncePer.Seconds()})
 		if errors.Is(err, pgx.ErrNoRows) {
 			continue
 		}

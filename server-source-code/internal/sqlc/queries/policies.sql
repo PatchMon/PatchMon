@@ -291,6 +291,12 @@ RETURNING holder;
 -- name: ReleasePolicySchedulerLease :exec
 DELETE FROM policy_scheduler_leases WHERE name = @name AND holder = @holder;
 
+-- name: DeleteExpiredLeases :exec
+DELETE FROM policy_scheduler_leases WHERE starts_with(name, @prefix::text) AND expires_at < CURRENT_TIMESTAMP;
+
+-- name: ListLeases :many
+SELECT name FROM policy_scheduler_leases WHERE starts_with(name, @prefix::text);
+
 -- name: ListHostUpdateFingerprints :many
 SELECT host_id,
        COUNT(*)::INTEGER AS updates,
