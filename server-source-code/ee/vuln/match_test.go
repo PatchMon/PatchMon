@@ -15,6 +15,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -30,7 +31,7 @@ func TestRetryable(t *testing.T) {
 }
 
 // TestFetchLockWaitIgnoresStatementTimeout holds the fetch lock in one session and waits for it from a pool whose
-// every session has a 300 ms statement_timeout: the waiter must give up with errFetchBusy, never SQLSTATE 57014.
+// every session has a 300 ms statement_timeout: the waiter must outlast that timeout and get the lock, never SQLSTATE 57014.
 func TestFetchLockWaitIgnoresStatementTimeout(t *testing.T) {
 	url := os.Getenv("PATCHMON_TEST_DATABASE_URL")
 	if url == "" {
@@ -54,22 +55,44 @@ func TestFetchLockWaitIgnoresStatementTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first acquire: %v", err)
 	}
-	start := time.Now()
-	_, err = acquireFetchLock(ctx, d, 1500*time.Millisecond)
-	waited := time.Since(start)
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) || !errors.Is(err, errFetchBusy) || !retryable(err) {
+	if _, err := acquireFetchLock(ctx, d, 0); !errors.Is(err, errFetchBusy) || !retryable(err) {
 		t.Fatalf("waiter err = %v, want retryable errFetchBusy", err)
 	}
-	if waited < time.Second {
-		t.Fatalf("waiter gave up after %v, before its 1.5 s wait", waited)
+	if _, err := holder.Exec(ctx, "SELECT 1"); err != nil {
+		t.Fatal(err)
+	}
+
+	watch, err := pgx.Connect(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = watch.Close(ctx) }()
+	type result struct {
+		tx  pgx.Tx
+		err error
+	}
+	waiter := make(chan result, 1)
+	go func() {
+		tx, err := acquireFetchLock(ctx, d, time.Minute)
+		waiter <- result{tx, err}
+	}()
+	for waited := false; !waited; time.Sleep(20 * time.Millisecond) {
+		select {
+		case r := <-waiter:
+			t.Fatalf("the waiter ended while the lock was held: %v", r.err)
+		default:
+		}
+		if err := watch.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid()
+			AND state = 'idle in transaction' AND query LIKE '%TryLockVulnFetch%' AND clock_timestamp() - xact_start > interval '600 ms')`).Scan(&waited); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_ = holder.Rollback(ctx)
-	next, err := acquireFetchLock(ctx, d, time.Second)
-	if err != nil {
-		t.Fatalf("acquire after release: %v", err)
+	r := <-waiter
+	if r.err != nil {
+		t.Fatalf("acquire after release: %v", r.err)
 	}
-	_ = next.Rollback(ctx)
+	_ = r.tx.Rollback(ctx)
 }
 
 func TestMatchSplitHalvesOversizedAnswers(t *testing.T) {
