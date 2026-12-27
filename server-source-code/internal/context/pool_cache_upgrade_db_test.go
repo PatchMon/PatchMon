@@ -195,20 +195,50 @@ func TestContextsUpgradeAFewAtATime(t *testing.T) {
 	c := f.cache(2)
 	var log syncBuffer
 	c.log = slog.New(slog.NewTextHandler(&log, nil))
+	release := make(chan struct{})
+	var running atomic.Int64
+	run := c.upgrades.run
+	c.upgrades.run = func(ctx stdctx.Context, u *upgrade) error {
+		running.Add(1)
+		<-release
+		return run(ctx, u)
+	}
 	h := f.handler(c)
 	peak := f.watchMigrations()
-	var wg sync.WaitGroup
-	var slow atomic.Int64
-	deadline := time.Now().Add(2 * time.Minute)
+	var wg, held sync.WaitGroup
+	for i, host := range f.hosts {
+		held.Go(func() {
+			if rec := f.get(stdctx.Background(), h, host, http.MethodPost, "/api/v1/hosts/ping", ""); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+				t.Errorf("%s while no upgrade can end: %d %s", host, rec.Code, rec.Body.String())
+			}
+		})
+		held.Go(func() {
+			if _, err := c.GetOrCreate(stdctx.Background(), host); !errors.Is(err, ErrUpgrading) {
+				t.Errorf("job in context %d while no upgrade can end: %v", i, err)
+			}
+		})
+	}
+	answered := make(chan struct{})
+	go func() { held.Wait(); close(answered) }()
+	select {
+	case <-answered:
+	case <-time.After(2 * time.Minute):
+		t.Error("requests or jobs wait for upgrades that do not end")
+	}
+	for end := time.Now().Add(time.Minute); running.Load() < 2 && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+	}
+	if n := running.Load(); n != 2 {
+		t.Errorf("%d upgrades run while none can end, want 2", n)
+	}
+	close(release)
+	<-answered
+
+	deadline := time.Now().Add(5 * time.Minute)
 	for i, host := range f.hosts {
 		for range 2 {
 			wg.Go(func() {
 				for time.Now().Before(deadline) {
-					began := time.Now()
 					rec := f.get(stdctx.Background(), h, host, http.MethodPost, "/api/v1/hosts/ping", "")
-					if time.Since(began) > requestUpgradeWait+2*time.Second {
-						slow.Add(1)
-					}
 					switch {
 					case rec.Code == http.StatusOK, host == broken && strings.Contains(rec.Body.String(), "db_error"):
 						return
@@ -222,21 +252,14 @@ func TestContextsUpgradeAFewAtATime(t *testing.T) {
 			})
 		}
 		wg.Go(func() {
-			began := time.Now()
 			if _, err := c.GetOrCreate(stdctx.Background(), host); err != nil && !errors.Is(err, ErrUpgrading) && host != broken {
 				t.Errorf("job in context %d: %v", i, err)
-			}
-			if took := time.Since(began); took > 10*time.Second {
-				t.Errorf("a job waited %s for context %d", took, i)
 			}
 		})
 	}
 	wg.Wait()
 	if n := peak(); n < 1 || n > 2 {
 		t.Errorf("%d contexts migrated at the same time, want at most 2", n)
-	}
-	if n := slow.Load(); n > 0 {
-		t.Errorf("%d requests waited longer than they should", n)
 	}
 	for _, host := range f.hosts {
 		if got := f.upToDate(host); got != (host != broken) {
@@ -249,14 +272,15 @@ func TestContextsUpgradeAFewAtATime(t *testing.T) {
 	first.until = time.Now()
 	c.failures[broken] = first
 	c.mu.Unlock()
-	if _, err := c.GetOrCreate(withPatience(stdctx.Background(), patience{running: time.Minute, queued: time.Minute}), broken); err == nil {
+	again := time.Now()
+	if _, err := c.GetOrCreate(withPatience(stdctx.Background(), patience{running: 5 * time.Minute, queued: 5 * time.Minute}), broken); err == nil {
 		t.Error("the broken context upgraded")
 	}
 	c.mu.Lock()
 	second := c.failures[broken]
 	c.mu.Unlock()
-	if first.upgrades != 1 || second.upgrades != 2 || time.Until(second.until) < 50*time.Second {
-		t.Errorf("failures %d then %d, next try in %s; want 1, 2 and a minute", first.upgrades, second.upgrades, time.Until(second.until))
+	if first.upgrades != 1 || second.upgrades != 2 || second.until.Sub(again) < time.Minute {
+		t.Errorf("failures %d then %d, next try in %s; want 1, 2 and a minute", first.upgrades, second.upgrades, second.until.Sub(again))
 	}
 	if n := strings.Count(log.String(), "context database upgrade failed"); n != 1 || !strings.Contains(log.String(), "host="+broken) {
 		t.Errorf("%d log lines about the broken context, want 1:\n%s", n, log.String())

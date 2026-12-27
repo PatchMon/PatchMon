@@ -181,6 +181,10 @@ func packages(n, hits int, shared bool, source string, pending, ids int) *Invent
 
 func TestALargeScanTakesLittleMemory(t *testing.T) {
 	r := newScanRig(t)
+	manyPackages, sameCVEs := 4000, 200
+	if underRace {
+		manyPackages, sameCVEs = 1500, 60
+	}
 	for name, c := range map[string]struct {
 		inv  *Inventory
 		note string
@@ -188,7 +192,7 @@ func TestALargeScanTakesLittleMemory(t *testing.T) {
 	}{
 		"5,000 packages of one source with 40,000 ids": {packages(5000, 0, true, "one", 5000, 8), "name more than 10000 CVEs", func(n int) bool { return n > 50000 && n <= maxHostRows }},
 		"500 packages of one source with 10,000 ids":   {packages(500, 0, true, "one", 500, 20), "less severe and older", func(n int) bool { return n > 50000 && n <= maxHostRows }},
-		"4,000 packages with the same 200 CVEs":        {packages(4000, 200, true, "", 0, 0), "less severe and older", func(n int) bool { return n == maxHostRows }},
+		"many packages with the same CVEs":             {packages(manyPackages, sameCVEs, true, "", 0, 0), "less severe and older", func(n int) bool { return n == maxHostRows }},
 	} {
 		r.exec(`DELETE FROM hosts`)
 		r.exec(`INSERT INTO vuln_cves (id, severity, doc, fetched_at) SELECT 'CVE-2026-' || n, (ARRAY['low', 'critical', 'high', 'medium'])[1 + n % 4], '{"x": 1}', NOW() FROM generate_series(500000, 540000) n ON CONFLICT DO NOTHING`)
