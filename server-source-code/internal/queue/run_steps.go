@@ -1156,6 +1156,8 @@ func notRemovedText(s db.GuestSnapshot) string {
 		return "Deleting it on " + s.NodeName + " failed."
 	case hypervisor.SnapshotTimeout:
 		return "Deleting it on " + s.NodeName + " did not finish in time."
+	case hypervisor.NodeNoAnswer:
+		return s.NodeName + " did not answer in time."
 	case hypervisor.NotOurSnapshot:
 		return "It was changed outside PatchMon."
 	default:

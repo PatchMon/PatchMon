@@ -513,7 +513,7 @@ func TestRunStepsRefusals(t *testing.T) {
 				l.t.Fatal(err)
 			}
 		}, hypervisor.ProofFailed},
-		{"no proof in time", func(l *stepLab) { l.tick(0); l.job("read_proof"); l.tick(2 * time.Minute) }, hypervisor.ProofFailed},
+		{"no proof in time", func(l *stepLab) { l.tick(0); l.job("read_proof"); l.tick(2 * time.Minute) }, hypervisor.NodeNoAnswer},
 		{"guest agent offline", func(l *stepLab) { l.guest.stop(); l.tick(0); l.tick(2 * time.Minute) }, hypervisor.GuestOffline},
 		{"identity changed", func(l *stepLab) {
 			l.tick(0)

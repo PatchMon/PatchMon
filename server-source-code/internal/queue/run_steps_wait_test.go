@@ -227,15 +227,19 @@ func TestRunStepsSayThatTheNodeGaveNoAnswer(t *testing.T) {
 	for name, tc := range map[string]struct {
 		older bool
 		op    string
-	}{"check": {false, "check"}, "question about the older snapshot": {true, "snapshot_status"}} {
+	}{"proof": {false, "read_proof"}, "check": {false, "check"}, "question about the older snapshot": {true, "snapshot_status"}} {
 		t.Run(name, func(t *testing.T) {
 			l := newStepLab(t)
 			if tc.older {
 				l.patchedOnce("failed")
 			}
 			id := l.run(l.guest.id, blockAction)
-			l.prove()
-			l.tick(time.Second)
+			if tc.op == "read_proof" {
+				l.tick(0)
+			} else {
+				l.prove()
+				l.tick(time.Second)
+			}
 			if tc.older {
 				l.ok(l.job("check"), map[string]any{"ready": true})
 				l.tick(time.Second)

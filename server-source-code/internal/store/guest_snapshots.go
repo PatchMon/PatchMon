@@ -456,8 +456,11 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 	}
 	switch job.Op {
 	case GuestJobReadProof:
-		if succeeded = succeeded && job.Proof != nil && subtle.ConstantTimeCompare([]byte(res.Proof), []byte(*job.Proof)) == 1; !succeeded && code == "" {
+		if succeeded = succeeded && job.Proof != nil && subtle.ConstantTimeCompare([]byte(res.Proof), []byte(*job.Proof)) == 1; !succeeded && code == "" && r.Status != "timed_out" {
 			code = hypervisor.ProofFailed
+		}
+		if code == hypervisor.SnapshotTimeout {
+			code = hypervisor.NodeNoAnswer
 		}
 	case GuestJobCheck:
 		if succeeded && !res.Ready {
@@ -486,6 +489,8 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 				code = hypervisor.ProviderBusy
 			case status == "timed_out" && !job.SentAt.Valid:
 				code = hypervisor.NodeOffline
+			case status == "timed_out" && job.Op == GuestJobReadProof:
+				code = hypervisor.NodeNoAnswer
 			case status == "timed_out":
 				code = hypervisor.SnapshotTimeout
 			}
