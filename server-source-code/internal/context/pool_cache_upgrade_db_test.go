@@ -29,7 +29,7 @@ import (
 
 const (
 	publicSchema    = 63 // the newest core migration in 2.1.8
-	suspendedSchema = 40 // an old schema
+	suspendedSchema = 40
 )
 
 type upgradeFleet struct {
