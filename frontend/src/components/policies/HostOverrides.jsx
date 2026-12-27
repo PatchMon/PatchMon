@@ -4,14 +4,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import {
-	AlertTriangle,
-	ArrowLeft,
-	ExternalLink,
-	RefreshCw,
-	Save,
-	Trash2,
-} from "lucide-react";
+import { ArrowLeft, ExternalLink, RefreshCw, Save, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
@@ -311,15 +304,8 @@ const OverrideEditor = ({ host }) => {
 			</div>
 		);
 	}
-	if (override.error) {
-		return (
-			<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex gap-3">
-				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />
-				<p className="text-sm text-danger-700 dark:text-danger-300">
-					{refusalMessage(override.error, "Could not load the override")}
-				</p>
-			</div>
-		);
+	if (failedToLoad(override)) {
+		return <LoadError query={override} what="the override" />;
 	}
 
 	const sectionProps = {

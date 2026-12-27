@@ -259,7 +259,7 @@ const HostPolicyTab = ({
 				{macNote}
 			</div>
 
-			{error ? (
+			{error && !effective ? (
 				<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4">
 					<div className="flex">
 						<AlertTriangle className="h-5 w-5 text-danger-400" />

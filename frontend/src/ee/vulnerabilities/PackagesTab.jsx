@@ -70,7 +70,7 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 	const sort = useSortable(filtered, ACCESSORS, "critical");
 
 	if (isLoading) return <LoadingBlock />;
-	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	if (error && !data) return <ErrorPanel error={error} onRetry={refetch} />;
 
 	return (
 		<div className="card p-4 sm:p-6 flex flex-col gap-4">

@@ -1515,7 +1515,7 @@ function PolicyAssignments({ policy, hosts, hostGroups }) {
 					<p className="text-sm text-secondary-500 dark:text-secondary-400">
 						Loading assignments...
 					</p>
-				) : policyError ? (
+				) : policyError && !fullPolicy ? (
 					<p className="text-sm text-danger-600 dark:text-danger-400">
 						Could not load this policy's assignments.
 					</p>

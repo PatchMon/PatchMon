@@ -29,6 +29,7 @@ import OidcSettings from "../../pages/settings/OidcSettings";
 import SettingsHostGroups from "../../pages/settings/SettingsHostGroups";
 import api, { userPreferencesAPI } from "../../utils/api";
 
+const refused = vi.hoisted(() => ({ permission: null }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		entitlements: { ui: {} },
@@ -39,7 +40,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canManagePolicies: () => true,
 		canViewHosts: () => true,
 		hasModule: () => true,
-		hasPermission: () => true,
+		hasPermission: (permission) => permission !== refused.permission,
 	}),
 	useAuthOptional: () => null,
 }));
@@ -79,6 +80,7 @@ const refuse = (status = 503, error = TOO_LARGE) =>
 
 beforeEach(() => {
 	answers = {};
+	refused.permission = null;
 	vi.spyOn(api, "get").mockImplementation((url) => {
 		const path = url.split("?")[0];
 		return path in answers
@@ -253,6 +255,48 @@ describe("a list that could not be loaded", () => {
 	});
 });
 
+describe("a list the role may not read", () => {
+	it("is named without an offer to try again", () => {
+		render(
+			<LoadError
+				query={{
+					isError: true,
+					error: {
+						response: {
+							status: 403,
+							data: { error: "Insufficient permissions" },
+						},
+					},
+				}}
+				what="the hosts"
+			/>,
+		);
+		expect(screen.getByRole("alert")).toHaveTextContent(
+			"Could not load the hostsInsufficient permissions",
+		);
+		expect(screen.queryByRole("button")).toBeNull();
+	});
+
+	it("is not asked for in a new event rule, which can then be saved", async () => {
+		refused.permission = "can_manage_hosts";
+		api.get.mockClear();
+		answers["/notifications/routes"] = [];
+		answers["/notifications/destinations"] = [DESTINATION];
+		answers["/host-groups"] = [{ id: "g1", name: "Web" }];
+		show(<NotificationPanel panel="routes" />);
+		const button = await screen.findByRole("button", {
+			name: /Add event rule/,
+		});
+		await waitFor(() => expect(button).toBeEnabled());
+		fireEvent.click(button);
+		const dialog = await screen.findByRole("dialog");
+		await within(dialog).findByText("Web");
+		expect(dialog).not.toHaveTextContent("Could not load");
+		expect(within(dialog).getAllByRole("button").at(-1)).toBeEnabled();
+		expect(api.get.mock.calls.flat()).not.toContain("/hosts/admin/list");
+	});
+});
+
 describe("a form whose list could not be loaded", () => {
 	it("keeps the hosts and groups an event rule has", async () => {
 		answers["/notifications/routes"] = [RULE];
@@ -262,7 +306,7 @@ describe("a form whose list could not be loaded", () => {
 		const dialog = await screen.findByRole("dialog");
 		await waitFor(() =>
 			expect(dialog).toHaveTextContent(
-				/Could not load the host groups and hosts.*of this rule stay as they are/,
+				/Could not load the host groups and the hosts.*of this rule stay as they are/,
 			),
 		);
 		fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));

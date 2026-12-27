@@ -90,7 +90,7 @@ const ClientVulnerabilities = () => {
 		);
 	}
 
-	if (summaryQ.error) {
+	if (summaryQ.error && !summaryQ.data) {
 		return (
 			<>
 				{header}

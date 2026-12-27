@@ -563,11 +563,11 @@ const Dashboard = ({ onEditModeChange }) => {
 		staleTime: 5 * 60 * 1000,
 	});
 	const dashboard_layout = layoutQuery.data;
-	const cardQueriesFailed = failedToLoad(
+	const savedCardsKnown = [
 		preferencesQuery,
 		defaultCardsQuery,
 		layoutQuery,
-	);
+	].every((q) => q.data !== undefined);
 
 	// Update dashboard preferences (used by edit-mode save; state reset is in handle_edit_mode_save)
 	const update_preferences_mutation = useMutation({
@@ -744,6 +744,7 @@ const Dashboard = ({ onEditModeChange }) => {
 
 	// Enter rearrange-cards (edit) mode: used by settings icon and openDashboardSettings event
 	const handle_enter_edit_mode = useCallback(() => {
+		if (!savedCardsKnown) return;
 		set_edit_mode_order(
 			cardPreferences.map((c) => ({
 				cardId: c.cardId,
@@ -757,7 +758,7 @@ const Dashboard = ({ onEditModeChange }) => {
 			charts_columns: dashboard_layout?.charts_columns ?? 4,
 		});
 		set_dashboard_edit_mode(true);
-	}, [cardPreferences, dashboard_layout]);
+	}, [cardPreferences, dashboard_layout, savedCardsKnown]);
 
 	// Listen for custom event from Layout component (e.g. header settings icon)
 	useEffect(() => {
@@ -2049,7 +2050,7 @@ const Dashboard = ({ onEditModeChange }) => {
 						<button
 							type="button"
 							onClick={handle_enter_edit_mode}
-							disabled={cardQueriesFailed}
+							disabled={!savedCardsKnown}
 							className="hidden md:inline-flex btn-outline items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
 						>
 							<Settings className="h-4 w-4" />

@@ -853,6 +853,9 @@ const RouteModal = ({
 	});
 	const toast = useToast();
 
+	const missingLists = ["the host groups", "the hosts"]
+		.filter((_, i) => listQueries[i].isError)
+		.join(" and ");
 	const unknownHosts =
 		!editingRoute && listQueries.some((q) => q.isLoading || failedToLoad(q));
 
@@ -1014,7 +1017,7 @@ const RouteModal = ({
 
 					<LoadError
 						query={listQueries}
-						what="the host groups and hosts to choose from"
+						what={`${missingLists} to choose from`}
 						note={restrictionNote(editingRoute, "rule")}
 						compact
 					/>
@@ -1550,7 +1553,7 @@ export const NotificationPanel = ({ panel }) => {
 	const hostsQuery = useQuery({
 		queryKey: ["hosts-list"],
 		queryFn: () => adminHostsAPI.list().then((r) => r.data),
-		enabled: canManage && canListHostGroups,
+		enabled: canManage && hasPermission("can_manage_hosts"),
 	});
 
 	const { data: hostsData } = hostsQuery;

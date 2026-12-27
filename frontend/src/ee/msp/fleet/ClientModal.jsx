@@ -129,7 +129,7 @@ const ClientModal = ({ client, onClose, onOtherServer }) => {
 						className="input mb-2"
 					/>
 				)}
-				{groupsQ.error ? (
+				{groupsQ.error && !groupsQ.data ? (
 					<FormError>
 						{mspErrorText(groupsQ.error, "Could not load the host groups")}
 					</FormError>

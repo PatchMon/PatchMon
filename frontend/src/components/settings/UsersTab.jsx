@@ -61,7 +61,7 @@ import {
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
 import { emailError } from "../../utils/email";
-import { failedToLoad } from "../../utils/loadErrors";
+import { failedToLoad, notAllowed } from "../../utils/loadErrors";
 import { usernameAtError } from "../../utils/username";
 import LoadError from "../LoadError";
 import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
@@ -1241,7 +1241,7 @@ const UsersTab = () => {
 			)}
 
 			{/* User Registration Settings - hidden in managed/multi-context mode or when OIDC sync roles is active */}
-			{!signupHidden && !isOIDCSyncRoles && (
+			{!signupHidden && !isOIDCSyncRoles && !notAllowed(settingsQuery) && (
 				<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
 					<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
@@ -1292,7 +1292,9 @@ const UsersTab = () => {
 										/>
 									)}
 								</select>
-								<LoadError query={rolesQuery} what="the roles" compact />
+								{!notAllowed(rolesQuery) && (
+									<LoadError query={rolesQuery} what="the roles" compact />
+								)}
 								<p
 									id={`${defaultRoleId}-hint`}
 									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"

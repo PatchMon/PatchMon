@@ -41,6 +41,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 	const { data } = clientsQuery;
 	const peopleQuery = useQuery(mspClientUsersQuery);
 	const clientUsers = peopleQuery.data;
+	const unknown = clientUsers === undefined;
 	const current = clientUsers?.find((entry) => entry.user_id === user.id);
 	const assigned = Boolean(current?.client_id);
 	const clients =
@@ -75,7 +76,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 
 	const submit = (event) => {
 		event.preventDefault();
-		if (noClient) return;
+		if (noClient || unknown) return;
 		setSubmitted(true);
 		if (clientId && role && !save.isPending) save.mutate();
 	};
@@ -90,7 +91,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 				<FormButtons
 					onClose={onClose}
 					saving={save.isPending}
-					disabled={noClient}
+					disabled={noClient || unknown}
 					label={words.button}
 				/>
 			}

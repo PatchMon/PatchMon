@@ -29,6 +29,9 @@ export const loadRetryDelay = (failureCount, error) => {
 export const failedToLoad = (...queries) =>
 	queries.some((q) => q.isError && q.data === undefined);
 
+export const notAllowed = (query) =>
+	failedToLoad(query) && query.error?.response?.status === 403;
+
 export const nullWhenMissing = (error) => {
 	if (error?.response?.status === 404) return null;
 	throw error;

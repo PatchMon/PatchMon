@@ -166,7 +166,7 @@ const McpActivity = () => {
 		);
 	}
 
-	if (isError) {
+	if (isError && !data) {
 		return (
 			<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex">
 				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />

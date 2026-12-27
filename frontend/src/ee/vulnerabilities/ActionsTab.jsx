@@ -69,7 +69,7 @@ const ActionsTab = ({
 	const impact = planImpact(filtered);
 
 	if (isLoading) return <LoadingBlock />;
-	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	if (error && !actions) return <ErrorPanel error={error} onRetry={refetch} />;
 
 	if (!actions?.length) {
 		return (

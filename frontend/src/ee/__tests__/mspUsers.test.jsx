@@ -485,6 +485,33 @@ describe("editing a user", () => {
 		]);
 	});
 
+	it("saves nothing while the present rights of the user are not loaded", async () => {
+		const writes = {
+			"GET /msp/client-users": { status: 503, data: { error: "Busy" } },
+		};
+		const { server, sent } = createStaffServer({ writes });
+		await openEdit(server, "sam");
+		await waitFor(() =>
+			expect(document.querySelector('[role="dialog"]')).toHaveTextContent(
+				/what this user has now\. Busy/,
+			),
+		);
+		fill(/^Client/, "c2");
+		fill(/^Role/, "auditor");
+		const save = dialog().getByRole("button", { name: /^Assign|Save changes/ });
+		expect(save).toBeDisabled();
+		submit();
+		await settle();
+		expect(sent.filter(([route]) => !route.startsWith("GET"))).toEqual([]);
+		delete writes["GET /msp/client-users"];
+		press("Try again");
+		await waitFor(() =>
+			expect(
+				dialog().getByRole("button", { name: "Save changes" }),
+			).toBeEnabled(),
+		);
+	});
+
 	it("makes an external user internal only with a chosen role", async () => {
 		const { server, sent } = createStaffServer();
 		await openEdit(server, "sam");

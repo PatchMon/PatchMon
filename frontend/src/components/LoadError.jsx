@@ -3,6 +3,7 @@ import {
 	failedToLoad,
 	largestEntries,
 	loadErrorText,
+	notAllowed,
 } from "../utils/loadErrors";
 import ErrorPanel from "./ErrorPanel";
 import LargestEntries from "./LargestEntries";
@@ -13,9 +14,12 @@ const LoadError = ({ query, what, note, onDelete, compact = false }) => {
 	const failed = [query].flat().filter((q) => q.isError);
 	if (failed.length === 0) return null;
 	const { error } = failed.find((q) => failedToLoad(q)) ?? failed[0];
-	const retry = () => {
-		for (const q of failed) q.refetch();
-	};
+	const again = failed.filter((q) => !notAllowed(q));
+	const retry =
+		again.length > 0 &&
+		(() => {
+			for (const q of again) q.refetch();
+		});
 	const nothing = failedToLoad(...failed);
 	const largest = largestEntries(error);
 	if (nothing && !compact) {
@@ -46,13 +50,15 @@ const LoadError = ({ query, what, note, onDelete, compact = false }) => {
 					? `Could not load ${what}. ${sentence(loadErrorText(error))}`
 					: `Could not refresh ${what}. You see what was loaded before.`}
 				{note && ` ${note}`}{" "}
-				<button
-					type="button"
-					onClick={retry}
-					className="block md:inline min-h-[44px] md:min-h-0 font-medium underline"
-				>
-					Try again
-				</button>
+				{retry && (
+					<button
+						type="button"
+						onClick={retry}
+						className="block md:inline min-h-[44px] md:min-h-0 font-medium underline"
+					>
+						Try again
+					</button>
+				)}
 			</p>
 		</div>
 	);

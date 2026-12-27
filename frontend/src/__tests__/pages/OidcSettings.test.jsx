@@ -44,7 +44,10 @@ vi.mock("../../contexts/AuthContext", () => ({
 }));
 vi.mock("../../utils/api", () => ({
 	oidcAPI: mocks.api,
-	permissionsAPI: { getRoles: () => Promise.resolve({ data: mocks.roles }) },
+	permissionsAPI: {
+		getRoles: () =>
+			mocks.rolesAnswer?.() ?? Promise.resolve({ data: mocks.roles }),
+	},
 	portalAPI: mocks.portal,
 }));
 
@@ -375,4 +378,27 @@ describe("OidcSettings refusal when no superadmin keeps a way in", () => {
 		);
 		expect(screen.queryByRole("alert")).toBeNull();
 	});
+});
+
+it.each([
+	[403, false],
+	[503, true],
+])("on a %s for the roles, says so: %s", async (status, shown) => {
+	const answer = vi.fn(() =>
+		Promise.reject(
+			Object.assign(new Error("Request failed"), {
+				response: { status, data: { error: "Refused" } },
+			}),
+		),
+	);
+	mocks.rolesAnswer = answer;
+	renderPage({});
+	fireEvent.click(await screen.findByRole("button", { name: /Role Mapping/ }));
+	expect(screen.getByText("Default (fallback)")).toBeInTheDocument();
+	await waitFor(() => expect(answer).toHaveBeenCalled());
+	await new Promise((done) => setTimeout(done, 50));
+	expect(screen.queryAllByText(/Could not load the roles/)).toHaveLength(
+		shown ? 1 : 0,
+	);
+	mocks.rolesAnswer = undefined;
 });

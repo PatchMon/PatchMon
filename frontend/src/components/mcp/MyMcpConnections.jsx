@@ -29,7 +29,7 @@ const MyMcpConnections = () => {
 				<div className="flex items-center justify-center py-8">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
-			) : isError ? (
+			) : isError && !data ? (
 				<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4">
 					<div className="flex">
 						<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />

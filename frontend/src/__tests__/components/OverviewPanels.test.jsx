@@ -60,6 +60,32 @@ describe("dashboard overview tabs", () => {
 		await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
 	});
 
+	it.each([
+		["patching", patchingAPI, <PatchingOverview key="p" />, {}],
+		["compliance", complianceAPI, <ComplianceOverview key="c" />, { data: {} }],
+	])(
+		"keeps the %s figures when a refresh fails",
+		async (name, api, page, answer) => {
+			const request = vi
+				.spyOn(api, "getDashboard")
+				.mockResolvedValueOnce(answer)
+				.mockImplementation(failure);
+			renderAt(page);
+			await waitFor(() =>
+				expect(document.querySelector(".card")).not.toBeNull(),
+			);
+			const before = document.querySelectorAll(".card").length;
+			const refresh = screen.getByRole("button", {
+				name: `Refresh ${name} data`,
+			});
+			fireEvent.click(refresh);
+			await waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+			await waitFor(() => expect(refresh).toBeEnabled());
+			expect(screen.queryByText(`Could not load ${name} dashboard`)).toBeNull();
+			expect(document.querySelectorAll(".card")).toHaveLength(before);
+		},
+	);
+
 	it.each(["openscap", "docker-bench"])(
 		"shows the score distribution of %s scans",
 		async (type) => {
