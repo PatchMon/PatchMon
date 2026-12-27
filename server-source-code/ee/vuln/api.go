@@ -562,7 +562,7 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	affected, err := q.ListCveAffected(ctx, db.ListCveAffectedParams{CveID: id, Lim: int32(size), Off: pageOffset(page, size)})
 	var fixed []string
 	if err == nil {
-		fixed, err = q.ListCveFixedVersions(ctx, db.ListCveFixedVersionsParams{CveID: id, Lim: maxFixedVersions + 1})
+		fixed, err = q.ListCveFixedVersions(ctx, db.ListCveFixedVersionsParams{CveID: id, Lim: shownFixedVersions + 1})
 	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load affected hosts")
@@ -588,8 +588,8 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		"page_size":          size,
 		"hosts":              n.Hosts,
 		"fixable_hosts":      n.FixableHosts,
-		"fixed_versions":     nonNil(fixed[:min(len(fixed), maxFixedVersions)]),
-		"fixed_versions_cut": len(fixed) > maxFixedVersions,
+		"fixed_versions":     nonNil(fixed[:min(len(fixed), shownFixedVersions)]),
+		"fixed_versions_cut": len(fixed) > shownFixedVersions,
 		"lookups":            lookups,
 	})
 }
@@ -728,7 +728,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"host": row, "collected_at": nil, "os": nil, "kernel": nil, "vulnerabilities": []any{}, "findings": []any{},
-		"listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
+		"last_scan": a.lastScan(ctx, q, hostID), "listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
 	if inv, err := q.GetVulnInventory(ctx, hostID); err == nil {
 		var parsed Inventory
 		if json.Unmarshal(inv.Inventory, &parsed) == nil {

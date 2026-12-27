@@ -241,12 +241,17 @@ func (q *Queries) DeleteVulnLookup(ctx context.Context, id int64) error {
 }
 
 const failStaleVulnScans = `-- name: FailStaleVulnScans :exec
-UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = 'Matching did not finish'
-WHERE status = 'matching' AND COALESCE(touched_at, started_at) < $1
+UPDATE vuln_scans SET status = 'failed', finished_at = NOW(), error = CASE WHEN running_since IS NULL THEN 'Matching did not finish' ELSE $1::text END
+WHERE status = 'matching' AND COALESCE(touched_at, started_at) < $2
 `
 
-func (q *Queries) FailStaleVulnScans(ctx context.Context, before pgtype.Timestamptz) error {
-	_, err := q.db.Exec(ctx, failStaleVulnScans, before)
+type FailStaleVulnScansParams struct {
+	Stopped string             `json:"stopped"`
+	Before  pgtype.Timestamptz `json:"before"`
+}
+
+func (q *Queries) FailStaleVulnScans(ctx context.Context, arg FailStaleVulnScansParams) error {
+	_, err := q.db.Exec(ctx, failStaleVulnScans, arg.Stopped, arg.Before)
 	return err
 }
 
@@ -259,6 +264,7 @@ UPDATE vuln_scans SET
     cache_hits = $4,
     cves_found = $5,
     items_unanswered = $6,
+    running_since = NULL,
     error = $7
 WHERE id = $8
 `
@@ -337,6 +343,23 @@ func (q *Queries) GetFindingsPageSize(ctx context.Context, arg GetFindingsPageSi
 	)
 	var i GetFindingsPageSizeRow
 	err := row.Scan(&i.RowCount, &i.TextBytes)
+	return i, err
+}
+
+const getLastVulnScanResult = `-- name: GetLastVulnScanResult :one
+SELECT status, error, finished_at FROM vuln_scans WHERE host_id = $1 AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1
+`
+
+type GetLastVulnScanResultRow struct {
+	Status     string             `json:"status"`
+	Error      *string            `json:"error"`
+	FinishedAt pgtype.Timestamptz `json:"finished_at"`
+}
+
+func (q *Queries) GetLastVulnScanResult(ctx context.Context, hostID string) (GetLastVulnScanResultRow, error) {
+	row := q.db.QueryRow(ctx, getLastVulnScanResult, hostID)
+	var i GetLastVulnScanResultRow
+	err := row.Scan(&i.Status, &i.Error, &i.FinishedAt)
 	return i, err
 }
 
@@ -1549,6 +1572,15 @@ func (q *Queries) ResetVulnCveFeedLists(ctx context.Context, ids []string) error
 	return err
 }
 
+const restartVulnScan = `-- name: RestartVulnScan :exec
+UPDATE vuln_scans SET status = 'matching', finished_at = NULL, error = NULL, touched_at = NOW(), running_since = NOW() WHERE id = $1
+`
+
+func (q *Queries) RestartVulnScan(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, restartVulnScan, id)
+	return err
+}
+
 const saveVulnFeedState = `-- name: SaveVulnFeedState :exec
 INSERT INTO vuln_feed_state (id, next_poll_at, status, stopped_licence, failures, last_error, last_polled_at, last_success_at, updated_at)
 VALUES (1, $1, $2, $3, $4, $5, $6, $7, NOW())
@@ -1665,7 +1697,7 @@ func (q *Queries) TouchVulnCveStubs(ctx context.Context, ids []string) error {
 }
 
 const touchVulnScan = `-- name: TouchVulnScan :exec
-UPDATE vuln_scans SET touched_at = NOW() WHERE id = $1 AND status = 'matching'
+UPDATE vuln_scans SET touched_at = NOW(), running_since = NULL WHERE id = $1 AND status = 'matching'
 `
 
 func (q *Queries) TouchVulnScan(ctx context.Context, id string) error {
@@ -2010,4 +2042,24 @@ func (q *Queries) UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskH
 		arg.High,
 	)
 	return err
+}
+
+const vulnScanStopped = `-- name: VulnScanStopped :one
+SELECT (EXISTS (SELECT 1 FROM vuln_scans s WHERE s.id = $1 AND s.running_since IS NOT NULL)
+    OR EXISTS (SELECT 1 FROM vuln_scans s JOIN vuln_inventories i ON i.host_id = s.host_id
+        WHERE s.host_id = $2 AND s.id <> $1 AND s.error = $3::text AND s.started_at >= i.received_at))::bool
+`
+
+type VulnScanStoppedParams struct {
+	ID      string `json:"id"`
+	HostID  string `json:"host_id"`
+	Message string `json:"message"`
+}
+
+// Whether the server stopped hard while it ran this scan, or while it ran another one of the same inventory.
+func (q *Queries) VulnScanStopped(ctx context.Context, arg VulnScanStoppedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, vulnScanStopped, arg.ID, arg.HostID, arg.Message)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }

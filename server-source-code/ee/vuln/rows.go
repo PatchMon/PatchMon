@@ -26,7 +26,7 @@ const (
 	// Up to here the rows themselves are the number of packages, CVEs and hosts behind the actions.
 	fewVulns = 5000
 	// The versions that fix a CVE, on its page.
-	maxFixedVersions = 50
+	shownFixedVersions = 50
 	// From here an action list takes the largest place, whatever its rows share.
 	manyVulns = 200000
 	// An inventory from a broken or hostile agent can name any number of kernel packages.
