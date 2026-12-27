@@ -3356,7 +3356,7 @@ There's a small window after clicking **Queue & patch** where the run is still `
 - The agent has not yet received the `run_patch` command.
 - No output has been published.
 
-The terminal shows "(No output yet)" during this window. The status badge tells you `Queued`; once the agent flips to `running`, the first `chunk` arrives within a second or two.
+The terminal shows "(No output yet)" during this window. The status badge tells you `Queued`; once the agent flips to `running`, the first `chunk` arrives within a second or two. A run that has ended without output shows "(There was no output)".
 
 #### Terminal rendering
 
