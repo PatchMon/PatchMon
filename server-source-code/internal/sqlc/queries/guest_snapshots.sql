@@ -225,14 +225,16 @@ UPDATE guest_snapshots SET state = 'present', attempts = attempts + sqlc.arg('fa
 WHERE id = sqlc.arg('id') AND state = 'deleting';
 
 -- name: SetSnapshotDeleteAfter :execrows
-UPDATE guest_snapshots SET delete_after = sqlc.arg('delete_after')::timestamptz, next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
+UPDATE guest_snapshots SET delete_after = LEAST(delete_after, sqlc.arg('delete_after')::timestamptz), next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
 WHERE id = sqlc.arg('id') AND state IN ('creating', 'present');
 
 -- name: ExtendSnapshot :execrows
 UPDATE guest_snapshots SET delete_after = GREATEST(delete_after, sqlc.arg('delete_after')::timestamptz), healthy = NULL WHERE id = sqlc.arg('id') AND state = 'present';
 
+-- A snapshot that is due already, because a person deleted it, stays due.
 -- name: SetSnapshotHealthy :execrows
-UPDATE guest_snapshots SET healthy = sqlc.arg('healthy')::boolean, delete_after = GREATEST(delete_after, sqlc.narg('delete_after')::timestamptz)
+UPDATE guest_snapshots SET healthy = sqlc.arg('healthy')::boolean,
+    delete_after = CASE WHEN delete_after <= sqlc.arg('now')::timestamptz THEN delete_after ELSE GREATEST(delete_after, sqlc.narg('delete_after')::timestamptz) END
 WHERE id = sqlc.arg('id') AND state IN ('creating', 'present', 'deleting') AND healthy IS DISTINCT FROM sqlc.arg('healthy')::boolean;
 
 -- name: ReleaseUnusedRunSnapshot :execrows

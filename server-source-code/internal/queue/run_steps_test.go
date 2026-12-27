@@ -2812,3 +2812,69 @@ func TestRunStepsOnAHypervisorThatIsTooOld(t *testing.T) {
 		}
 	}
 }
+
+func TestADeleteByAPersonIsTriedAgainWhenItFails(t *testing.T) {
+	for name, due := range map[string]time.Duration{"before its time": 3 * 24 * time.Hour, "long due": -48 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			l.patchedOnce("completed")
+			l.exec(`UPDATE guest_snapshots SET delete_after = $1, next_attempt_at = $2`, l.now.Add(due), l.now.Add(time.Hour))
+			if _, err := l.guests().Remove(l.ctx, l.text(`SELECT id FROM guest_snapshots`), store.AuditEntry{}, l.now); err != nil {
+				t.Fatal(err)
+			}
+			if late := l.text(`SELECT (delete_after > $1)::text FROM guest_snapshots`, l.now.Add(min(due, 0))); late != "false" {
+				t.Error("the snapshot counts as due later than before")
+			}
+			for _, wait := range []time.Duration{5 * time.Minute, 15 * time.Minute} {
+				l.tick(time.Second)
+				l.refuse(l.job("snapshot_delete"), hypervisor.SnapshotTimeout)
+				l.tick(time.Second)
+				l.ok(l.job("snapshot_status"), map[string]any{"state": "deleting", "taken_at": l.now, "problem": nil})
+				l.tick(wait - 10*time.Second)
+				l.quiet()
+				l.tick(10 * time.Second)
+			}
+			l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+			if s := l.text(`SELECT state FROM guest_snapshots`); s != "deleted" {
+				t.Errorf("snapshot is %s", s)
+			}
+		})
+	}
+}
+
+func TestTheHealthCheckDoesNotPutOffADelete(t *testing.T) {
+	for name, deleted := range map[string]bool{"deleted by a person": true, "not deleted": false} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			l.created(l.toCreate())
+			l.tick(time.Second)
+			l.patched(id)
+			l.finish(id, "completed")
+			l.exec(`UPDATE hosts SET last_full_report_at = NULL WHERE id = $1`, l.guest.id)
+			l.tick(time.Second)
+			if deleted {
+				if _, err := l.guests().Remove(l.ctx, l.text(`SELECT id FROM guest_snapshots`), store.AuditEntry{}, l.now); err != nil {
+					t.Fatal(err)
+				}
+				l.tick(time.Second)
+				l.refuse(l.job("snapshot_delete"), hypervisor.SnapshotTimeout)
+				l.tick(time.Second)
+				l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "problem": nil})
+				l.exec(`UPDATE guest_snapshots SET next_attempt_at = $1`, l.now.Add(40*time.Minute))
+			}
+			l.tick(31 * time.Minute)
+			if h := l.text(`SELECT healthy::text FROM guest_snapshots`); h != "false" {
+				t.Fatalf("healthy = %q", h)
+			}
+			if due := l.text(`SELECT (delete_after <= $1)::text FROM guest_snapshots`, l.now); (due == "true") != deleted {
+				t.Errorf("the snapshot is due: %s", due)
+			}
+			l.tick(10 * time.Minute)
+			if deleted {
+				l.ok(l.job("snapshot_delete"), map[string]any{"deleted": true})
+			}
+			l.quiet()
+		})
+	}
+}

@@ -1418,6 +1418,7 @@ type Querier interface {
 	SetRolloutRingWindow(ctx context.Context, arg SetRolloutRingWindowParams) (int64, error)
 	SetSkippedStepReason(ctx context.Context, arg SetSkippedStepReasonParams) (int64, error)
 	SetSnapshotDeleteAfter(ctx context.Context, arg SetSnapshotDeleteAfterParams) (int64, error)
+	// A snapshot that is due already, because a person deleted it, stays due.
 	SetSnapshotHealthy(ctx context.Context, arg SetSnapshotHealthyParams) (int64, error)
 	SetSnapshotIdentity(ctx context.Context, arg SetSnapshotIdentityParams) error
 	SetSnapshotThaw(ctx context.Context, arg SetSnapshotThawParams) error

@@ -1344,6 +1344,10 @@ func (s *GuestSnapshotsStore) remove(ctx context.Context, id string, now time.Ti
 				return errGuestLeft
 			}
 		}
+		// Due from now on, so that a removal that fails is tried again like any other.
+		if _, err := q.SetSnapshotDeleteAfter(ctx, db.SetSnapshotDeleteAfterParams{ID: id, DeleteAfter: timestamptz(now)}); err != nil {
+			return err
+		}
 		return deleteSnapshot(ctx, q, snap, now)
 	})
 }

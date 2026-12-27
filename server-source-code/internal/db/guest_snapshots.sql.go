@@ -2352,7 +2352,7 @@ func (q *Queries) SetSkippedStepReason(ctx context.Context, arg SetSkippedStepRe
 }
 
 const setSnapshotDeleteAfter = `-- name: SetSnapshotDeleteAfter :execrows
-UPDATE guest_snapshots SET delete_after = $1::timestamptz, next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
+UPDATE guest_snapshots SET delete_after = LEAST(delete_after, $1::timestamptz), next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
 WHERE id = $2 AND state IN ('creating', 'present')
 `
 
@@ -2370,18 +2370,26 @@ func (q *Queries) SetSnapshotDeleteAfter(ctx context.Context, arg SetSnapshotDel
 }
 
 const setSnapshotHealthy = `-- name: SetSnapshotHealthy :execrows
-UPDATE guest_snapshots SET healthy = $1::boolean, delete_after = GREATEST(delete_after, $2::timestamptz)
-WHERE id = $3 AND state IN ('creating', 'present', 'deleting') AND healthy IS DISTINCT FROM $1::boolean
+UPDATE guest_snapshots SET healthy = $1::boolean,
+    delete_after = CASE WHEN delete_after <= $2::timestamptz THEN delete_after ELSE GREATEST(delete_after, $3::timestamptz) END
+WHERE id = $4 AND state IN ('creating', 'present', 'deleting') AND healthy IS DISTINCT FROM $1::boolean
 `
 
 type SetSnapshotHealthyParams struct {
 	Healthy     bool               `json:"healthy"`
+	Now         pgtype.Timestamptz `json:"now"`
 	DeleteAfter pgtype.Timestamptz `json:"delete_after"`
 	ID          string             `json:"id"`
 }
 
+// A snapshot that is due already, because a person deleted it, stays due.
 func (q *Queries) SetSnapshotHealthy(ctx context.Context, arg SetSnapshotHealthyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, setSnapshotHealthy, arg.Healthy, arg.DeleteAfter, arg.ID)
+	result, err := q.db.Exec(ctx, setSnapshotHealthy,
+		arg.Healthy,
+		arg.Now,
+		arg.DeleteAfter,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
