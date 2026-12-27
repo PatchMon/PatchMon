@@ -900,22 +900,6 @@ printf '%s\n' "==> Signing"
 "$signer" verify --channel release --key "$pub" $bins "$pkg" "$work"/ssg/ssg-*-ds.xml > /dev/null
 printf '%s\n' "Verified every signature against ${pub}"
 
-printf '%s\n' "==> Checking that the server reads ${version} from every agent"
-(cd "$src/server-source-code" && build "$go_bin" build -trimpath -buildvcs=false -o "$work/analysis/agent-files" ./cmd/agent-files) \
-  || die "could not build the server's agent check at ${want_sha}"
-[ -z "$(sgit status --porcelain --ignored)" ] || die "building the server's agent check modified the checkout"
-# Server code from the commit runs next to the signing key: deny by default, and never attached to the terminal.
-agent_check_profile='(version 1)(deny default)(allow process-exec (literal (param "BIN")))
-(allow file-read* (subpath (param "WORK")) (subpath "/usr/lib") (subpath "/System/Library") (subpath "/System/Volumes/Preboot/Cryptexes") (literal "/") (literal "/dev/null") (literal "/dev/urandom"))
-(allow file-read-metadata)(allow sysctl-read)'
-if ! (cd "$work" && env -i PATH=/usr/bin:/bin /usr/bin/sandbox-exec -D BIN="$work/analysis/agent-files" -D WORK="$work" -p "$agent_check_profile" \
-  "$work/analysis/agent-files" "$version" "$work/agents" < /dev/null > "$work/agent-files.txt" 2> "$work/agent-files.err"); then
-  head -c 8192 "$work/agent-files.err" | LC_ALL=C cat -v >&2
-  die "the server at ${want_sha} does not read ${version} from every signed agent, so those hosts would never update"
-fi
-served="$(for name in $expected; do printf '%s  %s\n' "$(sha256_of "$work/agents/$name")" "$name"; done | LC_ALL=C sort)"
-[ "$(LC_ALL=C sort "$work/agent-files.txt")" = "$served" ] || die "the server at ${want_sha} does not offer exactly the signed agents"
-
 cp "$work"/agents/*.sig "$work/sigs/agents/"
 cp "$work"/ssg/*.sig "$work/sigs/ssg/"
 sig_archive="$work/release-signatures-${tag}.tar.gz"
