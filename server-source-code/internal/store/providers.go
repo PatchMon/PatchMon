@@ -13,3 +13,5 @@ func (s *ComplianceStore) DB(ctx context.Context) *database.DB     { return s.db
 func (s *HostsStore) DB(ctx context.Context) *database.DB          { return s.db.DB(ctx) }
 func (s *PoliciesStore) DB(ctx context.Context) *database.DB       { return s.db.DB(ctx) }
 func (s *RepositoriesStore) DB(ctx context.Context) *database.DB   { return s.db.DB(ctx) }
+func (s *HostGroupsStore) DB(ctx context.Context) *database.DB     { return s.db.DB(ctx) }
+func (s *PermissionsStore) DB(ctx context.Context) *database.DB    { return s.db.DB(ctx) }

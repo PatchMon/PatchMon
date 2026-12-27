@@ -250,6 +250,8 @@ The Roles editor is where custom roles are authored. A role is a named bundle of
 - `can_use_remote_access` (SSH terminal)
 - `can_use_support` (the Support page), on by default for a new role
 
+There can be up to 200 roles, and the name of a new one can have up to 100 characters.
+
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
 
 #### My Profile
@@ -1449,6 +1451,8 @@ Host groups are the primary way to organise your fleet in PatchMon. A group is a
 This page covers creating, editing, and deleting groups, assigning hosts to them, and how groups feed into other parts of PatchMon.
 
 **Permission required:** `can_manage_hosts` to open the Host Groups page, to create / edit / delete groups, and to change which groups a host belongs to. You do not need `can_manage_settings`: a role with `can_manage_hosts` sees **Host Groups** in the settings menu even if it has no other settings pages.
+
+All host groups together can have 8 MB of names and descriptions, and so can all host policies with their settings. That is room for thousands of each. A new one beyond the limit is refused with a message. What is stored stays and can be edited; above 16 MB it can only stay as long or get shorter.
 
 ### Where to Find Host Groups
 
@@ -4706,7 +4710,7 @@ Click an alert to open its details in a panel on the right. The panel has its ow
 - **Affected host**, for alerts about a host: the host's name, its current status pills, whether the agent is connected now and when it last reported, with **View host**. This is the host as it is now, so you can see whether a host that went down has come back. Users whose role cannot view hosts see a note instead.
 - **Assignment** and **Actions**.
 - **Details**: the alert's extra fields as labelled rows (yes/no values read as **Yes** and **No**).
-- **History**: each entry as a sentence, such as "Assigned to Sam by the system" or "Acknowledged by you", with the time. Entries recorded by PatchMon itself are marked **System**.
+- **History**: each entry as a sentence, such as "Assigned to Sam by the system" or "Acknowledged by you", with the time. Entries recorded by PatchMon itself are marked **System**. The panel shows the newest 200.
 
 #### Assignment
 

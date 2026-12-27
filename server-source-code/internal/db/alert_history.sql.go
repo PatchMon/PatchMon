@@ -11,6 +11,17 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countAlertHistory = `-- name: CountAlertHistory :one
+SELECT COUNT(*)::int FROM alert_history WHERE alert_id = $1
+`
+
+func (q *Queries) CountAlertHistory(ctx context.Context, alertID string) (int32, error) {
+	row := q.db.QueryRow(ctx, countAlertHistory, alertID)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertAlertHistory = `-- name: InsertAlertHistory :one
 INSERT INTO alert_history (id, alert_id, user_id, action, metadata, created_at)
 VALUES ($1, $2, $3, $4, COALESCE($5, '{}'::jsonb), NOW())
@@ -51,7 +62,8 @@ SELECT
     ah.alert_id,
     ah.user_id,
     ah.action,
-    ah.metadata,
+    (CASE WHEN ah.metadata IS NULL OR octet_length(ah.metadata::text) <= 1024 THEN ah.metadata ELSE jsonb_strip_nulls(jsonb_build_object('cut', true,
+        'reason', left(ah.metadata->>'reason', 200), 'resolved_reason', left(ah.metadata->>'resolved_reason', 200))) END)::jsonb AS metadata,
     ah.created_at,
     u.id AS user_id_val,
     u.username,
@@ -61,8 +73,15 @@ SELECT
 FROM alert_history ah
 LEFT JOIN users u ON ah.user_id = u.id
 WHERE ah.alert_id = $1
-ORDER BY ah.created_at DESC
+ORDER BY ah.created_at DESC, ah.id DESC
+LIMIT $3 OFFSET $2
 `
+
+type ListAlertHistoryByAlertIDParams struct {
+	AlertID   string `json:"alert_id"`
+	RowOffset int32  `json:"row_offset"`
+	RowLimit  int32  `json:"row_limit"`
+}
 
 type ListAlertHistoryByAlertIDRow struct {
 	ID        string           `json:"id"`
@@ -78,8 +97,9 @@ type ListAlertHistoryByAlertIDRow struct {
 	LastName  *string          `json:"last_name"`
 }
 
-func (q *Queries) ListAlertHistoryByAlertID(ctx context.Context, alertID string) ([]ListAlertHistoryByAlertIDRow, error) {
-	rows, err := q.db.Query(ctx, listAlertHistoryByAlertID, alertID)
+// Metadata over 1 KB is left out but for the reason, which the pages show.
+func (q *Queries) ListAlertHistoryByAlertID(ctx context.Context, arg ListAlertHistoryByAlertIDParams) ([]ListAlertHistoryByAlertIDRow, error) {
+	rows, err := q.db.Query(ctx, listAlertHistoryByAlertID, arg.AlertID, arg.RowOffset, arg.RowLimit)
 	if err != nil {
 		return nil, err
 	}

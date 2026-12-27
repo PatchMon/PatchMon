@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -248,15 +249,19 @@ func (h *ScheduledReportRunHandler) ProcessTask(ctx context.Context, t *asynq.Ta
 		return nil
 	}
 	status, failed := "completed", 0
-	for i, dest := range dests {
+	for i, id := range dests {
 		if workCtx.Err() != nil {
 			status, note = "failed", fmt.Sprintf("the time limit passed before %d of %d destinations were sent to", len(dests)-i, len(dests))
 			break
 		}
-		if err := h.send(workCtx, dest, subject, htmlBody, csvBody); err != nil {
+		dest, err := d.Queries.GetNotificationDestinationByID(workCtx, id)
+		if err == nil {
+			err = h.send(workCtx, dest, subject, htmlBody, csvBody)
+		}
+		if err != nil {
 			failed++
 			if h.log != nil {
-				h.log.Error("scheduled_report: send failed", "destination_id", dest.ID, "error", notifications.ErrorDetail(err))
+				h.log.Error("scheduled_report: send failed", "destination_id", id, "error", notifications.ErrorDetail(err))
 			}
 		}
 	}
@@ -316,25 +321,17 @@ func (h *ScheduledReportRunHandler) queueNext(ctx context.Context, d *database.D
 	}
 }
 
-// reportDestinations returns the enabled destinations among ids, in the report's order and each once.
-func reportDestinations(ctx context.Context, d *database.DB, ids []string) ([]db.NotificationDestination, error) {
-	rows, err := d.Queries.ListNotificationDestinations(ctx)
+// reportDestinations returns the IDs of the enabled destinations among ids, in the report's order and each once.
+func reportDestinations(ctx context.Context, d *database.DB, ids []string) ([]string, error) {
+	rows, err := d.Queries.ListNotificationDestinationNames(ctx)
 	if err != nil {
 		return nil, err
 	}
-	byID := make(map[string]db.NotificationDestination, len(rows))
+	enabled := make(map[string]bool, len(rows))
 	for _, row := range rows {
-		if row.Enabled {
-			byID[row.ID] = row
-		}
+		enabled[row.ID] = row.Enabled
 	}
-	var out []db.NotificationDestination
-	for _, id := range notifications.UniqueDestinationIDs(ids) {
-		if row, ok := byID[id]; ok {
-			out = append(out, row)
-		}
-	}
-	return out, nil
+	return slices.DeleteFunc(notifications.UniqueDestinationIDs(ids), func(id string) bool { return !enabled[id] }), nil
 }
 
 func (h *ScheduledReportRunHandler) send(ctx context.Context, dest db.NotificationDestination, subject, htmlBody, csvBody string) error {

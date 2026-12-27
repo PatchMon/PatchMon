@@ -29,6 +29,9 @@ var (
 	ScheduledReports = BoundedList{"scheduled reports", "scheduled_reports", "octet_length(definition::text) + octet_length(destination_ids::text)", "name"}
 	EnrolmentTokens  = BoundedList{"tokens", "auto_enrollment_tokens",
 		"octet_length(allowed_ip_ranges::text) + COALESCE(octet_length(metadata::text), 0) + COALESCE(octet_length(scopes::text), 0)", "token_name"}
+	// A group or policy can be so short that its row takes more than its texts, so 200 bytes count for each.
+	HostGroups = BoundedList{"host groups", "host_groups", "200 + octet_length(name) + COALESCE(octet_length(description), 0) + COALESCE(octet_length(color), 0)", "name"}
+	Policies   = BoundedList{"policies", "policies", "200 + octet_length(name) + COALESCE(octet_length(description), 0) + octet_length(settings::text)", "name"}
 )
 
 // NoRoomError refuses an entry that makes its list too large.

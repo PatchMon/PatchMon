@@ -408,6 +408,9 @@ func policyInput(b policyBody) (store.PolicyInput, []policy.FieldError) {
 }
 
 func (h *PoliciesHandler) writeStoreError(w http.ResponseWriter, err error) {
+	if writeNoRoom(w, err) {
+		return
+	}
 	if writePolicyPermissionError(w, err) || writeWindowGapError(w, err) {
 		return
 	}
@@ -473,6 +476,11 @@ func (h *PoliciesHandler) hostsForPolicy(ctx context.Context, p *db.Policy) []st
 
 // List handles GET /policies.
 func (h *PoliciesHandler) List(w http.ResponseWriter, r *http.Request) {
+	place := placeForRows(w, r, h.store, `SELECT name, description, settings FROM policies`)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.store.ListPolicies(r.Context())
 	if err != nil {
 		h.writeStoreError(w, err)
@@ -487,7 +495,7 @@ func (h *PoliciesHandler) List(w http.ResponseWriter, r *http.Request) {
 		resp.AssignmentCount = &count
 		out = append(out, resp)
 	}
-	JSON(w, http.StatusOK, map[string]any{"policies": out})
+	place.json(map[string]any{"policies": out})
 }
 
 // Get handles GET /policies/{policyId}.

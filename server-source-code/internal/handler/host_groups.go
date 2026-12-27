@@ -45,6 +45,11 @@ func NewHostGroupsHandler(hostGroups *store.HostGroupsStore, hosts *store.HostsS
 
 // List handles GET /host-groups.
 func (h *HostGroupsHandler) List(w http.ResponseWriter, r *http.Request) {
+	place := placeForRows(w, r, h.hostGroups, `SELECT name, description, color FROM host_groups`)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.hostGroups.ListWithHostCount(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load host groups")
@@ -74,7 +79,7 @@ func (h *HostGroupsHandler) List(w http.ResponseWriter, r *http.Request) {
 			"_count":      map[string]interface{}{"hosts": int(row.HostCount)},
 		}
 	}
-	JSON(w, http.StatusOK, data)
+	place.json(data)
 }
 
 // GetByID handles GET /host-groups/:id.
@@ -113,6 +118,9 @@ func (h *HostGroupsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Color:       &color,
 	}
 	if err := h.hostGroups.Create(r.Context(), g); err != nil {
+		if writeNoRoom(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to create host group")
 		return
 	}
@@ -146,6 +154,9 @@ func (h *HostGroupsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		group.Color = req.Color
 	}
 	if err := h.hostGroups.Update(r.Context(), group); err != nil {
+		if writeNoRoom(w, err) {
+			return
+		}
 		Error(w, http.StatusInternalServerError, "Failed to update host group")
 		return
 	}

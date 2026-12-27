@@ -27,7 +27,7 @@ const (
 	readDockerItem  = 3000
 	readDockerRow   = 8000
 	readAlertRow    = 6000
-	readHostRow     = 8000
+	readHostRow     = 6000
 	readActivityRow = 16000
 	readOutputBytes = 14
 )
