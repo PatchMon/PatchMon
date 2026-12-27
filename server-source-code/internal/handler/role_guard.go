@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"reflect"
 	"strings"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
@@ -17,22 +16,12 @@ import (
 
 // missingPermissions lists the permission flags target grants that holder lacks.
 func missingPermissions(holder, target *models.RolePermission) []string {
-	hv := reflect.ValueOf(holder).Elem()
-	tv := reflect.ValueOf(target).Elem()
-	var missing []string
-	for i := 0; i < tv.NumField(); i++ {
-		if tv.Field(i).Kind() == reflect.Bool && tv.Field(i).Bool() && !hv.Field(i).Bool() {
-			missing = append(missing, tv.Type().Field(i).Tag.Get("db"))
-		}
-	}
-	return missing
+	return store.MissingPermissions(holder, target)
 }
 
 // missingToActOn is missingPermissions without can_use_support, for acting on a role's users rather than granting the role.
 func missingToActOn(holder, target *models.RolePermission) []string {
-	t := *target
-	t.CanUseSupport = false
-	return missingPermissions(holder, &t)
+	return store.MissingToActOn(holder, target)
 }
 
 // roleCovers reports whether callerRole may edit or act on users in targetRole: superadmin always may,
@@ -59,6 +48,9 @@ func compareRoles(ctx context.Context, perms *store.PermissionsStore, callerRole
 	if err != nil || caller == nil {
 		return false, nil
 	}
+	if targetRole == models.RoleMSPClient {
+		return coversClientUsers(caller), nil
+	}
 	target, err := perms.GetByRole(ctx, targetRole)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// UserPermissions grants full access to admin and superadmin when their row is missing.
@@ -71,6 +63,10 @@ func compareRoles(ctx context.Context, perms *store.PermissionsStore, callerRole
 		return false, nil
 	}
 	return len(missing(caller, target)) == 0, nil
+}
+
+func coversClientUsers(caller *models.RolePermission) bool {
+	return store.CoversClientUsers(caller)
 }
 
 // canGrantRole reports whether callerRole may give targetRole, which must exist, to someone.
@@ -162,7 +158,7 @@ func callerStillOutranks(c store.RoleCheck) bool {
 
 // callerStillGrants repeats canGrantRole for a caller who creates a user.
 func callerStillGrants(c store.RoleCheck) bool {
-	return c.Caller != nil && c.Caller.CanManageUsers && c.New != nil && c.NewRole != "admin" && len(missingPermissions(c.Caller, c.New)) == 0
+	return store.CallerGrants(c)
 }
 
 // writeAdminActRefusal answers for an action whose caller or target changed meanwhile, and returns the reason for the audit log, or "".
@@ -191,24 +187,5 @@ func callerExpect(r *http.Request, callerRole string, still func(store.RoleCheck
 
 // callerStillCovers repeats the user edit and delete permission checks on permissions read under the user lock.
 func callerStillCovers(c store.RoleCheck) bool {
-	if c.Caller == nil || !c.Caller.CanManageUsers {
-		return false
-	}
-	if c.Target == nil {
-		if c.TargetRole == "admin" || c.TargetRole == "superadmin" {
-			return false
-		}
-	} else if len(missingToActOn(c.Caller, c.Target)) > 0 {
-		return false
-	}
-	if c.TargetRole == "superadmin" && !c.Caller.CanManageSuperusers {
-		return false
-	}
-	if c.NewRole == "" {
-		return true
-	}
-	if c.New == nil || c.NewRole == "admin" || c.TargetRole == "superadmin" || len(missingPermissions(c.Caller, c.New)) > 0 {
-		return false
-	}
-	return c.Target == nil || len(missingToActOn(c.Target, c.Caller)) > 0
+	return store.CallerCovers(c)
 }

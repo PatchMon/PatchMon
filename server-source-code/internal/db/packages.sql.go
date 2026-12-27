@@ -638,7 +638,7 @@ func (q *Queries) ListHostsForPackage(ctx context.Context, arg ListHostsForPacka
 }
 
 const listNeedingUpdates = `-- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, (CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END) AS description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -648,17 +648,16 @@ ORDER BY p.name
 `
 
 type ListNeedingUpdatesRow struct {
-	PkgID            string      `json:"pkg_id"`
-	PkgName          string      `json:"pkg_name"`
-	Description      interface{} `json:"description"`
-	Category         *string     `json:"category"`
-	LatestVersion    *string     `json:"latest_version"`
-	CurrentVersion   string      `json:"current_version"`
-	AvailableVersion *string     `json:"available_version"`
-	IsSecurityUpdate bool        `json:"is_security_update"`
-	HostID           string      `json:"host_id"`
-	FriendlyName     string      `json:"friendly_name"`
-	OsType           string      `json:"os_type"`
+	PkgID            string  `json:"pkg_id"`
+	PkgName          string  `json:"pkg_name"`
+	Category         *string `json:"category"`
+	LatestVersion    *string `json:"latest_version"`
+	CurrentVersion   string  `json:"current_version"`
+	AvailableVersion *string `json:"available_version"`
+	IsSecurityUpdate bool    `json:"is_security_update"`
+	HostID           string  `json:"host_id"`
+	FriendlyName     string  `json:"friendly_name"`
+	OsType           string  `json:"os_type"`
 }
 
 func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesRow, error) {
@@ -673,7 +672,6 @@ func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesR
 		if err := rows.Scan(
 			&i.PkgID,
 			&i.PkgName,
-			&i.Description,
 			&i.Category,
 			&i.LatestVersion,
 			&i.CurrentVersion,

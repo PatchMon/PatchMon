@@ -8,7 +8,7 @@ SELECT category FROM host_packages WHERE category IS NOT NULL AND category != ''
 ORDER BY category;
 
 -- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, (CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END) AS description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p

@@ -64,7 +64,7 @@ var nullsTrailingOnSortKey = map[string]bool{
 // whitelist so the caller never injects raw user input into the SQL.
 // The returned clause already includes the (name, id) tiebreaker.
 // Lists show the start of a very long description; the package page has all of it.
-const shortDescriptionSQL = `(CASE WHEN octet_length(p.description) <= 4096 THEN p.description ELSE left(p.description, 1000) || ' [...]' END)`
+const shortDescriptionSQL = `(CASE WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description ELSE left(p.description, 1000) || ' [...]' END)`
 
 func resolvePackagesListSort(sortKey, sortDir string) string {
 	col, ok := packagesListSortColumn[sortKey]

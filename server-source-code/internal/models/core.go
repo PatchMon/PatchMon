@@ -116,6 +116,8 @@ type RolePermission struct {
 	CanViewCalendar         bool      `db:"can_view_calendar"`
 	CanSubscribeCalendar    bool      `db:"can_subscribe_calendar"`
 	CanUseSupport           bool      `db:"can_use_support"`
+	CanViewFleet            bool      `db:"can_view_fleet"`
+	CanManageFleet          bool      `db:"can_manage_fleet"`
 	CreatedAt               time.Time `db:"created_at"`
 	UpdatedAt               time.Time `db:"updated_at"`
 }

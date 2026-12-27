@@ -9,6 +9,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { AUTH_PHASES, isAuthPhase } from "../constants/authPhases";
+import { isClientUser } from "../ee/msp/clientUser";
+import { mspMeQuery } from "../ee/msp/mspApi";
 import { licenseEntitlementsQuery } from "../queries/pageQueries";
 import { clearAccountLinkMarkers } from "../utils/accountLink";
 import { isCorsError } from "../utils/api";
@@ -21,6 +23,7 @@ import {
 import { clearPortalReauth } from "../utils/portalAssertion";
 import { stopOpening } from "../utils/portalOpen";
 import {
+	registerPrefetchClientMode,
 	registerPrefetchPermissions,
 	registerPrefetchUser,
 } from "../utils/routePrefetch";
@@ -76,6 +79,23 @@ export const AuthProvider = ({ children }) => {
 	useEffect(() => {
 		registerPrefetchPermissions(permissions);
 	}, [permissions]);
+
+	const clientUser = isClientUser(user);
+	useEffect(() => {
+		registerPrefetchClientMode(clientUser);
+	}, [clientUser]);
+
+	const cacheOwner = useRef(null);
+	const claimCache = useCallback(
+		(next) => {
+			const previous = cacheOwner.current;
+			cacheOwner.current = next;
+			if (!previous) return;
+			if (previous.id === next?.id && previous.role === next?.role) return;
+			if (isClientUser(previous) || isClientUser(next)) queryClient.clear();
+		},
+		[queryClient],
+	);
 
 	const userId = user?.id;
 	const lastUserId = useRef(null);
@@ -253,6 +273,7 @@ export const AuthProvider = ({ children }) => {
 
 				if (response.ok) {
 					const data = await response.json();
+					claimCache(data.user);
 					if (!abortController.signal.aborted && needsAccountSetup(data.user)) {
 						setUser(data.user);
 						setAuthPhase(AUTH_PHASES.ACCOUNT_SETUP_REQUIRED);
@@ -331,7 +352,7 @@ export const AuthProvider = ({ children }) => {
 		validateSession();
 
 		return () => abortController.abort();
-	}, [fetchPermissions, fetchTenantContext]); // eslint-disable-line react-hooks/exhaustive-deps
+	}, [fetchPermissions, fetchTenantContext, claimCache]); // eslint-disable-line react-hooks/exhaustive-deps
 
 	const refetchUser = useCallback(async () => {
 		try {
@@ -340,6 +361,7 @@ export const AuthProvider = ({ children }) => {
 			});
 			if (response.ok) {
 				const data = await response.json();
+				claimCache(data.user);
 				setUser(data.user);
 				await Promise.all([fetchPermissions(), fetchTenantContext()]);
 				return data.user;
@@ -348,7 +370,7 @@ export const AuthProvider = ({ children }) => {
 			devLog("refetchUser failed:", error);
 		}
 		return null;
-	}, [fetchPermissions, fetchTenantContext]);
+	}, [fetchPermissions, fetchTenantContext, claimCache]);
 
 	const userChanged = useCallback(() => {
 		stopOpening();
@@ -434,6 +456,7 @@ export const AuthProvider = ({ children }) => {
 					};
 				}
 
+				claimCache(data.user);
 				if (data.tfaEnrolmentRequired || data.passwordChangeRequired) {
 					setToken(data.token);
 					setUser(data.user);
@@ -862,11 +885,16 @@ export const AuthProvider = ({ children }) => {
 
 	const { data: entitlements } = useQuery({
 		...licenseEntitlementsQuery,
-		enabled: !!user && isAuthPhase.ready(authPhase),
+		enabled: !!user && !clientUser && isAuthPhase.ready(authPhase),
+	});
+	const { data: clientContext } = useQuery({
+		...mspMeQuery(userId),
+		enabled: clientUser && isAuthPhase.ready(authPhase),
 	});
 
 	const hasModule = (moduleKey) => {
 		if (!moduleKey) return true;
+		if (clientUser) return clientContext?.modules?.[moduleKey] === true;
 		if (entitlements?.modules) {
 			return moduleStatePresent(entitlements.modules[moduleKey]);
 		}
@@ -999,6 +1027,7 @@ export const AuthProvider = ({ children }) => {
 
 	const setAuthState = (authToken, authUser, options = {}) => {
 		const { keepWizardVisible = false } = options;
+		claimCache(authUser);
 
 		// Use flushSync to ensure all state updates are applied synchronously
 		flushSync(() => {

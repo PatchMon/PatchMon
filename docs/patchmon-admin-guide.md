@@ -2853,7 +2853,7 @@ You can stop a run while it is in the `running` state. Stop keeps the next step 
    | Homebrew, App Store apps, macOS updates | Interrupts it |
 
    Agents before 2.2.0 end the package manager after 30 seconds. Windows runs stop between items instead (see the Windows patching section).
-5. Until the agent reports the end, the run shows as **Stopping**, **Retry** is not offered, and PatchMon does not reboot the host or send it new settings. A run that the agent stops itself, because the package manager was silent for too long or the run reached 6 hours, shows as **Stopping** in the same way.
+5. Until the agent reports the end, the run shows as **Stopping** with its live output, **Retry** is not offered, and PatchMon does not reboot the host or send it new settings. A run that the agent stops itself, because the package manager was silent for too long or the run reached 6 hours, shows as **Stopping** in the same way.
 6. The live stream closes and the run's final status is `cancelled`.
 
 If a package script hangs, the run stays **Stopping**. Its output names the processes it waits for, with their process IDs. PatchMon stops waiting 6 hours after the run started, and the run then shows as **Cancelled**. The agent itself goes on refusing a reboot from PatchMon, and holds back its own updates and new settings, while the package manager is at work. To end it on the host:
@@ -3377,7 +3377,7 @@ There is no server-side export endpoint for runs. You cannot download a run's lo
 - For a single run: use **Copy output** on the Run Detail page and paste into a file yourself.
 - For bulk analysis: hit the API directly (`GET /api/v1/patching/runs?limit=200&offset=0`) and write the JSON to disk. The API is paginated to 200 rows max per request, and authenticates with the same JWT bearer token as the web UI.
 
-> **Note:** The listed `GET /patching/runs` response includes the run metadata (status, timestamps, host info, package list) but no shell output: since 2.2.0 it has no `shell_output` field. To get shell output in bulk, iterate over run IDs and fetch each with `GET /patching/runs/{id}`.
+> **Note:** The listed `GET /patching/runs` response includes the run metadata (status, timestamps, host info, package list) but no shell output: since 2.2.0 it has no `shell_output` field. A run with a very long package list has only its first names in `packages_affected`; `packages_affected_count` is the full number. To get shell output in bulk, iterate over run IDs and fetch each with `GET /patching/runs/{id}`.
 
 ---
 

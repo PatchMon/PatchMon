@@ -77,6 +77,8 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 			"can_view_calendar":          p.CanViewCalendar,
 			"can_subscribe_calendar":     p.CanSubscribeCalendar,
 			"can_use_support":            p.CanUseSupport,
+			"can_view_fleet":             p.CanViewFleet,
+			"can_manage_fleet":           p.CanManageFleet,
 			"created_at":                 p.CreatedAt,
 			"updated_at":                 p.UpdatedAt,
 		}
@@ -107,7 +109,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	immutableRoles := map[string]bool{
-		"superadmin": true, "admin": true, "user": true,
+		"superadmin": true, "admin": true, "user": true, models.RoleMSPClient: true,
 	}
 	if immutableRoles[role] {
 		Error(w, http.StatusBadRequest, "Cannot modify built-in role permissions")
@@ -141,6 +143,8 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanViewCalendar         *bool `json:"can_view_calendar"`
 		CanSubscribeCalendar    *bool `json:"can_subscribe_calendar"`
 		CanUseSupport           *bool `json:"can_use_support"`
+		CanViewFleet            *bool `json:"can_view_fleet"`
+		CanManageFleet          *bool `json:"can_manage_fleet"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -199,6 +203,16 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		}
 		p.CanManageBilling = billingPermission(req.CanManageBilling, rc)
 		p.CanUseSupport = supportPermission(req.CanUseSupport, rc)
+		if req.CanViewFleet != nil {
+			p.CanViewFleet = *req.CanViewFleet
+		} else if rc.Current != nil {
+			p.CanViewFleet = rc.Current.CanViewFleet
+		}
+		if req.CanManageFleet != nil {
+			p.CanManageFleet = *req.CanManageFleet
+		} else if rc.Current != nil {
+			p.CanManageFleet = rc.Current.CanManageFleet
+		}
 		if rc.Caller == nil {
 			return nil
 		}
@@ -286,7 +300,7 @@ func (h *PermissionsHandler) DeleteRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	builtInRoles := map[string]bool{
-		"superadmin": true, "admin": true, "host_manager": true, "readonly": true, "user": true,
+		"superadmin": true, "admin": true, "host_manager": true, "readonly": true, "user": true, models.RoleMSPClient: true,
 	}
 	if builtInRoles[role] {
 		Error(w, http.StatusBadRequest, "Cannot delete built-in role")
@@ -360,6 +374,8 @@ func roleToResponse(p *models.RolePermission) map[string]interface{} {
 		"can_view_calendar":          p.CanViewCalendar,
 		"can_subscribe_calendar":     p.CanSubscribeCalendar,
 		"can_use_support":            p.CanUseSupport,
+		"can_view_fleet":             p.CanViewFleet,
+		"can_manage_fleet":           p.CanManageFleet,
 		"created_at":                 p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -409,6 +425,8 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 		"can_view_calendar":          p.CanViewCalendar,
 		"can_subscribe_calendar":     p.CanSubscribeCalendar,
 		"can_use_support":            p.CanUseSupport,
+		"can_view_fleet":             p.CanViewFleet,
+		"can_manage_fleet":           p.CanManageFleet,
 	})
 }
 
@@ -430,6 +448,8 @@ func fullPermissions() map[string]bool {
 		"can_view_calendar":         false,
 		"can_subscribe_calendar":    false,
 		"can_use_support":           true,
+		"can_view_fleet":            true,
+		"can_manage_fleet":          true,
 	}
 }
 

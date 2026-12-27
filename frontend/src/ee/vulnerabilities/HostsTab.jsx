@@ -14,6 +14,8 @@ import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import MobileSelectAll from "../../components/ui/MobileSelectAll";
 import TableShell from "../../components/ui/TableShell";
+import { clientVulnHosts } from "../msp/client/vulnScope";
+import { useClientMode } from "../msp/useClientMode";
 import {
 	EmptyState,
 	ErrorPanel,
@@ -51,7 +53,9 @@ export const ExposedBadge = ({ exposed }) =>
 			Exposed
 		</span>
 	) : (
-		<span className="text-secondary-400 dark:text-white/40">No</span>
+		<span className="text-secondary-400 dark:text-white/40">
+			{exposed === null ? "-" : "No"}
+		</span>
 	);
 
 export const FirewallBadge = ({ firewall }) => {
@@ -83,9 +87,11 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const [selected, setSelected] = useState([]);
 	const q = urlSearch.toLowerCase();
+	const clientMode = useClientMode();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.hosts,
 		queryFn: vulnAPI.getHosts,
+		select: clientMode ? clientVulnHosts : undefined,
 	});
 	const filtered = useMemo(
 		() =>

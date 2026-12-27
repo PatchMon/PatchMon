@@ -43,6 +43,7 @@ export const useLicenceAccount = () => {
 			installId: status?.install?.install_id,
 		});
 
+	const provider = status?.provided_by ?? null;
 	const refused = refusedRenewal(status);
 	const lapsed = cloud || refused ? null : lapsedLicence(status);
 
@@ -55,6 +56,8 @@ export const useLicenceAccount = () => {
 		inactive: !cloud && isInactiveState(state),
 		refused,
 		lapsed,
+		provider,
+		provided: Boolean(provider) || entitlements?.provided === true,
 		trialCanBuy:
 			!cloud && !refused && (lapsed === "trial" || isRunningTrial(status)),
 		canManageLicence,

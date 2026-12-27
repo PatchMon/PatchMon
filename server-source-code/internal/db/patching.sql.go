@@ -1103,7 +1103,9 @@ func (q *Queries) IsUnapprovedPolicyRun(ctx context.Context, id string) (bool, e
 const listActivePatchRuns = `-- name: ListActivePatchRuns :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -1130,6 +1132,7 @@ type ListActivePatchRunsRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -1174,6 +1177,7 @@ func (q *Queries) ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRun
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1388,7 +1392,9 @@ func (q *Queries) ListPatchPolicyExclusions(ctx context.Context, patchPolicyID s
 const listPatchRuns = `-- name: ListPatchRuns :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -1431,6 +1437,7 @@ type ListPatchRunsRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -1485,6 +1492,7 @@ func (q *Queries) ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1605,7 +1613,9 @@ func (q *Queries) ListPatchRunsByStatus(ctx context.Context, hostIds []string) (
 const listPatchRunsOrderByCompletedAt = `-- name: ListPatchRunsOrderByCompletedAt :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -1648,6 +1658,7 @@ type ListPatchRunsOrderByCompletedAtRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -1699,6 +1710,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1732,7 +1744,9 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 const listPatchRunsOrderByCompletedAtAsc = `-- name: ListPatchRunsOrderByCompletedAtAsc :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -1775,6 +1789,7 @@ type ListPatchRunsOrderByCompletedAtAscRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -1826,6 +1841,7 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1859,7 +1875,9 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 const listPatchRunsOrderByCreatedAtAsc = `-- name: ListPatchRunsOrderByCreatedAtAsc :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -1902,6 +1920,7 @@ type ListPatchRunsOrderByCreatedAtAscRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -1953,6 +1972,7 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1986,7 +2006,9 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 const listPatchRunsOrderByStartedAt = `-- name: ListPatchRunsOrderByStartedAt :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -2029,6 +2051,7 @@ type ListPatchRunsOrderByStartedAtRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -2080,6 +2103,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -2113,7 +2137,9 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 const listPatchRunsOrderByStartedAtAsc = `-- name: ListPatchRunsOrderByStartedAtAsc :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -2156,6 +2182,7 @@ type ListPatchRunsOrderByStartedAtAscRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -2207,6 +2234,7 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -2240,7 +2268,9 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 const listPatchRunsOrderByStatus = `-- name: ListPatchRunsOrderByStatus :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -2283,6 +2313,7 @@ type ListPatchRunsOrderByStatusRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -2334,6 +2365,7 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -2367,7 +2399,9 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 const listPatchRunsOrderByStatusDesc = `-- name: ListPatchRunsOrderByStatusDesc :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -2410,6 +2444,7 @@ type ListPatchRunsOrderByStatusDescRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -2461,6 +2496,7 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -2494,7 +2530,9 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 const listRecentPatchRuns = `-- name: ListRecentPatchRuns :many
 SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
-    (CASE WHEN octet_length(pr.packages_affected::text) <= 262144 THEN pr.packages_affected END)::jsonb AS packages_affected,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
     pr.agent_end_pending,
@@ -2531,6 +2569,7 @@ type ListRecentPatchRunsRow struct {
 	TriggeredByUserID         *string          `json:"triggered_by_user_id"`
 	DryRun                    bool             `json:"dry_run"`
 	PackagesAffected          []byte           `json:"packages_affected"`
+	PackagesAffectedCount     int32            `json:"packages_affected_count"`
 	ValidationRunID           *string          `json:"validation_run_id"`
 	CreatedAt                 pgtype.Timestamp `json:"created_at"`
 	UpdatedAt                 pgtype.Timestamp `json:"updated_at"`
@@ -2575,6 +2614,7 @@ func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRu
 			&i.TriggeredByUserID,
 			&i.DryRun,
 			&i.PackagesAffected,
+			&i.PackagesAffectedCount,
 			&i.ValidationRunID,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -3086,7 +3126,8 @@ func (q *Queries) SkipScheduledPatchRun(ctx context.Context, arg SkipScheduledPa
 
 const touchPatchRunProgress = `-- name: TouchPatchRunProgress :exec
 UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
-  AND status IN ('queued','running','pending_validation')
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'))
 `
 
 // An empty progress report is the agent's heartbeat while the package manager is silent.
@@ -3343,7 +3384,8 @@ UPDATE patch_runs SET updated_at = NOW(), shell_output = CASE
     ELSE shell_output || $2::text || E'\n[PatchMon keeps 2 MB of a run''s live output. The rest is left out until the run ends.]\n'
   END
 WHERE id = $1
-  AND status IN ('queued','running','pending_validation')
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'))
 `
 
 type UpdatePatchRunProgressParams struct {
@@ -3352,6 +3394,8 @@ type UpdatePatchRunProgressParams struct {
 }
 
 // 2097152 is store.MaxStoredOutput. The final result replaces this output.
+// Also takes the output of a stopped or stalled run until its agent has reported the end, for as long as
+// GetHoldingPatchRun waits for that at most. Keep the condition in step with TouchPatchRunProgress.
 func (q *Queries) UpdatePatchRunProgress(ctx context.Context, arg UpdatePatchRunProgressParams) error {
 	_, err := q.db.Exec(ctx, updatePatchRunProgress, arg.ID, arg.Output)
 	return err
