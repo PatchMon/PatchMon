@@ -1,5 +1,11 @@
 import { AlertTriangle, CheckCircle, Info, X, XCircle } from "lucide-react";
-import { createContext, useCallback, useContext, useState } from "react";
+import {
+	createContext,
+	useCallback,
+	useContext,
+	useEffect,
+	useState,
+} from "react";
 
 const ToastContext = createContext(null);
 
@@ -8,14 +14,7 @@ export function ToastProvider({ children }) {
 
 	const addToast = useCallback((message, type = "info", duration = 5000) => {
 		const id = Date.now() + Math.random();
-		setToasts((prev) => [...prev, { id, message, type }]);
-
-		if (duration > 0) {
-			setTimeout(() => {
-				setToasts((prev) => prev.filter((t) => t.id !== id));
-			}, duration);
-		}
-
+		setToasts((prev) => [...prev, { id, message, type, duration }]);
 		return id;
 	}, []);
 
@@ -90,6 +89,13 @@ const TOAST_TONES = {
 function Toast({ toast, onRemove }) {
 	const tone = TOAST_TONES[toast.type] || TOAST_TONES.info;
 	const { Icon } = tone;
+	const { id, duration } = toast;
+
+	useEffect(() => {
+		if (!(duration > 0)) return undefined;
+		const timer = setTimeout(() => onRemove(id), duration);
+		return () => clearTimeout(timer);
+	}, [id, duration, onRemove]);
 
 	return (
 		<div
@@ -107,7 +113,7 @@ function Toast({ toast, onRemove }) {
 			<button
 				type="button"
 				aria-label="Dismiss"
-				onClick={() => onRemove(toast.id)}
+				onClick={() => onRemove(id)}
 				className="-m-3 inline-flex min-h-[44px] min-w-[44px] flex-shrink-0 items-center justify-center text-secondary-500 hover:text-secondary-700 dark:text-secondary-300 dark:hover:text-white transition-colors md:m-0 md:min-h-0 md:min-w-0"
 			>
 				<X className="h-4 w-4" />

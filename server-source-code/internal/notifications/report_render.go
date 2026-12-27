@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -126,64 +126,6 @@ func resolveHostGroupIDs(ctx context.Context, d *database.DB, groupIDs []string)
 		}
 	}
 	return ids, nil
-}
-
-func alertHostID(a store.AlertWithDetails) string {
-	if len(a.Metadata) == 0 {
-		return ""
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(a.Metadata, &m); err != nil {
-		return ""
-	}
-	if id, ok := m["host_id"].(string); ok {
-		return id
-	}
-	return ""
-}
-
-// Host-less alerts are dropped except release notices: user events can name accounts outside the group.
-func scopeAlertsToHostGroup(alerts []store.AlertWithDetails, groupHostIDs map[string]struct{}) []store.AlertWithDetails {
-	filtered := make([]store.AlertWithDetails, 0, len(alerts))
-	for _, a := range alerts {
-		hostID := alertHostID(a)
-		if hostID == "" {
-			if a.Type == "server_update" || a.Type == "agent_update" {
-				filtered = append(filtered, a)
-			}
-			continue
-		}
-		if _, ok := groupHostIDs[hostID]; ok {
-			filtered = append(filtered, a)
-		}
-	}
-	return filtered
-}
-
-func scopePackagesToHostGroup(pkgs []map[string]interface{}, groupHostIDs map[string]struct{}) []map[string]interface{} {
-	result := make([]map[string]interface{}, 0, len(pkgs))
-	for _, p := range pkgs {
-		hosts, _ := p["affectedHosts"].([]map[string]interface{})
-		filtered := make([]map[string]interface{}, 0, len(hosts))
-		isSecurity := false
-		for _, h := range hosts {
-			hostID, _ := h["hostId"].(string)
-			if _, ok := groupHostIDs[hostID]; ok {
-				filtered = append(filtered, h)
-				if sec, _ := h["isSecurityUpdate"].(bool); sec {
-					isSecurity = true
-				}
-			}
-		}
-		if len(filtered) == 0 {
-			continue
-		}
-		p["affectedHosts"] = filtered
-		p["affectedHostsCount"] = len(filtered)
-		p["isSecurityUpdate"] = isSecurity
-		result = append(result, p)
-	}
-	return result
 }
 
 // BuildScheduledReport produces HTML and CSV for a scheduled report.
@@ -368,7 +310,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "hosts_offline":
 			body.WriteString(sectionHeader("Host Status"))
-			hosts, e := d.Queries.ListHosts(ctx)
+			hosts, e := d.Queries.ListHosts(ctx, nil)
 			if e == nil && groupHostIDs != nil {
 				filtered := hosts[:0]
 				for _, h := range hosts {
@@ -409,31 +351,19 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 			body.WriteString(sectionHeader("Open Alerts"))
 			alertsStore := store.NewAlertsStore(d)
 
-			alerts, e := alertsStore.List(ctx, nil)
-			if e == nil && groupHostIDs != nil {
-				alerts = scopeAlertsToHostGroup(alerts, groupHostIDs)
+			filter := store.AlertListParams{ActiveOnly: true, Limit: top}
+			if groupHostIDs != nil {
+				filter.HostIDs = append([]string{}, groupHostIDList...)
+			}
+			open, e := alertsStore.CountOpenBySeverity(ctx, filter)
+			var alerts []store.AlertWithDetails
+			if e == nil {
+				alerts, _, e = alertsStore.ListFiltered(ctx, filter)
 			}
 
 			if e == nil {
-				total, critical, errorCount, warning, informational := 0, 0, 0, 0, 0
-				for _, a := range alerts {
-					if !a.IsActive || a.ResolvedAt != nil {
-						continue
-					}
-					switch strings.ToLower(a.Severity) {
-					case "critical":
-						critical++
-					case "error":
-						errorCount++
-					case "warning":
-						warning++
-					case "informational":
-						informational++
-					default:
-						continue
-					}
-					total++
-				}
+				critical, errorCount, warning, informational := open["critical"], open["error"], open["warning"], open["informational"]
+				total := critical + errorCount + warning + informational
 				body.WriteString(`<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;"><tr>`)
 				writeKPICard(&body, fmt.Sprintf("%d", total), "Total Open", "#6366f1")
 				writeKPICard(&body, fmt.Sprintf("%d", critical), "Critical", criticalColor(critical))
@@ -452,10 +382,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				body.WriteString(tableOpen([]string{"Severity", "Title", "Created", "Assigned To"}))
 				n := 0
 				for _, a := range alerts {
-					if !a.IsActive {
-						continue
-					}
-					if n >= top || left < 0 {
+					if left < 0 {
 						break
 					}
 					sevBadge := severityBadgeHTML(a.Severity)
@@ -479,85 +406,34 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "hosts_by_updates":
 			body.WriteString(sectionHeader("Hosts by Outstanding Updates"))
-			dashStore := store.NewDashboardStore(d)
-			// Pull as wide a page as the store allows so the report
-			// covers the whole fleet at typical sizes. We then sort +
-			// truncate to `top` below.
-			listParams := store.HostsListParams{Limit: store.HostsListMaxLimit}
-			if groupHostIDList != nil {
-				listParams.Filter = "selected"
-				listParams.SelectedIDs = groupHostIDList
-			}
-			hostsData, e := dashStore.GetHostsWithCounts(ctx, listParams)
-			if e == nil && hostsData != nil && len(hostsData.Items) > 0 {
-				items := hostsData.Items
-				// Sort by updates count descending
-				sort.Slice(items, func(i, j int) bool {
-					ci, _ := items[i]["updatesCount"].(int64)
-					cj, _ := items[j]["updatesCount"].(int64)
-					if ci == 0 {
-						if v, ok := items[i]["updatesCount"].(int32); ok {
-							ci = int64(v)
-						}
-					}
-					if cj == 0 {
-						if v, ok := items[j]["updatesCount"].(int32); ok {
-							cj = int64(v)
-						}
-					}
-					return ci > cj
-				})
-
+			hostsStore := store.NewHostsStore(d)
+			hosts, e := hostsStore.TopByUpdates(ctx, groupHostIDList, top)
+			if e == nil && len(hosts) > 0 {
+				staleCutoff := hostsStore.StaleCutoff(ctx)
 				body.WriteString(tableOpen([]string{"Host", "Outstanding Updates", "Security Updates", "Status", "Last Seen"}))
-				n := 0
-				for _, h := range items {
-					if n >= top || left < 0 {
+				for n, h := range hosts {
+					if left < 0 {
 						break
 					}
-					name := ""
-					if fn, ok := h["friendly_name"].(string); ok && fn != "" {
-						name = fn
-					} else if hn, ok := h["hostname"].(*string); ok && hn != nil {
-						name = *hn
+					name := h.FriendlyName
+					if name == "" && h.Hostname != nil {
+						name = *h.Hostname
 					}
 					if name == "" {
-						if apiID, ok := h["api_id"].(string); ok {
-							name = apiID
-						}
+						name = h.ApiID
 					}
-					updatesCount := "0"
-					if v, ok := h["updatesCount"].(int64); ok {
-						updatesCount = fmt.Sprintf("%d", v)
-					} else if v, ok := h["updatesCount"].(int32); ok {
-						updatesCount = fmt.Sprintf("%d", v)
-					}
-					secCount := "0"
-					if v, ok := h["securityUpdatesCount"].(int64); ok {
-						secCount = fmt.Sprintf("%d", v)
-					} else if v, ok := h["securityUpdatesCount"].(int32); ok {
-						secCount = fmt.Sprintf("%d", v)
-					}
-					status := ""
-					if s, ok := h["effectiveStatus"].(string); ok {
-						status = s
-					} else if s, ok := h["status"].(string); ok {
-						status = s
-					}
-					lastSeen := "-"
-					if lu, ok := h["last_update"].(string); ok && lu != "" {
-						if t, err := time.Parse(time.RFC3339, lu); err == nil {
-							lastSeen = t.Format("Jan 2, 15:04 UTC")
-						}
+					updatesCount, secCount := strconv.Itoa(int(h.UpdatesCount)), strconv.Itoa(int(h.SecurityCount))
+					status, lastSeen := h.Status, "-"
+					if h.LastUpdate.Valid {
+						status = store.EffectiveStatus(h.Status, h.LastUpdate.Time, staleCutoff)
+						lastSeen = h.LastUpdate.Time.Format("Jan 2, 15:04 UTC")
 					}
 					hostLink := esc(name)
 					if baseURL != "" {
-						if hid, ok := h["id"].(string); ok {
-							hostLink = fmt.Sprintf(`<a href="%s/hosts/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(hid), esc(name))
-						}
+						hostLink = fmt.Sprintf(`<a href="%s/hosts/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(h.ID), esc(name))
 					}
 					body.WriteString(tableRow([]string{hostLink, esc(updatesCount), esc(secCount), statusBadgeHTML(status), esc(lastSeen)}, n%2 == 1))
 					_ = cw.Write([]string{"hosts_by_updates", name, updatesCount + "|" + secCount})
-					n++
 				}
 				body.WriteString(`</table>`)
 			} else {
@@ -566,66 +442,30 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 
 		case "top_security_packages":
 			body.WriteString(sectionHeader("Top Outdated Security Packages"))
-			pkgStore := store.NewPackagesStore(d)
-			pkgs, e := pkgStore.ListNeedingUpdates(ctx)
-			if e == nil && groupHostIDs != nil {
-				pkgs = scopePackagesToHostGroup(pkgs, groupHostIDs)
-			}
+			pkgs, e := store.NewPackagesStore(d).TopSecurity(ctx, groupHostIDList, top)
 			if e == nil && len(pkgs) > 0 {
-				// Filter to security updates and sort by affected hosts count
-				var secPkgs []map[string]interface{}
-				for _, p := range pkgs {
-					if isSec, ok := p["isSecurityUpdate"].(bool); ok && isSec {
-						secPkgs = append(secPkgs, p)
+				body.WriteString(tableOpen([]string{"Package", "Category", "Affected Hosts", "Latest Version"}))
+				for n, p := range pkgs {
+					if left < 0 {
+						break
 					}
-				}
-				sort.Slice(secPkgs, func(i, j int) bool {
-					ci, _ := secPkgs[i]["affectedHostsCount"].(int)
-					cj, _ := secPkgs[j]["affectedHostsCount"].(int)
-					return ci > cj
-				})
-
-				if len(secPkgs) > 0 {
-					body.WriteString(tableOpen([]string{"Package", "Category", "Affected Hosts", "Latest Version"}))
-					n := 0
-					for _, p := range secPkgs {
-						if n >= top || left < 0 {
-							break
+					text := func(v *string) string {
+						if v == nil || *v == "" {
+							return "-"
 						}
-						name := ""
-						if v, ok := p["name"].(string); ok {
-							name = v
-						}
-						category := "-"
-						if v, ok := p["category"].(*string); ok && v != nil {
-							category = *v
-						} else if v, ok := p["category"].(string); ok && v != "" {
-							category = v
-						}
-						affected := "0"
-						if v, ok := p["affectedHostsCount"].(int); ok {
-							affected = fmt.Sprintf("%d", v)
-						}
-						latest := "-"
-						if v, ok := p["latestVersion"].(*string); ok && v != nil {
-							latest = *v
-						} else if v, ok := p["latestVersion"].(string); ok && v != "" {
-							latest = v
-						}
-						pkgLink := esc(name)
-						if baseURL != "" {
-							if pid, ok := p["id"].(string); ok {
-								pkgLink = fmt.Sprintf(`<a href="%s/packages/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(pid), esc(name))
-							}
-						}
-						body.WriteString(tableRow([]string{pkgLink, esc(category), esc(affected), esc(latest)}, n%2 == 1))
-						_ = cw.Write([]string{"top_security_package", name, affected})
-						n++
+						return *v
 					}
-					body.WriteString(`</table>`)
-				} else {
-					body.WriteString(`<p style="color:#64748b;font-size:14px;">No outstanding security packages.</p>`)
+					affected := strconv.Itoa(int(p.AffectedHosts))
+					pkgLink := esc(p.Name)
+					if baseURL != "" {
+						pkgLink = fmt.Sprintf(`<a href="%s/packages/%s" style="color:#2563eb;text-decoration:none;">%s</a>`, esc(baseURL), esc(p.ID), esc(p.Name))
+					}
+					body.WriteString(tableRow([]string{pkgLink, esc(text(p.Category)), esc(affected), esc(text(p.LatestVersion))}, n%2 == 1))
+					_ = cw.Write([]string{"top_security_package", p.Name, affected})
 				}
+				body.WriteString(`</table>`)
+			} else if e == nil {
+				body.WriteString(`<p style="color:#64748b;font-size:14px;">No outstanding security packages.</p>`)
 			} else {
 				body.WriteString(`<p style="color:#64748b;font-size:14px;">No package data available.</p>`)
 			}

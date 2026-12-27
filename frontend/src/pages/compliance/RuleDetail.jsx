@@ -19,6 +19,7 @@ import {
 import { useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
@@ -31,6 +32,7 @@ import {
 	profileTypeLabel,
 	reportOnlyNote,
 } from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const SEVERITY_COLORS = {
 	critical:
@@ -131,11 +133,13 @@ function get_what_fix_does(remediation, title) {
 export default function RuleDetail() {
 	const { id: ruleId } = useParams();
 	const [remediation_copied, set_remediation_copied] = useState(false);
-	const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+	const query = useQuery({
 		queryKey: ["compliance-rule-detail", ruleId],
 		queryFn: () => complianceAPI.getRuleDetail(ruleId),
 		enabled: !!ruleId,
 	});
+
+	const { data, isLoading, error, refetch, isFetching } = query;
 
 	if (isLoading) {
 		return (
@@ -145,13 +149,15 @@ export default function RuleDetail() {
 		);
 	}
 
-	if (isError || !data?.rule) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the rule" />;
+	}
+
+	if (!data?.rule) {
 		return (
 			<div className="card p-8 text-center">
 				<ShieldAlert className="h-12 w-12 text-amber-500 mx-auto mb-3" />
-				<p className="text-secondary-600 dark:text-white">
-					{error?.message || "Rule not found"}
-				</p>
+				<p className="text-secondary-600 dark:text-white">Rule not found</p>
 				<Link
 					to="/compliance"
 					className="inline-flex items-center gap-2 mt-4 text-primary-600 dark:text-primary-400 hover:underline"

@@ -58,7 +58,7 @@ func captureWith(t *testing.T, path, signingSecret string, post func(t *testing.
 	t.Helper()
 
 	prev := outboundClient
-	outboundClient = func(d time.Duration) *http.Client { return &http.Client{Timeout: d} }
+	outboundClient = func(_ context.Context, d time.Duration) *http.Client { return &http.Client{Timeout: d} }
 	t.Cleanup(func() { outboundClient = prev })
 
 	type seen struct {

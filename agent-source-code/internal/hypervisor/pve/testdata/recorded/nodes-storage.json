@@ -1,0 +1,38 @@
+[
+	{
+		"active": 1,
+		"avail": 5534172736,
+		"content": "rootdir,images",
+		"enabled": 1,
+		"shared": 0,
+		"storage": "lab-thin",
+		"total": 7516192768,
+		"type": "lvmthin",
+		"used": 1982020032,
+		"used_fraction": 0.263699999877385
+	},
+	{
+		"active": 1,
+		"avail": 6746808320,
+		"content": "images,rootdir",
+		"enabled": 1,
+		"shared": 0,
+		"storage": "lab-zfs",
+		"total": 7801405440,
+		"type": "zfspool",
+		"used": 1054597120,
+		"used_fraction": 0.135180401545699
+	},
+	{
+		"active": 1,
+		"avail": 26772766720,
+		"content": "iso,snippets,vztmpl,import,backup",
+		"enabled": 1,
+		"shared": 0,
+		"storage": "local",
+		"total": 33603391488,
+		"type": "dir",
+		"used": 5414043648,
+		"used_fraction": 0.161115988840989
+	}
+]

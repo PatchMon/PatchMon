@@ -5,6 +5,7 @@ import {
 	licenseEntitlementsQuery,
 	licenseStatusQuery,
 } from "../queries/pageQueries";
+import { managerName } from "../utils/edition";
 import {
 	isInactiveState,
 	isRunningTrial,
@@ -43,6 +44,9 @@ export const useLicenceAccount = () => {
 			installId: status?.install?.install_id,
 		});
 
+	const manager = managerName(entitlements);
+	const provider =
+		status?.provided_by ?? (entitlements?.provided ? manager : null);
 	const refused = refusedRenewal(status);
 	const lapsed = cloud || refused ? null : lapsedLicence(status);
 
@@ -55,6 +59,9 @@ export const useLicenceAccount = () => {
 		inactive: !cloud && isInactiveState(state),
 		refused,
 		lapsed,
+		manager,
+		provider,
+		provided: Boolean(provider) || entitlements?.provided === true,
 		trialCanBuy:
 			!cloud && !refused && (lapsed === "trial" || isRunningTrial(status)),
 		canManageLicence,

@@ -182,6 +182,9 @@ const byName = (a, b) =>
 					? 1
 					: 0;
 
+const LINE = "=".repeat(80);
+const RULE = "-".repeat(80);
+
 function render(intro, wanted) {
 	const blocks = new Map();
 	for (const name of [...found.keys()].sort(byName)) {
@@ -194,9 +197,8 @@ function render(intro, wanted) {
 			blocks.set(key, block);
 		}
 	}
-	const line = "=".repeat(80);
 	const parts = [...blocks.values()].map(
-		(b) => `${line}\n${b.names.join("\n")}\n${"-".repeat(80)}\n\n${b.text}\n`,
+		(b) => `${LINE}\n${b.names.join("\n")}\n${RULE}\n\n${b.text}\n`,
 	);
 	return `${intro}\n${parts.join("\n")}`;
 }
@@ -257,17 +259,35 @@ if (problems.length) {
 	console.error([...new Set(problems)].map((p) => `licences: ${p}`).join("\n"));
 	process.exit(1);
 }
+const components = (text) =>
+	text
+		.split(`${LINE}\n`)
+		.slice(1)
+		.flatMap((block) => {
+			const [names, body = ""] = block.split(`\n${RULE}\n`);
+			return names.split("\n").map((name) => `${name}\0${body.trim()}`);
+		});
+
+function changedComponents(a, b) {
+	const [was, is] = [new Set(components(a)), new Set(components(b))];
+	const changed = [
+		...[...was].filter((c) => !is.has(c)),
+		...[...is].filter((c) => !was.has(c)),
+	];
+	return [...new Set(changed.map((c) => c.split("\0")[0]))].sort();
+}
+
 const check = process.argv.includes("--check");
 let stale = false;
 for (const [file, text] of Object.entries(outputs)) {
 	const current = fs.existsSync(at(file))
-		? fs.readFileSync(at(file), "utf8")
+		? fs.readFileSync(at(file), "utf8").replace(/\r\n/g, "\n")
 		: "";
 	if (current === text) continue;
 	if (check) {
 		stale = true;
 		console.error(
-			`licences: ${file} is out of date, run "node tools/licences/notices.mjs"`,
+			`licences: ${file} is out of date, run "node tools/licences/notices.mjs". Changed: ${changedComponents(current, text).join(", ") || "the introduction"}`,
 		);
 	} else fs.writeFileSync(at(file), text);
 }

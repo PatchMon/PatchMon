@@ -283,11 +283,11 @@ export const complianceDashboardQuery = {
 	staleTime: 60 * 1000,
 };
 
-export const alertsAllQuery = {
-	queryKey: ["alerts", "all"],
+export const alertsOverviewQuery = {
+	queryKey: ["alerts", "overview"],
 	queryFn: async () => {
-		const response = await alertsAPI.getAlerts();
-		return response.data.data || [];
+		const response = await alertsAPI.getAlertOverview();
+		return response.data.data || {};
 	},
 	refetchInterval: 30000,
 	refetchOnWindowFocus: true,
@@ -326,11 +326,12 @@ export const alertAssigneesQuery = {
 				try {
 					const response = await adminUsersAPI.list();
 					return response.data.data || [];
-				} catch (_e) {
-					return [];
+				} catch (e) {
+					if ([401, 403].includes(e.response?.status)) return [];
+					throw e;
 				}
 			}
-			return [];
+			throw error;
 		}
 	},
 	staleTime: 5 * 60 * 1000,

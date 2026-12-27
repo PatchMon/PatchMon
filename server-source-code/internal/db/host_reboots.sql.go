@@ -25,6 +25,22 @@ func (q *Queries) CancelHostReboot(ctx context.Context, id string) (int64, error
 	return result.RowsAffected(), nil
 }
 
+const cancelQueuedRebootsAskedForBy = `-- name: CancelQueuedRebootsAskedForBy :exec
+UPDATE host_reboots
+SET status = 'cancelled', error_message = $1::text, completed_at = NOW(), updated_at = NOW()
+WHERE requested_by_user_id = $2::text AND source = 'manual' AND status = 'queued'
+`
+
+type CancelQueuedRebootsAskedForByParams struct {
+	Reason string `json:"reason"`
+	UserID string `json:"user_id"`
+}
+
+func (q *Queries) CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQueuedRebootsAskedForByParams) error {
+	_, err := q.db.Exec(ctx, cancelQueuedRebootsAskedForBy, arg.Reason, arg.UserID)
+	return err
+}
+
 const completeHostRebootsAfterBoot = `-- name: CompleteHostRebootsAfterBoot :many
 WITH target AS (
     SELECT r.id FROM host_reboots r
@@ -428,4 +444,18 @@ func (q *Queries) MarkHostRebootsTimedOut(ctx context.Context, arg MarkHostReboo
 		return nil, err
 	}
 	return items, nil
+}
+
+const undoHostRebootSent = `-- name: UndoHostRebootSent :execrows
+UPDATE host_reboots
+SET status = 'queued', sent_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'sent'
+`
+
+func (q *Queries) UndoHostRebootSent(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, undoHostRebootSent, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }

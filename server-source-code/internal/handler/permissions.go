@@ -3,10 +3,12 @@ package handler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -40,6 +42,11 @@ func NewPermissionsHandler(permissions *store.PermissionsStore) *PermissionsHand
 
 // GetRoles returns all role permissions (for settings users/roles tabs).
 func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
+	place := placeForRows(w, r, h.permissions, `SELECT * FROM role_permissions`)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	roles, err := h.permissions.ListRoles(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch role permissions")
@@ -77,12 +84,20 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 			"can_view_calendar":          p.CanViewCalendar,
 			"can_subscribe_calendar":     p.CanSubscribeCalendar,
 			"can_use_support":            p.CanUseSupport,
+			"can_view_fleet":             p.CanViewFleet,
+			"can_manage_fleet":           p.CanManageFleet,
 			"created_at":                 p.CreatedAt,
 			"updated_at":                 p.UpdatedAt,
 		}
 	}
-	JSON(w, http.StatusOK, data)
+	place.json(data)
 }
+
+// maxRoles and maxRoleName are for new roles.
+const (
+	maxRoles    = 200
+	maxRoleName = 100
+)
 
 // GetRole handles GET /permissions/roles/:role.
 func (h *PermissionsHandler) GetRole(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +122,7 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	immutableRoles := map[string]bool{
-		"superadmin": true, "admin": true, "user": true,
+		"superadmin": true, "admin": true, "user": true, models.RoleMSPClient: true,
 	}
 	if immutableRoles[role] {
 		Error(w, http.StatusBadRequest, "Cannot modify built-in role permissions")
@@ -141,6 +156,8 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		CanViewCalendar         *bool `json:"can_view_calendar"`
 		CanSubscribeCalendar    *bool `json:"can_subscribe_calendar"`
 		CanUseSupport           *bool `json:"can_use_support"`
+		CanViewFleet            *bool `json:"can_view_fleet"`
+		CanManageFleet          *bool `json:"can_manage_fleet"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -179,9 +196,20 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	roles, err := h.permissions.CountRoles(r.Context())
+	if err != nil {
+		h.writeRoleError(w, err, "Failed to update role permissions")
+		return
+	}
 	var before *models.RolePermission
-	err := h.permissions.UpsertRoleChecked(r.Context(), callerExpect(r, callerRole, nil), p, func(rc store.RoleEditCheck) error {
+	err = h.permissions.UpsertRoleChecked(r.Context(), callerExpect(r, callerRole, nil), p, func(rc store.RoleEditCheck) error {
 		before = rc.Current
+		if rc.Current == nil && utf8.RuneCountInString(role) > maxRoleName {
+			return roleLimit(fmt.Sprintf("A role name can have at most %d characters", maxRoleName))
+		}
+		if rc.Current == nil && roles >= maxRoles {
+			return roleLimit(fmt.Sprintf("There can be at most %d roles. Delete one first", maxRoles))
+		}
 		if req.CanManageApprovalRules != nil {
 			p.CanManageApprovalRules = *req.CanManageApprovalRules
 		} else if rc.Current != nil {
@@ -199,6 +227,16 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 		}
 		p.CanManageBilling = billingPermission(req.CanManageBilling, rc)
 		p.CanUseSupport = supportPermission(req.CanUseSupport, rc)
+		if req.CanViewFleet != nil {
+			p.CanViewFleet = *req.CanViewFleet
+		} else if rc.Current != nil {
+			p.CanViewFleet = rc.Current.CanViewFleet
+		}
+		if req.CanManageFleet != nil {
+			p.CanManageFleet = *req.CanManageFleet
+		} else if rc.Current != nil {
+			p.CanManageFleet = rc.Current.CanManageFleet
+		}
 		if rc.Caller == nil {
 			return nil
 		}
@@ -286,7 +324,7 @@ func (h *PermissionsHandler) DeleteRole(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	builtInRoles := map[string]bool{
-		"superadmin": true, "admin": true, "host_manager": true, "readonly": true, "user": true,
+		"superadmin": true, "admin": true, "host_manager": true, "readonly": true, "user": true, models.RoleMSPClient: true,
 	}
 	if builtInRoles[role] {
 		Error(w, http.StatusBadRequest, "Cannot delete built-in role")
@@ -320,9 +358,16 @@ type roleRefusal string
 
 func (e roleRefusal) Error() string { return string(e) }
 
+type roleLimit string
+
+func (e roleLimit) Error() string { return string(e) }
+
 func (h *PermissionsHandler) writeRoleError(w http.ResponseWriter, err error, msg string) {
 	var refusal roleRefusal
+	var limit roleLimit
 	switch {
+	case errors.As(err, &limit):
+		Error(w, http.StatusBadRequest, string(limit))
 	case errors.As(err, &refusal):
 		Error(w, http.StatusForbidden, string(refusal))
 	case errors.Is(err, store.ErrCallerChanged):
@@ -360,6 +405,8 @@ func roleToResponse(p *models.RolePermission) map[string]interface{} {
 		"can_view_calendar":          p.CanViewCalendar,
 		"can_subscribe_calendar":     p.CanSubscribeCalendar,
 		"can_use_support":            p.CanUseSupport,
+		"can_view_fleet":             p.CanViewFleet,
+		"can_manage_fleet":           p.CanManageFleet,
 		"created_at":                 p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -409,6 +456,8 @@ func (h *PermissionsHandler) UserPermissions(w http.ResponseWriter, r *http.Requ
 		"can_view_calendar":          p.CanViewCalendar,
 		"can_subscribe_calendar":     p.CanSubscribeCalendar,
 		"can_use_support":            p.CanUseSupport,
+		"can_view_fleet":             p.CanViewFleet,
+		"can_manage_fleet":           p.CanManageFleet,
 	})
 }
 
@@ -430,6 +479,8 @@ func fullPermissions() map[string]bool {
 		"can_view_calendar":         false,
 		"can_subscribe_calendar":    false,
 		"can_use_support":           true,
+		"can_view_fleet":            true,
+		"can_manage_fleet":          true,
 	}
 }
 

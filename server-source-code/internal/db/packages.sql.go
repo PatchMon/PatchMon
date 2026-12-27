@@ -64,6 +64,18 @@ func (q *Queries) CountHostsForPackage(ctx context.Context, arg CountHostsForPac
 	return column_1, err
 }
 
+const countNeedingUpdates = `-- name: CountNeedingUpdates :one
+SELECT COUNT(*) FROM host_packages WHERE needs_update = true
+`
+
+// How many rows ListNeedingUpdates reads.
+func (q *Queries) CountNeedingUpdates(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countNeedingUpdates)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deletePackagesByIDs = `-- name: DeletePackagesByIDs :exec
 DELETE FROM packages WHERE id = ANY($1::text[])
 `
@@ -638,7 +650,7 @@ func (q *Queries) ListHostsForPackage(ctx context.Context, arg ListHostsForPacka
 }
 
 const listNeedingUpdates = `-- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, p.description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -650,7 +662,6 @@ ORDER BY p.name
 type ListNeedingUpdatesRow struct {
 	PkgID            string  `json:"pkg_id"`
 	PkgName          string  `json:"pkg_name"`
-	Description      *string `json:"description"`
 	Category         *string `json:"category"`
 	LatestVersion    *string `json:"latest_version"`
 	CurrentVersion   string  `json:"current_version"`
@@ -673,7 +684,6 @@ func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesR
 		if err := rows.Scan(
 			&i.PkgID,
 			&i.PkgName,
-			&i.Description,
 			&i.Category,
 			&i.LatestVersion,
 			&i.CurrentVersion,
@@ -694,37 +704,23 @@ func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesR
 }
 
 const listOrphanedPackages = `-- name: ListOrphanedPackages :many
-SELECT id, name, description, category, latest_version FROM packages p
+SELECT id FROM packages p
 WHERE NOT EXISTS (SELECT 1 FROM host_packages hp WHERE hp.package_id = p.id)
 `
 
-type ListOrphanedPackagesRow struct {
-	ID            string  `json:"id"`
-	Name          string  `json:"name"`
-	Description   *string `json:"description"`
-	Category      *string `json:"category"`
-	LatestVersion *string `json:"latest_version"`
-}
-
-func (q *Queries) ListOrphanedPackages(ctx context.Context) ([]ListOrphanedPackagesRow, error) {
+func (q *Queries) ListOrphanedPackages(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, listOrphanedPackages)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListOrphanedPackagesRow
+	var items []string
 	for rows.Next() {
-		var i ListOrphanedPackagesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Description,
-			&i.Category,
-			&i.LatestVersion,
-		); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -751,6 +747,57 @@ func (q *Queries) ListPackageIDsByNames(ctx context.Context, names []string) ([]
 	for rows.Next() {
 		var i ListPackageIDsByNamesRow
 		if err := rows.Scan(&i.ID, &i.Name); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const topSecurityPackages = `-- name: TopSecurityPackages :many
+SELECT p.id, p.name, p.category, p.latest_version, COUNT(*)::int AS affected_hosts
+FROM packages p
+JOIN host_packages hp ON hp.package_id = p.id AND hp.needs_update = true
+WHERE $1::text[] IS NULL OR hp.host_id = ANY($1::text[])
+GROUP BY p.id
+HAVING bool_or(hp.is_security_update)
+ORDER BY affected_hosts DESC, p.name
+LIMIT $2::int
+`
+
+type TopSecurityPackagesParams struct {
+	HostIds  []string `json:"host_ids"`
+	RowLimit int32    `json:"row_limit"`
+}
+
+type TopSecurityPackagesRow struct {
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	Category      *string `json:"category"`
+	LatestVersion *string `json:"latest_version"`
+	AffectedHosts int32   `json:"affected_hosts"`
+}
+
+// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
+func (q *Queries) TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error) {
+	rows, err := q.db.Query(ctx, topSecurityPackages, arg.HostIds, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TopSecurityPackagesRow
+	for rows.Next() {
+		var i TopSecurityPackagesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Category,
+			&i.LatestVersion,
+			&i.AffectedHosts,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

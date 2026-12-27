@@ -128,12 +128,13 @@ foreach ($code in 5, 32) {
     try { Initialize-ConfigDir -Path $cfg -FirstInstall $true -HaveCredentials $true | Out-Null; $why = "no error" } catch { $why = Get-ConfigDirFailure -ErrorRecord $_ -Path $cfg }
     $how = $why -like "*denies access to SYSTEM and Administrators*takeown /F `"$cfg`" /A`n*icacls `"$cfg`" /reset /L`n*ren `"$cfg`" PatchMon.old*another free name*"
     Check ($why -like "Windows error $code at $cfg.*" -and $how -eq ($code -eq 5) -and $why -cnotmatch " /[RT]\b|-Recurse") "error $code is named, and only a denied folder comes with the way to move it (got: $why)"
+    Check ($why -notmatch "link") "a folder is not called a link"
 }
 Remove-Item -Recurse -Force $cfg
 New-Item -ItemType SymbolicLink -Path $cfg -Target $victim | Out-Null
 Set-AclStub $defs Get-PathState { throw [System.ComponentModel.Win32Exception]::new(5, $Path) }
 try { Initialize-ConfigDir -Path $cfg -FirstInstall $true -HaveCredentials $true | Out-Null; $why = "no error" } catch { $why = Get-ConfigDirFailure -ErrorRecord $_ -Path $cfg }
-Check ($why -like "Windows error 5 at $cfg.*It is a link*remove the link itself*" -and $why -notmatch "takeown|icacls|PatchMon.old") "a link that denies access comes without commands (got: $why)"
+Check ($why -like "Windows error 5 at $cfg.*It is a link*move the link out of the way, not the folder it points to*takeown /F `"$cfg`" /A`n*icacls `"$cfg`" /reset /L`n*ren `"$cfg`" PatchMon.old*another free name*" -and $why -cnotmatch " /[RT]\b|-Recurse") "a link that denies access is named as one, with commands for the link itself (got: $why)"
 [System.IO.File]::Delete($cfg)
 Check (-not (Test-IsLinkEntry -Path $cfg) -and -not (Test-IsLinkEntry -Path $victim)) "a missing entry and a folder are not links"
 [void][System.IO.Directory]::CreateDirectory($cfg)
@@ -206,6 +207,52 @@ Check ((@($calls -match "^warn Left .*untrusted-user")).Count -eq 1) "a leftover
 Check (-not ($calls | Where-Object { $c = $_; @($MovedThisRun | Where-Object { $c -like "*$_*" }).Count -gt 0 })) "entries moved aside in this run are neither removed nor reported as left by an earlier install"
 Check (-not ($calls -contains "remove $foreignLeftover") -and @($calls -match "^warn Left .*old\.yml\.untrusted-2.*do not own it").Count -eq 1 -and (Test-Path -LiteralPath $foreignLeftover)) "a leftover file SYSTEM or Administrators do not own is reported, not deleted"
 $script:owners.Clear()
+
+$pdir = Join-Path $root "policy"
+[void][System.IO.Directory]::CreateDirectory($pdir)
+$pcfg = Join-Path $pdir "PatchMon"
+function Get-PolicyWarning([string]$MovedAside) { $calls.Clear(); Show-LostPolicyWarning -Path $pcfg -MovedAside $MovedAside; return ($calls -match "^warn") -join "`n" }
+function Reset-PolicyDirs { Remove-Item -Recurse -Force $pdir; [void][System.IO.Directory]::CreateDirectory($pcfg); $script:owners.Clear(); $script:unlabelled.Clear() }
+Reset-PolicyDirs
+Check ((Get-PolicyWarning "") -eq "") "no policy.yaml before or after gives no warning"
+Set-Content -LiteralPath (Join-Path $pcfg "policy.yaml") -Value "mode: report-only"
+$script:unlabelled[$pcfg] = $true
+$aside = Initialize-ConfigDir -Path $pcfg -FirstInstall $false -HaveCredentials $true
+$script:unlabelled.Clear()
+$old = Join-Path $aside "policy.yaml"
+$why = Get-PolicyWarning $aside
+Check ($why -like "*no policy.yaml now*$old*patch runs and reboots*Read the old file*another account may have changed it*copy it*$pcfg\policy.yaml*") "a policy.yaml that was moved aside is named, with what it means (got: $why)"
+Check ((Test-Path -LiteralPath $old) -and -not (Test-Path -LiteralPath (Join-Path $pcfg "policy.yaml"))) "the old policy.yaml is not put back"
+$calls.Clear(); Remove-UntrustedLeftovers -Path $pcfg -Keep ""
+Check (-not ($calls -match "^remove") -and (Get-PolicyWarning "") -like "*$old*") "the next install keeps the only policy.yaml and warns again"
+Set-Content -LiteralPath (Join-Path $pcfg "policy.yaml") -Value "mode: full"
+$calls.Clear(); Remove-UntrustedLeftovers -Path $pcfg -Keep ""
+Check ($calls -contains "remove $aside" -and (Get-PolicyWarning "") -eq "") "with a policy.yaml in place the old folder goes and nothing is warned about"
+
+Reset-PolicyDirs
+Set-Content -LiteralPath (Join-Path $pcfg "policy.yaml") -Value "x"
+$script:owners[(Join-Path $pcfg "policy.yaml")] = "S-1-5-21-1-2-3-1001"
+Set-AclStub $defs Protect-PathEntry { if ($script:owners.ContainsKey($Path)) { return "foreign" }; return "file" }
+$aside = Initialize-ConfigDir -Path $pcfg -FirstInstall $false -HaveCredentials $true
+Check ($null -eq $aside -and (Get-PolicyWarning "") -like "*no policy.yaml now*policy.yaml.untrusted-*") "a policy.yaml of another account that was moved aside inside the folder is named"
+
+Reset-PolicyDirs
+$foreign = "$pcfg.untrusted-planted"
+[void][System.IO.Directory]::CreateDirectory($foreign)
+Set-Content -LiteralPath (Join-Path $foreign "policy.yaml") -Value "mode: full"
+$script:owners[$foreign] = "S-1-5-21-1-2-3-1001"
+Check ((Get-PolicyWarning "") -eq "") "a folder another account made is never offered as an old policy"
+$why = Get-PolicyWarning $foreign
+Check ($why -like "*did not look for an old one in $foreign*" -and $why -notlike "*$(Join-Path $foreign 'policy.yaml')*") "a moved folder of another account is not looked into, and the warning says so"
+$link = "$pcfg.untrusted-link"
+New-Item -ItemType SymbolicLink -Path $link -Target $victim | Out-Null
+Set-Content -LiteralPath (Join-Path $victim "policy.yaml") -Value "x"
+Check ((Get-PolicyWarning "") -eq "" -and (Get-PolicyWarning $link) -like "*did not look for an old one in $link*") "a link is not followed to look for a policy.yaml"
+[System.IO.File]::Delete($link)
+Remove-Item -LiteralPath (Join-Path $victim "policy.yaml")
+$script:owners.Clear()
+$iDone = $text.LastIndexOf("Your system is now being monitored"); $iElse = $text.IndexOf("} else {", $iDone); $iExit = $text.LastIndexOf("exit 1")
+Check ($text.IndexOf("Show-LostPolicyWarning -Path `$ConfigPath", $iDone) -lt $iElse -and $text.LastIndexOf("Show-LostPolicyWarning -Path `$ConfigPath") -gt $iElse -and $text.LastIndexOf("Show-LostPolicyWarning -Path `$ConfigPath") -lt $iExit) "the warning comes last, after success and after a service that did not start"
 
 if ($Remover) {
     $rdefs = Get-ScriptDefinitions $Remover @("PatchMonAclSource", "PrivilegedSids")

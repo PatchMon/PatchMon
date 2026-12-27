@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -21,6 +20,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -131,10 +131,6 @@ func (rl *scanRateLimiter) allow(key string) bool {
 
 var scanSubmitLimiter = newScanRateLimiter(10, time.Minute)
 
-// A body limit cannot bound this: complianceResultItem is 192 bytes of struct
-// per 3 bytes of "{}," on the wire, so 20 MB decodes to over 1 GB.
-const maxComplianceObjects = 50000
-
 const noRulesAvailableMessage = "No rules available for this OS. The scan evaluated no rules: the benchmark content for this release may not include the selected profile yet."
 
 func scanOutcome(s complianceScanItem, resultCount int) (status, errMsg string) {
@@ -151,23 +147,6 @@ func allScansFailed(scans []store.SubmittedScan) bool {
 		}
 	}
 	return len(scans) > 0
-}
-
-func countJSONObjects(b []byte) int {
-	n, inString, escaped := 0, false, false
-	for _, c := range b {
-		switch {
-		case escaped:
-			escaped = false
-		case inString && c == '\\':
-			escaped = true
-		case c == '"':
-			inString = !inString
-		case !inString && c == '{':
-			n++
-		}
-	}
-	return n
 }
 
 // Agent scan payload (matches agent CompliancePayload / nested scans)
@@ -317,44 +296,33 @@ func (h *ComplianceHandler) ReceiveScans(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	key := apiID
-	if key == "" {
-		key = r.RemoteAddr
-	}
-	if !scanSubmitLimiter.allow(key) {
-		JSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many scan submissions, please try again later"})
-		return
-	}
-
 	host := AuthenticateAgentKey(r.Context(), w, h.hostsStore, apiID, apiKey)
 	if host == nil {
 		return
 	}
-
-	raw, err := io.ReadAll(r.Body)
-	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			slog.Warn("compliance: body exceeded COMPLIANCE_BODY_LIMIT", "host_id", host.ID, "limit_bytes", tooLarge.Limit)
-			JSON(w, http.StatusRequestEntityTooLarge, map[string]string{
-				"error": fmt.Sprintf("Scan results exceed the %s COMPLIANCE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit)),
-			})
-			return
-		}
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Could not read request body"})
-		return
-	}
-
-	if n := countJSONObjects(raw); n > maxComplianceObjects {
-		JSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("Scan payload contains %d JSON objects, above the %d limit. A single scan should carry one result per rule.", n, maxComplianceObjects),
-		})
+	if !scanSubmitLimiter.allow(host.ID) {
+		JSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many scan submissions, please try again later"})
 		return
 	}
 
 	var payload complianceScanPayload
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON body"})
+	done, err := decodeInLane(r, scanLane, complianceShape, &payload)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		var tooLarge *http.MaxBytesError
+		var tooMany *jsonlimit.LimitError
+		switch {
+		case errors.As(err, &tooLarge):
+			message = fmt.Sprintf("Scan results exceed the %s COMPLIANCE_BODY_LIMIT. Raise it in Settings then Environment, and raise the body size limit on any reverse proxy in front of PatchMon.", formatBytesEnv(tooLarge.Limit))
+		case errors.As(err, &tooMany):
+			message = fmt.Sprintf("Scan results hold more than %d entries in %s, the most one upload can hold. A scan carries one result per rule.", tooMany.Max, tooMany.List)
+		}
+		if status != http.StatusBadRequest {
+			slog.Warn("compliance: scan results refused", "host_id", host.ID, "error", err)
+			recordRejectedActivity(h.reports, r, host.ID, "compliance", nil, message, scanStart)
+		}
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 
@@ -735,7 +703,7 @@ func (h *ComplianceHandler) ownRunScanTask(ctx context.Context, hostID string) (
 }
 
 func payloadHostIsHere(ctx context.Context, payloadHost string) bool {
-	return payloadHostMatches(hostctx.TenantHostKey(ctx), payloadHost, hostctx.MultiContextEnabled())
+	return payloadHostMatches(hostctx.TenantHostKey(ctx), hostctx.PayloadHost(ctx, payloadHost), hostctx.MultiContextEnabled())
 }
 
 func payloadHostMatches(here, payloadHost string, multiContext bool) bool {
@@ -946,6 +914,11 @@ func (h *ComplianceHandler) GetLatestScan(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// Return full scan with results
+	place := h.placeForResults(w, r, scan.ID, nil, nil, 1000, 0)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	results, _, _, err := h.complianceStore.ListResultsByScan(r.Context(), scan.ID, nil, nil, 1000, 0)
 	if err != nil {
 		slog.Error("compliance latest scan results failed", "error", err, "host_id", hostID)
@@ -963,7 +936,7 @@ func (h *ComplianceHandler) GetLatestScan(w http.ResponseWriter, r *http.Request
 			},
 		})
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"id": scan.ID, "host_id": scan.HostID, "profile_id": scan.ProfileID,
 		"started_at": pgTime(scan.StartedAt), "completed_at": pgTime(scan.CompletedAt), "status": scan.Status,
 		"total_rules": scan.TotalRules, "passed": scan.Passed, "failed": scan.Failed,
@@ -1002,6 +975,11 @@ func (h *ComplianceHandler) GetLatestScansByType(w http.ResponseWriter, r *http.
 	JSON(w, http.StatusOK, out)
 }
 
+func (h *ComplianceHandler) placeForResults(w http.ResponseWriter, r *http.Request, scanID string, status, severity *string, limit, offset int32) *readPlace {
+	text, err := h.complianceStore.ResultsReadSize(r.Context(), scanID, status, severity, limit, offset)
+	return placeToRead(w, r, readTextBytes*text, err)
+}
+
 // GetScanResults returns paginated results for a scan.
 func (h *ComplianceHandler) GetScanResults(w http.ResponseWriter, r *http.Request) {
 	scanID := chi.URLParam(r, "scanId")
@@ -1014,6 +992,11 @@ func (h *ComplianceHandler) GetScanResults(w http.ResponseWriter, r *http.Reques
 	limit := parseIntParam(r, "limit", 50, 1, 100)
 	offset := parseIntParam(r, "offset", 0, 0, 10000)
 
+	place := h.placeForResults(w, r, scanID, status, severity, int32(limit), int32(offset))
+	if place == nil {
+		return
+	}
+	defer place.done()
 	results, total, severityBreakdown, err := h.complianceStore.ListResultsByScan(r.Context(), scanID, status, severity, int32(limit), int32(offset))
 	if err != nil {
 		slog.Error("compliance scan results failed", "error", err, "scan_id", scanID)
@@ -1040,7 +1023,7 @@ func (h *ComplianceHandler) GetScanResults(w http.ResponseWriter, r *http.Reques
 	if severityBreakdown != nil {
 		resp["severity_breakdown"] = severityBreakdown
 	}
-	JSON(w, http.StatusOK, resp)
+	place.json(resp)
 }
 
 // GetRules returns rules with aggregated counts.
@@ -1077,6 +1060,11 @@ func (h *ComplianceHandler) GetRules(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ruleDetailTexts selects what the detail of a rule reads: its texts, and those of its result in the latest scan of each host.
+const ruleDetailTexts = `SELECT concat(title, description, rationale, remediation) FROM compliance_rules WHERE id = $1
+	UNION ALL SELECT concat(left(cr.finding, 4000), left(cr.actual, 4000), left(cr.expected, 4000)) FROM compliance_results cr WHERE cr.rule_id = $1 AND cr.scan_id IN (
+		SELECT DISTINCT ON (host_id) id FROM compliance_scans WHERE status = 'completed' AND profile_id = (SELECT profile_id FROM compliance_rules WHERE id = $1) ORDER BY host_id, completed_at DESC)`
+
 // GetRuleDetail returns rule detail with affected hosts.
 func (h *ComplianceHandler) GetRuleDetail(w http.ResponseWriter, r *http.Request) {
 	ruleID := chi.URLParam(r, "ruleId")
@@ -1084,6 +1072,11 @@ func (h *ComplianceHandler) GetRuleDetail(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusBadRequest, "Invalid rule ID format")
 		return
 	}
+	place := placeForRows(w, r, h.complianceStore, ruleDetailTexts, ruleID)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	detail, err := h.complianceStore.GetRuleDetail(r.Context(), ruleID)
 	if err != nil {
 		slog.Error("compliance rule detail failed", "error", err, "rule_id", ruleID)
@@ -1099,7 +1092,7 @@ func (h *ComplianceHandler) GetRuleDetail(w http.ResponseWriter, r *http.Request
 		})
 	}
 	rule := detail.Rule
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"rule": map[string]interface{}{
 			"id": rule.ID, "rule_ref": rule.RuleRef, "title": rule.Title,
 			"description": rule.Description, "rationale": rule.Rationale,
@@ -1214,7 +1207,7 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 	enqueued := 0
 	skipped := 0
 	skipErrors := make([]map[string]string, 0)
-	for _, hostID := range req.HostIDs {
+	for _, hostID := range eachOnce(req.HostIDs) {
 		host := hostByID[hostID]
 		if host == nil {
 			skipped++
@@ -1403,6 +1396,11 @@ func (h *ComplianceHandler) CancelInstall(w http.ResponseWriter, r *http.Request
 		if err := h.queueInspector.DeleteTask(queue.QueueCompliance, jobID); err == nil && infoErr == nil && h.jobHistory != nil &&
 			(info.State == asynq.TaskStatePending || info.State == asynq.TaskStateScheduled) {
 			_ = h.jobHistory.RecordCancelledBeforeStart(r.Context(), jobID, queue.QueueCompliance, queue.TypeInstallComplianceTools, hostID, host.ApiID)
+		}
+	}
+	if h.jobHistory != nil {
+		if err := h.jobHistory.RecordCancelled(r.Context(), jobID); err != nil {
+			slog.Warn("compliance install: failed to record the cancel", "error", err, "host_id", hostID)
 		}
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -1612,21 +1610,25 @@ func complianceInstallInProgress(ctx context.Context, inspector *asynq.Inspector
 	return status == "active"
 }
 
-// enqueueScan replaces a dead run_scan task: an archived task keeps its fixed
-// task ID and would otherwise block the host's scans until the archive expires.
 func (h *ComplianceHandler) enqueueScan(task *asynq.Task, hostID string) (*asynq.TaskInfo, error) {
-	info, err := h.queueClient.Enqueue(task)
-	if !errors.Is(err, asynq.ErrTaskIDConflict) || h.queueInspector == nil {
+	return enqueueReplacingArchived(h.queueClient, h.queueInspector, task, queue.QueueCompliance, queue.RunScanTaskID(hostID))
+}
+
+// enqueueReplacingArchived replaces a dead task: an archived task keeps its fixed
+// task ID and would otherwise block the next one until the archive expires.
+func enqueueReplacingArchived(client *asynq.Client, inspector *asynq.Inspector, task *asynq.Task, queueName, taskID string) (*asynq.TaskInfo, error) {
+	info, err := client.Enqueue(task, asynq.TaskID(taskID))
+	if !errors.Is(err, asynq.ErrTaskIDConflict) || inspector == nil {
 		return info, err
 	}
-	existing, ierr := h.queueInspector.GetTaskInfo(queue.QueueCompliance, queue.RunScanTaskID(hostID))
+	existing, ierr := inspector.GetTaskInfo(queueName, taskID)
 	if ierr != nil || existing.State != asynq.TaskStateArchived {
 		return info, err
 	}
-	if derr := h.queueInspector.DeleteTask(queue.QueueCompliance, existing.ID); derr != nil {
+	if derr := inspector.DeleteTask(queueName, existing.ID); derr != nil {
 		return info, err
 	}
-	return h.queueClient.Enqueue(task)
+	return client.Enqueue(task, asynq.TaskID(taskID))
 }
 
 // replaceDeadSSGUpgrade handles a uniqueness lock still held by an archived ssg_upgrade, which would otherwise make
@@ -1695,15 +1697,13 @@ func findSSGUpgradeTasks(in *asynq.Inspector, hostID, contextHost string, payloa
 	return "", archived, nil
 }
 
-const installAgentReportWindow = 20 * time.Minute
-
 // installStatusAwaitingAgent covers the gap between the queue handing the
 // install to the agent and the agent reporting its final step.
 func installStatusAwaitingAgent(dispatchedAt, now time.Time) (status, errMsg string) {
-	if !dispatchedAt.IsZero() && now.Sub(dispatchedAt) < installAgentReportWindow {
+	if !dispatchedAt.IsZero() && now.Sub(dispatchedAt) < queue.InstallReportWindow {
 		return "active", ""
 	}
-	return "failed", "The agent did not report the install finishing. Check the agent log, then click Install Scanner to try again."
+	return "failed", queue.InstallNotReported
 }
 
 // UpgradeSSG handles POST /compliance/upgrade-ssg/:hostId.

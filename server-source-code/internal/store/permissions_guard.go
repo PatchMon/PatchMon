@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 )
@@ -38,8 +40,20 @@ func (s *PermissionsStore) DeleteRoleChecked(ctx context.Context, caller CallerE
 		if n > 0 {
 			return ErrRoleInUse
 		}
-		return q.DeleteRolePermissions(ctx, role)
+		if err := q.DeleteRolePermissions(ctx, role); err != nil {
+			if heldByClientUsers(err) {
+				return ErrRoleInUse
+			}
+			return err
+		}
+		return nil
 	})
+}
+
+// heldByClientUsers accepts both codes: PostgreSQL 18 reports ON DELETE RESTRICT as restrict_violation.
+func heldByClientUsers(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "23503" || pgErr.Code == "23001") && pgErr.ConstraintName == "msp_client_users_role_fkey"
 }
 
 func (s *PermissionsStore) roleTx(ctx context.Context, caller CallerExpect, role string, authorise func(RoleEditCheck) error, write func(*db.Queries, RoleEditCheck) error) error {
@@ -68,4 +82,10 @@ func (s *PermissionsStore) roleTx(ctx context.Context, caller CallerExpect, role
 		}
 		return write(q, rc)
 	})
+}
+
+// ClientUserCeiling is every permission a client user can ever hold, whatever their role grants to staff.
+func ClientUserCeiling() *models.RolePermission {
+	return &models.RolePermission{Role: models.RoleMSPClient, CanViewDashboard: true, CanViewHosts: true, CanViewPackages: true,
+		CanManagePatching: true, CanRebootHosts: true, CanManageHosts: true}
 }

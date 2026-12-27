@@ -1,0 +1,10 @@
+{
+	"actions": [
+		{
+			"phase": "pre",
+			"kind": "guest_snapshot",
+			"on_failure": "block",
+			"keep_days": 3
+		}
+	]
+}

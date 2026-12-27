@@ -28,6 +28,7 @@ func Register(lic *license.Service) {
 	queue.RegisterModuleTask(queue.ModuleTask{
 		Type:   taskMatch,
 		Queue:  queueVuln,
+		Pool:   queue.PoolSlow,
 		Weight: 1,
 		Handler: func(o queue.MuxOpts) asynq.Handler {
 			return &matcher{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, queue: o.QueueClient, log: o.Log}
@@ -36,6 +37,7 @@ func Register(lic *license.Service) {
 	queue.RegisterModuleTask(queue.ModuleTask{
 		Type:   taskFeedSweep,
 		Queue:  queueVulnFeed,
+		Pool:   queue.PoolSlow,
 		Weight: 1,
 		Cron:   "* * * * *",
 		Unique: 55 * time.Second,
@@ -46,13 +48,14 @@ func Register(lic *license.Service) {
 	queue.RegisterModuleTask(queue.ModuleTask{
 		Type:  taskFeedPoll,
 		Queue: queueVulnFeed,
+		Pool:  queue.PoolSlow,
 		Handler: func(o queue.MuxOpts) asynq.Handler {
 			return &feedWorker{defaultDB: o.DB, poolCache: o.PoolCache, lic: lic, api: client, queue: o.QueueClient, emit: o.Emit, log: o.Log}
 		},
 	})
 	queue.RegisterModuleTask(queue.ModuleTask{
 		Type:  queue.TypePolicyVulnScan,
-		Queue: queue.QueueAgentCommands,
+		Queue: queue.QueueContextWork,
 		Handler: func(o queue.MuxOpts) asynq.Handler {
 			return &policyScanWorker{o: o, lic: lic}
 		},
@@ -78,6 +81,7 @@ func Register(lic *license.Service) {
 				r.With(view).Get("/hosts", a.listHosts)
 				r.With(view).Get("/hosts/{hostId}", a.getHost)
 				r.With(view).Get("/findings", a.listFindings)
+				r.With(view).Get("/findings/server-names", a.listServerNames)
 				r.With(view).Get("/scans", a.listScans)
 				r.With(manage).Post("/scan", a.triggerScan)
 			})

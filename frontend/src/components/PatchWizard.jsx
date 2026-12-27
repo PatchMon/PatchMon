@@ -48,6 +48,8 @@ import {
 	hostPolicyAPI,
 	winningPolicyText,
 } from "../utils/hostPolicy";
+import { snapshotSkipText, snapshotWarningText } from "../utils/hypervisorText";
+import { failedToLoad } from "../utils/loadErrors";
 import {
 	awaitsSecondApprover,
 	FOUR_EYES_WAITING_LABEL,
@@ -78,6 +80,7 @@ import {
 	windowsPatchAllSummary,
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
+import LoadError from "./LoadError";
 import FailedDryRunNotice, {
 	PatchAnywayRow,
 } from "./patching/FailedDryRunNotice";
@@ -1276,6 +1279,7 @@ function PatchWizardSteps({
 					if (!response?.patch_run_id) {
 						throw new Error("The server did not return a run for this host");
 					}
+					noteWarnings(response.snapshot_warnings);
 					return {
 						runId: response.patch_run_id,
 						immediate: immediateFrom(response.run_at, override),
@@ -1320,6 +1324,7 @@ function PatchWizardSteps({
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
 			}
+			noteWarnings(response.snapshot_warnings);
 			const awaitingApproval = awaitsSecondApprover(response);
 			const selfApproved = response.self_approved === true;
 			return {
@@ -1351,6 +1356,10 @@ function PatchWizardSteps({
 			groups.get(key).push(entry);
 		}
 
+		const warnings = [];
+		const noteWarnings = (list) => {
+			if (Array.isArray(list)) warnings.push(...list);
+		};
 		const attempt = {};
 		const failTarget = (target, err) => {
 			attempt[target.id] = {
@@ -1393,6 +1402,7 @@ function PatchWizardSteps({
 				for (const { target } of members) {
 					const row = created.get(target.hostId);
 					if (row?.patch_run_id) {
+						noteWarnings(row.snapshot_warnings);
 						const awaitingApproval = awaitsSecondApprover(row);
 						const selfApproved = row.self_approved === true;
 						attempt[target.id] = {
@@ -1413,7 +1423,8 @@ function PatchWizardSteps({
 						failTarget(
 							target,
 							new Error(
-								skipped.get(target.hostId)?.reason ||
+								snapshotSkipText(skipped.get(target.hostId)) ||
+									skipped.get(target.hostId)?.reason ||
 									"The server did not return a run for this host",
 							),
 						);
@@ -1449,6 +1460,9 @@ function PatchWizardSteps({
 				failTarget(target, err);
 			}
 		}
+
+		const snapshotWarning = snapshotWarningText(warnings);
+		if (snapshotWarning) toastWarning(snapshotWarning);
 
 		const offlineHostIds = new Set(offlineTargets.map((t) => t.hostId));
 		for (const r of Object.values(attempt)) {
@@ -1890,6 +1904,11 @@ function PatchWizardSteps({
 								<RefreshCw className="h-4 w-4 animate-spin shrink-0" />
 								Loading hosts…
 							</div>
+						) : targets.length === 0 && failedToLoad(...hostQueries) ? (
+							<LoadError
+								query={hostQueries}
+								what="the hosts with these updates"
+							/>
 						) : targets.length === 0 ? (
 							<>
 								<p className="text-sm text-secondary-600 dark:text-secondary-400 py-4">
@@ -1903,6 +1922,12 @@ function PatchWizardSteps({
 							</>
 						) : (
 							<>
+								<LoadError
+									query={hostQueries}
+									what="the hosts of every package"
+									note="Hosts can be missing from this list."
+									compact
+								/>
 								<p className="text-sm text-secondary-600 dark:text-secondary-400 mb-3">
 									Select the hosts you want to deploy{" "}
 									<strong>{packageNames?.length || 0}</strong> package

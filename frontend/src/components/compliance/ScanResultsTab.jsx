@@ -20,6 +20,8 @@ import {
 	profileTypeBadgeClass,
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import TableShell from "../ui/TableShell";
 
 const SEVERITY_COLORS = {
@@ -79,7 +81,7 @@ const ScanResultsTab = ({
 		profileTypeFilter && profileTypeFilter !== "all" ? profileTypeFilter : "";
 	const effective_scan_type = page_scan_type || scan_type_filter;
 
-	const { data, isLoading, isFetching } = useQuery({
+	const rulesQuery = useQuery({
 		queryKey: [
 			"compliance-rules",
 			search,
@@ -108,6 +110,7 @@ const ScanResultsTab = ({
 		placeholderData: keepPreviousData,
 	});
 
+	const { data, isLoading, isFetching } = rulesQuery;
 	const sorted_rules = data?.rules || [];
 	const total = data?.pagination?.total || 0;
 	const total_pages = Math.ceil(total / limit);
@@ -281,6 +284,8 @@ const ScanResultsTab = ({
 				<div className="flex items-center justify-center py-12">
 					<RefreshCw className="h-6 w-6 animate-spin text-secondary-400" />
 				</div>
+			) : failedToLoad(rulesQuery) ? (
+				<LoadError query={rulesQuery} what="the rules" />
 			) : sorted_rules.length === 0 ? (
 				<div className="card p-8 text-center">
 					<Shield className="h-8 w-8 text-secondary-400 mx-auto mb-3" />

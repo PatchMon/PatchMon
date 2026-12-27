@@ -1,10 +1,12 @@
 import { editionText } from "../../utils/edition";
 
 const PlanPageTitle = ({ title, account, children }) => {
-	const { entitlements, inactive, refused } = account;
-	const plan =
-		refused?.label ??
-		(inactive ? "Licence not active" : editionText(entitlements));
+	const { entitlements, inactive, refused, manager, provided } = account;
+	const problem =
+		!manager || provided
+			? (refused?.label ?? (inactive ? "Licence not active" : null))
+			: null;
+	const plan = manager || !problem ? editionText(entitlements) : null;
 	return (
 		<div className="flex flex-wrap items-center justify-between gap-3">
 			<div className="flex flex-wrap items-center gap-2">
@@ -12,12 +14,9 @@ const PlanPageTitle = ({ title, account, children }) => {
 					{title}
 				</h1>
 				{plan && (
-					<span
-						className={refused || inactive ? "badge-danger" : "badge-primary"}
-					>
-						{plan}
-					</span>
+					<span className="badge-primary [overflow-wrap:anywhere]">{plan}</span>
 				)}
+				{problem && <span className="badge-danger">{problem}</span>}
 			</div>
 			{children}
 		</div>

@@ -174,7 +174,7 @@ const ComplianceOverview = () => {
 		);
 	}
 
-	if (error) {
+	if (error && !dashboard) {
 		return (
 			<>
 				{header}

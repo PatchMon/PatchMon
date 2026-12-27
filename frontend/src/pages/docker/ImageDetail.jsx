@@ -13,6 +13,7 @@ import UpdateStatusBadge, {
 	RecreateNeededBadge,
 } from "../../components/docker/UpdateStatusBadge";
 import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import TableShell from "../../components/ui/TableShell";
 import api, { formatRelativeTime } from "../../utils/api";
@@ -23,6 +24,7 @@ import {
 	shortDigest,
 	shortImageId,
 } from "../../utils/docker";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const Digest = ({ value }) =>
 	value ? (
@@ -36,7 +38,7 @@ const Digest = ({ value }) =>
 const ImageDetail = () => {
 	const { id } = useParams();
 
-	const { data, isLoading, error } = useQuery({
+	const query = useQuery({
 		queryKey: ["docker", "image", id],
 		queryFn: async () => {
 			const response = await api.get(`/docker/images/${id}`);
@@ -44,6 +46,7 @@ const ImageDetail = () => {
 		},
 		refetchInterval: 30000,
 	});
+	const { data, isLoading, error } = query;
 
 	const image = data?.image;
 	const hosts = data?.hosts || [];
@@ -63,7 +66,11 @@ const ImageDetail = () => {
 		);
 	}
 
-	if (error || !image) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the image" />;
+	}
+
+	if (!image) {
 		return (
 			<div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 				<div className="bg-danger-50 dark:bg-danger-900/20 border border-danger-200 dark:border-danger-800 rounded-lg p-4">

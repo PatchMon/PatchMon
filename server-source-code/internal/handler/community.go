@@ -88,7 +88,7 @@ func (h *CommunityHandler) GetLinks(w http.ResponseWriter, r *http.Request) {
 	links := make([]CommunityLink, 0, len(defaultCommunityLinks))
 	for _, l := range defaultCommunityLinks {
 		// Hide donate link in managed/multi-context deployments.
-		if h.cfg != nil && h.cfg.AdminMode && l.ID == "buymeacoffee" {
+		if (h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context())) && l.ID == "buymeacoffee" {
 			continue
 		}
 		applyInjectedStat(&l)

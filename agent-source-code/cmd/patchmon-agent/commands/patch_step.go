@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -52,6 +53,7 @@ func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string,
 	}
 	cmd.Stdout, cmd.Stderr = out.w, errs.w
 	setOwnProcessGroup(cmd)
+	letStepsBeInterrupted()
 	before := packageWork()
 	startErr := cmd.Start()
 	_, _ = out.w.Close(), errs.w.Close()
@@ -86,6 +88,14 @@ func runStreamingPatchCmdStreams(sink patchSink, cmd *exec.Cmd) (string, string,
 	}
 	sink.Flush()
 	return outStream.captured(), errStream.captured(), waitErr
+}
+
+// letStepsBeInterrupted: a shell that starts the agent with & makes it ignore SIGINT, and commands inherit that. Once
+// the agent takes the signal itself, its commands start with the default again.
+func letStepsBeInterrupted() {
+	if signal.Ignored(os.Interrupt) {
+		signal.Notify(make(chan os.Signal, 1), os.Interrupt)
+	}
 }
 
 // stepPipe carries one output stream of a command. The command gets the pipe itself, so waiting for the command does

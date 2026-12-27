@@ -10,11 +10,12 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 )
 
 func TestMain(m *testing.M) {
-	newDialer = func(d time.Duration) *net.Dialer { return &net.Dialer{Timeout: d} }
-	os.Exit(m.Run())
+	newDialer = func(_ context.Context, d time.Duration) *net.Dialer { return &net.Dialer{Timeout: d} }
+	os.Exit(testnet.Main(m))
 }
 
 func testConfig(t *testing.T, addr string, mode TLSMode) Config {

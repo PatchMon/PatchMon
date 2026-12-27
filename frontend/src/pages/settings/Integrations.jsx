@@ -14,8 +14,9 @@ import {
 	Trash2,
 	X,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
@@ -31,6 +32,7 @@ import {
 	GETHOMEPAGE_MAPPINGS,
 	gethomepageConfig,
 } from "../../utils/gethomepage";
+import { failedToLoad } from "../../utils/loadErrors";
 import { toLocalInputValue } from "../../utils/localDateTime";
 
 // Checkmk CSV export: format per https://docs.checkmk.com/latest/en/hosts_setup.html#import
@@ -184,9 +186,6 @@ const Integrations = () => {
 		return INTEGRATION_TABS.some((t) => t.id === tab) ? tab : "proxmox";
 	});
 	const [macos_profile_token_id, setMacosProfileTokenId] = useState(null);
-	const [tokens, setTokens] = useState([]);
-	const [host_groups, setHostGroups] = useState([]);
-	const [loading, setLoading] = useState(true);
 	const [show_create_modal, setShowCreateModal] = useState(false);
 	const [show_edit_modal, setShowEditModal] = useState(false);
 	const [edit_token, setEditToken] = useState(null);
@@ -272,32 +271,19 @@ const Integrations = () => {
 			btoa(`${new_token.token_key}:${new_token.token_secret}`),
 		);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: Only run on mount
-	useEffect(() => {
-		load_tokens();
-		load_host_groups();
-	}, []);
-
-	const load_tokens = async () => {
-		try {
-			setLoading(true);
-			const response = await api.get("/auto-enrollment/tokens");
-			setTokens(response.data);
-		} catch (error) {
-			console.error("Failed to load tokens:", error);
-		} finally {
-			setLoading(false);
-		}
-	};
-
-	const load_host_groups = async () => {
-		try {
-			const response = await api.get("/host-groups");
-			setHostGroups(response.data);
-		} catch (error) {
-			console.error("Failed to load host groups:", error);
-		}
-	};
+	const tokensQuery = useQuery({
+		queryKey: ["auto-enrollment-tokens"],
+		queryFn: () => api.get("/auto-enrollment/tokens").then((res) => res.data),
+		staleTime: 0,
+	});
+	const tokens = tokensQuery.data ?? [];
+	const loading = tokensQuery.isLoading;
+	const load_tokens = () => tokensQuery.refetch();
+	const groupsQuery = useQuery({
+		queryKey: ["host-groups"],
+		queryFn: () => api.get("/host-groups").then((res) => res.data ?? []),
+	});
+	const host_groups = groupsQuery.data ?? [];
 
 	const create_token = async (e) => {
 		e.preventDefault();
@@ -380,12 +366,20 @@ const Integrations = () => {
 		try {
 			await api.delete(`/auto-enrollment/tokens/${id}`);
 			toast.success(`Token "${name}" deleted`);
-			load_tokens();
+			await load_tokens();
 		} catch (error) {
 			console.error("Failed to delete token:", error);
 			toast.error(error.response?.data?.error || "Failed to delete token");
 		}
 	};
+
+	const tokens_error = (
+		<LoadError
+			query={tokensQuery}
+			what="the tokens and API keys"
+			onDelete={({ id, name }) => delete_token(id, name)}
+		/>
+	);
 
 	const toggle_token_active = async (id, current_status) => {
 		try {
@@ -585,7 +579,8 @@ const Integrations = () => {
 							</div>
 
 							{/* Token List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -814,7 +809,8 @@ const Integrations = () => {
 							</div>
 
 							{/* Token List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -1063,7 +1059,8 @@ const Integrations = () => {
 							</div>
 
 							{/* Token List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -1273,7 +1270,8 @@ const Integrations = () => {
 							</div>
 
 							{/* API Keys List */}
-							{loading ? (
+							{tokens_error}
+							{failedToLoad(tokensQuery) ? null : loading ? (
 								<div className="text-center py-8">
 									<div className="inline-block animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600" />
 								</div>
@@ -1777,6 +1775,11 @@ const Integrations = () => {
 												<p className="mt-1 text-xs text-secondary-500 dark:text-white">
 													Auto-enrolled hosts will be assigned to this group
 												</p>
+												<LoadError
+													query={groupsQuery}
+													what="the host groups"
+													compact
+												/>
 											</label>
 										</>
 									)}
@@ -2275,6 +2278,7 @@ const Integrations = () => {
 												{macGate.locked ? (
 													<MacLicenceNotice
 														destination={macGate.destination}
+														message={macGate.message}
 														onOpen={macGate.redirect}
 													/>
 												) : (
@@ -2502,6 +2506,16 @@ const Integrations = () => {
 											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
 												Auto-enrolled hosts will be assigned to this group
 											</p>
+											<LoadError
+												query={groupsQuery}
+												what="the host groups"
+												note={
+													form_data.default_host_group_id
+														? "The group chosen before stays."
+														: ""
+												}
+												compact
+											/>
 										</label>
 									)}
 

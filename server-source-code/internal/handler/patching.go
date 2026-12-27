@@ -14,13 +14,16 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -71,7 +74,11 @@ type PatchingHandler struct {
 	permissions *store.PermissionsStore
 	audit       *store.AuditLogsStore
 	policies    effectivePolicies
+	readiness   *GuestReadiness
 	onRunEnd    func(ctx context.Context, hostID, apiID string)
+
+	outputStreams  *TerminalConns
+	streamSessions *store.SessionsStore
 }
 
 // WithRunEndHook runs fn once an agent has reported the end of a run and any reboot after it is recorded; it must not block.
@@ -306,16 +313,16 @@ func NewPatchingHandler(
 // policy in the wrong zone.
 func (h *PatchingHandler) resolveOrgTimezone(ctx context.Context) string {
 	if h.settings == nil {
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
 	s, err := h.settings.GetFirst(ctx)
 	if err != nil || s == nil {
 		if err != nil {
 			h.log.Warn("patching: resolve org timezone settings load failed", "error", err)
 		}
-		return config.ResolveTimezone(nil, h.cfg)
+		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
 	}
-	return config.ResolveTimezone(s.Timezone, h.cfg)
+	return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, h.cfg))
 }
 
 func isValidPatchUUID(s string) bool {
@@ -398,6 +405,18 @@ func (h *PatchingHandler) agentRunFromRequest(w http.ResponseWriter, r *http.Req
 	return run, true
 }
 
+type patchOutputReq struct {
+	Stage          string                  `json:"stage"`
+	Output         string                  `json:"output"`
+	ErrorMessage   string                  `json:"error_message"`
+	RebootRequired *bool                   `json:"reboot_required"`
+	Items          []store.AgentItemReport `json:"items"`
+}
+
+type patchItemsReq struct {
+	Items []store.AgentItemReport `json:"items"`
+}
+
 // ServePatchOutput handles POST /patching/runs/:id/output (agent-facing, API key auth).
 func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Request) {
 	host, ok := h.authenticateAgent(w, r)
@@ -405,16 +424,17 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var body struct {
-		Stage          string                  `json:"stage"`
-		Output         string                  `json:"output"`
-		ErrorMessage   string                  `json:"error_message"`
-		RebootRequired *bool                   `json:"reboot_required"`
-		Items          []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchOutputReq
+	done, err := decodeInLane(r, patchLane, patchOutputShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
+	}
+
+	if body.Stage == "progress" {
+		body.Output = store.CutText(body.Output, store.MaxLiveOutput)
 	}
 
 	run, ok := h.agentRunFromRequest(w, r, host)
@@ -427,7 +447,6 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 	}
 
 	var ended, startApplied bool
-	var err error
 	if body.Stage == "started" {
 		startApplied, err = h.patchRuns.MarkStarted(r.Context(), patchRunID)
 	} else {
@@ -628,6 +647,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 			if run.DryRun {
 				msgParts = append(msgParts, "Mode: Dry Run (no changes applied)")
 			}
+			if h.patchedWithoutSnapshot(r.Context(), run) {
+				msgParts = append(msgParts, "Patched without a snapshot")
+			}
 
 			meta := map[string]interface{}{
 				"host_id":    run.HostID,
@@ -656,6 +678,9 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 				Metadata:      meta,
 			})
 		}
+	}
+	if ended {
+		h.advanceRunSteps(r.Context(), hostFromRequest(r), run)
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
@@ -781,11 +806,12 @@ func (h *PatchingHandler) ServePatchItems(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	var body struct {
-		Items []store.AgentItemReport `json:"items"`
-	}
-	if err := decodeJSON(r, &body); err != nil {
-		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid JSON"})
+	var body patchItemsReq
+	done, err := decodeInLane(r, patchLane, patchItemsShape, &body)
+	defer done()
+	if err != nil {
+		status, message := agentBodyRefusal(w, err)
+		JSON(w, status, map[string]string{"error": message})
 		return
 	}
 	run, ok := h.agentRunFromRequest(w, r, host)
@@ -849,7 +875,11 @@ func (h *PatchingHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	recentResp := patchRunsToResponse(recent)
 	activeResp := patchRunsActiveToResponse(active)
-	h.attachPackageIDs(r.Context(), append(append([]map[string]interface{}{}, recentResp...), activeResp...))
+	all := append(append([]map[string]interface{}{}, recentResp...), activeResp...)
+	if !h.markOwnRuns(w, r, all) {
+		return
+	}
+	h.attachPackageIDs(r.Context(), all)
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"summary":     summary,
 		"run_groups":  runGroupCounts(allByStatus),
@@ -982,6 +1012,9 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		pages++
 	}
 	runsResp := patchRunsListToResponse(runs)
+	if !h.markOwnRuns(w, r, runsResp) {
+		return
+	}
 	approvals := h.newApprovalView(r)
 	subjects := make([]*db.GetPatchRunByIDRow, len(runs))
 	for i := range runs {
@@ -989,7 +1022,7 @@ func (h *PatchingHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	}
 	approvals.prefetch(r.Context(), subjects)
 	for i := range runs {
-		runsResp[i]["approval"] = approvals.forRun(r.Context(), subjects[i])
+		runsResp[i]["approval"] = approvals.forRun(r.Context(), subjects[i], runsResp[i]["own"] == true)
 	}
 	h.attachPackageIDs(r.Context(), runsResp)
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -1010,12 +1043,25 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid run ID"})
 		return
 	}
-	run, err := h.patchRuns.GetByID(r.Context(), id)
+	place := placeForRun(w, r, h.patchRuns, id)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	run, err := h.patchRuns.GetWithOutput(r.Context(), id)
 	if err != nil || run == nil {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
 		return
 	}
 	resp := patchRunToResponse(run)
+	if !h.markOwnRuns(w, r, []map[string]interface{}{resp}) {
+		return
+	}
+	if err := h.addPackagesRemovedForClient(r.Context(), run.ID, resp); err != nil {
+		h.log.Error("patching: failed to read the packages a run removes", "patch_run_id", run.ID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
+		return
+	}
 	items, err := h.patchRuns.ListItems(r.Context(), run.ID)
 	if err != nil {
 		h.log.Error("patching: failed to list run items", "patch_run_id", run.ID, "error", err)
@@ -1023,7 +1069,17 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp["items"] = patchRunItemsToResponse(items)
-	resp["approval"] = h.newApprovalView(r).forRun(r.Context(), run)
+	if err := h.addRunSteps(r.Context(), run, resp); err != nil {
+		h.log.Error("patching: failed to load run steps", "patch_run_id", run.ID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
+		return
+	}
+	resp["approval"] = h.newApprovalView(r).forRun(r.Context(), run, resp["own"] == true)
+	if resp["own"] == true {
+		if window := h.ClientWindow(r.Context(), run.HostID); window != nil {
+			resp["maintenance_window"] = window
+		}
+	}
 	resp["last_activity_at"] = pgTimeToISO(run.UpdatedAt)
 	h.attachPackageIDs(r.Context(), []map[string]interface{}{resp})
 	if hosts, ok := resp["hosts"].(map[string]interface{}); ok {
@@ -1041,7 +1097,7 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	JSON(w, http.StatusOK, resp)
+	place.json(resp)
 }
 
 // ApproveRun handles POST /patching/runs/:id/approve.
@@ -1098,6 +1154,11 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if clientscope.IsClient(r.Context()) && fourEyes != fourEyesNotRequired {
+		JSON(w, http.StatusForbidden, map[string]string{"error": staffApprovalMessage, "code": staffApprovalRequired})
+		return
+	}
+
 	// Parse optional body for schedule_override.
 	var body struct {
 		ScheduleOverride string `json:"schedule_override"`
@@ -1129,6 +1190,14 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	if e := selectedPatchRefusal(host, valRun.PatchType); e != nil {
 		writeRunRequestError(w, e)
 		return
+	}
+	end, e := h.ClientWindowEnd(r.Context(), host.ID)
+	if e != nil {
+		writeRunRequestError(w, e)
+		return
+	}
+	if end != nil && (!valRun.DispatchDeadline.Valid || valRun.DispatchDeadline.Time.After(*end)) {
+		valRun.DispatchDeadline = pgtime.From(*end)
 	}
 
 	var pkgName *string
@@ -1221,6 +1290,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 			})
 		}
 	}
+	policySnap = store.KeepRunClient(valRun.PolicySnapshot, policySnap)
 	if delayMs < 0 {
 		delayMs = 0
 	}
@@ -1236,6 +1306,12 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 			"error": "Approving now would start this run at " + runAt.UTC().Format(time.RFC3339) + ", after its maintenance window ends at " + valRun.DispatchDeadline.Time.UTC().Format(time.RFC3339) + ", so it was not approved. Approve it from the Patching page with the Immediate schedule to start it now, or start a new run in a later window",
 			"code":  "window_ends_first",
 		})
+		return
+	}
+
+	plan, e := h.snapshotPlan(r.Context(), hostFromRequest(r), valRun.HostID, false)
+	if e != nil {
+		writeRunRequestError(w, e)
 		return
 	}
 
@@ -1277,6 +1353,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	approveOpts.BatchID = valRun.BatchID
 	approveOpts.RunOptions = valRun.RunOptions
 	approveOpts.PackageVersions = valRun.PackageVersions
+	approveOpts.Actions = plan.actions
 	switch {
 	case valRun.DispatchDeadline.Valid:
 		deadline := valRun.DispatchDeadline.Time
@@ -1319,6 +1396,8 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.patchRuns.ApproveAndCreateRun(r.Context(), validationID, approvedBy, newRunID, valRun.HostID, jobID, valRun.PatchType, pkgName, pkgNames, valRun.TriggeredByUserID, schedAt, policyID, policyNamePtr, policySnap, approveOpts); err != nil {
 		switch {
+		case errors.Is(err, clientscope.ErrAccessChanged):
+			writeRunRequestError(w, accessChanged())
 		case errors.Is(err, store.ErrValidationNotApprovable):
 			JSON(w, http.StatusConflict, map[string]string{"error": "This run has already been approved or is no longer awaiting approval"})
 		case errors.Is(err, store.ErrHostHasActivePatchRun):
@@ -1378,13 +1457,15 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	resp := map[string]interface{}{
 		"message":           msg,
 		"patch_run_id":      newRunID,
 		"validation_run_id": validationID,
 		"run_at":            runAt.UTC().Format(time.RFC3339),
 		"four_eyes":         fourEyes,
-	})
+	}
+	h.addSnapshotWarning(r.Context(), resp, plan.reason)
+	JSON(w, http.StatusOK, resp)
 }
 
 // LegacyPatchPoliciesReadOnly answers every write to the legacy /patching/policies routes, which stay readable
@@ -1643,7 +1724,9 @@ func (h *PatchingHandler) Trigger(w http.ResponseWriter, r *http.Request) {
 		writeRunRequestError(w, e)
 		return
 	}
-	JSON(w, http.StatusOK, triggerResponse(out, body.DryRun))
+	resp := triggerResponse(out, body.DryRun)
+	h.addSnapshotWarning(r.Context(), resp, out.NotReady)
+	JSON(w, http.StatusOK, resp)
 }
 
 func triggerResponse(out *triggerOutcome, dryRun bool) map[string]interface{} {
@@ -1749,7 +1832,7 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 	}
 	batchID, stagger := batch.ID, int(batch.StaggerSeconds)
 	created := []map[string]interface{}{}
-	skipped := []map[string]string{}
+	skipped := []any{}
 	for _, id := range ids {
 		host := byID[id]
 		if host == nil {
@@ -1770,6 +1853,10 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 		perHost.HostID = id
 		out, e := h.createTriggeredRun(r, host, &perHost, &batchID, time.Duration((offset+len(created))*stagger)*time.Second)
 		if e != nil {
+			if e.notReady != nil {
+				skipped = append(skipped, skippedNotReady{Code: hypervisor.SnapshotNotReady, notReadyHost: h.notReadyFor(r.Context(), *e.notReady)[0]})
+				continue
+			}
 			skipped = append(skipped, map[string]string{"host_id": id, "reason": runRequestErrorMessage(e)})
 			continue
 		}
@@ -1780,6 +1867,7 @@ func (h *PatchingHandler) TriggerBulk(w http.ResponseWriter, r *http.Request) {
 		if out.SelfApproved {
 			row["self_approved"] = true
 		}
+		h.addSnapshotWarning(r.Context(), row, out.NotReady)
 		created = append(created, row)
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
@@ -1878,6 +1966,8 @@ type triggerOutcome struct {
 	FourEyes string
 	// SelfApproved is set when approval was asked for but no one else could give it, so the requester approved it.
 	SelfApproved bool
+	// NotReady is why the run may patch without the snapshot its policy asks for.
+	NotReady *hypervisor.Reason
 }
 
 func serverRunError(msg string) *runRequestError {
@@ -2005,6 +2095,14 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	} else if origin.deadline != nil {
 		createOpts.DispatchDeadline = origin.deadline
 	}
+	var clientEnd *time.Time
+	if !body.DryRun {
+		end, e := h.ClientWindowEnd(ctx, host.ID)
+		if e != nil {
+			return nil, e
+		}
+		clientEnd = end
+	}
 	fourEyes := ""
 	selfApproved := false
 	if origin.by != nil && *origin.by != "" {
@@ -2071,6 +2169,12 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	case extraDelay > 0 && !body.PendingApproval:
 		runAt = time.Now().Add(delay)
 	}
+	if clientEnd != nil && !body.PendingApproval {
+		if runAt.After(*clientEnd) {
+			return nil, windowEndsFirst(*clientEnd)
+		}
+		createOpts.DispatchDeadline = clientEnd
+	}
 
 	patchRunID := uuid.New().String()
 	if origin.fixed != nil && origin.fixed.runID != "" {
@@ -2110,6 +2214,11 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 			"patch_delay_type": "immediate",
 		})
 	}
+	plan, e := h.snapshotPlan(ctx, origin.contextHost, host.ID, body.DryRun)
+	if e != nil {
+		return nil, e
+	}
+	createOpts.Actions = plan.actions
 	if origin.review != nil {
 		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
 			return nil, e
@@ -2145,6 +2254,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	if errors.Is(err, store.ErrApprovalRuleChanged) {
 		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": approvalRuleChangedMessage, "code": approvalRuleChangedCode}}
 	}
+	if errors.Is(err, clientscope.ErrAccessChanged) {
+		return nil, accessChanged()
+	}
 	if errors.Is(err, store.ErrRunAlreadyRetried) {
 		return nil, alreadyRetried(nil)
 	}
@@ -2161,7 +2273,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		h.log.Error("patching: create run error", "error", err)
 		return nil, serverRunError("Failed to create patch run")
 	}
-	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status, FourEyes: fourEyes, SelfApproved: selfApproved}
+	out := &triggerOutcome{PatchRunID: patchRunID, JobID: jobID, RunAt: runAt, Delayed: delay > 0, PendingApproval: body.PendingApproval, Status: status, FourEyes: fourEyes, SelfApproved: selfApproved, NotReady: plan.reason}
 	if body.PendingApproval {
 		return out, nil
 	}
@@ -2662,13 +2774,7 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		_ = json.Unmarshal(r.PackagesAffected, &pkgs)
 		m["packages_affected"] = pkgs
 	}
-	removed, truncated := store.PackagesRemoved(r.ShellOutput)
-	if len(removed) > 0 {
-		m["packages_removed"] = removed
-	}
-	if truncated {
-		m["packages_removed_truncated"] = true
-	}
+	setPackagesRemoved(m, r.ShellOutput)
 	m["hosts"] = map[string]interface{}{
 		"id":            r.HostID,
 		"friendly_name": r.HostFriendlyName,
@@ -2769,17 +2875,30 @@ func patchRunItemsToResponse(items []db.PatchRunItem) []map[string]interface{} {
 	return out
 }
 
+// setAffectedPackages adds the names a list has, which can be only the first of a long list, and how many there are.
+func setAffectedPackages(m map[string]interface{}, names []byte, count int32) {
+	m["packages_affected_count"] = count
+	if len(names) > 0 {
+		var pkgs []string
+		_ = json.Unmarshal(names, &pkgs)
+		m["packages_affected"] = pkgs
+	}
+}
+
+func nonEmptyText(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, nonEmptyText(r.ErrorMessage), r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2788,14 +2907,10 @@ func patchRunsToResponse(rows []db.ListRecentPatchRunsRow) []map[string]interfac
 func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, nonEmptyText(r.ErrorMessage), r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
@@ -2804,25 +2919,21 @@ func patchRunsActiveToResponse(rows []db.ListActivePatchRunsRow) []map[string]in
 func patchRunsListToResponse(rows []db.ListPatchRunsRow) []map[string]interface{} {
 	out := make([]map[string]interface{}, len(rows))
 	for i, r := range rows {
-		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, r.ShellOutput, r.ErrorMessage, r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
+		m := patchRunRowToMap(r.ID, r.HostID, r.JobID, r.PatchType, r.PackageName, r.PackageNames, r.Status, nonEmptyText(r.ErrorMessage), r.StartedAt, r.CompletedAt, r.ScheduledAt, r.CreatedAt, r.UpdatedAt, r.HostFriendlyName, r.HostHostname, r.HostOsType, r.TriggeredByUsername)
 		m["dry_run"] = r.DryRun
 		m["stopping"] = runStopping(r.Status, r.AgentEndPending, r.DryRun)
 		m["validation_run_id"] = r.ValidationRunID
 		m["windows_scope"] = windowsScopeResponse(r.WindowsIncludeUpdates, r.WindowsIncludeApps)
 		m["macos_scope"] = macOSScopeResponse(r.MacosScope)
-		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, r.ErrorMessage)
+		m["failure"] = listRunFailure(r.Status, r.FailureCause, r.FailureEvidence, nonEmptyText(r.ErrorMessage))
 		setDeclineFields(m, r.DeclinedByUsername, r.DeclinedAt, r.DeclineReason)
-		if len(r.PackagesAffected) > 0 {
-			var pkgs []string
-			_ = json.Unmarshal(r.PackagesAffected, &pkgs)
-			m["packages_affected"] = pkgs
-		}
+		setAffectedPackages(m, r.PackagesAffected, r.PackagesAffectedCount)
 		out[i] = m
 	}
 	return out
 }
 
-func patchRunRowToMap(id, hostID, jobID, patchType string, pkgName *string, pkgNames []byte, status, shellOutput string, errMsg *string, startedAt, completedAt, scheduledAt pgtype.Timestamp, createdAt, updatedAt pgtype.Timestamp, hostFriendly, hostHostname, hostOSType, triggeredByUsername *string) map[string]interface{} {
+func patchRunRowToMap(id, hostID, jobID, patchType string, pkgName *string, pkgNames []byte, status string, errMsg *string, startedAt, completedAt, scheduledAt pgtype.Timestamp, createdAt, updatedAt pgtype.Timestamp, hostFriendly, hostHostname, hostOSType, triggeredByUsername *string) map[string]interface{} {
 	m := map[string]interface{}{
 		"id":                    id,
 		"host_id":               hostID,
@@ -2830,7 +2941,6 @@ func patchRunRowToMap(id, hostID, jobID, patchType string, pkgName *string, pkgN
 		"patch_type":            patchType,
 		"package_name":          pkgName,
 		"status":                status,
-		"shell_output":          shellOutput,
 		"error_message":         errMsg,
 		"started_at":            pgTimeToISO(startedAt),
 		"completed_at":          pgTimeToISO(completedAt),
@@ -2892,7 +3002,11 @@ func refusePatchByLicence(w http.ResponseWriter, r *http.Request, host *models.H
 }
 
 func patchLicenceRefusalError(ctx context.Context, host *models.Host) *runRequestError {
-	switch patchLicenceCheck(ctx, host) {
+	check := patchLicenceCheck(ctx, host)
+	if check != patchLicenceAllowed && clientscope.IsClient(ctx) {
+		return hostNotAvailable()
+	}
+	switch check {
 	case patchLicenceHostRefused:
 		return &runRequestError{Status: http.StatusPaymentRequired, Body: map[string]interface{}{
 			"error":    "The licence refused this host's last check-in, so it cannot be patched",

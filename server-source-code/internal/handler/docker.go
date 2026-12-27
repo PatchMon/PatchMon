@@ -9,6 +9,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -49,11 +50,28 @@ func (h *DockerHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, data)
 }
 
+func dockerPageLimit(r *http.Request) int {
+	limit := parseIntQuery(r, "limit", 50)
+	if limit < 1 {
+		return 50
+	}
+	return min(limit, store.MaxDockerPage)
+}
+
+func (h *DockerHandler) placeForList(w http.ResponseWriter, r *http.Request, kind string, limit int) *readPlace {
+	rows, err := h.docker.ListSize(r.Context(), kind)
+	return placeToRead(w, r, readDockerRow*min(rows, int64(limit)), err)
+}
+
+func dockerDetailSize(n db.GetHostDockerReadSizeRow) int64 {
+	return readJSONCopies*n.TextBytes + readDockerItem*n.Items
+}
+
 // ListContainers handles GET /docker/containers.
 func (h *DockerHandler) ListContainers(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := parseIntQuery(r, "page", 1)
-	limit := parseIntQuery(r, "limit", 50)
+	limit := dockerPageLimit(r)
 	search := q.Get("search")
 	if len(search) > 200 {
 		search = search[:200]
@@ -66,6 +84,11 @@ func (h *DockerHandler) ListContainers(w http.ResponseWriter, r *http.Request) {
 		Page:    page,
 		Limit:   limit,
 	}
+	place := h.placeForList(w, r, "containers", limit)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	containers, total, err := h.docker.ListContainers(r.Context(), params)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch containers")
@@ -75,7 +98,7 @@ func (h *DockerHandler) ListContainers(w http.ResponseWriter, r *http.Request) {
 	if pages < 1 {
 		pages = 1
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"containers": containers,
 		"pagination": map[string]interface{}{
 			"page":       page,
@@ -173,7 +196,7 @@ func (h *DockerHandler) DeleteContainer(w http.ResponseWriter, r *http.Request) 
 func (h *DockerHandler) ListImages(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := parseIntQuery(r, "page", 1)
-	limit := parseIntQuery(r, "limit", 50)
+	limit := dockerPageLimit(r)
 	search := q.Get("search")
 	if len(search) > 200 {
 		search = search[:200]
@@ -193,6 +216,11 @@ func (h *DockerHandler) ListImages(w http.ResponseWriter, r *http.Request) {
 		Page:         page,
 		Limit:        limit,
 	}
+	place := h.placeForList(w, r, "images", limit)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	images, total, err := h.docker.ListImages(r.Context(), params)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch images")
@@ -225,7 +253,7 @@ func (h *DockerHandler) ListImages(w http.ResponseWriter, r *http.Request) {
 			"containers_needing_recreate": img.ContainersNeedingRecreate,
 		}
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"images": imgResp,
 		"pagination": map[string]interface{}{
 			"page":       page,
@@ -313,7 +341,7 @@ func (h *DockerHandler) DeleteImage(w http.ResponseWriter, r *http.Request) {
 // ListHosts handles GET /docker/hosts.
 func (h *DockerHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 	page := parseIntQuery(r, "page", 1)
-	limit := parseIntQuery(r, "limit", 50)
+	limit := dockerPageLimit(r)
 	hosts, total, err := h.docker.ListHosts(r.Context(), page, limit)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch Docker hosts")
@@ -341,6 +369,12 @@ func (h *DockerHandler) GetHostDockerDetail(w http.ResponseWriter, r *http.Reque
 		Error(w, http.StatusBadRequest, "Host ID is required")
 		return
 	}
+	size, err := h.docker.HostReadSize(r.Context(), id)
+	place := placeToRead(w, r, dockerDetailSize(size), err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	detail, err := h.docker.GetHostDockerDetail(r.Context(), id)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -350,7 +384,7 @@ func (h *DockerHandler) GetHostDockerDetail(w http.ResponseWriter, r *http.Reque
 		Error(w, http.StatusInternalServerError, "Failed to fetch host Docker detail")
 		return
 	}
-	JSON(w, http.StatusOK, hostDockerDetailResponse{
+	place.json(hostDockerDetailResponse{
 		Host:       store.NewHostSummary(&detail.Host),
 		Containers: detail.Containers,
 		Images:     detail.Images,
@@ -373,7 +407,7 @@ type hostDockerDetailResponse struct {
 func (h *DockerHandler) ListVolumes(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := parseIntQuery(r, "page", 1)
-	limit := parseIntQuery(r, "limit", 50)
+	limit := dockerPageLimit(r)
 	search := q.Get("search")
 	if len(search) > 200 {
 		search = search[:200]
@@ -384,6 +418,11 @@ func (h *DockerHandler) ListVolumes(w http.ResponseWriter, r *http.Request) {
 		Page:   page,
 		Limit:  limit,
 	}
+	place := h.placeForList(w, r, "volumes", limit)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	volumes, total, err := h.docker.ListVolumes(r.Context(), params)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch volumes")
@@ -393,7 +432,7 @@ func (h *DockerHandler) ListVolumes(w http.ResponseWriter, r *http.Request) {
 	if pages < 1 {
 		pages = 1
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"volumes": volumes,
 		"pagination": map[string]interface{}{
 			"page":       page,
@@ -444,7 +483,7 @@ func (h *DockerHandler) DeleteVolume(w http.ResponseWriter, r *http.Request) {
 func (h *DockerHandler) ListNetworks(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := parseIntQuery(r, "page", 1)
-	limit := parseIntQuery(r, "limit", 50)
+	limit := dockerPageLimit(r)
 	search := q.Get("search")
 	if len(search) > 200 {
 		search = search[:200]
@@ -455,6 +494,11 @@ func (h *DockerHandler) ListNetworks(w http.ResponseWriter, r *http.Request) {
 		Page:   page,
 		Limit:  limit,
 	}
+	place := h.placeForList(w, r, "networks", limit)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	networks, total, err := h.docker.ListNetworks(r.Context(), params)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch networks")
@@ -464,7 +508,7 @@ func (h *DockerHandler) ListNetworks(w http.ResponseWriter, r *http.Request) {
 	if pages < 1 {
 		pages = 1
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"networks": networks,
 		"pagination": map[string]interface{}{
 			"page":       page,

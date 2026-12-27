@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -185,6 +186,8 @@ type RunPatchPayload struct {
 	// CoordHolds and CoordSince (Unix seconds) track how long coordination rules have held the run.
 	CoordHolds int   `json:"coord_holds,omitempty"`
 	CoordSince int64 `json:"coord_since,omitempty"`
+	// NodeBusySince (Unix seconds) is when the run began to wait for its hypervisor.
+	NodeBusySince int64 `json:"node_busy_since,omitempty"`
 }
 
 // NewRunPatchTask creates a run_patch task.
@@ -249,13 +252,16 @@ type ReportNowPayload struct {
 	OnlyIfOverdue bool `json:"only_if_overdue,omitempty"`
 }
 
-// NewReportNowTask creates a report_now task.
+// waitingUniqueTTL drops a second copy of a job that is still waiting or running.
+const waitingUniqueTTL = 5 * time.Minute
+
+// NewReportNowTask creates a report_now task. Enqueue returns asynq.ErrDuplicateTask while one is waiting for the agent.
 func NewReportNowTask(apiID, host string) (*asynq.Task, error) {
 	payload, err := json.Marshal(ReportNowPayload{ApiID: apiID, Host: host})
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypeReportNow, payload, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3)), nil
+	return asynq.NewTask(TypeReportNow, payload, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3), asynq.Unique(waitingUniqueTTL)), nil
 }
 
 const CatchUpUniqueTTL = 5 * time.Minute
@@ -278,13 +284,10 @@ func NewCatchUpReportTask(apiID, host string, delay time.Duration) (*asynq.Task,
 	), nil
 }
 
-// asynq prints task IDs in its own log.
-func refreshIntegrationStatusTaskID(apiID string) string {
-	return "refresh-integration-status-" + logref.Agent(apiID)
-}
+const refreshStatusUniqueTTL = 5 * time.Minute
 
 // NewRefreshIntegrationStatusTask creates a refresh_integration_status task.
-// Uses TaskID to deduplicate rapid successive requests for the same agent.
+// Unique drops rapid successive requests for the same agent.
 func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
 	payload, err := json.Marshal(ReportNowPayload{ApiID: apiID, Host: host})
 	if err != nil {
@@ -293,7 +296,7 @@ func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
 	return asynq.NewTask(TypeRefreshIntegrationStatus, payload,
 		asynq.Queue(QueueAgentCommands),
 		asynq.MaxRetry(2),
-		asynq.TaskID(refreshIntegrationStatusTaskID(apiID)),
+		asynq.Unique(refreshStatusUniqueTTL),
 	), nil
 }
 
@@ -410,7 +413,7 @@ func NewPatchRunCleanupTask(host string) (*asynq.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypePatchRunCleanup, payload, asynq.Queue(QueuePatchRunCleanup), asynq.MaxRetry(2), asynq.Retention(AutomationRetention)), nil
+	return asynq.NewTask(TypePatchRunCleanup, payload, asynq.Queue(QueuePatchRunCleanup), asynq.MaxRetry(2), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)), nil
 }
 
 // NewAgentReportsCleanupTask creates an agent-reports-cleanup task. Mirrors
@@ -457,7 +460,7 @@ func NewHostStatusMonitorTask(host string) (*asynq.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypeHostStatusMonitor, payload, asynq.Queue(QueueHostStatus), asynq.MaxRetry(2), asynq.Retention(AutomationRetention)), nil
+	return asynq.NewTask(TypeHostStatusMonitor, payload, asynq.Queue(QueueHostStatus), asynq.MaxRetry(2), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)), nil
 }
 
 // Fails open: an unreadable row sends the report rather than dropping it.
@@ -551,13 +554,25 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 	msg := []byte(`{"type":"report_now"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		log.Warn("report_now: write failed", "error", err)
-		return err // Retry on write failure - don't update job_history yet
+		return sendFailed(ctx, d, taskID, err)
 	}
 
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
 	log.Info("report_now sent")
+	return nil
+}
+
+// sendFailed ends the job of an agent that stopped reading, as for one that is not connected; any other failed send is retried.
+func sendFailed(ctx context.Context, d *database.DB, taskID string, err error) error {
+	if !agentregistry.IsSendTimeout(err) {
+		return err
+	}
+	if taskID != "" && d != nil {
+		msg := agentStalledMessage
+		_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
+	}
 	return nil
 }
 
@@ -605,7 +620,7 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 	msg := []byte(`{"type":"` + msgType + `"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		log.Warn(msgType+": write failed", "error", err)
-		return err
+		return sendFailed(ctx, d, taskID, err)
 	}
 
 	if taskID != "" && d != nil {
@@ -807,7 +822,7 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 	msg := []byte(`{"type":"update_agent"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		log.Warn("update_agent: write failed", "error", err)
-		return err
+		return sendFailed(ctx, d, taskID, err)
 	}
 
 	if taskID != "" && d != nil {
@@ -825,6 +840,7 @@ type RunPatchHandler struct {
 	queueClient *asynq.Client
 	log         *slog.Logger
 	guard       PatchGuardFunc
+	closed      ClosedWindowFunc
 	emit        *notifications.Emitter
 	defaultDB   *database.DB
 }
@@ -886,6 +902,50 @@ func (h *RunPatchHandler) manualTrigger(ctx context.Context, p RunPatchPayload) 
 
 // PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
 type PatchGuardFunc func(ctx context.Context, hostID string) string
+
+// ClosedWindowFunc returns why a client user's run or reboot may not go to hostID now, or "". delay is how long the
+// host waits after it; ctx carries the context's database.
+type ClosedWindowFunc func(ctx context.Context, hostID string, delay time.Duration) (string, error)
+
+// WithClosedWindow holds the runs of client users to the host's maintenance window.
+func (h *RunPatchHandler) WithClosedWindow(f ClosedWindowFunc) *RunPatchHandler {
+	h.closed = f
+	return h
+}
+
+// outsideWindow asks closed for the host that a client user's waiting run or reboot has to keep to the window of.
+func outsideWindow(ctx context.Context, closed ClosedWindowFunc, query clientscope.QueryRow, runID, rebootID string, delay time.Duration) (string, error) {
+	hook := clientscope.Installed()
+	if hook == nil || closed == nil {
+		return "", nil
+	}
+	hostID, err := hook.HeldToWindow(ctx, query, runID, rebootID)
+	if err != nil || hostID == "" {
+		return "", err
+	}
+	return closed(ctx, hostID, delay)
+}
+
+// clientRefused cancels a run that a client user may no longer start, or whose maintenance window is closed for them, and
+// reports whether it did.
+func (h *RunPatchHandler) clientRefused(ctx context.Context, runID string) (bool, error) {
+	hook := clientscope.Installed()
+	if hook == nil {
+		return false, nil
+	}
+	reason, err := hook.RunRefusal(ctx, h.patchRuns.QueryRow(ctx), runID)
+	if err == nil && reason == "" {
+		reason, err = outsideWindow(ctx, h.closed, h.patchRuns.QueryRow(ctx), runID, "", 0)
+	}
+	if err != nil || reason == "" {
+		return false, err
+	}
+	if _, err := h.patchRuns.Cancel(ctx, runID, reason); err != nil {
+		return false, err
+	}
+	h.log.Info("run_patch: the client user who asked for it may not do this now", "patch_run_id", runID)
+	return true, nil
+}
 
 // WithGuard checks every run against the licence before it is activated or sent.
 func (h *RunPatchHandler) WithGuard(g PatchGuardFunc) *RunPatchHandler {
@@ -958,6 +1018,10 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		}
 	}
 
+	if refused, err := h.clientRefused(ctx, p.PatchRunID); err != nil || refused {
+		return err
+	}
+
 	if closed, err := h.windowClosed(ctx, p); err != nil || closed {
 		return err
 	}
@@ -1003,21 +1067,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 
-		currentTaskID, _ := asynq.GetTaskID(ctx)
-		task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
-		if err != nil {
-			return err
-		}
-		_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(5*time.Minute))
-		switch {
-		case errors.Is(err, asynq.ErrTaskIDConflict):
-			h.log.Debug("run_patch: retry already pending", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
-		case err != nil:
-			h.log.Warn("run_patch: failed to re-queue run for offline agent", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "error", err)
-		default:
-			h.log.Info("run_patch: agent offline, re-queued in 5m", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
-		}
-		return nil
+		return h.waitForAgent(ctx, p)
 	}
 
 	run, err := h.patchRuns.GetByID(ctx, p.PatchRunID)
@@ -1041,45 +1091,31 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return nil
 	}
 
-	var pending []db.PatchRunItem
-	windows := run.HostOsType != nil && store.IsWindowsOSType(*run.HostOsType)
-	if windows && p.PatchType == "patch_package" {
-		pending, err = h.patchRuns.ListPendingItems(ctx, p.PatchRunID)
-		if err != nil {
-			return err
-		}
-		var invalid []string
-		pending, invalid = splitDispatchableItems(pending)
-		if len(invalid) > 0 {
-			if err := h.patchRuns.AbortPendingItems(ctx, invalid, invalidTargetMessage); err != nil {
-				return err
-			}
-			h.log.Warn("run_patch: dropped items with an invalid identifier", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "count", len(invalid))
-		}
-		if len(pending) == 0 {
-			if err := h.patchRuns.FailRun(ctx, p.PatchRunID, noTargetsMessage(len(invalid))); err != nil {
-				return err
-			}
-			h.log.Warn("run_patch: windows run has no patch targets, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
-			return nil
-		}
-	}
-	conn := h.registry.Get(p.ApiID)
-	optionsSent := len(run.RunOptions) > 0 && !windows
-	optionsDropped := optionsSent && !conn.HasCapability(AgentCapabilityPatchRunOptions)
-	if optionsDropped {
-		run.RunOptions, optionsSent = nil, false
-	}
-	if len(run.PackageVersions) > 0 && !windows && !conn.HasCapability(AgentCapabilityPinnedVersions) {
-		if err := h.patchRuns.FailRun(ctx, p.PatchRunID, PinnedVersionsAgentTooOld); err != nil {
-			return err
-		}
-		h.log.Warn("run_patch: the agent cannot pin package versions, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
-		return nil
-	}
-	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
-	if err != nil {
+	m, err := h.prepare(ctx, p, run)
+	if err != nil || m == nil {
 		return err
+	}
+	withActions := len(run.Actions) > 0 && !run.DryRun
+	if !withActions && !run.DryRun {
+		if stuck, err := h.patchRuns.GuestIsStuck(ctx, run.HostID); err != nil {
+			return err
+		} else if stuck {
+			h.log.Warn("run_patch: a snapshot may have left the host stuck, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
+			return h.patchRuns.FailRun(ctx, p.PatchRunID, stuckHostMessage)
+		}
+	}
+	lock := []string{run.HostID}
+	nodeID := ""
+	if withActions {
+		if nodeID, err = h.patchRuns.LinkedNode(ctx, run.HostID); err != nil {
+			return err
+		}
+		if nodeID != "" {
+			lock = append(lock, nodeID)
+		}
+		if p.NodeBusySince > 0 && time.Since(time.Unix(p.NodeBusySince, 0)) >= nodeBusyWait {
+			nodeID = ""
+		}
 	}
 	var held string
 	var hold *store.CoordinationHold
@@ -1088,8 +1124,8 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	if run.ScheduledAt.Valid {
 		due = run.ScheduledAt.Time
 	}
-	err = h.patchRuns.Disrupt(ctx, run.HostID, func(tx store.DisruptionTx) error {
-		ok, why, coord, err := canDisrupt(ctx, tx, disruption{hostID: run.HostID, kind: DisruptPatch, batchID: run.BatchID, dueAt: due, dryRun: run.DryRun})
+	err = h.patchRuns.DisruptHosts(ctx, lock, func(tx store.DisruptionTx) error {
+		ok, why, coord, err := canDisrupt(ctx, tx, disruption{hostID: run.HostID, kind: DisruptPatch, batchID: run.BatchID, dueAt: due, dryRun: run.DryRun, nodeID: nodeID})
 		if err != nil || !ok {
 			held, hold = why, coord
 			return err
@@ -1098,9 +1134,15 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		if err == nil && !claimed && run.BatchID != nil {
 			held = batchFullReason
 		}
+		if err == nil && claimed && withActions {
+			return tx.StartActions(ctx, p.PatchRunID)
+		}
 		return err
 	})
 	if err != nil {
+		if claimed {
+			h.undoDispatch(ctx, p.PatchRunID, run.Status)
+		}
 		return err
 	}
 	if !claimed {
@@ -1118,23 +1160,125 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		h.log.Info("run_patch: run no longer awaiting dispatch, dropping task", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 		return nil
 	}
-	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
-		h.log.Warn("run_patch: write failed", "host_id", p.HostID, "error", err)
-		if uerr := h.patchRuns.UndoDispatch(ctx, p.PatchRunID, run.Status); uerr != nil {
-			h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", p.PatchRunID, "error", uerr)
+	if withActions {
+		h.log.Info("run_patch: actions before patching started", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
+		return h.advanceSteps(p.Host, p.PatchRunID)
+	}
+	if err := h.send(ctx, p, m); err != nil {
+		h.undoDispatch(ctx, p.PatchRunID, run.Status)
+		if agentregistry.IsSendTimeout(err) {
+			return h.waitForAgent(ctx, p)
 		}
+		return err
+	}
+	return nil
+}
+
+// advanceSteps queues the run's next step. The sweep picks the run up when this fails.
+func (h *RunPatchHandler) advanceSteps(contextHost, runID string) error {
+	if h.queueClient == nil {
+		return nil
+	}
+	if err := EnqueueRunSteps(h.queueClient, contextHost, runID); err != nil {
+		h.log.Warn("run_patch: could not queue the next step; the sweep will", "patch_run_id", runID, "error", err)
+	}
+	return nil
+}
+
+type preparedPatch struct {
+	msg                         []byte
+	optionsSent, optionsDropped bool
+}
+
+// prepare builds the message for the agent. It returns nil when the run cannot be sent and has been failed.
+func (h *RunPatchHandler) prepare(ctx context.Context, p RunPatchPayload, run *db.GetPatchRunByIDRow) (*preparedPatch, error) {
+	var err error
+	var pending []db.PatchRunItem
+	windows := run.HostOsType != nil && store.IsWindowsOSType(*run.HostOsType)
+	if windows && p.PatchType == "patch_package" {
+		pending, err = h.patchRuns.ListPendingItems(ctx, p.PatchRunID)
+		if err != nil {
+			return nil, err
+		}
+		var invalid []string
+		pending, invalid = splitDispatchableItems(pending)
+		if len(invalid) > 0 {
+			if err := h.patchRuns.AbortPendingItems(ctx, invalid, invalidTargetMessage); err != nil {
+				return nil, err
+			}
+			h.log.Warn("run_patch: dropped items with an invalid identifier", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "count", len(invalid))
+		}
+		if len(pending) == 0 {
+			if err := h.patchRuns.FailRun(ctx, p.PatchRunID, noTargetsMessage(len(invalid))); err != nil {
+				return nil, err
+			}
+			h.log.Warn("run_patch: windows run has no patch targets, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
+			return nil, nil
+		}
+	}
+	conn := h.registry.Get(p.ApiID)
+	optionsSent := len(run.RunOptions) > 0 && !windows
+	optionsDropped := optionsSent && !conn.HasCapability(AgentCapabilityPatchRunOptions)
+	if optionsDropped {
+		run.RunOptions, optionsSent = nil, false
+	}
+	if len(run.PackageVersions) > 0 && !windows && !conn.HasCapability(AgentCapabilityPinnedVersions) {
+		if err := h.patchRuns.FailRun(ctx, p.PatchRunID, PinnedVersionsAgentTooOld); err != nil {
+			return nil, err
+		}
+		h.log.Warn("run_patch: the agent cannot pin package versions, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
+		return nil, nil
+	}
+	msg, err := json.Marshal(buildRunPatchMessage(p, run, windows, pending))
+	if err != nil {
+		return nil, err
+	}
+	return &preparedPatch{msg: msg, optionsSent: optionsSent, optionsDropped: optionsDropped}, nil
+}
+
+func (h *RunPatchHandler) send(ctx context.Context, p RunPatchPayload, m *preparedPatch) error {
+	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, m.msg); err != nil {
+		h.log.Warn("run_patch: write failed", "host_id", p.HostID, "error", err)
 		return err
 	}
 	h.log.Info("run_patch sent", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 	switch {
-	case optionsDropped:
-		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, run.ID, store.RunOptionsAgentTooOld); err != nil {
+	case m.optionsDropped:
+		if err := h.patchRuns.MarkRunOptionsIgnored(ctx, p.PatchRunID, store.RunOptionsAgentTooOld); err != nil {
 			h.log.Warn("run_patch: could not record that the run options were not sent", "patch_run_id", p.PatchRunID, "error", err)
 		}
-	case optionsSent:
-		if err := h.patchRuns.ClearRunOptionsIgnored(ctx, run.ID); err != nil {
+	case m.optionsSent:
+		if err := h.patchRuns.ClearRunOptionsIgnored(ctx, p.PatchRunID); err != nil {
 			h.log.Warn("run_patch: could not clear a stale run options marker", "patch_run_id", p.PatchRunID, "error", err)
 		}
+	}
+	return nil
+}
+
+// undoDispatch returns a claimed run that was not sent, also when the claim's outcome is unknown.
+func (h *RunPatchHandler) undoDispatch(ctx context.Context, runID, status string) {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if err := h.patchRuns.UndoDispatch(ctx, runID, status); err != nil {
+		h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", runID, "error", err)
+	}
+}
+
+// waitForAgent queues the run again for an agent that is offline.
+func (h *RunPatchHandler) waitForAgent(ctx context.Context, p RunPatchPayload) error {
+	currentTaskID, _ := asynq.GetTaskID(ctx)
+	task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
+	if err != nil {
+		return err
+	}
+	_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(5*time.Minute))
+	switch {
+	case errors.Is(err, asynq.ErrTaskIDConflict):
+		h.log.Debug("run_patch: retry already pending", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
+	case err != nil:
+		h.log.Warn("run_patch: failed to re-queue run for offline agent", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "error", err)
+	default:
+		h.log.Info("run_patch: agent offline, re-queued in 5m", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 	}
 	return nil
 }
@@ -1195,6 +1339,12 @@ func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, 
 	}
 	currentTaskID, _ := asynq.GetTaskID(ctx)
 	wait := DisruptionWait
+	switch {
+	case reason != nodeBusyReason:
+		p.NodeBusySince = 0
+	case p.NodeBusySince == 0:
+		p.NodeBusySince = time.Now().Unix()
+	}
 	if reason == batchFullReason && p.PolicyBatch {
 		wait = batchHoldDelay(p.BatchHolds)
 		p.BatchHolds++
@@ -1214,6 +1364,8 @@ func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, 
 	}
 	return nil
 }
+
+const stuckHostMessage = "A snapshot may have left this host locked, paused or with frozen file systems, so nothing was patched. The host's page says what to do."
 
 const (
 	noPatchTargetsMessage = "No patch targets: none of the selected updates or apps are pending on this host"

@@ -7,9 +7,12 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -83,6 +86,22 @@ exit 100`)
 	}
 }
 
+// workUntil ends a script that has set its trap: it finishes after a second, or goes on until the interrupt comes. How
+// fast the machine is then decides nothing.
+func workUntil(finishes bool) string {
+	seconds := "60"
+	if finishes {
+		seconds = "1"
+	}
+	return `
+sleep ` + seconds + ` &
+wait
+: > "$D/finished"`
+}
+
+const trapInterrupt = `trap 'kill $! 2>/dev/null; exit 130' INT
+`
+
 func TestAStepThatInstallsRunsToItsEnd(t *testing.T) {
 	shortStepWait(t)
 	for name, tc := range map[string]struct {
@@ -96,11 +115,7 @@ func TestAStepThatInstallsRunsToItsEnd(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			tool := fakeTool(t, dir, tc.tool, `trap 'exit 130' INT
-: > "$D/started"
-sleep 1 &
-wait
-: > "$D/finished"`)
+			tool := fakeTool(t, dir, tc.tool, trapInterrupt+`: > "$D/started"`+workUntil(tc.finishes))
 			took, err := stopOnceStarted(t, dir, tool, tc.arg)
 			if !errors.Is(err, context.Canceled) && tc.finishes || err == nil {
 				t.Fatalf("a stopped step returned %v", err)
@@ -192,10 +207,6 @@ func TestTheServerHearsOnceThatARunIsStopping(t *testing.T) {
 
 func TestAStopWorksUntilTheFirstPackageChanges(t *testing.T) {
 	shortStepWait(t)
-	const work = `
-sleep 1 &
-wait
-: > "$D/finished"`
 	for name, tc := range map[string]struct {
 		tool, prints string
 		finishes     bool
@@ -212,7 +223,7 @@ wait
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			tool := fakeTool(t, dir, tc.tool, "trap 'exit 130' INT\n"+tc.prints+"\nsleep 0.1\n: > \"$D/started\""+work)
+			tool := fakeTool(t, dir, tc.tool, trapInterrupt+tc.prints+"\nsleep 0.1\n: > \"$D/started\""+workUntil(tc.finishes))
 			took, err := stopOnceStarted(t, dir, tool, "upgrade")
 			if err == nil {
 				t.Fatal("a stopped step reported success")
@@ -255,11 +266,8 @@ func TestOutputReadWhileTheCommandIsHeldPreventsTheInterrupt(t *testing.T) {
 		interrupted bool
 	}{"nothing announced": {0, true}, "announced before": {1, false}, "announced while held": {2, false}} {
 		dir := t.TempDir()
-		cmd := exec.Command(fakeTool(t, dir, "yum", `trap ': > "$D/interrupted"; exit 130' INT
-: > "$D/started"
-sleep 1 &
-wait
-: > "$D/finished"`))
+		cmd := exec.Command(fakeTool(t, dir, "yum", `trap 'kill $! 2>/dev/null; : > "$D/interrupted"; exit 130' INT
+: > "$D/started"`+workUntil(!tc.interrupted)))
 		cmd.Env = append(os.Environ(), "D="+dir)
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -310,7 +318,10 @@ func TestAStoppedStepSaysWhatItWaitsFor(t *testing.T) {
 	stopNoteAfter, stopNoteEvery = 50*time.Millisecond, 50*time.Millisecond
 	t.Cleanup(func() { stopNoteAfter, stopNoteEvery = after, every })
 	dir := t.TempDir()
-	fakeTool(t, dir, "postinst", `echo $$ > "$D/pid"; : > "$D/started"; sleep 1.5; :`)
+	if err := syscall.Mkfifo(filepath.Join(dir, "go"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fakeTool(t, dir, "postinst", `echo $$ > "$D/pid"; : > "$D/started"; read -r line < "$D/go"`)
 	tool := fakeTool(t, dir, "apk", `"$D/postinst"; exit 1`)
 	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
@@ -323,7 +334,18 @@ func TestAStoppedStepSaysWhatItWaitsFor(t *testing.T) {
 		stop()
 	}()
 	var full strings.Builder
-	if _, err := runStreamingPatchStep(ctx, newStreamSink(nil, "run", &full), append(os.Environ(), "D="+dir), tool, "upgrade"); err == nil {
+	noted := make(chan struct{})
+	sink := newStreamSink(nil, "run", &full)
+	sink.activity = sync.OnceFunc(func() { close(noted) })
+	go func() {
+		select {
+		case <-noted:
+			time.Sleep(4 * stopNoteEvery)
+		case <-time.After(20 * time.Second):
+		}
+		_ = os.WriteFile(filepath.Join(dir, "go"), []byte("\n"), 0o600)
+	}()
+	if _, err := runStreamingPatchStep(ctx, sink, append(os.Environ(), "D="+dir), tool, "upgrade"); err == nil {
 		t.Fatal("a stopped step reported success")
 	}
 	pid, err := os.ReadFile(filepath.Join(dir, "pid"))
@@ -333,7 +355,7 @@ func TestAStoppedStepSaysWhatItWaitsFor(t *testing.T) {
 	if !strings.Contains(full.String(), "[patchmon] Waiting for ") || !strings.Contains(full.String(), "(PID "+strings.TrimSpace(string(pid))+")") {
 		t.Fatalf("output = %q, want the script with PID %s", full.String(), pid)
 	}
-	if n := strings.Count(full.String(), "Waiting for"); n > 4 {
+	if n := strings.Count(full.String(), "Waiting for"); n > 2 {
 		t.Fatalf("the same processes are named %d times", n)
 	}
 }
@@ -410,5 +432,35 @@ func TestTheCommandsTheAgentBuildsAreToldApart(t *testing.T) {
 		if got := stopRuleFor(cmd).signal; got != tc.want {
 			t.Errorf("%s %v: %v, want %v", tc.tool, tc.args, got, tc.want)
 		}
+	}
+}
+
+func TestAnAgentStartedInTheBackgroundCanStopAStep(t *testing.T) {
+	if os.Getenv("STARTED_IN_BACKGROUND") == "" {
+		self, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command("/bin/sh", "-c", `trap "" INT; exec "$0" -test.run '^TestAnAgentStartedInTheBackgroundCanStopAStep$' -test.timeout 60s`, self)
+		cmd.Env = append(os.Environ(), "STARTED_IN_BACKGROUND=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%v\n%s", err, out)
+		}
+		return
+	}
+	if !signal.Ignored(syscall.SIGINT) {
+		t.Fatal("this process does not ignore SIGINT, so it shows nothing")
+	}
+	shortStepWait(t)
+	dir := t.TempDir()
+	tool := fakeTool(t, dir, "apt-get", trapInterrupt+`: > "$D/started"
+sleep 5 &
+wait
+: > "$D/finished"`)
+	if _, err := stopOnceStarted(t, dir, tool, "update"); err == nil {
+		t.Fatal("a stopped step reported success")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "finished")); err == nil {
+		t.Fatal("the step has inherited that SIGINT is ignored")
 	}
 }

@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ShieldCheck } from "lucide-react";
+import { failedUnknown } from "../../utils/loadErrors";
 import { patchingAPI } from "../../utils/patchingApi";
 import { RUN_GROUPS } from "../../utils/runOutcome";
+import LoadError from "../LoadError";
 
 const approvalGroup = RUN_GROUPS.find((g) => g.id === "approval");
 const failedGroup = RUN_GROUPS.find((g) => g.id === "failed");
@@ -12,12 +14,15 @@ export const needsYouCounts = (data) => ({
 });
 
 const RunsNeedYou = ({ onShowGroup }) => {
-	const { data } = useQuery({
+	const query = useQuery({
 		queryKey: ["patching-runs", "needs-you"],
 		queryFn: () => patchingAPI.getRunsNeedingYou(),
 		staleTime: 15 * 1000,
 	});
-	const counts = needsYouCounts(data);
+	if (failedUnknown(query)) {
+		return <LoadError query={query} what="the runs that need you" compact />;
+	}
+	const counts = needsYouCounts(query.data);
 	if (counts.approve === 0 && counts.failed === 0) return null;
 	return (
 		<section

@@ -33,7 +33,7 @@ func (h *AccountLinkHandler) RequirePortalLinks(next http.Handler) http.Handler 
 
 // addPortalLinks tells the pages that they may ask for signed-in links here. Nothing is added where they are switched off.
 func addPortalLinks(cfg *config.Config, r *http.Request, settings map[string]interface{}) map[string]interface{} {
-	if cfg.AccountLinkPortalLinksEnabled() && hostctx.TenantHostKey(r.Context()) != "" {
+	if cfg.AccountLinkPortalLinksEnabled() && hostctx.TenantHostKey(r.Context()) != "" && !inWorkspace(r.Context()) {
 		settings["portal_links"] = true
 	}
 	return settings

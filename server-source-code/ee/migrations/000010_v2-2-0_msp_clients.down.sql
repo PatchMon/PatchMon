@@ -1,0 +1,17 @@
+DROP TRIGGER IF EXISTS host_groups_empty_client_group ON host_groups;
+DROP FUNCTION IF EXISTS public.host_groups_empty_client_group();
+DROP TRIGGER IF EXISTS host_group_memberships_audit_client ON host_group_memberships;
+DROP FUNCTION IF EXISTS public.host_group_memberships_audit_client();
+DROP TRIGGER IF EXISTS auto_enrollment_tokens_refuse_msp_client ON auto_enrollment_tokens;
+DROP TRIGGER IF EXISTS auto_enrollment_tokens_refuse_msp_client_update ON auto_enrollment_tokens;
+DROP TRIGGER IF EXISTS users_keep_msp_client_role ON users;
+DROP TABLE IF EXISTS msp_client_users;
+DROP TABLE IF EXISTS msp_client_groups;
+DROP TABLE IF EXISTS msp_clients;
+DROP TABLE IF EXISTS msp_had_clients;
+DROP FUNCTION IF EXISTS public.msp_clients_remember();
+DROP FUNCTION IF EXISTS public.auto_enrollment_tokens_refuse_msp_client();
+DROP FUNCTION IF EXISTS public.users_keep_msp_client_role();
+DROP FUNCTION IF EXISTS public.msp_client_users_require_role();
+ALTER TABLE role_permissions DROP CONSTRAINT IF EXISTS role_permissions_msp_client_reserved;
+DROP TYPE IF EXISTS public.patchmon_client_views CASCADE;

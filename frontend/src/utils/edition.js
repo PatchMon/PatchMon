@@ -19,6 +19,7 @@ const PLAN_NAMES = {
 	community: COMMUNITY_REGISTERED_LABEL,
 	pro: "PRO",
 	msp: "MSP",
+	msp_client: "PRO",
 	trial: "Trial",
 	enterprise: "Enterprise",
 	cloud_free: "Cloud Free",
@@ -31,8 +32,18 @@ export const planName = (plan) =>
 export const licenceLabel = (label, plan) =>
 	label || (plan === COMMUNITY_PLAN ? COMMUNITY_REGISTERED_LABEL : "");
 
+export const managerName = (entitlements) => {
+	const by = entitlements?.managed_by;
+	return by ? by.name || by.host : null;
+};
+
 export const editionBadge = (entitlements) => {
 	if (!entitlements) return null;
+	const manager = managerName(entitlements);
+	if (manager) {
+		const managed = `Managed by ${manager}`;
+		return { label: managed, title: managed, community: false };
+	}
 	const community = !entitlements.cloud && entitlements.plan === COMMUNITY_PLAN;
 	const label = entitlements.cloud
 		? entitlements.label
@@ -48,7 +59,10 @@ export const editionBadge = (entitlements) => {
 
 export const editionText = (entitlements) => {
 	const label = editionBadge(entitlements)?.label ?? "";
-	return label && entitlements.trial && !/trial/i.test(label)
+	return label &&
+		entitlements.trial &&
+		!managerName(entitlements) &&
+		!/trial/i.test(label)
 		? `${label} trial`
 		: label;
 };

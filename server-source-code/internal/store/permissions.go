@@ -19,6 +19,11 @@ func NewPermissionsStore(db database.DBProvider) *PermissionsStore {
 	return &PermissionsStore{db: db}
 }
 
+// PermissionsStoreOn reads through q, for a check inside another store's transaction.
+func PermissionsStoreOn(q *db.Queries) *PermissionsStore {
+	return &PermissionsStore{db: fixedDB{&database.DB{Queries: q}}}
+}
+
 // GetByRole returns permissions for a role.
 func (s *PermissionsStore) GetByRole(ctx context.Context, role string) (*models.RolePermission, error) {
 	d := s.db.DB(ctx)
@@ -42,6 +47,13 @@ func (s *PermissionsStore) ListRoles(ctx context.Context) ([]models.RolePermissi
 		out[i] = dbRolePermissionToModel(rows[i])
 	}
 	return out, nil
+}
+
+// CountRoles returns how many roles there are.
+func (s *PermissionsStore) CountRoles(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*) FROM role_permissions`).Scan(&n)
+	return n, err
 }
 
 // UpsertRole creates or updates role permissions.
@@ -86,6 +98,8 @@ func upsertRoleParams(p, existing *models.RolePermission) db.UpsertRolePermissio
 		CanViewCalendar:         p.CanViewCalendar,
 		CanSubscribeCalendar:    p.CanSubscribeCalendar,
 		CanUseSupport:           p.CanUseSupport,
+		CanViewFleet:            p.CanViewFleet,
+		CanManageFleet:          p.CanManageFleet,
 	}
 }
 

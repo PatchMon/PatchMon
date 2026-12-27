@@ -9,13 +9,15 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import ModalPortal from "../../components/ui/ModalPortal";
 import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { hostGroupsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
-const SettingsHostGroups = () => {
+const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 	const [showCreateModal, setShowCreateModal] = useState(false);
 	const [showEditModal, setShowEditModal] = useState(false);
 	const [selectedGroup, setSelectedGroup] = useState(null);
@@ -55,14 +57,12 @@ const SettingsHostGroups = () => {
 	}, [debouncedSearch, searchParam, setSearchParams]);
 
 	// Fetch host groups
-	const {
-		data: hostGroups,
-		isLoading,
-		error,
-	} = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups, isLoading } = groupsQuery;
+	const error = failedToLoad(groupsQuery);
 
 	// Create host group mutation
 	const createMutation = useMutation({
@@ -214,6 +214,13 @@ const SettingsHostGroups = () => {
 										</div>
 									)}
 
+									{groupClients.shown && (
+										<div className="text-sm text-secondary-900 dark:text-white">
+											Client:{" "}
+											{groupClients.nameOf(group.id) ?? groupClients.noName}
+										</div>
+									)}
+
 									{/* Color and Hosts */}
 									<div className="flex items-center justify-between gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 										<div className="flex items-center gap-2">
@@ -251,6 +258,11 @@ const SettingsHostGroups = () => {
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Description
 										</th>
+										{groupClients.shown && (
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Client
+											</th>
+										)}
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Color
 										</th>
@@ -288,6 +300,15 @@ const SettingsHostGroups = () => {
 													)}
 												</div>
 											</td>
+											{groupClients.shown && (
+												<td className="px-6 py-4 text-sm text-secondary-900 dark:text-white">
+													{groupClients.nameOf(group.id) ?? (
+														<span className="text-secondary-400 italic">
+															{groupClients.noName}
+														</span>
+													)}
+												</td>
+											)}
 											<td className="px-6 py-4 whitespace-nowrap">
 												<div className="flex items-center">
 													<div
@@ -335,19 +356,7 @@ const SettingsHostGroups = () => {
 					</div>
 				) : error ? (
 					<div className="p-6">
-						<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-4">
-							<div className="flex">
-								<AlertTriangle className="h-5 w-5 text-danger-400 dark:text-danger-300" />
-								<div className="ml-3">
-									<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
-										Error loading host groups
-									</h3>
-									<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-										{error.message || "Failed to load host groups"}
-									</p>
-								</div>
-							</div>
-						</div>
+						<LoadError query={groupsQuery} what="the host groups" />
 					</div>
 				) : (
 					<div className="p-12 text-center">
@@ -402,6 +411,7 @@ const SettingsHostGroups = () => {
 			{showDeleteModal && groupToDelete && (
 				<DeleteHostGroupModal
 					group={groupToDelete}
+					warning={groupClients.deleteWarning?.(groupToDelete.id)}
 					onClose={() => {
 						setShowDeleteModal(false);
 						setGroupToDelete(null);
@@ -702,15 +712,21 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 };
 
 // Delete Confirmation Modal
-const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
+const DeleteHostGroupModal = ({
+	group,
+	warning,
+	onClose,
+	onConfirm,
+	isLoading,
+}) => {
 	// Fetch hosts for this group
-	const { data: hostsData } = useQuery({
+	const hostsQuery = useQuery({
 		queryKey: ["hostGroupHosts", group?.id],
 		queryFn: () => hostGroupsAPI.getHosts(group.id).then((res) => res.data),
 		enabled: !!group && group._count?.hosts > 0,
 	});
 
-	const hosts = hostsData || [];
+	const hosts = hostsQuery.data || [];
 	const panelRef = useRef(null);
 	const cancelRef = useRef(null);
 	useDialogFocus(panelRef, {
@@ -752,6 +768,11 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 						Are you sure you want to delete the host group{" "}
 						<span className="font-semibold">"{group.name}"</span>?
 					</p>
+					{warning && (
+						<p className="mt-3 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
+							{warning}
+						</p>
+					)}
 					{group._count?.hosts > 0 && (
 						<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-md">
 							<p className="text-sm text-blue-800 mb-2">
@@ -760,6 +781,7 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 								{group._count?.hosts !== 1 ? "s" : ""}. These hosts will be
 								moved to "No group" after deletion.
 							</p>
+							<LoadError query={hostsQuery} what="the hosts in it" compact />
 							{hosts.length > 0 && (
 								<div className="mt-2">
 									<p className="text-xs font-medium text-blue-900 mb-1">

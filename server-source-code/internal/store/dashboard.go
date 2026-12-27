@@ -382,6 +382,8 @@ type HostsListParams struct {
 	Connection      string
 	Reporting       string
 	ConnectedAPIIDs []string
+	Hypervisor      string // node host ID
+	GuestKind       string // "vm" | "container" | "none"
 	Sort            string // whitelisted public sort key
 	Order           string // "asc" | "desc"
 	Limit           int    // page size (1..HostsListMaxLimit; default 100)
@@ -487,6 +489,12 @@ func HostsListSortKey(sort string) (string, bool) {
 	return key, ok
 }
 
+// HostListSize returns how many hosts a list of up to most can have, in any state, and the bytes of the longest notes it can have.
+func (s *DashboardStore) HostListSize(ctx context.Context, most int) (hosts, notes int64, err error) {
+	err = s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(n), 0)::bigint FROM (SELECT COALESCE(octet_length(notes), 0) AS n FROM hosts ORDER BY 1 DESC LIMIT $1) longest`, most).Scan(&hosts, &notes)
+	return hosts, notes, err
+}
+
 // GetHostsWithCounts returns a page of hosts with package counts plus the
 // total matching the same filters. Backwards-compat: callers that pass
 // a zero Limit get the default (100), matching the previous "all rows"
@@ -569,6 +577,8 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 	arg.LiveConnection, arg.LiveReporting = optionalString(params.Connection), optionalString(params.Reporting)
 	countArg.ConnectedApiIds, countArg.UpdateIntervalMinutes = arg.ConnectedApiIds, arg.UpdateIntervalMinutes
 	countArg.LiveConnection, countArg.LiveReporting = arg.LiveConnection, arg.LiveReporting
+	arg.Hypervisor, arg.GuestKind = optionalString(params.Hypervisor), optionalString(params.GuestKind)
+	countArg.Hypervisor, countArg.GuestKind = arg.Hypervisor, arg.GuestKind
 	pageArg := db.GetHostsWithPageCountsParams{
 		SelectedIds:           arg.SelectedIds,
 		StaleThreshold:        arg.StaleThreshold,
@@ -602,12 +612,15 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		ConnectedApiIds:       arg.ConnectedApiIds,
 		LiveReporting:         arg.LiveReporting,
 		UpdateIntervalMinutes: arg.UpdateIntervalMinutes,
+		Hypervisor:            arg.Hypervisor,
+		GuestKind:             arg.GuestKind,
 	}
 
 	var (
 		rows      []dashboardHostRow
 		total     int32
 		groupsMap = make(map[string][]map[string]interface{})
+		hvMap     map[string]*HostHypervisor
 	)
 	if err := withWorkMemTxRaw(ctx, s.db, func(q *db.Queries, tx pgx.Tx) error {
 		setCustomPlans(ctx, tx)
@@ -679,7 +692,8 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			}
 			groupsMap[r.HostID] = append(groupsMap[r.HostID], m)
 		}
-		return nil
+		hvMap, err = hostHypervisors(ctx, q, hostIDs)
+		return err
 	}); err != nil {
 		return nil, err
 	}
@@ -738,6 +752,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			"report_rejected_at":     pgTimePtr(h.ReportRejectedAt),
 			"report_rejected_reason": h.ReportRejectedReason,
 			"read_only_at":           pgTimePtr(h.ReadOnlyAt),
+			"hypervisor":             hvMap[h.ID],
 		}
 	}
 	return &HostsListResult{
@@ -795,6 +810,8 @@ func (s *DashboardStore) GetHostColumnFacet(ctx context.Context, column, search 
 		UpdateIntervalMinutes: safeconv.ClampToInt32(updateIntervalMinutes),
 		LiveConnection:        optionalString(params.Connection),
 		LiveReporting:         optionalString(params.Reporting),
+		Hypervisor:            optionalString(params.Hypervisor),
+		GuestKind:             optionalString(params.GuestKind),
 		RebootOnly:            params.RebootOnly,
 		HideStale:             params.HideStale,
 		FOs:                   cf.OS,
@@ -894,7 +911,15 @@ func (s *DashboardStore) GetHostFilterOptions(ctx context.Context) (map[string]i
 			"os_version": r.OsVersion,
 		}
 	}
-	return map[string]interface{}{"osDistribution": osDistribution}, nil
+	nodes, err := d.Queries.ListHypervisorFilterOptions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	hypervisors := make([]map[string]string, len(nodes))
+	for i, n := range nodes {
+		hypervisors[i] = map[string]string{"node_host_id": n.HostID, "node_name": n.NodeLabel, "platform": n.Platform}
+	}
+	return map[string]interface{}{"osDistribution": osDistribution, "hypervisors": hypervisors}, nil
 }
 
 // GetNavigationStats returns cheap sidebar/header counters without running
@@ -933,11 +958,19 @@ func UpdateIntervalMinutes(ctx context.Context, s *DashboardStore) int {
 	return UpdateIntervalMinutesFromDB(ctx, s.db)
 }
 
+// StoredList passes a JSON list from the database on as it is, without decoding it. Anything else is null.
+func StoredList(list models.JSON) json.RawMessage {
+	if len(list) == 0 || list[0] != '[' {
+		return nil
+	}
+	return json.RawMessage(list)
+}
+
 // GetHostDetail returns host detail with packages and history for dashboard (matches Node structure).
 func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, historyLimit, historyOffset int) (map[string]interface{}, error) {
 	d := s.db.DB(ctx)
 	hostsStore := NewHostsStore(s.db)
-	host, err := hostsStore.GetByID(ctx, hostID)
+	host, err := hostsStore.GetWithInventory(ctx, hostID)
 	if err != nil || host == nil {
 		return nil, err
 	}
@@ -953,14 +986,6 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 	var dnsServers []string
 	if len(host.DNSServers) > 0 {
 		_ = json.Unmarshal(host.DNSServers, &dnsServers)
-	}
-	var networkInterfaces []interface{}
-	if len(host.NetworkInterfaces) > 0 {
-		_ = json.Unmarshal(host.NetworkInterfaces, &networkInterfaces)
-	}
-	var diskDetails interface{}
-	if len(host.DiskDetails) > 0 {
-		_ = json.Unmarshal(host.DiskDetails, &diskDetails)
 	}
 	var loadAverage interface{}
 	if len(host.LoadAverage) > 0 {
@@ -991,8 +1016,8 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"cpu_cores": host.CPUCores, "cpu_model": host.CPUModel,
 		"ram_installed": host.RamInstalled, "swap_size": host.SwapSize,
 		"selinux_status": host.SelinuxStatus, "created_at": host.CreatedAt, "updated_at": host.UpdatedAt,
-		"dns_servers": dnsServers, "network_interfaces": networkInterfaces,
-		"disk_details": diskDetails, "load_average": loadAverage,
+		"dns_servers": dnsServers, "network_interfaces": StoredList(host.NetworkInterfaces),
+		"disk_details": host.DiskDetails, "load_average": loadAverage,
 		"host_group_memberships": hg, "primary_interface": host.PrimaryInterface,
 		"package_manager": host.PackageManager,
 		// Until the agent checks in, os_type is "unknown", so the install
@@ -1127,7 +1152,8 @@ func (s *DashboardStore) GetRecentCollection(ctx context.Context, limit int) ([]
 	}
 	out := make([]HostSummary, len(rows))
 	for i := range rows {
-		out[i] = NewHostSummary(dbHostToModel(rows[i]))
+		h := listedHost(db.ListHostsRow(rows[i]))
+		out[i] = NewHostSummary(&h)
 	}
 	return out, nil
 }

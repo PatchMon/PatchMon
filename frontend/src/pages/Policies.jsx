@@ -27,6 +27,7 @@ import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useReadinessChange } from "../hooks/useReadinessNotice";
 import { useTabParam } from "../hooks/useTabParam";
 import {
 	policiesListQuery,
@@ -359,9 +360,11 @@ const PoliciesTab = ({ canWrite }) => {
 	const { hostName } = useTargetNames();
 	const { data, isLoading, error, refetch } = useQuery(policiesListQuery);
 	const policies = sortPolicies(data);
+	const withReadiness = useReadinessChange();
 
 	const reorder = useMutation({
-		mutationFn: (ordered) => policiesAPI.reorder(reorderIds(ordered)),
+		mutationFn: (ordered) =>
+			withReadiness(() => policiesAPI.reorder(reorderIds(ordered))),
 		onMutate: async (ordered) => {
 			await queryClient.cancelQueries({ queryKey: policyKeys.list });
 			const previous = queryClient.getQueryData(policyKeys.list);
@@ -386,7 +389,7 @@ const PoliciesTab = ({ canWrite }) => {
 			</div>
 		);
 	}
-	if (error) {
+	if (error && !data) {
 		return (
 			<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex gap-3">
 				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />

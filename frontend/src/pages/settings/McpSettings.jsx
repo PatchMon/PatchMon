@@ -19,12 +19,14 @@ import McpClients from "../../components/mcp/McpClients";
 import McpOverview from "../../components/mcp/McpOverview";
 import RegisterClientModal from "../../components/mcp/RegisterClientModal";
 import { useSettings } from "../../contexts/SettingsContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { useTabParam } from "../../hooks/useTabParam";
 import {
 	mcpActivityQuery,
 	mcpSettingsQuery,
 	mcpStatusQuery,
 } from "../../queries/pageQueries";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const TABS = [
 	{ id: "overview", label: "Overview", icon: SlidersHorizontal },
@@ -37,6 +39,7 @@ const tabFrom = (value) =>
 
 const NotConfigured = () => {
 	const { settings } = useSettings();
+	const inWorkspace = useInWorkspace();
 	return (
 		<div className="text-center py-12">
 			<Unplug className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
@@ -44,9 +47,11 @@ const NotConfigured = () => {
 				AI assistant access is not set up on this server
 			</h3>
 			<p className="text-secondary-600 dark:text-white max-w-xl mx-auto">
-				{settings?.admin_mode
-					? "Contact support to have it switched on."
-					: "Set MCP_ENABLED and the related MCP_* environment variables on the server, then restart it."}
+				{inWorkspace
+					? "Ask your provider to switch it on."
+					: settings?.admin_mode
+						? "Contact support to have it switched on."
+						: "Set MCP_ENABLED and the related MCP_* environment variables on the server, then restart it."}
 			</p>
 		</div>
 	);
@@ -109,9 +114,9 @@ const McpSettings = () => {
 				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 			</div>
 		);
-	} else if (status.isError || settings.isError) {
+	} else if (failedToLoad(status, settings)) {
 		const retry = () =>
-			status.isError ? status.refetch() : settings.refetch();
+			failedToLoad(status) ? status.refetch() : settings.refetch();
 		body = (
 			<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex">
 				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />

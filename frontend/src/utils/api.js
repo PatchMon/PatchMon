@@ -1,4 +1,6 @@
 import axios from "axios";
+import { noteClientRefusal } from "../ee/msp/clientAccess";
+import { repeatWhenFree } from "../ee/msp/clientBusy";
 import {
 	isLicenseEventResponse,
 	LICENSE_MODULE_REQUIRED_EVENT,
@@ -80,6 +82,9 @@ api.interceptors.response.use(
 	(response) => response,
 	async (error) => {
 		const status = error.response?.status;
+		noteClientRefusal(status, error.response?.data);
+		const repeated = await repeatWhenFree(error, api);
+		if (repeated) return repeated;
 		if (isLicenseEventResponse(status, error.response?.data)) {
 			window.dispatchEvent(
 				new CustomEvent(LICENSE_MODULE_REQUIRED_EVENT, {
@@ -968,6 +973,10 @@ export const alertsAPI = {
 		return api.get(url);
 	},
 	getAlertStats: () => api.get("/alerts/stats"),
+	getAlertOverview: () =>
+		api.get("/alerts/overview", {
+			params: { tz: Intl.DateTimeFormat().resolvedOptions().timeZone },
+		}),
 	getAlertTypes: () => api.get("/alerts/types"),
 	getAlert: (id) => api.get(`/alerts/${id}`),
 	getAlertHistory: (id) => api.get(`/alerts/${id}/history`),

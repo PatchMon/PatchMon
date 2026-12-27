@@ -30,6 +30,11 @@ UPDATE host_reboots
 SET status = 'sent', sent_at = NOW(), boot_time_before = COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time_before), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND status = 'queued';
 
+-- name: UndoHostRebootSent :execrows
+UPDATE host_reboots
+SET status = 'queued', sent_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'sent';
+
 -- name: MarkHostRebootRebooting :execrows
 UPDATE host_reboots
 SET status = 'rebooting', rebooting_at = NOW(), boot_time_before = COALESCE(sqlc.narg('boot_time')::timestamptz, boot_time_before), updated_at = NOW()
@@ -44,6 +49,11 @@ WHERE id = sqlc.arg('id') AND host_id = sqlc.arg('host_id') AND status IN ('queu
 UPDATE host_reboots
 SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'queued';
+
+-- name: CancelQueuedRebootsAskedForBy :exec
+UPDATE host_reboots
+SET status = 'cancelled', error_message = sqlc.arg('reason')::text, completed_at = NOW(), updated_at = NOW()
+WHERE requested_by_user_id = sqlc.arg('user_id')::text AND source = 'manual' AND status = 'queued';
 
 -- name: CompleteHostRebootsAfterBoot :many
 -- Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.

@@ -15,7 +15,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -27,13 +26,6 @@ func TestRetryable(t *testing.T) {
 	}
 	if !retryable(errFetchBusy) || retryable(errNoCredentials) {
 		t.Error("errFetchBusy must retry and errNoCredentials must not")
-	}
-}
-
-func TestDeferScanWithoutQueueRetriesLater(t *testing.T) {
-	m := &matcher{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if err := m.deferScan(context.Background(), nil, matchPayload{HostID: "h", ScanID: "s"}); !errors.Is(err, queue.ErrRetryLater) {
-		t.Fatalf("err = %v, want ErrRetryLater", err)
 	}
 }
 
@@ -49,7 +41,7 @@ func TestFetchLockWaitIgnoresStatementTimeout(t *testing.T) {
 	if strings.Contains(url, "?") {
 		sep = "&"
 	}
-	d, err := database.NewFromURL(ctx, url+sep+"statement_timeout=300", 4, 1, &config.Config{})
+	d, err := database.NewFromURL(ctx, url+sep+"statement_timeout=300", 1, 1, &config.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

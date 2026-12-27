@@ -95,12 +95,17 @@ func (h *RepositoriesHandler) GetByHost(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, "hostId is required")
 		return
 	}
+	place := placeForRows(w, r, h.repos, `SELECT r.* FROM host_repositories hr JOIN repositories r ON r.id = hr.repository_id WHERE hr.host_id = $1`, hostID)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	repos, err := h.repos.GetByHost(r.Context(), hostID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch host repositories")
 		return
 	}
-	JSON(w, http.StatusOK, repos)
+	place.json(repos)
 }
 
 // GetByID handles GET /repositories/:repositoryId.

@@ -1,0 +1,60 @@
+{
+	"snapshots": [
+		{
+			"id": "b8f4dadc-6072-4193-aebf-304b5c6d7e8f",
+			"host_id": null,
+			"host_name": "web-02",
+			"node_host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+			"patch_run_id": null,
+			"kind": "vm",
+			"platform": "proxmox",
+			"id_label": "VMID",
+			"uncovered_mounts": null,
+			"attempts": 0,
+			"deleted_at": null,
+			"last_code": "snapshot_failed",
+			"last_error": null,
+			"stuck_code": "guest_frozen",
+			"stuck_at": "2026-12-30T02:00:30Z",
+			"thawed": null,
+			"clustered": true,
+			"name": "patchmon-20261230T0200-2b3c4d5e",
+			"node_name": "pve1",
+			"external_id": "105",
+			"state": "present",
+			"taken_at": "2026-12-30T02:00:14Z",
+			"delete_after": "2027-01-02T02:00:00Z",
+			"healthy": null,
+			"frozen": null
+		}
+	],
+	"open_on_node": [
+		{
+			"id": "b8f4dadc-6072-4193-aebf-304b5c6d7e8f",
+			"host_id": null,
+			"host_name": "web-02",
+			"node_host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d",
+			"patch_run_id": null,
+			"kind": "vm",
+			"platform": "proxmox",
+			"id_label": "VMID",
+			"uncovered_mounts": null,
+			"attempts": 0,
+			"deleted_at": null,
+			"last_code": "snapshot_failed",
+			"last_error": null,
+			"stuck_code": "guest_frozen",
+			"stuck_at": "2026-12-30T02:00:30Z",
+			"thawed": null,
+			"clustered": true,
+			"name": "patchmon-20261230T0200-2b3c4d5e",
+			"node_name": "pve1",
+			"external_id": "105",
+			"state": "present",
+			"taken_at": "2026-12-30T02:00:14Z",
+			"delete_after": "2027-01-02T02:00:00Z",
+			"healthy": null,
+			"frozen": null
+		}
+	]
+}

@@ -129,6 +129,6 @@ func warnDBPoolUndersized(
 // Refusing an unknown argument would stop installs that pass one today from starting.
 func warnIgnoredArgument(args []string, stderr io.Writer) {
 	if len(args) > 0 {
-		_, _ = fmt.Fprintf(stderr, "[warn] ignoring the unknown argument %q and starting the server; the commands are account-link and upgrade-contexts\n", args[0])
+		_, _ = fmt.Fprintf(stderr, "[warn] ignoring the unknown argument %q and starting the server; the commands are account-link, upgrade-contexts, licences and agent-files\n", args[0])
 	}
 }

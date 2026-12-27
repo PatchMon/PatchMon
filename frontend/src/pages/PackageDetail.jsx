@@ -4,7 +4,6 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	ArrowLeft,
 	Calendar,
 	CheckSquare,
@@ -23,8 +22,10 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import ErrorPanel from "../components/ErrorPanel";
 import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
+import LoadError from "../components/LoadError";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
@@ -45,8 +46,11 @@ import {
 	firstMacHostRow,
 	macRowSource,
 } from "../ee/macos/macosAgent";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { formatRelativeTime, packagesAPI } from "../utils/api";
+import { shouldRetryQuery } from "../utils/license";
+import { failedToLoad } from "../utils/loadErrors";
 import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,
@@ -176,7 +180,8 @@ const PackageDetail = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManagePatching } = useAuth();
+	const { canManagePatching, canViewHosts } = useAuth();
+	const clientMode = useClientMode();
 	const [activeTab, setActiveTab] = useState("hosts");
 	const tabSegment = useGlassSegmented([activeTab]);
 	const [searchTerm, setSearchTerm] = useState("");
@@ -250,15 +255,12 @@ const PackageDetail = () => {
 		queryFn: () =>
 			packagesAPI.getById(decodedPackageId).then((res) => res.data),
 		enabled: !!decodedPackageId,
-		retry: (count, err) => err?.response?.status !== 404 && count < 1,
+		retry: (count, err) =>
+			err?.response?.status !== 404 && shouldRetryQuery(count, err),
 	});
 
 	// Fetch hosts that have this package (backend filters by search, paginates)
-	const {
-		data: hostsData,
-		isLoading: isLoadingHosts,
-		error: hostsError,
-	} = useQuery({
+	const hostsQuery = useQuery({
 		queryKey: [
 			"package-hosts",
 			decodedPackageId,
@@ -280,15 +282,19 @@ const PackageDetail = () => {
 		enabled: !!decodedPackageId,
 	});
 
+	const { data: hostsData, isLoading: isLoadingHosts } = hostsQuery;
+
 	// Fetch package activity (completed patch runs where this package was upgraded)
-	const { data: activityData } = useQuery({
+	const activityQuery = useQuery({
 		queryKey: ["package-activity", decodedPackageId],
 		queryFn: () => packagesAPI.getActivity(decodedPackageId, { limit: 50 }),
 		staleTime: 60 * 1000,
 		enabled: !!decodedPackageId && activeTab === "activity",
 	});
 
+	const activityData = activityQuery.data;
 	const hosts = hostsData?.hosts || [];
+	const showSource = !clientMode || hosts.some(isWindowsHost);
 	const activities = activityData?.activities || [];
 	const pagination = hostsData?.pagination || {};
 	const totalPages = pagination.pages ?? 1;
@@ -336,6 +342,7 @@ const PackageDetail = () => {
 	};
 
 	const handleHostClick = (hostId) => {
+		if (clientMode && !canViewHosts()) return;
 		navigate(`/hosts/${hostId}`);
 	};
 
@@ -362,30 +369,13 @@ const PackageDetail = () => {
 		return <PackageNotFound />;
 	}
 
-	if (packageError) {
+	if (packageError && !packageData) {
 		return (
-			<div className="space-y-6">
-				<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-					<div className="flex">
-						<AlertTriangle className="h-5 w-5 text-danger-400" />
-						<div className="ml-3">
-							<h3 className="text-sm font-medium text-danger-800">
-								Error loading package
-							</h3>
-							<p className="text-sm text-danger-700 mt-1">
-								{packageError.message || "Failed to load package details"}
-							</p>
-							<button
-								type="button"
-								onClick={() => refetchPackage()}
-								className="mt-2 btn-danger text-xs"
-							>
-								Try again
-							</button>
-						</div>
-					</div>
-				</div>
-			</div>
+			<ErrorPanel
+				title="Could not load the package"
+				error={packageError}
+				onRetry={refetchPackage}
+			/>
 		);
 	}
 
@@ -528,7 +518,7 @@ const PackageDetail = () => {
 			</div>
 
 			{/* Source Repositories */}
-			{pkg.sourceRepos?.length > 0 && (
+			{!clientMode && pkg.sourceRepos?.length > 0 && (
 				<div className="card p-4">
 					<h3 className="text-sm font-medium text-secondary-500 dark:text-secondary-400 mb-2">
 						Source Repositories
@@ -550,27 +540,38 @@ const PackageDetail = () => {
 			)}
 
 			{/* Description */}
-			<div className="card p-4">
-				<h4 className="text-sm font-medium text-secondary-600 dark:text-white mb-3 flex items-center gap-2">
-					Description
-					<div className="relative group">
-						<Info className="dark:text-white" />
-						<div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 hidden group-hover:block w-max max-w-xs px-2 py-1 bg-secondary-900 text-white text-xs rounded shadow-lg z-[100]">
-							The description was pulled directly from the host package manager.
-						</div>
-					</div>
-				</h4>
-				<p className="text-sm text-secondary-600 dark:text-white">
-					{pkg.description || "No description available."}
-				</p>
-				<div className="mt-2 empty:hidden">
+			{clientMode ? (
+				<div className="empty:hidden">
 					<HomepageLink
 						pkg={pkg}
 						hostRow={firstMacHostRow(packageData.host_packages)}
 						variant="button"
 					/>
 				</div>
-			</div>
+			) : (
+				<div className="card p-4">
+					<h4 className="text-sm font-medium text-secondary-600 dark:text-white mb-3 flex items-center gap-2">
+						Description
+						<div className="relative group">
+							<Info className="dark:text-white" />
+							<div className="absolute left-full top-1/2 -translate-y-1/2 ml-2 hidden group-hover:block w-max max-w-xs px-2 py-1 bg-secondary-900 text-white text-xs rounded shadow-lg z-[100]">
+								The description was pulled directly from the host package
+								manager.
+							</div>
+						</div>
+					</h4>
+					<p className="text-sm text-secondary-600 dark:text-white">
+						{pkg.description || "No description available."}
+					</p>
+					<div className="mt-2 empty:hidden">
+						<HomepageLink
+							pkg={pkg}
+							hostRow={firstMacHostRow(packageData.host_packages)}
+							variant="button"
+						/>
+					</div>
+				</div>
+			)}
 
 			{/* Hosts / Activity Tabs */}
 			<div className="card">
@@ -655,21 +656,12 @@ const PackageDetail = () => {
 								<div className="flex items-center justify-center h-32">
 									<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 								</div>
-							) : hostsError ? (
+							) : failedToLoad(hostsQuery) ? (
 								<div className="p-6">
-									<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-										<div className="flex">
-											<AlertTriangle className="h-5 w-5 text-danger-400" />
-											<div className="ml-3">
-												<h3 className="text-sm font-medium text-danger-800">
-													Error loading hosts
-												</h3>
-												<p className="text-sm text-danger-700 mt-1">
-													{hostsError.message || "Failed to load hosts"}
-												</p>
-											</div>
-										</div>
-									</div>
+									<LoadError
+										query={hostsQuery}
+										what="the hosts with this package"
+									/>
 								</div>
 							) : hosts.length === 0 ? (
 								<div className="text-center py-8">
@@ -877,8 +869,11 @@ const PackageDetail = () => {
 													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Status
 													</th>
-													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
-														Source Repo
+													<th
+														hidden={!showSource}
+														className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
+													>
+														{clientMode ? "Source" : "Source Repo"}
 													</th>
 													<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 														Last Updated
@@ -961,7 +956,10 @@ const PackageDetail = () => {
 																<WindowsBadges host={host} />
 															</div>
 														</td>
-														<td className="px-6 py-4 whitespace-nowrap">
+														<td
+															hidden={!showSource}
+															className="px-6 py-4 whitespace-nowrap"
+														>
 															{host.sourceRepoName || isWindowsHost(host) ? (
 																<SourceCell host={host} />
 															) : (
@@ -1083,7 +1081,9 @@ const PackageDetail = () => {
 
 				{activeTab === "activity" && (
 					<div className="p-4 sm:p-6">
-						{activityData === undefined ? (
+						{failedToLoad(activityQuery) ? (
+							<LoadError query={activityQuery} what="the upgrade activity" />
+						) : activityData === undefined ? (
 							<div className="flex justify-center py-12">
 								<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 							</div>

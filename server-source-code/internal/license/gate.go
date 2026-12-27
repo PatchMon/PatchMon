@@ -35,7 +35,7 @@ func WriteRefusal(w http.ResponseWriter, r *Refusal) {
 	_ = json.NewEncoder(w).Encode(r.Body)
 }
 
-func (s *Service) moduleRefusal(key string, state ModuleState) *Refusal {
+func (s *Service) moduleRefusal(ctx context.Context, key string, state ModuleState) *Refusal {
 	st := "unlicensed"
 	if state == ModuleReadOnly {
 		st = "read_only"
@@ -46,7 +46,7 @@ func (s *Service) moduleRefusal(key string, state ModuleState) *Refusal {
 		"module": key,
 		"state":  st,
 	}
-	if s.cfg.UpgradeURL != "" {
+	if s.cfg.UpgradeURL != "" && !inWorkspace(ctx) {
 		body["upgrade_url"] = s.cfg.UpgradeURL
 	}
 	return &Refusal{Body: body}
@@ -58,7 +58,7 @@ func (s *Service) Refuse(ctx context.Context, key string) *Refusal {
 	if st == ModuleActive {
 		return nil
 	}
-	return s.moduleRefusal(key, st)
+	return s.moduleRefusal(ctx, key, st)
 }
 
 func safeMethod(m string) bool {
@@ -74,7 +74,7 @@ func (s *Service) RequireModule(key string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			WriteRefusal(w, s.moduleRefusal(key, st))
+			WriteRefusal(w, s.moduleRefusal(r.Context(), key, st))
 		})
 	}
 }
@@ -84,7 +84,7 @@ func (s *Service) RequireActive(key string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if st := s.Has(r.Context(), key); st != ModuleActive {
-				WriteRefusal(w, s.moduleRefusal(key, st))
+				WriteRefusal(w, s.moduleRefusal(r.Context(), key, st))
 				return
 			}
 			next.ServeHTTP(w, r)
@@ -101,7 +101,7 @@ func (s *Service) RequireReadable(key string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			WriteRefusal(w, s.moduleRefusal(key, st))
+			WriteRefusal(w, s.moduleRefusal(r.Context(), key, st))
 		})
 	}
 }

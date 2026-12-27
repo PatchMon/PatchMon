@@ -23,10 +23,14 @@ import {
 	UNSET_VALUE,
 	winningPolicyText,
 } from "../../utils/hostPolicy";
+import { readinessQuery } from "../../utils/hypervisorApi";
+import { PATCHED_WITHOUT } from "../../utils/hypervisorText";
+import { failedUnknown, loadErrorText } from "../../utils/loadErrors";
 import {
 	CONNECTED_AGENTS_NOTE,
 	pendingApplyState,
 } from "../../utils/pendingConfig";
+import { NotReadyReason } from "../policies/NotReadyList";
 import TableShell from "../ui/TableShell";
 
 const SourceBadge = ({ source }) => {
@@ -115,6 +119,12 @@ const HostPolicyTab = ({
 		enabled: !!hostId,
 	});
 
+	const readinessState = useQuery({
+		...readinessQuery({ host_ids: [hostId] }),
+		enabled: Boolean(hostId) && Boolean(effective?.actions?.length),
+	});
+	const notReady = readinessState.data?.hosts?.[0];
+
 	const pending = pendingApplyState(integrationsData);
 	const follows = winningPolicyText(effective?.winning_policy);
 	const docker = dockerAccessState(dockerStatus);
@@ -185,6 +195,35 @@ const HostPolicyTab = ({
 			)}
 
 			<div className="flex flex-col gap-3">
+				{failedUnknown(readinessState) && (
+					<StatusRow
+						icon={AlertTriangle}
+						tone="warning"
+						title="PatchMon could not check whether this host is ready for a snapshot"
+					>
+						<p>{loadErrorText(readinessState.error)}</p>
+						<button
+							type="button"
+							onClick={() => readinessState.refetch()}
+							className="min-h-[44px] md:min-h-0 font-medium underline"
+						>
+							Try again
+						</button>
+					</StatusRow>
+				)}
+				{notReady && (
+					<StatusRow
+						icon={AlertTriangle}
+						tone="warning"
+						title={
+							notReady.outcome === PATCHED_WITHOUT
+								? "This host will be patched without a snapshot"
+								: "This host will not be patched until it is ready for a snapshot"
+						}
+					>
+						<NotReadyReason entry={notReady} />
+					</StatusRow>
+				)}
 				{pending.pending && !pending.queued && (
 					<StatusRow
 						icon={Send}
@@ -259,7 +298,7 @@ const HostPolicyTab = ({
 				{macNote}
 			</div>
 
-			{error ? (
+			{error && !effective ? (
 				<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4">
 					<div className="flex">
 						<AlertTriangle className="h-5 w-5 text-danger-400" />

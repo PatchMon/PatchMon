@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PortalSignInSettings, {
 	portalSettingsQuery,
 } from "../../components/settings/PortalSignInSettings";
@@ -22,7 +23,9 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { NewSsoAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import { oidcAPI, permissionsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const SSO_FALLBACK_DOCS_URL =
 	"https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login";
@@ -102,20 +105,23 @@ const OidcSettings = () => {
 	});
 
 	// Fetch OIDC settings
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["oidcSettings"],
 		queryFn: () => oidcAPI.getSettings().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
 
 	const portalSettings = useQuery(portalSettingsQuery);
 	const portalFirstLoad =
 		portalSettings.isLoading && portalSettings.errorUpdateCount === 0;
 
 	// Fetch roles for dynamic role mapping table
-	const { data: rolesData } = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
+
+	const rolesData = rolesQuery.data;
 
 	// Sort roles: superadmin > admin > host_manager > user > readonly, then custom alphabetically
 	const sortedRoles = useMemo(() => {
@@ -294,6 +300,15 @@ const OidcSettings = () => {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<Loader2 className="h-8 w-8 animate-spin text-primary-500" />
+			</div>
+		);
+	}
+
+	if (failedToLoad(settingsQuery)) {
+		return (
+			<div className="space-y-6">
+				<PortalSignInSettings />
+				<LoadError query={settingsQuery} what="the SSO settings" />
 			</div>
 		);
 	}
@@ -516,6 +531,7 @@ const OidcSettings = () => {
 						disabled={formDisabled}
 					/>
 				</div>
+				<NewSsoAccountsNote />
 				{form.oidc_trust_unverified_email && (
 					<div className="mt-4 p-3 rounded-md bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800">
 						<p className="text-sm font-medium text-amber-800 dark:text-amber-200">
@@ -797,6 +813,7 @@ const OidcSettings = () => {
 								</p>
 							</div>
 						)}
+						<LoadError query={rolesQuery} what="the roles" compact />
 						<div className="overflow-x-auto rounded-xl border border-secondary-200 dark:border-secondary-600">
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">

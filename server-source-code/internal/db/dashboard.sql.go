@@ -15,7 +15,8 @@ const countHostsForList = `-- name: CountHostsForList :one
 WITH base_hosts AS (
     SELECT h.id, h.status, h.last_update, h.needs_reboot
     FROM hosts h
-    WHERE ($4::text IS NULL OR h.friendly_name ILIKE '%' || $4 || '%' OR h.hostname ILIKE '%' || $4 || '%' OR h.ip ILIKE '%' || $4 || '%' OR h.os_type ILIKE '%' || $4 || '%' OR h.notes ILIKE '%' || $4 || '%')
+    WHERE ($4::text IS NULL OR h.friendly_name ILIKE '%' || $4 || '%' OR h.hostname ILIKE '%' || $4 || '%' OR h.ip ILIKE '%' || $4 || '%' OR h.os_type ILIKE '%' || $4 || '%' OR h.notes ILIKE '%' || $4 || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $4 || '%'))
     AND (
         $5::text IS NULL
         OR ($5 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -50,25 +51,29 @@ WITH base_hosts AS (
     AND ($20::text IS NULL OR (CASE WHEN $20 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $20 || '%' END))
     AND ($21::text IS NULL OR (CASE WHEN $21 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $21 || '%' END))
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $22 || '%' END))
-    AND (
-        $23::text IS NULL
-        OR (h.api_id IN (SELECT unnest($24::text[]))) = ($23 = 'connected')
-    )
+    AND ($23::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $23))
+    AND ($24::text IS NULL OR (CASE WHEN $24 = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $24) END))
     AND (
         $25::text IS NULL
-        OR $25 = CASE
+        OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
+    )
+    AND (
+        $27::text IS NULL
+        OR $27 = CASE
             WHEN h.status = 'pending' THEN 'awaiting'
-            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $26::int) THEN 'reporting'
-            WHEN h.api_id IN (SELECT unnest($24::text[])) THEN 'overdue'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $28::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($26::text[])) THEN 'overdue'
             ELSE 'stale'
         END
     )
 ),
 filtered_hosts AS (
     SELECT bh.id,
-           (bh.status = 'active' AND bh.last_update < $27::timestamp) AS is_stale,
+           (bh.status = 'active' AND bh.last_update < $29::timestamp) AS is_stale,
            CASE
-               WHEN bh.status = 'active' AND bh.last_update < $27::timestamp THEN 'inactive'
+               WHEN bh.status = 'active' AND bh.last_update < $29::timestamp THEN 'inactive'
                ELSE bh.status
            END AS effective_status,
            bh.needs_reboot
@@ -120,6 +125,8 @@ type CountHostsForListParams struct {
 	FHostname             *string          `json:"f_hostname"`
 	FIp                   *string          `json:"f_ip"`
 	FNotes                *string          `json:"f_notes"`
+	Hypervisor            *string          `json:"hypervisor"`
+	GuestKind             *string          `json:"guest_kind"`
 	LiveConnection        *string          `json:"live_connection"`
 	ConnectedApiIds       []string         `json:"connected_api_ids"`
 	LiveReporting         *string          `json:"live_reporting"`
@@ -154,6 +161,8 @@ func (q *Queries) CountHostsForList(ctx context.Context, arg CountHostsForListPa
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.Hypervisor,
+		arg.GuestKind,
 		arg.LiveConnection,
 		arg.ConnectedApiIds,
 		arg.LiveReporting,
@@ -398,7 +407,8 @@ WITH base_hosts AS (
         h.config_version, h.auto_update, h.docker_enabled, h.compliance_enabled,
         h.compliance_scanner_status->'scanner_info'->>'ssg_version' AS ssg_version
     FROM hosts h
-    WHERE ($3::text IS NULL OR h.friendly_name ILIKE '%' || $3 || '%' OR h.hostname ILIKE '%' || $3 || '%' OR h.ip ILIKE '%' || $3 || '%' OR h.os_type ILIKE '%' || $3 || '%' OR h.notes ILIKE '%' || $3 || '%')
+    WHERE ($3::text IS NULL OR h.friendly_name ILIKE '%' || $3 || '%' OR h.hostname ILIKE '%' || $3 || '%' OR h.ip ILIKE '%' || $3 || '%' OR h.os_type ILIKE '%' || $3 || '%' OR h.notes ILIKE '%' || $3 || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $3 || '%'))
     AND (
         $4::text IS NULL
         OR ($4 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -433,25 +443,29 @@ WITH base_hosts AS (
     AND ($20::text IS NULL OR (CASE WHEN $20 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $20 || '%' END))
     AND ($21::text IS NULL OR (CASE WHEN $21 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $21 || '%' END))
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $22 || '%' END))
-    AND (
-        $23::text IS NULL
-        OR (h.api_id IN (SELECT unnest($24::text[]))) = ($23 = 'connected')
-    )
+    AND ($23::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $23))
+    AND ($24::text IS NULL OR (CASE WHEN $24 = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $24) END))
     AND (
         $25::text IS NULL
-        OR $25 = CASE
+        OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
+    )
+    AND (
+        $27::text IS NULL
+        OR $27 = CASE
             WHEN h.status = 'pending' THEN 'awaiting'
-            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $26::int) THEN 'reporting'
-            WHEN h.api_id IN (SELECT unnest($24::text[])) THEN 'overdue'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $28::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($26::text[])) THEN 'overdue'
             ELSE 'stale'
         END
     )
 ),
 filtered_hosts AS (
     SELECT bh.id, bh.api_id, bh.status, bh.last_update, bh.needs_reboot, bh.os_type, bh.os_version, bh.agent_version, bh.config_version, bh.auto_update, bh.docker_enabled, bh.compliance_enabled, bh.ssg_version,
-           (bh.status = 'active' AND bh.last_update < $27::timestamp) AS is_stale,
+           (bh.status = 'active' AND bh.last_update < $29::timestamp) AS is_stale,
            CASE
-               WHEN bh.status = 'active' AND bh.last_update < $27::timestamp THEN 'inactive'
+               WHEN bh.status = 'active' AND bh.last_update < $29::timestamp THEN 'inactive'
                ELSE bh.status
            END AS effective_status
     FROM base_hosts bh
@@ -476,11 +490,11 @@ matching AS (
         OR ($8 = 'stale' AND is_stale = true)
         OR ($8 = 'selected')
     )
-    AND ($28::boolean = false OR needs_reboot = true)
-    AND ($29::boolean = false OR is_stale = false)
+    AND ($30::boolean = false OR needs_reboot = true)
+    AND ($31::boolean = false OR is_stale = false)
 ),
 facet_values AS (
-    SELECT CASE $30::text
+    SELECT CASE $32::text
             WHEN 'os' THEN lower(m.os_type)
             WHEN 'os_version' THEN COALESCE(m.os_version, '')
             WHEN 'agent_version' THEN COALESCE(m.agent_version, '')
@@ -488,23 +502,23 @@ facet_values AS (
             WHEN 'ssg_version' THEN COALESCE(m.ssg_version, '')
             WHEN 'auto_update' THEN m.auto_update::text
             WHEN 'needs_reboot' THEN COALESCE(m.needs_reboot, false)::text
-            WHEN 'connection' THEN CASE WHEN m.api_id IN (SELECT unnest($24::text[])) THEN 'connected' ELSE 'offline' END
+            WHEN 'connection' THEN CASE WHEN m.api_id IN (SELECT unnest($26::text[])) THEN 'connected' ELSE 'offline' END
             WHEN 'reporting' THEN CASE
                 WHEN m.status = 'pending' THEN 'awaiting'
-                WHEN m.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $26::int) THEN 'reporting'
-                WHEN m.api_id IN (SELECT unnest($24::text[])) THEN 'overdue'
+                WHEN m.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $28::int) THEN 'reporting'
+                WHEN m.api_id IN (SELECT unnest($26::text[])) THEN 'overdue'
                 ELSE 'stale'
             END
         END AS value,
         NULL::text AS label
     FROM matching m
-    WHERE $30::text NOT IN ('group', 'integrations')
+    WHERE $32::text NOT IN ('group', 'integrations')
     UNION ALL
     SELECT COALESCE(hgm.host_group_id, '~none') AS value, COALESCE(hg.name, 'No group') AS label
     FROM matching m
     LEFT JOIN host_group_memberships hgm ON hgm.host_id = m.id
     LEFT JOIN host_groups hg ON hg.id = hgm.host_group_id
-    WHERE $30::text = 'group'
+    WHERE $32::text = 'group'
     UNION ALL
     SELECT x.value, NULL::text AS label
     FROM matching m
@@ -513,7 +527,7 @@ facet_values AS (
         (CASE WHEN m.compliance_enabled THEN 'compliance' END),
         (CASE WHEN NOT m.docker_enabled AND NOT m.compliance_enabled THEN 'none' END)
     ) AS x(value)
-    WHERE $30::text = 'integrations' AND x.value IS NOT NULL
+    WHERE $32::text = 'integrations' AND x.value IS NOT NULL
 )
 SELECT fv.value::text AS value,
        COUNT(*)::int AS count,
@@ -549,6 +563,8 @@ type GetHostColumnFacetParams struct {
 	FHostname             *string          `json:"f_hostname"`
 	FIp                   *string          `json:"f_ip"`
 	FNotes                *string          `json:"f_notes"`
+	Hypervisor            *string          `json:"hypervisor"`
+	GuestKind             *string          `json:"guest_kind"`
 	LiveConnection        *string          `json:"live_connection"`
 	ConnectedApiIds       []string         `json:"connected_api_ids"`
 	LiveReporting         *string          `json:"live_reporting"`
@@ -591,6 +607,8 @@ func (q *Queries) GetHostColumnFacet(ctx context.Context, arg GetHostColumnFacet
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.Hypervisor,
+		arg.GuestKind,
 		arg.LiveConnection,
 		arg.ConnectedApiIds,
 		arg.LiveReporting,
@@ -686,7 +704,7 @@ func (q *Queries) GetHostPackageStats(ctx context.Context, hostID string) (GetHo
 const getHostPackagesForScopedApi = `-- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name, p.description as pkg_description, p.category as pkg_category
+    p.name as pkg_name, COALESCE((CASE WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description ELSE left(p.description, 1000) || ' [...]' END), '')::text AS pkg_description, p.category as pkg_category
 FROM host_packages hp
 JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1
@@ -703,7 +721,7 @@ type GetHostPackagesForScopedApiRow struct {
 	IsSecurityUpdate bool             `json:"is_security_update"`
 	LastChecked      pgtype.Timestamp `json:"last_checked"`
 	PkgName          string           `json:"pkg_name"`
-	PkgDescription   *string          `json:"pkg_description"`
+	PkgDescription   string           `json:"pkg_description"`
 	PkgCategory      *string          `json:"pkg_category"`
 }
 
@@ -737,6 +755,24 @@ func (q *Queries) GetHostPackagesForScopedApi(ctx context.Context, hostID string
 		return nil, err
 	}
 	return items, nil
+}
+
+const getHostPackagesReadSize = `-- name: GetHostPackagesReadSize :one
+SELECT COUNT(*)::bigint AS row_count, COALESCE(SUM(LEAST(octet_length(p.description), 1000)), 0)::bigint AS text_bytes
+FROM host_packages hp JOIN packages p ON p.id = hp.package_id WHERE hp.host_id = $1
+`
+
+type GetHostPackagesReadSizeRow struct {
+	RowCount  int64 `json:"row_count"`
+	TextBytes int64 `json:"text_bytes"`
+}
+
+// How much GetHostPackagesForScopedApi reads: its rows, and the bytes of the descriptions.
+func (q *Queries) GetHostPackagesReadSize(ctx context.Context, hostID string) (GetHostPackagesReadSizeRow, error) {
+	row := q.db.QueryRow(ctx, getHostPackagesReadSize, hostID)
+	var i GetHostPackagesReadSizeRow
+	err := row.Scan(&i.RowCount, &i.TextBytes)
+	return i, err
 }
 
 const getHostPackagesWithPackages = `-- name: GetHostPackagesWithPackages :many
@@ -839,7 +875,8 @@ WITH base_hosts AS (
             WHERE hgm.host_id = h.id
         ), '')::text AS first_group_name
     FROM hosts h
-    WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%')
+    WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $5 || '%'))
     AND (
         $6::text IS NULL
         OR ($6 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -874,16 +911,20 @@ WITH base_hosts AS (
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $22 || '%' END))
     AND ($23::text IS NULL OR (CASE WHEN $23 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $23 || '%' END))
     AND ($24::text IS NULL OR (CASE WHEN $24 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $24 || '%' END))
-    AND (
-        $25::text IS NULL
-        OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
-    )
+    AND ($25::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $25))
+    AND ($26::text IS NULL OR (CASE WHEN $26 = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $26) END))
     AND (
         $27::text IS NULL
-        OR $27 = CASE
+        OR (h.api_id IN (SELECT unnest($28::text[]))) = ($27 = 'connected')
+    )
+    AND (
+        $29::text IS NULL
+        OR $29 = CASE
             WHEN h.status = 'pending' THEN 'awaiting'
-            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $28::int) THEN 'reporting'
-            WHEN h.api_id IN (SELECT unnest($26::text[])) THEN 'overdue'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $30::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($28::text[])) THEN 'overdue'
             ELSE 'stale'
         END
     )
@@ -902,16 +943,16 @@ enriched_hosts AS (
            COALESCE(hp.updates_count, 0)::int AS updates_count,
            COALESCE(hp.security_count, 0)::int AS security_updates_count,
            COALESCE(hp.total_count, 0)::int AS total_packages_count,
-           (bh.status = 'active' AND bh.last_update < $29::timestamp) AS is_stale,
+           (bh.status = 'active' AND bh.last_update < $31::timestamp) AS is_stale,
            CASE
-               WHEN bh.status = 'active' AND bh.last_update < $29::timestamp THEN 'inactive'
+               WHEN bh.status = 'active' AND bh.last_update < $31::timestamp THEN 'inactive'
                ELSE bh.status
            END AS effective_status,
            ((CASE WHEN bh.docker_enabled THEN 1 ELSE 0 END) + (CASE WHEN bh.compliance_enabled THEN 1 ELSE 0 END))::int AS integrations_count,
            CASE
                WHEN bh.last_update IS NULL THEN 'stale'
-               WHEN bh.last_update >= $30::timestamp THEN 'reporting'
-               WHEN bh.last_update >= $29::timestamp THEN 'overdue'
+               WHEN bh.last_update >= $32::timestamp THEN 'reporting'
+               WHEN bh.last_update >= $31::timestamp THEN 'overdue'
                ELSE 'stale'
            END AS reporting_state,
            CASE
@@ -936,8 +977,8 @@ filtered_hosts AS (
         OR ($10 = 'stale' AND is_stale = true)
         OR ($10 = 'selected')
     )
-    AND ($31::boolean = false OR needs_reboot = true)
-    AND ($32::boolean = false OR is_stale = false)
+    AND ($33::boolean = false OR needs_reboot = true)
+    AND ($34::boolean = false OR is_stale = false)
 )
 SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version,
     status, agent_version, auto_update, notes, api_id,
@@ -1018,6 +1059,8 @@ type GetHostsWithCountsParams struct {
 	FHostname             *string          `json:"f_hostname"`
 	FIp                   *string          `json:"f_ip"`
 	FNotes                *string          `json:"f_notes"`
+	Hypervisor            *string          `json:"hypervisor"`
+	GuestKind             *string          `json:"guest_kind"`
 	LiveConnection        *string          `json:"live_connection"`
 	ConnectedApiIds       []string         `json:"connected_api_ids"`
 	LiveReporting         *string          `json:"live_reporting"`
@@ -1095,6 +1138,8 @@ func (q *Queries) GetHostsWithCounts(ctx context.Context, arg GetHostsWithCounts
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.Hypervisor,
+		arg.GuestKind,
 		arg.LiveConnection,
 		arg.ConnectedApiIds,
 		arg.LiveReporting,
@@ -1185,7 +1230,8 @@ WITH base_hosts AS (
             ELSE 'stale'
         END AS reporting_state
     FROM hosts h
-    WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%')
+    WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%'
+        OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $5 || '%'))
     AND (
         $6::text IS NULL
         OR ($6 = 'ungrouped' AND NOT EXISTS (SELECT 1 FROM host_group_memberships hgm WHERE hgm.host_id = h.id))
@@ -1220,16 +1266,20 @@ WITH base_hosts AS (
     AND ($22::text IS NULL OR (CASE WHEN $22 = '' THEN COALESCE(h.hostname, '') = '' ELSE h.hostname ILIKE '%' || $22 || '%' END))
     AND ($23::text IS NULL OR (CASE WHEN $23 = '' THEN COALESCE(h.ip, '') = '' ELSE h.ip ILIKE '%' || $23 || '%' END))
     AND ($24::text IS NULL OR (CASE WHEN $24 = '' THEN COALESCE(h.notes, '') = '' ELSE h.notes ILIKE '%' || $24 || '%' END))
-    AND (
-        $25::text IS NULL
-        OR (h.api_id IN (SELECT unnest($26::text[]))) = ($25 = 'connected')
-    )
+    AND ($25::text IS NULL OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.node_host_id = $25))
+    AND ($26::text IS NULL OR (CASE WHEN $26 = 'none'
+        THEN h.id NOT IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL)
+        ELSE h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.kind = $26) END))
     AND (
         $27::text IS NULL
-        OR $27 = CASE
+        OR (h.api_id IN (SELECT unnest($28::text[]))) = ($27 = 'connected')
+    )
+    AND (
+        $29::text IS NULL
+        OR $29 = CASE
             WHEN h.status = 'pending' THEN 'awaiting'
-            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $28::int) THEN 'reporting'
-            WHEN h.api_id IN (SELECT unnest($26::text[])) THEN 'overdue'
+            WHEN h.last_update >= (now() AT TIME ZONE 'UTC') - make_interval(mins => $30::int) THEN 'reporting'
+            WHEN h.api_id IN (SELECT unnest($28::text[])) THEN 'overdue'
             ELSE 'stale'
         END
     )
@@ -1254,8 +1304,8 @@ filtered_hosts AS (
         OR ($10 = 'stale' AND bh.is_stale = true)
         OR ($10 = 'selected')
     )
-    AND ($29::boolean = false OR bh.needs_reboot = true)
-    AND ($30::boolean = false OR bh.is_stale = false)
+    AND ($31::boolean = false OR bh.needs_reboot = true)
+    AND ($32::boolean = false OR bh.is_stale = false)
 ),
 ordered_page AS (
     SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, report_rejected_at, report_rejected_reason, read_only_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
@@ -1295,8 +1345,8 @@ ordered_page AS (
         CASE WHEN $1::text = 'integrations'     AND $2::text = 'desc' THEN integrations_count END DESC,
         last_update DESC NULLS LAST,
         id ASC
-    LIMIT  $32::int
-    OFFSET $31::int
+    LIMIT  $34::int
+    OFFSET $33::int
 )
 SELECT op.id, op.machine_id, op.friendly_name, op.hostname, op.ip, op.os_type, op.os_version,
     op.status, op.agent_version, op.auto_update, op.notes, op.api_id,
@@ -1382,6 +1432,8 @@ type GetHostsWithPageCountsParams struct {
 	FHostname             *string          `json:"f_hostname"`
 	FIp                   *string          `json:"f_ip"`
 	FNotes                *string          `json:"f_notes"`
+	Hypervisor            *string          `json:"hypervisor"`
+	GuestKind             *string          `json:"guest_kind"`
 	LiveConnection        *string          `json:"live_connection"`
 	ConnectedApiIds       []string         `json:"connected_api_ids"`
 	LiveReporting         *string          `json:"live_reporting"`
@@ -1458,6 +1510,8 @@ func (q *Queries) GetHostsWithPageCounts(ctx context.Context, arg GetHostsWithPa
 		arg.FHostname,
 		arg.FIp,
 		arg.FNotes,
+		arg.Hypervisor,
+		arg.GuestKind,
 		arg.LiveConnection,
 		arg.ConnectedApiIds,
 		arg.LiveReporting,
@@ -1624,93 +1678,54 @@ func (q *Queries) GetOSDistributionByTypeAndVersion(ctx context.Context) ([]GetO
 }
 
 const getRecentHosts = `-- name: GetRecentHosts :many
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts ORDER BY last_update DESC LIMIT $1
+SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, status, last_update, agent_version, docker_enabled, needs_reboot,
+    api_id, host_down_alerts_enabled, read_only_at
+FROM hosts ORDER BY last_update DESC LIMIT $1
 `
 
-func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]Host, error) {
+type GetRecentHostsRow struct {
+	ID                    string           `json:"id"`
+	FriendlyName          string           `json:"friendly_name"`
+	Hostname              *string          `json:"hostname"`
+	Ip                    *string          `json:"ip"`
+	OsType                string           `json:"os_type"`
+	OsVersion             string           `json:"os_version"`
+	Architecture          *string          `json:"architecture"`
+	Status                string           `json:"status"`
+	LastUpdate            pgtype.Timestamp `json:"last_update"`
+	AgentVersion          *string          `json:"agent_version"`
+	DockerEnabled         bool             `json:"docker_enabled"`
+	NeedsReboot           *bool            `json:"needs_reboot"`
+	ApiID                 string           `json:"api_id"`
+	HostDownAlertsEnabled *bool            `json:"host_down_alerts_enabled"`
+	ReadOnlyAt            pgtype.Timestamp `json:"read_only_at"`
+}
+
+func (q *Queries) GetRecentHosts(ctx context.Context, limit int32) ([]GetRecentHostsRow, error) {
 	rows, err := q.db.Query(ctx, getRecentHosts, limit)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []Host
+	var items []GetRecentHostsRow
 	for rows.Next() {
-		var i Host
+		var i GetRecentHostsRow
 		if err := rows.Scan(
 			&i.ID,
-			&i.MachineID,
 			&i.FriendlyName,
+			&i.Hostname,
 			&i.Ip,
 			&i.OsType,
 			&i.OsVersion,
 			&i.Architecture,
-			&i.LastUpdate,
 			&i.Status,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-			&i.ApiID,
-			&i.ApiKey,
+			&i.LastUpdate,
 			&i.AgentVersion,
-			&i.AutoUpdate,
-			&i.CpuCores,
-			&i.CpuModel,
-			&i.DiskDetails,
-			&i.DnsServers,
-			&i.GatewayIp,
-			&i.Hostname,
-			&i.KernelVersion,
-			&i.InstalledKernelVersion,
-			&i.LoadAverage,
-			&i.NetworkInterfaces,
-			&i.RamInstalled,
-			&i.SelinuxStatus,
-			&i.SwapSize,
-			&i.SystemUptime,
-			&i.BootTime,
-			&i.Notes,
-			&i.NeedsReboot,
-			&i.RebootReason,
-			&i.PatchRebootPendingBootTime,
 			&i.DockerEnabled,
-			&i.ComplianceEnabled,
-			&i.ComplianceOnDemandOnly,
-			&i.ComplianceOpenscapEnabled,
-			&i.ComplianceDockerBenchEnabled,
-			&i.ComplianceScannerStatus,
-			&i.ComplianceScannerUpdatedAt,
-			&i.ComplianceDefaultProfileID,
+			&i.NeedsReboot,
+			&i.ApiID,
 			&i.HostDownAlertsEnabled,
-			&i.ExpectedPlatform,
-			&i.PackageManager,
-			&i.PrimaryInterface,
-			&i.AwaitingPostPatchReportRunID,
-			&i.PackagesHash,
-			&i.ReposHash,
-			&i.InterfacesHash,
-			&i.HostnameHash,
-			&i.DockerHash,
-			&i.ComplianceHash,
-			&i.LastFullReportAt,
-			&i.ConfigVersion,
-			&i.ReportedHostID,
-			&i.EnrolmentTokenID,
-			&i.CredentialsReissuedAt,
-			&i.IdentityFingerprint,
-			&i.IdentityPrevFingerprint,
-			&i.IdentityFingerprintChangedAt,
-			&i.IdentityConflictAt,
-			&i.EnrolmentMachineID,
-			&i.InstallWarning,
-			&i.LicenseRefusedPlatform,
-			&i.AgentPermissions,
-			&i.AgentPermissionsUpdatedAt,
-			&i.VulnScanEnabledAt,
-			&i.IntegrationsReapplyAt,
-			&i.ReportRejectedAt,
-			&i.ReportRejectedReason,
-			&i.ReportRejectedMessage,
 			&i.ReadOnlyAt,
-			&i.ReadOnlyReleasedAt,
 		); err != nil {
 			return nil, err
 		}

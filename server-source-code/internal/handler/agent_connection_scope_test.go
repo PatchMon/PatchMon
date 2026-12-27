@@ -242,7 +242,7 @@ func TestTerminalProxyNeedsTheAgentInThisScope(t *testing.T) {
 		if err != nil {
 			return
 		}
-		h.handleConnection(conn, &models.Host{ID: "host", ApiID: "api-elsewhere"}, &models.User{}, "")
+		h.handleConnection(r.Context(), conn, &models.Host{ID: "host", ApiID: "api-elsewhere"}, &models.User{}, "")
 	}))
 	t.Cleanup(srv.Close)
 	client, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)

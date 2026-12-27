@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import HostDetail from "../../pages/HostDetail";
 import { adminHostsAPI, dashboardAPI } from "../../utils/api";
@@ -125,9 +126,11 @@ const renderCompliance = (
 		>
 			<ToastProvider>
 				<MemoryRouter initialEntries={[`/hosts/h1?tab=${tab}`]}>
-					<Routes>
-						<Route path="/hosts/:hostId" element={<HostDetail />} />
-					</Routes>
+					<ConfirmProvider>
+						<Routes>
+							<Route path="/hosts/:hostId" element={<HostDetail />} />
+						</Routes>
+					</ConfirmProvider>
 				</MemoryRouter>
 			</ToastProvider>
 		</QueryClientProvider>,

@@ -99,6 +99,7 @@ type Status struct {
 	EnvFilePath  *string         `json:"env_file_path"`
 	SupportTier  *string         `json:"support_tier"`
 	Refused      *RefusedRenewal `json:"refused_renewal"`
+	ProvidedBy   *string         `json:"provided_by"`
 	Actions      map[string]any  `json:"actions"`
 }
 
@@ -150,11 +151,26 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 		out.macs = by["darwin"]
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	elsewhere, err := s.KnownElsewhere(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.seats += elsewhere.ActiveHosts30d
+	out.macs += elsewhere.Limits[macOSLimitKey]
+	for key := range out.limits {
+		out.limits[key] += elsewhere.Limits[key]
+	}
+	return out, nil
 }
 
 // Status builds the Licence page status for the request's context.
 func (s *Service) Status(ctx context.Context) (*Status, error) {
+	if inWorkspace(ctx) {
+		return nil, managedElsewhere()
+	}
 	now := s.now().UTC()
 	st, err := s.store.State(ctx)
 	if err != nil {
@@ -234,10 +250,10 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 			out.Flags = append(out.Flags, "refresh_failing")
 		}
 	}
-	if st.RefreshBlockedReason == "bound_elsewhere" {
+	if st.RefreshBlockedReason == blockedElsewhere {
 		out.Flags = append(out.Flags, "bound_elsewhere")
 	}
-	if lastError == "upgrade_required" {
+	if lastError == renewalUpgradeRequired {
 		out.Flags = append(out.Flags, "upgrade_required")
 	}
 	var notices []Notice
@@ -255,15 +271,20 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	}
 	out.SupportTier = visibleSupportTier(st, v)
 	out.Refused = refusedRenewal(st, v)
+	out.ProvidedBy = providedBy(v)
 	mutable := s.guardMutation(ctx) == nil && st.Source != SourceProvisioned
 	onlineOK := mutable && s.cfg.OnlineAvailable()
 	isOnline := st.Source == SourceOnline || st.Source == SourceProvisioned
+	inFleet, err := s.heldByFleet(ctx, v)
+	if err != nil {
+		return out, err
+	}
 	out.Actions = map[string]any{
 		"activate":     onlineOK,
 		"trial":        onlineOK && v.State == StateUnlicensed && !pending,
 		"upload":       mutable,
 		"refresh":      onlineOK && isOnline,
-		"release":      mutable && st.Source != SourceNone,
+		"release":      mutable && st.Source != SourceNone && !inFleet,
 		"request_file": true,
 	}
 	return out, nil
@@ -278,6 +299,9 @@ func visibleSupportTier(st *store.LicenseState, v Verified) *string {
 }
 
 func (s *Service) SupportTier(ctx context.Context) (*string, error) {
+	if inWorkspace(ctx) {
+		return nil, nil
+	}
 	st, err := s.store.State(ctx)
 	if err != nil {
 		return nil, err
@@ -306,13 +330,25 @@ type EntitlementsView struct {
 	Plan      string                 `json:"plan,omitempty"`
 	LicenceID string                 `json:"licence_id,omitempty"`
 	Cloud     bool                   `json:"cloud"`
+	Provided  bool                   `json:"provided,omitempty"`
+	// ManagedBy is set while an MSP looks after this server, whether or not it provides a licence. Such a server is offered nothing.
+	ManagedBy *FleetHome `json:"managed_by,omitempty"`
+	// HadClients is for staff who may see users. The way out of client logins stays on their pages without the module.
+	HadClients bool `json:"had_clients,omitempty"`
+	// OwnWorkspaces is for the same staff, on a server that can have workspaces.
+	OwnWorkspaces bool `json:"own_workspaces,omitempty"`
+	// HasWorkspaces is for the same staff, once this server has or had a workspace.
+	HasWorkspaces bool `json:"has_workspaces,omitempty"`
 }
 
 // View builds the entitlements body; the banner is only computed for licence managers.
 func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 	e := s.Entitlements(ctx)
+	if inWorkspace(ctx) {
+		return EntitlementsView{Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e)}
+	}
 	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e),
-		Cloud: hostctx.EntryFromContext(ctx) != nil}
+		Cloud: hostctx.EntryFromContext(ctx) != nil, Provided: e.Licence.Provided(), ManagedBy: s.managedBy(ctx, e.Licence)}
 	if e.Licence.Usable() && e.Licence.Payload != nil {
 		out.Label = e.Licence.Payload.Label
 		out.Plan = e.Licence.Payload.Plan
@@ -328,6 +364,11 @@ func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 
 func (s *Service) banner(ctx context.Context, e Entitlements) map[string]string {
 	v := e.Licence
+	if v.Reason != ReasonClockRollback {
+		if b := s.providedRefusalBanner(ctx, v); b != nil {
+			return b
+		}
+	}
 	switch {
 	case v.Reason == ReasonClockRollback:
 		return map[string]string{"level": "danger", "message": "The server clock is behind the last licence check. Correct the clock; nothing has been deleted."}

@@ -14,6 +14,7 @@ import {
 	LayoutDashboard,
 	LifeBuoy,
 	MailCheck,
+	Network,
 	Package,
 	PackageSearch,
 	PencilRuler,
@@ -194,7 +195,7 @@ export const PERMISSION_GROUPS = [
 		id: "administration",
 		name: "Administration",
 		description:
-			"Organisation-level control: users, settings, licence, billing, notifications, data export",
+			"Organisation-level control: users, settings, licence, billing, notifications, fleet, data export",
 		riskLevel: RISK_LEVELS.HIGH,
 		icon: Crown,
 		permissions: [
@@ -243,6 +244,20 @@ export const PERMISSION_GROUPS = [
 				icon: CreditCard,
 			},
 			{
+				key: "can_view_fleet",
+				label: "View Fleet",
+				description:
+					"Open the Fleet page: every client's name, address, status and counts",
+				icon: Network,
+			},
+			{
+				key: "can_manage_fleet",
+				label: "Manage Fleet",
+				description:
+					"Add clients to the fleet, confirm the servers that join, and remove them",
+				icon: Network,
+			},
+			{
 				key: "can_export_data",
 				label: "Export Data",
 				description: "Download and export data and reports",
@@ -264,10 +279,10 @@ export const withPermissionDefaults = (roleObj) => {
 	return role;
 };
 
-export const countPermissions = (roleObj) => {
+export const countPermissions = (roleObj, groups = PERMISSION_GROUPS) => {
 	let enabled = 0;
 	let total = 0;
-	for (const group of PERMISSION_GROUPS) {
+	for (const group of groups) {
 		for (const perm of group.permissions) {
 			total++;
 			if (roleObj[perm.key]) enabled++;

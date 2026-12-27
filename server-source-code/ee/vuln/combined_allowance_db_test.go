@@ -254,7 +254,7 @@ func TestMacClassifierCopiesAgree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	states, err := d.Queries.ListVulnHostStates(ctx)
+	states, err := d.Queries.ListVulnHostStates(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -25,6 +26,9 @@ type AlertsHandler struct {
 func NewAlertsHandler(alerts *store.AlertsStore, alertConfig *store.AlertConfigStore, db database.DBProvider) *AlertsHandler {
 	return &AlertsHandler{alerts: alerts, alertConfig: alertConfig, db: db}
 }
+
+// maxAlertsAtOnce is for a request without a page. Its total says how many alerts there are.
+const maxAlertsAtOnce = 1000
 
 // successData wraps response for Node/frontend compatibility.
 func successData(w http.ResponseWriter, data interface{}) {
@@ -56,8 +60,7 @@ var alertListStatuses = map[string]bool{
 //
 // Sending `page` or `limit` opts into server-side pagination: the response
 // gains a `pagination` object and only that page of rows is returned. Without
-// either the full list comes back as before, which the dashboard and overview
-// widgets rely on to aggregate across every alert.
+// either it returns the first maxAlertsAtOnce rows and the total.
 func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 
@@ -97,6 +100,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	pageParam, limitParam := q.Get("page"), q.Get("limit")
 	paginated := pageParam != "" || limitParam != ""
+	params.Limit = maxAlertsAtOnce
 	if paginated {
 		page, _ := strconv.Atoi(pageParam)
 		if page <= 0 {
@@ -113,6 +117,12 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 		params.Page = clampPageForLimit(page, limit)
 	}
 
+	rows, err := h.alerts.Count(r.Context(), params.Limit)
+	place := placeToRead(w, r, readAlertRow*rows, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	alerts, total, err := h.alerts.ListFiltered(r.Context(), params)
 	if err != nil {
 		slog.Error("alerts: list failed", "error", err)
@@ -121,7 +131,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !paginated {
-		successData(w, alerts)
+		place.json(map[string]interface{}{"success": true, "data": alerts, "total": total})
 		return
 	}
 
@@ -129,7 +139,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	if pages < 1 {
 		pages = 1
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"success": true,
 		"data":    alerts,
 		"pagination": map[string]interface{}{
@@ -139,6 +149,17 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 			"pages": pages,
 		},
 	})
+}
+
+// Overview handles GET /alerts/overview.
+func (h *AlertsHandler) Overview(w http.ResponseWriter, r *http.Request) {
+	overview, err := h.alerts.Overview(r.Context(), truncateUTF8(r.URL.Query().Get("tz"), 64), time.Now())
+	if err != nil {
+		slog.Error("alerts: overview failed", "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to fetch the alert overview")
+		return
+	}
+	successData(w, overview)
 }
 
 // ListTypes handles GET /alerts/types. The paginated list can no longer
@@ -200,7 +221,9 @@ func (h *AlertsHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 	successData(w, alert)
 }
 
-// GetHistory handles GET /alerts/:id/history.
+const alertHistoryPage = 200
+
+// GetHistory handles GET /alerts/:id/history: the newest first, and more with page.
 func (h *AlertsHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == "" {
@@ -208,13 +231,18 @@ func (h *AlertsHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := h.db.DB(r.Context())
-	rows, err := d.Queries.ListAlertHistoryByAlertID(r.Context(), id)
+	total, err := d.Queries.CountAlertHistory(r.Context(), id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch alert history")
 		return
 	}
-	out := alertHistoryResponse(rows)
-	successData(w, out)
+	page := clampPageForLimit(parseIntQuery(r, "page", 1), alertHistoryPage)
+	rows, err := d.Queries.ListAlertHistoryByAlertID(r.Context(), db.ListAlertHistoryByAlertIDParams{AlertID: id, RowLimit: alertHistoryPage, RowOffset: int32((page - 1) * alertHistoryPage)})
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to fetch alert history")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]interface{}{"success": true, "data": alertHistoryResponse(rows), "total": total, "page": page})
 }
 
 func alertHistoryResponse(rows []db.ListAlertHistoryByAlertIDRow) []map[string]interface{} {
@@ -258,7 +286,7 @@ func (h *AlertsHandler) PerformAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Action   string                 `json:"action"`
-		Metadata map[string]interface{} `json:"metadata" max:"16384"`
+		Metadata map[string]interface{} `json:"metadata" max:"1024"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Action == "" {
 		Error(w, http.StatusBadRequest, "Invalid request body")

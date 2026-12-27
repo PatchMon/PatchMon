@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -19,6 +20,8 @@ type ReleaseNotesAcceptanceHandler struct {
 func NewReleaseNotesAcceptanceHandler(store *store.ReleaseNotesAcceptanceStore, log *slog.Logger) *ReleaseNotesAcceptanceHandler {
 	return &ReleaseNotesAcceptanceHandler{store: store, log: log}
 }
+
+var releaseVersion = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+){1,3}([-+][0-9A-Za-z.+-]+)?$`)
 
 // AcceptRequest is the request body for POST /release-notes-acceptance/accept.
 type AcceptRequest struct {
@@ -40,6 +43,10 @@ func (h *ReleaseNotesAcceptanceHandler) Accept(w http.ResponseWriter, r *http.Re
 	}
 	if req.Version == "" {
 		Error(w, http.StatusBadRequest, "Version is required")
+		return
+	}
+	if len(req.Version) > 50 || !releaseVersion.MatchString(req.Version) {
+		Error(w, http.StatusBadRequest, "Invalid version")
 		return
 	}
 

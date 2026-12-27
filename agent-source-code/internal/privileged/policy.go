@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 
+	"patchmon-agent/internal/hypervisor"
+
 	"go.yaml.in/yaml/v3"
 )
 
@@ -38,6 +40,12 @@ type Policy struct {
 	MacOSAppStoreInstall bool
 	// AllowReboot lets the server restart the host.
 	AllowReboot bool
+	// AllowGuestInventory lets the helper list the hypervisor's guests.
+	AllowGuestInventory bool
+	// AllowGuestSnapshots lets the helper check guests and take and remove PatchMon's own snapshots of them.
+	AllowGuestSnapshots bool
+	// GuestSnapshotMaxUsedPercent is the storage use at which no new snapshot is taken.
+	GuestSnapshotMaxUsedPercent int
 	// AllowPackageCleanup lets the server remove unused packages and clean the package cache.
 	AllowPackageCleanup bool
 	// AllowPackagePurge lets that removal also delete the packages' configuration files; it must be written as true.
@@ -53,7 +61,7 @@ type Policy struct {
 	// FromFile is set when a policy.yaml exists on the host, whether or not it could be trusted.
 	FromFile bool
 	// Set records allow_* keys written in the file; security-only needs them explicit.
-	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet, PackagePurgeSet bool
+	ComplianceSet, RemediationSet, DockerSocketSet, VulnInventorySet, RebootSet, PackageCleanupSet, PackagePurgeSet, GuestInventorySet bool
 }
 
 // DefaultPolicy applies when policy.yaml is missing.
@@ -65,6 +73,9 @@ func DefaultPolicy() Policy {
 		AllowVulnInventory:  true,
 		AllowReboot:         true,
 		AllowPackageCleanup: true,
+		AllowGuestInventory: true,
+
+		GuestSnapshotMaxUsedPercent: hypervisor.DefaultMaxUsedPercent,
 	}
 }
 
@@ -82,6 +93,8 @@ allow_package_cleanup: true
 allow_package_purge: false
 allow_hooks: false
 hooks_remote_managed: false
+allow_guest_inventory: true
+allow_guest_snapshots: false
 `, runAsRoot, allowDockerSocket)
 }
 
@@ -97,7 +110,7 @@ func ReportOnlyPolicy() Policy {
 }
 
 func reportOnlyPolicy() Policy {
-	return Policy{Mode: ModeReportOnly, Forced: true, FromFile: true}
+	return Policy{Mode: ModeReportOnly, Forced: true, FromFile: true, GuestSnapshotMaxUsedPercent: hypervisor.DefaultMaxUsedPercent}
 }
 
 // LoadPolicy reads path: missing gives the defaults, untrusted or unparseable gives report-only.
@@ -174,8 +187,14 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				continue
 			}
 			p.RevocationURL = u
+		case "guest_snapshot_max_used_percent":
+			n, ok := v.(int)
+			if !ok || n < 50 || n > 95 {
+				return reportOnlyPolicy(), append(warnings, "policy guest_snapshot_max_used_percent must be a whole number from 50 to 95; treating as report-only")
+			}
+			p.GuestSnapshotMaxUsedPercent = n
 		case "run_as_root", "allow_compliance", "allow_remediation", "allow_docker_socket", "allow_remote_scap_fetch", "macos_mas_drop_root", "macos_appstore_install", "allow_vuln_inventory",
-			"allow_reboot", "allow_package_cleanup", "allow_package_purge", "allow_hooks", "hooks_remote_managed":
+			"allow_reboot", "allow_package_cleanup", "allow_package_purge", "allow_hooks", "hooks_remote_managed", "allow_guest_inventory", "allow_guest_snapshots":
 			b, ok := v.(bool)
 			if !ok {
 				return reportOnlyPolicy(), append(warnings, fmt.Sprintf("policy %s must be true or false; treating as report-only", k))
@@ -207,6 +226,10 @@ func ParsePolicy(data []byte) (Policy, []string) {
 				p.AllowHooks = b
 			case "hooks_remote_managed":
 				p.HooksRemoteManaged = b
+			case "allow_guest_inventory":
+				p.AllowGuestInventory, p.GuestInventorySet = b, true
+			case "allow_guest_snapshots":
+				p.AllowGuestSnapshots = b
 			}
 		default:
 			warnings = append(warnings, fmt.Sprintf("policy key %q is not recognised and was ignored", k))
@@ -223,6 +246,29 @@ func (p Policy) CheckVulnInventory() error {
 	}
 	if !p.AllowVulnInventory {
 		return fmt.Errorf("host policy sets allow_vuln_inventory: false in %s, so the vulnerability inventory was not collected", PolicyPath)
+	}
+	return nil
+}
+
+// CheckGuestInventory returns why the policy refuses listing guests, or nil; outside full mode it needs allow_guest_inventory: true.
+func (p Policy) CheckGuestInventory() error {
+	if p.Mode != ModeFull && !p.GuestInventorySet {
+		return fmt.Errorf("host policy is %s, so %s needs allow_guest_inventory: true written in %s", p.Mode, OpGuestList, PolicyPath)
+	}
+	if !p.AllowGuestInventory {
+		return fmt.Errorf("host policy sets allow_guest_inventory: false in %s, so the guests were not listed", PolicyPath)
+	}
+	return nil
+}
+
+// CheckGuestSnapshots returns why the policy refuses working on guests, or nil. It needs allow_guest_snapshots: true
+// in every mode, and report-only refuses it even then.
+func (p Policy) CheckGuestSnapshots() error {
+	if p.Mode == ModeReportOnly {
+		return fmt.Errorf("host policy is %s in %s, so guest snapshots were refused", p.Mode, PolicyPath)
+	}
+	if !p.AllowGuestSnapshots {
+		return fmt.Errorf("guest snapshots need allow_guest_snapshots: true written in %s", PolicyPath)
 	}
 	return nil
 }
@@ -266,6 +312,11 @@ func (p Policy) Check(req *Request) error {
 	switch req.Op {
 	case OpVersion, OpMachineID, OpAgentRestart, OpAgentUpdate, OpTrustUpdate:
 		return nil
+	case OpGuestList:
+		// The handler applies CheckGuestInventory: a refusal still has to reach the server, without any guest.
+		return nil
+	case OpGuestReadProof, OpGuestCheck, OpGuestSnapshotCreate, OpGuestSnapshotStatus, OpGuestSnapshotDelete:
+		return p.CheckGuestSnapshots()
 	case OpVulnCollect:
 		return p.CheckVulnInventory()
 	case OpDockerRevoke:
@@ -333,6 +384,10 @@ type Permissions struct {
 	AllowCompliance     bool   `json:"allow_compliance"`
 	AllowDockerSocket   bool   `json:"allow_docker_socket"`
 	AllowVulnInventory  bool   `json:"allow_vuln_inventory"`
+	AllowGuestInventory bool   `json:"allow_guest_inventory"`
+	AllowGuestSnapshots bool   `json:"allow_guest_snapshots"`
+
+	GuestSnapshotMaxUsedPercent int `json:"guest_snapshot_max_used_percent"`
 }
 
 // Effective reports what the policy actually permits, after mode and explicit-key rules.
@@ -353,6 +408,10 @@ func (p Policy) Effective(privsep bool) Permissions {
 		AllowCompliance:     complianceAllowed,
 		AllowDockerSocket:   dockerAllowed,
 		AllowVulnInventory:  p.CheckVulnInventory() == nil,
+		AllowGuestInventory: p.CheckGuestInventory() == nil,
+		AllowGuestSnapshots: p.CheckGuestSnapshots() == nil,
+
+		GuestSnapshotMaxUsedPercent: p.GuestSnapshotMaxUsedPercent,
 	}
 }
 

@@ -18,6 +18,7 @@ import {
 
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import {
 	PackageListDisplay,
@@ -30,14 +31,26 @@ import FailureCausePanel from "../../components/patching/FailureCausePanel";
 import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
+import RunSteps from "../../components/patching/RunSteps";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuthOptional } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { MacSkippedNotice } from "../../ee/macos/lazy";
 import { formatDate } from "../../utils/api";
+import {
+	nodeIsGone,
+	snapshotRefusalText,
+	snapshotWarningText,
+} from "../../utils/hypervisorText";
+import { failedToLoad } from "../../utils/loadErrors";
 import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
-import { hasExtraDependencies, runMessageNotice } from "../../utils/patchRun";
+import {
+	hasExtraDependencies,
+	noOutputText,
+	runMessageNotice,
+	TERMINAL_STATUSES,
+} from "../../utils/patchRun";
 import { rebootAPI } from "../../utils/rebootApi";
 import {
 	canRetryRun,
@@ -46,6 +59,7 @@ import {
 	runSummaryText,
 } from "../../utils/runOutcome";
 import {
+	isPreparing,
 	RUN_REBOOT_LOOKUP_LIMIT,
 	restartNeedsLookup,
 	restartStillMoving,
@@ -56,20 +70,7 @@ import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
 
 // Statuses where we should open the live WebSocket stream and show the Stop
 // Run affordance. Everything else is already terminal or still scheduled.
-const LIVE_STATUSES = new Set(["running"]);
-
-// Statuses that indicate the run has reached a final state and we should stop
-// any open live stream.
-const TERMINAL_STATUSES = new Set([
-	"completed",
-	"failed",
-	"cancelled",
-	"validated",
-	"dry_run_completed",
-	"timed_out",
-	"agent_disconnected",
-	"declined",
-]);
+const isLiveRun = (run) => run?.status === "running" || Boolean(run?.stopping);
 
 // PostPatchReportPill renders one of two pills next to the run status:
 //
@@ -212,6 +213,8 @@ const RunDetail = () => {
 			// into its detail page so the user can watch the live terminal
 			// without hunting for the new row in the runs list.
 			const res = await approveMutation.mutateAsync(id);
+			const warning = snapshotWarningText(res?.snapshot_warnings);
+			if (warning) toast.warning(warning);
 			const newRunId = res?.patch_run_id;
 			const runAt = res?.run_at ? Date.parse(res.run_at) : NaN;
 			const isImmediate = Number.isFinite(runAt) && runAt - Date.now() < 5_000;
@@ -219,7 +222,11 @@ const RunDetail = () => {
 				navigate(`/patching/runs/${newRunId}`);
 			}
 		} catch (err) {
-			toast.error(err?.response?.data?.error || "Failed to approve patch run");
+			toast.error(
+				snapshotRefusalText(err) ||
+					err?.response?.data?.error ||
+					"Failed to approve patch run",
+			);
 		} finally {
 			setApprovingId(null);
 		}
@@ -237,6 +244,8 @@ const RunDetail = () => {
 	const handleRetryRun = async () => {
 		try {
 			const res = await retryRunMutation.mutateAsync(id);
+			const warning = snapshotWarningText(res?.snapshot_warnings);
+			if (warning) toast.warning(warning);
 			if (res?.pending_approval) {
 				toast.info(
 					res.message ||
@@ -253,7 +262,9 @@ const RunDetail = () => {
 				navigate(`/patching/runs/${data.patch_run_id}`);
 				return;
 			}
-			toast.error(data?.error || "Failed to retry the run");
+			toast.error(
+				snapshotRefusalText(err) || data?.error || "Failed to retry the run",
+			);
 		}
 	};
 
@@ -290,11 +301,7 @@ const RunDetail = () => {
 		}
 	};
 
-	const {
-		data: run,
-		isLoading,
-		error,
-	} = useQuery({
+	const runQuery = useQuery({
 		queryKey: ["patching-run", id],
 		queryFn: () => patchingAPI.getRunById(id),
 		enabled: !!id,
@@ -331,9 +338,20 @@ const RunDetail = () => {
 			if (restartVerdictPending(data)) {
 				return 5000;
 			}
+			if (
+				data?.steps?.some(
+					(s) => s.kind === "health_check" && s.status === "running",
+				) ||
+				(["creating", "deleting"].includes(data?.guest_snapshot?.state) &&
+					!nodeIsGone(data.guest_snapshot))
+			) {
+				return 5000;
+			}
 			return false;
 		},
 	});
+
+	const { data: run, isLoading, error } = runQuery;
 
 	const { data: runReboots } = useQuery({
 		queryKey: ["host-reboots", run?.host_id, "run", id],
@@ -348,10 +366,11 @@ const RunDetail = () => {
 	// Open / close the live output WebSocket based on run status. We
 	// intentionally key the effect on the status (not the full run object)
 	// so we don't churn the socket on unrelated metadata updates.
-	const runStatus = run?.status;
+	const isLoaded = Boolean(run?.status);
+	const isLive = isLiveRun(run);
 	useEffect(() => {
-		if (!id || !runStatus) return undefined;
-		if (!LIVE_STATUSES.has(runStatus)) {
+		if (!id || !isLoaded) return undefined;
+		if (!isLive) {
 			setIsStreamOpen(false);
 			return undefined;
 		}
@@ -412,7 +431,7 @@ const RunDetail = () => {
 				// ignore: socket may already be closed.
 			}
 		};
-	}, [id, runStatus, queryClient]);
+	}, [id, isLoaded, isLive, queryClient]);
 
 	// Reset the live buffer when the run id changes so stale output from a
 	// previous page doesn't leak into a freshly-opened run.
@@ -459,7 +478,11 @@ const RunDetail = () => {
 		);
 	}
 
-	if (error || !run) {
+	if (failedToLoad(runQuery) && error.response?.status !== 404) {
+		return <LoadError query={runQuery} what="the patch run" />;
+	}
+
+	if (!run) {
 		return (
 			<div className="bg-danger-50 border border-danger-200 rounded-md p-4 dark:bg-danger-900/30 dark:border-danger-700">
 				<div className="flex">
@@ -469,7 +492,7 @@ const RunDetail = () => {
 							Patch run not found
 						</h3>
 						<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-							The requested patch run either doesn't exist or failed to load.
+							The requested patch run doesn't exist.
 						</p>
 						<Link
 							to="/patching?tab=runs"
@@ -509,17 +532,14 @@ const RunDetail = () => {
 	// sees stdout/stderr lines as they arrive. Once the run reaches a
 	// terminal state the agent re-sends the full authoritative output and
 	// we display the persisted value from the run query.
-	const rawShell =
-		LIVE_STATUSES.has(run.status) && liveOutput
-			? liveOutput
-			: run.shell_output || "";
+	const rawShell = isLive && liveOutput ? liveOutput : run.shell_output || "";
 
 	// Normalize shell output: apt/dpkg use \r to overwrite the same line
 	// (progress bars); show each overwrite as its own line so the user gets
 	// a readable scrollback.
 	const shellDisplay = rawShell
 		? rawShell.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
-		: "(No output yet)";
+		: noOutputText(run);
 
 	const canStop =
 		run.status === "running" &&
@@ -930,6 +950,8 @@ const RunDetail = () => {
 
 					{!notice && <MacSkippedNotice run={run} />}
 
+					<RunSteps run={run} canManage={canManage} runQuery={runQuery} />
+
 					<RemovedPackagesNotice run={run} />
 
 					<RunItemsCard items={run.items} />
@@ -941,7 +963,7 @@ const RunDetail = () => {
 								<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 									Shell output
 								</h3>
-								{isStreamOpen && run.status === "running" && (
+								{isStreamOpen && isLive && (
 									<span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
 										<span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
 										Live
@@ -1037,10 +1059,9 @@ const RunDetail = () => {
 							</div>
 							<div className="px-6 py-4 space-y-3">
 								<p className="text-sm text-secondary-600 dark:text-white/80">
-									Stop keeps the next step from starting. While packages are
-									being changed, the package manager runs to its end and the run
-									shows as stopping. After that the agent sends its final output
-									and an updated inventory.
+									{isPreparing(run)
+										? "Nothing has been installed yet, so the host stays as it is. A snapshot that is being taken is finished first, and then deleted."
+										: `Stop keeps the next step from starting. While packages are being changed, the package manager runs to its end and the run shows as stopping. After that the agent sends its final output and an updated inventory.${run.guest_snapshot?.state === "present" ? " The snapshot taken before patching is kept." : ""}`}
 								</p>
 								<div className="p-3 bg-danger-50 dark:bg-danger-900/40 border border-danger-200 dark:border-danger-700 rounded-md">
 									<p className="text-sm text-danger-700 dark:text-danger-300">

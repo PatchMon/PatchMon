@@ -1,0 +1,17 @@
+{
+	"op": "guest.snapshot_create",
+	"guest": {
+		"external_id": "104",
+		"kind": "vm",
+		"hardware_uuid": "5b0c0f5e-0d0b-4f0e-9a55-3f1f4c1f7f10",
+		"platform_uid": "k2v9x0q7m4c8b1z6t3ha",
+		"macs": ["bc:24:11:aa:bb:cc"]
+	},
+	"snapshot": {
+		"name": "patchmon-20261230T0200-1a2b3c4d",
+		"ref": "",
+		"run_id": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+		"taken_at": "",
+		"delete_after": "2027-01-02T02:00:00Z"
+	}
+}

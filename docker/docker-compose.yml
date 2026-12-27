@@ -50,6 +50,9 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      # Only the server may see the fleet join code; env_file would pass it here too.
+      PATCHMON_FLEET_JOIN: ""
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
@@ -69,6 +72,8 @@ services:
     image: redis:7-alpine
     restart: unless-stopped
     env_file: .env
+    environment:
+      PATCHMON_FLEET_JOIN: ""
     command: redis-server --requirepass ${REDIS_PASSWORD}
     volumes:
       - redis_data:/data

@@ -5,7 +5,9 @@ import (
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy/vulngate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -23,8 +25,14 @@ type ModuleDeps struct {
 	Queue       *asynq.Client
 	AgentLimit  func(http.Handler) http.Handler
 	Log         *slog.Logger
+	Redis       *hostctx.RedisResolver
+	// MultiContext is true when the server has a context registry.
+	MultiContext bool
+	// Workspaces is nil unless this server has workspaces.
+	Workspaces *hostctx.Workspaces
 	// VulnScanGate is always non-nil once the server is assembled.
 	VulnScanGate vulngate.VulnScanGate
+	Users        *handler.UsersHandler
 }
 
 // ModuleRoutes mounts a module's routes: Agent under /api/v1 without user auth, User inside the session-authenticated group.

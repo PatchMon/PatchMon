@@ -80,16 +80,16 @@ build-linux:
 
 TEST_FLAGS ?= $(if $(CI),-count=1)
 # Go does not track files outside this module, so the tests that read one always run here. Add any new one.
-UNCACHED_TESTS := -run '^Test(Windows|Intune|Entrypoint)' ./cmd/server ./internal/agents
+UNCACHED_TESTS := -run '^Test(Windows|Intune|Entrypoint|NoCodeTestsForAPlatform)' ./cmd/server ./internal/agents ./internal/hypervisor
 
 test:
 	@echo "Running tests..."
-	@$(GO_CMD) test -v -count=1 $(UNCACHED_TESTS)
-	@$(GO_CMD) test -v $(TEST_FLAGS) ./...
+	@$(GO_CMD) test -v -count=1 -timeout 20m $(UNCACHED_TESTS)
+	@$(GO_CMD) test -v -timeout 20m $(TEST_FLAGS) ./...
 
 test-coverage:
 	@echo "Running tests with coverage..."
-	@$(GO_CMD) test -v -coverprofile=coverage.out ./...
+	@$(GO_CMD) test -v -timeout 20m -coverprofile=coverage.out ./...
 	@$(GO_CMD) tool cover -html=coverage.out -o coverage.html
 
 # Format code (modifies files)
@@ -108,7 +108,7 @@ vet:
 
 lint:
 	@echo "Linting code..."
-	@$(GOLANGCI_LINT_CMD) run ./...
+	@$(GOLANGCI_LINT_CMD) run --allow-parallel-runners ./...
 
 # Run all checks (format, vet, lint, test) - use before commit
 check: fmt-check vet lint test

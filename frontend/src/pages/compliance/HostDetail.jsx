@@ -11,10 +11,12 @@ import {
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import HostComplianceDetail from "../../components/compliance/HostComplianceDetail";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import { useToast } from "../../contexts/ToastContext";
 import { dashboardAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const ComplianceHostDetail = () => {
 	const { id } = useParams();
@@ -77,16 +79,14 @@ const ComplianceHostDetail = () => {
 		triggerScanMutation.isPending || hasRunningScan || pendingScanAt !== null;
 
 	// Fetch host details
-	const {
-		data: host,
-		isLoading,
-		error,
-	} = useQuery({
+	const query = useQuery({
 		queryKey: ["compliance-host", id],
 		queryFn: () => dashboardAPI.getHostDetail(id).then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 		refetchOnWindowFocus: false,
 	});
+
+	const { data: host, isLoading, error } = query;
 
 	// WebSocket connection status using polling (secure - uses httpOnly cookies)
 	const [ws_status, set_ws_status] = useState(null);
@@ -127,7 +127,11 @@ const ComplianceHostDetail = () => {
 		);
 	}
 
-	if (error || !host) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the host" />;
+	}
+
+	if (!host) {
 		return (
 			<div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 				<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">

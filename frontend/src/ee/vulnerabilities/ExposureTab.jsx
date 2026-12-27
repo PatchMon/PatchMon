@@ -1,4 +1,4 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import {
 	Cpu,
 	EyeOff,
@@ -70,8 +70,6 @@ export const FINDING_KINDS = [
 	},
 ];
 
-const KIND_IDS = new Set(FINDING_KINDS.map((k) => k.id));
-
 export const findingContext = (f) => {
 	const d = f?.data || {};
 	switch (f?.kind) {
@@ -93,7 +91,14 @@ export const findingContext = (f) => {
 				.filter(Boolean)
 				.join(", ");
 		case "website":
-			return [(d.server_names || []).join(", "), d.server, d.server_version]
+			return [
+				(d.server_names || []).join(", "),
+				d.server_names_total > (d.server_names || []).length
+					? `and ${d.server_names_total - d.server_names.length} more,`
+					: null,
+				d.server,
+				d.server_version,
+			]
 				.filter(Boolean)
 				.join(" ");
 		case "unmanaged":
@@ -132,6 +137,47 @@ const sortFindings = (rows) =>
 
 const findingKey = (f) => `${f.host_id}-${f.kind}-${f.ref ?? f.title}`;
 
+const ServerNames = ({ finding }) => {
+	const total = finding.data?.server_names_total;
+	const names = useInfiniteQuery({
+		queryKey: vulnKeys.serverNames(finding),
+		queryFn: ({ pageParam }) => vulnAPI.getServerNames(finding, pageParam),
+		initialPageParam: 1,
+		getNextPageParam: (last) =>
+			last.page * last.page_size < last.total ? last.page + 1 : undefined,
+		enabled: false,
+	});
+	const shown = finding.data?.server_names?.length ?? 0;
+	if (finding.kind !== "website" || !(total > shown)) return null;
+	const loaded = (names.data?.pages || []).flatMap((p) => p.items);
+	const rest = loaded.slice(shown);
+	const done = names.data && !names.hasNextPage;
+	return (
+		<div className="basis-full space-y-1">
+			{rest.length > 0 && (
+				<p className="max-h-60 overflow-auto">{rest.join(", ")}</p>
+			)}
+			{done ? (
+				loaded.length < total && (
+					<p>
+						The first {loaded.length} of {total} names are stored.
+					</p>
+				)
+			) : (
+				<button
+					type="button"
+					onClick={() => names.fetchNextPage()}
+					disabled={names.isFetching}
+					className="text-primary-700 dark:text-primary-300 hover:underline min-h-[44px] md:min-h-0 disabled:opacity-50"
+				>
+					{loaded.length > 0 ? "Show more names" : `Show all ${total} names`}
+				</button>
+			)}
+			{names.error && <p>Could not load the names. Try again.</p>}
+		</div>
+	);
+};
+
 const HostLink = ({ row }) => (
 	<Link
 		to={`/hosts/${row.host_id}?tab=vulnerabilities`}
@@ -153,7 +199,7 @@ const CertBadge = ({ finding }) => {
 	);
 };
 
-export const FindingsList = ({ rows }) => {
+export const FindingsList = ({ rows, allNames = true }) => {
 	const sorted = sortFindings(rows);
 	return (
 		<>
@@ -198,6 +244,7 @@ export const FindingsList = ({ rows }) => {
 									<div className="flex flex-wrap items-center gap-2">
 										<span>{findingContext(f) || "-"}</span>
 										<CertBadge finding={f} />
+										{allNames && <ServerNames finding={f} />}
 									</div>
 								</td>
 								<td
@@ -234,6 +281,11 @@ export const FindingsList = ({ rows }) => {
 							</p>
 						)}
 						<CertBadge finding={f} />
+						{allNames && (
+							<div className="font-mono text-xs text-secondary-500 dark:text-white/70 [overflow-wrap:anywhere]">
+								<ServerNames finding={f} />
+							</div>
+						)}
 					</li>
 				))}
 			</ul>
@@ -311,12 +363,17 @@ const FirewallHosts = ({ hosts, findings }) => {
 	);
 };
 
-const ExposureTab = ({ section, onSection }) => {
-	const active = KIND_IDS.has(section) ? section : "port";
+const ExposureTab = ({
+	section,
+	onSection,
+	kinds = FINDING_KINDS,
+	allNames = true,
+}) => {
+	const active = kinds.some((k) => k.id === section) ? section : "port";
 	const seg = useGlassSegmented([active]);
 	const coverage = useVulnCoverage({ scope: "exposure" });
 	const results = useQueries({
-		queries: FINDING_KINDS.map((k) => ({
+		queries: kinds.map((k) => ({
 			queryKey: vulnKeys.findings(k.id),
 			queryFn: () => vulnAPI.getFindings(k.id),
 		})),
@@ -326,8 +383,8 @@ const ExposureTab = ({ section, onSection }) => {
 		queryFn: vulnAPI.getHosts,
 		enabled: active === "firewall",
 	});
-	const idx = FINDING_KINDS.findIndex((k) => k.id === active);
-	const meta = FINDING_KINDS[idx];
+	const idx = kinds.findIndex((k) => k.id === active);
+	const meta = kinds[idx];
 	const current = results[idx];
 	const rows = current.data || [];
 
@@ -339,7 +396,7 @@ const ExposureTab = ({ section, onSection }) => {
 				data-tone="soft"
 			>
 				{seg.indicator}
-				{FINDING_KINDS.map((k, i) => {
+				{kinds.map((k, i) => {
 					const Icon = k.icon;
 					return (
 						<Chip
@@ -356,7 +413,7 @@ const ExposureTab = ({ section, onSection }) => {
 			</div>
 			{current.isLoading ? (
 				<LoadingBlock className="h-40" />
-			) : current.error ? (
+			) : current.error && !current.data ? (
 				<ErrorPanel error={current.error} onRetry={current.refetch} />
 			) : rows.length === 0 ? (
 				<EmptyState
@@ -367,7 +424,7 @@ const ExposureTab = ({ section, onSection }) => {
 					{meta.empty}
 				</EmptyState>
 			) : (
-				<FindingsList rows={rows} />
+				<FindingsList rows={rows} allNames={allNames} />
 			)}
 			{active === "firewall" && hostsQ.data && (
 				<FirewallHosts hosts={hostsQ.data} findings={rows} />

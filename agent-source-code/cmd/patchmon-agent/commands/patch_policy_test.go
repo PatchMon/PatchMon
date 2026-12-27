@@ -154,7 +154,7 @@ func TestRefusalOfAnUntrustedPolicyNamesFileReasonAndFix(t *testing.T) {
 		"freebsd": {"/etc/patchmon/policy.yaml is not owned by root; treating as report-only", "/etc/patchmon/policy.yaml", "is not owned by root. To fix", "as root replace it with a copy only root can write: sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > \"$d/policy.yaml\" && mv \"$d/policy.yaml\" policy.yaml && rmdir \"$d\"'. Then"},
 		"darwin":  {"/etc/patchmon/policy.yaml is a symlink; treating as report-only", "/etc/patchmon/policy.yaml", "is a symlink. To fix", "remove it as root and create it again"},
 		"linux":   {"policy does not parse (yaml: line 1); treating as report-only", "/etc/patchmon/policy.yaml", "policy does not parse (yaml: line 1). To fix", "correct its settings"},
-		"windows": {"the PatchMon data directory is not locked down by the current installer; treating policy.yaml as report-only until the installer is run again", `C:\ProgramData\PatchMon\policy.yaml`, "not locked down by the current installer. To fix", "run the PatchMon install command again"},
+		"windows": {"the PatchMon data directory is not locked down by the current installer; treating policy.yaml as report-only until the installer is run again", `C:\ProgramData\PatchMon\policy.yaml`, "not locked down by the current installer. To fix", "save a copy of it, run the PatchMon install command again, and put the file back if it is missing. Then try again"},
 	} {
 		got := localRefusalText(goos, privileged.ReportOnlyPolicy(), []string{tc.warning}, refusal)
 		for _, want := range []string{"patching was refused. Nothing was changed", tc.file, "Reason: ", tc.reason, tc.fix} {

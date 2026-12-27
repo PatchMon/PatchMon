@@ -4,20 +4,17 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import {
-	AlertTriangle,
-	ArrowLeft,
-	ExternalLink,
-	RefreshCw,
-	Save,
-	Trash2,
-} from "lucide-react";
+import { ArrowLeft, ExternalLink, RefreshCw, Save, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useReadinessNotice } from "../../hooks/useReadinessNotice";
 import { adminHostsAPI } from "../../utils/api";
+import { isHostsNotReady } from "../../utils/hypervisorApi";
+import { notReadySentences } from "../../utils/hypervisorText";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	fieldErrors,
 	policyKeys,
@@ -26,19 +23,24 @@ import {
 } from "../../utils/policiesApi";
 import { inheritanceFor } from "../../utils/policyInheritance";
 import {
+	actionsSummary,
 	emptySettings,
 	inheritedLoaded,
 	scheduleScope,
 	scheduleSummary,
+	setActions,
 	setSetting,
 	settingsEqual,
 	settingsForWrite,
 } from "../../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
+import LoadError from "../LoadError";
 import PageHeader from "../layout/PageHeader";
 import TableShell from "../ui/TableShell";
+import ActionsSection from "./ActionsSection";
 import { refusalWithHosts } from "./AssignmentsPanel";
 import InheritedNotice from "./InheritedNotice";
+import { useNotReadyGate } from "./NotReadyModal";
 import Pager, { PAGE_SIZE } from "./Pager";
 import PendingApplyBar from "./PendingApplyBar";
 import {
@@ -114,6 +116,11 @@ const EffectiveSummary = ({ effective }) => {
 			src["schedule.trigger"],
 		],
 		[
+			"Snapshot before patching",
+			actionsSummary(effective.actions),
+			src.actions,
+		],
+		[
 			"Reboot after patching",
 			REBOOT_POLICY_OPTIONS.find(
 				(o) => o.value === effective.reboot?.reboot_policy,
@@ -185,6 +192,8 @@ const OverrideEditor = ({ host }) => {
 		useAuth();
 	const canWrite = canManagePolicies();
 	const once = useSingleFlight();
+	const gate = useNotReadyGate();
+	const noticeReadiness = useReadinessNotice();
 	const [settings, setSettings] = useState(null);
 	const [errors, setErrors] = useState({});
 	const [applyResult, setApplyResult] = useState(null);
@@ -235,13 +244,15 @@ const OverrideEditor = ({ host }) => {
 		queryClient.invalidateQueries({ queryKey: policyKeys.effective(host.id) });
 		queryClient.invalidateQueries({ queryKey: ["host-integrations", host.id] });
 		queryClient.invalidateQueries({ queryKey: ["policies", "overrides"] });
+		queryClient.invalidateQueries({ queryKey: ["snapshot-readiness"] });
 	};
 
 	const save = useMutation({
-		mutationFn: () =>
+		mutationFn: (extra) =>
 			policyOverridesAPI.put(
 				host.id,
 				settingsForWrite(current, { override: true, inherited }),
+				extra,
 			),
 		onSuccess: () => {
 			setApplyResult(null);
@@ -249,7 +260,12 @@ const OverrideEditor = ({ host }) => {
 			setErrors({});
 			toast.success(`Override saved for ${host.name}`);
 		},
-		onError: (err) => {
+		onError: (err, extra) => {
+			if (isHostsNotReady(err)) {
+				setErrors({});
+				if (!extra) openNotReady(err);
+				return;
+			}
 			setErrors(fieldErrors(err));
 			toast.error(
 				refusalWithHosts(err, hostName, "Could not save the override"),
@@ -258,11 +274,27 @@ const OverrideEditor = ({ host }) => {
 		onSettled: invalidate,
 	});
 
+	const openNotReady = (error) =>
+		gate.open(error, {
+			verb: "Save",
+			fallback: "Could not save the override",
+			send: async (extra, counts) => {
+				await save.mutateAsync(extra);
+				const text = notReadySentences(counts).join(" ");
+				if (text) toast.warning(text);
+			},
+			recheck: () => ({
+				host_ids: [host.id],
+				...(Array.isArray(current.actions) ? { actions: current.actions } : {}),
+			}),
+		});
+
 	const clear = useMutation({
 		mutationFn: () => policyOverridesAPI.delete(host.id),
 		onSuccess: () => {
 			setSettings(null);
 			toast.success(`${host.name} follows its policy again`);
+			noticeReadiness({ host_ids: [host.id] });
 		},
 		onError: (err) =>
 			toast.error(
@@ -309,15 +341,8 @@ const OverrideEditor = ({ host }) => {
 			</div>
 		);
 	}
-	if (override.error) {
-		return (
-			<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex gap-3">
-				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />
-				<p className="text-sm text-danger-700 dark:text-danger-300">
-					{refusalMessage(override.error, "Could not load the override")}
-				</p>
-			</div>
-		);
+	if (failedToLoad(override)) {
+		return <LoadError query={override} what="the override" />;
 	}
 
 	const sectionProps = {
@@ -445,6 +470,12 @@ const OverrideEditor = ({ host }) => {
 				</aside>
 				<div className="space-y-6 min-w-0">
 					<ScheduleSection {...sectionProps} inherited={inherited} />
+					<ActionsSection
+						{...sectionProps}
+						onActionsChange={(actions) =>
+							setSettings((s) => setActions(s ?? stored, actions))
+						}
+					/>
 					<RebootSection {...sectionProps} />
 					<RunOptionsSection {...sectionProps} />
 					<IntegrationsSection
@@ -457,6 +488,7 @@ const OverrideEditor = ({ host }) => {
 					/>
 				</div>
 			</div>
+			{gate.modal}
 		</div>
 	);
 };
@@ -467,6 +499,7 @@ const SECTION_NAMES = {
 	run_options: "Run options",
 	integrations: "Integrations",
 	approval: "Approval",
+	actions: "Snapshot before patching",
 };
 
 const sectionList = (sections) =>
@@ -474,11 +507,12 @@ const sectionList = (sections) =>
 
 const OverridesList = ({ onOpen }) => {
 	const [offset, setOffset] = useState(0);
-	const { data, isLoading, error } = useQuery({
+	const listQuery = useQuery({
 		queryKey: policyKeys.overrides(offset),
 		queryFn: () => policyOverridesAPI.list({ limit: PAGE_SIZE, offset }),
 		placeholderData: keepPreviousData,
 	});
+	const { data, isLoading } = listQuery;
 	const rows = data?.overrides ?? [];
 	const total = data?.total ?? 0;
 	const open = (row) =>
@@ -497,10 +531,8 @@ const OverridesList = ({ onOpen }) => {
 				<div className="flex items-center justify-center h-24">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
-			) : error ? (
-				<p className="text-sm text-danger-600 dark:text-danger-400">
-					{refusalMessage(error, "Could not load the overrides")}
-				</p>
+			) : failedToLoad(listQuery) ? (
+				<LoadError query={listQuery} what="the overrides" />
 			) : rows.length === 0 ? (
 				<p className="text-sm text-secondary-500 dark:text-white">
 					No host has an override. Every host follows its policy.

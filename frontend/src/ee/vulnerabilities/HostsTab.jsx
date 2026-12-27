@@ -14,6 +14,9 @@ import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import MobileSelectAll from "../../components/ui/MobileSelectAll";
 import TableShell from "../../components/ui/TableShell";
+import { clientVulnHosts } from "../msp/client/vulnScope";
+import { useClientMode } from "../msp/useClientMode";
+import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
 import {
 	EmptyState,
 	ErrorPanel,
@@ -51,7 +54,9 @@ export const ExposedBadge = ({ exposed }) =>
 			Exposed
 		</span>
 	) : (
-		<span className="text-secondary-400 dark:text-white/40">No</span>
+		<span className="text-secondary-400 dark:text-white/40">
+			{exposed === null ? "-" : "No"}
+		</span>
 	);
 
 export const FirewallBadge = ({ firewall }) => {
@@ -80,12 +85,15 @@ const Count = ({ value, tone }) => (
 );
 
 const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
+	const workspacesOn = useWorkspacesOn();
 	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const [selected, setSelected] = useState([]);
 	const q = urlSearch.toLowerCase();
+	const clientMode = useClientMode();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.hosts,
 		queryFn: vulnAPI.getHosts,
+		select: clientMode ? clientVulnHosts : undefined,
 	});
 	const filtered = useMemo(
 		() =>
@@ -115,7 +123,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 		setSelected(allSelected ? [] : filtered.map((h) => h.host_id));
 
 	if (isLoading) return <LoadingBlock />;
-	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	if (error && !data) return <ErrorPanel error={error} onRetry={refetch} />;
 
 	const overLimit = (data || []).filter((h) => h.limit_reason === "host_limit");
 
@@ -124,7 +132,12 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 			{overLimit.length > 0 && (
 				<p className="rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
 					{overLimit.length} {overLimit.length === 1 ? "host is" : "hosts are"}{" "}
-					not scanned. {limitReasonText("host_limit", overLimit[0].limit_value)}{" "}
+					not scanned.{" "}
+					{limitReasonText(
+						"host_limit",
+						overLimit[0].limit_value,
+						workspacesOn,
+					)}{" "}
 					<LicenceLimitLink />
 				</p>
 			)}
@@ -217,7 +230,11 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 														className="badge-secondary whitespace-nowrap"
 														title={
 															h.limit_reason
-																? limitReasonText(h.limit_reason, h.limit_value)
+																? limitReasonText(
+																		h.limit_reason,
+																		h.limit_value,
+																		workspacesOn,
+																	)
 																: undefined
 														}
 													>

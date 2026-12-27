@@ -5,6 +5,7 @@ import (
 	"slices"
 	"sync"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -51,6 +52,8 @@ type registry struct {
 	modules []ModuleInfo
 	limits  []LimitInfo
 	uiFlags map[string]func(Entitlements) string
+	fleet   Fleet
+	install []string
 }
 
 var reg = &registry{}
@@ -76,6 +79,47 @@ func RegisterModule(key, label, description string) {
 		return
 	}
 	reg.modules = append(reg.modules, ModuleInfo{Key: key, Label: label, Description: description, EE: true})
+}
+
+// KeepOnInstall names modules for whoever runs the server, which a workspace never has; only ee.Register calls it.
+func KeepOnInstall(keys ...string) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.install = keys
+}
+
+func installModules() []string {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.install
+}
+
+// FleetHome is the server of the MSP whose fleet this server is in.
+type FleetHome struct {
+	Host string `json:"host"`
+	// Name is what the home calls itself. Nobody has verified it.
+	Name *string `json:"name"`
+}
+
+// Fleet is what this package asks about the fleet of this server.
+type Fleet struct {
+	// JoinedOn returns the database cluster on which this server joined the fleet a licence came from, or "" when that is not known. It keeps a copied server from ending the licence of the original.
+	JoinedOn func(ctx context.Context, d *database.DB, activationID string) (cluster string, err error)
+	// Home returns the home of the fleet this server is in now, or nil.
+	Home func(ctx context.Context, d *database.DB) (*FleetHome, error)
+}
+
+// RegisterFleet sets these lookups; only ee.Register calls it.
+func RegisterFleet(f Fleet) {
+	reg.mu.Lock()
+	defer reg.mu.Unlock()
+	reg.fleet = f
+}
+
+func registeredFleet() Fleet {
+	reg.mu.RLock()
+	defer reg.mu.RUnlock()
+	return reg.fleet
 }
 
 // RegisterLimit adds a licence limit key; only ee.Register calls it.
@@ -146,4 +190,5 @@ func resetRegistryForTest() {
 	reg.modules = nil
 	reg.limits = nil
 	reg.uiFlags = nil
+	reg.install = nil
 }

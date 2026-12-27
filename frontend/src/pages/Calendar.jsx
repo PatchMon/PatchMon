@@ -54,6 +54,7 @@ import {
 } from "../queries/pageQueries";
 import { calendarKeys } from "../utils/calendarApi";
 import { isCalendarBusy } from "../utils/license";
+import { failedToLoad } from "../utils/loadErrors";
 
 const SAVE_DELAY_MS = 800;
 const timeZoneName = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -207,7 +208,10 @@ const CalendarPage = ({ prefs }) => {
 	const unhideItem = (item) =>
 		updateHidden((current) => removeHidden(current, item));
 
-	const hostGroups = canViewHosts() ? toOptions(groupsQuery.data) : null;
+	const hostGroups =
+		canViewHosts() && !failedToLoad(groupsQuery)
+			? toOptions(groupsQuery.data)
+			: null;
 	const policies =
 		canViewHosts() && !policiesQuery.isError
 			? toOptions(policiesQuery.data)
@@ -444,8 +448,14 @@ const Calendar = () => {
 	const [searchParams] = useSearchParams();
 	const prefs = useCalendarPrefs();
 	const needsSaved = !hasFilterParams(searchParams);
+	const [openedWithFilters] = useState(!needsSaved);
 	if (needsSaved && !prefs.ready) return <LoadingBlock />;
-	return <CalendarPage prefs={prefs} />;
+	return (
+		<CalendarPage
+			key={openedWithFilters || prefs.loaded ? "saved" : "unsaved"}
+			prefs={prefs}
+		/>
+	);
 };
 
 export default Calendar;

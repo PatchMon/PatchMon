@@ -1,16 +1,19 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -21,15 +24,16 @@ import (
 
 // DashboardHandler handles dashboard routes.
 type DashboardHandler struct {
-	dashboard *store.DashboardStore
-	hosts     *store.HostsStore
-	packages  *store.PackagesStore
-	users     *store.UsersStore
-	docker    *store.DockerStore
-	activity  *store.AgentActivityStore
-	inspector *asynq.Inspector
-	agents    connectedAgents
-	reboots   *RebootAvailability
+	clientWindow func(ctx context.Context, hostID string) map[string]interface{}
+	dashboard    *store.DashboardStore
+	hosts        *store.HostsStore
+	packages     *store.PackagesStore
+	users        *store.UsersStore
+	docker       *store.DockerStore
+	activity     *store.AgentActivityStore
+	inspector    *asynq.Inspector
+	agents       connectedAgents
+	reboots      *RebootAvailability
 }
 
 // WithRebootAvailability adds the caller's reboot availability to the hosts list and host detail.
@@ -50,6 +54,16 @@ func annotateRebootItems(v *rebootView, items []map[string]interface{}) {
 			perms = p
 		}
 		v.annotate(m, apiID, perms, osType)
+	}
+}
+
+// unknownToClients answers null, not false, for features a client user has no page for.
+func unknownToClients(ctx context.Context, items ...map[string]interface{}) {
+	if !clientscope.IsClient(ctx) {
+		return
+	}
+	for _, m := range items {
+		m["docker_enabled"], m["compliance_enabled"], m["compliance_on_demand_only"] = nil, nil, nil
 	}
 }
 
@@ -102,6 +116,11 @@ func (h *DashboardHandler) attachConnectedAgents(r *http.Request, p *store.Hosts
 	if h.agents != nil {
 		p.ConnectedAPIIDs = h.agents.GetConnectedApiIDs(hostctx.TenantHostKey(r.Context()))
 	}
+}
+
+// WithClientWindow shows client users the maintenance window they keep to on a host.
+func (h *DashboardHandler) WithClientWindow(p *PatchingHandler) {
+	h.clientWindow = p.ClientWindow
 }
 
 // NewDashboardHandler creates a new dashboard handler.
@@ -218,6 +237,12 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 			params.Limit = hostsListAPIPageLimit
 		}
 	}
+	rows, notes, err := h.dashboard.HostListSize(r.Context(), params.Limit)
+	place := placeToRead(w, r, readHostRow*rows+readTextBytes*notes, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	res, err := h.dashboard.GetHostsWithCounts(r.Context(), params)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load hosts")
@@ -229,12 +254,13 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	if h.reboots != nil {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs(res.Items)), res.Items)
 	}
+	unknownToClients(r.Context(), res.Items...)
 	if limitRaw == "" {
 		// Legacy unwrapped shape — the bare array.
-		JSON(w, http.StatusOK, res.Items)
+		place.json(res.Items)
 		return
 	}
-	JSON(w, http.StatusOK, res)
+	place.json(res)
 }
 
 // hostsListParamsFromQuery parses the parameters shared by the hosts list and
@@ -289,6 +315,16 @@ func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsL
 		Error(w, http.StatusBadRequest, "Unsupported reporting filter")
 		return store.HostsListParams{}, false
 	}
+	guestKind, ok := liveFilterValue(q.Get("guest_kind"), "vm", "container", "none")
+	if !ok {
+		Error(w, http.StatusBadRequest, "Unsupported guest kind filter")
+		return store.HostsListParams{}, false
+	}
+	node := q.Get("hypervisor")
+	if len(node) > hostColumnFilterMaxValueLen || !utf8.ValidString(node) || strings.ContainsRune(node, 0) {
+		Error(w, http.StatusBadRequest, "Unsupported hypervisor filter")
+		return store.HostsListParams{}, false
+	}
 	return store.HostsListParams{
 		Search:      search,
 		Group:       q.Get("group"),
@@ -302,6 +338,8 @@ func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsL
 		Columns:     columns,
 		Connection:  connection,
 		Reporting:   reporting,
+		Hypervisor:  node,
+		GuestKind:   guestKind,
 		Sort:        sortKey,
 		Order:       order,
 	}, true
@@ -338,6 +376,16 @@ func (h *DashboardHandler) HostCounts(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, counts)
 }
 
+func (h *DashboardHandler) placeForPage(w http.ResponseWriter, r *http.Request, hostID string, withDocker bool) *readPlace {
+	n, err := h.hosts.ReadSize(r.Context(), hostID)
+	size := readJSONCopies*n.InventoryBytes + readPackageRow*n.Packages
+	if withDocker && err == nil {
+		docker, dockerErr := h.docker.HostReadSize(r.Context(), hostID)
+		size, err = size+dockerDetailSize(docker), dockerErr
+	}
+	return placeToRead(w, r, size, err)
+}
+
 // HostDetail handles GET /dashboard/hosts/:hostId.
 func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
@@ -348,6 +396,12 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 	offset := clampOffset(parseIntQuery(r, "offset", 0))
 	include := r.URL.Query().Get("include")
 
+	withDocker := include == "docker" && h.docker != nil && !clientscope.IsClient(r.Context())
+	place := h.placeForPage(w, r, hostID, withDocker)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	detail, err := h.dashboard.GetHostDetail(r.Context(), hostID, limit, offset)
 	if err != nil || detail == nil {
 		Error(w, http.StatusNotFound, "Host not found")
@@ -357,9 +411,15 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs([]map[string]interface{}{detail})), []map[string]interface{}{detail})
 	}
 	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
+	unknownToClients(r.Context(), detail)
+	if h.clientWindow != nil {
+		if window := h.clientWindow(r.Context(), hostID); window != nil {
+			detail["maintenance_window"] = window
+		}
+	}
 
 	// Include Docker data when requested (matches Node dashboard API)
-	if include == "docker" && h.docker != nil {
+	if withDocker {
 		dockerDetail, err := h.docker.GetHostDockerDetail(r.Context(), hostID)
 		if err == nil && dockerDetail != nil {
 			containers := make([]map[string]interface{}, len(dockerDetail.Containers))
@@ -444,7 +504,7 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	JSON(w, http.StatusOK, detail)
+	place.json(detail)
 }
 
 // formatBytes formats bytes as human-readable string (e.g. "1.5 GB").
@@ -463,12 +523,18 @@ func formatBytes(b int64) string {
 
 // Packages handles GET /dashboard/packages.
 func (h *DashboardHandler) Packages(w http.ResponseWriter, r *http.Request) {
+	rows, err := h.packages.CountNeedingUpdates(r.Context())
+	place := placeToRead(w, r, readListRow*rows, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	pkgs, err := h.dashboard.GetPackagesWithHosts(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load packages")
 		return
 	}
-	JSON(w, http.StatusOK, pkgs)
+	place.json(pkgs)
 }
 
 // PackageTrends handles GET /dashboard/package-trends.
@@ -542,13 +608,19 @@ func (h *DashboardHandler) HostQueue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Merge with DB job_history (exclude live job IDs already in data)
+	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
+	recorded := make(map[string]bool, len(dbRows))
+	for _, dbRow := range dbRows {
+		recorded[dbRow.JobID] = true
+	}
 	liveIDs := make(map[string]bool)
 	if hist, ok := data["jobHistory"].([]queue.HostJobRow); ok {
+		hist = slices.DeleteFunc(hist, func(j queue.HostJobRow) bool { return recorded[j.JobID] && !liveStateCounts(j) })
+		data["jobHistory"] = hist
 		for _, j := range hist {
 			liveIDs[j.JobID] = true
 		}
 	}
-	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
 	for _, dbRow := range dbRows {
 		if liveIDs[dbRow.JobID] {
 			continue
@@ -696,6 +768,11 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	place := placeToRead(w, r, readActivityRow*int64(limit), nil)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, total, err := h.activity.List(r.Context(), store.ListAgentActivityParams{
 		HostID:    hostID,
 		Direction: direction,
@@ -715,14 +792,14 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 	for _, row := range rows {
 		item := activityItemFromStore(row)
 		if row.Kind == "job" && row.JobID != nil {
-			if live, ok := liveByJobID[*row.JobID]; ok {
+			if live, ok := liveByJobID[*row.JobID]; ok && liveStateCounts(live) {
 				applyLiveJobState(&item, live)
 			}
 		}
 		items = append(items, item)
 	}
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"hostId":       hostID,
 		"apiId":        host.ApiID,
 		"friendlyName": host.FriendlyName,
@@ -747,6 +824,10 @@ func splitCSV(s string) []string {
 	}
 	return out
 }
+
+// liveStateCounts is false for a job the queue has finished with: an install is only sent by then, and its history row
+// has the outcome the agent reported.
+func liveStateCounts(live queue.HostJobRow) bool { return live.Status != "completed" }
 
 func applyLiveJobState(item *activityItem, live queue.HostJobRow) {
 	item.Status = live.Status

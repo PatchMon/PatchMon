@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -44,18 +45,26 @@ func NewHostsStore(db database.DBProvider) *HostsStore {
 	return &HostsStore{db: db}
 }
 
-// List returns all hosts.
-func (s *HostsStore) List(ctx context.Context) ([]models.Host, error) {
+// List returns all hosts, or those in ids, with only the fields ListHosts reads.
+func (s *HostsStore) List(ctx context.Context, ids ...string) ([]models.Host, error) {
 	d := s.db.DB(ctx)
-	rows, err := d.Queries.ListHosts(ctx)
+	rows, err := d.Queries.ListHosts(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]models.Host, len(rows))
 	for i, h := range rows {
-		out[i] = *dbHostToModel(h)
+		out[i] = listedHost(h)
 	}
 	return out, nil
+}
+
+func listedHost(h db.ListHostsRow) models.Host {
+	return models.Host{
+		ID: h.ID, FriendlyName: h.FriendlyName, Hostname: h.Hostname, IP: h.Ip, OSType: h.OsType, OSVersion: h.OsVersion, Architecture: h.Architecture,
+		Status: h.Status, LastUpdate: pgTime(h.LastUpdate), AgentVersion: h.AgentVersion, DockerEnabled: h.DockerEnabled, NeedsReboot: h.NeedsReboot,
+		ApiID: h.ApiID, HostDownAlertsEnabled: h.HostDownAlertsEnabled, ReadOnlyAt: pgTimePtr(h.ReadOnlyAt),
+	}
 }
 
 // ListPaginated returns hosts with pagination.
@@ -152,6 +161,52 @@ func (s *HostsStore) Count(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
+// GetWithInventory returns a host with its disks, interfaces, DNS servers and installation events, which can take megabytes. The other
+// lookups leave them empty.
+func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.Host, error) {
+	rows, err := s.db.DB(ctx).Queries.GetHostsByIDs(ctx, []string{id})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return dbHostToModel(rows[0]), nil
+}
+
+// AnyInterfaceAddress reports whether match holds for an address of the host's interfaces. It keeps one address at a time.
+func (s *HostsStore) AnyInterfaceAddress(ctx context.Context, id string, match func(string) bool) (bool, error) {
+	rows, err := s.db.DB(ctx).Raw(ctx, `SELECT a->>'address' FROM hosts h,
+		jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]' END) i,
+		jsonb_array_elements(CASE WHEN jsonb_typeof(i->'addresses') = 'array' THEN i->'addresses' ELSE '[]' END) a
+		WHERE h.id = $1 AND jsonb_typeof(a->'address') = 'string'`, id)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var address string
+		if err := rows.Scan(&address); err != nil {
+			return false, err
+		}
+		if match(address) {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
+}
+
+// TopByUpdates returns the hosts with the most pending updates, of hostIDs only when it is not nil.
+func (s *HostsStore) TopByUpdates(ctx context.Context, hostIDs []string, limit int) ([]db.TopHostsByUpdatesRow, error) {
+	return s.db.DB(ctx).Queries.TopHostsByUpdates(ctx, db.TopHostsByUpdatesParams{HostIds: hostIDs, RowLimit: safeconv.ClampToInt32(limit)})
+}
+
+// ReadSize returns how much GetWithInventory and the host page read for a host, all 0 when there is no such host.
+func (s *HostsStore) ReadSize(ctx context.Context, id string) (db.GetHostReadSizeRow, error) {
+	size, err := s.db.DB(ctx).Queries.GetHostReadSize(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return size, nil
+	}
+	return size, err
+}
+
 // GetByID returns a host by ID.
 func (s *HostsStore) GetByID(ctx context.Context, id string) (*models.Host, error) {
 	hosts, err := s.GetByIDs(ctx, []string{id})
@@ -167,13 +222,13 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := d.Queries.GetHostsByIDs(ctx, ids)
+	rows, err := d.Queries.GetCompactHostsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	byID := make(map[string]models.Host)
 	for _, h := range rows {
-		byID[h.ID] = *dbHostToModel(h)
+		byID[h.ID] = *dbHostToModel(db.Host(h))
 	}
 	ordered := make([]models.Host, 0, len(ids))
 	for _, id := range ids {
@@ -187,11 +242,11 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 // GetByApiID returns a host by api_id.
 func (s *HostsStore) GetByApiID(ctx context.Context, apiID string) (*models.Host, error) {
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByApiID(ctx, apiID)
+	h, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return dbHostToModel(db.Host(h)), nil
 }
 
 // GetByMachineIDAndName returns the oldest host whose enrolment or reported
@@ -203,14 +258,14 @@ func (s *HostsStore) GetByMachineIDAndName(ctx context.Context, machineID, frien
 		return nil, nil
 	}
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByMachineIDAndName(ctx, db.GetHostByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
+	id, err := d.Queries.GetHostIDByMachineIDAndName(ctx, db.GetHostIDByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return s.GetByID(ctx, id)
 }
 
 // ListExistingApiIDs returns requested api_ids that exist in this database context.
@@ -321,6 +376,11 @@ func (s *HostsStore) CreateWithGroups(ctx context.Context, h *models.Host, group
 		return err
 	}
 	if len(groupIDs) > 0 {
+		if h.EnrolmentTokenID != nil {
+			if _, err := tx.Exec(ctx, `SELECT set_config('patchmon.enrolment_token_id', $1, true)`, *h.EnrolmentTokenID); err != nil {
+				return err
+			}
+		}
 		if check != nil {
 			if err := check.Before(ctx, q); err != nil {
 				return err
@@ -694,16 +754,16 @@ func (s *HostsStore) UpdateMetrics(ctx context.Context, id string, m HostMetrics
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateHostMetrics(ctx, db.UpdateHostMetricsParams{
 		CpuCores:         m.CPUCores,
-		CpuModel:         m.CPUModel,
+		CpuModel:         cutCopy(m.CPUModel, maxShortText),
 		RamInstalled:     m.RAMInstalled,
 		SwapSize:         m.SwapSize,
 		DiskDetails:      m.DiskDetails,
-		SystemUptime:     m.SystemUptime,
+		SystemUptime:     cutCopy(m.SystemUptime, maxShortText),
 		BootTime:         pgtime.FromPtrTz(m.BootTime),
 		LoadAverage:      m.LoadAverage,
 		NeedsReboot:      m.NeedsReboot,
-		RebootReason:     m.RebootReason,
-		AgentVersion:     m.AgentVersion,
+		RebootReason:     cutCopy(m.RebootReason, maxLineText),
+		AgentVersion:     cutCopy(m.AgentVersion, maxShortText),
 		ConfigVersion:    m.ConfigVersion,
 		ReportedHostID:   m.ReportedHostID,
 		AgentPermissions: m.AgentPermissions,
@@ -761,6 +821,7 @@ func (s *HostsStore) Delete(ctx context.Context, id string) error {
 	if err := d.Queries.DeleteHost(ctx, id); err != nil {
 		return err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}
@@ -776,6 +837,7 @@ func (s *HostsStore) DeleteMany(ctx context.Context, ids []string) (int64, error
 	if err := d.Queries.DeleteHostsByIDs(ctx, ids); err != nil {
 		return 0, err
 	}
+	matchAfterHostDelete(ctx, d)
 	if s.seats != nil {
 		s.seats.HostsChanged(ctx)
 	}
@@ -873,10 +935,15 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 		if len(hostIDs) == 0 {
 			return []models.Host{}, make(map[string][]models.HostGroup), nil, nil
 		}
-		hosts, err = s.GetByIDs(ctx, hostIDs)
+		hosts, err = s.List(ctx, hostIDs...)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		place := make(map[string]int, len(hostIDs))
+		for i, id := range hostIDs {
+			place[id] = i
+		}
+		slices.SortFunc(hosts, func(a, b models.Host) int { return place[a.ID] - place[b.ID] })
 	}
 
 	groupsMap, err = s.GetHostGroupsForHosts(ctx, hostIDs)
@@ -915,6 +982,8 @@ func (s *HostsStore) SetLicenseRefused(ctx context.Context, id, platform string)
 const (
 	ReportRejectedBodyTooLarge    = "report_body_too_large"
 	ReportRejectedTooManyPackages = "report_too_many_packages"
+	ReportRejectedTooManyEntries  = "report_too_many_entries"
+	ReportRejectedTextTooLong     = "report_text_too_long"
 )
 
 // MarkReportRejected flags a refused report, keeping the first refusal time; true means newly flagged.

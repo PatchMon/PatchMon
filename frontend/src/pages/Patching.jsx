@@ -28,6 +28,7 @@ import {
 } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
+import LoadError from "../components/LoadError";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
@@ -37,9 +38,11 @@ import RunsNeedYou from "../components/patching/RunsNeedYou";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
 import { useSettings } from "../contexts/SettingsContext";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
 import { patchingDashboardQuery } from "../queries/pageQueries";
 import { adminHostsAPI, formatDate, hostGroupsAPI } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
 import { hasExtraDependencies } from "../utils/patchRun";
 import {
@@ -67,7 +70,8 @@ const Patching = () => {
 	const [searchParams] = useSearchParams();
 	const location = useLocation();
 	const navigate = useNavigate();
-	const urlTab = searchParams.get("tab");
+	const clientMode = useClientMode();
+	const urlTab = clientMode ? "runs" : searchParams.get("tab");
 	const initialTab = urlTab === "policies" ? "policies" : "runs";
 	const initialStatus = searchParams.get("status") || "";
 	const initialType = searchParams.get("type") || "";
@@ -104,13 +108,10 @@ const Patching = () => {
 		window.localStorage.setItem("patching-runs-limit", String(runsLimit));
 	}, [runsLimit]);
 
-	const {
-		data: dashboard,
-		isLoading,
-		error,
-	} = useQuery(patchingDashboardQuery);
+	const dashboardQuery = useQuery(patchingDashboardQuery);
+	const { data: dashboard, isLoading } = dashboardQuery;
 
-	const { data: runsData } = useQuery({
+	const runsQuery = useQuery({
 		// runsLimit is in the key because the queryFn uses it; without it,
 		// changing page size on page 1 serves the cached result.
 		queryKey: [
@@ -131,6 +132,7 @@ const Patching = () => {
 		enabled: activeTab === "runs",
 	});
 
+	const runsData = runsQuery.data;
 	const runs = runsData?.runs || [];
 	const runsPagination = runsData?.pagination || { total: 0, pages: 0 };
 
@@ -159,24 +161,26 @@ const Patching = () => {
 	const bulkApproving = false;
 	const approvingId = null;
 
-	const deletableStatuses = new Set([
-		"queued",
-		"pending_validation",
-		"pending_approval",
-		"validated",
-		"approved",
-		"scheduled",
-	]);
+	const deletableStatuses = new Set(
+		clientMode
+			? []
+			: [
+					"queued",
+					"pending_validation",
+					"pending_approval",
+					"validated",
+					"approved",
+					"scheduled",
+				],
+	);
 	const deletableRuns = runs.filter((r) => deletableStatuses.has(r.status));
 	const allDeletableSelected =
 		deletableRuns.length > 0 &&
 		deletableRuns.every((r) => selectedRunIds.has(r.id));
 
-	const approvableStatuses = new Set([
-		"validated",
-		"pending_validation",
-		"pending_approval",
-	]);
+	const approvableStatuses = new Set(
+		clientMode ? [] : ["validated", "pending_validation", "pending_approval"],
+	);
 	const approvableRuns = runs.filter(
 		(r) =>
 			approvableStatuses.has(r.status) && r.approval?.can_approve !== false,
@@ -326,34 +330,35 @@ const Patching = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="p-4 bg-red-900/50 border border-red-700 rounded-lg">
-				<p className="text-red-200">Failed to load patching dashboard</p>
-			</div>
-		);
-	}
-
 	const summary = dashboard?.summary || {};
 
 	return (
 		<div className="space-y-6">
 			<PageHeader
 				tabs={
-					<HeaderTabs
-						tabs={PATCHING_TABS}
-						active={activeTab}
-						onChange={setActiveTab}
-						label="Patching sections"
-					/>
+					!clientMode && (
+						<HeaderTabs
+							tabs={PATCHING_TABS}
+							active={activeTab}
+							onChange={setActiveTab}
+							label="Patching sections"
+						/>
+					)
 				}
 			/>
 
-			<PatchingStats summary={summary} />
+			<LoadError query={dashboardQuery} what="the patching figures" compact />
+
+			<PatchingStats
+				summary={summary}
+				failed={failedToLoad(dashboardQuery)}
+				showPolicies={!clientMode}
+			/>
 
 			{activeTab === "runs" && (
 				<RunsTab
 					groupCounts={dashboard?.run_groups}
+					runsQuery={runsQuery}
 					runs={runs}
 					runsPage={runsPage}
 					setRunsPage={setRunsPage}
@@ -457,7 +462,9 @@ const TYPE_OPTIONS = [
 ];
 
 function RunSentence({ run, className = "" }) {
-	const sentence = runListSentence(run);
+	const sentence = runListSentence(
+		useClientMode() ? { ...run, approval: null } : run,
+	);
 	if (!sentence) return null;
 	return (
 		<p
@@ -535,7 +542,8 @@ function RunRowActions({
 		? "inline-flex items-center justify-center gap-1.5 text-sm px-3 py-2 rounded-md min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 		: "inline-flex items-center gap-1 text-xs px-2 py-1 rounded disabled:opacity-50 disabled:cursor-not-allowed";
 	const iconSize = isMobile ? "h-4 w-4" : "h-3 w-3";
-	const blocked = approvalBlockReason(run.approval);
+	const status = useClientMode() ? null : run.status;
+	const blocked = status && approvalBlockReason(run.approval);
 
 	return (
 		<>
@@ -549,7 +557,7 @@ function RunRowActions({
 						: "Cannot approve"}
 				</span>
 			)}
-			{run.status === "pending_validation" && (
+			{status === "pending_validation" && (
 				<>
 					<button
 						type="button"
@@ -581,7 +589,7 @@ function RunRowActions({
 					)}
 				</>
 			)}
-			{run.status === "pending_approval" && !blocked && (
+			{status === "pending_approval" && !blocked && (
 				<button
 					type="button"
 					onClick={() => onApprove(run.id)}
@@ -597,7 +605,7 @@ function RunRowActions({
 					Approve
 				</button>
 			)}
-			{run.status === "validated" && !blocked && (
+			{status === "validated" && !blocked && (
 				<button
 					type="button"
 					onClick={() => onApprove(run.id)}
@@ -629,6 +637,7 @@ function RunRowActions({
 
 function RunsTab({
 	groupCounts,
+	runsQuery,
 	runs,
 	runsPage,
 	setRunsPage,
@@ -670,6 +679,7 @@ function RunsTab({
 	const rangeEnd = Math.min(runsPage * runsLimit, totalRuns);
 	const hasFilters = Boolean(runsFilterStatus || runsFilterType);
 	const hasSelection = selectedRunIds.size > 0 || selectedApproveIds.size > 0;
+	const clientMode = useClientMode();
 
 	return (
 		<div className="mt-4 space-y-4">
@@ -700,12 +710,14 @@ function RunsTab({
 				</div>
 			)}
 
-			<RunsNeedYou
-				onShowGroup={(group) => {
-					setRunsFilterStatus(groupStatusValue(group));
-					setRunsPage(1);
-				}}
-			/>
+			{!clientMode && (
+				<RunsNeedYou
+					onShowGroup={(group) => {
+						setRunsFilterStatus(groupStatusValue(group));
+						setRunsPage(1);
+					}}
+				/>
+			)}
 
 			{/* Card containing filters + table/cards + pagination */}
 			<div className="card">
@@ -795,7 +807,11 @@ function RunsTab({
 				</div>
 
 				{/* Empty states (§14) */}
-				{runs.length === 0 ? (
+				{failedToLoad(runsQuery) ? (
+					<div className="p-4">
+						<LoadError query={runsQuery} what="the patch runs" />
+					</div>
+				) : runs.length === 0 ? (
 					<div className="p-4">
 						{hasFilters ? (
 							<div className="text-center py-8">
@@ -814,8 +830,9 @@ function RunsTab({
 									No patch runs yet
 								</p>
 								<p className="text-sm text-secondary-400 dark:text-white mt-2">
-									Patch runs started from host detail pages or the Packages page
-									will appear here
+									{clientMode
+										? "Patch runs on your hosts will appear here"
+										: "Patch runs started from host detail pages or the Packages page will appear here"}
 								</p>
 							</div>
 						)}
@@ -919,7 +936,7 @@ function RunsTab({
 										<RunSentence run={run} />
 
 										<div className="grid grid-cols-2 gap-2 text-xs text-secondary-500 dark:text-secondary-400 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-											<div className="min-w-0">
+											<div className="min-w-0" hidden={clientMode}>
 												<div className="uppercase tracking-wider text-[10px] mb-0.5">
 													Initiated by
 												</div>
@@ -978,6 +995,7 @@ function RunsTab({
 									<tr>
 										<th
 											scope="col"
+											hidden={clientMode}
 											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-10"
 										>
 											{deletableRuns.length > 0 ? (
@@ -998,6 +1016,7 @@ function RunsTab({
 										</th>
 										<th
 											scope="col"
+											hidden={clientMode}
 											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white w-10"
 										>
 											{approvableRuns.length > 0 ? (
@@ -1036,6 +1055,7 @@ function RunsTab({
 										</th>
 										<th
 											scope="col"
+											hidden={clientMode}
 											className="px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap"
 										>
 											Initiated by
@@ -1082,7 +1102,10 @@ function RunsTab({
 													isSelected ? "row-selected" : "row-hover"
 												}`}
 											>
-												<td className="px-3 sm:px-4 py-2 whitespace-nowrap w-10">
+												<td
+													hidden={clientMode}
+													className="px-3 sm:px-4 py-2 whitespace-nowrap w-10"
+												>
 													{isDeletable ? (
 														<button
 															type="button"
@@ -1099,7 +1122,10 @@ function RunsTab({
 														</button>
 													) : null}
 												</td>
-												<td className="px-3 sm:px-4 py-2 whitespace-nowrap w-10">
+												<td
+													hidden={clientMode}
+													className="px-3 sm:px-4 py-2 whitespace-nowrap w-10"
+												>
 													{isApprovable ? (
 														<button
 															type="button"
@@ -1139,7 +1165,10 @@ function RunsTab({
 														className="mt-1 max-w-[280px] whitespace-normal"
 													/>
 												</td>
-												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
+												<td
+													hidden={clientMode}
+													className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400"
+												>
 													{run.triggered_by_username ? (
 														<span className="inline-flex items-center gap-1">
 															<User className="h-4 w-4" />
@@ -1300,10 +1329,12 @@ function PoliciesTab() {
 	const orgTimezone = settings?.timezone || "UTC";
 	const [expandedPolicyId, setExpandedPolicyId] = useState(null);
 
-	const { data: policies = [], isLoading } = useQuery({
+	const policiesQuery = useQuery({
 		queryKey: ["patching-policies"],
 		queryFn: () => patchingAPI.getPolicies(),
 	});
+
+	const { data: policies = [], isLoading } = policiesQuery;
 
 	const { data: hostGroups = [] } = useQuery({
 		queryKey: ["hostGroups"],
@@ -1357,6 +1388,8 @@ function PoliciesTab() {
 			<div className="card p-4 md:p-6">
 				{isLoading ? (
 					<div className="p-8 text-center text-secondary-500">Loading...</div>
+				) : failedToLoad(policiesQuery) ? (
+					<LoadError query={policiesQuery} what="the legacy policies" />
 				) : policies.length === 0 ? (
 					<div className="p-8 text-center text-secondary-500">
 						No legacy patch policies.
@@ -1482,7 +1515,7 @@ function PolicyAssignments({ policy, hosts, hostGroups }) {
 					<p className="text-sm text-secondary-500 dark:text-secondary-400">
 						Loading assignments...
 					</p>
-				) : policyError ? (
+				) : policyError && !fullPolicy ? (
 					<p className="text-sm text-danger-600 dark:text-danger-400">
 						Could not load this policy's assignments.
 					</p>

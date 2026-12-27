@@ -43,6 +43,7 @@ func newFakeHost(t *testing.T, ini Init) *fakeHost {
 	h.write(t, "/usr/sbin/nologin", "", 0o755)
 	h.write(t, "/etc/patchmon/config.yml", "patchmon_server: https://pm\n", 0o600)
 	h.write(t, "/etc/patchmon/credentials.yml", "api_id: x\napi_key: y\n", 0o600)
+	h.write(t, "/etc/patchmon/guest-list-sent", "", 0o600)
 	h.write(t, "/etc/patchmon/logs/patchmon-agent.log", "log\n", 0o600)
 	switch ini {
 	case InitSystemd:
@@ -289,6 +290,7 @@ func TestHardenSystemdConvertsAndIsIdempotent(t *testing.T) {
 		"/etc/patchmon":                         {0, 990},
 		"/etc/patchmon/config.yml":              agent,
 		"/etc/patchmon/credentials.yml":         agent,
+		"/etc/patchmon/guest-list-sent":         agent,
 		"/etc/patchmon/logs":                    agent,
 		"/etc/patchmon/logs/patchmon-agent.log": agent,
 		"/var/lib/patchmon":                     agent,
@@ -330,6 +332,23 @@ func TestHardenSystemdConvertsAndIsIdempotent(t *testing.T) {
 	}
 	if strings.Count(h.read(t, "/etc/passwd"), "\npatchmon:") != 1 {
 		t.Error("user created twice")
+	}
+}
+
+func TestHardenHandsOverTheGuestFilesARootAgentWrote(t *testing.T) {
+	h := newFakeHost(t, InitSystemd)
+	files := []string{"/etc/patchmon/guest-jobs.json", "/etc/patchmon/guest-proof"}
+	for _, p := range files {
+		h.write(t, p, "{}", 0o644)
+	}
+	if _, err := Run(h.options()); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range files {
+		info, err := os.Stat(h.path(p))
+		if err != nil || h.owners[p] != [2]int{990, 990} || info.Mode().Perm() != 0o600 {
+			t.Errorf("%s: owner %v, %v %v", p, h.owners[p], info, err)
+		}
 	}
 }
 

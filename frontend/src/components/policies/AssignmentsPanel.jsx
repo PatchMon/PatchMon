@@ -9,7 +9,11 @@ import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useReadinessChange } from "../../hooks/useReadinessNotice";
 import { getGlobalTimezone } from "../../utils/api";
+import { isHostsNotReady } from "../../utils/hypervisorApi";
+import { notReadySentences } from "../../utils/hypervisorText";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	policiesAPI,
 	policyKeys,
@@ -23,9 +27,11 @@ import {
 	windowProblems,
 } from "../../utils/policySettings";
 import { invalidateHostScope } from "../../utils/queryScopes";
+import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
+import { useNotReadyGate } from "./NotReadyModal";
 import Pager, { PAGE_SIZE } from "./Pager";
 import { TargetChip, TargetPicker, useTargetNames } from "./targets";
 
@@ -47,13 +53,14 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy }) => {
 	const titleId = useId();
 	const [offset, setOffset] = useState(0);
 	useDialogFocus(panelRef, { isOpen, onClose });
-	const { data, isLoading, isFetching, error } = useQuery({
+	const hostsQuery = useQuery({
 		queryKey: policyKeys.hosts(policy?.id, offset),
 		queryFn: () =>
 			policiesAPI.governedHosts(policy.id, { limit: PAGE_SIZE, offset }),
 		enabled: isOpen && Boolean(policy?.id),
 		placeholderData: keepPreviousData,
 	});
+	const { data, isLoading, isFetching } = hostsQuery;
 	if (!isOpen) return null;
 	const hosts = data?.hosts ?? [];
 	const total = data?.total ?? 0;
@@ -105,10 +112,8 @@ export const PreviewHostsModal = ({ isOpen, onClose, policy }) => {
 							<div className="flex items-center justify-center h-24">
 								<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 							</div>
-						) : error ? (
-							<p className="text-sm text-danger-600 dark:text-danger-400">
-								{refusalMessage(error, "Could not load the hosts")}
-							</p>
+						) : failedToLoad(hostsQuery) ? (
+							<LoadError query={hostsQuery} what="the hosts" />
 						) : hosts.length === 0 ? (
 							<p className="text-sm text-secondary-500 dark:text-white">
 								No hosts follow this policy.
@@ -212,37 +217,75 @@ export const viaText = (row) => {
 	return row?.reason || "";
 };
 
-const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
+const AssignmentsPanel = ({
+	policy,
+	canWrite,
+	inherited,
+	actions,
+	ready = true,
+}) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
 	const { hostName, nameOf, groups } = useTargetNames();
 	const [preview, setPreview] = useState(false);
-	const { data: assignments, isLoading } = useQuery({
+	const gate = useNotReadyGate();
+	const withReadiness = useReadinessChange();
+	const assignmentsQuery = useQuery({
 		queryKey: policyKeys.assignments(policy.id),
 		queryFn: () => policiesAPI.listAssignments(policy.id),
 		enabled: !policy.is_default,
 	});
+
+	const { data: assignments, isLoading } = assignmentsQuery;
 
 	const settled = () => {
 		queryClient.invalidateQueries({
 			queryKey: policyKeys.assignments(policy.id),
 		});
 		queryClient.invalidateQueries({ queryKey: policyKeys.list });
+		queryClient.invalidateQueries({ queryKey: policyKeys.detail(policy.id) });
+		queryClient.invalidateQueries({ queryKey: ["snapshot-readiness"] });
 		invalidateHostScope(queryClient);
 	};
 
 	const add = useMutation({
-		mutationFn: (t) => policiesAPI.addAssignment(policy.id, t.type, t.id),
-		onSuccess: (_d, t) => toast.success(`Assigned to ${t.name}`),
-		onError: (err) =>
+		mutationFn: ({ target, extra }) =>
+			policiesAPI.addAssignment(
+				policy.id,
+				target.type,
+				target.id,
+				...(extra ? [extra] : []),
+			),
+		onSuccess: (_d, { target }) => toast.success(`Assigned to ${target.name}`),
+		onError: (err, { target, extra }) => {
+			if (isHostsNotReady(err)) {
+				if (!extra) openNotReady(err, target);
+				return;
+			}
 			toast.error(
 				refusalWithHosts(err, hostName, "Could not add the assignment"),
-			),
+			);
+		},
 		onSettled: settled,
 	});
+	const openNotReady = (error, target) =>
+		gate.open(error, {
+			verb: "Assign",
+			fallback: "Could not add the assignment",
+			send: async (extra, counts) => {
+				await add.mutateAsync({ target, extra });
+				const text = notReadySentences(counts).join(" ");
+				if (text) toast.warning(text);
+			},
+			recheck: (report) => ({
+				host_ids: report.hosts.map((h) => h.host_id),
+				actions: actions ?? [],
+			}),
+		});
 	const remove = useMutation({
-		mutationFn: (a) => policiesAPI.removeAssignment(policy.id, a.id),
+		mutationFn: (a) =>
+			withReadiness(() => policiesAPI.removeAssignment(policy.id, a.id)),
 		onSuccess: () => toast.success("Assignment removed"),
 		onError: (err) =>
 			toast.error(
@@ -263,7 +306,7 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 			orgTimezone: getGlobalTimezone(),
 		});
 		if (ask && !(await confirm(ask))) return;
-		add.mutate(t);
+		add.mutate({ target: t });
 	};
 
 	const askRemove = async (a) => {
@@ -332,6 +375,8 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 				<div className="flex items-center justify-center h-24">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
+			) : failedToLoad(assignmentsQuery) ? (
+				<LoadError query={assignmentsQuery} what="the assignments" />
 			) : (assignments || []).length === 0 ? (
 				<p className="text-sm text-secondary-500 dark:text-white">
 					Not assigned yet. Until it is, this policy applies to no hosts.
@@ -420,6 +465,7 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 				onClose={() => setPreview(false)}
 				policy={policy}
 			/>
+			{gate.modal}
 		</section>
 	);
 };

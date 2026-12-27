@@ -43,12 +43,29 @@ func fatal(log *slog.Logger, msg string, err error) {
 	os.Exit(1)
 }
 
+func licenceDatabase(db *database.DB, ctxRegistry *hostctx.Registry, workspaces *hostctx.Workspaces) database.DBProvider {
+	var licDB database.DBProvider = db
+	if ctxRegistry != nil {
+		licDB = &hostctx.DBResolver{Default: db}
+	}
+	if workspaces != nil {
+		licDB = workspaces.NormalDB(db)
+	}
+	return licDB
+}
+
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "account-link" {
 		os.Exit(accountLinkCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	if len(os.Args) > 1 && os.Args[1] == "upgrade-contexts" {
 		os.Exit(upgradeContextsCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "licences" || os.Args[1] == "licenses") {
+		os.Exit(licencesCommand(frontendFS, os.Stdout, os.Stderr))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "agent-files" {
+		os.Exit(util.AgentFilesCommand(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	warnIgnoredArgument(os.Args[1:], os.Stderr)
 	cfg, err := config.Load()
@@ -146,6 +163,18 @@ func main() {
 		redisCache = hostctx.NewRedisCache(ctxRegistry, rdb, cfg.HostCacheTTLMin, slog)
 		slog.Info("multi-host mode enabled", "registry_poll_interval", "60s")
 	}
+	workspaces, err := hostctx.StartWorkspaces(ctx, cfg, hostctx.Main{DB: db, Origins: resolved.CORSOrigin}, ee.WorkspaceSource(db, cfg), slog)
+	if err != nil {
+		fatal(slog, "workspaces", err)
+	}
+	if workspaces != nil {
+		poolCache = workspaces.Pools()
+		redisCache = hostctx.NewRedisCache(nil, rdb, cfg.HostCacheTTLMin, slog)
+		if !cfg.MSPWorkspacesEnabled {
+			_, _ = fmt.Fprintf(os.Stderr, "[warn] %s\n", hostctx.WorkspacesStayOn)
+		}
+		slog.Info("this server has workspaces", "active", len(poolCache.ListHosts()))
+	}
 
 	enc, encErr := util.NewEncryption()
 	if encErr != nil {
@@ -161,13 +190,14 @@ func main() {
 	if licErr != nil {
 		fatal(slog, "licence keyring", licErr)
 	}
-	licDB := &hostctx.DBResolver{Default: db}
+	licDB := licenceDatabase(db, ctxRegistry, workspaces)
 	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
+	licSvc.ServeWorkspaces(workspaces, ee.WorkspaceUsage(db, workspaces, slog))
 	ee.Register(licSvc)
 	if ctxRegistry == nil {
 		go handler.CarryOverHostKeys(ctx, store.NewHostsStore(db), "", slog)
-		go licSvc.LoadEnvFile(hostctx.WithDB(ctx, db))
+		go licSvc.LoadEnvFile(hostctx.WithDB(hostctx.WithMain(ctx, workspaces), db))
 	}
 
 	linkSvc := accountlink.NewService(accountlink.ConfigFrom(cfg, ctxRegistry), store.NewAccountLinkStore(licDB), licSvc, store.NewAuditLogsStore(licDB), enc,
@@ -200,11 +230,12 @@ func main() {
 	queueOpts := queue.RedisOpts()
 	queueClient := queue.NewClient(queueOpts)
 	defer func() { _ = queueClient.Close() }()
+	licSvc.SetHostsRemovedHook(queue.NewHypervisorMatchRequest(rdb, redisCache, queueClient, slog))
 
 	queueInspector := asynq.NewInspector(queueOpts)
 	defer func() { _ = queueInspector.Close() }()
 
-	queueSrv := queue.NewServer(queueOpts, registry, db, slog)
+	queueWorkers := queue.NewWorkers(queueOpts)
 	notifyEmit := notifications.NewEmitter(queueClient, rdb, slog)
 	// Re-resolve patch-run stall timeout per sweep so DB edits take effect on
 	// the next 10-min cron tick without requiring a server restart. Falls
@@ -231,7 +262,7 @@ func main() {
 	warnIfSSGContentUnusable(cfg.SSGContentDir, slog)
 
 	schedDB := &hostctx.DBResolver{Default: db}
-	schedPatching := handler.NewSchedulerPatchingHandler(schedDB, cfg, queueClient, queueInspector, notifyEmit, slog)
+	schedPatching := handler.NewSchedulerPatchingHandler(schedDB, cfg, queueClient, queueInspector, notifyEmit, slog).WithReadiness(handler.NewGuestReadiness(schedDB, registry))
 	rebootsCheck := handler.RebootsEnabledCheck(store.NewSettingsStore(schedDB))
 	rebootsEnabled := handler.RebootsEnabledFunc(store.NewSettingsStore(schedDB))
 	policySweep := func(ctx context.Context, d *database.DB, contextHost, onlyHost string) error {
@@ -259,7 +290,9 @@ func main() {
 	if queueClient != nil {
 		applyHosts.WithApplyQueue(queueClient)
 	}
-	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(tz *string) string { return config.ResolveTimezone(tz, cfg) }, slog)
+	calendarGen := calendar.NewGenerator(store.NewCalendarStore(schedDB), func(ctx context.Context, tz *string) string {
+		return config.ResolveTimezone(tz, handler.ContextConfig(ctx, cfg))
+	}, slog)
 	calendarRebuild := func(ctx context.Context, _ *database.DB, full, ifMissing bool) error {
 		rebuild := calendarGen.Rebuild
 		if ifMissing {
@@ -299,6 +332,7 @@ func main() {
 		PendingApply:                 applyHosts.RunPendingApply,
 		CalendarRebuild:              calendarRebuild,
 		RebootsEnabled:               rebootsCheck,
+		ClosedWindow:                 schedPatching.ClosedWindow,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
 			if err != nil || h == nil {
@@ -307,12 +341,11 @@ func main() {
 			return handler.PatchLicenceRefusal(ctx, h)
 		},
 	})
-	go func() {
-		if err := queueSrv.Run(queueMux); err != nil {
-			slog.Error("queue server", "error", err)
-		}
-	}()
-	slog.Info("queue server started")
+	if err := queueWorkers.Start(queueMux); err != nil {
+		slog.Error("queue workers", "error", err)
+	} else {
+		slog.Info("queue workers started")
+	}
 
 	scheduler, err := queue.NewScheduler(queueOpts, db, slog)
 	if err != nil {
@@ -446,8 +479,8 @@ func main() {
 		scheduler.Shutdown()
 		slog.Info("scheduler stopped")
 	}
-	queueSrv.Shutdown()
-	slog.Info("queue server stopped")
+	queueWorkers.Shutdown()
+	slog.Info("queue workers stopped")
 
 	if memstatsCancel != nil {
 		memstatsCancel()

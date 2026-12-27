@@ -20,14 +20,31 @@ import {
 	UserCog,
 	UserPlus,
 	X,
-	XCircle,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { isClientUser } from "../../ee/msp/clientUser";
+import {
+	EditClientUserModal,
+	MakeStaffModal,
+	AddUserModal as MspAddUserModal,
+	WaitingAccounts,
+} from "../../ee/msp/lazy";
+import AccessCell from "../../ee/msp/manage/AccessCell";
+import AccessFilter, {
+	useAccessFilter,
+} from "../../ee/msp/manage/AccessFilter";
+import AccessSection from "../../ee/msp/manage/AccessSection";
+import { NewAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
+import {
+	useNewAccountsWait,
+	useUserAccess,
+} from "../../ee/msp/manage/useClientDirectory";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
 	adminUsersAPI,
@@ -44,7 +61,9 @@ import {
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
 import { emailError } from "../../utils/email";
+import { failedToLoad, isUnknown, loadState } from "../../utils/loadErrors";
 import { usernameAtError } from "../../utils/username";
+import LoadError from "../LoadError";
 import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
@@ -175,7 +194,7 @@ const RowAction = ({
 	);
 };
 
-const DEFAULT_PASSWORD_POLICY = {
+export const DEFAULT_PASSWORD_POLICY = {
 	min_length: 8,
 	require_uppercase: true,
 	require_lowercase: true,
@@ -183,7 +202,7 @@ const DEFAULT_PASSWORD_POLICY = {
 	require_special: true,
 };
 
-const usePasswordPolicy = () =>
+export const usePasswordPolicy = () =>
 	useQuery({
 		queryKey: ["passwordPolicy"],
 		queryFn: async () => {
@@ -203,7 +222,7 @@ const usePasswordPolicy = () =>
 		staleTime: 5 * 60 * 1000,
 	});
 
-const passwordRules = (policy) =>
+export const passwordRules = (policy) =>
 	[
 		{
 			key: "length",
@@ -232,7 +251,7 @@ const passwordRules = (policy) =>
 		},
 	].filter(Boolean);
 
-const ModalShell = ({
+export const ModalShell = ({
 	title,
 	icon: Icon,
 	onClose,
@@ -297,7 +316,7 @@ const ModalShell = ({
 	);
 };
 
-const Field = ({ id, label, required, hint, error, children }) => (
+export const Field = ({ id, label, required, hint, error, children }) => (
 	<div>
 		<label htmlFor={id} className="label mb-1">
 			{label}
@@ -330,7 +349,7 @@ const Field = ({ id, label, required, hint, error, children }) => (
 	</div>
 );
 
-const fieldProps = (id, error, hint) => ({
+export const fieldProps = (id, error, hint) => ({
 	id,
 	"aria-invalid": error ? true : undefined,
 	"aria-describedby": error ? `${id}-error` : hint ? `${id}-hint` : undefined,
@@ -341,7 +360,16 @@ const fieldProps = (id, error, hint) => ({
 	}`,
 });
 
-const RoleOptions = ({ roles }) =>
+const rolesListQuery = {
+	queryKey: ["rolePermissions"],
+	queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
+};
+
+const RolesLoadError = () => (
+	<LoadError query={useQuery(rolesListQuery)} what="the roles" compact />
+);
+
+const RoleOptions = ({ roles, current }) =>
 	roles && Array.isArray(roles) && roles.length > 0 ? (
 		roles.map((role) => (
 			<option key={role.role} value={role.role}>
@@ -349,10 +377,7 @@ const RoleOptions = ({ roles }) =>
 			</option>
 		))
 	) : (
-		<>
-			<option value="user">User</option>
-			<option value="admin">Admin</option>
-		</>
+		<option value={current}>{formatRole(current)}</option>
 	);
 
 const MOBILE_ACTION =
@@ -384,6 +409,11 @@ const UsersTab = () => {
 	const toast = useToast();
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [editingUser, setEditingUser] = useState(null);
+	const [editingClientUser, setEditingClientUser] = useState(null);
+	const [releasedUser, setReleasedUser] = useState(null);
+	const userAccess = useUserAccess();
+	const accessFilter = useAccessFilter(userAccess);
+	const newAccountsWait = useNewAccountsWait();
 	const [resetPasswordUser, setResetPasswordUser] = useState(null);
 	const [resetTfaUser, setResetTfaUser] = useState(null);
 	const [mcpUser, setMcpUser] = useState(null);
@@ -396,8 +426,11 @@ const UsersTab = () => {
 	});
 	const showMcp = mayManageUsers && mcpStatus?.configured === true;
 	const { settings: publicSettings } = useSettings();
+	const inWorkspace = useInWorkspace();
 	const signupHidden =
-		publicSettings?.admin_mode || publicSettings?.signup_available === false;
+		inWorkspace ||
+		publicSettings?.admin_mode ||
+		publicSettings?.signup_available === false;
 	const defaultRoleId = useId();
 	const [signupFormData, setSignupFormData] = useState({
 		signupEnabled: false,
@@ -422,24 +455,22 @@ const UsersTab = () => {
 	// Listen for the header button event to open add modal (only blocked when OIDC sync roles is active)
 	useEffect(() => {
 		const handleOpenAddModal = () => {
-			if (!isOIDCSyncRoles) {
+			if (!isOIDCSyncRoles || userAccess.canManage) {
 				setShowAddModal(true);
 			}
 		};
 		window.addEventListener("openAddUserModal", handleOpenAddModal);
 		return () =>
 			window.removeEventListener("openAddUserModal", handleOpenAddModal);
-	}, [isOIDCSyncRoles]);
+	}, [isOIDCSyncRoles, userAccess.canManage]);
 
 	// Fetch users
-	const {
-		data: users,
-		isLoading,
-		error,
-	} = useQuery({
+	const usersQuery = useQuery({
 		queryKey: ["users"],
 		queryFn: () => adminUsersAPI.list().then((res) => res.data.data),
 	});
+
+	const { data: users, isLoading } = usersQuery;
 
 	const [searchParams, setSearchParams] = useSearchParams();
 	const searchParam = searchParams.get("search");
@@ -471,28 +502,49 @@ const UsersTab = () => {
 		);
 	}, [debouncedSearch, searchParam, setSearchParams]);
 
-	const visibleUsers = useMemo(() => {
-		if (!Array.isArray(users)) return [];
-		const q = debouncedSearch.toLowerCase();
-		if (!q) return users;
-		return users.filter((u) =>
-			[u.username, u.email, u.first_name, u.last_name]
-				.filter(Boolean)
-				.some((v) => v.toLowerCase().includes(q)),
+	const wantsAdd =
+		searchParams.get("add") === "1" && userAccess.canManage === true;
+	useEffect(() => {
+		if (!wantsAdd) return;
+		setShowAddModal(true);
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				next.delete("add");
+				return next;
+			},
+			{ replace: true },
 		);
-	}, [users, debouncedSearch]);
+	}, [wantsAdd, setSearchParams]);
+
+	const q = debouncedSearch.toLowerCase();
+	const visibleUsers = (Array.isArray(users) ? users : [])
+		.filter(accessFilter.matches)
+		.filter(
+			(u) =>
+				!q ||
+				[
+					u.username,
+					u.email,
+					u.first_name,
+					u.last_name,
+					userAccess.of(u).clientName,
+				]
+					.filter(Boolean)
+					.some((v) => v.toLowerCase().includes(q)),
+		);
 
 	// Fetch available roles
-	const { data: roles, isLoading: rolesLoading } = useQuery({
-		queryKey: ["rolePermissions"],
-		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
-	});
+	const rolesQuery = useQuery(rolesListQuery);
+
+	const { data: roles, isLoading: rolesLoading } = rolesQuery;
 
 	// Fetch current settings for user registration
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
+	const { data: settings } = settingsQuery;
 
 	useEffect(() => {
 		if (!settings) return;
@@ -655,6 +707,40 @@ const UsersTab = () => {
 	};
 
 	const handleEditUser = (user) => {
+		if (userAccess.editable(user)) {
+			setEditingClientUser(user);
+			return;
+		}
+		openAccountDetails(user);
+	};
+
+	const openAccessForm = (user, open) => () => {
+		setEditingUser(null);
+		open(user);
+	};
+
+	const accessSection = (user) => {
+		if (
+			userAccess.canMakeExternal(user) &&
+			outranksUser(roles, currentUser, user)
+		) {
+			return (
+				<AccessSection
+					access={userAccess.of(user)}
+					onMakeExternal={openAccessForm(user, setEditingClientUser)}
+				/>
+			);
+		}
+		return userAccess.canMakeInternal(user) && !userAccess.editable(user) ? (
+			<AccessSection
+				access={userAccess.of(user)}
+				onMakeInternal={openAccessForm(user, setReleasedUser)}
+			/>
+		) : null;
+	};
+
+	const openAccountDetails = (user) => {
+		setEditingClientUser(null);
 		// Reset editingUser first to force re-render with fresh data
 		setEditingUser(null);
 		// Use setTimeout to ensure the modal re-initializes with fresh data
@@ -680,7 +766,7 @@ const UsersTab = () => {
 		? users.find((u) => u.id === currentUser?.id)?.tfa_enabled
 		: undefined;
 
-	if (isLoading) {
+	if (isLoading || accessFilter.loading) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
@@ -688,35 +774,30 @@ const UsersTab = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<XCircle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading users
-						</h3>
-						<p className="mt-1 text-sm text-danger-700">{error.message}</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(usersQuery)) {
+		return <LoadError query={usersQuery} what="the users" />;
 	}
 
 	return (
 		<div className="space-y-6">
+			{userAccess.someWait && <WaitingAccounts />}
+
 			{Array.isArray(users) && users.length > 0 && (
-				<div className="relative">
-					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-					<input
-						type="text"
-						value={searchTerm}
-						onChange={(e) => setSearchTerm(e.target.value)}
-						placeholder="Search users..."
-						aria-label="Search users"
-						className="pl-10 pr-4 py-2 w-full min-h-[44px] md:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-					/>
+				<div className="flex flex-col gap-2 sm:flex-row">
+					<div className="relative min-w-0 flex-1">
+						<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
+						<input
+							type="text"
+							value={searchTerm}
+							onChange={(e) => setSearchTerm(e.target.value)}
+							placeholder="Search users..."
+							aria-label="Search users"
+							className="pl-10 pr-4 py-2 w-full min-h-[44px] md:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+						/>
+					</div>
+					{userAccess.shown && (
+						<AccessFilter filter={accessFilter} clients={userAccess.clients} />
+					)}
 				</div>
 			)}
 
@@ -746,7 +827,7 @@ const UsersTab = () => {
 										</div>
 
 										<div className="flex items-center justify-between gap-2">
-											<RoleBadge role={user.role} />
+											<RoleBadge role={userAccess.of(user).role} />
 											<span className="inline-flex items-center gap-1.5 text-sm text-secondary-700 dark:text-secondary-200">
 												<StatusIcon active={user.is_active} />
 												<span aria-hidden="true">
@@ -756,6 +837,20 @@ const UsersTab = () => {
 										</div>
 
 										<dl className="grid grid-cols-2 gap-2 pt-2 border-t border-secondary-200 dark:border-secondary-600 text-sm">
+											{userAccess.shown && (
+												<div className="col-span-2">
+													<dt className="text-secondary-500 dark:text-secondary-400">
+														Access
+													</dt>
+													<dd className="mt-1 text-secondary-900 dark:text-white">
+														<AccessCell
+															user={user}
+															access={userAccess.of(user)}
+															canManage={userAccess.canManage}
+														/>
+													</dd>
+												</div>
+											)}
 											<div>
 												<dt className="text-secondary-500 dark:text-secondary-400">
 													Created
@@ -862,6 +957,14 @@ const UsersTab = () => {
 										>
 											Role
 										</th>
+										{userAccess.shown && (
+											<th
+												scope="col"
+												className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
+											>
+												Access
+											</th>
+										)}
 										<th
 											scope="col"
 											className="w-px px-3 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
@@ -913,8 +1016,17 @@ const UsersTab = () => {
 													</div>
 												</td>
 												<td className="px-4 py-2.5 whitespace-nowrap">
-													<RoleBadge role={user.role} />
+													<RoleBadge role={userAccess.of(user).role} />
 												</td>
+												{userAccess.shown && (
+													<td className="px-4 py-2.5 text-sm text-secondary-900 dark:text-white">
+														<AccessCell
+															user={user}
+															access={userAccess.of(user)}
+															canManage={userAccess.canManage}
+														/>
+													</td>
+												)}
 												<td className="px-3 py-2.5 whitespace-nowrap">
 													<StatusIcon active={user.is_active} />
 												</td>
@@ -986,14 +1098,23 @@ const UsersTab = () => {
 					</>
 				) : (
 					<div className="p-12 text-center">
-						{Array.isArray(users) && users.length > 0 ? (
+						{accessFilter.client && !q ? (
+							<>
+								<User className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									{accessFilter.client.name} has no users yet
+								</p>
+							</>
+						) : Array.isArray(users) && users.length > 0 ? (
 							<>
 								<Search className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 								<p className="text-secondary-500 dark:text-white">
-									No users match your search
+									No users match your{" "}
+									{accessFilter.value ? "filters" : "search"}
 								</p>
 								<p className="text-sm text-secondary-400 dark:text-white mt-2">
 									Try adjusting your search terms
+									{accessFilter.value && " or filters"}
 								</p>
 							</>
 						) : (
@@ -1012,12 +1133,35 @@ const UsersTab = () => {
 			</div>
 
 			{/* Add User Modal - only hidden when OIDC sync roles is active */}
-			{!isOIDCSyncRoles && (
-				<AddUserModal
-					isOpen={showAddModal}
-					onClose={() => setShowAddModal(false)}
-					onUserCreated={handleUserCreated}
-					roles={roles}
+			{userAccess.canManage
+				? showAddModal && (
+						<MspAddUserModal
+							clientId={accessFilter.client?.id}
+							onlyExternal={isOIDCSyncRoles}
+							onClose={() => setShowAddModal(false)}
+						/>
+					)
+				: !isOIDCSyncRoles && (
+						<AddUserModal
+							isOpen={showAddModal}
+							onClose={() => setShowAddModal(false)}
+							onUserCreated={handleUserCreated}
+							roles={roles}
+						/>
+					)}
+
+			{editingClientUser && (
+				<EditClientUserModal
+					user={editingClientUser}
+					onClose={() => setEditingClientUser(null)}
+					onAccountDetails={openAccountDetails}
+				/>
+			)}
+
+			{releasedUser && (
+				<MakeStaffModal
+					user={releasedUser}
+					onClose={() => setReleasedUser(null)}
 				/>
 			)}
 
@@ -1042,6 +1186,7 @@ const UsersTab = () => {
 					onUnlinkPortal={unlinkPortalMutation.mutateAsync}
 					isUnlinkingPortal={unlinkPortalMutation.isPending}
 					roles={roles}
+					accessSection={accessSection(editingUser)}
 				/>
 			)}
 
@@ -1096,88 +1241,104 @@ const UsersTab = () => {
 			)}
 
 			{/* User Registration Settings - hidden in managed/multi-context mode or when OIDC sync roles is active */}
-			{!signupHidden && !isOIDCSyncRoles && (
-				<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
-					<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
-						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-							User Registration Settings
-						</h3>
-					</div>
-					<div className="px-6 py-4 space-y-4">
-						<Toggle
-							checked={signupFormData.signupEnabled}
-							onChange={(value) => saveSignup({ signupEnabled: value })}
-							disabled={settingsLoading}
-							loading={updateSignupSettingsMutation.isPending}
-							label="Enable user self-registration"
-							description="When enabled, users can create their own accounts through the signup page. When disabled, only administrators can create user accounts."
-						/>
+			{!signupHidden &&
+				!isOIDCSyncRoles &&
+				loadState(settingsQuery) !== "forbidden" && (
+					<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
+						<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
+							<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
+								User Registration Settings
+							</h3>
+						</div>
+						<div className="px-6 py-4 space-y-4">
+							<LoadError query={settingsQuery} what="these settings" compact />
+							<Toggle
+								checked={signupFormData.signupEnabled}
+								onChange={(value) => saveSignup({ signupEnabled: value })}
+								disabled={isUnknown(settingsQuery)}
+								loading={updateSignupSettingsMutation.isPending}
+								label="Enable user self-registration"
+								description={
+									<>
+										When enabled, users can create their own accounts through
+										the signup page. When disabled, only administrators can
+										create user accounts.
+										<NewAccountsNote />
+									</>
+								}
+							/>
 
-						{signupFormData.signupEnabled && (
-							<div>
-								<label htmlFor={defaultRoleId} className="label mb-1">
-									Default role for new users
-								</label>
-								<select
-									id={defaultRoleId}
-									value={signupFormData.defaultUserRole}
-									onChange={(e) =>
-										saveSignup({ defaultUserRole: e.target.value })
-									}
-									aria-describedby={`${defaultRoleId}-hint`}
-									className="input max-w-xs"
-									disabled={
-										rolesLoading || updateSignupSettingsMutation.isPending
-									}
-								>
-									{rolesLoading ? (
-										<option>Loading roles...</option>
-									) : (
-										<RoleOptions roles={roles} />
-									)}
-								</select>
-								<p
-									id={`${defaultRoleId}-hint`}
-									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
-								>
-									New users will be assigned this role when they register.
-									Changes save automatically.
-								</p>
-							</div>
-						)}
-
-						{/* Security Notice */}
-						<div className="bg-blue-50 dark:bg-blue-900 border border-blue-200 dark:border-blue-700 rounded-md p-4">
-							<div className="flex">
-								<Shield className="h-5 w-5 text-blue-400 dark:text-blue-300" />
-								<div className="ml-3">
-									<h3 className="text-sm font-medium text-blue-800 dark:text-blue-200">
-										Security Notice
-									</h3>
-									<p className="mt-1 text-sm text-blue-700 dark:text-blue-300">
-										When enabling user self-registration, exercise caution on
-										internal networks. Consider restricting access to trusted
-										networks only and ensure proper role assignments to prevent
-										unauthorised access to sensitive systems.
+							{signupFormData.signupEnabled && (
+								<div>
+									<label htmlFor={defaultRoleId} className="label mb-1">
+										Default role for new users
+									</label>
+									<select
+										id={defaultRoleId}
+										value={signupFormData.defaultUserRole}
+										onChange={(e) =>
+											saveSignup({ defaultUserRole: e.target.value })
+										}
+										aria-describedby={`${defaultRoleId}-hint`}
+										className="input max-w-xs"
+										disabled={
+											rolesLoading || updateSignupSettingsMutation.isPending
+										}
+									>
+										{rolesLoading ? (
+											<option>Loading roles...</option>
+										) : (
+											<RoleOptions
+												roles={roles}
+												current={signupFormData.defaultUserRole}
+											/>
+										)}
+									</select>
+									<LoadError query={rolesQuery} what="the roles" compact />
+									<p
+										id={`${defaultRoleId}-hint`}
+										className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
+									>
+										{newAccountsWait
+											? "Not used, because new accounts wait for access."
+											: "New users will be assigned this role when they register."}{" "}
+										Changes save automatically.
 									</p>
+								</div>
+							)}
+
+							{/* Security Notice */}
+							<div className="bg-blue-50 dark:bg-blue-900 border border-blue-200 dark:border-blue-700 rounded-md p-4">
+								<div className="flex">
+									<Shield className="h-5 w-5 text-blue-400 dark:text-blue-300" />
+									<div className="ml-3">
+										<h3 className="text-sm font-medium text-blue-800 dark:text-blue-200">
+											Security Notice
+										</h3>
+										<p className="mt-1 text-sm text-blue-700 dark:text-blue-300">
+											When enabling user self-registration, exercise caution on
+											internal networks. Consider restricting access to trusted
+											networks only and ensure proper role assignments to
+											prevent unauthorised access to sensitive systems.
+										</p>
+									</div>
 								</div>
 							</div>
 						</div>
 					</div>
-				</div>
-			)}
+				)}
 		</div>
 	);
 };
 
-const usernameError = (value, original) => {
+export const usernameError = (value, original) => {
 	const v = value.trim();
 	if (!v) return "Enter a username";
 	if (v.length < 3) return "Username must be at least 3 characters";
 	return usernameAtError(v, original);
 };
 
-const PasswordField = ({
+export const PasswordField = ({
 	id,
 	label,
 	name,
@@ -1442,8 +1603,9 @@ const AddUserForm = ({ onClose, onUserCreated, roles }) => {
 					value={formData.role}
 					onChange={handleChange}
 				>
-					<RoleOptions roles={roles} />
+					<RoleOptions roles={roles} current={formData.role} />
 				</select>
+				<RolesLoadError />
 			</Field>
 
 			{error && (
@@ -1477,6 +1639,7 @@ const EditUserModal = ({
 	onUnlinkPortal,
 	isUnlinkingPortal,
 	roles,
+	accessSection,
 }) => {
 	const confirm = useConfirm();
 	const toast = useToast();
@@ -1797,16 +1960,19 @@ const EditUserModal = ({
 				</Field>
 			</div>
 
-			<Field id={editRoleId} label="Role">
-				<select
-					{...fieldProps(editRoleId)}
-					name="role"
-					value={formData.role}
-					onChange={handleChange}
-				>
-					<RoleOptions roles={roles} />
-				</select>
-			</Field>
+			{!isClientUser(user) && (
+				<Field id={editRoleId} label="Role">
+					<select
+						{...fieldProps(editRoleId)}
+						name="role"
+						value={formData.role}
+						onChange={handleChange}
+					>
+						<RoleOptions roles={roles} current={formData.role} />
+					</select>
+					<RolesLoadError />
+				</Field>
+			)}
 
 			<Toggle
 				checked={formData.is_active}
@@ -1816,6 +1982,8 @@ const EditUserModal = ({
 				label="Account active"
 				description="Inactive users cannot sign in."
 			/>
+
+			{accessSection}
 
 			{user.oidc_linked && (
 				<div className="border-t border-secondary-200 dark:border-secondary-600 pt-4">

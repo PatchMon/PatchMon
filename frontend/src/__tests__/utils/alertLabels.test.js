@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { EVENT_TYPE_OPTIONS, formatAlertType } from "../../utils/alertLabels";
+import {
+	alertGuide,
+	EVENT_TYPE_OPTIONS,
+	formatAlertType,
+} from "../../utils/alertLabels";
 import { humaniseIdentifier } from "../../utils/humanise";
 
 describe("formatAlertType", () => {
@@ -15,8 +19,16 @@ describe("formatAlertType", () => {
 		["host_down", "Host agent down"],
 		["host_recovered", "Host agent recovered"],
 		["host_reenrolled", "Host re-enrolled"],
+		["guest_snapshot_stuck", "Guest stuck after a snapshot"],
 	])("labels %s as the Event Rules list does", (type, label) => {
 		expect(formatAlertType(type)).toBe(label);
+	});
+
+	it("has a guide only for alerts a person must follow steps for", () => {
+		expect(alertGuide("guest_snapshot_stuck")?.href).toMatch(
+			/patchmon-admin-guide#if-a-snapshot-task-was-interrupted$/,
+		);
+		expect(alertGuide("host_down")).toBeNull();
 	});
 
 	it("uses sentence case for every label", () => {

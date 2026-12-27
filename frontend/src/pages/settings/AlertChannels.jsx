@@ -24,6 +24,7 @@ import {
 import { useMemo, useRef, useState } from "react";
 import { SiDiscord, SiNtfy } from "react-icons/si";
 import { Link } from "react-router-dom";
+import LoadError from "../../components/LoadError";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
@@ -47,6 +48,12 @@ import {
 	hostGroupsAPI,
 	notificationsAPI,
 } from "../../utils/api";
+import {
+	failedToLoad,
+	isUnknown,
+	loadErrorText,
+	loadState,
+} from "../../utils/loadErrors";
 import {
 	detectWebhookFormat,
 	WEBHOOK_FORMATS,
@@ -115,7 +122,6 @@ const FREQUENCY_OPTIONS = [
 const MONTH_DAY_PRESETS = [
 	{ value: "1", label: "1st" },
 	{ value: "15", label: "15th" },
-	{ value: "L", label: "Last day" },
 ];
 
 const DAY_LABELS = [
@@ -821,6 +827,11 @@ const DestinationModal = ({
 
 /* ───────────────── Route Modal ───────────────── */
 
+const restrictionNote = (editing, what) =>
+	editing
+		? `The hosts and groups of this ${what} stay as they are.`
+		: `A new ${what} would cover all hosts, so it cannot be saved now.`;
+
 const RouteModal = ({
 	isOpen,
 	onClose,
@@ -829,6 +840,8 @@ const RouteModal = ({
 	destinations,
 	hostGroups,
 	hosts,
+	listQueries,
+	destQuery,
 	isPending,
 }) => {
 	const parseArr = (v) => (Array.isArray(v) ? v : []);
@@ -844,6 +857,14 @@ const RouteModal = ({
 		enabled: editingRoute?.enabled !== false,
 	});
 	const toast = useToast();
+
+	const missingLists = ["the host groups", "the hosts"]
+		.filter(
+			(_, i) =>
+				listQueries[i].isError && loadState(listQueries[i]) !== "forbidden",
+		)
+		.join(" and ");
+	const unknownHosts = !editingRoute && isUnknown(...listQueries);
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen, onClose });
@@ -950,6 +971,7 @@ const RouteModal = ({
 								</option>
 							))}
 						</select>
+						<LoadError query={destQuery} what="the destinations" compact />
 					</div>
 
 					<div>
@@ -999,6 +1021,13 @@ const RouteModal = ({
 							))}
 						</select>
 					</div>
+
+					<LoadError
+						query={listQueries}
+						what={`${missingLists} to choose from`}
+						note={restrictionNote(editingRoute, "rule")}
+						compact
+					/>
 
 					{hostGroups.length > 0 && (
 						<div>
@@ -1064,8 +1093,8 @@ const RouteModal = ({
 					</button>
 					<button
 						type="button"
-						className="btn-primary flex items-center gap-1"
-						disabled={isPending}
+						className="btn-primary flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+						disabled={isPending || unknownHosts}
 						onClick={handleSave}
 					>
 						{isPending ? (
@@ -1092,6 +1121,8 @@ const ReportModal = ({
 	editingReport,
 	destinations,
 	hostGroups,
+	groupsQuery,
+	destQuery,
 	isPending,
 }) => {
 	const defRow = editingReport?.definition || {};
@@ -1145,6 +1176,8 @@ const ReportModal = ({
 		top_hosts: defRow.limits?.top_hosts ?? 20,
 	});
 	const toast = useToast();
+
+	const unknownHosts = !editingReport && isUnknown(groupsQuery);
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen, onClose });
@@ -1354,7 +1387,13 @@ const ReportModal = ({
 						<label className="block text-sm font-medium text-secondary-700 dark:text-white mb-2">
 							Deliver to
 						</label>
-						{destinations.length === 0 ? (
+						<LoadError
+							query={destQuery}
+							what="the destinations"
+							note="The ones chosen before stay in this report."
+							compact
+						/>
+						{failedToLoad(destQuery) ? null : destinations.length === 0 ? (
 							<p className="text-xs text-secondary-500">
 								Add a destination first.
 							</p>
@@ -1377,6 +1416,13 @@ const ReportModal = ({
 							</div>
 						)}
 					</div>
+
+					<LoadError
+						query={groupsQuery}
+						what="the host groups to choose from"
+						note={restrictionNote(editingReport, "report")}
+						compact
+					/>
 
 					{hostGroups.length > 0 && (
 						<div>
@@ -1410,6 +1456,7 @@ const ReportModal = ({
 								className={INPUT}
 								type="number"
 								min={1}
+								max={500}
 								value={form.top_hosts}
 								onChange={(e) => upd("top_hosts", e.target.value)}
 							/>
@@ -1429,8 +1476,8 @@ const ReportModal = ({
 					</button>
 					<button
 						type="button"
-						className="btn-primary flex items-center gap-1"
-						disabled={isPending}
+						className="btn-primary flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+						disabled={isPending || unknownHosts}
 						onClick={handleSave}
 					>
 						{isPending ? (
@@ -1472,18 +1519,22 @@ export const NotificationPanel = ({ panel }) => {
 	const logPageSize = 50;
 
 	// Queries
-	const { data: destinations = [], isLoading: destLoading } = useQuery({
+	const destQuery = useQuery({
 		queryKey: ["notifications", "destinations"],
 		queryFn: () => notificationsAPI.listDestinations().then((r) => r.data),
 		enabled: canManage,
 	});
-	const { data: routes = [], isLoading: routesLoading } = useQuery({
+	const { data: destinations = [], isLoading: destLoading } = destQuery;
+	const destFailed = failedToLoad(destQuery);
+	const routesQuery = useQuery({
 		queryKey: ["notifications", "routes"],
 		queryFn: () => notificationsAPI.listRoutes().then((r) => r.data),
 		enabled: canManage,
 	});
+	const { data: routes = [], isLoading: routesLoading } = routesQuery;
+	const routesFailed = failedToLoad(routesQuery);
 	const unroutedFailures = unroutedFailureEvents(routes);
-	const { data: deliveryLog = [], isLoading: logLoading } = useQuery({
+	const logQuery = useQuery({
 		queryKey: ["notifications", "delivery-log", logPage],
 		queryFn: () =>
 			notificationsAPI
@@ -1491,21 +1542,27 @@ export const NotificationPanel = ({ panel }) => {
 				.then((r) => r.data),
 		enabled: canLog,
 	});
-	const { data: scheduledReports = [], isLoading: reportsLoading } = useQuery({
+	const { data: deliveryLog = [], isLoading: logLoading } = logQuery;
+	const reportsQuery = useQuery({
 		queryKey: ["notifications", "scheduled-reports"],
 		queryFn: () => notificationsAPI.listScheduledReports().then((r) => r.data),
 		enabled: canManage,
 	});
-	const { data: hostGroups = [] } = useQuery({
+	const { data: scheduledReports = [], isLoading: reportsLoading } =
+		reportsQuery;
+	const groupsQuery = useQuery({
 		queryKey: ["host-groups"],
 		queryFn: () => hostGroupsAPI.list().then((r) => r.data ?? []),
 		enabled: canManage && canListHostGroups,
 	});
-	const { data: hostsData } = useQuery({
+	const { data: hostGroups = [] } = groupsQuery;
+	const hostsQuery = useQuery({
 		queryKey: ["hosts-list"],
 		queryFn: () => adminHostsAPI.list().then((r) => r.data),
-		enabled: canManage && canListHostGroups,
+		enabled: canManage && hasPermission("can_manage_hosts"),
 	});
+
+	const { data: hostsData } = hostsQuery;
 
 	const hostGroupOptions = useMemo(
 		() => (Array.isArray(hostGroups) ? hostGroups : []),
@@ -1609,6 +1666,15 @@ export const NotificationPanel = ({ panel }) => {
 			toast.error(err.response?.data?.error || "Failed to delete"),
 	});
 
+	const askDeleteRoute = async (id, message) => {
+		const ok = await confirm({
+			title: "Delete route",
+			message,
+			confirmLabel: "Delete route",
+		});
+		if (ok) await deleteRoute.mutateAsync(id).catch(() => {});
+	};
+
 	const createReport = useMutation({
 		mutationFn: (body) => notificationsAPI.createScheduledReport(body),
 		onSuccess: () => {
@@ -1639,6 +1705,14 @@ export const NotificationPanel = ({ panel }) => {
 		onError: (err) =>
 			toast.error(err.response?.data?.error || "Failed to delete"),
 	});
+	const askDeleteReport = async ({ id, name }) => {
+		const ok = await confirm({
+			title: "Delete scheduled report",
+			message: `Delete the scheduled report "${name}"?`,
+			confirmLabel: "Delete report",
+		});
+		if (ok) await deleteReport.mutateAsync(id).catch(() => {});
+	};
 	const runReportNow = useMutation({
 		mutationFn: (id) => notificationsAPI.runScheduledReportNow(id),
 		onSuccess: () => {
@@ -1671,8 +1745,11 @@ export const NotificationPanel = ({ panel }) => {
 			try {
 				const resp = await notificationsAPI.getDestinationConfig(d.id);
 				loadedConfig = resp.data;
-			} catch {
-				/* fallback to empty */
+			} catch (err) {
+				toast.error(
+					`Could not load the settings of "${d.display_name}". ${loadErrorText(err)}`,
+				);
+				return;
 			}
 		}
 		setDestModal({
@@ -1758,7 +1835,9 @@ export const NotificationPanel = ({ panel }) => {
 
 					{destLoading && <Loader2 className="h-5 w-5 animate-spin mx-auto" />}
 
-					{!destLoading && destinations.length === 0 && (
+					<LoadError query={destQuery} what="the destinations" />
+
+					{!destLoading && !destFailed && destinations.length === 0 && (
 						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
 							<p className="text-sm text-blue-800 dark:text-blue-200">
 								No destinations yet. Add one to start receiving notifications.
@@ -1880,7 +1959,22 @@ export const NotificationPanel = ({ panel }) => {
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
+					<LoadError
+						query={routesQuery}
+						what="the event rules"
+						onDelete={({ id, name }) =>
+							askDeleteRoute(
+								id,
+								name
+									? `Delete this event rule for the destination "${name}"?`
+									: "Delete this event rule?",
+							)
+						}
+					/>
+					<LoadError query={destQuery} what="the destinations" compact />
+
 					{!routesLoading &&
+						!routesFailed &&
 						destinations.some((d) => d.id === INTERNAL_ALERTS_ID) &&
 						unroutedFailures.length > 0 && (
 							<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800">
@@ -1902,13 +1996,16 @@ export const NotificationPanel = ({ panel }) => {
 							</div>
 						)}
 
-					{!routesLoading && routes.length === 0 && destinations.length > 0 && (
-						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
-							<p className="text-sm text-blue-800 dark:text-blue-200">
-								No event rules yet. Event rules map events to destinations.
-							</p>
-						</div>
-					)}
+					{!routesLoading &&
+						!routesFailed &&
+						routes.length === 0 &&
+						destinations.length > 0 && (
+							<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									No event rules yet. Event rules map events to destinations.
+								</p>
+							</div>
+						)}
 
 					{routes.length > 0 && (
 						<TableShell>
@@ -1983,16 +2080,9 @@ export const NotificationPanel = ({ panel }) => {
 												<button
 													type="button"
 													className="text-red-600 hover:text-red-700 inline-flex items-center gap-1 text-xs"
-													onClick={async () => {
-														if (
-															await confirm({
-																title: "Delete route",
-																message: "Delete this event route?",
-																confirmLabel: "Delete route",
-															})
-														)
-															deleteRoute.mutate(row.id);
-													}}
+													onClick={() =>
+														askDeleteRoute(row.id, "Delete this event route?")
+													}
 												>
 													<Trash2 className="h-3.5 w-3.5" />
 												</button>
@@ -2027,13 +2117,22 @@ export const NotificationPanel = ({ panel }) => {
 						<Loader2 className="h-5 w-5 animate-spin mx-auto" />
 					)}
 
-					{!reportsLoading && scheduledReports.length === 0 && (
-						<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
-							<p className="text-sm text-blue-800 dark:text-blue-200">
-								No scheduled reports yet.
-							</p>
-						</div>
-					)}
+					<LoadError
+						query={reportsQuery}
+						what="the scheduled reports"
+						onDelete={askDeleteReport}
+					/>
+					<LoadError query={destQuery} what="the destinations" compact />
+
+					{!reportsLoading &&
+						!failedToLoad(reportsQuery) &&
+						scheduledReports.length === 0 && (
+							<div className="rounded-md p-4 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 text-center">
+								<p className="text-sm text-blue-800 dark:text-blue-200">
+									No scheduled reports yet.
+								</p>
+							</div>
+						)}
 
 					{scheduledReports.length > 0 && (
 						<TableShell>
@@ -2099,16 +2198,7 @@ export const NotificationPanel = ({ panel }) => {
 												<button
 													type="button"
 													className="text-red-600 hover:text-red-700 inline-flex items-center gap-1 text-xs"
-													onClick={async () => {
-														if (
-															await confirm({
-																title: "Delete scheduled report",
-																message: `Delete the scheduled report "${r.name}"?`,
-																confirmLabel: "Delete report",
-															})
-														)
-															deleteReport.mutate(r.id);
-													}}
+													onClick={() => askDeleteReport(r)}
 												>
 													<Trash2 className="h-3.5 w-3.5" />
 												</button>
@@ -2132,7 +2222,10 @@ export const NotificationPanel = ({ panel }) => {
 						{logLoading && <Loader2 className="h-5 w-5 animate-spin" />}
 					</div>
 
-					{!logLoading && deliveryLog.length === 0 ? (
+					<LoadError query={logQuery} what="the delivery log" />
+
+					{failedToLoad(logQuery) ? null : !logLoading &&
+						deliveryLog.length === 0 ? (
 						<p className="text-sm text-secondary-500">
 							No delivery entries yet.
 						</p>
@@ -2265,6 +2358,8 @@ export const NotificationPanel = ({ panel }) => {
 				destinations={destinations}
 				hostGroups={hostGroupOptions}
 				hosts={hostOptions}
+				listQueries={[groupsQuery, hostsQuery]}
+				destQuery={destQuery}
 				isPending={createRoute.isPending || updateRoute.isPending}
 			/>
 			<ReportModal
@@ -2274,6 +2369,8 @@ export const NotificationPanel = ({ panel }) => {
 				onSave={handleReportSave}
 				editingReport={reportModal.editing}
 				destinations={destinations}
+				groupsQuery={groupsQuery}
+				destQuery={destQuery}
 				hostGroups={hostGroupOptions}
 				isPending={createReport.isPending || updateReport.isPending}
 			/>

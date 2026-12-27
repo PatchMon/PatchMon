@@ -195,13 +195,13 @@ func (h *CalendarHandler) settingsFor(ctx context.Context) (*models.Settings, er
 func (h *CalendarHandler) env(r *http.Request, s *models.Settings) calendar.Env {
 	env := calendar.Env{ContextHost: contextHostName(r)}
 	if h.cfg != nil {
-		env.AdminMode = h.cfg.AdminMode
+		env.AdminMode = h.cfg.AdminMode || inWorkspace(r.Context())
 	}
 	if s != nil {
 		env.AlertsEnabled = s.AlertsEnabled
-		env.OrgTimezone = config.ResolveTimezone(s.Timezone, h.cfg)
+		env.OrgTimezone = config.ResolveTimezone(s.Timezone, ContextConfig(r.Context(), h.cfg))
 	} else {
-		env.OrgTimezone = config.ResolveTimezone(nil, h.cfg)
+		env.OrgTimezone = config.ResolveTimezone(nil, ContextConfig(r.Context(), h.cfg))
 	}
 	return env
 }
@@ -617,8 +617,8 @@ func (h *CalendarHandler) DeleteFeed(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
-	owner, refused, err := h.store.DeleteAnyFeed(r.Context(), id, func(ownerRole string) bool {
-		return feedOwnerCovered(r.Context(), h.permissions, callerRole, ownerRole)
+	owner, refused, err := h.store.DeleteAnyFeed(r.Context(), id, func(perms *store.PermissionsStore, ownerRole string) bool {
+		return feedOwnerCovered(r.Context(), perms, callerRole, ownerRole)
 	})
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete calendar feed")
@@ -831,6 +831,9 @@ func feedOwnerCovered(ctx context.Context, perms *store.PermissionsStore, caller
 	caller, err := perms.GetByRole(ctx, callerRole)
 	if err != nil || caller == nil {
 		return false
+	}
+	if ownerRole == models.RoleMSPClient {
+		return coversClientUsers(caller)
 	}
 	owner, err := perms.GetByRole(ctx, ownerRole)
 	if errors.Is(err, pgx.ErrNoRows) {

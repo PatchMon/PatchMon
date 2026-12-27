@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Edit2, Lock, RefreshCw } from "lucide-react";
 import { Fragment, useState } from "react";
+import LoadError from "../../components/LoadError";
 import { TimezoneSelect } from "../../components/TimezoneSelect";
 import InfoTooltip from "../../components/ui/InfoTooltip";
 import TableShell from "../../components/ui/TableShell";
 import { useToast } from "../../contexts/ToastContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { settingsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const sourceLabels = {
 	env: ".env",
@@ -98,10 +101,11 @@ const EnvironmentSettings = () => {
 	const [editingKey, setEditingKey] = useState(null);
 	const [editValue, setEditValue] = useState("");
 
-	const { data, isLoading, error } = useQuery({
+	const configQuery = useQuery({
 		queryKey: ["environment-config"],
 		queryFn: () => settingsAPI.getEnvironmentConfig().then((r) => r.data),
 	});
+	const { data, isLoading } = configQuery;
 
 	const updateMutation = useMutation({
 		mutationFn: ({ key, value }) =>
@@ -119,6 +123,10 @@ const EnvironmentSettings = () => {
 
 	const variables = data?.variables || [];
 	const hasConflict = variables.some((v) => v.conflict);
+	const inWorkspace = useInWorkspace();
+	const usesEnvFile =
+		!inWorkspace ||
+		variables.some((v) => !v.editable || v.effectiveSource === "env");
 
 	// Group variables by category (preserve backend order, matches .env.example)
 	const categoryOrder = [
@@ -350,46 +358,38 @@ const EnvironmentSettings = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-red-400 flex-shrink-0 mt-0.5" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-							Error loading environment config
-						</h3>
-						<p className="mt-1 text-sm text-red-700 dark:text-red-300">
-							{error.message || "Failed to load settings"}
-						</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(configQuery)) {
+		return <LoadError query={configQuery} what="the environment settings" />;
 	}
 
 	return (
 		<div className="space-y-6">
 			<div>
 				<div>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400">
-						<strong>Priority 1</strong> - .env file •{" "}
-						<strong>Priority 2</strong> - Database settings (configurable below){" "}
-						• <strong>Priority 3</strong> - Coded defaults
-					</p>
+					{usesEnvFile && (
+						<>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400">
+								<strong>Priority 1</strong> - .env file •{" "}
+								<strong>Priority 2</strong> - Database settings (configurable
+								below) • <strong>Priority 3</strong> - Coded defaults
+							</p>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
+								Variables marked &quot;Configure via .env&quot; are
+								startup/deployment related and can only be changed in the .env
+								file (not in the database).
+							</p>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
+								Variables marked &quot;Set in .env&quot; already have a value in
+								the .env file, which takes priority, so they cannot be changed
+								here. Edit or remove them in .env and restart the PatchMon
+								server.
+							</p>
+						</>
+					)}
 					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Variables marked &quot;Configure via .env&quot; are
-						startup/deployment related and can only be changed in the .env file
-						(not in the database).
-					</p>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Variables marked &quot;Set in .env&quot; already have a value in the
-						.env file, which takes priority, so they cannot be changed here.
-						Edit or remove them in .env and restart the PatchMon server.
-					</p>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Most changes apply straight away. After saving you will be told if a
-						restart is needed.
+						Most changes apply straight away.
+						{usesEnvFile &&
+							" After saving you will be told if a restart is needed."}
 					</p>
 				</div>
 			</div>

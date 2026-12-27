@@ -959,9 +959,8 @@ rm -f "$0"
 		return nil
 	}
 
-	// Detect init system and use appropriate restart command
-	if _, err := exec.LookPath("systemctl"); err == nil {
-		// Systemd is available
+	switch serviceManager("/run/systemd/system", exec.LookPath) {
+	case managerSystemd:
 		// Since we're running inside the service, we can't stop ourselves directly
 		// Instead, we'll create a helper script that runs after we exit
 		logger.Debug("Detected systemd, scheduling service restart via helper script")
@@ -1070,8 +1069,7 @@ rm -f "$0"
 		os.Exit(0)
 		// os.Exit never returns, but we need this for code flow
 		return nil
-	} else if _, err := exec.LookPath("rc-service"); err == nil {
-		// OpenRC is available (Alpine Linux)
+	case managerOpenRC:
 		// Since we're running inside the service, we can't stop ourselves directly
 		// Instead, we'll create a helper script that runs after we exit
 		// Note: The OpenRC service file uses supervisor=supervise-daemon which will
@@ -1290,6 +1288,26 @@ rm -f "$0"
 	time.Sleep(500 * time.Millisecond)
 	os.Exit(0)
 	return nil // Unreachable, but satisfies function signature
+}
+
+const (
+	managerSystemd = "systemd"
+	managerOpenRC  = "openrc"
+	managerNone    = ""
+)
+
+// serviceManager returns what can restart the agent's service. systemctl can be installed where systemd does not run,
+// as in containers, so only systemd's runtime folder counts.
+func serviceManager(systemdRuntime string, look func(string) (string, error)) string {
+	if info, err := os.Stat(systemdRuntime); err == nil && info.IsDir() {
+		if _, err := look("systemctl"); err == nil {
+			return managerSystemd
+		}
+	}
+	if _, err := look("rc-service"); err == nil {
+		return managerOpenRC
+	}
+	return managerNone
 }
 
 // Removed update-crontab command (cron is no longer used)

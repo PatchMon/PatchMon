@@ -1,4 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+	useInfiniteQuery,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
 import {
 	ArrowUpRight,
 	Bug,
@@ -13,6 +18,7 @@ import LoadingBlock from "../../components/ui/LoadingBlock";
 import ModalPortal from "../../components/ui/ModalPortal";
 import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
+import { queryRetryDelay, shouldRetryQuery } from "../../utils/license";
 import {
 	ErrorPanel,
 	ExploitBadge,
@@ -60,7 +66,32 @@ const fullReferences = (full, stored) => {
 	return [...new Set(refs)].slice(0, 20);
 };
 
-const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
+const patchTarget = (affected) => {
+	const fixable = affected.filter((a) => a.status === "fixable");
+	return {
+		presetHosts: [
+			...new Map(
+				fixable
+					.filter((a) => a.host_id)
+					.map((a) => [
+						a.host_id,
+						{ id: a.host_id, hostname: a.hostname, friendly_name: a.hostname },
+					]),
+			).values(),
+		],
+		packageNames: [
+			...new Set(fixable.filter((a) => a.package).map((a) => a.package)),
+		],
+	};
+};
+
+const CveDrawer = ({
+	cveId,
+	onClose,
+	canManage,
+	onPatch,
+	showAdvisory = true,
+}) => {
 	const panelRef = useRef(null);
 	const closeRef = useRef(null);
 	const queryClient = useQueryClient();
@@ -88,11 +119,31 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 		retry: false,
 	});
 
+	const more = useInfiniteQuery({
+		queryKey: vulnKeys.cveMore(cveId),
+		queryFn: ({ pageParam }) => vulnAPI.getCve(cveId, { page: pageParam }),
+		initialPageParam: 2,
+		getNextPageParam: (last) =>
+			last.page * last.page_size < last.total ? last.page + 1 : undefined,
+		enabled: false,
+		gcTime: 0,
+	});
+	const patch = useMutation({
+		mutationFn: async ({ affected, total }) =>
+			affected.length < total ? vulnAPI.getAllAffected(cveId) : affected,
+		retry: shouldRetryQuery,
+		retryDelay: queryRetryDelay,
+	});
+
 	if (!cveId) return null;
 
 	const data = stored.data?.cve?.full ? stored.data : full.data || stored.data;
 	const cve = data?.cve || data || {};
-	const affected = data?.affected || [];
+	const affected = [
+		...(data?.affected || []),
+		...(more.data?.pages || []).flatMap((p) => p.affected),
+	];
+	const total = data?.total ?? affected.length;
 	const fullDoc = cve.full || null;
 	const hasFull = Boolean(fullDoc);
 	const description = (fullText(fullDoc) || cve.summary || "")
@@ -102,27 +153,14 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 	const nvd = nvdUrl(cveId);
 	const fixedIn =
 		cve.fixed_in ||
-		[...new Set(affected.map((a) => a.fixed_version).filter(Boolean))].join(
-			", ",
-		);
+		(
+			data?.fixed_versions || [
+				...new Set(affected.map((a) => a.fixed_version).filter(Boolean)),
+			]
+		).join(", ") + (data?.fixed_versions_cut ? " and more" : "");
 	const published = cve.published ? new Date(cve.published) : null;
-	const patchHosts = [
-		...new Map(
-			affected
-				.filter((a) => a.status === "fixable" && a.host_id)
-				.map((a) => [
-					a.host_id,
-					{ id: a.host_id, hostname: a.hostname, friendly_name: a.hostname },
-				]),
-		).values(),
-	];
-	const patchPackages = [
-		...new Set(
-			affected
-				.filter((a) => a.status === "fixable" && a.package)
-				.map((a) => a.package),
-		),
-	];
+	const patchHosts =
+		data?.fixable_hosts ?? patchTarget(affected).presetHosts.length;
 
 	return (
 		<ModalPortal>
@@ -177,7 +215,7 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 					<div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-5">
 						{stored.isLoading ? (
 							<LoadingBlock className="h-40" />
-						) : stored.error ? (
+						) : stored.error && !stored.data ? (
 							<ErrorPanel error={stored.error} onRetry={stored.refetch} />
 						) : (
 							<>
@@ -204,7 +242,10 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 												})
 											: "-"}
 									</Fact>
-									<Fact label="Hosts">{affected.length}</Fact>
+									<Fact label="Hosts">
+										{data?.hosts ??
+											new Set(affected.map((a) => a.host_id)).size}
+									</Fact>
 								</dl>
 
 								<div className="rounded-lg bg-secondary-50 dark:bg-white/5 px-3 py-2">
@@ -223,27 +264,34 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 								) : (
 									!hasFull && (
 										<p className="text-sm text-secondary-500 dark:text-white/70">
-											No summary is stored for this CVE yet. Load the full
-											advisory below to read it.
+											No summary is stored for this CVE yet.
+											{showAdvisory &&
+												" Load the full advisory below to read it."}
 										</p>
 									)
 								)}
 
-								{canManage && onPatch && patchHosts.length > 0 && (
+								{canManage && onPatch && patchHosts > 0 && (
 									<button
 										type="button"
 										onClick={() =>
-											onPatch({
-												presetHosts: patchHosts,
-												packageNames: patchPackages,
-											})
+											patch.mutate(
+												{ affected, total },
+												{ onSuccess: (rows) => onPatch(patchTarget(rows)) },
+											)
 										}
-										className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px]"
+										disabled={patch.isPending}
+										className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										<Wrench className="h-4 w-4" />
-										Patch {patchHosts.length}{" "}
-										{patchHosts.length === 1 ? "host" : "hosts"}
+										Patch {patchHosts} {patchHosts === 1 ? "host" : "hosts"}
 									</button>
+								)}
+								{patch.error && (
+									<ErrorPanel
+										error={patch.error}
+										title="Could not load the affected hosts"
+									/>
 								)}
 
 								<div>
@@ -319,69 +367,94 @@ const CveDrawer = ({ cveId, onClose, canManage, onPatch }) => {
 													</li>
 												))}
 											</ul>
+											{affected.length < total && (
+												<div className="mt-3 flex items-center justify-between gap-3">
+													<p className="text-xs text-secondary-500 dark:text-white/70">
+														{affected.length} of {total} shown
+													</p>
+													<button
+														type="button"
+														onClick={() => more.fetchNextPage()}
+														disabled={more.isFetching}
+														className="btn-outline min-h-[44px] sm:min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
+													>
+														Show more
+													</button>
+												</div>
+											)}
+											{more.error && (
+												<div className="mt-3">
+													<ErrorPanel
+														error={more.error}
+														onRetry={() => more.fetchNextPage()}
+													/>
+												</div>
+											)}
 										</>
 									)}
 								</div>
 
-								<div className="rounded-lg border border-secondary-200 dark:border-secondary-600 p-4">
-									<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-										<div>
-											<h3 className="text-sm font-medium text-secondary-900 dark:text-white">
-												Full advisory
-											</h3>
-											<p className="text-xs text-secondary-500 dark:text-white/70 mt-0.5">
-												{hasFull ? (
-													<>
-														Stored{" "}
-														<RelativeTime
-															value={cve.full_fetched_at}
-															fallback="earlier"
-														/>
-														. It is reused for every host, so it costs nothing
-														to open again.
-													</>
-												) : canManage ? (
-													"Loads the complete record once and stores it. This uses one lookup from your monthly allowance."
-												) : (
-													"Not loaded yet. Someone with the Manage hosts permission can load it."
-												)}
-											</p>
+								{showAdvisory && (
+									<div className="rounded-lg border border-secondary-200 dark:border-secondary-600 p-4">
+										<div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+											<div>
+												<h3 className="text-sm font-medium text-secondary-900 dark:text-white">
+													Full advisory
+												</h3>
+												<p className="text-xs text-secondary-500 dark:text-white/70 mt-0.5">
+													{hasFull ? (
+														<>
+															Stored{" "}
+															<RelativeTime
+																value={cve.full_fetched_at}
+																fallback="earlier"
+															/>
+															. It is reused for every host, so it costs nothing
+															to open again.
+														</>
+													) : canManage ? (
+														"Loads the complete record once and stores it. This uses one lookup from your monthly allowance."
+													) : (
+														"Not loaded yet. Someone with the Manage hosts permission can load it."
+													)}
+												</p>
+											</div>
+											{!hasFull && canManage && (
+												<button
+													type="button"
+													onClick={() => setWantFull(true)}
+													disabled={full.isFetching}
+													className="btn-outline flex items-center gap-2 min-h-[44px] sm:min-h-[36px] whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
+												>
+													{full.isFetching ? (
+														<RefreshCw className="h-4 w-4 animate-spin" />
+													) : (
+														<CloudDownload className="h-4 w-4" />
+													)}
+													Load full advisory
+												</button>
+											)}
 										</div>
-										{!hasFull && canManage && (
-											<button
-												type="button"
-												onClick={() => setWantFull(true)}
-												disabled={full.isFetching}
-												className="btn-outline flex items-center gap-2 min-h-[44px] sm:min-h-[36px] whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
-											>
-												{full.isFetching ? (
-													<RefreshCw className="h-4 w-4 animate-spin" />
-												) : (
-													<CloudDownload className="h-4 w-4" />
-												)}
-												Load full advisory
-											</button>
+										{full.error && (
+											<div className="mt-3">
+												<ErrorPanel
+													error={full.error}
+													title="Could not load the full advisory"
+												/>
+											</div>
+										)}
+										{hasFull && (
+											<details className="mt-3">
+												<summary className="cursor-pointer text-sm text-primary-700 dark:text-primary-300 min-h-[44px] sm:min-h-0 flex items-center">
+													Show raw record
+												</summary>
+												<pre className="mt-2 max-h-80 overflow-auto rounded-md bg-secondary-50 dark:bg-black/30 p-3 text-xs text-secondary-800 dark:text-white/90">
+													{JSON.stringify(fullDoc, null, 2)}
+												</pre>
+											</details>
 										)}
 									</div>
-									{full.error && (
-										<div className="mt-3">
-											<ErrorPanel
-												error={full.error}
-												title="Could not load the full advisory"
-											/>
-										</div>
-									)}
-									{hasFull && (
-										<details className="mt-3">
-											<summary className="cursor-pointer text-sm text-primary-700 dark:text-primary-300 min-h-[44px] sm:min-h-0 flex items-center">
-												Show raw record
-											</summary>
-											<pre className="mt-2 max-h-80 overflow-auto rounded-md bg-secondary-50 dark:bg-black/30 p-3 text-xs text-secondary-800 dark:text-white/90">
-												{JSON.stringify(fullDoc, null, 2)}
-											</pre>
-										</details>
-									)}
-								</div>
+								)}
 
 								{(refs.length > 0 || nvd) && (
 									<div>

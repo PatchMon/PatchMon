@@ -12,6 +12,9 @@ import { useToast } from "../../contexts/ToastContext";
 import { useHasMacHosts, useHasWindowsHosts } from "../../hooks/useHasMacHosts";
 import { settingsAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
+import LoadingBlock from "../ui/LoadingBlock";
 import TableShell from "../ui/TableShell";
 
 const SUPPORTED_PROFILES = [
@@ -39,10 +42,11 @@ const ComplianceSettings = () => {
 	const [isDirty, setIsDirty] = useState(false);
 	const [showProfiles, setShowProfiles] = useState(false);
 
-	const { data: settings } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
+	const { data: settings } = settingsQuery;
 
 	const { data: serverSSGInfo } = useQuery({
 		queryKey: ["server-ssg-info"],
@@ -95,6 +99,11 @@ const ComplianceSettings = () => {
 		if (mins < 10080) return `${Math.round(mins / 1440)}d`;
 		return "7d";
 	};
+
+	if (failedToLoad(settingsQuery)) {
+		return <LoadError query={settingsQuery} what="the compliance settings" />;
+	}
+	if (settingsQuery.isLoading) return <LoadingBlock />;
 
 	return (
 		<div className="space-y-6">

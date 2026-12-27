@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"patchmon-agent/internal/hypervisor"
 	"patchmon-agent/internal/logutil"
 
 	"github.com/sirupsen/logrus"
@@ -218,7 +219,7 @@ func (s *Server) handle(conn net.Conn) {
 		}
 		fields["exit_code"] = code
 		log.WithFields(fields).WithField("error", logutil.Sanitize(herr.Error())).Warn("helper: request failed")
-		ew.exit(code, herr.Error(), nil)
+		ew.send(Event{T: EventExit, Code: code, Error: herr.Error(), Reason: hypervisor.CodeOf(herr, "")})
 		return
 	}
 	fields["exit_code"] = 0
@@ -251,6 +252,12 @@ func requestFields(uid uint32, req *Request) logrus.Fields {
 	}
 	if req.Remediate {
 		f["remediate"] = true
+	}
+	if req.Guest != nil {
+		add("guest", req.Guest.Kind+" "+req.Guest.ExternalID)
+	}
+	if req.Snapshot != nil {
+		add("snapshot", req.Snapshot.Name)
 	}
 	if req.Op == OpSystemReboot {
 		f["delay_seconds"] = req.DelaySeconds

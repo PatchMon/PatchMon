@@ -11,9 +11,11 @@ import {
 	X,
 } from "lucide-react";
 import { useState } from "react";
+import LoadError from "../../components/LoadError";
 import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { aiAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const AiSettings = () => {
 	const queryClient = useQueryClient();
@@ -23,16 +25,18 @@ const AiSettings = () => {
 	const [testResult, setTestResult] = useState(null);
 
 	// Fetch AI settings
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["aiSettings"],
 		queryFn: () => aiAPI.getSettings().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
 
 	// Fetch available providers
-	const { data: providersData } = useQuery({
+	const providersQuery = useQuery({
 		queryKey: ["aiProviders"],
 		queryFn: () => aiAPI.getProviders().then((res) => res.data),
 	});
+	const { data: providersData, isLoading: providersLoading } = providersQuery;
 
 	const providers = providersData?.providers || [];
 
@@ -120,11 +124,20 @@ const AiSettings = () => {
 		(p) => p.id === settings?.ai_provider,
 	);
 
-	if (settingsLoading) {
+	if (settingsLoading || providersLoading) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<Loader2 className="h-8 w-8 animate-spin text-primary-500" />
 			</div>
+		);
+	}
+
+	if (failedToLoad(settingsQuery, providersQuery)) {
+		return (
+			<LoadError
+				query={[settingsQuery, providersQuery]}
+				what="the AI assistant settings"
+			/>
 		);
 	}
 

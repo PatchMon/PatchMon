@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
@@ -76,7 +77,7 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 	if status == "" {
 		status = RebootStatusQueued
 	}
-	row, err := s.db.DB(ctx).Queries.CreateHostReboot(ctx, db.CreateHostRebootParams{
+	params := db.CreateHostRebootParams{
 		ID:                uuid.New().String(),
 		HostID:            r.HostID,
 		Status:            status,
@@ -88,7 +89,8 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 		BootTimeBefore:    pgtime.FromPtrTz(r.BootTimeBefore),
 		ErrorMessage:      r.ErrorMessage,
 		Reason:            r.Reason,
-	})
+	}
+	row, err := s.insert(ctx, params)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == activeRebootIndex {
@@ -97,6 +99,23 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 		return nil, err
 	}
 	return &row, nil
+}
+
+func (s *HostRebootsStore) insert(ctx context.Context, params db.CreateHostRebootParams) (db.HostReboot, error) {
+	d := s.db.DB(ctx)
+	if !clientscope.IsClient(ctx) {
+		return d.Queries.CreateHostReboot(ctx, params)
+	}
+	tx, err := clientscope.Begin(ctx, d.Begin)
+	if err != nil {
+		return db.HostReboot{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	row, err := d.Queries.WithTx(tx).CreateHostReboot(ctx, params)
+	if err != nil {
+		return row, err
+	}
+	return row, tx.Commit(ctx)
 }
 
 // Get returns a reboot by id, or nil when it does not exist.
@@ -174,6 +193,12 @@ func (s *HostRebootsStore) PatchRunHold(ctx context.Context, hostID string) (*Ru
 func (s *HostRebootsStore) MarkSent(ctx context.Context, id string, bootTime *time.Time) (bool, error) {
 	n, err := s.db.DB(ctx).Queries.MarkHostRebootSent(ctx, db.MarkHostRebootSentParams{ID: id, BootTime: pgtime.FromPtrTz(bootTime)})
 	return n > 0, err
+}
+
+// UndoSent returns a sent reboot to queued when the agent could not be sent it.
+func (s *HostRebootsStore) UndoSent(ctx context.Context, id string) error {
+	_, err := s.db.DB(ctx).Queries.UndoHostRebootSent(ctx, id)
+	return err
 }
 
 // MarkRebooting records that the agent accepted the reboot and is about to restart.

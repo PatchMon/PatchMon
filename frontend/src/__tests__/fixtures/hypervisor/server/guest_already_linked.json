@@ -1,0 +1,4 @@
+{
+	"error": "VMID 104 is already linked to another host.",
+	"code": "guest_already_linked"
+}

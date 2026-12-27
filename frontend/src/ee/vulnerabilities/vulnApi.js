@@ -98,12 +98,22 @@ export const vulnAPI = {
 			...res.data,
 			items: asItems(res.data).map(normaliseCveRow),
 		})),
-	getCve: (id, { full = false } = {}) =>
+	getCve: (id, { full = false, page, page_size } = {}) =>
 		api
 			.get(`${BASE}/cves/${encodeURIComponent(id)}`, {
-				params: full ? { full: 1 } : {},
+				params: clean({ full: full ? 1 : undefined, page, page_size }),
 			})
 			.then((res) => normaliseCveDetail(res.data)),
+	getAllAffected: async (id) => {
+		const all = [];
+		let total;
+		for (let page = 1; ; page++) {
+			const data = await vulnAPI.getCve(id, { page, page_size: 500 });
+			all.push(...data.affected);
+			total = data.total ?? all.length;
+			if (data.affected.length === 0 || all.length >= total) return all;
+		}
+	},
 	getPackages: () =>
 		api.get(`${BASE}/packages`).then((res) => asItems(res.data)),
 	getHosts: () =>
@@ -114,10 +124,24 @@ export const vulnAPI = {
 		api
 			.get(`${BASE}/hosts/${encodeURIComponent(hostId)}`)
 			.then((res) => normaliseHostView(res.data)),
-	getFindings: (kind) =>
+	getFindings: async (kind) => {
+		const all = new Map();
+		let after;
+		do {
+			const { data } = await api.get(`${BASE}/findings`, {
+				params: clean({ kind, page_size: 500, after }),
+			});
+			for (const f of asItems(data)) {
+				all.set(JSON.stringify([f.host_id, f.kind, f.ref]), f);
+			}
+			after = data?.next;
+		} while (after);
+		return [...all.values()];
+	},
+	getServerNames: ({ host_id, ref }, page) =>
 		api
-			.get(`${BASE}/findings`, { params: clean({ kind }) })
-			.then((res) => asItems(res.data)),
+			.get(`${BASE}/findings/server-names`, { params: { host_id, ref, page } })
+			.then((res) => res.data),
 	getScans: () =>
 		api
 			.get(`${BASE}/scans`, { params: { page_size: 100 } })
@@ -143,11 +167,13 @@ export const isLimitReason = (reason) =>
 
 const plural = (n, one, many) => (n === 1 ? one : many);
 
-export const limitReasonText = (reason, limit) => {
+export const limitReasonText = (reason, limit, workspacesOn = false) => {
 	const n = Number.isInteger(limit) ? limit : null;
 	if (reason === "host_limit") {
 		return n === null
-			? "Your licence's hosts including Macs are all in use. Add a pack to cover more."
+			? workspacesOn
+				? "Your licence has no room for more hosts."
+				: "Your licence's hosts including Macs are all in use. Add a pack to cover more."
 			: `Your licence covers ${n} ${plural(n, "host", "hosts")} including Macs. Add a pack to cover more.`;
 	}
 	if (reason === "daily_limit") {
@@ -166,10 +192,12 @@ export const vulnKeys = {
 	actions: [VULN_KEY, "actions"],
 	cves: (params) => [VULN_KEY, "cves", params],
 	cve: (id, full) => [VULN_KEY, "cve", id, full ? "full" : "stored"],
+	cveMore: (id) => [VULN_KEY, "cve", id, "more"],
 	packages: [VULN_KEY, "packages"],
 	hosts: [VULN_KEY, "hosts"],
 	host: (hostId) => [VULN_KEY, "host", hostId],
 	findings: (kind) => [VULN_KEY, "findings", kind],
+	serverNames: (f) => [VULN_KEY, "server-names", f.host_id, f.ref],
 	scans: [VULN_KEY, "scans"],
 };
 
@@ -217,7 +245,7 @@ export const scanResultMessage = (res, body) => {
 	};
 };
 
-export const scanErrorMessage = (error) => {
+export const scanErrorMessage = (error, workspacesOn = false) => {
 	const status = error?.response?.status;
 	const msg = error?.response?.data?.error;
 	const limit = error?.response?.data?.limit;
@@ -230,7 +258,7 @@ export const scanErrorMessage = (error) => {
 		);
 	}
 	if (status === 402 && error?.response?.data?.limit_key === "pmvas")
-		return limitReasonText("host_limit", limit);
+		return limitReasonText("host_limit", limit, workspacesOn);
 	if (status === 402)
 		return (
 			msg || "Your licence host limit for vulnerability scanning is reached."

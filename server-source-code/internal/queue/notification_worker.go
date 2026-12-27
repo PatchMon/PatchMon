@@ -23,6 +23,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/mailer"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
@@ -61,6 +62,19 @@ func (h *NotificationDeliverHandler) ProcessTask(ctx context.Context, t *asynq.T
 	if err := json.Unmarshal(t.Payload(), &p); err != nil {
 		return err
 	}
+	again := triesLeft(ctx)
+	if again && notifications.MustWait(ctx, h.rdb, p) {
+		waited := time.Since(time.Unix(p.QueuedAt, 0))
+		return &waitError{reason: "an earlier message about the same goes first", after: min(max(waited/2, time.Second), 10*time.Second)}
+	}
+	err := h.deliver(ctx, t, p)
+	if err == nil || !again && isFailure(err) {
+		notifications.Settled(ctx, h.rdb, p)
+	}
+	return err
+}
+
+func (h *NotificationDeliverHandler) deliver(ctx context.Context, t *asynq.Task, p notifications.NotificationDeliverPayload) error {
 	// If this was a delayed notification, check if it's been cancelled by a counterpart event.
 	if p.Delayed && p.CancelKey != "" && notifications.IsDelayedCancelled(h.rdb, p.Host, p.CancelKey, p.EmittedAt) {
 		if h.log != nil {
@@ -821,7 +835,7 @@ func (h *NotificationDeliverHandler) sendWebhook(ctx context.Context, plain stri
 		sig := hex.EncodeToString(mac.Sum(nil))
 		req.Header.Set("X-PatchMon-Signature", "sha256="+sig)
 	}
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return notifications.NewDeliveryError(err)
@@ -1157,7 +1171,7 @@ func (h *NotificationDeliverHandler) sendNtfy(ctx context.Context, plain string,
 		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
 
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return notifications.NewDeliveryError(err)
@@ -1295,6 +1309,13 @@ func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context,
 				return true
 			}
 		}
+	case alertSnapshotStuck:
+		key := nocMetaStr(p.Metadata, "alert_key")
+		for _, a := range active {
+			if key != "" && alertKey(a.Metadata) == key {
+				return true
+			}
+		}
 	case "container_stopped", "container_started":
 		containerID := nocMetaStr(p.Metadata, "container_id")
 		if containerID == "" {
@@ -1313,6 +1334,9 @@ func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context,
 	return false
 }
 
+// maxDeliveryError is what the log keeps of the answer of a mail server or webhook.
+const maxDeliveryError = 1024
+
 func (h *NotificationDeliverHandler) logDelivery(ctx context.Context, d *database.DB, p notifications.NotificationDeliverPayload, status string, logErr error, errMsg string) {
 	if d == nil {
 		return
@@ -1321,6 +1345,7 @@ func (h *NotificationDeliverHandler) logDelivery(ctx context.Context, d *databas
 	if logErr != nil {
 		em = logErr.Error()
 	}
+	em = store.CutText(em, maxDeliveryError)
 	var emPtr *string
 	if em != "" {
 		emPtr = &em

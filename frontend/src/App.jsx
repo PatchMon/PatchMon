@@ -20,6 +20,12 @@ import { SettingsProvider, useSettings } from "./contexts/SettingsContext";
 import { ThemeProvider } from "./contexts/ThemeContext";
 import { ToastProvider } from "./contexts/ToastContext";
 import { UpdateNotificationProvider } from "./contexts/UpdateNotificationContext";
+import ClientAccessUnavailable from "./ee/msp/client/ClientAccessUnavailable";
+import { FLEET_PAGE_PERMISSIONS } from "./ee/msp/fleet/fleetAccess";
+import { useClientAccess } from "./ee/msp/useClientAccess";
+import { useClientMode } from "./ee/msp/useClientMode";
+import MainOnly from "./ee/msp/workspaces/MainOnly";
+import MovedWorkspaces from "./ee/msp/workspaces/MovedWorkspaces";
 import { useSessionHeartbeat } from "./hooks/useSessionHeartbeat";
 import Automation from "./pages/Automation";
 import Compliance from "./pages/Compliance";
@@ -49,6 +55,7 @@ import {
 const HostDetail = lazy(pageLoaders.HostDetail);
 const PackageDetail = lazy(pageLoaders.PackageDetail);
 const PatchingRunDetail = lazy(pageLoaders.PatchingRunDetail);
+const Licences = lazy(pageLoaders.Licences);
 const Profile = lazy(pageLoaders.Profile);
 const RepositoryDetail = lazy(pageLoaders.RepositoryDetail);
 const ComplianceHostDetail = lazy(pageLoaders.ComplianceHostDetail);
@@ -77,6 +84,11 @@ const Policies = lazy(pageLoaders.Policies);
 const PolicyEditor = lazy(pageLoaders.PolicyEditor);
 const Calendar = lazy(pageLoaders.Calendar);
 const SettingsCalendar = lazy(pageLoaders.SettingsCalendar);
+const Fleet = lazy(pageLoaders.Fleet);
+const MspWorkspaces = lazy(pageLoaders.MspWorkspaces);
+const MspClientRoutes = lazy(pageLoaders.MspClientRoutes);
+
+const SIGN_IN_PATH = /^\/login(\/|$)/;
 
 const LicenceRoute = ({ children }) => {
 	const { settings } = useSettings();
@@ -116,10 +128,21 @@ export function AppRoutes() {
 	} = useAuth();
 	const isAuth = isAuthenticated(); // Call the function to get boolean value
 	const { pathname } = useLocation();
+	const clientMode = useClientMode();
+	const clientAccess = useClientAccess();
 
 	// Mounted above the route tree so every authenticated screen beats, including
 	// the ones under SettingsLayout rather than Layout.
-	useSessionHeartbeat(isAuth);
+	useSessionHeartbeat(isAuth && !clientAccess.refused);
+
+	if (clientAccess.refused) {
+		return (
+			<ClientAccessUnavailable
+				waiting={clientAccess.waiting}
+				onSignedOut={clientAccess.clear}
+			/>
+		);
+	}
 
 	// Show loading while checking setup or initialising
 	if (
@@ -156,6 +179,14 @@ export function AppRoutes() {
 		return <FirstTimeWizard />;
 	}
 
+	if (clientMode && isAuth && !SIGN_IN_PATH.test(pathname)) {
+		return (
+			<Suspense fallback={<LoadingFallback />}>
+				<MspClientRoutes />
+			</Suspense>
+		);
+	}
+
 	return (
 		<Suspense fallback={<LoadingFallback />}>
 			<Routes>
@@ -180,6 +211,29 @@ export function AppRoutes() {
 						element={
 							<ProtectedRoute requireAnyPermissions={DASHBOARD_PERMISSIONS}>
 								<DashboardTabs />
+							</ProtectedRoute>
+						}
+					/>
+					<Route path="/licences" element={<Licences />} />
+					<Route
+						path="/fleet"
+						element={
+							<ProtectedRoute requireAnyPermissions={FLEET_PAGE_PERMISSIONS}>
+								<MainOnly>
+									<Fleet />
+								</MainOnly>
+							</ProtectedRoute>
+						}
+					/>
+					<Route
+						path="/fleet/workspaces/*"
+						element={
+							<ProtectedRoute requirePermission="can_view_users">
+								<ProtectedRoute requirePermission="can_view_hosts">
+									<MainOnly>
+										<MspWorkspaces />
+									</MainOnly>
+								</ProtectedRoute>
 							</ProtectedRoute>
 						}
 					/>
@@ -245,7 +299,9 @@ export function AppRoutes() {
 						path="/automation"
 						element={
 							<ProtectedRoute requirePermission="can_view_dashboard">
-								<Automation />
+								<MainOnly>
+									<Automation />
+								</MainOnly>
 							</ProtectedRoute>
 						}
 					/>
@@ -416,6 +472,8 @@ export function AppRoutes() {
 								</ProtectedRoute>
 							}
 						/>
+						<Route path="clients" element={<Navigate to="/fleet" replace />} />
+						<Route path="clients/workspaces/*" element={<MovedWorkspaces />} />
 						<Route
 							path="roles"
 							element={
@@ -537,7 +595,9 @@ export function AppRoutes() {
 							path="metrics"
 							element={
 								<ProtectedRoute requirePermission="can_manage_settings">
-									<SettingsMetrics />
+									<MainOnly>
+										<SettingsMetrics />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>
@@ -571,7 +631,9 @@ export function AppRoutes() {
 								<ProtectedRoute
 									requireAnyPermissions={BILLING_PAGE_PERMISSIONS}
 								>
-									<SettingsBilling />
+									<MainOnly>
+										<SettingsBilling />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>
@@ -581,7 +643,9 @@ export function AppRoutes() {
 								<ProtectedRoute
 									requireAnyPermissions={SUPPORT_PAGE_PERMISSIONS}
 								>
-									<SettingsSupport />
+									<MainOnly>
+										<SettingsSupport />
+									</MainOnly>
 								</ProtectedRoute>
 							}
 						/>

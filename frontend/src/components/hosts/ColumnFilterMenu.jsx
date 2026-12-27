@@ -151,7 +151,7 @@ const ListBody = ({
 						<RefreshCw className="h-4 w-4 animate-spin" />
 						Loading values
 					</div>
-				) : isError ? (
+				) : isError && !data ? (
 					<p className="px-2 py-3 text-sm text-danger-600 dark:text-danger-400">
 						Could not load values. Close and try again.
 					</p>

@@ -22,6 +22,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store/storetest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 )
 
 type fakeDiscordAPI struct{ email, id string }
@@ -51,9 +52,7 @@ func (f *portalFixture) discordHandler(t *testing.T) *DiscordHandler {
 
 func (f *portalFixture) discordSignIn(t *testing.T, h *DiscordHandler, discordID, email string) *httptest.ResponseRecorder {
 	t.Helper()
-	old := http.DefaultTransport
-	http.DefaultTransport = fakeDiscordAPI{email: email, id: discordID}
-	defer func() { http.DefaultTransport = old }()
+	defer testnet.Stub(fakeDiscordAPI{email: email, id: discordID})()
 	state := "state-" + uuid.NewString()
 	if err := h.discordStore.Store(f.ctx, state, &store.DiscordSessionData{CodeVerifier: "v", State: state, Mode: "login"}, time.Minute); err != nil {
 		t.Fatal(err)

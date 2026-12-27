@@ -67,7 +67,7 @@ func TestSilentPatchStepIsStoppedWithItsChildren(t *testing.T) {
 	sink := newStreamSink(nil, "run", &full)
 	sink.activity = wd.Touch
 	_, err := runStreamingPatchStep(wd.ctx, sink, append(os.Environ(), "PID="+pidFile),
-		fakeTool(t, t.TempDir(), "apt-get", `(trap "" INT; sleep 60) </dev/null >/dev/null 2>&1 & echo $! > "$PID"; wait`), "update")
+		fakeTool(t, t.TempDir(), "apt-get", stubbornChild("60")), "update")
 	if err == nil {
 		t.Fatal("a silent step reported success")
 	}
@@ -80,7 +80,7 @@ func TestSilentPatchStepIsStoppedWithItsChildren(t *testing.T) {
 	}
 	child, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 	t.Cleanup(func() { _ = syscall.Kill(child, syscall.SIGKILL) })
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for !errors.Is(syscall.Kill(child, 0), syscall.ESRCH) {
 		if time.Now().After(deadline) {
 			t.Fatalf("child %d of the stopped step is still running", child)

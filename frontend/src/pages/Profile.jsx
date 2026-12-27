@@ -34,6 +34,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import DiscordIcon from "../components/DiscordIcon";
 import DiscordLink from "../components/DiscordLink";
+import LoadError from "../components/LoadError";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import MyMcpConnections from "../components/mcp/MyMcpConnections";
 import Toggle from "../components/ui/Toggle";
@@ -43,6 +44,9 @@ import { useConfirm } from "../contexts/ConfirmContext";
 import { useSettings } from "../contexts/SettingsContext";
 import { useTheme } from "../contexts/ThemeContext";
 import { useToast } from "../contexts/ToastContext";
+import ClientName from "../ee/msp/client/ClientName";
+import { useClientMode } from "../ee/msp/useClientMode";
+import { useInWorkspace } from "../ee/msp/workspaces/useInWorkspace";
 import { mcpStatusQuery } from "../queries/pageQueries";
 import { rateLimitText, retryAfterSeconds } from "../utils/accountLink";
 import {
@@ -63,6 +67,7 @@ import {
 import { emailError } from "../utils/email";
 import { ambientColours } from "../utils/glassStyle";
 import { humaniseIdentifier } from "../utils/humanise";
+import { failedToLoad, fetchError } from "../utils/loadErrors";
 import {
 	markPortalReauth,
 	PORTAL_BUTTON_TEXT,
@@ -173,12 +178,17 @@ const Profile = () => {
 	const [isLoading, setIsLoading] = useState(false);
 	const [message, setMessage] = useState({ type: "", text: "" });
 	const [newsletterLoading, setNewsletterLoading] = useState(false);
-	const { data: mcpStatus, isPending: mcpStatusPending } =
-		useQuery(mcpStatusQuery);
-	const mcpConfigured = mcpStatus?.configured === true;
+	const clientMode = useClientMode();
+	const { data: mcpStatus, isPending: mcpStatusPending } = useQuery({
+		...mcpStatusQuery,
+		enabled: !clientMode,
+	});
+	const mcpConfigured = !clientMode && mcpStatus?.configured === true;
 
 	// Self-hosted only — hidden under SaaS/managed (admin_mode === true)
-	const showNewsletterSection = !publicSettings?.admin_mode;
+	const inWorkspace = useInWorkspace();
+	const showNewsletterSection =
+		!clientMode && !inWorkspace && !publicSettings?.admin_mode;
 	const isNewsletterSubscribed = !!user?.newsletter_subscribed;
 	const newsletterSubscribedAt = user?.newsletter_subscribed_at;
 
@@ -200,6 +210,27 @@ const Profile = () => {
 
 	// Check if user is OIDC user
 	const isOIDCUser = user?.oidc_sub || user?.oidc_provider;
+	const providerManaged = clientMode && !isOIDCUser;
+	const accountFieldProps = (id) => ({
+		id,
+		disabled: isOIDCUser,
+		readOnly: providerManaged,
+		"aria-describedby": providerManaged ? `${id}-hint` : undefined,
+		className: `input pl-10 min-h-[44px] md:min-h-0 ${
+			isOIDCUser || providerManaged
+				? "bg-secondary-100 dark:bg-transparent text-secondary-500 dark:text-white cursor-not-allowed"
+				: ""
+		} ${providerManaged ? "!bg-secondary-100 dark:!bg-transparent" : ""}`,
+	});
+	const providerHint = (id) =>
+		providerManaged && (
+			<p
+				id={`${id}-hint`}
+				className="mt-1 text-xs text-secondary-500 dark:text-white"
+			>
+				Ask your provider to change this.
+			</p>
+		);
 	const settingFirstPassword = user?.can_set_first_password === true;
 	const tfaCodeId = useId();
 	const [firstPasswordCode, setFirstPasswordCode] = useState("");
@@ -290,7 +321,10 @@ const Profile = () => {
 		setMessage({ type: "", text: "" });
 
 		try {
-			const result = await updateProfile(profileData);
+			const { first_name, last_name } = profileData;
+			const result = await updateProfile(
+				clientMode ? { first_name, last_name } : profileData,
+			);
 			if (result.success) {
 				setMessage({ type: "success", text: "Profile updated successfully!" });
 			} else {
@@ -431,12 +465,16 @@ const Profile = () => {
 						icon: ShieldCheck,
 					},
 				]),
-		{
-			id: "connections",
-			name: "Connected Accounts",
-			short: "Connected accounts",
-			icon: Link2,
-		},
+		...(clientMode
+			? []
+			: [
+					{
+						id: "connections",
+						name: "Connected Accounts",
+						short: "Connected accounts",
+						icon: Link2,
+					},
+				]),
 		...(mcpConfigured
 			? [
 					{
@@ -451,9 +489,9 @@ const Profile = () => {
 
 	const tabIds = tabs.map((t) => t.id).join(",");
 	useEffect(() => {
-		if (mcpStatusPending && activeTab === "applications") return;
+		if (!clientMode && mcpStatusPending && activeTab === "applications") return;
 		if (!tabIds.split(",").includes(activeTab)) setActiveTab("profile");
-	}, [tabIds, activeTab, mcpStatusPending]);
+	}, [tabIds, activeTab, mcpStatusPending, clientMode]);
 
 	const handleTabChange = (id) => {
 		setActiveTab(id);
@@ -507,24 +545,30 @@ const Profile = () => {
 							{user?.email}
 						</p>
 						<div className="mt-2">
-							<span
-								className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium ${
-									user?.role === "superadmin"
-										? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
-										: user?.role === "admin"
-											? "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
-											: user?.role === "host_manager"
-												? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-												: user?.role === "readonly"
-													? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-													: "bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200"
-								}`}
-							>
-								<Shield className="h-3 w-3 mr-1" />
-								{user?.role === "superadmin"
-									? "Super Admin"
-									: humaniseIdentifier(user?.role)}
-							</span>
+							{clientMode ? (
+								<div className="w-fit max-w-full">
+									<ClientName />
+								</div>
+							) : (
+								<span
+									className={`inline-flex items-center px-2.5 py-0.5 rounded-md text-xs font-medium ${
+										user?.role === "superadmin"
+											? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-200"
+											: user?.role === "admin"
+												? "bg-primary-100 text-primary-800 dark:bg-primary-900 dark:text-primary-200"
+												: user?.role === "host_manager"
+													? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+													: user?.role === "readonly"
+														? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
+														: "bg-secondary-100 text-secondary-800 dark:bg-secondary-700 dark:text-secondary-200"
+									}`}
+								>
+									<Shield className="h-3 w-3 mr-1" />
+									{user?.role === "superadmin"
+										? "Super Admin"
+										: humaniseIdentifier(user?.role)}
+								</span>
+							)}
 						</div>
 					</div>
 				</div>
@@ -589,19 +633,14 @@ const Profile = () => {
 												<input
 													type="text"
 													name="username"
-													id={usernameId}
 													value={profileData.username}
 													onChange={handleInputChange}
-													disabled={isOIDCUser}
-													className={`input pl-10 min-h-[44px] md:min-h-0 ${
-														isOIDCUser
-															? "bg-secondary-100 dark:bg-transparent text-secondary-500 dark:text-white cursor-not-allowed"
-															: ""
-													}`}
+													{...accountFieldProps(usernameId)}
 													required
 												/>
 												<User className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 											</div>
+											{providerHint(usernameId)}
 										</div>
 
 										<div>
@@ -620,19 +659,14 @@ const Profile = () => {
 												<input
 													type="email"
 													name="email"
-													id={emailId}
 													value={profileData.email}
 													onChange={handleInputChange}
-													disabled={isOIDCUser}
-													className={`input pl-10 min-h-[44px] md:min-h-0 ${
-														isOIDCUser
-															? "bg-secondary-100 dark:bg-transparent text-secondary-500 dark:text-white cursor-not-allowed"
-															: ""
-													}`}
+													{...accountFieldProps(emailId)}
 													required
 												/>
 												<Mail className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
 											</div>
+											{providerHint(emailId)}
 										</div>
 
 										<div>
@@ -979,8 +1013,10 @@ const Profile = () => {
 										Your account has no PatchMon password yet. Set one so you
 										can also sign in with your username and password. Setting it
 										signs you out on your other devices and removes your
-										remembered devices, AI assistant connections and calendar
-										feeds.
+										remembered devices
+										{clientMode
+											? "."
+											: ", AI assistant connections and calendar feeds."}
 										{(isOIDCUser || user?.discord_id) &&
 											" It keeps working if your sign-in provider removes your access. To end it, deactivate the account in PatchMon."}
 									</p>
@@ -1146,7 +1182,7 @@ const Profile = () => {
 											type="button"
 											onClick={async () => {
 												await logout();
-												markPortalReauth();
+												markPortalReauth(user.id);
 											}}
 											className="btn-outline mt-3 min-h-[44px] md:min-h-0"
 										>
@@ -1156,7 +1192,7 @@ const Profile = () => {
 										<button
 											type="button"
 											onClick={() => {
-												markPortalReauth();
+												markPortalReauth(user.id);
 												window.location.href = PORTAL_LOGIN_URL;
 											}}
 											className="btn-outline mt-3 gap-2 min-h-[44px] md:min-h-0"
@@ -1205,7 +1241,7 @@ const Profile = () => {
 					)}
 
 					{/* Connected Accounts Tab */}
-					{activeTab === "connections" && (
+					{activeTab === "connections" && !clientMode && (
 						<div className="space-y-6">
 							<div>
 								<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-1">
@@ -1348,10 +1384,11 @@ const TfaTab = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch TFA status
-	const { data: tfaStatus, isLoading: statusLoading } = useQuery({
+	const statusQuery = useQuery({
 		queryKey: ["tfaStatus"],
 		queryFn: () => tfaAPI.status().then((res) => res.data),
 	});
+	const { data: tfaStatus, isLoading: statusLoading } = statusQuery;
 
 	// Setup TFA mutation
 	const setupMutation = useMutation({
@@ -1619,8 +1656,15 @@ const TfaTab = () => {
 				</div>
 			)}
 
+			{setupStep === "status" && failedToLoad(statusQuery) && (
+				<LoadError
+					query={statusQuery}
+					what="the state of multi-factor authentication"
+				/>
+			)}
+
 			{/* TFA Status */}
-			{setupStep === "status" && (
+			{setupStep === "status" && !failedToLoad(statusQuery) && (
 				<div className="space-y-4 md:space-y-6">
 					<div className="bg-white dark:bg-secondary-800 border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 md:p-6">
 						<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -1989,20 +2033,21 @@ const SessionsTab = () => {
 	const [message, setMessage] = useState({ type: "", text: "" });
 
 	// Fetch user sessions
-	const {
-		data: sessionsData,
-		isLoading: sessionsLoading,
-		refetch,
-	} = useQuery({
+	const sessionsQuery = useQuery({
 		queryKey: ["user-sessions"],
 		queryFn: async () => {
 			const response = await fetch("/api/v1/auth/sessions", {
 				credentials: "include",
 			});
-			if (!response.ok) throw new Error("Failed to fetch sessions");
+			if (!response.ok) throw await fetchError(response);
 			return response.json();
 		},
 	});
+	const {
+		data: sessionsData,
+		isLoading: sessionsLoading,
+		refetch,
+	} = sessionsQuery;
 
 	// Revoke individual session mutation
 	const revokeSessionMutation = useMutation({
@@ -2120,6 +2165,8 @@ const SessionsTab = () => {
 				<div className="flex items-center justify-center py-8">
 					<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-600"></div>
 				</div>
+			) : failedToLoad(sessionsQuery) ? (
+				<LoadError query={sessionsQuery} what="your sessions" />
 			) : sessionsData?.sessions?.length > 0 ? (
 				<div className="space-y-4">
 					{/* Revoke All Button */}
@@ -2239,17 +2286,14 @@ const TrustedDevicesTab = () => {
 	const confirm = useConfirm();
 	const [message, setMessage] = useState({ type: "", text: "" });
 
-	const {
-		data: devicesData,
-		isLoading,
-		refetch,
-	} = useQuery({
+	const devicesQuery = useQuery({
 		queryKey: ["trusted-devices"],
 		queryFn: async () => {
 			const res = await trustedDevicesAPI.list();
 			return res.data;
 		},
 	});
+	const { data: devicesData, isLoading, refetch } = devicesQuery;
 
 	const revokeMutation = useMutation({
 		mutationFn: (id) => trustedDevicesAPI.revoke(id),
@@ -2341,6 +2385,8 @@ const TrustedDevicesTab = () => {
 				<div className="flex items-center justify-center py-8">
 					<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 				</div>
+			) : failedToLoad(devicesQuery) ? (
+				<LoadError query={devicesQuery} what="your trusted devices" />
 			) : devices.length > 0 ? (
 				<div className="space-y-4">
 					{devices.length > 1 && (

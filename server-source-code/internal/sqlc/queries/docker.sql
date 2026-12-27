@@ -15,19 +15,36 @@ SELECT
     (SELECT MAX(checked_at) FROM docker_image_checks)::timestamp(3) AS last_image_check_at;
 
 -- name: GetContainersByStatus :many
-SELECT status, COUNT(*)::int as count FROM docker_containers GROUP BY status;
+-- The 50 most frequent, and 'other' for the rest: the texts come from agents.
+WITH counted AS (
+    SELECT status, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, status) <= 50 AS named
+    FROM docker_containers
+    GROUP BY status
+)
+SELECT (CASE WHEN named THEN status ELSE 'other' END)::text AS status, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1;
 
 -- name: GetImagesBySource :many
-SELECT source, COUNT(*)::int as count FROM docker_images di
-WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
-GROUP BY source;
+-- The 50 most frequent, and 'other' for the rest: the texts come from agents.
+WITH counted AS (
+    SELECT source, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, source) <= 50 AS named
+    FROM docker_images di
+    WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
+    GROUP BY source
+)
+SELECT (CASE WHEN named THEN source ELSE 'other' END)::text AS source, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1;
 
 -- Containers
 -- name: GetContainerByID :one
 SELECT * FROM docker_containers WHERE id = $1;
 
 -- name: ListContainers :many
-SELECT * FROM docker_containers
+-- Up to 10,000 rows, so large label sets are left out. The detail query has them.
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 1024 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 1024 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
+    END)::jsonb AS labels,
+    created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
+FROM docker_containers
 WHERE (sqlc.narg('status')::text IS NULL OR status = sqlc.narg('status'))
 AND (sqlc.narg('host_id')::text IS NULL OR host_id = sqlc.narg('host_id'))
 AND (sqlc.narg('image_id')::text IS NULL OR image_id = sqlc.narg('image_id'))
@@ -64,8 +81,17 @@ DELETE FROM docker_images WHERE id = ANY($1::text[]);
 DELETE FROM docker_containers
 WHERE host_id = $1 AND NOT (container_id = ANY(sqlc.arg(container_ids)::text[]));
 
--- name: GetContainersByImageID :many
-SELECT * FROM docker_containers WHERE image_id = $1 AND id != $2 LIMIT 10;
+-- name: ListContainersOfImage :many
+-- The same columns as ListContainers.
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 1024 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 1024 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
+    END)::jsonb AS labels,
+    created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
+FROM docker_containers WHERE image_id = sqlc.arg('image_id') AND id <> sqlc.arg('except_id')::text LIMIT sqlc.arg('limit');
+
+-- name: ListContainerStatesByHostID :many
+SELECT container_id, name, status FROM docker_containers WHERE host_id = $1;
 
 -- name: GetContainersByHostID :many
 SELECT * FROM docker_containers WHERE host_id = $1 ORDER BY name ASC;
@@ -119,9 +145,6 @@ SELECT image_id, COUNT(*)::int as cnt FROM docker_containers WHERE image_id = AN
 
 -- name: GetStaleContainerCountsByImageIDs :many
 SELECT image_id, COUNT(*)::int as cnt FROM docker_containers WHERE image_id = ANY($1::text[]) AND image_stale GROUP BY image_id;
-
--- name: GetContainersByImageIDAll :many
-SELECT * FROM docker_containers WHERE image_id = $1 LIMIT 100;
 
 -- name: CountContainersByImageID :one
 SELECT COUNT(*)::int FROM docker_containers WHERE image_id = $1;
@@ -198,7 +221,11 @@ ORDER BY id;
 SELECT * FROM docker_volumes WHERE id = $1;
 
 -- name: ListVolumes :many
-SELECT * FROM docker_volumes
+-- Up to 10,000 rows, so large label sets are left out. The detail query has them.
+SELECT id, host_id, volume_id, name, driver, mountpoint, renderer, scope, (CASE WHEN octet_length(labels::text) <= 1024 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(options::text) <= 1024 THEN options END)::jsonb AS options,
+    size_bytes, ref_count, created_at, updated_at, last_checked
+FROM docker_volumes
 WHERE (sqlc.narg('driver')::text IS NULL OR driver = sqlc.narg('driver'))
 AND (sqlc.narg('search')::text IS NULL OR name ILIKE '%' || sqlc.narg('search') || '%')
 ORDER BY updated_at DESC
@@ -227,7 +254,11 @@ SELECT COUNT(*)::int FROM docker_volumes WHERE host_id = $1;
 SELECT * FROM docker_networks WHERE id = $1;
 
 -- name: ListNetworks :many
-SELECT * FROM docker_networks
+-- Up to 10,000 rows, so large label sets are left out. The detail query has them.
+SELECT id, host_id, network_id, name, driver, scope, ipv6_enabled, internal, attachable, ingress, config_only, (CASE WHEN octet_length(labels::text) <= 1024 THEN labels END)::jsonb AS labels,
+    (CASE WHEN octet_length(ipam::text) <= 1024 THEN ipam END)::jsonb AS ipam,
+    container_count, created_at, updated_at, last_checked
+FROM docker_networks
 WHERE (sqlc.narg('driver')::text IS NULL OR driver = sqlc.narg('driver'))
 AND (sqlc.narg('search')::text IS NULL OR name ILIKE '%' || sqlc.narg('search') || '%')
 ORDER BY updated_at DESC
@@ -412,3 +443,23 @@ ON CONFLICT (host_id, network_id) DO UPDATE SET
   container_count = EXCLUDED.container_count,
   updated_at = EXCLUDED.updated_at,
   last_checked = EXCLUDED.last_checked;
+
+-- name: GetHostDockerReadSize :one
+-- How many containers, images, volumes and networks a host has, and the bytes of their labels, ports and options.
+SELECT COUNT(*)::bigint AS items, COALESCE(SUM(size), 0)::bigint AS text_bytes FROM (
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ports::text), 0) AS size FROM docker_containers WHERE docker_containers.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(options::text), 0) FROM docker_volumes WHERE docker_volumes.host_id = $1
+    UNION ALL
+    SELECT COALESCE(octet_length(labels::text), 0) + COALESCE(octet_length(ipam::text), 0) FROM docker_networks WHERE docker_networks.host_id = $1
+    UNION ALL
+    SELECT 0 FROM docker_host_images WHERE docker_host_images.host_id = $1
+) items;
+
+-- name: CountDockerRows :one
+-- How many rows a list can have, up to most.
+SELECT (CASE sqlc.arg('kind')::text
+    WHEN 'containers' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_containers LIMIT sqlc.arg('most')::int) c)
+    WHEN 'images' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_images LIMIT sqlc.arg('most')::int) i)
+    WHEN 'volumes' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_volumes LIMIT sqlc.arg('most')::int) v)
+    ELSE (SELECT COUNT(*) FROM (SELECT 1 FROM docker_networks LIMIT sqlc.arg('most')::int) n) END)::bigint;

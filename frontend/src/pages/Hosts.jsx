@@ -41,9 +41,12 @@ import {
 import { useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
 import BulkActionBar from "../components/BulkActionBar";
+import ErrorPanel from "../components/ErrorPanel";
 import CountUp from "../components/glass/CountUp";
+import OpenSnapshotsWarning from "../components/host/OpenSnapshotsWarning";
 import BulkApplyModal from "../components/hosts/BulkApplyModal";
 import HostsGroupSection from "../components/hosts/HostsGroupSection";
+import LoadError from "../components/LoadError";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
@@ -55,6 +58,13 @@ import StatPill from "../components/ui/StatPill";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
+import {
+	CLIENT_STATUS_TEXT,
+	isClientHostColumn,
+	openColumnFilters,
+} from "../ee/msp/client/clientHosts";
+import { fetchWhenFree } from "../ee/msp/clientBusy";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
 	HOSTS_COLUMN_BLANK,
@@ -66,6 +76,7 @@ import {
 	useLiveFilterRefresh,
 } from "../hooks/useLiveFilterRefresh";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTick } from "../hooks/useTick";
 import {
@@ -87,6 +98,8 @@ import {
 	hostsExportFilename,
 	hostsToCsv,
 } from "../utils/hostsExport";
+import { KIND_FILTERS, UNNAMED_HYPERVISOR } from "../utils/hypervisorText";
+import { failedToLoad, isUnknown } from "../utils/loadErrors";
 import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { patchRunsToast } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
@@ -177,9 +190,9 @@ const fetchWsStatusBatches = async (apiIds) => {
 	for (let i = 0; i < apiIds.length; i += WS_STATUS_BATCH_SIZE) {
 		const batch = apiIds.slice(i, i + WS_STATUS_BATCH_SIZE);
 		const query = new URLSearchParams({ apiIds: batch.join(",") }).toString();
-		const response = await fetch(`/api/v1/ws/status?${query}`, {
-			credentials: "include",
-		});
+		const response = await fetchWhenFree(() =>
+			fetch(`/api/v1/ws/status?${query}`, { credentials: "include" }),
+		);
 		if (!response.ok) {
 			throw new Error("Failed to fetch WebSocket status");
 		}
@@ -197,6 +210,9 @@ const Hosts = () => {
 	const connectionFilterId = useId();
 	const osFilterId = useId();
 	const osVersionFilterId = useId();
+	const clientMode = useClientMode();
+	const hypervisorFilterId = useId();
+	const guestKindFilterId = useId();
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [selectedHosts, setSelectedHosts] = useState([]);
 	// O(1) `.has()` lookup for the per-row "is this host selected?" check
@@ -238,16 +254,18 @@ const Hosts = () => {
 		connectionFilter,
 		osFilter,
 		osVersionFilter,
+		hypervisorFilter,
+		guestKindFilter,
 		groupBy,
 		hideStale,
 		columnFilters: urlColumnFilters,
 		updateFilters,
 	} = useHostsUrlFilters();
 	const columnFiltersKey = JSON.stringify(urlColumnFilters);
-	const columnFilters = useMemo(
-		() => JSON.parse(columnFiltersKey),
-		[columnFiltersKey],
-	);
+	const columnFilters = useMemo(() => {
+		const filters = JSON.parse(columnFiltersKey);
+		return clientMode ? openColumnFilters(filters, COLUMN_FILTERS) : filters;
+	}, [columnFiltersKey, clientMode]);
 	const toast = useToast();
 	const [isExporting, setIsExporting] = useState(false);
 	const [showFilters, setShowFilters] = useState(false);
@@ -375,45 +393,48 @@ const Hosts = () => {
 
 	// Default column config (shared for initial state and reset)
 	const default_column_config = useMemo(
-		() => [
-			{ id: "select", label: "Select", visible: true, order: 0 },
-			{ id: "host", label: "Name", visible: true, order: 1 },
-			{ id: "ws_status", label: "WebSocket", visible: true, order: 2 },
-			{ id: "status", label: "Reporting", visible: true, order: 3 },
-			{ id: "updates", label: "Updates", visible: true, order: 4 },
-			{
-				id: "security_updates",
-				label: "Security",
-				visible: true,
-				order: 5,
-			},
-			{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
-			{ id: "group", label: "Group", visible: true, order: 7 },
-			{ id: "os", label: "OS", visible: true, order: 8 },
-			{ id: "last_update", label: "Last update", visible: true, order: 9 },
-			{ id: "agent_version", label: "Agent", visible: true, order: 10 },
-			{ id: "integrations", label: "Integrations", visible: true, order: 11 },
-			{ id: "os_version", label: "OS version", visible: false, order: 12 },
-			{ id: "hostname", label: "Hostname", visible: false, order: 13 },
-			{ id: "ip", label: "IP address", visible: false, order: 14 },
-			{
-				id: "config_version",
-				label: "Config version",
-				visible: false,
-				order: 15,
-			},
-			{
-				id: "auto_update",
-				label: "Auto-update",
-				visible: false,
-				order: 16,
-			},
-			{ id: "uptime", label: "Uptime", visible: false, order: 17 },
-			{ id: "ssg_version", label: "SSG version", visible: false, order: 18 },
-			{ id: "notes", label: "Notes", visible: false, order: 19 },
-			{ id: "actions", label: "Actions", visible: true, order: 20 },
-		],
-		[],
+		() =>
+			[
+				{ id: "select", label: "Select", visible: true, order: 0 },
+				{ id: "host", label: "Name", visible: true, order: 1 },
+				{ id: "ws_status", label: "WebSocket", visible: true, order: 2 },
+				{ id: "status", label: "Reporting", visible: true, order: 3 },
+				{ id: "updates", label: "Updates", visible: true, order: 4 },
+				{
+					id: "security_updates",
+					label: "Security",
+					visible: true,
+					order: 5,
+				},
+				{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
+				{ id: "group", label: "Group", visible: true, order: 7 },
+				{ id: "os", label: "OS", visible: true, order: 8 },
+				{ id: "last_update", label: "Last update", visible: true, order: 9 },
+				{ id: "agent_version", label: "Agent", visible: true, order: 10 },
+				{ id: "integrations", label: "Integrations", visible: true, order: 11 },
+				{ id: "os_version", label: "OS version", visible: false, order: 12 },
+				{ id: "hostname", label: "Hostname", visible: false, order: 13 },
+				{ id: "ip", label: "IP address", visible: false, order: 14 },
+				{
+					id: "config_version",
+					label: "Config version",
+					visible: false,
+					order: 15,
+				},
+				{
+					id: "auto_update",
+					label: "Auto-update",
+					visible: false,
+					order: 16,
+				},
+				{ id: "uptime", label: "Uptime", visible: false, order: 17 },
+				{ id: "ssg_version", label: "SSG version", visible: false, order: 18 },
+				{ id: "notes", label: "Notes", visible: false, order: 19 },
+				{ id: "hypervisor", label: "Hypervisor", visible: false, order: 20 },
+				{ id: "guest_id", label: "VMID", visible: false, order: 20 },
+				{ id: "actions", label: "Actions", visible: true, order: 21 },
+			].filter((column) => !clientMode || isClientHostColumn(column)),
+		[clientMode],
 	);
 
 	// Column configuration: server-backed so it persists across browsers
@@ -422,12 +443,14 @@ const Hosts = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch user preferences (includes hosts_column_config from server)
+	const preferencesQuery = useQuery({
+		queryKey: ["userPreferences"],
+		queryFn: () => userPreferencesAPI.get().then((res) => res.data),
+		staleTime: 2 * 60 * 1000,
+	});
 	const { data: user_preferences, isFetched: user_preferences_fetched } =
-		useQuery({
-			queryKey: ["userPreferences"],
-			queryFn: () => userPreferencesAPI.get().then((res) => res.data),
-			staleTime: 2 * 60 * 1000,
-		});
+		preferencesQuery;
+	const savedColumnsUnknown = isUnknown(preferencesQuery);
 
 	// Apply server or localStorage config once preferences fetch has settled (so server wins)
 	const column_config_initialized = useRef(false);
@@ -459,7 +482,7 @@ const Hosts = () => {
 				}
 			}
 		}
-		column_config_initialized.current = true;
+		column_config_initialized.current = user_preferences !== undefined;
 		if (!saved_config) return;
 		const merged = defaultConfig.map((defaultCol) => {
 			const savedCol = saved_config.find((col) => col.id === defaultCol.id);
@@ -481,7 +504,7 @@ const Hosts = () => {
 		);
 		setColumnConfig(updated);
 		// If we had only localStorage and no server config, persist to server for cross-browser sync
-		if (!server_config?.length) {
+		if (user_preferences && !server_config?.length) {
 			const payload = updated.map((col) => ({
 				id: col.id,
 				visible: col.visible,
@@ -519,6 +542,8 @@ const Hosts = () => {
 		if (osFilter && osFilter !== "all") params.os = osFilter;
 		if (osVersionFilter && osVersionFilter !== "all")
 			params.osVersion = osVersionFilter;
+		if (hypervisorFilter !== "all") params.hypervisor = hypervisorFilter;
+		if (guestKindFilter !== "all") params.guest_kind = guestKindFilter;
 		if (urlFilter) params.filter = urlFilter;
 		if (urlFilter === "selected") {
 			const selected = searchParams.get("selected");
@@ -538,6 +563,8 @@ const Hosts = () => {
 		connectionFilter,
 		osFilter,
 		osVersionFilter,
+		hypervisorFilter,
+		guestKindFilter,
 		urlFilter,
 		searchParams,
 		hideStale,
@@ -624,6 +651,8 @@ const Hosts = () => {
 		connection: connectionFilter,
 		os: osFilter,
 		osVersion: osVersionFilter,
+		hypervisor: hypervisorFilter,
+		guestKind: guestKindFilter,
 		filter: urlFilter,
 		selected: searchParams.get("selected") || "",
 		reboot: searchParams.get("reboot") || "",
@@ -645,10 +674,11 @@ const Hosts = () => {
 		setSearchParams(next, { replace: true });
 	}, [page, paginationResetSignature, searchParams, setSearchParams]);
 
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups } = groupsQuery;
 
 	// Fetch global settings to check if auto-update master toggle is enabled
 	// Fetch settings to check global auto-update status
@@ -661,7 +691,10 @@ const Hosts = () => {
 				return await settingsAPI.getPublic().then((res) => res.data);
 			} catch (error) {
 				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
+				if (
+					!clientMode &&
+					(error.response?.status === 403 || error.response?.status === 401)
+				) {
 					try {
 						return await settingsAPI.get().then((res) => res.data);
 					} catch (_e) {
@@ -677,14 +710,20 @@ const Hosts = () => {
 
 	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
 
-	const { data: hostCounts } = useQuery(hostCountsQuery);
+	const countsQuery = useQuery(hostCountsQuery);
+	const { data: hostCounts } = countsQuery;
+	const countsFailed = failedToLoad(countsQuery);
 
-	const { data: wsStatusSummary } = useQuery({
+	const wsSummaryQuery = useQuery({
 		queryKey: ["wsStatusSummary"],
 		queryFn: () => dashboardAPI.getWsStatusSummary().then((res) => res.data),
+		enabled: !clientMode,
 		refetchInterval: 10000,
 		staleTime: 10000,
 	});
+
+	const { data: wsStatusSummary } = wsSummaryQuery;
+	const connectedFailed = failedToLoad(wsSummaryQuery);
 
 	const hostsListQueryKey = useMemo(
 		() => (chunkedAll ? null : ["hosts", hostsQueryParams]),
@@ -702,6 +741,7 @@ const Hosts = () => {
 		queryKey: ["alert-config", "host_down"],
 		queryFn: () =>
 			alertsAPI.getAlertConfigByType("host_down").then((res) => res.data.data),
+		enabled: !clientMode,
 		staleTime: 5 * 60 * 1000,
 		refetchOnWindowFocus: false,
 	});
@@ -792,14 +832,18 @@ const Hosts = () => {
 		};
 	}, [wsApiIds, chunkedAll]);
 
+	const noticeReadiness = useReadinessNotice();
 	const bulkUpdateGroupMutation = useMutation({
 		mutationFn: ({ hostIds, groupIds }) =>
 			adminHostsAPI.bulkAddGroups(hostIds, groupIds),
-		onSuccess: () => {
+		onSuccess: (_data, { hostIds }) => {
+			noticeReadiness({ host_ids: hostIds });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 			setSelectedHosts([]);
 			setShowBulkAssignModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not add the groups"),
 	});
 
 	const updateFriendlyNameMutation = useMutation({
@@ -815,7 +859,8 @@ const Hosts = () => {
 	const updateHostGroupsMutation = useMutation({
 		mutationFn: ({ hostId, groupIds }) =>
 			adminHostsAPI.updateGroups(hostId, groupIds).then((res) => res.data),
-		onSuccess: () => {
+		onSuccess: (_data, { hostId }) => {
+			noticeReadiness({ host_ids: [hostId] });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 		},
 	});
@@ -899,6 +944,8 @@ const Hosts = () => {
 			setSelectedHosts([]);
 			setShowBulkDeleteModal(false);
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not delete the hosts"),
 	});
 
 	const bulkFetchReportMutation = useMutation({
@@ -1362,6 +1409,7 @@ const Hosts = () => {
 
 	// Column management functions (persist to server so config is shared across browsers)
 	const updateColumnConfig = (newConfig) => {
+		if (savedColumnsUnknown) return;
 		setColumnConfig(newConfig);
 		localStorage.setItem("hosts-column-config", JSON.stringify(newConfig));
 		const payload = newConfig.map((col) => ({
@@ -1427,6 +1475,25 @@ const Hosts = () => {
 		[hostGroups],
 	);
 
+	const hypervisorOptions = useMemo(() => {
+		const known = (hostFilterOptions?.hypervisors || [])
+			.filter((h) => h.node_host_id)
+			.map((h) => ({
+				value: h.node_host_id,
+				label: h.node_name || UNNAMED_HYPERVISOR,
+			}));
+		const listed =
+			hypervisorFilter === "all" ||
+			known.some((h) => h.value === hypervisorFilter);
+		return [
+			{ value: "all", label: "All" },
+			...known,
+			...(listed
+				? []
+				: [{ value: hypervisorFilter, label: "Unknown hypervisor" }]),
+		];
+	}, [hostFilterOptions, hypervisorFilter]);
+
 	const filterFor = useCallback(
 		(columnId) => {
 			if (columnId === "status") {
@@ -1454,6 +1521,26 @@ const Hosts = () => {
 					param: "connection",
 					onChange: (value) => updateFilters({ connection: value }),
 					onClear: () => updateFilters({ connection: "" }),
+				};
+			}
+			if (columnId === "hypervisor") {
+				return {
+					kind: "choice",
+					options: hypervisorOptions,
+					value: hypervisorFilter,
+					active: hypervisorFilter !== "all",
+					onChange: (value) => updateFilters({ hypervisor: value }),
+					onClear: () => updateFilters({ hypervisor: "" }),
+				};
+			}
+			if (columnId === "guest_id") {
+				return {
+					kind: "choice",
+					options: KIND_FILTERS,
+					value: guestKindFilter,
+					active: guestKindFilter !== "all",
+					onChange: (value) => updateFilters({ guest_kind: value }),
+					onClear: () => updateFilters({ guest_kind: "" }),
 				};
 			}
 			const def = COLUMN_FILTERS[columnId];
@@ -1484,6 +1571,9 @@ const Hosts = () => {
 			columnFilters,
 			columnValueLabel,
 			connectionFilter,
+			guestKindFilter,
+			hypervisorFilter,
+			hypervisorOptions,
 			statusFilter,
 			updateFilters,
 		],
@@ -1554,6 +1644,7 @@ const Hosts = () => {
 			onAutoUpdateToggle: canEditHosts ? onAutoUpdateToggle : null,
 			onNavigate,
 			onRebootHost: canReboot ? onRebootHost : null,
+			statusText: clientMode ? CLIENT_STATUS_TEXT : undefined,
 		}),
 		[
 			globalAutoUpdate,
@@ -1568,6 +1659,7 @@ const Hosts = () => {
 			onRebootHost,
 			canEditHosts,
 			canReboot,
+			clientMode,
 		],
 	);
 	const scrollerRef = useRef(null);
@@ -1614,28 +1706,13 @@ const Hosts = () => {
 		);
 	}
 
-	if (activeError) {
+	if (activeError && !activeResponse) {
 		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading hosts
-						</h3>
-						<p className="text-sm text-danger-700 mt-1">
-							{activeError.message || "Failed to load hosts"}
-						</p>
-						<button
-							type="button"
-							onClick={() => activeRefetch()}
-							className="mt-2 btn-danger text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
+			<ErrorPanel
+				title="Could not load the hosts"
+				error={activeError}
+				onRetry={activeRefetch}
+			/>
 		);
 	}
 
@@ -1704,6 +1781,16 @@ const Hosts = () => {
 				label: `Version: ${osVersionFilter}`,
 				clear: () => updateFilters({ osVersionFilter: "" }),
 			},
+		hypervisorFilter !== "all" && {
+			key: "hypervisor",
+			label: `Hypervisor: ${hypervisorOptions.find((o) => o.value === hypervisorFilter)?.label}`,
+			clear: () => updateFilters({ hypervisor: "" }),
+		},
+		guestKindFilter !== "all" && {
+			key: "guest_kind",
+			label: `Guest type: ${KIND_FILTERS.find((o) => o.value === guestKindFilter)?.label}`,
+			clear: () => updateFilters({ guest_kind: "" }),
+		},
 		...Object.entries(COLUMN_FILTERS)
 			.filter(([, def]) => columnFilters[def.param])
 			.map(([columnId, def]) => {
@@ -1755,6 +1842,7 @@ const Hosts = () => {
 							</option>
 						))}
 					</select>
+					<LoadError query={groupsQuery} what="the host groups" compact />
 				</div>
 				<div>
 					<label
@@ -1853,6 +1941,50 @@ const Hosts = () => {
 							</select>
 						</div>
 					)}
+				{(hypervisorOptions.length > 1 || guestKindFilter !== "all") && (
+					<>
+						<div>
+							<label
+								htmlFor={hypervisorFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								Hypervisor
+							</label>
+							<select
+								id={hypervisorFilterId}
+								value={hypervisorFilter}
+								onChange={(e) => updateFilters({ hypervisor: e.target.value })}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								{hypervisorOptions.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+						<div>
+							<label
+								htmlFor={guestKindFilterId}
+								className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
+							>
+								Guest type
+							</label>
+							<select
+								id={guestKindFilterId}
+								value={guestKindFilter}
+								onChange={(e) => updateFilters({ guest_kind: e.target.value })}
+								className="w-full border border-secondary-300 dark:border-secondary-600 rounded-lg px-3 py-2 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white min-h-[44px] sm:min-h-0"
+							>
+								{KIND_FILTERS.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.label}
+									</option>
+								))}
+							</select>
+						</div>
+					</>
+				)}
 			</div>
 			<div className="flex items-center justify-between gap-2 pt-1">
 				<button
@@ -1947,21 +2079,23 @@ const Hosts = () => {
 					<AlertTriangle className="h-4 w-4 flex-shrink-0" />
 					<span className="hidden xl:inline">Hide Stale</span>
 				</button>
-				<button
-					type="button"
-					onClick={handleExport}
-					disabled={isExporting}
-					aria-label="Export hosts as CSV"
-					title="Export the hosts matching your filters, with the visible columns, as CSV"
-					className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm disabled:opacity-60 disabled:cursor-wait"
-				>
-					{isExporting ? (
-						<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
-					) : (
-						<Download className="h-4 w-4 flex-shrink-0" />
-					)}
-					<span className="hidden xl:inline">Export</span>
-				</button>
+				{!clientMode && (
+					<button
+						type="button"
+						onClick={handleExport}
+						disabled={isExporting}
+						aria-label="Export hosts as CSV"
+						title="Export the hosts matching your filters, with the visible columns, as CSV"
+						className="btn-outline flex items-center gap-1.5 sm:gap-2 px-2 xl:px-4 min-h-[44px] md:min-h-0 md:h-[38px] text-xs sm:text-sm disabled:opacity-60 disabled:cursor-wait"
+					>
+						{isExporting ? (
+							<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+						) : (
+							<Download className="h-4 w-4 flex-shrink-0" />
+						)}
+						<span className="hidden xl:inline">Export</span>
+					</button>
+				)}
 			</div>
 		</div>
 	);
@@ -1996,7 +2130,7 @@ const Hosts = () => {
 				}
 			/>
 
-			<PageStats count={5}>
+			<PageStats count={clientMode ? 3 : 5}>
 				<StatPill
 					icon={Server}
 					iconClass="text-primary-600"
@@ -2013,8 +2147,10 @@ const Hosts = () => {
 					value={
 						<CountUp
 							value={
-								hostCounts?.needsUpdates ??
-								hosts.filter((h) => h.updatesCount > 0).length
+								countsFailed
+									? "-"
+									: (hostCounts?.needsUpdates ??
+										hosts.filter((h) => h.updatesCount > 0).length)
 							}
 						/>
 					}
@@ -2028,8 +2164,10 @@ const Hosts = () => {
 					value={
 						<CountUp
 							value={
-								hostCounts?.needsReboot ??
-								hosts.filter((h) => h.needs_reboot === true).length
+								countsFailed
+									? "-"
+									: (hostCounts?.needsReboot ??
+										hosts.filter((h) => h.needs_reboot === true).length)
 							}
 						/>
 					}
@@ -2038,31 +2176,46 @@ const Hosts = () => {
 						navigate("/hosts?reboot=true", { replace: true });
 					}}
 				/>
-				<StatPill
-					icon={Wifi}
-					iconClass="text-success-600"
-					label="Online"
-					value={<CountUp value={wsStatusSummary?.connected ?? 0} />}
-					valueClass="text-success-700 dark:text-success-300"
-					onClick={() => handleConnectionFilterClick("connected")}
-					title="Filter hosts that are connected"
-				/>
-				<StatPill
-					icon={WifiOff}
-					iconClass="text-danger-600"
-					label="Offline"
-					value={
-						<CountUp
-							value={Math.max(
-								(hostCounts?.total ?? 0) - (wsStatusSummary?.connected ?? 0),
-								0,
-							)}
-						/>
-					}
-					valueClass="text-danger-700 dark:text-danger-300"
-					onClick={() => handleConnectionFilterClick("offline")}
-					title="Filter hosts that are offline"
-				/>
+				{!clientMode && (
+					<StatPill
+						icon={Wifi}
+						iconClass="text-success-600"
+						label="Online"
+						value={
+							<CountUp
+								value={
+									connectedFailed ? "-" : (wsStatusSummary?.connected ?? 0)
+								}
+							/>
+						}
+						valueClass="text-success-700 dark:text-success-300"
+						onClick={() => handleConnectionFilterClick("connected")}
+						title="Filter hosts that are connected"
+					/>
+				)}
+				{!clientMode && (
+					<StatPill
+						icon={WifiOff}
+						iconClass="text-danger-600"
+						label="Offline"
+						value={
+							<CountUp
+								value={
+									countsFailed || connectedFailed
+										? "-"
+										: Math.max(
+												(hostCounts?.total ?? 0) -
+													(wsStatusSummary?.connected ?? 0),
+												0,
+											)
+								}
+							/>
+						}
+						valueClass="text-danger-700 dark:text-danger-300"
+						onClick={() => handleConnectionFilterClick("offline")}
+						title="Filter hosts that are offline"
+					/>
+				)}
 			</PageStats>
 
 			{/* Hosts List */}
@@ -2134,7 +2287,9 @@ const Hosts = () => {
 								<p className="text-secondary-600 dark:text-secondary-300 mb-6">
 									{canManageHosts()
 										? "Add a host to get the install command for its agent."
-										: "Ask someone who can manage hosts to add one."}
+										: clientMode
+											? "Your provider has not shared any hosts with you yet."
+											: "Ask someone who can manage hosts to add one."}
 								</p>
 								{canManageHosts() && (
 									<button
@@ -2371,7 +2526,7 @@ const Hosts = () => {
 			</BulkActionBar>
 
 			<AddHostWizard
-				isOpen={showAddModal}
+				isOpen={showAddModal && !clientMode}
 				onClose={() => setShowAddModal(false)}
 				onSuccess={() => queryClient.invalidateQueries({ queryKey: ["hosts"] })}
 			/>
@@ -2469,6 +2624,7 @@ const Hosts = () => {
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}
 					onReset={resetColumns}
+					preferencesQuery={preferencesQuery}
 				/>
 			)}
 
@@ -2559,11 +2715,11 @@ const BulkAssignModal = ({
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen: true, onClose });
 
-	// Fetch host groups for selection
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups } = groupsQuery;
 
 	const selectedHostsLookup = new Set(selectedHosts);
 	const selectedHostNames = hosts
@@ -2642,7 +2798,7 @@ const BulkAssignModal = ({
 							Host Groups
 						</span>
 						<div className="space-y-2 max-h-48 overflow-y-auto">
-							{/* Host Group Options */}
+							<LoadError query={groupsQuery} what="the host groups" compact />
 							{hostGroups?.map((group) => (
 								<label
 									key={group.id}
@@ -2793,6 +2949,8 @@ const BulkDeleteModal = ({
 						</div>
 					</div>
 
+					<OpenSnapshotsWarning hostIds={selectedHosts} />
+
 					<form onSubmit={handleSubmit} className="space-y-4">
 						<div className="flex justify-end gap-3 pt-4">
 							<button
@@ -2825,7 +2983,9 @@ const ColumnSettingsModal = ({
 	onToggleVisibility,
 	onReorder,
 	onReset,
+	preferencesQuery,
 }) => {
+	const locked = isUnknown(preferencesQuery);
 	const [draggedIndex, setDraggedIndex] = useState(null);
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen: true, onClose });
@@ -2879,9 +3039,20 @@ const ColumnSettingsModal = ({
 							<X className="h-5 w-5" />
 						</button>
 					</div>
-					<p className="text-sm text-secondary-600 dark:text-white mt-2">
-						Drag to reorder columns or toggle visibility
-					</p>
+					{!preferencesQuery.isError || !locked ? (
+						<p className="text-sm text-secondary-600 dark:text-white mt-2">
+							{locked
+								? "Loading your saved columns..."
+								: "Drag to reorder columns or toggle visibility"}
+						</p>
+					) : (
+						<LoadError
+							query={preferencesQuery}
+							what="your saved columns"
+							note="They cannot be changed until they are loaded."
+							compact
+						/>
+					)}
 				</div>
 
 				{/* Scrollable content */}
@@ -2891,7 +3062,7 @@ const ColumnSettingsModal = ({
 							<button
 								key={column.id}
 								type="button"
-								draggable
+								draggable={!locked}
 								aria-label={`Drag to reorder ${column.label} column`}
 								onDragStart={(e) => handleDragStart(e, index)}
 								onDragOver={handleDragOver}
@@ -2917,11 +3088,12 @@ const ColumnSettingsModal = ({
 								</div>
 								<button
 									type="button"
+									disabled={locked}
 									onClick={(e) => {
 										e.stopPropagation();
 										onToggleVisibility(column.id);
 									}}
-									className={`p-1 rounded transition-colors flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
+									className={`p-1 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
 										column.visible
 											? "text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
 											: "text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
@@ -2946,7 +3118,12 @@ const ColumnSettingsModal = ({
 				{/* Footer */}
 				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex-shrink-0">
 					<div className="flex justify-between">
-						<button type="button" onClick={onReset} className="btn-outline">
+						<button
+							type="button"
+							onClick={onReset}
+							disabled={locked}
+							className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
+						>
 							Reset to Default
 						</button>
 						<button type="button" onClick={onClose} className="btn-primary">

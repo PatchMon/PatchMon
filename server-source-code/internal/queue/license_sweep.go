@@ -52,7 +52,7 @@ func (h *LicenseSweepHandler) ProcessTask(ctx context.Context, _ *asynq.Task) er
 	if h.sweep == nil {
 		return nil
 	}
-	forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
+	sweepContexts(ctx, TypeLicenseSweep, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
 		if !h.sweep(hostctx.WithDB(ctx, d), host) || h.client == nil {
 			return
 		}
@@ -70,11 +70,9 @@ func enqueueLicenseRefresh(client *asynq.Client, host string) error {
 	}
 	_, err = client.Enqueue(asynq.NewTask(TypeLicenseRefresh, payload),
 		asynq.Queue(QueueLicense),
-		asynq.TaskID("license-refresh:"+host),
 		asynq.Unique(licenseRefreshUnique),
-		asynq.MaxRetry(0),
-		asynq.Timeout(time.Minute))
-	if errors.Is(err, asynq.ErrTaskIDConflict) || errors.Is(err, asynq.ErrDuplicateTask) {
+		asynq.MaxRetry(0))
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		return nil
 	}
 	return err

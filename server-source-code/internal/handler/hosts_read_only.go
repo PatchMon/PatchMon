@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/go-chi/chi/v5"
@@ -30,6 +31,10 @@ func RefuseReadOnlyHost(hosts HostByID) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if id := chi.URLParam(r, "hostId"); id != "" {
 				if host, err := hosts.GetByID(r.Context(), id); err == nil && host != nil && host.ReadOnlyAt != nil {
+					if clientscope.IsClient(r.Context()) {
+						writeRunRequestError(w, hostNotAvailable())
+						return
+					}
 					JSON(w, http.StatusPaymentRequired, readOnlyHostBody())
 					return
 				}

@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
 const (
@@ -122,10 +121,10 @@ func TestNotMacOS(t *testing.T) {
 
 func TestApplicationAction(t *testing.T) {
 	fixed := "132.0.6834.83"
-	rows := []db.ListAllHostVulnerabilitiesRow{
-		{HostID: "h", Hostname: "mac", CveID: "CVE-2026-1", PackageName: "Google Chrome", SourcePackage: "Google Chrome", Source: "application", Status: statusFixable, Severity: "high", FixedVersion: &fixed},
+	rows := []hostVuln{
+		{"h", "mac", vulnGroup{CveID: "CVE-2026-1", PackageName: "Google Chrome", SourcePackage: "Google Chrome", Source: "application", Status: statusFixable, cve: &cveFacts{Severity: "high"}, FixedVersion: &fixed}},
 	}
-	acts := buildActions(rows, nil, nil)
+	acts := actionsOf(rows)
 	if len(acts) != 1 || acts[0].Kind != "update_application" || acts[0].CanPatch || acts[0].Title != "Update Google Chrome to "+fixed+" on 1 host" {
 		t.Fatalf("actions %+v", acts)
 	}

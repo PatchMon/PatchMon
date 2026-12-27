@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -140,14 +142,14 @@ func TestTextsOfUsersHaveALimit(t *testing.T) {
 		{put, "/alerts/config/host_down", "category", 255, text, nil},
 		{put, "/alerts/config/host_down", "auto_assign_conditions", 16 << 10, object, nil},
 		{put, "/alerts/config/host_down", "metadata", 16 << 10, object, nil},
-		{post, "/alerts/x/action", "metadata", 16 << 10, object, map[string]any{"action": "acknowledge"}},
+		{post, "/alerts/x/action", "metadata", 1 << 10, object, map[string]any{"action": "acknowledge"}},
 		{put, "/dashboard-preferences", "preferences", 64 << 10, func(n int) any {
 			return []map[string]any{{"cardId": strings.Repeat("x", n)}}
 		}, nil},
 		{patch, "/user/preferences", "hosts_column_config", 64 << 10, object, nil},
 	} {
 		unit, shown := "characters", c.max
-		if c.max >= 16<<10 {
+		if c.max >= 16<<10 || c.field == "metadata" {
 			unit, shown = "KB", c.max>>10
 		}
 		want := c.field + " must be at most " + strconv.Itoa(shown) + " " + unit
@@ -175,5 +177,55 @@ func TestTextsOfUsersHaveALimit(t *testing.T) {
 	}})
 	if after := r.value(`SELECT default_severity FROM alert_config WHERE alert_type = 'host_down'`); rec.Code != http.StatusBadRequest || after != before {
 		t.Errorf("a bulk update with one entry over the limit: %d %.150s, severity %q -> %q", rec.Code, rec.Body, before, after)
+	}
+}
+
+type countedBody struct {
+	io.Reader
+	read int64
+}
+
+func (c *countedBody) Read(p []byte) (int, error) {
+	n, err := c.Reader.Read(p)
+	c.read += int64(n)
+	return n, err
+}
+
+func (c *countedBody) Close() error { return nil }
+
+func TestRoutesWithoutSignInReadSmallBodies(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{})
+	r.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, created_at, updated_at) VALUES ('h', 'h', 'Ubuntu', '24.04', 'active', 'agent', 'agent-key', NOW(), NOW())`)
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, allowed_ip_ranges, max_hosts_per_day, hosts_created_today, updated_at) VALUES ('t', 't', 'enrol', $1, '{}', 10, 0, NOW())`, string(hash))
+
+	nobody := r.browser("d0")
+	nobody.headers = map[string]string{"X-API-ID": "agent", "X-API-KEY": "agent-key", "X-Auto-Enrollment-Key": "enrol", "X-Auto-Enrollment-Secret": "secret"}
+	for _, path := range []string{
+		"/auth/login", "/auth/verify-tfa", "/auth/setup-admin", "/auth/signup", "/auth/oidc/link", "/marketing/subscribe",
+		"/hosts/bootstrap/exchange", "/auto-enrollment/enroll", "/hosts/reboots/" + uuid.NewString() + "/status",
+	} {
+		nobody.readsAtMost("/api/v1"+path, 64<<10)
+	}
+}
+
+func (b *browser) readsAtMost(path string, limit int64) {
+	b.r.t.Helper()
+	const sent = 1 << 20
+	for _, length := range []int64{sent, -1} {
+		req := b.request(context.Background(), path, `{"x":"`+strings.Repeat("x", sent-8)+`"}`)
+		for k, v := range b.headers {
+			req.Header.Set(k, v)
+		}
+		body := &countedBody{Reader: req.Body}
+		req.Body, req.ContentLength = body, length
+		rec := httptest.NewRecorder()
+		b.r.h.ServeHTTP(rec, req)
+		if body.read != limit+1 || rec.Code != http.StatusBadRequest {
+			b.r.t.Errorf("%s, length %d: read %d bytes with a limit of %d, %d %.200s", path, length, body.read, limit, rec.Code, rec.Body)
+		}
 	}
 }

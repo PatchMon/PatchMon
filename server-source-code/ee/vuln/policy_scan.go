@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sort"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -19,12 +20,16 @@ import (
 
 type scanAgents interface {
 	Get(apiID string) agentregistry.ConnectionInfo
-	SendJSONScoped(apiID, scope string, v any) error
+	SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error
 }
+
+// scanSendTimeout keeps one agent that stopped reading from holding up the scans of the others.
+const scanSendTimeout = 5 * time.Second
 
 type scanLicence interface {
 	Refuse(ctx context.Context, key string) *license.Refusal
 	Entitlements(ctx context.Context) license.Entitlements
+	Elsewhere(ctx context.Context) (license.Usage, error)
 }
 
 const auditEventPolicyVulnScansStarted = "policy_vuln_scans_started"
@@ -104,7 +109,7 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 			return nil
 		}
 		q := dbp.DB(ctx).Queries
-		states, err := q.ListVulnHostStates(ctx)
+		states, err := q.ListVulnHostStates(ctx, nil)
 		if err != nil {
 			slog.Warn("vuln: could not load hosts to start policy scans", "error", err)
 			return nil
@@ -129,6 +134,14 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 			dayLimit, hasDayLimit = limits["pmvas_scans_day"]
 		}
 		scanned, _ := q.CountMacOrVulnHosts(ctx, "")
+		if hasHostLimit {
+			elsewhere, err := lic.Elsewhere(ctx)
+			if err != nil {
+				slog.Warn("vuln: could not count the hosts of the licence to start policy scans", "error", err)
+				return nil
+			}
+			scanned += int64(elsewhere.Limits["pmvas"])
+		}
 		scope := hostctx.TenantHostKey(ctx)
 		var sent []string
 		for _, s := range states {
@@ -148,7 +161,7 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 				continue
 			}
 			_ = q.SetVulnManualRequest(ctx, s.HostID)
-			if err := agents.SendJSONScoped(s.ApiID, info.Scope, map[string]any{"type": "vuln_scan"}); err != nil {
+			if err := agents.SendJSONScopedWithTimeout(s.ApiID, info.Scope, map[string]any{"type": "vuln_scan"}, scanSendTimeout); err != nil {
 				continue
 			}
 			sent = append(sent, s.HostID)

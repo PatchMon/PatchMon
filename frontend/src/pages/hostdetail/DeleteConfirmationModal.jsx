@@ -1,5 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import { useRef } from "react";
+import OpenSnapshotsWarning from "../../components/host/OpenSnapshotsWarning";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 
@@ -60,6 +61,7 @@ const DeleteConfirmationModal = ({
 							update history.
 						</p>
 					</div>
+					<OpenSnapshotsWarning hostIds={[host.id]} />
 				</div>
 
 				<div className="flex justify-end gap-3">

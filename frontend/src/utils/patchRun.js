@@ -11,6 +11,13 @@ export const requestedPackageNames = (run) => {
 	return run?.package_name ? [run.package_name] : [];
 };
 
+// A list of runs has only the first names of a very long package list.
+export const unlistedAffectedCount = (run) =>
+	Math.max(
+		0,
+		(run?.packages_affected_count ?? 0) - (run?.packages_affected?.length ?? 0),
+	);
+
 export const extraDependencies = (run) => {
 	const requested = new Set(
 		requestedPackageNames(run).map((name) => String(name).toLowerCase()),
@@ -101,4 +108,24 @@ export const hasExtraDependencies = (run) =>
 	!String(run.hosts?.os_type || "")
 		.toLowerCase()
 		.includes("windows") &&
-	extraDependencies(run).length > 0;
+	(extraDependencies(run).length > 0 ||
+		(run.packages_affected_count ?? 0) > requestedPackageNames(run).length);
+
+export const TERMINAL_STATUSES = new Set([
+	"completed",
+	"failed",
+	"cancelled",
+	"validated",
+	"dry_run_completed",
+	"timed_out",
+	"agent_disconnected",
+	"declined",
+]);
+
+// A host that reconnects can still send the output of its run.
+export const noOutputText = (run) =>
+	TERMINAL_STATUSES.has(run?.status) &&
+	run.status !== "agent_disconnected" &&
+	!run.stopping
+		? "(There was no output)"
+		: "(No output yet)";

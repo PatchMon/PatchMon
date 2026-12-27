@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 // MacOSReenrolmentNotice is what an agent sends the server it leaves when it enrols elsewhere.
@@ -33,6 +34,10 @@ func (h *HostsHandler) ReenrolmentNotice(w http.ResponseWriter, r *http.Request)
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
 		return
 	}
+	for _, text := range []*string{&req.MacOSUser, &req.AgentVersion, &req.Method} {
+		*text = store.CutText(*text, 255)
+	}
+	req.NewServerURL = store.CutText(req.NewServerURL, 2048)
 	if h.notify != nil {
 		if macOS.ReenrolmentEvent == nil {
 			slog.Warn("re-enrolment notice: notification not sent, the macOS module is not registered", "host_id", host.ID)
@@ -47,7 +52,7 @@ func effectiveRequestHost(r *http.Request) string {
 	if h := hostctx.TenantHostKey(r.Context()); h != "" {
 		return h
 	}
-	if h := hostFromRequest(r); h != "" {
+	if h := hostctx.ProxyName(r); h != "" {
 		return h
 	}
 	return r.Host

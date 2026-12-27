@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchfailure"
@@ -682,6 +683,8 @@ type CreateRunOpts struct {
 	ApprovalRecheck func(ctx context.Context, q *db.Queries) error
 	// RetryOf is the failed run this run retries; the insert fails with ErrRunAlreadyRetried if it already has one.
 	RetryOf *string
+	// Actions are the actions of the host's policy when the run was created.
+	Actions []byte
 }
 
 // ErrRunAlreadyRetried means the run was already retried by another request.
@@ -896,13 +899,14 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return "", err
 	}
 	d := s.db.DB(ctx)
-	if opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil && opts.Audit == nil) {
+	params.PolicySnapshot = clientSnapshot(ctx, params.PolicySnapshot)
+	if !clientscope.IsClient(ctx) && (opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil && opts.Audit == nil)) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
 		return params.ID, nil
 	}
-	tx, err := d.Begin(ctx)
+	tx, err := clientscope.Begin(ctx, d.Begin)
 	if err != nil {
 		return params.ID, err
 	}
@@ -973,7 +977,8 @@ func (s *PatchRunsStore) ApproveAndCreateRun(ctx context.Context, validationRunI
 		return err
 	}
 	d := s.db.DB(ctx)
-	tx, err := d.Begin(ctx)
+	params.PolicySnapshot = clientSnapshot(ctx, params.PolicySnapshot)
+	tx, err := clientscope.Begin(ctx, d.Begin)
 	if err != nil {
 		return err
 	}
@@ -1042,8 +1047,10 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var runOptions []byte
 	var packageVersions []byte
 	var approvalRequired *bool
+	var actions []byte
 	requester := triggeredByUserID
 	if opts != nil {
+		actions = opts.Actions
 		approvalRequired = opts.ApprovalRequired
 		if opts.Requester != nil {
 			requester = opts.Requester
@@ -1088,6 +1095,7 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		PackageVersions:           packageVersions,
 		ApprovalRequiredByPolicy:  approvalRequired,
 		RequestedByUserIDSnapshot: requester,
+		Actions:                   actions,
 	}, nil
 }
 
@@ -1100,8 +1108,8 @@ func (s *PatchRunsStore) ExecutionRunID(ctx context.Context, id string) (string,
 	return run, err
 }
 
-// GetByID returns a patch run by ID with host info.
-func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
+// GetWithOutput returns a patch run by ID with host info and its output, which can take 2 MB. GetByID leaves the output empty.
+func (s *PatchRunsStore) GetWithOutput(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
 	d := s.db.DB(ctx)
 	row, err := d.Queries.GetPatchRunByID(ctx, id)
 	if err != nil {
@@ -1113,11 +1121,34 @@ func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRu
 	return &row, nil
 }
 
+// GetByID returns a patch run by ID with host info, and an empty ShellOutput.
+func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
+	d := s.db.DB(ctx)
+	row, err := d.Queries.GetPatchRunWithoutOutput(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	run := db.GetPatchRunByIDRow(row)
+	return &run, nil
+}
+
 // StageStopping is reported by an agent that has asked the package manager to stop and waits until it has ended.
 const StageStopping = "stopping"
 
 // StageInterrupted is reported by an agent that finds, after a start, a run it had not ended.
 const StageInterrupted = "interrupted"
+
+// OutputSize returns how many bytes of output a patch run has, 0 when there is no such run.
+func (s *PatchRunsStore) OutputSize(ctx context.Context, id string) (int64, error) {
+	n, err := s.db.DB(ctx).Queries.GetPatchRunOutputSize(ctx, id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return n, err
+}
 
 // UpdateOutput updates patch run based on agent stage.
 // Valid stages: started, progress, completed, failed, dry_run_completed, cancelled, stopping, interrupted.
@@ -1137,6 +1168,7 @@ const StageInterrupted = "interrupted"
 //
 // The bool is true when this report moved a real run into completed, failed or cancelled.
 func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, output, errorMessage string) (bool, error) {
+	output, errorMessage = CutOutput(output), CutText(errorMessage, maxErrorText)
 	if stage == StageStopping {
 		return false, s.db.DB(ctx).Queries.MarkPatchRunStopping(ctx, id)
 	}
@@ -1157,7 +1189,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		if output == "" {
 			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
-		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
+		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, Output: output})
 	case "completed":
 		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		if err != nil {
@@ -1170,7 +1202,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 			return false, nil
 		}
 		if pkgs := parsePackagesAffectedFromRealOutput(osType, output); len(pkgs) > 0 {
-			b, _ := json.Marshal(pkgs)
+			b, _ := json.Marshal(cutNames(pkgs))
 			_ = d.Queries.UpdatePatchRunPackagesAffected(ctx, db.UpdatePatchRunPackagesAffectedParams{ID: id, PackagesAffected: b})
 		}
 		return true, nil
@@ -1178,7 +1210,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		pkgs := parsePackagesAffectedFromDryRunOutput(osType, output)
 		var b []byte
 		if len(pkgs) > 0 {
-			b, _ = json.Marshal(pkgs)
+			b, _ = json.Marshal(cutNames(pkgs))
 		}
 		_, err := d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		return false, err
@@ -1238,7 +1270,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		// Record packages that were actually applied before the stop so the
 		// UI can still show partial state on a cancelled run.
 		if pkgs := parsePackagesAffectedFromRealOutput(osType, output); len(pkgs) > 0 {
-			b, _ := json.Marshal(pkgs)
+			b, _ := json.Marshal(cutNames(pkgs))
 			_ = d.Queries.UpdatePatchRunPackagesAffected(ctx, db.UpdatePatchRunPackagesAffectedParams{ID: id, PackagesAffected: b})
 		}
 		return true, nil
@@ -1260,7 +1292,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		if len(pkgs) == 0 {
 			return nil, nil
 		}
-		return json.Marshal(pkgs)
+		return json.Marshal(cutNames(pkgs))
 	}
 	var rows int64
 	var err error
@@ -1272,7 +1304,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		if output == "" {
 			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
-		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
+		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, Output: output})
 	case "dry_run_completed":
 		b, err := affected()
 		if err != nil {
@@ -1366,6 +1398,9 @@ type DisruptionTx interface {
 	ClaimRun(ctx context.Context, runID string, batchID *string) (bool, error)
 	MarkRebootSent(ctx context.Context, id string, bootTime *time.Time) (bool, error)
 	CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*CoordinationHold, error)
+	GuestIsPatching(ctx context.Context, nodeHostID string) (bool, error)
+	NodeIsBusy(ctx context.Context, nodeHostID string) (bool, error)
+	StartActions(ctx context.Context, runID string) error
 }
 
 // CoordinationHold is the coordination rule that holds a disruption back, and why.
@@ -1380,6 +1415,11 @@ type disruptionTx struct{ q *db.Queries }
 // Disrupt runs fn in one transaction holding hostID's advisory lock, so a patch run and a reboot
 // can never both be dispatched to the host.
 func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(DisruptionTx) error) error {
+	return s.DisruptHosts(ctx, []string{hostID}, fn)
+}
+
+// DisruptHosts is Disrupt holding the locks of several hosts, taken in ID order.
+func (s *PatchRunsStore) DisruptHosts(ctx context.Context, hostIDs []string, fn func(DisruptionTx) error) error {
 	d := s.db.DB(ctx)
 	tx, err := d.Begin(ctx)
 	if err != nil {
@@ -1389,8 +1429,10 @@ func (s *PatchRunsStore) Disrupt(ctx context.Context, hostID string, fn func(Dis
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 	}()
 	q := d.Queries.WithTx(tx)
-	if err := q.LockHostForDisruption(ctx, hostID); err != nil {
-		return err
+	for _, id := range slices.Sorted(slices.Values(hostIDs)) {
+		if err := q.LockHostForDisruption(ctx, id); err != nil {
+			return err
+		}
 	}
 	if err := fn(disruptionTx{q: q}); err != nil {
 		return err
@@ -1404,6 +1446,28 @@ func (t disruptionTx) PatchRunHold(ctx context.Context, hostID string) (*RunHold
 
 func (t disruptionTx) HostRebootInProgress(ctx context.Context, hostID string) (bool, error) {
 	return t.q.HostRebootInProgress(ctx, hostID)
+}
+
+func (t disruptionTx) GuestIsPatching(ctx context.Context, nodeHostID string) (bool, error) {
+	return t.q.GuestOfHostIsPatching(ctx, nodeHostID)
+}
+
+func (t disruptionTx) NodeIsBusy(ctx context.Context, nodeHostID string) (bool, error) {
+	return t.q.HostIsPatchingOrRebooting(ctx, nodeHostID)
+}
+
+// StartActions puts a claimed run in phase pre with its steps.
+func (t disruptionTx) StartActions(ctx context.Context, runID string) error {
+	n, err := t.q.StartPatchRunActions(ctx, runID)
+	if err != nil || n == 0 {
+		return err
+	}
+	for i, kind := range []string{StepGuestCheck, StepGuestSnapshot, StepHealthCheck} {
+		if err := t.q.InsertPatchRunStep(ctx, db.InsertPatchRunStepParams{ID: uuid.NewString(), PatchRunID: runID, Ordinal: int32(i + 1), Kind: kind}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t disruptionTx) BatchAtLimit(ctx context.Context, batchID string) (bool, error) {
@@ -1505,6 +1569,21 @@ func (t disruptionTx) MarkRebootSent(ctx context.Context, id string, bootTime *t
 	return n > 0, err
 }
 
+// GuestIsStuck reports whether a snapshot may have left the host locked, paused or frozen.
+func (s *PatchRunsStore) GuestIsStuck(ctx context.Context, hostID string) (bool, error) {
+	snap, err := StuckSnapshotOf(ctx, s.db.DB(ctx).Queries, hostID)
+	return snap != nil, err
+}
+
+// LinkedNode is the hypervisor node a host has a verified link to, or "".
+func (s *PatchRunsStore) LinkedNode(ctx context.Context, hostID string) (string, error) {
+	id, err := s.db.DB(ctx).Queries.GetLinkedNodeID(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
+}
+
 // GetBatch returns a patch batch, or nil when it does not exist.
 func (s *PatchRunsStore) GetBatch(ctx context.Context, id string) (*db.PatchBatch, error) {
 	b, err := s.db.DB(ctx).Queries.GetPatchBatch(ctx, id)
@@ -1557,10 +1636,55 @@ func (s *PatchRunsStore) Cancel(ctx context.Context, id, errorMessage string) (i
 	if errorMessage != "" {
 		errPtr = &errorMessage
 	}
-	return d.Queries.MarkPatchRunCancelledByUser(ctx, db.MarkPatchRunCancelledByUserParams{
-		ID:           id,
-		ErrorMessage: errPtr,
-	})
+	params := db.MarkPatchRunCancelledByUserParams{ID: id, ErrorMessage: errPtr}
+	if !clientscope.IsClient(ctx) {
+		return d.Queries.MarkPatchRunCancelledByUser(ctx, params)
+	}
+	tx, err := clientscope.Begin(ctx, d.Begin)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	n, err := d.Queries.WithTx(tx).MarkPatchRunCancelledByUser(ctx, params)
+	if err != nil {
+		return 0, err
+	}
+	return n, tx.Commit(ctx)
+}
+
+// QueryRow reads one row from the request's database.
+func (s *PatchRunsStore) QueryRow(ctx context.Context) clientscope.QueryRow {
+	return s.db.DB(ctx).RawQueryRow
+}
+
+// clientSnapshot notes in a run's policy snapshot which client asked for it, so the queue can check again before it starts.
+func clientSnapshot(ctx context.Context, snapshot []byte) []byte {
+	if s, ok := clientscope.From(ctx); ok {
+		return withRunClient(snapshot, s.ClientID)
+	}
+	return snapshot
+}
+
+// KeepRunClient copies the client a run was requested by into the snapshot of the run that replaces it.
+func KeepRunClient(from, to []byte) []byte {
+	var was struct {
+		ClientID string `json:"client_id"`
+	}
+	if json.Unmarshal(from, &was) != nil || was.ClientID == "" {
+		return to
+	}
+	return withRunClient(to, was.ClientID)
+}
+
+func withRunClient(snapshot []byte, clientID string) []byte {
+	m := map[string]json.RawMessage{}
+	_ = json.Unmarshal(snapshot, &m)
+	if m == nil {
+		m = map[string]json.RawMessage{}
+	}
+	m["client_id"], _ = json.Marshal(clientID)
+	out, _ := json.Marshal(m)
+	return out
 }
 
 // CancelOrphanedRetry cancels a retry whose task never reached the queue and frees the run it retried,
@@ -2268,7 +2392,7 @@ var ErrRunNotAwaitingApproval = errors.New("patch run is no longer waiting for a
 // transaction, and returns the status it had. Returns ErrRunNotAwaitingApproval when it was not waiting.
 func (s *PatchRunsStore) Decline(ctx context.Context, id string, declinedBy *string, reason string, audit *AuditEntry) (*db.DeclinePatchRunRow, error) {
 	d := s.db.DB(ctx)
-	tx, err := d.Begin(ctx)
+	tx, err := clientscope.Begin(ctx, d.Begin)
 	if err != nil {
 		return nil, err
 	}

@@ -563,7 +563,7 @@ function Test-IsLinkEntry {
     return $false
 }
 
-# No commands for a link, and no /R or /T for a folder: they could act on what a link points to.
+# Never /R or /T here, and always /L: without that the commands could act on what a link points to.
 function Get-ConfigDirFailure {
     param([Parameter(Mandatory = $true)] $ErrorRecord, [Parameter(Mandatory = $true)] [string]$Path)
     $cause = $ErrorRecord.Exception.GetBaseException()
@@ -571,10 +571,50 @@ function Get-ConfigDirFailure {
     $text = "Windows error $($cause.NativeErrorCode) at $($cause.Message)."
     if ($cause.NativeErrorCode -ne 5) { return $text }
     try { $isLink = Test-IsLinkEntry -Path $Path } catch { return $text }
+    $what = "The folder"
+    $move = "move it out of the way"
     if ($isLink) {
-        return "$text It is a link (a junction or a symbolic link) that denies access to SYSTEM and Administrators, so another account probably created it. Do not change its owner or permissions, because that can change the folder it points to instead. Find out where it points and who made it, remove the link itself, then run the installer again."
+        $what = "It is a link (a junction or a symbolic link) that"
+        $move = "move the link out of the way, not the folder it points to"
     }
-    return "$text The folder denies access to SYSTEM and Administrators, so another account probably created it. To move it out of the way, run these three commands as administrator, then run the installer again:`n  takeown /F `"$Path`" /A`n  icacls `"$Path`" /reset /L`n  ren `"$Path`" PatchMon.old`nIf PatchMon.old already exists, use another free name."
+    return "$text $what denies access to SYSTEM and Administrators, so another account probably created it. To $move, run these three commands as administrator, then run the installer again:`n  takeown /F `"$Path`" /A`n  icacls `"$Path`" /reset /L`n  ren `"$Path`" PatchMon.old`nIf PatchMon.old already exists, use another free name."
+}
+
+# Looks only into a folder that SYSTEM or Administrators own: in any other, a link could lead anywhere.
+function Test-HoldsPolicy {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    try {
+        if ($PrivilegedSids -notcontains (Get-PathState -Path $Path)) { return $false }
+        return @([System.IO.Directory]::GetFileSystemEntries($Path, "policy.yaml")).Count -gt 0
+    } catch {
+        return $false
+    }
+}
+
+function Get-LostPolicies {
+    param([Parameter(Mandatory = $true)] [string]$Path)
+    if (Test-HoldsPolicy -Path $Path) { return }
+    foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($Path, "policy.yaml.untrusted-*")) { $entry }
+    $leaf = [System.IO.Path]::GetFileName($Path)
+    foreach ($folder in [System.IO.Directory]::GetFileSystemEntries([System.IO.Path]::GetDirectoryName($Path), "$leaf.untrusted-*")) {
+        if (Test-HoldsPolicy -Path $folder) { Join-Path $folder "policy.yaml" }
+    }
+}
+
+function Show-LostPolicyWarning {
+    param([Parameter(Mandatory = $true)] [string]$Path, [string]$MovedAside)
+    $meaning = "Without that file PatchMon may start patch runs and reboots on this host."
+    $restore = "Read the old file before you use it, because another account may have changed it. If it is right, copy it (do not move it) to $Path\policy.yaml as administrator, then check the Host Policy section of: patchmon-agent diagnostics. If this host needs no policy.yaml, delete the old file."
+    try {
+        $lost = @(Get-LostPolicies -Path $Path)
+        if ($lost.Count -gt 0) {
+            Write-Warning "This host has no policy.yaml now. The installer did not put the old one back: $($lost -join ', '). $meaning $restore"
+        } elseif ($MovedAside -and -not (Test-HoldsPolicy -Path $Path) -and $PrivilegedSids -notcontains (Get-PathState -Path $MovedAside)) {
+            Write-Warning "This host has no policy.yaml now. The installer did not look for an old one in $MovedAside, because it is a link or belongs to another account. $meaning If this host had a policy.yaml, write it again as administrator."
+        }
+    } catch {
+        Write-Warning "Could not check whether this host lost its policy.yaml: $($_.Exception.Message) $meaning"
+    }
 }
 
 function Remove-UntrustedLeftovers {
@@ -583,12 +623,17 @@ function Remove-UntrustedLeftovers {
     $leaf = [System.IO.Path]::GetFileName($Path)
     $leftovers = @([System.IO.Directory]::GetFileSystemEntries($parent, "$leaf.untrusted-*"))
     $leftovers += @([System.IO.Directory]::GetFileSystemEntries($Path, "*.untrusted-*"))
+    $hasPolicy = Test-HoldsPolicy -Path $Path
     foreach ($leftover in $leftovers) {
         if ($leftover -eq $Keep -or $script:MovedThisRun -contains $leftover) { continue }
         $privileged = $false
         try { $privileged = Test-PrivilegedOwner -Path $leftover } catch { $privileged = $false }
         if (-not $privileged) {
             Write-Warning "Left $leftover in place: SYSTEM or Administrators do not own it, so it is not deleted. Check its contents and delete it by hand."
+            continue
+        }
+        if (-not $hasPolicy -and ([System.IO.Path]::GetFileName($leftover) -like "policy.yaml.untrusted-*" -or (Test-HoldsPolicy -Path $leftover))) {
+            Write-Host "Kept $leftover, because it holds a policy.yaml and this host has none." -ForegroundColor Yellow
             continue
         }
         if (Remove-TreeIfPrivate -Path $leftover) {
@@ -745,8 +790,9 @@ try {
     Write-Warning "Could not check for directories left by an earlier install: $($_.Exception.Message)"
 }
 if ($movedAside) {
-    Write-Host "The previous contents of $ConfigPath are in $movedAside, including any old credentials.yml. Nothing from it is reused: configuration and credentials are written from this install command. The next install removes it if only SYSTEM and Administrators can change it." -ForegroundColor Yellow
+    Write-Host "The previous contents of $ConfigPath are in $movedAside, including any old credentials.yml. Nothing from it is reused: configuration and credentials are written from this install command, and settings changed by hand in config.yml have to be made again. The next install removes the folder if only SYSTEM and Administrators can change it and no policy.yaml in it is still missing here." -ForegroundColor Yellow
 }
+Show-LostPolicyWarning -Path $ConfigPath -MovedAside $movedAside
 
 # Copy to installation directory
 Write-Host "Installing agent to $targetPath..." -ForegroundColor Yellow
@@ -965,11 +1011,13 @@ Write-Host "   - Restart service: Restart-Service -Name $serviceName" -Foregroun
 Write-Host ""
 if ($serviceStarted) {
     Write-Host "Your system is now being monitored by PatchMon!" -ForegroundColor Green
+    Show-LostPolicyWarning -Path $ConfigPath -MovedAside $movedAside
 } else {
     Write-Host "To start monitoring, run the agent manually:" -ForegroundColor Yellow
     Write-Host "  cd `"$InstallPath`"; .\patchmon-agent.exe serve" -ForegroundColor Cyan
     Write-Host ""
     Write-Host "Or run as a background task:" -ForegroundColor Yellow
     Write-Host "  Start-Process -FilePath `"$targetPath`" -ArgumentList 'serve' -WindowStyle Hidden" -ForegroundColor Cyan
+    Show-LostPolicyWarning -Path $ConfigPath -MovedAside $movedAside
     exit 1
 }

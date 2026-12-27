@@ -4,7 +4,6 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	ArrowDown,
 	ArrowUp,
 	ArrowUpDown,
@@ -29,6 +28,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
 import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
@@ -57,11 +57,13 @@ import {
 	possibleAppStoreUpdate,
 } from "../ee/macos/macosAgent";
 import { MAC_PACKAGE_SOURCE_SEGMENTS } from "../ee/macos/macSourceSegments";
+import { useClientMode } from "../ee/msp/useClientMode";
 import { useHasMacHosts } from "../hooks/useHasMacHosts";
 import { usePageRefresh } from "../hooks/usePageRefresh";
 import { useRangeSelect } from "../hooks/useRangeSelect";
 import { dashboardAPI, packagesAPI } from "../utils/api";
 import { isMacOSHost } from "../utils/hostPlatform";
+import { failedToLoad } from "../utils/loadErrors";
 import { packageCategoryLabel } from "../utils/packageCategory";
 import { patchRunsToast } from "../utils/patchingApi";
 import {
@@ -142,7 +144,10 @@ const Packages = () => {
 	const navigate = useNavigate();
 	const queryClient = useQueryClient();
 	const toast = useToast();
-	const { canManagePatching } = useAuth();
+	const { canManagePatching, canViewDashboard, canViewHosts } = useAuth();
+	const clientMode = useClientMode();
+	const dashboardClosed = clientMode && !canViewDashboard();
+	const hostsClosed = clientMode && !canViewHosts();
 	const [searchParams, setSearchParams] = useSearchParams();
 	const searchParam = searchParams.get("search");
 	const [searchTerm, setSearchTerm] = useState(() => searchParam || "");
@@ -201,7 +206,7 @@ const Packages = () => {
 	const categoryParam = searchParams.get("category");
 	const deprecatedOnly = searchParams.get("deprecated") === "1";
 	const requestedOnly = searchParams.get("requested") === "1";
-	const hasMacHosts = useHasMacHosts();
+	const hasMacHosts = useHasMacHosts(!hostsClosed);
 
 	const setBooleanParam = (key, value) => {
 		const next = new URLSearchParams(searchParams);
@@ -265,6 +270,10 @@ const Packages = () => {
 
 	// Handle hosts click (view hosts where package is installed)
 	const handlePackageHostsClick = async (pkg) => {
+		if (hostsClosed) {
+			navigate(`/packages/${encodeURIComponent(pkg.id)}`);
+			return;
+		}
 		if (hostFilter && hostFilter !== "all") {
 			const params = new URLSearchParams();
 			params.set("selected", hostFilter);
@@ -319,12 +328,7 @@ const Packages = () => {
 		}
 	}, [filterParam]);
 
-	const {
-		data: packagesResponse,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery({
+	const packagesQuery = useQuery({
 		queryKey: [
 			"packages",
 			hostFilter,
@@ -375,6 +379,8 @@ const Packages = () => {
 		staleTime: 5 * 60 * 1000, // Data stays fresh for 5 minutes
 	});
 
+	const { data: packagesResponse, isLoading } = packagesQuery;
+
 	// Extract packages from the response and normalise the data structure
 	const packages = useMemo(() => {
 		if (!packagesResponse?.packages) return [];
@@ -397,16 +403,22 @@ const Packages = () => {
 	const endIndex = Math.min(startIndex + packages.length, totalPackages);
 
 	// Fetch dashboard stats for card counts (consistent with homepage)
-	const { data: dashboardStats } = useQuery({
+	const statsQuery = useQuery({
 		queryKey: ["dashboardStats"],
 		queryFn: () => dashboardAPI.getStats().then((res) => res.data),
+		enabled: !dashboardClosed,
 	});
 
-	const { data: categories = [] } = useQuery({
+	const { data: dashboardStats } = statsQuery;
+	const statsFailed = failedToLoad(statsQuery);
+
+	const categoriesQuery = useQuery({
 		queryKey: ["packageCategories"],
 		queryFn: () => packagesAPI.getCategories().then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 	});
+
+	const { data: categories = [] } = categoriesQuery;
 
 	const { refresh: handleRefresh, isRefreshing } = usePageRefresh(
 		PACKAGES_REFRESH_KEYS,
@@ -473,13 +485,16 @@ const Packages = () => {
 	};
 
 	// Lightweight host options for the host filter and patch wizard labels.
-	const { data: hosts } = useQuery({
+	const hostOptionsQuery = useQuery({
 		queryKey: ["hostOptions", "packages"],
 		queryFn: () =>
 			dashboardAPI.getHostOptions({ limit: 5000 }).then((res) => res.data),
+		enabled: !hostsClosed,
 		staleTime: 5 * 60 * 1000, // Data stays fresh for 5 minutes
 		refetchOnWindowFocus: false, // Don't refetch when window regains focus
 	});
+
+	const { data: hosts } = hostOptionsQuery;
 
 	const patchModalHostName =
 		hosts?.find((h) => h.id === hostFilter)?.friendly_name ||
@@ -493,15 +508,19 @@ const Packages = () => {
 	// Host-scoped card figures. The fleet numbers come from a periodic
 	// system_statistics snapshot and are never host-aware, so a single host
 	// needs its own live counts.
-	const { data: scopedHost } = useQuery({
+	const scopedHostQuery = useQuery({
 		queryKey: ["packagesHostStats", hostFilter],
 		queryFn: () =>
 			dashboardAPI
 				.getHostDetail(hostFilter, { limit: 1 })
 				.then((res) => res.data),
-		enabled: isHostScoped,
+		enabled: isHostScoped && !hostsClosed,
 		staleTime: 60 * 1000,
 	});
+
+	const { data: scopedHost } = scopedHostQuery;
+	const noHostFigure = failedToLoad(scopedHostQuery) ? "-" : 0;
+	const noFleetFigure = dashboardClosed || statsFailed ? "-" : 0;
 
 	const selectHostFilter = (value) => {
 		const next = new URLSearchParams(searchParams);
@@ -631,7 +650,10 @@ const Packages = () => {
 	};
 
 	// Get visible columns in order
-	const visibleColumns = columnConfig
+	const openColumns = clientMode
+		? columnConfig.filter((column) => column.id !== "sourceRepos")
+		: columnConfig;
+	const visibleColumns = openColumns
 		.filter((col) => col.visible)
 		.sort((a, b) => a.order - b.order);
 
@@ -664,7 +686,7 @@ const Packages = () => {
 	};
 
 	const reorderColumns = (fromIndex, toIndex) => {
-		const newConfig = [...columnConfig];
+		const newConfig = [...openColumns];
 		const [movedColumn] = newConfig.splice(fromIndex, 1);
 		newConfig.splice(toIndex, 0, movedColumn);
 
@@ -860,7 +882,7 @@ const Packages = () => {
 	// summary move as you click through it is how "12" and "19" ended up side by
 	// side meaning different things.
 	const totalPackagesCount = isHostScoped
-		? (scopedHost?.stats?.total_packages ?? 0)
+		? (scopedHost?.stats?.total_packages ?? noHostFigure)
 		: totalPackages;
 
 	// Backend aggregate across the whole filtered set, not just this page. Only
@@ -869,12 +891,12 @@ const Packages = () => {
 	const totalInstallationsCount = packagesResponse?.totalInstalls ?? 0;
 
 	const outdatedPackagesCount = isHostScoped
-		? (scopedHost?.stats?.outdated_packages ?? 0)
-		: (dashboardStats?.cards?.totalOutdatedPackages ?? 0);
+		? (scopedHost?.stats?.outdated_packages ?? noHostFigure)
+		: (dashboardStats?.cards?.totalOutdatedPackages ?? noFleetFigure);
 
 	const securityUpdatesCount = isHostScoped
-		? (scopedHost?.stats?.security_updates ?? 0)
-		: (dashboardStats?.cards?.securityUpdates ?? 0);
+		? (scopedHost?.stats?.security_updates ?? noHostFigure)
+		: (dashboardStats?.cards?.securityUpdates ?? noFleetFigure);
 	const securityCoverage = isHostScoped
 		? null
 		: securityUpdatesCoverage(dashboardStats);
@@ -1065,6 +1087,11 @@ const Packages = () => {
 											</>
 										)}
 									</select>
+									<LoadError
+										query={categoriesQuery}
+										what="the categories"
+										compact
+									/>
 								</div>
 								<div>
 									<label htmlFor={updateStatusFilterId} className={labelClass}>
@@ -1105,6 +1132,11 @@ const Packages = () => {
 											</option>
 										))}
 									</select>
+									<LoadError
+										query={hostOptionsQuery}
+										what="the hosts"
+										compact
+									/>
 								</div>
 								{hasMacHosts && (
 									<Toggle
@@ -1165,31 +1197,8 @@ const Packages = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="space-y-6">
-				<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-					<div className="flex">
-						<AlertTriangle className="h-5 w-5 text-danger-400" />
-						<div className="ml-3">
-							<h3 className="text-sm font-medium text-danger-800">
-								Error loading packages
-							</h3>
-							<p className="text-sm text-danger-700 mt-1">
-								{error.message || "Failed to load packages"}
-							</p>
-							<button
-								type="button"
-								onClick={() => refetch()}
-								className="mt-2 btn-danger text-xs"
-							>
-								Try again
-							</button>
-						</div>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(packagesQuery)) {
+		return <LoadError query={packagesQuery} what="the packages" />;
 	}
 
 	return (
@@ -1248,7 +1257,9 @@ const Packages = () => {
 				</div>
 			)}
 
-			<PageStats count={isHostScoped ? 3 : 5}>
+			<PageStats
+				count={isHostScoped ? 3 : dashboardClosed || hostsClosed ? 4 : 5}
+			>
 				<StatPill
 					icon={Package}
 					iconClass="text-primary-600"
@@ -1323,7 +1334,7 @@ const Packages = () => {
 					}
 				/>
 
-				{!isHostScoped && (
+				{!isHostScoped && !dashboardClosed && !hostsClosed && (
 					<StatPill
 						icon={Server}
 						iconClass="text-warning-600"
@@ -1396,7 +1407,7 @@ const Packages = () => {
 							<>
 								{/* Mobile Card Layout */}
 								<div className="md:hidden space-y-3 pb-4">
-									{selectableOnPage.length > 0 && (
+									{!clientMode && selectableOnPage.length > 0 && (
 										<MobileSelectAll
 											checked={allSelectableOnPageSelected}
 											onToggle={handleSelectAllOnPage}
@@ -1417,25 +1428,27 @@ const Packages = () => {
 											>
 												{/* Package Name */}
 												<div className="flex items-center gap-2">
-													<button
-														type="button"
-														onClick={(e) => handleRangeToggle(pkg.name, e)}
-														onMouseDown={handleRangeMouseDown}
-														disabled={!isPackageSelectable(pkg)}
-														title={
-															isPackageSelectable(pkg)
-																? undefined
-																: windowsInfoFor(pkg).reasonText ||
-																	"Not patchable"
-														}
-														className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
-													>
-														{isSelected ? (
-															<CheckSquare className="h-5 w-5 text-primary-600" />
-														) : (
-															<Square className="h-5 w-5 text-secondary-400" />
-														)}
-													</button>
+													{!clientMode && (
+														<button
+															type="button"
+															onClick={(e) => handleRangeToggle(pkg.name, e)}
+															onMouseDown={handleRangeMouseDown}
+															disabled={!isPackageSelectable(pkg)}
+															title={
+																isPackageSelectable(pkg)
+																	? undefined
+																	: windowsInfoFor(pkg).reasonText ||
+																		"Not patchable"
+															}
+															className="flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed"
+														>
+															{isSelected ? (
+																<CheckSquare className="h-5 w-5 text-primary-600" />
+															) : (
+																<Square className="h-5 w-5 text-secondary-400" />
+															)}
+														</button>
+													)}
 													<button
 														type="button"
 														onClick={() => navigate(`/packages/${pkg.id}`)}
@@ -1587,7 +1600,7 @@ const Packages = () => {
 												</div>
 
 												{/* Source Repos */}
-												{pkg.sourceRepos?.length > 0 && (
+												{!clientMode && pkg.sourceRepos?.length > 0 && (
 													<div className="flex items-center gap-2 flex-wrap">
 														<span className="text-xs text-secondary-500 dark:text-white">
 															Repos:
@@ -1618,7 +1631,7 @@ const Packages = () => {
 									<table className="w-full min-w-[60rem] table-fixed divide-y divide-secondary-200 dark:divide-secondary-600">
 										<thead className="bg-secondary-50 dark:bg-secondary-700 sticky top-0 z-10">
 											<tr>
-												<th className="w-12 px-2 py-2">
+												<th hidden={clientMode} className="w-12 px-2 py-2">
 													<button
 														type="button"
 														onClick={handleSelectAllOnPage}
@@ -1672,7 +1685,7 @@ const Packages = () => {
 															isSelected ? "row-selected" : "row-hover"
 														}`}
 													>
-														<td className="w-12 px-2 py-2">
+														<td hidden={clientMode} className="w-12 px-2 py-2">
 															<button
 																type="button"
 																onClick={(e) => handleRangeToggle(pkg.name, e)}
@@ -1816,7 +1829,7 @@ const Packages = () => {
 			{/* Column Settings Modal */}
 			{showColumnSettings && (
 				<ColumnSettingsModal
-					columnConfig={columnConfig}
+					columnConfig={openColumns}
 					onClose={() => setShowColumnSettings(false)}
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}

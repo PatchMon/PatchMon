@@ -4,9 +4,9 @@ SELECT
     t.allowed_ip_ranges, t.max_hosts_per_day, t.hosts_created_today,
     t.last_used_at, t.expires_at, t.created_at, t.default_host_group_id,
     t.metadata, t.scopes,
-    hg.id   AS hg_id,   hg.name AS hg_name,   hg.color AS hg_color,
-    u.id    AS u_id,     u.username AS u_username,
-    u.first_name AS u_first_name, u.last_name AS u_last_name
+    hg.id   AS hg_id,   COALESCE(left(hg.name, 255), '')::text AS hg_name,   hg.color AS hg_color,
+    u.id    AS u_id,     COALESCE(left(u.username, 255), '')::text AS u_username,
+    COALESCE(left(u.first_name, 255), '')::text AS u_first_name, COALESCE(left(u.last_name, 255), '')::text AS u_last_name
 FROM auto_enrollment_tokens t
 LEFT JOIN host_groups hg ON hg.id = t.default_host_group_id
 LEFT JOIN users u ON u.id = t.created_by_user_id

@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,6 +33,9 @@ const (
 	sshTerminalPongWait   = 90 * time.Second
 	sshTerminalPingPeriod = 30 * time.Second
 	sshTerminalWriteWait  = 10 * time.Second
+
+	// maxTerminals is for one context. The server can hold 2 MB for each terminal whose browser reads slowly.
+	maxTerminals = 50
 )
 
 // SshTerminalWSHandler handles SSH terminal WebSocket connections.
@@ -156,8 +161,15 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
 		_ = conn.Close()
 	}
-	remove := h.conns.add(r.Context(), user.ID, sessionID, closeWith)
+	remove, ok := h.conns.addUpTo(r.Context(), user.ID, sessionID, closeWith, maxTerminals)
 	defer remove()
+	if !ok {
+		reason := fmt.Sprintf("%d terminals are open already. Close one and connect again.", maxTerminals)
+		_ = conn.SetWriteDeadline(time.Now().Add(sshTerminalWriteWait))
+		_ = conn.WriteJSON(map[string]string{"type": "error", "message": reason})
+		closeWith(reason)
+		return
+	}
 	if h.current != nil && !h.current(r.Context()) {
 		closeWith(TerminalCloseSessionEnded)
 		return
@@ -174,7 +186,7 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	CarryOverHostKeys(r.Context(), h.hosts, tenantKey, h.log)
 
 	h.log.Info("ssh-terminal connected", "user", user.Username, "host", host.FriendlyName, "host_id", hostID)
-	h.handleConnection(conn, host, user, tenantKey)
+	h.handleConnection(r.Context(), conn, host, user, tenantKey)
 }
 
 // CarryOverHostKeys moves host keys pinned by address to the host's ID, once per context. Until it
@@ -224,7 +236,7 @@ func (h *SshTerminalWSHandler) rejectUpgrade(w http.ResponseWriter, r *http.Requ
 	http.Error(w, msg, code)
 }
 
-func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *models.Host, user *models.User, tenantKey string) {
+func (h *SshTerminalWSHandler) handleConnection(ctx context.Context, conn *websocket.Conn, host *models.Host, user *models.User, tenantKey string) {
 	defer func() { _ = conn.Close() }()
 
 	var sshClient *ssh.Client
@@ -355,7 +367,13 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 					send(map[string]string{"type": "error", "message": "Invalid proxy host format"})
 					continue
 				}
-				if !proxyTargetAllowed(host, proxyHost, h.registry.Get(host.ApiID).HasCapability(AgentCapabilitySSHProxyOwnAddress)) {
+				allowed, err := proxyTargetAllowed(host, proxyHost, h.registry.Get(host.ApiID).HasCapability(AgentCapabilitySSHProxyOwnAddress), h.interfaceAddresses(ctx, host.ID))
+				if err != nil {
+					h.log.Error("ssh-terminal could not read the host's addresses", "host_id", host.ID, "error", err)
+					send(map[string]string{"type": "error", "message": "The proxy host could not be checked. Try again"})
+					continue
+				}
+				if !allowed {
 					h.log.Info("ssh-terminal proxy host rejected", "host_id", host.ID, "proxy_host", proxyHost)
 					send(map[string]string{"type": "error", "message": "Proxy host must be localhost or an address on one of the host's own network interfaces"})
 					continue
@@ -433,7 +451,7 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 				continue
 			}
 
-			client, err := dialSSH(sshAddr, config)
+			client, err := dialSSH(ctx, sshAddr, config)
 			if err != nil {
 				h.log.Warn("ssh-terminal direct connection failed", "host_id", host.ID, "port", sshPort, "error", err)
 				send(map[string]string{"type": "error", "message": directSSHMessage(err)})
@@ -596,8 +614,8 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 	}
 }
 
-func dialSSH(addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
-	conn, err := netguard.DeploymentDialer(0).Dial("tcp", addr)
+func dialSSH(ctx context.Context, addr string, config *ssh.ClientConfig) (*ssh.Client, error) {
+	conn, err := netguard.DeploymentDialer(ctx, 0).Dial("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
@@ -747,10 +765,10 @@ const AgentCapabilitySSHProxyOwnAddress = "ssh-proxy-own-address"
 // proxyTargetAllowed reports whether the agent may be asked to dial proxyHost. Loopback and the
 // interface addresses the agent reported always are. The host's ip and hostname can be edited, so
 // they count only when the agent checks the target itself.
-func proxyTargetAllowed(host *models.Host, proxyHost string, agentChecks bool) bool {
+func proxyTargetAllowed(host *models.Host, proxyHost string, agentChecks bool, interfaces func(match func(address string) bool) (bool, error)) (bool, error) {
 	candidate := strings.ToLower(strings.TrimSpace(proxyHost))
 	if candidate == "" {
-		return false
+		return false, nil
 	}
 	allowed := []string{"localhost", "127.0.0.1", "::1"}
 	if agentChecks {
@@ -761,31 +779,31 @@ func proxyTargetAllowed(host *models.Host, proxyHost string, agentChecks bool) b
 			allowed = append(allowed, *host.Hostname)
 		}
 	}
-	var ifaces []models.NetworkInterface
-	if len(host.NetworkInterfaces) > 0 {
-		_ = json.Unmarshal(host.NetworkInterfaces, &ifaces)
-	}
-	for _, iface := range ifaces {
-		for _, addr := range iface.Addresses {
-			allowed = append(allowed, addr.Address)
-		}
-	}
 	candidateIP := net.ParseIP(candidate)
-	for _, a := range allowed {
+	match := func(a string) bool {
 		a = stripZoneAndMask(strings.ToLower(strings.TrimSpace(a)))
 		if a == "" {
-			continue
+			return false
 		}
 		if a == candidate {
 			return true
 		}
-		if candidateIP != nil {
-			if ip := net.ParseIP(a); ip != nil && ip.Equal(candidateIP) {
-				return true
-			}
-		}
+		ip := net.ParseIP(a)
+		return candidateIP != nil && ip != nil && ip.Equal(candidateIP)
 	}
-	return false
+	if slices.ContainsFunc(allowed, match) {
+		return true, nil
+	}
+	return interfaces(match)
+}
+
+// interfaceAddresses looks through the addresses of the host's interfaces without holding them: a session can last for hours.
+func (h *SshTerminalWSHandler) interfaceAddresses(ctx context.Context, hostID string) func(match func(string) bool) (bool, error) {
+	return func(match func(string) bool) (bool, error) {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		return h.hosts.AnyInterfaceAddress(ctx, hostID, match)
+	}
 }
 
 func stripZoneAndMask(addr string) string {

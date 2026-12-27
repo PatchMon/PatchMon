@@ -3,17 +3,20 @@ package vuln
 import (
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
@@ -140,13 +143,17 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 	q := a.q(r)
 	if lim, ok := a.limit(r, "pmvas"); ok {
-		claimed, err := a.claimHostSlot(r, host.ID, lim)
+		elsewhere, err := a.d.License.Elsewhere(ctx)
+		claimed := false
+		if err == nil {
+			claimed, err = a.claimHostSlot(r, host.ID, lim-elsewhere.Limits["pmvas"])
+		}
 		if err != nil {
 			handler.Error(w, http.StatusServiceUnavailable, "Could not check the CVE scanning host limit")
 			return
 		}
 		if !claimed && a.overLimitBlocks(r, "pmvas", lim) {
-			handler.JSON(w, http.StatusAccepted, limitSkip(skipHostLimit, lim))
+			handler.JSON(w, http.StatusAccepted, limitSkip(skipHostLimit, shownLimit(ctx, lim)))
 			return
 		}
 	}
@@ -156,7 +163,7 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if lim, ok := a.limit(r, "pmvas_scans_day"); ok && int(count) > lim && a.overLimitBlocks(r, "pmvas_scans_day", lim) {
-		handler.JSON(w, http.StatusAccepted, limitSkip(skipDailyLimit, lim))
+		handler.JSON(w, http.StatusAccepted, limitSkip(skipDailyLimit, shownLimit(ctx, lim)))
 		return
 	}
 	collected, err := time.Parse(time.RFC3339, inv.CollectedAt)
@@ -201,28 +208,43 @@ func optionalText(v string) any {
 	return v
 }
 
-func limitSkip(reason string, lim int) map[string]any {
+func limitSkip(reason string, lim any) map[string]any {
 	return map[string]any{"status": "skipped", "reason": reason, "limit": lim}
+}
+
+// shownLimit is nil in a workspace, which is not told the numbers of the licence.
+func shownLimit(ctx context.Context, lim int) any {
+	if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
+		return nil
+	}
+	return lim
 }
 
 type scanLimits struct {
 	host, day       int
 	hasHost, hasDay bool
 	scanned         int64
+	hidden          bool
 }
 
 func (a *api) scanLimits(r *http.Request, q *db.Queries) scanLimits {
 	var l scanLimits
 	l.host, l.hasHost = a.limit(r, "pmvas")
 	l.day, l.hasDay = a.limit(r, "pmvas_scans_day")
+	l.hidden = hostctx.KindOf(r.Context()) == hostctx.KindWorkspace
 	if l.hasHost {
 		l.scanned, _ = q.CountMacOrVulnHosts(r.Context(), "")
+		elsewhere, _ := a.d.License.KnownElsewhere(r.Context())
+		l.scanned += int64(elsewhere.Limits["pmvas"])
 	}
 	return l
 }
 
-func (l scanLimits) value(reason string) int {
-	if reason == skipDailyLimit {
+func (l scanLimits) value(reason string) any {
+	switch {
+	case l.hidden:
+		return nil
+	case reason == skipDailyLimit:
 		return l.day
 	}
 	return l.host
@@ -314,45 +336,54 @@ func pgDate(t time.Time) pgtype.Date {
 // summary handles GET /vulnerabilities/summary.
 func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	q := a.q(r)
-	rows, err := q.ListAllHostVulnerabilities(ctx)
+	place := a.placeForHostStates(w, r)
+	if place == nil {
+		return
+	}
+	defer place.Done()
+	q, d := a.q(r), a.d.DB.DB(ctx)
+	cves, err := countCVEs(ctx, d)
+	ten := 10
+	var packages []*packageAgg
+	if err == nil {
+		packages, err = vulnPackages(ctx, d, &ten)
+	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
 	}
-	states, err := q.ListVulnHostStates(ctx)
+	states, err := q.ListVulnHostStates(ctx, nil)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	cves := aggregateCVEs(rows)
-	totals := map[string]int{"cves": len(cves), "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
+	totals := map[string]int{"cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
 	fix := map[string]int{"fixable": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
 		if c.Status == statusUnconfirmed {
-			totals["unconfirmed"]++
-			fix["unconfirmed"]++
-			totals["cves"]--
+			totals["unconfirmed"] += c.N
+			fix["unconfirmed"] += c.N
 			continue
 		}
+		totals["cves"] += c.N
 		if _, ok := totals[c.Severity]; ok {
-			totals[c.Severity]++
+			totals[c.Severity] += c.N
 		}
 		if c.KEV {
-			totals["kev"]++
+			totals["kev"] += c.N
 		}
-		if c.exposed {
-			totals["exposed"]++
+		if c.Exposed {
+			totals["exposed"] += c.N
 		}
 		switch c.Status {
 		case statusFixable:
-			totals["fixable"]++
-			fix["fixable"]++
+			totals["fixable"] += c.N
+			fix["fixable"] += c.N
 		case statusRebootRequired:
-			fix["reboot"]++
+			fix["reboot"] += c.N
 		case statusNoFix:
-			totals["no_fix"]++
-			fix["no_fix"]++
+			totals["no_fix"] += c.N
+			fix["no_fix"] += c.N
 		}
 	}
 	var scores []float64
@@ -378,15 +409,11 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	for _, t := range trendRows {
 		trend = append(trend, map[string]any{"date": t.Day.Time.Format("2006-01-02"), "score": math.Round(10*(0.6*float64(t.MaxRisk)+0.4*float64(t.AvgRisk))) / 10, "critical": t.Critical, "high": t.High})
 	}
-	pk := aggregatePackages(rows)
 	top := []map[string]any{}
-	for i, p := range pk {
-		if i >= 10 {
-			break
-		}
+	for _, p := range packages {
 		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion})
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{
+	place.JSON(map[string]any{
 		"totals":           totals,
 		"risk":             map[string]any{"score": fleetRisk(scores), "trend": trend},
 		"severity_by_host": byHost,
@@ -398,29 +425,33 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 
 func (a *api) actions(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	place := a.placeForActions(w, r)
+	if place == nil {
+		return
+	}
+	defer place.Done()
 	q := a.q(r)
-	rows, err := q.ListAllHostVulnerabilities(ctx)
+	sum, err := a.sumActions(ctx)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
 	}
-	findings, err := q.ListFindings(ctx, db.ListFindingsParams{})
+	findings, err := actionFindings(ctx, a.d.DB.DB(ctx))
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
 		return
 	}
-	states, err := q.ListVulnHostStates(ctx)
+	states, err := q.ListVulnHostStates(ctx, nil)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	items := buildActions(rows, findings, states)
-	for i := range items {
-		if strings.HasPrefix(items[i].ID, "upgrade_kernel:") {
-			items[i].Packages = kernelUpgradePackages(ctx, q, items[i].Hosts, strings.TrimPrefix(items[i].ID, "upgrade_kernel:"))
-		}
+	items := sum.build(findings, states)
+	if err := setKernelPackages(ctx, a.d.DB.DB(ctx), items); err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load pending updates")
+		return
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{"items": items})
+	place.JSON(map[string]any{"items": items})
 }
 
 func pageParams(r *http.Request, def int) (int, int) {
@@ -435,82 +466,52 @@ func pageParams(r *http.Request, def int) (int, int) {
 	return page, size
 }
 
+func pageOffset(page, size int) int32 {
+	return int32(min((page-1)*size, math.MaxInt32))
+}
+
 func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.q(r).ListAllHostVulnerabilities(r.Context())
+	ctx, d := r.Context(), a.d.DB.DB(r.Context())
+	page, size := pageParams(r, 50)
+	qs := r.URL.Query()
+	f := cveFilter{Severity: strings.ToLower(qs.Get("severity")), Status: strings.ToLower(strings.ReplaceAll(qs.Get("status"), " ", "")),
+		Search: strings.ToLower(strings.TrimSpace(qs.Get("search"))), Limit: size, Offset: (page - 1) * size, KEV: qs.Get("kev")}
+	if id := qs.Get("host_id"); id != "" {
+		f.Host = &id
+	}
+	if v := qs.Get("fixable"); v == "true" || v == "false" {
+		f.Fixable = v
+	}
+	var shown []*cveAgg
+	var total int
+	var err error
+	// Postgres has no text with a zero byte, so nothing matches it.
+	if strings.Contains(f.Search+f.Severity+f.Status+qs.Get("host_id"), "\x00") {
+		f.Host = nil
+	} else {
+		shown, total, err = findCVEs(ctx, d, f)
+	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
 	}
-	qs := r.URL.Query()
-	hostID := qs.Get("host_id")
-	if hostID != "" {
-		filtered := rows[:0]
-		for _, row := range rows {
-			if row.HostID == hostID {
-				filtered = append(filtered, row)
-			}
-		}
-		rows = filtered
+	place := a.placeForCVEs(w, r, cveIDs(shown), f.Host)
+	if place == nil {
+		return
 	}
-	search := strings.ToLower(strings.TrimSpace(qs.Get("search")))
-	sev := strings.ToLower(qs.Get("severity"))
-	fixable, kev := qs.Get("fixable"), qs.Get("kev")
-	status := strings.ToLower(strings.ReplaceAll(qs.Get("status"), " ", ""))
-	all := aggregateCVEs(rows)
-	out := make([]*cveAgg, 0, len(all))
-	for _, c := range all {
-		if sev != "" && !strings.Contains(","+sev+",", ","+c.Severity+",") {
-			continue
-		}
-		if status != "" && !strings.Contains(","+status+",", ","+c.Status+",") {
-			continue
-		}
-		if fixable == "true" && c.Status != statusFixable {
-			continue
-		}
-		if fixable == "false" && c.Status == statusFixable {
-			continue
-		}
-		if kev == "true" && !c.KEV {
-			continue
-		}
-		if search != "" && !matchesSearch(c, search) {
-			continue
-		}
-		out = append(out, c)
+	defer place.Done()
+	if err := fillCVEs(ctx, d, shown, f.Host); err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
+		return
 	}
-	page, size := pageParams(r, 50)
-	total := len(out)
-	start := min((page-1)*size, total)
-	end := min(start+size, total)
-	handler.JSON(w, http.StatusOK, map[string]any{"items": out[start:end], "total": total, "page": page, "page_size": size})
-}
-
-func matchesSearch(c *cveAgg, s string) bool {
-	if strings.Contains(strings.ToLower(c.ID), s) {
-		return true
-	}
-	if c.Summary != nil && strings.Contains(strings.ToLower(*c.Summary), s) {
-		return true
-	}
-	for _, p := range c.Packages {
-		if strings.Contains(strings.ToLower(p), s) {
-			return true
-		}
-	}
-	for _, h := range c.Hosts {
-		if strings.Contains(strings.ToLower(h.Hostname), s) {
-			return true
-		}
-	}
-	return false
+	place.JSON(map[string]any{"items": nonNil(shown), "total": total, "page": page, "page_size": size})
 }
 
 func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := strings.ToUpper(chi.URLParam(r, "id"))
 	q := a.q(r)
-	c, err := q.GetVulnCve(ctx, id)
+	stored, err := q.GetVulnCveSize(ctx, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			handler.Error(w, http.StatusNotFound, "CVE not found")
@@ -519,14 +520,16 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load CVE")
 		return
 	}
-	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil && !a.canManage(r) {
-		handler.Error(w, http.StatusForbidden, "Fetching the full CVE record needs the Manage hosts permission")
-		return
-	}
 	var lookups *lookupUsage
-	if r.URL.Query().Get("full") == "1" && c.FullDoc == nil {
+	if r.URL.Query().Get("full") == "1" && !stored.HasFull {
+		if !a.canManage(r) {
+			handler.Error(w, http.StatusForbidden, "Fetching the full CVE record needs the Manage hosts permission")
+			return
+		}
 		doc, usage, err := a.fetchFull(r, id)
-		lookups = usage
+		if hostctx.KindOf(ctx) != hostctx.KindWorkspace {
+			lookups = usage
+		}
 		if errors.Is(err, errLookupsExhausted) {
 			handler.JSON(w, http.StatusTooManyRequests, map[string]any{"error": "Licence limit reached: CVE lookups per month", "code": "module_limit_reached", "limit_key": "pmvas_lookups_month"})
 			return
@@ -538,12 +541,29 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 			handler.Error(w, http.StatusBadGateway, "Could not fetch the full CVE record from the CVE service")
 			return
 		}
-		if err := q.SetVulnCveFullDoc(ctx, db.SetVulnCveFullDocParams{ID: id, FullDoc: doc}); err == nil {
-			c.FullDoc = doc
-			c.FullFetchedAt = ts(time.Now().UTC())
+		if err := q.SetVulnCveFullDoc(ctx, db.SetVulnCveFullDocParams{ID: id, FullDoc: doc}); err != nil {
+			handler.Error(w, http.StatusInternalServerError, "Failed to store the full CVE record")
+			return
 		}
+		stored.TextBytes += int64(len(doc))
 	}
-	affected, err := q.ListCveAffected(ctx, id)
+	page, size := pageParams(r, 100)
+	n, err := q.CountCveAffected(ctx, id)
+	place := handler.PlaceToRead(w, r, hostVulnSize*min(n.Total, int64(size))+textCopies*(stored.TextBytes+n.RowBytes*min(n.Total, int64(size))), err)
+	if place == nil {
+		return
+	}
+	defer place.Done()
+	c, err := q.GetVulnCve(ctx, id)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load CVE")
+		return
+	}
+	affected, err := q.ListCveAffected(ctx, db.ListCveAffectedParams{CveID: id, Lim: int32(size), Off: pageOffset(page, size)})
+	var fixed []string
+	if err == nil {
+		fixed, err = q.ListCveFixedVersions(ctx, db.ListCveFixedVersionsParams{CveID: id, Lim: shownFixedVersions + 1})
+	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load affected hosts")
 		return
@@ -555,15 +575,22 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 			"status": x.Status, "exposed": x.Exposed, "source": x.Source})
 	}
 	var full json.RawMessage
-	if c.FullDoc != nil {
+	if c.FullDoc != nil && page == 1 {
 		full = c.FullDoc
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{
+	place.JSON(map[string]any{
 		"cve": map[string]any{"id": c.ID, "severity": c.Severity, "cvss": c.Cvss, "cvss_vector": c.CvssVector, "epss": c.Epss,
 			"epss_percentile": c.EpssPercentile, "kev": c.Kev, "kev_ransomware": c.KevRansomware, "has_exploit": c.HasExploit,
 			"remote": c.Remote, "published": tsPtr(c.Published), "summary": c.Summary, "full_fetched_at": tsPtr(c.FullFetchedAt), "full_doc": full},
-		"affected": aff,
-		"lookups":  lookups,
+		"affected":           aff,
+		"total":              n.Total,
+		"page":               page,
+		"page_size":          size,
+		"hosts":              n.Hosts,
+		"fixable_hosts":      n.FixableHosts,
+		"fixed_versions":     nonNil(fixed[:min(len(fixed), shownFixedVersions)]),
+		"fixed_versions_cut": len(fixed) > shownFixedVersions,
+		"lookups":            lookups,
 	})
 }
 
@@ -617,15 +644,20 @@ func (a *api) reserveLookup(r *http.Request, id string) (int64, error) {
 }
 
 func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.q(r).ListAllHostVulnerabilities(r.Context())
+	place := a.placeForPackages(w, r)
+	if place == nil {
+		return
+	}
+	defer place.Done()
+	packages, err := vulnPackages(r.Context(), a.d.DB.DB(r.Context()), nil)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{"items": aggregatePackages(rows)})
+	place.JSON(map[string]any{"items": packages})
 }
 
-func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue int) map[string]any {
+func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue any) map[string]any {
 	var value any
 	if limitReason != "" {
 		value = limitValue
@@ -641,8 +673,13 @@ func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue int) map
 }
 
 func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
+	place := a.placeForHostStates(w, r)
+	if place == nil {
+		return
+	}
+	defer place.Done()
 	q := a.q(r)
-	states, err := q.ListVulnHostStates(r.Context())
+	states, err := q.ListVulnHostStates(r.Context(), nil)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
@@ -653,14 +690,20 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		reason := limits.hostLimitReason(s, 0)
 		out = append(out, hostRow(s, reason, limits.value(reason)))
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{"items": out})
+	place.JSON(map[string]any{"items": out})
 }
 
 func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := a.q(r)
 	hostID := chi.URLParam(r, "hostId")
-	states, err := q.ListVulnHostStates(ctx)
+	n, err := q.GetVulnHostPageSize(ctx, hostID)
+	place := handler.PlaceToRead(w, r, hostVulnSize*n.RowCount+textCopies*n.TextBytes+inventoryCopies*n.InventoryBytes, err)
+	if place == nil {
+		return
+	}
+	defer place.Done()
+	states, err := q.ListVulnHostStates(ctx, &hostID)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
@@ -685,7 +728,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"host": row, "collected_at": nil, "os": nil, "kernel": nil, "vulnerabilities": []any{}, "findings": []any{},
-		"listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
+		"last_scan": a.lastScan(ctx, q, hostID), "listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
 	if inv, err := q.GetVulnInventory(ctx, hostID); err == nil {
 		var parsed Inventory
 		if json.Unmarshal(inv.Inventory, &parsed) == nil {
@@ -695,20 +738,29 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 			resp["unmanaged"], resp["collector_errors"] = nonNil(parsed.Unmanaged), nonNil(parsed.CollectorErrors)
 		}
 	}
+	if clientscope.IsClient(ctx) {
+		resp["users"], resp["unmanaged"] = nil, nil
+	}
 	vulns, err := q.ListHostVulnerabilities(ctx, hostID)
 	if err == nil {
+		summaries := map[string]*string{}
+		if rows, err := q.ListHostCveSummaries(ctx, hostID); err == nil {
+			for _, s := range rows {
+				summaries[s.ID] = s.Summary
+			}
+		}
 		list := make([]map[string]any, 0, len(vulns))
 		for _, v := range vulns {
 			list = append(list, map[string]any{"cve_id": v.CveID, "severity": v.Severity, "cvss": v.Cvss, "epss": v.Epss, "kev": v.Kev,
 				"package": v.PackageName, "source_package": v.SourcePackage, "installed_version": v.InstalledVersion, "fixed_version": v.FixedVersion,
-				"candidate_version": v.CandidateVersion, "status": v.Status, "exposed": v.Exposed, "source": v.Source, "summary": v.Summary})
+				"candidate_version": v.CandidateVersion, "status": v.Status, "exposed": v.Exposed, "source": v.Source, "summary": summaries[v.CveID]})
 		}
 		resp["vulnerabilities"] = list
 	}
 	if fs, err := q.ListFindings(ctx, db.ListFindingsParams{HostID: &hostID}); err == nil {
 		resp["findings"] = findingRows(fs)
 	}
-	handler.JSON(w, http.StatusOK, resp)
+	place.JSON(resp)
 }
 
 func nonNil[T any](s []T) []T {
@@ -731,6 +783,26 @@ func findingRows(fs []db.ListFindingsRow) []map[string]any {
 	return out
 }
 
+// findingCursor names the last row of a page in the order of ListFindings, so that rows which come or go do not move the next page.
+func findingCursor(f db.ListFindingsRow) string {
+	b, _ := json.Marshal([]string{f.Severity, f.Hostname, f.Kind, f.Ref, f.HostID})
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+func readFindingCursor(s string, p *db.ListFindingsParams) bool {
+	b, err := base64.RawURLEncoding.DecodeString(s)
+	var v []string
+	if err != nil || json.Unmarshal(b, &v) != nil || len(v) != 5 || strings.ContainsRune(strings.Join(v, ""), 0) {
+		return false
+	}
+	rank := int32(4)
+	if i := slices.Index([]string{"critical", "high", "medium", "low"}, v[0]); i >= 0 {
+		rank = int32(i)
+	}
+	p.AfterRank, p.AfterName, p.AfterKind, p.AfterRef, p.AfterHost = &rank, v[1], v[2], v[3], v[4]
+	return true
+}
+
 func (a *api) listFindings(w http.ResponseWriter, r *http.Request) {
 	p := db.ListFindingsParams{}
 	if k := r.URL.Query().Get("kind"); k != "" {
@@ -739,12 +811,60 @@ func (a *api) listFindings(w http.ResponseWriter, r *http.Request) {
 	if h := r.URL.Query().Get("host_id"); h != "" {
 		p.HostID = &h
 	}
+	_, size := pageParams(r, 500)
+	limit := int32(size + 1)
+	p.RowLimit = &limit
+	if after := r.URL.Query().Get("after"); after != "" && !readFindingCursor(after, &p) {
+		handler.Error(w, http.StatusBadRequest, "Invalid after value")
+		return
+	}
+	total, err := a.q(r).CountFindings(r.Context(), db.CountFindingsParams{Kind: p.Kind, HostID: p.HostID})
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
+		return
+	}
+	n, err := a.q(r).GetFindingsPageSize(r.Context(), db.GetFindingsPageSizeParams(p))
+	place := handler.PlaceToRead(w, r, findingSize*n.RowCount+textCopies*n.TextBytes, err)
+	if place == nil {
+		return
+	}
+	defer place.Done()
 	fs, err := a.q(r).ListFindings(r.Context(), p)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load findings")
 		return
 	}
-	handler.JSON(w, http.StatusOK, map[string]any{"items": findingRows(fs)})
+	var next *string
+	if len(fs) > size {
+		fs = fs[:size]
+		cursor := findingCursor(fs[size-1])
+		next = &cursor
+	}
+	place.JSON(map[string]any{"items": findingRows(fs), "total": total, "page_size": size, "next": next})
+}
+
+// listServerNames shows all names of the website of a finding, of which a list of findings has only the first.
+func (a *api) listServerNames(w http.ResponseWriter, r *http.Request) {
+	host, ref := r.URL.Query().Get("host_id"), r.URL.Query().Get("ref")
+	if strings.Contains(host+ref, "\x00") {
+		handler.Error(w, http.StatusNotFound, "Finding not found")
+		return
+	}
+	total, err := a.q(r).CountFindingServerNames(r.Context(), db.CountFindingServerNamesParams{HostID: host, Ref: ref})
+	if errors.Is(err, pgx.ErrNoRows) {
+		handler.Error(w, http.StatusNotFound, "Finding not found")
+		return
+	}
+	page, size := pageParams(r, 500)
+	var names []string
+	if err == nil {
+		names, err = a.q(r).ListFindingServerNames(r.Context(), db.ListFindingServerNamesParams{HostID: host, Ref: ref, Lim: int32(size), Off: pageOffset(page, size)})
+	}
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load the names")
+		return
+	}
+	handler.JSON(w, http.StatusOK, map[string]any{"items": nonNil(names), "total": total, "page": page, "page_size": size})
 }
 
 func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
@@ -831,12 +951,12 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		HostIDs []string `json:"host_ids"`
 		All     bool     `json:"all"`
 	}
-	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil || (!req.All && len(req.HostIDs) == 0) {
+	if err := handler.DecodeJSON(r, &req); err != nil || (!req.All && len(req.HostIDs) == 0) {
 		handler.Error(w, http.StatusBadRequest, "host_ids or all is required")
 		return
 	}
 	q := a.q(r)
-	states, err := q.ListVulnHostStates(ctx)
+	states, err := q.ListVulnHostStates(ctx, nil)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
@@ -850,11 +970,8 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	queued, skipped := []map[string]any{}, []map[string]any{}
 	skip := func(s db.ListVulnHostStatesRow, reason string) {
 		entry := map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason}
-		switch reason {
-		case skipHostLimit:
-			entry["limit"] = hostLimit
-		case skipDailyLimit:
-			entry["limit"] = dayLimit
+		if reason == skipHostLimit || reason == skipDailyLimit {
+			entry["limit"] = limits.value(reason)
 		}
 		skipped = append(skipped, entry)
 	}
@@ -907,32 +1024,4 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		queued = append(queued, map[string]any{"host_id": s.HostID, "hostname": s.Hostname})
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"queued": queued, "skipped": skipped})
-}
-
-// kernelUpgradePackages lists the installed kernel packages whose pending update brings in the candidate kernel.
-func kernelUpgradePackages(ctx context.Context, q *db.Queries, hosts []hostRef, candidate string) []string {
-	ids := make([]string, 0, len(hosts))
-	for _, h := range hosts {
-		ids = append(ids, h.ID)
-	}
-	rows, err := q.ListVulnPendingFixes(ctx, ids)
-	if err != nil {
-		return []string{}
-	}
-	set := map[string]bool{}
-	for _, row := range rows {
-		var pending []PendingFix
-		if json.Unmarshal(row.Pending, &pending) != nil {
-			continue
-		}
-		for _, p := range pending {
-			if !strings.HasPrefix(p.Package, "linux-") || kernelABIPackage.MatchString(p.Package) || debKernelUserland[p.Package] {
-				continue
-			}
-			if metaKernelVersion(p.CandidateVersion) == candidate {
-				set[p.Package] = true
-			}
-		}
-	}
-	return sortedKeys(set)
 }

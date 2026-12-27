@@ -22,6 +22,7 @@ import ComplianceSettings from "../components/compliance/ComplianceSettings";
 import ComplianceStats from "../components/compliance/ComplianceStats";
 import ScanHistoryTab from "../components/compliance/ScanHistoryTab";
 import ScanResultsTab from "../components/compliance/ScanResultsTab";
+import LoadError from "../components/LoadError";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
@@ -53,6 +54,7 @@ import {
 	isReadOnlyHost,
 	READ_ONLY_LABEL,
 } from "../utils/hostStatus";
+import { failedToLoad } from "../utils/loadErrors";
 
 const COMPLIANCE_TABS = [
 	{ id: "hosts", label: "Hosts", icon: Users },
@@ -157,22 +159,21 @@ const Compliance = () => {
 
 	const hasActiveScans = (activeScansData?.activeScans?.length ?? 0) > 0;
 
-	const {
-		data: dashboard,
-		isLoading,
-		error,
-	} = useQuery({
+	const dashboardQuery = useQuery({
 		...complianceDashboardQuery,
 		refetchInterval: hasActiveScans ? 30000 : 120000,
 	});
 
-	// Fetch all hosts for bulk scan selection
-	const { data: hostsData } = useQuery({
+	const { data: dashboard, isLoading } = dashboardQuery;
+
+	const hostsQuery = useQuery({
 		queryKey: ["hosts-list"],
 		queryFn: () => adminHostsAPI.list().then((res) => res.data),
 		staleTime: 60000,
 		select: (data) => ({ hosts: data.data || [] }),
 	});
+
+	const hostsData = hostsQuery.data;
 
 	// update_interval drives the host picker's reporting dot, the same ×2
 	// boundary the Hosts table and HostStatusPills use.
@@ -385,12 +386,8 @@ const Compliance = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="p-4 bg-red-900/50 border border-red-700 rounded-lg">
-				<p className="text-red-200">Failed to load compliance dashboard</p>
-			</div>
-		);
+	if (failedToLoad(dashboardQuery)) {
+		return <LoadError query={dashboardQuery} what="the compliance dashboard" />;
 	}
 
 	const {
@@ -1194,6 +1191,7 @@ const Compliance = () => {
 												: "Select All"}
 										</button>
 									</div>
+									<LoadError query={hostsQuery} what="the hosts" compact />
 									<div className="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-[200px] overflow-y-auto">
 										{allHosts.map((host) => {
 											const reportingState = isReadOnlyHost(host)

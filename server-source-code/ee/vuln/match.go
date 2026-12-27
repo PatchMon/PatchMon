@@ -6,7 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"math/rand/v2"
 	"net/http"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -32,21 +35,20 @@ const (
 	cveCacheTTL    = 7 * 24 * time.Hour
 	staleScanAfter = 2 * time.Hour
 	fetchLockWait  = 30 * time.Second
-	deferDelay     = 45 * time.Second
-	maxDeferrals   = 40
-	tasksInFlight  = 2
+	// A waiting scan looks for a slot again after deferDelay to twice that, for about half an hour.
+	deferDelay   = 5 * time.Second
+	maxDeferrals = 240
 )
 
 var errFetchBusy = errors.New("another scan in this context is fetching from the CVE service")
-
-// matchSlots caps vuln tasks per process so long matches never hold more than two of the shared queue workers.
-var matchSlots = make(chan struct{}, tasksInFlight)
 
 type matchPayload struct {
 	HostID    string `json:"host_id"`
 	ScanID    string `json:"scan_id"`
 	Host      string `json:"host,omitempty"`
 	Deferrals int    `json:"deferrals,omitempty"`
+	// Slow is how often the scan reached maxScanTime.
+	Slow int `json:"slow,omitempty"`
 }
 
 func newMatchTask(p matchPayload, opts ...asynq.Option) (*asynq.Task, error) {
@@ -86,16 +88,42 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 			})
 		}
 	}()
-	select {
-	case matchSlots <- struct{}{}:
-	default:
+	if m.stopped(ctx, d.Queries, p) {
+		return nil
+	}
+	if !slots.enter(p.Host, time.Now()) {
 		return m.deferScan(ctx, d, p)
 	}
 	stats, err := func() (matchStats, error) {
-		defer func() { <-matchSlots }()
-		return m.run(ctx, d, p)
+		defer slots.leave(p.Host)
+		scanCtx, end := context.WithCancelCause(ctx)
+		defer end(nil)
+		scanCtx, cancel := context.WithTimeoutCause(scanCtx, maxScanTime, errScanTooSlow)
+		defer cancel()
+		defer context.AfterFunc(ctx, func() { end(errServerStops) })()
+		go func() {
+			select {
+			case <-queue.Stopping(ctx):
+				end(errServerStops)
+			case <-scanCtx.Done():
+			}
+		}()
+		st, err := m.run(scanCtx, d, p)
+		if cause := context.Cause(scanCtx); err != nil && (errors.Is(cause, errScanTooSlow) || errors.Is(cause, errServerStops)) {
+			err = cause
+		}
+		return st, err
 	}()
-	if errors.Is(err, errFetchBusy) {
+	if errors.Is(err, errServerStops) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		return m.deferScan(ctx, d, p)
+	}
+	if errors.Is(err, errFetchBusy) || errors.Is(err, errLargeScanBusy) {
+		return m.deferScan(ctx, d, p)
+	}
+	if errors.Is(err, errScanTooSlow) && p.Slow < maxSlowScans {
+		p.Slow++
 		return m.deferScan(ctx, d, p)
 	}
 	errMsg := (*string)(nil)
@@ -109,11 +137,13 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		status = "superseded"
 		s := "A newer inventory from this host replaced this scan"
 		errMsg = &s
-	case stats.unanswered > 0 || stats.truncated > 0:
-		status = "partial"
-		s := fmt.Sprintf("%d items not answered by the CVE service; %d items had more than %d CVEs and list only the newest %d", stats.unanswered, stats.truncated, maxVulnsPerItem, maxVulnsPerItem)
-		errMsg = &s
+	default:
+		if notes := stats.incomplete(); notes != "" {
+			status, errMsg = "partial", &notes
+		}
 	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	if ferr := d.Queries.FinishVulnScan(ctx, db.FinishVulnScanParams{
 		ID: p.ScanID, Status: status, ItemsTotal: int32(stats.total), ItemsSent: int32(stats.sent),
 		CacheHits: int32(stats.cacheHits), CvesFound: int32(stats.cves), ItemsUnanswered: int32(stats.unanswered), Error: errMsg,
@@ -135,8 +165,10 @@ func (m *matcher) deferScan(ctx context.Context, d *database.DB, p matchPayload)
 		_ = d.Queries.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: p.ScanID, Status: "failed", Error: &msg})
 		return nil
 	}
+	_ = d.Queries.TouchVulnScan(ctx, p.ScanID)
+	delay := deferDelay + rand.N(deferDelay)
 	p.Deferrals++
-	t, err := newMatchTask(p, asynq.ProcessIn(deferDelay))
+	t, err := newMatchTask(p, asynq.ProcessIn(delay), asynq.Retention(0))
 	if err == nil && m.queue != nil {
 		_, err = m.queue.EnqueueContext(ctx, t)
 	} else if err == nil {
@@ -145,7 +177,6 @@ func (m *matcher) deferScan(ctx context.Context, d *database.DB, p matchPayload)
 	if err != nil {
 		return fmt.Errorf("defer scan: %v: %w", err, queue.ErrRetryLater)
 	}
-	_ = d.Queries.TouchVulnScan(ctx, p.ScanID)
 	return nil
 }
 
@@ -173,14 +204,27 @@ func retryable(err error) bool {
 type matchStats struct {
 	total, sent, cacheHits, cves, unanswered, truncated int
 	superseded                                          bool
+	cut                                                 []string
+}
+
+// incomplete says what a finished scan leaves out, or "".
+func (st *matchStats) incomplete() string {
+	var notes []string
+	if st.unanswered > 0 {
+		notes = append(notes, fmt.Sprintf("%d items not answered by the CVE service", st.unanswered))
+	}
+	if st.truncated > 0 {
+		notes = append(notes, fmt.Sprintf("%d items had more than %d CVEs and list only the newest %d", st.truncated, maxVulnsPerItem, maxVulnsPerItem))
+	}
+	return strings.Join(append(notes, st.cut...), "; ")
 }
 
 func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matchStats, error) {
 	var st matchStats
 	q := d.Queries
 	now := time.Now().UTC()
-	_ = q.TouchVulnScan(ctx, p.ScanID)
-	_ = q.FailStaleVulnScans(ctx, ts(now.Add(-staleScanAfter)))
+	_ = q.RestartVulnScan(ctx, p.ScanID)
+	_ = q.FailStaleVulnScans(ctx, db.FailStaleVulnScansParams{Before: ts(now.Add(-staleScanAfter)), Stopped: scanStopped})
 	if m.lic != nil && m.lic.ForHost(ctx, p.Host).Module(Module) != license.ModuleActive {
 		return st, errors.New("the pmvas module is not active for this context")
 	}
@@ -199,22 +243,23 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	if _, err := inv.bound(); err != nil {
 		return st, fmt.Errorf("bound inventory: %w", err)
 	}
-	items := planItems(inv)
-	st.total = len(items)
-	keys := make([]string, len(items))
-	for i, it := range items {
-		keys[i] = it.key
+	if n := limitChangelogs(inv); n > 0 {
+		st.cut = append(st.cut, fmt.Sprintf("the changelogs of one source name more than %d CVEs, and the %d oldest are left out", maxIDsPerSource, n))
 	}
-	hits, truncated, err := readCache(ctx, q, keys, now)
+	items, left := limitItems(planItems(inv))
+	if left > 0 {
+		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d packages, and %d of them were not looked up", maxScanItems, left))
+	}
+	if len(items) > largeScanItems {
+		if !slots.enterLarge() {
+			return st, errLargeScanBusy
+		}
+		defer slots.leaveLarge()
+	}
+	st.total = len(items)
+	answers, err := m.answer(ctx, d, p.Host, items, now, &st)
 	if err != nil {
 		return st, err
-	}
-	missing := missingKeys(items, hits)
-	st.cacheHits = st.total - len(missing)
-	if len(missing) > 0 {
-		if err := m.fetchLocked(ctx, d, p.Host, items, hits, truncated, now, &st); err != nil {
-			return st, err
-		}
 	}
 	if len(m.unknownChangelogCVEs(ctx, q, items, now)) > 0 {
 		if c, err := m.api.credential(m.licenceDoc(ctx, p.Host), p.Host); err == nil {
@@ -231,17 +276,18 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	newestVersion := ""
 	var ks kernelState
 	for _, it := range items {
-		if _, ok := hits[it.key]; !ok {
+		a, ok := answers[it.key]
+		if !ok {
 			st.unanswered++
 		}
-		if truncated[it.key] {
+		if a.truncated {
 			st.truncated++
 		}
 		switch it.role {
 		case roleKernelNewest:
 			newestVersion = it.installed
 		case roleKernelRunning:
-			ks.running, ks.candidate, ks.runningCVEs = it.installed, it.candidate, len(hits[it.key])
+			ks.running, ks.candidate, ks.runningCVEs = it.installed, it.candidate, a.hits
 		}
 	}
 	known := map[string]bool{}
@@ -254,8 +300,31 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			known[id] = true
 		}
 	}
-	rows, err := dropRejected(ctx, q, classify(items, hits, newestVersion, known))
-	if err != nil {
+	items = slices.DeleteFunc(items, func(it plannedItem) bool {
+		_, ok := answers[it.key]
+		return !ok && it.candidate == ""
+	})
+	var rows []vulnRow
+	for try := 0; ; try++ {
+		var lost []plannedItem
+		if rows, left, lost, err = hostRows(ctx, q, items, answers, newestVersion, known, now); err != nil {
+			return st, err
+		}
+		if len(lost) == 0 {
+			break
+		}
+		if try == maxRereads {
+			st.unanswered += len(lost)
+			break
+		}
+		if err := m.answerAgain(ctx, d, p.Host, lost, now, answers, &st); err != nil {
+			return st, err
+		}
+	}
+	if left > 0 {
+		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d entries of a CVE in a package, and about %d of the less severe and older ones are left out", maxHostRows, left))
+	}
+	if rows, err = dropRejected(ctx, q, rows); err != nil {
 		return st, err
 	}
 	st.cves = countDistinct(rows)
@@ -264,7 +333,11 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			ks.candidateCVEs++
 		}
 	}
-	superseded, err := m.persist(ctx, d, p.HostID, p.ScanID, inv, rows, ks, now)
+	findings, left := limitFindings(buildFindings(inv, rows, now))
+	if left > 0 {
+		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d other findings, and the %d least severe are left out", maxHostFindings, left))
+	}
+	superseded, err := m.persist(ctx, d, p.HostID, p.ScanID, inv, rows, findings, ks, now)
 	if err != nil {
 		return st, err
 	}
@@ -277,64 +350,31 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 func acquireFetchLock(ctx context.Context, d *database.DB, wait time.Duration) (pgx.Tx, error) {
 	deadline := time.Now().Add(wait)
 	delay := 200 * time.Millisecond
+	tx, err := d.BeginApart(ctx)
+	if err != nil {
+		return nil, err
+	}
 	for {
-		tx, err := d.Begin(ctx)
-		if err != nil {
-			return nil, err
-		}
 		ok, err := d.Queries.WithTx(tx).TryLockVulnFetch(ctx)
 		if err == nil && ok {
 			return tx, nil
 		}
-		_ = tx.Rollback(ctx)
+		if err == nil && time.Now().Add(delay).After(deadline) {
+			err = errFetchBusy
+		}
+		if err == nil {
+			select {
+			case <-ctx.Done():
+				err = ctx.Err()
+			case <-time.After(delay):
+			}
+		}
 		if err != nil {
+			_ = tx.Rollback(context.WithoutCancel(ctx))
 			return nil, err
-		}
-		if time.Now().Add(delay).After(deadline) {
-			return nil, errFetchBusy
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(delay):
 		}
 		delay = min(2*delay, 2*time.Second)
 	}
-}
-
-// fetchLocked serialises cveapi match fetches per context and re-reads the cache under the lock,
-// so hosts scanning together send each item once. Each batch is stored as it arrives.
-func (m *matcher) fetchLocked(ctx context.Context, d *database.DB, host string, items []plannedItem, hits map[string][]cachedHit, truncated map[string]bool, now time.Time, st *matchStats) error {
-	lock, err := acquireFetchLock(ctx, d, fetchLockWait)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = lock.Rollback(context.WithoutCancel(ctx)) }()
-	q := d.Queries
-	if miss := missingKeys(items, hits); len(miss) > 0 {
-		keys := make([]string, len(miss))
-		for i, it := range miss {
-			keys[i] = it.key
-		}
-		again, againTrunc, err := readCache(ctx, q, keys, now)
-		if err != nil {
-			return err
-		}
-		for k, v := range again {
-			hits[k], truncated[k] = v, againTrunc[k]
-			st.cacheHits++
-		}
-	}
-	if miss := missingKeys(items, hits); len(miss) > 0 {
-		c, err := m.api.credential(m.licenceDoc(ctx, host), host)
-		if err != nil {
-			return err
-		}
-		if err := m.fetchMissing(ctx, q, miss, hits, truncated, c, st); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 const (
@@ -343,13 +383,17 @@ const (
 )
 
 func changelogIDs(items []plannedItem) []string {
+	done := map[*idSet]bool{}
 	var ids []string
 	for _, it := range items {
 		if it.candidate == "" {
 			continue
 		}
-		for c := range it.changelogCVEs {
-			ids = append(ids, c)
+		for _, set := range it.changelog.sets() {
+			if !done[set] {
+				done[set] = true
+				ids = slices.AppendSeq(ids, maps.Keys(set.ids))
+			}
 		}
 	}
 	return uniq(ids)
@@ -385,7 +429,7 @@ func (m *matcher) unknownChangelogCVEs(ctx context.Context, q *db.Queries, items
 // enrichLocked takes the context's enrichment lock without waiting and skips when another scan holds it;
 // the next scan picks up whatever is still missing. Matching never waits on this lock.
 func (m *matcher) enrichLocked(ctx context.Context, d *database.DB, cred credential, items []plannedItem, now time.Time) int {
-	tx, err := d.Begin(ctx)
+	tx, err := d.BeginApart(ctx)
 	if err != nil {
 		m.log.Warn("vuln: begin enrichment lock", "error", err)
 		return 0
@@ -462,7 +506,7 @@ func (m *matcher) storeEnriched(ctx context.Context, q cveStore, ids []string, d
 	var missing []string
 	for _, id := range ids {
 		doc, ok := docs[id]
-		if !ok {
+		if !ok || len(doc) > maxCVEDoc {
 			missing = append(missing, id)
 			continue
 		}
@@ -475,6 +519,25 @@ func (m *matcher) storeEnriched(ctx context.Context, q cveStore, ids []string, d
 			m.log.Warn("vuln: store cve stubs", "error", err)
 		}
 	}
+}
+
+func (m *matcher) enrichOne(ctx context.Context, cred credential, id string) (doc json.RawMessage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			m.log.Error("vuln: cve enrichment panicked", "cve", id, "panic", p, "stack", string(debug.Stack()))
+			err = fmt.Errorf("enrich %s: %v", id, p)
+		}
+	}()
+	doc, err = m.api.searchID(ctx, cred, id)
+	var ae *apiError
+	if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests {
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+		doc, err = m.api.searchID(ctx, cred, id)
+	}
+	return doc, err
 }
 
 // enrichEach is the per-id fallback for a cveapi without the ids filter.
@@ -494,15 +557,7 @@ func (m *matcher) enrichEach(ctx context.Context, q cveStore, cred credential, i
 		go func() {
 			defer wg.Done()
 			for id := range jobs {
-				doc, err := m.api.searchID(ctx, cred, id)
-				var ae *apiError
-				if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests {
-					select {
-					case <-ctx.Done():
-					case <-time.After(5 * time.Second):
-					}
-					doc, err = m.api.searchID(ctx, cred, id)
-				}
+				doc, err := m.enrichOne(ctx, cred, id)
 				if err != nil {
 					failed.Add(1)
 					continue
@@ -585,18 +640,8 @@ func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time)
 	return hits, truncated, nil
 }
 
-func missingKeys(items []plannedItem, hits map[string][]cachedHit) []plannedItem {
-	var out []plannedItem
-	for _, it := range items {
-		if _, ok := hits[it.key]; !ok {
-			out = append(out, it)
-		}
-	}
-	return out
-}
-
 // fetchMissing sends the items the cache lacks to cveapi in batches and stores each batch as it arrives.
-func (m *matcher) fetchMissing(ctx context.Context, q *db.Queries, miss []plannedItem, hits map[string][]cachedHit, truncated map[string]bool, cred credential, st *matchStats) error {
+func (m *matcher) fetchMissing(ctx context.Context, q *db.Queries, miss []plannedItem, answers map[string]itemAnswer, cred credential, st *matchStats) error {
 	var missPURL, missCPE []matchItem
 	for _, it := range miss {
 		if it.kind == "cpe" {
@@ -617,7 +662,7 @@ func (m *matcher) fetchMissing(ctx context.Context, q *db.Queries, miss []planne
 			if err != nil {
 				return fmt.Errorf("cveapi match: %w", err)
 			}
-			if err := m.storeResults(ctx, q, batch.path, results, hits, truncated); err != nil {
+			if err := m.storeResults(ctx, q, batch.path, chunk, results, answers); err != nil {
 				return err
 			}
 		}
@@ -654,7 +699,7 @@ func (m *matcher) licenceDoc(ctx context.Context, host string) string {
 	return m.lic.OnlineDocument(ctx, host, Module)
 }
 
-func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, results []matchResult, hits map[string][]cachedHit, truncated map[string]bool) error {
+func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, asked []matchItem, results []matchResult, answers map[string]itemAnswer) error {
 	var keys, kinds, statuses []string
 	var counts []int32
 	var truncs []bool
@@ -665,19 +710,28 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 	}
 	docs := map[string]json.RawMessage{}
 	stubs := map[string]bool{}
+	waiting := make(map[string]bool, len(asked))
+	for _, it := range asked {
+		waiting[it.Ref] = true
+	}
 	for _, r := range results {
-		if r.Ref == "" || r.Status != "ok" {
+		if r.Status != "ok" || !waiting[r.Ref] {
 			continue
 		}
+		delete(waiting, r.Ref)
 		hs := []cachedHit{}
 		seen := map[string]bool{}
 		for _, v := range r.Vulnerabilities {
-			if v.VersionCheck == "name_only" || v.VersionCheck == "no_range_data" || v.VulnID == "" || seen[v.VulnID] {
+			if v.VersionCheck == "name_only" || v.VersionCheck == "no_range_data" || v.VulnID == "" || len(v.VulnID) > maxVulnIDLength || seen[v.VulnID] {
 				continue
 			}
+			if len(hs) >= maxVulnsPerItem {
+				r.Truncated = true
+				break
+			}
 			seen[v.VulnID] = true
-			hs = append(hs, cachedHit{ID: v.VulnID, Fixed: v.FixedVersions, Range: v.MatchedRange, NotMacOS: kind == "cpe" && notMacOS(v)})
-			if len(v.Summary) > 0 {
+			hs = append(hs, cachedHit{ID: v.VulnID, Fixed: shortVersions(v.FixedVersions), Range: store.CutText(v.MatchedRange, maxVersionLength), NotMacOS: kind == "cpe" && notMacOS(v)})
+			if len(v.Summary) > 0 && len(v.Summary) <= maxCVEDoc {
 				docs[v.VulnID] = v.Summary
 			} else if _, ok := docs[v.VulnID]; !ok {
 				stubs[v.VulnID] = true
@@ -687,8 +741,7 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 		if err != nil {
 			return err
 		}
-		hits[r.Ref] = hs
-		truncated[r.Ref] = r.Truncated
+		answers[r.Ref] = itemAnswer{hits: len(hs), truncated: r.Truncated}
 		counts = append(counts, int32(len(hs)))
 		truncs = append(truncs, r.Truncated)
 		keys = append(keys, r.Ref)
@@ -807,7 +860,7 @@ type kernelState struct {
 	runningCVEs, candidateCVEs int
 }
 
-func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID string, inv *Inventory, rows []vulnRow, ks kernelState, now time.Time) (bool, error) {
+func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID string, inv *Inventory, rows []vulnRow, findings []finding, ks kernelState, now time.Time) (bool, error) {
 	ids := make([]string, 0, len(rows))
 	for _, r := range rows {
 		ids = append(ids, r.CVE)
@@ -816,7 +869,6 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 	if err != nil {
 		return false, err
 	}
-	findings := buildFindings(inv, rows, now)
 	fwOff := firewallOff(inv.Firewall)
 	risk := hostRisk(rows, info, fwOff)
 
@@ -833,19 +885,19 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 		return true, nil
 	}
 	seen := ts(now)
-	p := db.UpsertHostVulnerabilitiesParams{HostID: hostID, SeenAt: seen}
-	for _, r := range rows {
-		p.CveIds = append(p.CveIds, r.CVE)
-		p.PackageNames = append(p.PackageNames, r.Package)
-		p.SourcePackages = append(p.SourcePackages, r.SourcePkg)
-		p.InstalledVersions = append(p.InstalledVersions, r.Installed)
-		p.FixedVersions = append(p.FixedVersions, r.Fixed)
-		p.CandidateVersions = append(p.CandidateVersions, r.Candidate)
-		p.Sources = append(p.Sources, r.Source)
-		p.Statuses = append(p.Statuses, r.Status)
-		p.Exposed = append(p.Exposed, r.Exposed)
-	}
-	if len(rows) > 0 {
+	for batch := range slices.Chunk(rows, rowBatch) {
+		p := db.UpsertHostVulnerabilitiesParams{HostID: hostID, SeenAt: seen}
+		for _, r := range batch {
+			p.CveIds = append(p.CveIds, r.CVE)
+			p.PackageNames = append(p.PackageNames, r.Package)
+			p.SourcePackages = append(p.SourcePackages, r.SourcePkg)
+			p.InstalledVersions = append(p.InstalledVersions, r.Installed)
+			p.FixedVersions = append(p.FixedVersions, r.Fixed)
+			p.CandidateVersions = append(p.CandidateVersions, r.Candidate)
+			p.Sources = append(p.Sources, r.Source)
+			p.Statuses = append(p.Statuses, r.Status)
+			p.Exposed = append(p.Exposed, r.Exposed)
+		}
 		if err := q.UpsertHostVulnerabilities(ctx, p); err != nil {
 			return false, fmt.Errorf("store host vulnerabilities: %w", err)
 		}
@@ -919,19 +971,18 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 
 func loadCVEInfo(ctx context.Context, q *db.Queries, ids []string) (map[string]cveInfo, error) {
 	out := map[string]cveInfo{}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	rows, err := q.ListVulnCveInfo(ctx, ids)
-	if err != nil {
-		return nil, fmt.Errorf("load cve info: %w", err)
-	}
-	for _, c := range rows {
-		ci := cveInfo{Severity: c.Severity, KEV: c.Kev}
-		if c.Epss != nil {
-			ci.EPSS = float64(*c.Epss)
+	for part := range slices.Chunk(ids, idBatch) {
+		rows, err := q.ListVulnCveInfo(ctx, part)
+		if err != nil {
+			return nil, fmt.Errorf("load cve info: %w", err)
 		}
-		out[c.ID] = ci
+		for _, c := range rows {
+			ci := cveInfo{Severity: c.Severity, KEV: c.Kev}
+			if c.Epss != nil {
+				ci.EPSS = float64(*c.Epss)
+			}
+			out[c.ID] = ci
+		}
 	}
 	return out, nil
 }
@@ -968,7 +1019,11 @@ func dropRejected(ctx context.Context, q *db.Queries, rows []vulnRow) ([]vulnRow
 	if len(rejected) == 0 {
 		return rows, nil
 	}
-	return slices.DeleteFunc(rows, func(r vulnRow) bool { return slices.Contains(rejected, r.CVE) }), nil
+	drop := make(map[string]bool, len(rejected))
+	for _, id := range rejected {
+		drop[id] = true
+	}
+	return slices.DeleteFunc(rows, func(r vulnRow) bool { return drop[r.CVE] }), nil
 }
 
 func countDistinct(rows []vulnRow) int {

@@ -43,9 +43,3 @@ func TestTaskLogsCarryNoAPIID(t *testing.T) {
 		}
 	}
 }
-
-func TestRefreshTaskIDCarriesNoAPIID(t *testing.T) {
-	if id := refreshIntegrationStatusTaskID(loggedAPIID); strings.Contains(id, loggedAPIID) || id != refreshIntegrationStatusTaskID(loggedAPIID) {
-		t.Errorf("task ID = %q", id)
-	}
-}

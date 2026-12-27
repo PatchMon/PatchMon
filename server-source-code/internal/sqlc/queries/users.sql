@@ -111,7 +111,7 @@ SELECT COUNT(*) FROM users WHERE role IN ('admin', 'superadmin') AND is_active =
 SELECT * FROM users ORDER BY username LIMIT $1 OFFSET $2;
 
 -- name: ListActiveUsers :many
-SELECT * FROM users WHERE is_active = true ORDER BY username;
+SELECT id, username, email, first_name, last_name, is_active FROM users WHERE is_active = true ORDER BY username;
 
 -- name: DeleteUser :exec
 DELETE FROM users WHERE id = $1;

@@ -96,7 +96,7 @@ func (s *Service) disconnectHosts(scope string, hosts []store.SeatHost) {
 func (s *Service) entryFor(ctx context.Context) (*hostctx.Entry, bool) {
 	host := hostctx.TenantHostKey(ctx)
 	if s.registry == nil || host == "" {
-		return hostctx.EntryFromContext(ctx), true
+		return s.entry(ctx), true
 	}
 	entry := s.registry.GetByHost(host)
 	return entry, entry != nil && entry.Identity() == s.contextIdentity(ctx, host)
@@ -206,6 +206,13 @@ func (s *Service) markReadOnly(ctx context.Context, h *models.Host) {
 	s.HostsChanged(ctx)
 }
 
+// SetHostsRemovedHook sets what runs once per context after a sweep has removed hosts.
+func (s *Service) SetHostsRemovedHook(removed func(ctx context.Context, host string)) {
+	s.mu.Lock()
+	s.removed = removed
+	s.mu.Unlock()
+}
+
 func (s *Service) sweepReadOnly(ctx context.Context, host string) {
 	if host != "" && hostctx.TenantHostKey(ctx) != host {
 		ctx = hostctx.WithEntry(ctx, &hostctx.Entry{Host: host})
@@ -236,6 +243,7 @@ func (s *Service) removeExpired(ctx context.Context, host string) {
 			"context", host, "due", len(due), "removing", maxRemovalsPerSweep)
 		due = due[:maxRemovalsPerSweep]
 	}
+	gone := 0
 	for _, h := range due {
 		removed, err := s.store.DeleteReadOnlyFor(ctx, h.ID, days)
 		if err != nil {
@@ -245,12 +253,19 @@ func (s *Service) removeExpired(ctx context.Context, host string) {
 		if !removed {
 			continue
 		}
+		gone++
 		s.log.Warn("removed a host that stayed read-only past the removal period",
 			"context", host, "host_id", h.ID, "friendly_name", h.FriendlyName, "read_only_at", h.ReadOnlyAt, "removal_days", days)
 		s.record(ctx, "", "license.read_only_host_removed", true, map[string]any{
 			"host_id": h.ID, "friendly_name": h.FriendlyName, "hostname": h.Hostname,
 			"enrolled_at": h.CreatedAt, "read_only_at": h.ReadOnlyAt, "removal_days": days,
 		})
+	}
+	s.mu.Lock()
+	hook := s.removed
+	s.mu.Unlock()
+	if gone > 0 && hook != nil {
+		hook(ctx, host)
 	}
 }
 
@@ -286,6 +301,9 @@ func (s *Service) ReadOnlySummary(ctx context.Context) (ReadOnlySummary, error) 
 	c, err := s.store.OverLimit(ctx)
 	if err != nil {
 		return ReadOnlySummary{}, err
+	}
+	if inWorkspace(ctx) {
+		return ReadOnlySummary{Hosts: c.ReadOnly}, nil
 	}
 	return s.summarise(c, s.Entitlements(ctx).BlockingMaxHosts()), nil
 }

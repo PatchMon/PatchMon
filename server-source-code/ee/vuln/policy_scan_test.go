@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -25,7 +26,10 @@ type fakeAgents struct {
 
 func (f *fakeAgents) Get(apiID string) agentregistry.ConnectionInfo { return f.info[apiID] }
 
-func (f *fakeAgents) SendJSONScoped(apiID, scope string, v any) error {
+func (f *fakeAgents) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error {
+	if timeout != scanSendTimeout {
+		return errors.New("no time limit")
+	}
 	if f.info[apiID].Scope != scope {
 		return agentregistry.ErrNotConnected
 	}
@@ -45,6 +49,8 @@ type fakeLicence struct {
 	refuse bool
 	warn   bool
 	limits map[string]int
+	// elsewhere is how many hosts the other contexts of the server scan.
+	elsewhere int
 }
 
 func (f fakeLicence) Refuse(context.Context, string) *license.Refusal {
@@ -52,6 +58,10 @@ func (f fakeLicence) Refuse(context.Context, string) *license.Refusal {
 		return &license.Refusal{Body: map[string]any{"error": "module not licensed"}}
 	}
 	return nil
+}
+
+func (f fakeLicence) Elsewhere(context.Context) (license.Usage, error) {
+	return license.Usage{Limits: map[string]int{"pmvas": f.elsewhere}}, nil
 }
 
 func (f fakeLicence) Entitlements(context.Context) license.Entitlements {
@@ -123,6 +133,11 @@ func TestPolicyScanStarter(t *testing.T) {
 	startPolicyScans(agents, d, fakeLicence{limits: map[string]int{"pmvas": 0}})(ctx, []string{"ok"})
 	if len(agents.sends) != 0 {
 		t.Errorf("sent past the host limit: %v", agents.sends)
+	}
+
+	startPolicyScans(agents, d, fakeLicence{limits: map[string]int{"pmvas": 3}, elsewhere: 3})(ctx, []string{"ok"})
+	if len(agents.sends) != 0 {
+		t.Errorf("sent past the host limit that all contexts share: %v", agents.sends)
 	}
 
 	startPolicyScans(agents, d, fakeLicence{warn: true, limits: map[string]int{"pmvas": 0}})(ctx, []string{"ok"})

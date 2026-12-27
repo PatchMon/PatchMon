@@ -227,6 +227,11 @@ func (h *HostsHandler) AdminList(w http.ResponseWriter, r *http.Request) {
 	}
 	offset := (page - 1) * pageSize
 
+	place := placeForRows(w, r, h.hosts, `SELECT friendly_name, hostname, notes FROM hosts ORDER BY created_at DESC LIMIT $1 OFFSET $2`, pageSize, offset)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	hosts, err := h.hosts.ListPaginated(r.Context(), pageSize, offset)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to load hosts")
@@ -263,7 +268,7 @@ func (h *HostsHandler) AdminList(w http.ResponseWriter, r *http.Request) {
 		pageSize = total
 	}
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"data": data,
 		"pagination": map[string]interface{}{
 			"total": total, "page": page, "pageSize": pageSize, "totalPages": totalPages,
@@ -581,7 +586,12 @@ func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	host, err := h.hosts.GetByID(r.Context(), hostID)
+	place := placeForHost(w, r, h.hosts, hostID)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -734,13 +744,22 @@ func (h *HostsHandler) FetchReport(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to create fetch report task")
 		return
 	}
-	if _, err := h.queueClient.Enqueue(task); err != nil {
+	if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		Error(w, http.StatusInternalServerError, "Failed to enqueue fetch report")
 		return
 	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Fetch report requested",
 		"success": true,
+	})
+}
+
+func eachOnce(ids []string) []string {
+	seen := make(map[string]bool, len(ids))
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
+		dup := seen[id]
+		seen[id] = true
+		return dup
 	})
 }
 
@@ -762,7 +781,7 @@ func (h *HostsHandler) FetchReportBulk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	enqueued := 0
-	for _, hostID := range req.HostIDs {
+	for _, hostID := range eachOnce(req.HostIDs) {
 		host, err := h.hosts.GetByID(r.Context(), hostID)
 		if err != nil || host == nil {
 			continue
@@ -771,7 +790,7 @@ func (h *HostsHandler) FetchReportBulk(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			continue
 		}
-		if _, err := h.queueClient.Enqueue(task); err != nil {
+		if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 			continue
 		}
 		enqueued++
@@ -801,7 +820,7 @@ func (h *HostsHandler) RefreshIntegrationStatus(w http.ResponseWriter, r *http.R
 		return
 	}
 	info, err := h.queueClient.Enqueue(task)
-	if err == asynq.ErrDuplicateTask || err == asynq.ErrTaskIDConflict {
+	if errors.Is(err, asynq.ErrDuplicateTask) {
 		JSON(w, http.StatusOK, map[string]interface{}{
 			"success": true,
 			"message": "Integration status refresh already in progress",
@@ -1239,7 +1258,12 @@ func (h *HostsHandler) GetIntegrationStatus(w http.ResponseWriter, r *http.Reque
 		Error(w, http.StatusBadRequest, "Invalid integration name")
 		return
 	}
-	host, err := h.hosts.GetByID(r.Context(), hostID)
+	place := placeForHost(w, r, h.hosts, hostID)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -1317,7 +1341,7 @@ func (h *HostsHandler) RequestComplianceStatus(w http.ResponseWriter, r *http.Re
 		Error(w, http.StatusInternalServerError, "Failed to create refresh integration status task")
 		return
 	}
-	if _, err := h.queueClient.Enqueue(task); err != nil && err != asynq.ErrDuplicateTask && err != asynq.ErrTaskIDConflict {
+	if _, err := h.queueClient.Enqueue(task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
 		Error(w, http.StatusInternalServerError, "Failed to request compliance status")
 		return
 	}

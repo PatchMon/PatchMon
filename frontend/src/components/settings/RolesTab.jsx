@@ -1,6 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	Check,
 	CheckSquare,
 	Edit,
@@ -16,7 +15,6 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
 	countPermissions,
 	NEW_ROLE_PERMISSIONS,
-	PERMISSION_GROUPS,
 	ROLE_PRESETS,
 	riskBadgeClasses,
 	riskBorderColor,
@@ -27,6 +25,7 @@ import {
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { usePermissionGroups } from "../../ee/msp/workspaces/usePermissionGroups";
 import { permissionsAPI } from "../../utils/api";
 import {
 	calendarAPI,
@@ -34,6 +33,8 @@ import {
 	feedDeletionMessage,
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import InfoTooltip from "../ui/InfoTooltip";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
@@ -75,6 +76,7 @@ export const confirmRoleFeedLoss = async (confirm, role, permissions) => {
 };
 
 const RolesTab = () => {
+	const permissionGroups = usePermissionGroups();
 	const confirm = useConfirm();
 	const toast = useToast();
 	const [editingRole, setEditingRole] = useState(null);
@@ -110,14 +112,12 @@ const RolesTab = () => {
 	}, [isOIDCSyncRoles]);
 
 	// Fetch all role permissions
-	const {
-		data: rolesData,
-		isLoading,
-		error,
-	} = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
+
+	const { data: rolesData, isLoading } = rolesQuery;
 
 	// Sort roles by permission level: superadmin > admin > host_manager > user > readonly
 	// Custom roles come after built-in roles, sorted alphabetically
@@ -192,20 +192,8 @@ const RolesTab = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading permissions
-						</h3>
-						<p className="mt-1 text-sm text-danger-700">{error.message}</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(rolesQuery)) {
+		return <LoadError query={rolesQuery} what="the roles" />;
 	}
 
 	return (
@@ -277,7 +265,10 @@ const RolesTab = () => {
 								{roles &&
 									Array.isArray(roles) &&
 									roles.map((r) => {
-										const { enabled, total } = countPermissions(r);
+										const { enabled, total } = countPermissions(
+											r,
+											permissionGroups,
+										);
 										return (
 											<th
 												key={r.role}
@@ -310,7 +301,7 @@ const RolesTab = () => {
 							{roles &&
 								Array.isArray(roles) &&
 								roles.length > 0 &&
-								PERMISSION_GROUPS.map((group) => {
+								permissionGroups.map((group) => {
 									const GroupIcon = group.icon;
 									return [
 										/* Group header row */
@@ -423,6 +414,7 @@ const RolePermissionsCard = ({
 	onSave,
 	onDelete,
 }) => {
+	const permissionGroups = usePermissionGroups();
 	const [permissions, setPermissions] = useState(role);
 
 	// Sync permissions state with role prop when it changes
@@ -542,7 +534,7 @@ const RolePermissionsCard = ({
 			</div>
 
 			<div className="px-6 py-4 space-y-6">
-				{PERMISSION_GROUPS.map((group) => {
+				{permissionGroups.map((group) => {
 					const GroupIcon = group.icon;
 					return (
 						<div key={group.id}>
@@ -603,6 +595,7 @@ const RolePermissionsCard = ({
 
 // Add Role Modal Component
 const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
+	const permissionGroups = usePermissionGroups();
 	const confirm = useConfirm();
 	const roleNameInputId = useId();
 	const [formData, setFormData] = useState({
@@ -660,7 +653,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 	const isGroupAllSelected = (group) =>
 		group.permissions.every((p) => formData[p.key]);
 
-	const { enabled, total } = countPermissions(formData);
+	const { enabled, total } = countPermissions(formData, permissionGroups);
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, {
@@ -746,7 +739,7 @@ const AddRoleModal = ({ isOpen, onClose, onSuccess }) => {
 
 					{/* Grouped permissions */}
 					<div className="space-y-5">
-						{PERMISSION_GROUPS.map((group) => {
+						{permissionGroups.map((group) => {
 							const GroupIcon = group.icon;
 							const allSelected = isGroupAllSelected(group);
 							return (

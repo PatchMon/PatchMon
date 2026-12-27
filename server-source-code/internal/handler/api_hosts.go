@@ -284,7 +284,12 @@ func (h *ApiHostsHandler) GetHostInfo(w http.ResponseWriter, r *http.Request) {
 func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	host, err := h.hosts.GetByID(ctx, id)
+	place := placeForHost(w, r, h.hosts, id)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	host, err := h.hosts.GetWithInventory(ctx, id)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -301,11 +306,11 @@ func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request)
 	if len(host.DNSServers) > 0 {
 		_ = json.Unmarshal(host.DNSServers, &dnsServers)
 	}
-	networkInterfaces := []interface{}{}
-	if len(host.NetworkInterfaces) > 0 {
-		_ = json.Unmarshal(host.NetworkInterfaces, &networkInterfaces)
+	networkInterfaces := store.StoredList(host.NetworkInterfaces)
+	if networkInterfaces == nil {
+		networkInterfaces = json.RawMessage("[]")
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"id":                 host.ID,
 		"ip":                 ip,
 		"gateway_ip":         gateway,
@@ -318,7 +323,12 @@ func (h *ApiHostsHandler) GetHostNetwork(w http.ResponseWriter, r *http.Request)
 func (h *ApiHostsHandler) GetHostSystem(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := chi.URLParam(r, "id")
-	host, err := h.hosts.GetByID(ctx, id)
+	place := placeForHost(w, r, h.hosts, id)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	host, err := h.hosts.GetWithInventory(ctx, id)
 	if err != nil || host == nil {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
@@ -363,9 +373,9 @@ func (h *ApiHostsHandler) GetHostSystem(w http.ResponseWriter, r *http.Request) 
 	if len(host.LoadAverage) > 0 {
 		_ = json.Unmarshal(host.LoadAverage, &loadAvg)
 	}
-	diskDetails := []interface{}{}
-	if len(host.DiskDetails) > 0 {
-		_ = json.Unmarshal(host.DiskDetails, &diskDetails)
+	diskDetails := store.StoredList(host.DiskDetails)
+	if diskDetails == nil {
+		diskDetails = json.RawMessage("[]")
 	}
 	needsReboot := false
 	if host.NeedsReboot != nil {
@@ -375,7 +385,7 @@ func (h *ApiHostsHandler) GetHostSystem(w http.ResponseWriter, r *http.Request) 
 	if host.RebootReason != nil {
 		rebootReason = *host.RebootReason
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"id":                       host.ID,
 		"architecture":             arch,
 		"kernel_version":           kernelVersion,
@@ -406,6 +416,12 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	size, err := d.Queries.GetHostPackagesReadSize(ctx, id)
+	place := placeToRead(w, r, readListRow*size.RowCount+readTextBytes*size.TextBytes, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := d.Queries.GetHostPackagesForScopedApi(ctx, id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch packages")
@@ -424,10 +440,6 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		if row.LastChecked.Valid {
 			lastChecked = row.LastChecked.Time.Format(time.RFC3339)
 		}
-		desc := ""
-		if row.PkgDescription != nil {
-			desc = *row.PkgDescription
-		}
 		category := ""
 		if row.PkgCategory != nil {
 			category = *row.PkgCategory
@@ -435,7 +447,7 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 		packages = append(packages, map[string]interface{}{
 			"id":                 row.ID,
 			"name":               row.PkgName,
-			"description":        desc,
+			"description":        row.PkgDescription,
 			"category":           category,
 			"current_version":    row.CurrentVersion,
 			"available_version":  row.AvailableVersion,
@@ -444,7 +456,7 @@ func (h *ApiHostsHandler) GetHostPackages(w http.ResponseWriter, r *http.Request
 			"last_checked":       lastChecked,
 		})
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"host": map[string]interface{}{
 			"id":            host.ID,
 			"hostname":      hostname,
