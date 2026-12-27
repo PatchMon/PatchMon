@@ -4199,7 +4199,7 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 
 **What it is.** On Windows Server the agent checks the server against Microsoft's Azure security baseline: registry settings, audit policy, user rights, and password and lockout policy. The rules are built into the Windows agent, so there is nothing to install and nothing is downloaded. It covers Windows Server 2016, 2019, 2022 and 2025. Windows 10 and 11 and older servers are not covered, and their Compliance tab says so.
 
-We tested the scanner on Windows Server 2016, 2019, 2022 and 2025 with Desktop Experience, and on a French Windows Server 2022. We have not tested it on Server Core, on multi-session editions, on Windows Server 2019 as a domain controller, on Windows Server 2022 as a domain member, or on servers that run Bitdefender.
+We tested the scanner on Windows Server 2016, 2019, 2022 and 2025 with Desktop Experience, and on a French Windows Server 2022. We have not tested it on Server Core, on multi-session editions, on Windows Server 2019 as a domain controller, on Windows Server 2022 as a domain member, on servers that run Bitdefender, or with Defender attack surface reduction rules set by Group Policy.
 
 **One profile, three roles.** There is one profile, **Windows Server baseline (adapted from Microsoft Azure)**. The agent works out whether the server is a domain controller, a domain member or not in a domain, and uses the rules for that role. The Compliance tab shows the result under **Checked as**. Depending on the version and role, that is between 200 and 370 rules.
 
