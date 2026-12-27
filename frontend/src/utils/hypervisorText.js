@@ -326,6 +326,14 @@ const REASONS = {
 		text: `The snapshot of ${host} did not finish in time, and PatchMon does not know whether it still will.`,
 		fix: `Check on ${node} whether it is still running, then patch ${host} again.`,
 	}),
+	node_no_answer: ({ host, node }) => ({
+		text: `${node} did not answer in time, so PatchMon did not start a snapshot.`,
+		fix: `Check the agent on ${node}, then patch ${host} again.`,
+	}),
+	old_snapshot_not_removed: ({ host }) => ({
+		text: `The older snapshot of ${host} could not be deleted, so PatchMon did not take a new one.`,
+		fix: "The list of snapshots on the host's page says why. PatchMon tries again by itself.",
+	}),
 	not_our_snapshot: ({ node }) => ({
 		text: "This snapshot was changed outside PatchMon, so PatchMon does not delete it.",
 		fix: `Delete it on ${node} if you no longer need it.`,

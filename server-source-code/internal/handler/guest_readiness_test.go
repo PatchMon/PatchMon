@@ -908,3 +908,63 @@ func TestNotReadyFixturesMatchTheServer(t *testing.T) {
 		}
 	}
 }
+
+func TestVerifySaysWhyBeforeAJobIsMade(t *testing.T) {
+	l := newSnapLab(t, pgtest.OpenEmpty(t))
+	link, all := "/hosts/"+l.db01.id+"/hypervisor-link/verify", "/hosts/"+l.node.id+"/guests/verify-all"
+	jobs := func() int {
+		t.Helper()
+		var n int
+		if err := l.d.RawQueryRow(context.Background(), `SELECT count(*) FROM guest_jobs`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	node := func(caps ...string) func() { return func() { l.registry.Register(l.node.apiID, true, "", caps...) } }
+	guest := func(caps ...string) func() { return func() { l.registry.Register(l.db01.apiID, true, "", caps...) } }
+	for _, tc := range []struct {
+		code, says   string
+		change, undo func()
+		wholeNode    bool
+	}{
+		{hypervisor.NodeOffline, "The agent on pve1 is offline.", func() { l.registry.Unregister(l.node.apiID) }, node(hypervisor.CapabilityGuestJobs), true},
+		{hypervisor.NodeAgentTooOld, "The agent on pve1 is too old to take snapshots.", node(), node(hypervisor.CapabilityGuestJobs), true},
+		{hypervisor.GuestOffline, "The agent on db-01 is offline.", func() { l.registry.Unregister(l.db01.apiID) }, guest(hypervisor.CapabilityGuestProof), false},
+		{hypervisor.HostAgentTooOld, "The agent on db-01 is too old to prove the link.", guest(), guest(hypervisor.CapabilityGuestProof), false},
+	} {
+		tc.change()
+		out := l.want(http.StatusConflict, http.MethodPost, link, "")
+		if out["code"] != tc.code || out["error"] != tc.says || out["params"].(map[string]any)["node"] != "pve1" {
+			t.Errorf("%s: %v", tc.code, out)
+		}
+		if tc.wholeNode {
+			if out := l.want(http.StatusConflict, http.MethodPost, all, ""); out["code"] != tc.code {
+				t.Errorf("verify all, %s: %v", tc.code, out)
+			}
+		} else {
+			out := l.want(http.StatusAccepted, http.MethodPost, all, "")
+			left := out["not_ready"].([]any)
+			if out["queued"] != 0.0 || len(left) != 1 || left[0].(map[string]any)["reason"] != tc.code || left[0].(map[string]any)["host_name"] != "db-01" {
+				t.Errorf("verify all, %s: %v", tc.code, out)
+			}
+		}
+		if n := jobs(); n != 0 {
+			t.Fatalf("%s: %d jobs were made", tc.code, n)
+		}
+		tc.undo()
+	}
+	if got := l.link(l.db01); got["verifying"] != false || got["problem_code"] != nil {
+		t.Errorf("the link after the refusals: %v", got)
+	}
+	if out := l.want(http.StatusAccepted, http.MethodPost, link, ""); out["job_id"] == "" || jobs() != 1 {
+		t.Errorf("once both agents are there: %v", out)
+	}
+}
+
+func TestVerifyIsRefusedForAnAgentInAnotherContext(t *testing.T) {
+	l := newSnapLab(t, pgtest.OpenEmpty(t))
+	l.registry.Register(l.node.apiID, true, "other.example.com", hypervisor.CapabilityGuestJobs)
+	if out := l.want(http.StatusConflict, http.MethodPost, "/hosts/"+l.db01.id+"/hypervisor-link/verify", ""); out["code"] != hypervisor.NodeOffline {
+		t.Errorf("%v", out)
+	}
+}

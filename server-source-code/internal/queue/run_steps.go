@@ -31,6 +31,7 @@ const (
 	snapshotUnknownLimit = 30 * time.Minute
 	guestOfflineLimit    = 15 * time.Minute
 	guestMoveLimit       = 20 * time.Minute
+	nodeAwayLimit        = 2 * time.Minute
 	healthLimit          = 30 * time.Minute
 	runStepsUniqueWindow = 5 * time.Minute
 	maxStepsPerAdvance   = 12
@@ -496,8 +497,12 @@ func (r *stepRun) start(ctx context.Context, s *db.PatchRunStep, deadline pgtype
 	if s.Status == "running" {
 		return nil
 	}
-	_, err := r.q.StartPatchRunStep(ctx, db.StartPatchRunStepParams{ID: s.ID, Now: tz(r.now), DeadlineAt: deadline})
-	s.Status, s.StartedAt = "running", tz(r.now)
+	at := tz(r.now)
+	if s.Kind == store.StepGuestCheck && s.StartedAt.Valid {
+		at = s.StartedAt
+	}
+	_, err := r.q.StartPatchRunStep(ctx, db.StartPatchRunStepParams{ID: s.ID, Now: at, DeadlineAt: deadline})
+	s.Status, s.StartedAt = "running", at
 	return err
 }
 
@@ -546,6 +551,54 @@ func (r *stepRun) proveAgain(ctx context.Context, s db.PatchRunStep) (bool, erro
 	return true, r.q.RestartGuestSteps(ctx, r.ID)
 }
 
+// awaitNode keeps the first step waiting while its node is not connected, until nodeAwayLimit after since. A node that
+// has just come back has the rest of that time to send its guest list.
+func (r *stepRun) awaitNode(ctx context.Context, s db.PatchRunStep, why hypervisor.Reason, since time.Time) (bool, error) {
+	until := since.Add(nodeAwayLimit)
+	held := s.Status == "pending" && s.DeadlineAt.Valid
+	if held {
+		until = s.DeadlineAt.Time
+	}
+	if why.Code != hypervisor.NodeOffline && (!held || why.Code != hypervisor.InventoryStale) || !r.now.Before(until) {
+		return false, nil
+	}
+	if held && deref(s.Code) == why.Code {
+		return true, nil
+	}
+	detail := why.Message(true) + " PatchMon waits up to 2 minutes for it."
+	n, err := r.q.HoldPatchRunStep(ctx, db.HoldPatchRunStepParams{ID: s.ID, Code: &why.Code, Detail: &detail, Params: stepParams(why), DeadlineAt: tz(until), FromJobID: s.JobID})
+	return n > 0, err
+}
+
+// neverSent handles a job of the first step that was not sent in time, because an agent was away for a moment. It waits
+// for the node, or asks again when the agents are back. handled is false when the job failed for another reason.
+func (r *stepRun) neverSent(ctx context.Context, s db.PatchRunStep, job *db.GuestJob) (handled, moved bool, err error) {
+	if job.Status != "timed_out" || job.SentAt.Valid {
+		return false, false, nil
+	}
+	// Agents that keep leaving do not hold the run for ever, so the step keeps its first start.
+	inTime := r.now.Sub(s.StartedAt.Time) < guestMoveLimit
+	in := r.h.agentsIn(r.contextHost)
+	why, err := hypervisor.Readiness(ctx, r.q, in, r.now, []string{r.HostID})
+	if err != nil {
+		return false, false, err
+	}
+	w, notReady := why[r.HostID]
+	switch {
+	case w.Code == hypervisor.NodeOffline:
+		if inTime {
+			if waits, err := r.awaitNode(ctx, s, w, job.CreatedAt.Time); err != nil || waits {
+				return true, false, err
+			}
+		}
+		moved, err = r.fail(ctx, s, w, nil, true)
+		return true, moved, err
+	case !notReady && inTime && in.Online(r.ApiID):
+		return true, true, r.q.RestartGuestSteps(ctx, r.ID)
+	}
+	return false, false, nil
+}
+
 func (r *stepRun) ask(ctx context.Context, s db.PatchRunStep, g hypervisor.ActionGuest) error {
 	var id string
 	var err error
@@ -571,6 +624,8 @@ func (r *stepRun) jobFailed(ctx context.Context, s db.PatchRunStep, job *db.Gues
 	switch {
 	case job.Op == store.GuestJobReadProof && !r.h.agentsIn(r.contextHost).Online(r.ApiID):
 		code = hypervisor.GuestOffline
+	case job.Op != store.GuestJobReadProof && job.Status == "timed_out" && job.SentAt.Valid:
+		code = hypervisor.NodeNoAnswer
 	case code == hypervisor.IdentityChanged:
 		code = hypervisor.LinkChanged
 	}
@@ -584,6 +639,9 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 			return false, err
 		}
 		if w, notReady := why[r.HostID]; notReady {
+			if waits, err := r.awaitNode(ctx, s, w, r.now); err != nil || waits {
+				return false, err
+			}
 			return r.fail(ctx, s, w, nil, true)
 		}
 		node, err := r.q.GetLinkedNodeID(ctx, r.HostID)
@@ -606,6 +664,9 @@ func (r *stepRun) guestCheck(ctx context.Context, s db.PatchRunStep) (bool, erro
 		var err error
 		if job, err = r.job(ctx, s); err != nil || job == nil {
 			return false, err
+		}
+		if handled, moved, err := r.neverSent(ctx, s, job); err != nil || handled {
+			return moved, err
 		}
 	}
 	g, lost, err := r.guest(ctx)
@@ -735,7 +796,11 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 			case snap.NextAttemptAt.Valid && (guestLeft(code) || left):
 				return r.awaitMove(ctx, s)
 			case snap.NextAttemptAt.Valid:
-				return r.failCode(ctx, s, code, snap.LastError, true)
+				detail := notRemovedText(snap)
+				if snap.LastError != nil {
+					detail += " " + *snap.LastError
+				}
+				return r.failCode(ctx, s, hypervisor.OldSnapshotKept, &detail, true)
 			}
 		case "failed":
 			switch {

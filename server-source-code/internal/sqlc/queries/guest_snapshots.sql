@@ -229,7 +229,7 @@ WHERE id = sqlc.arg('id') AND state IN ('creating', 'present');
 UPDATE guest_snapshots SET delete_after = GREATEST(delete_after, sqlc.arg('delete_after')::timestamptz), healthy = NULL WHERE id = sqlc.arg('id') AND state = 'present';
 
 -- name: SetSnapshotHealthy :execrows
-UPDATE guest_snapshots SET healthy = sqlc.arg('healthy')::boolean, delete_after = COALESCE(sqlc.narg('delete_after')::timestamptz, delete_after)
+UPDATE guest_snapshots SET healthy = sqlc.arg('healthy')::boolean, delete_after = GREATEST(delete_after, sqlc.narg('delete_after')::timestamptz)
 WHERE id = sqlc.arg('id') AND state IN ('creating', 'present', 'deleting') AND healthy IS DISTINCT FROM sqlc.arg('healthy')::boolean;
 
 -- name: ReleaseUnusedRunSnapshot :execrows
@@ -274,8 +274,13 @@ INSERT INTO patch_run_steps (id, patch_run_id, ordinal, kind) VALUES ($1, $2, $3
 SELECT * FROM patch_run_steps WHERE patch_run_id = $1 ORDER BY ordinal;
 
 -- name: StartPatchRunStep :execrows
-UPDATE patch_run_steps SET status = 'running', started_at = sqlc.arg('now')::timestamptz, deadline_at = sqlc.narg('deadline_at')::timestamptz
+UPDATE patch_run_steps SET status = 'running', started_at = sqlc.arg('now')::timestamptz, deadline_at = sqlc.narg('deadline_at')::timestamptz, code = NULL, detail = NULL, params = NULL
 WHERE id = sqlc.arg('id') AND status = 'pending';
+
+-- A step that waits before it starts is pending and has a reason, which the run shows.
+-- name: HoldPatchRunStep :execrows
+UPDATE patch_run_steps SET status = 'pending', job_id = NULL, code = sqlc.arg('code'), detail = sqlc.arg('detail'), params = sqlc.arg('params'), deadline_at = sqlc.arg('deadline_at')::timestamptz
+WHERE id = sqlc.arg('id') AND status IN ('pending', 'running') AND job_id IS NOT DISTINCT FROM sqlc.narg('from_job_id');
 
 -- name: SetPatchRunStepJob :execrows
 UPDATE patch_run_steps SET job_id = sqlc.narg('job_id'), snapshot_id = COALESCE(sqlc.narg('snapshot_id'), snapshot_id), code = sqlc.narg('code'),
@@ -297,7 +302,7 @@ UPDATE patch_run_steps SET status = CASE kind WHEN 'guest_check' THEN 'running' 
 WHERE patch_run_id = sqlc.arg('patch_run_id') AND kind IN ('guest_check', 'guest_snapshot') AND status IN ('pending', 'running', 'succeeded');
 
 -- name: SkipOpenPatchRunSteps :exec
-UPDATE patch_run_steps SET status = 'skipped', finished_at = sqlc.arg('now')::timestamptz WHERE patch_run_id = sqlc.arg('patch_run_id') AND status IN ('pending', 'running');
+UPDATE patch_run_steps SET status = 'skipped', code = NULL, detail = NULL, params = NULL, finished_at = sqlc.arg('now')::timestamptz WHERE patch_run_id = sqlc.arg('patch_run_id') AND status IN ('pending', 'running');
 
 -- name: ListRunsWithOpenSteps :many
 SELECT DISTINCT st.patch_run_id FROM patch_run_steps st WHERE st.status IN ('pending', 'running') ORDER BY st.patch_run_id LIMIT 5000;

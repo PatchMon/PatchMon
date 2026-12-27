@@ -3325,7 +3325,7 @@ A host policy can take a snapshot of a virtual machine or container on its Proxm
    allow_guest_snapshots: true
    ```
 
-2. Verify the link of each host (needs `can_manage_hosts`): **Verify** in the [Linked hypervisor](#linked-hypervisor) card, or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
+2. Verify the link of each host (needs `can_manage_hosts`): **Verify** in the [Linked hypervisor](#linked-hypervisor) card, or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. The agents on the host and on the node must both be connected for that; if one is offline or too old, PatchMon says so at once. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
 3. In the host policy, open **Snapshot** and turn on **Take a snapshot first**.
 
 A link you confirmed by hand must be confirmed again after the guest moves to another node. For a link PatchMon verified itself, it repeats the check before every snapshot.
@@ -3354,11 +3354,13 @@ With either choice, PatchMon never patches while a snapshot is still being taken
 
 While a node is being patched or restarted, PatchMon takes no snapshot there. A run waits up to 2 hours for its node. After that, the choice above applies.
 
+If the agent on the node is not connected when a run starts, the run waits up to 2 minutes for it and shows that it does. PatchMon checks once a minute, so it can take a little longer. After that, your choice above applies. **Stop** ends the wait at once.
+
 When you save a policy, an assignment or a host override, PatchMon lists the hosts that are not ready, why, and what to do. Nothing has changed at that point. You can fix them and check again, go on as they are, or tick hosts to patch without a snapshot. Ticked hosts get a host override that turns the snapshot off. The policy page and each host's **Policy** tab keep showing hosts that are not ready.
 
 #### Keeping a snapshot and going back
 
-PatchMon deletes a snapshot after 3 days, or after the number of days you set (1 to 14). If the run fails, or the host is not healthy within 30 minutes after it, PatchMon keeps the snapshot for at least 7 days. Healthy means that the host is online, has sent a new report and has no reboot outstanding under its policy.
+PatchMon deletes a snapshot after 3 days, or after the number of days you set (1 to 14). If the run fails, or the host is not healthy within 30 minutes after it, PatchMon keeps the snapshot for at least 7 days from then, and never for less than the number of days you set. Healthy means that the host is online, has sent a new report and has no reboot outstanding under its policy.
 
 To go back, open the patch run and follow **How to go back to this snapshot**. PatchMon does not roll back for you. Everything written to the guest since the snapshot is lost. The next scheduled run installs the updates again, so change the policy first if you do not want that.
 

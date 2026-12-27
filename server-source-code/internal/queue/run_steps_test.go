@@ -1067,6 +1067,7 @@ func TestRunStepsOlderUnknownSnapshotEndsTheWait(t *testing.T) {
 	l.tick(12 * time.Minute)
 	id := l.run(l.guest.id, continueAction)
 	l.tick(time.Second)
+	l.tick(nodeAwayLimit)
 	l.noPatch()
 	l.want(id, "running", "pre", "warned,skipped,pending", "-")
 	l.tick(29 * time.Minute)
