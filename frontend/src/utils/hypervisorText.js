@@ -330,6 +330,10 @@ const REASONS = {
 		text: `${node} did not answer in time, so PatchMon did not start a snapshot.`,
 		fix: `Check the agent on ${node}, then patch ${host} again.`,
 	}),
+	check_failed: ({ host, node }) => ({
+		text: `${node} could not check ${host}, so PatchMon did not start a snapshot.`,
+		fix: `Check the agent on ${node}, then patch ${host} again.`,
+	}),
 	old_snapshot_not_removed: ({ host }) => ({
 		text: `The older snapshot of ${host} could not be deleted, so PatchMon did not take a new one.`,
 		fix: "The list of snapshots on the host's page says why.",
@@ -362,6 +366,10 @@ const DELETE_REASONS = {
 	}),
 	node_no_answer: ({ node }) => ({
 		text: `${node} did not answer in time.`,
+		fix: `Check the agent on ${node}.`,
+	}),
+	check_failed: ({ node }) => ({
+		text: `${node} ran into an error when it checked the guest.`,
 		fix: `Check the agent on ${node}.`,
 	}),
 	not_our_snapshot: ({ node }) => ({
@@ -422,6 +430,10 @@ const VERIFY_REASONS = {
 	}),
 	node_no_answer: ({ node }) => ({
 		text: `${node} did not answer in time, so PatchMon could not check the link.`,
+		fix: `Check the agent on ${node}, then verify again.`,
+	}),
+	check_failed: ({ node }) => ({
+		text: `${node} ran into an error and could not check the link.`,
 		fix: `Check the agent on ${node}, then verify again.`,
 	}),
 	provider_busy: ({ node }) => ({
