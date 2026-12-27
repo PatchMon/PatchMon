@@ -239,7 +239,7 @@ describe("an open code next to a current member", () => {
 });
 
 describe("the list", () => {
-	it("shows the counts, keeps the order it was given and explains the 30-day count", async () => {
+	it("shows the counts, sorts by name and explains the 30-day count", async () => {
 		serve({
 			[LIST]: fleet([
 				client("paused", { id: "z", name: "Zebra", member: member() }),
@@ -248,9 +248,9 @@ describe("the list", () => {
 		});
 		open();
 		const rows = within(await table()).getAllByRole("row");
-		expect(rows[1]).toHaveTextContent("Zebra");
-		expect(rows[2]).toHaveTextContent("Acme");
-		const cells = within(rows[2])
+		expect(rows[1]).toHaveTextContent("Acme");
+		expect(rows[2]).toHaveTextContent("Zebra");
+		const cells = within(rows[1])
 			.getAllByRole("cell")
 			.map((cell) => cell.textContent);
 		expect(cells.slice(2, 5)).toEqual(["2224 in 30 days", "3", "17 packages"]);
@@ -643,31 +643,13 @@ describe("where a client lives", () => {
 			"Add its users.",
 		]);
 		const link = box.getByRole("link", {
-			name: "Open Clients on Client server in a new tab",
+			name: "Open the Fleet page of Client server in a new tab",
 		});
-		expect(link).toHaveAttribute("href", `${ADDRESS}/settings/clients`);
+		expect(link).toHaveAttribute("href", `${ADDRESS}/fleet`);
 		expect(link).toHaveAttribute("target", "_blank");
 		expect(link).toHaveAttribute("rel", "noopener noreferrer");
 		expect(server.count("POST /fleet/clients")).toBe(0);
 		expect(server.count(LOGINS)).toBe(0);
-	});
-
-	it("offers this server first where client logins are available", async () => {
-		const { box } = await chooseShared(
-			{ [LIST]: fleet([install()]), [LOGINS]: { logins: { state: "ready" } } },
-			HERE,
-		);
-		const pick = await box.findByRole("combobox");
-		expect(
-			within(pick)
-				.getAllByRole("option")
-				.map((o) => o.textContent),
-		).toEqual(["Choose a server", "This server", `Client server, ${ADDRESS}`]);
-		expect(box.queryByRole("link")).toBeNull();
-		fireEvent.change(pick, { target: { value: "here" } });
-		const link = box.getByRole("link", { name: "Open Clients" });
-		expect(link).toHaveAttribute("href", "/settings/clients");
-		expect(link).not.toHaveAttribute("target");
 	});
 
 	it.each([
@@ -721,10 +703,7 @@ describe("where a client lives", () => {
 				},
 			]),
 		});
-		expect(box.getByRole("link")).toHaveAttribute(
-			"href",
-			`${ADDRESS}/settings/clients`,
-		);
+		expect(box.getByRole("link")).toHaveAttribute("href", `${ADDRESS}/fleet`);
 	});
 
 	it("blocks only the join code while this server's URL cannot be used", async () => {

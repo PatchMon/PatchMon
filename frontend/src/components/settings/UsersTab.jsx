@@ -22,18 +22,28 @@ import {
 	X,
 	XCircle,
 } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
 import { isClientUser } from "../../ee/msp/clientUser";
-import { EditClientUserModal, WaitingAccounts } from "../../ee/msp/lazy";
+import {
+	EditClientUserModal,
+	MakeStaffModal,
+	AddUserModal as MspAddUserModal,
+	WaitingAccounts,
+} from "../../ee/msp/lazy";
+import AccessCell from "../../ee/msp/manage/AccessCell";
+import AccessFilter, {
+	useAccessFilter,
+} from "../../ee/msp/manage/AccessFilter";
+import AccessSection from "../../ee/msp/manage/AccessSection";
 import { NewAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import {
 	useNewAccountsWait,
-	useUserClients,
+	useUserAccess,
 } from "../../ee/msp/manage/useClientDirectory";
 import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { mcpStatusQuery } from "../../queries/pageQueries";
@@ -393,7 +403,9 @@ const UsersTab = () => {
 	const [showAddModal, setShowAddModal] = useState(false);
 	const [editingUser, setEditingUser] = useState(null);
 	const [editingClientUser, setEditingClientUser] = useState(null);
-	const userClients = useUserClients();
+	const [releasedUser, setReleasedUser] = useState(null);
+	const userAccess = useUserAccess();
+	const accessFilter = useAccessFilter(userAccess);
 	const newAccountsWait = useNewAccountsWait();
 	const [resetPasswordUser, setResetPasswordUser] = useState(null);
 	const [resetTfaUser, setResetTfaUser] = useState(null);
@@ -436,14 +448,14 @@ const UsersTab = () => {
 	// Listen for the header button event to open add modal (only blocked when OIDC sync roles is active)
 	useEffect(() => {
 		const handleOpenAddModal = () => {
-			if (!isOIDCSyncRoles) {
+			if (!isOIDCSyncRoles || userAccess.canManage) {
 				setShowAddModal(true);
 			}
 		};
 		window.addEventListener("openAddUserModal", handleOpenAddModal);
 		return () =>
 			window.removeEventListener("openAddUserModal", handleOpenAddModal);
-	}, [isOIDCSyncRoles]);
+	}, [isOIDCSyncRoles, userAccess.canManage]);
 
 	// Fetch users
 	const {
@@ -485,16 +497,37 @@ const UsersTab = () => {
 		);
 	}, [debouncedSearch, searchParam, setSearchParams]);
 
-	const visibleUsers = useMemo(() => {
-		if (!Array.isArray(users)) return [];
-		const q = debouncedSearch.toLowerCase();
-		if (!q) return users;
-		return users.filter((u) =>
-			[u.username, u.email, u.first_name, u.last_name]
-				.filter(Boolean)
-				.some((v) => v.toLowerCase().includes(q)),
+	const wantsAdd =
+		searchParams.get("add") === "1" && userAccess.canManage === true;
+	useEffect(() => {
+		if (!wantsAdd) return;
+		setShowAddModal(true);
+		setSearchParams(
+			(prev) => {
+				const next = new URLSearchParams(prev);
+				next.delete("add");
+				return next;
+			},
+			{ replace: true },
 		);
-	}, [users, debouncedSearch]);
+	}, [wantsAdd, setSearchParams]);
+
+	const q = debouncedSearch.toLowerCase();
+	const visibleUsers = (Array.isArray(users) ? users : [])
+		.filter(accessFilter.matches)
+		.filter(
+			(u) =>
+				!q ||
+				[
+					u.username,
+					u.email,
+					u.first_name,
+					u.last_name,
+					userAccess.of(u).clientName,
+				]
+					.filter(Boolean)
+					.some((v) => v.toLowerCase().includes(q)),
+		);
 
 	// Fetch available roles
 	const { data: roles, isLoading: rolesLoading } = useQuery({
@@ -669,11 +702,36 @@ const UsersTab = () => {
 	};
 
 	const handleEditUser = (user) => {
-		if (userClients.editable(user)) {
+		if (userAccess.editable(user)) {
 			setEditingClientUser(user);
 			return;
 		}
 		openAccountDetails(user);
+	};
+
+	const openAccessForm = (user, open) => () => {
+		setEditingUser(null);
+		open(user);
+	};
+
+	const accessSection = (user) => {
+		if (
+			userAccess.canMakeExternal(user) &&
+			outranksUser(roles, currentUser, user)
+		) {
+			return (
+				<AccessSection
+					access={userAccess.of(user)}
+					onMakeExternal={openAccessForm(user, setEditingClientUser)}
+				/>
+			);
+		}
+		return userAccess.canMakeInternal(user) && !userAccess.editable(user) ? (
+			<AccessSection
+				access={userAccess.of(user)}
+				onMakeInternal={openAccessForm(user, setReleasedUser)}
+			/>
+		) : null;
 	};
 
 	const openAccountDetails = (user) => {
@@ -703,7 +761,7 @@ const UsersTab = () => {
 		? users.find((u) => u.id === currentUser?.id)?.tfa_enabled
 		: undefined;
 
-	if (isLoading) {
+	if (isLoading || accessFilter.loading) {
 		return (
 			<div className="flex items-center justify-center h-64">
 				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
@@ -729,19 +787,24 @@ const UsersTab = () => {
 
 	return (
 		<div className="space-y-6">
-			{userClients.someWait && <WaitingAccounts />}
+			{userAccess.someWait && <WaitingAccounts />}
 
 			{Array.isArray(users) && users.length > 0 && (
-				<div className="relative">
-					<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
-					<input
-						type="text"
-						value={searchTerm}
-						onChange={(e) => setSearchTerm(e.target.value)}
-						placeholder="Search users..."
-						aria-label="Search users"
-						className="pl-10 pr-4 py-2 w-full min-h-[44px] md:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
-					/>
+				<div className="flex flex-col gap-2 sm:flex-row">
+					<div className="relative min-w-0 flex-1">
+						<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white" />
+						<input
+							type="text"
+							value={searchTerm}
+							onChange={(e) => setSearchTerm(e.target.value)}
+							placeholder="Search users..."
+							aria-label="Search users"
+							className="pl-10 pr-4 py-2 w-full min-h-[44px] md:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+						/>
+					</div>
+					{userAccess.shown && (
+						<AccessFilter filter={accessFilter} clients={userAccess.clients} />
+					)}
 				</div>
 			)}
 
@@ -771,7 +834,7 @@ const UsersTab = () => {
 										</div>
 
 										<div className="flex items-center justify-between gap-2">
-											<RoleBadge role={userClients.roleOf(user)} />
+											<RoleBadge role={userAccess.of(user).role} />
 											<span className="inline-flex items-center gap-1.5 text-sm text-secondary-700 dark:text-secondary-200">
 												<StatusIcon active={user.is_active} />
 												<span aria-hidden="true">
@@ -781,14 +844,17 @@ const UsersTab = () => {
 										</div>
 
 										<dl className="grid grid-cols-2 gap-2 pt-2 border-t border-secondary-200 dark:border-secondary-600 text-sm">
-											{userClients.shown && (
+											{userAccess.shown && (
 												<div className="col-span-2">
 													<dt className="text-secondary-500 dark:text-secondary-400">
-														Client
+														Access
 													</dt>
-													<dd className="text-secondary-900 dark:text-white">
-														{userClients.nameOf(user) ??
-															(isClientUser(user) ? "" : "None, staff")}
+													<dd className="mt-1 text-secondary-900 dark:text-white">
+														<AccessCell
+															user={user}
+															access={userAccess.of(user)}
+															canManage={userAccess.canManage}
+														/>
 													</dd>
 												</div>
 											)}
@@ -898,12 +964,12 @@ const UsersTab = () => {
 										>
 											Role
 										</th>
-										{userClients.shown && (
+										{userAccess.shown && (
 											<th
 												scope="col"
 												className="px-4 py-2.5 text-left text-xs font-medium text-secondary-500 dark:text-white"
 											>
-												Client
+												Access
 											</th>
 										)}
 										<th
@@ -957,11 +1023,15 @@ const UsersTab = () => {
 													</div>
 												</td>
 												<td className="px-4 py-2.5 whitespace-nowrap">
-													<RoleBadge role={userClients.roleOf(user)} />
+													<RoleBadge role={userAccess.of(user).role} />
 												</td>
-												{userClients.shown && (
-													<td className="px-4 py-2.5 whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-														{userClients.nameOf(user) ?? "-"}
+												{userAccess.shown && (
+													<td className="px-4 py-2.5 text-sm text-secondary-900 dark:text-white">
+														<AccessCell
+															user={user}
+															access={userAccess.of(user)}
+															canManage={userAccess.canManage}
+														/>
 													</td>
 												)}
 												<td className="px-3 py-2.5 whitespace-nowrap">
@@ -1035,14 +1105,23 @@ const UsersTab = () => {
 					</>
 				) : (
 					<div className="p-12 text-center">
-						{Array.isArray(users) && users.length > 0 ? (
+						{accessFilter.client && !q ? (
+							<>
+								<User className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
+								<p className="text-secondary-500 dark:text-white">
+									{accessFilter.client.name} has no users yet
+								</p>
+							</>
+						) : Array.isArray(users) && users.length > 0 ? (
 							<>
 								<Search className="h-12 w-12 text-secondary-400 mx-auto mb-4" />
 								<p className="text-secondary-500 dark:text-white">
-									No users match your search
+									No users match your{" "}
+									{accessFilter.value ? "filters" : "search"}
 								</p>
 								<p className="text-sm text-secondary-400 dark:text-white mt-2">
 									Try adjusting your search terms
+									{accessFilter.value && " or filters"}
 								</p>
 							</>
 						) : (
@@ -1061,20 +1140,35 @@ const UsersTab = () => {
 			</div>
 
 			{/* Add User Modal - only hidden when OIDC sync roles is active */}
-			{!isOIDCSyncRoles && (
-				<AddUserModal
-					isOpen={showAddModal}
-					onClose={() => setShowAddModal(false)}
-					onUserCreated={handleUserCreated}
-					roles={roles}
-				/>
-			)}
+			{userAccess.canManage
+				? showAddModal && (
+						<MspAddUserModal
+							clientId={accessFilter.client?.id}
+							onlyExternal={isOIDCSyncRoles}
+							onClose={() => setShowAddModal(false)}
+						/>
+					)
+				: !isOIDCSyncRoles && (
+						<AddUserModal
+							isOpen={showAddModal}
+							onClose={() => setShowAddModal(false)}
+							onUserCreated={handleUserCreated}
+							roles={roles}
+						/>
+					)}
 
 			{editingClientUser && (
 				<EditClientUserModal
 					user={editingClientUser}
 					onClose={() => setEditingClientUser(null)}
 					onAccountDetails={openAccountDetails}
+				/>
+			)}
+
+			{releasedUser && (
+				<MakeStaffModal
+					user={releasedUser}
+					onClose={() => setReleasedUser(null)}
 				/>
 			)}
 
@@ -1099,6 +1193,7 @@ const UsersTab = () => {
 					onUnlinkPortal={unlinkPortalMutation.mutateAsync}
 					isUnlinkingPortal={unlinkPortalMutation.isPending}
 					roles={roles}
+					accessSection={accessSection(editingUser)}
 				/>
 			)}
 
@@ -1543,6 +1638,7 @@ const EditUserModal = ({
 	onUnlinkPortal,
 	isUnlinkingPortal,
 	roles,
+	accessSection,
 }) => {
 	const confirm = useConfirm();
 	const toast = useToast();
@@ -1884,6 +1980,8 @@ const EditUserModal = ({
 				label="Account active"
 				description="Inactive users cannot sign in."
 			/>
+
+			{accessSection}
 
 			{user.oidc_linked && (
 				<div className="border-t border-secondary-200 dark:border-secondary-600 pt-4">

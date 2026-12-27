@@ -327,7 +327,7 @@ func (h *UsersHandler) Update(w http.ResponseWriter, r *http.Request) {
 		trimmed := strings.TrimSpace(*req.Role)
 		req.Role = &trimmed
 		if existing.Role == models.RoleMSPClient && trimmed != existing.Role {
-			Error(w, http.StatusConflict, "This is a client user. Change their role or client on the Clients page")
+			Error(w, http.StatusConflict, "This is a client user. Change their role or client on the Users page")
 			return
 		}
 		currentUserID, _ := r.Context().Value(middleware.UserIDKey).(string)

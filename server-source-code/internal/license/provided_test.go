@@ -846,8 +846,7 @@ func TestAServerWithoutAFleetMakesNoNewCall(t *testing.T) {
 }
 
 func TestProvidedLicenceStatusAndNotice(t *testing.T) {
-	RegisterFleet(Fleet{Joined: func(context.Context, *database.DB) (bool, error) { return true, nil }})
-	t.Cleanup(func() { RegisterFleet(Fleet{}) })
+	inFleetOf(t, func() (*FleetHome, error) { return &FleetHome{}, nil })
 	x := newProvidedFixture(t)
 	x.own(licensetest.Licence{Plan: "pro"})
 	s, err := x.svc.Status(x.ctx)
@@ -1079,10 +1078,93 @@ func TestAnUnclearAnswerToAReactivationKeepsTheSuspension(t *testing.T) {
 	}
 }
 
+func inFleetOf(t *testing.T, home func() (*FleetHome, error)) {
+	t.Helper()
+	RegisterFleet(Fleet{Home: func(context.Context, *database.DB) (*FleetHome, error) { return home() }})
+	t.Cleanup(func() { RegisterFleet(Fleet{}) })
+}
+
+func TestAnMSPLooksAfterAServerThatHasNothingOfItsOwn(t *testing.T) {
+	name := "Northbridge IT"
+	home, broken, asked := &FleetHome{Host: "home.example.test", Name: &name}, error(nil), 0
+	inFleetOf(t, func() (*FleetHome, error) { asked++; return home, broken })
+	past := time.Now().Add(-90 * 24 * time.Hour)
+	ended := func(l licensetest.Licence) func(x *providedFixture) {
+		return func(x *providedFixture) {
+			x.at(past)
+			l.Grace, l.Term = 30, past.Add(24*time.Hour)
+			x.own(l)
+			x.at(time.Now())
+			if v := x.held(); v.State != StateReadOnly {
+				x.t.Fatalf("the licence did not end: %s", v.State)
+			}
+		}
+	}
+	own := func(l licensetest.Licence) func(x *providedFixture) { return func(x *providedFixture) { x.own(l) } }
+	for name, c := range map[string]struct {
+		prepare func(x *providedFixture)
+		managed bool
+	}{
+		"no licence":                      {func(*providedFixture) {}, true},
+		"provided":                        {func(x *providedFixture) { x.installed() }, true},
+		"provided, ended":                 {func(x *providedFixture) { x.installed(); x.at(time.Now().Add(400 * 24 * time.Hour)) }, true},
+		"trial that ended":                {ended(licensetest.Licence{Plan: "pro", Trial: true}), true},
+		"Community Registered that ended": {ended(licensetest.Licence{Plan: "community"}), true},
+		"paid":                            {own(licensetest.Licence{Plan: "pro"}), false},
+		"Community Registered":            {own(licensetest.Licence{Plan: "community"}), false},
+		"running trial":                   {own(licensetest.Licence{Plan: "pro", Trial: true}), false},
+		"paid that ended":                 {ended(licensetest.Licence{Plan: "pro"}), false},
+		"Community Registered, clock back": {func(x *providedFixture) {
+			x.own(licensetest.Licence{Plan: "community"})
+			x.at(time.Now().Add(-72 * time.Hour))
+			if v := x.held(); v.Reason != ReasonClockRollback {
+				x.t.Fatalf("the clock is fine: %s %s", v.State, v.Reason)
+			}
+		}, false},
+		"not readable": {func(x *providedFixture) {
+			x.own(licensetest.Licence{Plan: "community"})
+			exec(x.t, x.d, `UPDATE license_state SET revision = revision + 1, token = 'PMLIC1.damaged.damaged'`)
+			x.at(time.Now())
+			if v := x.held(); v.State != StateInvalid {
+				x.t.Fatalf("the licence can be read: %s", v.State)
+			}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := newProvidedFixture(t)
+			c.prepare(x)
+			if got := x.svc.View(x.ctx, false).ManagedBy; (got == home) != c.managed || (got != nil) != c.managed {
+				t.Fatalf("managed by %+v, want %v", got, c.managed)
+			}
+		})
+	}
+
+	x := newProvidedFixture(t)
+	home = nil
+	if got := x.svc.View(x.ctx, true).ManagedBy; got != nil {
+		t.Fatalf("outside a fleet: %+v", got)
+	}
+	home, broken = &FleetHome{Host: "home.example.test"}, errors.New("database")
+	if got := x.svc.View(x.ctx, true).ManagedBy; got != nil {
+		t.Fatalf("the fleet could not be read: %+v", got)
+	}
+	broken, asked = nil, 0
+	for _, cfg := range []Config{{MultiContext: true}, {AdminMode: true}} {
+		x.svc.cfg = cfg
+		if got := x.svc.View(x.ctx, true).ManagedBy; got != nil || asked != 0 {
+			t.Fatalf("%+v: %+v, asked %d times", cfg, got, asked)
+		}
+	}
+}
+
 func TestAProvidedLicenceIsReleasedByLeavingItsFleet(t *testing.T) {
 	inFleet, broken := true, error(nil)
-	RegisterFleet(Fleet{Joined: func(context.Context, *database.DB) (bool, error) { return inFleet, broken }})
-	t.Cleanup(func() { RegisterFleet(Fleet{}) })
+	inFleetOf(t, func() (*FleetHome, error) {
+		if inFleet {
+			return &FleetHome{}, broken
+		}
+		return nil, broken
+	})
 	for _, localOnly := range []bool{false, true} {
 		x := newProvidedFixture(t)
 		offered := func() any {

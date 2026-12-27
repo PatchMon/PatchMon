@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
@@ -76,7 +77,7 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 	if status == "" {
 		status = RebootStatusQueued
 	}
-	row, err := s.db.DB(ctx).Queries.CreateHostReboot(ctx, db.CreateHostRebootParams{
+	params := db.CreateHostRebootParams{
 		ID:                uuid.New().String(),
 		HostID:            r.HostID,
 		Status:            status,
@@ -88,7 +89,8 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 		BootTimeBefore:    pgtime.FromPtrTz(r.BootTimeBefore),
 		ErrorMessage:      r.ErrorMessage,
 		Reason:            r.Reason,
-	})
+	}
+	row, err := s.insert(ctx, params)
 	if err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == activeRebootIndex {
@@ -97,6 +99,23 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 		return nil, err
 	}
 	return &row, nil
+}
+
+func (s *HostRebootsStore) insert(ctx context.Context, params db.CreateHostRebootParams) (db.HostReboot, error) {
+	d := s.db.DB(ctx)
+	if !clientscope.IsClient(ctx) {
+		return d.Queries.CreateHostReboot(ctx, params)
+	}
+	tx, err := clientscope.Begin(ctx, d.Begin)
+	if err != nil {
+		return db.HostReboot{}, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	row, err := d.Queries.WithTx(tx).CreateHostReboot(ctx, params)
+	if err != nil {
+		return row, err
+	}
+	return row, tx.Commit(ctx)
 }
 
 // Get returns a reboot by id, or nil when it does not exist.

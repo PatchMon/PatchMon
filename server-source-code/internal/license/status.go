@@ -331,6 +331,8 @@ type EntitlementsView struct {
 	LicenceID string                 `json:"licence_id,omitempty"`
 	Cloud     bool                   `json:"cloud"`
 	Provided  bool                   `json:"provided,omitempty"`
+	// ManagedBy is set while an MSP looks after this server, whether or not it provides a licence. Such a server is offered nothing.
+	ManagedBy *FleetHome `json:"managed_by,omitempty"`
 	// HadClients is for staff who may see users. The way out of client logins stays on their pages without the module.
 	HadClients bool `json:"had_clients,omitempty"`
 	// HasWorkspaces is for the same staff, once this server has or had a workspace.
@@ -344,7 +346,7 @@ func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 		return EntitlementsView{Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e)}
 	}
 	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e),
-		Cloud: hostctx.EntryFromContext(ctx) != nil, Provided: e.Licence.Provided()}
+		Cloud: hostctx.EntryFromContext(ctx) != nil, Provided: e.Licence.Provided(), ManagedBy: s.managedBy(ctx, e.Licence)}
 	if e.Licence.Usable() && e.Licence.Payload != nil {
 		out.Label = e.Licence.Payload.Label
 		out.Plan = e.Licence.Payload.Plan

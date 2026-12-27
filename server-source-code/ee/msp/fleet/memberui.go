@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -26,6 +27,7 @@ func (a *api) memberRoutes(r chi.Router) {
 			r.With(middleware.RateLimitPerContext(a.d.Redis, "fleet-lookup", 30, time.Hour)).Post("/lookup", a.lookup)
 			r.With(middleware.RateLimitPerContext(a.d.Redis, "fleet-join", 20, time.Hour)).Post("/join", a.join)
 			r.Post("/leave", a.leave)
+			r.Put("/client-totals", a.setClientTotals)
 		})
 	})
 }
@@ -69,6 +71,8 @@ type membershipView struct {
 	Last       *lastView      `json:"last"`
 
 	Licence *memberLicenceView `json:"licence"`
+
+	ClientTotals *clientTotalsView `json:"client_totals"`
 	// LeavesOnlyHere is true while this server counts as a copy: leaving tells nobody and keeps the licence.
 	LeavesOnlyHere bool `json:"leaves_only_here"`
 }
@@ -89,6 +93,12 @@ func loadMembership(ctx context.Context, d *database.DB, lic *license.Service, e
 		if cur.State == stateJoined {
 			v.JoinedAt = timeOrNil(cur.JoinedAt)
 			v.Reports = &reportsView{LastOkAt: timeOrNil(cur.LastOkAt), NextAt: timeOrNil(cur.NextAt), Failures: cur.Failures, LastError: cur.LastError}
+			if v.ClientTotals, err = viewClientTotals(ctx, d, cur.ShareClients); err != nil {
+				return v, err
+			}
+			if cur.ShareClients {
+				v.Shares = append(slices.Clone(shared), sharedClients)
+			}
 			v.LeavesOnlyHere = copied(cur, lic.ClusterIdentifier(ctx))
 			v.Licence, err = viewMemberLicence(ctx, d, lic, cur.ID)
 			return v, err

@@ -2,7 +2,11 @@ import { useQuery } from "@tanstack/react-query";
 import { useAuth } from "../../contexts/AuthContext";
 import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { licenseStatusQuery } from "../../queries/pageQueries";
-import { COMMUNITY_REGISTERED_LABEL, editionText } from "../../utils/edition";
+import {
+	COMMUNITY_REGISTERED_LABEL,
+	editionText,
+	managerName,
+} from "../../utils/edition";
 import {
 	daysText,
 	TRIAL_WARNING_DAYS,
@@ -14,7 +18,12 @@ export const LICENCE_NAV_HREF = "/settings/licence";
 export { canOpenLicencePage } from "../../utils/serverPageAccess";
 
 export const licenceEditionText = (entitlements) =>
-	editionText(entitlements).replace(COMMUNITY_REGISTERED_LABEL, "Registered");
+	managerName(entitlements)
+		? "Managed"
+		: editionText(entitlements).replace(
+				COMMUNITY_REGISTERED_LABEL,
+				"Registered",
+			);
 
 const SEVERITY_RANK = { info: 0, warning: 1, danger: 2 };
 
@@ -71,7 +80,8 @@ export const useLicenceNav = () => {
 	});
 	const edition = inWorkspace ? null : licenceEditionText(entitlements);
 	const status = mayReadStatus ? licenceNavStatus(data) : null;
-	return { edition, status, label: licenceNavLabel(edition, status) };
+	const named = managerName(entitlements) ? editionText(entitlements) : edition;
+	return { edition, status, label: licenceNavLabel(named, status) };
 };
 
 const TEXT_CLASS = {

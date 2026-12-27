@@ -95,10 +95,11 @@ func repeatsJoin(c db.MspFleetCode, m db.MspFleetMember, tokenHash string, now t
 }
 
 func labelsJSON(s summary) []byte {
-	if len(s.Labels) == 0 {
+	if s.Labels == nil {
 		return nil
 	}
-	b, _ := json.Marshal(s.Labels)
+	rows, _ := withRest(s.Hosts, s.Labels)
+	b, _ := json.Marshal(rows)
 	return b
 }
 

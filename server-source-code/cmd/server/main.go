@@ -326,6 +326,7 @@ func main() {
 		PendingApply:                 applyHosts.RunPendingApply,
 		CalendarRebuild:              calendarRebuild,
 		RebootsEnabled:               rebootsCheck,
+		ClosedWindow:                 schedPatching.ClosedWindow,
 		PatchGuard: func(ctx context.Context, hostID string) string {
 			h, err := store.NewHostsStore(&hostctx.DBResolver{Default: db}).GetByID(ctx, hostID)
 			if err != nil || h == nil {

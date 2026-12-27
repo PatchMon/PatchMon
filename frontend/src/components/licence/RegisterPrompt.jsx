@@ -9,6 +9,7 @@ import {
 	COMMUNITY_OFFER_TEXT,
 	COMMUNITY_OFFER_TITLE,
 } from "../../utils/communityOffer";
+import { managerName } from "../../utils/edition";
 import {
 	installUsage,
 	portalBaseURL,
@@ -57,6 +58,7 @@ export const RegisterBanner = () => {
 		canManageLicense() &&
 		entitlements?.state === "unlicensed" &&
 		entitlements?.cloud !== true &&
+		!managerName(entitlements) &&
 		settings?.admin_mode !== true &&
 		!inWorkspace;
 	const { data: status } = useQuery({

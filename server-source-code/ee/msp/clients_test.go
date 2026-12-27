@@ -104,7 +104,7 @@ func (x *mspRig) group(name string) string {
 
 func (x *mspRig) client(name string, groups ...string) *client {
 	x.t.Helper()
-	c, err := x.clients.Create(context.Background(), name, groups, x.caller(), store.AuditEntry{Event: "c", ActorUserID: x.boss.ID, Success: true})
+	c, err := x.clients.Create(context.Background(), name, groups, nil, x.caller(), store.AuditEntry{Event: "c", ActorUserID: x.boss.ID, Success: true})
 	if err != nil {
 		x.t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func (x *mspRig) client(name string, groups ...string) *client {
 func (x *mspRig) clientUser(c *client, role string) *models.User {
 	x.t.Helper()
 	u := &models.User{Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", IsActive: true}
-	if _, err := createClientUser(context.Background(), x.users, u, c.ID, role, nil, x.caller(), store.AuditEntry{Event: "cu", ActorUserID: x.boss.ID, Success: true}); err != nil {
+	if _, err := createClientUser(context.Background(), x.users, u, c.ID, role, nil, nil, x.caller(), store.AuditEntry{Event: "cu", ActorUserID: x.boss.ID, Success: true}); err != nil {
 		x.t.Fatal(err)
 	}
 	return u
@@ -125,7 +125,7 @@ func actOn(u *models.User, caller store.CallerExpect) store.AdminAct {
 }
 
 func (x *mspRig) toClient(u *models.User, c *client, role string, caller store.CallerExpect) error {
-	_, err := setClientUser(context.Background(), x.users, u.ID, actOn(u, caller), c.ID, role, store.AuditEntry{Event: "set", ActorUserID: caller.ID, Success: true})
+	_, err := setClientUser(context.Background(), x.users, u.ID, actOn(u, caller), c.ID, role, nil, store.AuditEntry{Event: "set", ActorUserID: caller.ID, Success: true})
 	return err
 }
 
@@ -141,37 +141,37 @@ func TestMSPClientsHoldNamesAndHostGroupsOnce(t *testing.T) {
 	if len(acme.HostGroups) != 2 || acme.HostGroups[0].Name != "one" || acme.HostGroups[1].Name != "two" {
 		t.Fatalf("groups %+v", acme.HostGroups)
 	}
-	if _, err := x.clients.Create(ctx, "aCME ", nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientNameTaken) {
+	if _, err := x.clients.Create(ctx, "aCME ", nil, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientNameTaken) {
 		t.Errorf("same name: %v", err)
 	}
 	var taken *hostGroupsTakenError
-	if _, err := x.clients.Create(ctx, "Beta", []string{g3, g2}, x.caller(), store.AuditEntry{}); !errors.As(err, &taken) || !slices.Equal(taken.IDs, []string{g2}) {
+	if _, err := x.clients.Create(ctx, "Beta", []string{g3, g2}, nil, x.caller(), store.AuditEntry{}); !errors.As(err, &taken) || !slices.Equal(taken.IDs, []string{g2}) {
 		t.Errorf("a taken group: %v", err)
 	}
 	if n := x.text(`SELECT COUNT(*) FROM msp_clients`); n != "1" {
 		t.Errorf("%s clients after refusals", n)
 	}
-	if _, err := x.clients.Create(ctx, "Beta", []string{"nope"}, x.caller(), store.AuditEntry{}); !errors.Is(err, errHostGroupGone) {
+	if _, err := x.clients.Create(ctx, "Beta", []string{"nope"}, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errHostGroupGone) {
 		t.Errorf("an unknown group: %v", err)
 	}
 	beta := x.client("Beta", g3)
-	if _, err := x.clients.Update(ctx, beta.ID, "ACME", []string{g3}, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientNameTaken) {
+	if _, err := x.clients.Update(ctx, beta.ID, "ACME", []string{g3}, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientNameTaken) {
 		t.Errorf("renamed to a taken name: %v", err)
 	}
-	if _, err := x.clients.Update(ctx, beta.ID, "Beta", []string{g1}, x.caller(), store.AuditEntry{}); !errors.As(err, &taken) {
+	if _, err := x.clients.Update(ctx, beta.ID, "Beta", []string{g1}, nil, x.caller(), store.AuditEntry{}); !errors.As(err, &taken) {
 		t.Errorf("moved to a taken group: %v", err)
 	}
 	if got := x.text(`SELECT string_agg(host_group_id, ',') FROM msp_client_groups WHERE client_id = $1`, beta.ID); got != g3 {
 		t.Errorf("a refused update changed the groups to %q", got)
 	}
-	got, err := x.clients.Update(ctx, acme.ID, "Acme Ltd", []string{g2}, x.caller(), store.AuditEntry{Event: "upd", ActorUserID: x.boss.ID, Success: true})
+	got, err := x.clients.Update(ctx, acme.ID, "Acme Ltd", []string{g2}, nil, x.caller(), store.AuditEntry{Event: "upd", ActorUserID: x.boss.ID, Success: true})
 	if err != nil || got.Name != "Acme Ltd" || len(got.HostGroups) != 1 || got.HostGroups[0].ID != g2 {
 		t.Fatalf("%+v %v", got, err)
 	}
 	if a := x.text(`SELECT details FROM audit_logs WHERE event = 'upd' AND user_id = $1`, x.boss.ID); !strings.Contains(a, acme.ID) || !strings.Contains(a, `"previous_name":"Acme"`) {
 		t.Errorf("audit %s", a)
 	}
-	if _, err := x.clients.Update(ctx, "nope", "X", nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientGone) {
+	if _, err := x.clients.Update(ctx, "nope", "X", nil, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, errClientGone) {
 		t.Errorf("unknown client: %v", err)
 	}
 }
@@ -223,7 +223,7 @@ func TestTwoAdministratorsCannotGiveOneHostGroupToTwoClients(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, errs[i] = x.clients.Update(ctx, c.ID, c.Name, []string{g}, caller, store.AuditEntry{})
+				_, errs[i] = x.clients.Update(ctx, c.ID, c.Name, []string{g}, nil, caller, store.AuditEntry{})
 			}()
 		}
 		wg.Wait()
@@ -249,7 +249,7 @@ func TestAMappingWrittenOutsideTheAdminLockIsSeen(t *testing.T) {
 	done := make(chan error, 1)
 	caller := x.caller()
 	go func() {
-		_, err := x.clients.Update(ctx, b.ID, "B", []string{g}, caller, store.AuditEntry{})
+		_, err := x.clients.Update(ctx, b.ID, "B", []string{g}, nil, caller, store.AuditEntry{})
 		done <- err
 	}()
 	select {
@@ -288,12 +288,12 @@ func TestCreateClientUserStoresTheReservedRoleAndTheMapping(t *testing.T) {
 		"name in use":   {strings.ToUpper(u.Username), c.ID, "readonly", store.ErrUsernameOrEmailTaken},
 	} {
 		n := &models.User{Username: tc.username, Email: "new@example.com", IsActive: true}
-		if _, err := createClientUser(ctx, x.users, n, tc.client, tc.role, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, tc.want) {
+		if _, err := createClientUser(ctx, x.users, n, tc.client, tc.role, nil, nil, x.caller(), store.AuditEntry{}); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", name, err, tc.want)
 		}
 	}
 	n := &models.User{Username: "new-user", Email: "new@example.com", IsActive: true}
-	if _, err := createClientUser(ctx, x.users, n, c.ID, "admin", nil, x.caller(), store.AuditEntry{}); err == nil {
+	if _, err := createClientUser(ctx, x.users, n, c.ID, "admin", nil, nil, x.caller(), store.AuditEntry{}); err == nil {
 		t.Error("a client user was given admin")
 	}
 	if after := x.text(`SELECT COUNT(*) FROM users`); after != before {
@@ -482,7 +482,7 @@ func TestClientWritesAreCheckedAgainUnderTheLock(t *testing.T) {
 	}
 	create := func(caller store.CallerExpect) error {
 		caller.StillAuthorised = both
-		_, err := x.clients.Create(ctx, "c"+uuid.NewString(), nil, caller, store.AuditEntry{})
+		_, err := x.clients.Create(ctx, "c"+uuid.NewString(), nil, nil, caller, store.AuditEntry{})
 		return err
 	}
 	if err := create(signedIn(x.t, x.d, ops)); err != nil {
@@ -703,7 +703,7 @@ func TestClientUsersCountTowardsTheUserLimit(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			u := &models.User{Username: "u" + uuid.NewString(), Email: uuid.NewString() + "@example.com", IsActive: true}
-			_, errs[i] = createClientUser(ctx, x.users, u, c.ID, "readonly", &limit, caller, store.AuditEntry{})
+			_, errs[i] = createClientUser(ctx, x.users, u, c.ID, "readonly", nil, &limit, caller, store.AuditEntry{})
 		}()
 	}
 	wg.Wait()
@@ -813,6 +813,7 @@ func TestTheMigrationRemembersThatThereWereClients(t *testing.T) {
 	}
 	run(up)
 	want("down and up", "0")
+	run("000013_v2-2-0_msp_client_actions.up.sql")
 	x.client("Acme")
 	want("a client after that", "1")
 }

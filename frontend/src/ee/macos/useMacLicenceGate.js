@@ -2,6 +2,7 @@ import { useCallback } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
+import { managerName } from "../../utils/edition";
 import { LICENCE_SETTINGS_PATH } from "../../utils/license";
 import { useInWorkspace } from "../msp/workspaces/useInWorkspace";
 
@@ -18,22 +19,23 @@ export const useMacLicenceGate = () => {
 	const toast = useToast();
 
 	const locked = entitlements?.ui?.mac_agents === "unlicensed";
+	const manager = managerName(entitlements);
 	const destination = macLicenceDestination({
-		canManageLicense: canManageLicense() && !inWorkspace,
+		canManageLicense: canManageLicense() && !manager && !inWorkspace,
 	});
+	const asked = inWorkspace ? "your provider" : manager;
+	const message = asked
+		? `macOS agents need a licence. Ask ${asked}.`
+		: MAC_LICENCE_MESSAGE;
 
 	const redirect = useCallback(() => {
 		if (destination) {
 			navigate(destination);
 			return true;
 		}
-		toast.info(
-			inWorkspace
-				? "macOS agents need a licence. Ask your provider."
-				: MAC_LICENCE_MESSAGE,
-		);
+		toast.info(message);
 		return false;
-	}, [destination, inWorkspace, navigate, toast]);
+	}, [destination, message, navigate, toast]);
 
-	return { locked, destination, redirect };
+	return { locked, destination, message, redirect };
 };

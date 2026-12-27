@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -837,6 +838,7 @@ type RunPatchHandler struct {
 	queueClient *asynq.Client
 	log         *slog.Logger
 	guard       PatchGuardFunc
+	closed      ClosedWindowFunc
 	emit        *notifications.Emitter
 	defaultDB   *database.DB
 }
@@ -898,6 +900,28 @@ func (h *RunPatchHandler) manualTrigger(ctx context.Context, p RunPatchPayload) 
 
 // PatchGuardFunc returns why the licence refuses a patch run on hostID now, or "" to allow it; ctx carries the context's database.
 type PatchGuardFunc func(ctx context.Context, hostID string) string
+
+// ClosedWindowFunc returns why a client user's run or reboot may not start on hostID now, or ""; ctx carries the context's database.
+type ClosedWindowFunc func(ctx context.Context, hostID string) (string, error)
+
+// WithClosedWindow holds the runs of client users to the host's maintenance window.
+func (h *RunPatchHandler) WithClosedWindow(f ClosedWindowFunc) *RunPatchHandler {
+	h.closed = f
+	return h
+}
+
+// outsideWindow asks closed for the host that a client user's waiting run or reboot has to keep to the window of.
+func outsideWindow(ctx context.Context, closed ClosedWindowFunc, query clientscope.QueryRow, runID, rebootID string) (string, error) {
+	hook := clientscope.Installed()
+	if hook == nil || closed == nil {
+		return "", nil
+	}
+	hostID, err := hook.HeldToWindow(ctx, query, runID, rebootID)
+	if err != nil || hostID == "" {
+		return "", err
+	}
+	return closed(ctx, hostID)
+}
 
 // WithGuard checks every run against the licence before it is activated or sent.
 func (h *RunPatchHandler) WithGuard(g PatchGuardFunc) *RunPatchHandler {
@@ -966,6 +990,23 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 				return err
 			}
 			h.log.Info("run_patch: refused by the licence", "patch_run_id", p.PatchRunID, "reason", reason)
+			return nil
+		}
+	}
+
+	if hook := clientscope.Installed(); hook != nil {
+		reason, err := hook.RunRefusal(ctx, h.patchRuns.QueryRow(ctx), p.PatchRunID)
+		if err == nil && reason == "" {
+			reason, err = outsideWindow(ctx, h.closed, h.patchRuns.QueryRow(ctx), p.PatchRunID, "")
+		}
+		if err != nil {
+			return err
+		}
+		if reason != "" {
+			if _, err := h.patchRuns.Cancel(ctx, p.PatchRunID, reason); err != nil {
+				return err
+			}
+			h.log.Info("run_patch: the client user who asked for it may no longer do this", "patch_run_id", p.PatchRunID)
 			return nil
 		}
 	}

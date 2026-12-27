@@ -8885,6 +8885,3 @@ Attestations are kept in the GitHub attestation store, so verification does not 
 - Chapter 1: Installing PatchMon Server on Docker
 - Chapter 8: Installing the PatchMon Agent
 - Our security policy and vulnerability reporting process: `SECURITY.md` in the repository
-
----
-

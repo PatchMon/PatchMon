@@ -3,7 +3,6 @@ import {
 	BadgeCheck,
 	BarChart3,
 	Bot,
-	Building2,
 	CalendarDays,
 	Code,
 	CreditCard,
@@ -27,7 +26,6 @@ import {
 import { useLocation } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useSettings } from "../../contexts/SettingsContext";
-import { useClientsAccess } from "../../ee/msp/useClientsAccess";
 import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { mcpStatusQuery } from "../../queries/pageQueries";
 import {
@@ -68,7 +66,6 @@ export const buildSettingsNavigation = ({
 	inWorkspace = false,
 	mcpConfigured = false,
 	canViewAutomation = false,
-	canViewClients = false,
 }) => {
 	const nav = [];
 
@@ -78,13 +75,6 @@ export const buildSettingsNavigation = ({
 			{ name: "Users", href: "/settings/users", icon: Users },
 			{ name: "Roles", href: "/settings/roles", icon: Shield },
 		);
-	}
-	if (canViewClients) {
-		userItems.push({
-			name: "Clients",
-			href: "/settings/clients",
-			icon: Building2,
-		});
 	}
 	userItems.push({
 		name: "My Profile",
@@ -270,7 +260,6 @@ export const useSettingsNavigation = () => {
 	} = useAuth();
 	const { settings } = useSettings();
 	const mayManageSettings = canManageSettings();
-	const { canOpenPage: canViewClients } = useClientsAccess();
 	const inWorkspace = useInWorkspace();
 	const { data: mcpStatus } = useQuery({
 		...mcpStatusQuery,
@@ -287,7 +276,6 @@ export const useSettingsNavigation = () => {
 		isAdminMode: Boolean(settings?.admin_mode),
 		inWorkspace,
 		mcpConfigured: mcpStatus?.configured === true,
-		canViewClients,
 		canViewAutomation: canViewAutomationNav({
 			canViewHosts: canViewHosts?.() ?? false,
 			canViewPackages: canViewPackages?.() ?? false,

@@ -94,12 +94,19 @@ func installModules() []string {
 	return reg.install
 }
 
-// Fleet is what this package asks about the fleet a provided licence came from.
+// FleetHome is the server of the MSP whose fleet this server is in.
+type FleetHome struct {
+	Host string `json:"host"`
+	// Name is what the home calls itself. Nobody has verified it.
+	Name *string `json:"name"`
+}
+
+// Fleet is what this package asks about the fleet of this server.
 type Fleet struct {
-	// JoinedOn returns the database cluster on which this server joined it, or "" when that is not known. It keeps a copied server from ending the licence of the original.
+	// JoinedOn returns the database cluster on which this server joined the fleet a licence came from, or "" when that is not known. It keeps a copied server from ending the licence of the original.
 	JoinedOn func(ctx context.Context, d *database.DB, activationID string) (cluster string, err error)
-	// Joined reports whether this server is in a fleet now.
-	Joined func(ctx context.Context, d *database.DB) (bool, error)
+	// Home returns the home of the fleet this server is in now, or nil.
+	Home func(ctx context.Context, d *database.DB) (*FleetHome, error)
 }
 
 // RegisterFleet sets these lookups; only ee.Register calls it.

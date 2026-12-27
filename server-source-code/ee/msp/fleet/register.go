@@ -52,7 +52,7 @@ func Register(lic *license.Service) {
 }
 
 func (m *module) register(lic *license.Service, multiContext bool) {
-	license.RegisterFleet(license.Fleet{JoinedOn: joinedOn, Joined: inFleet})
+	license.RegisterFleet(license.Fleet{JoinedOn: joinedOn, Home: homeNow})
 	for _, t := range m.tasks(lic, multiContext) {
 		queue.RegisterModuleTask(t)
 	}

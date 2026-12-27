@@ -16,7 +16,14 @@ import { formatDate, formatRelativeTime } from "../../../utils/api";
 import { ACTIVE_HOSTS_TEXT } from "./fleetText";
 import { familyText, overPool } from "./providedText";
 
-const FleetTotals = ({ totals, family }) => {
+const COVERS = {
+	servers: "Host totals cover confirmed clients.",
+	shared:
+		"Host totals cover the clients in this shared workspace. A host in the groups of two clients, or of none, is not counted.",
+	both: "Host totals cover confirmed clients with their own server, and the clients in this server's shared workspace. A host in the groups of two clients, or of none, is not counted.",
+};
+
+const FleetTotals = ({ totals, family, covers = "servers" }) => {
 	const licensed = family?.hosts != null;
 	const pills = [
 		{
@@ -57,14 +64,14 @@ const FleetTotals = ({ totals, family }) => {
 			value: totals.security,
 			...statTone(totals.security > 0, "danger"),
 		},
-		{
+		totals.not_answering !== null && {
 			icon: WifiOff,
 			label: "Not answering",
 			short: "No answer",
 			value: totals.not_answering,
 			...statTone(totals.not_answering > 0, "danger"),
 		},
-	];
+	].filter(Boolean);
 
 	return (
 		<div className="flex flex-col gap-2">
@@ -78,7 +85,7 @@ const FleetTotals = ({ totals, family }) => {
 				))}
 			</div>
 			<p className="text-xs text-secondary-600 dark:text-secondary-300">
-				Host totals cover confirmed clients.{" "}
+				{COVERS[covers]}{" "}
 				{licensed
 					? familyText(family)
 					: "Licences use the number for the last 30 days."}{" "}
