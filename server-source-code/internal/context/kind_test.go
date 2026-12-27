@@ -29,15 +29,15 @@ func TestKindOfPerProcess(t *testing.T) {
 		name              string
 		workspaces, multi bool
 		mode              Mode
-		bare, entry       Kind
+		bare, entry, main Kind
 	}{
-		{"plain", false, false, ModePlain, KindPlain, KindCloud},
-		{"cloud", false, true, ModeCloud, KindCloud, KindCloud},
-		{"workspaces", true, true, ModeWorkspaces, KindWorkspace, KindWorkspace},
+		{"plain", false, false, ModePlain, KindPlain, KindCloud, KindPlain},
+		{"cloud", false, true, ModeCloud, KindCloud, KindCloud, KindCloud},
+		{"workspaces", true, true, ModeWorkspaces, KindWorkspace, KindWorkspace, KindMain},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setProcess(t, tc.workspaces, tc.multi)
-			if ProcessMode() != tc.mode || KindOf(bg) != tc.bare || KindOf(entry) != tc.entry || KindOf(main) != KindMain {
+			if ProcessMode() != tc.mode || KindOf(bg) != tc.bare || KindOf(entry) != tc.entry || KindOf(main) != tc.main {
 				t.Fatalf("mode %v bare %v entry %v main %v", ProcessMode(), KindOf(bg), KindOf(entry), KindOf(main))
 			}
 		})
@@ -80,6 +80,21 @@ func TestNormalDB(t *testing.T) {
 	} {
 		if got := NormalDB(main).DB(tc.ctx); got != tc.want {
 			t.Errorf("%s: wrong database", tc.name)
+		}
+	}
+}
+
+func TestANilEngineIsNeverMain(t *testing.T) {
+	var none *noEngine
+	marked := WithMain(stdctx.Background(), none)
+	for _, multi := range []bool{false, true} {
+		setProcess(t, false, multi)
+		want := map[bool]Kind{false: KindPlain, true: KindCloud}[multi]
+		if got := KindOf(marked); got != want || got == KindMain || mainWorkspaces(marked) != nil {
+			t.Errorf("cloud %v: %v, want %v", multi, got, want)
+		}
+		if WorkspaceInOrigins(marked, "https://acme.example.test") != "" || PayloadHost(marked, "patch.example.test") != "patch.example.test" {
+			t.Errorf("cloud %v: a nil engine was asked", multi)
 		}
 	}
 }
