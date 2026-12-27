@@ -290,7 +290,11 @@ func (d *Driver) List(ctx context.Context, withStorage bool) ([]hypervisor.Guest
 	}
 	var storages map[string]storageState
 	var protected map[string]bool
+	tooOld := false
 	if withStorage {
+		if tooOld, err = d.tooOldForSnapshots(ctx); err != nil {
+			return nil, err
+		}
 		if storages, err = d.storages(ctx, node); err != nil {
 			return nil, err
 		}
@@ -339,6 +343,10 @@ func (d *Driver) List(ctx context.Context, withStorage bool) ([]hypervisor.Guest
 			s := support(t.kind, conf, rawMounts(data), storages)
 			if protected[id] {
 				code := hypervisor.CodeGuestProtected
+				s.Supported, s.Reason = false, &code
+			}
+			if tooOld {
+				code := hypervisor.CodeHypervisorTooOld
 				s.Supported, s.Reason = false, &code
 			}
 			g.Snapshot = &s

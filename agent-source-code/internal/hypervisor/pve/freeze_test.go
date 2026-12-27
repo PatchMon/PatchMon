@@ -21,10 +21,14 @@ func TestWhatHasToBeKnownAfterASnapshot(t *testing.T) {
 	for output, want := range map[string]thawProof{
 		testdata(t, filepath.Join("recorded", "snapshot-create-qemu-101.stdout")): proofThawed,
 		testdata(t, filepath.Join("recorded", "snapshot-create-lxc-102.stdout")):  proofThawed,
-		"": proofNotNeeded,
-		"skipping guest filesystem freeze - disabled in VM options\n" + upidLine:            proofNotNeeded,
-		"skipping guest filesystem freeze - agent configured but not running?\n" + upidLine: proofNotNeeded,
-		"skipping guest filesystem freeze - already frozen\n" + upidLine:                    proofThawed,
+		"": proofThawed,
+		"UPID only, as Proxmox 8.4 prints it\n" + upidLine:                                                    proofThawed,
+		"guest-fsfreeze-freeze problems - got timeout\n" + upidLine:                                           proofThawed,
+		"QEMU Guest Agent is not running - VM 104 qga command 'guest-ping' failed - got timeout\n" + upidLine: proofNotNeeded,
+		"guest-fsfreeze-thaw problems - got timeout\n" + upidLine:                                             proofImpossible,
+		"skipping guest filesystem freeze - disabled in VM options\n" + upidLine:                              proofNotNeeded,
+		"skipping guest filesystem freeze - agent configured but not running?\n" + upidLine:                   proofNotNeeded,
+		"skipping guest filesystem freeze - already frozen\n" + upidLine:                                      proofThawed,
 		refused: proofNotFrozen,
 		refused + "guest-fsfreeze-thaw problems - the command is not allowed\n":                                                       proofNotFrozen,
 		"freeze guest filesystem\nquerying status after freezing guest fs failed - timeout after 60 minutes\nthaw guest filesystem\n": proofThawed,
@@ -33,7 +37,7 @@ func TestWhatHasToBeKnownAfterASnapshot(t *testing.T) {
 		froze + "fsthaw '/proc/123/root//' failed - Invalid argument\n" + upidLine:                                                    proofImpossible,
 		froze + "something Proxmox never said before\n" + upidLine:                                                                    proofThawed,
 	} {
-		if got, line := neededProof(output); got != want || (got == proofImpossible) != (line != "") {
+		if got, line := neededProof(output, true); got != want || (got == proofImpossible) != (line != "") {
 			t.Errorf("%q: %d %q, want %d", output, got, line, want)
 		}
 	}
@@ -56,6 +60,11 @@ func TestASnapshotCountsOnlyWhenItsGuestIsThawed(t *testing.T) {
 		{"freeze refused, but frozen", refused, "frozen", "running", false},
 		{"freeze timed out, no answer", "freeze guest filesystem\nquerying status after freezing guest fs failed - x\nthaw guest filesystem\n", "", "running", false},
 		{"nothing frozen, no answer", "skipping guest filesystem freeze - agent configured but not running?\n", "", "running", true},
+		{"Proxmox 8.4 says nothing, thawed", upidLine, "thawed", "running", true},
+		{"Proxmox 8.4 says nothing, no answer", upidLine, "", "running", false},
+		{"Proxmox 8.4 says nothing, frozen", upidLine, "frozen", "running", false},
+		{"Proxmox 8.4 says nothing, stopped", upidLine, "", "stopped", true},
+		{"Proxmox 8.4, guest agent not running", "QEMU Guest Agent is not running - x\n" + upidLine, "", "running", true},
 		{"frozen before, no answer", "skipping guest filesystem freeze - already frozen\n", "", "running", false},
 	}
 	for _, g := range []hypervisor.Identity{vm, ct} {
@@ -96,17 +105,40 @@ func TestASnapshotCountsOnlyWhenItsGuestIsThawed(t *testing.T) {
 	}
 }
 
+func TestAGuestThatIsNeverFrozenNeedsNoProof(t *testing.T) {
+	s := newSimulated(t, vm)
+	s.conf["agent"], s.fs = "0", ""
+	s.onTask = func(string) (string, error) { s.snaps = append(s.snaps, ours()); return upidLine, nil }
+	if _, err := s.CreateSnapshot(ctx(t), vm, newSnapshot); err != nil {
+		t.Error(err)
+	}
+	for before, after := range map[string]string{"1": "0", "0": "1"} {
+		s := newSimulated(t, vm)
+		s.conf["agent"], s.fs = before, ""
+		s.onTask = func(string) (string, error) {
+			s.snaps, s.conf["agent"] = append(s.snaps, ours()), after
+			return upidLine, nil
+		}
+		_, err := s.CreateSnapshot(ctx(t), vm, newSnapshot)
+		wantCode(t, "agent option "+before+", then "+after, err, "guest_frozen")
+	}
+	if proof, _ := neededProof("freeze guest filesystem\n", false); proof != proofThawed {
+		t.Errorf("the option was switched off after the freeze: %d", proof)
+	}
+}
+
 func TestAFailedSnapshotStillNeedsAThawedGuest(t *testing.T) {
 	const froze = "freeze guest filesystem\nthaw guest filesystem\n"
 	const cleanup = "snapshot create failed: starting cleanup\nno space left\n"
 	for _, g := range []hypervisor.Identity{vm, ct} {
 		for name, c := range map[string]struct{ output, fs, code string }{
-			"thawed":                      {froze, "thawed", "snapshot_failed"},
-			"no answer":                   {froze, "", "guest_frozen"},
-			"still frozen":                {froze, "frozen", "guest_frozen"},
-			"a thaw problem":              {froze + "guest-fsfreeze-thaw problems - x\n", "", "guest_frozen"},
-			"failed before it was frozen": {"", "", "snapshot_failed"},
-			"freeze refused":              {"freeze guest filesystem\nunable to freeze guest fs - disabled\nthaw guest filesystem\n", "", "snapshot_failed"},
+			"thawed":                  {froze, "thawed", "snapshot_failed"},
+			"no answer":               {froze, "", "guest_frozen"},
+			"still frozen":            {froze, "frozen", "guest_frozen"},
+			"a thaw problem":          {froze + "guest-fsfreeze-thaw problems - x\n", "", "guest_frozen"},
+			"nothing said, no answer": {"", "", "guest_frozen"},
+			"nothing said, thawed":    {"", "thawed", "snapshot_failed"},
+			"freeze refused":          {"freeze guest filesystem\nunable to freeze guest fs - disabled\nthaw guest filesystem\n", "", "snapshot_failed"},
 		} {
 			s := newSimulated(t, g)
 			s.onTask = func(string) (string, error) {
@@ -123,6 +155,50 @@ func TestAFailedSnapshotStillNeedsAThawedGuest(t *testing.T) {
 func (s *simulated) freezeGroups(t *testing.T) {
 	for _, group := range []string{"112", "112/ns"} {
 		s.cgroup(t, group, map[string]string{"thawed": "0", "frozen": "1", "": "?"}[s.fs])
+	}
+}
+
+func TestSnapshotsNeedATestedProxmox(t *testing.T) {
+	for version, tooOld := range map[string]bool{"9.1": false, "9.1.0~3": false, "9.3.1": false, "9.10.2": false, "10.0": false, "9.0.18": true, "8.4.21": true, "8.10.1": true, "": true, "x": true, "9": true} {
+		if got := olderRelease(version, "9.1"); got != tooOld {
+			t.Errorf("%q: %t", version, got)
+		}
+	}
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		s := newSimulated(t, g)
+		s.replies["/version"] = `{"release":"8.4","version":"8.4.21"}`
+		r, err := s.Check(ctx(t), g)
+		if err != nil || r.Ready || r.Code == nil || *r.Code != "hypervisor_too_old" {
+			t.Errorf("%s: %+v %v", g.Kind, r, err)
+		}
+		_, err = s.CreateSnapshot(ctx(t), g, newSnapshot)
+		wantCode(t, g.Kind, err, "hypervisor_too_old")
+		if len(s.tasks) != 0 {
+			t.Errorf("%s: touched the guest: %q", g.Kind, s.tasks)
+		}
+		s.snaps = []map[string]any{ours()}
+		if st, err := s.SnapshotStatus(ctx(t), g, newSnapshot); err != nil || st.State != "ready" {
+			t.Errorf("%s status: %+v %v", g.Kind, st, err)
+		}
+		if err := s.DeleteSnapshot(ctx(t), g, oldSnapshot); err != nil || len(s.snaps) != 0 {
+			t.Errorf("%s delete: %v", g.Kind, err)
+		}
+	}
+}
+
+func TestTheGuestListSaysThatProxmoxIsTooOld(t *testing.T) {
+	for version, want := range map[string]bool{"8.4.21": true, "9.1.1": false} {
+		s := newSimulated(t, vm)
+		s.replies["/version"], s.replies["/cluster/resources"] = `{"version":"`+version+`"}`, testdata(t, "resources.json")
+		guests, err := s.List(ctx(t), true)
+		if err != nil || len(guests) == 0 {
+			t.Fatal(guests, err)
+		}
+		for _, g := range guests {
+			if tooOld := g.Snapshot.Reason != nil && *g.Snapshot.Reason == "hypervisor_too_old"; tooOld != want || want && g.Snapshot.Supported {
+				t.Errorf("%s, guest %s: %+v", version, g.ExternalID, g.Snapshot)
+			}
+		}
 	}
 }
 
@@ -196,7 +272,7 @@ func TestStatusSaysWhetherProxmoxCanFreezeTheGuest(t *testing.T) {
 }
 
 func TestAStartedFreezeIsReportedWhenProxmoxCannotBeReadAfterwards(t *testing.T) {
-	for output, code := range map[string]string{"freeze guest filesystem\nthaw guest filesystem\n": "guest_frozen", "": "snapshot_timeout"} {
+	for output, code := range map[string]string{"freeze guest filesystem\nthaw guest filesystem\n": "guest_frozen", "": "guest_frozen", "skipping guest filesystem freeze - disabled in VM options\n": "snapshot_timeout"} {
 		s := newSimulated(t, vm)
 		run, blind := s.run, false
 		s.onTask = func(string) (string, error) { blind = true; return output, nil }
@@ -515,7 +591,7 @@ func TestALongTaskOutputKeepsItsEnd(t *testing.T) {
 	if err != nil || len(out) > maxTaskOutput+16 || !strings.HasPrefix(out, "freeze guest filesystem\n") || !strings.HasSuffix(out, "\nguest-fsfreeze-thaw problems\n") {
 		t.Errorf("%d bytes, %v", len(out), err)
 	}
-	if v, _ := neededProof(out); v != proofImpossible {
+	if v, _ := neededProof(out, true); v != proofImpossible {
 		t.Errorf("verdict %d", v)
 	}
 }

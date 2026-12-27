@@ -13,11 +13,12 @@ import (
 	"patchmon-agent/internal/logutil"
 )
 
-// What Proxmox prints about freezing and thawing.
+// What Proxmox prints about freezing and thawing. Before libpve-guest-common-perl 6.0.3 there is no freezeLine, and before
+// qemu-server 9.1.6 a thaw that the guest agent refuses leaves no trace at all.
 var (
 	freezeRefusedPattern = regexp.MustCompile(`(?m)^unable to freeze guest fs - `)
 	thawFailedPattern    = regexp.MustCompile(`guest-fsfreeze-thaw problems|fsthaw '`)
-	alreadyFrozenPattern = regexp.MustCompile(`skipping guest file ?system freeze - already frozen`)
+	notFrozenPattern     = regexp.MustCompile(`skipping guest file ?system freeze - (?:disabled|agent configured)|QEMU Guest Agent is not running`)
 	freezePattern        = regexp.MustCompile(`(?m)^` + freezeLine + `\s*$`)
 )
 
@@ -38,7 +39,7 @@ const (
 )
 
 // neededProof says what has to be known about the guest before a snapshot task that printed output counts as good.
-func neededProof(output string) (thawProof, string) {
+func neededProof(output string, canFreeze bool) (thawProof, string) {
 	froze := freezePattern.MatchString(output)
 	switch {
 	case froze && freezeRefusedPattern.MatchString(output):
@@ -46,10 +47,10 @@ func neededProof(output string) (thawProof, string) {
 	case thawFailedPattern.MatchString(output):
 		line, _, _ := strings.Cut(output[thawFailedPattern.FindStringIndex(output)[0]:], "\n")
 		return proofImpossible, line
-	case froze || alreadyFrozenPattern.MatchString(output):
-		return proofThawed, ""
+	case !froze && (!canFreeze || notFrozenPattern.MatchString(output)):
+		return proofNotNeeded, ""
 	}
-	return proofNotNeeded, ""
+	return proofThawed, ""
 }
 
 type freezeState string
@@ -104,11 +105,11 @@ func (d *Driver) containerFreezeState(id string) freezeState {
 }
 
 // confirmThawed fails unless the guest can write again after the task that printed output.
-func (d *Driver) confirmThawed(ctx context.Context, g *guest, output string) error {
+func (d *Driver) confirmThawed(ctx context.Context, g *guest, output string, canFreeze bool) error {
 	failed := func(why string) error {
 		return hypervisorError(hypervisor.CodeGuestFrozen, "after the snapshot task, the file systems of guest %s may still be frozen: %s", g.id, why)
 	}
-	proof, line := neededProof(output)
+	proof, line := neededProof(output, canFreeze)
 	switch proof {
 	case proofNotNeeded:
 		return nil
