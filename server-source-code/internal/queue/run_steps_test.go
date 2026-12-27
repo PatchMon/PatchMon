@@ -2467,3 +2467,101 @@ func TestSnapshotOfADeletedHostAndNodeIsClosed(t *testing.T) {
 		t.Errorf("audited %q", s)
 	}
 }
+
+func TestNoSnapshotIsDeletedWhileItsGuestMayBeStuck(t *testing.T) {
+	person := func(l *stepLab) {
+		if _, err := l.guests().Remove(l.ctx, l.text(`SELECT id FROM guest_snapshots`), store.AuditEntry{}, l.now); err != store.ErrSnapshotInUse {
+			l.t.Errorf("a person's delete: %v", err)
+		}
+		l.tick(time.Second)
+	}
+	for state, set := range map[string]string{
+		"locked, one answer": `stuck_code = 'guest_locked', stuck_answers = 1, stuck_at = $1, ask_at = $1`,
+		"paused":             `stuck_code = 'guest_paused', stuck_answers = 2, stuck_at = $1, ask_at = $1`,
+		"task hanging":       `stuck_code = 'task_hanging', stuck_answers = 2, stuck_at = $1, ask_at = $1`,
+		"frozen":             `stuck_code = 'guest_frozen', stuck_answers = 2, stuck_at = $1, ask_at = $1, thaw_needed = true`,
+		"thaw not known":     `thaw_needed = true, delete_after = $1`,
+		"not asked yet":      `ask_at = $1`,
+	} {
+		for way, remove := range map[string]func(l *stepLab){
+			"by a person":    person,
+			"when it is due": func(l *stepLab) { l.tick(4 * 24 * time.Hour) },
+			"by the next run": func(l *stepLab) {
+				l.run(l.guest.id, continueAction)
+				l.tick(0)
+				if p := l.guest.next(); p != nil && p["type"] == "guest_proof" {
+					want := []string{"read_proof"}
+					if l.text(`SELECT ask_at::text FROM guest_snapshots`) != "" {
+						want = append(want, "snapshot_status")
+					}
+					l.ok(l.jobs(want...)["read_proof"], map[string]any{"proof": p["proof"]})
+					l.tick(time.Second)
+					l.ok(l.job("check"), map[string]any{"ready": true})
+					l.tick(time.Second)
+				}
+			},
+			"by the clean-up after a run": func(l *stepLab) {
+				l.exec(`UPDATE guest_snapshots SET healthy = NULL, delete_after = $1`, l.now.Add(24*time.Hour))
+				if _, err := l.d.Queries.ReleaseUnusedRunSnapshot(l.ctx, db.ReleaseUnusedRunSnapshotParams{PatchRunID: ptrText(l.text(`SELECT patch_run_id FROM guest_snapshots`)), Now: tz(l.now)}); err != nil {
+					l.t.Fatal(err)
+				}
+				l.tick(time.Second)
+			},
+		} {
+			t.Run(state+" "+way, func(t *testing.T) {
+				l := newStepLab(t)
+				l.patchedOnce("completed")
+				if strings.Contains(set, "$1") {
+					l.exec(`UPDATE guest_snapshots SET `+set, l.now)
+				}
+				remove(l)
+				for m := l.node.next(); m != nil; m = l.node.next() {
+					if m["op"] == "snapshot_delete" {
+						t.Fatal("the node was told to delete the snapshot")
+					}
+				}
+				if n := l.text(`SELECT count(*)::text FROM guest_jobs WHERE op = 'snapshot_delete'`); n != "0" {
+					t.Errorf("%s deletes queued", n)
+				}
+				if s := l.text(`SELECT state FROM guest_snapshots ORDER BY created_at LIMIT 1`); s != "present" {
+					t.Errorf("snapshot is %s", s)
+				}
+				l.noPatch()
+			})
+		}
+	}
+}
+
+func ptrText(s string) *string { return &s }
+
+func TestOnlyAThawEndsAFrozenGuest(t *testing.T) {
+	for name, answer := range map[string]func(l *stepLab, job map[string]any){
+		"ready": func(l *stepLab, job map[string]any) {
+			l.ok(job, map[string]any{"state": "ready", "taken_at": l.now, "thawed": nil})
+		},
+		"absent":   func(l *stepLab, job map[string]any) { l.ok(job, map[string]any{"state": "absent", "thawed": nil}) },
+		"failed":   func(l *stepLab, job map[string]any) { l.ok(job, map[string]any{"state": "failed", "thawed": nil}) },
+		"creating": func(l *stepLab, job map[string]any) { l.ok(job, map[string]any{"state": "creating", "thawed": nil}) },
+		"locked meanwhile": func(l *stepLab, job map[string]any) {
+			l.ok(job, map[string]any{"state": "ready", "taken_at": l.now, "problem": hypervisor.GuestLocked, "thawed": nil})
+			l.tick(11 * time.Minute)
+			l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "thawed": nil})
+		},
+		"identity changed": func(l *stepLab, job map[string]any) { l.refuse(job, hypervisor.IdentityChanged) },
+		"not here":         func(l *stepLab, job map[string]any) { l.refuse(job, hypervisor.GuestNotHere) },
+	} {
+		for _, state := range []string{"creating", "present"} {
+			t.Run(name+" "+state, func(t *testing.T) {
+				l := newStepLab(t)
+				l.run(l.guest.id, blockAction)
+				l.refuse(l.toCreate(), hypervisor.GuestFrozen)
+				l.exec(`UPDATE guest_snapshots SET state = $1, taken_at = created_at, ref = name, ask_at = CASE WHEN $1 = 'present' THEN next_attempt_at END`, state)
+				l.tick(11 * time.Minute)
+				answer(l, l.job("snapshot_status"))
+				if n, stops := l.stuckNow(); n != 1 || !stops {
+					t.Errorf("%d alerts, stops %v", n, stops)
+				}
+			})
+		}
+	}
+}

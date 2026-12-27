@@ -158,8 +158,10 @@ UPDATE host_hypervisor_links l SET trust = 'linked', verified_by = NULL, verifie
 WHERE l.host_id = sqlc.arg('host_id')::text AND l.trust = 'verified' AND l.pinned_external_id = sqlc.arg('external_id')::text
   AND NOT EXISTS (SELECT 1 FROM hypervisor_guests g WHERE g.id = l.guest_id AND g.gone_at IS NULL);
 
+-- Nothing is removed while the guest may be stuck: the node does not look at that when it removes a snapshot.
 -- name: ClaimSnapshotDelete :execrows
-UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL WHERE id = $1 AND state = 'present';
+UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL
+WHERE id = $1 AND state = 'present' AND ask_at IS NULL AND stuck_code IS NULL AND NOT thaw_needed;
 
 -- name: MarkSnapshotStuck :execrows
 UPDATE guest_snapshots SET stuck_code = sqlc.arg('code'), stuck_at = sqlc.arg('at')::timestamptz, stuck_answers = sqlc.arg('answers'),
@@ -244,7 +246,7 @@ ORDER BY s.created_at, s.id LIMIT 500;
 -- name: ListSnapshotsToDelete :many
 SELECT s.* FROM guest_snapshots s
 WHERE s.state = 'present' AND s.delete_after <= sqlc.arg('now')::timestamptz AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= sqlc.arg('now')::timestamptz)
-  AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL
+  AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL AND NOT s.thaw_needed
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st JOIN patch_runs pr ON pr.id = st.patch_run_id
       WHERE st.snapshot_id = s.id AND pr.status = 'running' AND pr.phase IN ('pre', 'patch'))

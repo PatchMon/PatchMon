@@ -157,6 +157,7 @@ type Querier interface {
 	// A claim older than stale_seconds whose run never appeared was left by a sweep that died.
 	ClaimRolloutHost(ctx context.Context, arg ClaimRolloutHostParams) (int64, error)
 	ClaimScheduledReportRun(ctx context.Context, arg ClaimScheduledReportRunParams) (int64, error)
+	// Nothing is removed while the guest may be stuck: the node does not look at that when it removes a snapshot.
 	ClaimSnapshotDelete(ctx context.Context, id string) (int64, error)
 	ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotParams) (int64, error)
 	ClearHostComplianceHashOnEnable(ctx context.Context, arg ClearHostComplianceHashOnEnableParams) error

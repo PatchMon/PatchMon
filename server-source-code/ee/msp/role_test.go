@@ -28,7 +28,9 @@ func useOwnRole(t *testing.T) string {
 	t.Helper()
 	name := "patchmon_client_" + shortID()
 	msp.UseRole(t, name)
-	t.Cleanup(func() { admin(t, `DROP ROLE IF EXISTS `+name) })
+	if os.Getenv(pgtest.EnvURL) != "" {
+		t.Cleanup(func() { admin(t, `DROP ROLE IF EXISTS `+name) })
+	}
 	return name
 }
 

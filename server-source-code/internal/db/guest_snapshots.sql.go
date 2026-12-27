@@ -80,9 +80,11 @@ func (q *Queries) ClaimGuestJob(ctx context.Context, arg ClaimGuestJobParams) (C
 }
 
 const claimSnapshotDelete = `-- name: ClaimSnapshotDelete :execrows
-UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL WHERE id = $1 AND state = 'present'
+UPDATE guest_snapshots SET state = 'deleting', next_attempt_at = NULL
+WHERE id = $1 AND state = 'present' AND ask_at IS NULL AND stuck_code IS NULL AND NOT thaw_needed
 `
 
+// Nothing is removed while the guest may be stuck: the node does not look at that when it removes a snapshot.
 func (q *Queries) ClaimSnapshotDelete(ctx context.Context, id string) (int64, error) {
 	result, err := q.db.Exec(ctx, claimSnapshotDelete, id)
 	if err != nil {
@@ -1557,7 +1559,7 @@ func (q *Queries) ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timest
 const listSnapshotsToDelete = `-- name: ListSnapshotsToDelete :many
 SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.state = 'present' AND s.delete_after <= $1::timestamptz AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= $1::timestamptz)
-  AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL
+  AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL AND NOT s.thaw_needed
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
   AND NOT EXISTS (SELECT 1 FROM patch_run_steps st JOIN patch_runs pr ON pr.id = st.patch_run_id
       WHERE st.snapshot_id = s.id AND pr.status = 'running' AND pr.phase IN ('pre', 'patch'))

@@ -1301,7 +1301,7 @@ func (s *GuestSnapshotsStore) remove(ctx context.Context, id string, now time.Ti
 		} else if proven {
 			return errGuestLeft
 		}
-		if snap.AskAt.Valid || snap.StuckCode != nil {
+		if snap.AskAt.Valid || snap.StuckCode != nil || snap.ThawNeeded {
 			return ErrSnapshotInUse
 		}
 		if guestLeftNode(snap) {
