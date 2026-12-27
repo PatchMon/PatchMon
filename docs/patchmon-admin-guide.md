@@ -117,6 +117,16 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 ---
 
+### When a List Could Not Be Loaded {#list-not-loaded}
+
+If the server is busy with other large requests, PatchMon asks up to two more times. If a list still cannot be loaded, the page says so, shows the server's reason and offers **Try again**. A figure that could not be loaded shows `-`, not 0. This does not mean that the list is empty, so do not create its entries again. If a list was loaded before, it stays on screen.
+
+The same applies to settings: while the stored values cannot be loaded, the page shows no form, so nothing stored is overwritten. A new event rule or scheduled report cannot be saved while its hosts or groups cannot be loaded, because it would cover all hosts.
+
+If the reason is that the list or host is too large to show at once, trying again does not help. Narrow the list with a filter, or delete entries you no longer need. For event rules, scheduled reports and tokens, the page names the largest ones, each with a **Delete** button.
+
+---
+
 ### Architecture
 
 PatchMon is a **single Go binary** that serves both the API and the embedded React frontend. There is no separate frontend container or web server. The binary also runs database migrations automatically on startup.
@@ -249,6 +259,8 @@ The Roles editor is where custom roles are authored. A role is a named bundle of
 - `can_export_data`
 - `can_use_remote_access` (SSH terminal)
 - `can_use_support` (the Support page), on by default for a new role
+
+There can be up to 200 roles, and the name of a new one can have up to 100 characters.
 
 The `superadmin`, `admin` and `user` roles cannot be edited. The other two built-in roles, `host_manager` and `readonly`, can be edited like custom roles but cannot be deleted. The editor lets you create and edit additional roles alongside them and assign users to them, within the limits described under role escalation protection below.
 
@@ -1449,6 +1461,8 @@ Host groups are the primary way to organise your fleet in PatchMon. A group is a
 This page covers creating, editing, and deleting groups, assigning hosts to them, and how groups feed into other parts of PatchMon.
 
 **Permission required:** `can_manage_hosts` to open the Host Groups page, to create / edit / delete groups, and to change which groups a host belongs to. You do not need `can_manage_settings`: a role with `can_manage_hosts` sees **Host Groups** in the settings menu even if it has no other settings pages.
+
+All host groups together can have 8 MB of names and descriptions, and so can all host policies with their settings. That is room for thousands of each. A new one beyond the limit is refused with a message. What is stored stays and can be edited; above 16 MB it can only stay as long or get shorter.
 
 ### Where to Find Host Groups
 
@@ -3118,7 +3132,7 @@ PatchMon only queues as many runs as the policy can use soon (see below), adding
 
 Changing a policy's rings is checked like any other policy change: putting a host into a ring of a policy that patches and reboots on its own needs `can_manage_patching` and `can_reboot_hosts`.
 
-API: `GET` and `PUT /policies/{id}/rings` (the body `{"rings": [{"targets": [{"type": "group" or "host", "id": "..."}], "soak_minutes": 60, "wait_minutes": 120}]}` replaces every ring, first ring first), `GET /policies/{id}/rollouts`, `GET /rollouts/{id}?limit=100&offset=0` (status, rings as fixed at the start, hosts with their platform and planned versions and, while the rollout is running, `waiting_reason` on each host of the current ring that is holding it, the number of verified packages per platform in `package_set_counts`, the versions themselves only with `include=package_set`, and a page of events, oldest first: `limit` 1 to 500, default 100, with `events_total`; the rollout list never carries package sets), and `POST /rollouts/{id}/resume`, `/skip-host`, `/override` and `/cancel`, each with the body `{"from_ring": 1}` (`/skip-host` also takes `"host_id"`).
+API: `GET` and `PUT /policies/{id}/rings` (the body `{"rings": [{"targets": [{"type": "group" or "host", "id": "..."}], "soak_minutes": 60, "wait_minutes": 120}]}` replaces every ring, first ring first), `GET /policies/{id}/rollouts`, `GET /rollouts/{id}?limit=100&offset=0` (status, rings as fixed at the start, hosts with their platform and planned versions (a list over 8 KB is left out, with `planned_left_out` on that host, unless you ask with `include=package_set`) and, while the rollout is running, `waiting_reason` on each host of the current ring that is holding it, the number of verified packages per platform in `package_set_counts`, the versions themselves only with `include=package_set`, and a page of events, oldest first: `limit` 1 to 500, default 100, with `events_total`; the rollout list never carries package sets), and `POST /rollouts/{id}/resume`, `/skip-host`, `/override` and `/cancel`, each with the body `{"from_ring": 1}` (`/skip-host` also takes `"host_id"`).
 
 **Coordination rules.** A coordination rule limits how many of a set of hosts are disrupted at once, whichever policy, ring or person started the work. A rule lists groups or hosts as `member`s and has a `kind`:
 
@@ -4863,7 +4877,7 @@ Click an alert to open its details in a panel on the right. The panel has its ow
 - **Affected host**, for alerts about a host: the host's name, its current status pills, whether the agent is connected now and when it last reported, with **View host**. This is the host as it is now, so you can see whether a host that went down has come back. Users whose role cannot view hosts see a note instead.
 - **Assignment** and **Actions**.
 - **Details**: the alert's extra fields as labelled rows (yes/no values read as **Yes** and **No**).
-- **History**: each entry as a sentence, such as "Assigned to Sam by the system" or "Acknowledged by you", with the time. Entries recorded by PatchMon itself are marked **System**.
+- **History**: each entry as a sentence, such as "Assigned to Sam by the system" or "Acknowledged by you", with the time. Entries recorded by PatchMon itself are marked **System**. The panel shows the newest 200.
 
 #### Assignment
 
@@ -5326,6 +5340,8 @@ Formatters for each channel render this as a clickable button (Discord/Slack ric
 A **scheduled report** is a periodic fleet summary that PatchMon renders to HTML and CSV and delivers through one or more notification destinations on a cron schedule. Use them to keep leadership and on-call teams informed about compliance posture, patching throughput, pending updates, and open alerts, without anyone needing to log into the UI.
 
 Scheduled reports are managed under **Reporting → Scheduled Reports**. They share the same destinations as event-driven notifications, so any email, webhook, or ntfy destination you have already set up can receive reports too.
+
+All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. That is room for thousands of each; only rules with long lists of single hosts get near it, so choose host groups there. A new one beyond the limit is refused with a message. What is stored already stays. Between 8 and 16 MB an existing event rule, report or token can still be edited, but one edit can make it 64 KB longer at most; above 16 MB it can only stay as long or get shorter. A list with more than the server can show, which can only be left from an older version, is refused with a message and the five largest entries. For API clients, `GET /notifications/routes`, `/notifications/scheduled-reports` and `/auto-enrollment/tokens` with `?fields=id,name` always answer with the ID, name and size of up to 1,000 entries, the largest first; delete one with `DELETE` and its ID.
 
 ### Permissions
 

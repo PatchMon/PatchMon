@@ -193,8 +193,18 @@ func (h *PoliciesHandler) GetRollout(w http.ResponseWriter, r *http.Request) {
 	h.writeRollout(w, r, chi.URLParam(r, "rolloutId"), int32(limit), int32(offset), r.URL.Query().Get("include") == "package_set")
 }
 
+// rolloutTexts selects what a rollout reads: itself, its hosts with their runs, and a page of its events.
+const rolloutTexts = `SELECT r::text FROM rollouts r WHERE id = $1
+	UNION ALL SELECT concat(CASE WHEN $4::boolean OR octet_length(planned::text) <= 8000 THEN planned END, detail) FROM rollout_ring_hosts WHERE rollout_id = $1
+	UNION ALL (SELECT detail::text FROM rollout_events WHERE rollout_id = $1 ORDER BY created_at, id LIMIT $2 OFFSET $3)`
+
 func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, id string, limit, offset int32, withSet bool) {
-	d, err := h.store.Rollout(r.Context(), id, limit, offset)
+	place := placeForRows(w, r, h.store, rolloutTexts, id, limit, offset, withSet)
+	if place == nil {
+		return
+	}
+	defer place.done()
+	d, err := h.store.Rollout(r.Context(), id, limit, offset, withSet)
 	if err != nil {
 		h.writeRolloutError(w, r, "", id, err)
 		return
@@ -205,6 +215,9 @@ func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, i
 			"run_status": hr.RunStatus, "platform": hr.Platform}
 		if len(hr.Planned) > 0 {
 			m["planned"] = json.RawMessage(hr.Planned)
+		}
+		if hr.PlannedLeftOut {
+			m["planned_left_out"] = true
 		}
 		if hr.WaitingReason != nil && d.Rollout.Status == policysched.RolloutRunning && hr.RingOrdinal == d.Rollout.CurrentRing {
 			m["waiting_reason"] = *hr.WaitingReason
@@ -222,7 +235,7 @@ func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, i
 	out := rolloutJSON(&d.Rollout, withSet)
 	out["hosts"], out["events"] = hostOut, eventOut
 	out["events_total"], out["events_limit"], out["events_offset"] = d.EventsTotal, limit, offset
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 // writeRolloutError writes the error of a rollout read or action; a refused action (event set) is audited.

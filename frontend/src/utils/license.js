@@ -1,3 +1,5 @@
+import { loadRetryDelay, shouldRetryLoad } from "./loadErrors";
+
 export const LICENSE_MODULE_REQUIRED_EVENT = "license:module-required";
 
 export const LICENSE_QUERY_KEY = ["license"];
@@ -40,13 +42,15 @@ export const calendarBusyDelay = (error) => {
 
 export const shouldRetryQuery = (failureCount, error) => {
 	if (isCalendarBusy(error)) return failureCount < CALENDAR_BUSY_RETRIES;
-	return error?.response?.status !== 402 && failureCount < 1;
+	return (
+		error?.response?.status !== 402 && shouldRetryLoad(failureCount, error)
+	);
 };
 
 export const queryRetryDelay = (failureCount, error) =>
 	isCalendarBusy(error)
 		? calendarBusyDelay(error)
-		: Math.min(1000 * 2 ** failureCount, 30000);
+		: loadRetryDelay(failureCount, error);
 
 export const moduleStatePresent = (state) =>
 	state === "active" || state === "read_only";

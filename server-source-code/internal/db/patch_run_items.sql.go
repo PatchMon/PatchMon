@@ -58,6 +58,59 @@ func (q *Queries) InsertPatchRunItems(ctx context.Context, arg InsertPatchRunIte
 	return err
 }
 
+const listFirstPatchRunItems = `-- name: ListFirstPatchRunItems :many
+SELECT id, patch_run_id, host_id, kind, identifier, revision_number, title, kb, status, result_code, hresult, exit_code, reboot_required, download_bytes, message, started_at, completed_at, created_at, updated_at, version FROM patch_run_items
+WHERE patch_run_id = $1
+ORDER BY kind DESC, title ASC, identifier ASC
+LIMIT $2
+`
+
+type ListFirstPatchRunItemsParams struct {
+	PatchRunID string `json:"patch_run_id"`
+	Limit      int32  `json:"limit"`
+}
+
+func (q *Queries) ListFirstPatchRunItems(ctx context.Context, arg ListFirstPatchRunItemsParams) ([]PatchRunItem, error) {
+	rows, err := q.db.Query(ctx, listFirstPatchRunItems, arg.PatchRunID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PatchRunItem
+	for rows.Next() {
+		var i PatchRunItem
+		if err := rows.Scan(
+			&i.ID,
+			&i.PatchRunID,
+			&i.HostID,
+			&i.Kind,
+			&i.Identifier,
+			&i.RevisionNumber,
+			&i.Title,
+			&i.Kb,
+			&i.Status,
+			&i.ResultCode,
+			&i.Hresult,
+			&i.ExitCode,
+			&i.RebootRequired,
+			&i.DownloadBytes,
+			&i.Message,
+			&i.StartedAt,
+			&i.CompletedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Version,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPatchRunItemKeys = `-- name: ListPatchRunItemKeys :many
 SELECT kind, identifier FROM patch_run_items WHERE patch_run_id = $1
 `

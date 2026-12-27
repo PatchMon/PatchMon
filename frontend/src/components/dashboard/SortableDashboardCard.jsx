@@ -7,6 +7,7 @@ import {
 } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates, useSortable } from "@dnd-kit/sortable";
 import { GripVertical } from "lucide-react";
+import { cardName } from "../../utils/dashboardGroups";
 
 export const EDIT_CONTROLS_POSITION =
 	"absolute -top-3.5 left-1/2 z-20 flex -translate-x-1/2 items-center gap-4";
@@ -49,9 +50,7 @@ const SortableDashboardCard = ({ card_id, render_card, extra_control }) => {
 				backfaceVisibility: "hidden",
 			};
 
-	const card_name = card_id
-		.replace(/([a-z])([A-Z])/g, "$1 $2")
-		.replace(/^./, (c) => c.toUpperCase());
+	const card_name = cardName(card_id);
 	const handle_props = {
 		...attributes,
 		...listeners,

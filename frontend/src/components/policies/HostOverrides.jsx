@@ -4,14 +4,7 @@ import {
 	useQuery,
 	useQueryClient,
 } from "@tanstack/react-query";
-import {
-	AlertTriangle,
-	ArrowLeft,
-	ExternalLink,
-	RefreshCw,
-	Save,
-	Trash2,
-} from "lucide-react";
+import { ArrowLeft, ExternalLink, RefreshCw, Save, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
@@ -21,6 +14,7 @@ import { useReadinessNotice } from "../../hooks/useReadinessNotice";
 import { adminHostsAPI } from "../../utils/api";
 import { isHostsNotReady } from "../../utils/hypervisorApi";
 import { notReadySentences } from "../../utils/hypervisorText";
+import { failedToLoad } from "../../utils/loadErrors";
 import {
 	fieldErrors,
 	policyKeys,
@@ -40,6 +34,7 @@ import {
 	settingsForWrite,
 } from "../../utils/policySettings";
 import { REBOOT_POLICY_OPTIONS } from "../../utils/rebootApi";
+import LoadError from "../LoadError";
 import PageHeader from "../layout/PageHeader";
 import TableShell from "../ui/TableShell";
 import ActionsSection from "./ActionsSection";
@@ -346,15 +341,8 @@ const OverrideEditor = ({ host }) => {
 			</div>
 		);
 	}
-	if (override.error) {
-		return (
-			<div className="bg-danger-50 dark:bg-danger-900 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex gap-3">
-				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />
-				<p className="text-sm text-danger-700 dark:text-danger-300">
-					{refusalMessage(override.error, "Could not load the override")}
-				</p>
-			</div>
-		);
+	if (failedToLoad(override)) {
+		return <LoadError query={override} what="the override" />;
 	}
 
 	const sectionProps = {
@@ -519,11 +507,12 @@ const sectionList = (sections) =>
 
 const OverridesList = ({ onOpen }) => {
 	const [offset, setOffset] = useState(0);
-	const { data, isLoading, error } = useQuery({
+	const listQuery = useQuery({
 		queryKey: policyKeys.overrides(offset),
 		queryFn: () => policyOverridesAPI.list({ limit: PAGE_SIZE, offset }),
 		placeholderData: keepPreviousData,
 	});
+	const { data, isLoading } = listQuery;
 	const rows = data?.overrides ?? [];
 	const total = data?.total ?? 0;
 	const open = (row) =>
@@ -542,10 +531,8 @@ const OverridesList = ({ onOpen }) => {
 				<div className="flex items-center justify-center h-24">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
-			) : error ? (
-				<p className="text-sm text-danger-600 dark:text-danger-400">
-					{refusalMessage(error, "Could not load the overrides")}
-				</p>
+			) : failedToLoad(listQuery) ? (
+				<LoadError query={listQuery} what="the overrides" />
 			) : rows.length === 0 ? (
 				<p className="text-sm text-secondary-500 dark:text-white">
 					No host has an override. Every host follows its policy.

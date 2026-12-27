@@ -408,6 +408,50 @@ func (q *Queries) ListNotificationDeliveryLog(ctx context.Context, arg ListNotif
 	return items, nil
 }
 
+const listNotificationDestinationNames = `-- name: ListNotificationDestinationNames :many
+SELECT id, channel_type, display_name, enabled, (config_encrypted <> '')::boolean AS has_secret, created_at, updated_at
+FROM notification_destinations ORDER BY display_name
+`
+
+type ListNotificationDestinationNamesRow struct {
+	ID          string           `json:"id"`
+	ChannelType string           `json:"channel_type"`
+	DisplayName string           `json:"display_name"`
+	Enabled     bool             `json:"enabled"`
+	HasSecret   bool             `json:"has_secret"`
+	CreatedAt   pgtype.Timestamp `json:"created_at"`
+	UpdatedAt   pgtype.Timestamp `json:"updated_at"`
+}
+
+// Without the configuration, which can have 64 KB.
+func (q *Queries) ListNotificationDestinationNames(ctx context.Context) ([]ListNotificationDestinationNamesRow, error) {
+	rows, err := q.db.Query(ctx, listNotificationDestinationNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListNotificationDestinationNamesRow
+	for rows.Next() {
+		var i ListNotificationDestinationNamesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChannelType,
+			&i.DisplayName,
+			&i.Enabled,
+			&i.HasSecret,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listNotificationDestinations = `-- name: ListNotificationDestinations :many
 SELECT id, channel_type, display_name, config_encrypted, enabled, created_at, updated_at FROM notification_destinations ORDER BY display_name
 `
@@ -502,7 +546,7 @@ const listNotificationRoutesForEvent = `-- name: ListNotificationRoutesForEvent 
 SELECT
     r.id, r.destination_id, r.event_types, r.min_severity, r.host_group_ids, r.host_ids, r.match_rules, r.enabled AS route_enabled,
     r.created_at, r.updated_at,
-    d.channel_type, d.display_name AS destination_display_name, d.config_encrypted, d.enabled AS destination_enabled
+    d.channel_type, d.enabled AS destination_enabled
 FROM notification_routes r
 JOIN notification_destinations d ON d.id = r.destination_id
 WHERE r.enabled = true AND d.enabled = true
@@ -511,20 +555,18 @@ ORDER BY r.id
 `
 
 type ListNotificationRoutesForEventRow struct {
-	ID                     string           `json:"id"`
-	DestinationID          string           `json:"destination_id"`
-	EventTypes             []byte           `json:"event_types"`
-	MinSeverity            string           `json:"min_severity"`
-	HostGroupIds           []byte           `json:"host_group_ids"`
-	HostIds                []byte           `json:"host_ids"`
-	MatchRules             []byte           `json:"match_rules"`
-	RouteEnabled           bool             `json:"route_enabled"`
-	CreatedAt              pgtype.Timestamp `json:"created_at"`
-	UpdatedAt              pgtype.Timestamp `json:"updated_at"`
-	ChannelType            string           `json:"channel_type"`
-	DestinationDisplayName string           `json:"destination_display_name"`
-	ConfigEncrypted        string           `json:"config_encrypted"`
-	DestinationEnabled     bool             `json:"destination_enabled"`
+	ID                 string           `json:"id"`
+	DestinationID      string           `json:"destination_id"`
+	EventTypes         []byte           `json:"event_types"`
+	MinSeverity        string           `json:"min_severity"`
+	HostGroupIds       []byte           `json:"host_group_ids"`
+	HostIds            []byte           `json:"host_ids"`
+	MatchRules         []byte           `json:"match_rules"`
+	RouteEnabled       bool             `json:"route_enabled"`
+	CreatedAt          pgtype.Timestamp `json:"created_at"`
+	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
+	ChannelType        string           `json:"channel_type"`
+	DestinationEnabled bool             `json:"destination_enabled"`
 }
 
 func (q *Queries) ListNotificationRoutesForEvent(ctx context.Context, dollar_1 string) ([]ListNotificationRoutesForEventRow, error) {
@@ -548,8 +590,6 @@ func (q *Queries) ListNotificationRoutesForEvent(ctx context.Context, dollar_1 s
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.ChannelType,
-			&i.DestinationDisplayName,
-			&i.ConfigEncrypted,
 			&i.DestinationEnabled,
 		); err != nil {
 			return nil, err

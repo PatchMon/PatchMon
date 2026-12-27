@@ -1,10 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CalendarDays, RefreshCw, Rss } from "lucide-react";
 import { AllFeeds } from "../../components/calendar/SubscribeModal";
+import LoadError from "../../components/LoadError";
 import Toggle from "../../components/ui/Toggle";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { settingsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const SETTINGS_KEY = ["settings"];
 
@@ -91,21 +93,8 @@ const FeedSettings = () => {
 		);
 	}
 
-	if (settingsQuery.isError) {
-		return (
-			<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4">
-				<p className="text-sm font-medium text-danger-800 dark:text-danger-200">
-					Could not load settings
-				</p>
-				<button
-					type="button"
-					onClick={() => settingsQuery.refetch()}
-					className="mt-2 btn-danger text-xs"
-				>
-					Try again
-				</button>
-			</div>
-		);
+	if (failedToLoad(settingsQuery)) {
+		return <LoadError query={settingsQuery} what="the settings" />;
 	}
 
 	const { enabled, maxDetail } = calendarSettingsFrom(settingsQuery.data);

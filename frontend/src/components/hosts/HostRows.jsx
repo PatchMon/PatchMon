@@ -314,7 +314,7 @@ const renderHostCell = (column, host, p) => {
 					value={groupIds}
 					onSave={(newGroupIds) => onGroupsChange(host.id, newGroupIds)}
 					disabled={!onGroupsChange}
-					options={hostGroups || []}
+					options={hostGroups}
 					placeholder="Select groups..."
 					className="w-full"
 					compactWhenCrowded

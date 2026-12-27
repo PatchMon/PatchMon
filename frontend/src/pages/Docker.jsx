@@ -23,6 +23,7 @@ import UpdateStatusBadge, {
 	RecreateNeededBadge,
 } from "../components/docker/UpdateStatusBadge";
 import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
@@ -43,6 +44,7 @@ import {
 	getSourceDisplayName,
 	UPDATE_STATUS_FILTERS,
 } from "../utils/docker";
+import { failedToLoad } from "../utils/loadErrors";
 
 // Every tab's data plus the stat cards live under this prefix, so one key
 // covers the lot. The per-tab dispatch this replaces never refreshed the cards.
@@ -144,7 +146,7 @@ const Docker = () => {
 	}, [updatesFilter, setSearchParams]);
 
 	// Fetch Docker dashboard data
-	const { data: dashboard, isLoading: dashboardLoading } = useQuery({
+	const dashboardQuery = useQuery({
 		queryKey: ["docker", "dashboard"],
 		queryFn: async () => {
 			const response = await api.get("/docker/dashboard");
@@ -154,7 +156,10 @@ const Docker = () => {
 	});
 
 	// Fetch containers
-	const { data: containersData, isLoading: containersLoading } = useQuery({
+	const { data: dashboard, isLoading: dashboardLoading } = dashboardQuery;
+	const noFigures = failedToLoad(dashboardQuery);
+
+	const containersQuery = useQuery({
 		queryKey: ["docker", "containers", statusFilter],
 		queryFn: async () => {
 			const params = new URLSearchParams();
@@ -167,7 +172,10 @@ const Docker = () => {
 	});
 
 	// Fetch images
-	const { data: imagesData, isLoading: imagesLoading } = useQuery({
+	const { data: containersData, isLoading: containersLoading } =
+		containersQuery;
+
+	const imagesQuery = useQuery({
 		queryKey: ["docker", "images", sourceFilter, updatesFilter],
 		queryFn: async () => {
 			const params = new URLSearchParams();
@@ -181,13 +189,9 @@ const Docker = () => {
 	});
 
 	// Fetch hosts
-	const {
-		data: hostsData,
-		isLoading: hostsLoading,
-		isError: hostsError,
-		error: hostsErrorDetail,
-		refetch: refetchHosts,
-	} = useQuery({
+	const { data: imagesData, isLoading: imagesLoading } = imagesQuery;
+
+	const hostsQuery = useQuery({
 		queryKey: ["docker", "hosts"],
 		queryFn: async () => {
 			const response = await api.get("/docker/hosts?limit=1000");
@@ -197,13 +201,9 @@ const Docker = () => {
 	});
 
 	// Fetch volumes
-	const {
-		data: volumesData,
-		isLoading: volumesLoading,
-		isError: volumesError,
-		error: volumesErrorDetail,
-		refetch: refetchVolumes,
-	} = useQuery({
+	const { data: hostsData, isLoading: hostsLoading } = hostsQuery;
+
+	const volumesQuery = useQuery({
 		queryKey: ["docker", "volumes", driverFilter],
 		queryFn: async () => {
 			const params = new URLSearchParams();
@@ -216,13 +216,9 @@ const Docker = () => {
 	});
 
 	// Fetch networks
-	const {
-		data: networksData,
-		isLoading: networksLoading,
-		isError: networksError,
-		error: networksErrorDetail,
-		refetch: refetchNetworks,
-	} = useQuery({
+	const { data: volumesData, isLoading: volumesLoading } = volumesQuery;
+
+	const networksQuery = useQuery({
 		queryKey: ["docker", "networks", driverFilter],
 		queryFn: async () => {
 			const params = new URLSearchParams();
@@ -233,6 +229,8 @@ const Docker = () => {
 		},
 		enabled: activeTab === "networks",
 	});
+
+	const { data: networksData, isLoading: networksLoading } = networksQuery;
 
 	// Delete container mutation
 	const deleteContainerMutation = useMutation({
@@ -768,7 +766,11 @@ const Docker = () => {
 						dashboardLoading ? (
 							<span className="animate-pulse">-</span>
 						) : (
-							<CountUp value={dashboard?.stats?.totalHostsWithDocker || 0} />
+							<CountUp
+								value={
+									noFigures ? "-" : dashboard?.stats?.totalHostsWithDocker || 0
+								}
+							/>
 						)
 					}
 				/>
@@ -781,11 +783,15 @@ const Docker = () => {
 						dashboardLoading ? (
 							<span className="animate-pulse">-</span>
 						) : (
-							<CountUp value={dashboard?.stats?.runningContainers || 0} />
+							<CountUp
+								value={
+									noFigures ? "-" : dashboard?.stats?.runningContainers || 0
+								}
+							/>
 						)
 					}
 					suffix={
-						dashboardLoading
+						dashboardLoading || noFigures
 							? undefined
 							: `/ ${dashboard?.stats?.totalContainers || 0} total`
 					}
@@ -799,7 +805,9 @@ const Docker = () => {
 						dashboardLoading ? (
 							<span className="animate-pulse">-</span>
 						) : (
-							<CountUp value={dashboard?.stats?.totalImages || 0} />
+							<CountUp
+								value={noFigures ? "-" : dashboard?.stats?.totalImages || 0}
+							/>
 						)
 					}
 				/>
@@ -812,11 +820,15 @@ const Docker = () => {
 						dashboardLoading ? (
 							<span className="animate-pulse">-</span>
 						) : (
-							<CountUp value={dashboard?.stats?.availableUpdates || 0} />
+							<CountUp
+								value={
+									noFigures ? "-" : dashboard?.stats?.availableUpdates || 0
+								}
+							/>
 						)
 					}
 					title={
-						dashboardLoading
+						dashboardLoading || noFigures
 							? "Updates Available"
 							: `Updates Available: ${dashboard?.stats?.containersNeedingRecreate || 0} container${dashboard?.stats?.containersNeedingRecreate === 1 ? "" : "s"} to recreate${
 									dashboard?.stats?.lastImageCheckAt
@@ -947,6 +959,8 @@ const Docker = () => {
 										Loading stacks...
 									</p>
 								</div>
+							) : failedToLoad(containersQuery) ? (
+								<LoadError query={containersQuery} what="the stacks" />
 							) : (
 								<StacksView
 									containers={filteredContainers}
@@ -963,6 +977,8 @@ const Docker = () => {
 										Loading containers...
 									</p>
 								</div>
+							) : failedToLoad(containersQuery) ? (
+								<LoadError query={containersQuery} what="the containers" />
 							) : filteredContainers.length === 0 ? (
 								<div className="text-center py-8">
 									<Container className="h-12 w-12 mx-auto text-secondary-400" />
@@ -1169,6 +1185,8 @@ const Docker = () => {
 										Loading images...
 									</p>
 								</div>
+							) : failedToLoad(imagesQuery) ? (
+								<LoadError query={imagesQuery} what="the images" />
 							) : filteredImages.length === 0 ? (
 								<div className="text-center py-8">
 									<Package className="h-12 w-12 mx-auto text-secondary-400" />
@@ -1382,24 +1400,8 @@ const Docker = () => {
 										Loading hosts...
 									</p>
 								</div>
-							) : hostsError ? (
-								<div className="text-center py-8">
-									<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
-									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-										Failed to load hosts
-									</h3>
-									<p className="mt-1 text-sm text-secondary-500">
-										{formatError(hostsErrorDetail)}
-									</p>
-									<button
-										type="button"
-										onClick={() => refetchHosts()}
-										className="mt-4 btn-outline inline-flex items-center gap-2"
-									>
-										<RefreshCw className="h-4 w-4" />
-										Retry
-									</button>
-								</div>
+							) : failedToLoad(hostsQuery) ? (
+								<LoadError query={hostsQuery} what="the hosts with Docker" />
 							) : filteredHosts.length === 0 ? (
 								<div className="text-center py-8">
 									<Server className="h-12 w-12 mx-auto text-secondary-400" />
@@ -1567,24 +1569,8 @@ const Docker = () => {
 										Loading volumes...
 									</p>
 								</div>
-							) : volumesError ? (
-								<div className="text-center py-8">
-									<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
-									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-										Failed to load volumes
-									</h3>
-									<p className="mt-1 text-sm text-secondary-500">
-										{formatError(volumesErrorDetail)}
-									</p>
-									<button
-										type="button"
-										onClick={() => refetchVolumes()}
-										className="mt-4 btn-outline inline-flex items-center gap-2"
-									>
-										<RefreshCw className="h-4 w-4" />
-										Retry
-									</button>
-								</div>
+							) : failedToLoad(volumesQuery) ? (
+								<LoadError query={volumesQuery} what="the volumes" />
 							) : filteredVolumes.length === 0 ? (
 								<div className="text-center py-8">
 									<HardDrive className="h-12 w-12 mx-auto text-secondary-400" />
@@ -1833,24 +1819,8 @@ const Docker = () => {
 										Loading networks...
 									</p>
 								</div>
-							) : networksError ? (
-								<div className="text-center py-8">
-									<AlertTriangle className="h-12 w-12 mx-auto text-red-500" />
-									<h3 className="mt-2 text-sm font-medium text-secondary-900 dark:text-white">
-										Failed to load networks
-									</h3>
-									<p className="mt-1 text-sm text-secondary-500">
-										{formatError(networksErrorDetail)}
-									</p>
-									<button
-										type="button"
-										onClick={() => refetchNetworks()}
-										className="mt-4 btn-outline inline-flex items-center gap-2"
-									>
-										<RefreshCw className="h-4 w-4" />
-										Retry
-									</button>
-								</div>
+							) : failedToLoad(networksQuery) ? (
+								<LoadError query={networksQuery} what="the networks" />
 							) : filteredNetworks.length === 0 ? (
 								<div className="text-center py-8">
 									<Network className="h-12 w-12 mx-auto text-secondary-400" />

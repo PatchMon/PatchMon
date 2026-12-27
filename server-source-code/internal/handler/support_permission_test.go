@@ -122,11 +122,13 @@ func TestUpdateRoleSupportPermission(t *testing.T) {
 }
 
 func TestRoleResponsesCarryCanUseSupport(t *testing.T) {
-	t.Parallel()
-	h := NewPermissionsHandler(rolesInMemory(
-		models.RolePermission{Role: "resp_on", CanUseSupport: true},
-		models.RolePermission{Role: "resp_off", CanViewHosts: true},
-	))
+	perms := store.NewPermissionsStore(testDatabase(t))
+	for _, p := range []models.RolePermission{{Role: "resp_on", CanUseSupport: true}, {Role: "resp_off", CanViewHosts: true}} {
+		if err := perms.UpsertRole(context.Background(), &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewPermissionsHandler(perms)
 	get := func(handler http.HandlerFunc, role string, out any) {
 		t.Helper()
 		rec := httptest.NewRecorder()

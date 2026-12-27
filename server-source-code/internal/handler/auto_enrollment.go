@@ -96,6 +96,11 @@ func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *sto
 
 // List handles GET /auto-enrollment/tokens
 func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
+	place := placeForStored(w, r, h.tokens, store.EnrolmentTokens)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.tokens.List(r.Context())
 	if err != nil {
 		if h.log != nil {
@@ -108,7 +113,7 @@ func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
 	for i, row := range rows {
 		items[i] = store.RowToTokenListItem(row)
 	}
-	JSON(w, http.StatusOK, items)
+	place.json(items)
 }
 
 // GetByID handles GET /auto-enrollment/tokens/{tokenId}
@@ -242,6 +247,9 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Scopes:             scopesBytes,
 		UpdatedAt:          now,
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if errors.Is(err, store.ErrTokenOwner) {
 		Error(w, http.StatusConflict, "A client user cannot own an active token")
 		return
@@ -386,6 +394,9 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if errors.Is(err, store.ErrTokenOwner) {
 		Error(w, http.StatusConflict, "This token belongs to a client user, so it cannot be active. Delete it and create a new one")
 		return

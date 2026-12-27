@@ -8162,6 +8162,7 @@ Since 2.2.0 these lists of the web interface's API have an end. A script that re
 | Request | Most rows | The rest |
 |---------|-----------|----------|
 | `GET /api/v1/alerts` without `page` or `limit` | 1,000, the newest first. `total` is the number of all alerts | `page` and `limit` (up to 500) |
+| `GET /api/v1/alerts/{id}/history` | 200, the newest first. `total` is the number of all entries | `page` |
 | `GET /api/v1/vulnerabilities/findings` | 500. `total` is the number of all findings | Send the `next` value of the answer as `after`, until `next` is `null` |
 | `GET /api/v1/docker/containers`, `images`, `volumes`, `networks` and `hosts` | 1,000 | `page` and `limit` |
 

@@ -1052,6 +1052,11 @@ func (h *ComplianceHandler) GetRules(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ruleDetailTexts selects what the detail of a rule reads: its texts, and those of its result in the latest scan of each host.
+const ruleDetailTexts = `SELECT concat(title, description, rationale, remediation) FROM compliance_rules WHERE id = $1
+	UNION ALL SELECT concat(left(cr.finding, 4000), left(cr.actual, 4000), left(cr.expected, 4000)) FROM compliance_results cr WHERE cr.rule_id = $1 AND cr.scan_id IN (
+		SELECT DISTINCT ON (host_id) id FROM compliance_scans WHERE status = 'completed' AND profile_id = (SELECT profile_id FROM compliance_rules WHERE id = $1) ORDER BY host_id, completed_at DESC)`
+
 // GetRuleDetail returns rule detail with affected hosts.
 func (h *ComplianceHandler) GetRuleDetail(w http.ResponseWriter, r *http.Request) {
 	ruleID := chi.URLParam(r, "ruleId")
@@ -1059,6 +1064,11 @@ func (h *ComplianceHandler) GetRuleDetail(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusBadRequest, "Invalid rule ID format")
 		return
 	}
+	place := placeForRows(w, r, h.complianceStore, ruleDetailTexts, ruleID)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	detail, err := h.complianceStore.GetRuleDetail(r.Context(), ruleID)
 	if err != nil {
 		slog.Error("compliance rule detail failed", "error", err, "rule_id", ruleID)
@@ -1074,7 +1084,7 @@ func (h *ComplianceHandler) GetRuleDetail(w http.ResponseWriter, r *http.Request
 		})
 	}
 	rule := detail.Rule
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"rule": map[string]interface{}{
 			"id": rule.ID, "rule_ref": rule.RuleRef, "title": rule.Title,
 			"description": rule.Description, "rationale": rule.Rationale,

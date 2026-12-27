@@ -175,6 +175,59 @@ describe("Hosts table config version", () => {
 		expect(within(row).getByText("Requires agent 2.1.4")).toBeInTheDocument();
 	});
 
+	it("changes no column while the saved ones are loading or failed", async () => {
+		let fail;
+		userPreferencesAPI.get.mockImplementationOnce(
+			() =>
+				new Promise((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		userPreferencesAPI.update.mockClear();
+		renderHosts();
+		await screen.findAllByText("old-agent");
+		fireEvent.click(screen.getByRole("button", { name: /Columns/ }));
+		const dialog = await screen.findByRole("dialog");
+		const locked = () => {
+			const hide = within(dialog).getAllByRole("button", {
+				name: /^(Hide|Show) .* column$/,
+			});
+			for (const control of [
+				hide[0],
+				within(dialog).getByRole("button", { name: "Reset to Default" }),
+			]) {
+				expect(control).toBeDisabled();
+				fireEvent.click(control);
+			}
+			expect(userPreferencesAPI.update).not.toHaveBeenCalled();
+			expect(localStorage.getItem("hosts-column-config")).toBeFalsy();
+		};
+		expect(dialog).toHaveTextContent("Loading your saved columns");
+		locked();
+		fail(new Error("down"));
+		await waitFor(() =>
+			expect(dialog).toHaveTextContent(
+				/Could not load your saved columns\. .*They cannot be changed until they are loaded/,
+			),
+		);
+		locked();
+		userPreferencesAPI.get.mockResolvedValue({
+			data: {
+				hosts_column_config: [
+					{ id: "config_version", visible: true, order: 8 },
+				],
+			},
+		});
+		fireEvent.click(within(dialog).getByRole("button", { name: "Try again" }));
+		const hide = await within(dialog).findByRole("button", {
+			name: "Hide Config version column",
+		});
+		fireEvent.click(hide);
+		await waitFor(() =>
+			expect(userPreferencesAPI.update).toHaveBeenCalledTimes(1),
+		);
+	});
+
 	it("sorts by config version from its header, like Agent Version", async () => {
 		userPreferencesAPI.get.mockImplementation(() =>
 			Promise.resolve({

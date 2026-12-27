@@ -66,7 +66,7 @@ func (h *NotificationsHandler) timezoneForRequest(ctx context.Context) string {
 
 // ListDestinations GET /notifications/destinations
 func (h *NotificationsHandler) ListDestinations(w http.ResponseWriter, r *http.Request) {
-	rows, err := h.q(r.Context()).ListNotificationDestinations(r.Context())
+	rows, err := h.q(r.Context()).ListNotificationDestinationNames(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list destinations")
 		return
@@ -78,7 +78,7 @@ func (h *NotificationsHandler) ListDestinations(w http.ResponseWriter, r *http.R
 			"channel_type": d.ChannelType,
 			"display_name": d.DisplayName,
 			"enabled":      d.Enabled,
-			"has_secret":   d.ConfigEncrypted != "",
+			"has_secret":   d.HasSecret,
 			"created_at":   pgTime(d.CreatedAt),
 			"updated_at":   pgTime(d.UpdatedAt),
 		}
@@ -268,6 +268,11 @@ func (h *NotificationsHandler) DeleteDestination(w http.ResponseWriter, r *http.
 
 // ListRoutes GET /notifications/routes
 func (h *NotificationsHandler) ListRoutes(w http.ResponseWriter, r *http.Request) {
+	place := placeForStored(w, r, h.db, store.EventRules)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.q(r.Context()).ListNotificationRoutes(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list routes")
@@ -290,7 +295,7 @@ func (h *NotificationsHandler) ListRoutes(w http.ResponseWriter, r *http.Request
 			"updated_at":               pgTime(row.UpdatedAt),
 		}
 	}
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 func jsonOrEmpty(b []byte) json.RawMessage {
@@ -339,16 +344,24 @@ func (h *NotificationsHandler) CreateRoute(w http.ResponseWriter, r *http.Reques
 	if req.Enabled != nil {
 		en = *req.Enabled
 	}
-	row, err := h.q(r.Context()).CreateNotificationRoute(r.Context(), db.CreateNotificationRouteParams{
-		ID:            uuid.New().String(),
-		DestinationID: req.DestinationID,
-		EventTypes:    eventTypes,
-		MinSeverity:   ms,
-		HostGroupIds:  hostGroupIDs,
-		HostIds:       hostIDs,
-		MatchRules:    rules,
-		Enabled:       en,
+	id := uuid.New().String()
+	var row db.NotificationRoute
+	err := store.EventRules.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		row, err = q.CreateNotificationRoute(r.Context(), db.CreateNotificationRouteParams{
+			ID:            id,
+			DestinationID: req.DestinationID,
+			EventTypes:    eventTypes,
+			MinSeverity:   ms,
+			HostGroupIds:  hostGroupIDs,
+			HostIds:       hostIDs,
+			MatchRules:    rules,
+			Enabled:       en,
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to create route")
 		return
@@ -405,16 +418,23 @@ func (h *NotificationsHandler) UpdateRoute(w http.ResponseWriter, r *http.Reques
 	if req.Enabled != nil {
 		en = *req.Enabled
 	}
-	row, err := h.q(r.Context()).UpdateNotificationRoute(r.Context(), db.UpdateNotificationRouteParams{
-		ID:            id,
-		DestinationID: did,
-		EventTypes:    eventTypes,
-		MinSeverity:   ms,
-		HostGroupIds:  hostGroupIDs,
-		HostIds:       hostIDs,
-		MatchRules:    rules,
-		Enabled:       en,
+	var row db.NotificationRoute
+	err = store.EventRules.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		row, err = q.UpdateNotificationRoute(r.Context(), db.UpdateNotificationRouteParams{
+			ID:            id,
+			DestinationID: did,
+			EventTypes:    eventTypes,
+			MinSeverity:   ms,
+			HostGroupIds:  hostGroupIDs,
+			HostIds:       hostIDs,
+			MatchRules:    rules,
+			Enabled:       en,
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update route")
 		return
@@ -692,6 +712,11 @@ func (h *NotificationsHandler) scheduledReportToMap(row db.ScheduledReport) map[
 
 // ListScheduledReports GET /notifications/scheduled-reports
 func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *http.Request) {
+	place := placeForStored(w, r, h.db, store.ScheduledReports)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := h.q(r.Context()).ListScheduledReports(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to list")
@@ -701,12 +726,12 @@ func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *ht
 	for i := range rows {
 		out[i] = h.scheduledReportToMap(rows[i])
 	}
-	JSON(w, http.StatusOK, out)
+	place.json(out)
 }
 
 // reportDestinations returns the IDs to store: each existing destination once. It answers the request when there are too many.
 func (h *NotificationsHandler) reportDestinations(w http.ResponseWriter, r *http.Request, ids []string) ([]byte, bool) {
-	rows, err := h.q(r.Context()).ListNotificationDestinations(r.Context())
+	rows, err := h.q(r.Context()).ListNotificationDestinationNames(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to read the destinations")
 		return nil, false
@@ -764,17 +789,24 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 		return
 	}
 	id := uuid.New().String()
-	row, err := h.q(r.Context()).CreateScheduledReport(r.Context(), db.CreateScheduledReportParams{
-		ID:             id,
-		Name:           req.Name,
-		CronExpr:       cron,
-		Enabled:        en,
-		Definition:     def,
-		DestinationIds: dest,
-		Timezone:       tz,
-		NextRunAt:      pgtime.From(next),
-		LastRunAt:      pgtype.Timestamp{Valid: false},
+	var row db.ScheduledReport
+	err = store.ScheduledReports.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		row, err = q.CreateScheduledReport(r.Context(), db.CreateScheduledReportParams{
+			ID:             id,
+			Name:           req.Name,
+			CronExpr:       cron,
+			Enabled:        en,
+			Definition:     def,
+			DestinationIds: dest,
+			Timezone:       tz,
+			NextRunAt:      pgtime.From(next),
+			LastRunAt:      pgtype.Timestamp{Valid: false},
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to create")
 		return
@@ -844,17 +876,24 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 			nextAt = pgtime.From(n)
 		}
 	}
-	row, err := h.q(r.Context()).UpdateScheduledReport(r.Context(), db.UpdateScheduledReportParams{
-		ID:             id,
-		Name:           name,
-		CronExpr:       cron,
-		Enabled:        en,
-		Definition:     def,
-		DestinationIds: dest,
-		Timezone:       tz,
-		NextRunAt:      nextAt,
-		LastRunAt:      ex.LastRunAt,
+	var row db.ScheduledReport
+	err = store.ScheduledReports.Write(r.Context(), h.db.DB(r.Context()), id, func(q *db.Queries) (err error) {
+		row, err = q.UpdateScheduledReport(r.Context(), db.UpdateScheduledReportParams{
+			ID:             id,
+			Name:           name,
+			CronExpr:       cron,
+			Enabled:        en,
+			Definition:     def,
+			DestinationIds: dest,
+			Timezone:       tz,
+			NextRunAt:      nextAt,
+			LastRunAt:      ex.LastRunAt,
+		})
+		return err
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to update")
 		return

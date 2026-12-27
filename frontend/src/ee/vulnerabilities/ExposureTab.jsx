@@ -354,7 +354,7 @@ const ExposureTab = ({ section, onSection, kinds = FINDING_KINDS }) => {
 			</div>
 			{current.isLoading ? (
 				<LoadingBlock className="h-40" />
-			) : current.error ? (
+			) : current.error && !current.data ? (
 				<ErrorPanel error={current.error} onRetry={current.refetch} />
 			) : rows.length === 0 ? (
 				<EmptyState

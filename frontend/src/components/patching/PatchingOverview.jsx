@@ -49,7 +49,7 @@ const PatchingOverview = () => {
 		);
 	}
 
-	if (error) {
+	if (error && !dashboard) {
 		return (
 			<>
 				{header}

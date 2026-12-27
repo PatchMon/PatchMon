@@ -221,7 +221,9 @@ func (h *AlertsHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 	successData(w, alert)
 }
 
-// GetHistory handles GET /alerts/:id/history.
+const alertHistoryPage = 200
+
+// GetHistory handles GET /alerts/:id/history: the newest first, and more with page.
 func (h *AlertsHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
 	if id == "" {
@@ -229,13 +231,18 @@ func (h *AlertsHandler) GetHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d := h.db.DB(r.Context())
-	rows, err := d.Queries.ListAlertHistoryByAlertID(r.Context(), id)
+	total, err := d.Queries.CountAlertHistory(r.Context(), id)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch alert history")
 		return
 	}
-	out := alertHistoryResponse(rows)
-	successData(w, out)
+	page := clampPageForLimit(parseIntQuery(r, "page", 1), alertHistoryPage)
+	rows, err := d.Queries.ListAlertHistoryByAlertID(r.Context(), db.ListAlertHistoryByAlertIDParams{AlertID: id, RowLimit: alertHistoryPage, RowOffset: int32((page - 1) * alertHistoryPage)})
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to fetch alert history")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]interface{}{"success": true, "data": alertHistoryResponse(rows), "total": total, "page": page})
 }
 
 func alertHistoryResponse(rows []db.ListAlertHistoryByAlertIDRow) []map[string]interface{} {
@@ -279,7 +286,7 @@ func (h *AlertsHandler) PerformAction(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		Action   string                 `json:"action"`
-		Metadata map[string]interface{} `json:"metadata" max:"16384"`
+		Metadata map[string]interface{} `json:"metadata" max:"1024"`
 	}
 	if err := decodeJSON(r, &req); err != nil || req.Action == "" {
 		Error(w, http.StatusBadRequest, "Invalid request body")

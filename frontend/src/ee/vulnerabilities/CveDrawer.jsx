@@ -183,7 +183,7 @@ const CveDrawer = ({
 					<div className="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-5">
 						{stored.isLoading ? (
 							<LoadingBlock className="h-40" />
-						) : stored.error ? (
+						) : stored.error && !stored.data ? (
 							<ErrorPanel error={stored.error} onRetry={stored.refetch} />
 						) : (
 							<>

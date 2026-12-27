@@ -210,6 +210,7 @@ type Querier interface {
 	// The since_ts arg uses sqlc.narg (nullable) on both branches; pgx encodes
 	// pgtype.Timestamp{Valid:false} as SQL NULL, which the IS NULL guard catches.
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
+	CountAlertHistory(ctx context.Context, alertID string) (int32, error)
 	CountAlertsByType(ctx context.Context) ([]CountAlertsByTypeRow, error)
 	CountAllHosts(ctx context.Context) (int64, error)
 	CountAllPatchRunsByStatus(ctx context.Context) ([]CountAllPatchRunsByStatusRow, error)
@@ -392,6 +393,8 @@ type Querier interface {
 	DeleteOldGuestJobs(ctx context.Context, before pgtype.Timestamptz) error
 	DeleteOldMCPOAuthActivity(ctx context.Context) error
 	DeleteOldMCPPatchRequests(ctx context.Context) error
+	// Keeps what GetAcceptedVersionsByUserID returns.
+	DeleteOldReleaseNotesAcceptances(ctx context.Context, userID string) error
 	// Retention sweep target, deliberately batched. Steady state deletes a day's
 	// worth of rows, but the FIRST sweep after upgrading an existing install has
 	// to clear the entire pre-2.0.3 update_history backlog, which was never pruned
@@ -913,12 +916,13 @@ type Querier interface {
 	ListActiveRollouts(ctx context.Context) ([]ListActiveRolloutsRow, error)
 	ListActiveSuperadminSignIns(ctx context.Context) ([]ListActiveSuperadminSignInsRow, error)
 	ListActiveTokensCreatedByUser(ctx context.Context, createdByUserID *string) ([]ListActiveTokensCreatedByUserRow, error)
-	ListActiveUsers(ctx context.Context) ([]User, error)
+	ListActiveUsers(ctx context.Context) ([]ListActiveUsersRow, error)
 	ListAfterRuleHosts(ctx context.Context) ([]ListAfterRuleHostsRow, error)
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
 	ListAlertConfig(ctx context.Context) ([]ListAlertConfigRow, error)
-	ListAlertHistoryByAlertID(ctx context.Context, alertID string) ([]ListAlertHistoryByAlertIDRow, error)
+	// Metadata over 1 KB is left out but for the reason, which the pages show.
+	ListAlertHistoryByAlertID(ctx context.Context, arg ListAlertHistoryByAlertIDParams) ([]ListAlertHistoryByAlertIDRow, error)
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
 	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)
@@ -967,6 +971,7 @@ type Querier interface {
 	ListExistingHostApiIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	ListExpiredGuestJobs(ctx context.Context, now pgtype.Timestamptz) ([]string, error)
 	ListFindings(ctx context.Context, arg ListFindingsParams) ([]ListFindingsRow, error)
+	ListFirstPatchRunItems(ctx context.Context, arg ListFirstPatchRunItemsParams) ([]PatchRunItem, error)
 	// One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name. A number of an own workspace that was never counted is -1.
 	ListFleetClientRows(ctx context.Context, arg ListFleetClientRowsParams) ([]ListFleetClientRowsRow, error)
 	ListFleetClients(ctx context.Context, id *string) ([]MspFleetClient, error)
@@ -1046,6 +1051,8 @@ type Querier interface {
 	ListNodeGuestIdentities(ctx context.Context, nodeHostID string) ([]ListNodeGuestIdentitiesRow, error)
 	ListNodeGuests(ctx context.Context, arg ListNodeGuestsParams) ([]ListNodeGuestsRow, error)
 	ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]ListNotificationDeliveryLogRow, error)
+	// Without the configuration, which can have 64 KB.
+	ListNotificationDestinationNames(ctx context.Context) ([]ListNotificationDestinationNamesRow, error)
 	ListNotificationDestinations(ctx context.Context) ([]NotificationDestination, error)
 	ListNotificationRoutes(ctx context.Context) ([]ListNotificationRoutesRow, error)
 	ListNotificationRoutesForEvent(ctx context.Context, dollar_1 string) ([]ListNotificationRoutesForEventRow, error)
@@ -1111,6 +1118,8 @@ type Querier interface {
 	ListRoles(ctx context.Context) ([]RolePermission, error)
 	ListRolloutEvents(ctx context.Context, arg ListRolloutEventsParams) ([]ListRolloutEventsRow, error)
 	ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]string, error)
+	// For the page of a rollout. Without with_planned a long list of planned packages is left out: there is one for each host.
+	ListRolloutPageHosts(ctx context.Context, arg ListRolloutPageHostsParams) ([]ListRolloutPageHostsRow, error)
 	// An approved validation run is followed by the run its approval created.
 	ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingHostsParams) ([]ListRolloutRingHostsRow, error)
 	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error)
@@ -1435,6 +1444,8 @@ type Querier interface {
 	SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
+	// What a report prints of the hosts with the most pending updates, of all hosts or of host_ids.
+	TopHostsByUpdates(ctx context.Context, arg TopHostsByUpdatesParams) ([]TopHostsByUpdatesRow, error)
 	// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
 	TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error)
 	TouchCalendarFeed(ctx context.Context, arg TouchCalendarFeedParams) error

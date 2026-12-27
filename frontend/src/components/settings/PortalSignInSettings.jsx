@@ -4,6 +4,9 @@ import { useState } from "react";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { portalAPI } from "../../utils/api";
+import { shouldRetryQuery } from "../../utils/license";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import Toggle from "../ui/Toggle";
 
 export const PORTAL_SETTINGS_KEY = ["portalSigninSettings"];
@@ -18,7 +21,8 @@ export const portalSettingsQuery = {
 				if (err.response?.status === 404) return null;
 				throw err;
 			}),
-	retry: false,
+	retry: (count, error) =>
+		error?.response?.status === 503 && shouldRetryQuery(count, error),
 };
 
 const PortalSignInSettings = () => {
@@ -26,7 +30,8 @@ const PortalSignInSettings = () => {
 	const confirm = useConfirm();
 	const { user } = useAuth();
 	const [refusal, setRefusal] = useState("");
-	const { data } = useQuery(portalSettingsQuery);
+	const settingsQuery = useQuery(portalSettingsQuery);
+	const { data } = settingsQuery;
 
 	const save = useMutation({
 		mutationFn: (enabled) =>
@@ -55,6 +60,14 @@ const PortalSignInSettings = () => {
 			queryClient.invalidateQueries({ queryKey: PORTAL_SETTINGS_KEY }),
 	});
 
+	if (failedToLoad(settingsQuery)) {
+		return (
+			<LoadError
+				query={settingsQuery}
+				what="the PatchMon account sign-in setting"
+			/>
+		);
+	}
 	if (!data) return null;
 
 	const canChange = data.can_change === true;

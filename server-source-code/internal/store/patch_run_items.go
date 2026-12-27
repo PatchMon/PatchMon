@@ -57,6 +57,11 @@ func (s *PatchRunsStore) ListItems(ctx context.Context, runID string) ([]db.Patc
 	return d.Queries.ListPatchRunItems(ctx, runID)
 }
 
+// ListFirstItems returns the first items of ListItems.
+func (s *PatchRunsStore) ListFirstItems(ctx context.Context, runID string, limit int32) ([]db.PatchRunItem, error) {
+	return s.db.DB(ctx).Queries.ListFirstPatchRunItems(ctx, db.ListFirstPatchRunItemsParams{PatchRunID: runID, Limit: limit})
+}
+
 // ListPendingItems returns the run's items that the agent has not reported on yet.
 func (s *PatchRunsStore) ListPendingItems(ctx context.Context, runID string) ([]db.PatchRunItem, error) {
 	d := s.db.DB(ctx)

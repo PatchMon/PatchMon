@@ -128,11 +128,12 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const presetHost = { id: hostId, hostname: name, friendly_name: name };
 
 	if (isLoading) return <LoadingBlock />;
-	if (error && error?.response?.status !== 404) {
+	const missing = error?.response?.status === 404;
+	if (error && !missing && !data) {
 		return <ErrorPanel error={error} onRetry={refetch} />;
 	}
 
-	if (error || data?.host?.scanned === false) {
+	if (missing || data?.host?.scanned === false) {
 		return (
 			<div className="card">
 				<EmptyState

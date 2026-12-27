@@ -89,7 +89,7 @@ func TestTheHostListWaitsForAPlace(t *testing.T) {
 	out := &discardedAnswer{h: http.Header{}}
 	live := int64(peakHeap(func() { f.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "/all-hosts", nil)) }))
 	t.Logf("hosts: answer %.1f MiB, asked for %.1f MiB, took %.1f MiB", float64(out.n)/mib, float64(out.place)/mib, float64(live)/mib)
-	if out.code != http.StatusOK || out.place != 5000*readHostRow || live > out.place*3/2+3*mib {
+	if out.code != http.StatusOK || out.place != 5000*readHostRow+5000*1000*readTextBytes || live > out.place*3/2+3*mib {
 		t.Errorf("hosts: %d, asked for %d, took %d", out.code, out.place, live)
 	}
 	f.get("/all-hosts?limit=100")

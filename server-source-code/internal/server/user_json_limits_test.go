@@ -142,14 +142,14 @@ func TestTextsOfUsersHaveALimit(t *testing.T) {
 		{put, "/alerts/config/host_down", "category", 255, text, nil},
 		{put, "/alerts/config/host_down", "auto_assign_conditions", 16 << 10, object, nil},
 		{put, "/alerts/config/host_down", "metadata", 16 << 10, object, nil},
-		{post, "/alerts/x/action", "metadata", 16 << 10, object, map[string]any{"action": "acknowledge"}},
+		{post, "/alerts/x/action", "metadata", 1 << 10, object, map[string]any{"action": "acknowledge"}},
 		{put, "/dashboard-preferences", "preferences", 64 << 10, func(n int) any {
 			return []map[string]any{{"cardId": strings.Repeat("x", n)}}
 		}, nil},
 		{patch, "/user/preferences", "hosts_column_config", 64 << 10, object, nil},
 	} {
 		unit, shown := "characters", c.max
-		if c.max >= 16<<10 {
+		if c.max >= 16<<10 || c.field == "metadata" {
 			unit, shown = "KB", c.max>>10
 		}
 		want := c.field + " must be at most " + strconv.Itoa(shown) + " " + unit

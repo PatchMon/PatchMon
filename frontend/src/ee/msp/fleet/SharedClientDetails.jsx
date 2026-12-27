@@ -1,7 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { UserPlus, Users } from "lucide-react";
 import { Link } from "react-router-dom";
+import LoadError from "../../../components/LoadError";
 import { humaniseIdentifier } from "../../../utils/humanise";
+import { failedUnknown } from "../../../utils/loadErrors";
 import { MAY_ACT_LABEL } from "../manage/MayActField";
 import { mspClientUsersQuery, usersQuery } from "../mspApi";
 import { MUTED } from "./fleetCells";
@@ -15,7 +17,8 @@ const LINK = "btn-outline min-h-[44px] w-fit gap-2 md:min-h-0";
 const TITLE = "text-sm font-medium text-secondary-900 dark:text-white";
 
 const ClientPeople = ({ client }) => {
-	const { data: entries, isPending } = useQuery(mspClientUsersQuery);
+	const peopleQuery = useQuery(mspClientUsersQuery);
+	const { data: entries, isPending } = peopleQuery;
 	const { data: accounts } = useQuery(usersQuery);
 	const people = (entries ?? [])
 		.filter((entry) => entry.client_id === client.id)
@@ -23,6 +26,9 @@ const ClientPeople = ({ client }) => {
 			...entry,
 			account: accounts?.find(({ id }) => id === entry.user_id),
 		}));
+	if (failedUnknown(peopleQuery)) {
+		return <LoadError query={peopleQuery} what="the users" compact />;
+	}
 	if (people.length === 0) {
 		return (
 			<p className={MUTED}>

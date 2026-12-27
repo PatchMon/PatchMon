@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { UserPlus } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import ErrorPanel from "../../../components/ErrorPanel";
+import LoadError from "../../../components/LoadError";
 import {
 	DEFAULT_PASSWORD_POLICY,
 	Field,
@@ -61,7 +62,7 @@ const TextField = ({ label, name, type = "text", form, onChange, error }) => {
 
 const InternalRoleField = ({ value, onChange, error }) => {
 	const id = useId();
-	const { data } = useQuery({
+	const rolesQuery = useQuery({
 		queryKey: ["rolePermissions"],
 		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
 	});
@@ -73,12 +74,13 @@ const InternalRoleField = ({ value, onChange, error }) => {
 				onChange={(event) => onChange(event.target.value)}
 			>
 				<option value="">Choose a role</option>
-				{(data ?? []).map(({ role }) => (
+				{(rolesQuery.data ?? []).map(({ role }) => (
 					<option key={role} value={role}>
 						{humaniseIdentifier(role)}
 					</option>
 				))}
 			</select>
+			<LoadError query={rolesQuery} what="the roles" compact />
 		</Field>
 	);
 };

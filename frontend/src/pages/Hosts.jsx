@@ -41,10 +41,12 @@ import {
 import { useNavigate, useSearchParams } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
 import BulkActionBar from "../components/BulkActionBar";
+import ErrorPanel from "../components/ErrorPanel";
 import CountUp from "../components/glass/CountUp";
 import OpenSnapshotsWarning from "../components/host/OpenSnapshotsWarning";
 import BulkApplyModal from "../components/hosts/BulkApplyModal";
 import HostsGroupSection from "../components/hosts/HostsGroupSection";
+import LoadError from "../components/LoadError";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
@@ -97,6 +99,7 @@ import {
 	hostsToCsv,
 } from "../utils/hostsExport";
 import { KIND_FILTERS, UNNAMED_HYPERVISOR } from "../utils/hypervisorText";
+import { failedToLoad, isUnknown } from "../utils/loadErrors";
 import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { patchRunsToast } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
@@ -440,12 +443,14 @@ const Hosts = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch user preferences (includes hosts_column_config from server)
+	const preferencesQuery = useQuery({
+		queryKey: ["userPreferences"],
+		queryFn: () => userPreferencesAPI.get().then((res) => res.data),
+		staleTime: 2 * 60 * 1000,
+	});
 	const { data: user_preferences, isFetched: user_preferences_fetched } =
-		useQuery({
-			queryKey: ["userPreferences"],
-			queryFn: () => userPreferencesAPI.get().then((res) => res.data),
-			staleTime: 2 * 60 * 1000,
-		});
+		preferencesQuery;
+	const savedColumnsUnknown = isUnknown(preferencesQuery);
 
 	// Apply server or localStorage config once preferences fetch has settled (so server wins)
 	const column_config_initialized = useRef(false);
@@ -477,7 +482,7 @@ const Hosts = () => {
 				}
 			}
 		}
-		column_config_initialized.current = true;
+		column_config_initialized.current = user_preferences !== undefined;
 		if (!saved_config) return;
 		const merged = defaultConfig.map((defaultCol) => {
 			const savedCol = saved_config.find((col) => col.id === defaultCol.id);
@@ -499,7 +504,7 @@ const Hosts = () => {
 		);
 		setColumnConfig(updated);
 		// If we had only localStorage and no server config, persist to server for cross-browser sync
-		if (!server_config?.length) {
+		if (user_preferences && !server_config?.length) {
 			const payload = updated.map((col) => ({
 				id: col.id,
 				visible: col.visible,
@@ -669,10 +674,11 @@ const Hosts = () => {
 		setSearchParams(next, { replace: true });
 	}, [page, paginationResetSignature, searchParams, setSearchParams]);
 
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups } = groupsQuery;
 
 	// Fetch global settings to check if auto-update master toggle is enabled
 	// Fetch settings to check global auto-update status
@@ -704,15 +710,20 @@ const Hosts = () => {
 
 	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
 
-	const { data: hostCounts } = useQuery(hostCountsQuery);
+	const countsQuery = useQuery(hostCountsQuery);
+	const { data: hostCounts } = countsQuery;
+	const countsFailed = failedToLoad(countsQuery);
 
-	const { data: wsStatusSummary } = useQuery({
+	const wsSummaryQuery = useQuery({
 		queryKey: ["wsStatusSummary"],
 		queryFn: () => dashboardAPI.getWsStatusSummary().then((res) => res.data),
 		enabled: !clientMode,
 		refetchInterval: 10000,
 		staleTime: 10000,
 	});
+
+	const { data: wsStatusSummary } = wsSummaryQuery;
+	const connectedFailed = failedToLoad(wsSummaryQuery);
 
 	const hostsListQueryKey = useMemo(
 		() => (chunkedAll ? null : ["hosts", hostsQueryParams]),
@@ -1398,6 +1409,7 @@ const Hosts = () => {
 
 	// Column management functions (persist to server so config is shared across browsers)
 	const updateColumnConfig = (newConfig) => {
+		if (savedColumnsUnknown) return;
 		setColumnConfig(newConfig);
 		localStorage.setItem("hosts-column-config", JSON.stringify(newConfig));
 		const payload = newConfig.map((col) => ({
@@ -1694,28 +1706,13 @@ const Hosts = () => {
 		);
 	}
 
-	if (activeError) {
+	if (activeError && !activeResponse) {
 		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading hosts
-						</h3>
-						<p className="text-sm text-danger-700 mt-1">
-							{activeError.message || "Failed to load hosts"}
-						</p>
-						<button
-							type="button"
-							onClick={() => activeRefetch()}
-							className="mt-2 btn-danger text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
+			<ErrorPanel
+				title="Could not load the hosts"
+				error={activeError}
+				onRetry={activeRefetch}
+			/>
 		);
 	}
 
@@ -1845,6 +1842,7 @@ const Hosts = () => {
 							</option>
 						))}
 					</select>
+					<LoadError query={groupsQuery} what="the host groups" compact />
 				</div>
 				<div>
 					<label
@@ -2149,8 +2147,10 @@ const Hosts = () => {
 					value={
 						<CountUp
 							value={
-								hostCounts?.needsUpdates ??
-								hosts.filter((h) => h.updatesCount > 0).length
+								countsFailed
+									? "-"
+									: (hostCounts?.needsUpdates ??
+										hosts.filter((h) => h.updatesCount > 0).length)
 							}
 						/>
 					}
@@ -2164,8 +2164,10 @@ const Hosts = () => {
 					value={
 						<CountUp
 							value={
-								hostCounts?.needsReboot ??
-								hosts.filter((h) => h.needs_reboot === true).length
+								countsFailed
+									? "-"
+									: (hostCounts?.needsReboot ??
+										hosts.filter((h) => h.needs_reboot === true).length)
 							}
 						/>
 					}
@@ -2179,7 +2181,13 @@ const Hosts = () => {
 						icon={Wifi}
 						iconClass="text-success-600"
 						label="Online"
-						value={<CountUp value={wsStatusSummary?.connected ?? 0} />}
+						value={
+							<CountUp
+								value={
+									connectedFailed ? "-" : (wsStatusSummary?.connected ?? 0)
+								}
+							/>
+						}
 						valueClass="text-success-700 dark:text-success-300"
 						onClick={() => handleConnectionFilterClick("connected")}
 						title="Filter hosts that are connected"
@@ -2192,10 +2200,15 @@ const Hosts = () => {
 						label="Offline"
 						value={
 							<CountUp
-								value={Math.max(
-									(hostCounts?.total ?? 0) - (wsStatusSummary?.connected ?? 0),
-									0,
-								)}
+								value={
+									countsFailed || connectedFailed
+										? "-"
+										: Math.max(
+												(hostCounts?.total ?? 0) -
+													(wsStatusSummary?.connected ?? 0),
+												0,
+											)
+								}
 							/>
 						}
 						valueClass="text-danger-700 dark:text-danger-300"
@@ -2611,6 +2624,7 @@ const Hosts = () => {
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}
 					onReset={resetColumns}
+					preferencesQuery={preferencesQuery}
 				/>
 			)}
 
@@ -2701,11 +2715,11 @@ const BulkAssignModal = ({
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen: true, onClose });
 
-	// Fetch host groups for selection
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 	});
+	const { data: hostGroups } = groupsQuery;
 
 	const selectedHostsLookup = new Set(selectedHosts);
 	const selectedHostNames = hosts
@@ -2784,7 +2798,7 @@ const BulkAssignModal = ({
 							Host Groups
 						</span>
 						<div className="space-y-2 max-h-48 overflow-y-auto">
-							{/* Host Group Options */}
+							<LoadError query={groupsQuery} what="the host groups" compact />
 							{hostGroups?.map((group) => (
 								<label
 									key={group.id}
@@ -2969,7 +2983,9 @@ const ColumnSettingsModal = ({
 	onToggleVisibility,
 	onReorder,
 	onReset,
+	preferencesQuery,
 }) => {
+	const locked = isUnknown(preferencesQuery);
 	const [draggedIndex, setDraggedIndex] = useState(null);
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen: true, onClose });
@@ -3023,9 +3039,20 @@ const ColumnSettingsModal = ({
 							<X className="h-5 w-5" />
 						</button>
 					</div>
-					<p className="text-sm text-secondary-600 dark:text-white mt-2">
-						Drag to reorder columns or toggle visibility
-					</p>
+					{!preferencesQuery.isError || !locked ? (
+						<p className="text-sm text-secondary-600 dark:text-white mt-2">
+							{locked
+								? "Loading your saved columns..."
+								: "Drag to reorder columns or toggle visibility"}
+						</p>
+					) : (
+						<LoadError
+							query={preferencesQuery}
+							what="your saved columns"
+							note="They cannot be changed until they are loaded."
+							compact
+						/>
+					)}
 				</div>
 
 				{/* Scrollable content */}
@@ -3035,7 +3062,7 @@ const ColumnSettingsModal = ({
 							<button
 								key={column.id}
 								type="button"
-								draggable
+								draggable={!locked}
 								aria-label={`Drag to reorder ${column.label} column`}
 								onDragStart={(e) => handleDragStart(e, index)}
 								onDragOver={handleDragOver}
@@ -3061,11 +3088,12 @@ const ColumnSettingsModal = ({
 								</div>
 								<button
 									type="button"
+									disabled={locked}
 									onClick={(e) => {
 										e.stopPropagation();
 										onToggleVisibility(column.id);
 									}}
-									className={`p-1 rounded transition-colors flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
+									className={`p-1 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
 										column.visible
 											? "text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
 											: "text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
@@ -3090,7 +3118,12 @@ const ColumnSettingsModal = ({
 				{/* Footer */}
 				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex-shrink-0">
 					<div className="flex justify-between">
-						<button type="button" onClick={onReset} className="btn-outline">
+						<button
+							type="button"
+							onClick={onReset}
+							disabled={locked}
+							className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
+						>
 							Reset to Default
 						</button>
 						<button type="button" onClick={onClose} className="btn-primary">

@@ -28,6 +28,7 @@ import {
 } from "react-router-dom";
 import BulkActionBar from "../components/BulkActionBar";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
+import LoadError from "../components/LoadError";
 import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
@@ -41,6 +42,7 @@ import { useClientMode } from "../ee/msp/useClientMode";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
 import { patchingDashboardQuery } from "../queries/pageQueries";
 import { adminHostsAPI, formatDate, hostGroupsAPI } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
 import { hasExtraDependencies } from "../utils/patchRun";
 import {
@@ -106,13 +108,10 @@ const Patching = () => {
 		window.localStorage.setItem("patching-runs-limit", String(runsLimit));
 	}, [runsLimit]);
 
-	const {
-		data: dashboard,
-		isLoading,
-		error,
-	} = useQuery(patchingDashboardQuery);
+	const dashboardQuery = useQuery(patchingDashboardQuery);
+	const { data: dashboard, isLoading } = dashboardQuery;
 
-	const { data: runsData } = useQuery({
+	const runsQuery = useQuery({
 		// runsLimit is in the key because the queryFn uses it; without it,
 		// changing page size on page 1 serves the cached result.
 		queryKey: [
@@ -133,6 +132,7 @@ const Patching = () => {
 		enabled: activeTab === "runs",
 	});
 
+	const runsData = runsQuery.data;
 	const runs = runsData?.runs || [];
 	const runsPagination = runsData?.pagination || { total: 0, pages: 0 };
 
@@ -330,14 +330,6 @@ const Patching = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="p-4 bg-red-900/50 border border-red-700 rounded-lg">
-				<p className="text-red-200">Failed to load patching dashboard</p>
-			</div>
-		);
-	}
-
 	const summary = dashboard?.summary || {};
 
 	return (
@@ -355,11 +347,18 @@ const Patching = () => {
 				}
 			/>
 
-			<PatchingStats summary={summary} showPolicies={!clientMode} />
+			<LoadError query={dashboardQuery} what="the patching figures" compact />
+
+			<PatchingStats
+				summary={summary}
+				failed={failedToLoad(dashboardQuery)}
+				showPolicies={!clientMode}
+			/>
 
 			{activeTab === "runs" && (
 				<RunsTab
 					groupCounts={dashboard?.run_groups}
+					runsQuery={runsQuery}
 					runs={runs}
 					runsPage={runsPage}
 					setRunsPage={setRunsPage}
@@ -638,6 +637,7 @@ function RunRowActions({
 
 function RunsTab({
 	groupCounts,
+	runsQuery,
 	runs,
 	runsPage,
 	setRunsPage,
@@ -807,7 +807,11 @@ function RunsTab({
 				</div>
 
 				{/* Empty states (§14) */}
-				{runs.length === 0 ? (
+				{failedToLoad(runsQuery) ? (
+					<div className="p-4">
+						<LoadError query={runsQuery} what="the patch runs" />
+					</div>
+				) : runs.length === 0 ? (
 					<div className="p-4">
 						{hasFilters ? (
 							<div className="text-center py-8">
@@ -1325,10 +1329,12 @@ function PoliciesTab() {
 	const orgTimezone = settings?.timezone || "UTC";
 	const [expandedPolicyId, setExpandedPolicyId] = useState(null);
 
-	const { data: policies = [], isLoading } = useQuery({
+	const policiesQuery = useQuery({
 		queryKey: ["patching-policies"],
 		queryFn: () => patchingAPI.getPolicies(),
 	});
+
+	const { data: policies = [], isLoading } = policiesQuery;
 
 	const { data: hostGroups = [] } = useQuery({
 		queryKey: ["hostGroups"],
@@ -1382,6 +1388,8 @@ function PoliciesTab() {
 			<div className="card p-4 md:p-6">
 				{isLoading ? (
 					<div className="p-8 text-center text-secondary-500">Loading...</div>
+				) : failedToLoad(policiesQuery) ? (
+					<LoadError query={policiesQuery} what="the legacy policies" />
 				) : policies.length === 0 ? (
 					<div className="p-8 text-center text-secondary-500">
 						No legacy patch policies.
@@ -1507,7 +1515,7 @@ function PolicyAssignments({ policy, hosts, hostGroups }) {
 					<p className="text-sm text-secondary-500 dark:text-secondary-400">
 						Loading assignments...
 					</p>
-				) : policyError ? (
+				) : policyError && !fullPolicy ? (
 					<p className="text-sm text-danger-600 dark:text-danger-400">
 						Could not load this policy's assignments.
 					</p>

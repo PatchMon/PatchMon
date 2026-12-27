@@ -10,13 +10,15 @@ import {
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import api, { formatRelativeTime } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const VolumeDetail = () => {
 	const { id } = useParams();
 
-	const { data, isLoading, error } = useQuery({
+	const query = useQuery({
 		queryKey: ["docker", "volume", id],
 		queryFn: async () => {
 			const response = await api.get(`/docker/volumes/${id}`);
@@ -24,6 +26,7 @@ const VolumeDetail = () => {
 		},
 		refetchInterval: 30000,
 	});
+	const { data, isLoading, error } = query;
 
 	const volume = data?.volume;
 	const host = data?.hosts;
@@ -36,7 +39,11 @@ const VolumeDetail = () => {
 		);
 	}
 
-	if (error || !volume) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the volume" />;
+	}
+
+	if (!volume) {
 		return (
 			<div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 				<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">

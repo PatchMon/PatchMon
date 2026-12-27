@@ -13,15 +13,17 @@ import {
 } from "lucide-react";
 import { Link, useParams } from "react-router-dom";
 import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import api, { formatRelativeTime } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const isSet = (value) => Boolean(value) && !String(value).startsWith("invalid");
 
 const NetworkDetail = () => {
 	const { id } = useParams();
 
-	const { data, isLoading, error } = useQuery({
+	const query = useQuery({
 		queryKey: ["docker", "network", id],
 		queryFn: async () => {
 			const response = await api.get(`/docker/networks/${id}`);
@@ -29,6 +31,7 @@ const NetworkDetail = () => {
 		},
 		refetchInterval: 30000,
 	});
+	const { data, isLoading, error } = query;
 
 	const network = data?.network;
 	const host = data?.hosts;
@@ -41,7 +44,11 @@ const NetworkDetail = () => {
 		);
 	}
 
-	if (error || !network) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the network" />;
+	}
+
+	if (!network) {
 		return (
 			<div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 				<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg p-4">

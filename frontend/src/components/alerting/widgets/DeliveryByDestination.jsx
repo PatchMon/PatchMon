@@ -5,9 +5,11 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { notificationsAPI } from "../../../utils/api";
+import { failedUnknown } from "../../../utils/loadErrors";
 import { decorateBarDatasets } from "../../charts/chartGradients";
 import { chartGridColor } from "../../compliance/widgets/chartOptions";
 import { useGlassSegmented } from "../../glass/useGlassSegmented";
+import LoadError from "../../LoadError";
 import CardLinkIcon from "../../ui/CardLinkIcon";
 
 const DEST_COLORS = [
@@ -28,7 +30,7 @@ const DeliveryByDestination = () => {
 	const [period, setPeriod] = useState("7d");
 	const days = period === "7d" ? 7 : 30;
 
-	const { data: logEntries = [] } = useQuery({
+	const logQuery = useQuery({
 		queryKey: ["notifications", "delivery-log", "chart"],
 		queryFn: async () => {
 			const response = await notificationsAPI.listDeliveryLog({
@@ -39,6 +41,8 @@ const DeliveryByDestination = () => {
 		staleTime: 60 * 1000,
 		refetchInterval: 60 * 1000,
 	});
+
+	const { data: logEntries = [] } = logQuery;
 
 	const { data: destinations = [] } = useQuery({
 		queryKey: ["notifications", "destinations"],
@@ -215,7 +219,9 @@ const DeliveryByDestination = () => {
 				</div>
 			</div>
 			<div className="flex-1 min-h-0">
-				{has_data ? (
+				{failedUnknown(logQuery) ? (
+					<LoadError query={logQuery} what="the delivery log" compact />
+				) : has_data ? (
 					<div className="relative h-full min-h-[150px]">
 						<div className="absolute inset-0">
 							<Bar data={chart_data} options={options} />

@@ -55,7 +55,7 @@ export const WhatToDoNext = ({
 			/>
 			{isLoading ? (
 				<LoadingBlock className="h-40" />
-			) : error ? (
+			) : error && !actions ? (
 				<ErrorPanel
 					error={error}
 					onRetry={onRetry}

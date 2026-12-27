@@ -87,7 +87,7 @@ const VulnerabilitiesOverviewContent = () => {
 		);
 	}
 
-	if (summaryQ.error) {
+	if (summaryQ.error && !summaryQ.data) {
 		return (
 			<>
 				{header}

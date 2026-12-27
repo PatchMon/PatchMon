@@ -32,6 +32,7 @@ import { MSCP_SCANNER_LABEL } from "../utils/complianceProfiles";
 import { isLicenseLimitError, LICENCE_SETTINGS_PATH } from "../utils/license";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { windowsInstallCommand } from "../utils/windowsScript";
+import LoadError from "./LoadError";
 import NoLicenceBadge from "./licence/NoLicenceBadge";
 import ServerUrlCorsWarning from "./ServerUrlCorsWarning";
 import ModalPortal from "./ui/ModalPortal";
@@ -160,11 +161,13 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 	const queryClient = useQueryClient();
 	const macGate = useMacLicenceGate();
 
-	const { data: hostGroups } = useQuery({
+	const groupsQuery = useQuery({
 		queryKey: ["hostGroups"],
 		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
 		enabled: isOpen,
 	});
+
+	const { data: hostGroups } = groupsQuery;
 
 	const { data: serverUrlData } = useQuery({
 		queryKey: ["serverUrl"],
@@ -607,6 +610,12 @@ const AddHostWizard = ({ isOpen, onClose, onSuccess }) => {
 							<span className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-3">
 								Host Groups
 							</span>
+							<LoadError
+								query={groupsQuery}
+								what="the host groups"
+								note="Without a choice, the host is added to no group."
+								compact
+							/>
 							<div className="space-y-2 max-h-48 overflow-y-auto">
 								{hostGroups?.map((group) => (
 									<label

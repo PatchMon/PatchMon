@@ -49,6 +49,7 @@ import {
 	winningPolicyText,
 } from "../utils/hostPolicy";
 import { snapshotSkipText, snapshotWarningText } from "../utils/hypervisorText";
+import { failedToLoad } from "../utils/loadErrors";
 import {
 	awaitsSecondApprover,
 	FOUR_EYES_WAITING_LABEL,
@@ -79,6 +80,7 @@ import {
 	windowsPatchAllSummary,
 	windowsPatchInfo,
 } from "../utils/windowsPatching";
+import LoadError from "./LoadError";
 import FailedDryRunNotice, {
 	PatchAnywayRow,
 } from "./patching/FailedDryRunNotice";
@@ -1902,6 +1904,11 @@ function PatchWizardSteps({
 								<RefreshCw className="h-4 w-4 animate-spin shrink-0" />
 								Loading hosts…
 							</div>
+						) : targets.length === 0 && failedToLoad(...hostQueries) ? (
+							<LoadError
+								query={hostQueries}
+								what="the hosts with these updates"
+							/>
 						) : targets.length === 0 ? (
 							<>
 								<p className="text-sm text-secondary-600 dark:text-secondary-400 py-4">
@@ -1915,6 +1922,12 @@ function PatchWizardSteps({
 							</>
 						) : (
 							<>
+								<LoadError
+									query={hostQueries}
+									what="the hosts of every package"
+									note="Hosts can be missing from this list."
+									compact
+								/>
 								<p className="text-sm text-secondary-600 dark:text-secondary-400 mb-3">
 									Select the hosts you want to deploy{" "}
 									<strong>{packageNames?.length || 0}</strong> package

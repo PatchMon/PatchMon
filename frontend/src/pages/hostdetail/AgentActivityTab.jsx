@@ -5,7 +5,6 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	ChevronLeft,
 	ChevronRight,
 	RefreshCw,
@@ -17,8 +16,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import AgentActivityTable from "../../components/host/AgentActivityTable";
 import QueueStatCards from "../../components/host/QueueStatCards";
+import LoadError from "../../components/LoadError";
 import { useToast } from "../../contexts/ToastContext";
 import { dashboardAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import { rebootAPI } from "../../utils/rebootApi";
 
 const PAGE_SIZE = 50;
@@ -276,13 +277,7 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 		[direction, typeFilter, statusFilter, timeRange, urlSearch, page],
 	);
 
-	const {
-		data: response,
-		isLoading,
-		isFetching,
-		error,
-		refetch,
-	} = useQuery({
+	const activityQuery = useQuery({
 		queryKey: ["host-activity", hostId, queryParams],
 		queryFn: () => {
 			const { timeRange: range, ...rest } = queryParams;
@@ -298,6 +293,7 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 		refetchInterval: 30 * 1000,
 		placeholderData: keepPreviousData,
 	});
+	const { data: response, isLoading, isFetching, refetch } = activityQuery;
 
 	// HostActivity returns the body at the top level (no {success, data}
 	// wrapper). The queryFn already unwraps the axios envelope via .data, so
@@ -374,7 +370,7 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 
 	return (
 		<div className="space-y-4">
-			<QueueStatCards stats={stats} />
+			<QueueStatCards stats={stats} failed={failedToLoad(activityQuery)} />
 
 			<div className="card p-4 sm:p-6 space-y-4">
 				<div className="flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
@@ -492,29 +488,8 @@ const AgentActivityTab = ({ hostId, canReboot = false }) => {
 					</div>
 				)}
 
-				{error ? (
-					<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4">
-						<div className="flex">
-							<AlertTriangle className="h-5 w-5 text-danger-500 dark:text-danger-400 flex-shrink-0" />
-							<div className="ml-3">
-								<h3 className="text-sm font-medium text-danger-800 dark:text-danger-200">
-									Failed to load agent activity
-								</h3>
-								<p className="text-sm text-danger-700 dark:text-danger-300 mt-1">
-									{error?.response?.data?.error ||
-										error?.message ||
-										"Unknown error"}
-								</p>
-								<button
-									type="button"
-									onClick={() => refetch()}
-									className="mt-2 btn-danger text-xs"
-								>
-									Try again
-								</button>
-							</div>
-						</div>
-					</div>
+				{failedToLoad(activityQuery) ? (
+					<LoadError query={activityQuery} what="the agent activity" />
 				) : isLoading ? (
 					<div className="flex items-center justify-center h-32">
 						<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
