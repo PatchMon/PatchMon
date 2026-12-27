@@ -88,8 +88,8 @@ SELECT EXISTS (SELECT 1 FROM guest_jobs WHERE snapshot_id = sqlc.arg('snapshot_i
 SELECT * FROM guest_jobs WHERE snapshot_id = sqlc.arg('snapshot_id')::text AND op = 'snapshot_create' ORDER BY created_at DESC, id DESC LIMIT 1;
 
 -- name: InsertGuestSnapshot :execrows
-INSERT INTO guest_snapshots (id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'creating', $14, $15)
+INSERT INTO guest_snapshots (id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at, can_freeze)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'creating', $14, $15, $16)
 ON CONFLICT (node_host_id, external_id) WHERE state IN ('creating', 'present', 'deleting') DO NOTHING;
 
 -- name: GetGuestSnapshot :one

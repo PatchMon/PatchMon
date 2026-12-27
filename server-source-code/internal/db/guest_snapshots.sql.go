@@ -104,7 +104,7 @@ func (q *Queries) ClearSnapshotStuck(ctx context.Context, id string) error {
 
 const closeSnapshotsNobodyHolds = `-- name: CloseSnapshotsNobodyHolds :many
 UPDATE guest_snapshots SET state = 'missing', deleted_at = $1::timestamptz, next_attempt_at = NULL, stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, ask_at = NULL
-WHERE host_id IS NULL AND node_host_id IS NULL AND state IN ('creating', 'present', 'deleting') RETURNING id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at
+WHERE host_id IS NULL AND node_host_id IS NULL AND state IN ('creating', 'present', 'deleting') RETURNING id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at
 `
 
 func (q *Queries) CloseSnapshotsNobodyHolds(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error) {
@@ -147,6 +147,7 @@ func (q *Queries) CloseSnapshotsNobodyHolds(ctx context.Context, now pgtype.Time
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -364,7 +365,7 @@ func (q *Queries) GetGuestJob(ctx context.Context, id string) (GuestJob, error) 
 }
 
 const getGuestSnapshot = `-- name: GetGuestSnapshot :one
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE id = $1
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE id = $1
 `
 
 func (q *Queries) GetGuestSnapshot(ctx context.Context, id string) (GuestSnapshot, error) {
@@ -401,6 +402,7 @@ func (q *Queries) GetGuestSnapshot(ctx context.Context, id string) (GuestSnapsho
 		&i.StuckAt,
 		&i.StuckAnswers,
 		&i.Thawed,
+		&i.CanFreeze,
 		&i.ThawNeeded,
 		&i.ThawConfirmed,
 		&i.CreatedAt,
@@ -450,7 +452,7 @@ func (q *Queries) GetLinkedNodeID(ctx context.Context, hostID string) (string, e
 }
 
 const getLiveSnapshotOfGuest = `-- name: GetLiveSnapshotOfGuest :one
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE node_host_id = $1::text AND external_id = $2 AND state IN ('creating', 'present', 'deleting')
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE node_host_id = $1::text AND external_id = $2 AND state IN ('creating', 'present', 'deleting')
 `
 
 type GetLiveSnapshotOfGuestParams struct {
@@ -492,6 +494,7 @@ func (q *Queries) GetLiveSnapshotOfGuest(ctx context.Context, arg GetLiveSnapsho
 		&i.StuckAt,
 		&i.StuckAnswers,
 		&i.Thawed,
+		&i.CanFreeze,
 		&i.ThawNeeded,
 		&i.ThawConfirmed,
 		&i.CreatedAt,
@@ -562,7 +565,7 @@ func (q *Queries) GetSnapshotCreateJob(ctx context.Context, snapshotID string) (
 }
 
 const getStuckSnapshotOfHost = `-- name: GetStuckSnapshotOfHost :one
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.host_id = $1 AND s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
   AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
       WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
@@ -604,6 +607,7 @@ func (q *Queries) GetStuckSnapshotOfHost(ctx context.Context, hostID *string) (G
 		&i.StuckAt,
 		&i.StuckAnswers,
 		&i.Thawed,
+		&i.CanFreeze,
 		&i.ThawNeeded,
 		&i.ThawConfirmed,
 		&i.CreatedAt,
@@ -725,8 +729,8 @@ func (q *Queries) InsertGuestJob(ctx context.Context, arg InsertGuestJobParams) 
 }
 
 const insertGuestSnapshot = `-- name: InsertGuestSnapshot :execrows
-INSERT INTO guest_snapshots (id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'creating', $14, $15)
+INSERT INTO guest_snapshots (id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at, can_freeze)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'creating', $14, $15, $16)
 ON CONFLICT (node_host_id, external_id) WHERE state IN ('creating', 'present', 'deleting') DO NOTHING
 `
 
@@ -746,6 +750,7 @@ type InsertGuestSnapshotParams struct {
 	Name        string             `json:"name"`
 	DeleteAfter pgtype.Timestamptz `json:"delete_after"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	CanFreeze   *bool              `json:"can_freeze"`
 }
 
 func (q *Queries) InsertGuestSnapshot(ctx context.Context, arg InsertGuestSnapshotParams) (int64, error) {
@@ -765,6 +770,7 @@ func (q *Queries) InsertGuestSnapshot(ctx context.Context, arg InsertGuestSnapsh
 		arg.Name,
 		arg.DeleteAfter,
 		arg.CreatedAt,
+		arg.CanFreeze,
 	)
 	if err != nil {
 		return 0, err
@@ -944,7 +950,7 @@ func (q *Queries) ListGuestReadsUnderWay(ctx context.Context) ([]ListGuestReadsU
 }
 
 const listHostSnapshots = `-- name: ListHostSnapshots :many
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE host_id = $1::text OR (host_id IS NULL AND node_host_id = $1::text) ORDER BY created_at DESC, id DESC LIMIT 100
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE host_id = $1::text OR (host_id IS NULL AND node_host_id = $1::text) ORDER BY created_at DESC, id DESC LIMIT 100
 `
 
 // A node also lists what it holds of hosts that are no longer in PatchMon.
@@ -988,6 +994,7 @@ func (q *Queries) ListHostSnapshots(ctx context.Context, hostID string) ([]Guest
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1075,7 +1082,7 @@ func (q *Queries) ListListedGuests(ctx context.Context, arg ListListedGuestsPara
 }
 
 const listLiveGuestSnapshotsForHost = `-- name: ListLiveGuestSnapshotsForHost :many
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE host_id = $1 AND state IN ('creating', 'present', 'deleting') ORDER BY created_at DESC, id DESC
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE host_id = $1 AND state IN ('creating', 'present', 'deleting') ORDER BY created_at DESC, id DESC
 `
 
 func (q *Queries) ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *string) ([]GuestSnapshot, error) {
@@ -1118,6 +1125,7 @@ func (q *Queries) ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *str
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1179,7 +1187,7 @@ func (q *Queries) ListLiveSnapshotStorage(ctx context.Context) ([]ListLiveSnapsh
 }
 
 const listOpenSnapshotsOnNode = `-- name: ListOpenSnapshotsOnNode :many
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE node_host_id = $1::text AND state IN ('creating', 'present', 'deleting') ORDER BY host_name, id
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE node_host_id = $1::text AND state IN ('creating', 'present', 'deleting') ORDER BY host_name, id
 `
 
 func (q *Queries) ListOpenSnapshotsOnNode(ctx context.Context, nodeHostID string) ([]GuestSnapshot, error) {
@@ -1222,6 +1230,7 @@ func (q *Queries) ListOpenSnapshotsOnNode(ctx context.Context, nodeHostID string
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1237,7 +1246,7 @@ func (q *Queries) ListOpenSnapshotsOnNode(ctx context.Context, nodeHostID string
 }
 
 const listOverdueSnapshots = `-- name: ListOverdueSnapshots :many
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE state IN ('creating', 'present', 'deleting') AND delete_after < $1::timestamptz ORDER BY delete_after, id LIMIT 500
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE state IN ('creating', 'present', 'deleting') AND delete_after < $1::timestamptz ORDER BY delete_after, id LIMIT 500
 `
 
 func (q *Queries) ListOverdueSnapshots(ctx context.Context, before pgtype.Timestamptz) ([]GuestSnapshot, error) {
@@ -1280,6 +1289,7 @@ func (q *Queries) ListOverdueSnapshots(ctx context.Context, before pgtype.Timest
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1496,7 +1506,7 @@ func (q *Queries) ListRunsWithOpenSteps(ctx context.Context) ([]string, error) {
 }
 
 const listSnapshotsToAskAbout = `-- name: ListSnapshotsToAskAbout :many
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.state = 'present' AND s.ask_at <= $1::timestamptz AND s.node_host_id IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.ask_at, s.id LIMIT 500
@@ -1542,6 +1552,7 @@ func (q *Queries) ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timest
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1557,7 +1568,7 @@ func (q *Queries) ListSnapshotsToAskAbout(ctx context.Context, now pgtype.Timest
 }
 
 const listSnapshotsToDelete = `-- name: ListSnapshotsToDelete :many
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.state = 'present' AND s.delete_after <= $1::timestamptz AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= $1::timestamptz)
   AND s.node_host_id IS NOT NULL AND s.ask_at IS NULL AND s.stuck_code IS NULL AND NOT s.thaw_needed
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
@@ -1606,6 +1617,7 @@ func (q *Queries) ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestam
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1621,7 +1633,7 @@ func (q *Queries) ListSnapshotsToDelete(ctx context.Context, now pgtype.Timestam
 }
 
 const listStuckSnapshots = `-- name: ListStuckSnapshots :many
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
   AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
       WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
@@ -1669,6 +1681,7 @@ func (q *Queries) ListStuckSnapshots(ctx context.Context) ([]GuestSnapshot, erro
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1684,7 +1697,7 @@ func (q *Queries) ListStuckSnapshots(ctx context.Context) ([]GuestSnapshot, erro
 }
 
 const listUnsettledSnapshots = `-- name: ListUnsettledSnapshots :many
-SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
+SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.state = 'creating' AND (s.next_attempt_at IS NULL OR s.next_attempt_at <= $1::timestamptz)
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.snapshot_id = s.id AND j.status IN ('queued', 'sent', 'started'))
 ORDER BY s.created_at, s.id LIMIT 500
@@ -1730,6 +1743,7 @@ func (q *Queries) ListUnsettledSnapshots(ctx context.Context, now pgtype.Timesta
 			&i.StuckAt,
 			&i.StuckAnswers,
 			&i.Thawed,
+			&i.CanFreeze,
 			&i.ThawNeeded,
 			&i.ThawConfirmed,
 			&i.CreatedAt,
@@ -1775,7 +1789,7 @@ func (q *Queries) LockGuestJob(ctx context.Context, id string) (GuestJob, error)
 }
 
 const lockGuestSnapshot = `-- name: LockGuestSnapshot :one
-SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE id = $1 FOR UPDATE
+SELECT id, host_id, node_host_id, patch_run_id, run_id, host_name, node_name, external_id, kind, platform, id_label, identity, name, ref, state, healthy, frozen, uncovered_mounts, taken_at, delete_after, deleted_at, attempts, next_attempt_at, last_code, last_error, ask_at, stuck_code, stuck_at, stuck_answers, thawed, can_freeze, thaw_needed, thaw_confirmed, created_at FROM guest_snapshots WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) LockGuestSnapshot(ctx context.Context, id string) (GuestSnapshot, error) {
@@ -1812,6 +1826,7 @@ func (q *Queries) LockGuestSnapshot(ctx context.Context, id string) (GuestSnapsh
 		&i.StuckAt,
 		&i.StuckAnswers,
 		&i.Thawed,
+		&i.CanFreeze,
 		&i.ThawNeeded,
 		&i.ThawConfirmed,
 		&i.CreatedAt,

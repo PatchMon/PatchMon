@@ -488,6 +488,7 @@ type GuestSnapshot struct {
 	StuckAt         pgtype.Timestamptz `json:"stuck_at"`
 	StuckAnswers    int32              `json:"stuck_answers"`
 	Thawed          *bool              `json:"thawed"`
+	CanFreeze       *bool              `json:"can_freeze"`
 	ThawNeeded      bool               `json:"thaw_needed"`
 	ThawConfirmed   bool               `json:"thaw_confirmed"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`

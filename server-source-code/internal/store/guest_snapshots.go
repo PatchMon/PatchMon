@@ -178,8 +178,9 @@ func SnapshotName(now time.Time, runID string) string {
 	return "patchmon-" + now.UTC().Format("20060102T1504") + "-" + runID[:8]
 }
 
-// StartSnapshot records a snapshot as being made and queues it. ok is false when the guest already has one.
-func StartSnapshot(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ActionGuest, runID string, deleteAfter, queueUntil time.Time) (snapshotID, jobID string, ok bool, err error) {
+// StartSnapshot records a snapshot as being made and queues it. ok is false when the guest already has one. canFreeze is what
+// the check before it said, or nil when it said nothing.
+func StartSnapshot(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ActionGuest, runID string, deleteAfter, queueUntil time.Time, canFreeze *bool) (snapshotID, jobID string, ok bool, err error) {
 	identity, err := json.Marshal(g.Identity())
 	if err != nil {
 		return "", "", false, err
@@ -189,7 +190,7 @@ func StartSnapshot(ctx context.Context, q *db.Queries, now time.Time, g hypervis
 	name := SnapshotName(now, runID)
 	n, err := q.InsertGuestSnapshot(ctx, db.InsertGuestSnapshotParams{ID: snapshotID, HostID: &hostID, NodeHostID: &nodeID, PatchRunID: &runID, RunID: runID,
 		HostName: g.HostName(), NodeName: g.NodeName(), ExternalID: g.Identity().ExternalID, Kind: g.Identity().Kind, Platform: g.Platform(), IDLabel: g.IDLabel(), Identity: identity, Name: name,
-		DeleteAfter: timestamptz(deleteAfter), CreatedAt: timestamptz(now)})
+		DeleteAfter: timestamptz(deleteAfter), CreatedAt: timestamptz(now), CanFreeze: canFreeze})
 	if err != nil || n == 0 {
 		return "", "", false, err
 	}
@@ -402,6 +403,12 @@ func (s *GuestSnapshotsStore) Expire(ctx context.Context, now time.Time) error {
 	return s.db.DB(ctx).Queries.DeleteOldGuestJobs(ctx, timestamptz(now.Add(-guestJobKeep)))
 }
 
+// GuestCheckResult is what is kept of a check that found the guest ready.
+type GuestCheckResult struct {
+	// CanFreeze is false only when the node said that taking a snapshot cannot freeze the guest.
+	CanFreeze *bool `json:"can_freeze"`
+}
+
 func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobResult, now time.Time) error {
 	code := ""
 	if r.Code != nil {
@@ -412,17 +419,18 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		r.Error = &clean
 	}
 	var res struct {
-		Proof   string     `json:"proof"`
-		Ready   bool       `json:"ready"`
-		Code    *string    `json:"code"`
-		Ref     string     `json:"ref"`
-		TakenAt *time.Time `json:"taken_at"`
-		Frozen  *bool      `json:"frozen"`
-		Mounts  *int32     `json:"uncovered_mounts"`
-		State   string     `json:"state"`
-		Problem *string    `json:"problem"`
-		Since   *time.Time `json:"since"`
-		Deleted bool       `json:"deleted"`
+		Proof     string     `json:"proof"`
+		Ready     bool       `json:"ready"`
+		Code      *string    `json:"code"`
+		Ref       string     `json:"ref"`
+		TakenAt   *time.Time `json:"taken_at"`
+		Frozen    *bool      `json:"frozen"`
+		Mounts    *int32     `json:"uncovered_mounts"`
+		State     string     `json:"state"`
+		Problem   *string    `json:"problem"`
+		Since     *time.Time `json:"since"`
+		CanFreeze *bool      `json:"can_freeze"`
+		Deleted   bool       `json:"deleted"`
 		// Thawed is nil from an agent that does not know the field, and null when the node does not know.
 		Thawed json.RawMessage `json:"thawed"`
 	}
@@ -484,9 +492,16 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		}
 	}
 	var stored []byte
-	if succeeded && job.Op == GuestJobSnapshotStatus {
+	var keep any
+	switch {
+	case succeeded && job.Op == GuestJobSnapshotStatus:
+		keep = map[string]string{"state": res.State}
+	case succeeded && job.Op == GuestJobCheck:
+		keep = GuestCheckResult{CanFreeze: res.CanFreeze}
+	}
+	if keep != nil {
 		var err error
-		if stored, err = json.Marshal(map[string]string{"state": res.State}); err != nil {
+		if stored, err = json.Marshal(keep); err != nil {
 			return err
 		}
 	}
@@ -694,8 +709,8 @@ func (c *snapshotChange) thaw(ctx context.Context, q *db.Queries, state, problem
 		needed, confirmed = true, false
 	case isThawed:
 		needed = false
-	case c.saysThaw && !confirmed && c.snap.State == "creating" && (state == "ready" || state == "failed"):
-		needed = true
+	case c.saysThaw && !confirmed && c.snap.State == "creating" && slices.Contains([]string{"ready", "failed", "absent"}, state):
+		needed = needed || c.snap.CanFreeze == nil || *c.snap.CanFreeze
 	}
 	c.snap.ThawNeeded = needed
 	if needed && !hypervisor.LeavesStuck(problem) {

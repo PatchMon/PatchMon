@@ -2301,6 +2301,7 @@ CREATE TABLE IF NOT EXISTS guest_snapshots (
     stuck_at TIMESTAMPTZ,
     stuck_answers INTEGER NOT NULL DEFAULT 0,
     thawed BOOLEAN,
+    can_freeze BOOLEAN,
     thaw_needed BOOLEAN NOT NULL DEFAULT false,
     thaw_confirmed BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL

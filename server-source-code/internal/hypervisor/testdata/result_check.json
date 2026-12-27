@@ -12,7 +12,8 @@
 				"metadata_percent": 3
 			}
 		],
-		"uncovered_mounts": 0
+		"uncovered_mounts": 0,
+		"can_freeze": true
 	},
 	"code": null,
 	"error": null

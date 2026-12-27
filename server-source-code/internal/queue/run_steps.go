@@ -738,6 +738,24 @@ func (r *stepRun) provedGuest(ctx context.Context) (string, error) {
 	return deref(job.GuestID), err
 }
 
+// canFreeze is what the check of this run said about freezing, or nil when it said nothing.
+func (r *stepRun) canFreeze(ctx context.Context) (*bool, error) {
+	id := r.steps[store.StepGuestCheck].JobID
+	if id == nil {
+		return nil, nil
+	}
+	job, err := r.q.GetGuestJob(ctx, *id)
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (job.Op != store.GuestJobCheck || job.Result == nil)) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var res store.GuestCheckResult
+	err = json.Unmarshal(job.Result, &res)
+	return res.CanFreeze, err
+}
+
 func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, error) {
 	g, lost, err := r.guest(ctx)
 	if err != nil {
@@ -864,11 +882,15 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		}
 		return false, r.setJob(ctx, s, &jobID, &snap.ID)
 	}
+	canFreeze, err := r.canFreeze(ctx)
+	if err != nil {
+		return false, err
+	}
 	queueUntil := r.now.Add(store.SnapshotQueueWait)
 	if r.DispatchDeadline.Valid && r.DispatchDeadline.Time.Before(queueUntil) {
 		queueUntil = r.DispatchDeadline.Time
 	}
-	snapshotID, jobID, ok, err := store.StartSnapshot(ctx, r.q, r.now, g, r.ID, r.keepUntil(), queueUntil)
+	snapshotID, jobID, ok, err := store.StartSnapshot(ctx, r.q, r.now, g, r.ID, r.keepUntil(), queueUntil, canFreeze)
 	if err != nil {
 		return false, err
 	}

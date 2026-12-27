@@ -2565,3 +2565,55 @@ func TestOnlyAThawEndsAFrozenGuest(t *testing.T) {
 		}
 	}
 }
+
+func TestRunStepsLostCreateOfAGuestThatCannotFreeze(t *testing.T) {
+	for name, c := range map[string]struct {
+		check  map[string]any
+		answer map[string]any
+		frozen bool
+	}{
+		"agent off, taken":         {map[string]any{"can_freeze": false}, map[string]any{"state": "ready", "thawed": nil}, false},
+		"agent off, not taken":     {map[string]any{"can_freeze": false}, map[string]any{"state": "absent", "thawed": nil}, false},
+		"agent off, says frozen":   {map[string]any{"can_freeze": false}, map[string]any{"state": "ready", "thawed": false}, true},
+		"agent on, taken":          {map[string]any{"can_freeze": true}, map[string]any{"state": "ready", "thawed": nil}, true},
+		"agent on, not taken":      {map[string]any{"can_freeze": true}, map[string]any{"state": "absent", "thawed": nil}, true},
+		"not recorded, taken":      {map[string]any{}, map[string]any{"state": "ready", "thawed": nil}, true},
+		"not recorded, not taken":  {map[string]any{}, map[string]any{"state": "absent", "thawed": nil}, true},
+		"older agent, not taken":   {map[string]any{}, map[string]any{"state": "absent"}, false},
+		"agent on, thawed, absent": {map[string]any{"can_freeze": true}, map[string]any{"state": "absent", "thawed": true}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			l.prove()
+			l.tick(time.Second)
+			c.check["ready"] = true
+			l.ok(l.job("check"), c.check)
+			l.tick(time.Second)
+			l.refuse(l.job("snapshot_create"), hypervisor.SnapshotTimeout)
+			l.tick(time.Second)
+			if c.answer["state"] == "ready" {
+				c.answer["taken_at"] = l.now
+			}
+			l.ok(l.job("snapshot_status"), c.answer)
+			l.tick(time.Second)
+			if _, stops := l.stuckNow(); stops != c.frozen {
+				t.Errorf("stops %v, want %v", stops, c.frozen)
+			}
+			switch {
+			case c.frozen:
+				l.noPatch()
+				if got := l.code(id); got != hypervisor.GuestFrozen {
+					t.Errorf("code = %q", got)
+				}
+			case c.answer["state"] == "ready":
+				l.patched(id)
+			default:
+				l.noPatch()
+				if got := l.code(id); got != hypervisor.SnapshotTimeout {
+					t.Errorf("code = %q", got)
+				}
+			}
+		})
+	}
+}

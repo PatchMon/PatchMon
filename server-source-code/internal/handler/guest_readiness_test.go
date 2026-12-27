@@ -321,7 +321,7 @@ func TestSnapshotEndpointsOtherContextIsNotFound(t *testing.T) {
 	}
 	run := uuid.NewString()
 	theirs.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at) VALUES ($1, $2, $1, 'patch_all', 'completed', NOW())`, run, theirs.db01.id)
-	snap, job, ok, err := store.StartSnapshot(context.Background(), theirs.d.Queries, theirs.now, g, run, theirs.now.Add(time.Hour), time.Time{})
+	snap, job, ok, err := store.StartSnapshot(context.Background(), theirs.d.Queries, theirs.now, g, run, theirs.now.Add(time.Hour), time.Time{}, nil)
 	if err != nil || !ok {
 		t.Fatal(ok, err)
 	}
@@ -530,7 +530,7 @@ func TestClosingTheSnapshotOfADestroyedGuest(t *testing.T) {
 		}
 		run := uuid.NewString()
 		l.exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at) VALUES ($1, $2, $1, 'patch_all', 'completed', NOW())`, run, l.db01.id)
-		snap, _, ok, err := store.StartSnapshot(context.Background(), l.d.Queries, l.now, g, run, l.now, time.Time{})
+		snap, _, ok, err := store.StartSnapshot(context.Background(), l.d.Queries, l.now, g, run, l.now, time.Time{}, nil)
 		if err != nil || !ok {
 			t.Fatal(ok, err)
 		}
