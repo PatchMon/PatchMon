@@ -353,7 +353,7 @@ func (d *Driver) protected(ctx context.Context) (map[string]bool, error) {
 }
 
 func (d *Driver) readiness(ctx context.Context, g *guest) (hypervisor.Readiness, error) {
-	r := hypervisor.Readiness{Locked: g.conf["lock"] != "", Storage: []hypervisor.Storage{}}
+	r := hypervisor.Readiness{Locked: g.conf["lock"] != "", Storage: []hypervisor.Storage{}, CanFreeze: g.kind != hypervisor.KindVM || !g.conf.agentOff()}
 	refuse := func(code string) (hypervisor.Readiness, error) {
 		r.Code = &code
 		return r, nil
@@ -591,7 +591,7 @@ func (d *Driver) startTask(id string, args ...string) <-chan taskResult {
 }
 
 // settle waits until the task has ended and done is true of the guest, whatever pvesh's exit code was. It returns the
-// task's output also when the task ended without success.
+// task's output also when the task ended without success, or ended and Proxmox could not be read afterwards.
 func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, what, name string, done func(list []snapshotEntry) bool) (string, error) {
 	var res taskResult
 	select {
@@ -630,10 +630,13 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 		}
 		select {
 		case <-ctx.Done():
+			unread := ""
 			if last == nil {
 				last = errors.New("the guest is still locked")
+			} else if ended {
+				unread = res.output
 			}
-			return "", hypervisorError(hypervisor.CodeSnapshotTimeout, "%s could not be confirmed: %v", what, last)
+			return unread, hypervisorError(hypervisor.CodeSnapshotTimeout, "%s could not be confirmed: %v", what, last)
 		case <-time.After(d.poll):
 		}
 	}

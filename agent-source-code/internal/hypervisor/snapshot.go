@@ -89,6 +89,8 @@ type Readiness struct {
 	Locked          bool      `json:"locked"`
 	Storage         []Storage `json:"storage"`
 	UncoveredMounts int       `json:"uncovered_mounts"`
+	// CanFreeze is false only when the hypervisor certainly does not freeze the guest for a snapshot.
+	CanFreeze bool `json:"can_freeze"`
 }
 
 // Ref is a snapshot that was taken and confirmed.

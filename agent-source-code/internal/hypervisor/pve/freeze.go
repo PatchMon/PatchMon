@@ -62,7 +62,7 @@ const (
 
 // agentFreezeState asks a VM's guest agent. One that does not answer is unknown.
 func (d *Driver) agentFreezeState(ctx context.Context, g *guest) freezeState {
-	if enabled, _, _ := strings.Cut(strings.TrimPrefix(g.conf["agent"], "enabled="), ","); enabled != "1" {
+	if g.conf.agentOff() {
 		return freezeUnknown
 	}
 	ctx, cancel := context.WithTimeout(ctx, freezeQuestionTimeout)
