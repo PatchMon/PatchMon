@@ -75,7 +75,8 @@ func hostPermissions() *models.HostPermissions {
 		AllowVulnInventory:  p.AllowVulnInventory,
 	}
 	if isHypervisorNode() {
-		perms.AllowGuestInventory = &p.AllowGuestInventory
+		perms.AllowGuestInventory, perms.AllowGuestSnapshots = &p.AllowGuestInventory, &p.AllowGuestSnapshots
+		perms.GuestSnapshotMaxUsedPercent = &p.GuestSnapshotMaxUsedPercent
 	}
 	return perms
 }
@@ -296,6 +297,8 @@ func performReboot(ctx context.Context, delaySeconds int, policyPath string) err
 	if err != nil {
 		return err
 	}
+	restartsUnderWay.Add(1)
+	defer restartsUnderWay.Add(-1)
 	if runtime.GOOS != "windows" {
 		if err := rebootSleep(ctx, time.Duration(delaySeconds)*time.Second); err != nil {
 			return fmt.Errorf("%w: %w", privileged.ErrRebootCancelled, err)
@@ -309,6 +312,12 @@ func performReboot(ctx context.Context, delaySeconds int, policyPath string) err
 	}
 	if err := pol.Check(&privileged.Request{Op: privileged.OpSystemReboot, DelaySeconds: delaySeconds}); err != nil {
 		return fmt.Errorf("%w: %w", privileged.ErrRefusedByPolicy, err)
+	}
+	if patchesUnderWay.Load() > 0 {
+		return errors.New(msgPatchRunWaitEnd)
+	}
+	if err := refuseDuringGuestTask(context.WithoutCancel(ctx), msgSnapshotUnderWay); err != nil {
+		return err
 	}
 	return runRebootCommand(context.WithoutCancel(ctx), argv)
 }

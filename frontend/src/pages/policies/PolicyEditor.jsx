@@ -15,12 +15,15 @@ import {
 } from "react-router-dom";
 import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
+import ActionsSection from "../../components/policies/ActionsSection";
 import AssignmentsPanel, {
 	refusalWithHosts,
 } from "../../components/policies/AssignmentsPanel";
 import CoordinationRules from "../../components/policies/CoordinationRules";
 import InheritedNotice from "../../components/policies/InheritedNotice";
 import InlineText from "../../components/policies/InlineText";
+import { useNotReadyGate } from "../../components/policies/NotReadyModal";
+import NotReadyPanel from "../../components/policies/NotReadyPanel";
 import PendingApplyBar from "../../components/policies/PendingApplyBar";
 import { SECTION_SCROLL_CLASS } from "../../components/policies/PolicyFields";
 import {
@@ -44,7 +47,10 @@ import { useUnsavedChangesGuard } from "../../components/policies/useUnsavedChan
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useReadinessChange } from "../../hooks/useReadinessNotice";
 import { policiesListQuery } from "../../queries/pageQueries";
+import { isHostsNotReady } from "../../utils/hypervisorApi";
+import { notReadySentences } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
 import {
 	applyResultMessage,
@@ -59,6 +65,7 @@ import {
 	emptySettings,
 	inheritedLoaded,
 	scheduleScope,
+	setActions,
 	setSetting,
 	settingsEqual,
 	updateBody,
@@ -131,6 +138,8 @@ const PolicyEditor = ({ id }) => {
 
 	const [form, setForm] = useState(() => formFrom(policy));
 	const once = useSingleFlight();
+	const gate = useNotReadyGate();
+	const withReadiness = useReadinessChange();
 	const [dirty, setDirty] = useState(false);
 	const [errors, setErrors] = useState({});
 	const [saveError, setSaveError] = useState(null);
@@ -204,14 +213,21 @@ const PolicyEditor = ({ id }) => {
 		}));
 		setDirty(true);
 	};
+	const onActionsChange = (actions) => {
+		setForm((f) => ({ ...f, settings: setActions(f.settings, actions) }));
+		setDirty(true);
+	};
 	const setField = (key, value) => {
 		setForm((f) => ({ ...f, [key]: value }));
 		setDirty(true);
 	};
 
 	const save = useMutation({
-		mutationFn: () =>
-			policiesAPI.update(id, updateBody(policy, form, inherited)),
+		mutationFn: (extra) =>
+			policiesAPI.update(id, {
+				...updateBody(policy, form, inherited),
+				...extra,
+			}),
 		onSuccess: (saved) => {
 			queryClient.setQueryData(policyKeys.detail(id), (old) => ({
 				...old,
@@ -223,17 +239,38 @@ const PolicyEditor = ({ id }) => {
 			setApplyResult(null);
 			toast.success("Policy saved");
 		},
-		onError: (err) => {
+		onError: (err, extra) => {
+			if (isHostsNotReady(err)) {
+				setErrors({});
+				setSaveError(null);
+				if (!extra) openNotReady(err);
+				return;
+			}
 			setErrors(fieldErrors(err));
 			const text = refusalWithHosts(err, hostName, "Could not save the policy");
 			setSaveError(text);
 			toast.error(text);
 		},
 		onSettled: () => {
-			queryClient.invalidateQueries({ queryKey: policyKeys.list });
-			queryClient.invalidateQueries({ queryKey: policyKeys.detail(id) });
+			queryClient.invalidateQueries({ queryKey: policyKeys.all });
+			queryClient.invalidateQueries({ queryKey: ["snapshot-readiness"] });
 		},
 	});
+
+	const openNotReady = (err) =>
+		gate.open(err, {
+			verb: "Save",
+			fallback: "Could not save the policy",
+			send: async (extra, counts) => {
+				await save.mutateAsync(extra);
+				const text = notReadySentences(counts).join(" ");
+				if (text) toast.warning(text);
+			},
+			recheck: () => ({
+				policy_id: id,
+				actions: form.settings?.actions ?? defaultSettings?.actions ?? [],
+			}),
+		});
 
 	const onSave = () => {
 		if (windowBlocked) {
@@ -272,7 +309,8 @@ const PolicyEditor = ({ id }) => {
 	});
 
 	const remove = useMutation({
-		mutationFn: () => policiesAPI.delete(id),
+		mutationFn: () =>
+			withReadiness(() => policiesAPI.delete(id), { deletes: id }),
 		onSuccess: () => {
 			toast.success(`Policy "${policy.name}" deleted`);
 			queryClient.removeQueries({ queryKey: policyKeys.detail(id) });
@@ -540,6 +578,8 @@ const PolicyEditor = ({ id }) => {
 				</div>
 			)}
 
+			<NotReadyPanel policyId={id} count={policy.not_ready_count ?? 0} />
+
 			{(policy.pending_hosts ?? 0) > 0 && (
 				<PendingApplyBar
 					detail={pendingSummary(policy)}
@@ -562,6 +602,7 @@ const PolicyEditor = ({ id }) => {
 				</aside>
 				<div className="space-y-6 min-w-0">
 					<ScheduleSection {...sectionProps} inherited={inherited} />
+					<ActionsSection {...sectionProps} onActionsChange={onActionsChange} />
 					<RebootSection {...sectionProps} />
 					<RunOptionsSection {...sectionProps} />
 					{!canManageHosts() && canWrite && (
@@ -595,12 +636,14 @@ const PolicyEditor = ({ id }) => {
 							policy={policy}
 							canWrite={canWrite}
 							inherited={inherited}
+							actions={policy.settings?.actions ?? defaultSettings?.actions}
 							ready={inheritedReady}
 						/>
 					</div>
 					<RingsPanel policy={policy} canWrite={canWrite} idPrefix={PREFIX} />
 				</div>
 			</div>
+			{gate.modal}
 		</div>
 	);
 };

@@ -43,6 +43,7 @@ import AddHostWizard from "../components/AddHostWizard";
 import BulkActionBar from "../components/BulkActionBar";
 import ErrorPanel from "../components/ErrorPanel";
 import CountUp from "../components/glass/CountUp";
+import OpenSnapshotsWarning from "../components/host/OpenSnapshotsWarning";
 import BulkApplyModal from "../components/hosts/BulkApplyModal";
 import HostsGroupSection from "../components/hosts/HostsGroupSection";
 import LoadError from "../components/LoadError";
@@ -75,6 +76,7 @@ import {
 	useLiveFilterRefresh,
 } from "../hooks/useLiveFilterRefresh";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useStableCallback } from "../hooks/useStableCallback";
 import { useTick } from "../hooks/useTick";
 import {
@@ -830,10 +832,12 @@ const Hosts = () => {
 		};
 	}, [wsApiIds, chunkedAll]);
 
+	const noticeReadiness = useReadinessNotice();
 	const bulkUpdateGroupMutation = useMutation({
 		mutationFn: ({ hostIds, groupIds }) =>
 			adminHostsAPI.bulkAddGroups(hostIds, groupIds),
-		onSuccess: () => {
+		onSuccess: (_data, { hostIds }) => {
+			noticeReadiness({ host_ids: hostIds });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 			setSelectedHosts([]);
 			setShowBulkAssignModal(false);
@@ -855,7 +859,8 @@ const Hosts = () => {
 	const updateHostGroupsMutation = useMutation({
 		mutationFn: ({ hostId, groupIds }) =>
 			adminHostsAPI.updateGroups(hostId, groupIds).then((res) => res.data),
-		onSuccess: () => {
+		onSuccess: (_data, { hostId }) => {
+			noticeReadiness({ host_ids: [hostId] });
 			queryClient.invalidateQueries({ queryKey: ["hosts"] });
 		},
 	});
@@ -2943,6 +2948,8 @@ const BulkDeleteModal = ({
 							))}
 						</div>
 					</div>
+
+					<OpenSnapshotsWarning hostIds={selectedHosts} />
 
 					<form onSubmit={handleSubmit} className="space-y-4">
 						<div className="flex justify-end gap-3 pt-4">

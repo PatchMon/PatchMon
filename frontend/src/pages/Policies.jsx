@@ -27,6 +27,7 @@ import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { useReadinessChange } from "../hooks/useReadinessNotice";
 import { useTabParam } from "../hooks/useTabParam";
 import {
 	policiesListQuery,
@@ -359,9 +360,11 @@ const PoliciesTab = ({ canWrite }) => {
 	const { hostName } = useTargetNames();
 	const { data, isLoading, error, refetch } = useQuery(policiesListQuery);
 	const policies = sortPolicies(data);
+	const withReadiness = useReadinessChange();
 
 	const reorder = useMutation({
-		mutationFn: (ordered) => policiesAPI.reorder(reorderIds(ordered)),
+		mutationFn: (ordered) =>
+			withReadiness(() => policiesAPI.reorder(reorderIds(ordered))),
 		onMutate: async (ordered) => {
 			await queryClient.cancelQueries({ queryKey: policyKeys.list });
 			const previous = queryClient.getQueryData(policyKeys.list);

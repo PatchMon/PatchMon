@@ -1,0 +1,14 @@
+[
+	{
+		"description": "PatchMon snapshot before patching\npatchmon-run: 0a1b2c3d-0000-4000-8000-000000000001\nhost: lab\nSafe to delete.\n",
+		"name": "patchmon-20261225T1700-0a1b2c3d",
+		"snaptime": 1798219009
+	},
+	{
+		"description": "You are here!",
+		"digest": "c736ba6bdfaa501a1bd87c076a5a01c52793a0ec",
+		"name": "current",
+		"parent": "patchmon-20261225T1700-0a1b2c3d",
+		"running": 1
+	}
+]

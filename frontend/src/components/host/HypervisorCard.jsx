@@ -35,8 +35,10 @@ import {
 	moreGuests,
 	onNode,
 } from "../../utils/hypervisorText";
+import HostSnapshots from "./HostSnapshots";
 import HypervisorLogo from "./HypervisorLogo";
 import { ChooseGuestDialog } from "./LinkGuestDialogs";
+import VerifyLink from "./VerifyLink";
 
 const TEXT = "text-sm text-secondary-700 dark:text-secondary-200";
 const BUTTON =
@@ -345,9 +347,19 @@ const HypervisorCard = ({
 						</Warning>
 					)}
 					{linked && <LinkedGuest link={link} />}
+					{link.guest && link.problem !== "gone" && (
+						<VerifyLink
+							key={link.guest.id}
+							hostId={hostId}
+							hostName={name}
+							link={link}
+							canManage={canManage}
+						/>
+					)}
 					{!linked && !waiting && (
 						<NotLinked link={link} canManage={canManage} />
 					)}
+					<HostSnapshots hostId={hostId} />
 				</div>
 			) : (
 				<div className="flex flex-wrap items-center gap-3 text-sm text-danger-700 dark:text-danger-300">

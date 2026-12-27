@@ -144,7 +144,7 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 		if m := packages.New(logger, packages.CacheRefreshConfig{}).DetectPackageManager(); m != req.Manager {
 			return nil, fmt.Errorf("this host's package manager is %s, not %s", m, req.Manager)
 		}
-		return nil, runPatchSteps(ctx, req, grant, toPatchSink(stdout))
+		return nil, patchBesideNoSnapshot(ctx, req.DryRun, func() error { return runPatchSteps(ctx, req, grant, toPatchSink(stdout)) })
 	case privileged.OpPkgRefresh:
 		return nil, packages.RefreshCache(ctx, req.Manager)
 	case privileged.OpAgentUpdate:
@@ -176,6 +176,8 @@ func privilegedHandler(ctx context.Context, req *privileged.Request, grant privi
 		return vulninv.Collect(ctx, vulninv.Options{AgentVersion: pkgversion.Version})
 	case privileged.OpGuestList:
 		return collectGuestInventory(ctx, grant.PolicyPath)
+	case privileged.OpGuestReadProof, privileged.OpGuestCheck, privileged.OpGuestSnapshotCreate, privileged.OpGuestSnapshotStatus, privileged.OpGuestSnapshotDelete:
+		return runGuestOperation(ctx, req, grant.PolicyPath)
 	case privileged.OpDockerGrant:
 		changed, err := harden.GrantDocker(harden.Options{Logger: logger})
 		return map[string]bool{"changed": changed}, err

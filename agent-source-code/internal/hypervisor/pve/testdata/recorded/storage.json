@@ -1,0 +1,27 @@
+[
+	{
+		"content": "rootdir,images",
+		"digest": "aa0d172cea9c7b0520f21e9ac2aadafa361e61f7",
+		"mountpoint": "/labzfs",
+		"pool": "labzfs",
+		"sparse": 1,
+		"storage": "lab-zfs",
+		"type": "zfspool"
+	},
+	{
+		"content": "vztmpl,import,backup,snippets,iso",
+		"digest": "aa0d172cea9c7b0520f21e9ac2aadafa361e61f7",
+		"path": "/var/lib/vz",
+		"prune-backups": "keep-all=1",
+		"storage": "local",
+		"type": "dir"
+	},
+	{
+		"content": "images,rootdir",
+		"digest": "aa0d172cea9c7b0520f21e9ac2aadafa361e61f7",
+		"storage": "lab-thin",
+		"thinpool": "thin",
+		"type": "lvmthin",
+		"vgname": "labvg"
+	}
+]

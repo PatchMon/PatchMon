@@ -229,6 +229,11 @@ func TestSchemaChangesStayHiddenFromClients(t *testing.T) {
 			t.Errorf("%s: %d rows, %v", table, n, err)
 		}
 	}
+	for _, table := range []string{"guest_jobs", "guest_snapshots", "patch_run_steps"} {
+		if _, err := d.Exec(ctx, `SELECT 1 FROM `+table); err == nil {
+			t.Errorf("a client user's connection can read %s", table)
+		}
+	}
 	for path, total := range map[string]int{"": 2, "&search=4242": 0, "&hypervisor=privatemark": 0, "&guest_kind=vm": 0, "&guest_kind=none": 2} {
 		rec := r.do(r.alpha.token, http.MethodGet, "/api/v1/dashboard/hosts?limit=50"+path, "")
 		if rec.Code != http.StatusOK || strings.Count(rec.Body.String(), `"friendly_name"`) != total || leaks(rec.Body.String(), []string{private}) != "" {

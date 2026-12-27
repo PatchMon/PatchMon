@@ -42,6 +42,8 @@ func TestClassify(t *testing.T) {
 		{"case insensitive", "failed", "", "NO SPACE LEFT ON DEVICE", DiskFull, "NO SPACE LEFT ON DEVICE"},
 		{"error message checked", "failed", "apt-get: Temporary failure resolving 'deb.debian.org'", "nothing useful here", NetworkUnreachable, "apt-get: Temporary failure resolving 'deb.debian.org'"},
 		{"output preferred over message", "failed", "No space left on device", "E: Could not get lock /x", PackageManagerLocked, "E: Could not get lock /x"},
+		{"no snapshot", "failed", "The snapshot before patching could not be taken.", "", NoSnapshot, "The snapshot before patching could not be taken."},
+		{"offline before it started", "failed", "The host's agent was offline when patching should have started.", "", WentOffline, "The host's agent was offline when patching should have started."},
 		{"unknown", "failed", "exit status 1", "something odd happened", Unknown, ""},
 		{"timed out", "timed_out", "No progress from the agent for 30 minutes", "", TimedOut, "No progress from the agent for 30 minutes"},
 		{"window closed", "timed_out", "The maintenance window closed before the run could start", "", WindowClosed, "The maintenance window closed before the run could start"},

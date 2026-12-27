@@ -212,6 +212,8 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.advanceRunSteps(r.Context(), hostFromRequest(r), run)
+
 	cancelledVia := "db_only"
 	if agentConnectedHere(r.Context(), h.registry, host.ApiID) {
 		msg, mErr := json.Marshal(map[string]any{

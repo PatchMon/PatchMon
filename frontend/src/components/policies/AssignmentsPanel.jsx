@@ -9,7 +9,10 @@ import { useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useReadinessChange } from "../../hooks/useReadinessNotice";
 import { getGlobalTimezone } from "../../utils/api";
+import { isHostsNotReady } from "../../utils/hypervisorApi";
+import { notReadySentences } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
 import {
 	policiesAPI,
@@ -28,6 +31,7 @@ import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
 import { useDialogFocus } from "../ui/useDialogFocus";
+import { useNotReadyGate } from "./NotReadyModal";
 import Pager, { PAGE_SIZE } from "./Pager";
 import { TargetChip, TargetPicker, useTargetNames } from "./targets";
 
@@ -213,12 +217,20 @@ export const viaText = (row) => {
 	return row?.reason || "";
 };
 
-const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
+const AssignmentsPanel = ({
+	policy,
+	canWrite,
+	inherited,
+	actions,
+	ready = true,
+}) => {
 	const queryClient = useQueryClient();
 	const toast = useToast();
 	const confirm = useConfirm();
 	const { hostName, nameOf, groups } = useTargetNames();
 	const [preview, setPreview] = useState(false);
+	const gate = useNotReadyGate();
+	const withReadiness = useReadinessChange();
 	const assignmentsQuery = useQuery({
 		queryKey: policyKeys.assignments(policy.id),
 		queryFn: () => policiesAPI.listAssignments(policy.id),
@@ -232,20 +244,48 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 			queryKey: policyKeys.assignments(policy.id),
 		});
 		queryClient.invalidateQueries({ queryKey: policyKeys.list });
+		queryClient.invalidateQueries({ queryKey: policyKeys.detail(policy.id) });
+		queryClient.invalidateQueries({ queryKey: ["snapshot-readiness"] });
 		invalidateHostScope(queryClient);
 	};
 
 	const add = useMutation({
-		mutationFn: (t) => policiesAPI.addAssignment(policy.id, t.type, t.id),
-		onSuccess: (_d, t) => toast.success(`Assigned to ${t.name}`),
-		onError: (err) =>
+		mutationFn: ({ target, extra }) =>
+			policiesAPI.addAssignment(
+				policy.id,
+				target.type,
+				target.id,
+				...(extra ? [extra] : []),
+			),
+		onSuccess: (_d, { target }) => toast.success(`Assigned to ${target.name}`),
+		onError: (err, { target, extra }) => {
+			if (isHostsNotReady(err)) {
+				if (!extra) openNotReady(err, target);
+				return;
+			}
 			toast.error(
 				refusalWithHosts(err, hostName, "Could not add the assignment"),
-			),
+			);
+		},
 		onSettled: settled,
 	});
+	const openNotReady = (error, target) =>
+		gate.open(error, {
+			verb: "Assign",
+			fallback: "Could not add the assignment",
+			send: async (extra, counts) => {
+				await add.mutateAsync({ target, extra });
+				const text = notReadySentences(counts).join(" ");
+				if (text) toast.warning(text);
+			},
+			recheck: (report) => ({
+				host_ids: report.hosts.map((h) => h.host_id),
+				actions: actions ?? [],
+			}),
+		});
 	const remove = useMutation({
-		mutationFn: (a) => policiesAPI.removeAssignment(policy.id, a.id),
+		mutationFn: (a) =>
+			withReadiness(() => policiesAPI.removeAssignment(policy.id, a.id)),
 		onSuccess: () => toast.success("Assignment removed"),
 		onError: (err) =>
 			toast.error(
@@ -266,7 +306,7 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 			orgTimezone: getGlobalTimezone(),
 		});
 		if (ask && !(await confirm(ask))) return;
-		add.mutate(t);
+		add.mutate({ target: t });
 	};
 
 	const askRemove = async (a) => {
@@ -425,6 +465,7 @@ const AssignmentsPanel = ({ policy, canWrite, inherited, ready = true }) => {
 				onClose={() => setPreview(false)}
 				policy={policy}
 			/>
+			{gate.modal}
 		</section>
 	);
 };

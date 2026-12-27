@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/hypervisor"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -38,7 +39,12 @@ type Settings struct {
 	RunOptions   *RunOptionsDoc   `json:"run_options,omitempty"`
 	Integrations *IntegrationsDoc `json:"integrations,omitempty"`
 	Approval     *ApprovalDoc     `json:"approval,omitempty"`
+	// Actions run around a patch run. In a host override an empty list means none and a missing key inherits.
+	Actions *[]ActionDoc `json:"actions,omitempty"`
 }
+
+// ActionDoc is one entry of the actions section of a settings document.
+type ActionDoc = hypervisor.Action
 
 // ApprovalDoc is the approval section of a settings document.
 type ApprovalDoc struct {
@@ -291,10 +297,27 @@ func ParseForWrite(raw []byte) (Settings, error) {
 	if s.Version != SettingsVersion {
 		return Settings{}, &ValidationError{Fields: []FieldError{{Field: "version", Message: fmt.Sprintf("must be %d", SettingsVersion)}}}
 	}
+	s.fillActions()
 	if errs := s.Validate(); len(errs) > 0 {
 		return Settings{}, &ValidationError{Fields: errs}
 	}
 	return s, nil
+}
+
+// fillActions writes the defaults into the document, so what is stored says what happens.
+func (s *Settings) fillActions() {
+	if s.Actions == nil {
+		return
+	}
+	for i := range *s.Actions {
+		a := &(*s.Actions)[i]
+		if a.OnFailure == "" {
+			a.OnFailure = hypervisor.OnFailureBlock
+		}
+		if a.KeepDays == 0 {
+			a.KeepDays = hypervisor.DefaultKeepDays
+		}
+	}
 }
 
 // Marshal encodes the document at the current version.
@@ -372,6 +395,18 @@ func (s Settings) Validate() []FieldError {
 	}
 	if o := s.RunOptions; o != nil {
 		between("run_options.apt_lock_wait_seconds", o.AptLockWaitSeconds, 0, MaxAptLockWaitSeconds)
+	}
+	if s.Actions != nil {
+		if len(*s.Actions) > 1 {
+			bad("actions", "must have at most one entry")
+		}
+		for i, a := range *s.Actions {
+			at := fmt.Sprintf("actions.%d.", i)
+			oneOf(at+"phase", &a.Phase, hypervisor.ActionPhasePre)
+			oneOf(at+"kind", &a.Kind, hypervisor.ActionGuestSnapshot)
+			oneOf(at+"on_failure", &a.OnFailure, hypervisor.OnFailureBlock, hypervisor.OnFailureContinue)
+			between(at+"keep_days", &a.KeepDays, 1, hypervisor.MaxKeepDays)
+		}
 	}
 	if i := s.Integrations; i != nil {
 		oneOf("integrations.compliance_mode", i.ComplianceMode, "off", "on_demand", "scheduled")

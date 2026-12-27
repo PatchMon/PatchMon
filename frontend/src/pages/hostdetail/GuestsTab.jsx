@@ -1,26 +1,49 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { AlertTriangle, Link2, RefreshCw, Search, Server } from "lucide-react";
+import {
+	keepPreviousData,
+	useMutation,
+	useQuery,
+	useQueryClient,
+} from "@tanstack/react-query";
+import {
+	AlertTriangle,
+	BadgeCheck,
+	Link2,
+	RefreshCw,
+	Search,
+	Server,
+	ShieldCheck,
+} from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import HostSnapshots from "../../components/host/HostSnapshots";
 import { ChooseHostDialog } from "../../components/host/LinkGuestDialogs";
+import LoadError from "../../components/LoadError";
 import Pager from "../../components/policies/Pager";
 import SegmentedControl from "../../components/ui/SegmentedControl";
 import TableShell from "../../components/ui/TableShell";
 import { useAuth } from "../../contexts/AuthContext";
+import { useToast } from "../../contexts/ToastContext";
 import { useTick } from "../../hooks/useTick";
 import { formatDate, formatRelativeTime } from "../../utils/api";
-import { hypervisorAPI, hypervisorKeys } from "../../utils/hypervisorApi";
+import {
+	hypervisorAPI,
+	hypervisorKeys,
+	invalidateHypervisor,
+} from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
 	guestState,
 	guestTitle,
 	hostLabel,
+	hostsCount,
 	idLabel,
 	isInventoryStale,
 	KIND_LABELS,
 	METHOD_LABELS,
 	platformText,
+	verifyEntryInfo,
 } from "../../utils/hypervisorText";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const PAGE_SIZE = 50;
 const FILTERS = [
@@ -63,13 +86,29 @@ const LinkButton = ({ guest, onLink }) => (
 	</button>
 );
 
+const LinkMethod = ({ guest }) => (
+	<span className="inline-flex flex-wrap items-center gap-x-1.5">
+		{METHOD_LABELS[guest.method]}
+		{guest.trust === "verified" ? (
+			<span className="inline-flex items-center gap-1 text-success-700 dark:text-success-300">
+				<BadgeCheck className="h-4 w-4 flex-shrink-0" />
+				Verified
+			</span>
+		) : (
+			<span className="text-secondary-600 dark:text-secondary-300">
+				Not verified
+			</span>
+		)}
+	</span>
+);
+
 const StateBadge = ({ state }) => (
 	<span className={`${guestState(state).badge} w-fit`}>
 		{guestState(state).label}
 	</span>
 );
 
-const GuestsTab = ({ hostId, host, platform }) => {
+const GuestList = ({ hostId, host, platform }) => {
 	const { canManageHosts } = useAuth();
 	const canManage = canManageHosts();
 	const now = useTick(60000);
@@ -116,11 +155,38 @@ const GuestsTab = ({ hostId, host, platform }) => {
 		limit: PAGE_SIZE,
 		offset: (page - 1) * PAGE_SIZE,
 	};
-	const { data, isLoading, error, refetch } = useQuery({
+	const guestsQuery = useQuery({
 		queryKey: [...hypervisorKeys.guests(hostId), "list", params],
 		queryFn: () => hypervisorAPI.listNodeGuests(hostId, params),
 		placeholderData: keepPreviousData,
 		refetchInterval: 60 * 1000,
+	});
+
+	const { data, isLoading } = guestsQuery;
+
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const verifyAll = useMutation({
+		mutationFn: () => hypervisorAPI.verifyAll(hostId),
+		onSuccess: (result) => {
+			const n = result?.queued ?? 0;
+			const skipped = result?.not_ready ?? [];
+			if (skipped.length > 0) {
+				const { text, fix } = verifyEntryInfo(skipped[0], platform);
+				toast.warning(
+					`${hostsCount(skipped.length)} could not be checked. ${[text, fix].filter(Boolean).join(" ")}`,
+				);
+			}
+			if (n === 0 && skipped.length > 0) return;
+			if (n === 0) toast.info("There are no links left to verify.");
+			else
+				toast.success(
+					`Checking ${n} ${n === 1 ? "link" : "links"}. The list updates as the answers come in.`,
+				);
+		},
+		onError: (err) =>
+			toast.error(apiErrorText(err, "Could not verify the links")),
+		onSettled: () => invalidateHypervisor(queryClient),
 	});
 
 	const name = hostLabel(host);
@@ -140,22 +206,8 @@ const GuestsTab = ({ hostId, host, platform }) => {
 			</div>
 		);
 	}
-	if (error && !data) {
-		return (
-			<div
-				role="alert"
-				className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4 text-sm text-danger-800 dark:text-danger-200"
-			>
-				<p>{apiErrorText(error, "Could not load the guests.")}</p>
-				<button
-					type="button"
-					onClick={() => refetch()}
-					className="mt-2 btn-danger text-xs min-h-[44px] md:min-h-0"
-				>
-					Try again
-				</button>
-			</div>
-		);
+	if (failedToLoad(guestsQuery)) {
+		return <LoadError query={guestsQuery} what="the guests" />;
 	}
 	if (!data?.reported_at) {
 		return (
@@ -213,7 +265,23 @@ const GuestsTab = ({ hostId, host, platform }) => {
 						</span>
 					</p>
 				</div>
-				<div className="flex flex-col sm:flex-row sm:items-center gap-2">
+				<div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
+					{canManage && data.with_host > 0 && (
+						<button
+							type="button"
+							onClick={() => verifyAll.mutate()}
+							disabled={verifyAll.isPending}
+							title="PatchMon needs a verified link before it takes snapshots of a guest"
+							className="btn-outline gap-2 self-start min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							{verifyAll.isPending ? (
+								<RefreshCw className="h-4 w-4 animate-spin" />
+							) : (
+								<ShieldCheck className="h-4 w-4" />
+							)}
+							Verify all links
+						</button>
+					)}
 					<SegmentedControl
 						ariaLabel="Show guests"
 						value={filter}
@@ -240,6 +308,18 @@ const GuestsTab = ({ hostId, host, platform }) => {
 					</div>
 				</div>
 			</div>
+
+			{data.snapshots_allowed === false && (
+				<div className="text-sm text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
+					{name} does not allow PatchMon to take snapshots. To allow them, sign
+					in to {name} as root and set this line in{" "}
+					<code className="font-mono text-xs">
+						{platformText(platform).policyPath}
+					</code>
+					:{" "}
+					<code className="font-mono text-xs">allow_guest_snapshots: true</code>
+				</div>
+			)}
 
 			{isInventoryStale(data.reported_at, now) && (
 				<Notice>
@@ -294,7 +374,7 @@ const GuestsTab = ({ hostId, host, platform }) => {
 										/>
 										{guest.host && (
 											<span className="block text-xs text-secondary-600 dark:text-secondary-300">
-												Link: {METHOD_LABELS[guest.method]}
+												Link: <LinkMethod guest={guest} />
 											</span>
 										)}
 									</div>
@@ -346,7 +426,7 @@ const GuestsTab = ({ hostId, host, platform }) => {
 										</td>
 										<td className={`${TD} whitespace-nowrap`}>
 											{guest.host ? (
-												METHOD_LABELS[guest.method]
+												<LinkMethod guest={guest} />
 											) : canManage ? (
 												<LinkButton guest={guest} onLink={setLinking} />
 											) : (
@@ -383,5 +463,12 @@ const GuestsTab = ({ hostId, host, platform }) => {
 		</div>
 	);
 };
+
+const GuestsTab = (props) => (
+	<>
+		<GuestList {...props} />
+		<HostSnapshots hostId={props.hostId} ofDeletedHosts />
+	</>
+);
 
 export default GuestsTab;

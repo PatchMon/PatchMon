@@ -92,6 +92,7 @@ type Effective struct {
 	RunOptions   RunOptions          `json:"run_options"`
 	Integrations IntegrationSettings `json:"integrations"`
 	Approval     ApprovalSettings    `json:"approval"`
+	Actions      []ActionDoc         `json:"actions"`
 	// Sources is keyed by field path, e.g. "integrations.docker_enabled".
 	Sources map[string]Source `json:"sources"`
 	// WinningPolicy is the policy that applies to the host, whether or not it sets any field.
@@ -360,6 +361,13 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 		if v, src := first(inherited, func(s *Settings) *bool { return s.approval().ApproverMustDiffer }); v != nil && *v {
 			e.Approval.ApproverMustDiffer, e.Sources["approval.approver_must_differ"] = true, src
 		}
+	}
+
+	e.Actions = []ActionDoc{}
+	if a, src := first(f, func(s *Settings) *[]ActionDoc { return s.Actions }); a != nil {
+		e.Actions, e.Sources["actions"] = append(e.Actions, *a...), src
+	} else {
+		e.Sources["actions"] = src
 	}
 
 	val(f, "reboot.reboot_policy", &e.Reboot.RebootPolicy, "never", func(s *Settings) *string { return s.reboot().RebootPolicy })

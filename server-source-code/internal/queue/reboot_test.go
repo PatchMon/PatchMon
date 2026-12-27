@@ -258,3 +258,9 @@ func TestRebootDispatchRefusesWhenRebootsAreTurnedOff(t *testing.T) {
 		t.Fatalf("a settings read error must neither send nor end the reboot: sent=%v ended=%q", s.sent, s.endedAs)
 	}
 }
+
+func (f *fakeRebootStore) GuestIsPatching(context.Context, string) (bool, error) { return false, nil }
+
+func (f *fakeRebootStore) NodeIsBusy(context.Context, string) (bool, error) { return false, nil }
+
+func (f *fakeRebootStore) StartActions(context.Context, string) error { return nil }

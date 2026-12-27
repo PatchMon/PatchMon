@@ -47,6 +47,16 @@ const (
 	auditEventPolicyFired = "policy_fired"
 )
 
+// NotReadyError is returned by CreateRun when the policy wants a snapshot first and the host cannot have one yet. No run
+// is made and the claim is released, so the host is tried again on the next sweep.
+type NotReadyError struct {
+	Code, Reason string
+	// Waits marks a reason that can clear by itself.
+	Waits bool
+}
+
+func (e *NotReadyError) Error() string { return "not ready for a snapshot: " + e.Reason }
+
 // ErrOpenRun is returned by CreateRun when the host already has an open patch run.
 var ErrOpenRun = errors.New("host already has an open patch run")
 
@@ -196,6 +206,8 @@ type sweep struct {
 	now         time.Time
 	contextHost string
 	res         Result
+	// notReady is why hosts got no run in this sweep because of a snapshot.
+	notReady map[string]*NotReadyError
 }
 
 // Sweep evaluates the schedules of every host in the context whose database is d, or of onlyHost's
@@ -481,6 +493,7 @@ func (s *sweep) create(ctx context.Context, run Run, release func(context.Contex
 	_, err := s.deps.CreateRun(ctx, run)
 	bg := context.WithoutCancel(ctx)
 	var r *RefusedError
+	var notReady *NotReadyError
 	switch {
 	case err == nil:
 		s.res.Created++
@@ -495,6 +508,13 @@ func (s *sweep) create(ctx context.Context, run Run, release func(context.Contex
 		return refused
 	case errors.Is(err, ErrOpenRun), errors.Is(err, ErrNothingToPatch):
 		s.res.Skipped++
+	case errors.As(err, &notReady):
+		s.res.Skipped++
+		s.log.Info("policy scheduler: host not ready for a snapshot", "host_id", run.HostID, "policy_id", run.PolicyID, "code", notReady.Code)
+		if s.notReady == nil {
+			s.notReady = map[string]*NotReadyError{}
+		}
+		s.notReady[run.HostID] = notReady
 	default:
 		s.res.Failures++
 		s.log.Warn("policy scheduler: could not create a run; trying again later", "host_id", run.HostID, "policy_id", run.PolicyID, "error", err)

@@ -1,0 +1,23 @@
+{
+	"snapshot_warnings": [
+		{
+			"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01",
+			"host_name": "example-host",
+			"reason": "not_linked",
+			"message": "example-host is not linked to a hypervisor.",
+			"waits": false,
+			"outcome": "patched_without_snapshot",
+			"params": {
+				"node": null,
+				"id": null,
+				"label": null,
+				"n": null,
+				"m": null
+			},
+			"fix": {
+				"kind": "link",
+				"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01"
+			}
+		}
+	]
+}

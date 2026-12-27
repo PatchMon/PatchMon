@@ -72,9 +72,11 @@ func retryDeferredRestart() {
 }
 
 const (
-	msgAgentUpdating   = "Agent update in progress, retry shortly"
-	msgRebootPending   = "This host is about to restart, so the patch run was not started. Nothing was changed. Start it again once the host is back"
-	msgPatchRunWaitEnd = "a patch run is still active on this host. Reboot it again once the run has finished"
+	msgAgentUpdating    = "Agent update in progress, retry shortly"
+	msgRebootPending    = "This host is about to restart, so the patch run was not started. Nothing was changed. Start it again once the host is back"
+	msgPatchRunWaitEnd  = "a patch run is still active on this host. Reboot it again once the run has finished"
+	msgSnapshotUnderWay = "a snapshot of a guest is still being taken or removed on this host. Reboot it again once that has finished"
+	msgNoPatchSnapshot  = "a snapshot of a guest is still being taken or removed on this host, so nothing was patched. Start the run again once that has finished"
 )
 
 // rebootHolds reports whether a reboot is pending or under way. The caller holds patchUpdateMu.
@@ -135,7 +137,15 @@ func patchRunRefusal() string {
 	return msgAgentUpdating
 }
 
-// beginReboot waits for the active patch runs to end, then keeps new runs, updates and restarts out until
+// guestJobRefusal is patchRunRefusal for a job that takes or removes a guest's snapshot.
+func guestJobRefusal() string {
+	if patchRunRefusal() == msgRebootPending {
+		return "this node is about to restart, so nothing was changed"
+	}
+	return msgAgentUpdating
+}
+
+// beginReboot waits for patch runs and guest snapshots to end, then keeps new ones, updates and restarts out until
 // the returned func is called.
 func beginReboot(ctx context.Context) (end func(), err error) {
 	giveUp := time.NewTimer(rebootPatchWait)
@@ -157,12 +167,16 @@ func beginReboot(ctx context.Context) (end func(), err error) {
 			}, nil
 		}
 		patchUpdateMu.Unlock()
-		logger.Info("reboot: waiting for the active patch run to finish")
+		logger.Info("reboot: waiting for the active patch run or guest snapshot to finish")
 		select {
 		case <-idle:
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-giveUp.C:
+			if !nodeWork.TryRLock() {
+				return nil, errors.New(msgSnapshotUnderWay)
+			}
+			nodeWork.RUnlock()
 			return nil, errors.New(msgPatchRunWaitEnd)
 		}
 	}

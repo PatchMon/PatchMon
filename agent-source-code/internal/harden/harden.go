@@ -479,6 +479,8 @@ func (o *Options) applyLayout(uid, gid int) error {
 		"config.yml":             {uid, gid, 0o600},
 		"credentials.yml":        {uid, gid, 0o600},
 		"known_hosts":            {uid, gid, 0o600},
+		"guest-jobs.json":        {uid, gid, 0o600},
+		"guest-proof":            {uid, gid, 0o600},
 		"guest-list-sent":        {uid, gid, 0o600},
 		".last_update_timestamp": {uid, gid, 0o644},
 		"machine-id":             {0, gid, 0o640},

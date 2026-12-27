@@ -50,3 +50,7 @@ func TestCanDisrupt(t *testing.T) {
 		})
 	}
 }
+
+func (f fakeDisruption) GuestIsPatching(context.Context, string) (bool, error) { return false, nil }
+
+func (f fakeDisruption) NodeIsBusy(context.Context, string) (bool, error) { return false, nil }

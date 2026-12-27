@@ -1,4 +1,5 @@
 import api from "./api";
+import { actionsSummary } from "./policySettings";
 import { isWindowsOs } from "./windowsPatching";
 
 export const hostPolicyAPI = {
@@ -144,6 +145,18 @@ export const POLICY_SECTIONS = [
 				key: "schedule.stagger_seconds",
 				label: "Seconds between hosts",
 				value: (e) => e.schedule?.stagger_seconds ?? null,
+			},
+		],
+	},
+	{
+		id: "actions",
+		title: "Snapshot before patching",
+		rows: [
+			{
+				key: "actions",
+				label: "Take a snapshot first",
+				value: (e) => actionsSummary(e.actions),
+				hidden: (e) => !Array.isArray(e.actions),
 			},
 		],
 	},
@@ -326,7 +339,7 @@ export const effectiveRows = (effective, osType) =>
 					fix: lock ? lockFix(lock, osType) : null,
 				};
 			}),
-	}));
+	})).filter((section) => section.rows.length > 0);
 
 export const HOST_LOCK_LABELS = {
 	allow_reboot: "Reboots",
@@ -339,6 +352,7 @@ export const HOST_LOCK_LABELS = {
 	allow_package_purge: "Package purge",
 	allow_hooks: "Hooks",
 	allow_guest_inventory: "Guest list",
+	allow_guest_snapshots: "Guest snapshots",
 };
 
 export const hostLockRows = (effective) =>

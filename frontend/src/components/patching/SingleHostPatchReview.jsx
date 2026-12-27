@@ -10,6 +10,10 @@ import {
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { formatDate } from "../../utils/api";
+import {
+	snapshotRefusalText,
+	snapshotWarningText,
+} from "../../utils/hypervisorText";
 import { patchingAPI } from "../../utils/patchingApi";
 import {
 	defaultRestart,
@@ -168,10 +172,12 @@ const SingleHostPatchReview = ({
 			setResult({
 				response,
 				message: reviewResult({ response, hostName, preflight, formatTime }),
+				warning: snapshotWarningText(response.snapshot_warnings),
 			});
 		} catch (err) {
 			setError(
-				err?.response?.data?.error ||
+				snapshotRefusalText(err) ||
+					err?.response?.data?.error ||
 					err?.message ||
 					"Failed to start the patch",
 			);
@@ -223,9 +229,14 @@ const SingleHostPatchReview = ({
 						{result ? (
 							<div role="status" className="flex items-start gap-3">
 								<CheckCircle2 className="h-6 w-6 text-success-600 dark:text-success-400 flex-shrink-0" />
-								<p className="text-sm text-secondary-900 dark:text-white">
-									{result.message}
-								</p>
+								<div className="space-y-2 text-sm text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
+									<p>{result.message}</p>
+									{result.warning && (
+										<p className="text-warning-700 dark:text-warning-300">
+											{result.warning}
+										</p>
+									)}
+								</div>
 							</div>
 						) : isLoading ? (
 							<div className="page-fallback-delayed flex justify-center py-8">

@@ -38,18 +38,19 @@ const (
 
 var isHypervisorNode = pve.Installed
 
-var hypervisorProvider = func() (hypervisor.Provider, error) {
+var hypervisorProvider = func(maxUsedPercent int) (hypervisor.Provider, error) {
 	if !isHypervisorNode() {
 		return nil, hypervisor.ErrNone
 	}
-	return pve.New(), nil
+	return pve.New(maxUsedPercent), nil
 }
 
 var guestListRunning atomic.Bool
 
 // collectGuestInventory runs where root is. policyPath is the file the helper checked; empty means this platform's own.
 func collectGuestInventory(ctx context.Context, policyPath string) (*hypervisor.Inventory, error) {
-	p, err := hypervisorProvider()
+	pol := policyAt(policyPath)
+	p, err := hypervisorProvider(pol.GuestSnapshotMaxUsedPercent)
 	if err != nil {
 		return nil, err
 	}
@@ -59,13 +60,10 @@ func collectGuestInventory(ctx context.Context, policyPath string) (*hypervisor.
 	defer guestListRunning.Store(false)
 	ctx, cancel := context.WithTimeout(ctx, guestInventoryTimeout)
 	defer cancel()
-	var pol privileged.Policy
-	if policyPath != "" {
-		pol, _ = privileged.LoadPolicy(policyPath)
-	} else {
-		pol, _ = loadHostPolicy()
-	}
-	return hypervisor.Collect(ctx, p, pol.CheckGuestInventory() == nil)
+	return hypervisor.Collect(ctx, p, pol.CheckGuestInventory() == nil, hypervisor.SnapshotPolicy{
+		Allowed:        pol.CheckGuestSnapshots() == nil,
+		MaxUsedPercent: pol.GuestSnapshotMaxUsedPercent,
+	})
 }
 
 var guestInventoryWake = make(chan struct{}, 1)

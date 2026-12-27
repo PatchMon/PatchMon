@@ -127,6 +127,7 @@ describe("navEntries", () => {
 			"Schedule",
 			"Recurring window",
 			"Batch",
+			"Snapshot",
 			"Reboots",
 			"Run options",
 			"Integrations",
@@ -147,6 +148,7 @@ describe("navEntries", () => {
 			),
 		).toEqual([
 			"schedule",
+			"snapshot",
 			"reboots",
 			"run-options",
 			"integrations",

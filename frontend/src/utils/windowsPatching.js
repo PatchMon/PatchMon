@@ -1,3 +1,4 @@
+import { snapshotRefusalText } from "./hypervisorText";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
@@ -43,6 +44,8 @@ export const patchErrorMessage = (err, fallback = "Request failed") => {
 	if (data?.code === "reboot_permission_required") {
 		return REBOOT_PERMISSION_REQUIRED_MESSAGE;
 	}
+	const snapshot = snapshotRefusalText(err);
+	if (snapshot) return snapshot;
 	const base = data?.error || err?.message || fallback;
 	const rejected = Array.isArray(data?.rejected) ? data.rejected : [];
 	if (rejected.length === 0) return base;

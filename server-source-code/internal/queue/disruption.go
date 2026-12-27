@@ -19,7 +19,13 @@ const DisruptionWait = 30 * time.Second
 // batchHoldMax caps the back-off of a run waiting for a free slot in its batch.
 const batchHoldMax = 5 * time.Minute
 
-const batchFullReason = "the batch is at its concurrency limit"
+const (
+	batchFullReason = "the batch is at its concurrency limit"
+	nodeBusyReason  = "the host's hypervisor is being patched or rebooted"
+)
+
+// nodeBusyWait is how long a run with a snapshot waits for its node. Then it starts, and its failure rule decides.
+const nodeBusyWait = 2 * time.Hour
 
 // coordinationDefaultWait is how long a job a coordination rule holds back waits when neither the rule
 // nor the run's dispatch deadline sets it.
@@ -35,6 +41,8 @@ type disruptionStore interface {
 	HostRebootInProgress(ctx context.Context, hostID string) (bool, error)
 	BatchAtLimit(ctx context.Context, batchID string) (bool, error)
 	CoordinationHold(ctx context.Context, hostID string, reboot bool, dueAt time.Time) (*store.CoordinationHold, error)
+	GuestIsPatching(ctx context.Context, nodeHostID string) (bool, error)
+	NodeIsBusy(ctx context.Context, nodeHostID string) (bool, error)
 }
 
 // disruption is what the gate is asked about.
@@ -45,6 +53,8 @@ type disruption struct {
 	dueAt time.Time
 	// dryRun marks a validation run, which disrupts nothing, so coordination rules do not hold it.
 	dryRun bool
+	// nodeID is the hypervisor of a guest whose run has actions, which needs the node to stay up.
+	nodeID string
 }
 
 // canDisrupt decides whether a patch run or reboot may be dispatched now. Every dispatch that disrupts a
@@ -54,6 +64,18 @@ func canDisrupt(ctx context.Context, s disruptionStore, d disruption) (bool, str
 	ok, why, err := hostCanDisrupt(ctx, s, d.hostID, d.kind, d.batchID)
 	if err != nil || !ok || d.dryRun {
 		return ok, why, nil, err
+	}
+	if guest, err := s.GuestIsPatching(ctx, d.hostID); err != nil {
+		return false, "", nil, err
+	} else if guest {
+		return false, "a guest of this host is being patched", nil, nil
+	}
+	if d.nodeID != "" {
+		if busy, err := s.NodeIsBusy(ctx, d.nodeID); err != nil {
+			return false, "", nil, err
+		} else if busy {
+			return false, nodeBusyReason, nil, nil
+		}
 	}
 	hold, err := s.CoordinationHold(ctx, d.hostID, d.kind == DisruptReboot, d.dueAt)
 	if err != nil || hold == nil {
