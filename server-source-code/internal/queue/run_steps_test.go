@@ -2585,20 +2585,22 @@ func TestRunStepsLostCreateOfAGuestThatCannotFreeze(t *testing.T) {
 		change        string
 		frozen        bool
 	}{
-		"off and off, taken":     {off, off, values{"state": "ready", "thawed": nil}, "", false},
-		"off and off, failed":    {off, off, values{"state": "failed", "thawed": nil}, "", false},
-		"off and off, absent":    {off, off, values{"state": "absent", "thawed": nil}, "", false},
-		"missing after, absent":  {off, missing, values{"state": "absent", "thawed": nil}, "", true},
-		"off and on":             {off, on, values{"state": "ready", "thawed": nil}, "", true},
-		"on and off":             {on, off, values{"state": "ready", "thawed": nil}, "", true},
-		"missing before":         {missing, off, values{"state": "ready", "thawed": nil}, "", true},
-		"missing after":          {off, missing, values{"state": "ready", "thawed": nil}, "", true},
-		"still frozen":           {off, off, values{"state": "ready", "thawed": false}, "", true},
-		"was frozen before":      {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_snapshots SET thaw_needed = true`, true},
-		"on, thawed":             {on, on, values{"state": "ready", "thawed": true}, "", false},
-		"check of another run":   {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_jobs SET patch_run_id = NULL WHERE op = 'check'`, true},
-		"check on another node":  {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_jobs SET node_host_id = host_id WHERE op = 'check'`, true},
-		"older agent, not taken": {missing, missing, values{"state": "absent"}, "", false},
+		"off and off, taken":      {off, off, values{"state": "ready", "thawed": nil}, "", false},
+		"off and off, failed":     {off, off, values{"state": "failed", "thawed": nil}, "", false},
+		"off and off, absent":     {off, off, values{"state": "absent", "thawed": nil}, "", false},
+		"missing after, absent":   {off, missing, values{"state": "absent", "thawed": nil}, "", true},
+		"off and on":              {off, on, values{"state": "ready", "thawed": nil}, "", true},
+		"on and off":              {on, off, values{"state": "ready", "thawed": nil}, "", true},
+		"missing before":          {missing, off, values{"state": "ready", "thawed": nil}, "", true},
+		"missing after":           {off, missing, values{"state": "ready", "thawed": nil}, "", true},
+		"still frozen":            {off, off, values{"state": "ready", "thawed": false}, "", true},
+		"unknown problem":         {off, off, values{"state": "ready", "thawed": nil, "problem": "something_new"}, "", true},
+		"unknown problem, thawed": {on, on, values{"state": "ready", "thawed": true, "problem": "something_new"}, "", false},
+		"was frozen before":       {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_snapshots SET thaw_needed = true`, true},
+		"on, thawed":              {on, on, values{"state": "ready", "thawed": true}, "", false},
+		"check of another run":    {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_jobs SET patch_run_id = NULL WHERE op = 'check'`, true},
+		"check on another node":   {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_jobs SET node_host_id = host_id WHERE op = 'check'`, true},
+		"older agent, not taken":  {missing, missing, values{"state": "absent"}, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newStepLab(t)

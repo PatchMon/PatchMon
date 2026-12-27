@@ -711,9 +711,9 @@ func (c *snapshotChange) thaw(ctx context.Context, q *db.Queries, state, problem
 		needed, confirmed = true, false
 	case isThawed:
 		needed = false
-	case c.saysThaw && !confirmed && problem == "" && c.snap.State == "creating" && slices.Contains([]string{"ready", "failed", "absent"}, state):
+	case c.saysThaw && !confirmed && !hypervisor.LeavesStuck(problem) && c.snap.State == "creating" && slices.Contains([]string{"ready", "failed", "absent"}, state):
 		no := func(b *bool) bool { return b != nil && !*b }
-		needed = needed || !no(c.snap.CanFreeze) || !no(c.canFreeze)
+		needed = needed || problem != "" || !no(c.snap.CanFreeze) || !no(c.canFreeze)
 	}
 	c.snap.ThawNeeded = needed
 	if needed && !hypervisor.LeavesStuck(problem) {
