@@ -273,6 +273,34 @@ func TestNoPatchOfTheNodeWhileASnapshotTaskOutlivesItsAgent(t *testing.T) {
 	}
 }
 
+type deadlineHypervisor struct {
+	snapshotHypervisor
+	left time.Duration
+}
+
+func (h *deadlineHypervisor) CreateSnapshot(ctx context.Context, _ hypervisor.Identity, _ hypervisor.Snapshot) (hypervisor.Ref, error) {
+	if at, ok := ctx.Deadline(); ok {
+		h.left = time.Until(at)
+	}
+	return hypervisor.Ref{}, ctx.Err()
+}
+
+// The server asks for the outcome 11 minutes after it sent a create.
+func TestACreateHasTenMinutesInTheHelperAlsoWithoutItsAgent(t *testing.T) {
+	resetPatchGuard(t)
+	hv := &deadlineHypervisor{}
+	useHypervisor(t, hv, allowed)
+	req, err := contractJob(t, "job_snapshot_create.json").request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := runGuestOperation(gone, req, ""); err != nil || hv.left > 10*time.Minute || hv.left < 9*time.Minute {
+		t.Errorf("%s left, %v", hv.left, err)
+	}
+}
+
 func TestThePatchRequestGoesThroughTheSnapshotCheck(t *testing.T) {
 	resetPatchGuard(t)
 	prev := guestTaskRunning

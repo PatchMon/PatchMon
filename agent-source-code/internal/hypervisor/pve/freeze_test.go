@@ -158,6 +158,32 @@ func (s *simulated) freezeGroups(t *testing.T) {
 	}
 }
 
+func TestNoTaskStartsAfterTheTimeLimit(t *testing.T) {
+	for _, g := range []hypervisor.Identity{vm, ct} {
+		s := newSimulated(t, g)
+		c, cancel := context.WithCancel(ctx(t))
+		started := make(chan struct{})
+		s.onTask = func(string) (string, error) { close(started); return "", nil }
+		run, reads := s.run, 0
+		s.run = func(ctx context.Context, limit int, argv ...string) ([]byte, error) {
+			out, err := run(ctx, limit, argv...)
+			if strings.HasSuffix(argv[2], "/config") {
+				if reads++; reads == 2 {
+					cancel()
+				}
+			}
+			return out, err
+		}
+		_, err := s.CreateSnapshot(c, g, newSnapshot)
+		wantCode(t, g.Kind, err, "snapshot_timeout")
+		select {
+		case <-started:
+			t.Errorf("%s: a task was started", g.Kind)
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
 func TestSnapshotsNeedATestedProxmox(t *testing.T) {
 	for version, tooOld := range map[string]bool{"9.1": false, "9.1.0~3": false, "9.3.1": false, "9.10.2": false, "10.0": false, "9.0.18": true, "8.4.21": true, "8.10.1": true, "": true, "x": true, "9": true} {
 		if got := olderRelease(version, "9.1"); got != tooOld {
