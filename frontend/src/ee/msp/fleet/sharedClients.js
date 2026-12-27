@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { mspClientsQuery } from "../mspApi";
 import { useClientsAccess } from "../useClientsAccess";
+import { needsAttention } from "../workspaces/workspaceText";
 
 const REFRESH_MS = 30 * 1000;
 
@@ -34,17 +35,30 @@ export const useSharedClients = () => {
 const sum = (clients, key) =>
 	clients.reduce((total, client) => total + (client[key] ?? 0), 0);
 
-export const fleetTotals = (servers, shared) => {
+export const fleetTotals = (servers, shared, workspaces = []) => {
+	const counts = workspaces.map((workspace) => workspace.counts ?? {});
 	const hidden = shared.filter(({ conflict_count: n }) => n > 0).length;
 	return {
-		clients: (servers?.clients ?? 0) + shared.length,
-		needs_attention: (servers?.needs_attention ?? 0) + hidden,
+		clients: (servers?.clients ?? 0) + shared.length + workspaces.length,
+		needs_attention:
+			(servers?.needs_attention ?? 0) +
+			hidden +
+			workspaces.filter(needsAttention).length,
 		not_answering: servers?.not_answering ?? null,
-		hosts: (servers?.hosts ?? 0) + sum(shared, "host_count"),
+		hosts:
+			(servers?.hosts ?? 0) + sum(shared, "host_count") + sum(counts, "total"),
 		hosts_active_30d:
-			(servers?.hosts_active_30d ?? 0) + sum(shared, "active_30d"),
-		outdated: (servers?.outdated ?? 0) + sum(shared, "outdated"),
-		security: (servers?.security ?? 0) + sum(shared, "security"),
+			(servers?.hosts_active_30d ?? 0) +
+			sum(shared, "active_30d") +
+			sum(counts, "active_30d"),
+		outdated:
+			(servers?.outdated ?? 0) +
+			sum(shared, "outdated") +
+			sum(counts, "outdated"),
+		security:
+			(servers?.security ?? 0) +
+			sum(shared, "security") +
+			sum(counts, "security"),
 	};
 };
 

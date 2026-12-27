@@ -238,9 +238,7 @@ export const settingsHomeHref = (items) =>
 	)?.href ?? "/settings";
 
 export const settingsActiveHref = (pathname) =>
-	pathname.startsWith("/settings/clients/")
-		? "/settings/clients"
-		: (ACTIVE_ALIASES[pathname] ?? pathname);
+	ACTIVE_ALIASES[pathname] ?? pathname;
 
 export const settingsTitle = (items, activeHref) =>
 	items.find((item) => item.href === activeHref)?.name;

@@ -9,19 +9,20 @@ export const FLEET_PAGE_PERMISSIONS = [...FLEET_PERMISSIONS, "can_view_users"];
 // The clients on this server need no msp module, only the rights that GET /msp/clients asks for.
 export const useFleetParts = () => {
 	const { entitlements, hasPermission } = useAuth();
-	const { canView } = useClientsAccess();
+	const { canView, canOpenPage } = useClientsAccess();
 	return {
 		servers:
 			moduleStatePresent(entitlements?.modules?.msp) &&
 			FLEET_PERMISSIONS.some((permission) => hasPermission(permission)),
 		shared: canView,
+		workspaces: canOpenPage,
 	};
 };
 
 export const useCanOpenFleet = () => {
 	const inWorkspace = useInWorkspace();
-	const { servers, shared } = useFleetParts();
-	return !inWorkspace && (servers || shared);
+	const { servers, shared, workspaces } = useFleetParts();
+	return !inWorkspace && (servers || shared || workspaces);
 };
 
 export const useFleetAccess = () => {

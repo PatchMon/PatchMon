@@ -214,6 +214,7 @@ describe("inside an own workspace", () => {
 		"/settings/support",
 		"/settings/clients",
 		"/settings/clients/workspaces/new",
+		"/fleet/workspaces/new",
 	])("%s leads to the first page and asks nothing", async (path) => {
 		const { mock } = openInside(path);
 		await waitFor(() => expect(address()).toBe("/"));

@@ -16,7 +16,6 @@ export const CLIENT_PLACES = [
 			"Everything their role allows, at their own address, with their own single sign-on if they want it.",
 		note: "You run and back up one server for all of them.",
 		next: "Name the client, check its address and choose its first administrator.",
-		needsWorkspaces: true,
 	},
 	{
 		key: "own_server",
@@ -26,6 +25,5 @@ export const CLIENT_PLACES = [
 			"Everything their role allows, at their own address, with their own single sign-on if they want it.",
 		note: "One more server to run and update.",
 		next: "Name the client and copy the join code.",
-		needsCode: true,
 	},
 ];

@@ -18,6 +18,12 @@ import { Pager, SearchBox, useUrlSearch } from "../../vulnerabilities/shared";
 import LoginsState from "../manage/LoginsState";
 import { mspErrorText, useMspSave } from "../manage/useMspSave";
 import { mspAPI, mspClientsQuery } from "../mspApi";
+import { useWorkspaces } from "../workspaces/useWorkspaces";
+import {
+	DeletedWorkspaces,
+	WorkspaceWarnings,
+} from "../workspaces/WorkspaceNotices";
+import { workspacesQuery } from "../workspaces/workspacesApi";
 import AddClientDialog from "./AddClientDialog";
 import AllClients, { hasClientTotals } from "./AllClients";
 import ClientModal from "./ClientModal";
@@ -197,14 +203,15 @@ const FamilyNotices = ({ family, clients }) => {
 const PAGE_SIZE = 50;
 
 const coveredBy = (parts, shared) => {
-	if (!parts.servers) return "shared";
+	if (!parts.servers) return shared.length > 0 ? "shared" : null;
 	return shared.length > 0 ? "both" : "servers";
 };
 
-const mergeClients = (servers, shared) =>
+const mergeClients = (servers, shared, workspaces) =>
 	[
 		...servers.map((client) => ({ place: "own_server", client })),
 		...shared.map((client) => ({ place: "shared", client })),
+		...workspaces.map((client) => ({ place: "own_workspace", client })),
 	].sort((a, b) =>
 		a.client.name.localeCompare(b.client.name, undefined, {
 			sensitivity: "base",
@@ -215,17 +222,17 @@ const matches = ({ client }, term) =>
 	[
 		client.name,
 		memberPlace(client.member),
+		client.address,
 		...(client.host_groups ?? []).map(({ name }) => name),
 	].some((text) => text?.toLowerCase().includes(term));
 
-const SharedFailed = ({ error, onRetry }) => (
+const SharedFailed = ({
+	error,
+	fallback = "Could not load the clients of this shared workspace.",
+	onRetry,
+}) => (
 	<FleetNotice role="alert">
-		<p>
-			{mspErrorText(
-				error,
-				"Could not load the clients of this shared workspace.",
-			)}
-		</p>
+		<p>{mspErrorText(error, fallback)}</p>
 		<button
 			type="button"
 			onClick={() => onRetry()}
@@ -245,7 +252,9 @@ const NoClients = ({ canAdd, servers, addButton }) => (
 		{(canAdd || servers) && (
 			<p className="mx-auto max-w-md text-secondary-600 dark:text-secondary-300">
 				{canAdd
-					? "Add a client to this server's shared workspace, or get a join code for one with their own PatchMon."
+					? servers
+						? "Add a client to this server's shared workspace, or get a join code for one with their own PatchMon."
+						: "Add a client and choose where it lives."
 					: "Clients show up here once they are added."}
 			</p>
 		)}
@@ -270,9 +279,11 @@ const FleetPage = ({ parts }) => {
 				: REFRESH_MS,
 	});
 	const shared = useSharedClients();
+	const own = useWorkspaces();
 	const { refresh, isRefreshing } = usePageRefresh([
 		fleetClientsQuery.queryKey,
 		mspClientsQuery.queryKey,
+		workspacesQuery.queryKey,
 	]);
 	const row = useFleetSave(({ key, client }) => ROW_ACTIONS[key].run(client), {
 		onSuccess: (_answer, { key, client }) =>
@@ -290,8 +301,8 @@ const FleetPage = ({ parts }) => {
 
 	const servers = data?.clients;
 	const rows = useMemo(
-		() => mergeClients(servers ?? [], shared.clients),
-		[servers, shared.clients],
+		() => mergeClients(servers ?? [], shared.clients, own.current),
+		[servers, shared.clients, own.current],
 	);
 	const term = urlSearch.trim().toLowerCase();
 	const found = term ? rows.filter((entry) => matches(entry, term)) : rows;
@@ -302,8 +313,9 @@ const FleetPage = ({ parts }) => {
 
 	const homeUsable = data?.home?.usable !== false;
 	const canAddServer = parts.servers && canManage && !ended && Boolean(data);
-	const canAdd = canAddServer || shared.canAdd;
-	const loading = (parts.servers && !data && !error) || shared.loading;
+	const canAdd = canAddServer || shared.canAdd || own.canAdd;
+	const loading =
+		(parts.servers && !data && !error) || shared.loading || own.isLoading;
 	const showLogins =
 		shared.logins && (shared.clients.length > 0 || !parts.servers);
 	const addButton = (
@@ -364,6 +376,13 @@ const FleetPage = ({ parts }) => {
 			{shared.error && (
 				<SharedFailed error={shared.error} onRetry={shared.refetch} />
 			)}
+			{own.error && !own.available && (
+				<SharedFailed
+					error={own.error}
+					fallback="Could not load the own workspaces."
+					onRetry={own.refetch}
+				/>
+			)}
 			{loading && <Spinner />}
 
 			{!loading && (
@@ -379,10 +398,12 @@ const FleetPage = ({ parts }) => {
 							checking={shared.isFetching}
 						/>
 					)}
+					<WorkspaceWarnings own={own} />
 					<HostConflicts conflicts={shared.conflicts} />
 					{rows.length === 0 ? (
 						!error &&
-						!shared.error && (
+						!shared.error &&
+						!own.error && (
 							<NoClients
 								canAdd={canAdd}
 								servers={parts.servers}
@@ -395,7 +416,8 @@ const FleetPage = ({ parts }) => {
 								<FamilyNotices family={data.family} clients={data.clients} />
 							)}
 							<FleetTotals
-								totals={fleetTotals(data?.totals, shared.clients)}
+								totals={fleetTotals(data?.totals, shared.clients, own.current)}
+								workspaces={own.current}
 								family={data?.family}
 								covers={coveredBy(parts, shared.clients)}
 							/>
@@ -436,6 +458,7 @@ const FleetPage = ({ parts }) => {
 							)}
 						</>
 					)}
+					<DeletedWorkspaces workspaces={own.gone} />
 					{data && hasClientTotals(data) && (
 						<AllClients clients={data.clients} />
 					)}
@@ -457,6 +480,7 @@ const FleetPage = ({ parts }) => {
 					family={data?.family}
 					canAddServer={canAddServer}
 					canAddShared={shared.canAdd}
+					own={own}
 					onClose={close}
 				/>
 			)}
@@ -480,7 +504,7 @@ const Fleet = () => {
 			</ModuleGate>
 		);
 	}
-	if (parts.shared) return <FleetPage parts={parts} />;
+	if (parts.shared || parts.workspaces) return <FleetPage parts={parts} />;
 	if (!entitlements) return <Spinner />;
 	const mayUseIt =
 		FLEET_PERMISSIONS.some((permission) => hasPermission(permission)) ||

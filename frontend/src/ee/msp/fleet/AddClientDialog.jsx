@@ -1,6 +1,5 @@
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
-import { useWorkspaces } from "../workspaces/useWorkspaces";
+import { Navigate } from "react-router-dom";
 import { WORKSPACES_PATH } from "../workspaces/workspaceText";
 import AddClientForm from "./AddClientForm";
 import ClientModal from "./ClientModal";
@@ -13,14 +12,28 @@ const AddClientDialog = ({
 	family,
 	canAddServer,
 	canAddShared,
+	own,
 	onClose,
 }) => {
-	const [step, setStep] = useState(canAddServer ? "place" : "shared");
+	const places = {
+		...((canAddShared || canAddServer) && { shared: null }),
+		...(own.offered && {
+			own_workspace: own.canAdd ? null : own.server.message,
+		}),
+		...(canAddServer && {
+			own_server: homeUsable
+				? null
+				: "Not possible until this server's URL is put right.",
+		}),
+	};
+	const keys = Object.keys(places);
+	const [step, setStep] = useState(keys.length === 1 ? keys[0] : "place");
 	const [place, setPlace] = useState(null);
 	const [issued, setIssued] = useState(null);
-	const navigate = useNavigate();
-	const { canManage, server } = useWorkspaces();
 
+	if (step === "own_workspace") {
+		return <Navigate to={`${WORKSPACES_PATH}/new`} />;
+	}
 	if (step === "code") {
 		return <JoinCodeDialog issued={issued} onClose={onClose} />;
 	}
@@ -60,14 +73,9 @@ const AddClientDialog = ({
 	return (
 		<ClientPlaceForm
 			place={place}
-			homeUsable={homeUsable}
+			places={places}
 			onChoose={setPlace}
-			workspaces={canManage && server.state !== "off"}
-			onContinue={() =>
-				place === "own_workspace"
-					? navigate(`${WORKSPACES_PATH}/new`)
-					: setStep(place)
-			}
+			onContinue={() => setStep(place)}
 			onClose={onClose}
 		/>
 	);
