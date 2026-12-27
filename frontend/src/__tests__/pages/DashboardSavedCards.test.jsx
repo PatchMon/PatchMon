@@ -106,3 +106,59 @@ it("ignores a saved Compliance Trend card and drops it on the next save", async 
 	);
 	expect(screen.getByText("Total Hosts")).toBeInTheDocument();
 });
+
+it("keeps groups of one card type apart when other cards stand between them", async () => {
+	vi.spyOn(dashboardAPI, "getStats").mockImplementation(() =>
+		response({
+			cards: { totalHosts: 7, totalRepos: 3 },
+			charts: { updateStatusDistribution: [], packageUpdateDistribution: [] },
+		}),
+	);
+	vi.spyOn(dashboardAPI, "getRecentCollection").mockImplementation(() =>
+		response([]),
+	);
+	const cards = ["totalHosts", "recentCollection", "totalRepos"];
+	vi.spyOn(dashboardPreferencesAPI, "getDefaults").mockImplementation(() =>
+		response(
+			cards.map((cardId, order) => ({
+				cardId,
+				enabled: true,
+				order,
+				col_span: 1,
+			})),
+		),
+	);
+	vi.spyOn(dashboardPreferencesAPI, "getLayout").mockImplementation(() =>
+		response({ stats_columns: 6, charts_columns: 4 }),
+	);
+	vi.spyOn(dashboardPreferencesAPI, "get").mockImplementation(() =>
+		response(
+			cards.map((card_id, order) => ({
+				card_id,
+				enabled: true,
+				order,
+				col_span: 1,
+			})),
+		),
+	);
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	const { container } = render(
+		<QueryClientProvider
+			client={
+				new QueryClient({ defaultOptions: { queries: { retry: false } } })
+			}
+		>
+			<MemoryRouter>
+				<Dashboard />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+	await screen.findByText("Repositories");
+	expect(container.querySelectorAll(".motion-stagger")).toHaveLength(3);
+	fireEvent.click(screen.getByRole("button", { name: "Edit dashboard" }));
+	expect(screen.getAllByRole("button", { name: "Hide card" })).toHaveLength(3);
+	expect(
+		error.mock.calls.filter(([text]) => String(text).includes("same key")),
+	).toEqual([]);
+	error.mockRestore();
+});
