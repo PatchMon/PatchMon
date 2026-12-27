@@ -4,6 +4,9 @@ import { hostFilterOptionsQuery } from "../../queries/pageQueries";
 import { openSnapshotsQuery } from "../../utils/hypervisorApi";
 import { failedUnknown, isUnknown } from "../../utils/loadErrors";
 
+const checkFailed = (query) =>
+	query.isError && query.error?.response?.status !== 403;
+
 const OpenSnapshotsWarning = ({ hostIds }) => {
 	const optionsQuery = useQuery(hostFilterOptionsQuery);
 	const selected = new Set(hostIds);
@@ -14,10 +17,14 @@ const OpenSnapshotsWarning = ({ hostIds }) => {
 		queries: nodes.map((h) => openSnapshotsQuery(h.node_host_id)),
 	});
 	const open = answers.flatMap((a) => a.data ?? []);
-	const failed = nodes.filter((_n, i) => failedUnknown(answers[i]));
-	const queries = [optionsQuery, ...answers];
-	const unchecked = queries.filter((q) => failedUnknown(q));
-	const checking = queries.some((q) => isUnknown(q) && !q.isError);
+	const failed = nodes.filter((_n, i) => checkFailed(answers[i]));
+	const unchecked = [
+		...(failedUnknown(optionsQuery) ? [optionsQuery] : []),
+		...answers.filter(checkFailed),
+	];
+	const checking =
+		(isUnknown(optionsQuery) && !optionsQuery.isError) ||
+		answers.some((a) => a.isFetching);
 	return (
 		<>
 			{(open.length > 0 || unchecked.length > 0) && (
