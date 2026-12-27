@@ -593,12 +593,12 @@ func (d *Driver) startTask(id string, args ...string) <-chan taskResult {
 }
 
 // settle waits until the task has ended and done is true of the guest, whatever pvesh's exit code was. It returns the
-// task's output also when the task ended without success, or ended and Proxmox could not be read afterwards.
-func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, what, name string, done func(list []snapshotEntry) bool) (string, error) {
+// task's output also when the task ended without success, or ended and Proxmox could not be read afterwards, and nil otherwise.
+func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, what, name string, done func(list []snapshotEntry) bool) (*string, error) {
 	var res taskResult
 	select {
 	case <-ctx.Done():
-		return "", hypervisorError(hypervisor.CodeSnapshotTimeout, "%s did not finish in time and may still be running", what)
+		return nil, hypervisorError(hypervisor.CodeSnapshotTimeout, "%s did not finish in time and may still be running", what)
 	case res = <-task:
 	}
 	var last error
@@ -609,22 +609,22 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 			err = d.loadConfig(ctx, g)
 		}
 		if err == nil && g.confirmIdentity() != nil {
-			return "", hypervisorError(hypervisor.CodeSnapshotFailed, "guest %s was replaced by another one during %s", g.id, what)
+			return nil, hypervisorError(hypervisor.CodeSnapshotFailed, "guest %s was replaced by another one during %s", g.id, what)
 		}
 		last = err
 		if err == nil && g.conf["lock"] == "" {
 			if done(list) {
-				return res.output, nil
+				return &res.output, nil
 			}
 			why := strings.TrimSpace(logutil.Sanitize(res.output))
 			if res.err != nil {
 				why = res.err.Error() + ": " + why
 			}
-			return res.output, hypervisorError(hypervisor.CodeSnapshotFailed, "%s failed: %s", what, why)
+			return &res.output, hypervisorError(hypervisor.CodeSnapshotFailed, "%s failed: %s", what, why)
 		}
 		// Not guest_locked: the server takes that as a refusal before anything was done.
 		if err == nil && ended && lockIsOurs(find(list, name), g.conf["lock"]) {
-			return "", hypervisorError(hypervisor.CodeSnapshotFailed, "%s was interrupted and left guest %s locked", what, g.id)
+			return nil, hypervisorError(hypervisor.CodeSnapshotFailed, "%s was interrupted and left guest %s locked", what, g.id)
 		}
 		if !ended {
 			t, err := d.runningTask(ctx)
@@ -632,11 +632,11 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 		}
 		select {
 		case <-ctx.Done():
-			unread := ""
+			var unread *string
 			if last == nil {
 				last = errors.New("the guest is still locked")
 			} else if ended {
-				unread = res.output
+				unread = &res.output
 			}
 			return unread, hypervisorError(hypervisor.CodeSnapshotTimeout, "%s could not be confirmed: %v", what, last)
 		case <-time.After(d.poll):
@@ -696,13 +696,15 @@ func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s
 		return taken != nil && taken.State == "" && taken.Time > 0 && taken.ofRun(s.RunID)
 	})
 	// Also after a failure: Proxmox freezes and thaws the guest either way.
-	if frozen := d.confirmThawed(ctx, g, output); frozen != nil {
-		return hypervisor.Ref{}, frozen
+	if output != nil {
+		if frozen := d.confirmThawed(ctx, g, *output); frozen != nil {
+			return hypervisor.Ref{}, frozen
+		}
 	}
 	if err != nil {
 		return hypervisor.Ref{}, err
 	}
-	return hypervisor.Ref{Ref: s.Name, TakenAt: taken.takenAt(), Frozen: frozen(output), UncoveredMounts: r.UncoveredMounts}, nil
+	return hypervisor.Ref{Ref: s.Name, TakenAt: taken.takenAt(), Frozen: frozen(*output), UncoveredMounts: r.UncoveredMounts}, nil
 }
 
 // frozen reads Proxmox's task output: a freeze that fails is only a warning there.
