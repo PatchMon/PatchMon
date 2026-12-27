@@ -7,7 +7,7 @@ import {
 	alertStatsQuery,
 	alertsOverviewQuery,
 } from "../../queries/pageQueries";
-import { failedToLoad } from "../../utils/loadErrors";
+import { failedUnknown } from "../../utils/loadErrors";
 import FailedCard from "../FailedCard";
 import PageHeader, { HeaderIconButton } from "../layout/PageHeader";
 import AlertStats from "./AlertStats";
@@ -31,10 +31,10 @@ const AlertsOverview = () => {
 	const navigate = useNavigate();
 	const overviewQuery = useQuery(alertsOverviewQuery);
 	const overview = overviewQuery.data;
-	const noOverview = failedToLoad(overviewQuery);
+	const noOverview = failedUnknown(overviewQuery);
 	const statsQuery = useQuery(alertStatsQuery);
 	const { data: statsData, isLoading: statsLoading } = statsQuery;
-	const noStats = failedToLoad(statsQuery);
+	const noStats = failedUnknown(statsQuery);
 	const { data: usersData } = useQuery(alertAssigneesQuery);
 	const { refresh, isRefreshing } = usePageRefresh([
 		["alerts"],

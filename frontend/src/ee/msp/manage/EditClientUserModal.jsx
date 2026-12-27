@@ -3,6 +3,7 @@ import { UserCog } from "lucide-react";
 import { useState } from "react";
 import LoadError from "../../../components/LoadError";
 import { ModalShell } from "../../../components/settings/UsersTab";
+import { isUnknown } from "../../../utils/loadErrors";
 import { isClientUser } from "../clientUser";
 import { mspAPI, mspClientsQuery, mspClientUsersQuery } from "../mspApi";
 import ClientField, { NoClientYet } from "./ClientField";
@@ -41,7 +42,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 	const { data } = clientsQuery;
 	const peopleQuery = useQuery(mspClientUsersQuery);
 	const clientUsers = peopleQuery.data;
-	const unknown = clientUsers === undefined;
+	const unknown = isUnknown(peopleQuery);
 	const current = clientUsers?.find((entry) => entry.user_id === user.id);
 	const assigned = Boolean(current?.client_id);
 	const clients =

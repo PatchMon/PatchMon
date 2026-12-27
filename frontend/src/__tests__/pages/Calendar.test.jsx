@@ -69,7 +69,10 @@ vi.mock("../../utils/api", async (importOriginal) => {
 	return {
 		...actual,
 		userPreferencesAPI: {
-			get: () => Promise.resolve({ data: state.prefs }),
+			get: () =>
+				state.prefs
+					? Promise.resolve({ data: state.prefs })
+					: Promise.reject(new Error("down")),
 			update: (patch) => api.updatePrefs(patch),
 		},
 		hostGroupsAPI: {
@@ -269,6 +272,39 @@ describe("Calendar page", () => {
 		renderAt();
 		await screen.findByText("Patch run on web");
 		expect(lastParams().status).toBe("done");
+	});
+
+	it("takes the saved filters over once they load, and saves nothing before", async () => {
+		state.prefs = null;
+		const client = newClient();
+		renderAt("/calendar", client);
+		await screen.findByText("Patch run on web");
+		expect(lastParams().status).toBeUndefined();
+		state.prefs = {
+			ui_preferences: { calendar_filters: { status: "done" } },
+		};
+		await act(() => client.refetchQueries({ queryKey: ["userPreferences"] }));
+		await waitFor(() => expect(lastParams().status).toBe("done"));
+		await act(() => new Promise((done) => setTimeout(done, 1000)));
+		expect(api.updatePrefs).not.toHaveBeenCalled();
+	});
+
+	it("keeps a filter chosen while the saved ones were unknown on screen only", async () => {
+		state.prefs = null;
+		const client = newClient();
+		renderAt("/calendar", client);
+		await screen.findByText("Patch run on web");
+		fireEvent.change(screen.getByLabelText("Status"), {
+			target: { value: "failed" },
+		});
+		await waitFor(() => expect(lastParams().status).toBe("failed"));
+		state.prefs = {
+			ui_preferences: { calendar_filters: { status: "done" } },
+		};
+		await act(() => client.refetchQueries({ queryKey: ["userPreferences"] }));
+		await act(() => new Promise((done) => setTimeout(done, 1000)));
+		expect(lastParams().status).toBe("failed");
+		expect(api.updatePrefs).not.toHaveBeenCalled();
 	});
 
 	it("keeps every kind switched off when that was the saved choice", async () => {

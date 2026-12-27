@@ -5,7 +5,7 @@ import { useNavigate } from "react-router-dom";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useTheme } from "../../../contexts/ThemeContext";
 import { notificationsAPI } from "../../../utils/api";
-import { failedToLoad } from "../../../utils/loadErrors";
+import { failedUnknown } from "../../../utils/loadErrors";
 import { decorateBarDatasets } from "../../charts/chartGradients";
 import { chartGridColor } from "../../compliance/widgets/chartOptions";
 import { useGlassSegmented } from "../../glass/useGlassSegmented";
@@ -219,7 +219,7 @@ const DeliveryByDestination = () => {
 				</div>
 			</div>
 			<div className="flex-1 min-h-0">
-				{failedToLoad(logQuery) ? (
+				{failedUnknown(logQuery) ? (
 					<LoadError query={logQuery} what="the delivery log" compact />
 				) : has_data ? (
 					<div className="relative h-full min-h-[150px]">

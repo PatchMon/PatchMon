@@ -25,7 +25,7 @@ import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
 import { NewSsoAccountsNote } from "../../ee/msp/manage/NewAccountsNote";
 import { oidcAPI, permissionsAPI } from "../../utils/api";
-import { failedToLoad, notAllowed } from "../../utils/loadErrors";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const SSO_FALLBACK_DOCS_URL =
 	"https://patchmon.net/docs/patchmon-operator-guide#sso-provider-unreachable-password-login";
@@ -813,9 +813,7 @@ const OidcSettings = () => {
 								</p>
 							</div>
 						)}
-						{!notAllowed(rolesQuery) && (
-							<LoadError query={rolesQuery} what="the roles" compact />
-						)}
+						<LoadError query={rolesQuery} what="the roles" compact />
 						<div className="overflow-x-auto rounded-xl border border-secondary-200 dark:border-secondary-600">
 							<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
 								<thead className="bg-secondary-50 dark:bg-secondary-700">

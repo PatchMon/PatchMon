@@ -114,7 +114,7 @@ import {
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
 import { cardName, groupCardsByType } from "../utils/dashboardGroups";
-import { failedToLoad } from "../utils/loadErrors";
+import { failedToLoad, failedUnknown, isUnknown } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { securityUpdatesCoverage } from "../utils/securityCoverage";
@@ -563,11 +563,11 @@ const Dashboard = ({ onEditModeChange }) => {
 		staleTime: 5 * 60 * 1000,
 	});
 	const dashboard_layout = layoutQuery.data;
-	const savedCardsKnown = [
+	const savedCardsKnown = !isUnknown(
 		preferencesQuery,
 		defaultCardsQuery,
 		layoutQuery,
-	].every((q) => q.data !== undefined);
+	);
 
 	// Update dashboard preferences (used by edit-mode save; state reset is in handle_edit_mode_save)
 	const update_preferences_mutation = useMutation({
@@ -908,7 +908,7 @@ const Dashboard = ({ onEditModeChange }) => {
 
 	const renderCard = (cardId) => {
 		const queries = cardQueries[cardId] ?? [];
-		if (failedToLoad(...queries)) {
+		if (failedUnknown(...queries)) {
 			return <FailedCard title={cardName(cardId)} query={queries} />;
 		}
 		switch (cardId) {
@@ -1038,7 +1038,7 @@ const Dashboard = ({ onEditModeChange }) => {
 						value={
 							<CountUp
 								value={
-									failedToLoad(complianceQuery)
+									failedUnknown(complianceQuery)
 										? "-"
 										: `${compliance_compliant}/${compliance_total}`
 								}
@@ -1449,7 +1449,7 @@ const Dashboard = ({ onEditModeChange }) => {
 											<option disabled>
 												{packageTrendsLoading
 													? "Loading hosts..."
-													: failedToLoad(trendsQuery)
+													: failedUnknown(trendsQuery)
 														? "Could not load hosts"
 														: "No hosts available"}
 											</option>
@@ -1480,7 +1480,7 @@ const Dashboard = ({ onEditModeChange }) => {
 										/>
 									</div>
 								</div>
-							) : failedToLoad(trendsQuery) ? (
+							) : failedUnknown(trendsQuery) ? (
 								<LoadError query={trendsQuery} what="the trends" compact />
 							) : (
 								<div className="flex items-center justify-center h-full text-secondary-500 dark:text-white/70">

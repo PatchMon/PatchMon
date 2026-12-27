@@ -97,7 +97,7 @@ import {
 	hostsToCsv,
 } from "../utils/hostsExport";
 import { KIND_FILTERS, UNNAMED_HYPERVISOR } from "../utils/hypervisorText";
-import { failedToLoad } from "../utils/loadErrors";
+import { failedToLoad, isUnknown } from "../utils/loadErrors";
 import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { patchRunsToast } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
@@ -441,12 +441,14 @@ const Hosts = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch user preferences (includes hosts_column_config from server)
+	const preferencesQuery = useQuery({
+		queryKey: ["userPreferences"],
+		queryFn: () => userPreferencesAPI.get().then((res) => res.data),
+		staleTime: 2 * 60 * 1000,
+	});
 	const { data: user_preferences, isFetched: user_preferences_fetched } =
-		useQuery({
-			queryKey: ["userPreferences"],
-			queryFn: () => userPreferencesAPI.get().then((res) => res.data),
-			staleTime: 2 * 60 * 1000,
-		});
+		preferencesQuery;
+	const savedColumnsUnknown = isUnknown(preferencesQuery);
 
 	// Apply server or localStorage config once preferences fetch has settled (so server wins)
 	const column_config_initialized = useRef(false);
@@ -1402,6 +1404,7 @@ const Hosts = () => {
 
 	// Column management functions (persist to server so config is shared across browsers)
 	const updateColumnConfig = (newConfig) => {
+		if (savedColumnsUnknown) return;
 		setColumnConfig(newConfig);
 		localStorage.setItem("hosts-column-config", JSON.stringify(newConfig));
 		const payload = newConfig.map((col) => ({
@@ -2616,6 +2619,7 @@ const Hosts = () => {
 					onToggleVisibility={toggleColumnVisibility}
 					onReorder={reorderColumns}
 					onReset={resetColumns}
+					preferencesQuery={preferencesQuery}
 				/>
 			)}
 
@@ -2972,7 +2976,9 @@ const ColumnSettingsModal = ({
 	onToggleVisibility,
 	onReorder,
 	onReset,
+	preferencesQuery,
 }) => {
+	const locked = isUnknown(preferencesQuery);
 	const [draggedIndex, setDraggedIndex] = useState(null);
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen: true, onClose });
@@ -3026,9 +3032,20 @@ const ColumnSettingsModal = ({
 							<X className="h-5 w-5" />
 						</button>
 					</div>
-					<p className="text-sm text-secondary-600 dark:text-white mt-2">
-						Drag to reorder columns or toggle visibility
-					</p>
+					{!preferencesQuery.isError || !locked ? (
+						<p className="text-sm text-secondary-600 dark:text-white mt-2">
+							{locked
+								? "Loading your saved columns..."
+								: "Drag to reorder columns or toggle visibility"}
+						</p>
+					) : (
+						<LoadError
+							query={preferencesQuery}
+							what="your saved columns"
+							note="They cannot be changed until they are loaded."
+							compact
+						/>
+					)}
 				</div>
 
 				{/* Scrollable content */}
@@ -3038,7 +3055,7 @@ const ColumnSettingsModal = ({
 							<button
 								key={column.id}
 								type="button"
-								draggable
+								draggable={!locked}
 								aria-label={`Drag to reorder ${column.label} column`}
 								onDragStart={(e) => handleDragStart(e, index)}
 								onDragOver={handleDragOver}
@@ -3064,11 +3081,12 @@ const ColumnSettingsModal = ({
 								</div>
 								<button
 									type="button"
+									disabled={locked}
 									onClick={(e) => {
 										e.stopPropagation();
 										onToggleVisibility(column.id);
 									}}
-									className={`p-1 rounded transition-colors flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
+									className={`p-1 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 min-w-[44px] min-h-[44px] flex items-center justify-center ${
 										column.visible
 											? "text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300"
 											: "text-secondary-400 hover:text-secondary-600 dark:text-white dark:hover:text-secondary-300"
@@ -3093,7 +3111,12 @@ const ColumnSettingsModal = ({
 				{/* Footer */}
 				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex-shrink-0">
 					<div className="flex justify-between">
-						<button type="button" onClick={onReset} className="btn-outline">
+						<button
+							type="button"
+							onClick={onReset}
+							disabled={locked}
+							className="btn-outline disabled:opacity-50 disabled:cursor-not-allowed"
+						>
 							Reset to Default
 						</button>
 						<button type="button" onClick={onClose} className="btn-primary">
