@@ -33,7 +33,10 @@ const EXPECTED = {
 		"db-01 matches another guest, not the one it is linked to.",
 		"Verify the link, or choose the right guest.",
 	],
-	guest_gone: ["VMID 104 is no longer on pve1.", "Link db-01 again."],
+	guest_gone: [
+		"VMID 104 is no longer on pve1.",
+		"If db-01 was moved to another node of its cluster, PatchMon finds it there by itself, usually within 15 minutes. If it was deleted or restored, link it again.",
+	],
 	node_offline: ["The agent on pve1 is offline.", "Bring it back online."],
 	inventory_stale: [
 		"pve1 has not sent its guest list for over an hour.",

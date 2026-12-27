@@ -173,6 +173,28 @@ describe("HypervisorCard", () => {
 		},
 	);
 
+	it.each([
+		["has just left its node", linkedTo({ problem: "gone" }), 1],
+		["is on no list any more", linkWaiting, 0],
+	])(
+		"says that the link follows by itself only for a guest that %s",
+		async (_n, data, times) => {
+			link = data;
+			show();
+			await screen.findByText(/no longer/);
+			expect(
+				screen.queryAllByText(
+					/finds it there by itself, usually within 15 minutes/,
+				),
+			).toHaveLength(times);
+			expect(
+				screen.getByText(
+					/Detect again to look for a match, or choose the right guest\./,
+				),
+			).toBeVisible();
+		},
+	);
+
 	it("does not show a guest that is gone as running or matching", async () => {
 		link = linkedTo({ problem: "gone" });
 		show();
