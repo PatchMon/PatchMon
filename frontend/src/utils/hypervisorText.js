@@ -360,6 +360,10 @@ const DELETE_REASONS = {
 	snapshot_timeout: ({ node }) => ({
 		text: `Deleting it on ${node} did not finish in time.`,
 	}),
+	node_no_answer: ({ node }) => ({
+		text: `${node} did not answer in time.`,
+		fix: `Check the agent on ${node}.`,
+	}),
 	not_our_snapshot: ({ node }) => ({
 		text: "It was changed outside PatchMon.",
 		fix: `Delete it on ${node} if you no longer need it.`,
@@ -381,7 +385,9 @@ export const deleteProblem = (snapshot) => {
 				},
 				snapshot.last_error,
 			);
-	return [info.text, info.fix, info.line].filter(Boolean).join(" ");
+	return [startSentence(info.text), info.fix, info.line]
+		.filter(Boolean)
+		.join(" ");
 };
 
 export const nodeIsGone = (snapshot) =>
@@ -414,6 +420,21 @@ const VERIFY_REASONS = {
 		text: `The agent on ${host} is offline, so PatchMon cannot check the link.`,
 		fix: "Check that the host is running and its agent is connected, then verify again.",
 	}),
+	node_no_answer: ({ node }) => ({
+		text: `${node} did not answer in time, so PatchMon could not check the link.`,
+		fix: `Check the agent on ${node}, then verify again.`,
+	}),
+	provider_busy: ({ node }) => ({
+		text: `${node} was busy with other tasks for too long, so PatchMon did not check the link.`,
+		fix: "Verify again later.",
+	}),
+};
+
+const VERIFY_ENDED_REASONS = {
+	node_offline: ({ host, node }) => ({
+		text: `The agent on ${node} or on ${host} went offline, so PatchMon could not check the link.`,
+		fix: "Check that both agents are connected, then verify again.",
+	}),
 };
 
 const VERIFY_CODES = new Set([
@@ -425,10 +446,23 @@ const VERIFY_CODES = new Set([
 
 export const isVerifyReason = (code) => VERIFY_CODES.has(code);
 
+const verifyText = (reasons, code, params) => {
+	const { text, fix } = reasons[code]({
+		host: params.host || "this host",
+		node: params.node || "the hypervisor",
+	});
+	return { text: startSentence(text), fix };
+};
+
 export const verifyReason = (code, params) =>
 	Object.hasOwn(VERIFY_REASONS, code ?? "")
-		? VERIFY_REASONS[code]({ host: params.host || "this host" })
+		? verifyText(VERIFY_REASONS, code, params)
 		: reasonInfo(code, params);
+
+export const verifyEndedReason = (code, params) =>
+	Object.hasOwn(VERIFY_ENDED_REASONS, code ?? "")
+		? verifyText(VERIFY_ENDED_REASONS, code, params)
+		: verifyReason(code, params);
 
 const REASON_ALIASES = { identity_changed: "link_changed" };
 
@@ -490,7 +524,10 @@ export const entryInfo = (entry, platform = null) => {
 
 export const verifyEntryInfo = (entry, platform = null) =>
 	Object.hasOwn(VERIFY_REASONS, entry.reason ?? "")
-		? verifyReason(entry.reason, { host: entry.host_name })
+		? verifyReason(entry.reason, {
+				node: entry.params?.node,
+				host: entry.host_name,
+			})
 		: entryInfo(entry, platform);
 
 export const hostsCount = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;

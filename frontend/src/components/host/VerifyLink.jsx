@@ -21,6 +21,7 @@ import {
 	idLabel,
 	isVerifyReason,
 	onNode,
+	verifyEndedReason,
 	verifyReason,
 } from "../../utils/hypervisorText";
 import ModalPortal from "../ui/ModalPortal";
@@ -203,8 +204,8 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 		wasVerifying.current = verifying;
 	}, [verifying, queryClient]);
 
-	const reason = (code) => {
-		const { text, fix } = verifyReason(code, {
+	const reason = (code, describe = verifyReason) => {
+		const { text, fix } = describe(code, {
 			host: hostName,
 			node: link.node?.name,
 			platform: link.node?.platform,
@@ -251,7 +252,8 @@ const VerifyLink = ({ hostId, hostName, link, canManage }) => {
 	}
 
 	const problem =
-		refusal ?? (link.problem_code ? reason(link.problem_code) : null);
+		refusal ??
+		(link.problem_code ? reason(link.problem_code, verifyEndedReason) : null);
 
 	return (
 		<div className="flex flex-col gap-2">

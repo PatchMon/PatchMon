@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
 	apiErrorText,
+	deleteProblem,
 	entryInfo,
 	isGuestStuck,
 	notReadySentences,
@@ -85,6 +86,15 @@ describe("reason texts", () => {
 			text: "The older snapshot of db-01 could not be deleted, so PatchMon did not take a new one.",
 			fix: "The list of snapshots on the host's page says why.",
 		});
+	});
+
+	it("does not speak of starting a snapshot when one could not be deleted", () => {
+		expect(
+			deleteProblem({ last_code: "node_no_answer", node_name: "pve2" }),
+		).toBe("pve2 did not answer in time. Check the agent on pve2.");
+		expect(deleteProblem({ last_code: "node_no_answer" })).toBe(
+			"The hypervisor did not answer in time. Check the agent on the hypervisor.",
+		);
 	});
 
 	it("covers every code in the fixtures", () => {
