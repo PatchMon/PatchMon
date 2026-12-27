@@ -810,6 +810,10 @@ jobs:
       PUSHED: ${{ github.event_name != 'pull_request_target' && (github.event_name != 'workflow_dispatch' || inputs.push) }}
       # The attestations API is not available to every copy of this repository.
       ATTESTATIONS: ${{ github.repository == 'PatchMon/PatchMon' }}
+    outputs:
+      ghcr: ${{ env.PUSHED == 'true' && steps.build.outputs.digest != '' && format('{0}@{1}', steps.img.outputs.ghcr, steps.build.outputs.digest) || '' }}
+      staging: ${{ github.event_name == 'pull_request_target' && steps.build-harbor.outputs.digest != '' && format('{0}/pr/patchmon-server@{1}', env.HARBOR_REGISTRY, steps.build-harbor.outputs.digest) || '' }}
+      macos: ${{ steps.darwin.outputs.macos }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
@@ -902,10 +906,12 @@ jobs:
           path: ${{ runner.temp }}/darwin/
 
       - name: Stage darwin artefacts by exact name
+        id: darwin
         run: |
           for n in patchmon-agent-darwin-arm64 patchmon-agent-darwin-amd64 PatchMonAgent.pkg; do
             if [ -f "$RUNNER_TEMP/darwin/$n" ] && [ ! -L "$RUNNER_TEMP/darwin/$n" ]; then cp "$RUNNER_TEMP/darwin/$n" agents-prebuilt/; fi
           done
+          if [ -f agents-prebuilt/patchmon-agent-darwin-arm64 ] && [ -f agents-prebuilt/patchmon-agent-darwin-amd64 ]; then echo "macos=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Log in to container registry (GHCR)
         if: github.event_name != 'pull_request_target'
@@ -1187,6 +1193,34 @@ jobs:
             ```
 
 
+  # Starts the built image, which holds pull request code, so it is a job without write rights.
+  check-image:
+    name: Check the agents in the image
+    needs: [build-agents, build-server]
+    if: ${{ !cancelled() && needs.build-server.result == 'success' && (needs.build-server.outputs.ghcr != '' || needs.build-server.outputs.staging != '') }}
+    runs-on: ubuntu-latest
+    permissions:
+      packages: read
+    steps:
+      - name: Log in to container registry (GHCR)
+        if: needs.build-server.outputs.ghcr != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Check the server in the image offers every agent with this version
+        env:
+          IMAGE: ${{ needs.build-server.outputs.ghcr || needs.build-server.outputs.staging }}
+          VERSION: ${{ needs.build-agents.outputs.version }}
+          MACOS: ${{ needs.build-server.outputs.macos }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$MACOS" != "true" ]; then echo "::warning::This image has no macOS agents."; args+=(--without-macos); fi
+          docker run --rm --network none --read-only --cap-drop ALL --platform linux/amd64 --entrypoint ./patchmon-server "$IMAGE" agent-files "${args[@]}" "$VERSION"
+
   # Release publish runs only. Pushes to GHCR with the token held in the release-publish
   # environment, so no GITHUB_TOKEN in a publish run can write packages.
   release-image:
@@ -1380,6 +1414,17 @@ jobs:
           done
           cmp -s "$RUNNER_TEMP/image-PatchMonAgent.pkg" agents-prebuilt/PatchMonAgent.pkg \
             || { echo "::error::/app/agents/PatchMonAgent.pkg in the release image is not the verified package"; exit 1; }
+
+      - name: Check the server in the image offers every agent with this version
+        env:
+          IMAGE: ${{ steps.img.outputs.ghcr }}@${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only --cap-drop ALL --platform linux/amd64 --entrypoint ./patchmon-server "$IMAGE" \
+            agent-files "${GITHUB_REF_NAME#v}" > "$RUNNER_TEMP/agent-files.txt"
+          cat "$RUNNER_TEMP/agent-files.txt"
+          [ "$(wc -l < "$RUNNER_TEMP/agent-files.txt")" -eq 12 ] || { echo "::error::the server does not offer 12 agents"; exit 1; }
+          (cd agents-prebuilt && sha256sum -c --strict "$RUNNER_TEMP/agent-files.txt")
 
       - name: Log out of GHCR
         if: always()
