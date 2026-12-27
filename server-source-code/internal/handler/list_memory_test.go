@@ -117,12 +117,15 @@ func TestDockerAndPackageListsLeaveLargeTextsOut(t *testing.T) {
 			v, _, _, err := packages.List(f.ctx, store.ListParams{Host: hostID, Limit: 500})
 			return v, err
 		},
-		"packages with updates": func() (any, error) { return packages.ListNeedingUpdates(f.ctx) },
-		"packages of a host":    func() (any, error) { return f.d.Queries.GetHostPackagesForScopedApi(f.ctx, hostID) },
+		"packages of a host": func() (any, error) { return f.d.Queries.GetHostPackagesForScopedApi(f.ctx, hostID) },
 	} {
 		if out := small(name, read); strings.Count(out, `[...]`) < 500 {
 			t.Errorf("%s: %d shortened descriptions", name, strings.Count(out, `[...]`))
 		}
+	}
+	out = small("packages with updates", func() (any, error) { return packages.ListNeedingUpdates(f.ctx) })
+	if n := strings.Count(out, `"affectedHostsCount":1`); n < 1000 || strings.Contains(out, "description") {
+		t.Errorf("packages with updates: %d, with a description: %v", n, strings.Contains(out, "description"))
 	}
 }
 

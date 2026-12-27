@@ -1,4 +1,5 @@
 import { AlertTriangle } from "lucide-react";
+import ProvidedRefusedNotice from "../../ee/msp/fleet/ProvidedRefusedNotice";
 import { refusedRenewalText } from "../../utils/licenceDisplay";
 import {
 	installUsage,
@@ -10,6 +11,11 @@ import PortalButton from "./PortalButton";
 const RefusedRenewalNotice = ({ account }) => {
 	const { refused, cloud, settings, status, linkTo } = account;
 	if (!refused) return null;
+	if (account.provided) {
+		return (
+			<ProvidedRefusedNotice refused={refused} provider={account.provider} />
+		);
+	}
 
 	const newLicence = refused.reason === "revoked" && !cloud;
 	const billedElsewhere = cloud && settings?.billing_portal === false;

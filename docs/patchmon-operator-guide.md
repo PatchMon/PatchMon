@@ -4926,7 +4926,7 @@ ls -l /run/patchmon/helper.sock              # should be srw-rw---- root patchmo
 - **Updates are refused:** the server has no `.sig` file for the binary, or the binary was not signed with a trusted release key. Check the agent log and, on a converted Linux host, the helper log.
 - **A scan reports that the SCAP content is not trusted:** the server has no signed content for this host's datastream. Use a server image built with signed content, then trigger an SSG update from the host's Compliance tab.
 - **The install script ends with "its service does not run":** it checks for up to 60 seconds that the agent's service keeps running, and prints the last log lines when it does not. Fix the cause and run the script again.
-- **The install script starts an agent you had stopped:** a host counts as installed only when its agent service runs, so the install and enrolment scripts reinstall a host whose service has not run for 15 seconds. Do not run them on a host whose agent should stay off. The Proxmox script skips a container whose agent service is disabled and names it in its summary. An agent that belongs to another PatchMon server is left alone as long as it can reach that server.
+- **The install script starts an agent you had stopped:** a host counts as installed only when its agent service runs, so the install and enrolment scripts reinstall a host whose service has not run for 15 seconds. To keep an agent off, disable its service: `sudo systemctl disable --now patchmon-agent`, or on OpenRC `sudo rc-update del patchmon-agent default` and `sudo rc-service patchmon-agent stop`. Both enrolment scripts then leave the host alone and say so, as long as `patchmon-agent ping` works. If it fails, for example because the host was deleted in PatchMon, they enrol the host again and switch the agent on. The host's own install command switches the agent on again, so do not run it there. An agent that belongs to another PatchMon server is left alone as long as it can reach that server.
 - **The agent's service does not start in a container (`status=226/NAMESPACE`):** the container does not let the service set up its sandbox, and an agent that never starts cannot repair itself. Run `sudo patchmon-agent harden` in the container if it has agent 2.2.0 or later (`patchmon-agent --version` shows it). Otherwise run PatchMon's enrolment script again: it reinstalls the agent with the credentials it already has. Both bring the agent back, with the smaller sandbox described above.
 - **The agent still runs as root after an upgrade:** check the agent log for a `harden` message, fix the cause and run `sudo patchmon-agent harden`.
 
@@ -5536,6 +5536,8 @@ In minimal containers or environments without systemd or OpenRC, the installer s
 ```
 
 The agent is also started immediately in the background during installation.
+
+Other entries in root's crontab stay as they are. If the entry cannot be added, for example because cron is not installed, the installer says that the agent will not start after a reboot. Install cron and run the installer again, or start the agent at boot another way.
 
 ##### Managing the Crontab Fallback
 

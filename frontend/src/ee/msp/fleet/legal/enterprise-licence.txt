@@ -1,0 +1,244 @@
+PatchMon Enterprise Licence
+Version 1.0
+
+Copyright (c) 2026 PatchMon LTD. All rights reserved.
+Licensed by 9 Technology Group Ltd under licence from PatchMon LTD.
+
+Summary (not part of the licence): this code is published so that you can read
+it, build it, and share it unchanged with its paid features switched off. It is
+not open source. To use its features you need a PatchMon Licence. To change it
+you need our written permission.
+
+
+1. Who we are, and your agreement with us
+
+PatchMon LTD (company number 17118156) owns the Enterprise Code. 9 Technology
+Group Ltd (company number 15429949) ("9TG") supplies it and grants licences for
+it with the authority of PatchMon LTD. Both are registered in England and
+Wales. "We", "us" and "our" mean both companies. All rights not expressly
+granted in this licence are reserved to them.
+
+This licence is an agreement between us and you, the person or organisation
+using the Enterprise Code. You accept it when you install, run, compile, copy or
+share the Enterprise Code. You do not need to accept it to read the code on
+GitHub. If you do not accept it, you have no permission from us to do anything
+else with the Enterprise Code.
+
+
+2. What this licence covers
+
+"This repository" means the PatchMon source code repository this file comes
+from, and any copy of it.
+
+"Enterprise Code" means:
+
+  a) everything we publish inside a directory named "ee" in this repository, at
+     any level;
+  b) any other file we publish in this repository that is marked at the top
+     "SPDX-License-Identifier: LicenseRef-PatchMon-Enterprise", or that is
+     listed as Enterprise Code in the LICENSE file at the root of the same
+     version of this repository; and
+  c) the parts of any compiled, bundled or packaged file that come from a) or
+     b).
+
+It includes earlier versions of that code, in the history of this repository or
+in a release, even where this file or that list was not present at the time. It
+does not include files that the LICENSE file lists as not Enterprise Code.
+
+"Core Code" means everything else in this repository. Core Code is licensed
+under the GNU Affero General Public License version 3, and nothing in this
+licence limits your rights in it. Third-party components keep their own
+licences.
+
+"Enterprise Features" means the features provided by the Enterprise Code.
+
+"PatchMon Licence" means a current licence for Enterprise Features issued by
+9TG or PatchMon LTD, directly or through a reseller we have authorised, whether
+paid, free or trial. It includes a PatchMon Cloud plan that covers those
+features, and any grace period we allow.
+
+"Provided Licence" means a PatchMon Licence that we issue to one of our
+customers, such as a managed service provider, for a server used by one or more
+of its clients. While it is in force, each of those clients also counts as
+holding a PatchMon Licence, for that server only and within the limits in
+section 3(a). The clients are not parties to the Agreement and get no rights
+under it.
+
+"Agreement" means the order, subscription terms or other contract under which
+your PatchMon Licence was issued.
+
+"Official build" means a build of PatchMon published by 9TG or PatchMon LTD.
+
+"Switched off" means that the Enterprise Features do no more than they do in an
+official build, with its licence checks unchanged, on a server that has no
+PatchMon Licence or whose PatchMon Licence has ended.
+
+
+3. You need a PatchMon Licence
+
+You may use Enterprise Features only while you, or the organisation you act
+for, hold a PatchMon Licence, and only:
+
+  a) for the modules, servers, hosts and period it covers; and
+  b) in line with the Agreement.
+
+This applies however the features were switched on, including where Core Code, a
+build option, a database, a setting or a system clock was changed to do it.
+
+Being able to read, download, build or run the Enterprise Code does not give you
+permission to use the Enterprise Features.
+
+
+4. What you may do without a PatchMon Licence
+
+While the Enterprise Features stay switched off, anyone may:
+
+  a) read the Enterprise Code, and view, fork and clone this repository;
+  b) install and run official builds, and make the copies needed to do so;
+  c) compile the unmodified Enterprise Code as part of your own build of
+     PatchMon, including one with your own changes to Core Code, and run that
+     build. You may also run the automated tests supplied with the code, even
+     where they exercise Enterprise Features; and
+  d) share copies of PatchMon, as source or as a build, that contain the
+     unmodified Enterprise Code, including copies with your own changes to Core
+     Code.
+
+If you share copies under d):
+
+  - the Enterprise Features must be switched off in the copies you share, and
+    those copies must not be set up or designed to switch them on without a
+    PatchMon Licence;
+  - you must keep this licence, the LICENSE file and all notices with every
+    copy;
+  - you may charge for Core Code, for making the copy or for your own work, but
+    not for the Enterprise Code, the Enterprise Features or a PatchMon Licence;
+    and
+  - you cannot grant any rights in the Enterprise Code yourself. Everyone who
+    receives a copy gets the rights in this licence directly from us, on the
+    same terms.
+
+You may also remove all of the Enterprise Code from your copy. What is left is
+Core Code, and this licence no longer applies to it.
+
+
+5. What you may do with a PatchMon Licence
+
+You may use the unmodified Enterprise Code for your own internal purposes, and
+for any other purpose the Agreement allows, within the limits in section 3. You
+may make the copies needed for that use, including back-ups.
+
+
+6. Changing the Enterprise Code
+
+You must not modify, adapt, translate or create derivative works of the
+Enterprise Code, including to correct errors, unless 9TG has first given you
+written permission that refers to this section. Doing what section 4 allows is
+not a change to the Enterprise Code.
+
+Holding a PatchMon Licence is not that permission. Any permission:
+
+  a) covers only the changes and purpose it describes;
+  b) lasts only while you hold a PatchMon Licence;
+  c) does not allow you to share the changed code, even under section 4; and
+  d) will state who owns the changes. We keep all our rights in the Enterprise
+     Code in every case.
+
+
+7. What you must not do
+
+Unless section 4, section 5 or the Agreement expressly allows it, you must not:
+
+  a) use Enterprise Features without a PatchMon Licence, beyond its limits or
+     after it ends;
+  b) modify the Enterprise Code to remove, disable or avoid a licence check or
+     usage limit, or forge, alter or share a licence key or licence file;
+  c) supply anything designed to let others use Enterprise Features without a
+     PatchMon Licence;
+  d) copy the Enterprise Code, or any part of it, into other software;
+  e) publish, distribute, sell, rent, lend, sublicense or transfer the
+     Enterprise Code in any way that section 4 does not allow;
+  f) provide Enterprise Features to anyone else, free or for payment, including
+     as a hosted or managed service; or
+  g) remove or change any copyright, licence or trade mark notice in the
+     Enterprise Code.
+
+This section is about the Enterprise Code and the Enterprise Features. It does
+not limit what the GNU Affero General Public License lets you do with Core Code.
+
+
+8. Rights the law gives you
+
+Nothing in this licence removes a right that the law does not allow us to
+exclude. This includes your rights as a lawful user under sections 50A, 50B and
+50BA of the Copyright, Designs and Patents Act 1988.
+
+
+9. Contributions
+
+Please do not send us changes to the Enterprise Code unless you have written
+permission under section 6 and have first agreed contributor terms with us in
+writing. Agreeing contributor terms is not permission to change the Enterprise
+Code. Reports of errors in it are welcome.
+
+
+10. If you break this licence
+
+Your rights under this licence end automatically if you break it. If it is your
+first breach, it was not deliberate, and you put it right within 30 days of
+hearing from us, your rights are restored.
+
+When your rights end, you must stop using the Enterprise Features, stop sharing
+the Enterprise Code and delete your copies of it. Once you have done that,
+section 4(a) to (c) applies to you again, as it does to anyone. You may share
+copies again only if your rights are restored or we agree in writing.
+
+People who received a copy from you keep their own rights for as long as they
+keep to this licence, because those rights come from us. This does not cover
+Enterprise Code that was changed without our permission, or Enterprise Features
+that were switched on without a PatchMon Licence.
+
+If your PatchMon Licence ends for any other reason, section 4 still applies to
+you. This section does not affect our other rights.
+
+
+11. Trade marks
+
+This licence gives you no right to use the PatchMon name, logo or trade marks.
+You may say truthfully that your copy contains or is based on PatchMon, but you
+must not present a changed version as ours.
+
+
+12. Warranty and liability
+
+If your Agreement has terms on warranty or liability, those terms apply instead
+of the next paragraph.
+
+Otherwise, as far as the law allows, the Enterprise Code is provided "as is",
+without any warranty or condition, and we are not liable for any loss arising
+from it or from this licence.
+
+Nothing in this licence limits liability for death or personal injury caused by
+negligence, for fraud, or for anything else for which the law does not allow
+liability to be limited. If you are a consumer, your statutory rights are not
+affected.
+
+
+13. General
+
+If this licence and your Agreement conflict, the Agreement applies. Sections 6
+and 7 continue to apply unless the Agreement expressly changes them.
+
+PatchMon LTD and 9TG may each enforce this licence. Nobody else has a right to
+enforce it under the Contracts (Rights of Third Parties) Act 1999.
+
+This licence is governed by the law of England and Wales, and its courts have
+exclusive jurisdiction. You or we may still ask any competent court to protect
+intellectual property rights. If you are a consumer, you keep the protection of
+the mandatory laws of the country where you live, and claims by you or against
+you may be brought in the courts there.
+
+
+14. Contact
+
+Licences:                       https://patchmon.net/pricing
+Permissions and legal notices:  legal@patchmon.net

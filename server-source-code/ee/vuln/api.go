@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
@@ -694,6 +695,9 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 			resp["listening"], resp["users"], resp["websites"] = nonNil(parsed.Listening), nonNil(parsed.Users), nonNil(parsed.Websites)
 			resp["unmanaged"], resp["collector_errors"] = nonNil(parsed.Unmanaged), nonNil(parsed.CollectorErrors)
 		}
+	}
+	if clientscope.IsClient(ctx) {
+		resp["users"], resp["unmanaged"] = nil, nil
 	}
 	vulns, err := q.ListHostVulnerabilities(ctx, hostID)
 	if err == nil {

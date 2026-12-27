@@ -3,6 +3,7 @@ package jsonlimit
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 )
 
@@ -48,6 +49,9 @@ func Values(r *http.Request, raw []byte) (int, error) {
 
 // NewDecoder decodes the body of r and stops with a RequestError at the first value over the limit.
 func NewDecoder(r *http.Request) *json.Decoder { return json.NewDecoder(&counter{r: r}) }
+
+// ReadAll reads the body of r and stops with a RequestError at the first value over the limit.
+func ReadAll(r *http.Request) ([]byte, error) { return io.ReadAll(&counter{r: r}) }
 
 // counter counts the entries of all lists and objects while the body passes through. It does not check the JSON.
 type counter struct {

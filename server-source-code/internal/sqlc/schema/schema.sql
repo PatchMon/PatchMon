@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS role_permissions (
     can_view_calendar BOOLEAN NOT NULL DEFAULT false,
     can_subscribe_calendar BOOLEAN NOT NULL DEFAULT false,
     can_use_support BOOLEAN NOT NULL DEFAULT true,
+    can_view_fleet BOOLEAN NOT NULL DEFAULT false,
+    can_manage_fleet BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP(3) NOT NULL
 );
@@ -1921,3 +1923,320 @@ CREATE TABLE IF NOT EXISTS host_hypervisor_links (
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS host_hypervisor_links_guest ON host_hypervisor_links (guest_id) WHERE guest_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS msp_clients (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL CONSTRAINT msp_clients_name_not_blank CHECK (btrim(name) <> ''),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS msp_clients_name_key ON msp_clients (lower(btrim(name)));
+
+-- Its row stays when the last client goes: from then on nobody who makes their own account is staff.
+CREATE TABLE IF NOT EXISTS msp_had_clients (
+    singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CONSTRAINT msp_had_clients_one_row CHECK (singleton),
+    since TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE OR REPLACE FUNCTION public.msp_clients_remember() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    INSERT INTO public.msp_had_clients DEFAULT VALUES ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER msp_clients_remember AFTER INSERT ON msp_clients
+    FOR EACH ROW EXECUTE FUNCTION public.msp_clients_remember();
+
+CREATE TABLE IF NOT EXISTS msp_client_groups (
+    host_group_id TEXT PRIMARY KEY REFERENCES host_groups(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL REFERENCES msp_clients(id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS msp_client_groups_client_id_idx ON msp_client_groups (client_id);
+
+CREATE TABLE IF NOT EXISTS msp_client_users (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL REFERENCES msp_clients(id) ON DELETE RESTRICT,
+    role TEXT NOT NULL CONSTRAINT msp_client_users_role_allowed CHECK (btrim(role) <> '' AND role NOT IN ('admin', 'superadmin', 'patchmon_msp_client'))
+        CONSTRAINT msp_client_users_role_fkey REFERENCES role_permissions(role) ON UPDATE CASCADE ON DELETE RESTRICT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS msp_client_users_client_id_idx ON msp_client_users (client_id);
+
+CREATE INDEX IF NOT EXISTS msp_client_users_role_idx ON msp_client_users (role);
+
+ALTER TABLE role_permissions ADD CONSTRAINT role_permissions_msp_client_reserved CHECK (role <> 'patchmon_msp_client');
+
+CREATE OR REPLACE FUNCTION public.msp_client_users_require_role() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    stored TEXT;
+BEGIN
+    SELECT u.role INTO stored FROM public.users u WHERE u.id = NEW.user_id FOR UPDATE;
+    IF stored IS DISTINCT FROM 'patchmon_msp_client' THEN
+        RAISE EXCEPTION 'a client user must hold the reserved client role' USING ERRCODE = 'check_violation', CONSTRAINT = 'msp_client_users_reserved_role';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER msp_client_users_require_role BEFORE INSERT OR UPDATE ON msp_client_users
+    FOR EACH ROW EXECUTE FUNCTION public.msp_client_users_require_role();
+
+CREATE OR REPLACE FUNCTION public.users_keep_msp_client_role() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM public.msp_client_users c WHERE c.user_id = NEW.id) THEN
+        RAISE EXCEPTION 'a client user keeps the reserved client role' USING ERRCODE = 'check_violation', CONSTRAINT = 'msp_client_users_reserved_role';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER users_keep_msp_client_role BEFORE UPDATE OF role ON users
+    FOR EACH ROW WHEN (NEW.role IS DISTINCT FROM 'patchmon_msp_client')
+    EXECUTE FUNCTION public.users_keep_msp_client_role();
+
+CREATE OR REPLACE FUNCTION public.auto_enrollment_tokens_refuse_msp_client() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    stored TEXT;
+BEGIN
+    -- FOR SHARE waits for a running staff-to-client conversion; without it the token is checked against the old role.
+    SELECT u.role INTO stored FROM public.users u WHERE u.id = NEW.created_by_user_id FOR SHARE;
+    IF stored = 'patchmon_msp_client' THEN
+        RAISE EXCEPTION 'a client user cannot own an active API token' USING ERRCODE = 'check_violation', CONSTRAINT = 'auto_enrollment_tokens_msp_client';
+    END IF;
+    RETURN NEW;
+END $$;
+
+CREATE TRIGGER auto_enrollment_tokens_refuse_msp_client BEFORE INSERT ON auto_enrollment_tokens
+    FOR EACH ROW WHEN (NEW.is_active AND NEW.created_by_user_id IS NOT NULL)
+    EXECUTE FUNCTION public.auto_enrollment_tokens_refuse_msp_client();
+
+CREATE TRIGGER auto_enrollment_tokens_refuse_msp_client_update BEFORE UPDATE OF created_by_user_id, is_active, expires_at ON auto_enrollment_tokens
+    FOR EACH ROW WHEN (NEW.is_active AND NEW.created_by_user_id IS NOT NULL
+        AND (NOT OLD.is_active OR OLD.created_by_user_id IS DISTINCT FROM NEW.created_by_user_id OR OLD.expires_at IS DISTINCT FROM NEW.expires_at))
+    EXECUTE FUNCTION public.auto_enrollment_tokens_refuse_msp_client();
+-- msp_fleet (EE)
+CREATE TABLE IF NOT EXISTS msp_fleet_clients (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    created_by_user_id TEXT,
+    created_at TIMESTAMP(3) NOT NULL,
+    removed_at TIMESTAMP(3),
+    provide_licence BOOLEAN NOT NULL DEFAULT false
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_clients_name ON msp_fleet_clients (LOWER(name)) WHERE removed_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS msp_fleet_codes (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES msp_fleet_clients(id) ON DELETE CASCADE,
+    secret_hash TEXT NOT NULL UNIQUE,
+    confirms_itself BOOLEAN NOT NULL,
+    created_by_user_id TEXT,
+    created_at TIMESTAMP(3) NOT NULL,
+    expires_at TIMESTAMP(3) NOT NULL,
+    used_at TIMESTAMP(3),
+    cancelled_at TIMESTAMP(3),
+    licence_included BOOLEAN NOT NULL DEFAULT false
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_codes_open ON msp_fleet_codes (client_id) WHERE used_at IS NULL AND cancelled_at IS NULL;
+CREATE INDEX IF NOT EXISTS msp_fleet_codes_client ON msp_fleet_codes (client_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS msp_fleet_members (
+    id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL REFERENCES msp_fleet_clients(id) ON DELETE CASCADE,
+    code_id TEXT NOT NULL UNIQUE REFERENCES msp_fleet_codes(id) ON DELETE CASCADE,
+    token_hash TEXT NOT NULL UNIQUE,
+    install_id TEXT NOT NULL,
+    joined_at TIMESTAMP(3) NOT NULL,
+    address TEXT,
+    new_address TEXT,
+    confirmed_at TIMESTAMP(3),
+    confirmed_by_user_id TEXT,
+    confirmed_by_code BOOLEAN NOT NULL DEFAULT false,
+    ended_at TIMESTAMP(3),
+    ended_reason TEXT CHECK (ended_reason IN ('left', 'not_ours', 'removed', 'replaced')),
+    report_number BIGINT NOT NULL DEFAULT 0,
+    report_ids TEXT[] NOT NULL DEFAULT '{}',
+    renumber BOOLEAN NOT NULL DEFAULT false,
+    last_report_at TIMESTAMP(3) NOT NULL,
+    last_ip TEXT NOT NULL,
+    paused_at TIMESTAMP(3),
+    paused_ip TEXT,
+    product_version TEXT NOT NULL,
+    licence_state TEXT NOT NULL,
+    licence_owner TEXT NOT NULL,
+    hosts_total INTEGER NOT NULL,
+    hosts_active_30d INTEGER NOT NULL,
+    hosts_outdated INTEGER NOT NULL,
+    hosts_security INTEGER NOT NULL,
+    security_updates INTEGER NOT NULL,
+    labels JSONB,
+    licence_included BOOLEAN NOT NULL DEFAULT false,
+    licence_secret_hash TEXT,
+    CHECK ((ended_at IS NULL) = (ended_reason IS NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_members_current ON msp_fleet_members (client_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS msp_fleet_members_client ON msp_fleet_members (client_id, joined_at DESC);
+CREATE INDEX IF NOT EXISTS msp_fleet_members_install ON msp_fleet_members (install_id) WHERE ended_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS msp_fleet_homes (
+    id TEXT PRIMARY KEY,
+    state TEXT NOT NULL CHECK (state IN ('joining', 'joined', 'ended')),
+    code_hash TEXT NOT NULL UNIQUE,
+    home_host TEXT NOT NULL,
+    home_name TEXT,
+    token_enc TEXT,
+    membership_id TEXT,
+    joined_with TEXT NOT NULL CHECK (joined_with IN ('page', 'env')),
+    started_by_user_id TEXT,
+    started_at TIMESTAMP(3) NOT NULL,
+    joined_at TIMESTAMP(3),
+    ended_at TIMESTAMP(3),
+    ended_reason TEXT CHECK (ended_reason IN ('left', 'removed', 'refused', 'unreachable', 'cancelled')),
+    report_number BIGINT NOT NULL DEFAULT 0,
+    report_id TEXT,
+    next_at TIMESTAMP(3),
+    last_ok_at TIMESTAMP(3),
+    last_error TEXT,
+    last_error_at TIMESTAMP(3),
+    failures INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    new_cluster_id TEXT,
+    new_cluster_since TIMESTAMP(3),
+    home_told BOOLEAN NOT NULL DEFAULT true,
+    share_clients BOOLEAN NOT NULL DEFAULT false,
+    CHECK (state = 'ended' OR token_enc IS NOT NULL),
+    CHECK ((state = 'ended') = (ended_at IS NOT NULL AND ended_reason IS NOT NULL)),
+    CHECK (state <> 'joined' OR (joined_at IS NOT NULL AND membership_id IS NOT NULL))
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS msp_fleet_homes_current ON msp_fleet_homes ((true)) WHERE state <> 'ended';
+
+CREATE TABLE IF NOT EXISTS msp_fleet_licences (
+    membership_id TEXT PRIMARY KEY,
+    client_id TEXT NOT NULL,
+    install_id TEXT NOT NULL,
+    secret_hash TEXT NOT NULL,
+    want TEXT NOT NULL DEFAULT 'licence' CHECK (want IN ('licence', 'end')),
+    end_reason TEXT CHECK (end_reason IN ('removed', 'left', 'own_licence', 'replaced')),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'waiting', 'issued', 'ended')),
+    reason TEXT,
+    install_error TEXT,
+    claim_code TEXT,
+    claim_received_at TIMESTAMP(3),
+    claim_wanted_at TIMESTAMP(3),
+    no_claim_before TIMESTAMP(3),
+    next_sync_at TIMESTAMP(3),
+    failures INTEGER NOT NULL DEFAULT 0,
+    hosts INTEGER,
+    hosts_reported_at TIMESTAMP(3),
+    suspended BOOLEAN NOT NULL DEFAULT false,
+    synced_at TIMESTAMP(3),
+    created_at TIMESTAMP(3) NOT NULL,
+    CHECK ((want = 'end') = (end_reason IS NOT NULL)),
+    CHECK ((claim_code IS NULL) = (claim_received_at IS NULL)),
+    CHECK (claim_code IS NULL OR want = 'licence')
+);
+
+CREATE INDEX IF NOT EXISTS msp_fleet_licences_due ON msp_fleet_licences (next_sync_at) WHERE next_sync_at IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS msp_fleet_family (
+    id INTEGER PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    hosts INTEGER,
+    home_hosts INTEGER,
+    min_hosts INTEGER,
+    billed_hosts INTEGER,
+    pool INTEGER,
+    read_at TIMESTAMP(3),
+    family_due_at TIMESTAMP(3),
+    not_before TIMESTAMP(3),
+    asked_at TIMESTAMP(3),
+    answered_at TIMESTAMP(3),
+    page_opened BOOLEAN NOT NULL DEFAULT false,
+    notice TEXT,
+    failures INTEGER NOT NULL DEFAULT 0,
+    cluster_id TEXT,
+    activation_id TEXT
+);
+
+CREATE TABLE IF NOT EXISTS msp_fleet_licence_requests (
+    home_id TEXT PRIMARY KEY REFERENCES msp_fleet_homes(id) ON DELETE CASCADE,
+    secret_enc TEXT,
+    secret_hash TEXT NOT NULL,
+    licence_id TEXT,
+    activation_id TEXT,
+    last_error TEXT,
+    refusals INTEGER NOT NULL DEFAULT 0,
+    next_try_at TIMESTAMP(3),
+    release_due BOOLEAN NOT NULL DEFAULT false,
+    created_at TIMESTAMP(3) NOT NULL,
+    CHECK ((licence_id IS NULL) = (activation_id IS NULL)),
+    CHECK (NOT release_due OR (licence_id IS NOT NULL AND secret_enc IS NULL))
+);
+CREATE OR REPLACE FUNCTION public.host_group_memberships_audit_client() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    moved public.host_group_memberships;
+    side TEXT := CASE TG_OP WHEN 'DELETE' THEN 'removed' ELSE 'added' END;
+    other TEXT := CASE TG_OP WHEN 'DELETE' THEN 'added' ELSE 'removed' END;
+    place JSONB;
+    host TEXT;
+    entry TEXT;
+    seen JSONB;
+    actor TEXT := NULLIF(current_setting('patchmon.actor_id', true), '');
+    token TEXT := NULLIF(current_setting('patchmon.enrolment_token_id', true), '');
+BEGIN
+    IF TG_OP = 'DELETE' THEN moved := OLD; ELSE moved := NEW; END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.msp_client_groups g WHERE g.host_group_id = moved.host_group_id) THEN
+        RETURN NULL;
+    END IF;
+    SELECT jsonb_build_object('client_id', c.id, 'client_name', c.name, 'host_group_id', hg.id, 'host_group_name', hg.name) INTO place
+    FROM public.msp_client_groups g JOIN public.msp_clients c ON c.id = g.client_id JOIN public.host_groups hg ON hg.id = g.host_group_id
+    WHERE g.host_group_id = moved.host_group_id;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    SELECT h.friendly_name INTO host FROM public.hosts h WHERE h.id = moved.host_id;
+    IF NOT FOUND THEN
+        RETURN NULL;
+    END IF;
+    -- One entry per host and transaction: a group that is taken away and given back cancels out.
+    entry := md5(pg_current_xact_id()::TEXT || transaction_timestamp()::TEXT || moved.host_id)::UUID::TEXT;
+    SELECT a.details::JSONB INTO seen FROM public.audit_logs a WHERE a.id = entry;
+    IF NOT FOUND THEN
+        INSERT INTO public.audit_logs (id, event, user_id, details, success)
+        VALUES (entry, 'msp_client_hosts_changed', actor, (jsonb_build_object('host_id', moved.host_id, 'host_name', host, 'added', '[]'::JSONB, 'removed', '[]'::JSONB,
+            'source', CASE WHEN actor IS NOT NULL THEN 'user' WHEN token IS NOT NULL THEN 'enrolment_token' ELSE 'unknown' END)
+            || CASE WHEN actor IS NULL AND token IS NOT NULL THEN jsonb_build_object('enrolment_token_id', token) ELSE '{}'::JSONB END
+            || jsonb_build_object(side, jsonb_build_array(place)))::TEXT, true);
+        RETURN NULL;
+    END IF;
+    IF seen->other @> jsonb_build_array(jsonb_build_object('host_group_id', moved.host_group_id)) THEN
+        seen := jsonb_set(seen, ARRAY[other], (SELECT COALESCE(jsonb_agg(e), '[]'::JSONB) FROM jsonb_array_elements(seen->other) e WHERE e->>'host_group_id' <> moved.host_group_id));
+    ELSE
+        seen := jsonb_set(seen, ARRAY[side], (seen->side) || jsonb_build_array(place));
+    END IF;
+    IF seen->'added' = '[]'::JSONB AND seen->'removed' = '[]'::JSONB THEN
+        DELETE FROM public.audit_logs a WHERE a.id = entry;
+    ELSE
+        UPDATE public.audit_logs a SET details = seen::TEXT WHERE a.id = entry;
+    END IF;
+    RETURN NULL;
+END $$;
+
+CREATE TRIGGER host_group_memberships_audit_client AFTER INSERT OR DELETE ON host_group_memberships
+    FOR EACH ROW EXECUTE FUNCTION public.host_group_memberships_audit_client();
+
+-- The hosts leave before the group goes: once the delete has cascaded, the entry finds neither the group nor its client.
+CREATE OR REPLACE FUNCTION public.host_groups_empty_client_group() RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    DELETE FROM public.host_group_memberships m USING public.msp_client_groups g WHERE g.host_group_id = OLD.id AND m.host_group_id = OLD.id;
+    RETURN OLD;
+END $$;
+
+CREATE TRIGGER host_groups_empty_client_group BEFORE DELETE ON host_groups
+    FOR EACH ROW EXECUTE FUNCTION public.host_groups_empty_client_group();

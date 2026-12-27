@@ -9,6 +9,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchstream"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/gorilla/websocket"
 )
@@ -69,6 +70,19 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 	}
 	defer func() { _ = conn.Close() }()
 
+	userID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	remove := h.outputStreams.add(r.Context(), userID, requestSessionID(r), func(reason string) {
+		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
+		_ = conn.Close()
+	})
+	defer remove()
+	// The account may have changed between the session check and add.
+	if h.streamSessions != nil {
+		if st, err := h.streamSessions.GetAuthState(r.Context(), requestSessionID(r), userID); err != nil || st == nil {
+			return
+		}
+	}
+
 	// Close the connection as soon as the client goes away. We don't parse
 	// incoming frames (the client is read-only for live output today), but
 	// we still read so gorilla/websocket can process control frames and
@@ -100,7 +114,8 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 
 	// If the run is already in a terminal state when the client connects,
 	// there is nothing live to wait for; emit a synthetic done and return.
-	if isTerminalPatchStatus(run.Status) {
+	// A run that is stopping still sends output until its agent reports the end.
+	if isTerminalPatchStatus(run.Status) && !runStopping(run.Status, run.AgentEndPending, run.DryRun) {
 		_ = writeJSONWithDeadline(conn, map[string]any{
 			"type":         "done",
 			"patch_run_id": patchRunID,
@@ -242,4 +257,11 @@ func stringPtrValue(s *string) string {
 func (h *PatchingHandler) SetStreamDependencies(hub *patchstream.Hub, registry *agentregistry.Registry) {
 	h.hub = hub
 	h.registry = registry
+}
+
+// WithOutputStreams lets a change to a user's account close the output streams they have open.
+func (h *PatchingHandler) WithOutputStreams(streams *TerminalConns, sessions *store.SessionsStore) *PatchingHandler {
+	h.outputStreams = streams
+	h.streamSessions = sessions
+	return h
 }

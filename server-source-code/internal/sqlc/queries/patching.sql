@@ -113,18 +113,22 @@ UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1;
 
 -- name: UpdatePatchRunProgress :exec
 -- 2097152 is store.MaxStoredOutput. The final result replaces this output.
+-- Also takes the output of a stopped or stalled run until its agent has reported the end, for as long as
+-- GetHoldingPatchRun waits for that at most. Keep the condition in step with TouchPatchRunProgress.
 UPDATE patch_runs SET updated_at = NOW(), shell_output = CASE
     WHEN octet_length(shell_output) >= 2097152 THEN shell_output
     WHEN octet_length(shell_output) + octet_length(sqlc.arg('output')::text) < 2097152 THEN shell_output || sqlc.arg('output')::text
     ELSE shell_output || sqlc.arg('output')::text || E'\n[PatchMon keeps 2 MB of a run''s live output. The rest is left out until the run ends.]\n'
   END
 WHERE id = $1
-  AND status IN ('queued','running','pending_validation');
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'));
 
 -- name: TouchPatchRunProgress :exec
 -- An empty progress report is the agent's heartbeat while the package manager is silent.
 UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
-  AND status IN ('queued','running','pending_validation');
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'));
 
 -- name: UpdatePatchRunCompleted :execrows
 -- REPLACE (not append) - agent streams progress chunks then sends final full output.

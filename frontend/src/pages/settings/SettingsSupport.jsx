@@ -15,6 +15,8 @@ import RefusedRenewalNotice from "../../components/licence/RefusedRenewalNotice"
 import SupportTickets from "../../components/support/SupportTickets";
 import { LockedCard } from "../../components/support/TicketsCard";
 import { PortalLinks } from "../../contexts/PortalLinksContext";
+import ProvidedCard from "../../ee/msp/fleet/ProvidedCard";
+import { providedSupportText } from "../../ee/msp/fleet/providedText";
 import { useLicenceAccount } from "../../hooks/useLicenceAccount";
 import { usePurchaseWait } from "../../hooks/usePurchaseWait";
 import { licenseSupportQuery } from "../../queries/pageQueries";
@@ -106,6 +108,9 @@ const SettingsSupport = () => {
 		}
 		if (!entitlements || !supportQuery.data || account.settingsLoading) {
 			return <LicencePageLoading />;
+		}
+		if (account.provided) {
+			return <ProvidedCard text={providedSupportText(account.provider)} />;
 		}
 		if (account.inactive && account.refused) {
 			return <LockedCard text="Support tickets need an active licence." />;

@@ -9,10 +9,13 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
+// Audiences of an install proof. A proof for one is refused by the other.
 const (
-	installProofAudience = "patchmon-portal"
-	installProofTimeout  = 10 * time.Second
+	ProofForPortal = "patchmon-portal"
+	ProofForFleet  = "patchmon-fleet"
 )
+
+const installProofTimeout = 10 * time.Second
 
 const (
 	ProofNoLicence      = "no_licence"
@@ -40,9 +43,9 @@ type installProofResponse struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-func (c *client) installProof(ctx context.Context, token, installID string) (string, error) {
+func (c *client) installProof(ctx context.Context, token, installID, audience string) (string, error) {
 	var out installProofResponse
-	err := c.post(ctx, "/v1/install-proofs", token, map[string]string{"install_id": installID, "audience": installProofAudience}, &out)
+	err := c.post(ctx, "/v1/install-proofs", token, map[string]string{"install_id": installID, "audience": audience}, &out)
 	var se *serverError
 	switch {
 	case errors.As(err, &se):
@@ -91,8 +94,23 @@ func (s *Service) ClusterIdentifier(ctx context.Context) string {
 	return s.store.ClusterIdentifier(ctx)
 }
 
-// InstallProof asks the licence service for a single-use proof of this install. No database connection is held while it waits.
+// Activation names the activation this context holds, or "" when it has none, and says whether a person made it by entering a key or connecting through
+// the portal. The licence service gives a new one each time, also when this server activates again by itself with its stored key.
+func (s *Service) Activation(ctx context.Context) (id string, byPerson bool, err error) {
+	st, err := s.store.State(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	return st.ActivationID, st.UpdatedByUserID != "", nil
+}
+
+// InstallProof is InstallProofFor the client portal.
 func (s *Service) InstallProof(ctx context.Context) (string, error) {
+	return s.InstallProofFor(ctx, ProofForPortal)
+}
+
+// InstallProofFor asks the licence service for a single-use proof of this install for one audience. No database connection is held while it waits.
+func (s *Service) InstallProofFor(ctx context.Context, audience string) (string, error) {
 	st, err := s.store.State(ctx)
 	if err != nil {
 		return "", err
@@ -110,5 +128,5 @@ func (s *Service) InstallProof(ctx context.Context) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, installProofTimeout)
 	defer cancel()
-	return s.client.installProof(ctx, token, id)
+	return s.client.installProof(ctx, token, id, audience)
 }

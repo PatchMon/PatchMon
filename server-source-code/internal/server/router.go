@@ -18,6 +18,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/ai"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/auth/oidc"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientip"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -56,11 +57,11 @@ func NewRouter(ctx context.Context, cfg *config.Config, db *database.DB, rdb *re
 func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *redisclient.Client, registry *agentregistry.Registry, queueClient *asynq.Client, queueInspector *asynq.Inspector, ctxRegistry *hostctx.Registry, poolCache *hostctx.PoolCache, redisCache *hostctx.RedisCache, notifyEmit *notifications.Emitter, log *slog.Logger, frontendFS fs.FS, lic *license.Service, links *accountlink.Service) (http.Handler, http.Handler) {
 	r := chi.NewRouter()
 
-	var dbProvider database.DBProvider
-	if poolCache != nil {
-		dbProvider = &hostctx.DBResolver{Default: db}
-	} else {
-		dbProvider = db
+	var dbProvider database.DBProvider = &hostctx.DBResolver{Default: db}
+	// Licence checks and cached settings are shared by every user, so they never read a client user's connection.
+	normalDB := dbProvider
+	if poolCache == nil {
+		normalDB = db
 	}
 
 	// Build a RedisResolver so stores always call .RDB(ctx) for per-context isolation.
@@ -119,13 +120,13 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	settingsStore.WithSignInPolicy(signInPolicy)
 	if lic == nil {
 		kr, _ := license.CompiledKeyring()
-		lic = license.NewService(store.NewLicenseStore(dbProvider), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)
-		lic.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(dbProvider)})
+		lic = license.NewService(store.NewLicenseStore(normalDB), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)
+		lic.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(normalDB)})
 	}
 
 	// `resolved` above is read once from the default database; this resolves
 	// each context's own settings per request.
-	cfgResolver := hostctx.NewConfigResolver(cfg, resolved, settingsStore.GetFirst)
+	cfgResolver := hostctx.NewConfigResolver(cfg, resolved, store.NewSettingsStore(normalDB).GetFirst)
 
 	var tfaLockout *store.TfaLockoutStore
 	var loginLockout *store.LoginLockoutStore
@@ -206,7 +207,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 
 	permissionsHandler := handler.NewPermissionsHandler(permissionsStore).WithAudit(auditLogsStore)
-	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log)
+	licenseHandler := handler.NewLicenseHandler(lic, settingsStore, permissionsStore, log).WithUsers(usersStore)
 	usersHandler := handler.NewUsersHandler(usersStore, store.NewSessionsStore(dbProvider), trustedDevicesStore, permissionsStore, settingsStore, resolved, cfg, dbProvider, notifyEmit, log).WithConfigResolver(cfgResolver).WithTfaReset(tfaLockout, auditLogsStore, tfaReplay).WithPasswordChecks(authHandler)
 	hostsStore := store.NewHostsStore(dbProvider).WithSeatPolicy(lic)
 	agentRefusals := store.NewAgentRefusalStore(redisResolver)
@@ -300,7 +301,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	sshProxySessions := sshproxy.NewSessions()
 	terminalConns := handler.NewTerminalConns()
-	usersHandler.WithTerminalConns(terminalConns)
+	outputStreams := handler.NewTerminalConns()
+	usersHandler.WithTerminalConns(terminalConns).WithOutputStreams(outputStreams)
 	authHandler.WithTerminalConns(terminalConns)
 	permissionsHandler.WithTerminalConns(terminalConns, log)
 	if poolCache != nil {
@@ -361,6 +363,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	// for the stop-run endpoint. Kept as optional dependencies so unrelated
 	// call-sites don't need to thread them.
 	patchingHandler.SetStreamDependencies(patchstream.NewHub(), registry)
+	patchingHandler.WithOutputStreams(outputStreams, store.NewSessionsStore(dbProvider))
 	installHandler.WithPostPatch(patchingHandler)
 	windowsUpdatesHandler := handler.NewWindowsUpdatesHandler(hostsStore, dbProvider)
 
@@ -395,7 +398,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		mcp.SetPatchExecutor(patchingHandler)
 		mcp.SetLicence(func(ctx context.Context) bool { return lic.Has(ctx, mcpserver.ModuleKey) == license.ModuleActive })
 		mcp.SetMultiContext(poolCache != nil)
-		browserAuth := middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log)
+		browserAuth := chi.Chain(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log), middleware.ClientScope(clientscope.Installed(), normalDB)).Handler
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.HSTS(resolved.EnableHSTS))
 			r.Use(middleware.Timeout(30 * time.Second))
@@ -429,7 +432,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		mountSupportTransfers(r, accountLinkHandler, redisResolver, permissionsStore,
 			middleware.HSTS(resolved.EnableHSTS),
 			middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral),
-			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+			middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log),
+			middleware.ClientScope(clientscope.Installed(), normalDB))
 	}
 	// Outside /api/v1 and its time limit, which a reasoning model can miss. Nothing is inherited here.
 	r.Group(func(r chi.Router) {
@@ -437,6 +441,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Use(middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return min(rc.JSONBodyLimitBytes, 256<<10) }))
 		r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 		r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+		r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 		r.Use(calendarRebuild.AfterWrite)
 		r.Use(jsonlimit.Answer)
 		r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/api/v1/ai/test", aiHandler.TestConnection)
@@ -483,7 +488,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate, middleware.BodyLimitFor(cfgResolver, func(rc *config.ResolvedConfig) int64 { return rc.ComplianceBodyLimitBytes })).Post("/compliance/scans", complianceHandler.ReceiveScans)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-version", complianceHandler.AgentSSGVersion)
 		r.With(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Get("/compliance/ssg-content/{filename}", complianceHandler.SSGContent)
-		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, VulnScanGate: policyResolver}
+		modDeps := ModuleDeps{DB: dbProvider, Permissions: permissionsStore, Hosts: hostsStore, License: lic, Registry: registry, Queue: queueClient, AgentLimit: chi.Chain(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitAgent), agentGate).Handler, Log: log, Redis: redisResolver, MultiContext: ctxRegistry != nil, VulnScanGate: policyResolver}
+		modDeps.Users = usersHandler
 		for _, m := range moduleRoutes {
 			if m.Agent != nil {
 				m.Agent(r, modDeps)
@@ -576,6 +582,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.RateLimit(redisResolver, cfgResolver, middleware.RateLimitGeneral))
 			r.Use(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log))
+			r.Use(middleware.ClientScope(clientscope.Installed(), normalDB))
 			r.Use(calendarRebuild.AfterWrite)
 			r.Use(jsonlimit.Answer)
 			// Swagger UI - JWT protected, documents integration API endpoints only
