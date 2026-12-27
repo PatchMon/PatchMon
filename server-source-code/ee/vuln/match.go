@@ -101,9 +101,10 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		scanCtx, cancel := context.WithTimeoutCause(scanCtx, maxScanTime, errScanTooSlow)
 		defer cancel()
 		defer context.AfterFunc(ctx, func() { end(errServerStops) })()
+		stopping := queue.Stopping(ctx)
 		go func() {
 			select {
-			case <-queue.Stopping(ctx):
+			case <-stopping:
 				end(errServerStops)
 			case <-scanCtx.Done():
 			}
