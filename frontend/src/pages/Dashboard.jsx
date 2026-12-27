@@ -111,6 +111,7 @@ import {
 	settingsAPI,
 } from "../utils/api";
 import { complianceAPI } from "../utils/complianceApi";
+import { groupCardsByType } from "../utils/dashboardGroups";
 import { patchingAPI } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { securityUpdatesCoverage } from "../utils/securityCoverage";
@@ -2201,20 +2202,7 @@ const Dashboard = ({ onEditModeChange }) => {
 							const all_cards = edit_mode_order.filter((c) =>
 								cardPermitted(c.cardId),
 							);
-							const card_groups = [];
-							let current_group = null;
-							all_cards.forEach((card) => {
-								const card_type = getCardType(card.cardId);
-								if (!current_group || current_group.type !== card_type) {
-									current_group = {
-										type: card_type,
-										cards: [card],
-									};
-									card_groups.push(current_group);
-								} else {
-									current_group.cards.push(card);
-								}
-							});
+							const card_groups = groupCardsByType(all_cards, getCardType);
 							// Within each group: enabled first (by order), then hidden at the end (by order)
 							card_groups.forEach((group) => {
 								group.cards.sort((a, b) => {
@@ -2238,7 +2226,7 @@ const Dashboard = ({ onEditModeChange }) => {
 								<>
 									{card_groups.map((group) => (
 										<div
-											key={`edit-group-${group.type}`}
+											key={group.key}
 											className={getGroupClassNameForLayout(group.type, layout)}
 										>
 											{group.cards.map((card) => {
@@ -2389,28 +2377,13 @@ const Dashboard = ({ onEditModeChange }) => {
 						.sort((a, b) => a.order - b.order);
 
 					// Group consecutive cards of the same type for proper layout
-					const cardGroups = [];
-					let currentGroup = null;
-
-					enabledCards.forEach((card) => {
-						const cardType = getCardType(card.cardId);
-
-						if (!currentGroup || currentGroup.type !== cardType) {
-							currentGroup = {
-								type: cardType,
-								cards: [card],
-							};
-							cardGroups.push(currentGroup);
-						} else {
-							currentGroup.cards.push(card);
-						}
-					});
+					const cardGroups = groupCardsByType(enabledCards, getCardType);
 
 					return (
 						<>
 							{cardGroups.map((group) => (
 								<div
-									key={`group-${group.type}`}
+									key={group.key}
 									className={`${getGroupClassName(group.type)} motion-stagger`}
 								>
 									{group.cards.map((card) => (
