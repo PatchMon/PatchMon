@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -71,6 +72,8 @@ vi.mock("../vulnerabilities/vulnApi", async (importOriginal) => {
 			getActions: vi.fn(),
 			getCves: vi.fn(),
 			getCve: vi.fn(),
+			getAllAffected: vi.fn(),
+			getServerNames: vi.fn(),
 			getPackages: vi.fn(() => Promise.resolve([])),
 			getHosts: vi.fn(() => Promise.resolve([])),
 			getHost: vi.fn(),
@@ -216,6 +219,72 @@ describe("Vulnerabilities page", () => {
 		expect(vulnAPI.getCve).toHaveBeenLastCalledWith("CVE-2026-0001", {
 			full: true,
 		});
+	});
+
+	it("shows the affected rows of a CVE in pages and patches all of them", async () => {
+		const row = (n, status = "fixable") => ({
+			host_id: `h${n}`,
+			hostname: `host-${n}`,
+			package: `pkg-${n}`,
+			installed_version: "1",
+			fixed_version: "2",
+			status,
+		});
+		const page = (affected, n) => ({
+			...cveDetailFixture,
+			affected,
+			total: 3,
+			page: n,
+			page_size: 2,
+			hosts: 3,
+			fixable_hosts: 2,
+			fixed_versions: ["2", "3"],
+		});
+		vulnAPI.getCve.mockImplementation(async (_, { page: n = 1 } = {}) =>
+			n === 1 ? page([row(1), row(2, "no_fix")], 1) : page([row(3)], 2),
+		);
+		vulnAPI.getAllAffected.mockResolvedValue([
+			row(1),
+			row(2, "no_fix"),
+			row(3),
+		]);
+		renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		expect(await within(dialog).findByText("2 of 3 shown")).toBeInTheDocument();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Show more" }));
+		expect(
+			(await within(dialog).findAllByText("host-3")).length,
+		).toBeGreaterThan(0);
+		expect(within(dialog).queryByText(/of 3 shown/)).not.toBeInTheDocument();
+		expect(
+			within(dialog).getByRole("button", { name: "Patch 2 hosts" }),
+		).toBeInTheDocument();
+	});
+
+	it("does not open the patch window after the CVE was closed", async () => {
+		vulnAPI.getCve.mockResolvedValue({
+			...cveDetailFixture,
+			total: 2,
+			fixable_hosts: 2,
+		});
+		let answer;
+		vulnAPI.getAllAffected.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(
+			await within(dialog).findByRole("button", { name: "Patch 2 hosts" }),
+		);
+		await waitFor(() => expect(vulnAPI.getAllAffected).toHaveBeenCalled());
+		fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+		);
+		await act(async () => answer(cveDetailFixture.affected));
+		expect(screen.queryByTestId("patch-wizard")).not.toBeInTheDocument();
 	});
 
 	it("passes CVE filters from the URL to the API", async () => {
@@ -550,6 +619,27 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 				/Your licence covers 3 hosts including Macs\. Add a pack to cover more\./,
 			),
 		).toBeInTheDocument();
+	});
+
+	it.each([
+		["partial", /The last scan is incomplete: the host has more than 60,000/],
+		["failed", /The last scan did not finish, so this list can be out of date/],
+	])("says on the host page that the last scan is %s", async (status, text) => {
+		vulnAPI.getHost.mockResolvedValueOnce({
+			host: { host_id: "h1", hostname: "web1", scanned: true },
+			last_scan: { status, error: "the host has more than 60,000 entries" },
+		});
+		const client = new QueryClient({
+			defaultOptions: { queries: { retry: false } },
+		});
+		render(
+			<QueryClientProvider client={client}>
+				<MemoryRouter>
+					<HostVulnerabilitiesTab hostId="h1" hostName="web1" />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		expect(await screen.findByText(text)).toBeInTheDocument();
 	});
 
 	it("says how many hosts the empty action plan covers", async () => {

@@ -15,7 +15,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -27,13 +26,6 @@ func TestRetryable(t *testing.T) {
 	}
 	if !retryable(errFetchBusy) || retryable(errNoCredentials) {
 		t.Error("errFetchBusy must retry and errNoCredentials must not")
-	}
-}
-
-func TestDeferScanWithoutQueueRetriesLater(t *testing.T) {
-	m := &matcher{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if err := m.deferScan(context.Background(), nil, matchPayload{HostID: "h", ScanID: "s"}); !errors.Is(err, queue.ErrRetryLater) {
-		t.Fatalf("err = %v, want ErrRetryLater", err)
 	}
 }
 

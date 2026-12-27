@@ -129,6 +129,7 @@ const ClientVulnerabilities = () => {
 			{activeTab === "exposure" && (
 				<ExposureTab
 					kinds={CLIENT_KINDS}
+					allNames={false}
 					section={params.get("section") || "port"}
 					onSection={(section) => setParam("section", section)}
 				/>

@@ -8166,6 +8166,8 @@ Since 2.2.0 these lists of the web interface's API have an end. A script that re
 | `GET /api/v1/alerts` without `page` or `limit` | 1,000, the newest first. `total` is the number of all alerts | `page` and `limit` (up to 500) |
 | `GET /api/v1/alerts/{id}/history` | 200, the newest first. `total` is the number of all entries | `page` |
 | `GET /api/v1/vulnerabilities/findings` | 500. `total` is the number of all findings | Send the `next` value of the answer as `after`, until `next` is `null` |
+| Names of a website in `findings` and `GET /api/v1/vulnerabilities/hosts/{id}` | 50. `server_names_total` is the number of all names | `GET /api/v1/vulnerabilities/findings/server-names` with `host_id`, `ref`, `page` and `page_size` (up to 500) |
+| `affected` in `GET /api/v1/vulnerabilities/cves/{id}` | 100. `total` is the number of all rows, `hosts` the number of hosts | `page` and `page_size` (up to 500) |
 | `GET /api/v1/docker/containers`, `images`, `volumes`, `networks` and `hosts` | 1,000 | `page` and `limit` |
 
 The list of patch runs and the delivery log of notifications show the first 1,024 characters of an error. `GET /api/v1/patching/runs/{id}` has the whole error of a run.

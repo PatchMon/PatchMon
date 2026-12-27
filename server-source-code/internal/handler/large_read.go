@@ -86,6 +86,23 @@ func (p *readPlace) send(write func()) {
 
 func (p *readPlace) json(v any) { p.send(func() { JSON(p.w, http.StatusOK, v) }) }
 
+// ReadPlace is a place for an answer that a module builds.
+type ReadPlace struct{ p *readPlace }
+
+// PlaceToRead is placeToRead for a module.
+func PlaceToRead(w http.ResponseWriter, r *http.Request, size int64, sizeErr error) *ReadPlace {
+	if p := placeToRead(w, r, size, sizeErr); p != nil {
+		return &ReadPlace{p}
+	}
+	return nil
+}
+
+// JSON answers with v.
+func (p *ReadPlace) JSON(v any) { p.p.json(v) }
+
+// Done gives the place back.
+func (p *ReadPlace) Done() { p.p.done() }
+
 // placeForHost is placeToRead for a host with its inventory.
 func placeForHost(w http.ResponseWriter, r *http.Request, hosts *store.HostsStore, id string) *readPlace {
 	n, err := hosts.ReadSize(r.Context(), id)

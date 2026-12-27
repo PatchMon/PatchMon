@@ -109,7 +109,7 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 			return nil
 		}
 		q := dbp.DB(ctx).Queries
-		states, err := q.ListVulnHostStates(ctx)
+		states, err := q.ListVulnHostStates(ctx, nil)
 		if err != nil {
 			slog.Warn("vuln: could not load hosts to start policy scans", "error", err)
 			return nil
