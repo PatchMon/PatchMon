@@ -31,7 +31,6 @@ const (
 
 	runMarker = "patchmon-run: "
 
-	// snapshotsOnClusters is turned off if the two-node test has not passed.
 	snapshotsOnClusters = true
 
 	// minSnapshotRelease is the oldest Proxmox VE on which snapshots have been tested.
