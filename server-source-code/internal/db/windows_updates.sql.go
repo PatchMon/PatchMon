@@ -111,3 +111,25 @@ func (q *Queries) GetHostWindowsUpdates(ctx context.Context, hostID string) ([]G
 	}
 	return items, nil
 }
+
+const getHostWindowsUpdatesReadSize = `-- name: GetHostWindowsUpdatesReadSize :one
+SELECT COUNT(*)::bigint AS row_count, COALESCE(SUM(COALESCE(octet_length(hp.wua_description), 0) + COALESCE(octet_length(hp.wua_support_url), 0)
+    + COALESCE(octet_length(hp.wua_categories::text), 0) + COALESCE(octet_length(p.description), 0)), 0)::bigint AS text_bytes
+FROM host_packages hp
+JOIN packages p ON p.id = hp.package_id
+WHERE hp.host_id = $1
+  AND hp.wua_guid IS NOT NULL
+`
+
+type GetHostWindowsUpdatesReadSizeRow struct {
+	RowCount  int64 `json:"row_count"`
+	TextBytes int64 `json:"text_bytes"`
+}
+
+// How many rows GetHostWindowsUpdates reads, and the bytes of their texts.
+func (q *Queries) GetHostWindowsUpdatesReadSize(ctx context.Context, hostID string) (GetHostWindowsUpdatesReadSizeRow, error) {
+	row := q.db.QueryRow(ctx, getHostWindowsUpdatesReadSize, hostID)
+	var i GetHostWindowsUpdatesReadSizeRow
+	err := row.Scan(&i.RowCount, &i.TextBytes)
+	return i, err
+}
