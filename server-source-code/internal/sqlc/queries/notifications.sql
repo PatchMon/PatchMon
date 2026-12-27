@@ -36,7 +36,7 @@ ORDER BY d.display_name;
 SELECT
     r.id, r.destination_id, r.event_types, r.min_severity, r.host_group_ids, r.host_ids, r.match_rules, r.enabled AS route_enabled,
     r.created_at, r.updated_at,
-    d.channel_type, d.display_name AS destination_display_name, d.config_encrypted, d.enabled AS destination_enabled
+    d.channel_type, d.enabled AS destination_enabled
 FROM notification_routes r
 JOIN notification_destinations d ON d.id = r.destination_id
 WHERE r.enabled = true AND d.enabled = true

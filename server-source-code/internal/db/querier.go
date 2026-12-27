@@ -199,6 +199,7 @@ type Querier interface {
 	// The since_ts arg uses sqlc.narg (nullable) on both branches; pgx encodes
 	// pgtype.Timestamp{Valid:false} as SQL NULL, which the IS NULL guard catches.
 	CountAgentActivity(ctx context.Context, arg CountAgentActivityParams) (int32, error)
+	CountAlertHistory(ctx context.Context, alertID string) (int32, error)
 	CountAlertsByType(ctx context.Context) ([]CountAlertsByTypeRow, error)
 	CountAllHosts(ctx context.Context) (int64, error)
 	CountAllPatchRunsByStatus(ctx context.Context) ([]CountAllPatchRunsByStatusRow, error)
@@ -380,6 +381,8 @@ type Querier interface {
 	DeleteNotificationRoute(ctx context.Context, id string) error
 	DeleteOldMCPOAuthActivity(ctx context.Context) error
 	DeleteOldMCPPatchRequests(ctx context.Context) error
+	// Keeps what GetAcceptedVersionsByUserID returns.
+	DeleteOldReleaseNotesAcceptances(ctx context.Context, userID string) error
 	// Retention sweep target, deliberately batched. Steady state deletes a day's
 	// worth of rows, but the FIRST sweep after upgrading an existing install has
 	// to clear the entire pre-2.0.3 update_history backlog, which was never pruned
@@ -877,7 +880,8 @@ type Querier interface {
 	ListAgentActivity(ctx context.Context, arg ListAgentActivityParams) ([]ListAgentActivityRow, error)
 	ListAlertActions(ctx context.Context) ([]AlertAction, error)
 	ListAlertConfig(ctx context.Context) ([]ListAlertConfigRow, error)
-	ListAlertHistoryByAlertID(ctx context.Context, alertID string) ([]ListAlertHistoryByAlertIDRow, error)
+	// Metadata over 1 KB is left out but for the reason, which the pages show.
+	ListAlertHistoryByAlertID(ctx context.Context, arg ListAlertHistoryByAlertIDParams) ([]ListAlertHistoryByAlertIDRow, error)
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
 	ListAllHostVulnerabilities(ctx context.Context) ([]ListAllHostVulnerabilitiesRow, error)

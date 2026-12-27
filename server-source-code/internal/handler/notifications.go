@@ -732,7 +732,7 @@ func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *ht
 
 // reportDestinations returns the IDs to store: each existing destination once. It answers the request when there are too many.
 func (h *NotificationsHandler) reportDestinations(w http.ResponseWriter, r *http.Request, ids []string) ([]byte, bool) {
-	rows, err := h.q(r.Context()).ListNotificationDestinations(r.Context())
+	rows, err := h.q(r.Context()).ListNotificationDestinationNames(r.Context())
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to read the destinations")
 		return nil, false

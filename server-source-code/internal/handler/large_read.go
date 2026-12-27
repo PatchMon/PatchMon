@@ -25,7 +25,7 @@ const (
 	readDockerItem  = 3000
 	readDockerRow   = 8000
 	readAlertRow    = 6000
-	readHostRow     = 8000
+	readHostRow     = 6000
 	readActivityRow = 16000
 	readOutputBytes = 14
 )
@@ -116,6 +116,9 @@ const (
 	// normalEdit is how much longer an entry may always get, however much there is already.
 	normalEdit = 64 << 10
 )
+
+// storedText is what a row of a list with short texts counts beside them.
+const storedText = 200
 
 // noRoom answers 409 when others, the bytes that query counts, and added are more than maxStoredList. A new entry has nothing before.
 func noRoom(w http.ResponseWriter, r *http.Request, d database.DBProvider, what string, before, added int, query string, args ...any) bool {

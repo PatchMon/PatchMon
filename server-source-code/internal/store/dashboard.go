@@ -489,11 +489,10 @@ func HostsListSortKey(sort string) (string, bool) {
 	return key, ok
 }
 
-// CountHostRows returns how many hosts there are in any state, up to most.
-func (s *DashboardStore) CountHostRows(ctx context.Context, most int) (int64, error) {
-	var n int64
-	err := s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM hosts LIMIT $1) h`, most).Scan(&n)
-	return n, err
+// HostListSize returns how many hosts a list of up to most can have, in any state, and the bytes of the longest notes it can have.
+func (s *DashboardStore) HostListSize(ctx context.Context, most int) (hosts, notes int64, err error) {
+	err = s.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*), COALESCE(SUM(n), 0)::bigint FROM (SELECT COALESCE(octet_length(notes), 0) AS n FROM hosts ORDER BY 1 DESC LIMIT $1) longest`, most).Scan(&hosts, &notes)
+	return hosts, notes, err
 }
 
 // GetHostsWithCounts returns a page of hosts with package counts plus the

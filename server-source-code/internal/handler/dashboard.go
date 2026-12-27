@@ -237,8 +237,8 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 			params.Limit = hostsListAPIPageLimit
 		}
 	}
-	rows, err := h.dashboard.CountHostRows(r.Context(), params.Limit)
-	place := placeToRead(w, r, readHostRow*rows, err)
+	rows, notes, err := h.dashboard.HostListSize(r.Context(), params.Limit)
+	place := placeToRead(w, r, readHostRow*rows+readTextBytes*notes, err)
 	if place == nil {
 		return
 	}
