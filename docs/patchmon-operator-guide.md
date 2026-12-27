@@ -5685,6 +5685,8 @@ This concerns hosts where `systemctl` is installed but systemd is not running, a
 nohup /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
 ```
 
+Later updates do not need this: from 2.2.0 on, the agent restarts itself on such hosts.
+
 Then make sure that the agent also starts after a reboot. The 2.1.8 installer did not always add the `@reboot` entry shown above. This command, run as root, adds it if it is missing:
 
 ```bash
