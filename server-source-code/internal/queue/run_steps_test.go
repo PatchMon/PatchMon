@@ -54,12 +54,22 @@ type stepLab struct {
 	queue *asynq.Client
 	tasks *asynq.Inspector
 	emit  *notifications.Emitter
+	// address is the own workspace that d belongs to, on a server that serves pools and has main as its own database.
+	address string
+	pools   *hostctx.PoolCache
+	main    *database.DB
 }
 
 func newStepLab(t *testing.T) *stepLab {
 	t.Helper()
 	d := pgtest.OpenEmpty(t)
-	l := &stepLab{t: t, d: d, ctx: hostctx.WithDB(context.Background(), d), now: time.Now().UTC().Truncate(time.Millisecond)}
+	return (&stepLab{t: t, d: d, main: d}).open()
+}
+
+func (l *stepLab) open() *stepLab {
+	l.t.Helper()
+	t := l.t
+	l.ctx, l.now = hostctx.WithDB(context.Background(), l.d), time.Now().UTC().Truncate(time.Millisecond)
 	l.reg = agentregistry.New()
 	mr := miniredis.RunT(t)
 	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
@@ -78,8 +88,8 @@ func newStepLab(t *testing.T) *stepLab {
 
 // restart replaces every server object, as a new process would.
 func (l *stepLab) restart() {
-	l.patch = NewRunPatchHandler(l.reg, store.NewPatchRunsStore(&hostctx.DBResolver{Default: l.d}), nil, l.queue, slog.New(slog.DiscardHandler))
-	l.h = NewRunStepsHandler(l.d, nil, l.reg, l.patch, l.emit, slog.New(slog.DiscardHandler))
+	l.patch = NewRunPatchHandler(l.reg, store.NewPatchRunsStore(&hostctx.DBResolver{Default: l.main}), l.pools, l.queue, slog.New(slog.DiscardHandler))
+	l.h = NewRunStepsHandler(l.main, l.pools, l.reg, l.patch, l.emit, slog.New(slog.DiscardHandler))
 	l.h.now = func() time.Time { return l.now }
 }
 
@@ -107,7 +117,7 @@ func (l *stepLab) connect(a *stepAgent, caps ...string) {
 		l.t.Fatal(err)
 	}
 	a.conn = <-ready
-	l.reg.Register(a.id, true, "", caps...)
+	l.reg.Register(a.id, true, l.address, caps...)
 	l.reg.SetConnection(a.id, a.conn)
 	go func() {
 		for {
@@ -188,8 +198,20 @@ func (l *stepLab) run(hostID, actions string) string {
 
 func (l *stepLab) dispatch(runID, hostID string) {
 	l.t.Helper()
-	payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
+	payload, _ := json.Marshal(RunPatchPayload{HostID: hostID, Host: l.address, ApiID: hostID, PatchRunID: runID, PatchType: "patch_all"})
+	if l.pools != nil {
+		l.process(l.patch, TypeRunPatch, payload)
+		return
+	}
 	if err := l.patch.ProcessTask(l.ctx, asynq.NewTask(TypeRunPatch, payload)); err != nil {
+		l.t.Fatal(err)
+	}
+}
+
+// process runs a task as the queue does, which has nothing but the payload to find the context.
+func (l *stepLab) process(h asynq.Handler, typ string, payload []byte) {
+	l.t.Helper()
+	if err := canonicalPayloadHost(l.pools)(h).ProcessTask(context.Background(), asynq.NewTask(typ, payload)); err != nil {
 		l.t.Fatal(err)
 	}
 }
@@ -200,6 +222,10 @@ func (l *stepLab) tick(after time.Duration) {
 	l.now = l.now.Add(after)
 	for range 2 {
 		l.restart()
+		if l.pools != nil {
+			l.process(l.h, TypeAdvanceRunSteps, nil)
+			continue
+		}
 		if err := l.h.Sweep(l.ctx, l.d, ""); err != nil {
 			l.t.Fatal(err)
 		}
@@ -341,7 +367,12 @@ func (l *stepLab) finish(runID, status string) {
 }
 
 func TestRunStepsHappyPath(t *testing.T) {
-	l := newStepLab(t)
+	newStepLab(t).snapshotFromStartToEnd()
+}
+
+func (l *stepLab) snapshotFromStartToEnd() {
+	l.t.Helper()
+	t := l.t
 	id := l.run(l.guest.id, blockAction)
 	l.noPatch()
 	job := l.toCreate()
@@ -2703,5 +2734,50 @@ func TestTheSnapshotSweepVisitsEachContextOnce(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestASnapshotStaysInItsOwnWorkspace(t *testing.T) {
+	const a, b = "a.example.test", "b.example.test"
+	dbs := map[string]*database.DB{"": pgtest.OpenEmpty(t), a: pgtest.OpenEmpty(t), b: pgtest.OpenEmpty(t)}
+	for _, d := range dbs {
+		if _, err := d.Exec(t.Context(), `INSERT INTO install_state (id, setup_completed_at) VALUES (1, NOW()) ON CONFLICT DO NOTHING`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(workspaceRow("a", a, hostctx.WorkspaceActive), workspaceRow("b", b, hostctx.WorkspaceActive)), dbs)
+	l := (&stepLab{t: t, d: dbs[a], main: dbs[""], address: a, pools: ws.Pools()}).open()
+
+	// Main and b know hosts with the same IDs and have a question for that node, so work in the wrong context would show.
+	others := map[string]*database.DB{"main": dbs[""], "b": dbs[b]}
+	for name, d := range others {
+		for _, host := range []*stepAgent{l.node, l.guest} {
+			if err := store.NewHostsStore(d).Create(hostctx.WithDB(t.Context(), d), &models.Host{ID: host.id, FriendlyName: name, OSType: "debian", OSVersion: "13", Status: "active", ApiID: host.id, ApiKey: host.id}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := d.Exec(t.Context(), `INSERT INTO guest_jobs (id, node_host_id, host_id, op, request, status, deadline_at, created_at)
+			VALUES ('other', $1, $2, 'check', '{"type": "guest_job", "op": "other"}', 'queued', $3, $4)`, l.node.id, l.guest.id, l.now.Add(365*24*time.Hour), l.now.Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := func(d *database.DB) (s string) {
+		t.Helper()
+		if err := d.RawQueryRow(t.Context(), `SELECT concat_ws(' ', (SELECT count(*) FROM patch_runs), (SELECT count(*) FROM patch_run_steps), (SELECT count(*) FROM guest_snapshots), (SELECT count(*) FROM hypervisors),
+			(SELECT count(*) FROM hypervisor_guests), (SELECT count(*) FROM host_hypervisor_links), (SELECT count(*) FROM audit_logs), (SELECT count(*) FROM alerts),
+			(SELECT string_agg(to_jsonb(j)::text, ' ') FROM guest_jobs j), (SELECT string_agg(to_jsonb(h)::text, ' ' ORDER BY h.id) FROM hosts h))`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	before := map[string]string{}
+	for name, d := range others {
+		before[name] = state(d)
+	}
+	l.snapshotFromStartToEnd()
+	for name, d := range others {
+		if after := state(d); after != before[name] {
+			t.Errorf("%s changed:\n%s\n%s", name, before[name], after)
+		}
 	}
 }
