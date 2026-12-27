@@ -35,19 +35,14 @@ var unfitSignatures sync.Map // binary path to the fileStamp already logged
 // versionFromSignature reads the version from the signature of the binary with this hash, see AgentSignature.
 // The release build leaves the version out of the build info. The agent verifies the signature itself.
 func versionFromSignature(binaryPath, hash string, stamp fileStamp) string {
-	name := filepath.Base(binaryPath)
-	if stamp == (fileStamp{}) {
-		version, _ := signedVersion(AgentSignature(binaryPath, hash), name, hash)
-		return version
-	}
-	version, err := signedVersion(ReadSignatureFile(binaryPath), name, hash)
-	if err == nil {
+	_, version, err := agentSignature(binaryPath, hash)
+	if err == nil || stamp == (fileStamp{}) {
 		return version
 	}
 	if last, ok := unfitSignatures.Swap(binaryPath, stamp); !ok || !last.(fileStamp).equal(stamp) {
-		slog.Warn("ignoring a signature file that does not fit its agent binary", "name", name, "error", err)
+		slog.Warn("ignoring a signature file that does not fit its agent binary", "name", filepath.Base(binaryPath), "error", err, "embedded_signature_used", version != "")
 	}
-	return ""
+	return version
 }
 
 func signedVersion(text, name, hash string) (string, error) {

@@ -2,7 +2,6 @@ package util
 
 import (
 	"embed"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,18 +36,25 @@ var embeddedSignature = func(name string) string {
 	return string(data)
 }
 
-// AgentSignature returns the signature for the agent binary at path with this hash: the file beside it, or
-// without one the embedded signature that names exactly this binary.
+// AgentSignature returns the signature to offer for the agent binary at path with this hash: the file beside it when
+// it fits, else the embedded one when that fits, else the file as it is.
 func AgentSignature(path, hash string) string {
-	if _, err := os.Lstat(path + ".sig"); !errors.Is(err, os.ErrNotExist) {
-		return ReadSignatureFile(path)
-	}
-	name := filepath.Base(path)
-	text := embeddedSignature(name)
-	if _, err := signedVersion(text, name, hash); err != nil {
-		return ""
-	}
+	text, _, _ := agentSignature(path, hash)
 	return text
+}
+
+// agentSignature also returns the signed version, "" when nothing fits, and why the file beside the binary does not fit.
+func agentSignature(path, hash string) (text, version string, fileErr error) {
+	name := filepath.Base(path)
+	text = ReadSignatureFile(path)
+	if version, fileErr = signedVersion(text, name, hash); fileErr == nil {
+		return text, version, nil
+	}
+	embedded := embeddedSignature(name)
+	if version, err := signedVersion(embedded, name, hash); err == nil {
+		return embedded, version, fileErr
+	}
+	return text, "", fileErr
 }
 
 func readSmallFile(p string, limit int64) string {
