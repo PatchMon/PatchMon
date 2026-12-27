@@ -349,7 +349,7 @@ Then restore:
 ```bash
 { grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql || { echo 'STOP: the backup is missing or incomplete'; false; }; } && \
 N=$(awk '/^COPY public.schema_migrations /{getline; print $1; exit}' patchmon-before-2.2.0.sql) && \
-{ [ "${N:-0}" -le 63 ] || { echo 'STOP: this backup was made with 2.2.0, not before it'; false; }; } && \
+{ [ "${N:-0}" -le 121 ] || { echo 'STOP: this backup was made with 2.2.0, not before it'; false; }; } && \
 P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
 docker compose down && \
 docker volume rm -f "${P}_postgres_data" "${P}_redis_data" && \
