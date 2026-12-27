@@ -1,11 +1,11 @@
 package handler
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -22,6 +22,7 @@ const (
 	readPackageRow  = 2000
 	readTextBytes   = 5
 	readDockerItem  = 3000
+	readDockerRow   = 8000
 	readOutputBytes = 14
 )
 
@@ -77,15 +78,7 @@ func (p *readPlace) send(write func()) {
 	write()
 }
 
-func (p *readPlace) json(v any) {
-	p.send(func() {
-		p.w.Header().Set("Content-Type", "application/json")
-		p.w.WriteHeader(http.StatusOK)
-		enc := json.NewEncoder(p.w)
-		enc.SetEscapeHTML(false)
-		_ = enc.Encode(v)
-	})
-}
+func (p *readPlace) json(v any) { p.send(func() { JSON(p.w, http.StatusOK, v) }) }
 
 // placeForHost is placeToRead for a host with its inventory.
 func placeForHost(w http.ResponseWriter, r *http.Request, hosts *store.HostsStore, id string) *readPlace {
@@ -94,6 +87,14 @@ func placeForHost(w http.ResponseWriter, r *http.Request, hosts *store.HostsStor
 }
 
 func placeForRun(w http.ResponseWriter, r *http.Request, runs *store.PatchRunsStore, id string) *readPlace {
-	n, err := runs.OutputSize(r.Context(), id)
+	ctx := r.Context()
+	if normal := clientscope.Normal(ctx); normal != nil {
+		// A client's own connection hides the output. Only for a run that it shows may the size be read elsewhere.
+		if run, err := runs.GetByID(ctx, id); err != nil || run == nil {
+			return placeToRead(w, r, 0, nil)
+		}
+		ctx = hostctx.WithDB(ctx, normal)
+	}
+	n, err := runs.OutputSize(ctx, id)
 	return placeToRead(w, r, readOutputBytes*n, err)
 }

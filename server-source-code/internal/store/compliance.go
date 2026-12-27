@@ -507,6 +507,13 @@ func (s *ComplianceStore) ListStalledScans(ctx context.Context, threshold time.T
 	return d.Queries.ListStalledComplianceScansWithDetails(ctx, pgtime.From(threshold))
 }
 
+// ResultsReadSize returns the bytes of text in the page that ListResultsByScan reads.
+func (s *ComplianceStore) ResultsReadSize(ctx context.Context, scanID string, statusFilter, severityFilter *string, limit, offset int32) (int64, error) {
+	return s.db.DB(ctx).Queries.GetComplianceResultsReadSize(ctx, db.GetComplianceResultsReadSizeParams{
+		ScanID: scanID, StatusFilter: statusFilter, SeverityFilter: severityFilter, Limit: limit, Offset: offset,
+	})
+}
+
 // ListResultsByScan returns paginated results for a scan with optional filters.
 func (s *ComplianceStore) ListResultsByScan(ctx context.Context, scanID string, statusFilter, severityFilter *string, limit, offset int32) ([]db.ListComplianceResultsByScanRow, int64, map[string]interface{}, error) {
 	d := s.db.DB(ctx)

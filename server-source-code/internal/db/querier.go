@@ -223,6 +223,8 @@ type Querier interface {
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats
 	CountDockerHosts(ctx context.Context) (int32, error)
+	// How many rows a list can have, up to most.
+	CountDockerRows(ctx context.Context, arg CountDockerRowsParams) (int64, error)
 	CountEnabledHostRepositories(ctx context.Context) (int32, error)
 	// Hosts that keep a ring halted: failed, or running a run that ended badly; keep in step with ResetFailedRolloutHosts.
 	CountFailedRolloutRingHosts(ctx context.Context, arg CountFailedRolloutRingHostsParams) (int32, error)
@@ -481,6 +483,8 @@ type Querier interface {
 	GetComplianceResultStatusBreakdown(ctx context.Context, scanID string) ([]GetComplianceResultStatusBreakdownRow, error)
 	// One row for each host, so the texts are cut here. The results of a scan have them whole.
 	GetComplianceResultsForRuleFromScans(ctx context.Context, arg GetComplianceResultsForRuleFromScansParams) ([]GetComplianceResultsForRuleFromScansRow, error)
+	// How many bytes of text the same page of ListComplianceResultsByScan has. Keep the filters and the order alike.
+	GetComplianceResultsReadSize(ctx context.Context, arg GetComplianceResultsReadSizeParams) (int64, error)
 	GetComplianceRuleByID(ctx context.Context, id string) (GetComplianceRuleByIDRow, error)
 	GetComplianceRuleByProfileAndRef(ctx context.Context, arg GetComplianceRuleByProfileAndRefParams) (ComplianceRule, error)
 	GetComplianceScanByID(ctx context.Context, id string) (GetComplianceScanByIDRow, error)
@@ -489,8 +493,6 @@ type Querier interface {
 	GetContainerByID(ctx context.Context, id string) (DockerContainer, error)
 	GetContainerCountsByImageIDs(ctx context.Context, dollar_1 []string) ([]GetContainerCountsByImageIDsRow, error)
 	GetContainersByHostID(ctx context.Context, hostID string) ([]DockerContainer, error)
-	GetContainersByImageID(ctx context.Context, arg GetContainersByImageIDParams) ([]DockerContainer, error)
-	GetContainersByImageIDAll(ctx context.Context, imageID *string) ([]DockerContainer, error)
 	GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error)
 	GetCoordinationRule(ctx context.Context, id string) (CoordinationRule, error)
 	GetCurrentFleetHome(ctx context.Context) (MspFleetHome, error)
@@ -609,6 +611,8 @@ type Querier interface {
 	// These operate on host_packages rows where category='Windows Update' and wua_guid IS NOT NULL
 	// Returns all Windows Update entries for a host, most recently checked first.
 	GetHostWindowsUpdates(ctx context.Context, hostID string) ([]GetHostWindowsUpdatesRow, error)
+	// How many rows GetHostWindowsUpdates reads, and the bytes of their texts.
+	GetHostWindowsUpdatesReadSize(ctx context.Context, hostID string) (GetHostWindowsUpdatesReadSizeRow, error)
 	GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host, error)
 	GetHostsForPackageTrends(ctx context.Context) ([]GetHostsForPackageTrendsRow, error)
 	// Paginated host list for the Hosts UI. Filtering and ordering happen
@@ -891,6 +895,8 @@ type Querier interface {
 	ListContainerStatesByHostID(ctx context.Context, hostID string) ([]ListContainerStatesByHostIDRow, error)
 	// Up to 10,000 rows, so large label sets are left out. The detail query has them.
 	ListContainers(ctx context.Context, arg ListContainersParams) ([]ListContainersRow, error)
+	// The same columns as ListContainers.
+	ListContainersOfImage(ctx context.Context, arg ListContainersOfImageParams) ([]ListContainersOfImageRow, error)
 	ListCoordinationRuleNames(ctx context.Context, ids []string) ([]ListCoordinationRuleNamesRow, error)
 	ListCoordinationRuleTargets(ctx context.Context, ruleIds []string) ([]ListCoordinationRuleTargetsRow, error)
 	ListCoordinationRules(ctx context.Context) ([]CoordinationRule, error)

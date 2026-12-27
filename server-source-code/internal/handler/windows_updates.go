@@ -39,6 +39,12 @@ func (h *WindowsUpdatesHandler) ListForHost(w http.ResponseWriter, r *http.Reque
 	}
 
 	d := h.db.DB(r.Context())
+	size, err := d.Queries.GetHostWindowsUpdatesReadSize(r.Context(), hostID)
+	place := placeToRead(w, r, readListRow*size.RowCount+readTextBytes*size.TextBytes, err)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	rows, err := d.Queries.GetHostWindowsUpdates(r.Context(), hostID)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch Windows updates")
@@ -89,7 +95,7 @@ func (h *WindowsUpdatesHandler) ListForHost(w http.ResponseWriter, r *http.Reque
 
 	stats, _ := d.Queries.CountWindowsUpdatesByHostID(r.Context(), hostID)
 
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"host_id":         hostID,
 		"updates":         updates,
 		"total":           len(updates),

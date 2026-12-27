@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -32,6 +33,9 @@ const (
 	sshTerminalPongWait   = 90 * time.Second
 	sshTerminalPingPeriod = 30 * time.Second
 	sshTerminalWriteWait  = 10 * time.Second
+
+	// maxTerminals is for one context. The server can hold 2 MB for each terminal whose browser reads slowly.
+	maxTerminals = 50
 )
 
 // SshTerminalWSHandler handles SSH terminal WebSocket connections.
@@ -157,8 +161,15 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
 		_ = conn.Close()
 	}
-	remove := h.conns.add(r.Context(), user.ID, sessionID, closeWith)
+	remove, ok := h.conns.addUpTo(r.Context(), user.ID, sessionID, closeWith, maxTerminals)
 	defer remove()
+	if !ok {
+		reason := fmt.Sprintf("%d terminals are open already. Close one and connect again.", maxTerminals)
+		_ = conn.SetWriteDeadline(time.Now().Add(sshTerminalWriteWait))
+		_ = conn.WriteJSON(map[string]string{"type": "error", "message": reason})
+		closeWith(reason)
+		return
+	}
 	if h.current != nil && !h.current(r.Context()) {
 		closeWith(TerminalCloseSessionEnded)
 		return

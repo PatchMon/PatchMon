@@ -906,6 +906,11 @@ func (h *ComplianceHandler) GetLatestScan(w http.ResponseWriter, r *http.Request
 		return
 	}
 	// Return full scan with results
+	place := h.placeForResults(w, r, scan.ID, nil, nil, 1000, 0)
+	if place == nil {
+		return
+	}
+	defer place.done()
 	results, _, _, err := h.complianceStore.ListResultsByScan(r.Context(), scan.ID, nil, nil, 1000, 0)
 	if err != nil {
 		slog.Error("compliance latest scan results failed", "error", err, "host_id", hostID)
@@ -923,7 +928,7 @@ func (h *ComplianceHandler) GetLatestScan(w http.ResponseWriter, r *http.Request
 			},
 		})
 	}
-	JSON(w, http.StatusOK, map[string]interface{}{
+	place.json(map[string]interface{}{
 		"id": scan.ID, "host_id": scan.HostID, "profile_id": scan.ProfileID,
 		"started_at": pgTime(scan.StartedAt), "completed_at": pgTime(scan.CompletedAt), "status": scan.Status,
 		"total_rules": scan.TotalRules, "passed": scan.Passed, "failed": scan.Failed,
@@ -962,6 +967,11 @@ func (h *ComplianceHandler) GetLatestScansByType(w http.ResponseWriter, r *http.
 	JSON(w, http.StatusOK, out)
 }
 
+func (h *ComplianceHandler) placeForResults(w http.ResponseWriter, r *http.Request, scanID string, status, severity *string, limit, offset int32) *readPlace {
+	text, err := h.complianceStore.ResultsReadSize(r.Context(), scanID, status, severity, limit, offset)
+	return placeToRead(w, r, readTextBytes*text, err)
+}
+
 // GetScanResults returns paginated results for a scan.
 func (h *ComplianceHandler) GetScanResults(w http.ResponseWriter, r *http.Request) {
 	scanID := chi.URLParam(r, "scanId")
@@ -974,6 +984,11 @@ func (h *ComplianceHandler) GetScanResults(w http.ResponseWriter, r *http.Reques
 	limit := parseIntParam(r, "limit", 50, 1, 100)
 	offset := parseIntParam(r, "offset", 0, 0, 10000)
 
+	place := h.placeForResults(w, r, scanID, status, severity, int32(limit), int32(offset))
+	if place == nil {
+		return
+	}
+	defer place.done()
 	results, total, severityBreakdown, err := h.complianceStore.ListResultsByScan(r.Context(), scanID, status, severity, int32(limit), int32(offset))
 	if err != nil {
 		slog.Error("compliance scan results failed", "error", err, "scan_id", scanID)
@@ -1000,7 +1015,7 @@ func (h *ComplianceHandler) GetScanResults(w http.ResponseWriter, r *http.Reques
 	if severityBreakdown != nil {
 		resp["severity_breakdown"] = severityBreakdown
 	}
-	JSON(w, http.StatusOK, resp)
+	place.json(resp)
 }
 
 // GetRules returns rules with aggregated counts.
