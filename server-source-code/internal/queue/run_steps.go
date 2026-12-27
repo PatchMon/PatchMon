@@ -1142,7 +1142,7 @@ func (r *stepRun) settleHealth(ctx context.Context, s db.PatchRunStep, healthy b
 		if !healthy {
 			keep = store.UnhealthyUntil(r.now)
 		}
-		if _, err := r.q.SetSnapshotHealthy(ctx, db.SetSnapshotHealthyParams{ID: *snap.SnapshotID, Healthy: healthy, DeleteAfter: keep}); err != nil {
+		if _, err := r.q.SetSnapshotHealthy(ctx, db.SetSnapshotHealthyParams{ID: *snap.SnapshotID, Healthy: healthy, DeleteAfter: keep, Now: tz(r.now)}); err != nil {
 			return err
 		}
 	}
