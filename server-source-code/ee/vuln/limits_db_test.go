@@ -364,3 +364,20 @@ func TestASlowScanGoesBackToTheQueue(t *testing.T) {
 		t.Errorf("%s, %s", status, note)
 	}
 }
+
+func TestAWebsiteFindingKeepsSomeNames(t *testing.T) {
+	for n, want := range map[int]any{0: nil, maxFindingNames: nil, maxFindingNames + 7: maxFindingNames + 7} {
+		w := Website{Server: "nginx", ServerNames: make([]string, n), TLS: &TLSInfo{CertPath: "/c", NotAfter: "2026-01-01T00:00:00Z"}}
+		for i := range n {
+			w.ServerNames[i] = fmt.Sprintf("n%d.example", i)
+		}
+		for _, f := range buildFindings(&Inventory{Websites: []Website{w}}, nil, time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)) {
+			if f.Kind != "website" {
+				continue
+			}
+			if names := f.Data["server_names"].([]string); len(names) != min(n, maxFindingNames) || f.Data["server_names_total"] != want {
+				t.Errorf("%d names: %d kept, total %v", n, len(names), f.Data["server_names_total"])
+			}
+		}
+	}
+}

@@ -25,7 +25,8 @@ const (
 	maxScanItems    = 20000
 	maxHostRows     = 60000
 	maxHostFindings = 5000
-	maxFindingNames = 50
+	// maxFindingNames is how many server names of a website a finding stores. The pages show them in parts.
+	maxFindingNames = 1000
 	// maxScanCVEs is more than there are CVEs.
 	maxScanCVEs = 500000
 

@@ -729,9 +729,13 @@ func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
 		default:
 			continue
 		}
+		data := map[string]any{"server": w.Server, "server_names": w.ServerNames[:min(len(w.ServerNames), maxFindingNames)], "not_after": w.TLS.NotAfter, "issuer": w.TLS.Issuer, "cert_path": w.TLS.CertPath, "days_left": days}
+		if n := len(w.ServerNames); n > maxFindingNames {
+			data["server_names_total"] = n
+		}
 		out = append(out, finding{Kind: "website", Ref: w.TLS.CertPath, Severity: sev, Title: title,
 			Detail: "Renew the certificate and reload the web server.",
-			Data:   map[string]any{"server": w.Server, "server_names": w.ServerNames[:min(len(w.ServerNames), maxFindingNames)], "server_names_total": len(w.ServerNames), "not_after": w.TLS.NotAfter, "issuer": w.TLS.Issuer, "cert_path": w.TLS.CertPath, "days_left": days}})
+			Data:   data})
 	}
 
 	unmanagedCVEs := map[string]int{}
