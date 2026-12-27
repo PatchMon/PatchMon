@@ -333,12 +333,16 @@ grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && ech
 
 This must print `complete`. If it prints nothing, the file is empty or cut off, for example because the disk was full: make the backup again before you continue. A backup you made yourself with `pg_dump -Fc` needs another check, which must print `complete` too: `docker compose exec -T database pg_restore -f /dev/null < file.dump && echo complete`.
 
-Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack:
+Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack.
+
+**If you have a PatchMon PRO licence, remove it before you go back,** while 2.2.0 is still running: **Remove licence** under **Settings → Licence** (see [Licence](https://patchmon.net/docs/patchmon-admin-guide#licence) in the admin guide). This releases the licence, and works only while the licence service can be reached. After you upgrade again, enter your licence key. If you don't have it, if PatchMon says the licence is in use on another server, or if 2.2.0 no longer starts, contact us at support@patchmon.net.
+
+Then restore:
 
 ```bash
 grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && \
 docker compose down && \
-docker volume rm <project>_postgres_data && \
+docker volume rm <project>_postgres_data <project>_redis_data && \
 docker compose up -d --wait database && \
 docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql && \
 docker compose up -d
@@ -347,6 +351,10 @@ docker compose up -d
 Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete.
 
 Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). Anything recorded after the backup was taken is lost.
+
+The block also deletes the Redis data, because jobs that 2.2.0 left there could otherwise still start on your hosts. With it go waiting jobs, the job history under **Automation** and alerts that were not sent yet. Your accounts, hosts and settings are in the database.
+
+Patch runs that were waiting when you made the backup still show as **Queued**, but no longer start, and they block new runs on their hosts for up to 24 hours. Delete them under **Patching** and start them again.
 
 **2. Check for duplicate usernames and emails**
 
