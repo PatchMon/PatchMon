@@ -67,7 +67,7 @@ describe("Snapshot before patching", () => {
 		expect(latest[0].keep_days).toBe(7);
 	});
 
-	it("shows a refused value next to its field, and marks the cluster beta", () => {
+	it("shows a refused value next to its field, and says what was tried on clusters", () => {
 		render(
 			<Editor
 				initial={[{ kind: "guest_snapshot", phase: "pre", keep_days: 20 }]}
@@ -75,7 +75,7 @@ describe("Snapshot before patching", () => {
 			/>,
 		);
 		expect(screen.getAllByText("must be between 1 and 14")).toHaveLength(1);
-		expect(screen.getByText("Beta on clusters")).toBeVisible();
+		expect(screen.getByText(/Works on clusters too/)).toBeVisible();
 	});
 
 	it("cannot be changed without permission", () => {
