@@ -1051,8 +1051,8 @@ type Querier interface {
 	ListRoles(ctx context.Context) ([]RolePermission, error)
 	ListRolloutEvents(ctx context.Context, arg ListRolloutEventsParams) ([]ListRolloutEventsRow, error)
 	ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]string, error)
-	// For the page of a rollout. A long list of planned packages is left out: there is one for each host.
-	ListRolloutPageHosts(ctx context.Context, rolloutID string) ([]ListRolloutPageHostsRow, error)
+	// For the page of a rollout. Without with_planned a long list of planned packages is left out: there is one for each host.
+	ListRolloutPageHosts(ctx context.Context, arg ListRolloutPageHostsParams) ([]ListRolloutPageHostsRow, error)
 	// An approved validation run is followed by the run its approval created.
 	ListRolloutRingHosts(ctx context.Context, arg ListRolloutRingHostsParams) ([]ListRolloutRingHostsRow, error)
 	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error)
@@ -1325,6 +1325,8 @@ type Querier interface {
 	SupersedeDisconnectedRolloutRuns(ctx context.Context, arg SupersedeDisconnectedRolloutRunsParams) (int64, error)
 	TakeVulnManualRequest(ctx context.Context, hostID string) (bool, error)
 	ToggleHostRepository(ctx context.Context, arg ToggleHostRepositoryParams) error
+	// What a report prints of the hosts with the most pending updates, of all hosts or of host_ids.
+	TopHostsByUpdates(ctx context.Context, arg TopHostsByUpdatesParams) ([]TopHostsByUpdatesRow, error)
 	// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
 	TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error)
 	TouchCalendarFeed(ctx context.Context, arg TouchCalendarFeedParams) error

@@ -3118,7 +3118,7 @@ PatchMon only queues as many runs as the policy can use soon (see below), adding
 
 Changing a policy's rings is checked like any other policy change: putting a host into a ring of a policy that patches and reboots on its own needs `can_manage_patching` and `can_reboot_hosts`.
 
-API: `GET` and `PUT /policies/{id}/rings` (the body `{"rings": [{"targets": [{"type": "group" or "host", "id": "..."}], "soak_minutes": 60, "wait_minutes": 120}]}` replaces every ring, first ring first), `GET /policies/{id}/rollouts`, `GET /rollouts/{id}?limit=100&offset=0` (status, rings as fixed at the start, hosts with their platform and planned versions and, while the rollout is running, `waiting_reason` on each host of the current ring that is holding it, the number of verified packages per platform in `package_set_counts`, the versions themselves only with `include=package_set`, and a page of events, oldest first: `limit` 1 to 500, default 100, with `events_total`; the rollout list never carries package sets), and `POST /rollouts/{id}/resume`, `/skip-host`, `/override` and `/cancel`, each with the body `{"from_ring": 1}` (`/skip-host` also takes `"host_id"`).
+API: `GET` and `PUT /policies/{id}/rings` (the body `{"rings": [{"targets": [{"type": "group" or "host", "id": "..."}], "soak_minutes": 60, "wait_minutes": 120}]}` replaces every ring, first ring first), `GET /policies/{id}/rollouts`, `GET /rollouts/{id}?limit=100&offset=0` (status, rings as fixed at the start, hosts with their platform and planned versions (a list over 8 KB is left out, with `planned_left_out` on that host, unless you ask with `include=package_set`) and, while the rollout is running, `waiting_reason` on each host of the current ring that is holding it, the number of verified packages per platform in `package_set_counts`, the versions themselves only with `include=package_set`, and a page of events, oldest first: `limit` 1 to 500, default 100, with `events_total`; the rollout list never carries package sets), and `POST /rollouts/{id}/resume`, `/skip-host`, `/override` and `/cancel`, each with the body `{"from_ring": 1}` (`/skip-host` also takes `"host_id"`).
 
 **Coordination rules.** A coordination rule limits how many of a set of hosts are disrupted at once, whichever policy, ring or person started the work. A rule lists groups or hosts as `member`s and has a `kind`:
 
@@ -5170,7 +5170,7 @@ A **scheduled report** is a periodic fleet summary that PatchMon renders to HTML
 
 Scheduled reports are managed under **Reporting → Scheduled Reports**. They share the same destinations as event-driven notifications, so any email, webhook, or ntfy destination you have already set up can receive reports too.
 
-All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. A new one beyond that is refused with a message; what is stored already stays. The server builds one report at a time. A report with **Hosts by outstanding updates** fails as too large when the notes of all hosts have more than 32 MB.
+All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. That is room for thousands of each; only rules with long lists of single hosts get near it, so choose host groups there. A new one beyond the limit is refused with a message. What is stored already stays and can be edited.
 
 ### Permissions
 

@@ -195,16 +195,16 @@ func (h *PoliciesHandler) GetRollout(w http.ResponseWriter, r *http.Request) {
 
 // rolloutTexts selects what a rollout reads: itself, its hosts with their runs, and a page of its events.
 const rolloutTexts = `SELECT r::text FROM rollouts r WHERE id = $1
-	UNION ALL SELECT concat(CASE WHEN octet_length(planned::text) <= 8000 THEN planned END, detail) FROM rollout_ring_hosts WHERE rollout_id = $1
+	UNION ALL SELECT concat(CASE WHEN $4::boolean OR octet_length(planned::text) <= 8000 THEN planned END, detail) FROM rollout_ring_hosts WHERE rollout_id = $1
 	UNION ALL (SELECT detail::text FROM rollout_events WHERE rollout_id = $1 ORDER BY created_at, id LIMIT $2 OFFSET $3)`
 
 func (h *PoliciesHandler) writeRollout(w http.ResponseWriter, r *http.Request, id string, limit, offset int32, withSet bool) {
-	place := placeForRows(w, r, h.store, rolloutTexts, id, limit, offset)
+	place := placeForRows(w, r, h.store, rolloutTexts, id, limit, offset, withSet)
 	if place == nil {
 		return
 	}
 	defer place.done()
-	d, err := h.store.Rollout(r.Context(), id, limit, offset)
+	d, err := h.store.Rollout(r.Context(), id, limit, offset, withSet)
 	if err != nil {
 		h.writeRolloutError(w, r, "", id, err)
 		return

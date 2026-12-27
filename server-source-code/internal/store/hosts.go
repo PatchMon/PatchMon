@@ -193,6 +193,11 @@ func (s *HostsStore) AnyInterfaceAddress(ctx context.Context, id string, match f
 	return false, rows.Err()
 }
 
+// TopByUpdates returns the hosts with the most pending updates, of hostIDs only when it is not nil.
+func (s *HostsStore) TopByUpdates(ctx context.Context, hostIDs []string, limit int) ([]db.TopHostsByUpdatesRow, error) {
+	return s.db.DB(ctx).Queries.TopHostsByUpdates(ctx, db.TopHostsByUpdatesParams{HostIds: hostIDs, RowLimit: safeconv.ClampToInt32(limit)})
+}
+
 // ReadSize returns how much GetWithInventory and the host page read for a host, all 0 when there is no such host.
 func (s *HostsStore) ReadSize(ctx context.Context, id string) (db.GetHostReadSizeRow, error) {
 	size, err := s.db.DB(ctx).Queries.GetHostReadSize(ctx, id)

@@ -110,12 +110,16 @@ func placeForRun(w http.ResponseWriter, r *http.Request, runs *store.PatchRunsSt
 	return placeToRead(w, r, readOutputBytes*n, err)
 }
 
-// maxStoredList is what all entries of one kind may have together. They are listed at once, so more would take the memory of the server.
-const maxStoredList = 8 << 20
+const (
+	// maxStoredList is what all entries of one kind may have together. They are listed at once, so more would take the memory of the server.
+	maxStoredList = 8 << 20
+	// normalEdit is how much longer an entry may always get, however much there is already.
+	normalEdit = 64 << 10
+)
 
-// noRoom answers 409 when others, the bytes that query counts, and added are more than maxStoredList. An entry that does not grow is let through.
+// noRoom answers 409 when others, the bytes that query counts, and added are more than maxStoredList. A new entry has nothing before.
 func noRoom(w http.ResponseWriter, r *http.Request, d database.DBProvider, what string, before, added int, query string, args ...any) bool {
-	if added <= before {
+	if before > 0 && added <= before+normalEdit {
 		return false
 	}
 	var others int64

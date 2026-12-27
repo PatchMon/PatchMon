@@ -123,8 +123,8 @@ type RolloutDetail struct {
 	EventsTotal int32
 }
 
-// Rollout returns a rollout with its hosts and the events from offset, oldest first, or ErrRolloutNotFound.
-func (s *PoliciesStore) Rollout(ctx context.Context, id string, limit, offset int32) (*RolloutDetail, error) {
+// Rollout returns a rollout with its hosts, their long lists of planned packages only when withPlanned is set, and the events from offset, oldest first, or ErrRolloutNotFound.
+func (s *PoliciesStore) Rollout(ctx context.Context, id string, limit, offset int32, withPlanned bool) (*RolloutDetail, error) {
 	q := s.db.DB(ctx).Queries
 	r, err := q.GetRollout(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -134,7 +134,7 @@ func (s *PoliciesStore) Rollout(ctx context.Context, id string, limit, offset in
 		return nil, err
 	}
 	out := &RolloutDetail{Rollout: r}
-	if out.Hosts, err = q.ListRolloutPageHosts(ctx, id); err != nil {
+	if out.Hosts, err = q.ListRolloutPageHosts(ctx, db.ListRolloutPageHostsParams{RolloutID: id, WithPlanned: withPlanned}); err != nil {
 		return nil, err
 	}
 	if out.Events, err = q.ListRolloutEvents(ctx, db.ListRolloutEventsParams{RolloutID: id, Lim: limit, Off: offset}); err != nil {

@@ -859,17 +859,22 @@ func (q *Queries) ListRolloutHostIDs(ctx context.Context, rolloutID string) ([]s
 
 const listRolloutPageHosts = `-- name: ListRolloutPageHosts :many
 SELECT rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.detail, rh.waiting_reason,
-       (CASE WHEN octet_length(rh.planned::text) <= 8000 THEN rh.planned END)::jsonb AS planned,
-       COALESCE(octet_length(rh.planned::text) > 8000, false)::boolean AS planned_left_out,
+       (CASE WHEN $1::boolean OR octet_length(rh.planned::text) <= 8000 THEN rh.planned END)::jsonb AS planned,
+       COALESCE(NOT $1::boolean AND octet_length(rh.planned::text) > 8000, false)::boolean AS planned_left_out,
        COALESCE(pr.status, '')::TEXT AS run_status
 FROM rollout_ring_hosts rh
 JOIN hosts h ON h.id = rh.host_id
 LEFT JOIN patch_runs pv ON pv.id = rh.patch_run_id
 LEFT JOIN LATERAL (SELECT a.id FROM patch_runs a WHERE pv.status = 'approved' AND a.validation_run_id = pv.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) ap ON true
 LEFT JOIN patch_runs pr ON pr.id = COALESCE(ap.id, rh.patch_run_id)
-WHERE rh.rollout_id = $1
+WHERE rh.rollout_id = $2
 ORDER BY rh.ring_ordinal, rh.host_id
 `
+
+type ListRolloutPageHostsParams struct {
+	WithPlanned bool   `json:"with_planned"`
+	RolloutID   string `json:"rollout_id"`
+}
 
 type ListRolloutPageHostsRow struct {
 	HostID         string  `json:"host_id"`
@@ -884,9 +889,9 @@ type ListRolloutPageHostsRow struct {
 	RunStatus      string  `json:"run_status"`
 }
 
-// For the page of a rollout. A long list of planned packages is left out: there is one for each host.
-func (q *Queries) ListRolloutPageHosts(ctx context.Context, rolloutID string) ([]ListRolloutPageHostsRow, error) {
-	rows, err := q.db.Query(ctx, listRolloutPageHosts, rolloutID)
+// For the page of a rollout. Without with_planned a long list of planned packages is left out: there is one for each host.
+func (q *Queries) ListRolloutPageHosts(ctx context.Context, arg ListRolloutPageHostsParams) ([]ListRolloutPageHostsRow, error) {
+	rows, err := q.db.Query(ctx, listRolloutPageHosts, arg.WithPlanned, arg.RolloutID)
 	if err != nil {
 		return nil, err
 	}

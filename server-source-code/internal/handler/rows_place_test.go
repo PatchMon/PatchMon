@@ -111,6 +111,7 @@ func TestStoredListsHaveAnEnd(t *testing.T) {
 	f.exec(`INSERT INTO notification_destinations (id, channel_type, display_name, config_encrypted, updated_at) VALUES ('d', 'webhook', 'd', 'c', NOW())`)
 	f.exec(`INSERT INTO notification_routes (id, destination_id, min_severity, event_types, host_ids, match_rules, updated_at)
 		SELECT i, 'd', 'low', '["*"]', jsonb_build_array(repeat('h', 1000000)), '{}', NOW() FROM generate_series(1, 11) i`)
+	f.exec(`INSERT INTO notification_routes (id, destination_id, min_severity, event_types, host_ids, match_rules, updated_at) VALUES ('short', 'd', 'low', '["*"]', '[]', '{}', NOW())`)
 	f.exec(`INSERT INTO scheduled_reports (id, name, cron_expr, definition, destination_ids, updated_at) SELECT i, 'r', '0 9 * * *', jsonb_build_object('x', repeat('d', 500000)), '[]', NOW() FROM generate_series(1, 20) i`)
 	f.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, allowed_ip_ranges, metadata, updated_at) SELECT i, 't', i, 's', '{}', jsonb_build_object('x', repeat('m', 1000000)), NOW() FROM generate_series(1, 11) i`)
 	send := func(method, path string, body any) (int, string) {
@@ -119,17 +120,18 @@ func TestStoredListsHaveAnEnd(t *testing.T) {
 		f.ServeHTTP(rec, httptest.NewRequest(method, path, strings.NewReader(string(raw))))
 		return rec.Code, rec.Body.String()
 	}
-	long := []string{strings.Repeat("h", 1_000_010)}
+	long := []string{strings.Repeat("h", 1_040_000)}
 	for name, c := range map[string]struct {
 		method, path string
 		body         any
 		want         int
 	}{
-		"another rule":          {http.MethodPost, "/routes", map[string]any{"destination_id": "d"}, http.StatusConflict},
-		"a longer rule":         {http.MethodPut, "/routes/1", map[string]any{"host_ids": long}, http.StatusConflict},
-		"a shorter rule":        {http.MethodPut, "/routes/1", map[string]any{"host_ids": []string{"h"}, "enabled": false}, http.StatusOK},
-		"a report as it was":    {http.MethodPut, "/reports/1", map[string]any{"name": "new"}, http.StatusOK},
-		"a token beside others": {http.MethodPost, "/tokens", map[string]any{"token_name": "t"}, http.StatusConflict},
+		"another rule":            {http.MethodPost, "/routes", map[string]any{"destination_id": "d"}, http.StatusConflict},
+		"a much longer rule":      {http.MethodPut, "/routes/short", map[string]any{"host_ids": long}, http.StatusConflict},
+		"a shorter rule":          {http.MethodPut, "/routes/1", map[string]any{"host_ids": []string{"h"}, "enabled": false}, http.StatusOK},
+		"one more host in a rule": {http.MethodPut, "/routes/2", map[string]any{"host_ids": []string{strings.Repeat("h", 1_000_000), "one-more-host"}}, http.StatusOK},
+		"a report as it was":      {http.MethodPut, "/reports/1", map[string]any{"name": "new"}, http.StatusOK},
+		"a token beside others":   {http.MethodPost, "/tokens", map[string]any{"token_name": "t"}, http.StatusConflict},
 	} {
 		if code, body := send(c.method, c.path, c.body); code != c.want || (c.want == http.StatusConflict && !strings.Contains(body, "together can have 8 MB")) {
 			t.Errorf("%s: %d %.200s", name, code, body)
@@ -141,5 +143,37 @@ func TestStoredListsHaveAnEnd(t *testing.T) {
 		if code, answer := send(http.MethodPost, path, body); code != http.StatusCreated {
 			t.Errorf("%s with room: %d %.200s", path, code, answer)
 		}
+	}
+}
+
+func TestARolloutLeavesLongListsOut(t *testing.T) {
+	f := newReadFixture(t)
+	f.mux.Get("/rollouts/{rolloutId}", (&PoliciesHandler{store: store.NewPoliciesStore(f.d)}).GetRollout)
+	short, long := f.host("[]"), f.host("[]")
+	f.exec(`INSERT INTO rollouts (id, policy_name, trigger_ref, status, rings, package_set) VALUES ('ro', 'p', 't', 'completed', '[]', '{}')`)
+	f.exec(`INSERT INTO rollout_ring_hosts (id, rollout_id, ring_ordinal, host_id, status, planned) VALUES ('1', 'ro', 1, $1, 'succeeded', '{"vim": "2"}'), ('2', 'ro', 1, $2, 'succeeded', jsonb_build_object('vim', repeat('2', 9000)))`, short, long)
+	get := func(query string) map[string][2]bool {
+		var ro struct {
+			Hosts []struct {
+				ID      string            `json:"host_id"`
+				Planned map[string]string `json:"planned"`
+				LeftOut bool              `json:"planned_left_out"`
+			} `json:"hosts"`
+		}
+		rec := f.get("/rollouts/ro" + query)
+		if err := json.Unmarshal(rec.Body.Bytes(), &ro); err != nil || len(ro.Hosts) != 2 {
+			t.Fatalf("%d %.200s %v", rec.Code, rec.Body, err)
+		}
+		out := map[string][2]bool{}
+		for _, h := range ro.Hosts {
+			out[h.ID] = [2]bool{h.Planned["vim"] != "", h.LeftOut}
+		}
+		return out
+	}
+	if got := get(""); got[short] != [2]bool{true, false} || got[long] != [2]bool{false, true} {
+		t.Errorf("without the package set: %v", got)
+	}
+	if got := get("?include=package_set"); got[short] != [2]bool{true, false} || got[long] != [2]bool{true, false} {
+		t.Errorf("with the package set: %v", got)
 	}
 }

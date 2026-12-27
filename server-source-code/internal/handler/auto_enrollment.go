@@ -351,12 +351,6 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if ranges, _ := json.Marshal(req.AllowedIPRanges); req.AllowedIPRanges != nil || len(req.Scopes) > 0 {
-		// The old size is not known here, so an entry of a usual size is always let through.
-		if noRoom(w, r, h.tokens, "tokens", 4096, len(ranges)+len(req.Scopes), storedTokens, tokenID) {
-			return
-		}
-	}
 	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
 	var may func(action string) bool
 	if newScopes {

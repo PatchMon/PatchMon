@@ -70,10 +70,10 @@ WHERE rh.rollout_id = @rollout_id AND (sqlc.narg(ring_ordinal)::INTEGER IS NULL 
 ORDER BY rh.ring_ordinal, rh.host_id;
 
 -- name: ListRolloutPageHosts :many
--- For the page of a rollout. A long list of planned packages is left out: there is one for each host.
+-- For the page of a rollout. Without with_planned a long list of planned packages is left out: there is one for each host.
 SELECT rh.host_id, rh.ring_ordinal, rh.status, rh.patch_run_id, rh.platform, rh.detail, rh.waiting_reason,
-       (CASE WHEN octet_length(rh.planned::text) <= 8000 THEN rh.planned END)::jsonb AS planned,
-       COALESCE(octet_length(rh.planned::text) > 8000, false)::boolean AS planned_left_out,
+       (CASE WHEN @with_planned::boolean OR octet_length(rh.planned::text) <= 8000 THEN rh.planned END)::jsonb AS planned,
+       COALESCE(NOT @with_planned::boolean AND octet_length(rh.planned::text) > 8000, false)::boolean AS planned_left_out,
        COALESCE(pr.status, '')::TEXT AS run_status
 FROM rollout_ring_hosts rh
 JOIN hosts h ON h.id = rh.host_id
