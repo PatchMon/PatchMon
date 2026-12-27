@@ -3,6 +3,7 @@ package vuln
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -261,6 +262,18 @@ func TestAScanThatStoppedTheServerIsNotRunAgain(t *testing.T) {
 		t.Errorf("a scan that had only waited: %s, %s, %d items", status, note, asked)
 	}
 
+	ask("noqueue")
+	r.start("noqueue", "q1")
+	if err := r.d.Queries.RestartVulnScan(t.Context(), "q1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.deferScan(t.Context(), r.d, matchPayload{HostID: "noqueue", ScanID: "q1"}); !errors.Is(err, queue.ErrRetryLater) {
+		t.Errorf("without a queue: %v", err)
+	}
+	if status, note, asked := run("noqueue", "q1"); status != "completed" || asked != 1 {
+		t.Errorf("a running scan that had to wait while the queue was away: %s, %s, %d items", status, note, asked)
+	}
+
 	for _, late := range []bool{false, true} {
 		host := fmt.Sprint("h", late)
 		ask(host)
@@ -322,6 +335,11 @@ func TestAScanGoesBackToItsQueueWhenTheServerStops(t *testing.T) {
 	}
 	if status, note := r.state("s"); status != "matching" || note != "" || r.count(`SELECT COUNT(*) FROM vuln_scans WHERE running_since IS NOT NULL`) != 0 {
 		t.Errorf("after a normal stop: %s, %s", status, note)
+	}
+	inspector := asynq.NewInspector(opt)
+	defer func() { _ = inspector.Close() }()
+	if waiting, err := inspector.ListScheduledTasks(queueVuln); err != nil || len(waiting) != 1 || waiting[0].Retention != 0 {
+		t.Errorf("waiting tasks %+v, %v", waiting, err)
 	}
 	close(answer)
 

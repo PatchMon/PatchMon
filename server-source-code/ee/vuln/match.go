@@ -165,9 +165,10 @@ func (m *matcher) deferScan(ctx context.Context, d *database.DB, p matchPayload)
 		_ = d.Queries.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: p.ScanID, Status: "failed", Error: &msg})
 		return nil
 	}
+	_ = d.Queries.TouchVulnScan(ctx, p.ScanID)
 	delay := deferDelay + rand.N(deferDelay)
 	p.Deferrals++
-	t, err := newMatchTask(p, asynq.ProcessIn(delay))
+	t, err := newMatchTask(p, asynq.ProcessIn(delay), asynq.Retention(0))
 	if err == nil && m.queue != nil {
 		_, err = m.queue.EnqueueContext(ctx, t)
 	} else if err == nil {
@@ -176,7 +177,6 @@ func (m *matcher) deferScan(ctx context.Context, d *database.DB, p matchPayload)
 	if err != nil {
 		return fmt.Errorf("defer scan: %v: %w", err, queue.ErrRetryLater)
 	}
-	_ = d.Queries.TouchVulnScan(ctx, p.ScanID)
 	return nil
 }
 
