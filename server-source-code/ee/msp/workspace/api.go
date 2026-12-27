@@ -43,7 +43,6 @@ const (
 )
 
 const (
-	offMessage        = "Own workspaces are switched off on this server. Set MSP_WORKSPACES_ENABLED=true in its environment and restart it."
 	unlicensedMessage = "Own workspaces need an active licence that includes them."
 	noRightsMessage   = "Not available on this install: PatchMon's database user may not create databases."
 	pooledMessage     = "Not available on this install: it needs a direct connection to PostgreSQL. This server connects through a connection pooler such as PgBouncer."
@@ -92,6 +91,11 @@ func queuedJobs(ctx context.Context, address string) (bool, error) {
 }
 
 func (a *api) routes(r chi.Router) {
+	if a.svc == nil {
+		r.HandleFunc("/msp/workspaces", notHere)
+		r.HandleFunc("/msp/workspaces/*", notHere)
+		return
+	}
 	r.Route("/msp/workspaces", func(r chi.Router) {
 		r.Use(onMain)
 		r.Group(func(r chi.Router) {
@@ -100,7 +104,7 @@ func (a *api) routes(r chi.Router) {
 			r.Get("/{id}", a.get)
 		})
 		r.Group(func(r chi.Router) {
-			r.Use(a.superadminOnly, a.switchedOn)
+			r.Use(a.superadminOnly)
 			r.Post("/address-checks", a.startCheck)
 			r.Get("/address-checks/{id}", a.getCheck)
 			r.Post("/{id}/first-password", a.firstPassword)
@@ -119,12 +123,16 @@ func (a *api) routes(r chi.Router) {
 
 func onMain(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !hostctx.KindOf(r.Context()).RunsInstall() {
-			refuse(w, http.StatusNotFound, "not_found", "Not found")
+		if hostctx.KindOf(r.Context()) != hostctx.KindMain {
+			notHere(w, r)
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func notHere(w http.ResponseWriter, _ *http.Request) {
+	refuse(w, http.StatusNotFound, "not_found", "Not found")
 }
 
 // isSuperadmin reads the caller's row and not the role in the token.
@@ -141,16 +149,6 @@ func (a *api) superadminOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !a.isSuperadmin(r) {
 			refuse(w, http.StatusForbidden, "not_superadmin", "Only a superadmin can manage workspaces")
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
-func (a *api) switchedOn(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if a.svc == nil {
-			refuse(w, http.StatusConflict, "workspaces_off", offMessage)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -188,9 +186,6 @@ type serverUsageBody struct {
 }
 
 func (a *api) serverState(ctx context.Context) (serverBody, error) {
-	if a.svc == nil {
-		return serverBody{State: "off", Message: offMessage}, nil
-	}
 	b, err := a.svc.capacity(ctx)
 	if err == nil && !msp.ClientLoginsLicensed(ctx, a.d.License) {
 		b.State, b.Message, b.Room = "unlicensed", unlicensedMessage, 0
@@ -276,8 +271,11 @@ type Counted struct {
 	At            time.Time
 }
 
-// LastCounts reads what is stored and opens no database of a workspace.
+// LastCounts reads what is stored and opens no database of a workspace. Only main of a server with workspaces has any.
 func LastCounts(ctx context.Context, main *database.DB) ([]Counted, error) {
+	if hostctx.KindOf(ctx) != hostctx.KindMain {
+		return nil, nil
+	}
 	rows, err := main.Queries.ListWorkspaces(ctx)
 	if err != nil {
 		return nil, err
@@ -341,9 +339,6 @@ func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usag
 	} else {
 		b.LastError = row.LastError
 	}
-	if a.svc == nil {
-		return b
-	}
 	if u, ok := use[row.DatabaseName]; ok {
 		b.Connections, b.SizeBytes = &connectionsBody{Used: u.connections, Limit: a.d.Workspaces.ConnectionsEach()}, u.size
 	}
@@ -382,17 +377,7 @@ func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usag
 	return b
 }
 
-func (a *api) running() string {
-	if a.svc == nil {
-		return ""
-	}
-	return a.svc.runningNow()
-}
-
 func (a *api) usage(ctx context.Context) map[string]usage {
-	if a.svc == nil {
-		return nil
-	}
 	use, err := cluster{a.svc.db}.usage(ctx)
 	if err != nil {
 		a.d.Log.Warn("workspaces: the use of the database server cannot be read", "error", err)
@@ -402,7 +387,7 @@ func (a *api) usage(ctx context.Context) map[string]usage {
 
 func (a *api) list(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	running := a.running()
+	running := a.svc.runningNow()
 	rows, err := a.d.DB.DB(ctx).Queries.ListWorkspaces(ctx)
 	if err != nil {
 		a.fail(w, "load the workspaces", err)
@@ -451,7 +436,7 @@ func (a *api) write(w http.ResponseWriter, r *http.Request, status int, row db.M
 }
 
 func (a *api) get(w http.ResponseWriter, r *http.Request) {
-	running := a.running()
+	running := a.svc.runningNow()
 	if row, ok := a.row(w, r); ok {
 		a.write(w, r, http.StatusOK, row, running, "")
 	}

@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,12 +12,15 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	goredis "github.com/redis/go-redis/v9"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
 )
 
 const loginPage = "/api/v1/settings/login-settings"
@@ -253,12 +257,51 @@ func TestWithoutALicence(t *testing.T) {
 	r.want(r.as("root", http.MethodPost, "/x/suspend", nil), http.StatusNotFound, "workspace_not_found")
 }
 
-func TestWithoutTheSetting(t *testing.T) {
-	r := newRig(t, rigOptions{off: true})
-	if a := r.want(r.as("root", http.MethodGet, "", nil), http.StatusOK, ""); a.Server.State != "off" || !strings.Contains(a.Server.Message, "MSP_WORKSPACES_ENABLED") {
-		t.Errorf("state %+v", a.Server)
+func TestTheSettingIsGoneButThereAreWorkspaces(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	ctx := context.Background()
+	w, password := r.active("Acme Ltd", acmeHost)
+	ana, root := r.ana(w.ID, acmeHost, password), r.tokens["root"]
+	cfg := *r.cfg
+	cfg.MSPWorkspacesEnabled = false
+	restart := func() {
+		t.Helper()
+		var said bytes.Buffer
+		ws, err := hostctx.StartWorkspaces(ctx, &cfg, hostctx.Main{DB: r.d}, NewSource(r.d, &cfg), slog.New(slog.NewTextHandler(&said, nil)))
+		if err != nil || ws == nil || hostctx.ProcessMode() != hostctx.ModeWorkspaces || !strings.Contains(said.String(), hostctx.WorkspacesStayOn) {
+			t.Fatalf("started: %v %v %q", ws != nil, err, said.String())
+		}
+		mr := miniredis.RunT(t)
+		rdb := goredis.NewClient(&goredis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = rdb.Close() })
+		r.ws = ws
+		r.h = server.NewRouter(ctx, &cfg, r.d, rdb, nil, nil, nil, nil, ws.Pools(), nil, nil, slog.New(slog.DiscardHandler), nil, r.lic)
+		r.api = built
 	}
-	r.want(r.as("root", http.MethodPost, "", map[string]string{}), http.StatusConflict, "workspaces_off")
+	const me = "/api/v1/auth/profile"
+	restart()
+	if out := r.send(acmeHost, ana, http.MethodGet, me, nil); out.Code != http.StatusOK || !strings.Contains(out.Body.String(), `"ana"`) {
+		t.Errorf("the workspace: %d %s", out.Code, out.Body)
+	}
+	if out := r.send(acmeHost, root, http.MethodGet, me, nil); out.Code != http.StatusUnauthorized {
+		t.Errorf("main's sign-in at the workspace's address: %d %s", out.Code, out.Body)
+	}
+	closed := func(state string) {
+		t.Helper()
+		restart()
+		for _, token := range []string{ana, root, ""} {
+			if out := r.send(acmeHost, token, http.MethodGet, me, nil); out.Code != http.StatusServiceUnavailable {
+				t.Errorf("%s, its address: %d %s", state, out.Code, out.Body)
+			}
+		}
+		if out := r.send(mainHost, root, http.MethodGet, me, nil); out.Code != http.StatusOK {
+			t.Errorf("%s, main: %d %s", state, out.Code, out.Body)
+		}
+	}
+	r.want(r.as("root", http.MethodPost, "/"+w.ID+"/suspend", nil), http.StatusOK, "")
+	closed("suspended")
+	r.want(r.as("root", http.MethodDelete, "/"+w.ID, map[string]string{"confirm": "Acme Ltd"}), http.StatusOK, "")
+	closed("deleted")
 }
 
 func TestAddressesThatCannotBeUsed(t *testing.T) {

@@ -654,7 +654,10 @@ func TestCSVUsesTheBilledFigure(t *testing.T) {
 }
 
 func TestOwnWorkspacesInTheTableAndTheCSV(t *testing.T) {
-	home, client, _ := joined(t)
+	home, client := newWorkspacesNode(t, "home", "core", "msp"), newWorkspacesNode(t, "client")
+	id, code := home.addClient("Harbour Dental", false)
+	client.mustJoin(code)
+	home.confirm(id)
 	client.totalsRig().host("1 hour", false, false)
 	client.report()
 	home.totalsRig().client("Coastline Cars", "coast")
@@ -716,7 +719,7 @@ func TestOwnWorkspacesInTheTableAndTheCSV(t *testing.T) {
 			sum += int(*r.Hosts)
 		}
 	}
-	if last := page.Rows[5]; float64(sum) != onThePage || !last.Workspace || last.Hosts != nil || last.Active30d != nil || *last.Name != "Never counted" || *page.Rows[1].Name != formula {
+	if last := page.Rows[5]; float64(sum) != onThePage || !last.Workspace || last.Hosts != nil || last.Active30d != nil || *last.Name != "Never counted" || *page.Rows[2].Name != formula {
 		t.Errorf("the table adds up to %d, the page to %v: %+v", sum, onThePage, last)
 	}
 	if err := json.Unmarshal(home.must(200, "GET", "/fleet/client-totals?search=w1.example", nil).body, &page); err != nil || page.Total != 1 {

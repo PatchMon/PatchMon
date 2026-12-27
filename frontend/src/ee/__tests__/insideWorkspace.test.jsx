@@ -36,6 +36,7 @@ const MAIN_ENTITLEMENTS = {
 	cloud: false,
 	had_clients: true,
 	has_workspaces: true,
+	own_workspaces: true,
 	modules: {
 		core: "active",
 		msp: "active",

@@ -253,6 +253,9 @@ func TestStaffAreToldThatThereAreWorkspaces(t *testing.T) {
 		t.Helper()
 		r.as(user, http.MethodGet, "", nil)
 		body := r.send(mainHost, r.tokens[user], http.MethodGet, "/api/v1/license/entitlements", nil).Body.String()
+		if strings.Contains(body, `"own_workspaces":true`) != (user == "root") {
+			t.Errorf("%s: own_workspaces in %s", what, body)
+		}
 		if strings.Contains(body, `"has_workspaces":true`) != want || strings.Contains(body, "has_workspaces") != want {
 			t.Errorf("%s: %s", what, body)
 		}
@@ -263,7 +266,7 @@ func TestStaffAreToldThatThereAreWorkspaces(t *testing.T) {
 	r.exec(`UPDATE role_permissions SET can_view_users = (role <> 'readonly')`)
 	told("without the permission", "reader", false)
 	token := r.ana(w.ID, acmeHost, password)
-	if body := r.send(acmeHost, token, http.MethodGet, "/api/v1/license/entitlements", nil).Body.String(); strings.Contains(body, "has_workspaces") || !strings.Contains(body, "modules") {
+	if body := r.send(acmeHost, token, http.MethodGet, "/api/v1/license/entitlements", nil).Body.String(); strings.Contains(body, "_workspaces") || !strings.Contains(body, "modules") {
 		t.Errorf("in the workspace: %s", body)
 	}
 	r.want(r.as("root", http.MethodPost, "/"+w.ID+"/suspend", nil), http.StatusOK, "")

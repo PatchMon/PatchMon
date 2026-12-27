@@ -167,6 +167,9 @@ func main() {
 	if workspaces != nil {
 		poolCache = workspaces.Pools()
 		redisCache = hostctx.NewRedisCache(nil, rdb, cfg.HostCacheTTLMin, slog)
+		if !cfg.MSPWorkspacesEnabled {
+			_, _ = fmt.Fprintf(os.Stderr, "[warn] %s\n", hostctx.WorkspacesStayOn)
+		}
 		slog.Info("this server has workspaces", "active", len(poolCache.ListHosts()))
 	}
 

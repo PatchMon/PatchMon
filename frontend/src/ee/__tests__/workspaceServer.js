@@ -121,7 +121,7 @@ export const createWorkspaceServer = ({
 		server,
 		canManage,
 		modules,
-		entitlements,
+		entitlements: { own_workspaces: workspaces !== null, ...entitlements },
 		logins,
 		clients,
 		writes,

@@ -52,10 +52,7 @@ export const workspacesQuery = {
 	queryKey: ["msp", "workspaces"],
 	queryFn: workspacesAPI.list,
 	refetchInterval: ({ state }) =>
-		nextLook(
-			state.data?.workspaces ?? [],
-			state.data && state.data.server.state !== "off" ? FLEET_MS : false,
-		),
+		nextLook(state.data?.workspaces ?? [], state.data ? FLEET_MS : false),
 };
 
 export const workspaceQuery = (id) => ({

@@ -11,6 +11,7 @@ export const useClientsAccess = () => {
 	const canRelease = canView && auth.canManageUsers() && auth.canManageHosts();
 	return {
 		licensed,
+		workspacesOn: entitlements?.own_workspaces === true,
 		hadClients: entitlements?.had_clients === true,
 		canViewUsers,
 		canView,

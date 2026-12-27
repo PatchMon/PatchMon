@@ -335,6 +335,8 @@ type EntitlementsView struct {
 	ManagedBy *FleetHome `json:"managed_by,omitempty"`
 	// HadClients is for staff who may see users. The way out of client logins stays on their pages without the module.
 	HadClients bool `json:"had_clients,omitempty"`
+	// OwnWorkspaces is for the same staff, on a server that can have workspaces.
+	OwnWorkspaces bool `json:"own_workspaces,omitempty"`
 	// HasWorkspaces is for the same staff, once this server has or had a workspace.
 	HasWorkspaces bool `json:"has_workspaces,omitempty"`
 }

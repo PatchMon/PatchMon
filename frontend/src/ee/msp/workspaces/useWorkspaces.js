@@ -5,10 +5,10 @@ import { isGone } from "./workspaceText";
 
 // onPage: a page of its own asks without a licence too, because suspending and deleting work without one.
 export const useWorkspaces = ({ onPage = false } = {}) => {
-	const { canOpenPage } = useClientsAccess();
+	const { canOpenPage, workspacesOn } = useClientsAccess();
 	const query = useQuery({
 		...workspacesQuery,
-		enabled: onPage || canOpenPage,
+		enabled: workspacesOn && (onPage || canOpenPage),
 	});
 	const { data } = query;
 	const canManage = data?.can_manage === true;
@@ -18,7 +18,7 @@ export const useWorkspaces = ({ onPage = false } = {}) => {
 		available: Boolean(data),
 		canManage,
 		canAdd: canManage && data.server.state === "ready",
-		offered: canManage && data.server.state !== "off",
+		offered: canManage,
 		server: data?.server,
 		workspaces,
 		current: workspaces.filter((entry) => !isGone(entry)),

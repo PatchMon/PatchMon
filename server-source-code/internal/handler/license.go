@@ -92,6 +92,7 @@ func (h *LicenseHandler) Entitlements(w http.ResponseWriter, r *http.Request) {
 		}
 		out.HadClients = had
 		if hostctx.KindOf(r.Context()) == hostctx.KindMain {
+			out.OwnWorkspaces = true
 			if out.HasWorkspaces, err = h.users.HasWorkspaces(r.Context()); err != nil && h.log != nil {
 				h.log.Warn("licence: could not tell whether this server has workspaces", "error", err)
 			}

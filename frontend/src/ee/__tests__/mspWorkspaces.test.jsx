@@ -186,14 +186,11 @@ describe("own workspaces in the client list on Fleet", () => {
 	});
 
 	it.each([
-		["off", 1],
-		["ready", 2],
-	])("asks again after a while unless they are %s", async (state, times) => {
+		["never asks where they are switched off", null, 0],
+		["asks again after a while", [], 2],
+	])("%s", async (_, workspaces, times) => {
 		vi.useFakeTimers({ shouldAdvanceTime: true });
-		const { mock } = createWorkspaceServer({
-			workspaces: [],
-			server: { state, message: "", room: 1 },
-		});
+		const { mock } = createWorkspaceServer({ workspaces });
 		openApp(mock, LIST);
 		await screen.findByText("No clients yet");
 		await act(async () => {
@@ -205,10 +202,10 @@ describe("own workspaces in the client list on Fleet", () => {
 	});
 
 	it.each([
-		["ready", "ready", "Add a client and choose where it lives."],
+		["on", "ready", "Add a client and choose where it lives."],
 		["off", "ready", /^Add a client and choose its host groups\./],
 		[
-			"ready",
+			"on",
 			"unsupported",
 			"Add a client with its own workspace on this server.",
 		],
@@ -216,8 +213,7 @@ describe("own workspaces in the client list on Fleet", () => {
 		"an empty page with workspaces %s and logins %s says what Add client does",
 		async (state, logins, text) => {
 			const { mock } = createWorkspaceServer({
-				workspaces: [],
-				server: { state, message: "", room: 1 },
+				workspaces: state === "on" ? [] : null,
 				logins,
 			});
 			openApp(mock, LIST);
@@ -234,15 +230,23 @@ describe("own workspaces in the client list on Fleet", () => {
 	});
 
 	it.each([
-		["there is no such page on this server", null],
-		["there are none", []],
-	])("shows nothing of them when %s", async (_, workspaces) => {
+		["they are switched off", null, false],
+		["there are none", [], true],
+	])("shows nothing of them when %s", async (_, workspaces, asks) => {
 		const { mock } = createWorkspaceServer({ workspaces });
 		openApp(mock, LIST);
 		await screen.findByText("No clients yet");
-		expect(mock.calls).toContain("GET /msp/workspaces");
+		expect(mock.calls.includes("GET /msp/workspaces")).toBe(asks);
 		expect(pageText()).not.toMatch(/own workspaces?/i);
 		expect(screen.queryByText(/could not load/i)).toBeNull();
+	});
+
+	it.each(["w1", "new"])("switched off, there is no page %s", async (page) => {
+		const { mock } = createWorkspaceServer({ workspaces: null });
+		openApp(mock, `/fleet/workspaces/${page}`);
+		await waitFor(() => expect(address()).toBe(LIST));
+		await screen.findByText("No clients yet");
+		expect(mock.calls.filter((call) => /workspaces/.test(call))).toEqual([]);
 	});
 
 	it.each(["w1", "new"])("the old address leads to %s", async (page) => {
@@ -267,8 +271,7 @@ describe("own workspaces in the client list on Fleet", () => {
 
 	it("opens the form at once where own workspaces are switched off", async () => {
 		const { mock } = createWorkspaceServer({
-			workspaces: [],
-			server: { state: "off", message: "Switched off.", room: 0 },
+			workspaces: null,
 		});
 		openApp(mock, LIST);
 		await addClient();
@@ -315,7 +318,6 @@ describe("the choice on the Fleet page", () => {
 		fireEvent.click(
 			(await screen.findAllByRole("button", { name: "Add client" }))[0],
 		);
-		await waitFor(() => expect(mock.calls).toContain("GET /msp/workspaces"));
 		await act(async () => {
 			await new Promise((done) => setTimeout(done, 50));
 		});
@@ -339,11 +341,7 @@ describe("the choice on the Fleet page", () => {
 	});
 
 	it.each([
-		["the server has no such page", { workspaces: null }],
-		[
-			"they are switched off",
-			{ server: { state: "off", message: "Switched off.", room: 0 } },
-		],
+		["they are switched off", { workspaces: null }],
 		["the person is no superadmin", { canManage: false }],
 	])("does not offer it when %s", async (_, over) => {
 		expect(await ask(over)).toEqual(["Shared workspace", "Own server"]);
@@ -641,11 +639,8 @@ describe("without a licence", () => {
 		expect(mock.calls.filter((call) => /msp\/client/.test(call))).toEqual([]);
 	});
 
-	it.each([
-		["there are none", []],
-		["the server does not know them", null],
-	])("asks for a licence when %s", async (_, workspaces) => {
-		const { mock } = unlicensed({ workspaces });
+	it("asks for a licence when there are none", async () => {
+		const { mock } = unlicensed({ workspaces: [] });
 		openApp(mock, PAGE);
 		expect(await screen.findByText(/needs a licence/)).toBeInTheDocument();
 	});

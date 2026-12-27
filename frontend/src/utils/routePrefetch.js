@@ -146,7 +146,13 @@ const pagePrefetchers = {
 		...(clientsPageOpens(qc.getQueryData(licenseEntitlementsQuery.queryKey)) &&
 		permissions?.can_view_users === true &&
 		permissions?.can_view_hosts === true
-			? [qc.prefetchQuery(mspClientsQuery), qc.prefetchQuery(workspacesQuery)]
+			? [
+					qc.prefetchQuery(mspClientsQuery),
+					...(qc.getQueryData(licenseEntitlementsQuery.queryKey)
+						?.own_workspaces === true
+						? [qc.prefetchQuery(workspacesQuery)]
+						: []),
+				]
 			: []),
 	],
 	"/policies": (qc) => [
