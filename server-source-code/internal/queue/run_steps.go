@@ -738,14 +738,14 @@ func (r *stepRun) provedGuest(ctx context.Context) (string, error) {
 	return deref(job.GuestID), err
 }
 
-// canFreeze is what the check of this run said about freezing, or nil when it said nothing.
-func (r *stepRun) canFreeze(ctx context.Context) (*bool, error) {
+// canFreeze is what the check of this run said about freezing g, or nil when it said nothing.
+func (r *stepRun) canFreeze(ctx context.Context, g hypervisor.ActionGuest) (*bool, error) {
 	id := r.steps[store.StepGuestCheck].JobID
 	if id == nil {
 		return nil, nil
 	}
 	job, err := r.q.GetGuestJob(ctx, *id)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (job.Op != store.GuestJobCheck || job.Result == nil)) {
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && (job.Op != store.GuestJobCheck || job.Result == nil || deref(job.PatchRunID) != r.ID || deref(job.GuestID) != g.GuestID() || job.NodeHostID != g.NodeID())) {
 		return nil, nil
 	}
 	if err != nil {
@@ -800,7 +800,7 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 				return r.haveSnapshot(ctx, s, snap)
 			case s.JobID != nil:
 				return r.reuse(ctx, s, snap, moved, left)
-			case snap.AskAt.Valid:
+			case snap.AskAt.Valid || snap.StuckCode != nil || snap.ThawNeeded:
 				return r.waitForSnapshot(ctx, s, snap)
 			case snap.NextAttemptAt.Valid && code == hypervisor.ProviderBusy && r.now.Sub(s.StartedAt.Time) < store.SnapshotBusyLimit:
 				if r.now.Before(snap.NextAttemptAt.Time) {
@@ -882,7 +882,7 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		}
 		return false, r.setJob(ctx, s, &jobID, &snap.ID)
 	}
-	canFreeze, err := r.canFreeze(ctx)
+	canFreeze, err := r.canFreeze(ctx, g)
 	if err != nil {
 		return false, err
 	}

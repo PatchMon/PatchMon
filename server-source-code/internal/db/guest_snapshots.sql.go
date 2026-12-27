@@ -568,7 +568,7 @@ const getStuckSnapshotOfHost = `-- name: GetStuckSnapshotOfHost :one
 SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.host_id = $1 AND s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
   AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
-      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
+      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND (l.verified_by = 'proof' OR NOT s.thaw_needed) AND g.node_host_id <> s.node_host_id)
 ORDER BY s.stuck_at, s.id LIMIT 1
 `
 
@@ -1636,7 +1636,7 @@ const listStuckSnapshots = `-- name: ListStuckSnapshots :many
 SELECT s.id, s.host_id, s.node_host_id, s.patch_run_id, s.run_id, s.host_name, s.node_name, s.external_id, s.kind, s.platform, s.id_label, s.identity, s.name, s.ref, s.state, s.healthy, s.frozen, s.uncovered_mounts, s.taken_at, s.delete_after, s.deleted_at, s.attempts, s.next_attempt_at, s.last_code, s.last_error, s.ask_at, s.stuck_code, s.stuck_at, s.stuck_answers, s.thawed, s.can_freeze, s.thaw_needed, s.thaw_confirmed, s.created_at FROM guest_snapshots s
 WHERE s.stuck_answers > 1 AND s.node_host_id IS NOT NULL AND s.state IN ('creating', 'present', 'deleting')
   AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
-      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id)
+      WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND (l.verified_by = 'proof' OR NOT s.thaw_needed) AND g.node_host_id <> s.node_host_id)
 ORDER BY s.stuck_at, s.id LIMIT 500
 `
 
@@ -2491,7 +2491,7 @@ WHERE patch_runs.id = $1 AND patch_runs.status = 'running' AND patch_runs.phase 
       WHERE s.host_id = patch_runs.host_id AND s.node_host_id IS NOT NULL
         AND (s.state IN ('creating', 'deleting') OR (s.state = 'present' AND (s.ask_at IS NOT NULL OR s.stuck_code IS NOT NULL)))
         AND NOT EXISTS (SELECT 1 FROM host_hypervisor_links l JOIN hypervisor_guests g ON g.id = l.guest_id
-            WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND g.node_host_id <> s.node_host_id))
+            WHERE l.host_id = s.host_id AND l.trust = 'verified' AND l.proved_guest_id = l.guest_id AND (l.verified_by = 'proof' OR NOT s.thaw_needed) AND g.node_host_id <> s.node_host_id))
   AND NOT EXISTS (SELECT 1 FROM guest_jobs j WHERE j.host_id = patch_runs.host_id AND j.op IN ('snapshot_create', 'snapshot_delete') AND j.status IN ('sent', 'started'))
 `
 

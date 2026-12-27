@@ -2388,6 +2388,16 @@ func TestRunStepsAPersonsWordCountsOnlyWhereItWasGiven(t *testing.T) {
 	if n, stops := l.stuckNow(); n != 0 || stops {
 		t.Errorf("after confirming it on pve2: %d alerts, stops %v", n, stops)
 	}
+	l.exec(`UPDATE guest_snapshots SET stuck_code = 'guest_frozen', thaw_needed = true`)
+	if n, stops := l.stuckNow(); n != 1 || !stops {
+		t.Errorf("a frozen guest whose link a person confirmed: %d alerts, stops %v", n, stops)
+	}
+	run := l.run(l.guest.id, continueAction)
+	l.tick(0)
+	l.noPatch()
+	if c := l.code(run); c != hypervisor.GuestFrozen {
+		t.Errorf("code = %q", c)
+	}
 }
 
 func TestRunStepsLostCreateNeedsAThawedGuest(t *testing.T) {
@@ -2567,53 +2577,76 @@ func TestOnlyAThawEndsAFrozenGuest(t *testing.T) {
 }
 
 func TestRunStepsLostCreateOfAGuestThatCannotFreeze(t *testing.T) {
+	type values = map[string]any
+	off, on, missing := values{"can_freeze": false}, values{"can_freeze": true}, values{}
 	for name, c := range map[string]struct {
-		check  map[string]any
-		answer map[string]any
-		frozen bool
+		check, status values
+		answer        values
+		change        string
+		frozen        bool
 	}{
-		"agent off, taken":         {map[string]any{"can_freeze": false}, map[string]any{"state": "ready", "thawed": nil}, false},
-		"agent off, not taken":     {map[string]any{"can_freeze": false}, map[string]any{"state": "absent", "thawed": nil}, false},
-		"agent off, says frozen":   {map[string]any{"can_freeze": false}, map[string]any{"state": "ready", "thawed": false}, true},
-		"agent on, taken":          {map[string]any{"can_freeze": true}, map[string]any{"state": "ready", "thawed": nil}, true},
-		"agent on, not taken":      {map[string]any{"can_freeze": true}, map[string]any{"state": "absent", "thawed": nil}, true},
-		"not recorded, taken":      {map[string]any{}, map[string]any{"state": "ready", "thawed": nil}, true},
-		"not recorded, not taken":  {map[string]any{}, map[string]any{"state": "absent", "thawed": nil}, true},
-		"older agent, not taken":   {map[string]any{}, map[string]any{"state": "absent"}, false},
-		"agent on, thawed, absent": {map[string]any{"can_freeze": true}, map[string]any{"state": "absent", "thawed": true}, false},
+		"off and off, taken":     {off, off, values{"state": "ready", "thawed": nil}, "", false},
+		"off and off, failed":    {off, off, values{"state": "failed", "thawed": nil}, "", false},
+		"off and off, absent":    {off, off, values{"state": "absent", "thawed": nil}, "", true},
+		"off and on":             {off, on, values{"state": "ready", "thawed": nil}, "", true},
+		"on and off":             {on, off, values{"state": "ready", "thawed": nil}, "", true},
+		"missing before":         {missing, off, values{"state": "ready", "thawed": nil}, "", true},
+		"missing after":          {off, missing, values{"state": "ready", "thawed": nil}, "", true},
+		"still frozen":           {off, off, values{"state": "ready", "thawed": false}, "", true},
+		"was frozen before":      {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_snapshots SET thaw_needed = true`, true},
+		"on, thawed":             {on, on, values{"state": "ready", "thawed": true}, "", false},
+		"check of another run":   {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_jobs SET patch_run_id = NULL WHERE op = 'check'`, true},
+		"check on another node":  {off, off, values{"state": "ready", "thawed": nil}, `UPDATE guest_jobs SET node_host_id = host_id WHERE op = 'check'`, true},
+		"older agent, not taken": {missing, missing, values{"state": "absent"}, "", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			l := newStepLab(t)
 			id := l.run(l.guest.id, blockAction)
 			l.prove()
 			l.tick(time.Second)
-			c.check["ready"] = true
-			l.ok(l.job("check"), c.check)
-			l.tick(time.Second)
-			l.refuse(l.job("snapshot_create"), hypervisor.SnapshotTimeout)
-			l.tick(time.Second)
-			if c.answer["state"] == "ready" {
-				c.answer["taken_at"] = l.now
+			c.answer["taken_at"] = l.now
+			check := values{"ready": true}
+			for k, v := range c.check {
+				check[k] = v
 			}
+			for k, v := range c.status {
+				c.answer[k] = v
+			}
+			l.ok(l.job("check"), check)
+			if strings.Contains(c.change, "guest_jobs") {
+				l.stepDone(c.change)
+			}
+			l.tick(time.Second)
+			create := l.job("snapshot_create")
+			if strings.Contains(c.change, "guest_snapshots") {
+				l.exec(c.change)
+			}
+			l.refuse(create, hypervisor.SnapshotTimeout)
+			l.tick(time.Second)
 			l.ok(l.job("snapshot_status"), c.answer)
 			l.tick(time.Second)
 			if _, stops := l.stuckNow(); stops != c.frozen {
 				t.Errorf("stops %v, want %v", stops, c.frozen)
 			}
-			switch {
-			case c.frozen:
-				l.noPatch()
-				if got := l.code(id); got != hypervisor.GuestFrozen {
-					t.Errorf("code = %q", got)
-				}
-			case c.answer["state"] == "ready":
+			if !c.frozen && c.answer["state"] == "ready" {
 				l.patched(id)
-			default:
-				l.noPatch()
-				if got := l.code(id); got != hypervisor.SnapshotTimeout {
-					t.Errorf("code = %q", got)
-				}
+				return
+			}
+			l.noPatch()
+			want := hypervisor.SnapshotTimeout
+			if c.frozen {
+				want = hypervisor.GuestFrozen
+			}
+			if got := l.code(id); got != want {
+				t.Errorf("code = %q, want %q", got, want)
 			}
 		})
 	}
+}
+
+// stepDone ends the first step on its own and then runs sql, before the snapshot step reads the check.
+func (l *stepLab) stepDone(sql string) {
+	l.t.Helper()
+	l.exec(`UPDATE patch_run_steps SET status = 'succeeded', finished_at = NOW() WHERE kind = 'guest_check'`)
+	l.exec(sql)
 }

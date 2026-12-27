@@ -520,7 +520,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		if snap == nil || strDeref(snap.NodeHostID) != job.NodeHostID {
 			return nil
 		}
-		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, since: res.Since, thawed: thawed, saysThaw: len(res.Thawed) > 0, plausible: plausible(), now: now}
+		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, since: res.Since, thawed: thawed, canFreeze: res.CanFreeze, saysThaw: len(res.Thawed) > 0, plausible: plausible(), now: now}
 		switch job.Op {
 		case GuestJobSnapshotCreate:
 			return change.created(ctx, q, succeeded, !job.SentAt.Valid || neverStarted(code))
@@ -548,15 +548,16 @@ func mayBeStuck(code string) bool {
 }
 
 type snapshotChange struct {
-	snap    db.GuestSnapshot
-	code    string
-	error   *string
-	ref     string
-	takenAt *time.Time
-	frozen  *bool
-	mounts  *int32
-	since   *time.Time
-	thawed  *bool
+	snap      db.GuestSnapshot
+	code      string
+	error     *string
+	ref       string
+	takenAt   *time.Time
+	frozen    *bool
+	mounts    *int32
+	since     *time.Time
+	thawed    *bool
+	canFreeze *bool
 	// saysThaw is false for an agent that does not know about thawing.
 	saysThaw bool
 	// plausible is false when the snapshot has no time that can be right.
@@ -700,7 +701,8 @@ func (c snapshotChange) status(ctx context.Context, q *db.Queries, succeeded boo
 }
 
 // thaw keeps a guest that may be frozen as frozen until its node says that it is thawed, or a person does. When the answer to
-// the snapshot itself was lost, nobody has said yet whether the guest was thawed.
+// the snapshot itself was lost, nobody has said yet whether the guest was thawed. Then only a guest that could not be frozen
+// before and after its snapshot, as its node says, does not need it.
 func (c *snapshotChange) thaw(ctx context.Context, q *db.Queries, state, problem string) (string, error) {
 	needed, confirmed := c.snap.ThawNeeded, c.snap.ThawConfirmed
 	isThawed, isFrozen := c.thawed != nil && *c.thawed, problem == hypervisor.GuestFrozen || (c.thawed != nil && !*c.thawed)
@@ -709,8 +711,9 @@ func (c *snapshotChange) thaw(ctx context.Context, q *db.Queries, state, problem
 		needed, confirmed = true, false
 	case isThawed:
 		needed = false
-	case c.saysThaw && !confirmed && c.snap.State == "creating" && slices.Contains([]string{"ready", "failed", "absent"}, state):
-		needed = needed || c.snap.CanFreeze == nil || *c.snap.CanFreeze
+	case c.saysThaw && !confirmed && problem == "" && c.snap.State == "creating" && slices.Contains([]string{"ready", "failed", "absent"}, state):
+		no := func(b *bool) bool { return b != nil && !*b }
+		needed = needed || state == "absent" || !no(c.snap.CanFreeze) || !no(c.canFreeze)
 	}
 	c.snap.ThawNeeded = needed
 	if needed && !hypervisor.LeavesStuck(problem) {
