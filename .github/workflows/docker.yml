@@ -719,6 +719,33 @@ jobs:
           cache-dependency-path: 'server-source-code/go.sum'
           cache: ${{ github.ref_type != 'tag' }}
 
+      # After npm, whose scripts could otherwise change the files.
+      - name: Download the verified release
+        if: needs.verify-release.result == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-verified
+          path: ${{ runner.temp }}/release-verified/
+
+      - name: Check the verified release
+        if: needs.verify-release.result == 'success'
+        env:
+          FOLDER: release-verified
+          SUMS: ${{ needs.verify-release.outputs.sums }}
+        run: *check-artefact
+
+      - name: Embed the agent signatures
+        if: needs.verify-release.result == 'success'
+        run: |
+          set -euo pipefail
+          dest=server-source-code/internal/util/release_signatures
+          [ -z "$(find "$dest" -mindepth 1 ! -name .gitkeep)" ] || { echo "::error::${dest} is not empty"; exit 1; }
+          for target in linux-amd64 linux-arm64 linux-386 linux-arm freebsd-amd64 freebsd-arm64 freebsd-386 freebsd-arm windows-amd64.exe windows-arm64.exe darwin-amd64 darwin-arm64; do
+            n="patchmon-agent-${target}.sig"
+            [ -f "$RUNNER_TEMP/release-verified/agents/$n" ] || { echo "::error::missing verified $n"; exit 1; }
+            cp "$RUNNER_TEMP/release-verified/agents/$n" "$dest/"
+          done
+
       # A release needs all four architectures for the release page. Every other
       # event only needs the two the image is built for, so PRs do not pay for
       # 386 and arm.
@@ -769,6 +796,25 @@ jobs:
             (cd ../server-prebuilt && find . ! -type d -print0 | LC_ALL=C sort -z | xargs -0 sha256sum)
             echo EOF
           } >> "$GITHUB_OUTPUT"
+
+      - name: Check that every server binary carries the agent signatures
+        if: needs.verify-release.result == 'success'
+        env:
+          VERSION: ${{ steps.ctx.outputs.version }}
+        run: |
+          set -euo pipefail
+          for sig in "$RUNNER_TEMP"/release-verified/agents/patchmon-agent-*.sig; do
+            line="$(grep '^signature: ' "$sig")"
+            for arch in amd64 arm64 386 arm; do
+              grep -aqF -- "$line" "server-prebuilt/patchmon-server-linux-${arch}" || { echo "::error::patchmon-server-linux-${arch} lacks $(basename "$sig")"; exit 1; }
+            done
+          done
+          bare="$RUNNER_TEMP/agents-without-signatures"
+          mkdir "$bare"
+          find "$RUNNER_TEMP/release-verified/agents" -name 'patchmon-agent-*' ! -name '*.sig' -exec cp {} "$bare/" \;
+          ./server-prebuilt/patchmon-server-linux-amd64 agent-files "$VERSION" "$bare" > "$RUNNER_TEMP/agent-files.txt"
+          cat "$RUNNER_TEMP/agent-files.txt"
+          (cd "$bare" && sha256sum -c --strict "$RUNNER_TEMP/agent-files.txt")
 
       - name: Upload server binaries
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

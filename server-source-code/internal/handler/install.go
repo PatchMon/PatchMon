@@ -1392,7 +1392,7 @@ func (h *InstallHandler) ServeAgentVersion(w http.ResponseWriter, r *http.Reques
 		"agentType":                "go",
 		"hash":                     binaryInfo.Hash,
 	}
-	if sig := util.ReadSignatureFile(binaryPath); sig != "" {
+	if sig := util.AgentSignature(binaryPath, binaryInfo.Hash); sig != "" {
 		resp["signature"] = sig
 	}
 	if bundle := util.ReadKeyBundle(filepath.Dir(binaryPath)); bundle != "" {
