@@ -590,7 +590,8 @@ func (d *Driver) startTask(id string, args ...string) <-chan taskResult {
 	return done
 }
 
-// settle waits until the task has ended and done is true of the guest, whatever pvesh's exit code was.
+// settle waits until the task has ended and done is true of the guest, whatever pvesh's exit code was. It returns the
+// task's output also when the task ended without success.
 func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, what, name string, done func(list []snapshotEntry) bool) (string, error) {
 	var res taskResult
 	select {
@@ -617,7 +618,7 @@ func (d *Driver) settle(ctx context.Context, g *guest, task <-chan taskResult, w
 			if res.err != nil {
 				why = res.err.Error() + ": " + why
 			}
-			return "", hypervisorError(hypervisor.CodeSnapshotFailed, "%s failed: %s", what, why)
+			return res.output, hypervisorError(hypervisor.CodeSnapshotFailed, "%s failed: %s", what, why)
 		}
 		// Not guest_locked: the server takes that as a refusal before anything was done.
 		if err == nil && ended && lockIsOurs(find(list, name), g.conf["lock"]) {
@@ -689,10 +690,11 @@ func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s
 		taken = find(list, s.Name)
 		return taken != nil && taken.State == "" && taken.Time > 0 && taken.ofRun(s.RunID)
 	})
-	if err != nil {
-		return hypervisor.Ref{}, err
+	// Also after a failure: Proxmox freezes and thaws the guest either way.
+	if frozen := d.confirmThawed(ctx, g, output); frozen != nil {
+		return hypervisor.Ref{}, frozen
 	}
-	if err := d.confirmThawed(ctx, g, output); err != nil {
+	if err != nil {
 		return hypervisor.Ref{}, err
 	}
 	return hypervisor.Ref{Ref: s.Name, TakenAt: taken.takenAt(), Frozen: frozen(output), UncoveredMounts: r.UncoveredMounts}, nil
