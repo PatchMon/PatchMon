@@ -37,7 +37,7 @@ const wrap = (ui, client = newClient()) =>
 			</ToastProvider>
 		</QueryClientProvider>,
 	);
-const dialog = (id) =>
+const dialog = (id, client) =>
 	wrap(
 		<DeleteConfirmationModal
 			isOpen
@@ -45,6 +45,7 @@ const dialog = (id) =>
 			onClose={() => {}}
 			onConfirm={() => {}}
 		/>,
+		client,
 	);
 
 beforeEach(() => {
@@ -113,6 +114,36 @@ it("names the nodes it could not check before the snapshots it knows", async () 
 		screen.getByRole("button", { name: "Try again" }),
 	);
 });
+
+it.each([
+	["fails", new Error("down"), true],
+	["is refused to this role", { response: { status: 403, data: {} } }, false],
+])(
+	"asks again when the dialog opens a second time, and tells when that %s",
+	async (_name, error, told) => {
+		const client = newClient();
+		client.setDefaultOptions({ queries: { retry: false, gcTime: 60000 } });
+		const first = dialog("n1", client);
+		await screen.findByText(/has a snapshot of web-02/);
+		first.unmount();
+		let fail;
+		api.get.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		dialog("n1", client);
+		expect(await screen.findByText(/Checking whether/)).toBeVisible();
+		fail(error);
+		await waitFor(() =>
+			expect(screen.queryByText(/Checking whether/)).toBeNull(),
+		);
+		expect(screen.queryAllByText(/could not check whether/)).toHaveLength(
+			told ? 1 : 0,
+		);
+		expect(screen.getByText(/has a snapshot of web-02/)).toBeVisible();
+	},
+);
 
 it("says that it is still checking", async () => {
 	api.get.mockReturnValue(new Promise(() => {}));
