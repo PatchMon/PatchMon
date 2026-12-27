@@ -900,6 +900,18 @@ printf '%s\n' "==> Signing"
 "$signer" verify --channel release --key "$pub" $bins "$pkg" "$work"/ssg/ssg-*-ds.xml > /dev/null
 printf '%s\n' "Verified every signature against ${pub}"
 
+printf '%s\n' "==> Checking that the server reads ${version} from every agent"
+(cd "$src/server-source-code" && build "$go_bin" build -trimpath -buildvcs=false -o "$work/analysis/agent-files" ./cmd/agent-files) \
+  || die "could not build the server's agent check at ${want_sha}"
+[ -z "$(sgit status --porcelain --ignored)" ] || die "building the server's agent check modified the checkout"
+# Server code from the commit runs next to the signing key: no network, no writes, nothing readable in HOME or the kit.
+(cd "$work" && env -i PATH=/usr/bin:/bin /usr/bin/sandbox-exec -D HOME="$(cd "$HOME" && pwd -P)" -D KIT="$kit" -D WORK="$work" \
+  -p '(version 1)(allow default)(deny network*)(deny file-write*)(deny file-read* (subpath (param "HOME")))(allow file-read* (subpath (param "WORK")))(deny file-read* (subpath (param "KIT")))' \
+  "$work/analysis/agent-files" "$version" "$work/agents") > "$work/agent-files.txt" \
+  || die "the server at ${want_sha} does not read ${version} from every signed agent, so those hosts would never update"
+served="$(for name in $expected; do printf '%s  %s\n' "$(sha256_of "$work/agents/$name")" "$name"; done | LC_ALL=C sort)"
+[ "$(LC_ALL=C sort "$work/agent-files.txt")" = "$served" ] || die "the server at ${want_sha} does not offer exactly the signed agents"
+
 cp "$work"/agents/*.sig "$work/sigs/agents/"
 cp "$work"/ssg/*.sig "$work/sigs/ssg/"
 sig_archive="$work/release-signatures-${tag}.tar.gz"

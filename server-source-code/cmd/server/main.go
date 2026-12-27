@@ -64,6 +64,9 @@ func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "licences" || os.Args[1] == "licenses") {
 		os.Exit(licencesCommand(frontendFS, os.Stdout, os.Stderr))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "agent-files" {
+		os.Exit(util.AgentFilesCommand(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	warnIgnoredArgument(os.Args[1:], os.Stderr)
 	cfg, err := config.Load()
 	if err != nil {
