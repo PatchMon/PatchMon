@@ -131,7 +131,6 @@ const CveDrawer = ({
 	const patch = useMutation({
 		mutationFn: async ({ affected, total }) =>
 			affected.length < total ? vulnAPI.getAllAffected(cveId) : affected,
-		onSuccess: (rows) => onPatch(patchTarget(rows)),
 		retry: shouldRetryQuery,
 		retryDelay: queryRetryDelay,
 	});
@@ -158,7 +157,7 @@ const CveDrawer = ({
 			data?.fixed_versions || [
 				...new Set(affected.map((a) => a.fixed_version).filter(Boolean)),
 			]
-		).join(", ");
+		).join(", ") + (data?.fixed_versions_cut ? " and more" : "");
 	const published = cve.published ? new Date(cve.published) : null;
 	const patchHosts =
 		data?.fixable_hosts ?? patchTarget(affected).presetHosts.length;
@@ -275,7 +274,12 @@ const CveDrawer = ({
 								{canManage && onPatch && patchHosts > 0 && (
 									<button
 										type="button"
-										onClick={() => patch.mutate({ affected, total })}
+										onClick={() =>
+											patch.mutate(
+												{ affected, total },
+												{ onSuccess: (rows) => onPatch(patchTarget(rows)) },
+											)
+										}
 										disabled={patch.isPending}
 										className="btn-primary flex items-center gap-2 min-h-[44px] sm:min-h-[36px] disabled:opacity-50 disabled:cursor-not-allowed"
 									>

@@ -226,6 +226,36 @@ describe("values the server leaves blank for clients", () => {
 		},
 	);
 
+	it.each([
+		"/vulnerabilities?tab=exposure&section=website",
+		"/hosts/h1?tab=vulnerabilities",
+	])("shows the first server names without a button on %s", async (page) => {
+		const finding = {
+			host_id: "h1",
+			hostname: "web-01",
+			kind: "website",
+			ref: "/etc/site.pem",
+			severity: "high",
+			title: "Certificate expires",
+			data: { server_names: ["a.example"], server_names_total: 700 },
+		};
+		const server = createMspServer();
+		const findings = answering("/vulnerabilities/findings", {
+			items: [finding],
+			next: null,
+		});
+		const host = answering("/vulnerabilities/hosts/h1", {
+			host: vulnHost,
+			findings: [finding],
+		});
+		server.state.answer = (...call) => findings(...call) || host(...call);
+		openApp(server, page);
+		expect(
+			(await screen.findAllByText(/a\.example and 699 more/)).length,
+		).toBeGreaterThan(0);
+		expect(screen.queryByRole("button", { name: /names/ })).toBeNull();
+	});
+
 	it("does not promise a scan for a host that has none", async () => {
 		const server = createMspServer();
 		server.state.answer = answering("/vulnerabilities/hosts/h1", {

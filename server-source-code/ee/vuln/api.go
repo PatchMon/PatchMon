@@ -482,7 +482,15 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	if v := qs.Get("fixable"); v == "true" || v == "false" {
 		f.Fixable = v
 	}
-	shown, total, err := findCVEs(ctx, d, f)
+	var shown []*cveAgg
+	var total int
+	var err error
+	// Postgres has no text with a zero byte, so nothing matches it.
+	if strings.Contains(f.Search+f.Severity+f.Status+qs.Get("host_id"), "\x00") {
+		f.Host = nil
+	} else {
+		shown, total, err = findCVEs(ctx, d, f)
+	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
@@ -554,7 +562,7 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	affected, err := q.ListCveAffected(ctx, db.ListCveAffectedParams{CveID: id, Lim: int32(size), Off: pageOffset(page, size)})
 	var fixed []string
 	if err == nil {
-		fixed, err = q.ListCveFixedVersions(ctx, id)
+		fixed, err = q.ListCveFixedVersions(ctx, db.ListCveFixedVersionsParams{CveID: id, Lim: maxFixedVersions + 1})
 	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load affected hosts")
@@ -574,14 +582,15 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		"cve": map[string]any{"id": c.ID, "severity": c.Severity, "cvss": c.Cvss, "cvss_vector": c.CvssVector, "epss": c.Epss,
 			"epss_percentile": c.EpssPercentile, "kev": c.Kev, "kev_ransomware": c.KevRansomware, "has_exploit": c.HasExploit,
 			"remote": c.Remote, "published": tsPtr(c.Published), "summary": c.Summary, "full_fetched_at": tsPtr(c.FullFetchedAt), "full_doc": full},
-		"affected":       aff,
-		"total":          n.Total,
-		"page":           page,
-		"page_size":      size,
-		"hosts":          n.Hosts,
-		"fixable_hosts":  n.FixableHosts,
-		"fixed_versions": nonNil(fixed),
-		"lookups":        lookups,
+		"affected":           aff,
+		"total":              n.Total,
+		"page":               page,
+		"page_size":          size,
+		"hosts":              n.Hosts,
+		"fixable_hosts":      n.FixableHosts,
+		"fixed_versions":     nonNil(fixed[:min(len(fixed), maxFixedVersions)]),
+		"fixed_versions_cut": len(fixed) > maxFixedVersions,
+		"lookups":            lookups,
 	})
 }
 
@@ -837,6 +846,10 @@ func (a *api) listFindings(w http.ResponseWriter, r *http.Request) {
 // listServerNames shows all names of the website of a finding, of which a list of findings has only the first.
 func (a *api) listServerNames(w http.ResponseWriter, r *http.Request) {
 	host, ref := r.URL.Query().Get("host_id"), r.URL.Query().Get("ref")
+	if strings.Contains(host+ref, "\x00") {
+		handler.Error(w, http.StatusNotFound, "Finding not found")
+		return
+	}
 	total, err := a.q(r).CountFindingServerNames(r.Context(), db.CountFindingServerNamesParams{HostID: host, Ref: ref})
 	if errors.Is(err, pgx.ErrNoRows) {
 		handler.Error(w, http.StatusNotFound, "Finding not found")

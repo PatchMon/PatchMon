@@ -678,11 +678,16 @@ func (q *Queries) ListCveAffected(ctx context.Context, arg ListCveAffectedParams
 }
 
 const listCveFixedVersions = `-- name: ListCveFixedVersions :many
-SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = $1 AND fixed_version <> '' ORDER BY 1 LIMIT 50
+SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = $1 AND fixed_version <> '' ORDER BY 1 LIMIT $2
 `
 
-func (q *Queries) ListCveFixedVersions(ctx context.Context, cveID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, listCveFixedVersions, cveID)
+type ListCveFixedVersionsParams struct {
+	CveID string `json:"cve_id"`
+	Lim   int32  `json:"lim"`
+}
+
+func (q *Queries) ListCveFixedVersions(ctx context.Context, arg ListCveFixedVersionsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listCveFixedVersions, arg.CveID, arg.Lim)
 	if err != nil {
 		return nil, err
 	}

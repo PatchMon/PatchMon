@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -258,6 +259,32 @@ describe("Vulnerabilities page", () => {
 		expect(
 			within(dialog).getByRole("button", { name: "Patch 2 hosts" }),
 		).toBeInTheDocument();
+	});
+
+	it("does not open the patch window after the CVE was closed", async () => {
+		vulnAPI.getCve.mockResolvedValue({
+			...cveDetailFixture,
+			total: 2,
+			fixable_hosts: 2,
+		});
+		let answer;
+		vulnAPI.getAllAffected.mockReturnValue(
+			new Promise((resolve) => {
+				answer = resolve;
+			}),
+		);
+		renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		fireEvent.click(
+			await within(dialog).findByRole("button", { name: "Patch 2 hosts" }),
+		);
+		await waitFor(() => expect(vulnAPI.getAllAffected).toHaveBeenCalled());
+		fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+		await waitFor(() =>
+			expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+		);
+		await act(async () => answer(cveDetailFixture.affected));
+		expect(screen.queryByTestId("patch-wizard")).not.toBeInTheDocument();
 	});
 
 	it("passes CVE filters from the URL to the API", async () => {

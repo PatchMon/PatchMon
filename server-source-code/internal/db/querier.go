@@ -923,7 +923,7 @@ type Querier interface {
 	// The rules that cover a host as a member, oldest first by ID so locks are always taken in one order.
 	ListCoordinationRulesForHost(ctx context.Context, hostID string) ([]ListCoordinationRulesForHostRow, error)
 	ListCveAffected(ctx context.Context, arg ListCveAffectedParams) ([]ListCveAffectedRow, error)
-	ListCveFixedVersions(ctx context.Context, cveID string) ([]string, error)
+	ListCveFixedVersions(ctx context.Context, arg ListCveFixedVersionsParams) ([]string, error)
 	ListDashboardPreferencesByUserID(ctx context.Context, userID string) ([]DashboardPreference, error)
 	// The hosts no non-default policy reaches, which the default policy governs.
 	ListDefaultPolicyGovernedHosts(ctx context.Context, arg ListDefaultPolicyGovernedHostsParams) ([]ListDefaultPolicyGovernedHostsRow, error)

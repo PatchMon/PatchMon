@@ -180,7 +180,7 @@ JOIN hosts h ON h.id = hv.host_id
 WHERE hv.cve_id = @cve_id;
 
 -- name: ListCveFixedVersions :many
-SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = @cve_id AND fixed_version <> '' ORDER BY 1 LIMIT 50;
+SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = @cve_id AND fixed_version <> '' ORDER BY 1 LIMIT @lim;
 
 -- name: UpsertHostFinding :exec
 INSERT INTO host_security_findings (host_id, kind, ref, severity, title, detail, data, first_seen, last_seen)

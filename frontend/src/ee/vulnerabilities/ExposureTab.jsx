@@ -363,7 +363,12 @@ const FirewallHosts = ({ hosts, findings }) => {
 	);
 };
 
-const ExposureTab = ({ section, onSection, kinds = FINDING_KINDS }) => {
+const ExposureTab = ({
+	section,
+	onSection,
+	kinds = FINDING_KINDS,
+	allNames = true,
+}) => {
 	const active = kinds.some((k) => k.id === section) ? section : "port";
 	const seg = useGlassSegmented([active]);
 	const coverage = useVulnCoverage({ scope: "exposure" });
@@ -419,7 +424,7 @@ const ExposureTab = ({ section, onSection, kinds = FINDING_KINDS }) => {
 					{meta.empty}
 				</EmptyState>
 			) : (
-				<FindingsList rows={rows} />
+				<FindingsList rows={rows} allNames={allNames} />
 			)}
 			{active === "firewall" && hostsQ.data && (
 				<FirewallHosts hosts={hostsQ.data} findings={rows} />

@@ -97,6 +97,8 @@ func TestVulnerabilityPagesAddUpTheRows(t *testing.T) {
 		"/cves?search=gamma%20P":          {"CVE-2 reboot_required 2 2 [Gamma prod beta] [liby] ", "CVE-3 unconfirmed  1 [Gamma prod] [tool] "},
 		"/cves?search=gamma&host_id=b":    nil,
 		"/cves?fixable=true&host_id=none": nil,
+		"/cves?search=%00":                nil,
+		"/cves?host_id=%00":               nil,
 	} {
 		var got []string
 		for _, c := range items(path) {
@@ -176,6 +178,15 @@ func TestAffectedRowsOfACVEComeInPages(t *testing.T) {
 		for _, a := range out.Affected {
 			seen[a.Host+a.Package] = true
 		}
+	}
+	many := vulnPages(t, seedVulnHosts, `INSERT INTO vuln_cves (id, doc) VALUES ('CVE-1', '{}')`,
+		`INSERT INTO host_vulnerabilities (host_id, cve_id, package_name, source, status, fixed_version) SELECT 'a', 'CVE-1', 'p' || n, 'package', 'fixable', '2.' || n FROM generate_series(1, 51) n`)
+	var out struct {
+		Fixed []string `json:"fixed_versions"`
+		Cut   bool     `json:"fixed_versions_cut"`
+	}
+	if getJSON(t, many, "/cves/CVE-1", &out); len(out.Fixed) != 50 || !out.Cut {
+		t.Errorf("51 fixed versions: %d, cut %v", len(out.Fixed), out.Cut)
 	}
 	if len(seen) != 150 {
 		t.Errorf("%d different rows, want 150", len(seen))
