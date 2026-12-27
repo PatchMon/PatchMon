@@ -58,6 +58,8 @@ type Main struct {
 	DB *database.DB
 	// Origins is the CORS_ORIGIN in force.
 	Origins string
+	// Licensed reports whether the stored licence of main turns workspaces on. It is asked only when the setting is empty.
+	Licensed func(ctx stdctx.Context) (bool, error)
 }
 
 type Workspaces struct {
@@ -73,13 +75,14 @@ type Workspaces struct {
 	known atomic.Pointer[map[string]bool]
 	check atomic.Pointer[http.HandlerFunc]
 	count ElsewhereFunc
+	kept  string
 
 	reloadMu sync.Mutex
 	hooksMu  sync.Mutex
 	hooks    []func(*hostctx.Entry)
 }
 
-// DecideMode turns the settings into one mode. haveWorkspaces keeps ModeWorkspaces when the setting is gone but workspaces exist.
+// DecideMode turns the settings into one mode. haveWorkspaces keeps ModeWorkspaces when the setting is gone but workspaces exist. The licence can still turn ModePlain into ModeWorkspaces.
 func DecideMode(cfg *config.Config, haveWorkspaces bool) hostctx.Mode {
 	switch {
 	case cfg.RegistryDatabaseURL != "":
@@ -90,8 +93,30 @@ func DecideMode(cfg *config.Config, haveWorkspaces bool) hostctx.Mode {
 	return hostctx.ModePlain
 }
 
-// WorkspacesStayOn is said at every start of a server that has or had workspaces and is without the setting.
-const WorkspacesStayOn = "MSP_WORKSPACES_ENABLED is not set but this server has or had workspaces; they stay on"
+// These are said at every start of a server that has or had workspaces while neither the setting nor its licence turns them on.
+const (
+	WorkspacesStayOn       = "MSP_WORKSPACES_ENABLED is not set but this server has or had workspaces; they stay on"
+	WorkspacesCannotGoOff  = "MSP_WORKSPACES_ENABLED turns workspaces off but this server has or had some; they stay on"
+	workspacesNeedOrigins  = "own workspaces stay off although the licence includes them: CORS_ORIGIN is *. List the addresses of this server there and restart, or set MSP_WORKSPACES_ENABLED=false"
+	workspacesLicenceError = "own workspaces stay off unless they are used already: the stored licence cannot be read or is not valid here"
+)
+
+// Kept is WorkspacesStayOn, WorkspacesCannotGoOff or "".
+func (w *Workspaces) Kept() string { return w.kept }
+
+func licensed(ctx stdctx.Context, cfg *config.Config, main Main, log *slog.Logger) bool {
+	if cfg.MSPWorkspacesEnabled || cfg.MSPWorkspacesOff || main.Licensed == nil {
+		return false
+	}
+	on, err := main.Licensed(ctx)
+	if err != nil {
+		if log != nil {
+			log.Warn(workspacesLicenceError, "error", err)
+		}
+		return false
+	}
+	return on
+}
 
 // StartWorkspaces returns nil on PatchMon Cloud and on a plain install. An error must stop the start: without the list, requests and jobs of a workspace would reach main.
 func StartWorkspaces(ctx stdctx.Context, cfg *config.Config, main Main, src WorkspaceSource, log *slog.Logger) (*Workspaces, error) {
@@ -104,19 +129,35 @@ func StartWorkspaces(ctx stdctx.Context, cfg *config.Config, main Main, src Work
 		}
 		return nil, nil
 	}
+	if cfg.MSPWorkspacesUnknown != "" && log != nil {
+		log.Warn("MSP_WORKSPACES_ENABLED has an unknown value and counts as false; allowed are true, false or empty", "value", cfg.MSPWorkspacesUnknown)
+	}
 	ws, err := NewWorkspaces(ctx, src, cfg, main, log)
 	if err != nil {
 		return nil, err
 	}
 	rows := len(*ws.known.Load())
-	if DecideMode(cfg, rows > 0) != hostctx.ModeWorkspaces {
+	decided, byLicence := DecideMode(cfg, rows > 0) == hostctx.ModeWorkspaces, licensed(ctx, cfg, main, log)
+	if !decided && !byLicence {
 		return nil, nil
 	}
 	if slices.Contains(splitOrigins(main.Origins), "*") {
+		if !decided {
+			if log != nil {
+				log.Warn(workspacesNeedOrigins)
+			}
+			return nil, nil
+		}
 		return nil, errors.New("CORS_ORIGIN is *, but with workspaces it must list the addresses of this server, or any unknown name would open it")
 	}
-	if !cfg.MSPWorkspacesEnabled && log != nil {
-		log.Warn(WorkspacesStayOn, "active", len(ws.reg.ListHosts()), "all", rows)
+	switch {
+	case cfg.MSPWorkspacesOff:
+		ws.kept = WorkspacesCannotGoOff
+	case !cfg.MSPWorkspacesEnabled && !byLicence:
+		ws.kept = WorkspacesStayOn
+	}
+	if ws.kept != "" && log != nil {
+		log.Warn(ws.kept, "active", len(ws.reg.ListHosts()), "all", rows)
 	}
 	hostctx.EnableWorkspaces()
 	ws.warnConnections(ctx)

@@ -389,6 +389,68 @@ func TestStartWorkspaces(t *testing.T) {
 	}
 }
 
+func TestTheLicenceStartsWorkspaces(t *testing.T) {
+	const own = "https://patch.example.test"
+	yes := func(stdctx.Context) (bool, error) { return true, nil }
+	no := func(stdctx.Context) (bool, error) { return false, nil }
+	unreadable := func(stdctx.Context) (bool, error) { return false, errors.New("the licence is broken") }
+	never := func(stdctx.Context) (bool, error) { t.Error("the licence was read"); return true, nil }
+	none, deleted, broken := enginetest.NewSource(), enginetest.NewSource(row("d", wsA, engine.WorkspaceDeleted)), enginetest.NewSource()
+	broken.Fail(errors.New("relation does not exist"))
+	for _, tc := range []struct {
+		name     string
+		cfg      config.Config
+		src      engine.WorkspaceSource
+		licensed func(stdctx.Context) (bool, error)
+		origins  string
+		on, fail bool
+		says     string
+	}{
+		{"licensed", config.Config{}, none, yes, own, true, false, ""},
+		{"not licensed", config.Config{}, none, no, own, false, false, ""},
+		{"unreadable", config.Config{}, none, unreadable, own, false, false, "the licence is broken"},
+		{"unreadable, one was deleted", config.Config{}, deleted, unreadable, own, true, false, engine.WorkspacesStayOn},
+		{"off", config.Config{MSPWorkspacesOff: true}, none, never, own, false, false, ""},
+		{"off, one was deleted", config.Config{MSPWorkspacesOff: true}, deleted, never, own, true, false, engine.WorkspacesCannotGoOff},
+		{"off, any origin", config.Config{MSPWorkspacesOff: true}, none, never, "*", false, false, ""},
+		{"off, any origin, one was deleted", config.Config{MSPWorkspacesOff: true}, deleted, never, "*", false, true, ""},
+		{"off, list unreadable", config.Config{MSPWorkspacesOff: true}, broken, never, own, false, true, ""},
+		{"a typo", config.Config{MSPWorkspacesOff: true, MSPWorkspacesUnknown: "True"}, none, never, own, false, false, "allowed are true, false or empty"},
+		{"licensed, build without workspaces", config.Config{}, nil, never, own, false, false, ""},
+		{"set", config.Config{MSPWorkspacesEnabled: true}, none, never, own, true, false, ""},
+		{"set, one was deleted", config.Config{MSPWorkspacesEnabled: true}, deleted, never, own, true, false, ""},
+		{"Cloud", config.Config{RegistryDatabaseURL: "postgresql://registry"}, deleted, never, own, false, false, ""},
+		{"licensed, one was deleted", config.Config{}, deleted, yes, own, true, false, ""},
+		{"licence gone, one was deleted", config.Config{}, deleted, no, own, true, false, engine.WorkspacesStayOn},
+		{"licensed, any origin", config.Config{}, none, yes, "*", false, false, "CORS_ORIGIN is *"},
+		{"not licensed, any origin", config.Config{}, none, no, "*", false, false, ""},
+		{"licensed, any origin, one was deleted", config.Config{}, deleted, yes, own + ", *", false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			undo := hostctx.EnableWorkspaces()
+			undo()
+			t.Cleanup(undo)
+			var said bytes.Buffer
+			ws, err := engine.StartWorkspaces(stdctx.Background(), &tc.cfg, engine.Main{Origins: tc.origins, Licensed: tc.licensed}, tc.src, slog.New(slog.NewTextHandler(&said, nil)))
+			if (err != nil) != tc.fail || (ws != nil) != tc.on || (hostctx.ProcessMode() == hostctx.ModeWorkspaces) != tc.on {
+				t.Fatalf("ws=%v err=%v mode=%v", ws != nil, err, hostctx.ProcessMode())
+			}
+			if !strings.Contains(said.String(), tc.says) || (tc.says == "" && said.Len() > 0) {
+				t.Errorf("said %q, want %q", said.String(), tc.says)
+			}
+			if ws == nil {
+				return
+			}
+			if kept := tc.says == engine.WorkspacesStayOn || tc.says == engine.WorkspacesCannotGoOff; (ws.Kept() != "") != kept {
+				t.Errorf("kept %q", ws.Kept())
+			}
+			if e, err := ws.JobEntry("name-of-the-proxy.example.test"); e != nil || err != nil {
+				t.Errorf("a job from before the new mode: %v %v", e, err)
+			}
+		})
+	}
+}
+
 func TestKindOf(t *testing.T) {
 	bg := stdctx.Background()
 	r := newWorkspaceRig(t, row("a", wsA, engine.WorkspaceActive))

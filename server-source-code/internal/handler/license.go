@@ -6,8 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -22,6 +24,7 @@ type LicenseHandler struct {
 	settings    *store.SettingsStore
 	permissions *store.PermissionsStore
 	users       *store.UsersStore
+	cfg         *config.Config
 	log         *slog.Logger
 }
 
@@ -34,6 +37,30 @@ func NewLicenseHandler(svc *license.Service, settings *store.SettingsStore, perm
 func (h *LicenseHandler) WithUsers(users *store.UsersStore) *LicenseHandler {
 	h.users = users
 	return h
+}
+
+// WithConfig lets the entitlements tell staff what keeps licensed workspaces off.
+func (h *LicenseHandler) WithConfig(cfg *config.Config) *LicenseHandler {
+	h.cfg = cfg
+	return h
+}
+
+func (h *LicenseHandler) ownWorkspacesNeed(r *http.Request, msp license.ModuleState) string {
+	if (msp != license.ModuleActive && msp != license.ModuleReadOnly) || h.cfg == nil || h.cfg.MSPWorkspacesOff || hostctx.KindOf(r.Context()) != hostctx.KindPlain ||
+		(!h.can(r, "can_view_fleet") && !h.can(r, "can_manage_fleet") && !h.can(r, "can_view_users")) {
+		return ""
+	}
+	if msp == license.ModuleReadOnly {
+		if h.svc.Entitlements(r.Context()).Licence.Reason == license.ReasonClockRollback {
+			return license.NeedsClock
+		}
+		return license.NeedsLicence
+	}
+	settings, _ := h.settings.GetFirst(r.Context())
+	if slices.Contains(middleware.ParseOrigins(config.ResolveConfig(r.Context(), h.cfg, settings).CORSOrigin), "*") {
+		return license.NeedsOrigins
+	}
+	return license.NeedsRestart
 }
 
 func (h *LicenseHandler) writeErr(w http.ResponseWriter, err error) {
@@ -98,6 +125,7 @@ func (h *LicenseHandler) Entitlements(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	out.OwnWorkspacesNeed = h.ownWorkspacesNeed(r, out.Modules["msp"])
 	JSON(w, http.StatusOK, out)
 }
 

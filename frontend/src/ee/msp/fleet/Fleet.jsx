@@ -22,6 +22,7 @@ import { useWorkspaces } from "../workspaces/useWorkspaces";
 import { useWorkspacesOn } from "../workspaces/useWorkspacesOn";
 import {
 	DeletedWorkspaces,
+	WorkspacesNeed,
 	WorkspaceWarnings,
 } from "../workspaces/WorkspaceNotices";
 import { workspacesQuery } from "../workspaces/workspacesApi";
@@ -412,6 +413,7 @@ const FleetPage = ({ parts }) => {
 							checking={shared.isFetching}
 						/>
 					)}
+					<WorkspacesNeed />
 					<WorkspaceWarnings own={own} />
 					<HostConflicts conflicts={shared.conflicts} />
 					{rows.length === 0 ? (

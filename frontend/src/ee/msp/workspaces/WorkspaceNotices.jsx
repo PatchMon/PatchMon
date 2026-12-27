@@ -1,6 +1,7 @@
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
+import { useAuth } from "../../../contexts/AuthContext";
 import FleetNotice from "../fleet/FleetNotice";
 import StateBadge from "./StateBadge";
 import { connectionsWarning, workspacePath } from "./workspaceText";
@@ -9,6 +10,75 @@ export const WorkspaceWarnings = ({ own }) => {
 	const overloaded = connectionsWarning(own.server);
 	if (!own.canManage || own.current.length === 0) return null;
 	return overloaded && <FleetNotice>{overloaded}</FleetNotice>;
+};
+
+const Command = ({ children }) => (
+	<code className="font-mono [overflow-wrap:anywhere]">{children}</code>
+);
+
+const NEEDS = {
+	restart: (
+		<>
+			<p className="font-medium">
+				Restart this server once to use own workspaces.
+			</p>
+			<p>
+				Your licence includes them, but they switch on only when PatchMon
+				starts. Run this where PatchMon is installed:{" "}
+				<Command>docker compose restart server</Command>
+			</p>
+		</>
+	),
+	licence_ended: (
+		<>
+			<p className="font-medium">
+				Own workspaces are off because your licence has ended.
+			</p>
+			<p>
+				Once it is active again, run this where PatchMon is installed:{" "}
+				<Command>docker compose restart server</Command>
+			</p>
+		</>
+	),
+	clock: (
+		<>
+			<p className="font-medium">
+				Own workspaces are off because the clock of this server is wrong.
+			</p>
+			<p>
+				Correct the clock, then run this where PatchMon is installed:{" "}
+				<Command>docker compose restart server</Command>
+			</p>
+		</>
+	),
+	cors_origin: (
+		<>
+			<p className="font-medium">
+				Own workspaces stay off because CORS_ORIGIN is *.
+			</p>
+			<p>
+				Your licence includes them, but with * every unknown address would open
+				this PatchMon. Set CORS_ORIGIN to the address of this server, for
+				example https://patchmon.example.com. Then run{" "}
+				<Command>docker compose up -d --force-recreate server</Command>
+			</p>
+		</>
+	),
+};
+
+export const WorkspacesNeed = () => {
+	const need = useAuth().entitlements?.own_workspaces_need;
+	if (!Object.hasOwn(NEEDS, need ?? "")) return null;
+	return (
+		<FleetNotice tone="info">
+			{NEEDS[need]}
+			<p className="mt-1">
+				If you don't want own workspaces, set{" "}
+				<Command>MSP_WORKSPACES_ENABLED=false</Command> in .env and run{" "}
+				<Command>docker compose up -d</Command>
+			</p>
+		</FleetNotice>
+	);
 };
 
 export const DeletedWorkspaces = ({ workspaces }) => {
