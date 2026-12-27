@@ -21,6 +21,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 )
 
 // inEveryKind runs check as a plain install, in a Cloud context, on main and in a workspace.
@@ -58,9 +59,7 @@ func TestNewUsersOfAWorkspaceAreNeverSubscribed(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := countedRequests{make(chan string, 10)}
-	old := http.DefaultTransport
-	http.DefaultTransport = c
-	t.Cleanup(func() { http.DefaultTransport = old })
+	t.Cleanup(testnet.Stub(c))
 	inEveryKind(t, func(t *testing.T, kind hostctx.Kind, ctx context.Context) {
 		AutoSubscribeIfHosted(ctx, false, users, nil, u)
 		AutoSubscribeIfHosted(ctx, true, users, slog.New(slog.DiscardHandler), u)
