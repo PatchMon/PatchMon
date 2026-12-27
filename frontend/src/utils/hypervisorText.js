@@ -294,13 +294,13 @@ const REASONS = {
 		text: `${node} is still being patched or restarted. PatchMon takes no snapshot there until that has ended.`,
 		fix: "Patch this host again when that has ended.",
 	}),
-	guest_frozen: ({ platform, thawed, ...at }) => ({
-		text: `After a snapshot, the file systems of ${hostAsGuest(at)} may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed.${thawed === null ? " PatchMon does not know whether the guest is running again." : ""}`,
+	guest_frozen: ({ platform, thawed, hostDeleted, ...at }) => ({
+		text: `After a snapshot, the file systems of ${hostAsGuest(at)} may still be frozen, so programs in it cannot write. PatchMon does not repair this${hostDeleted ? "" : " and patches nothing on this host until they are thawed"}.${thawed === null ? " PatchMon does not know whether the guest is running again." : ""}`,
 		fix: platformText(platform).frozenFix,
 		guide: STUCK_GUEST_GUIDE,
 	}),
-	task_hanging: ({ platform, since, ...at }) => ({
-		text: `A snapshot task for ${hostAsGuest(at)} has been running ${since ? `since ${since}` : "for more than 10 minutes"} and does not end. The guest may be frozen. PatchMon does not stop the task and patches nothing on this host until it has ended.`,
+	task_hanging: ({ platform, since, hostDeleted, ...at }) => ({
+		text: `A snapshot task for ${hostAsGuest(at)} has been running ${since ? `since ${since}` : "for more than 10 minutes"} and does not end. The guest may be frozen. PatchMon does not stop the task${hostDeleted ? "" : " and patches nothing on this host until it has ended"}.`,
 		fix: platformText(platform).hangingFix,
 		guide: STUCK_GUEST_GUIDE,
 	}),
@@ -455,6 +455,7 @@ export const reasonInfo = (code, params = {}, message = null) => {
 		id: params.id,
 		since: params.since && formatDate(params.since),
 		thawed: params.thawed,
+		hostDeleted: params.hostDeleted === true,
 		platform: params.platform,
 		canConfirm: params.canConfirm !== false,
 		used: params.n,
@@ -486,6 +487,11 @@ export const entryInfo = (entry, platform = null) => {
 		? info
 		: { ...info, text: entry.message };
 };
+
+export const verifyEntryInfo = (entry, platform = null) =>
+	Object.hasOwn(VERIFY_REASONS, entry.reason ?? "")
+		? verifyReason(entry.reason, { host: entry.host_name })
+		: entryInfo(entry, platform);
 
 export const hostsCount = (n) => `${n} ${n === 1 ? "host" : "hosts"}`;
 

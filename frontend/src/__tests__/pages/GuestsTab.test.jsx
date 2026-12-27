@@ -263,6 +263,68 @@ describe("GuestsTab", () => {
 		).toBeVisible();
 	});
 
+	it("does not speak of patching when a host is offline for the check", async () => {
+		api.post.mockResolvedValue({
+			data: {
+				queued: 0,
+				not_ready: [
+					{
+						...readiness.hosts[1],
+						host_name: "db-01",
+						reason: "guest_offline",
+					},
+				],
+			},
+		});
+		show();
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Verify all links" }),
+		);
+		expect(
+			await screen.findByText(
+				/1 host could not be checked\. The agent on db-01 is offline, so PatchMon cannot check the link\./,
+			),
+		).toBeVisible();
+	});
+
+	it("speaks of no policy or later patching for a deleted host", async () => {
+		const base = guestSnapshots.snapshots[0];
+		list = NOT_A_HYPERVISOR;
+		api.get.mockImplementation((url) =>
+			Promise.resolve({
+				data: url.endsWith("/guest-snapshots")
+					? {
+							snapshots: [
+								{ ...base, id: "s1", host_id: null, host_name: "old-db" },
+								{
+									...base,
+									id: "s2",
+									host_id: null,
+									host_name: "old-web",
+									stuck_code: "guest_frozen",
+									stuck_at: base.taken_at,
+									thawed: null,
+								},
+							],
+						}
+					: list,
+			}),
+		);
+		const { container } = show();
+		expect(await screen.findByText("old-web")).toBeVisible();
+		expect(container.textContent).toMatch(/not only the updates\./);
+		expect(container.textContent).toMatch(/PatchMon does not repair this\./);
+		expect(container.textContent).not.toMatch(
+			/next scheduled run|patches nothing on this host/,
+		);
+		fireEvent.click(
+			screen.getByRole("button", { name: "The guest is running again" }),
+		);
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog).toHaveTextContent("PatchMon then closes the alert.");
+		expect(dialog).not.toHaveTextContent("patch this host again");
+	});
+
 	it("offers no linking to someone who cannot manage hosts", async () => {
 		access.manage = false;
 		show();
