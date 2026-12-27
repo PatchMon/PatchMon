@@ -124,7 +124,7 @@ describe("own workspaces in the client list on Fleet", () => {
 			"href",
 			"/fleet/workspaces/w5",
 		);
-		expect(screen.getByText(/your backup has to cover/)).toBeInTheDocument();
+		expect(screen.queryByText(/backup/)).toBeNull();
 		expect(pageText()).not.toMatch(/tenant|\bcontext\b/i);
 	});
 
@@ -184,6 +184,46 @@ describe("own workspaces in the client list on Fleet", () => {
 		);
 		expect(familyText(family)).not.toContain("workspaces");
 	});
+
+	it.each([
+		["off", 1],
+		["ready", 2],
+	])("asks again after a while unless they are %s", async (state, times) => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		const { mock } = createWorkspaceServer({
+			workspaces: [],
+			server: { state, message: "", room: 1 },
+		});
+		openApp(mock, LIST);
+		await screen.findByText("No clients yet");
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(35 * 1000);
+		});
+		expect(
+			mock.calls.filter((call) => call === "GET /msp/workspaces"),
+		).toHaveLength(times);
+	});
+
+	it.each([
+		["ready", "ready", "Add a client and choose where it lives."],
+		["off", "ready", /^Add a client and choose its host groups\./],
+		[
+			"ready",
+			"unsupported",
+			"Add a client with its own workspace on this server.",
+		],
+	])(
+		"an empty page with workspaces %s and logins %s says what Add client does",
+		async (state, logins, text) => {
+			const { mock } = createWorkspaceServer({
+				workspaces: [],
+				server: { state, message: "", room: 1 },
+				logins,
+			});
+			openApp(mock, LIST);
+			expect(await screen.findByText(text)).toBeInTheDocument();
+		},
+	);
 
 	it("finds them by their address", async () => {
 		const { mock } = createWorkspaceServer({ clients: [SHARED] });
@@ -254,7 +294,6 @@ describe("own workspaces in the client list on Fleet", () => {
 		const { mock } = createWorkspaceServer({ canManage: false });
 		openApp(mock, LIST);
 		await lines();
-		expect(screen.queryByText(/your backup has to cover/)).toBeNull();
 		await addClient();
 		expect(dialog().getByLabelText(/^Name/)).toBeInTheDocument();
 	});
@@ -509,6 +548,24 @@ describe("one workspace", () => {
 		expect(await screen.findByText(message)).toBeInTheDocument();
 		expect(button("Resume")).toBeDisabled();
 		expect(button("Delete")).toBeEnabled();
+	});
+
+	it.each([
+		["", true, {}, {}],
+		["not ", false, { canManage: false }, {}],
+		["not ", false, {}, { state: "deleted", served: false }],
+	])("%sreminds of the backup", async (_, shown, over, state) => {
+		const { mock } = createWorkspaceServer({
+			workspaces: [workspace(state)],
+			...over,
+		});
+		openApp(mock, PAGE);
+		await screen.findByText("First administrator");
+		await waitFor(() =>
+			expect(screen.queryByText(/Your backup has to cover/) !== null).toBe(
+				shown,
+			),
+		);
 	});
 
 	it("staff who may only look have no buttons", async () => {

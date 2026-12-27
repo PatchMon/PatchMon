@@ -18,7 +18,13 @@ import StateBadge from "./StateBadge";
 import { useWorkspaceAction } from "./useWorkspaceAction";
 import { useWorkspaces } from "./useWorkspaces";
 import { workspaceQuery, workspacesAPI } from "./workspacesApi";
-import { canResume, conditionOf, noticeOf, sizeText } from "./workspaceText";
+import {
+	canResume,
+	conditionOf,
+	isGone,
+	noticeOf,
+	sizeText,
+} from "./workspaceText";
 
 const DELETABLE = ["stopped", "suspended", "deleting"];
 
@@ -287,6 +293,12 @@ const WorkspacePage = ({ first, onPassword }) => {
 				</p>
 			)}
 			<Facts workspace={workspace} />
+			{canManage && !isGone(workspace) && (
+				<p className="text-xs text-secondary-600 dark:text-secondary-300">
+					Your backup has to cover this workspace's database, PatchMon's own and
+					the .env file. Without them the workspace cannot be restored.
+				</p>
+			)}
 		</div>
 	);
 };

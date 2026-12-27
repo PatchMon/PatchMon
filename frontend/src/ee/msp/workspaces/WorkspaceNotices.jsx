@@ -8,16 +8,7 @@ import { connectionsWarning, workspacePath } from "./workspaceText";
 export const WorkspaceWarnings = ({ own }) => {
 	const overloaded = connectionsWarning(own.server);
 	if (!own.canManage || own.current.length === 0) return null;
-	return (
-		<>
-			{overloaded && <FleetNotice>{overloaded}</FleetNotice>}
-			<FleetNotice tone="info">
-				Own workspaces: your backup has to cover every database on this database
-				server, not only PatchMon's own, and the .env file. Without them a
-				workspace cannot be restored.
-			</FleetNotice>
-		</>
-	);
+	return overloaded && <FleetNotice>{overloaded}</FleetNotice>;
 };
 
 export const DeletedWorkspaces = ({ workspaces }) => {

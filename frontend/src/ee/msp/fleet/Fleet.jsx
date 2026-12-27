@@ -243,7 +243,19 @@ const SharedFailed = ({
 	</FleetNotice>
 );
 
-const NoClients = ({ canAdd, servers, addButton }) => (
+const addText = (servers, shared, own) => {
+	if (servers) {
+		return "Add a client to this server's shared workspace, or get a join code for one with their own PatchMon.";
+	}
+	if (!own) {
+		return "Add a client and choose its host groups. Its users then sign in here and see only those hosts.";
+	}
+	return shared
+		? "Add a client and choose where it lives."
+		: "Add a client with its own workspace on this server.";
+};
+
+const NoClients = ({ canAdd, servers, shared, own, addButton }) => (
 	<div className="card px-4 py-12 text-center">
 		<Building2 className="mx-auto mb-4 h-12 w-12 text-secondary-400" />
 		<h2 className="mb-2 text-lg font-medium text-secondary-900 dark:text-white">
@@ -252,9 +264,7 @@ const NoClients = ({ canAdd, servers, addButton }) => (
 		{(canAdd || servers) && (
 			<p className="mx-auto max-w-md text-secondary-600 dark:text-secondary-300">
 				{canAdd
-					? servers
-						? "Add a client to this server's shared workspace, or get a join code for one with their own PatchMon."
-						: "Add a client and choose where it lives."
+					? addText(servers, shared, own)
 					: "Clients show up here once they are added."}
 			</p>
 		)}
@@ -407,6 +417,8 @@ const FleetPage = ({ parts }) => {
 							<NoClients
 								canAdd={canAdd}
 								servers={parts.servers}
+								shared={shared.canAdd}
+								own={own.offered}
 								addButton={addButton}
 							/>
 						)
