@@ -10,7 +10,7 @@ import {
 } from "recharts";
 import { formatDateOnly } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
-import { failedToLoad } from "../../utils/loadErrors";
+import { failedUnknown } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
 
 const ComplianceTrend = ({ hostId, days = 30 }) => {
@@ -22,7 +22,7 @@ const ComplianceTrend = ({ hostId, days = 30 }) => {
 	});
 
 	const trends = query.data;
-	if (failedToLoad(query)) {
+	if (failedUnknown(query)) {
 		return <LoadError query={query} what="the compliance trend" compact />;
 	}
 	if (!trends || trends.length === 0) {

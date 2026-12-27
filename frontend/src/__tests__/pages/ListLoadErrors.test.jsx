@@ -277,6 +277,40 @@ describe("a list the role may not read", () => {
 		expect(screen.queryByRole("button")).toBeNull();
 	});
 
+	it("is left out where it is optional", () => {
+		const { container } = render(
+			<LoadError
+				query={{ isError: true, error: { response: { status: 403 } } }}
+				what="the hosts"
+				compact
+			/>,
+		);
+		expect(container).toBeEmptyDOMElement();
+	});
+
+	it("does not stop a new event rule when the server refuses it", async () => {
+		answers["/notifications/routes"] = [];
+		answers["/notifications/destinations"] = [DESTINATION];
+		answers["/host-groups"] = [{ id: "g1", name: "Web" }];
+		const read = api.get.getMockImplementation();
+		api.get.mockImplementation((url) =>
+			url.startsWith("/hosts/admin/list")
+				? refuse(403, "Insufficient permissions")
+				: read(url),
+		);
+		show(<NotificationPanel panel="routes" />);
+		const button = await screen.findByRole("button", {
+			name: /Add event rule/,
+		});
+		await waitFor(() => expect(button).toBeEnabled());
+		fireEvent.click(button);
+		const dialog = await screen.findByRole("dialog");
+		await waitFor(() =>
+			expect(within(dialog).getAllByRole("button").at(-1)).toBeEnabled(),
+		);
+		expect(dialog).not.toHaveTextContent("Could not load");
+	});
+
 	it("is not asked for in a new event rule, which can then be saved", async () => {
 		refused.permission = "can_manage_hosts";
 		api.get.mockClear();

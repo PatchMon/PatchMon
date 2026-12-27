@@ -122,7 +122,7 @@ import {
 } from "../utils/hostPlatform";
 import { effectivePolicyQueryKey } from "../utils/hostPolicy";
 import { hypervisorKeys, nodeSummaryQuery } from "../utils/hypervisorApi";
-import { failedToLoad, notAllowed, nullWhenMissing } from "../utils/loadErrors";
+import { failedToLoad, loadState, nullWhenMissing } from "../utils/loadErrors";
 import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
@@ -4657,7 +4657,7 @@ const HostDetail = () => {
 									</div>
 								)}
 
-								{!notAllowed(complianceLatestQuery) && (
+								{loadState(complianceLatestQuery) !== "forbidden" && (
 									<LoadError
 										query={complianceLatestQuery}
 										what="the latest scan"
