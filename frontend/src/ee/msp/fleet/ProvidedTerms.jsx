@@ -6,7 +6,7 @@ const LINK = "font-medium text-primary-600 underline dark:text-primary-400";
 const NAME = "PatchMon Enterprise Licence";
 
 export const SENT_TO_PATCHMON = [
-	"About once a day, this server tells PatchMon (9 Technology Group Ltd) its installation ID, version, number of hosts and number of active users. PatchMon also sees its IP address. No host names or user names are sent.",
+	"About once a day, this server tells PatchMon (9 Technology Group Ltd) its installation ID and fingerprint, its version, its number of hosts (in total, by platform and by module, and how many are read-only and since when), its number of active users, and which licence keys and formats it accepts. PatchMon also sees and stores its IP address. No host names or user names are sent.",
 	"If CVE scanning is on, package names and versions are sent too.",
 ];
 

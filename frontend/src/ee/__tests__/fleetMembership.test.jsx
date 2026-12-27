@@ -277,7 +277,7 @@ describe("a join that brings a licence", () => {
 		).toBeInTheDocument();
 		expect(terms.getAllByRole("listitem")).toHaveLength(5);
 		for (const text of [
-			/About once a day, this server tells PatchMon \(9 Technology Group Ltd\) its installation ID, version, number of hosts and number of active users\. PatchMon also sees its IP address\. No host names or user names are sent\./,
+			/About once a day, this server tells PatchMon \(9 Technology Group Ltd\) its installation ID and fingerprint, its version, its number of hosts \(in total, by platform and by module, and how many are read-only and since when\), its number of active users, and which licence keys and formats it accepts\. PatchMon also sees and stores its IP address\. No host names or user names are sent\./,
 			/If CVE scanning is on, package names and versions are sent too\./,
 			/Example MSP sees this server's address, installation ID, version, licence state, why a licence could not be installed, and how many hosts and updates it has\./,
 			/If you leave the fleet, PRO features stop straight away\. If Example MSP ends the licence, they stop within 37 days\. PatchMon and your data stay\./,
