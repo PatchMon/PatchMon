@@ -131,8 +131,11 @@ func notReadyJSON(reasons []hypervisor.Reason, names bool) []notReadyHost {
 // notReadyFor is why a host is not ready, for the person who starts a run. A client user learns nothing about the hypervisor.
 func (h *PatchingHandler) notReadyFor(ctx context.Context, why hypervisor.Reason) []notReadyHost {
 	if clientscope.IsClient(ctx) {
-		return []notReadyHost{{HostID: why.HostID, Reason: hypervisor.SnapshotNotReady, Outcome: why.Outcome,
-			Message: "This host needs a snapshot before patching, and none can be taken now. Ask your provider."}}
+		message := "This host needs a snapshot before patching, and none can be taken now. Ask your provider."
+		if why.Outcome == hypervisor.OutcomeWithoutSnapshot {
+			message = "No snapshot can be taken now. Ask your provider."
+		}
+		return []notReadyHost{{HostID: why.HostID, Reason: hypervisor.SnapshotNotReady, Outcome: why.Outcome, Message: message}}
 	}
 	return notReadyJSON([]hypervisor.Reason{why}, h.namesHosts(ctx))
 }

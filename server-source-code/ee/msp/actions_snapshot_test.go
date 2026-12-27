@@ -38,6 +38,10 @@ func TestAClientsRunKeepsTheSnapshotOfItsPolicy(t *testing.T) {
 			if node := strings.Contains(body, x.r.beta.hosts[0]) || strings.Contains(body, "4242"); node != (name == "staff") {
 				t.Errorf("%s, %s: names the node or guest: %v, %s", rule, name, node, body)
 			}
+			says := map[string]string{"continue": `"message":"No snapshot can be taken now. Ask your provider."`, "block": `"message":"This host needs a snapshot before patching,`}[rule]
+			if strings.Contains(body, says) != (name == "client") {
+				t.Errorf("%s, %s: %s", rule, name, body)
+			}
 			if rule == "continue" {
 				if got := x.value(`SELECT actions->0->>'kind' FROM patch_runs WHERE id = $1`, out["patch_run_id"]); got != "guest_snapshot" {
 					t.Errorf("%s: the run's action is %q", name, got)
