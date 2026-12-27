@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -110,27 +112,24 @@ func placeForRun(w http.ResponseWriter, r *http.Request, runs *store.PatchRunsSt
 	return placeToRead(w, r, readOutputBytes*n, err)
 }
 
-const (
-	// maxStoredList is what all entries of one kind may have together. They are listed at once, so more would take the memory of the server.
-	maxStoredList = 8 << 20
-	// normalEdit is how much longer an entry may always get, however much there is already.
-	normalEdit = 64 << 10
-)
+// placeForStored is placeToRead for all entries of a list with a limit. More than that can be there from before the limit: what no place is large
+// enough for is refused.
+func placeForStored(w http.ResponseWriter, r *http.Request, d database.DBProvider, l store.BoundedList, remove string) *readPlace {
+	rows, bytes, err := l.Size(r.Context(), d.DB(r.Context()))
+	if most := max(17<<20, readLane.limit/4); bytes > most {
+		Error(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("All %s together have %d MB, more than the server can list with its memory (%d MB). Delete some with DELETE %s/{id}, or raise GOMEMLIMIT",
+			l.Name(), bytes>>20, most>>20, remove))
+		return nil
+	}
+	return placeToRead(w, r, readListRow*rows+readTextBytes*bytes, err)
+}
 
-// noRoom answers 409 when others, the bytes that query counts, and added are more than maxStoredList. A new entry has nothing before.
-func noRoom(w http.ResponseWriter, r *http.Request, d database.DBProvider, what string, before, added int, query string, args ...any) bool {
-	if before > 0 && added <= before+normalEdit {
+// writeNoRoom answers a refused entry of a list with a limit.
+func writeNoRoom(w http.ResponseWriter, err error) bool {
+	var full *store.NoRoomError
+	if !errors.As(err, &full) {
 		return false
 	}
-	var others int64
-	if err := d.DB(r.Context()).RawQueryRow(r.Context(), query, args...).Scan(&others); err != nil {
-		slog.Error("size of a stored list unknown", "what", what, "error", err)
-		Error(w, http.StatusInternalServerError, "Failed to check the size of all "+what)
-		return true
-	}
-	if others+int64(added) <= maxStoredList {
-		return false
-	}
-	Error(w, http.StatusConflict, "All "+what+" together can have 8 MB. Delete one, or make this one shorter")
+	Error(w, http.StatusConflict, full.Error())
 	return true
 }

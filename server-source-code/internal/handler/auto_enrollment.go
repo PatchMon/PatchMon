@@ -96,7 +96,7 @@ func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *sto
 
 // List handles GET /auto-enrollment/tokens
 func (h *AutoEnrollmentHandler) List(w http.ResponseWriter, r *http.Request) {
-	place := placeForRows(w, r, h.tokens, `SELECT allowed_ip_ranges, metadata, scopes FROM auto_enrollment_tokens`)
+	place := placeForStored(w, r, h.tokens, store.EnrolmentTokens, "/api/v1/auto-enrollment/tokens")
 	if place == nil {
 		return
 	}
@@ -163,11 +163,6 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		if h.groupRefused(w, r, *req.DefaultHostGroupID) {
 			return
 		}
-	}
-
-	ranges, _ := json.Marshal(req.AllowedIPRanges)
-	if noRoom(w, r, h.tokens, "tokens", 0, len(ranges)+len(req.Metadata)+len(req.Scopes), storedTokens, "") {
-		return
 	}
 
 	// Parse metadata to check integration_type for scope validation
@@ -252,6 +247,9 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Scopes:             scopesBytes,
 		UpdatedAt:          now,
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if errors.Is(err, store.ErrTokenOwner) {
 		Error(w, http.StatusConflict, "A client user cannot own an active token")
 		return
@@ -396,6 +394,9 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		}
 		return nil
 	})
+	if writeNoRoom(w, err) {
+		return
+	}
 	if errors.Is(err, store.ErrTokenOwner) {
 		Error(w, http.StatusConflict, "This token belongs to a client user, so it cannot be active. Delete it and create a new one")
 		return
