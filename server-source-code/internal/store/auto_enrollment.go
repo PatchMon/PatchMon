@@ -171,16 +171,16 @@ func RowToTokenListItem(r db.ListAutoEnrollmentTokensRow) TokenListItem {
 	if r.HgID != nil {
 		item.HostGroups = &HostGroupBrief{
 			ID:    *r.HgID,
-			Name:  deref(r.HgName),
+			Name:  r.HgName,
 			Color: deref(r.HgColor),
 		}
 	}
 	if r.UID != nil {
 		item.Users = &UserBrief{
 			ID:        *r.UID,
-			Username:  deref(r.UUsername),
-			FirstName: r.UFirstName,
-			LastName:  r.ULastName,
+			Username:  r.UUsername,
+			FirstName: nilIfEmpty(r.UFirstName),
+			LastName:  nilIfEmpty(r.ULastName),
 		}
 	}
 	return item

@@ -14,6 +14,7 @@ func TestALongNameFromAnOlderVersionIsRepeatedShort(t *testing.T) {
 	f := newListReadFixture(t)
 	shrinkReadLane(t, 1<<40, time.Second, time.Minute)
 	f.mux.Get("/routes", (&NotificationsHandler{db: f.d}).ListRoutes)
+	f.mux.Get("/tokens", NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(f.d), nil, nil, nil, nil, nil, nil).List)
 	user := seedEditUser(t, store.NewUsersStore(f.d), "admin")
 	f.exec(`UPDATE users SET first_name = repeat('é', 500000), last_name = NULL WHERE id = $1`, user.ID)
 	f.exec(`DELETE FROM notification_routes`)
@@ -24,14 +25,21 @@ func TestALongNameFromAnOlderVersionIsRepeatedShort(t *testing.T) {
 	f.exec(`INSERT INTO host_groups (id, name, description, updated_at) VALUES ('g', 'long', repeat('é', 500000), NOW()), ('none', 'none', NULL, NOW())`)
 	f.exec(`INSERT INTO hosts (id, friendly_name, ip, os_type, os_version, api_id, api_key, status, updated_at) SELECT 'h' || n, 'h' || n, '10.0.0.1', 'debian', '12', 'p' || n, 'k' || n, 'active', NOW() FROM generate_series(1, 1000) n`)
 	f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) SELECT 'm' || n, 'h' || n, 'g' FROM generate_series(1, 1000) n UNION ALL SELECT 'x', 'h1', 'none'`)
+	f.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, created_by_user_id, allowed_ip_ranges, default_host_group_id, updated_at) SELECT 't' || n, 't' || n, 't' || n, '', $1, '{}', 'g', NOW() FROM generate_series(1, 1000) n`, user.ID)
 
-	for _, path := range []string{"/routes", "/routes?fields=id,name", "/alerts"} {
+	for _, path := range []string{"/routes", "/routes?fields=id,name", "/alerts", "/tokens"} {
 		out := &discardedAnswer{h: http.Header{}}
 		live := peakHeap(func() { f.ServeHTTP(out, httptest.NewRequest(http.MethodGet, path, nil)) })
 		t.Logf("%s: answer %.1f MiB, took %.1f MiB", path, float64(out.n)/mib, float64(live)/mib)
 		if out.code != http.StatusOK || out.n > 3*mib || live > 16*mib {
 			t.Errorf("%s: %d, answer %d, took %d", path, out.code, out.n, live)
 		}
+	}
+
+	var tokens []store.TokenListItem
+	if err := json.Unmarshal(f.get("/tokens").Body.Bytes(), &tokens); err != nil || len(tokens) != 1000 || tokens[0].HostGroups.Name != "long" || tokens[0].Users.Username != user.Username ||
+		len([]rune(*tokens[0].Users.FirstName)) != 255 || tokens[0].Users.LastName != nil {
+		t.Errorf("%d tokens, %v", len(tokens), err)
 	}
 
 	var routes []struct {
