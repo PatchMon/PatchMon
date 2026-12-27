@@ -323,19 +323,105 @@ PatchMon 2.2.0 changes the database the first time it starts, and an earlier ver
 docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-before-2.2.0.sql
 ```
 
-Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`, and check that the file is not empty before you continue. On a community-script install (Proxmox LXC, bare-metal Postgres) the equivalent is `sudo -u postgres pg_dump -d patchmon_db > patchmon-before-2.2.0.sql`.
+Use your own `POSTGRES_USER` and `POSTGRES_DB` if you changed them in `.env`. If you installed PatchMon with the Proxmox community script, follow [Community-script installs](#before-you-upgrade-community-script) instead of this step.
 
-Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack:
+Then check that the file is complete:
 
 ```bash
-docker compose down
-docker volume rm <project>_postgres_data
-docker compose up -d --wait database
-docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql
+grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && echo complete
+```
+
+This must print `complete`. If it prints nothing, the file is empty or cut off, for example because the disk was full: make the backup again before you continue. A backup you made yourself with `pg_dump -Fc` needs another check, which must print `complete` too: `docker compose exec -T database pg_restore -f /dev/null < file.dump && echo complete`.
+
+Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack.
+
+**If you have a PatchMon PRO licence, remove it before you go back,** while 2.2.0 is still running: **Remove licence** under **Settings → Licence** (see [Licence](https://patchmon.net/docs/patchmon-admin-guide#licence) in the admin guide). This releases the licence, and works only while the licence service can be reached. After you upgrade again, enter your licence key. If you don't have it, if PatchMon says the licence is in use on another server, or if 2.2.0 no longer starts, contact us at support@patchmon.net.
+
+Then restore:
+
+```bash
+grep -q '^-- PostgreSQL database dump complete' patchmon-before-2.2.0.sql && \
+P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
+docker compose down && \
+docker volume rm -f "${P}_postgres_data" "${P}_redis_data" && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=postgres_data)" ] || { echo 'STOP: the database volume is still there'; false; }; } && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=redis_data)" ] || { echo 'STOP: the Redis volume is still there'; false; }; } && \
+docker compose up -d --wait database && \
+docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d patchmon_db < patchmon-before-2.2.0.sql && \
 docker compose up -d
 ```
 
-Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). Anything recorded after the backup was taken is lost.
+Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
+
+If it says that a volume is still there, your volumes have names of their own: find them with `docker volume ls`, remove them with `docker volume rm`, and paste the block again. If your compose file declares the volumes as `external` or keeps the data in folders instead of volumes, the block cannot tell: remove the volumes, or empty the folders, of `database` and `redis` yourself after `docker compose down`.
+
+Anything recorded after the backup was taken is lost.
+
+The block also deletes the Redis data, because jobs that 2.2.0 left there could otherwise still start on your hosts. With it go waiting jobs, the job history under **Automation** and alerts that were not sent yet. Your accounts, hosts and settings are in the database.
+
+Patch runs that were waiting or planned for later when you made the backup still show as **Queued** or **Scheduled**, but no longer start. A queued one also blocks new runs on its host for up to 24 hours. Delete them all under **Patching** and create them again.
+
+##### Community-Script Installs (Proxmox LXC) {#before-you-upgrade-community-script}
+
+The community script always installs the newest version. It cannot install an older one, so your way back is a Proxmox backup of the whole container.
+
+**Before the upgrade**
+
+1. Do steps 2 to 9 below while PatchMon is still running. Instead of `docker compose exec database psql ...`, use `sudo -u postgres psql -d patchmon_db`. Step 10 is for Docker only.
+2. In the container, as root, stop PatchMon and keep it from starting by itself. A container restored from the backup then starts without it:
+
+   ```bash
+   systemctl disable --now patchmon-server
+   ```
+
+3. In Proxmox, back up the container: select it, open **Backup** and click **Backup now**, or use `vzdump`. Check that the backup finished without an error.
+4. In the container, switch the service on again:
+
+   ```bash
+   systemctl enable patchmon-server
+   ```
+
+5. Run the script's update straight away. It starts PatchMon. If it finds no newer version, PatchMon stays off: start it with `systemctl start patchmon-server`.
+6. [Fetch the agent signatures](#community-script-agent-signatures). Without them, agents do not update.
+
+**Going back**
+
+1. If you have a PatchMon PRO licence, remove it first, as described above.
+2. In Proxmox, restore the backup and start the container. PatchMon stays off.
+3. In the container, as root, clear the Redis data of PatchMon. Otherwise patch runs that have come due since the backup start at once:
+
+   ```bash
+   redis-cli -n 0 FLUSHDB
+   redis-cli SAVE
+   ```
+
+   This deletes everything in database number 0. The script gives PatchMon a Redis of its own, so nothing else is in it. If you changed the Redis settings in `/opt/patchmon/.env`, use the number from `REDIS_DB` after `-n`, and add `-h`, `-p`, `--user` or `--askpass` to both commands to match the others. Never use `FLUSHALL`.
+4. Start PatchMon:
+
+   ```bash
+   systemctl enable --now patchmon-server
+   ```
+
+Anything recorded after the backup is lost. Patch runs that show as **Queued** or **Scheduled** no longer start: delete them and create them again.
+
+> We tried the Redis commands in a container, but not the whole way back on a community-script install. If you can, try it on a copy of the container first, with its network disconnected.
+
+##### Agent Signatures on Community-Script Installs {#community-script-agent-signatures}
+
+The community script downloads the agents, but not their signature files (checked on 27 December 2026). Without these files, a 2.2.0 server offers no update to most hosts that run 2.1.8, and agents from 2.2.0 on refuse every update. Do this as root in the container **after each PatchMon update**, because the update deletes the files again. No restart is needed:
+
+```bash
+V=$(/opt/patchmon/agents/patchmon-agent-linux-$(dpkg --print-architecture) --version | awk '{print $NF}'); echo "$V"
+curl -fsSL "https://github.com/PatchMon/PatchMon/releases/download/v$V/release-signatures-v$V.tar.gz" | tar -xz --no-same-owner --strip-components=1 -C /opt/patchmon/agents agents
+```
+
+The first line prints the version, for example `2.2.0`. Then check the files in the same window:
+
+```bash
+/opt/patchmon/patchmon-server agent-files --without-macos "$V" /opt/patchmon/agents
+```
+
+This must list ten files and end without an error. If it says `the server reads version ""` for a file, its signature is missing: run the two lines above again.
 
 **2. Check for duplicate usernames and emails**
 
@@ -565,7 +651,11 @@ The script does **not** start the new stack, and it does **not** back up your da
   docker compose exec -T database pg_dump -U patchmon_user -d patchmon_db > patchmon-1.4.2.sql
   ```
 
-  Check that the file is not empty before you continue.
+  Check that the file is complete. This must print `complete`; if it prints nothing, make the backup again:
+
+  ```bash
+  grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql && echo complete
+  ```
 - You end up on the newest 2.x release, which has stricter rules for accounts. Run the three queries in step 2 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0) as well, and resolve any duplicates first.
 
 **Run the migration**
@@ -598,16 +688,21 @@ If the server exits straight after the `applied successfully` line, check the se
 If the script fails part-way, it prints the commands to restore your original files from the backup folder. If 2.0.0 has already started against your database, restore the database as well:
 
 ```bash
-docker compose down
-cp backup-1-4-2-<timestamp>/docker-compose.yml docker-compose.yml
-cp backup-1-4-2-<timestamp>/.env .env
-docker volume rm <project>_postgres_data
-docker compose up -d --wait database
-docker compose exec -T database psql -U patchmon_user -d patchmon_db < patchmon-1.4.2.sql
+grep -q '^-- PostgreSQL database dump complete' patchmon-1.4.2.sql && \
+P=$(docker compose config | sed -n 's/^name: //p') && [ -n "$P" ] && \
+docker compose down && \
+cp backup-1-4-2-<timestamp>/docker-compose.yml docker-compose.yml && \
+cp backup-1-4-2-<timestamp>/.env .env && \
+docker volume rm -f "${P}_postgres_data" && \
+{ [ -z "$(docker volume ls -q -f label=com.docker.compose.project="$P" -f label=com.docker.compose.volume=postgres_data)" ] || { echo 'STOP: the database volume is still there'; false; }; } && \
+docker compose up -d --wait database && \
+docker compose exec -T database psql -v ON_ERROR_STOP=1 -1 -U patchmon_user -d patchmon_db < patchmon-1.4.2.sql && \
 docker compose up -d
 ```
 
-Replace `<project>` with your Compose project name (`patchmon` unless you changed it; `docker volume ls` shows it). If you had no `.env` before migrating, delete the new one instead of copying it back.
+Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
+
+Replace `<timestamp>` with the one of your backup folder. If you had no `.env` before migrating, replace the line that copies `.env` with `rm -f .env && \`.
 
 **Clean up**
 
@@ -8386,11 +8481,11 @@ docker compose up -d server
 
 Log in with local credentials, fix the OIDC config, and flip it back.
 
-> **Always take a database backup before running `UPDATE` statements.** Check that the file is not empty before you continue.
+> **Always take a database backup before running `UPDATE` statements.** The last command must print `complete` before you continue.
 >
 > ```bash
 > docker compose exec -T database sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > patchmon-backup-$(date +%F).sql
-> ls -l patchmon-backup-*.sql
+> grep -q '^-- PostgreSQL database dump complete' patchmon-backup-$(date +%F).sql && echo complete
 > ```
 
 ### 10. Quick-Reference: When to Restart What
@@ -8655,6 +8750,7 @@ ls -la /usr/local/bin/patchmon-agent.backup.*
 
 **Common causes:**
 
+- **PatchMon installed with the Proxmox community script**: the signature files of the agents are missing after an update of PatchMon. The agent log can say `the server sent no release signature`. [Fetch the agent signatures](#community-script-agent-signatures).
 - **Update loop cooldown**: the agent refuses to re-update within 5 minutes of the last attempt. Wait 5 minutes.
 - **Server has not shipped a new binary**: verify on the server that the file in `AGENT_BINARIES_DIR` (or `AGENTS_DIR`) matches the expected architecture. From 2.2.0, `patchmon-server agent-files 2.2.0` (with the version you expect) checks every agent file the server offers and names each one it cannot offer as that version.
 - **Hash mismatch**: the server must send a SHA-256 hash of the binary. If it doesn't, the agent refuses to install (this is mandatory for security, not a bug). Update your server to a release that provides hashes.
