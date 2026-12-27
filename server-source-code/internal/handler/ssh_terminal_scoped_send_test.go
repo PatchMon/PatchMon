@@ -34,7 +34,7 @@ func TestTerminalProxyStopsSendingWhenTheAgentLeavesItsScope(t *testing.T) {
 		if err != nil {
 			return
 		}
-		h.handleConnection(conn, &models.Host{ID: "host", ApiID: "api-1"}, &models.User{}, scope)
+		h.handleConnection(r.Context(), conn, &models.Host{ID: "host", ApiID: "api-1"}, &models.User{}, scope)
 		close(done)
 	}))
 	t.Cleanup(srv.Close)
