@@ -15,9 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -48,7 +46,7 @@ func (f *fixture) consentID() string {
 func TestConsentCannotOutrunDeactivation(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
-	pool, err := database.NewFromURL(ctx, pgtest.URL(t), 60, 1, &config.Config{DBConnectTimeout: 5})
+	pool, err := pgtest.Connect(ctx, pgtest.URL(t), 60, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

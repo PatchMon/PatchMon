@@ -10,7 +10,6 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -75,7 +74,7 @@ func TestRebootsEnabledShowsWhichSideBlocks(t *testing.T) {
 }
 
 func TestRebootsEnabledFailsClosed(t *testing.T) {
-	d, err := database.NewFromURL(context.Background(), pgtest.URL(t), 1, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(context.Background(), pgtest.URL(t), 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

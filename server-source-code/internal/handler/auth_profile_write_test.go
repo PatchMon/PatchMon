@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -23,7 +22,7 @@ import (
 
 func openProfileRaceDB(t *testing.T) *database.DB {
 	t.Helper()
-	d, err := database.NewFromURL(context.Background(), pgtest.URL(t), 40, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(context.Background(), pgtest.URL(t), 40, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

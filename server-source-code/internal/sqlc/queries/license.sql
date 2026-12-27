@@ -305,3 +305,9 @@ WHERE id = sqlc.arg(id)
 
 -- name: TryLicenseProvisionLock :one
 SELECT pg_try_advisory_xact_lock(hashtextextended('patchmon.license-provision', 0))::bool AS locked;
+
+-- name: CountFleetHosts :one
+SELECT
+    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update))::int AS outdated,
+    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update AND p.is_security_update))::int AS security,
+    (SELECT COUNT(*) FROM (SELECT p.package_id FROM host_packages p WHERE p.needs_update AND p.is_security_update GROUP BY p.package_id) t)::int AS security_updates;

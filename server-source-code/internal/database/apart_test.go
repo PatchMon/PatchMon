@@ -5,8 +5,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/jackc/pgx/v5"
 )
@@ -14,7 +12,7 @@ import (
 func TestALockHeldApartLeavesThePoolFree(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	d, err := database.NewFromURL(ctx, pgtest.URL(t), 1, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(ctx, pgtest.URL(t), 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

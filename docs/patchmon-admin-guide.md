@@ -475,7 +475,7 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **Licence in the main menu.** The left sidebar shows only the logo; your edition is shown by **Licence** in the **System** section of the main menu, which opens **Settings > Licence**. Next to the word it names your edition: **Community** when there is no licence, **Registered** for the free registered licence (Community Registered), **PRO trial** during a trial, **PRO** for a licence without a name that holds a PRO module, otherwise the licence's own name; on PatchMon Cloud your licence's label, such as **Cloud Free** or **Cloud Pro**, or **Cloud** when it has none. A long name is cut short with an ellipsis. Under it, a status appears only when it needs attention: **Trial: N days left** (amber in the last 7 days), **Expires in N days** (only once the licence service reports that the term is ending, so a licence that renews automatically never shows it; red in the last 7 days), **Over limit** (red), **Trial ended** (red) when a trial has ended, and **Read-only** (red) when a licence has become read-only. The item has no payment status. When the sidebar is collapsed, the item is an icon with a small amber or red dot for a warning; hover over it for the edition and status. The item is shown to everyone who can see **Settings**. For users who can open the Licence page (`can_manage_license`, or on PatchMon Cloud also `can_manage_billing`) it is a link; for everyone else it is plain text showing the edition. Only `can_manage_license` sees the status, because it comes from the licence status, which needs that permission.
 
-**A server that an IT provider looks after.** If this server has joined a provider's fleet and has no working licence of its own, the page says **Managed by** and the provider's name, and shows no plans or offers. The menu says **Managed**.
+**A server that an IT provider looks after.** If this server has joined a provider's fleet and has no working licence of its own, the page says **Managed by** and the provider's name, and shows no plans or offers. The menu says **Managed**. See the Operator Guide, [Joining your IT provider's fleet](https://patchmon.net/docs/patchmon-operator-guide#fleet-join-code).
 
 **macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers. Anyone else sees a message asking them to contact an administrator.
 
@@ -3186,7 +3186,7 @@ When a change turns CVE scanning on for a host, including adding the host to a g
 
 ### Snapshot before Patching {#snapshot-before-patching}
 
-A host policy can take a snapshot of a virtual machine or container on its Proxmox VE node just before PatchMon installs updates on it. It applies to every real run on the host: scheduled, in a rollout, started by hand and in bulk. Dry runs never take one. On a cluster with more than one node, treat this as beta.
+A host policy can take a snapshot of a virtual machine or container on its Proxmox VE node just before PatchMon installs updates on it. It applies to every real run on the host: scheduled, in a rollout, started by hand and in bulk. Dry runs never take one.
 
 **Turn it on**
 
@@ -3213,6 +3213,10 @@ Snapshots need Proxmox VE 9.1 or newer; Proxmox VE 8 has been [out of support si
 | Container with a folder added by a raw `lxc.mount.entry` line | Yes, but the folder is not part of the snapshot. The patch run says how many there are |
 | Guest that uses high availability or replication | No |
 | Virtual machine without a UUID in its settings (`smbios1`) | No |
+
+**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests on local ZFS that we switched off and moved to the other node, before a run or together with their snapshot. PatchMon then deleted the snapshot on the new node. We have not tested moving a guest while it runs or while PatchMon is patching it, shared storage, larger clusters or physical ones. A guest under high availability or replication gets no snapshot; in our test PatchMon refused both.
+
+If the cluster has no quorum, PatchMon cannot take a snapshot, and your choice under "If a snapshot cannot be taken" applies. The run can then say that the node could not confirm which guest the host is, although the link is fine. Run `pvecm status` on the node. If it says `Quorate: No`, bring the cluster back first, then start the run again.
 
 PatchMon takes no snapshot when the storage is 85% full or more. You can change that limit on the node, see `guest_snapshot_max_used_percent` in the Operator Guide. Memory is not included. With the QEMU guest agent, Proxmox VE pauses the file systems of a virtual machine for a moment, so the files are consistent. Without it, a machine starts after going back as it would after a power cut.
 
@@ -3241,6 +3245,7 @@ To go back, open the patch run and follow **How to go back to this snapshot**. P
 
 - **If you deleted the guest in Proxmox VE,** its snapshot went with it, but PatchMon keeps the record and an alert. Select **Delete snapshot** in PatchMon too. It then closes the record, unless a node of the cluster may still have the guest. PatchMon only knows the nodes that run its agent, so check the other nodes of the cluster first.
 - **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. When you delete a node, PatchMon lists the snapshots it still has there. Their names start with `patchmon-`, so you can also delete them in Proxmox VE. If the node is already gone from PatchMon, delete the snapshot in Proxmox VE by hand first, then select **Delete snapshot** in PatchMon to close its record.
+- **If you want to move the guest to another node,** its snapshot can be in the way. Proxmox VE then refuses to move a guest with disks on LVM-thin (`non-migratable snapshot exists`), and a running virtual machine whose disks are on the node's local storage (`online storage migration not possible if non-replicated snapshot exists`). Select **Delete snapshot** in PatchMon first. A guest on local ZFS that is switched off can be moved together with its snapshot.
 - **If you deleted the host from PatchMon,** its snapshot is still deleted when it is due. Until then you find it on the node's **Guests** tab.
 - **If you go back to an older PatchMon version** that does not know snapshots, they stay in Proxmox VE. Delete them there by hand.
 
@@ -3376,17 +3381,32 @@ PatchMon does not stop the task, because that can leave the guest locked, paused
 
 **A container with a FUSE mount.** The snapshot freezes the container, and with it the process that has to answer for the mount. Do not use `lxc-unfreeze` while the task is running: in our tests it hung and did not thaw the container. Do this as root on the node:
 
-If the process of the mount was stopped, let it go on. Then take the freeze off for a few seconds and put it back:
+1. If the process of the mount was stopped, let it go on. Then take the freeze off for a few seconds and put it back:
 
-```bash
-echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
-sleep 5
-echo 1 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
-```
+   ```bash
+   echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
+   sleep 5
+   echo 1 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
+   ```
 
-In our tests the task then ended within 2 seconds, the container was thawed, and the mount still worked.
+   In our tests the task then ended within 2 seconds, the container was thawed, and the mount still worked.
 
-If the task still does not end, stop it as described in step 3.
+2. If the task still does not end, end the mount. The container loses it until you mount it again. Find the number of its connection first. This example is for a mount of the program `bindfs`:
+
+   ```bash
+   for p in $(pgrep -x bindfs); do awk -v p=$p '{for (i=7; i<NF && $i != "-"; i++); t=$(i+1)} t ~ /^fuse/ && t != "fuse.lxcfs" && t != "fusectl" {split($3,a,":"); print p, a[2], $5}' /proc/$p/mountinfo; done
+   ```
+
+   Each line shows a process, the number of the connection and the folder, for example `7818 57 /mnt/f`. The list covers all containers on the node, and two containers can use the same folder. So take a line only if both are true:
+
+   - The folder is the one of your mount. Never take a line under `/proc` or `/sys`.
+   - The process belongs to your container: `cat /proc/7818/cgroup` names `lxc/112/`.
+
+   Do not guess the number: Proxmox VE uses such a connection for all containers of the node together. Then end the one of your mount:
+
+   ```bash
+   echo 1 > /sys/fs/fuse/connections/57/abort
+   ```
 
 When the task has ended, read both `cgroup.freeze` files again. If one says `1`, thaw the container as described [above](#guest-frozen).
 
@@ -4198,6 +4218,8 @@ Docker Bench is not available on macOS. The toggle is hidden for Macs and a Dock
 #### 4. Windows Server baseline: Windows Server 2016 to 2025
 
 **What it is.** On Windows Server the agent checks the server against Microsoft's Azure security baseline: registry settings, audit policy, user rights, and password and lockout policy. The rules are built into the Windows agent, so there is nothing to install and nothing is downloaded. It covers Windows Server 2016, 2019, 2022 and 2025. Windows 10 and 11 and older servers are not covered, and their Compliance tab says so.
+
+We tested the scanner on Windows Server 2016, 2019, 2022 and 2025 with Desktop Experience, and on a French Windows Server 2022. We have not tested it on Server Core, on multi-session editions, on Windows Server 2019 as a domain controller, on Windows Server 2022 as a domain member, on servers that run Bitdefender, or with Defender attack surface reduction rules set by Group Policy.
 
 **One profile, three roles.** There is one profile, **Windows Server baseline (adapted from Microsoft Azure)**. The agent works out whether the server is a domain controller, a domain member or not in a domain, and uses the rules for that role. The Compliance tab shows the result under **Checked as**. Depending on the version and role, that is between 200 and 370 rules.
 
@@ -6009,8 +6031,8 @@ Organisation-wide control.
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
-| `can_view_fleet` | View Fleet | Open the **Fleet** page: every client's name, address, status and counts. Needs a licence with MSP Mode. Granted to `superadmin` and `admin` only, including on upgrade. |
-| `can_manage_fleet` | Manage Fleet | Add clients to the fleet, confirm the servers that join, and remove them. Also opens the **Fleet** page. Granted to `superadmin` and `admin` only, including on upgrade. |
+| `can_view_fleet` | View Fleet | For IT providers with MSP Mode: see the clients with their own server on the **Fleet** page. |
+| `can_manage_fleet` | Manage Fleet | For IT providers with MSP Mode: add, confirm and remove those clients on the **Fleet** page. |
 | `can_export_data` | Export Data | Reserved. It does not currently restrict exports: anyone who can view a list can export it |
 
 > **Billing:** `can_manage_billing` opens **Settings > Billing**, on PatchMon Cloud and on self-hosted installs. On PatchMon Cloud it also opens **Settings > Licence**, where a role without `can_manage_license` sees the plan but not the licence details. A role with `can_manage_license` alone sees the licence without the Billing page. See [Billing](#billing).
@@ -6867,3 +6889,6 @@ If your administrator has turned subscriptions off, the window says so instead o
 
 ---
 
+## MSP Mode for IT Providers {#for-it-providers}
+
+MSP Mode is for IT providers who look after the servers of several clients. If your licence includes it, you find its guide in the customer portal under **Help & guides**. MSP Mode is not available on PatchMon Cloud.

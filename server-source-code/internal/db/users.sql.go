@@ -826,6 +826,17 @@ func (q *Queries) GetUserRoleForShare(ctx context.Context, id string) (GetUserRo
 	return i, err
 }
 
+const hasWorkspaces = `-- name: HasWorkspaces :one
+SELECT EXISTS (SELECT 1 FROM msp_workspaces)
+`
+
+func (q *Queries) HasWorkspaces(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, hasWorkspaces)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const linkUserDiscordIfUnlinked = `-- name: LinkUserDiscordIfUnlinked :execrows
 UPDATE users SET
     discord_id = $1, discord_username = $2, discord_avatar = $3,

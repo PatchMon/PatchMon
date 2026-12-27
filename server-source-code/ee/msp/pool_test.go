@@ -20,11 +20,11 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
 
 func (o *owner) scoped(ctx context.Context) context.Context {
@@ -261,7 +261,7 @@ func TestConnectionThroughAPoolerIsRefused(t *testing.T) {
 	seedAll(r)
 	direct := connString(t, r.d)
 	proxied := handshakeChanger(t, direct)
-	d, err := database.NewFromURL(t.Context(), proxied, 2, 0, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(t.Context(), proxied, 2, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

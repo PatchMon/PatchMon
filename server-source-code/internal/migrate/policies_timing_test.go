@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	pmmigrate "github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/jackc/pgx/v5"
@@ -72,7 +72,7 @@ func TestPoliciesCopyKeepsLegacyTiming(t *testing.T) {
 	seedLegacyPolicies(t, conn)
 	upAll(t, dbURL)
 
-	d, err := database.NewFromURL(ctx, dbURL, 2, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(ctx, dbURL, 2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +184,7 @@ func TestPoliciesCopyReportsAmbiguousHosts(t *testing.T) {
 		t.Errorf("want one notice for h8, got %d: %v", h8, notices)
 	}
 
-	d, err := database.NewFromURL(ctx, dbURL, 2, 1, &config.Config{DBConnectTimeout: 5})
+	d, err := pgtest.Connect(ctx, dbURL, 2, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

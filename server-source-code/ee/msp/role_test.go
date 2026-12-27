@@ -11,11 +11,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -36,7 +34,7 @@ func useOwnRole(t *testing.T) string {
 
 func admin(t *testing.T, sql string) {
 	t.Helper()
-	conn, err := pgx.Connect(context.Background(), os.Getenv(pgtest.EnvURL))
+	conn, err := pgtest.Conn(context.Background(), os.Getenv(pgtest.EnvURL))
 	if err != nil {
 		t.Fatal("cannot connect as the test administrator")
 	}
@@ -64,7 +62,7 @@ func installAs(t *testing.T, attributes string) (d *database.DB, user string) {
 	if err := migrate.Run(u.String(), slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
 		t.Fatal(err)
 	}
-	d, err = database.NewFromURL(t.Context(), u.String(), 4, 0, &config.Config{DBConnectTimeout: 5})
+	d, err = pgtest.Connect(t.Context(), u.String(), 4, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

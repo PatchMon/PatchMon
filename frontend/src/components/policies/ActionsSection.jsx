@@ -95,8 +95,7 @@ const ActionsSection = ({
 						help="From 1 to 14. PatchMon then deletes it. If the run failed or the host is not healthy after it, it is kept for at least 7 days from then."
 					/>
 					<p className="md:col-span-2 text-xs text-secondary-600 dark:text-secondary-300">
-						<span className="badge-secondary mr-1.5">Beta on clusters</span>
-						Tested on virtual nodes only.
+						Works on clusters too. Tested on a cluster of two virtual nodes.
 					</p>
 				</>
 			)}

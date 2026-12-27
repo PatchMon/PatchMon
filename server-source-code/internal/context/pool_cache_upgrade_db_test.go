@@ -51,7 +51,7 @@ func newUpgradeFleet(t *testing.T, n int) *upgradeFleet {
 		t.Skipf("%s not set", pgtest.EnvURL)
 	}
 	ctx := stdctx.Background()
-	admin, err := pgx.Connect(ctx, base)
+	admin, err := pgtest.Conn(ctx, base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,7 +108,7 @@ func (f *upgradeFleet) contexts(name string, n int, version uint) []*Entry {
 }
 
 func (f *upgradeFleet) cache(limit int) *PoolCache {
-	c := NewPoolCache(f.reg, &config.Config{DBConnectTimeout: 5, HostPoolMaxConns: 2, HostPoolMinConns: 1, ContextMigrationLimit: limit}, 0,
+	c := NewPoolCache(f.reg, &config.Config{DBConnectTimeout: pgtest.ConnectTimeout, HostPoolMaxConns: 2, HostPoolMinConns: 1, ContextMigrationLimit: limit}, 0,
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	f.t.Cleanup(func() {
 		c.mu.Lock()

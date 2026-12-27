@@ -2924,14 +2924,36 @@ To replace the licence, replace the file; the server picks it up within 15 minut
 
 #### Joining your IT provider's fleet {#fleet-join-code}
 
-If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join.
+If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join. A workspace on PatchMon Cloud cannot join a fleet.
 
-**Whoever controls `.env` agrees to the join.** The server does not ask again. It gives the provider its install ID when it joins, and from then on regularly sends its address, PatchMon version, licence state, host counts, how many hosts have updates or security updates waiting, and how many different packages have security updates. It does not send host names, users or package names. **Settings → Licence** lists exactly what this server shares. There you can also leave the fleet.
+**Whoever controls `.env` agrees to the join.** With a code in `.env` the server does not ask again.
+
+**What is shared**
+
+Your server sends a summary to the provider about every 5 minutes. The provider cannot sign in to your server through the fleet or change anything on it.
+
+| The provider gets | The provider does not get |
+|---|---|
+| The server's address and IP address | Host names |
+| Its installation ID and PatchMon version | Package names |
+| The state of its licence, and whose licence it is | User accounts |
+| How many hosts it has, in total and in the last 30 days | |
+| How many hosts have updates waiting | |
+| How many hosts have security updates waiting, and how many different packages these are | |
+| If the provider gives you a licence: why it could not be installed | |
+| Totals per client with their names, only if you switch on **Share totals per client**. The switch is there only if your server has clients of its own | |
+
+**Settings → Licence** lists what this server shares, under **What is shared**. You need the **Manage licence** permission to see it, and to join or leave.
 
 **One server**
 
 - **New server:** the setup script asks for the code and saves it in `.env`. If you set up by hand, add `PATCHMON_FLEET_JOIN=pmjoin1_...` to `.env` before the first start.
-- **Running server:** go to **Settings → Licence** and click **Join a fleet**. Or add the line to `.env` and run `docker compose up -d`; `docker compose restart` does not read `.env` again.
+- **Running server, in the web interface:**
+  1. Go to **Settings → Licence** and click **Join a fleet**.
+  2. Paste the code and click **Look up**.
+  3. Check the address. It must be your provider's. Anyone can use any name.
+  4. Read what is shared, then click **Join this fleet**.
+- **Running server, with `.env`:** add the line to `.env` and run `docker compose up -d`; `docker compose restart` does not read `.env` again.
 
 A used code can stay in `.env`. It does nothing. Remove a code that was never used: if the server leaves its fleet, it tries that code.
 
@@ -2977,6 +2999,31 @@ An older `docker-compose.yml` also passes the code to the database and Redis con
 ```
 
 > **Moving the server to a new machine:** stop the old server first (`docker compose stop server`), then copy the database and `.env`, and do not start the old one again. The server cannot read its fleet membership without the keys in `.env`. If two servers report as one, or the new one starts from a backup older than the last report, the provider's server pauses it until the provider resumes it.
+
+> **Never use Leave fleet on a copy of your server,** for example one you started from a backup for a test. PatchMon does not always notice a copy, and what you do there can end the membership of the real server. Keep such a copy away from the network.
+
+**What changes on a server that has joined**
+
+While the server has no working licence of its own, PatchMon sends people to the provider instead of offering plans:
+
+| Place | What it shows |
+|---|---|
+| **Settings → Licence** | **Managed by** and the provider's name, and that people should ask the provider about PRO features. No plans, no **Register free**, no **Buy PRO** |
+| **Billing** and **Support** | The same badge, and that people should ask the provider |
+| The menu | **Managed** next to **Licence** |
+| A page that needs a PRO module | That people should ask the provider |
+
+Everybody who signs in on the server sees the provider's name, except external users (people of a client who see only their own hosts). If the provider's server sends no name, its address is shown.
+
+**Apply licence** stays. With a working licence of your own, also the free Community Registered one or a trial, you see the normal pages again. The same goes for a paid licence of your own that has ended, because you can still renew it.
+
+**Leaving the fleet**
+
+Go to **Settings → Licence** and click **Leave fleet**. This works also when the provider's server cannot be reached. Your hosts and data stay, and the normal pages come back at once. To join again you need a new code.
+
+**If your licence comes from the provider,** PRO features stop straight away when you leave, unless you apply your own licence first.
+
+If you leave within about a day after you moved the server or restored it from a backup, the provider may not be told. Ask them to remove your server from their fleet. A licence from the provider then stays until you choose **Remove licence**.
 
 #### CVE scanning
 
@@ -5684,6 +5731,8 @@ This concerns hosts where `systemctl` is installed but systemd is not running, a
 ```bash
 nohup /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
 ```
+
+Later updates do not need this: from 2.2.0 on, the agent restarts itself on such hosts.
 
 Then make sure that the agent also starts after a reboot. The 2.1.8 installer did not always add the `@reboot` entry shown above. This command, run as root, adds it if it is missing:
 
