@@ -12,7 +12,7 @@ const readHidden = (data) =>
 
 export const useCalendarPrefs = () => {
 	const queryClient = useQueryClient();
-	const toast = useToast();
+	const { error: showError } = useToast();
 	const prefs = useQuery(userPreferencesQuery);
 
 	const mutation = useMutation({
@@ -31,7 +31,7 @@ export const useCalendarPrefs = () => {
 			if (context?.previous !== undefined) {
 				queryClient.setQueryData(KEY, context.previous);
 			}
-			if (!quiet) toast.error("Could not save your calendar preferences");
+			if (!quiet) showError("Could not save your calendar preferences");
 		},
 		onSettled: () => queryClient.invalidateQueries({ queryKey: KEY }),
 	});
@@ -40,17 +40,27 @@ export const useCalendarPrefs = () => {
 
 	const updateHidden = useCallback(
 		(updater) => {
-			const current = readHidden(queryClient.getQueryData(KEY));
+			const data = queryClient.getQueryData(KEY);
+			if (!data) {
+				showError(
+					"Your calendar preferences are not loaded, so nothing was saved",
+				);
+				return;
+			}
+			const current = readHidden(data);
 			const next = updater(current);
 			if (next === current) return;
 			mutate({ patch: { calendar_hidden: next } });
 		},
-		[queryClient, mutate],
+		[queryClient, mutate, showError],
 	);
 
 	const saveFilters = useCallback(
-		(filters) => mutate({ patch: { calendar_filters: filters }, quiet: true }),
-		[mutate],
+		(filters) => {
+			if (!queryClient.getQueryData(KEY)) return;
+			mutate({ patch: { calendar_filters: filters }, quiet: true });
+		},
+		[queryClient, mutate],
 	);
 
 	const hidden = useMemo(() => readHidden(prefs.data), [prefs.data]);

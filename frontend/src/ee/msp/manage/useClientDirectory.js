@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { useAuth } from "../../../contexts/AuthContext";
+import { failedToLoad } from "../../../utils/loadErrors";
 import { isClientUser } from "../clientUser";
 import { mspClientsQuery, mspClientUsersQuery } from "../mspApi";
 import { useClientsAccess } from "../useClientsAccess";
@@ -8,16 +9,21 @@ import { EXTERNAL, INTERNAL, loginsPossible, WAITING } from "./userAccess";
 
 export const useGroupClients = () => {
 	const { canView } = useClientsAccess();
-	const { data } = useQuery({ ...mspClientsQuery, enabled: canView });
+	const query = useQuery({ ...mspClientsQuery, enabled: canView });
+	const { data } = query;
+	const failed = canView && failedToLoad(query);
 	const nameOf = (groupId) =>
 		data?.clients?.find((client) =>
 			client.host_groups?.some((group) => group.id === groupId),
 		)?.name;
 	return {
 		shown: canView,
+		noName: failed ? "Not loaded" : "None",
 		nameOf,
 		deleteWarning: (groupId) => {
 			const name = nameOf(groupId);
+			if (failed)
+				return "PatchMon could not check whether this group belongs to a client.";
 			return (
 				name &&
 				`This group belongs to ${name}. Its hosts disappear for this client, and hosts that another client shares become visible to that client.`

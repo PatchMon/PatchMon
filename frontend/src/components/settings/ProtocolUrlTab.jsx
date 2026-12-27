@@ -2,7 +2,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle, Save, Server } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { settingsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 import { FORM_INPUT_CLASS } from "../FormInput";
+import LoadError from "../LoadError";
 import ServerUrlCorsWarning from "../ServerUrlCorsWarning";
 import Toggle from "../ui/Toggle";
 
@@ -23,16 +25,12 @@ const ProtocolUrlTab = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch current settings
-	const {
-		data: settings,
-		isLoading,
-		error,
-		refetch: _refetchSettings,
-	} = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 		staleTime: 0, // Always fetch fresh data
 	});
+	const { data: settings, isLoading } = settingsQuery;
 
 	// Hydrate the form from the server, but never over unsaved edits: any
 	// refetch (returning to the tab, a sibling tab's save, a reconnect) would
@@ -133,22 +131,8 @@ const ProtocolUrlTab = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700 rounded-md p-4">
-				<div className="flex">
-					<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-							Error loading settings
-						</h3>
-						<p className="mt-1 text-sm text-red-700 dark:text-red-300">
-							{error.response?.data?.error || "Failed to load settings"}
-						</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(settingsQuery)) {
+		return <LoadError query={settingsQuery} what="the settings" />;
 	}
 
 	return (

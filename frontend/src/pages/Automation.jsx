@@ -11,12 +11,14 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import CountUp from "../components/glass/CountUp";
+import LoadError from "../components/LoadError";
 import PageStats from "../components/layout/PageStats";
 import InfoTooltip from "../components/ui/InfoTooltip";
 import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import { useToast } from "../contexts/ToastContext";
 import api, { getGlobalTimezone } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 
 const Automation = () => {
 	const toast = useToast();
@@ -25,7 +27,7 @@ const Automation = () => {
 	const [sortDirection, setSortDirection] = useState("asc");
 
 	// Fetch automation overview data
-	const { data: overview, isLoading: overviewLoading } = useQuery({
+	const overviewQuery = useQuery({
 		queryKey: ["automation-overview"],
 		queryFn: async () => {
 			const response = await api.get("/automation/overview");
@@ -33,6 +35,9 @@ const Automation = () => {
 		},
 		refetchInterval: 30000, // Refresh every 30 seconds
 	});
+
+	const { data: overview, isLoading: overviewLoading } = overviewQuery;
+	const noFigures = failedToLoad(overviewQuery);
 
 	// Fetch queue statistics
 	useQuery({
@@ -535,7 +540,9 @@ const Automation = () => {
 						overviewLoading ? (
 							"..."
 						) : (
-							<CountUp value={overview?.scheduledTasks || 0} />
+							<CountUp
+								value={noFigures ? "-" : overview?.scheduledTasks || 0}
+							/>
 						)
 					}
 				/>
@@ -548,7 +555,7 @@ const Automation = () => {
 						overviewLoading ? (
 							"..."
 						) : (
-							<CountUp value={overview?.runningTasks || 0} />
+							<CountUp value={noFigures ? "-" : overview?.runningTasks || 0} />
 						)
 					}
 				/>
@@ -561,7 +568,7 @@ const Automation = () => {
 						overviewLoading ? (
 							"..."
 						) : (
-							<CountUp value={overview?.failedTasks || 0} />
+							<CountUp value={noFigures ? "-" : overview?.failedTasks || 0} />
 						)
 					}
 				/>
@@ -574,7 +581,9 @@ const Automation = () => {
 						overviewLoading ? (
 							"..."
 						) : (
-							<CountUp value={overview?.totalAutomations || 0} />
+							<CountUp
+								value={noFigures ? "-" : overview?.totalAutomations || 0}
+							/>
 						)
 					}
 				/>
@@ -588,6 +597,8 @@ const Automation = () => {
 							Loading automations...
 						</p>
 					</div>
+				) : noFigures ? (
+					<LoadError query={overviewQuery} what="the scheduled tasks" />
 				) : (
 					<>
 						{/* Mobile Card Layout */}

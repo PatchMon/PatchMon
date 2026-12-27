@@ -46,15 +46,19 @@ const observeWidth = (el, callback) => {
 	};
 };
 
+const NO_OPTIONS = [];
+const groupCount = (n) => `${n} ${n === 1 ? "group" : "groups"}`;
+
 const InlineMultiGroupEdit = ({
 	value = [], // Array of group IDs
 	onSave,
 	onCancel,
-	options = [],
+	options: loadedOptions,
 	className = "",
 	disabled = false,
 	compactWhenCrowded = false,
 }) => {
+	const options = loadedOptions ?? NO_OPTIONS;
 	const [isEditing, setIsEditing] = useState(false);
 	const [selectedValues, setSelectedValues] = useState(value);
 	const [isLoading, setIsLoading] = useState(false);
@@ -258,7 +262,8 @@ const InlineMultiGroupEdit = ({
 									? "Ungrouped"
 									: selectedValues.length === 1
 										? options.find((opt) => opt.id === selectedValues[0])
-												?.name || "Unknown Group"
+												?.name ||
+											(loadedOptions ? "Unknown Group" : "1 group selected")
 										: `${selectedValues.length} groups selected`}
 							</span>
 							<ChevronDown className="h-4 w-4 flex-shrink-0" />
@@ -297,7 +302,9 @@ const InlineMultiGroupEdit = ({
 									))}
 									{options.length === 0 && (
 										<div className="px-3 py-2 text-sm text-secondary-500 dark:text-white">
-											No groups available
+											{!loadedOptions
+												? "The groups are not loaded. The host keeps the ones it has."
+												: "No groups available"}
 										</div>
 									)}
 								</div>
@@ -345,7 +352,11 @@ const InlineMultiGroupEdit = ({
 	return (
 		<div className={`flex items-center gap-1 group ${className}`}>
 			{displayGroups.length === 0 ? (
-				<span className="badge-secondary">Ungrouped</span>
+				<span className="badge-secondary">
+					{loadedOptions || !value?.length
+						? "Ungrouped"
+						: groupCount(value.length)}
+				</span>
 			) : compactEnabled ? (
 				<div
 					ref={areaRef}

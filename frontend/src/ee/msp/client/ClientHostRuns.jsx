@@ -45,7 +45,7 @@ const ClientHostRuns = ({ hostId }) => {
 	});
 
 	if (isLoading) return <LoadingBlock />;
-	if (error) {
+	if (error && !data) {
 		return (
 			<ErrorPanel
 				title="Could not load the patch history"

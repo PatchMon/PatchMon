@@ -17,7 +17,7 @@ const Workspaces = () => {
 	);
 	const own = useWorkspaces({ onPage: true });
 	if (isPending) return <LoadingBlock />;
-	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	if (error && !data) return <ErrorPanel error={error} onRetry={refetch} />;
 	if (!data?.own_workspaces) return <Navigate to={FLEET_PATH} replace />;
 	if (!clientsModuleState(data?.modules) && own.workspaces.length === 0) {
 		if (own.isPending) return <LoadingBlock />;

@@ -11,7 +11,7 @@ const PAGE_SIZE = 50;
 const ServerClients = ({ client }) => {
 	const [page, setPage] = useState(1);
 	const { data, error, refetch } = useQuery(serverClientsQuery(client.id));
-	if (error) return <LoadFailed error={error} onRetry={refetch} />;
+	if (error && !data) return <LoadFailed error={error} onRetry={refetch} />;
 	if (!data) return <p className={MUTED}>Loading clients...</p>;
 
 	const rows = data.client.member?.clients ?? [];

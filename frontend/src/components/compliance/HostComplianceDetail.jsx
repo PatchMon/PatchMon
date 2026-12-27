@@ -17,7 +17,9 @@ import {
 	MSCP_WARN_FINDING,
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
 import CountUp from "../glass/CountUp";
+import LoadError from "../LoadError";
 import StatPill, { statPillGridClass } from "../ui/StatPill";
 import TableShell from "../ui/TableShell";
 import { relativeScanTime } from "./scanTime";
@@ -66,7 +68,7 @@ const HostComplianceDetail = ({ hostId }) => {
 	const [severity_filter, set_severity_filter] = useState("");
 	const [page, set_page] = useState(0);
 
-	const { data: latest_scan, isLoading: scan_loading } = useQuery({
+	const scanQuery = useQuery({
 		queryKey: ["compliance-latest", hostId],
 		queryFn: async () => {
 			try {
@@ -80,11 +82,11 @@ const HostComplianceDetail = ({ hostId }) => {
 		enabled: !!hostId,
 		staleTime: 30 * 1000,
 		refetchOnWindowFocus: false,
-		retry: false,
 	});
 
+	const { data: latest_scan, isLoading: scan_loading } = scanQuery;
 	const scan_id = latest_scan?.id;
-	const { data: scan_results_data, isLoading: results_loading } = useQuery({
+	const resultsQuery = useQuery({
 		queryKey: [
 			"compliance-scan-results",
 			scan_id,
@@ -104,6 +106,7 @@ const HostComplianceDetail = ({ hostId }) => {
 		refetchOnWindowFocus: false,
 	});
 
+	const { data: scan_results_data, isLoading: results_loading } = resultsQuery;
 	const results = scan_results_data?.results ?? [];
 	const pagination = scan_results_data?.pagination ?? {};
 	const total = pagination.total ?? 0;
@@ -126,6 +129,10 @@ const HostComplianceDetail = ({ hostId }) => {
 				<RefreshCw className="h-8 w-8 animate-spin text-secondary-400 dark:text-white" />
 			</div>
 		);
+	}
+
+	if (failedToLoad(scanQuery)) {
+		return <LoadError query={scanQuery} what="the latest scan" />;
 	}
 
 	return (
@@ -265,6 +272,10 @@ const HostComplianceDetail = ({ hostId }) => {
 						{results_loading && results.length === 0 ? (
 							<div className="flex items-center justify-center py-12">
 								<RefreshCw className="h-6 w-6 animate-spin text-secondary-400 dark:text-white" />
+							</div>
+						) : failedToLoad(resultsQuery) ? (
+							<div className="p-4">
+								<LoadError query={resultsQuery} what="the rule results" />
 							</div>
 						) : results.length === 0 ? (
 							<div className="p-8 text-center text-secondary-500 dark:text-white">

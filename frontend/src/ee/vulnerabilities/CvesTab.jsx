@@ -200,7 +200,7 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 
 			{isLoading ? (
 				<LoadingBlock />
-			) : error ? (
+			) : error && !data ? (
 				<ErrorPanel error={error} onRetry={refetch} />
 			) : rows.length === 0 ? (
 				filtersActive ? (

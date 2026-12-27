@@ -123,7 +123,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 		setSelected(allSelected ? [] : filtered.map((h) => h.host_id));
 
 	if (isLoading) return <LoadingBlock />;
-	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	if (error && !data) return <ErrorPanel error={error} onRetry={refetch} />;
 
 	const overLimit = (data || []).filter((h) => h.limit_reason === "host_limit");
 

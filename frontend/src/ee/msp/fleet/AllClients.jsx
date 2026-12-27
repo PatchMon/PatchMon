@@ -67,20 +67,20 @@ const AllClients = ({ clients }) => {
 				}}
 				placeholder="Search clients or servers"
 			/>
-			{error && <LoadFailed error={error} onRetry={refetch} />}
+			{error && !data && <LoadFailed error={error} onRetry={refetch} />}
 			{!error && !data && (
 				<p className="text-sm text-secondary-600 dark:text-secondary-300">
 					Loading clients...
 				</p>
 			)}
-			{!error && data && rows.length === 0 && (
+			{data && rows.length === 0 && (
 				<p className="py-6 text-center text-sm text-secondary-600 dark:text-secondary-300">
 					{term
 						? "No clients or servers match your search"
 						: "No hosts to show yet"}
 				</p>
 			)}
-			{!error && rows.length > 0 && (
+			{rows.length > 0 && (
 				<div>
 					<ClientTotalsTable
 						rows={rows}

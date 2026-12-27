@@ -117,6 +117,16 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 
 ---
 
+### When a List Could Not Be Loaded {#list-not-loaded}
+
+If the server is busy with other large requests, PatchMon asks up to two more times. If a list still cannot be loaded, the page says so, shows the server's reason and offers **Try again**. A figure that could not be loaded shows `-`, not 0. This does not mean that the list is empty, so do not create its entries again. If a list was loaded before, it stays on screen.
+
+The same applies to settings: while the stored values cannot be loaded, the page shows no form, so nothing stored is overwritten. A new event rule or scheduled report cannot be saved while its hosts or groups cannot be loaded, because it would cover all hosts.
+
+If the reason is that the list or host is too large to show at once, trying again does not help. Narrow the list with a filter, or delete entries you no longer need. For event rules, scheduled reports and tokens, the page names the largest ones, each with a **Delete** button.
+
+---
+
 ### Architecture
 
 PatchMon is a **single Go binary** that serves both the API and the embedded React frontend. There is no separate frontend container or web server. The binary also runs database migrations automatically on startup.

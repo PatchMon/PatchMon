@@ -20,7 +20,6 @@ import {
 	UserCog,
 	UserPlus,
 	X,
-	XCircle,
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
@@ -62,7 +61,9 @@ import {
 	keepsCalendarFeeds,
 } from "../../utils/calendarApi";
 import { emailError } from "../../utils/email";
+import { failedToLoad, notAllowed } from "../../utils/loadErrors";
 import { usernameAtError } from "../../utils/username";
+import LoadError from "../LoadError";
 import UserMcpConnectionsModal from "../mcp/UserMcpConnectionsModal";
 import ModalPortal from "../ui/ModalPortal";
 import TableShell from "../ui/TableShell";
@@ -359,7 +360,16 @@ export const fieldProps = (id, error, hint) => ({
 	}`,
 });
 
-const RoleOptions = ({ roles }) =>
+const rolesListQuery = {
+	queryKey: ["rolePermissions"],
+	queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
+};
+
+const RolesLoadError = () => (
+	<LoadError query={useQuery(rolesListQuery)} what="the roles" compact />
+);
+
+const RoleOptions = ({ roles, current }) =>
 	roles && Array.isArray(roles) && roles.length > 0 ? (
 		roles.map((role) => (
 			<option key={role.role} value={role.role}>
@@ -367,10 +377,7 @@ const RoleOptions = ({ roles }) =>
 			</option>
 		))
 	) : (
-		<>
-			<option value="user">User</option>
-			<option value="admin">Admin</option>
-		</>
+		<option value={current}>{formatRole(current)}</option>
 	);
 
 const MOBILE_ACTION =
@@ -458,14 +465,12 @@ const UsersTab = () => {
 	}, [isOIDCSyncRoles, userAccess.canManage]);
 
 	// Fetch users
-	const {
-		data: users,
-		isLoading,
-		error,
-	} = useQuery({
+	const usersQuery = useQuery({
 		queryKey: ["users"],
 		queryFn: () => adminUsersAPI.list().then((res) => res.data.data),
 	});
+
+	const { data: users, isLoading } = usersQuery;
 
 	const [searchParams, setSearchParams] = useSearchParams();
 	const searchParam = searchParams.get("search");
@@ -530,16 +535,16 @@ const UsersTab = () => {
 		);
 
 	// Fetch available roles
-	const { data: roles, isLoading: rolesLoading } = useQuery({
-		queryKey: ["rolePermissions"],
-		queryFn: () => permissionsAPI.getRoles().then((res) => res.data),
-	});
+	const rolesQuery = useQuery(rolesListQuery);
+
+	const { data: roles, isLoading: rolesLoading } = rolesQuery;
 
 	// Fetch current settings for user registration
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
 
 	useEffect(() => {
 		if (!settings) return;
@@ -769,20 +774,8 @@ const UsersTab = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<XCircle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading users
-						</h3>
-						<p className="mt-1 text-sm text-danger-700">{error.message}</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(usersQuery)) {
+		return <LoadError query={usersQuery} what="the users" />;
 	}
 
 	return (
@@ -1248,7 +1241,7 @@ const UsersTab = () => {
 			)}
 
 			{/* User Registration Settings - hidden in managed/multi-context mode or when OIDC sync roles is active */}
-			{!signupHidden && !isOIDCSyncRoles && (
+			{!signupHidden && !isOIDCSyncRoles && !notAllowed(settingsQuery) && (
 				<div className="bg-white dark:bg-secondary-800 shadow overflow-hidden sm:rounded-lg">
 					<div className="px-6 py-4 border-b border-secondary-200 dark:border-secondary-600">
 						<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
@@ -1256,10 +1249,11 @@ const UsersTab = () => {
 						</h3>
 					</div>
 					<div className="px-6 py-4 space-y-4">
+						<LoadError query={settingsQuery} what="these settings" compact />
 						<Toggle
 							checked={signupFormData.signupEnabled}
 							onChange={(value) => saveSignup({ signupEnabled: value })}
-							disabled={settingsLoading}
+							disabled={settingsLoading || failedToLoad(settingsQuery)}
 							loading={updateSignupSettingsMutation.isPending}
 							label="Enable user self-registration"
 							description={
@@ -1292,9 +1286,15 @@ const UsersTab = () => {
 									{rolesLoading ? (
 										<option>Loading roles...</option>
 									) : (
-										<RoleOptions roles={roles} />
+										<RoleOptions
+											roles={roles}
+											current={signupFormData.defaultUserRole}
+										/>
 									)}
 								</select>
+								{!notAllowed(rolesQuery) && (
+									<LoadError query={rolesQuery} what="the roles" compact />
+								)}
 								<p
 									id={`${defaultRoleId}-hint`}
 									className="mt-1 text-xs text-secondary-500 dark:text-secondary-400"
@@ -1603,8 +1603,9 @@ const AddUserForm = ({ onClose, onUserCreated, roles }) => {
 					value={formData.role}
 					onChange={handleChange}
 				>
-					<RoleOptions roles={roles} />
+					<RoleOptions roles={roles} current={formData.role} />
 				</select>
+				<RolesLoadError />
 			</Field>
 
 			{error && (
@@ -1967,8 +1968,9 @@ const EditUserModal = ({
 						value={formData.role}
 						onChange={handleChange}
 					>
-						<RoleOptions roles={roles} />
+						<RoleOptions roles={roles} current={formData.role} />
 					</select>
+					<RolesLoadError />
 				</Field>
 			)}
 

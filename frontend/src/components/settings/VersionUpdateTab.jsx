@@ -9,16 +9,20 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { formatDate, settingsAPI, versionAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import Toggle from "../ui/Toggle";
 
 const VersionUpdateTab = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch current settings
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
+	const settingsFailed = failedToLoad(settingsQuery);
 
 	// Update settings mutation
 	const updateSettingsMutation = useMutation({
@@ -120,15 +124,19 @@ const VersionUpdateTab = () => {
 				<div className="bg-white dark:bg-secondary-800 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600 mb-6">
 					<Toggle
 						id="show-github-version-toggle"
-						checked={settings?.show_github_version_on_login !== false}
+						checked={
+							!settingsFailed &&
+							settings?.show_github_version_on_login !== false
+						}
 						onChange={(value) =>
 							updateSettingsMutation.mutate({ showGithubVersionOnLogin: value })
 						}
-						disabled={settingsLoading}
+						disabled={settingsLoading || settingsFailed}
 						loading={updateSettingsMutation.isPending}
 						label="Show GitHub Version / Release Notes on Login Screen"
 						description="When enabled, the login screen will display the latest GitHub release version and release notes information. When disabled, the installed server version is not shown to signed-out visitors."
 					/>
+					<LoadError query={settingsQuery} what="this setting" compact />
 				</div>
 
 				<div className="grid grid-cols-1 md:grid-cols-2 gap-4">

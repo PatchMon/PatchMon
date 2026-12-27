@@ -26,6 +26,7 @@ import {
 	useState,
 } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import LoadError from "../components/LoadError";
 import PageHeader from "../components/layout/PageHeader";
 import ModalPortal from "../components/ui/ModalPortal";
 import TableShell from "../components/ui/TableShell";
@@ -37,6 +38,7 @@ import {
 	packagesAPI,
 	repositoryAPI,
 } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 
 const RepositoryDetail = () => {
 	const isActiveId = useId();
@@ -59,18 +61,15 @@ const RepositoryDetail = () => {
 	const [packagesSearchInput, setPackagesSearchInput] = useState("");
 
 	// Fetch repository details
-	const {
-		data: repository,
-		isLoading,
-		error,
-	} = useQuery({
+	const repositoryQuery = useQuery({
 		queryKey: ["repository", repositoryId],
 		queryFn: () => repositoryAPI.getById(repositoryId).then((res) => res.data),
 		enabled: !!repositoryId,
 	});
 
-	// Fetch packages from this repository
-	const { data: packagesResponse, isLoading: packagesLoading } = useQuery({
+	const { data: repository, isLoading } = repositoryQuery;
+
+	const packagesQuery = useQuery({
 		queryKey: [
 			"repository-packages",
 			repositoryId,
@@ -88,6 +87,7 @@ const RepositoryDetail = () => {
 		enabled: !!repositoryId,
 	});
 
+	const { data: packagesResponse, isLoading: packagesLoading } = packagesQuery;
 	const packages = packagesResponse?.data?.packages || [];
 	const packagesPagination = packagesResponse?.data?.pagination || {};
 
@@ -255,7 +255,7 @@ const RepositoryDetail = () => {
 		);
 	}
 
-	if (error) {
+	if (failedToLoad(repositoryQuery)) {
 		return (
 			<div className="space-y-4 sm:space-y-6">
 				<div className="flex items-center gap-3">
@@ -271,14 +271,7 @@ const RepositoryDetail = () => {
 						Repository
 					</h1>
 				</div>
-				<div className="bg-danger-50 dark:bg-danger-900/20 border border-danger-200 dark:border-danger-800 rounded-lg p-4">
-					<div className="flex items-center">
-						<AlertTriangle className="h-5 w-5 text-danger-400 mr-2 flex-shrink-0" />
-						<span className="text-danger-700 dark:text-danger-300">
-							Failed to load repository: {error.message}
-						</span>
-					</div>
-				</div>
+				<LoadError query={repositoryQuery} what="the repository" />
 			</div>
 		);
 	}
@@ -911,6 +904,10 @@ const RepositoryDetail = () => {
 					{packagesLoading ? (
 						<div className="flex items-center justify-center py-12">
 							<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
+						</div>
+					) : failedToLoad(packagesQuery) ? (
+						<div className="p-6">
+							<LoadError query={packagesQuery} what="the packages" />
 						</div>
 					) : packages.length === 0 ? (
 						<div className="text-center py-8">

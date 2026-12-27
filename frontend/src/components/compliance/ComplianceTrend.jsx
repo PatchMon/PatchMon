@@ -10,15 +10,21 @@ import {
 } from "recharts";
 import { formatDateOnly } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 
 const ComplianceTrend = ({ hostId, days = 30 }) => {
-	const { data: trends } = useQuery({
+	const query = useQuery({
 		queryKey: ["compliance-trends", hostId, days],
 		queryFn: () =>
 			complianceAPI.getTrends(hostId, days).then((res) => res.data),
 		enabled: !!hostId,
 	});
 
+	const trends = query.data;
+	if (failedToLoad(query)) {
+		return <LoadError query={query} what="the compliance trend" compact />;
+	}
 	if (!trends || trends.length === 0) {
 		return null;
 	}

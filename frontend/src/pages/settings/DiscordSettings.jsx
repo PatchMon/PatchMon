@@ -11,10 +11,12 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
+import LoadError from "../../components/LoadError";
 import Toggle from "../../components/ui/Toggle";
 import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { discordAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const DiscordSettings = () => {
 	const queryClient = useQueryClient();
@@ -35,10 +37,11 @@ const DiscordSettings = () => {
 	const [isDirty, setIsDirty] = useState(false);
 
 	// Fetch Discord settings
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["discordSettings"],
 		queryFn: () => discordAPI.getSettings().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
 
 	// Sync form from server, but never over unsaved edits: a refetch would
 	// otherwise discard whatever the user had typed.
@@ -116,6 +119,10 @@ const DiscordSettings = () => {
 				<Loader2 className="h-8 w-8 animate-spin text-primary-500" />
 			</div>
 		);
+	}
+
+	if (failedToLoad(settingsQuery)) {
+		return <LoadError query={settingsQuery} what="the Discord settings" />;
 	}
 
 	return (

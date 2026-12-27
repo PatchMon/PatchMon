@@ -1,3 +1,8 @@
+export const cardName = (cardId) =>
+	cardId
+		.replace(/([a-z])([A-Z])/g, "$1 $2")
+		.replace(/^./, (c) => c.toUpperCase());
+
 export const groupCardsByType = (cards, typeOf) => {
 	const groups = [];
 	const seen = {};

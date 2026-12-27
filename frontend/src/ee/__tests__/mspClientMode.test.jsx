@@ -369,7 +369,9 @@ describe("client access refused", () => {
 				},
 		});
 		openApp(server, "/hosts");
-		expect(await screen.findByText("Error loading hosts")).toBeInTheDocument();
+		expect(
+			await screen.findByText("Could not load the hosts"),
+		).toBeInTheDocument();
 		expect(screen.queryByText(REFUSED)).toBeNull();
 	});
 });

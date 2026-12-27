@@ -33,6 +33,7 @@ import {
 	StatusBadge,
 	TypeBadge,
 } from "../components/alerting/alertBadges";
+import LoadError from "../components/LoadError";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
@@ -62,8 +63,8 @@ import {
 	userLabel,
 } from "../utils/alertHandling";
 import { ASSIGNMENT_ACTIONS, formatAlertType } from "../utils/alertLabels";
-
 import { alertsAPI, formatDate } from "../utils/api";
+import { failedToLoad } from "../utils/loadErrors";
 import { anchorVertically } from "../utils/popoverPosition";
 import { NotificationPanel } from "./settings/AlertChannels";
 import { AlertSettings } from "./settings/AlertSettings";
@@ -283,12 +284,7 @@ const Reporting = () => {
 		],
 	);
 
-	const {
-		data: alertsResponse,
-		isLoading: alertsLoading,
-		isFetching: isFetchingAlerts,
-		error: alertsError,
-	} = useQuery({
+	const alertsQuery = useQuery({
 		...alertsPageQuery(alertsQueryParams),
 		enabled: activeTab === "alerts",
 		placeholderData: keepPreviousData,
@@ -297,6 +293,12 @@ const Reporting = () => {
 		refetchOnMount: true,
 		staleTime: 0,
 	});
+
+	const {
+		data: alertsResponse,
+		isLoading: alertsLoading,
+		isFetching: isFetchingAlerts,
+	} = alertsQuery;
 
 	// Distinct alert types for the type filter. A single page of rows can no
 	// longer supply the full option list.
@@ -310,8 +312,8 @@ const Reporting = () => {
 		staleTime: 5 * 60 * 1000,
 	});
 
-	const { data: statsData, isLoading: statsLoading } =
-		useQuery(alertStatsQuery);
+	const statsQuery = useQuery(alertStatsQuery);
+	const { data: statsData, isLoading: statsLoading } = statsQuery;
 
 	// Fetch available actions
 	const { data: availableActions } = useQuery({
@@ -704,31 +706,6 @@ const Reporting = () => {
 		}
 	};
 
-	if (alertsError) {
-		return (
-			<div className="bg-danger-50 border border-danger-200 rounded-md p-4">
-				<div className="flex">
-					<AlertTriangle className="h-5 w-5 text-danger-400" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-danger-800">
-							Error loading alerts
-						</h3>
-						<p className="text-sm text-danger-700 mt-1">
-							{alertsError.message || "Failed to load alerts"}
-						</p>
-						<button
-							type="button"
-							onClick={handleRefresh}
-							className="mt-2 btn-danger text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
-		);
-	}
-
 	return (
 		<div className="space-y-6">
 			<PageHeader
@@ -756,6 +733,7 @@ const Reporting = () => {
 			/>
 
 			<AlertStats
+				failed={failedToLoad(statsQuery)}
 				stats={stats}
 				loading={statsLoading}
 				selectedFilter={activeTab === "alerts" ? severityFilter : null}
@@ -937,6 +915,10 @@ const Reporting = () => {
 								<p className="mt-2 text-sm text-secondary-500 dark:text-white">
 									Loading alerts...
 								</p>
+							</div>
+						) : failedToLoad(alertsQuery) ? (
+							<div className="p-4">
+								<LoadError query={alertsQuery} what="the alerts" />
 							</div>
 						) : alerts.length === 0 ? (
 							<div className="text-center py-8">

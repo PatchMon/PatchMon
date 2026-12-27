@@ -66,7 +66,7 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 	const rows = data || [];
 
 	if (isLoading) return <LoadingBlock />;
-	if (error) return <ErrorPanel error={error} onRetry={refetch} />;
+	if (error && !data) return <ErrorPanel error={error} onRetry={refetch} />;
 
 	if (rows.length === 0) {
 		return (

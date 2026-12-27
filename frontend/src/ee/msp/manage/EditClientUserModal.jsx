@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { UserCog } from "lucide-react";
 import { useState } from "react";
+import LoadError from "../../../components/LoadError";
 import { ModalShell } from "../../../components/settings/UsersTab";
 import { isClientUser } from "../clientUser";
 import { mspAPI, mspClientsQuery, mspClientUsersQuery } from "../mspApi";
@@ -36,8 +37,11 @@ const wordsFor = (username, internal, assigned) => {
 
 const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 	const internal = !isClientUser(user);
-	const { data } = useQuery(mspClientsQuery);
-	const { data: clientUsers } = useQuery(mspClientUsersQuery);
+	const clientsQuery = useQuery(mspClientsQuery);
+	const { data } = clientsQuery;
+	const peopleQuery = useQuery(mspClientUsersQuery);
+	const clientUsers = peopleQuery.data;
+	const unknown = clientUsers === undefined;
 	const current = clientUsers?.find((entry) => entry.user_id === user.id);
 	const assigned = Boolean(current?.client_id);
 	const clients =
@@ -72,7 +76,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 
 	const submit = (event) => {
 		event.preventDefault();
-		if (noClient) return;
+		if (noClient || unknown) return;
 		setSubmitted(true);
 		if (clientId && role && !save.isPending) save.mutate();
 	};
@@ -87,7 +91,7 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 				<FormButtons
 					onClose={onClose}
 					saving={save.isPending}
-					disabled={noClient}
+					disabled={noClient || unknown}
 					label={words.button}
 				/>
 			}
@@ -99,6 +103,11 @@ const EditClientUserModal = ({ user, onClose, onAccountDetails }) => {
 					their current one.
 				</p>
 			)}
+			<LoadError
+				query={[clientsQuery, peopleQuery]}
+				what="the clients and what this user has now"
+				compact
+			/>
 			{noClient ? (
 				<NoClientYet />
 			) : (

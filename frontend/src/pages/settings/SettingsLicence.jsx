@@ -1498,7 +1498,7 @@ const OwnLicence = () => {
 		return <LicencePageLoading />;
 	}
 
-	if (error || !status) {
+	if (!status) {
 		return (
 			<LicencePageError
 				title="Error loading licence"

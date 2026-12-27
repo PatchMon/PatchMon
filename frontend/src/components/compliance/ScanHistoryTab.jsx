@@ -19,6 +19,8 @@ import {
 	PROFILE_TYPE_LABELS,
 	profileTypeBadgeClass,
 } from "../../utils/complianceProfiles";
+import { failedToLoad } from "../../utils/loadErrors";
+import LoadError from "../LoadError";
 import TableShell from "../ui/TableShell";
 
 const STATUS_CONFIG = {
@@ -81,7 +83,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 		};
 	}, [search]);
 
-	const { data, isLoading } = useQuery({
+	const historyQuery = useQuery({
 		queryKey: [
 			"compliance-scan-history",
 			page,
@@ -101,6 +103,7 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 		staleTime: 30 * 1000,
 		placeholderData: keepPreviousData,
 	});
+	const { data, isLoading } = historyQuery;
 
 	const scans = data?.scans || [];
 	const { total = 0, total_pages = 1 } = data?.pagination || {};
@@ -208,6 +211,10 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 				{isLoading ? (
 					<div className="flex items-center justify-center py-16">
 						<RefreshCw className="h-6 w-6 animate-spin text-secondary-400 dark:text-white" />
+					</div>
+				) : failedToLoad(historyQuery) ? (
+					<div className="p-4">
+						<LoadError query={historyQuery} what="the scan history" />
 					</div>
 				) : scans.length === 0 ? (
 					<div className="text-center py-16 text-secondary-400 dark:text-white">

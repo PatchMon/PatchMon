@@ -12,17 +12,15 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import LoadError from "../../components/LoadError";
 import TableShell from "../../components/ui/TableShell";
 import Toggle from "../../components/ui/Toggle";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import { alertAssigneesQuery } from "../../queries/pageQueries";
 import { formatAlertType } from "../../utils/alertLabels";
-import {
-	adminUsersAPI,
-	alertsAPI,
-	formatDateOnly,
-	settingsAPI,
-} from "../../utils/api";
+import { alertsAPI, formatDateOnly, settingsAPI } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const TH =
 	"px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white";
@@ -166,17 +164,13 @@ const AlertSettings = () => {
 	const [localConfigs, setLocalConfigs] = useState(null);
 	const [collapsedCategories, setCollapsedCategories] = useState({});
 
-	const { data: settings } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: async () => (await settingsAPI.get()).data,
 	});
+	const { data: settings } = settingsQuery;
 
-	const {
-		data: alertConfigs,
-		isLoading,
-		error,
-		refetch,
-	} = useQuery({
+	const configQuery = useQuery({
 		queryKey: ["alert-config"],
 		queryFn: async () => {
 			const response = await alertsAPI.getAlertConfig();
@@ -184,30 +178,11 @@ const AlertSettings = () => {
 		},
 	});
 
-	const { data: usersData, isLoading: usersLoading } = useQuery({
-		queryKey: ["users", "for-assignment"],
-		queryFn: async () => {
-			const extractUsers = (response) => {
-				const d = response.data;
-				if (Array.isArray(d)) return d;
-				if (Array.isArray(d?.data)) return d.data;
-				if (Array.isArray(d?.users)) return d.users;
-				return [];
-			};
-			try {
-				const users = extractUsers(await adminUsersAPI.listForAssignment());
-				if (users.length > 0) return users;
-			} catch (_e) {
-				// listForAssignment unavailable, try admin list
-			}
-			try {
-				return extractUsers(await adminUsersAPI.list());
-			} catch (_e) {
-				return [];
-			}
-		},
-		staleTime: 5 * 60 * 1000,
-	});
+	const { data: alertConfigs, isLoading } = configQuery;
+
+	const usersQuery = useQuery(alertAssigneesQuery);
+	const { data: usersData, isLoading: usersLoading } = usersQuery;
+	const usersFailed = failedToLoad(usersQuery);
 
 	const updateSettingsMutation = useMutation({
 		mutationFn: (data) => settingsAPI.update(data),
@@ -323,7 +298,7 @@ const AlertSettings = () => {
 		setCollapsedCategories((prev) => ({ ...prev, [cat]: !prev[cat] }));
 	};
 
-	if (isLoading) {
+	if (isLoading || settingsQuery.isLoading) {
 		return (
 			<div className="flex justify-center py-12">
 				<Loader2 className="h-6 w-6 animate-spin text-secondary-400" />
@@ -331,25 +306,12 @@ const AlertSettings = () => {
 		);
 	}
 
-	if (error) {
+	if (failedToLoad(settingsQuery, configQuery)) {
 		return (
-			<div className="card p-6">
-				<div className="flex items-start gap-3">
-					<AlertTriangle className="h-5 w-5 text-danger-500 mt-0.5" />
-					<div>
-						<p className="text-sm font-medium text-danger-800 dark:text-danger-200">
-							Failed to load alert settings
-						</p>
-						<button
-							type="button"
-							onClick={() => refetch()}
-							className="mt-2 btn-outline text-xs"
-						>
-							Try again
-						</button>
-					</div>
-				</div>
-			</div>
+			<LoadError
+				query={[settingsQuery, configQuery]}
+				what="the alert settings"
+			/>
 		);
 	}
 
@@ -396,7 +358,7 @@ const AlertSettings = () => {
 						</h2>
 						<button
 							type="button"
-							onClick={() => refetch()}
+							onClick={() => configQuery.refetch()}
 							className="btn-outline flex items-center gap-1 text-sm"
 						>
 							<RefreshCw className="h-3.5 w-3.5" /> Refresh
@@ -689,7 +651,9 @@ const AlertSettings = () => {
 																					{usersLoading
 																						? "Loading..."
 																						: !usersData?.length
-																							? "No users found"
+																							? usersFailed
+																								? "Could not load users"
+																								: "No users found"
 																							: "Select user..."}
 																				</option>
 																				{usersData?.map((u) => (

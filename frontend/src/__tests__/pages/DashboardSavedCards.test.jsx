@@ -162,3 +162,64 @@ it("keeps groups of one card type apart when other cards stand between them", as
 	).toEqual([]);
 	error.mockRestore();
 });
+
+it.each([
+	["saved cards", "get"],
+	["default cards", "getDefaults"],
+	["layout", "getLayout"],
+])(
+	"does not edit while the %s are not there, asked for or failed",
+	async (_, call) => {
+		vi.spyOn(dashboardAPI, "getStats").mockImplementation(() =>
+			response({
+				cards: { totalHosts: 7, totalRepos: 3 },
+				charts: { updateStatusDistribution: [], packageUpdateDistribution: [] },
+			}),
+		);
+		vi.spyOn(dashboardAPI, "getRecentCollection").mockImplementation(() =>
+			response([]),
+		);
+		const card = { enabled: true, order: 0, col_span: 1 };
+		vi.spyOn(dashboardPreferencesAPI, "getDefaults").mockImplementation(() =>
+			response([{ cardId: "totalHosts", ...card }]),
+		);
+		vi.spyOn(dashboardPreferencesAPI, "getLayout").mockImplementation(() =>
+			response({ stats_columns: 3, charts_columns: 2 }),
+		);
+		vi.spyOn(dashboardPreferencesAPI, "get").mockImplementation(() =>
+			response([{ card_id: "totalHosts", ...card }]),
+		);
+		let fail;
+		dashboardPreferencesAPI[call].mockImplementationOnce(
+			() =>
+				new Promise((_resolve, reject) => {
+					fail = reject;
+				}),
+		);
+		render(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<MemoryRouter>
+					<Dashboard />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		const edit = await screen.findByRole("button", { name: "Edit dashboard" });
+		const stays = () => {
+			expect(edit).toBeDisabled();
+			fireEvent(window, new Event("openDashboardSettings"));
+			expect(screen.queryByRole("button", { name: "Save order" })).toBeNull();
+		};
+		stays();
+		fail(new Error("down"));
+		const again = await screen.findByRole("button", { name: "Try again" });
+		stays();
+		fireEvent.click(again);
+		await waitFor(() => expect(edit).toBeEnabled());
+		fireEvent.click(edit);
+		expect(screen.getByRole("button", { name: "Save order" })).toBeEnabled();
+	},
+);

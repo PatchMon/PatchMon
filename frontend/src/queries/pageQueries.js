@@ -326,11 +326,12 @@ export const alertAssigneesQuery = {
 				try {
 					const response = await adminUsersAPI.list();
 					return response.data.data || [];
-				} catch (_e) {
-					return [];
+				} catch (e) {
+					if ([401, 403].includes(e.response?.status)) return [];
+					throw e;
 				}
 			}
-			return [];
+			throw error;
 		}
 	},
 	staleTime: 5 * 60 * 1000,

@@ -12,6 +12,7 @@ import {
 import { Link, useParams } from "react-router-dom";
 import UpdateStatusBadge from "../../components/docker/UpdateStatusBadge";
 import CountUp from "../../components/glass/CountUp";
+import LoadError from "../../components/LoadError";
 import PageHeader from "../../components/layout/PageHeader";
 import StatPill, { statPillGridClass } from "../../components/ui/StatPill";
 import TableShell from "../../components/ui/TableShell";
@@ -19,6 +20,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import api, { adminHostsAPI, formatError } from "../../utils/api";
 import { getSourceDisplayName, shortImageId } from "../../utils/docker";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const thClass =
 	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
@@ -31,7 +33,7 @@ const HostDetail = () => {
 	const { canManageHosts } = useAuth();
 	const toast = useToast();
 
-	const { data, isLoading, error } = useQuery({
+	const query = useQuery({
 		queryKey: ["docker", "host", id],
 		queryFn: async () => {
 			const response = await api.get(`/docker/hosts/${id}`);
@@ -39,6 +41,7 @@ const HostDetail = () => {
 		},
 		refetchInterval: 30000,
 	});
+	const { data, isLoading, error } = query;
 
 	const imageCheckMutation = useMutation({
 		mutationFn: () => adminHostsAPI.checkDockerImages(id),
@@ -65,7 +68,11 @@ const HostDetail = () => {
 		);
 	}
 
-	if (error || !host) {
+	if (failedToLoad(query) && error.response?.status !== 404) {
+		return <LoadError query={query} what="the host" />;
+	}
+
+	if (!host) {
 		return (
 			<div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
 				<div className="bg-danger-50 dark:bg-danger-900/20 border border-danger-200 dark:border-danger-800 rounded-lg p-4">

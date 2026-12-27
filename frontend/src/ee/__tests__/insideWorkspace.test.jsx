@@ -400,7 +400,7 @@ describe("while the server upgrades the database", () => {
 	};
 
 	it.each([
-		["/hosts", "GET /dashboard/hosts", "Error loading hosts"],
+		["/hosts", "GET /dashboard/hosts", UPGRADING],
 		["/?tab=patching", "GET /patching/dashboard", UPGRADING],
 	])("%s says the same as on Cloud", async (path, route, text) => {
 		const writes = { [route]: ANSWER };
