@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -109,9 +111,9 @@ func TestTheHistoryOfAnAlertComesInPages(t *testing.T) {
 	f.mux.Post("/alerts/{id}/action", h.PerformAction)
 	f.alerts(1)
 	f.exec(`INSERT INTO alert_history (id, alert_id, action, metadata, created_at) SELECT 'h' || n, 'a1', 'silenced', jsonb_build_object('reason', repeat('r', 300), 'a', repeat('x', 16000)), NOW() - n * interval '1 minute' FROM generate_series(1, 450) n`)
-	f.exec(`INSERT INTO alert_history (id, alert_id, action, metadata, created_at) VALUES ('short', 'a1', 'resolved', '{"resolved_reason": "Host came back", "n": 1}', NOW())`)
+	f.exec(`INSERT INTO alert_history (id, alert_id, action, metadata, created_at) VALUES ('short', 'a1', 'resolved', '{"resolved_reason": "Host came back", "n": 1}', NOW()), ('none', 'a1', 'silenced', NULL, NOW() - interval '1 day')`)
 	seen := map[string]bool{}
-	for page, want := range map[int]int{1: 200, 2: 200, 3: 51, 4: 0} {
+	for page, want := range map[int]int{1: 200, 2: 200, 3: 52, 4: 0} {
 		var out struct {
 			Data []struct {
 				ID       string         `json:"id"`
@@ -120,17 +122,20 @@ func TestTheHistoryOfAnAlertComesInPages(t *testing.T) {
 			Total int `json:"total"`
 		}
 		rec := f.get(fmt.Sprintf("/alerts/a1/history?page=%d", page))
-		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Data) != want || out.Total != 451 || rec.Body.Len() > 200<<10 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || len(out.Data) != want || out.Total != 452 || rec.Body.Len() > 200<<10 {
 			t.Errorf("page %d: %d of %d entries, %d bytes, %v", page, len(out.Data), out.Total, rec.Body.Len(), err)
 		}
 		for _, e := range out.Data {
 			seen[e.ID] = true
+			if e.ID == "none" && e.Metadata["cut"] != nil {
+				t.Errorf("no metadata: %v", e.Metadata)
+			}
 			if e.ID == "short" && e.Metadata["resolved_reason"] != "Host came back" || e.ID == "h1" && (e.Metadata["reason"] != strings.Repeat("r", 200) || e.Metadata["cut"] != true || e.Metadata["a"] != nil) {
 				t.Errorf("%s: %v", e.ID, e.Metadata)
 			}
 		}
 	}
-	if len(seen) != 451 {
+	if len(seen) != 452 {
 		t.Errorf("%d different entries", len(seen))
 	}
 	for size, want := range map[int]int{900: http.StatusOK, 1100: http.StatusBadRequest} {
@@ -209,15 +214,49 @@ func TestGroupsAndPoliciesHaveALimitForAllTogether(t *testing.T) {
 		if code, out := send(http.MethodPut, "/x1", body("x1", 500)); code != http.StatusOK {
 			t.Errorf("%s, a shorter one: %d %s", kind, code, out)
 		}
-		if code, _ := send(http.MethodPut, "/x1", body("x1", 600)); code != http.StatusConflict {
-			t.Errorf("%s, a longer one: %d", kind, code)
+		if code, out := send(http.MethodPut, "/x1", body("x1", 900)); code != http.StatusOK {
+			t.Errorf("%s, a usual edit between the levels: %d %s", kind, code, out)
 		}
+		f.exec(`INSERT INTO ` + table + ` (id, name, description, created_at, updated_at) SELECT 'y' || n, 'y' || n, repeat('d', 2000), NOW(), NOW() FROM generate_series(1, 4000) n`)
+		if code, _ := send(http.MethodPut, "/x1", body("x1", 950)); code != http.StatusConflict {
+			t.Errorf("%s, a longer one above both: %d", kind, code)
+		}
+		if code, out := send(http.MethodPut, "/x1", body("x1", 100)); code != http.StatusOK {
+			t.Errorf("%s, a shorter one above both: %d %s", kind, code, out)
+		}
+		f.exec(`DELETE FROM ` + table + ` WHERE id LIKE 'y%'`)
 		shrinkReadLane(t, 1<<40, time.Second, time.Minute)
 		out := &discardedAnswer{h: http.Header{}}
 		live := int64(peakHeap(func() { f.ServeHTTP(out, httptest.NewRequest(http.MethodGet, kind+"/", nil)) }))
 		t.Logf("%s: asked for %.1f MiB, took %.1f MiB", kind, float64(out.place)/mib, float64(live)/mib)
 		if out.code != http.StatusOK || out.place < 40*mib || live > out.place*3/2+3*mib {
 			t.Errorf("%s: %d, asked for %d, took %d", kind, out.code, out.place, live)
+		}
+		f.exec(`DELETE FROM ` + table + ` WHERE id LIKE 'x%'`)
+
+		list := map[string]store.BoundedList{"/groups": store.HostGroups, "/policies": store.Policies}[kind]
+		f.exec(`INSERT INTO ` + table + ` (id, name, description, created_at, updated_at) SELECT 'x' || n, 'x' || n, repeat('d', 2000), NOW(), NOW() FROM generate_series(1, 3790) n`)
+		_, before, err := list.Size(f.ctx, f.d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var wg sync.WaitGroup
+		var made atomic.Int64
+		for i := range 40 {
+			wg.Go(func() {
+				switch code, out := send(http.MethodPost, "/", body(fmt.Sprintf("at-once-%d", i), 900)); code {
+				case http.StatusCreated:
+					made.Add(1)
+				case http.StatusConflict:
+				default:
+					t.Errorf("%s, 40 at once: %d %.200s", kind, code, out)
+				}
+			})
+		}
+		wg.Wait()
+		_, after, err := list.Size(f.ctx, f.d)
+		if err != nil || after > 8*mib || after+1200 < 8*mib || made.Load() == 40 {
+			t.Errorf("%s, 40 at once: %d made, %d bytes before, %d after, %v", kind, made.Load(), before, after, err)
 		}
 		f.exec(`DELETE FROM ` + table + ` WHERE id LIKE 'x%'`)
 		if code, out := send(http.MethodPost, "/", body("second", 10)); code != http.StatusCreated {

@@ -5,7 +5,7 @@ SELECT
     ah.alert_id,
     ah.user_id,
     ah.action,
-    (CASE WHEN octet_length(ah.metadata::text) <= 1024 THEN ah.metadata ELSE jsonb_strip_nulls(jsonb_build_object('cut', true,
+    (CASE WHEN ah.metadata IS NULL OR octet_length(ah.metadata::text) <= 1024 THEN ah.metadata ELSE jsonb_strip_nulls(jsonb_build_object('cut', true,
         'reason', left(ah.metadata->>'reason', 200), 'resolved_reason', left(ah.metadata->>'resolved_reason', 200))) END)::jsonb AS metadata,
     ah.created_at,
     u.id AS user_id_val,

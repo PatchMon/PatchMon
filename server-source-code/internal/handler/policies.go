@@ -408,6 +408,9 @@ func policyInput(b policyBody) (store.PolicyInput, []policy.FieldError) {
 }
 
 func (h *PoliciesHandler) writeStoreError(w http.ResponseWriter, err error) {
+	if writeNoRoom(w, err) {
+		return
+	}
 	if writePolicyPermissionError(w, err) || writeWindowGapError(w, err) {
 		return
 	}
@@ -493,12 +496,6 @@ func (h *PoliciesHandler) List(w http.ResponseWriter, r *http.Request) {
 		out = append(out, resp)
 	}
 	place.json(map[string]any{"policies": out})
-}
-
-const storedPolicies = `SELECT COALESCE(SUM(octet_length(name) + COALESCE(octet_length(description), 0) + octet_length(settings::text) + 200), 0)::bigint FROM policies WHERE id <> $1`
-
-func policySize(name string, description *string, settings []byte) int {
-	return len(name) + len(strDeref(description)) + len(settings) + storedText
 }
 
 // Get handles GET /policies/{policyId}.
@@ -608,9 +605,6 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if h.settingsRefusal(w, r, nil, in.Settings) {
 		return
 	}
-	if noRoom(w, r, h.store, "policies", 0, policySize(in.Name, in.Description, in.Settings), storedPolicies, "") {
-		return
-	}
 	p, err := h.store.CreatePolicy(r.Context(), in, &windowCheck{ownAll: true, where: whereOnPolicy})
 	if err != nil {
 		h.writeStoreError(w, err)
@@ -659,9 +653,6 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.settingsRefusal(w, r, &stored, in.Settings) {
-		return
-	}
-	if size := policySize(in.Name, in.Description, in.Settings); size > policySize(cur.Name, cur.Description, cur.Settings) && noRoom(w, r, h.store, "policies", 0, size, storedPolicies, id) {
 		return
 	}
 	var before map[string]bool

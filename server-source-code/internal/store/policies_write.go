@@ -99,7 +99,12 @@ func (s *PoliciesStore) CreatePolicy(ctx context.Context, in PolicyInput, check 
 			return err
 		}
 		id := uuid.NewString()
-		if err := q.InsertPolicy(ctx, db.InsertPolicyParams{ID: id, Name: in.Name, Description: in.Description, Priority: priority, Settings: in.Settings}); err != nil {
+		if err := Policies.lock(ctx, tx); err != nil {
+			return err
+		}
+		if err := Policies.guarded(ctx, tx, id, func() error {
+			return q.InsertPolicy(ctx, db.InsertPolicyParams{ID: id, Name: in.Name, Description: in.Description, Priority: priority, Settings: in.Settings})
+		}); err != nil {
 			return err
 		}
 		out, err = q.GetPolicy(ctx, id)
@@ -115,7 +120,10 @@ func (s *PoliciesStore) CreatePolicy(ctx context.Context, in PolicyInput, check 
 // its priority and its default flag.
 func (s *PoliciesStore) UpdatePolicy(ctx context.Context, id string, in PolicyInput, check PolicyWriteCheck) (*db.Policy, error) {
 	var out db.Policy
-	err := policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+	err := policyWrite(ctx, s.db.DB(ctx), check, func(tx pgx.Tx, q *db.Queries) error {
+		if err := Policies.lock(ctx, tx); err != nil {
+			return err
+		}
 		cur, err := q.GetPolicyForUpdate(ctx, id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPolicyNotFound
@@ -136,7 +144,9 @@ func (s *PoliciesStore) UpdatePolicy(ctx context.Context, id string, in PolicyIn
 			}
 			priority = *in.Priority
 		}
-		if err := q.UpdatePolicy(ctx, db.UpdatePolicyParams{ID: id, Name: in.Name, Description: in.Description, Priority: priority, Settings: in.Settings}); err != nil {
+		if err := Policies.guarded(ctx, tx, id, func() error {
+			return q.UpdatePolicy(ctx, db.UpdatePolicyParams{ID: id, Name: in.Name, Description: in.Description, Priority: priority, Settings: in.Settings})
+		}); err != nil {
 			return err
 		}
 		out, err = q.GetPolicy(ctx, id)
