@@ -111,7 +111,7 @@ const renderHosts = (entry = "/hosts") => {
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
 	});
-	return render(
+	const view = render(
 		<QueryClientProvider client={queryClient}>
 			<ToastProvider>
 				<MemoryRouter initialEntries={[entry]}>
@@ -120,6 +120,7 @@ const renderHosts = (entry = "/hosts") => {
 			</ToastProvider>
 		</QueryClientProvider>,
 	);
+	return { ...view, queryClient };
 };
 
 const tableRows = (c) => c.querySelectorAll("tr[data-host-row]");
@@ -225,32 +226,42 @@ describe("Hosts row memoisation", () => {
 			}),
 		);
 
-	it("re-renders only the toggled row, not the whole page of 200", async () => {
+	const rendersOfClick = (container, index) => {
+		counters.inlineEdit = 0;
+		clickSelect(container, index);
+		return counters.inlineEdit;
+	};
+
+	const showFleetAt = async (time) => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(new Date(time));
 		localStorage.setItem("hosts-page-size", "200");
 		serveFleet(200);
-		const { container } = renderHosts();
+		const { container, queryClient } = renderHosts();
 		await waitFor(() => expect(tableRows(container)).toHaveLength(200), {
 			timeout: 8000,
 		});
 		await savedColumns(container);
+		await waitFor(() => expect(queryClient.isFetching()).toBe(0));
 		expect(tableRows(container)).toHaveLength(200);
+		return container;
+	};
 
-		counters.inlineEdit = 0;
-		clickSelect(container, 5);
-		const firstSelection = counters.inlineEdit;
+	afterEach(() => vi.useRealTimers());
 
-		counters.inlineEdit = 0;
-		clickSelect(container, 6);
-		const secondSelection = counters.inlineEdit;
-
-		counters.inlineEdit = 0;
-		clickSelect(container, 5);
-		const deselection = counters.inlineEdit;
-
-		expect(firstSelection).toBe(1);
-		expect(secondSelection).toBe(1);
-		expect(deselection).toBe(1);
+	it("re-renders only the toggled row, not the whole page of 200", async () => {
+		const container = await showFleetAt("2026-12-27T08:19:30Z");
+		expect(rendersOfClick(container, 5)).toBe(1);
+		expect(rendersOfClick(container, 6)).toBe(1);
+		expect(rendersOfClick(container, 5)).toBe(1);
 		expect(tableRows(container)[6]).toHaveClass("row-selected");
+	});
+
+	it("re-renders every row once when a new minute has begun", async () => {
+		const container = await showFleetAt("2026-12-27T08:19:59Z");
+		vi.setSystemTime(new Date("2026-12-27T08:20:01Z"));
+		expect(rendersOfClick(container, 5)).toBe(200);
+		expect(rendersOfClick(container, 6)).toBe(1);
 	});
 });
 
