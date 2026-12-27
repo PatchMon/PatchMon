@@ -139,12 +139,6 @@ UPDATE msp_fleet_homes SET new_cluster_id = NULL, new_cluster_since = NULL WHERE
 -- No wait is longer than about an hour, so a time further ahead comes from a clock that was wrong.
 SELECT * FROM msp_fleet_homes WHERE (next_at <= $1 OR next_at > $1::timestamp + INTERVAL '2 hours') AND (state <> 'joining' OR joined_with = 'env') ORDER BY next_at LIMIT 10;
 
--- name: CountFleetHosts :one
-SELECT
-    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update))::int AS outdated,
-    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update AND p.is_security_update))::int AS security,
-    (SELECT COUNT(*) FROM (SELECT p.package_id FROM host_packages p WHERE p.needs_update AND p.is_security_update GROUP BY p.package_id) t)::int AS security_updates;
-
 -- name: RenameFleetClient :exec
 UPDATE msp_fleet_clients SET name = $2 WHERE id = $1 AND removed_at IS NULL;
 

@@ -159,6 +159,26 @@ func (q *Queries) CountAllHosts(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const countFleetHosts = `-- name: CountFleetHosts :one
+SELECT
+    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update))::int AS outdated,
+    (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update AND p.is_security_update))::int AS security,
+    (SELECT COUNT(*) FROM (SELECT p.package_id FROM host_packages p WHERE p.needs_update AND p.is_security_update GROUP BY p.package_id) t)::int AS security_updates
+`
+
+type CountFleetHostsRow struct {
+	Outdated        int32 `json:"outdated"`
+	Security        int32 `json:"security"`
+	SecurityUpdates int32 `json:"security_updates"`
+}
+
+func (q *Queries) CountFleetHosts(ctx context.Context) (CountFleetHostsRow, error) {
+	row := q.db.QueryRow(ctx, countFleetHosts)
+	var i CountFleetHostsRow
+	err := row.Scan(&i.Outdated, &i.Security, &i.SecurityUpdates)
+	return i, err
+}
+
 const countLicenseSeats = `-- name: CountLicenseSeats :one
 SELECT (
     (SELECT count(*) FROM hosts h

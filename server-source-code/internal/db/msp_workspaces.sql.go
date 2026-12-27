@@ -98,17 +98,6 @@ func (q *Queries) GetWorkspace(ctx context.Context, id string) (MspWorkspace, er
 	return i, err
 }
 
-const hasWorkspaces = `-- name: HasWorkspaces :one
-SELECT EXISTS (SELECT 1 FROM msp_workspaces)
-`
-
-func (q *Queries) HasWorkspaces(ctx context.Context) (bool, error) {
-	row := q.db.QueryRow(ctx, hasWorkspaces)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
 const insertWorkspace = `-- name: InsertWorkspace :one
 INSERT INTO msp_workspaces (id, name, address, state, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, admin_password_hash, created_by_user_id)
 VALUES ($1, $2, $3, 'creating', $4, $5, $6, $7, $8, $9, $10, $11)
