@@ -65,7 +65,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	workspaces := poolCache.Workspaces()
 	if workspaces != nil {
-		normalDB = workspaces.NormalDB(db)
+		normalDB = hostctx.NormalDB(db)
 		ctx = hostctx.WithMain(ctx, workspaces)
 	}
 
@@ -81,7 +81,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	r.Use(middleware.RequestID())
 	r.Use(middleware.Recovery(log))
 	if workspaces != nil {
-		r.Use(hostctx.WorkspaceMiddleware(workspaces, db, rdb))
+		r.Use(workspaces.Middleware(db, rdb))
 	} else if poolCache != nil {
 		r.Use(hostctx.Middleware(ctxRegistry, poolCache, redisCache, db, rdb, cfg.RegistryReloadSecret))
 	} else {
@@ -133,10 +133,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		kr, _ := license.CompiledKeyring()
 		lic = license.NewService(store.NewLicenseStore(normalDB), kr, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), log)
 		lic.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(normalDB)})
-		lic.ServeWorkspaces(workspaces, func(context.Context, string, bool) (license.Usage, error) { return license.Usage{}, nil })
 	}
 	// For a service whose caller left this out: each workspace would use a licence of its own.
-	lic.ServeWorkspaces(workspaces, nil)
+	lic.ServeWorkspaces(workspaces)
 
 	// `resolved` above is read once from the default database; this resolves
 	// each context's own settings per request.

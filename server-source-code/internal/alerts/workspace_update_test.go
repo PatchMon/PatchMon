@@ -15,7 +15,7 @@ func TestOnlyWhoRunsTheServerHearsOfAServerUpdate(t *testing.T) {
 	asked := 0
 	defer func(f func(string) (string, error)) { lookupVersion = f }(lookupVersion)
 	lookupVersion = func(string) (string, error) { asked++; return "99.0.0", nil }
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	ws := hostctxtest.Workspaces(t, nil, nil)
 	ctx := context.Background()
 	for _, tc := range []struct {
 		name string

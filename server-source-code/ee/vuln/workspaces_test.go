@@ -12,8 +12,9 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine/enginetest"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -25,15 +26,16 @@ func TestScannedHostsOfAllContextsShareTheLimit(t *testing.T) {
 	const address = "acme.example.test"
 	registerCombinedLimits()
 	mainDB, own := pgtest.OpenEmpty(t), pgtest.OpenEmpty(t)
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(hostctx.Workspace{ID: "acme", Address: address, State: hostctx.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/acme"}),
+	ws := enginetest.Workspaces(t, enginetest.NewSource(engine.Workspace{ID: "acme", Address: address, State: engine.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/acme"}),
 		map[string]*database.DB{address: own})
 	main := hostctx.WithDB(hostctx.WithMain(t.Context(), ws), mainDB)
 	acme := hostctx.WithEntry(hostctx.WithDB(t.Context(), own), &hostctx.Entry{ID: "acme", Host: address})
-	svc := uploadLicence(t, main, store.NewLicenseStore(ws.NormalDB(mainDB)), map[string]int{"pmvas": 5, "pmvas_scans_day": 1}, []string{"core", Module})
+	svc := uploadLicence(t, main, store.NewLicenseStore(hostctx.NormalDB(mainDB)), map[string]int{"pmvas": 5, "pmvas_scans_day": 1}, []string{"core", Module})
 	elsewhere, failed := 3, error(nil)
-	svc.ServeWorkspaces(ws, func(context.Context, string, bool) (license.Usage, error) {
+	ws.CountWith(func(context.Context, string, bool) (license.Usage, error) {
 		return license.Usage{Limits: map[string]int{"pmvas": elsewhere}}, failed
 	})
+	svc.ServeWorkspaces(ws)
 	svc.EvictHost("")
 
 	resolver := &hostctx.DBResolver{}

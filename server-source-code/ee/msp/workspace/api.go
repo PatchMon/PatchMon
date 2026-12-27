@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -76,10 +77,10 @@ func newAPI(d server.ModuleDeps) *api {
 		d.Log = slog.Default()
 	}
 	a := &api{d: d, checks: newChecks(), jobs: queuedJobs}
-	if d.Workspaces != nil {
+	if ws, _ := d.Workspaces.(*engine.Workspaces); ws != nil {
 		main := d.DB.DB(context.Background())
-		a.svc = &service{ws: d.Workspaces, db: main, audit: store.NewAuditLogsStore(main), log: d.Log}
-		d.Workspaces.AnswerAddressChecks(a.checks.answer)
+		a.svc = &service{ws: ws, db: main, audit: store.NewAuditLogsStore(main), log: d.Log}
+		ws.AnswerAddressChecks(a.checks.answer)
 	}
 	return a
 }
@@ -87,7 +88,7 @@ func newAPI(d server.ModuleDeps) *api {
 func queuedJobs(ctx context.Context, address string) (bool, error) {
 	in := asynq.NewInspector(queue.RedisOpts())
 	defer func() { _ = in.Close() }()
-	return queue.AnyJobNames(ctx, in, address)
+	return engine.AnyJobNames(ctx, in, address)
 }
 
 func (a *api) routes(r chi.Router) {
@@ -340,14 +341,14 @@ func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usag
 		b.LastError = row.LastError
 	}
 	if u, ok := use[row.DatabaseName]; ok {
-		b.Connections, b.SizeBytes = &connectionsBody{Used: u.connections, Limit: a.d.Workspaces.ConnectionsEach()}, u.size
+		b.Connections, b.SizeBytes = &connectionsBody{Used: u.connections, Limit: a.svc.ws.ConnectionsEach()}, u.size
 	}
 	say := func(problem, msg string) { b.Problem, b.LastError = &problem, &msg }
-	if a.d.Workspaces.InCORSOrigin(row.Address) && slices.Contains([]string{active, suspended}, row.State) {
+	if a.svc.ws.InCORSOrigin(row.Address) && slices.Contains([]string{active, suspended}, row.State) {
 		say(addressListed, addressListedMessage)
 		return b
 	}
-	entry, _ := a.d.Workspaces.JobEntry(row.Address)
+	entry, _ := a.svc.ws.JobEntry(row.Address)
 	if entry == nil || entry.ID != row.ID {
 		if b.State == active {
 			say(notServed, notServedMessage)
@@ -508,7 +509,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 // usableAddress refuses every name that main answers on, or that another workspace has or had.
 func (a *api) usableAddress(w http.ResponseWriter, r *http.Request, raw string) (string, bool) {
 	ctx := r.Context()
-	address := hostctx.Hostname(raw)
+	address := engine.Hostname(raw)
 	if address == "" || address != strings.ToLower(strings.TrimSpace(raw)) {
 		refuse(w, http.StatusBadRequest, "invalid_address", "Enter only the hostname, for example acme.example.com")
 		return "", false
@@ -551,19 +552,19 @@ func (a *api) usableAddress(w http.ResponseWriter, r *http.Request, raw string) 
 }
 
 func (a *api) mainAddresses(r *http.Request) ([]string, error) {
-	ctx, cfg := r.Context(), a.d.Workspaces.Config()
+	ctx, cfg := r.Context(), a.svc.ws.Config()
 	settings, err := store.NewSettingsStore(a.svc.db).GetFirst(ctx)
 	if err != nil {
 		return nil, err
 	}
-	out := []string{hostctx.RequestAddress(r), hostctx.Hostname(r.Host)}
+	out := []string{engine.RequestAddress(r), engine.Hostname(r.Host)}
 	urls := append(strings.Split(cfg.CORSOrigin, ","), settings.ServerURL)
 	if resolved := config.ResolveConfig(ctx, cfg, settings); resolved != nil {
 		urls = append(urls, strings.Split(resolved.CORSOrigin, ",")...)
 	}
 	for _, raw := range urls {
 		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil {
-			out = append(out, hostctx.Hostname(u.Host))
+			out = append(out, engine.Hostname(u.Host))
 		}
 	}
 	return out, nil

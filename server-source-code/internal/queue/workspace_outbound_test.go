@@ -115,7 +115,7 @@ func TestJobsReachPrivateAddressesOnlyOutsideWorkspaces(t *testing.T) {
 	reg := hostctxtest.Registry(t, &hostctx.Entry{ID: "c", Host: wsAcme, DatabaseURL: "db"})
 	check("cloud", wsAcme, cloud, def, hostctxtest.PoolCache(reg, map[string]*database.DB{wsAcme: cloud}), true)
 	dbs := map[string]*database.DB{"": open(), wsAcme: open()}
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(workspaceRow("a", wsAcme, hostctx.WorkspaceActive)), dbs)
+	ws := hostctxtest.Workspaces(t, dbs, nil, workspaceEntry("a", wsAcme))
 	check("main", "", dbs[""], dbs[""], ws.Pools(), true)
 	check("workspace", wsAcme, dbs[wsAcme], dbs[""], ws.Pools(), false)
 

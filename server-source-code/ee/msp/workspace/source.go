@@ -7,8 +7,8 @@ import (
 	"log/slog"
 	"net/url"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
@@ -23,8 +23,8 @@ func NewSource(db *database.DB, cfg *config.Config) *Source {
 	return &Source{db: db, mainURL: cfg.DatabaseURL}
 }
 
-// Workspaces implements hostctx.WorkspaceSource.
-func (s *Source) Workspaces(ctx context.Context) ([]hostctx.Workspace, error) {
+// Workspaces implements engine.WorkspaceSource.
+func (s *Source) Workspaces(ctx context.Context) ([]engine.Workspace, error) {
 	rows, err := s.db.Queries.ListWorkspaces(ctx)
 	if err != nil || len(rows) == 0 {
 		return nil, err
@@ -33,10 +33,10 @@ func (s *Source) Workspaces(ctx context.Context) ([]hostctx.Workspace, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := make([]hostctx.Workspace, 0, len(rows))
+	out := make([]engine.Workspace, 0, len(rows))
 	for _, r := range rows {
-		w := hostctx.Workspace{ID: r.ID, Address: r.Address, State: hostctx.WorkspaceState(r.State)}
-		if w.State == hostctx.WorkspaceActive || w.State == hostctx.WorkspaceSuspended {
+		w := engine.Workspace{ID: r.ID, Address: r.Address, State: engine.WorkspaceState(r.State)}
+		if w.State == engine.WorkspaceActive || w.State == engine.WorkspaceSuspended {
 			// Without its URL the workspace stays closed and its address reserved; the others are served.
 			if w.DatabaseURL, err = databaseURL(s.mainURL, r.DatabaseName, r.PasswordEnc, enc); err != nil {
 				slog.Error("workspace not served: its database password cannot be read, was the encryption key changed?", "workspace_id", r.ID, "address", r.Address)

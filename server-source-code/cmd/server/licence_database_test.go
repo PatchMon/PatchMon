@@ -18,7 +18,7 @@ func TestWhichDatabaseTheLicenceIsReadFrom(t *testing.T) {
 	if got := licenceDatabase(main, hostctxtest.Registry(t), nil).DB(ctx); got != other {
 		t.Error("Cloud: not the request's own database")
 	}
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	ws := hostctxtest.Workspaces(t, nil, nil)
 	if got := licenceDatabase(main, nil, ws).DB(hostctx.WithMain(ctx, ws)); got != main {
 		t.Error("main: a client user's connection")
 	}

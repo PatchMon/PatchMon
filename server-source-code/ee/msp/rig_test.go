@@ -25,12 +25,13 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee"
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine/enginetest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/accountlink"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
@@ -118,8 +119,8 @@ func newRig(t testing.TB, o rigOptions) *rig {
 	links := accountlink.NewService(accountlink.ConfigFrom(cfg, nil), store.NewAccountLinkStore(d), r.lic, store.NewAuditLogsStore(d), enc, &hostctx.RedisResolver{Default: rdb}, log)
 	var pools *hostctx.PoolCache
 	if o.workspace != nil {
-		row := hostctx.Workspace{ID: "a", Address: workspaceAddress, State: hostctx.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/a"}
-		pools = hostctxtest.Workspaces(t, hostctxtest.NewSource(row), map[string]*database.DB{workspaceAddress: o.workspace}).Pools()
+		row := engine.Workspace{ID: "a", Address: workspaceAddress, State: engine.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/a"}
+		pools = enginetest.Workspaces(t, enginetest.NewSource(row), map[string]*database.DB{workspaceAddress: o.workspace}).Pools()
 		r.main = hostctx.WithMain(context.Background(), pools.Workspaces())
 	}
 	r.h, _ = server.NewRouters(context.Background(), cfg, d, rdb, r.reg, qc, qi, nil, pools, nil, nil, log, nil, r.lic, links)

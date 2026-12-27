@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -95,7 +96,7 @@ func TestSuspendResumeDeleteRelease(t *testing.T) {
 	if a := do(http.MethodPost, "/release", nil).Workspace; a.State != released {
 		t.Errorf("released: %+v", a)
 	}
-	if e, err := r.ws.JobEntry(acmeHost); e != nil || !errors.Is(err, hostctx.ErrWorkspaceNotServed) {
+	if e, err := r.ws.JobEntry(acmeHost); e != nil || !errors.Is(err, engine.ErrWorkspaceNotServed) {
 		t.Errorf("a job of the deleted workspace: %v %v", e, err)
 	}
 	for _, sql := range []string{`DELETE FROM msp_workspaces`, `UPDATE msp_workspaces SET address = 'other.example.test'`, `UPDATE msp_workspaces SET id = 'x'`} {
@@ -114,7 +115,7 @@ func TestSuspendResumeDeleteRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.api.svc.openDatabase(context.Background(), old); !errors.Is(err, hostctx.ErrWorkspaceNotServed) {
+	if _, _, err := r.api.svc.openDatabase(context.Background(), old); !errors.Is(err, engine.ErrWorkspaceNotServed) {
 		t.Errorf("the old row opens the new workspace's database: %v", err)
 	}
 	want := "msp_workspace_requested,msp_workspace_created,msp_workspace_suspended,msp_workspace_resumed,msp_workspace_suspended,msp_workspace_deletion_confirmed,msp_workspace_deletion_confirmed,msp_workspace_deletion_confirmed,msp_workspace_deleted,msp_workspace_address_released,msp_workspace_requested,msp_workspace_created"
@@ -267,8 +268,8 @@ func TestTheSettingIsGoneButThereAreWorkspaces(t *testing.T) {
 	restart := func() {
 		t.Helper()
 		var said bytes.Buffer
-		ws, err := hostctx.StartWorkspaces(ctx, &cfg, hostctx.Main{DB: r.d}, NewSource(r.d, &cfg), slog.New(slog.NewTextHandler(&said, nil)))
-		if err != nil || ws == nil || hostctx.ProcessMode() != hostctx.ModeWorkspaces || !strings.Contains(said.String(), hostctx.WorkspacesStayOn) {
+		ws, err := engine.StartWorkspaces(ctx, &cfg, engine.Main{DB: r.d}, NewSource(r.d, &cfg), slog.New(slog.NewTextHandler(&said, nil)))
+		if err != nil || ws == nil || hostctx.ProcessMode() != hostctx.ModeWorkspaces || !strings.Contains(said.String(), engine.WorkspacesStayOn) {
 			t.Fatalf("started: %v %v %q", ws != nil, err, said.String())
 		}
 		mr := miniredis.RunT(t)
@@ -533,7 +534,7 @@ func TestAnAddressInCORSOriginIsExplainedOnThePage(t *testing.T) {
 	if w.Problem != nil {
 		t.Errorf("a problem without a cause: %+v", w)
 	}
-	restarted, err := hostctx.NewWorkspaces(context.Background(), r.src, r.cfg, hostctx.Main{DB: r.d, Origins: "https://" + mainHost + ", https://" + acmeHost}, slog.New(slog.DiscardHandler))
+	restarted, err := engine.NewWorkspaces(context.Background(), r.src, r.cfg, engine.Main{DB: r.d, Origins: "https://" + mainHost + ", https://" + acmeHost}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -637,7 +638,7 @@ func TestADeletionOfOneThatWasNeverOpenIsRepeated(t *testing.T) {
 	if a := r.want(r.as("root", http.MethodDelete, "/"+id, confirm), http.StatusOK, "").Workspace; a.State != released {
 		t.Errorf("repeated: %+v", a)
 	}
-	if e, err := r.ws.JobEntry(acmeHost); e != nil || !errors.Is(err, hostctx.ErrWorkspaceNotServed) {
+	if e, err := r.ws.JobEntry(acmeHost); e != nil || !errors.Is(err, engine.ErrWorkspaceNotServed) {
 		t.Errorf("a job for it: %v %v", e, err)
 	}
 	if rec := r.send(acmeHost, "", http.MethodGet, loginPage, nil); rec.Code == http.StatusServiceUnavailable {

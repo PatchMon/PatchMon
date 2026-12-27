@@ -2699,7 +2699,7 @@ func TestTheSnapshotSweepVisitsEachContextOnce(t *testing.T) {
 			return hostctxtest.PoolCache(hostctxtest.Registry(t, entries...), dbs)
 		}, true},
 		"own workspaces": {func(t *testing.T, dbs map[string]*database.DB) *hostctx.PoolCache {
-			return hostctxtest.Workspaces(t, hostctxtest.NewSource(workspaceRow("a", a, hostctx.WorkspaceActive), workspaceRow("b", b, hostctx.WorkspaceActive)), dbs).Pools()
+			return hostctxtest.Workspaces(t, dbs, nil, workspaceEntry("a", a), workspaceEntry("b", b)).Pools()
 		}, true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -2745,7 +2745,7 @@ func TestASnapshotStaysInItsOwnWorkspace(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(workspaceRow("a", a, hostctx.WorkspaceActive), workspaceRow("b", b, hostctx.WorkspaceActive)), dbs)
+	ws := hostctxtest.Workspaces(t, dbs, nil, workspaceEntry("a", a), workspaceEntry("b", b))
 	l := (&stepLab{t: t, d: dbs[a], main: dbs[""], address: a, pools: ws.Pools()}).open()
 
 	// Main and b know hosts with the same IDs and have a question for that node, so work in the wrong context would show.

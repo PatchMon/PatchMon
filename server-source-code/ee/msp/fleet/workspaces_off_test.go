@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -30,7 +31,7 @@ func TestNothingOfWorkspacesWithoutTheSetting(t *testing.T) {
 
 func nothingOfWorkspaces(t *testing.T, n *node, d *database.DB, token string, in map[string]string, cfg config.Config) {
 	ctx := context.Background()
-	ws, err := hostctx.StartWorkspaces(ctx, &cfg, hostctx.Main{DB: d}, workspace.NewSource(d, &cfg), testLog)
+	ws, err := engine.StartWorkspaces(ctx, &cfg, engine.Main{DB: d}, workspace.NewSource(d, &cfg), testLog)
 	if err != nil || ws != nil || hostctx.ProcessMode() != hostctx.ModePlain {
 		t.Fatalf("started: %v %v %v", ws != nil, err, hostctx.ProcessMode())
 	}
@@ -86,7 +87,7 @@ func nothingOfWorkspaces(t *testing.T, n *node, d *database.DB, token string, in
 		}
 	}
 	unknown := ask("GET", "/msp/no-such-page")
-	if out := ask("GET", strings.TrimPrefix(hostctx.AddressCheckPath, "/api/v1")+"c1"); out.status != unknown.status || string(out.body) != string(unknown.body) {
+	if out := ask("GET", strings.TrimPrefix(engine.AddressCheckPath, "/api/v1")+"c1"); out.status != unknown.status || string(out.body) != string(unknown.body) {
 		t.Errorf("an address check: %d %s", out.status, out.body)
 	}
 

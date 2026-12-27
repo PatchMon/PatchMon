@@ -23,6 +23,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -56,7 +57,7 @@ type rig struct {
 	d      *database.DB
 	cfg    *config.Config
 	src    *flakySource
-	ws     *hostctx.Workspaces
+	ws     *engine.Workspaces
 	lic    *license.Service
 	h      http.Handler
 	api    *api
@@ -69,7 +70,7 @@ type flakySource struct {
 	fails atomic.Bool
 }
 
-func (s *flakySource) Workspaces(ctx context.Context) ([]hostctx.Workspace, error) {
+func (s *flakySource) Workspaces(ctx context.Context) ([]engine.Workspace, error) {
 	if s.fails.Load() {
 		return nil, errors.New("read failed")
 	}
@@ -111,7 +112,7 @@ func newRig(t *testing.T, o rigOptions) *rig {
 	log := slog.New(slog.DiscardHandler)
 	var pools *hostctx.PoolCache
 	if !o.off {
-		if r.ws, err = hostctx.NewWorkspaces(ctx, r.src, cfg, hostctx.Main{DB: d, Origins: o.origins}, log); err != nil {
+		if r.ws, err = engine.NewWorkspaces(ctx, r.src, cfg, engine.Main{DB: d, Origins: o.origins}, log); err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(hostctx.EnableWorkspaces())
@@ -162,13 +163,15 @@ const (
 	licenceKeyEnd = "Q7XK"
 )
 
-func licence(t *testing.T, d *database.DB, ws *hostctx.Workspaces, active bool) *license.Service {
+func licence(t *testing.T, d *database.DB, ws *engine.Workspaces, active bool) *license.Service {
 	t.Helper()
-	ctx := hostctx.WithMain(context.Background(), ws)
+	var serving hostctx.Workspaces
 	var normal database.DBProvider = d
 	if ws != nil {
-		normal = ws.NormalDB(d)
+		ws.CountWith(Elsewhere(d, ws, slog.New(slog.DiscardHandler)))
+		serving, normal = ws, hostctx.NormalDB(d)
 	}
+	ctx := hostctx.WithMain(context.Background(), serving)
 	st := store.NewLicenseStore(normal)
 	id, err := st.InstallIdentity(ctx)
 	if err != nil {
@@ -183,13 +186,12 @@ func licence(t *testing.T, d *database.DB, ws *hostctx.Workspaces, active bool) 
 		t.Fatal(err)
 	}
 	svc := license.NewService(st, kr, nil, license.Config{UpgradeURL: "https://" + mainHost + "/upgrade"}, nil)
-	svc.ServeWorkspaces(ws, Elsewhere(d, ws, slog.New(slog.DiscardHandler)))
+	svc.ServeWorkspaces(serving)
 	if !active {
 		return svc
 	}
 	license.RegisterModule("msp", "MSP mode", "")
 	license.RegisterModule("pmvas", "CVE scanning", "")
-	license.KeepOnInstall("msp", "msp_clients")
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: "pmvas", External: true,
 		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }})
 	now, hosts := time.Now().UTC().Truncate(time.Second), licenceHosts
