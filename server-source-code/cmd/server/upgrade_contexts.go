@@ -71,9 +71,9 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 	}
 	hostctx.EnableMultiContextChecks()
 	signals := make(chan os.Signal, 2)
+	// Never stopped: a late SIGHUP would kill the process before it exits with its own code.
 	signal.Notify(signals, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	signal.Ignore(syscall.SIGPIPE)
-	defer signal.Stop(signals)
 	ctx, stop := stopOnSignal(context.Background(), signals, stderr, os.Exit)
 	defer stop()
 

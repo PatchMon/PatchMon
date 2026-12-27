@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/migrate"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -93,7 +94,10 @@ func OpenEmpty(t testing.TB) *database.DB {
 
 // Main runs the tests, then drops the databases that URL and OpenEmpty created.
 func Main(m *testing.M) int {
-	code := m.Run()
+	if u := os.Getenv(EnvURL); u != "" {
+		_ = os.Setenv(EnvURL, testnet.Pin(u))
+	}
+	code := testnet.Main(m)
 	for _, n := range []string{dbName, tplName} {
 		if n != "" {
 			dropDatabase(n)

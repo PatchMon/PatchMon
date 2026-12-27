@@ -429,7 +429,7 @@ describe("Microsoft Store apps", () => {
 		const info = windowsPatchInfo(store);
 		expect(info.patchable).toBe(false);
 		expect(info.reasonText).toBe(
-			"Microsoft Store app: update the PatchMon agent on this host to v2.1.9 or later to patch it",
+			"Microsoft Store app: update the PatchMon agent on this host to v2.2.0 or later to patch it",
 		);
 		expect(windowsSourceLabel(info)).toBe("winget");
 		expect(windowsBadges(info)).toEqual([

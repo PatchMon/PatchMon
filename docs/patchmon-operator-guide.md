@@ -380,6 +380,8 @@ On Linux hosts with systemd or OpenRC, the 2.2.0 agent runs as the user `patchmo
 
 This also works in containers. Where a container does not let a service set up its own mounts, such as a privileged LXC container with nesting turned off, the agent runs as `patchmon` with a smaller sandbox, and you do not have to prepare anything. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 
+On a host where `systemctl` is installed but systemd is not running, as in some containers, the agent can stay down after its update to 2.2.0. [Start it once by hand](#agent-down-without-running-systemd).
+
 **Docker monitoring stops on these hosts until you allow it.** The host's Docker status then says that `policy.yaml` blocks it. To allow it, run this on each host whose containers you want to see:
 
 ```bash
@@ -402,13 +404,64 @@ The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as 
 | Platform | Command | Ready for 2.2.0 when |
 |----------|---------|----------------------|
 | Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--` and names `root` as the owner, and `mode` is missing or is the one you want |
-| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also run the install command again in any case: the agent trusts the file only in a data folder that an installer from 2.1.51 or later has locked down, and this check does not show that |
+| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also follow [Windows hosts with a `policy.yaml`](#windows-policy-file) once your server runs 2.2.0 |
 
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
 
 ```bash
 sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
+
+##### Windows Hosts With a `policy.yaml` {#windows-policy-file}
+
+The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer made. Until you have run that installer, it refuses patch runs on the host. **The installer moves an older data folder aside and does not bring `policy.yaml` back. Without the file, the host is patched and may be rebooted.** So save the file first and put it back straight after the install. Do this once your server runs 2.2.0, and make sure no patch run is queued or due for the host until you have finished. Use one PowerShell window, opened as administrator:
+
+
+
+1. Save the file in a new folder that only administrators can open:
+
+   ```powershell
+   $save = "$env:ProgramFiles\PatchMon-policy-copy"
+   New-Item -ItemType Directory -Path $save -ErrorAction Stop | Out-Null
+   icacls $save /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F"
+   Copy-Item -LiteralPath "$env:ProgramData\PatchMon\policy.yaml" -Destination "$save\policy.yaml" -ErrorAction Stop
+   ```
+
+2. Read the copy and check every setting, because on an old install other people may have been able to change the file. If something is wrong, correct it in the copy. If this shows an error or nothing, stop here:
+
+   ```powershell
+   Get-Content -LiteralPath "$save\policy.yaml"
+   ```
+
+3. On the host's page in PatchMon, click the key icon (**View host credentials**), then **Regenerate** on the **Quick Install** tab. Copy the install command and run it in the PowerShell window.
+
+4. As soon as it has finished, put the file back:
+
+   ```powershell
+   Stop-Service PatchMonAgent
+   Copy-Item -LiteralPath "$save\policy.yaml" -Destination "$env:ProgramData\PatchMon\policy.yaml" -ErrorAction Stop
+   icacls "$env:ProgramData\PatchMon\policy.yaml" /reset
+   icacls "$env:ProgramData\PatchMon\policy.yaml" /setowner "*S-1-5-32-544"
+   Start-Service PatchMonAgent
+   ```
+
+5. Check what the agent makes of it:
+
+   ```powershell
+   & "$env:ProgramFiles\PatchMon\patchmon-agent.exe" diagnostics
+   ```
+
+   The **Host Policy** section must show the mode from your file. If it says that the file does not exist or is not trusted, do step 4 again.
+
+6. When it is right, delete the copy:
+
+   ```powershell
+   Remove-Item -LiteralPath $save -Recurse
+   ```
+
+Later installs keep the file, because the folder is then the new one.
+
+##### What the Agent Makes of the File
 
 Once an agent runs 2.2.0, it tells you itself what it makes of the file. `sudo patchmon-agent diagnostics` (on Windows, `& 'C:\Program Files\PatchMon\patchmon-agent.exe' diagnostics` as administrator) has a **Host Policy** section with the mode, whether patch runs are allowed, and the reason and the fix when they are not.
 
@@ -446,6 +499,10 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 - **Windows machines.** If other people sign in to a Windows machine that runs the agent, [renew its key](#renewing-the-key-of-a-windows-host) after the upgrade.
 - **Intune.** Download the scripts and `patchmon-settings.txt` again and build the package again. Your server's address and the token now go into `patchmon-settings.txt`. Create a new token for it, upload the package to the same app, then delete the old token. A package built earlier keeps the old scripts. See *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
 - **Sign-in settings.** Changing the Discord sign-in settings or the SSO scopes now needs the **Manage Superusers** permission as well as **Manage Settings**. The built-in `admin` role does not have it; `superadmin` does.
+- **Custom roles that manage administrators.** 2.2.0 adds the permissions **Manage licence**, **Reboot Hosts**, **Manage Approval Rules**, **View Fleet** and **Manage Fleet**. The upgrade gives them to the built-in `superadmin` and `admin` roles (and **Reboot Hosts** to `host_manager`), not to custom roles. A custom role can edit only users whose permissions it holds itself, so a role that was meant to do everything can no longer edit administrators.
+  - **To allow it again:** a `superadmin` opens **Settings → Roles**, clicks the edit icon of that role, ticks the five permissions and saves.
+  - **If the role should not reboot hosts,** leave **Reboot Hosts** off. It then cannot edit administrators, which is on purpose.
+  - **Without a `superadmin`:** an `admin` can do the same, unless the role has **Manage Superusers**. In that case, make one account `superadmin` with the first `UPDATE` in step 2 of [Recovering administrator access](#recovering-administrator-access).
 - **Hosts you had excluded from a patch policy.** Host Policies have no exclusions. The **Host Policies** page lists each of these hosts with what the upgrade did. Read the list before you give a policy an automatic trigger: see [below](#upgrading-rollout-rings).
 - **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
 - **Proxmox hosts.** Once their agent is updated, they are listed as Proxmox VE, Proxmox Backup Server or Proxmox Mail Gateway instead of Debian. Change saved filters and integrations that look for `Debian`.
@@ -4972,7 +5029,7 @@ patchmon-agent [command] [flags]
 | `enroll` | Enrol this Mac and write `config.yml` and `credentials.yml` (macOS only). Refused on an enrolled Mac while [enrolment is locked](#macos-enrolment-lock) | Yes |
 | `service install` / `service uninstall` | Install and start, or stop and remove, the launchd service (macOS only). `service uninstall` is refused while enrolment is locked | Yes |
 | `service status` | Print the launchd service state as JSON, including `enrolment_locked` (macOS only) | No |
-| `licences` | Print the licence of the agent and the licences of the third-party software in it | No |
+| `licences` | Print the licences of the agent and of the third-party software in it | No |
 | `--version` | Print the agent version. A flag, not a subcommand | No |
 
 On Linux with systemd or OpenRC the agent runs as the user `patchmon` by default. On such a host `serve`, `check-version` and `update-agent` stop with "this host runs the PatchMon agent as the patchmon user, so this command is refused as root". Restart the service instead of running `serve`, and use **Force Agent Version Upgrade** on the host page to update.
@@ -5555,6 +5612,16 @@ sudo /usr/local/bin/patchmon-agent serve &
 sudo pkill -f 'patchmon-agent serve' && sudo /usr/local/bin/patchmon-agent serve &
 ```
 
+##### The Agent Stays Down After the Update to 2.2.0 {#agent-down-without-running-systemd}
+
+This concerns hosts where `systemctl` is installed but systemd is not running, as in some containers. The old agent performs the restart during the update to 2.2.0, and it can fail there. If the host stays offline in PatchMon after the update, start the agent once as root:
+
+```bash
+nohup /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
+```
+
+Restarting the host or container works as well if `crontab -l`, run as root, shows the `@reboot` entry above and cron runs there. From 2.2.0 on, the agent restarts itself on such hosts.
+
 ---
 
 #### macOS launchd {#macos-launchd}
@@ -5686,7 +5753,7 @@ patchmon-agent config show
   ```
 
   Re-running the install script is safe. On a machine managed by AppLocker or WDAC, an unsigned binary in `C:\Program Files\PatchMon` may be blocked by policy instead, which no exclusion will fix; check with `Get-AppLockerPolicy -Effective -Xml`.
-- **`Access is denied` on `config.yml`, `credentials.yml` or `patchmon-agent.log` after re-running the installer.** Installers from 2.1.4 to 2.1.8 left files that already existed in `C:\ProgramData\PatchMon\` with no permissions at all when run over an existing agent, so the agent could not read its config or rotate its log. Re-run the current install command from PatchMon. A folder created by one of those installers has no integrity label, so the current installer moves it aside to `C:\ProgramData\PatchMon.untrusted-<id>` and writes the configuration and credentials again from the install command; it stops before changing the data folder if the command carries no API credentials. Only a folder created by the current installer is kept, and then the installer gives those files back to SYSTEM and Administrators with full control. If the agent still cannot read its files after re-running the installer, repair them by hand from an elevated PowerShell:
+- **`Access is denied` on `config.yml`, `credentials.yml` or `patchmon-agent.log` after re-running the installer.** Installers from 2.1.4 to 2.1.8 left files that already existed in `C:\ProgramData\PatchMon\` with no permissions at all when run over an existing agent, so the agent could not read its config or rotate its log. Re-run the current install command from PatchMon. A folder created by one of those installers has no integrity label, so the current installer moves it aside to `C:\ProgramData\PatchMon.untrusted-<id>` and writes the configuration and credentials again from the install command. It does not put back a `policy.yaml` or settings you changed by hand in `config.yml`. If the old folder holds a `policy.yaml`, the installer names it at the end and keeps that folder: without the file PatchMon may start patch runs and reboots on the host, so read the old file, copy it to `C:\ProgramData\PatchMon\policy.yaml` as administrator if it is right, and check **Host Policy** in `patchmon-agent diagnostics`. The installer stops before changing the data folder if the command carries no API credentials. Only a folder created by the current installer is kept, and then the installer gives those files back to SYSTEM and Administrators with full control. If the agent still cannot read its files after re-running the installer, repair them by hand from an elevated PowerShell:
 
   ```powershell
   "config.yml", "credentials.yml", "patchmon-agent.log" | ForEach-Object { icacls "C:\ProgramData\PatchMon\$_" /reset /C }
