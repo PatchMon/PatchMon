@@ -722,6 +722,7 @@ func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s
 	if ctx.Err() != nil {
 		return hypervisor.Ref{}, hypervisorError(hypervisor.CodeSnapshotTimeout, "the time limit passed before the snapshot was started")
 	}
+	couldFreeze := g.canFreeze()
 	var taken *snapshotEntry
 	output, err := d.settle(ctx, g, d.startTask(g.id, args...), "the snapshot", s.Name, func(list []snapshotEntry) bool {
 		taken = find(list, s.Name)
@@ -729,7 +730,7 @@ func (d *Driver) CreateSnapshot(ctx context.Context, want hypervisor.Identity, s
 	})
 	// Also after a failure: Proxmox freezes and thaws the guest either way.
 	if output != nil {
-		if frozen := d.confirmThawed(ctx, g, *output); frozen != nil {
+		if frozen := d.confirmThawed(ctx, g, *output, couldFreeze || g.canFreeze()); frozen != nil {
 			return hypervisor.Ref{}, frozen
 		}
 	}

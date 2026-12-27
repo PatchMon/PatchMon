@@ -112,6 +112,16 @@ func TestAGuestThatIsNeverFrozenNeedsNoProof(t *testing.T) {
 	if _, err := s.CreateSnapshot(ctx(t), vm, newSnapshot); err != nil {
 		t.Error(err)
 	}
+	for before, after := range map[string]string{"1": "0", "0": "1"} {
+		s := newSimulated(t, vm)
+		s.conf["agent"], s.fs = before, ""
+		s.onTask = func(string) (string, error) {
+			s.snaps, s.conf["agent"] = append(s.snaps, ours()), after
+			return upidLine, nil
+		}
+		_, err := s.CreateSnapshot(ctx(t), vm, newSnapshot)
+		wantCode(t, "agent option "+before+", then "+after, err, "guest_frozen")
+	}
 	if proof, _ := neededProof("freeze guest filesystem\n", false); proof != proofThawed {
 		t.Errorf("the option was switched off after the freeze: %d", proof)
 	}

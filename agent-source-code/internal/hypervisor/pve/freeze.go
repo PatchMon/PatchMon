@@ -105,11 +105,11 @@ func (d *Driver) containerFreezeState(id string) freezeState {
 }
 
 // confirmThawed fails unless the guest can write again after the task that printed output.
-func (d *Driver) confirmThawed(ctx context.Context, g *guest, output string) error {
+func (d *Driver) confirmThawed(ctx context.Context, g *guest, output string, canFreeze bool) error {
 	failed := func(why string) error {
 		return hypervisorError(hypervisor.CodeGuestFrozen, "after the snapshot task, the file systems of guest %s may still be frozen: %s", g.id, why)
 	}
-	proof, line := neededProof(output, g.canFreeze())
+	proof, line := neededProof(output, canFreeze)
 	switch proof {
 	case proofNotNeeded:
 		return nil
