@@ -327,6 +327,22 @@ func TestStatusSaysCreatingFromTheFirstMomentOfACreate(t *testing.T) {
 	if _, err := runGuestOperation(t.Context(), create, ""); err != nil || !asked {
 		t.Fatal(asked, err)
 	}
+	prev := proxmoxTaskRunning
+	t.Cleanup(func() { proxmoxTaskRunning = prev })
+	hv.during = func() {
+		proxmoxTaskRunning = func(context.Context) (bool, error) { return true, nil }
+		if got := ask(status); got != hypervisor.SnapshotAbsent {
+			t.Errorf("the task runs, so the driver answers: %s", got)
+		}
+		proxmoxTaskRunning = func(context.Context) (bool, error) { return false, errors.New("no answer from systemd") }
+		if got := ask(status); got != hypervisor.SnapshotCreating {
+			t.Errorf("systemd does not answer: %s", got)
+		}
+		proxmoxTaskRunning = prev
+	}
+	if _, err := runGuestOperation(t.Context(), create, ""); err != nil {
+		t.Fatal(asked, err)
+	}
 	if got := ask(status); got != hypervisor.SnapshotAbsent {
 		t.Errorf("afterwards the guest itself is asked: %s", got)
 	}
