@@ -135,12 +135,12 @@ func registryToUpgrade(ctx context.Context, cfg *config.Config, log *slog.Logger
 	if err != nil {
 		return nil, nil, err
 	}
-	workspaces, err := hostctx.NewWorkspaces(ctx, ee.WorkspaceSource(db, cfg), cfg, hostctx.Main{DB: db}, log)
+	registry, err := ee.WorkspaceRegistry(ctx, cfg, db, log)
 	if err != nil {
 		db.Close()
 		return nil, nil, err
 	}
-	return workspaces.Registry(), db.Close, nil
+	return registry, db.Close, nil
 }
 
 // stopOnSignal returns a context that ends with the first signal. The second one ends the process at once, except for

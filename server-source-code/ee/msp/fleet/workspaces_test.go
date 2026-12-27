@@ -8,8 +8,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine/enginetest"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -32,17 +33,18 @@ func newWorkspacesNode(t *testing.T, name string, modules ...string) *workspaces
 		t.Fatal(err)
 	}
 	n := &node{t: t, host: host, d: emptyDatabase(t, "https://"+host)}
-	row := hostctx.Workspace{ID: "acme", Address: acme.host, State: hostctx.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/x"}
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(row), map[string]*database.DB{acme.host: acme.d})
+	row := engine.Workspace{ID: "acme", Address: acme.host, State: engine.WorkspaceActive, DatabaseURL: "postgresql://u:p@127.0.0.1:1/x"}
+	ws := enginetest.Workspaces(t, enginetest.NewSource(row), map[string]*database.DB{acme.host: acme.d})
 	n.poolCache = ws.Pools()
 	kr, _ := licenceKeys()
-	n.lic = license.NewService(store.NewLicenseStore(ws.NormalDB(n.d)), kr, nil, license.Config{}, testLog)
-	n.lic.ServeWorkspaces(ws, func(_ context.Context, own string, _ bool) (license.Usage, error) {
+	n.lic = license.NewService(store.NewLicenseStore(hostctx.NormalDB(n.d)), kr, nil, license.Config{}, testLog)
+	ws.CountWith(func(_ context.Context, own string, _ bool) (license.Usage, error) {
 		if own != "" {
 			t.Errorf("counted for %q", own)
 		}
 		return usedElsewhere, nil
 	})
+	n.lic.ServeWorkspaces(ws)
 	if len(modules) > 0 {
 		licenceFor(t, hostctx.WithMain(t.Context(), ws), n.lic, "Example MSP", modules...)
 	}

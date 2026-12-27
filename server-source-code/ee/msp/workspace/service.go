@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -78,7 +79,7 @@ var (
 
 // service changes the list of workspaces. Main's database holds the list; ws is what this process serves.
 type service struct {
-	ws    *hostctx.Workspaces
+	ws    *engine.Workspaces
 	db    *database.DB
 	audit *store.AuditLogsStore
 	log   *slog.Logger
@@ -395,12 +396,12 @@ func (s *service) openDatabase(ctx context.Context, row db.MspWorkspace) (d *dat
 		return nil, nil, err
 	}
 	if entry == nil || entry.ID != row.ID {
-		return nil, nil, hostctx.ErrWorkspaceNotServed
+		return nil, nil, engine.ErrWorkspaceNotServed
 	}
 	ctx, done = hostctx.LeasePools(ctx)
 	d, err = s.ws.Pools().ForEntry(ctx, entry)
 	if err == nil && d == nil {
-		err = hostctx.ErrWorkspaceNotServed
+		err = engine.ErrWorkspaceNotServed
 	}
 	if err != nil {
 		done()

@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/ee/msp/workspace/engine"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/netguard"
 )
 
@@ -52,7 +52,7 @@ type addressCheck struct {
 }
 
 func (c addressCheck) link() string {
-	return "https://" + c.Address + hostctx.AddressCheckPath + c.token
+	return "https://" + c.Address + engine.AddressCheckPath + c.token
 }
 
 // checks lives in memory: the request it waits for must reach this very process.
@@ -127,10 +127,10 @@ func (c *checks) answer(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	token := []byte(strings.TrimPrefix(r.URL.Path, hostctx.AddressCheckPath))
+	token := []byte(strings.TrimPrefix(r.URL.Path, engine.AddressCheckPath))
 	here := false
 	k, ok := c.find(func(k *addressCheck) bool { return subtle.ConstantTimeCompare([]byte(k.token), token) == 1 }, func(k *addressCheck) {
-		name := hostctx.RequestAddress(r)
+		name := engine.RequestAddress(r)
 		if name == forgedName {
 			k.forged, k.Passed = true, false
 		}

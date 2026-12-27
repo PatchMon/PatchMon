@@ -33,7 +33,7 @@ func inEveryKind(t *testing.T, check func(t *testing.T, k kindCase)) {
 		}
 	}
 	run(kindCase{"plain", bg, false}, kindCase{"cloud", entry, false})
-	ws := hostctxtest.Workspaces(t, hostctxtest.NewSource(), nil)
+	ws := hostctxtest.Workspaces(t, nil, nil)
 	run(kindCase{"main", hostctx.WithMain(bg, ws), false}, kindCase{"workspace", entry, true}, kindCase{"not marked", bg, true})
 }
 

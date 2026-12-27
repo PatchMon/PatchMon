@@ -10,6 +10,9 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 )
 
+// noEngine marks main; nothing asks it anything.
+type noEngine struct{ Workspaces }
+
 func setProcess(t *testing.T, workspaces, multi bool) {
 	t.Helper()
 	w, m := workspacesProcess.Load(), multiContext.Load()
@@ -21,7 +24,7 @@ func setProcess(t *testing.T, workspaces, multi bool) {
 func TestKindOfPerProcess(t *testing.T) {
 	bg := stdctx.Background()
 	entry := WithEntry(bg, &Entry{ID: "c", Host: "ctx1.example.test"})
-	main := WithMain(bg, &Workspaces{})
+	main := WithMain(bg, &noEngine{})
 	for _, tc := range []struct {
 		name              string
 		workspaces, multi bool
@@ -53,7 +56,7 @@ func TestOnlyAMissingMarkWarns(t *testing.T) {
 	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
 
-	if got := TenantKey(WithMain(stdctx.Background(), &Workspaces{}), "lockout:u"); got != "lockout:u" || log.Len() != 0 {
+	if got := TenantKey(WithMain(stdctx.Background(), &noEngine{}), "lockout:u"); got != "lockout:u" || log.Len() != 0 {
 		t.Fatalf("main: key %q, log %s", got, log.String())
 	}
 	if got := TenantKey(stdctx.Background(), "lockout:u"); got != "lockout:u" || !strings.Contains(log.String(), "unprefixed context key") {
@@ -65,7 +68,7 @@ func TestNormalDB(t *testing.T) {
 	setProcess(t, true, true)
 	bg := stdctx.Background()
 	main, client, other := &database.DB{}, &database.DB{}, &database.DB{}
-	ws := &Workspaces{}
+	ws := &noEngine{}
 	for _, tc := range []struct {
 		name string
 		ctx  stdctx.Context
@@ -75,7 +78,7 @@ func TestNormalDB(t *testing.T) {
 		{"workspace", WithDB(WithEntry(bg, &Entry{Host: "acme.example.test"}), other), other},
 		{"no context", bg, main},
 	} {
-		if got := ws.NormalDB(main).DB(tc.ctx); got != tc.want {
+		if got := NormalDB(main).DB(tc.ctx); got != tc.want {
 			t.Errorf("%s: wrong database", tc.name)
 		}
 	}

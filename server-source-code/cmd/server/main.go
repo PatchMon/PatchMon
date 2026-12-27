@@ -43,13 +43,13 @@ func fatal(log *slog.Logger, msg string, err error) {
 	os.Exit(1)
 }
 
-func licenceDatabase(db *database.DB, ctxRegistry *hostctx.Registry, workspaces *hostctx.Workspaces) database.DBProvider {
+func licenceDatabase(db *database.DB, ctxRegistry *hostctx.Registry, workspaces hostctx.Workspaces) database.DBProvider {
 	var licDB database.DBProvider = db
 	if ctxRegistry != nil {
 		licDB = &hostctx.DBResolver{Default: db}
 	}
 	if workspaces != nil {
-		licDB = workspaces.NormalDB(db)
+		licDB = hostctx.NormalDB(db)
 	}
 	return licDB
 }
@@ -163,15 +163,16 @@ func main() {
 		redisCache = hostctx.NewRedisCache(ctxRegistry, rdb, cfg.HostCacheTTLMin, slog)
 		slog.Info("multi-host mode enabled", "registry_poll_interval", "60s")
 	}
-	workspaces, err := hostctx.StartWorkspaces(ctx, cfg, hostctx.Main{DB: db, Origins: resolved.CORSOrigin}, ee.WorkspaceSource(db, cfg), slog)
+	workspacePools, err := ee.StartWorkspaces(ctx, cfg, db, resolved.CORSOrigin, slog)
 	if err != nil {
 		fatal(slog, "workspaces", err)
 	}
+	workspaces := workspacePools.Workspaces()
 	if workspaces != nil {
-		poolCache = workspaces.Pools()
+		poolCache = workspacePools
 		redisCache = hostctx.NewRedisCache(nil, rdb, cfg.HostCacheTTLMin, slog)
 		if !cfg.MSPWorkspacesEnabled {
-			_, _ = fmt.Fprintf(os.Stderr, "[warn] %s\n", hostctx.WorkspacesStayOn)
+			_, _ = fmt.Fprintf(os.Stderr, "[warn] %s\n", ee.WorkspacesStayOn)
 		}
 		slog.Info("this server has workspaces", "active", len(poolCache.ListHosts()))
 	}
@@ -193,7 +194,7 @@ func main() {
 	licDB := licenceDatabase(db, ctxRegistry, workspaces)
 	licSvc := license.NewService(store.NewLicenseStore(licDB), licKeyring, ctxRegistry, license.ConfigFromEnv(cfg.AdminMode, ctxRegistry != nil, cfg.Version), slog)
 	licSvc.SetDeps(license.Deps{Enc: enc, Audit: store.NewAuditLogsStore(licDB)})
-	licSvc.ServeWorkspaces(workspaces, ee.WorkspaceUsage(db, workspaces, slog))
+	licSvc.ServeWorkspaces(workspaces)
 	ee.Register(licSvc)
 	if ctxRegistry == nil {
 		go handler.CarryOverHostKeys(ctx, store.NewHostsStore(db), "", slog)

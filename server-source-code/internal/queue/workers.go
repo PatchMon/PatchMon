@@ -49,7 +49,7 @@ func resolveDBFromPayload(ctx context.Context, payload []byte, defaultDB *databa
 // never fall back to defaultDB, or its writes land in another context's database.
 func resolveDBForHost(ctx context.Context, host string, defaultDB *database.DB, poolCache *hostctx.PoolCache) (context.Context, *database.DB, error) {
 	if ws := poolCache.Workspaces(); ws != nil {
-		return resolveWorkspaceDB(ctx, ws, host, defaultDB)
+		return ws.JobDB(ctx, host, defaultDB)
 	}
 	if poolCache == nil || strings.TrimSpace(host) == "" {
 		return ctx, defaultDB, nil
@@ -83,7 +83,7 @@ func leasePools(next asynq.Handler) asynq.Handler {
 // Handlers read the payload host directly, so a custom domain in it is rewritten before they run.
 func canonicalPayloadHost(poolCache *hostctx.PoolCache) asynq.MiddlewareFunc {
 	if ws := poolCache.Workspaces(); ws != nil {
-		return workspacePayloadHost(ws)
+		return ws.JobMiddleware
 	}
 	return func(next asynq.Handler) asynq.Handler {
 		return asynq.HandlerFunc(func(ctx context.Context, t *asynq.Task) error {
@@ -106,10 +106,11 @@ func withCanonicalPayloadHost(t *asynq.Task, poolCache *hostctx.PoolCache) *asyn
 	if canonical == p.Host {
 		return t
 	}
-	return withPayloadHost(t, canonical)
+	return WithPayloadHost(t, canonical)
 }
 
-func withPayloadHost(t *asynq.Task, name string) *asynq.Task {
+// WithPayloadHost is t with name as the host in its payload, if it has one.
+func WithPayloadHost(t *asynq.Task, name string) *asynq.Task {
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(t.Payload(), &fields) != nil {
 		return t
