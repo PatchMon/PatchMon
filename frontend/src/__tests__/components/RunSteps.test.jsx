@@ -437,6 +437,19 @@ describe("RunSteps", () => {
 		expect(screen.queryByText(/If the guest was deleted/)).toBeNull();
 	});
 
+	it("shows the same whether or not the hypervisor confirmed the freeze", () => {
+		const texts = [true, false, null].map((frozen) => {
+			const { container, unmount } = show(
+				run({ guest_snapshot: { ...SNAPSHOT, frozen } }),
+			);
+			const text = container.textContent;
+			unmount();
+			return text;
+		});
+		expect(texts[0]).toContain(SNAPSHOT.name);
+		expect(new Set(texts).size).toBe(1);
+	});
+
 	it("offers no delete when the snapshot has no ID to delete", () => {
 		show(run({ guest_snapshot: { ...SNAPSHOT, id: undefined } }));
 		expect(screen.getByText(SNAPSHOT.name)).toBeVisible();

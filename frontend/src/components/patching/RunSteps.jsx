@@ -274,13 +274,6 @@ export const SnapshotDetails = ({
 					, so that you can go back.
 				</p>
 			)}
-			{snapshot.frozen === false && snapshot.kind === "vm" && (
-				<p className="text-sm text-secondary-600 dark:text-secondary-300">
-					The guest's files were not paused while the snapshot was taken. If it
-					was running then, it starts after going back as it would after a power
-					cut.
-				</p>
-			)}
 			{mounts > 0 && (
 				<p className="text-sm text-warning-700 dark:text-warning-300">
 					{mounts === 1
