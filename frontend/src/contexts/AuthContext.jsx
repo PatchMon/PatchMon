@@ -868,8 +868,10 @@ export const AuthProvider = ({ children }) => {
 		hasPermission("can_manage_notifications");
 	const canViewNotificationLogs = () =>
 		hasPermission("can_view_notification_logs");
-	const canManagePatching = () => hasPermission("can_manage_patching");
-	const canRebootHosts = () => hasPermission("can_reboot_hosts");
+	// Client users patch and reboot from their own pages only: ee/msp/client/clientActions.js.
+	const canManagePatching = () =>
+		!clientUser && hasPermission("can_manage_patching");
+	const canRebootHosts = () => !clientUser && hasPermission("can_reboot_hosts");
 	const canManagePolicies = () => hasPermission("can_manage_policies");
 	const canManageApprovalRules = () =>
 		hasPermission("can_manage_approval_rules");

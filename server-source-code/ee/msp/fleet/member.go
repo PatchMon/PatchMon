@@ -124,7 +124,19 @@ func ownVersion() string {
 	return "unknown"
 }
 
-func (m *member) summary(ctx context.Context) (summary, error) {
+func (m *member) summary(ctx context.Context, shareClients bool) (summary, error) {
+	out := summary{V: summaryVersion, Version: ownVersion(), Licence: licenceOf(m.ent(ctx).Licence)}
+	if shareClients {
+		c, err := countOwn(ctx, m.d, maxLabels)
+		if err != nil {
+			return summary{}, err
+		}
+		out.Hosts, out.SecurityUpdates = c.hosts, c.securityUpdates
+		if rows, ok := c.rowsToSend(); ok {
+			out.Labels = rows
+		}
+		return out, nil
+	}
 	usage, err := store.NewLicenseStore(m.d).Usage(ctx)
 	if err != nil {
 		return summary{}, err
@@ -133,20 +145,17 @@ func (m *member) summary(ctx context.Context) (summary, error) {
 	if err != nil {
 		return summary{}, err
 	}
-	return summary{
-		V: summaryVersion, Version: ownVersion(), Licence: licenceOf(m.ent(ctx).Licence),
-		Hosts: hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d),
-			Outdated: hosts.Outdated, Security: hosts.Security},
-		SecurityUpdates: hosts.SecurityUpdates,
-	}, nil
+	out.Hosts = hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d), Outdated: hosts.Outdated, Security: hosts.Security}
+	out.SecurityUpdates = hosts.SecurityUpdates
+	return out, nil
 }
 
-func (m *member) reported(ctx context.Context) (*string, summary, error) {
+func (m *member) reported(ctx context.Context, shareClients bool) (*string, summary, error) {
 	address, err := ownAddress(ctx, m.d)
 	if err != nil {
 		return nil, summary{}, err
 	}
-	s, err := m.summary(ctx)
+	s, err := m.summary(ctx, shareClients)
 	return textOrNil(address), s, err
 }
 
@@ -227,7 +236,7 @@ func (m *member) join(ctx context.Context, code joinCode, with string, licence b
 	if err != nil {
 		return err
 	}
-	address, sum, err := m.reported(ctx)
+	address, sum, err := m.reported(ctx, row.ShareClients)
 	if err != nil {
 		return err
 	}
@@ -333,7 +342,7 @@ func (m *member) report(ctx context.Context, row db.MspFleetHome) error {
 		m.log.Error("fleet: the stored token cannot be read; leave the fleet and join again", "home", row.HomeHost)
 		return m.noteFailure(ctx, row, failToken, maxBackoff)
 	}
-	address, sum, err := m.reported(ctx)
+	address, sum, err := m.reported(ctx, row.ShareClients)
 	if err != nil {
 		return err
 	}

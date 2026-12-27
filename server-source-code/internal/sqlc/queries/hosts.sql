@@ -76,18 +76,6 @@ FROM hosts WHERE api_id = $1;
 -- name: GetHostPrimaryInterface :one
 SELECT primary_interface FROM hosts WHERE id = $1;
 
--- name: ListHostAddresses :many
--- The addresses a host reported for its interfaces, link-local ones last.
-SELECT address FROM (
-    SELECT DISTINCT left(a->>'address', 64)::text AS address
-    FROM hosts h
-    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
-    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(i->'addresses') = 'array' THEN i->'addresses' ELSE '[]'::jsonb END) a
-    WHERE h.id = sqlc.arg('host_id') AND COALESCE(a->>'address', '') <> ''
-) addresses
-ORDER BY lower(address) LIKE 'fe80%', address
-LIMIT 1000;
-
 -- name: DeleteHostsByIDs :exec
 DELETE FROM hosts WHERE id = ANY($1::text[]);
 

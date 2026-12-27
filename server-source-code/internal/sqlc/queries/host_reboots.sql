@@ -50,6 +50,11 @@ UPDATE host_reboots
 SET status = 'cancelled', completed_at = NOW(), updated_at = NOW()
 WHERE id = $1 AND status = 'queued';
 
+-- name: CancelQueuedRebootsAskedForBy :exec
+UPDATE host_reboots
+SET status = 'cancelled', error_message = sqlc.arg('reason')::text, completed_at = NOW(), updated_at = NOW()
+WHERE requested_by_user_id = sqlc.arg('user_id')::text AND source = 'manual' AND status = 'queued';
+
 -- name: CompleteHostRebootsAfterBoot :many
 -- Never cancelled rows: the agent reports cancelled only once the helper confirms the restart was stopped.
 WITH target AS (

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -45,6 +47,10 @@ func (*fakeHook) HasClients(context.Context, clientscope.QueryRow) (bool, error)
 
 func (*fakeHook) BelongsToClient(context.Context, clientscope.QueryRow, string) (bool, error) {
 	return false, nil
+}
+
+func (*fakeHook) HeldToWindow(context.Context, clientscope.QueryRow, string, string) (string, error) {
+	return "", nil
 }
 
 func (f *fakeHook) Enter(context.Context, *database.DB) (func(), error) {
@@ -145,4 +151,20 @@ func TestClientScopeAsksChiForTheFullPattern(t *testing.T) {
 			t.Errorf("%s %s: %d, asked for %s %q, want %q", c.method, c.path, rec.Code, hook.method, hook.routed, c.want)
 		}
 	}
+}
+
+func (*fakeHook) Act(context.Context, clientscope.QueryRow, clientscope.QueryRow, clientscope.ActionRequest) (clientscope.Verdict, error) {
+	return clientscope.Verdict{}, nil
+}
+
+func (*fakeHook) StillMay(context.Context, pgx.Tx, clientscope.Scope, clientscope.Action) (bool, error) {
+	return false, nil
+}
+
+func (*fakeHook) RunRefusal(context.Context, clientscope.QueryRow, string) (string, error) {
+	return "", nil
+}
+
+func (*fakeHook) RebootRefusal(context.Context, clientscope.QueryRow, string) (string, error) {
+	return "", nil
 }

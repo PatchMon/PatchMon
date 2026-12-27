@@ -166,12 +166,15 @@ func joinedOn(ctx context.Context, d *database.DB, activationID string) (cluster
 	return cluster, err
 }
 
-func inFleet(ctx context.Context, d *database.DB) (bool, error) {
+func homeNow(ctx context.Context, d *database.DB) (*license.FleetHome, error) {
 	row, err := d.Queries.GetCurrentFleetHome(ctx)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
+	if errors.Is(err, pgx.ErrNoRows) || (err == nil && row.State != stateJoined) {
+		return nil, nil
 	}
-	return row.State == stateJoined, err
+	if err != nil {
+		return nil, err
+	}
+	return &license.FleetHome{Host: row.HomeHost, Name: row.HomeName}, nil
 }
 
 // copied counts a cluster that cannot be read any more as another one.

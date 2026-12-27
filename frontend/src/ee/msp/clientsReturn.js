@@ -1,10 +1,11 @@
-import { CLIENTS_PATH } from "./clientsModule";
+import { FLEET_PATH, OLD_CLIENTS_PATH } from "./clientsModule";
 
 const KEY = "patchmon.clients.return";
 const TTL_MS = 10 * 60 * 1000;
 
 export const stashClientsReturn = (pathname, now = Date.now()) => {
-	if ((pathname ?? "").replace(/\/+$/, "") !== CLIENTS_PATH) return;
+	const path = (pathname ?? "").replace(/\/+$/, "");
+	if (path !== FLEET_PATH && path !== OLD_CLIENTS_PATH) return;
 	try {
 		sessionStorage.setItem(KEY, String(now));
 	} catch {}

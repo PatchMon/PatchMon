@@ -2,7 +2,6 @@ package handler
 
 import (
 	"context"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -101,23 +100,6 @@ func TestTheImagePageLeavesLargeLabelsOut(t *testing.T) {
 	live := peakHeap(func() { rec = f.get("/docker/images/" + image) })
 	if n := strings.Count(rec.Body.String(), `"container_id"`); rec.Code != http.StatusOK || n != 91 || live > 4*mib {
 		t.Errorf("%d, %d containers, %d MiB", rec.Code, n, live/mib)
-	}
-}
-
-func TestHostAddressesForTheTerminal(t *testing.T) {
-	f := newReadFixture(t)
-	hosts := store.NewHostsStore(f.d)
-	many := make([]string, 0, 3000)
-	for i := range 3000 {
-		many = append(many, fmt.Sprintf(`{"name":"veth%d","addresses":[{"address":"FE80::%x"}]}`, i, i))
-	}
-	id := f.host(`["x", {"addresses":"y"}, ` + strings.Join(many, ",") + `, {"name":"eth0","note":"` + strings.Repeat("x", mib) + `","addresses":[{"address":"10.1.2.3/24"},{"address":""},{"address":"2001:db8::5"}]}]`)
-	got, err := hosts.Addresses(f.ctx, id)
-	if err != nil || len(got) != 1000 || got[0] != "10.1.2.3/24" || got[1] != "2001:db8::5" {
-		t.Fatalf("%d addresses, %.3q, %v", len(got), got[:min(3, len(got))], err)
-	}
-	if got, err := hosts.Addresses(f.ctx, f.host(`{"no":"list"}`)); err != nil || len(got) != 0 {
-		t.Errorf("no list: %v, %v", got, err)
 	}
 }
 

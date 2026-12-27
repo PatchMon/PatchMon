@@ -46,6 +46,8 @@ func (a *api) homeRoutes(r chi.Router) {
 	active, readable := a.d.License.RequireActive(Module), a.d.License.RequireReadable(Module)
 	view := middleware.RequireAnyPermission(a.d.Permissions, "can_view_fleet", "can_manage_fleet")
 	manage := middleware.RequirePermission("can_manage_fleet", a.d.Permissions)
+	r.With(a.requireServed, view, readable).Get("/fleet/clients.csv", a.clientsCSV)
+	r.With(a.requireServed, view, readable).Get("/fleet/client-totals", a.clientTotals)
 	r.Route("/fleet/clients", func(r chi.Router) {
 		r.Use(a.requireServed)
 		r.With(view, readable).Get("/", a.listClients)
@@ -102,6 +104,9 @@ type memberView struct {
 	Paused          *pausedView `json:"paused"`
 	SameServer      bool        `json:"same_server"`
 	Summary         summaryView `json:"summary"`
+	// ClientCount is nil when the member does not share the totals of its clients.
+	ClientCount *int32          `json:"client_count"`
+	Clients     []clientRowView `json:"clients,omitzero"`
 }
 
 type clientView struct {
@@ -144,15 +149,18 @@ func deref(s *string) string {
 	return *s
 }
 
-func viewMember(m db.MspFleetMember, sameServer bool, now time.Time) *memberView {
+func viewMember(m db.ListLatestFleetMembersRow, now time.Time) *memberView {
 	v := &memberView{
 		MembershipID: m.ID, JoinedAt: m.JoinedAt.Time.UTC(), ConfirmedAt: timeOrNil(m.ConfirmedAt), ConfirmedByCode: m.ConfirmedByCode,
-		Address: m.Address, NewAddress: m.NewAddress, IP: m.LastIp, Answering: now.Sub(m.LastReportAt.Time) < notAnsweringIn, LastReportAt: m.LastReportAt.Time.UTC(), SameServer: sameServer,
+		Address: m.Address, NewAddress: m.NewAddress, IP: m.LastIp, Answering: now.Sub(m.LastReportAt.Time) < notAnsweringIn, LastReportAt: m.LastReportAt.Time.UTC(), SameServer: m.SameServer,
 		Summary: summaryView{
 			Version: m.ProductVersion, Licence: licenceInfo{State: m.LicenceState, Owner: m.LicenceOwner},
 			Hosts:           hostCounts{Total: m.HostsTotal, Active30d: m.HostsActive30d, Outdated: m.HostsOutdated, Security: m.HostsSecurity},
 			SecurityUpdates: m.SecurityUpdates,
 		},
+	}
+	if m.ClientCount >= 0 {
+		v.ClientCount = &m.ClientCount
 	}
 	if m.PausedAt.Valid {
 		ips := []string{m.LastIp, deref(m.PausedIp)}
@@ -179,23 +187,23 @@ func memberStatus(m *memberView) string {
 func viewClient(c db.MspFleetClient, code *db.MspFleetCode, last *db.ListLatestFleetMembersRow, licences map[string]db.MspFleetLicence, now time.Time) clientView {
 	v := clientView{ID: c.ID, Name: c.Name, CreatedAt: c.CreatedAt.Time.UTC(), ProvideLicence: c.ProvideLicence}
 	if last != nil {
-		v.Reference = textOrNil(reference(last.MspFleetMember.ID))
+		v.Reference = textOrNil(reference(last.ID))
 	}
 	if code != nil && codeOpen(*code, now) {
 		v.Code = &codeView{ExpiresAt: code.ExpiresAt.Time.UTC(), ConfirmsItself: code.ConfirmsItself, CreatedAt: code.CreatedAt.Time.UTC()}
 	}
-	if last != nil && !last.MspFleetMember.EndedAt.Valid {
-		v.Member = viewMember(last.MspFleetMember, last.SameServer, now)
+	if last != nil && !last.EndedAt.Valid {
+		v.Member = viewMember(*last, now)
 		v.Status = memberStatus(v.Member)
 		v.NeedsAttention = v.Status != statusOK
-		if l, ok := licences[last.MspFleetMember.ID]; ok {
+		if l, ok := licences[last.ID]; ok {
 			v.Licence = viewLicence(l)
 			v.NeedsAttention = v.NeedsAttention || v.Licence.needsHelp()
 		}
 		return v
 	}
 	if last != nil {
-		v.Ended = &endedView{At: last.MspFleetMember.EndedAt.Time.UTC(), Reason: deref(last.MspFleetMember.EndedReason)}
+		v.Ended = &endedView{At: last.EndedAt.Time.UTC(), Reason: deref(last.EndedReason)}
 	}
 	switch {
 	case v.Code != nil:
@@ -236,7 +244,7 @@ func loadClients(ctx context.Context, d *database.DB, id *string, now time.Time)
 		codeOf[codes[i].ClientID] = &codes[i]
 	}
 	for i := range members {
-		memberOf[members[i].MspFleetMember.ClientID] = &members[i]
+		memberOf[members[i].ClientID] = &members[i]
 	}
 	out := make([]clientView, 0, len(clients))
 	for _, c := range clients {
@@ -329,9 +337,14 @@ func (a *api) listClients(w http.ResponseWriter, r *http.Request) {
 		a.answer(w, r, 0, nil, err)
 		return
 	}
+	own, err := a.own(r.Context(), d)
+	if err != nil {
+		a.answer(w, r, 0, nil, err)
+		return
+	}
 	a.pageOpened(r.Context(), d)
 	family, err := loadFamily(r.Context(), d, me, a.m.now())
-	a.answer(w, r, http.StatusOK, map[string]any{"clients": clients, "totals": totals(clients), "family": family,
+	a.answer(w, r, http.StatusOK, map[string]any{"clients": clients, "totals": totals(clients), "family": family, "own": own.view(),
 		"home": map[string]any{"address": textOrNil(address), "usable": reachableHost(r, address) != ""}}, err)
 }
 
@@ -360,6 +373,11 @@ func (a *api) client(ctx context.Context, d *database.DB, id string) (clientView
 	}
 	if len(clients) == 0 {
 		return clientView{}, errClientNotFound
+	}
+	if m := clients[0].Member; m != nil && m.ClientCount != nil {
+		if m.Clients, err = memberRows(ctx, d, m.MembershipID); err != nil {
+			return clientView{}, err
+		}
 	}
 	return clients[0], a.hideBilling(ctx, clients)
 }

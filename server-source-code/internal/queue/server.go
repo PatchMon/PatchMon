@@ -102,6 +102,7 @@ type MuxOpts struct {
 	LicenseSweep                 LicenseSweepFunc
 	LicenseRefresh               LicenseRefreshFunc
 	PatchGuard                   PatchGuardFunc
+	ClosedWindow                 ClosedWindowFunc
 	// AccountLink does the account link's background work; nil drops the tasks.
 	AccountLink AccountLinkWorker
 	// PolicySweep runs the host policy scheduler for one context; nil disables it.
@@ -175,8 +176,8 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypeRunScan, wrap(TypeRunScan, NewRunScanHandler(registry, db, opts.PoolCache, complianceStore, integrationStatusStore, log)))
 	mux.Handle(TypeInstallComplianceTools, wrap(TypeInstallComplianceTools, NewInstallComplianceToolsHandler(registry, db, opts.PoolCache, opts.RDB, opts.RedisCache, log)))
 	patchRunsStore := store.NewPatchRunsStore(&hostctx.DBResolver{Default: db})
-	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithEmitter(opts.Emit).WithDefaultDB(db)))
-	rebootHost := NewRebootHostHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.Emit, log)
+	mux.Handle(TypeRunPatch, wrap(TypeRunPatch, NewRunPatchHandler(registry, patchRunsStore, opts.PoolCache, opts.QueueClient, log).WithGuard(opts.PatchGuard).WithClosedWindow(opts.ClosedWindow).WithEmitter(opts.Emit).WithDefaultDB(db)))
+	rebootHost := NewRebootHostHandler(registry, db, opts.PoolCache, opts.QueueClient, opts.Emit, log).WithClosedWindow(opts.ClosedWindow)
 	rebootHost.enabled = opts.RebootsEnabled
 	mux.Handle(TypeRebootHost, wrap(TypeRebootHost, rebootHost))
 	mux.Handle(TypeLicenseSweep, wrap(TypeLicenseSweep, NewLicenseSweepHandler(db, opts.PoolCache, opts.LicenseSweep, opts.QueueClient, log)))

@@ -324,6 +324,11 @@ func (s *UsersStore) DeleteKeepingAdmin(ctx context.Context, id string, expect A
 				}
 			}
 		}
+		if target.Role == models.RoleMSPClient {
+			if err := endClientReboots(ctx, q, id); err != nil {
+				return err
+			}
+		}
 		if err := q.DeleteUser(ctx, id); err != nil {
 			return err
 		}

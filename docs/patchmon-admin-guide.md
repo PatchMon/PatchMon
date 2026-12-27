@@ -463,6 +463,8 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **Licence in the main menu.** The left sidebar shows only the logo; your edition is shown by **Licence** in the **System** section of the main menu, which opens **Settings > Licence**. Next to the word it names your edition: **Community** when there is no licence, **Registered** for the free registered licence (Community Registered), **PRO trial** during a trial, **PRO** for a licence without a name that holds a PRO module, otherwise the licence's own name; on PatchMon Cloud your licence's label, such as **Cloud Free** or **Cloud Pro**, or **Cloud** when it has none. A long name is cut short with an ellipsis. Under it, a status appears only when it needs attention: **Trial: N days left** (amber in the last 7 days), **Expires in N days** (only once the licence service reports that the term is ending, so a licence that renews automatically never shows it; red in the last 7 days), **Over limit** (red), **Trial ended** (red) when a trial has ended, and **Read-only** (red) when a licence has become read-only. The item has no payment status. When the sidebar is collapsed, the item is an icon with a small amber or red dot for a warning; hover over it for the edition and status. The item is shown to everyone who can see **Settings**. For users who can open the Licence page (`can_manage_license`, or on PatchMon Cloud also `can_manage_billing`) it is a link; for everyone else it is plain text showing the edition. Only `can_manage_license` sees the status, because it comes from the licence status, which needs that permission.
 
+**A server that an IT provider looks after.** If this server has joined a provider's fleet and has no working licence of its own, the page says **Managed by** and the provider's name, and shows no plans or offers. The menu says **Managed**.
+
 **macOS options without a licence.** When macOS is not licensed, the macOS options in **Add Host**, the host credentials window and **Integrations** stay visible with a **No licence** badge. Pressing one opens **Settings > Licence** for licence managers. Anyone else sees a message asking them to contact an administrator.
 
 On a self-hosted install the page has these parts.
@@ -5755,6 +5757,8 @@ Organisation-wide control.
 | `can_manage_notifications` | Manage Notifications | Configure notification destinations and routing rules |
 | `can_manage_license` | Manage licence | Activate, upload, refresh and remove the licence. Granted to `superadmin` and `admin` by default. See [Licence](#licence) |
 | `can_manage_billing` | Manage billing | Open **Settings > Billing**. On PatchMon Cloud, also see the billing summary and payment details. Granted to `superadmin` and `admin` by default. You can give it to another role only if you hold it yourself. See [Billing](#billing) |
+| `can_view_fleet` | View Fleet | Open the **Fleet** page: every client's name, address, status and counts. Needs a licence with MSP Mode. Granted to `superadmin` and `admin` only, including on upgrade. |
+| `can_manage_fleet` | Manage Fleet | Add clients to the fleet, confirm the servers that join, and remove them. Also opens the **Fleet** page. Granted to `superadmin` and `admin` only, including on upgrade. |
 | `can_export_data` | Export Data | Reserved. It does not currently restrict exports: anyone who can view a list can export it |
 
 > **Billing:** `can_manage_billing` opens **Settings > Billing**, on PatchMon Cloud and on self-hosted installs. On PatchMon Cloud it also opens **Settings > Licence**, where a role without `can_manage_license` sees the plan but not the licence details. A role with `can_manage_license` alone sees the licence without the Billing page. See [Billing](#billing).
@@ -5767,7 +5771,7 @@ Organisation-wide control.
 2. Go to **Settings → Roles**.
 3. You'll see a matrix: rows are permissions (grouped by tier), columns are roles. A green tick means the role has that permission. Hover over, focus or tap the **(i)** next to a permission or tier to see what it covers.
 
-Each column header also shows an `n/N` counter showing the number of permissions that role currently holds out of the total 27.
+Each column header also shows an `n/N` counter showing the number of permissions that role currently holds out of the total 29.
 
 ---
 
@@ -5787,7 +5791,7 @@ To create one:
      - **Admin:** every permission. Only a `superadmin` can use this preset; for anyone else the role is refused because it includes `can_manage_superusers`.
      - **Clear All:** start from zero
    - **Permissions:** tick / untick individual permissions, or use the **Select all / Deselect all** shortcut on each group header.
-4. Watch the counter at the bottom (`n/27 permissions selected`) as a sanity check.
+4. Watch the counter at the bottom (`n/29 permissions selected`) as a sanity check.
 5. Click **Create Role**.
 
 > **You can only grant permissions you hold.** Unless you are a `superadmin`, a role you create or edit may only contain permissions your own role has. Saving a role with any other permission is refused with a message naming the permissions you lack. For example, an `admin` cannot create a role with `can_manage_superusers`, so the **Admin** preset only works for a `superadmin`.
@@ -6608,3 +6612,6 @@ Renaming and regenerating a feed need both calendar permissions.
 Users with `can_manage_users` also get an **All feeds** list with each feed's owner: in the **Subscribe** window, and in **Settings → Calendar feeds**, which they can open without the calendar permissions. It shows, and lets them delete, the feeds of every user whose role holds no permission they lack themselves, apart from the two calendar permissions. Feeds of users above them are left out.
 
 If your administrator has turned subscriptions off, the window says so instead of offering **New feed**. Existing feeds stop updating until subscriptions are turned back on. Administrators control this in **Settings → Calendar feeds** (see [Settings in the Web UI](#settings-in-the-web-ui)).
+
+---
+

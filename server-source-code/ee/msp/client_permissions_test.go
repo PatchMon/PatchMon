@@ -11,6 +11,9 @@ import (
 func TestTheCeilingCoversWhatTheViewsLetAClientUserHold(t *testing.T) {
 	ceiling := store.ClientUserCeiling()
 	shown := strings.Fields(clientPermissions)
+	for p := range actionPermissions() {
+		shown = append(shown, p)
+	}
 	if len(shown) == 0 {
 		t.Fatal("no permissions to compare")
 	}

@@ -1,5 +1,6 @@
 import { AlertTriangle } from "lucide-react";
 import ProvidedRefusedNotice from "../../ee/msp/fleet/ProvidedRefusedNotice";
+import { managedText } from "../../ee/msp/fleet/providedText";
 import { refusedRenewalText } from "../../utils/licenceDisplay";
 import {
 	installUsage,
@@ -9,7 +10,7 @@ import {
 import PortalButton from "./PortalButton";
 
 const RefusedRenewalNotice = ({ account }) => {
-	const { refused, cloud, settings, status, linkTo } = account;
+	const { refused, cloud, settings, status, linkTo, manager } = account;
 	if (!refused) return null;
 	if (account.provided) {
 		return (
@@ -19,11 +20,13 @@ const RefusedRenewalNotice = ({ account }) => {
 
 	const newLicence = refused.reason === "revoked" && !cloud;
 	const billedElsewhere = cloud && settings?.billing_portal === false;
-	const next = newLicence
-		? `PRO features ${refused.features_active ? "will need" : "need"} a new licence.`
-		: billedElsewhere
-			? "Raise a request to ask about it."
-			: "Check your account in the PatchMon portal, or ask your main contact.";
+	const next = manager
+		? managedText(manager)
+		: newLicence
+			? `PRO features ${refused.features_active ? "will need" : "need"} a new licence.`
+			: billedElsewhere
+				? "Raise a request to ask about it."
+				: "Check your account in the PatchMon portal, or ask your main contact.";
 	const installId = status.install?.install_id;
 
 	return (
@@ -42,7 +45,7 @@ const RefusedRenewalNotice = ({ account }) => {
 					{refusedRenewalText(refused)} {next}
 				</p>
 			</div>
-			{newLicence ? (
+			{manager ? null : newLicence ? (
 				<button
 					type="button"
 					onClick={() =>

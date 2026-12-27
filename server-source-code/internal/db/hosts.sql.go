@@ -982,39 +982,6 @@ func (q *Queries) ListExistingHostApiIDs(ctx context.Context, dollar_1 []string)
 	return items, nil
 }
 
-const listHostAddresses = `-- name: ListHostAddresses :many
-SELECT address FROM (
-    SELECT DISTINCT left(a->>'address', 64)::text AS address
-    FROM hosts h
-    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(h.network_interfaces) = 'array' THEN h.network_interfaces ELSE '[]'::jsonb END) i
-    CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(i->'addresses') = 'array' THEN i->'addresses' ELSE '[]'::jsonb END) a
-    WHERE h.id = $1 AND COALESCE(a->>'address', '') <> ''
-) addresses
-ORDER BY lower(address) LIKE 'fe80%', address
-LIMIT 1000
-`
-
-// The addresses a host reported for its interfaces, link-local ones last.
-func (q *Queries) ListHostAddresses(ctx context.Context, hostID string) ([]string, error) {
-	rows, err := q.db.Query(ctx, listHostAddresses, hostID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []string
-	for rows.Next() {
-		var address string
-		if err := rows.Scan(&address); err != nil {
-			return nil, err
-		}
-		items = append(items, address)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listHostOptions = `-- name: ListHostOptions :many
 SELECT id, friendly_name, hostname, os_type, status, package_manager
 FROM hosts

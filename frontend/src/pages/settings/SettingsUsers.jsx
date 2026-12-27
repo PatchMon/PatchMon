@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import RolesTab from "../../components/settings/RolesTab";
 import UsersTab from "../../components/settings/UsersTab";
+import { useClientsAccess } from "../../ee/msp/useClientsAccess";
 
 const SettingsUsers = () => {
 	const location = useLocation();
@@ -33,6 +34,8 @@ const SettingsUsers = () => {
 	// admins still need to pre-create users (especially when auto_create_users is off)
 	// so SSO can link on first login.
 	const isOIDCSyncRoles = isOIDCEnabled && (oidcConfig?.syncRoles || false);
+	const { canManage: canAddExternal } = useClientsAccess();
+	const mayAdd = !isOIDCSyncRoles || (activeTab === "users" && canAddExternal);
 
 	const tabs = [
 		{ id: "users", name: "Users", icon: Users, href: "/settings/users" },
@@ -77,7 +80,7 @@ const SettingsUsers = () => {
 					/>
 				}
 				actions={
-					isOIDCSyncRoles ? null : activeTab === "users" ? (
+					!mayAdd ? null : activeTab === "users" ? (
 						<button
 							type="button"
 							onClick={() =>

@@ -40,7 +40,8 @@ const WaitingAccounts = () => {
 							</h2>
 							<p className="mt-1">
 								These people made an account themselves. They see nothing until
-								you {licensed && "assign them to a client or "}make them staff.
+								you {licensed && "assign them to a client or "}make them
+								internal.
 							</p>
 						</div>
 					</div>
@@ -69,10 +70,10 @@ const WaitingAccounts = () => {
 										<button
 											type="button"
 											onClick={() => setModal({ kind: "staff", user })}
-											aria-label={`Make ${user.username} staff`}
+											aria-label={`Make ${user.username} internal`}
 											className="btn-outline min-h-[44px] md:min-h-0"
 										>
-											Make staff
+											Make internal
 										</button>
 									</div>
 								)}

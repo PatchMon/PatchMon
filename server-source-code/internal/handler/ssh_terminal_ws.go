@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,11 +149,6 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addresses, err := h.hosts.Addresses(r.Context(), hostID)
-	if err != nil {
-		h.log.Warn("ssh-terminal could not read the addresses of the host", "host_id", hostID, "error", err)
-	}
-
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		h.log.Warn("ssh-terminal upgrade failed", "host_id", hostID, "error", err)
@@ -190,7 +186,7 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	CarryOverHostKeys(r.Context(), h.hosts, tenantKey, h.log)
 
 	h.log.Info("ssh-terminal connected", "user", user.Username, "host", host.FriendlyName, "host_id", hostID)
-	h.handleConnection(conn, host, addresses, user, tenantKey)
+	h.handleConnection(r.Context(), conn, host, user, tenantKey)
 }
 
 // CarryOverHostKeys moves host keys pinned by address to the host's ID, once per context. Until it
@@ -240,7 +236,7 @@ func (h *SshTerminalWSHandler) rejectUpgrade(w http.ResponseWriter, r *http.Requ
 	http.Error(w, msg, code)
 }
 
-func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *models.Host, addresses []string, user *models.User, tenantKey string) {
+func (h *SshTerminalWSHandler) handleConnection(ctx context.Context, conn *websocket.Conn, host *models.Host, user *models.User, tenantKey string) {
 	defer func() { _ = conn.Close() }()
 
 	var sshClient *ssh.Client
@@ -371,7 +367,7 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 					send(map[string]string{"type": "error", "message": "Invalid proxy host format"})
 					continue
 				}
-				if !proxyTargetAllowed(host, addresses, proxyHost, h.registry.Get(host.ApiID).HasCapability(AgentCapabilitySSHProxyOwnAddress)) {
+				if !proxyTargetAllowed(host, proxyHost, h.registry.Get(host.ApiID).HasCapability(AgentCapabilitySSHProxyOwnAddress), h.interfaceAddresses(ctx, host.ID)) {
 					h.log.Info("ssh-terminal proxy host rejected", "host_id", host.ID, "proxy_host", proxyHost)
 					send(map[string]string{"type": "error", "message": "Proxy host must be localhost or an address on one of the host's own network interfaces"})
 					continue
@@ -763,7 +759,7 @@ const AgentCapabilitySSHProxyOwnAddress = "ssh-proxy-own-address"
 // proxyTargetAllowed reports whether the agent may be asked to dial proxyHost. Loopback and the
 // interface addresses the agent reported always are. The host's ip and hostname can be edited, so
 // they count only when the agent checks the target itself.
-func proxyTargetAllowed(host *models.Host, addresses []string, proxyHost string, agentChecks bool) bool {
+func proxyTargetAllowed(host *models.Host, proxyHost string, agentChecks bool, interfaces func(match func(address string) bool) bool) bool {
 	candidate := strings.ToLower(strings.TrimSpace(proxyHost))
 	if candidate == "" {
 		return false
@@ -777,23 +773,32 @@ func proxyTargetAllowed(host *models.Host, addresses []string, proxyHost string,
 			allowed = append(allowed, *host.Hostname)
 		}
 	}
-	allowed = append(allowed, addresses...)
 	candidateIP := net.ParseIP(candidate)
-	for _, a := range allowed {
+	match := func(a string) bool {
 		a = stripZoneAndMask(strings.ToLower(strings.TrimSpace(a)))
 		if a == "" {
-			continue
+			return false
 		}
 		if a == candidate {
 			return true
 		}
-		if candidateIP != nil {
-			if ip := net.ParseIP(a); ip != nil && ip.Equal(candidateIP) {
-				return true
-			}
-		}
+		ip := net.ParseIP(a)
+		return candidateIP != nil && ip != nil && ip.Equal(candidateIP)
 	}
-	return false
+	return slices.ContainsFunc(allowed, match) || interfaces(match)
+}
+
+// interfaceAddresses looks through the addresses of the host's interfaces without holding them: a session can last for hours.
+func (h *SshTerminalWSHandler) interfaceAddresses(ctx context.Context, hostID string) func(match func(string) bool) bool {
+	return func(match func(string) bool) bool {
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		found, err := h.hosts.AnyInterfaceAddress(ctx, hostID, match)
+		if err != nil {
+			h.log.Error("ssh-terminal could not read the host's addresses", "host_id", hostID, "error", err)
+		}
+		return found
+	}
 }
 
 func stripZoneAndMask(addr string) string {

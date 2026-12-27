@@ -15,6 +15,9 @@ func ClientRoutes() map[[2]string]clientscope.Access {
 	for r, a := range clientRoutes {
 		out[[2]string{r.method, r.pattern}] = a
 	}
+	for r := range clientActions {
+		out[[2]string{r.method, r.pattern}] = clientscope.ClientAction
+	}
 	return out
 }
 

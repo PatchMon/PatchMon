@@ -11,12 +11,14 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import {
+	clientTotals,
 	HOME,
 	joined,
 	lookupAnswer,
 	membership,
 	refuse,
 	serve,
+	sharing,
 } from "./fleetServer";
 
 const auth = vi.hoisted(() => ({ permissions: [] }));
@@ -692,5 +694,68 @@ describe("the states of the card", () => {
 		expect(
 			screen.getByRole("button", { name: "Enter the code again" }),
 		).toBeInTheDocument();
+	});
+});
+
+describe("sharing totals per client", () => {
+	const SHARE = "PUT /fleet-membership/client-totals";
+	const LINE = "Totals per client, with their names";
+	const control = () =>
+		screen.findByRole("switch", { name: "Share totals per client" });
+
+	it("is off, says what it sends, and can be switched on and off", async () => {
+		let now = joined();
+		const { server } = open({
+			[GET]: () => now,
+			[SHARE]: ({ enabled }) => {
+				now = enabled ? sharing() : joined();
+				return now;
+			},
+		});
+		expect(await control()).not.toBeChecked();
+		expect(await control()).toHaveAccessibleDescription(
+			`Sends ${HOME.host} the names of your clients and how many hosts and updates each has. No host names.`,
+		);
+		expect(screen.queryByText(LINE)).toBeNull();
+
+		fireEvent.click(await control());
+		expect(await screen.findByText(LINE)).toBeInTheDocument();
+		expect(await control()).toBeChecked();
+		await waitFor(async () => expect(await control()).toBeEnabled());
+		fireEvent.click(await control());
+		await waitFor(() => expect(screen.queryByText(LINE)).toBeNull());
+		expect(await control()).not.toBeChecked();
+		expect(server.sent(SHARE)).toEqual([{ enabled: true }, { enabled: false }]);
+	});
+
+	it("says why the server cannot send them", async () => {
+		open({ [GET]: sharing({ clients: 1204, problem: "too_many_clients" }) });
+		expect(
+			await screen.findByText(
+				/This server has 1204 clients.*too many.*too long/,
+			),
+		).toBeInTheDocument();
+		expect(await control()).toBeChecked();
+	});
+
+	it("goes back after a refusal", async () => {
+		open({ [GET]: joined(), [SHARE]: refuse(409, "not_joined") });
+		fireEvent.click(await control());
+		expect(
+			await screen.findByText("This server is not in a fleet."),
+		).toBeInTheDocument();
+		await waitFor(async () => expect(await control()).not.toBeChecked());
+	});
+
+	it.each([
+		[
+			"without clients",
+			joined({ client_totals: clientTotals({ clients: 0 }) }),
+		],
+		["on a server that does not know it", joined({ client_totals: undefined })],
+	])("is not offered %s", async (_, answer) => {
+		open({ [GET]: answer });
+		await screen.findByText("What is shared");
+		expect(screen.queryByRole("switch")).toBeNull();
 	});
 });
