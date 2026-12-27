@@ -3214,7 +3214,7 @@ Snapshots need Proxmox VE 9.1 or newer; Proxmox VE 8 has been [out of support si
 | Guest that uses high availability or replication | No |
 | Virtual machine without a UUID in its settings (`smbios1`) | No |
 
-**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests on local ZFS that we switched off and moved to the other node, before a run or together with their snapshot. PatchMon then deleted the snapshot on the new node. We have not tested moving a running guest, shared storage, larger clusters or physical ones. Guests under high availability or replication get no snapshot, as the table says.
+**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests on local ZFS that we switched off and moved to the other node, before a run or together with their snapshot. PatchMon then deleted the snapshot on the new node. We have not tested moving a guest while it runs or while PatchMon is patching it, shared storage, larger clusters or physical ones. A guest under high availability or replication gets no snapshot; in our test PatchMon refused both.
 
 If the cluster has no quorum, PatchMon cannot take a snapshot, and your choice under "If a snapshot cannot be taken" applies. The run can then say that the node could not confirm which guest the host is, although the link is fine. Run `pvecm status` on the node. If it says `Quorate: No`, bring the cluster back first, then start the run again.
 
