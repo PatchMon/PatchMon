@@ -3,7 +3,6 @@ import { licenseStatusQuery } from "../../../queries/pageQueries";
 import { PRIVACY_POLICY_URL } from "../fleet/legalDocuments";
 import { EnterpriseLicence, SENT_TO_PATCHMON } from "../fleet/ProvidedTerms";
 
-// What the client should know before it starts.
 const pointsToPassOn = (msp) => {
 	const name = msp || "your provider";
 	return [
