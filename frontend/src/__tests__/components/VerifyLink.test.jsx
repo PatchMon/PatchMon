@@ -139,13 +139,25 @@ describe("VerifyLink", () => {
 		},
 	);
 
-	it.each(REASONS)(
-		"gives the reason when it comes with the link: %s",
-		(code, text) => {
-			show({ ...LINK, problem_code: code });
-			expect(screen.getByText(text)).toBeVisible();
-		},
-	);
+	it.each([
+		REASONS[0],
+		REASONS[1],
+		[
+			"node_offline",
+			/The agent on pve1 or on db-01 went offline, so PatchMon could not check the link\./,
+		],
+		[
+			"node_no_answer",
+			/pve1 did not answer in time, so PatchMon could not check the link\./,
+		],
+		["provider_busy", /pve1 was busy with other tasks for too long/],
+	])("gives the reason when it comes with the link: %s", (code, text) => {
+		const { container } = show({ ...LINK, problem_code: code });
+		expect(screen.getByText(text)).toBeVisible();
+		expect(container.textContent).not.toMatch(
+			/start a snapshot|another snapshot/,
+		);
+	});
 
 	it("sends the typed ID for the server to compare", async () => {
 		vi.useRealTimers();
