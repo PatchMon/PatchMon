@@ -10,7 +10,7 @@ import {
 	usernameError,
 } from "../../../components/settings/UsersTab";
 import { emailError } from "../../../utils/email";
-import { CLIENTS_PATH } from "../clientsModule";
+import { FLEET_PATH } from "../clientsModule";
 import FleetNotice from "../fleet/FleetNotice";
 import FormError from "../manage/FormError";
 import { mspErrorText } from "../manage/useMspSave";
@@ -218,7 +218,7 @@ const NewWorkspaceForm = ({ server, onPassword }) => {
 				>
 					{create.isPending ? "Creating..." : "Create workspace"}
 				</button>
-				<Link to={CLIENTS_PATH} className="btn-outline min-h-[44px] md:min-h-0">
+				<Link to={FLEET_PATH} className="btn-outline min-h-[44px] md:min-h-0">
 					Cancel
 				</Link>
 				{server.state === "ready" && (
@@ -244,16 +244,16 @@ const NewWorkspace = ({ onPassword }) => {
 			/>
 		);
 	}
-	if (!available) return <Navigate to={CLIENTS_PATH} replace />;
+	if (!available) return <Navigate to={FLEET_PATH} replace />;
 	return (
 		<div className="flex flex-col gap-4 sm:gap-6">
 			<PageHeader title="New own workspace" />
 			<Link
-				to={CLIENTS_PATH}
+				to={FLEET_PATH}
 				className="inline-flex min-h-[44px] items-center gap-2 self-start text-sm text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white md:min-h-0"
 			>
 				<ArrowLeft className="h-4 w-4" aria-hidden="true" />
-				Back to Clients
+				Back to Fleet
 			</Link>
 			<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
 				New own workspace

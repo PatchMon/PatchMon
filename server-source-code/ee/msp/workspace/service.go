@@ -326,8 +326,8 @@ func (s *service) remove(ctx context.Context, row db.MspWorkspace, audit store.A
 	defer s.release()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropLimit)
 	defer cancel()
-	if row.State == deleted {
-		return s.move(ctx, row.ID, deleted)
+	if row.State == deleted || row.State == released {
+		return s.move(ctx, row.ID, row.State)
 	}
 	row, err := s.move(ctx, row.ID, deleting, creating, suspended)
 	if err != nil {

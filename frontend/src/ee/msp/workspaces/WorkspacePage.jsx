@@ -6,7 +6,7 @@ import ErrorPanel from "../../../components/ErrorPanel";
 import PageHeader from "../../../components/layout/PageHeader";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { formatDate } from "../../../utils/api";
-import { CLIENTS_PATH } from "../clientsModule";
+import { FLEET_PATH } from "../clientsModule";
 import FleetNotice from "../fleet/FleetNotice";
 import FormError from "../manage/FormError";
 import { mspErrorText } from "../manage/useMspSave";
@@ -186,11 +186,11 @@ const WorkspacePage = ({ first, onPassword }) => {
 
 	const back = (
 		<Link
-			to={CLIENTS_PATH}
+			to={FLEET_PATH}
 			className="inline-flex min-h-[44px] items-center gap-2 self-start text-sm text-secondary-600 hover:text-secondary-900 dark:text-secondary-300 dark:hover:text-white md:min-h-0"
 		>
 			<ArrowLeft className="h-4 w-4" aria-hidden="true" />
-			Back to Clients
+			Back to Fleet
 		</Link>
 	);
 

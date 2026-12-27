@@ -88,6 +88,16 @@ func TestFleetOnServersWithWorkspaces(t *testing.T) {
 			t.Errorf("%s = %v, want %v", path, got, want)
 		}
 	}
+	ctx := hostctx.WithDB(hostctx.WithMain(t.Context(), client.poolCache.Workspaces()), client.d)
+	m, err := testUnit.member(ctx, client.d, client.lic, client.enc, testLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shareClients := range []bool{false, true} {
+		if s, err := m.summary(ctx, shareClients); err != nil || s.Hosts != (hostCounts{Total: 43, Active30d: 33, Outdated: 23, Security: 11}) || s.SecurityUpdates != 8 {
+			t.Errorf("with its clients %v: %+v %v", shareClients, s, err)
+		}
+	}
 	for name, n := range map[string]*workspacesNode{"home": home, "client": client} {
 		var rows int
 		if err := n.acme.d.RawQueryRow(t.Context(), `SELECT (SELECT COUNT(*) FROM msp_fleet_homes) + (SELECT COUNT(*) FROM msp_fleet_members) + (SELECT COUNT(*) FROM msp_fleet_clients)`).Scan(&rows); err != nil || rows != 0 {

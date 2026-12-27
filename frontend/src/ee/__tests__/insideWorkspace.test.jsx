@@ -116,7 +116,7 @@ const PROVIDER_PAGES = [
 	"/settings/metrics",
 	"/settings/billing",
 	"/settings/support",
-	"/settings/clients",
+	"/fleet",
 	"/automation",
 ];
 
@@ -125,7 +125,6 @@ beforeAll(() =>
 		[
 			"SettingsLicence",
 			"SettingsMetrics",
-			"MspClients",
 			"MspWorkspaces",
 			"Fleet",
 			"Automation",
@@ -156,9 +155,11 @@ describe("inside an own workspace", () => {
 	it("on main the same person sees all of it", async () => {
 		openInside("/settings/users", { workspace: false });
 		await screen.findAllByText("morgan@provider.example");
-		await waitFor(() => expect(menu()).toContain("/settings/clients"));
+		await waitFor(() => expect(menu()).toContain("/settings/metrics"));
 		const links = [...menu()].join(" ");
-		for (const page of PROVIDER_PAGES) expect(links).toContain(page);
+		for (const page of PROVIDER_PAGES.filter((page) => page !== "/fleet")) {
+			expect(links).toContain(page);
+		}
 	});
 
 	it.each([

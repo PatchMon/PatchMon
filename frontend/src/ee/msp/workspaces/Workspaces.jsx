@@ -4,7 +4,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import ErrorPanel from "../../../components/ErrorPanel";
 import UpgradeRequiredContent from "../../../components/UpgradeRequiredContent";
 import { licenseEntitlementsQuery } from "../../../queries/pageQueries";
-import { CLIENTS_PATH, clientsModuleState } from "../clientsModule";
+import { clientsModuleState, FLEET_PATH } from "../clientsModule";
 import { LoadingBlock } from "../vulnParts";
 import NewWorkspace from "./NewWorkspace";
 import { useWorkspaces } from "./useWorkspaces";
@@ -32,7 +32,7 @@ const Workspaces = () => {
 				path=":id"
 				element={<WorkspacePage first={first} onPassword={setFirst} />}
 			/>
-			<Route path="*" element={<Navigate to={CLIENTS_PATH} replace />} />
+			<Route path="*" element={<Navigate to={FLEET_PATH} replace />} />
 		</Routes>
 	);
 };

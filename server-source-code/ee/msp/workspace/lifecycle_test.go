@@ -581,3 +581,23 @@ func TestADeletionWhoseLastStepIsNotInForceIsRepeated(t *testing.T) {
 		t.Errorf("%d audit entries", n)
 	}
 }
+
+func TestADeletionOfOneThatWasNeverOpenIsRepeated(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	r.api.svc.before = func(string) error { return errors.New("the process ended") }
+	id := r.create("Acme Ltd", acmeHost).Workspace.ID
+	r.settled(id)
+	r.api.svc.before, r.api.svc.after = nil, func(string) error { r.src.fails.Store(true); return nil }
+	confirm := map[string]string{"confirm": "Acme Ltd"}
+	r.want(r.as("root", http.MethodDelete, "/"+id, confirm), http.StatusServiceUnavailable, "reload_failed")
+	r.src.fails.Store(false)
+	if a := r.want(r.as("root", http.MethodDelete, "/"+id, confirm), http.StatusOK, "").Workspace; a.State != released {
+		t.Errorf("repeated: %+v", a)
+	}
+	if e, err := r.ws.JobEntry(acmeHost); e != nil || !errors.Is(err, hostctx.ErrWorkspaceNotServed) {
+		t.Errorf("a job for it: %v %v", e, err)
+	}
+	if rec := r.send(acmeHost, "", http.MethodGet, loginPage, nil); rec.Code == http.StatusServiceUnavailable {
+		t.Errorf("the address is still closed: %d", rec.Code)
+	}
+}
