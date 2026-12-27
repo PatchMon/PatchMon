@@ -380,7 +380,7 @@ On Linux hosts with systemd or OpenRC, the 2.2.0 agent runs as the user `patchmo
 
 This also works in containers. Where a container does not let a service set up its own mounts, such as a privileged LXC container with nesting turned off, the agent runs as `patchmon` with a smaller sandbox, and you do not have to prepare anything. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 
-On a host where `systemctl` is installed but systemd is not running, as in some containers, the agent can stay down after its update to 2.2.0. [Start it once by hand](#agent-down-without-running-systemd).
+On a host where `systemctl` is installed but systemd is not running, as in some containers, the agent stays down after its update from 2.1.8 to 2.2.0. [Start it once by hand](#agent-down-without-running-systemd).
 
 **Docker monitoring stops on these hosts until you allow it.** The host's Docker status then says that `policy.yaml` blocks it. To allow it, run this on each host whose containers you want to see:
 
@@ -5612,13 +5612,19 @@ sudo pkill -f 'patchmon-agent serve' && sudo /usr/local/bin/patchmon-agent serve
 
 ##### The Agent Stays Down After the Update to 2.2.0 {#agent-down-without-running-systemd}
 
-This concerns hosts where `systemctl` is installed but systemd is not running, as in some containers. The old agent performs the restart during the update to 2.2.0, and it can fail there. If the host stays offline in PatchMon after the update, start the agent once as root:
+This concerns hosts where `systemctl` is installed but systemd is not running, as in some containers. The 2.1.8 agent installs the new version, but cannot restart itself there. After the update the host stays offline in PatchMon until you start the agent once, as root:
 
 ```bash
 nohup /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
 ```
 
-Restarting the host or container works as well if `crontab -l`, run as root, shows the `@reboot` entry above and cron runs there. From 2.2.0 on, the agent restarts itself on such hosts.
+Then make sure that the agent also starts after a reboot. The 2.1.8 installer did not always add the `@reboot` entry shown above. This command, run as root, adds it if it is missing:
+
+```bash
+crontab -l 2>/dev/null | grep -qF 'patchmon-agent serve' || (crontab -l 2>/dev/null; echo '@reboot /usr/local/bin/patchmon-agent serve >/dev/null 2>&1') | crontab -
+```
+
+The entry works only if cron is installed and running on the host. Check it with `crontab -l`.
 
 ---
 
