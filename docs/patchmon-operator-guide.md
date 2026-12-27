@@ -5621,10 +5621,12 @@ nohup /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
 Then make sure that the agent also starts after a reboot. The 2.1.8 installer did not always add the `@reboot` entry shown above. This command, run as root, adds it if it is missing:
 
 ```bash
-crontab -l 2>/dev/null | grep -qF 'patchmon-agent serve' || (crontab -l 2>/dev/null; echo '@reboot /usr/local/bin/patchmon-agent serve >/dev/null 2>&1') | crontab -
+crontab -l 2>/dev/null | grep -q '^@reboot.*patchmon-agent serve' || (crontab -l 2>/dev/null; echo '@reboot /usr/local/bin/patchmon-agent serve >/dev/null 2>&1') | crontab -
 ```
 
 The entry works only if cron is installed and running on the host. Check it with `crontab -l`.
+
+In a container that keeps `/run` when it restarts, as Docker does by default, cron runs `@reboot` entries only the first time it starts. Start the agent from the container's own start command there.
 
 ---
 
