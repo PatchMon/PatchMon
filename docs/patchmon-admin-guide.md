@@ -3182,7 +3182,7 @@ When a change turns CVE scanning on for a host, including adding the host to a g
 
 ### Snapshot before Patching {#snapshot-before-patching}
 
-A host policy can take a snapshot of a virtual machine or container on its Proxmox VE node just before PatchMon installs updates on it. It applies to every real run on the host: scheduled, in a rollout, started by hand and in bulk. Dry runs never take one. On a cluster with more than one node, treat this as beta.
+A host policy can take a snapshot of a virtual machine or container on its Proxmox VE node just before PatchMon installs updates on it. It applies to every real run on the host: scheduled, in a rollout, started by hand and in bulk. Dry runs never take one.
 
 **Turn it on**
 
@@ -3209,6 +3209,8 @@ Snapshots need Proxmox VE 9.1 or newer. On an older node PatchMon takes none, bu
 | Container with a folder added by a raw `lxc.mount.entry` line | Yes, but the folder is not part of the snapshot. The patch run says how many there are |
 | Guest that uses high availability or replication | No |
 | Virtual machine without a UUID in its settings (`smbios1`) | No |
+
+**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests that moved to the other node before and during a run. We have not tested larger clusters or physical ones. While a cluster has no quorum, PatchMon starts no snapshot on its nodes. Your choice under "If a snapshot cannot be taken" then applies.
 
 PatchMon takes no snapshot when the storage is 85% full or more. You can change that limit on the node, see `guest_snapshot_max_used_percent` in the Operator Guide. Memory is not included. With the QEMU guest agent, Proxmox VE pauses the file systems of a virtual machine for a moment, so the files are consistent. Without it, a machine starts after going back as it would after a power cut.
 
