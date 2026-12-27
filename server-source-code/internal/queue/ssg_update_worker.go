@@ -239,6 +239,9 @@ func (h *SSGUpgradeHandler) ProcessTask(ctx context.Context, t *asynq.Task) erro
 			errMsg := "Failed to send upgrade command to agent"
 			_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &errMsg})
 		}
+		if agentregistry.IsSendTimeout(err) {
+			return nil
+		}
 		return err
 	}
 

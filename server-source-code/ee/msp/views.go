@@ -53,8 +53,6 @@ type clientView struct {
 	computed map[string]string
 	// query replaces the generated SELECT for a view that is not a filtered table.
 	query string
-	// optional views are skipped while their table does not exist.
-	optional bool
 }
 
 func ownUserID(column string) string {
@@ -132,9 +130,9 @@ var clientViews = []clientView{
 				AND t.inventory->'collector_errors' <> '[]'::jsonb THEN '[{}]'::jsonb END)`,
 		}},
 
-	{name: "hypervisors", where: hidden, optional: true},
-	{name: "hypervisor_guests", where: hidden, optional: true},
-	{name: "host_hypervisor_links", where: hidden, optional: true},
+	{name: "hypervisors", where: hidden},
+	{name: "hypervisor_guests", where: hidden},
+	{name: "host_hypervisor_links", where: hidden},
 }
 
 const createAnchorSQL = `DO $$ BEGIN
@@ -255,9 +253,6 @@ func createViews(ctx context.Context, conn *pgx.Conn) error {
 	for _, v := range clientViews {
 		cols := columns[v.name]
 		if len(cols) == 0 && v.query == "" {
-			if v.optional {
-				continue
-			}
 			return fmt.Errorf("client view %s: no such table", v.name)
 		}
 		sql, err := v.sql(cols)

@@ -127,7 +127,7 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, err := h.hosts.GetByID(r.Context(), hostID)
+	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
 	if err != nil || host == nil {
 		h.log.Info("ssh-terminal host not found", "host_id", hostID)
 		h.rejectUpgrade(w, r, 404, "Host not found")

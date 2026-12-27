@@ -365,7 +365,7 @@ func TestClientPagesAnswerWithTheClientsOwnData(t *testing.T) {
 	msp.ResetPools(r.hook)
 	msp.OnQuery(r.hook, nil)
 	for _, v := range msp.Views() {
-		if !v.Optional && !regexp.MustCompile(`(?i)(from|join)\s+`+v.Name+`\b`).MatchString(read.String()) {
+		if !regexp.MustCompile(`(?i)(from|join)\s+` + v.Name + `\b`).MatchString(read.String()) {
 			t.Errorf("no open page reads the view %s", v.Name)
 		}
 	}

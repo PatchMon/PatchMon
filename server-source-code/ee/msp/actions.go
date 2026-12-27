@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
-	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 )
 
 type actionRoute struct {
@@ -70,23 +70,24 @@ func readRights(ctx context.Context, query clientscope.QueryRow, userID, clientI
 	return r, err
 }
 
-// bodyHostID leaves the whole body for the handler, which refuses one it cannot read.
-func bodyHostID(r *http.Request) string {
-	var read bytes.Buffer
+// maxActionBody is far above any real patch request, and below what the server makes other requests wait for.
+const maxActionBody = 64 << 10
+
+// bodyHostID leaves the body for the handler, which refuses one it cannot read. small is false for a body over maxActionBody.
+func bodyHostID(r *http.Request) (hostID string, small bool) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxActionBody+1))
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	if len(raw) > maxActionBody {
+		return "", false
+	}
 	var body struct {
 		HostID string `json:"host_id"`
 	}
-	full := r.Body
-	r.Body = io.NopCloser(io.TeeReader(full, &read))
-	err := jsonlimit.Decode(r, &body)
-	r.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(&read, full), full}
-	if err != nil {
-		return ""
+	if err != nil || handler.DecodeJSON(r, &body) != nil {
+		body.HostID = ""
 	}
-	return body.HostID
+	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(raw)), int64(len(raw))
+	return body.HostID, true
 }
 
 func (h *scopeHook) Act(ctx context.Context, client, normal clientscope.QueryRow, r clientscope.ActionRequest) (clientscope.Verdict, error) {
@@ -124,7 +125,11 @@ func (h *scopeHook) Act(ctx context.Context, client, normal clientscope.QueryRow
 	if act.host != "" {
 		a.HostID = r.Param(act.host)
 	} else {
-		a.HostID = bodyHostID(r.Request)
+		var small bool
+		if a.HostID, small = bodyHostID(r.Request); !small {
+			v.Refusal = &clientscope.Refusal{Code: "request_too_large", Message: "The request is too large"}
+			return v, nil
+		}
 	}
 	var visible bool
 	if err := client(ctx, `SELECT EXISTS (SELECT 1 FROM hosts WHERE id = $1)`, a.HostID).Scan(&visible); err != nil {

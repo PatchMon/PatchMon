@@ -108,7 +108,7 @@ vet:
 
 lint:
 	@echo "Linting code..."
-	@$(GOLANGCI_LINT_CMD) run ./...
+	@$(GOLANGCI_LINT_CMD) run --allow-parallel-runners ./...
 
 # Run all checks (format, vet, lint, test) - use before commit
 check: fmt-check vet lint test

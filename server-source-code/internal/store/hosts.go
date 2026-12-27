@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -44,18 +45,26 @@ func NewHostsStore(db database.DBProvider) *HostsStore {
 	return &HostsStore{db: db}
 }
 
-// List returns all hosts.
-func (s *HostsStore) List(ctx context.Context) ([]models.Host, error) {
+// List returns all hosts, or those in ids, with only the fields ListHosts reads.
+func (s *HostsStore) List(ctx context.Context, ids ...string) ([]models.Host, error) {
 	d := s.db.DB(ctx)
-	rows, err := d.Queries.ListHosts(ctx)
+	rows, err := d.Queries.ListHosts(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]models.Host, len(rows))
 	for i, h := range rows {
-		out[i] = *dbHostToModel(h)
+		out[i] = listedHost(h)
 	}
 	return out, nil
+}
+
+func listedHost(h db.ListHostsRow) models.Host {
+	return models.Host{
+		ID: h.ID, FriendlyName: h.FriendlyName, Hostname: h.Hostname, IP: h.Ip, OSType: h.OsType, OSVersion: h.OsVersion, Architecture: h.Architecture,
+		Status: h.Status, LastUpdate: pgTime(h.LastUpdate), AgentVersion: h.AgentVersion, DockerEnabled: h.DockerEnabled, NeedsReboot: h.NeedsReboot,
+		ApiID: h.ApiID, HostDownAlertsEnabled: h.HostDownAlertsEnabled, ReadOnlyAt: pgTimePtr(h.ReadOnlyAt),
+	}
 }
 
 // ListPaginated returns hosts with pagination.
@@ -152,6 +161,16 @@ func (s *HostsStore) Count(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
+// GetWithInventory returns a host with its disks, interfaces, DNS servers and installation events, which can take megabytes. The other
+// lookups leave them empty.
+func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.Host, error) {
+	rows, err := s.db.DB(ctx).Queries.GetHostsByIDs(ctx, []string{id})
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	return dbHostToModel(rows[0]), nil
+}
+
 // GetByID returns a host by ID.
 func (s *HostsStore) GetByID(ctx context.Context, id string) (*models.Host, error) {
 	hosts, err := s.GetByIDs(ctx, []string{id})
@@ -167,13 +186,13 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := d.Queries.GetHostsByIDs(ctx, ids)
+	rows, err := d.Queries.GetCompactHostsByIDs(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
 	byID := make(map[string]models.Host)
 	for _, h := range rows {
-		byID[h.ID] = *dbHostToModel(h)
+		byID[h.ID] = *dbHostToModel(db.Host(h))
 	}
 	ordered := make([]models.Host, 0, len(ids))
 	for _, id := range ids {
@@ -187,11 +206,11 @@ func (s *HostsStore) GetByIDs(ctx context.Context, ids []string) ([]models.Host,
 // GetByApiID returns a host by api_id.
 func (s *HostsStore) GetByApiID(ctx context.Context, apiID string) (*models.Host, error) {
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByApiID(ctx, apiID)
+	h, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return dbHostToModel(db.Host(h)), nil
 }
 
 // GetByMachineIDAndName returns the oldest host whose enrolment or reported
@@ -203,14 +222,14 @@ func (s *HostsStore) GetByMachineIDAndName(ctx context.Context, machineID, frien
 		return nil, nil
 	}
 	d := s.db.DB(ctx)
-	h, err := d.Queries.GetHostByMachineIDAndName(ctx, db.GetHostByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
+	id, err := d.Queries.GetHostIDByMachineIDAndName(ctx, db.GetHostIDByMachineIDAndNameParams{NormalisedMachineID: norm, FriendlyName: friendlyName})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return dbHostToModel(h), nil
+	return s.GetByID(ctx, id)
 }
 
 // ListExistingApiIDs returns requested api_ids that exist in this database context.
@@ -699,16 +718,16 @@ func (s *HostsStore) UpdateMetrics(ctx context.Context, id string, m HostMetrics
 	d := s.db.DB(ctx)
 	return d.Queries.UpdateHostMetrics(ctx, db.UpdateHostMetricsParams{
 		CpuCores:         m.CPUCores,
-		CpuModel:         m.CPUModel,
+		CpuModel:         cutCopy(m.CPUModel, maxShortText),
 		RamInstalled:     m.RAMInstalled,
 		SwapSize:         m.SwapSize,
 		DiskDetails:      m.DiskDetails,
-		SystemUptime:     m.SystemUptime,
+		SystemUptime:     cutCopy(m.SystemUptime, maxShortText),
 		BootTime:         pgtime.FromPtrTz(m.BootTime),
 		LoadAverage:      m.LoadAverage,
 		NeedsReboot:      m.NeedsReboot,
-		RebootReason:     m.RebootReason,
-		AgentVersion:     m.AgentVersion,
+		RebootReason:     cutCopy(m.RebootReason, maxLineText),
+		AgentVersion:     cutCopy(m.AgentVersion, maxShortText),
 		ConfigVersion:    m.ConfigVersion,
 		ReportedHostID:   m.ReportedHostID,
 		AgentPermissions: m.AgentPermissions,
@@ -880,10 +899,15 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 		if len(hostIDs) == 0 {
 			return []models.Host{}, make(map[string][]models.HostGroup), nil, nil
 		}
-		hosts, err = s.GetByIDs(ctx, hostIDs)
+		hosts, err = s.List(ctx, hostIDs...)
 		if err != nil {
 			return nil, nil, nil, err
 		}
+		place := make(map[string]int, len(hostIDs))
+		for i, id := range hostIDs {
+			place[id] = i
+		}
+		slices.SortFunc(hosts, func(a, b models.Host) int { return place[a.ID] - place[b.ID] })
 	}
 
 	groupsMap, err = s.GetHostGroupsForHosts(ctx, hostIDs)

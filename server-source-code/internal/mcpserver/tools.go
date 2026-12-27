@@ -186,9 +186,8 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, "server_error")
 		return
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
-	if err != nil {
-		fail(w, 413, "request_too_large")
+	body, ok := readCall(w, r)
+	if !ok {
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))

@@ -36,7 +36,7 @@ func newHypervisorMatchTask(p HypervisorMatchPayload, wait time.Duration) (*asyn
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypeHypervisorMatch, b, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3), asynq.ProcessIn(wait)), nil
+	return asynq.NewTask(TypeHypervisorMatch, b, asynq.Queue(QueueContextWork), asynq.MaxRetry(3), asynq.ProcessIn(wait)), nil
 }
 
 // RequestHypervisorMatch marks the context and queues one run, unless one is already on its way.
@@ -103,7 +103,7 @@ func NewHypervisorMatchHandler(defaultDB *database.DB, poolCache *hostctx.PoolCa
 // ProcessTask implements asynq.Handler.
 func (h *HypervisorMatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	if len(t.Payload()) == 0 {
-		forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
+		sweepContexts(ctx, TypeHypervisorMatch, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
 			if d == nil {
 				return
 			}

@@ -8,6 +8,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/safeconv"
+	"github.com/jackc/pgx/v5"
 )
 
 // DockerStore provides Docker inventory access.
@@ -195,7 +196,7 @@ func (s *DockerStore) ListContainers(ctx context.Context, params ContainerListPa
 		hostMap[h.ID] = h
 	}
 
-	annotated := convertContainers(containers)
+	annotated := convertListedContainers(containers)
 	if err := annotateContainers(ctx, d.Queries, annotated); err != nil {
 		return nil, 0, err
 	}
@@ -421,6 +422,14 @@ func (s *DockerStore) GetImage(ctx context.Context, id string) (*ImageDetail, er
 	}, nil
 }
 
+func convertListedContainers(rows []db.ListContainersRow) []models.DockerContainer {
+	out := make([]models.DockerContainer, len(rows))
+	for i := range rows {
+		out[i] = dbDockerContainerToModel(db.DockerContainer(rows[i]))
+	}
+	return out
+}
+
 func convertContainers(dc []db.DockerContainer) []models.DockerContainer {
 	out := make([]models.DockerContainer, len(dc))
 	for i := range dc {
@@ -518,9 +527,12 @@ func (s *DockerStore) ListHosts(ctx context.Context, page, limit int) ([]HostWit
 // GetHostDockerDetail returns host with containers, images, volumes, networks.
 func (s *DockerStore) GetHostDockerDetail(ctx context.Context, hostID string) (*HostDockerDetail, error) {
 	d := s.db.DB(ctx)
-	host, err := d.Queries.GetHostByID(ctx, hostID)
+	host, err := d.Queries.GetCompactHostsByIDs(ctx, []string{hostID})
 	if err != nil {
 		return nil, err
+	}
+	if len(host) == 0 {
+		return nil, pgx.ErrNoRows
 	}
 
 	containerRows, err := d.Queries.GetContainersByHostID(ctx, hostID)
@@ -558,7 +570,7 @@ func (s *DockerStore) GetHostDockerDetail(ctx context.Context, hostID string) (*
 	}
 
 	return &HostDockerDetail{
-		Host:       *dbHostToModel(host),
+		Host:       *dbHostToModel(db.Host(host[0])),
 		Containers: containers,
 		Images:     images,
 		Volumes:    convertVolumes(volumes),
@@ -667,7 +679,7 @@ func (s *DockerStore) ListVolumes(ctx context.Context, params VolumeListParams) 
 	out := make([]VolumeWithHost, len(volumes))
 	for i := range volumes {
 		out[i] = VolumeWithHost{
-			DockerVolume: dbDockerVolumeToModel(volumes[i]),
+			DockerVolume: dbDockerVolumeToModel(db.DockerVolume(volumes[i])),
 			Hosts:        hostMap[volumes[i].HostID],
 		}
 	}
@@ -773,7 +785,7 @@ func (s *DockerStore) ListNetworks(ctx context.Context, params NetworkListParams
 	out := make([]NetworkWithHost, len(networks))
 	for i := range networks {
 		out[i] = NetworkWithHost{
-			DockerNetwork: dbDockerNetworkToModel(networks[i]),
+			DockerNetwork: dbDockerNetworkToModel(db.DockerNetwork(networks[i])),
 			Hosts:         hostMap[networks[i].HostID],
 		}
 	}

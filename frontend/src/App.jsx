@@ -53,6 +53,7 @@ import {
 const HostDetail = lazy(pageLoaders.HostDetail);
 const PackageDetail = lazy(pageLoaders.PackageDetail);
 const PatchingRunDetail = lazy(pageLoaders.PatchingRunDetail);
+const Licences = lazy(pageLoaders.Licences);
 const Profile = lazy(pageLoaders.Profile);
 const RepositoryDetail = lazy(pageLoaders.RepositoryDetail);
 const ComplianceHostDetail = lazy(pageLoaders.ComplianceHostDetail);
@@ -210,6 +211,7 @@ export function AppRoutes() {
 							</ProtectedRoute>
 						}
 					/>
+					<Route path="/licences" element={<Licences />} />
 					<Route
 						path="/fleet"
 						element={

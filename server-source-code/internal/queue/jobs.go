@@ -250,13 +250,16 @@ type ReportNowPayload struct {
 	OnlyIfOverdue bool `json:"only_if_overdue,omitempty"`
 }
 
-// NewReportNowTask creates a report_now task.
+// waitingUniqueTTL drops a second copy of a job that is still waiting or running.
+const waitingUniqueTTL = 5 * time.Minute
+
+// NewReportNowTask creates a report_now task. Enqueue returns asynq.ErrDuplicateTask while one is waiting for the agent.
 func NewReportNowTask(apiID, host string) (*asynq.Task, error) {
 	payload, err := json.Marshal(ReportNowPayload{ApiID: apiID, Host: host})
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypeReportNow, payload, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3)), nil
+	return asynq.NewTask(TypeReportNow, payload, asynq.Queue(QueueAgentCommands), asynq.MaxRetry(3), asynq.Unique(waitingUniqueTTL)), nil
 }
 
 const CatchUpUniqueTTL = 5 * time.Minute
@@ -279,13 +282,10 @@ func NewCatchUpReportTask(apiID, host string, delay time.Duration) (*asynq.Task,
 	), nil
 }
 
-// asynq prints task IDs in its own log.
-func refreshIntegrationStatusTaskID(apiID string) string {
-	return "refresh-integration-status-" + logref.Agent(apiID)
-}
+const refreshStatusUniqueTTL = 5 * time.Minute
 
 // NewRefreshIntegrationStatusTask creates a refresh_integration_status task.
-// Uses TaskID to deduplicate rapid successive requests for the same agent.
+// Unique drops rapid successive requests for the same agent.
 func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
 	payload, err := json.Marshal(ReportNowPayload{ApiID: apiID, Host: host})
 	if err != nil {
@@ -294,7 +294,7 @@ func NewRefreshIntegrationStatusTask(apiID, host string) (*asynq.Task, error) {
 	return asynq.NewTask(TypeRefreshIntegrationStatus, payload,
 		asynq.Queue(QueueAgentCommands),
 		asynq.MaxRetry(2),
-		asynq.TaskID(refreshIntegrationStatusTaskID(apiID)),
+		asynq.Unique(refreshStatusUniqueTTL),
 	), nil
 }
 
@@ -411,7 +411,7 @@ func NewPatchRunCleanupTask(host string) (*asynq.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypePatchRunCleanup, payload, asynq.Queue(QueuePatchRunCleanup), asynq.MaxRetry(2), asynq.Retention(AutomationRetention)), nil
+	return asynq.NewTask(TypePatchRunCleanup, payload, asynq.Queue(QueuePatchRunCleanup), asynq.MaxRetry(2), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)), nil
 }
 
 // NewAgentReportsCleanupTask creates an agent-reports-cleanup task. Mirrors
@@ -458,7 +458,7 @@ func NewHostStatusMonitorTask(host string) (*asynq.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	return asynq.NewTask(TypeHostStatusMonitor, payload, asynq.Queue(QueueHostStatus), asynq.MaxRetry(2), asynq.Retention(AutomationRetention)), nil
+	return asynq.NewTask(TypeHostStatusMonitor, payload, asynq.Queue(QueueHostStatus), asynq.MaxRetry(2), asynq.Unique(waitingUniqueTTL), asynq.Retention(AutomationRetention)), nil
 }
 
 // Fails open: an unreadable row sends the report rather than dropping it.
@@ -552,13 +552,25 @@ func (h *ReportNowHandler) ProcessTask(ctx context.Context, t *asynq.Task) error
 	msg := []byte(`{"type":"report_now"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		log.Warn("report_now: write failed", "error", err)
-		return err // Retry on write failure - don't update job_history yet
+		return sendFailed(ctx, d, taskID, err)
 	}
 
 	if taskID != "" && d != nil {
 		_ = d.Queries.UpdateJobHistoryCompleted(ctx, taskID)
 	}
 	log.Info("report_now sent")
+	return nil
+}
+
+// sendFailed ends the job of an agent that stopped reading, as for one that is not connected; any other failed send is retried.
+func sendFailed(ctx context.Context, d *database.DB, taskID string, err error) error {
+	if !agentregistry.IsSendTimeout(err) {
+		return err
+	}
+	if taskID != "" && d != nil {
+		msg := agentStalledMessage
+		_ = d.Queries.UpdateJobHistoryFailed(ctx, db.UpdateJobHistoryFailedParams{JobID: taskID, ErrorMessage: &msg})
+	}
 	return nil
 }
 
@@ -606,7 +618,7 @@ func sendAgentCommand(ctx context.Context, h *ReportNowHandler, p ReportNowPaylo
 	msg := []byte(`{"type":"` + msgType + `"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		log.Warn(msgType+": write failed", "error", err)
-		return err
+		return sendFailed(ctx, d, taskID, err)
 	}
 
 	if taskID != "" && d != nil {
@@ -808,7 +820,7 @@ func (h *UpdateAgentHandler) ProcessTask(ctx context.Context, t *asynq.Task) err
 	msg := []byte(`{"type":"update_agent"}`)
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		log.Warn("update_agent: write failed", "error", err)
-		return err
+		return sendFailed(ctx, d, taskID, err)
 	}
 
 	if taskID != "" && d != nil {
@@ -1018,21 +1030,7 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 			return nil
 		}
 
-		currentTaskID, _ := asynq.GetTaskID(ctx)
-		task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
-		if err != nil {
-			return err
-		}
-		_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(5*time.Minute))
-		switch {
-		case errors.Is(err, asynq.ErrTaskIDConflict):
-			h.log.Debug("run_patch: retry already pending", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
-		case err != nil:
-			h.log.Warn("run_patch: failed to re-queue run for offline agent", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "error", err)
-		default:
-			h.log.Info("run_patch: agent offline, re-queued in 5m", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
-		}
-		return nil
+		return h.waitForAgent(ctx, p)
 	}
 
 	run, err := h.patchRuns.GetByID(ctx, p.PatchRunID)
@@ -1116,6 +1114,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	})
 	if err != nil {
+		if claimed {
+			h.undoDispatch(ctx, p.PatchRunID, run.Status)
+		}
 		return err
 	}
 	if !claimed {
@@ -1135,8 +1136,9 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 	if err := sendMessageInTaskScope(h.registry, p.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("run_patch: write failed", "host_id", p.HostID, "error", err)
-		if uerr := h.patchRuns.UndoDispatch(ctx, p.PatchRunID, run.Status); uerr != nil {
-			h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", p.PatchRunID, "error", uerr)
+		h.undoDispatch(ctx, p.PatchRunID, run.Status)
+		if agentregistry.IsSendTimeout(err) {
+			return h.waitForAgent(ctx, p)
 		}
 		return err
 	}
@@ -1150,6 +1152,34 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		if err := h.patchRuns.ClearRunOptionsIgnored(ctx, run.ID); err != nil {
 			h.log.Warn("run_patch: could not clear a stale run options marker", "patch_run_id", p.PatchRunID, "error", err)
 		}
+	}
+	return nil
+}
+
+// undoDispatch returns a claimed run that was not sent, also when the claim's outcome is unknown.
+func (h *RunPatchHandler) undoDispatch(ctx context.Context, runID, status string) {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if err := h.patchRuns.UndoDispatch(ctx, runID, status); err != nil {
+		h.log.Warn("run_patch: failed to return run to the queue", "patch_run_id", runID, "error", err)
+	}
+}
+
+// waitForAgent queues the run again for an agent that is offline.
+func (h *RunPatchHandler) waitForAgent(ctx context.Context, p RunPatchPayload) error {
+	currentTaskID, _ := asynq.GetTaskID(ctx)
+	task, err := NewRunPatchRetryTask(p, NextRunPatchRetryTaskID(p.PatchRunID, currentTaskID))
+	if err != nil {
+		return err
+	}
+	_, err = h.queueClient.Enqueue(task, asynq.ProcessIn(5*time.Minute))
+	switch {
+	case errors.Is(err, asynq.ErrTaskIDConflict):
+		h.log.Debug("run_patch: retry already pending", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
+	case err != nil:
+		h.log.Warn("run_patch: failed to re-queue run for offline agent", "host_id", p.HostID, "patch_run_id", p.PatchRunID, "error", err)
+	default:
+		h.log.Info("run_patch: agent offline, re-queued in 5m", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
 	}
 	return nil
 }

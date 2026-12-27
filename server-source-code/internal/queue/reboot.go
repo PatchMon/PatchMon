@@ -92,6 +92,7 @@ type disrupter interface {
 
 type rebootDispatchStore interface {
 	Get(ctx context.Context, id string) (*db.HostReboot, error)
+	UndoSent(ctx context.Context, id string) error
 	End(ctx context.Context, id, hostID, status, message string) (bool, error)
 }
 
@@ -216,6 +217,9 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 		return err
 	})
 	if err != nil {
+		if sent {
+			h.undoSent(ctx, r.ID)
+		}
 		return err
 	}
 	if hold != nil {
@@ -244,10 +248,21 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 	}
 	if err := sendMessageInTaskScope(h.registry, host.ApiID, p.Host, websocket.TextMessage, msg); err != nil {
 		h.log.Warn("reboot_host: send failed", "reboot_id", r.ID, "host_id", host.ID, "error", err)
+		ctx, cancel := detached(ctx)
+		defer cancel()
 		return h.fail(ctx, d, p, r, host, "Could not send the reboot to the agent")
 	}
 	h.log.Info("reboot_host sent", "reboot_id", r.ID, "host_id", host.ID, "delay_seconds", r.DelaySeconds)
 	return nil
+}
+
+// undoSent queues a reboot again that was not sent, also when the outcome of its claim is unknown.
+func (h *RebootHostHandler) undoSent(ctx context.Context, rebootID string) {
+	ctx, cancel := detached(ctx)
+	defer cancel()
+	if err := h.reboots.UndoSent(ctx, rebootID); err != nil {
+		h.log.Warn("reboot_host: failed to return the reboot to the queue", "reboot_id", rebootID, "error", err)
+	}
 }
 
 func (h *RebootHostHandler) retryOrFail(ctx context.Context, d *database.DB, p RebootHostPayload, r *db.HostReboot, host *models.Host, delay time.Duration, reason string) error {

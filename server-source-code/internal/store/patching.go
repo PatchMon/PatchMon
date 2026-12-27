@@ -1116,6 +1116,20 @@ func (s *PatchRunsStore) GetByID(ctx context.Context, id string) (*db.GetPatchRu
 	return &row, nil
 }
 
+// GetWithoutOutput is GetByID with an empty ShellOutput.
+func (s *PatchRunsStore) GetWithoutOutput(ctx context.Context, id string) (*db.GetPatchRunByIDRow, error) {
+	d := s.db.DB(ctx)
+	row, err := d.Queries.GetPatchRunWithoutOutput(ctx, id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	run := db.GetPatchRunByIDRow(row)
+	return &run, nil
+}
+
 // StageStopping is reported by an agent that has asked the package manager to stop and waits until it has ended.
 const StageStopping = "stopping"
 
@@ -1140,6 +1154,7 @@ const StageInterrupted = "interrupted"
 //
 // The bool is true when this report moved a real run into completed, failed or cancelled.
 func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, output, errorMessage string) (bool, error) {
+	output, errorMessage = CutOutput(output), CutText(errorMessage, maxErrorText)
 	if stage == StageStopping {
 		return false, s.db.DB(ctx).Queries.MarkPatchRunStopping(ctx, id)
 	}
@@ -1160,7 +1175,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		if output == "" {
 			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
-		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
+		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, Output: output})
 	case "completed":
 		rows, err := d.Queries.UpdatePatchRunCompleted(ctx, db.UpdatePatchRunCompletedParams{ID: id, ShellOutput: output, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		if err != nil {
@@ -1173,7 +1188,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 			return false, nil
 		}
 		if pkgs := parsePackagesAffectedFromRealOutput(osType, output); len(pkgs) > 0 {
-			b, _ := json.Marshal(pkgs)
+			b, _ := json.Marshal(cutNames(pkgs))
 			_ = d.Queries.UpdatePatchRunPackagesAffected(ctx, db.UpdatePatchRunPackagesAffectedParams{ID: id, PackagesAffected: b})
 		}
 		return true, nil
@@ -1181,7 +1196,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		pkgs := parsePackagesAffectedFromDryRunOutput(osType, output)
 		var b []byte
 		if len(pkgs) > 0 {
-			b, _ = json.Marshal(pkgs)
+			b, _ = json.Marshal(cutNames(pkgs))
 		}
 		_, err := d.Queries.UpdatePatchRunValidated(ctx, db.UpdatePatchRunValidatedParams{ID: id, ShellOutput: output, PackagesAffected: b, ErrorMessage: macOSSkippedSummary(osType, output, errorMessage)})
 		return false, err
@@ -1241,7 +1256,7 @@ func (s *PatchRunsStore) UpdateOutput(ctx context.Context, id, osType, stage, ou
 		// Record packages that were actually applied before the stop so the
 		// UI can still show partial state on a cancelled run.
 		if pkgs := parsePackagesAffectedFromRealOutput(osType, output); len(pkgs) > 0 {
-			b, _ := json.Marshal(pkgs)
+			b, _ := json.Marshal(cutNames(pkgs))
 			_ = d.Queries.UpdatePatchRunPackagesAffected(ctx, db.UpdatePatchRunPackagesAffectedParams{ID: id, PackagesAffected: b})
 		}
 		return true, nil
@@ -1263,7 +1278,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		if len(pkgs) == 0 {
 			return nil, nil
 		}
-		return json.Marshal(pkgs)
+		return json.Marshal(cutNames(pkgs))
 	}
 	var rows int64
 	var err error
@@ -1275,7 +1290,7 @@ func (s *PatchRunsStore) updateWindowsOutput(ctx context.Context, id, stage, out
 		if output == "" {
 			return false, d.Queries.TouchPatchRunProgress(ctx, id)
 		}
-		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, ShellOutput: output})
+		return false, d.Queries.UpdatePatchRunProgress(ctx, db.UpdatePatchRunProgressParams{ID: id, Output: output})
 	case "dry_run_completed":
 		b, err := affected()
 		if err != nil {

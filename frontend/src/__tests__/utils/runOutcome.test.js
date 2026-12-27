@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+	hasExtraDependencies,
+	unlistedAffectedCount,
+} from "../../utils/patchRun";
+import {
 	approvalBlockReason,
 	approvalReview,
 	canRetryRun,
@@ -7,6 +11,7 @@ import {
 	groupCount,
 	groupForStatusValue,
 	groupStatusValue,
+	installedCount,
 	RUN_GROUPS,
 	runListSentence,
 	runOutcome,
@@ -18,6 +23,24 @@ const NOW = Date.parse("2026-12-03T10:00:00Z");
 const ago = (ms) => new Date(NOW - ms).toISOString();
 
 const host = { id: "h1", friendly_name: "web-01" };
+
+describe("a long package list in the list of runs", () => {
+	const run = {
+		status: "validated",
+		patch_type: "patch_package",
+		package_names: ["bash"],
+		packages_affected: ["bash"],
+		packages_affected_count: 5000,
+	};
+	it("counts every package", () => {
+		expect(installedCount(run)).toBe(5000);
+		expect(unlistedAffectedCount(run)).toBe(4999);
+		expect(hasExtraDependencies(run)).toBe(true);
+		expect(hasExtraDependencies({ ...run, packages_affected_count: 1 })).toBe(
+			false,
+		);
+	});
+});
 
 describe("runOutcome", () => {
 	it("states how many updates a completed run installed", () => {

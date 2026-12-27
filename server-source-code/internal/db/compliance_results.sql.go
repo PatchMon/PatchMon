@@ -33,6 +33,39 @@ func (q *Queries) CountComplianceResultsByScan(ctx context.Context, arg CountCom
 	return count, err
 }
 
+const countComplianceWarningsBySection = `-- name: CountComplianceWarningsBySection :many
+SELECT COALESCE(crules.section, 'Unknown')::text AS section, COUNT(*)::int AS count
+FROM compliance_results cr
+JOIN compliance_rules crules ON crules.id = cr.rule_id
+WHERE cr.scan_id = $1 AND cr.status = 'warn'
+GROUP BY 1
+`
+
+type CountComplianceWarningsBySectionRow struct {
+	Section string `json:"section"`
+	Count   int32  `json:"count"`
+}
+
+func (q *Queries) CountComplianceWarningsBySection(ctx context.Context, scanID string) ([]CountComplianceWarningsBySectionRow, error) {
+	rows, err := q.db.Query(ctx, countComplianceWarningsBySection, scanID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountComplianceWarningsBySectionRow
+	for rows.Next() {
+		var i CountComplianceWarningsBySectionRow
+		if err := rows.Scan(&i.Section, &i.Count); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createComplianceResult = `-- name: CreateComplianceResult :one
 INSERT INTO compliance_results (id, scan_id, rule_id, status, finding, actual, expected, remediation, created_at)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
@@ -184,7 +217,8 @@ func (q *Queries) GetComplianceResultStatusBreakdown(ctx context.Context, scanID
 }
 
 const getComplianceResultsForRuleFromScans = `-- name: GetComplianceResultsForRuleFromScans :many
-SELECT cr.status, cr.finding, cr.actual, cr.expected, cr.remediation,
+SELECT cr.status, COALESCE(left(cr.finding, 4000), '')::text AS finding, COALESCE(left(cr.actual, 4000), '')::text AS actual,
+       COALESCE(left(cr.expected, 4000), '')::text AS expected,
        cs.host_id, cs.completed_at,
        h.hostname, h.friendly_name, h.ip
 FROM compliance_results cr
@@ -200,10 +234,9 @@ type GetComplianceResultsForRuleFromScansParams struct {
 
 type GetComplianceResultsForRuleFromScansRow struct {
 	Status       string           `json:"status"`
-	Finding      *string          `json:"finding"`
-	Actual       *string          `json:"actual"`
-	Expected     *string          `json:"expected"`
-	Remediation  *string          `json:"remediation"`
+	Finding      string           `json:"finding"`
+	Actual       string           `json:"actual"`
+	Expected     string           `json:"expected"`
 	HostID       string           `json:"host_id"`
 	CompletedAt  pgtype.Timestamp `json:"completed_at"`
 	Hostname     *string          `json:"hostname"`
@@ -211,6 +244,7 @@ type GetComplianceResultsForRuleFromScansRow struct {
 	Ip           *string          `json:"ip"`
 }
 
+// One row for each host, so the texts are cut here. The results of a scan have them whole.
 func (q *Queries) GetComplianceResultsForRuleFromScans(ctx context.Context, arg GetComplianceResultsForRuleFromScansParams) ([]GetComplianceResultsForRuleFromScansRow, error) {
 	rows, err := q.db.Query(ctx, getComplianceResultsForRuleFromScans, arg.RuleID, arg.Column2)
 	if err != nil {
@@ -225,7 +259,6 @@ func (q *Queries) GetComplianceResultsForRuleFromScans(ctx context.Context, arg 
 			&i.Finding,
 			&i.Actual,
 			&i.Expected,
-			&i.Remediation,
 			&i.HostID,
 			&i.CompletedAt,
 			&i.Hostname,

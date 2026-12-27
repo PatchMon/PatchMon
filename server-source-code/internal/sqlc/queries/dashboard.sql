@@ -741,7 +741,7 @@ ORDER BY hp.needs_update DESC;
 -- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name, p.description as pkg_description, p.category as pkg_category
+    p.name as pkg_name, COALESCE((CASE WHEN octet_length(p.description) <= 1000 OR char_length(p.description) <= 1000 THEN p.description ELSE left(p.description, 1000) || ' [...]' END), '')::text AS pkg_description, p.category as pkg_category
 FROM host_packages hp
 JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = $1
@@ -767,7 +767,9 @@ SELECT id, username, email, first_name, last_name, role, last_login, created_at,
 FROM users WHERE last_login IS NOT NULL ORDER BY last_login DESC LIMIT $1;
 
 -- name: GetRecentHosts :many
-SELECT * FROM hosts ORDER BY last_update DESC LIMIT $1;
+SELECT id, friendly_name, hostname, ip, os_type, os_version, architecture, status, last_update, agent_version, docker_enabled, needs_reboot,
+    api_id, host_down_alerts_enabled, read_only_at
+FROM hosts ORDER BY last_update DESC LIMIT $1;
 
 -- name: GetUpdateTrends :many
 SELECT DATE(timestamp) as ts, COUNT(*)::int as cnt,

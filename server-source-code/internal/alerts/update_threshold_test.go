@@ -105,7 +105,7 @@ func TestReminderInterval(t *testing.T) {
 
 func TestExceededHostIDs(t *testing.T) {
 	t.Parallel()
-	hosts := []db.Host{
+	hosts := []db.ListHostsRow{
 		{ID: "over", Status: "active"},
 		{ID: "at", Status: "active"},
 		{ID: "inactive", Status: "pending"},

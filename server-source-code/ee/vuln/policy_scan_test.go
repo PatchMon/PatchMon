@@ -6,6 +6,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -25,7 +26,10 @@ type fakeAgents struct {
 
 func (f *fakeAgents) Get(apiID string) agentregistry.ConnectionInfo { return f.info[apiID] }
 
-func (f *fakeAgents) SendJSONScoped(apiID, scope string, v any) error {
+func (f *fakeAgents) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout time.Duration) error {
+	if timeout != scanSendTimeout {
+		return errors.New("no time limit")
+	}
 	if f.info[apiID].Scope != scope {
 		return agentregistry.ErrNotConnected
 	}

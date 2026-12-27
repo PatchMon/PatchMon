@@ -445,3 +445,17 @@ func (q *Queries) MarkHostRebootsTimedOut(ctx context.Context, arg MarkHostReboo
 	}
 	return items, nil
 }
+
+const undoHostRebootSent = `-- name: UndoHostRebootSent :execrows
+UPDATE host_reboots
+SET status = 'queued', sent_at = NULL, updated_at = NOW()
+WHERE id = $1 AND status = 'sent'
+`
+
+func (q *Queries) UndoHostRebootSent(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, undoHostRebootSent, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}

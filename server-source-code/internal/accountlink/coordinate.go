@@ -162,6 +162,10 @@ func (s *Service) recheckMeta() {
 }
 
 func (s *Service) portalMeta(ctx context.Context) (metaAnswer, bool) {
+	return s.portalMetaWithin(ctx, metaWaitLimit)
+}
+
+func (s *Service) portalMetaWithin(ctx context.Context, wait time.Duration) (metaAnswer, bool) {
 	s.meta.mu.Lock()
 	value, known, due := s.meta.value, s.meta.known, !s.now().Before(s.meta.next)
 	s.meta.mu.Unlock()
@@ -187,7 +191,7 @@ func (s *Service) portalMeta(ctx context.Context) (metaAnswer, bool) {
 	if known {
 		return value, true
 	}
-	t := time.NewTimer(metaWaitLimit)
+	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case <-ch:

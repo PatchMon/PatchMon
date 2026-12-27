@@ -459,9 +459,9 @@ func (s *ReportStore) ProcessReport(ctx context.Context, hostID string, payload 
 	// being written; partial reports without interfaces leave hosts.ip alone.
 	if sections.Interfaces && (payload.IP != "" || len(networkInterfaces) > 0) {
 		derivedIP := ""
-		host, err := d.Queries.GetHostByID(ctx, hostID)
-		if err == nil && host.PrimaryInterface != nil && *host.PrimaryInterface != "" && len(networkInterfaces) > 0 {
-			derivedIP = ExtractIPFromInterface(networkInterfaces, *host.PrimaryInterface)
+		primary, err := d.Queries.GetHostPrimaryInterface(ctx, hostID)
+		if err == nil && primary != nil && *primary != "" && len(networkInterfaces) > 0 {
+			derivedIP = ExtractIPFromInterface(networkInterfaces, *primary)
 		}
 		if derivedIP == "" {
 			derivedIP = payload.IP

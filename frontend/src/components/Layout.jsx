@@ -667,6 +667,7 @@ const Layout = ({ children }) => {
 
 		if (path === "/") return "Dashboard";
 		if (path === "/calendar") return "Calendar";
+		if (path === "/licences") return "Licences and source code";
 		if (path === "/hosts") return "Hosts";
 		if (path === "/packages") return "Packages";
 		if (path === "/reporting") return "Reporting";

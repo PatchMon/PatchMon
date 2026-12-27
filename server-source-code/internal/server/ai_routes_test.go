@@ -18,6 +18,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/util"
 )
 
@@ -72,12 +73,10 @@ func TestAICallsKeepTheirChecks(t *testing.T) {
 	t.Setenv("JSON_BODY_LIMIT", "2kb")
 	t.Setenv("ENABLE_HSTS", "true")
 	r, browsers := aiRig(t)
-	prev := http.DefaultTransport
-	defer func() { http.DefaultTransport = prev }()
-	http.DefaultTransport = aiProviderStub(func(q *http.Request) (*http.Response, error) {
+	defer testnet.Stub(aiProviderStub(func(q *http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Request: q,
 			Body: io.NopCloser(strings.NewReader(`{"choices":[{"message":{"content":"systemctl restart"}}]}`))}, nil
-	})
+	}))()
 	for who, want := range map[string][3]int{
 		"signed out": {401, 401, 401}, "ai_none": {403, 403, 403}, "ai_viewer": {403, 200, 200}, "ai_settings": {200, 403, 403},
 	} {
@@ -97,6 +96,13 @@ func TestAICallsKeepTheirChecks(t *testing.T) {
 	}
 	if rec := browsers["ai_viewer"].send("/api/v1/ai/assist", `{"question":"`+strings.Repeat("x", 3000)+`"}`); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "Invalid request body") {
 		t.Errorf("a body over the limit: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAICallsReadSmallBodies(t *testing.T) {
+	_, browsers := aiRig(t)
+	for _, c := range aiCalls[1:] {
+		browsers["ai_viewer"].readsAtMost(c.path, 256<<10)
 	}
 }
 
@@ -138,13 +144,13 @@ func TestAICallsOutlastTheAPITimeoutAndEndWhenTheUserLeaves(t *testing.T) {
 	r.exec(`UPDATE role_permissions SET can_manage_settings = true WHERE role = 'ai_viewer'`)
 
 	var logs bytes.Buffer
-	prevLog, prevTransport := slog.Default(), http.DefaultTransport
+	prevLog, restore := slog.Default(), testnet.Stub(testnet.Current())
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	defer func() { slog.SetDefault(prevLog); http.DefaultTransport = prevTransport }()
+	defer func() { slog.SetDefault(prevLog); restore() }()
 	user := &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
 	for _, c := range aiCalls {
 		started, ended := make(chan struct{}), make(chan error, 1)
-		http.DefaultTransport = aiProviderStub(func(q *http.Request) (*http.Response, error) {
+		testnet.Stub(aiProviderStub(func(q *http.Request) (*http.Response, error) {
 			close(started)
 			select {
 			case <-q.Context().Done():
@@ -152,7 +158,7 @@ func TestAICallsOutlastTheAPITimeoutAndEndWhenTheUserLeaves(t *testing.T) {
 			}
 			ended <- q.Context().Err()
 			return nil, errors.New("connection refused")
-		})
+		}))
 		ctx, leave := context.WithCancel(t.Context())
 		answered := make(chan struct{})
 		go func() {

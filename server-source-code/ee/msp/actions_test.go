@@ -369,7 +369,7 @@ func TestAClientsRequestHasTheLimitsOfOtherRequests(t *testing.T) {
 	x.unchanged("a request over the limits", func() {
 		for name, host := range map[string]string{"own": x.host, "foreign": x.r.beta.hosts[0]} {
 			for _, body := range []string{`{"host_id":"` + host + `","patch_type":"patch_all"` + deep, `{"patch_type":"patch_all","later":"` + strings.Repeat("x", 6<<20) + `","host_id":"` + host + `"}`} {
-				if code, _, answer := x.post(x.me, "/patching/trigger", body); code != http.StatusRequestEntityTooLarge && code != http.StatusBadRequest {
+				if code, _, answer := x.post(x.me, "/patching/trigger", body); code != http.StatusRequestEntityTooLarge && !strings.Contains(answer, "request_too_large") {
 					t.Errorf("%s: %d %s", name, code, answer)
 				}
 			}

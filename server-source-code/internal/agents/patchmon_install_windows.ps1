@@ -563,7 +563,7 @@ function Test-IsLinkEntry {
     return $false
 }
 
-# No commands for a link, and no /R or /T for a folder: they could act on what a link points to.
+# Never /R or /T here, and always /L: without that the commands could act on what a link points to.
 function Get-ConfigDirFailure {
     param([Parameter(Mandatory = $true)] $ErrorRecord, [Parameter(Mandatory = $true)] [string]$Path)
     $cause = $ErrorRecord.Exception.GetBaseException()
@@ -571,10 +571,13 @@ function Get-ConfigDirFailure {
     $text = "Windows error $($cause.NativeErrorCode) at $($cause.Message)."
     if ($cause.NativeErrorCode -ne 5) { return $text }
     try { $isLink = Test-IsLinkEntry -Path $Path } catch { return $text }
+    $what = "The folder"
+    $move = "move it out of the way"
     if ($isLink) {
-        return "$text It is a link (a junction or a symbolic link) that denies access to SYSTEM and Administrators, so another account probably created it. Do not change its owner or permissions, because that can change the folder it points to instead. Find out where it points and who made it, remove the link itself, then run the installer again."
+        $what = "It is a link (a junction or a symbolic link) that"
+        $move = "move the link out of the way, not the folder it points to"
     }
-    return "$text The folder denies access to SYSTEM and Administrators, so another account probably created it. To move it out of the way, run these three commands as administrator, then run the installer again:`n  takeown /F `"$Path`" /A`n  icacls `"$Path`" /reset /L`n  ren `"$Path`" PatchMon.old`nIf PatchMon.old already exists, use another free name."
+    return "$text $what denies access to SYSTEM and Administrators, so another account probably created it. To $move, run these three commands as administrator, then run the installer again:`n  takeown /F `"$Path`" /A`n  icacls `"$Path`" /reset /L`n  ren `"$Path`" PatchMon.old`nIf PatchMon.old already exists, use another free name."
 }
 
 function Remove-UntrustedLeftovers {
