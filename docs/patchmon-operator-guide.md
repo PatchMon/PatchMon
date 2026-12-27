@@ -382,6 +382,7 @@ The community script always installs the newest version. It cannot install an ol
    ```
 
 5. Run the script's update straight away. It starts PatchMon. If it finds no newer version, PatchMon stays off: start it with `systemctl start patchmon-server`.
+6. [Fetch the agent signatures](#community-script-agent-signatures). Without them, agents do not update.
 
 **Going back**
 
@@ -404,6 +405,23 @@ The community script always installs the newest version. It cannot install an ol
 Anything recorded after the backup is lost. Patch runs that show as **Queued** or **Scheduled** no longer start: delete them and create them again.
 
 > We tried the Redis commands in a container, but not the whole way back on a community-script install. If you can, try it on a copy of the container first, with its network disconnected.
+
+##### Agent Signatures on Community-Script Installs {#community-script-agent-signatures}
+
+The community script downloads the agents, but not their signature files (checked on 27 December 2026). Without these files, a 2.2.0 server offers no update to most hosts that run 2.1.8, and agents from 2.2.0 on refuse every update. Do this as root in the container **after each PatchMon update**, because the update deletes the files again. No restart is needed:
+
+```bash
+V=$(/opt/patchmon/agents/patchmon-agent-linux-$(dpkg --print-architecture) --version | awk '{print $NF}'); echo "$V"
+curl -fsSL "https://github.com/PatchMon/PatchMon/releases/download/v$V/release-signatures-v$V.tar.gz" | tar -xz --no-same-owner --strip-components=1 -C /opt/patchmon/agents agents
+```
+
+The first line prints the version, for example `2.2.0`. Then check the files in the same window:
+
+```bash
+/opt/patchmon/patchmon-server agent-files --without-macos "$V" /opt/patchmon/agents
+```
+
+This must list ten files and end without an error. If it says `the server reads version ""` for a file, its signature is missing: run the two lines above again.
 
 **2. Check for duplicate usernames and emails**
 
@@ -8685,6 +8703,7 @@ ls -la /usr/local/bin/patchmon-agent.backup.*
 
 **Common causes:**
 
+- **PatchMon installed with the Proxmox community script**: the signature files of the agents are missing after an update of PatchMon. The agent log can say `the server sent no release signature`. [Fetch the agent signatures](#community-script-agent-signatures).
 - **Update loop cooldown**: the agent refuses to re-update within 5 minutes of the last attempt. Wait 5 minutes.
 - **Server has not shipped a new binary**: verify on the server that the file in `AGENT_BINARIES_DIR` (or `AGENTS_DIR`) matches the expected architecture. From 2.2.0, `patchmon-server agent-files 2.2.0` (with the version you expect) checks every agent file the server offers and names each one it cannot offer as that version.
 - **Hash mismatch**: the server must send a SHA-256 hash of the binary. If it doesn't, the agent refuses to install (this is mandatory for security, not a bug). Update your server to a release that provides hashes.
