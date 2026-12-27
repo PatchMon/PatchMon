@@ -292,6 +292,15 @@ func (q *Queries) CountUnacknowledgedPolicyUpgradeNotesByKind(ctx context.Contex
 	return items, nil
 }
 
+const deleteExpiredLeases = `-- name: DeleteExpiredLeases :exec
+DELETE FROM policy_scheduler_leases WHERE starts_with(name, $1::text) AND expires_at < CURRENT_TIMESTAMP
+`
+
+func (q *Queries) DeleteExpiredLeases(ctx context.Context, prefix string) error {
+	_, err := q.db.Exec(ctx, deleteExpiredLeases, prefix)
+	return err
+}
+
 const deleteHostPolicyOverride = `-- name: DeleteHostPolicyOverride :execrows
 DELETE FROM host_policy_overrides WHERE host_id = $1
 `
@@ -891,6 +900,30 @@ func (q *Queries) ListHostUpdateFingerprints(ctx context.Context, hostIds []stri
 			return nil, err
 		}
 		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLeases = `-- name: ListLeases :many
+SELECT name FROM policy_scheduler_leases WHERE starts_with(name, $1::text)
+`
+
+func (q *Queries) ListLeases(ctx context.Context, prefix string) ([]string, error) {
+	rows, err := q.db.Query(ctx, listLeases, prefix)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, err
+		}
+		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

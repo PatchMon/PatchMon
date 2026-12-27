@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -917,7 +918,7 @@ func (l *stepLab) sentText(text string) (n int) {
 		l.t.Fatal(err)
 	}
 	for _, q := range queues {
-		tasks, err := l.tasks.ListPendingTasks(q)
+		tasks, err := l.tasks.ListPendingTasks(q, asynq.PageSize(500))
 		if err != nil {
 			l.t.Fatal(err)
 		}
@@ -969,6 +970,103 @@ func TestRunStepsAlerts(t *testing.T) {
 	l.tick(time.Minute)
 	if n := l.sent("guest_snapshot_overdue"); n != 1 {
 		t.Errorf("%d overdue alerts, want 1", n)
+	}
+}
+
+func TestStorageAlertsOfInventedNamesEnd(t *testing.T) {
+	l := newStepLab(t)
+	l.exec(`DELETE FROM notification_routes`)
+	l.exec(`INSERT INTO notification_destinations (id, channel_type, display_name) VALUES ('d', 'webhook', 'test')`)
+	l.exec(`INSERT INTO notification_routes (destination_id, event_types) VALUES ('d', '["guest_storage_high"]')`)
+	l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	l.exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, first_seen_at, last_seen_at) VALUES ('second', $1, '105', 'x', 'vm', 'running', NOW(), NOW())`, l.node.id)
+	l.exec(`INSERT INTO guest_snapshots (id, run_id, host_name, node_host_id, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at)
+		SELECT 'second', 'second', 'second', node_host_id, node_name, '105', kind, platform, id_label, identity, name || '-2', 'present', delete_after, created_at FROM guest_snapshots`)
+	report := func(guest, prefix string, n int, used float64) {
+		t.Helper()
+		l.exec(`UPDATE hypervisor_guests SET snapshot = jsonb_build_object('supported', true, 'storage', (SELECT jsonb_agg(jsonb_build_object('name', $2 || lpad(i::text, 3, '0'), 'used_percent', $4::float8)) FROM generate_series(1, $3::int) i))
+			WHERE external_id = $1`, guest, prefix, n, used)
+	}
+	leases := func() string {
+		return l.text(`SELECT count(*)::text FROM policy_scheduler_leases WHERE name LIKE 'alert:guest_storage_high:%'`)
+	}
+
+	report("104", "real", 1, 91)
+	report("105", "real", 1, 97)
+	rows, err := store.NewGuestSnapshotsStore(l.d).SnapshotStorage(l.ctx, storageClearPercent, storagesPerNode, maxStorages)
+	if err != nil || len(rows) != 1 || rows[0].Used != 97 || rows[0].HostName != "second" {
+		t.Fatalf("one storage of two guests: %+v %v", rows, err)
+	}
+	l.tick(time.Second)
+	if n := l.sent("guest_storage_high"); n != 1 || leases() != "1" {
+		t.Fatalf("%d alerts, %s leases", n, leases())
+	}
+	for _, prefix := range []string{"a", "b", "c"} {
+		report("104", prefix, 120, 99)
+		l.tick(time.Second)
+	}
+	if n := l.sent("guest_storage_high"); n != storagesPerNode || leases() != strconv.Itoa(storagesPerNode) {
+		t.Errorf("%d alerts and %s leases of invented names, want %d", n, leases(), storagesPerNode)
+	}
+	l.exec(`UPDATE policy_scheduler_leases SET expires_at = NOW() - interval '1 minute' WHERE name LIKE 'alert:guest_storage_high:%'`)
+	report("104", "real", 1, 91)
+	l.tick(time.Second)
+	if n := l.sent("guest_storage_high"); n != storagesPerNode+1 || leases() != "1" {
+		t.Errorf("a day later: %d alerts, %s leases", n, leases())
+	}
+}
+
+func TestStorageAlertsStayOpenWhileTheListIsAtItsLimit(t *testing.T) {
+	l := newStepLab(t)
+	l.run(l.guest.id, blockAction)
+	l.created(l.toCreate())
+	report := func(n int, used float64) {
+		t.Helper()
+		l.exec(`UPDATE hypervisor_guests SET snapshot = jsonb_build_object('supported', true, 'storage', (SELECT jsonb_agg(jsonb_build_object('name', 'full' || i, 'used_percent', $2::float8)) FROM generate_series(1, $1::int) i))
+			WHERE external_id = '104'`, n, used)
+	}
+	alert := func(id, node string) {
+		t.Helper()
+		l.exec(`INSERT INTO alerts (id, type, severity, title, message, metadata, is_active, created_at, updated_at)
+			VALUES ($1, 'guest_storage_high', 'warning', 't', 'm', jsonb_build_object('alert_key', $2::text || '/beyond'), true, NOW(), NOW())`, id, node)
+	}
+	open := func() string {
+		return l.text(`SELECT string_agg(id || '=' || is_active, ',' ORDER BY id) FROM alerts WHERE id IN ('a', 'b')`)
+	}
+	alert("a", l.node.id)
+	alert("b", "another-node")
+	report(storagesPerNode, 99)
+	l.tick(time.Second)
+	if got := open(); got != "a=true,b=false" {
+		t.Errorf("a node at its limit: %s", got)
+	}
+	report(storagesPerNode-1, 99)
+	l.tick(time.Second)
+	if got := open(); got != "a=false,b=false" {
+		t.Errorf("a node below its limit: %s", got)
+	}
+
+	l.exec(`UPDATE alerts SET is_active = true WHERE id = 'b'`)
+	l.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key) SELECT 'many' || i, 'n', 'linux', '1', NOW(), 'many' || i, 'many' || i FROM generate_series(1, 21) i`)
+	l.exec(`INSERT INTO hypervisors (host_id, platform, platform_name, version, id_label, node_name, cluster_key, clustered, inventory_allowed, snapshots_allowed, capabilities, reported_at)
+		SELECT 'many' || i, 'x', 'x', '1', 'ID', 'n', 'many' || i, false, true, true, '{}', NOW() FROM generate_series(1, 21) i`)
+	l.exec(`INSERT INTO hypervisor_guests (id, node_host_id, external_id, name, kind, state, first_seen_at, last_seen_at, snapshot)
+		SELECT 'many' || i, 'many' || i, '1', 'x', 'vm', 'running', NOW(), NOW(), (SELECT jsonb_set(snapshot, '{storage}', (snapshot->'storage') || '[{"name":"one-more","used_percent":100}]') FROM hypervisor_guests WHERE external_id = '104') FROM generate_series(1, 21) i`)
+	l.exec(`INSERT INTO guest_snapshots (id, run_id, host_name, node_host_id, node_name, external_id, kind, platform, id_label, identity, name, state, delete_after, created_at)
+		SELECT 'many' || i, 'many' || i, 'x', 'many' || i, 'n', '1', kind, platform, id_label, identity, name || i, 'present', delete_after, created_at FROM guest_snapshots, generate_series(1, 21) i WHERE external_id = '104'`)
+	rows, err := store.NewGuestSnapshotsStore(l.d).SnapshotStorage(l.ctx, storageClearPercent, storagesPerNode, maxStorages)
+	if err != nil || len(rows) != maxStorages {
+		t.Fatalf("%d storages, want %d (%v)", len(rows), maxStorages, err)
+	}
+	for i, r := range rows[:21] {
+		if r.Storage != "one-more" {
+			t.Fatalf("storage %d is %s at %v%%, want the fullest first", i, r.Storage, r.Used)
+		}
+	}
+	l.tick(time.Second)
+	if got := open(); got != "a=false,b=true" {
+		t.Errorf("a list at its limit: %s", got)
 	}
 }
 

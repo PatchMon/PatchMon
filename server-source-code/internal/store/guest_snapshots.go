@@ -1476,9 +1476,10 @@ func StuckSnapshotOf(ctx context.Context, q *db.Queries, hostID string) (*db.Gue
 	return nilIfNoRows(&row, err)
 }
 
-// SnapshotStorage lists the storages of guests with a snapshot that were last reported to be from percent full.
-func (s *GuestSnapshotsStore) SnapshotStorage(ctx context.Context, from float64) ([]db.ListLiveSnapshotStorageRow, error) {
-	return s.db.DB(ctx).Queries.ListLiveSnapshotStorage(ctx, from)
+// SnapshotStorage lists the storages of guests with a snapshot that were last reported to be from percent full, the fullest first, up to
+// perNode of each node and most in all.
+func (s *GuestSnapshotsStore) SnapshotStorage(ctx context.Context, from float64, perNode, most int) ([]db.ListLiveSnapshotStorageRow, error) {
+	return s.db.DB(ctx).Queries.ListLiveSnapshotStorage(ctx, db.ListLiveSnapshotStorageParams{FromPercent: from, PerNode: int32(perNode), Most: int32(most)})
 }
 
 // UnhealthyUntil is how long a snapshot is kept when its run did not end well.

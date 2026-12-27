@@ -367,6 +367,7 @@ type Querier interface {
 	DeleteEmptyPendingConfig(ctx context.Context, hostID string) error
 	DeleteEndedAccountLinkEnrolmentWaits(ctx context.Context, now pgtype.Timestamp) error
 	DeleteEndedAccountLinkEnrolments(ctx context.Context, arg DeleteEndedAccountLinkEnrolmentsParams) error
+	DeleteExpiredLeases(ctx context.Context, prefix string) error
 	DeleteExpiredMCPOAuthConsents(ctx context.Context) error
 	DeleteExpiredMCPOAuthGrants(ctx context.Context) error
 	DeleteExpiredSessions(ctx context.Context) error
@@ -1041,10 +1042,12 @@ type Querier interface {
 	ListLatestFleetCodes(ctx context.Context, clientID *string) ([]MspFleetCode, error)
 	// Without labels: they can be 60 MB for a large fleet. client_count is -1 when the member shares none.
 	ListLatestFleetMembers(ctx context.Context, clientID *string) ([]ListLatestFleetMembersRow, error)
+	ListLeases(ctx context.Context, prefix string) ([]string, error)
 	ListLinksOfGuests(ctx context.Context, arg ListLinksOfGuestsParams) ([]HostHypervisorLink, error)
 	ListListedGuests(ctx context.Context, arg ListListedGuestsParams) ([]ListListedGuestsRow, error)
 	ListLiveGuestSnapshotsForHost(ctx context.Context, hostID *string) ([]GuestSnapshot, error)
-	ListLiveSnapshotStorage(ctx context.Context, fromPercent float64) ([]ListLiveSnapshotStorageRow, error)
+	// One row for each storage, from the guest that reports it fullest.
+	ListLiveSnapshotStorage(ctx context.Context, arg ListLiveSnapshotStorageParams) ([]ListLiveSnapshotStorageRow, error)
 	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListMCPAdminClients(ctx context.Context) ([]ListMCPAdminClientsRow, error)
 	ListMCPHostGroups(ctx context.Context, arg ListMCPHostGroupsParams) ([]ListMCPHostGroupsRow, error)
