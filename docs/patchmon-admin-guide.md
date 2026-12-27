@@ -3210,7 +3210,7 @@ Snapshots need Proxmox VE 9.1 or newer. On an older node PatchMon takes none, bu
 | Guest that uses high availability or replication | No |
 | Virtual machine without a UUID in its settings (`smbios1`) | No |
 
-**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests that moved to the other node before and during a run. We have not tested larger clusters or physical ones.
+**Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests on local ZFS that we switched off and moved to the other node, before a run or together with their snapshot. PatchMon then deleted the snapshot on the new node. We have not tested moving a running guest, shared storage, larger clusters or physical ones. Guests under high availability or replication get no snapshot, as the table says.
 
 If the cluster has no quorum, PatchMon cannot take a snapshot, and your choice under "If a snapshot cannot be taken" applies. The run can then say that the node could not confirm which guest the host is, although the link is fine. Run `pvecm status` on the node. If it says `Quorate: No`, bring the cluster back first, then start the run again.
 
@@ -3241,6 +3241,7 @@ To go back, open the patch run and follow **How to go back to this snapshot**. P
 
 - **If you deleted the guest in Proxmox VE,** its snapshot went with it, but PatchMon keeps the record and an alert. Select **Delete snapshot** in PatchMon too. It then closes the record, unless a node of the cluster may still have the guest. PatchMon only knows the nodes that run its agent, so check the other nodes of the cluster first.
 - **Before you set `allow_guest_snapshots` to `false`,** or delete a node from PatchMon, delete the snapshots of its guests in PatchMon. After that it can no longer remove them. When you delete a node, PatchMon lists the snapshots it still has there. Their names start with `patchmon-`, so you can also delete them in Proxmox VE. If the node is already gone from PatchMon, delete the snapshot in Proxmox VE by hand first, then select **Delete snapshot** in PatchMon to close its record.
+- **If you want to move the guest to another node,** its snapshot can be in the way. Proxmox VE then refuses to move a guest with disks on LVM-thin (`non-migratable snapshot exists`), and a running virtual machine whose disks are on the node's local storage (`online storage migration not possible if non-replicated snapshot exists`). Select **Delete snapshot** in PatchMon first. A guest on local ZFS that is switched off can be moved together with its snapshot.
 - **If you deleted the host from PatchMon,** its snapshot is still deleted when it is due. Until then you find it on the node's **Guests** tab.
 - **If you go back to an older PatchMon version** that does not know snapshots, they stay in Proxmox VE. Delete them there by hand.
 
