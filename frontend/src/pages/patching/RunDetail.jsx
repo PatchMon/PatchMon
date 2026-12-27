@@ -38,6 +38,7 @@ import { useToast } from "../../contexts/ToastContext";
 import { MacSkippedNotice } from "../../ee/macos/lazy";
 import { formatDate } from "../../utils/api";
 import {
+	nodeIsGone,
 	snapshotRefusalText,
 	snapshotWarningText,
 } from "../../utils/hypervisorText";
@@ -351,7 +352,8 @@ const RunDetail = () => {
 				data?.steps?.some(
 					(s) => s.kind === "health_check" && s.status === "running",
 				) ||
-				["creating", "deleting"].includes(data?.guest_snapshot?.state)
+				(["creating", "deleting"].includes(data?.guest_snapshot?.state) &&
+					!nodeIsGone(data.guest_snapshot))
 			) {
 				return 5000;
 			}

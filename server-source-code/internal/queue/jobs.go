@@ -1048,6 +1048,14 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return err
 	}
 	withActions := len(run.Actions) > 0 && !run.DryRun
+	if !withActions && !run.DryRun {
+		if stuck, err := h.patchRuns.GuestIsStuck(ctx, run.HostID); err != nil {
+			return err
+		} else if stuck {
+			h.log.Warn("run_patch: a snapshot may have left the host stuck, marked failed", "host_id", p.HostID, "patch_run_id", p.PatchRunID)
+			return h.patchRuns.FailRun(ctx, p.PatchRunID, stuckHostMessage)
+		}
+	}
 	lock := []string{run.HostID}
 	nodeID := ""
 	if withActions {
@@ -1276,6 +1284,8 @@ func (h *RunPatchHandler) waitToDisrupt(ctx context.Context, p RunPatchPayload, 
 	}
 	return nil
 }
+
+const stuckHostMessage = "A snapshot may have left this host locked, paused or with frozen file systems, so nothing was patched. The host's page says what to do."
 
 const (
 	noPatchTargetsMessage = "No patch targets: none of the selected updates or apps are pending on this host"

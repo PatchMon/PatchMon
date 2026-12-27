@@ -18,6 +18,8 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // MaxGuestJobResult is the longest answer of a node to a guest job.
@@ -97,6 +99,16 @@ func (h *HypervisorsHandler) VerifyLink(w http.ResponseWriter, r *http.Request) 
 	if host == nil {
 		return
 	}
+	blocked, err := h.cannotProve(r, []string{host.ID})
+	if err != nil {
+		slog.Error("hypervisor: could not check the agents for a verification", "host_id", host.ID, "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to start the verification")
+		return
+	}
+	if why, ok := blocked[host.ID]; ok {
+		h.refuseVerify(w, r, why)
+		return
+	}
 	id, err := h.jobs.Verify(r.Context(), host.ID, linkAudit(r).ActorUserID, h.now().UTC())
 	if errors.Is(err, hypervisor.ErrNotVerified) {
 		JSON(w, http.StatusConflict, map[string]string{"error": "This link cannot be verified now. The host must be linked to a guest on a node that allows snapshots.", "code": hypervisor.NotLinked})
@@ -114,6 +126,27 @@ func (h *HypervisorsHandler) VerifyLink(w http.ResponseWriter, r *http.Request) 
 	JSON(w, http.StatusAccepted, map[string]string{"job_id": id})
 }
 
+// linkAgents says which agents are connected to the context of a request.
+type linkAgents struct {
+	h   *HypervisorsHandler
+	ctx context.Context
+}
+
+func (a linkAgents) Online(apiID string) bool { return a.h.online(a.ctx, apiID) }
+
+func (a linkAgents) HasCapability(apiID, capability string) bool {
+	return a.Online(apiID) && a.h.agents.Get(apiID).HasCapability(capability)
+}
+
+func (h *HypervisorsHandler) cannotProve(r *http.Request, hostIDs []string) (map[string]hypervisor.Reason, error) {
+	return h.jobs.CannotProve(r.Context(), linkAgents{h: h, ctx: r.Context()}, hostIDs)
+}
+
+func (h *HypervisorsHandler) refuseVerify(w http.ResponseWriter, r *http.Request, why hypervisor.Reason) {
+	names := h.mayViewHosts(r)
+	JSON(w, http.StatusConflict, map[string]any{"error": why.Message(names), "code": why.Code, "params": why.Params(names)})
+}
+
 // VerifyAll handles POST /hosts/{hostId}/guests/verify-all.
 func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 	host := h.loadHost(w, r)
@@ -121,10 +154,22 @@ func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ids, err := h.jobs.HostsToVerify(r.Context(), host.ID)
-	started := 0
+	var blocked map[string]hypervisor.Reason
+	if err == nil {
+		blocked, err = h.cannotProve(r, ids)
+	}
+	started, left := 0, []hypervisor.Reason{}
 	for _, id := range ids {
 		if err != nil {
 			break
+		}
+		if why, ok := blocked[id]; ok {
+			if why.Code == hypervisor.NodeOffline || why.Code == hypervisor.NodeAgentTooOld {
+				h.refuseVerify(w, r, why)
+				return
+			}
+			left = append(left, why)
+			continue
 		}
 		switch _, verr := h.jobs.Verify(r.Context(), id, linkAudit(r).ActorUserID, h.now().UTC()); {
 		case verr == nil, errors.Is(verr, store.ErrVerifyRunning):
@@ -142,7 +187,7 @@ func (h *HypervisorsHandler) VerifyAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.advance(r.Context(), "")
-	JSON(w, http.StatusAccepted, map[string]int{"queued": started})
+	JSON(w, http.StatusAccepted, map[string]any{"queued": started, "not_ready": notReadyJSON(left, h.mayViewHosts(r))})
 }
 
 // ConfirmLink handles POST /hosts/{hostId}/hypervisor-link/confirm.
@@ -179,6 +224,7 @@ func (h *HypervisorsHandler) ConfirmLink(w http.ResponseWriter, r *http.Request)
 type snapshotResponse struct {
 	ID              string     `json:"id"`
 	HostID          *string    `json:"host_id"`
+	HostName        string     `json:"host_name"`
 	NodeHostID      *string    `json:"node_host_id"`
 	PatchRunID      *string    `json:"patch_run_id"`
 	Name            string     `json:"name"`
@@ -198,13 +244,16 @@ type snapshotResponse struct {
 	LastCode        *string    `json:"last_code"`
 	LastError       *string    `json:"last_error"`
 	StuckCode       *string    `json:"stuck_code"`
+	StuckAt         *time.Time `json:"stuck_at"`
+	// Thawed is what the node last said about the guest's file systems, null when it does not know.
+	Thawed *bool `json:"thawed"`
 	// Clustered is null when the node is no longer in PatchMon.
 	Clustered *bool `json:"clustered"`
 }
 
 func snapshotJSON(s db.GuestSnapshot, clustered map[string]bool) snapshotResponse {
 	if s.StuckAnswers < 2 {
-		s.StuckCode = nil
+		s.StuckCode, s.StuckAt = nil, pgtype.Timestamptz{}
 	}
 	var inCluster *bool
 	if s.NodeHostID != nil {
@@ -212,9 +261,9 @@ func snapshotJSON(s db.GuestSnapshot, clustered map[string]bool) snapshotRespons
 			inCluster = &c
 		}
 	}
-	return snapshotResponse{Clustered: inCluster, ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
+	return snapshotResponse{Clustered: inCluster, ID: s.ID, HostID: s.HostID, HostName: s.HostName, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
 		UncoveredMounts: s.UncoveredMounts, Attempts: s.Attempts,
-		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError, StuckCode: s.StuckCode}
+		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError, StuckCode: s.StuckCode, StuckAt: pgtime.PtrTz(s.StuckAt), Thawed: s.Thawed}
 }
 
 // ListSnapshots handles GET /hosts/{hostId}/guest-snapshots.
@@ -224,9 +273,13 @@ func (h *HypervisorsHandler) ListSnapshots(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	rows, err := h.jobs.Snapshots(r.Context(), host.ID)
+	var here []db.GuestSnapshot
+	if err == nil {
+		here, err = h.jobs.OnNode(r.Context(), host.ID)
+	}
 	var clustered map[string]bool
 	if err == nil {
-		clustered, err = h.jobs.Clustered(r.Context(), rows...)
+		clustered, err = h.jobs.Clustered(r.Context(), slices.Concat(rows, here)...)
 	}
 	if err != nil {
 		slog.Error("hypervisor: could not list snapshots", "host_id", host.ID, "error", err)
@@ -237,7 +290,33 @@ func (h *HypervisorsHandler) ListSnapshots(w http.ResponseWriter, r *http.Reques
 	for i, s := range rows {
 		out[i] = snapshotJSON(s, clustered)
 	}
-	JSON(w, http.StatusOK, map[string]any{"snapshots": out})
+	open := make([]snapshotResponse, len(here))
+	for i, s := range here {
+		open[i] = snapshotJSON(s, clustered)
+	}
+	JSON(w, http.StatusOK, map[string]any{"snapshots": out, "open_on_node": open})
+}
+
+// ConfirmThawed handles POST /guest-snapshots/{snapshotId}/confirm-thawed.
+func (h *HypervisorsHandler) ConfirmThawed(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "snapshotId")
+	if !isValidPatchUUID(id) {
+		Error(w, http.StatusNotFound, "Snapshot not found")
+		return
+	}
+	err := h.jobs.ConfirmThawed(r.Context(), id, linkAudit(r), h.now().UTC())
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		Error(w, http.StatusNotFound, "Snapshot not found")
+	case errors.Is(err, store.ErrNotToConfirm):
+		JSON(w, http.StatusConflict, map[string]string{"error": "There is nothing to confirm for this guest, or its hypervisor says that its file systems are still frozen", "code": "thaw_not_confirmable"})
+	case err != nil:
+		slog.Error("hypervisor: could not confirm that a guest is thawed", "snapshot_id", id, "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to store the confirmation")
+	default:
+		h.advance(r.Context(), "")
+		JSON(w, http.StatusOK, map[string]string{"id": id})
+	}
 }
 
 // DeleteSnapshot handles DELETE /guest-snapshots/{snapshotId}.

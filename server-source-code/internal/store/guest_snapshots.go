@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -28,15 +29,18 @@ const (
 	AuditGuestSnapshotFailed       = "guest_snapshot_failed"
 	AuditGuestSnapshotDeleted      = "guest_snapshot_deleted"
 	AuditGuestSnapshotClosed       = "guest_snapshot_closed"
+	AuditGuestThawConfirmed        = "guest_thaw_confirmed"
 	AuditPatchedWithoutSnapshot    = "patched_without_snapshot"
 	AuditPolicySavedHostsNotReady  = "policy_saved_hosts_not_ready"
 	guestJobSlack                  = time.Minute
 	guestJobQueueWait              = 2 * time.Hour
+	guestJobTurnWait               = 3 * time.Minute
 	snapshotAskEvery               = time.Minute
 	snapshotAskLater               = 10 * time.Minute
 	snapshotAskOftenFor            = 30 * time.Minute
 	stuckFrom                      = 2
 	nodeClockSkew                  = 5 * time.Minute
+	nodeClockWrong                 = 24 * time.Hour
 	unhealthySnapshotKeep          = 7 * 24 * time.Hour
 	maxGuestJobError               = 2000
 	guestJobKeep                   = 30 * 24 * time.Hour
@@ -65,6 +69,15 @@ var guestJobTimeouts = map[string]time.Duration{
 	GuestJobSnapshotCreate: 10 * time.Minute,
 	GuestJobSnapshotStatus: 30 * time.Second,
 	GuestJobSnapshotDelete: 10 * time.Minute,
+}
+
+// MaxGuestReads is how many jobs that change nothing a node is asked for at a time: it runs no more side by side, and the time
+// limit of a job counts from sending.
+const MaxGuestReads = 4
+
+// IsGuestRead reports whether a job changes nothing on the node.
+func IsGuestRead(op string) bool {
+	return op != GuestJobSnapshotCreate && op != GuestJobSnapshotDelete
 }
 
 // ErrJobNotActive is returned for a result of a job that is not open or belongs to another node.
@@ -103,6 +116,7 @@ type guestJobSpec struct {
 	queueUntil time.Time
 }
 
+// insertGuestJob returns an empty ID when the job is a proof and another proof of the host is under way.
 func insertGuestJob(ctx context.Context, q *db.Queries, now time.Time, s guestJobSpec) (string, error) {
 	id := uuid.NewString()
 	msg := GuestJobMessage{Type: "guest_job", JobID: id, Op: s.op, Guest: s.guest, Snapshot: s.snapshot, TimeoutSeconds: int(guestJobTimeouts[s.op] / time.Second)}
@@ -119,8 +133,12 @@ func insertGuestJob(ctx context.Context, q *db.Queries, now time.Time, s guestJo
 	if deadline.IsZero() {
 		deadline = now.Add(guestJobQueueWait)
 	}
-	return id, q.InsertGuestJob(ctx, db.InsertGuestJobParams{ID: id, NodeHostID: s.nodeID, HostID: s.hostID, Op: s.op, Request: raw, Proof: s.proof,
+	n, err := q.InsertGuestJob(ctx, db.InsertGuestJobParams{ID: id, NodeHostID: s.nodeID, HostID: s.hostID, Op: s.op, Request: raw, Proof: s.proof,
 		PatchRunID: s.runID, SnapshotID: s.snapshotID, GuestID: nilIfEmpty(s.guestID), RequestedByUserID: s.requestedBy, DeadlineAt: timestamptz(deadline), CreatedAt: timestamptz(now)})
+	if err != nil || n == 0 {
+		return "", err
+	}
+	return id, nil
 }
 
 // ProofFor says what a proof is for: a run, a snapshot whose guest moved, or a person who asked to verify the link.
@@ -137,7 +155,8 @@ func ProofUnderWay(ctx context.Context, q *db.Queries, hostID string) (jobID str
 	return id, err
 }
 
-// StartProof queues a job that reads a new random proof from the guest. The proof itself goes to the guest's agent.
+// StartProof queues a job that reads a new random proof from the guest. The proof itself goes to the guest's agent. The ID is
+// empty when another proof of the host is under way.
 func StartProof(ctx context.Context, q *db.Queries, now time.Time, g hypervisor.ProofGuest, why ProofFor) (string, error) {
 	var b [32]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -259,20 +278,38 @@ func (s *GuestSnapshotsStore) Tx(ctx context.Context, fn func(q *db.Queries) err
 	return tx.Commit(ctx)
 }
 
-// Queued lists the jobs that wait to be sent.
+// Queued lists the jobs that wait to be sent, those of runs and snapshots first.
 func (s *GuestSnapshotsStore) Queued(ctx context.Context, now time.Time) ([]db.ListQueuedGuestJobsRow, error) {
 	return s.db.DB(ctx).Queries.ListQueuedGuestJobs(ctx, timestamptz(now))
 }
 
-// Claim marks a queued job as sent. It returns false when another process took it, or when the node is already
-// making or removing a snapshot.
-func (s *GuestSnapshotsStore) Claim(ctx context.Context, id, op string, now time.Time) (bool, error) {
-	n, err := s.db.DB(ctx).Queries.ClaimGuestJob(ctx, db.ClaimGuestJobParams{ID: id, Now: timestamptz(now), DeadlineAt: timestamptz(now.Add(guestJobTimeouts[op] + guestJobSlack))})
+// ReadsUnderWay counts for each node the jobs it was sent that change nothing.
+func (s *GuestSnapshotsStore) ReadsUnderWay(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.DB(ctx).Queries.ListGuestReadsUnderWay(ctx)
+	out := make(map[string]int, len(rows))
+	for _, r := range rows {
+		out[r.NodeHostID] = int(r.Jobs)
+	}
+	return out, err
+}
+
+// KeepQueued gives jobs more time whose node is connected but busy with others.
+func (s *GuestSnapshotsStore) KeepQueued(ctx context.Context, ids []string, now time.Time) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	return s.db.DB(ctx).Queries.KeepGuestJobsQueued(ctx, db.KeepGuestJobsQueuedParams{Ids: ids, Until: timestamptz(now.Add(guestJobTurnWait)), Soon: timestamptz(now.Add(guestJobTurnWait - time.Minute)), LongestSeconds: guestJobQueueWait.Seconds()})
+}
+
+// Claim marks a queued job as sent and returns what to send. It returns nil when another process took it, or when the node
+// is already making or removing a snapshot, or has enough to read.
+func (s *GuestSnapshotsStore) Claim(ctx context.Context, id, op string, now time.Time) (*db.ClaimGuestJobRow, error) {
+	row, err := s.db.DB(ctx).Queries.ClaimGuestJob(ctx, db.ClaimGuestJobParams{ID: id, Now: timestamptz(now), DeadlineAt: timestamptz(now.Add(guestJobTimeouts[op] + guestJobSlack)), Reads: MaxGuestReads})
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == oneSnapshotChangePerNodeUnique {
-		return false, nil
+		return nil, nil
 	}
-	return n > 0, err
+	return nilIfNoRows(&row, err)
 }
 
 // Unclaim returns a job that could not be sent to the queue. A node runs a job ID once, so sending it again is safe.
@@ -386,9 +423,27 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		Problem *string    `json:"problem"`
 		Since   *time.Time `json:"since"`
 		Deleted bool       `json:"deleted"`
+		// Thawed is nil from an agent that does not know the field, and null when the node does not know.
+		Thawed json.RawMessage `json:"thawed"`
+	}
+	var snap *db.GuestSnapshot
+	if job.SnapshotID != nil && job.Op != GuestJobReadProof {
+		row, err := q.LockGuestSnapshot(ctx, *job.SnapshotID)
+		if snap, err = nilIfNoRows(&row, err); err != nil {
+			return err
+		}
+	}
+	// The helper compares the time and the name before it removes a snapshot, so a wrong one could never be removed.
+	plausible := func() bool {
+		return snap != nil && res.TakenAt != nil && !res.TakenAt.Before(snap.CreatedAt.Time.Add(-nodeClockWrong)) && !res.TakenAt.After(now.Add(nodeClockWrong)) &&
+			(res.Mounts == nil || *res.Mounts >= 0)
 	}
 	succeeded := r.Status == "succeeded"
 	if succeeded && json.Unmarshal(r.Result, &res) != nil {
+		succeeded = false
+	}
+	var thawed *bool
+	if succeeded && len(res.Thawed) > 0 && json.Unmarshal(res.Thawed, &thawed) != nil {
 		succeeded = false
 	}
 	switch job.Op {
@@ -404,9 +459,9 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 			}
 		}
 	case GuestJobSnapshotCreate:
-		succeeded = succeeded && res.Ref != "" && len(res.Ref) <= 128 && res.TakenAt != nil
+		succeeded = succeeded && plausible() && res.Ref == snap.Name
 	case GuestJobSnapshotStatus:
-		succeeded = succeeded && slices.Contains([]string{"absent", "creating", "ready", "deleting", "failed"}, res.State) && (res.State != "ready" || res.TakenAt != nil)
+		succeeded = succeeded && slices.Contains([]string{"absent", "creating", "ready", "deleting", "failed"}, res.State)
 	case GuestJobSnapshotDelete:
 		succeeded = succeeded && res.Deleted
 	}
@@ -419,6 +474,8 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		if code == "" {
 			code = hypervisor.SnapshotFailed
 			switch {
+			case status == "timed_out" && !job.SentAt.Valid && IsGuestRead(job.Op) && job.SnapshotID == nil && job.DeadlineAt.Time.Sub(job.CreatedAt.Time) >= guestJobQueueWait:
+				code = hypervisor.ProviderBusy
 			case status == "timed_out" && !job.SentAt.Valid:
 				code = hypervisor.NodeOffline
 			case status == "timed_out":
@@ -427,8 +484,11 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 		}
 	}
 	var stored []byte
-	if succeeded && job.Op != GuestJobReadProof {
-		stored = r.Result
+	if succeeded && job.Op == GuestJobSnapshotStatus {
+		var err error
+		if stored, err = json.Marshal(map[string]string{"state": res.State}); err != nil {
+			return err
+		}
 	}
 	if n, err := q.FinishGuestJob(ctx, db.FinishGuestJobParams{ID: job.ID, FromStatus: job.Status, Status: status, Code: nilIfEmpty(code), Error: r.Error, Result: stored, Now: timestamptz(now)}); err != nil || n == 0 {
 		return err
@@ -442,15 +502,10 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 	case GuestJobReadProof:
 		return proofEnded(ctx, q, job, status, code, r.Error, now)
 	case GuestJobSnapshotCreate, GuestJobSnapshotStatus, GuestJobSnapshotDelete:
-		if job.SnapshotID == nil {
+		if snap == nil || strDeref(snap.NodeHostID) != job.NodeHostID {
 			return nil
 		}
-		row, err := q.LockGuestSnapshot(ctx, *job.SnapshotID)
-		snap, err := nilIfNoRows(&row, err)
-		if err != nil || snap == nil || strDeref(snap.NodeHostID) != job.NodeHostID {
-			return err
-		}
-		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, since: res.Since, now: now}
+		change := snapshotChange{snap: *snap, code: code, error: r.Error, ref: res.Ref, takenAt: res.TakenAt, frozen: res.Frozen, mounts: res.Mounts, since: res.Since, thawed: thawed, saysThaw: len(res.Thawed) > 0, plausible: plausible(), now: now}
 		switch job.Op {
 		case GuestJobSnapshotCreate:
 			return change.created(ctx, q, succeeded, !job.SentAt.Valid || neverStarted(code))
@@ -486,7 +541,12 @@ type snapshotChange struct {
 	frozen  *bool
 	mounts  *int32
 	since   *time.Time
-	now     time.Time
+	thawed  *bool
+	// saysThaw is false for an agent that does not know about thawing.
+	saysThaw bool
+	// plausible is false when the snapshot has no time that can be right.
+	plausible bool
+	now       time.Time
 }
 
 // askAt is when to ask about the snapshot again. A node remembers a limited number of jobs, so a state that lasts is asked
@@ -562,6 +622,11 @@ func (c snapshotChange) stuck(ctx context.Context, q *db.Queries, problem string
 	case hypervisor.GuestFrozen:
 		answers = max(answers, stuckFrom)
 	}
+	if problem == hypervisor.GuestFrozen && !c.snap.ThawNeeded {
+		if err := q.SetSnapshotThaw(ctx, db.SetSnapshotThawParams{ID: c.snap.ID, Thawed: c.thawed, Needed: true}); err != nil {
+			return err
+		}
+	}
 	n, err := q.MarkSnapshotStuck(ctx, db.MarkSnapshotStuckParams{ID: c.snap.ID, Code: &problem, At: timestamptz(at), Answers: answers, AskAt: c.askAt(at)})
 	if err != nil || n == 0 || answers < stuckFrom || c.snap.StuckAnswers >= stuckFrom {
 		return err
@@ -590,10 +655,16 @@ func (c snapshotChange) created(ctx context.Context, q *db.Queries, succeeded, n
 // about the snapshot is settled, and the node is asked until the guest is normal again.
 func (c snapshotChange) status(ctx context.Context, q *db.Queries, succeeded bool, state, problem string) error {
 	present := c.snap.State == "present"
+	if succeeded {
+		var err error
+		if problem, err = c.thaw(ctx, q, state, problem); err != nil {
+			return err
+		}
+	}
 	switch {
 	case succeeded && hypervisor.LeavesStuck(problem):
 		return c.stuck(ctx, q, problem)
-	case succeeded, c.code == hypervisor.GuestNotHere:
+	case succeeded, c.code == hypervisor.GuestNotHere && !c.snap.ThawNeeded:
 		if err := q.ClearSnapshotStuck(ctx, c.snap.ID); err != nil {
 			return err
 		}
@@ -613,9 +684,32 @@ func (c snapshotChange) status(ctx context.Context, q *db.Queries, succeeded boo
 	return nil
 }
 
+// thaw keeps a guest that may be frozen as frozen until its node says that it is thawed, or a person does. When the answer to
+// the snapshot itself was lost, nobody has said yet whether the guest was thawed.
+func (c *snapshotChange) thaw(ctx context.Context, q *db.Queries, state, problem string) (string, error) {
+	needed, confirmed := c.snap.ThawNeeded, c.snap.ThawConfirmed
+	isThawed, isFrozen := c.thawed != nil && *c.thawed, problem == hypervisor.GuestFrozen || (c.thawed != nil && !*c.thawed)
+	switch {
+	case isFrozen:
+		needed, confirmed = true, false
+	case isThawed:
+		needed = false
+	case c.saysThaw && !confirmed && c.snap.State == "creating" && (state == "ready" || state == "failed"):
+		needed = true
+	}
+	c.snap.ThawNeeded = needed
+	if needed && !hypervisor.LeavesStuck(problem) {
+		problem = hypervisor.GuestFrozen
+	}
+	return problem, q.SetSnapshotThaw(ctx, db.SetSnapshotThawParams{ID: c.snap.ID, Thawed: c.thawed, Needed: needed, Confirmed: confirmed})
+}
+
 func (c snapshotChange) answered(ctx context.Context, q *db.Queries, state string) error {
 	switch state {
 	case "ready":
+		if !c.plausible {
+			return c.askAgain(ctx, q)
+		}
 		if c.ref == "" {
 			c.ref = c.snap.Name
 		}
@@ -840,7 +934,9 @@ func (s *GuestSnapshotsStore) Verify(ctx context.Context, hostID, userID string,
 		} else if id != "" {
 			return ErrVerifyRunning
 		}
-		id, err = StartProof(ctx, q, now, g, ProofFor{UserID: nilIfEmpty(userID)})
+		if id, err = StartProof(ctx, q, now, g, ProofFor{UserID: nilIfEmpty(userID)}); err == nil && id == "" {
+			err = ErrVerifyRunning
+		}
 		return err
 	})
 	return id, err
@@ -947,7 +1043,7 @@ func (s *GuestSnapshotsStore) HostsToVerify(ctx context.Context, nodeHostID stri
 	return s.db.DB(ctx).Queries.ListHostsToVerify(ctx, nodeHostID)
 }
 
-// Snapshots lists a host's snapshots, newest first.
+// Snapshots lists a host's snapshots, newest first. A node also lists those it holds of hosts that are no longer in PatchMon.
 func (s *GuestSnapshotsStore) Snapshots(ctx context.Context, hostID string) ([]db.GuestSnapshot, error) {
 	return s.db.DB(ctx).Queries.ListHostSnapshots(ctx, hostID)
 }
@@ -977,14 +1073,56 @@ func (s *GuestSnapshotsStore) Snapshot(ctx context.Context, id string) (*db.Gues
 	return nilIfNoRows(&row, err)
 }
 
+// OnNode lists the snapshots that are still open on a node. They stay there when it is deleted from PatchMon.
+func (s *GuestSnapshotsStore) OnNode(ctx context.Context, nodeHostID string) ([]db.GuestSnapshot, error) {
+	return s.db.DB(ctx).Queries.ListOpenSnapshotsOnNode(ctx, nodeHostID)
+}
+
+// ErrNotToConfirm is returned when a guest is not waiting for a person's word that it was thawed, or its node says it is frozen.
+var ErrNotToConfirm = errors.New("nothing to confirm about the guest's file systems")
+
+// ConfirmThawed takes a person's word that a guest can write again, when its node cannot tell.
+func (s *GuestSnapshotsStore) ConfirmThawed(ctx context.Context, id string, audit AuditEntry, now time.Time) error {
+	return s.Tx(ctx, func(q *db.Queries) error {
+		snap, err := q.LockGuestSnapshot(ctx, id)
+		if err != nil {
+			return err
+		}
+		if n, err := q.ConfirmSnapshotThawed(ctx, db.ConfirmSnapshotThawedParams{ID: id, Now: timestamptz(now)}); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrNotToConfirm
+		}
+		audit.Event, audit.Success, audit.Metadata = AuditGuestThawConfirmed, true, snapshotAuditMeta(snap)
+		return insertAuditLog(ctx, q, audit)
+	})
+}
+
+// closeNobodys ends the records whose host and node are both no longer in PatchMon: nobody can be asked, and no page shows them.
+func (s *GuestSnapshotsStore) closeNobodys(ctx context.Context, now time.Time) error {
+	return s.Tx(ctx, func(q *db.Queries) error {
+		rows, err := q.CloseSnapshotsNobodyHolds(ctx, timestamptz(now))
+		for _, snap := range rows {
+			if err != nil {
+				break
+			}
+			meta := snapshotAuditMeta(snap)
+			meta["automatic"] = true
+			err = insertAuditLog(ctx, q, AuditEntry{Event: AuditGuestSnapshotClosed, Success: true, Metadata: meta})
+		}
+		return err
+	})
+}
+
 // ErrSnapshotInUse is returned when a snapshot cannot be removed because a run is using it or it is not there.
 var ErrSnapshotInUse = errors.New("the snapshot is not there or a patch run is using it")
 
 // GuestMayExistError says why a snapshot whose guest is not on its node cannot be closed. Since is when the node last sent
-// a list, or nil when it sends none.
+// a list, or nil when it sends none. LeftOut is how many guests of the node are not stored.
 type GuestMayExistError struct {
 	Code, NodeName, IDLabel, ExternalID string
 	Since                               *time.Time
+	LeftOut                             int32
 }
 
 func (e *GuestMayExistError) Error() string {
@@ -1003,7 +1141,12 @@ func (e *GuestMayExistError) Message(names bool) string {
 	if !names {
 		node = "A node of the cluster"
 	}
-	if e.Since == nil {
+	switch {
+	case e.LeftOut == 1:
+		return node + " has 1 guest that PatchMon does not store, and it may be " + guest + "."
+	case e.LeftOut > 1:
+		return node + " has " + strconv.Itoa(int(e.LeftOut)) + " guests that PatchMon does not store, and one of them may be " + guest + "."
+	case e.Since == nil:
 		return node + " does not send its guest list, so " + guest + " may still be there."
 	}
 	return node + " has not sent its guest list since " + e.Since.UTC().Format("2 Jan 2006, 15:04 UTC") + ", so " + guest + " may still be there."
@@ -1101,6 +1244,9 @@ func closeSnapshot(ctx context.Context, q *db.Queries, id string, audit AuditEnt
 		if now.Sub(n.ReportedAt.Time) > hypervisor.StaleAfter {
 			return may(hypervisor.ClusterSilent, n.NodeLabel, &n.ReportedAt.Time)
 		}
+		if n.LeftOut > 0 {
+			return &GuestMayExistError{Code: hypervisor.ClusterSilent, NodeName: n.NodeLabel, IDLabel: snap.IDLabel, ExternalID: snap.ExternalID, LeftOut: n.LeftOut}
+		}
 	}
 	return recordClosed(ctx, q, snap, audit, now)
 }
@@ -1187,6 +1333,9 @@ func DeleteSnapshot(ctx context.Context, q *db.Queries, snap db.GuestSnapshot, n
 
 // Settle asks nodes about snapshots whose outcome is unknown and removes the ones that are due.
 func (s *GuestSnapshotsStore) Settle(ctx context.Context, now time.Time) error {
+	if err := s.closeNobodys(ctx, now); err != nil {
+		return err
+	}
 	q := s.db.DB(ctx).Queries
 	unsettled, err := q.ListUnsettledSnapshots(ctx, timestamptz(now))
 	if err != nil {

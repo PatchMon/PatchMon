@@ -238,6 +238,12 @@ const completedOutcome = (run, host) => {
 };
 
 const notPatchedDetail = (code) => {
+	if (code === "task_hanging") {
+		return "A snapshot task on its hypervisor does not end, so nothing was installed. Someone has to look at it there.";
+	}
+	if (code === "guest_frozen") {
+		return "Its file systems may still be frozen after a snapshot, so nothing was installed. Someone has to check the guest.";
+	}
 	if (isGuestStuck(code)) {
 		return "An interrupted snapshot left its guest locked or paused, so nothing was installed. Someone has to recover the guest.";
 	}

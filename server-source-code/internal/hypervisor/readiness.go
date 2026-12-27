@@ -40,27 +40,31 @@ const (
 
 // Codes found only while a run or a check is under way.
 const (
-	IdentityChanged  = "identity_changed"
-	GuestNotHere     = "guest_not_here"
-	GuestPaused      = "guest_paused"
-	GuestLeftLocked  = "guest_left_locked"
-	GuestLeftPaused  = "guest_left_paused"
-	GuestFrozen      = "guest_frozen"
-	TaskHanging      = "task_hanging"
-	ProofFailed      = "proof_failed"
-	ProviderBusy     = "provider_busy"
-	NodeBusy         = "node_busy"
-	SnapshotExists   = "snapshot_exists"
-	SnapshotFailed   = "snapshot_failed"
-	SnapshotTimeout  = "snapshot_timeout"
-	NotOurSnapshot   = "not_our_snapshot"
-	WindowClosed     = "window_closed"
-	GuestOffline     = "guest_offline"
-	RefusedByPolicy  = "refused_by_policy"
-	JobNotActive     = "job_not_active"
-	GuestElsewhere   = "guest_on_another_node"
-	ClusterSilent    = "cluster_not_reporting"
-	HostsNotReady    = "hosts_not_ready"
+	IdentityChanged = "identity_changed"
+	GuestNotHere    = "guest_not_here"
+	GuestPaused     = "guest_paused"
+	GuestLeftLocked = "guest_left_locked"
+	GuestLeftPaused = "guest_left_paused"
+	GuestFrozen     = "guest_frozen"
+	TaskHanging     = "task_hanging"
+	ProofFailed     = "proof_failed"
+	ProviderBusy    = "provider_busy"
+	NodeBusy        = "node_busy"
+	SnapshotExists  = "snapshot_exists"
+	SnapshotFailed  = "snapshot_failed"
+	SnapshotTimeout = "snapshot_timeout"
+	NotOurSnapshot  = "not_our_snapshot"
+	WindowClosed    = "window_closed"
+	GuestOffline    = "guest_offline"
+	RefusedByPolicy = "refused_by_policy"
+	JobNotActive    = "job_not_active"
+	GuestElsewhere  = "guest_on_another_node"
+	ClusterSilent   = "cluster_not_reporting"
+	HostsNotReady   = "hosts_not_ready"
+	// NodeNoAnswer is a question the node was asked before anything was started on it, and OldSnapshotKept an older
+	// snapshot that is in the way of a new one.
+	NodeNoAnswer     = "node_no_answer"
+	OldSnapshotKept  = "old_snapshot_not_removed"
 	SnapshotNotReady = "snapshot_not_ready"
 )
 
@@ -225,6 +229,10 @@ func (r Reason) message(names bool) string {
 		return "The snapshot of " + host + " did not finish in time."
 	case NotOurSnapshot:
 		return "The snapshot on " + node + " is not one PatchMon made."
+	case NodeNoAnswer:
+		return node + " did not answer in time, so PatchMon did not start a snapshot."
+	case OldSnapshotKept:
+		return "The older snapshot of " + host + " could not be deleted, so PatchMon did not take a new one."
 	case WindowClosed:
 		return "The maintenance window closed before the run could start."
 	case GuestOffline:
@@ -272,18 +280,53 @@ func Readiness(ctx context.Context, q *db.Queries, agents Agents, now time.Time,
 	return out, nil
 }
 
+// CannotProve returns why the link of a host cannot be verified by proof right now, for every such host. A host that is
+// not linked to a guest is left out.
+func CannotProve(ctx context.Context, q *db.Queries, agents Agents, hostIDs []string) (map[string]Reason, error) {
+	out := map[string]Reason{}
+	if len(hostIDs) == 0 {
+		return out, nil
+	}
+	rows, err := q.ListReadinessRows(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		code := ""
+		switch {
+		case r.GuestID == nil:
+			continue
+		case !agents.Online(r.NodeApiID):
+			code = NodeOffline
+		case !agents.HasCapability(r.NodeApiID, CapabilityGuestJobs):
+			code = NodeAgentTooOld
+		case !agents.Online(r.HostApiID):
+			code = GuestOffline
+		case !agents.HasCapability(r.HostApiID, CapabilityGuestProof):
+			code = HostAgentTooOld
+		default:
+			continue
+		}
+		out[r.HostID] = reasonFor(r, code)
+	}
+	return out, nil
+}
+
+func reasonFor(r db.ListReadinessRowsRow, code string) Reason {
+	return Reason{Code: code, HostID: r.HostID, HostName: r.HostName, NodeID: r.NodeHostID, NodeName: r.NodeName, IDLabel: r.IDLabel, ExternalID: r.ExternalID}
+}
+
 // Describe returns code as a reason about a host, with the names of the guest and node it is linked to now.
 func Describe(ctx context.Context, q *db.Queries, hostID, code string) (Reason, error) {
 	rows, err := q.ListReadinessRows(ctx, []string{hostID})
 	if err != nil || len(rows) == 0 {
 		return Reason{Code: code, HostID: hostID}, err
 	}
-	r := rows[0]
-	return Reason{Code: code, HostID: r.HostID, HostName: r.HostName, NodeID: r.NodeHostID, NodeName: r.NodeName, IDLabel: r.IDLabel, ExternalID: r.ExternalID}, nil
+	return reasonFor(rows[0], code), nil
 }
 
 func notReady(r db.ListReadinessRowsRow, agents Agents, now time.Time) Reason {
-	why := Reason{HostID: r.HostID, HostName: r.HostName, NodeID: r.NodeHostID, NodeName: r.NodeName, IDLabel: r.IDLabel, ExternalID: r.ExternalID}
+	why := reasonFor(r, "")
 	no := func(code string) Reason {
 		why.Code = code
 		return why

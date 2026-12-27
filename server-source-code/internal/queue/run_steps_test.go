@@ -1067,6 +1067,7 @@ func TestRunStepsOlderUnknownSnapshotEndsTheWait(t *testing.T) {
 	l.tick(12 * time.Minute)
 	id := l.run(l.guest.id, continueAction)
 	l.tick(time.Second)
+	l.tick(nodeAwayLimit)
 	l.noPatch()
 	l.want(id, "running", "pre", "warned,skipped,pending", "-")
 	l.tick(29 * time.Minute)
@@ -2060,7 +2061,15 @@ func TestRunStepsAFrozenGuestIsNotPatched(t *testing.T) {
 					t.Errorf("a new run an hour later says %q", c)
 				}
 				l.tick(11 * time.Minute)
-				l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "problem": nil, "since": nil})
+				for _, silent := range []map[string]any{{"state": "ready", "problem": nil}, {"state": "ready", "problem": nil, "thawed": nil}} {
+					silent["taken_at"] = l.now
+					l.ok(l.job("snapshot_status"), silent)
+					if _, stops := l.stuckNow(); !stops {
+						t.Fatalf("%v ended the alert", silent)
+					}
+					l.tick(11 * time.Minute)
+				}
+				l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "problem": nil, "since": nil, "thawed": true})
 				l.stuckIs("present - 0")
 				if n, stops := l.stuckNow(); n != 0 || stops {
 					t.Errorf("after the thaw: %d alerts, stops %v", n, stops)
@@ -2143,6 +2152,196 @@ func TestRunStepsAsksLessOftenAboutALastingState(t *testing.T) {
 	}
 }
 
+// checks queues reads for the node, a second apart, and returns their IDs.
+func (l *stepLab) checks(n int) (ids []string) {
+	l.t.Helper()
+	for i := range n {
+		id := uuid.NewString()
+		ids = append(ids, id)
+		at := l.now.Add(time.Duration(i-n) * time.Second)
+		l.exec(`INSERT INTO guest_jobs (id, node_host_id, host_id, op, request, status, deadline_at, created_at)
+			VALUES ($1, $2, $3, 'check', jsonb_build_object('type', 'guest_job', 'job_id', $1::text, 'op', 'check'), 'queued', $4, $5)`, id, l.node.id, l.guest.id, at.Add(time.Minute), at)
+	}
+	return ids
+}
+
+func (l *stepLab) received() (ids []string) {
+	for m := l.node.next(); m != nil; m = l.node.next() {
+		ids = append(ids, m["job_id"].(string))
+	}
+	return ids
+}
+
+func TestNodeIsAskedForAFewThingsAtATime(t *testing.T) {
+	status := func(l *stepLab, id string) string {
+		return l.text(`SELECT status || ' ' || COALESCE(code, '-') FROM guest_jobs WHERE id = $1`, id)
+	}
+	t.Run("the others wait for their turn", func(t *testing.T) {
+		l := newStepLab(t)
+		ids := l.checks(10)
+		l.tick(0)
+		if got := l.received(); fmt.Sprint(got) != fmt.Sprint(ids[:4]) {
+			t.Fatalf("node got %v, want the first 4 of %v", got, ids)
+		}
+		run := l.run(l.guest.id, blockAction)
+		for i, id := range ids[:4] {
+			l.tick(25 * time.Second)
+			l.ok(map[string]any{"job_id": id}, map[string]any{"ready": true})
+			l.tick(0)
+			got := l.received()
+			if i == 0 {
+				if len(got) != 1 || got[0] != l.text(`SELECT id FROM guest_jobs WHERE patch_run_id = $1`, run) {
+					t.Fatalf("node got %v, want the job of the run first", got)
+				}
+				continue
+			}
+			if fmt.Sprint(got) != fmt.Sprint(ids[i+3:i+4]) {
+				t.Fatalf("node got %v, want %s", got, ids[i+3])
+			}
+		}
+		for range 3 {
+			l.tick(time.Minute)
+			l.received()
+		}
+		for _, id := range ids {
+			if s := status(l, id); strings.Contains(s, hypervisor.NodeOffline) {
+				t.Errorf("%s is %q", id, s)
+			}
+		}
+	})
+	t.Run("not for ever", func(t *testing.T) {
+		l := newStepLab(t)
+		ids := l.checks(5)
+		l.tick(0)
+		for range 65 {
+			l.exec(`UPDATE guest_jobs SET deadline_at = $1 WHERE status = 'sent'`, l.now.Add(time.Hour))
+			l.tick(2 * time.Minute)
+		}
+		if s := status(l, ids[4]); s != "timed_out provider_busy" {
+			t.Errorf("the fifth is %q", s)
+		}
+	})
+	t.Run("node goes away", func(t *testing.T) {
+		l := newStepLab(t)
+		ids := l.checks(5)
+		l.tick(0)
+		l.node.stop()
+		l.tick(4 * time.Minute)
+		if s := status(l, ids[4]); s != "timed_out node_offline" {
+			t.Errorf("the fifth is %q", s)
+		}
+	})
+}
+
+func TestOneProofOfAHostAtATime(t *testing.T) {
+	l := newStepLab(t)
+	first, err := l.d.Begin(l.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = first.Rollback(l.ctx) }()
+	g, err := hypervisor.GuestToProve(l.ctx, l.d.Queries, l.guest.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id, err := store.StartProof(l.ctx, l.d.Queries.WithTx(first), l.now, g, store.ProofFor{}); err != nil || id == "" {
+		t.Fatal(id, err)
+	}
+	second := make(chan error, 1)
+	go func() {
+		_, err := l.guests().Verify(l.ctx, l.guest.id, "", l.now)
+		second <- err
+	}()
+	time.Sleep(200 * time.Millisecond)
+	if err := first.Commit(l.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != store.ErrVerifyRunning {
+		t.Errorf("a second proof at the same time: %v", err)
+	}
+	if n := l.text(`SELECT count(*)::text FROM guest_jobs WHERE op = 'read_proof'`); n != "1" {
+		t.Errorf("%s proofs", n)
+	}
+}
+
+func TestRunStepsImplausibleAnswersAreNotStored(t *testing.T) {
+	for name, wrong := range map[string]map[string]any{
+		"another name":    {"ref": "someone-elses"},
+		"an old time":     {"taken_at": "1970-01-01T00:00:00Z"},
+		"a later time":    {"taken_at": "2090-01-01T00:00:00Z"},
+		"negative mounts": {"uncovered_mounts": -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, blockAction)
+			create := l.toCreate()
+			result := map[string]any{"ref": create["snapshot"].(map[string]any)["name"], "taken_at": l.now, "frozen": true, "uncovered_mounts": 0}
+			for k, v := range wrong {
+				result[k] = v
+			}
+			l.ok(create, result)
+			l.tick(time.Second)
+			l.noPatch()
+			job := l.job("snapshot_status")
+			if at := wrong["taken_at"]; at != nil {
+				l.ok(job, map[string]any{"state": "ready", "taken_at": at})
+				l.tick(time.Second)
+				l.noPatch()
+				l.tick(time.Minute)
+				job = l.job("snapshot_status")
+			}
+			l.ok(job, map[string]any{"state": "ready", "taken_at": l.now, "note": strings.Repeat("x", 50_000)})
+			l.tick(time.Second)
+			l.patched(id)
+			if s := l.text(`SELECT (ref = name)::text FROM guest_snapshots`); s != "true" {
+				t.Error("the ref is not the name")
+			}
+			if s := l.text(`SELECT result::text FROM guest_jobs WHERE id = $1`, job["job_id"]); s != `{"state": "ready"}` {
+				t.Errorf("stored %.80s", s)
+			}
+		})
+	}
+}
+
+func TestRunStepsEndARunWithoutASnapshotAction(t *testing.T) {
+	for _, actions := range []string{`[]`, `[{"phase":"post","kind":"other"}]`, `{}`} {
+		l := newStepLab(t)
+		id := l.run(l.guest.id, actions)
+		l.tick(0)
+		l.quiet()
+		l.want(id, "failed", "pre", "failed,skipped,skipped", "-")
+		if d := l.text(`SELECT detail FROM patch_run_steps WHERE patch_run_id = $1 AND status = 'failed'`, id); !strings.Contains(d, "hold no snapshot") {
+			t.Errorf("%s: %q", actions, d)
+		}
+	}
+}
+
+func TestRunStepsShowTheSnapshotThatIsInTheWay(t *testing.T) {
+	for _, action := range []string{blockAction, continueAction} {
+		t.Run(strings.Split(action, `"`)[11], func(t *testing.T) {
+			l := newStepLab(t)
+			l.patchedOnce("failed")
+			l.exec(`UPDATE guest_snapshots SET host_id = NULL, id = 'older'`)
+			id := l.run(l.guest.id, action)
+			l.prove()
+			l.tick(time.Second)
+			l.ok(l.job("check"), map[string]any{"ready": true})
+			l.tick(time.Second)
+			if c := l.code(id); c != hypervisor.SnapshotExists {
+				t.Errorf("code = %q", c)
+			}
+			if _, snap, err := l.guests().RunSteps(l.ctx, id); err != nil || snap == nil || snap.ID != "older" {
+				t.Errorf("the run shows %v (%v)", snap, err)
+			}
+			if action == continueAction {
+				l.patched(id)
+			} else {
+				l.noPatch()
+			}
+		})
+	}
+}
+
 func TestRunStepsAMoveWithoutAProofFreesNobody(t *testing.T) {
 	for _, state := range []string{"creating", "locked"} {
 		t.Run(state, func(t *testing.T) {
@@ -2188,5 +2387,83 @@ func TestRunStepsAPersonsWordCountsOnlyWhereItWasGiven(t *testing.T) {
 	}
 	if n, stops := l.stuckNow(); n != 0 || stops {
 		t.Errorf("after confirming it on pve2: %d alerts, stops %v", n, stops)
+	}
+}
+
+func TestRunStepsLostCreateNeedsAThawedGuest(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer map[string]any
+		frozen bool
+	}{
+		"thawed":       {map[string]any{"state": "ready", "thawed": true}, false},
+		"not known":    {map[string]any{"state": "ready", "thawed": nil}, true},
+		"still frozen": {map[string]any{"state": "ready", "thawed": false}, true},
+		"older agent":  {map[string]any{"state": "ready"}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := newStepLab(t)
+			id := l.run(l.guest.id, continueAction)
+			l.refuse(l.toCreate(), hypervisor.SnapshotTimeout)
+			l.tick(time.Second)
+			c.answer["taken_at"] = l.now
+			l.ok(l.job("snapshot_status"), c.answer)
+			l.tick(time.Second)
+			if !c.frozen {
+				l.patched(id)
+				return
+			}
+			l.noPatch()
+			if got := l.code(id); got != hypervisor.GuestFrozen {
+				t.Errorf("code = %q", got)
+			}
+			plain := l.run(l.guest.id, "")
+			l.noPatch()
+			if s := l.text(`SELECT status || ' ' || error_message FROM patch_runs WHERE id = $1`, plain); s != "failed "+stuckHostMessage {
+				t.Errorf("a run without a snapshot is %q", s)
+			}
+			err := l.guests().ConfirmThawed(l.ctx, l.text(`SELECT id FROM guest_snapshots`), store.AuditEntry{}, l.now)
+			if c.answer["thawed"] == false {
+				if err != store.ErrNotToConfirm {
+					t.Errorf("confirming a guest its node calls frozen: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.tick(time.Second)
+			l.ok(l.job("snapshot_status"), map[string]any{"state": "ready", "taken_at": l.now, "thawed": nil})
+			l.stuckIs("present - 0")
+			if n := l.text(`SELECT count(*)::text FROM audit_logs WHERE event = $1`, store.AuditGuestThawConfirmed); n != "1" {
+				t.Errorf("audited %s times", n)
+			}
+		})
+	}
+}
+
+func TestSnapshotOfADeletedHostAndNodeIsClosed(t *testing.T) {
+	l := newStepLab(t)
+	l.alertsTo("guest_snapshot_overdue")
+	l.patchedOnce("failed")
+	hosts := store.NewHostsStore(l.d)
+	if err := hosts.Delete(l.ctx, l.guest.id); err != nil {
+		t.Fatal(err)
+	}
+	l.tick(0)
+	if s := l.text(`SELECT state FROM guest_snapshots`); s != "present" {
+		t.Errorf("with its node still here: %s", s)
+	}
+	if err := hosts.Delete(l.ctx, l.node.id); err != nil {
+		t.Fatal(err)
+	}
+	l.tick(30 * 24 * time.Hour)
+	if s := l.text(`SELECT state FROM guest_snapshots`); s != "missing" {
+		t.Errorf("with both gone: %s", s)
+	}
+	if n := l.sent("guest_snapshot_overdue"); n != 0 {
+		t.Errorf("%d alerts", n)
+	}
+	if s := l.text(`SELECT string_agg(concat_ws(' ', details::jsonb->>'host_name', details::jsonb->>'node_name', (details::jsonb->>'snapshot' <> '')::text), ',') FROM audit_logs WHERE event = $1`, store.AuditGuestSnapshotClosed); s != "db-01 pve1 true" {
+		t.Errorf("audited %q", s)
 	}
 }

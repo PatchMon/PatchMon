@@ -19,7 +19,7 @@ describe("formatAlertType", () => {
 		["host_down", "Host agent down"],
 		["host_recovered", "Host agent recovered"],
 		["host_reenrolled", "Host re-enrolled"],
-		["guest_snapshot_stuck", "Guest left locked or paused"],
+		["guest_snapshot_stuck", "Guest stuck after a snapshot"],
 	])("labels %s as the Event Rules list does", (type, label) => {
 		expect(formatAlertType(type)).toBe(label);
 	});

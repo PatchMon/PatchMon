@@ -1,0 +1,9 @@
+{
+	"error": "Invalid policy",
+	"fields": [
+		{
+			"field": "host_ids",
+			"message": "is required without policy_id"
+		}
+	]
+}

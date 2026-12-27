@@ -69,7 +69,7 @@ export const useDeleteSnapshot = (onDeleted) => {
 				toast.info(
 					nodeIsGone(snapshot)
 						? `PatchMon closed the record of this snapshot. Nothing was deleted on ${snapshot.node_name}. If the snapshot is still there, remove it by hand.`
-						: "The guest no longer exists, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
+						: "The guest is not on that hypervisor any more, so PatchMon closed the record of this snapshot. Nothing was deleted on a hypervisor.",
 				);
 			} else {
 				toast.success("The snapshot is being deleted");
@@ -92,6 +92,40 @@ export const useDeleteSnapshot = (onDeleted) => {
 		if (ok) mutation.mutate(snapshot);
 	};
 	return { ask, pending: mutation.isPending };
+};
+
+const ConfirmThawed = ({ snapshot }) => {
+	const confirm = useConfirm();
+	const toast = useToast();
+	const queryClient = useQueryClient();
+	const mutation = useMutation({
+		mutationFn: () => hypervisorAPI.confirmThawed(snapshot.id),
+		onSuccess: () => toast.success("Saved that the guest is running again"),
+		onError: (err) =>
+			toast.error(apiErrorText(err, "Could not save your confirmation")),
+		onSettled: () => {
+			queryClient.invalidateQueries({ queryKey: ["guest-snapshots"] });
+			queryClient.invalidateQueries({ queryKey: ["patching-run"] });
+		},
+	});
+	const ask = async () => {
+		const ok = await confirm({
+			title: "Confirm that the guest is running again",
+			message: `Check first that programs in ${snapshot.host_name || guestTitle(snapshot)} can write to its disks. PatchMon then closes the alert and may patch this host again. It changes nothing on the guest.`,
+			confirmLabel: "The guest is running again",
+		});
+		if (ok) mutation.mutate();
+	};
+	return (
+		<button
+			type="button"
+			onClick={ask}
+			disabled={mutation.isPending}
+			className="btn-outline w-fit min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+		>
+			The guest is running again
+		</button>
+	);
 };
 
 export const RollbackHelp = ({ snapshot }) => {
@@ -131,7 +165,7 @@ export const RollbackHelp = ({ snapshot }) => {
 
 const UNSETTLED = new Set(["creating", "present", "deleting"]);
 
-const keptLongerReason = (runStatus) => {
+const keptReason = (runStatus) => {
 	switch (runStatus) {
 		case "cancelled":
 			return "This run was stopped.";
@@ -152,15 +186,25 @@ export const SnapshotDetails = ({
 	stuckShown = false,
 	runStatus,
 	unused = false,
+	earlier = false,
 }) => {
-	const stuck = stuckCode(snapshot);
-	const state = snapshotState(stuck ? "interrupted" : snapshot.state);
+	const live = UNSETTLED.has(snapshot.state);
+	const stuck = live ? stuckCode(snapshot) : null;
+	const orphan = live && nodeIsGone(snapshot);
+	const known = stuck ? "stuck" : snapshot.state;
+	const state = snapshotState(
+		orphan && snapshot.state !== "present" ? "unknown" : known,
+	);
 	const present = snapshot.state === "present" && !stuck;
-	const orphan = UNSETTLED.has(snapshot.state) && nodeIsGone(snapshot);
 	const mounts = snapshot.uncovered_mounts ?? 0;
 	const problem = stuck
 		? reasonInfo(stuck, {
+				host: snapshot.host_name,
 				node: snapshot.node_name,
+				label: snapshot.id_label,
+				id: snapshot.external_id,
+				since: snapshot.stuck_at,
+				thawed: snapshot.thawed,
 				platform: snapshot.platform,
 			})
 		: null;
@@ -178,7 +222,7 @@ export const SnapshotDetails = ({
 				{snapshot.taken_at && (
 					<Row label="Taken">{formatDate(snapshot.taken_at)}</Row>
 				)}
-				{present && !unused && snapshot.delete_after && (
+				{present && !unused && !orphan && snapshot.delete_after && (
 					<Row label="Deleted automatically">
 						<span title={formatDate(snapshot.delete_after)}>
 							{Date.parse(snapshot.delete_after) > Date.now()
@@ -188,15 +232,23 @@ export const SnapshotDetails = ({
 					</Row>
 				)}
 			</dl>
-			{unused && !stuck && UNSETTLED.has(snapshot.state) && (
+			{earlier && live && !stuck && !orphan && (
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					This snapshot was taken for an earlier run.
+				</p>
+			)}
+			{unused && !stuck && !orphan && live && (
 				<p className="text-sm text-secondary-700 dark:text-secondary-200">
 					Nothing was patched, so PatchMon deletes this snapshot.
 				</p>
 			)}
-			{present && snapshot.healthy === false && (
+			{present && !orphan && snapshot.healthy === false && (
 				<p className="text-sm text-warning-700 dark:text-warning-300">
-					{keptLongerReason(runStatus)} PatchMon keeps the snapshot for longer,
-					so that you can go back.
+					{keptReason(runStatus)} PatchMon keeps the snapshot
+					{snapshot.delete_after
+						? ` until ${formatDate(snapshot.delete_after)}`
+						: ""}
+					, so that you can go back.
 				</p>
 			)}
 			{snapshot.frozen === false && snapshot.kind === "vm" && (
@@ -229,6 +281,11 @@ export const SnapshotDetails = ({
 					</div>
 				</div>
 			)}
+			{live &&
+				canManage &&
+				snapshot.id &&
+				snapshot.stuck_code === "guest_frozen" &&
+				snapshot.thawed !== false && <ConfirmThawed snapshot={snapshot} />}
 			{orphan ? (
 				<p className="text-sm text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
 					{snapshot.node_name} is no longer in PatchMon, so PatchMon cannot
@@ -293,6 +350,7 @@ const SnapshotCard = ({ run, canManage }) => {
 	);
 	const steps = Array.isArray(run.steps) ? run.steps : [];
 	const snapshot = run.guest_snapshot;
+	const own = snapshot?.patch_run_id === run.id;
 	const failed = failedStep(run);
 	const warned = steps.find(
 		(s) => s.kind !== "health_check" && s.status === "warned",
@@ -306,7 +364,10 @@ const SnapshotCard = ({ run, canManage }) => {
 				{
 					host: run.hosts?.friendly_name || run.hosts?.hostname,
 					node: snapshot?.node_name,
+					label: snapshot?.id_label,
 					id: snapshot?.external_id,
+					since: snapshot?.stuck_at,
+					thawed: snapshot?.thawed,
 					platform,
 					...problem.params,
 				},
@@ -375,8 +436,9 @@ const SnapshotCard = ({ run, canManage }) => {
 					onDelete={ask}
 					deleting={pending}
 					stuckShown={stuck}
-					runStatus={run.status}
-					unused={endedBeforePatching(run)}
+					runStatus={own ? run.status : undefined}
+					unused={own && endedBeforePatching(run)}
+					earlier={Boolean(snapshot.patch_run_id) && !own}
 				/>
 			) : (
 				!problem && (

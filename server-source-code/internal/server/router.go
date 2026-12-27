@@ -720,6 +720,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore), workingHost).Post("/hosts/{hostId}/guests/verify-all", hypervisorsHandler.VerifyAll)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/hosts/{hostId}/guest-snapshots", hypervisorsHandler.ListSnapshots)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Delete("/guest-snapshots/{snapshotId}", hypervisorsHandler.DeleteSnapshot)
+			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/guest-snapshots/{snapshotId}/confirm-thawed", hypervisorsHandler.ConfirmThawed)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Post("/hosts/create", hostsHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/{hostId}/groups", hostsHandler.UpdateGroups)
 			r.With(middleware.RequirePermission("can_manage_hosts", permissionsStore)).Put("/hosts/bulk/groups", hostsHandler.BulkUpdateGroups)

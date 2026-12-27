@@ -1,65 +1,151 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+	QueryClient,
+	QueryClientProvider,
+	useQuery,
+} from "@tanstack/react-query";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../utils/hypervisorApi", async (importOriginal) => ({
-	...(await importOriginal()),
-	hypervisorAPI: { verify: vi.fn(), getLink: vi.fn(), confirm: vi.fn() },
-}));
+vi.mock("../../utils/hypervisorApi", async (importOriginal) => {
+	const actual = await importOriginal();
+	Object.assign(actual.hypervisorAPI, {
+		verify: vi.fn(),
+		getLink: vi.fn(),
+		confirm: vi.fn(),
+	});
+	return actual;
+});
 
 import VerifyLink from "../../components/host/VerifyLink";
 import { ToastProvider } from "../../contexts/ToastContext";
-import { hypervisorAPI } from "../../utils/hypervisorApi";
+import {
+	hypervisorAPI,
+	hypervisorKeys,
+	hypervisorLinkQuery,
+} from "../../utils/hypervisorApi";
 import { linkedTo } from "../fixtures/hypervisor/link";
 
 const LINK = linkedTo({ can_verify: true, can_confirm: true });
-const show = (link = LINK, canManage = true) =>
-	render(
-		<QueryClientProvider client={new QueryClient()}>
+const PROVEN = { trust: "verified", verified_by: "proof", verifying: false };
+let link;
+
+const Card = ({ canManage }) => {
+	const { data } = useQuery(hypervisorLinkQuery("h1"));
+	return data ? (
+		<VerifyLink
+			hostId="h1"
+			hostName="db-01"
+			link={data}
+			canManage={canManage}
+		/>
+	) : null;
+};
+const show = (first = LINK, canManage = true) => {
+	link = first;
+	const client = new QueryClient();
+	client.setQueryData(hypervisorKeys.link("h1"), first);
+	return render(
+		<QueryClientProvider client={client}>
 			<ToastProvider>
-				<VerifyLink
-					hostId="h1"
-					hostName="db-01"
-					link={link}
-					canManage={canManage}
-				/>
+				<Card canManage={canManage} />
 			</ToastProvider>
 		</QueryClientProvider>,
 	);
-const verify = () =>
+};
+const verify = async () => {
 	fireEvent.click(screen.getByRole("button", { name: "Verify" }));
+	await act(() => vi.advanceTimersByTimeAsync(0));
+};
+const seconds = (n) => act(() => vi.advanceTimersByTimeAsync(n * 1000));
+const calls = () => hypervisorAPI.getLink.mock.calls.length;
+const refuse = (code) =>
+	hypervisorAPI.verify.mockRejectedValue({
+		response: { status: 409, data: { code, error: "Server text" } },
+	});
 
 beforeEach(() => {
 	vi.clearAllMocks();
 	vi.useFakeTimers();
 	hypervisorAPI.verify.mockResolvedValue({ job_id: "j1" });
+	hypervisorAPI.getLink.mockImplementation(() => Promise.resolve(link));
 });
 afterEach(() => vi.useRealTimers());
 
 describe("VerifyLink", () => {
-	it("polls every 2 seconds and stops when the link is verified", async () => {
-		hypervisorAPI.getLink
-			.mockResolvedValueOnce({ ...LINK, verifying: true })
-			.mockResolvedValue({ ...LINK, trust: "verified" });
+	it("asks every 2 seconds and stops when the link is verified", async () => {
 		show();
-		verify();
-		await act(() => vi.advanceTimersByTimeAsync(10000));
-		expect(hypervisorAPI.getLink).toHaveBeenCalledTimes(2);
+		link = { ...LINK, verifying: true };
+		await verify();
+		await seconds(5);
+		expect(calls()).toBeGreaterThanOrEqual(2);
+		link = { ...LINK, ...PROVEN };
+		await seconds(3);
+		expect(screen.getByText("Verified.")).toBeVisible();
+		await seconds(5);
+		const settled = calls();
+		await seconds(60);
+		expect(calls()).toBe(settled);
 	});
 
-	it("gives up after a minute and then offers to confirm by hand", async () => {
-		hypervisorAPI.getLink.mockResolvedValue({ ...LINK, verifying: true });
+	it("keeps asking after a minute, says so, and shows a late answer", async () => {
 		show();
+		link = { ...LINK, verifying: true };
+		await verify();
+		await seconds(30);
+		expect(screen.getByText(/This can take up to a minute/)).toBeVisible();
+		await seconds(100);
 		expect(
-			screen.queryByRole("button", { name: "Confirm by hand" }),
-		).toBeNull();
-		verify();
-		await act(() => vi.advanceTimersByTimeAsync(64000));
-		expect(screen.getByText(/no answer within a minute/)).toBeVisible();
+			screen.getByText("No answer yet. PatchMon is still checking."),
+		).toBeVisible();
+		link = { ...LINK, ...PROVEN };
+		await seconds(3);
+		expect(screen.getByText("Verified.")).toBeVisible();
+	});
+
+	it("follows a check that was already running when the page was opened", async () => {
+		show({ ...LINK, verifying: true });
+		link = { ...LINK, verifying: false, problem_code: "proof_failed" };
+		await seconds(3);
+		expect(
+			screen.getByText(/could not confirm that guest 104 is db-01/),
+		).toBeVisible();
+		expect(screen.getByRole("button", { name: "Verify again" })).toBeEnabled();
 		expect(
 			screen.getByRole("button", { name: "Confirm by hand" }),
 		).toBeEnabled();
 	});
+
+	const REASONS = [
+		["host_agent_too_old", /The agent on db-01 is too old to prove the link\./],
+		[
+			"guest_offline",
+			/The agent on db-01 is offline, so PatchMon cannot check the link\./,
+		],
+		["node_offline", /The agent on pve1 is offline\./],
+	];
+	it.each(REASONS)(
+		"gives the reason when the request is refused: %s",
+		async (code, text) => {
+			refuse(code);
+			show();
+			await verify();
+			expect(screen.getByText(text)).toBeVisible();
+			expect(screen.queryByText(/could not confirm/)).toBeNull();
+			expect(
+				screen.getByRole("button", { name: "Verify again" }),
+			).toBeEnabled();
+			await seconds(10);
+			expect(calls()).toBeLessThanOrEqual(1);
+		},
+	);
+
+	it.each(REASONS)(
+		"gives the reason when it comes with the link: %s",
+		(code, text) => {
+			show({ ...LINK, problem_code: code });
+			expect(screen.getByText(text)).toBeVisible();
+		},
+	);
 
 	it("sends the typed ID for the server to compare", async () => {
 		vi.useRealTimers();
