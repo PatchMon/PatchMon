@@ -1452,7 +1452,7 @@ This page covers creating, editing, and deleting groups, assigning hosts to them
 
 **Permission required:** `can_manage_hosts` to open the Host Groups page, to create / edit / delete groups, and to change which groups a host belongs to. You do not need `can_manage_settings`: a role with `can_manage_hosts` sees **Host Groups** in the settings menu even if it has no other settings pages.
 
-All host groups together can have 8 MB of names and descriptions, and so can all host policies with their settings. That is room for thousands of each. A new one beyond the limit is refused with a message. What is stored stays and can be edited; above 16 MB it can only stay as long or get shorter. A list with more than the server can show, which can only be left from an older version, is refused with a message that names how to delete entries.
+All host groups together can have 8 MB of names and descriptions, and so can all host policies with their settings. That is room for thousands of each. A new one beyond the limit is refused with a message. What is stored stays and can be edited; above 16 MB it can only stay as long or get shorter.
 
 ### Where to Find Host Groups
 

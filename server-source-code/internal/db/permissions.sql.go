@@ -9,17 +9,6 @@ import (
 	"context"
 )
 
-const countRoles = `-- name: CountRoles :one
-SELECT COUNT(*)::int FROM role_permissions
-`
-
-func (q *Queries) CountRoles(ctx context.Context) (int32, error) {
-	row := q.db.QueryRow(ctx, countRoles)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
 const countUsersByRole = `-- name: CountUsersByRole :one
 SELECT COUNT(*) FROM users WHERE role = $1
 `

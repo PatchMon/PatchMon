@@ -20,22 +20,10 @@ type RoleEditCheck struct {
 	Current *models.RolePermission
 }
 
-// MaxRoles is how many roles there can be. A new one beyond it is refused with ErrTooManyRoles.
-const MaxRoles = 200
-
-var ErrTooManyRoles = errors.New("too many roles")
-
 // UpsertRoleChecked creates or updates p after re-checking the caller and authorise under the admin lock,
 // which user edits also take. authorise may set fields of p from the current row.
 func (s *PermissionsStore) UpsertRoleChecked(ctx context.Context, caller CallerExpect, p *models.RolePermission, authorise func(RoleEditCheck) error) error {
 	return s.roleTx(ctx, caller, p.Role, authorise, func(q *db.Queries, rc RoleEditCheck) error {
-		if rc.Current == nil {
-			if n, err := q.CountRoles(ctx); err != nil {
-				return err
-			} else if n >= MaxRoles {
-				return ErrTooManyRoles
-			}
-		}
 		_, err := q.UpsertRolePermissions(ctx, upsertRoleParams(p, rc.Current))
 		return err
 	})

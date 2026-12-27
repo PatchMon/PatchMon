@@ -93,8 +93,11 @@ func (h *PermissionsHandler) GetRoles(w http.ResponseWriter, r *http.Request) {
 	place.json(data)
 }
 
-// maxRoleName is for new roles.
-const maxRoleName = 100
+// maxRoles and maxRoleName are for new roles.
+const (
+	maxRoles    = 200
+	maxRoleName = 100
+)
 
 // GetRole handles GET /permissions/roles/:role.
 func (h *PermissionsHandler) GetRole(w http.ResponseWriter, r *http.Request) {
@@ -193,11 +196,19 @@ func (h *PermissionsHandler) UpdateRole(w http.ResponseWriter, r *http.Request) 
 	}
 	callerRole, _ := r.Context().Value(middleware.UserRoleKey).(string)
 	callerID, _ := r.Context().Value(middleware.UserIDKey).(string)
+	roles, err := h.permissions.CountRoles(r.Context())
+	if err != nil {
+		h.writeRoleError(w, err, "Failed to update role permissions")
+		return
+	}
 	var before *models.RolePermission
-	err := h.permissions.UpsertRoleChecked(r.Context(), callerExpect(r, callerRole, nil), p, func(rc store.RoleEditCheck) error {
+	err = h.permissions.UpsertRoleChecked(r.Context(), callerExpect(r, callerRole, nil), p, func(rc store.RoleEditCheck) error {
 		before = rc.Current
 		if rc.Current == nil && utf8.RuneCountInString(role) > maxRoleName {
 			return roleLimit(fmt.Sprintf("A role name can have at most %d characters", maxRoleName))
+		}
+		if rc.Current == nil && roles >= maxRoles {
+			return roleLimit(fmt.Sprintf("There can be at most %d roles. Delete one first", maxRoles))
 		}
 		if req.CanManageApprovalRules != nil {
 			p.CanManageApprovalRules = *req.CanManageApprovalRules
@@ -357,8 +368,6 @@ func (h *PermissionsHandler) writeRoleError(w http.ResponseWriter, err error, ms
 	switch {
 	case errors.As(err, &limit):
 		Error(w, http.StatusBadRequest, string(limit))
-	case errors.Is(err, store.ErrTooManyRoles):
-		Error(w, http.StatusBadRequest, fmt.Sprintf("There can be at most %d roles. Delete one first", store.MaxRoles))
 	case errors.As(err, &refusal):
 		Error(w, http.StatusForbidden, string(refusal))
 	case errors.Is(err, store.ErrCallerChanged):
