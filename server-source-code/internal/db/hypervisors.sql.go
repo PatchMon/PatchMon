@@ -160,6 +160,31 @@ func (q *Queries) DeleteHypervisorsSilentSince(ctx context.Context, since pgtype
 	return err
 }
 
+const getHostReportedInterfaces = `-- name: GetHostReportedInterfaces :one
+SELECT (network_interfaces IS NOT NULL)::boolean AS reported,
+    ARRAY(SELECT DISTINCT left(lower(i->>'macAddress'), 64) FROM jsonb_array_elements(CASE WHEN $1::boolean AND jsonb_typeof(network_interfaces) = 'array'
+        THEN network_interfaces ELSE '[]'::jsonb END) i WHERE COALESCE(i->>'macAddress', '') <> '' LIMIT 20000)::text[] AS macs
+FROM hosts WHERE id = $2
+`
+
+type GetHostReportedInterfacesParams struct {
+	WithMacs bool   `json:"with_macs"`
+	HostID   string `json:"host_id"`
+}
+
+type GetHostReportedInterfacesRow struct {
+	Reported bool     `json:"reported"`
+	Macs     []string `json:"macs"`
+}
+
+// The MAC addresses alone, because the interfaces of one host can take 5 MB.
+func (q *Queries) GetHostReportedInterfaces(ctx context.Context, arg GetHostReportedInterfacesParams) (GetHostReportedInterfacesRow, error) {
+	row := q.db.QueryRow(ctx, getHostReportedInterfaces, arg.WithMacs, arg.HostID)
+	var i GetHostReportedInterfacesRow
+	err := row.Scan(&i.Reported, &i.Macs)
+	return i, err
+}
+
 const getHypervisor = `-- name: GetHypervisor :one
 SELECT host_id, platform, platform_name, version, id_label, node_name, cluster_key, cluster_name, clustered, inventory_allowed, snapshots_allowed, max_used_percent, capabilities, reported_at, left_out FROM hypervisors WHERE host_id = $1
 `

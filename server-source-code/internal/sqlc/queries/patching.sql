@@ -60,6 +60,22 @@ LEFT JOIN users au ON pr.approved_by_user_id = au.id
 LEFT JOIN users du ON pr.declined_by_user_id = du.id
 WHERE pr.id = $1;
 
+-- name: GetPatchRunWithoutOutput :one
+-- For the reports of an agent: it can send hundreds of pieces while the run has 2 MB of output. Same columns as GetPatchRunByID.
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, ''::text AS shell_output, pr.error_message,
+    pr.started_at, pr.completed_at, pr.scheduled_at, pr.triggered_by_user_id, pr.approved_by_user_id, pr.dry_run, pr.packages_affected, pr.policy_id,
+    pr.policy_name, pr.policy_snapshot, pr.validation_run_id, pr.created_at, pr.updated_at, pr.reboot_required, pr.windows_include_updates,
+    pr.windows_include_apps, pr.macos_scope, pr.reboot_policy, pr.batch_id, pr.dispatch_deadline, pr.run_options, pr.package_versions,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.requested_by_username_snapshot, pr.failure_cause, pr.failure_evidence,
+    pr.declined_by_user_id, pr.declined_at, pr.decline_reason, pr.retried_as_run_id, pr.agent_end_pending, pr.actions, pr.phase,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, h.package_manager AS host_package_manager, u.username AS triggered_by_username, au.username AS approved_by_username, du.username AS declined_by_username
+FROM patch_runs pr
+LEFT JOIN hosts h ON pr.host_id = h.id
+LEFT JOIN users u ON pr.triggered_by_user_id = u.id
+LEFT JOIN users au ON pr.approved_by_user_id = au.id
+LEFT JOIN users du ON pr.declined_by_user_id = du.id
+WHERE pr.id = $1;
+
 -- name: GetPatchRunByIDSimple :one
 SELECT * FROM patch_runs WHERE id = $1;
 
@@ -96,13 +112,23 @@ WHERE id = $1 AND status IN ('queued', 'pending_validation')
 UPDATE patch_runs SET scheduled_at = NULL, updated_at = NOW() WHERE id = $1;
 
 -- name: UpdatePatchRunProgress :exec
-UPDATE patch_runs SET shell_output = shell_output || $2, updated_at = NOW() WHERE id = $1
-  AND status IN ('queued','running','pending_validation');
+-- 2097152 is store.MaxStoredOutput. The final result replaces this output.
+-- Also takes the output of a stopped or stalled run until its agent has reported the end, for as long as
+-- GetHoldingPatchRun waits for that at most. Keep the condition in step with TouchPatchRunProgress.
+UPDATE patch_runs SET updated_at = NOW(), shell_output = CASE
+    WHEN octet_length(shell_output) >= 2097152 THEN shell_output
+    WHEN octet_length(shell_output) + octet_length(sqlc.arg('output')::text) < 2097152 THEN shell_output || sqlc.arg('output')::text
+    ELSE shell_output || sqlc.arg('output')::text || E'\n[PatchMon keeps 2 MB of a run''s live output. The rest is left out until the run ends.]\n'
+  END
+WHERE id = $1
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'));
 
 -- name: TouchPatchRunProgress :exec
 -- An empty progress report is the agent's heartbeat while the package manager is silent.
 UPDATE patch_runs SET updated_at = NOW() WHERE id = $1
-  AND status IN ('queued','running','pending_validation');
+  AND (status IN ('queued','running','pending_validation')
+    OR (agent_end_pending AND status IN ('cancelled','timed_out') AND COALESCE(started_at, completed_at) > NOW() - INTERVAL '6 hours'));
 
 -- name: UpdatePatchRunCompleted :execrows
 -- REPLACE (not append) - agent streams progress chunks then sends final full output.
@@ -187,7 +213,16 @@ WHERE id = sqlc.arg('id') AND status = 'failed' AND failure_cause IS NULL;
 -- name: ListPatchRuns :many
 -- The 'status' filter is a comma-separated list of statuses. The pseudo-value
 -- 'active' matches the in-flight runs that block a host: queued, pending_validation, running.
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+-- No list of runs reads shell_output: one run can have 2 MB. GetPatchRunByID does.
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -203,7 +238,15 @@ ORDER BY pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCreatedAtAsc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -219,7 +262,15 @@ ORDER BY pr.created_at ASC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStartedAt :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -235,7 +286,15 @@ ORDER BY COALESCE(pr.started_at, pr.created_at) DESC NULLS LAST, pr.created_at D
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStartedAtAsc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -251,7 +310,15 @@ ORDER BY COALESCE(pr.started_at, pr.created_at) ASC NULLS LAST, pr.created_at DE
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCompletedAt :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -267,7 +334,15 @@ ORDER BY COALESCE(pr.completed_at, pr.created_at) DESC NULLS LAST, pr.created_at
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCompletedAtAsc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -283,7 +358,15 @@ ORDER BY COALESCE(pr.completed_at, pr.created_at) ASC NULLS LAST, pr.created_at 
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStatus :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -299,7 +382,15 @@ ORDER BY pr.status ASC, pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStatusDesc :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -357,7 +448,15 @@ UPDATE patch_runs SET agent_end_pending = false
 WHERE agent_end_pending AND COALESCE(started_at, completed_at, created_at) <= NOW() - INTERVAL '6 hours';
 
 -- name: ListActivePatchRuns :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id
@@ -411,7 +510,15 @@ SELECT
 SELECT status, COUNT(*)::int AS count FROM patch_runs GROUP BY status;
 
 -- name: ListRecentPatchRuns :many
-SELECT pr.*, h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+    pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
+    (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
+        WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
+    (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
+    pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
+    pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
+    pr.agent_end_pending,
+    h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
 LEFT JOIN users u ON pr.triggered_by_user_id = u.id

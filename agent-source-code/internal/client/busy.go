@@ -2,6 +2,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +15,9 @@ const (
 	busyAttempts = 3
 	busyWaitMax  = time.Minute
 )
+
+// ErrServerBusy is a 503 for a host report. The next check-in sends the report again.
+var ErrServerBusy = errors.New("update request failed with status 503")
 
 // againWhenBusy repeats a request the server answered with a 503 and a Retry-After, up to busyAttempts times while ctx allows.
 func againWhenBusy(ctx context.Context, send func() (*resty.Response, error)) (*resty.Response, error) {

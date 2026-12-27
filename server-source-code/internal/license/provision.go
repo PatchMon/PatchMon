@@ -118,7 +118,34 @@ func (s *Service) releasePrevious(ctx context.Context, prev *store.LicenseState)
 	if err != nil {
 		return
 	}
-	s.releaseActivation(ctx, token)
+	joinedOn, err := s.joinedOn(ctx, prev)
+	if err != nil {
+		s.log.Warn("the replaced licence was not released, because it is not known where it came from", "error", err)
+		return
+	}
+	s.releaseActivation(ctx, token, joinedOn)
+}
+
+// joinedOn returns the cluster on which prev came from a fleet, or "" for a licence that did not.
+func (s *Service) joinedOn(ctx context.Context, prev *store.LicenseState) (string, error) {
+	lookup := registeredFleet().JoinedOn
+	if lookup == nil || prev.ActivationID == "" {
+		return "", nil
+	}
+	v, err := s.verifyNew(ctx, prev.Token)
+	if err != nil || (v.Payload != nil && !v.Provided()) {
+		return "", err
+	}
+	return lookup(ctx, s.store.Database(ctx), prev.ActivationID)
+}
+
+// heldByFleet reports whether v is provided by a fleet that this server is still in, so that only leaving ends it.
+func (s *Service) heldByFleet(ctx context.Context, v Verified) (bool, error) {
+	joined := registeredFleet().Joined
+	if !v.Provided() || joined == nil {
+		return false, nil
+	}
+	return joined(ctx, s.store.Database(ctx))
 }
 
 // PlatformRefresh renews the request's context licence now, on behalf of the platform.

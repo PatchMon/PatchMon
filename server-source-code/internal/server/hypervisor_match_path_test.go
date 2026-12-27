@@ -40,11 +40,11 @@ func TestHypervisorLinksThroughTheRealRouterAndQueue(t *testing.T) {
 	client := asynq.NewClient(opt)
 	log := slog.New(slog.DiscardHandler)
 	reg := agentregistry.New()
-	srv := queue.NewServer(opt, reg, d, log)
-	if err := srv.Start(queue.Mux(queue.MuxOpts{Registry: reg, DB: d, RDB: rdb, QueueClient: client, Log: log})); err != nil {
+	workers := queue.NewWorkers(opt)
+	if err := workers.Start(queue.Mux(queue.MuxOpts{Registry: reg, DB: d, RDB: rdb, QueueClient: client, Log: log})); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { srv.Shutdown(); _ = client.Close(); _ = rdb.Close() })
+	t.Cleanup(func() { workers.Shutdown(); _ = client.Close(); _ = rdb.Close() })
 	h := NewRouter(ctx, cfg, d, rdb, reg, client, nil, nil, nil, nil, nil, log, nil, nil)
 	node, vm := uuid.NewString(), uuid.NewString()
 	for _, id := range []string{node, vm} {
@@ -87,7 +87,7 @@ func TestHypervisorLinksThroughTheRealRouterAndQueue(t *testing.T) {
 	settled := func() {
 		t.Helper()
 		for start := time.Now(); time.Since(start) < 30*time.Second; time.Sleep(50 * time.Millisecond) {
-			q, err := inspector.GetQueueInfo(queue.QueueAgentCommands)
+			q, err := inspector.GetQueueInfo(queue.QueueContextWork)
 			if err == nil && q.Scheduled+q.Pending+q.Active == 0 && q.Processed > 0 {
 				return
 			}
@@ -107,7 +107,7 @@ func TestHypervisorLinksThroughTheRealRouterAndQueue(t *testing.T) {
 	if _, err := d.Exec(ctx, `DELETE FROM host_hypervisor_links`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Enqueue(asynq.NewTask(queue.TypeHypervisorMatch, nil, asynq.Queue(queue.QueueAgentCommands))); err != nil {
+	if _, err := client.Enqueue(asynq.NewTask(queue.TypeHypervisorMatch, nil, asynq.Queue(queue.QueueContextWork))); err != nil {
 		t.Fatal(err)
 	}
 	links("after the hourly run", 1)

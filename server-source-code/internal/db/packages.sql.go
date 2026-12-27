@@ -638,7 +638,7 @@ func (q *Queries) ListHostsForPackage(ctx context.Context, arg ListHostsForPacka
 }
 
 const listNeedingUpdates = `-- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, p.description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -650,7 +650,6 @@ ORDER BY p.name
 type ListNeedingUpdatesRow struct {
 	PkgID            string  `json:"pkg_id"`
 	PkgName          string  `json:"pkg_name"`
-	Description      *string `json:"description"`
 	Category         *string `json:"category"`
 	LatestVersion    *string `json:"latest_version"`
 	CurrentVersion   string  `json:"current_version"`
@@ -673,7 +672,6 @@ func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesR
 		if err := rows.Scan(
 			&i.PkgID,
 			&i.PkgName,
-			&i.Description,
 			&i.Category,
 			&i.LatestVersion,
 			&i.CurrentVersion,
@@ -694,37 +692,23 @@ func (q *Queries) ListNeedingUpdates(ctx context.Context) ([]ListNeedingUpdatesR
 }
 
 const listOrphanedPackages = `-- name: ListOrphanedPackages :many
-SELECT id, name, description, category, latest_version FROM packages p
+SELECT id FROM packages p
 WHERE NOT EXISTS (SELECT 1 FROM host_packages hp WHERE hp.package_id = p.id)
 `
 
-type ListOrphanedPackagesRow struct {
-	ID            string  `json:"id"`
-	Name          string  `json:"name"`
-	Description   *string `json:"description"`
-	Category      *string `json:"category"`
-	LatestVersion *string `json:"latest_version"`
-}
-
-func (q *Queries) ListOrphanedPackages(ctx context.Context) ([]ListOrphanedPackagesRow, error) {
+func (q *Queries) ListOrphanedPackages(ctx context.Context) ([]string, error) {
 	rows, err := q.db.Query(ctx, listOrphanedPackages)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListOrphanedPackagesRow
+	var items []string
 	for rows.Next() {
-		var i ListOrphanedPackagesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Description,
-			&i.Category,
-			&i.LatestVersion,
-		); err != nil {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		items = append(items, i)
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

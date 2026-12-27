@@ -62,7 +62,7 @@ func (h *IntegrationsHandler) maybeAutoInstallScanner(ctx context.Context, host 
 	if err != nil {
 		return false
 	}
-	info, err := h.queueClient.Enqueue(task, asynq.TaskID(autoInstallTaskID(host.ID)))
+	info, err := enqueueReplacingArchived(h.queueClient, h.queueInspector, task, queue.QueueCompliance, autoInstallTaskID(host.ID))
 	if err != nil {
 		if !errors.Is(err, asynq.ErrTaskIDConflict) && !errors.Is(err, asynq.ErrDuplicateTask) {
 			slog.Error("compliance auto-install: failed to queue", "host_id", host.ID, "error", err)

@@ -55,6 +55,7 @@ const itemCounts = (run) => {
 export const installedCount = (run) => {
 	const items = itemCounts(run);
 	if (items) return items.installed;
+	if (run?.packages_affected_count > 0) return run.packages_affected_count;
 	if (Array.isArray(run?.packages_affected))
 		return run.packages_affected.length;
 	return null;

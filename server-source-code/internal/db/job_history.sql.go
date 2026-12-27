@@ -9,6 +9,45 @@ import (
 	"context"
 )
 
+const failUnansweredJobHistory = `-- name: FailUnansweredJobHistory :execrows
+UPDATE job_history
+SET status = 'failed', error_message = $1, completed_at = NOW(), updated_at = NOW()
+WHERE job_name = $2 AND status IN ('active', 'delayed')
+  AND updated_at < NOW() - make_interval(secs => $3::double precision)
+`
+
+type FailUnansweredJobHistoryParams struct {
+	ErrorMessage *string `json:"error_message"`
+	JobName      string  `json:"job_name"`
+	AfterSeconds float64 `json:"after_seconds"`
+}
+
+func (q *Queries) FailUnansweredJobHistory(ctx context.Context, arg FailUnansweredJobHistoryParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failUnansweredJobHistory, arg.ErrorMessage, arg.JobName, arg.AfterSeconds)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const failUnfinishedJobHistory = `-- name: FailUnfinishedJobHistory :exec
+UPDATE job_history
+SET status = 'failed', error_message = $2, completed_at = NOW(), updated_at = NOW()
+WHERE status IN ('active', 'delayed') AND id = (
+    SELECT jh.id FROM job_history jh WHERE jh.job_id = $1 ORDER BY jh.created_at DESC LIMIT 1
+)
+`
+
+type FailUnfinishedJobHistoryParams struct {
+	JobID        string  `json:"job_id"`
+	ErrorMessage *string `json:"error_message"`
+}
+
+func (q *Queries) FailUnfinishedJobHistory(ctx context.Context, arg FailUnfinishedJobHistoryParams) error {
+	_, err := q.db.Exec(ctx, failUnfinishedJobHistory, arg.JobID, arg.ErrorMessage)
+	return err
+}
+
 const hostHasJobHistory = `-- name: HostHasJobHistory :one
 SELECT EXISTS (SELECT 1 FROM job_history WHERE host_id = $1 AND job_name = $2)::bool
 `
@@ -124,9 +163,27 @@ func (q *Queries) ListJobHistoryByApiID(ctx context.Context, arg ListJobHistoryB
 	return items, nil
 }
 
+const resumeDelayedJobHistory = `-- name: ResumeDelayedJobHistory :exec
+UPDATE job_history
+SET status = 'active', attempt_number = $2, updated_at = NOW()
+WHERE status = 'delayed' AND id = (
+    SELECT jh.id FROM job_history jh WHERE jh.job_id = $1 ORDER BY jh.created_at DESC LIMIT 1
+)
+`
+
+type ResumeDelayedJobHistoryParams struct {
+	JobID         string `json:"job_id"`
+	AttemptNumber int32  `json:"attempt_number"`
+}
+
+func (q *Queries) ResumeDelayedJobHistory(ctx context.Context, arg ResumeDelayedJobHistoryParams) error {
+	_, err := q.db.Exec(ctx, resumeDelayedJobHistory, arg.JobID, arg.AttemptNumber)
+	return err
+}
+
 const updateJobHistoryCompleted = `-- name: UpdateJobHistoryCompleted :exec
 UPDATE job_history
-SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+SET status = 'completed', error_message = NULL, completed_at = NOW(), updated_at = NOW()
 WHERE id = (
     SELECT jh.id FROM job_history jh WHERE jh.job_id = $1 ORDER BY jh.created_at DESC LIMIT 1
 )

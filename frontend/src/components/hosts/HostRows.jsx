@@ -21,12 +21,11 @@ import {
 } from "../../utils/hostIdentity";
 import {
 	deriveReportingState,
+	HOST_STATUS_TEXT,
 	hasRejectedReport,
 	isReadOnlyHost,
 	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
-	readOnlyTooltip,
-	rejectedReportTooltip,
 } from "../../utils/hostStatus";
 import {
 	idLabel,
@@ -243,6 +242,7 @@ const renderHostCell = (column, host, p) => {
 		onAutoUpdateToggle,
 		onNavigate,
 		onRebootHost,
+		statusText = HOST_STATUS_TEXT,
 	} = p;
 	switch (column.id) {
 		case "select":
@@ -454,7 +454,7 @@ const renderHostCell = (column, host, p) => {
 		case "status": {
 			if (isReadOnlyHost(host)) {
 				return (
-					<Tooltip content={readOnlyTooltip(host, formatRelativeTime)}>
+					<Tooltip content={statusText.readOnly(host, formatRelativeTime)}>
 						<button
 							type="button"
 							className="badge-warning gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
@@ -514,7 +514,7 @@ const renderHostCell = (column, host, p) => {
 			return (
 				<div className="flex flex-wrap items-center gap-1">
 					{reportingBadge}
-					<Tooltip content={rejectedReportTooltip(host, formatRelativeTime)}>
+					<Tooltip content={statusText.rejected(host, formatRelativeTime)}>
 						<button
 							type="button"
 							className="badge-danger gap-1 cursor-help focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1"
@@ -716,6 +716,7 @@ const HostMobileCardImpl = ({
 	onSelect,
 	onNavigate,
 	onRebootHost,
+	statusText,
 }) => {
 	const has = (id) => visibleColumns.some((col) => col.id === id);
 	const isInactive = (host.effectiveStatus || host.status) === "inactive";
@@ -795,6 +796,7 @@ const HostMobileCardImpl = ({
 					hostDownThresholdSeconds={hostDownThresholdSeconds}
 					updateIntervalMinutes={updateIntervalMinutes}
 					compact
+					statusText={statusText}
 					onRebootClick={onRebootHost}
 					rebootUnavailableNote={
 						onRebootHost ? rebootUnavailableNote(host) : undefined

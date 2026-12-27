@@ -20,6 +20,7 @@ type fakeRebootStore struct {
 	reboot   *db.HostReboot
 	busy     bool
 	sent     bool
+	claimErr error
 	endedAs  string
 	endedMsg string
 }
@@ -44,7 +45,11 @@ func (f *fakeRebootStore) CoordinationHold(context.Context, string, bool, time.T
 	return nil, nil
 }
 func (f *fakeRebootStore) Disrupt(_ context.Context, _ string, fn func(store.DisruptionTx) error) error {
-	return fn(f)
+	return errors.Join(fn(f), f.claimErr)
+}
+func (f *fakeRebootStore) UndoSent(ctx context.Context, _ string) error {
+	f.sent = false
+	return ctx.Err()
 }
 func (f *fakeRebootStore) End(_ context.Context, _, _, status, msg string) (bool, error) {
 	f.endedAs, f.endedMsg = status, msg
@@ -66,13 +71,13 @@ func (f *fakeAgents) IsConnected(string) bool { return f.connected }
 func (f *fakeAgents) Get(string) agentregistry.ConnectionInfo {
 	return agentregistry.ConnectionInfo{Connected: f.connected, Scope: f.scope}
 }
-func (f *fakeAgents) SendMessageScoped(apiID, scope string, messageType int, data []byte) error {
+func (f *fakeAgents) SendMessageScopedWithTimeout(apiID, scope string, messageType int, data []byte, timeout time.Duration) error {
 	if scope != f.scope {
 		return agentregistry.ErrNotConnected
 	}
-	return f.SendMessage(apiID, messageType, data)
+	return f.SendMessageWithTimeout(apiID, messageType, data, timeout)
 }
-func (f *fakeAgents) SendMessage(_ string, _ int, data []byte) error {
+func (f *fakeAgents) SendMessageWithTimeout(_ string, _ int, data []byte, _ time.Duration) error {
 	f.sent = data
 	return f.err
 }
@@ -114,6 +119,19 @@ func TestRebootDispatchSendsToConnectedAgent(t *testing.T) {
 	}
 	if msg["type"] != "reboot_host" || msg["reboot_id"] != "r1" || msg["delay_seconds"] != float64(30) || msg["reason"] == "" {
 		t.Fatalf("message = %v", msg)
+	}
+}
+
+func TestARebootWithAnUnknownClaimGoesBackToItsQueue(t *testing.T) {
+	s, host := rebootFixture(store.RebootSourcePolicy, false)
+	s.claimErr = context.DeadlineExceeded
+	agents := &fakeAgents{connected: true}
+	h := newTestRebootHandler(s, host, agents, &fakeEnqueuer{})
+	if err := h.dispatch(context.Background(), nil, RebootHostPayload{RebootID: "r1"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dispatch = %v, want the claim's error so the task is tried again", err)
+	}
+	if s.sent || agents.sent != nil || s.endedAs != "" {
+		t.Fatalf("sent=%v message=%s ended=%q", s.sent, agents.sent, s.endedAs)
 	}
 }
 

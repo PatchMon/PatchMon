@@ -62,12 +62,12 @@ func TestGuestSnapshotsMigrationUpDownUp(t *testing.T) {
 		}
 		return
 	}
-	migrateTo(t, pmmigrate.Open, dbURL, 128)
+	migrateTo(t, pmmigrate.Open, dbURL, 130)
 	exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, updated_at) VALUES ('n', 'n', 'debian', '13', 'n', 'n', NOW()), ('a', 'a', 'debian', '13', 'a', 'a', NOW())`)
 	exec(`INSERT INTO patch_runs (id, host_id, job_id, patch_type, status, updated_at) VALUES ('r', 'a', 'r', 'patch_all', 'running', NOW())`)
 	job := `INSERT INTO guest_jobs (id, node_host_id, host_id, op, request, status, deadline_at, created_at) VALUES ('%s', 'n', 'a', 'snapshot_%s', '{}', 'sent', NOW(), NOW())`
 	for range 2 {
-		migrateTo(t, pmmigrate.Open, dbURL, 129)
+		migrateTo(t, pmmigrate.Open, dbURL, 131)
 		if n := count(`SELECT count(*) FROM patch_runs WHERE actions IS NULL AND phase IS NULL`); n != 1 {
 			t.Error("an existing run got a phase")
 		}
@@ -81,7 +81,7 @@ func TestGuestSnapshotsMigrationUpDownUp(t *testing.T) {
 		if _, err := conn.Exec(ctx, fmt.Sprintf(job, "2", "delete")); err == nil {
 			t.Error("a node can make and remove snapshots at once")
 		}
-		migrateTo(t, pmmigrate.Open, dbURL, 128)
+		migrateTo(t, pmmigrate.Open, dbURL, 130)
 		if n := count(`SELECT (SELECT count(*) FROM pg_class WHERE relname LIKE 'guest_%' OR relname LIKE 'patch_run_steps%')
 			+ (SELECT count(*) FROM alert_config WHERE alert_type LIKE 'guest_%') + (SELECT count(*) FROM information_schema.columns WHERE (table_name = 'patch_runs' AND column_name IN ('actions', 'phase')) OR column_name = 'proved_guest_id')`); n != 0 {
 			t.Errorf("%d things left after going down", n)

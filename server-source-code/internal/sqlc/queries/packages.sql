@@ -8,7 +8,7 @@ SELECT category FROM host_packages WHERE category IS NOT NULL AND category != ''
 ORDER BY category;
 
 -- name: ListNeedingUpdates :many
-SELECT p.id as pkg_id, p.name as pkg_name, p.description, p.category, p.latest_version,
+SELECT p.id as pkg_id, p.name as pkg_name, p.category, p.latest_version,
     hp.current_version, hp.available_version, hp.is_security_update,
     h.id as host_id, h.friendly_name, h.os_type
 FROM packages p
@@ -170,7 +170,7 @@ WHERE host_id = ANY($1::text[])
 GROUP BY host_id;
 
 -- name: ListOrphanedPackages :many
-SELECT id, name, description, category, latest_version FROM packages p
+SELECT id FROM packages p
 WHERE NOT EXISTS (SELECT 1 FROM host_packages hp WHERE hp.package_id = p.id);
 
 -- name: DeletePackagesByIDs :exec

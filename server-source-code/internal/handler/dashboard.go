@@ -1,16 +1,19 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
@@ -50,6 +53,16 @@ func annotateRebootItems(v *rebootView, items []map[string]interface{}) {
 			perms = p
 		}
 		v.annotate(m, apiID, perms, osType)
+	}
+}
+
+// unknownToClients answers null, not false, for features a client user has no page for.
+func unknownToClients(ctx context.Context, items ...map[string]interface{}) {
+	if !clientscope.IsClient(ctx) {
+		return
+	}
+	for _, m := range items {
+		m["docker_enabled"], m["compliance_enabled"], m["compliance_on_demand_only"] = nil, nil, nil
 	}
 }
 
@@ -229,6 +242,7 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	if h.reboots != nil {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs(res.Items)), res.Items)
 	}
+	unknownToClients(r.Context(), res.Items...)
 	if limitRaw == "" {
 		// Legacy unwrapped shape — the bare array.
 		JSON(w, http.StatusOK, res.Items)
@@ -369,9 +383,10 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs([]map[string]interface{}{detail})), []map[string]interface{}{detail})
 	}
 	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
+	unknownToClients(r.Context(), detail)
 
 	// Include Docker data when requested (matches Node dashboard API)
-	if include == "docker" && h.docker != nil {
+	if include == "docker" && h.docker != nil && !clientscope.IsClient(r.Context()) {
 		dockerDetail, err := h.docker.GetHostDockerDetail(r.Context(), hostID)
 		if err == nil && dockerDetail != nil {
 			containers := make([]map[string]interface{}, len(dockerDetail.Containers))
@@ -554,13 +569,19 @@ func (h *DashboardHandler) HostQueue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Merge with DB job_history (exclude live job IDs already in data)
+	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
+	recorded := make(map[string]bool, len(dbRows))
+	for _, dbRow := range dbRows {
+		recorded[dbRow.JobID] = true
+	}
 	liveIDs := make(map[string]bool)
 	if hist, ok := data["jobHistory"].([]queue.HostJobRow); ok {
+		hist = slices.DeleteFunc(hist, func(j queue.HostJobRow) bool { return recorded[j.JobID] && !liveStateCounts(j) })
+		data["jobHistory"] = hist
 		for _, j := range hist {
 			liveIDs[j.JobID] = true
 		}
 	}
-	dbRows, _ := h.dashboard.GetJobHistoryByApiID(r.Context(), host.ApiID, limit)
 	for _, dbRow := range dbRows {
 		if liveIDs[dbRow.JobID] {
 			continue
@@ -727,7 +748,7 @@ func (h *DashboardHandler) HostActivity(w http.ResponseWriter, r *http.Request) 
 	for _, row := range rows {
 		item := activityItemFromStore(row)
 		if row.Kind == "job" && row.JobID != nil {
-			if live, ok := liveByJobID[*row.JobID]; ok {
+			if live, ok := liveByJobID[*row.JobID]; ok && liveStateCounts(live) {
 				applyLiveJobState(&item, live)
 			}
 		}
@@ -759,6 +780,10 @@ func splitCSV(s string) []string {
 	}
 	return out
 }
+
+// liveStateCounts is false for a job the queue has finished with: an install is only sent by then, and its history row
+// has the outcome the agent reported.
+func liveStateCounts(live queue.HostJobRow) bool { return live.Status != "completed" }
 
 func applyLiveJobState(item *activityItem, live queue.HostJobRow) {
 	item.Status = live.Status

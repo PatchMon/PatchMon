@@ -40,6 +40,7 @@ type LicenseState struct {
 	TrialEmail            string
 	UpdatedAt             *time.Time
 	SupportTier           string
+	UpdatedByUserID       string
 }
 
 // InstallIdentity is the immutable identity of one context's database.
@@ -126,6 +127,9 @@ func (s *LicenseStore) InstallIdentity(ctx context.Context) (*InstallIdentity, e
 	return &InstallIdentity{InstallID: uuidString(row.InstallID.Bytes), FirstSeenAt: row.FirstSeenAt.Time.UTC()}, nil
 }
 
+// Database returns the database that holds this context's licence.
+func (s *LicenseStore) Database(ctx context.Context) *database.DB { return s.db.DB(ctx) }
+
 // ClusterIdentifier returns the Postgres cluster's system identifier, or "" when the role may not read it.
 func (s *LicenseStore) ClusterIdentifier(ctx context.Context) string {
 	d := s.db.DB(ctx)
@@ -204,6 +208,7 @@ func (s *LicenseStore) State(ctx context.Context) (*LicenseState, error) {
 		TrialEmail:            strOrEmpty(r.TrialEmail),
 		UpdatedAt:             tsPtr(r.UpdatedAt),
 		SupportTier:           strOrEmpty(r.SupportTier),
+		UpdatedByUserID:       strOrEmpty(r.UpdatedByUserID),
 	}, nil
 }
 
@@ -632,7 +637,7 @@ var ErrProvisionBusy = errors.New("licence provisioning already in progress")
 // ErrProvisionPoolTooSmall means the context's pool cannot hold the lock and do the work at once.
 var ErrProvisionPoolTooSmall = errors.New("licence provisioning needs a database pool of at least 2 connections")
 
-// ProvisionLockTimeout bounds how long a provisioning call holds its lock and pool connection.
+// ProvisionLockTimeout bounds how long a provisioning call holds its lock and the connection for it.
 const ProvisionLockTimeout = 45 * time.Second
 
 // WithProvisionLock runs fn under this context's non-waiting provisioning advisory lock (ErrProvisionBusy when held),
@@ -644,7 +649,7 @@ func (s *LicenseStore) WithProvisionLock(ctx context.Context, fn func(context.Co
 	if n := d.MaxConns(); n > 0 && n < 2 {
 		return ErrProvisionPoolTooSmall
 	}
-	tx, err := d.Begin(lctx)
+	tx, err := d.BeginApart(lctx)
 	if err != nil {
 		return err
 	}

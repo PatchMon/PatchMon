@@ -54,7 +54,7 @@ func TestHypervisorMatchAfterRemovedHostsNamesTheContext(t *testing.T) {
 	for _, host := range []string{"", "a.example.com", "a.example.com"} {
 		ask(context.Background(), host)
 	}
-	tasks, err := inspector.ListScheduledTasks(QueueAgentCommands)
+	tasks, err := inspector.ListScheduledTasks(QueueContextWork)
 	if err != nil || len(tasks) != 2 {
 		t.Fatalf("%d runs queued (%v)", len(tasks), err)
 	}
@@ -78,7 +78,7 @@ func TestHypervisorMatchRequestsBecomeOneRun(t *testing.T) {
 	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close(); _ = rdb.Close() })
 	waiting := func() []*asynq.TaskInfo {
 		t.Helper()
-		all, err := inspector.ListScheduledTasks(QueueAgentCommands)
+		all, err := inspector.ListScheduledTasks(QueueContextWork)
 		if err != nil {
 			t.Fatal(err)
 		}

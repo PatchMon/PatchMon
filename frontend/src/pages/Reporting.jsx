@@ -363,6 +363,8 @@ const Reporting = () => {
 			queryClient.invalidateQueries({ queryKey: ["alert-stats"] });
 			setSelectedAlerts(new Set()); // Clear selection after delete
 		},
+		onError: (error) =>
+			toast.error(error.response?.data?.error || "Could not delete the alerts"),
 	});
 
 	// Bulk action mutation (acknowledge, resolve, etc. for multiple alerts)

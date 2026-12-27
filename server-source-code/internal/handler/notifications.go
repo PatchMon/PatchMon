@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -702,6 +704,26 @@ func (h *NotificationsHandler) ListScheduledReports(w http.ResponseWriter, r *ht
 	JSON(w, http.StatusOK, out)
 }
 
+// reportDestinations returns the IDs to store: each existing destination once. It answers the request when there are too many.
+func (h *NotificationsHandler) reportDestinations(w http.ResponseWriter, r *http.Request, ids []string) ([]byte, bool) {
+	rows, err := h.q(r.Context()).ListNotificationDestinations(r.Context())
+	if err != nil {
+		Error(w, http.StatusInternalServerError, "Failed to read the destinations")
+		return nil, false
+	}
+	exists := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		exists[row.ID] = true
+	}
+	ids = slices.DeleteFunc(notifications.UniqueDestinationIDs(ids), func(id string) bool { return !exists[id] })
+	if len(ids) > notifications.MaxReportDestinations {
+		Error(w, http.StatusBadRequest, fmt.Sprintf("A report can be sent to at most %d destinations. This one has %d: remove some and save again.", notifications.MaxReportDestinations, len(ids)))
+		return nil, false
+	}
+	b, _ := json.Marshal(ids)
+	return b, true
+}
+
 // CreateScheduledReport POST /notifications/scheduled-reports
 func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -728,7 +750,10 @@ func (h *NotificationsHandler) CreateScheduledReport(w http.ResponseWriter, r *h
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	dest, _ := json.Marshal(req.DestinationIDs)
+	dest, ok := h.reportDestinations(w, r, req.DestinationIDs)
+	if !ok {
+		return
+	}
 	en := true
 	if req.Enabled != nil {
 		en = *req.Enabled
@@ -808,7 +833,10 @@ func (h *NotificationsHandler) UpdateScheduledReport(w http.ResponseWriter, r *h
 	}
 	dest := ex.DestinationIds
 	if req.DestinationIDs != nil {
-		dest, _ = json.Marshal(req.DestinationIDs)
+		var ok bool
+		if dest, ok = h.reportDestinations(w, r, req.DestinationIDs); !ok {
+			return
+		}
 	}
 	nextAt := ex.NextRunAt
 	if req.CronExpr != "" {

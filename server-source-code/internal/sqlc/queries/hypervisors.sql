@@ -66,6 +66,13 @@ SELECT EXISTS (
             WHERE lower(i->>'macAddress') = ANY(g.macs)))
 );
 
+-- The MAC addresses alone, because the interfaces of one host can take 5 MB.
+-- name: GetHostReportedInterfaces :one
+SELECT (network_interfaces IS NOT NULL)::boolean AS reported,
+    ARRAY(SELECT DISTINCT left(lower(i->>'macAddress'), 64) FROM jsonb_array_elements(CASE WHEN sqlc.arg('with_macs')::boolean AND jsonb_typeof(network_interfaces) = 'array'
+        THEN network_interfaces ELSE '[]'::jsonb END) i WHERE COALESCE(i->>'macAddress', '') <> '' LIMIT 20000)::text[] AS macs
+FROM hosts WHERE id = sqlc.arg('host_id');
+
 -- The caller joins hosts and guests: as one query this takes seconds until the tables are analysed.
 -- name: ListHostsWithMachineIDs :many
 SELECT id, lower(machine_id)::text AS machine_id FROM hosts WHERE lower(machine_id) = ANY(sqlc.arg('machine_ids')::text[]);

@@ -113,7 +113,10 @@ func pathParam(r *http.Request, name string) (string, bool) {
 	return u, err == nil && u != ""
 }
 
+const maxAdminBody = 64 << 10
+
 func decodeBody(r *http.Request, v any) error {
+	r.Body = http.MaxBytesReader(nil, r.Body, maxAdminBody)
 	d := jsonlimit.NewDecoder(r)
 	d.DisallowUnknownFields()
 	return d.Decode(v)

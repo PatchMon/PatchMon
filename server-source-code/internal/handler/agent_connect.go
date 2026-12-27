@@ -47,7 +47,7 @@ func NewAgentConnectHandler(db database.DBProvider, queueClient *asynq.Client, q
 	return func(ctx context.Context, apiID string) {
 		d := db.DB(ctx)
 		if queueClient != nil {
-			host, err := d.Queries.GetHostByApiID(ctx, apiID)
+			host, err := d.Queries.GetCompactHostByApiID(ctx, apiID)
 			if err == nil {
 				if queueInspector != nil {
 					expediteComplianceScan(queueInspector, host.ID, log)

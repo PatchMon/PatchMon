@@ -188,3 +188,22 @@ func TestServerSideFailLeavesSkippedAndApprovedRuns(t *testing.T) {
 		}
 	}
 }
+
+func TestNoListReadsWholePatchRuns(t *testing.T) {
+	for _, q := range strings.Split(loadPatchingQueries(t), "-- name: ")[1:] {
+		head, body, _ := strings.Cut(q, "\n")
+		if !strings.Contains(head, ":many") {
+			continue
+		}
+		var sql []string
+		for _, line := range strings.Split(body, "\n") {
+			if !strings.HasPrefix(line, "--") {
+				sql = append(sql, line)
+			}
+		}
+		text := strings.ReplaceAll(strings.Join(sql, "\n"), "octet_length(shell_output)", "")
+		if strings.Contains(text, "FROM patch_runs") && (strings.Contains(text, "pr.*") || strings.Contains(text, "SELECT *") || strings.Contains(text, "shell_output")) {
+			t.Errorf("%s reads the output of every run", head)
+		}
+	}
+}

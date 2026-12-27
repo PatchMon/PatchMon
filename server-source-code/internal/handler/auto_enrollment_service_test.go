@@ -41,13 +41,15 @@ esac`,
 			"sleep":          "",
 			"uname":          `[ "$1" = -m ] && echo x86_64 || echo Linux`,
 			"patchmon-agent": "",
+			"rc-service":     `[ -e "$UP" ]`,
+			"rc-update":      `[ -n "$OFF" ] || echo " patchmon-agent | default"`,
 		},
 	}
 	type result struct {
 		up, fixed, off, server string
 		rc                     int
 		want, not              []string
-		untouched              bool
+		untouched, openrc      bool
 	}
 	for kind, script := range map[string][]byte{"proxmox-lxc": agents.ProxmoxAutoEnrollScript, "direct-host": agents.DirectHostAutoEnrollScript} {
 		cases := map[string]result{
@@ -57,13 +59,20 @@ esac`,
 			"another server":     {server: "https://other.example.com", untouched: true, want: []string{"belongs to another PatchMon server (https://other.example.com)"}, not: []string{"reinstalling"}},
 		}
 		if kind == "proxmox-lxc" {
-			cases["switched off"] = result{off: "1", untouched: true, want: []string{"somebody switched it off - skipping", "Skipped because the agent's service is disabled", "Container 101: ct"}, not: []string{"reinstalling"}}
+			cases["switched off"] = result{off: "1", untouched: true, want: []string{"is disabled, so nothing was changed - skipping", "Skipped because the agent's service is disabled", "systemctl enable --now patchmon-agent.service", "rc-update add patchmon-agent default", "install command from PatchMon again", "Container 101: ct"}, not: []string{"reinstalling", "somebody"}}
+		} else {
+			off := []string{"The agent's service is disabled, so nothing was changed", "install command from PatchMon again"}
+			cases["switched off"] = result{off: "1", untouched: true, want: append(off, "systemctl enable --now patchmon-agent.service"), not: []string{"reinstalling", "rc-update"}}
+			cases["switched off, OpenRC"] = result{off: "1", untouched: true, openrc: true, want: append(off, "rc-update add patchmon-agent default && rc-service patchmon-agent start"), not: []string{"reinstalling", "systemctl"}}
+			cases["stopped, OpenRC"] = result{fixed: "1", openrc: true, want: []string{"service is not running - reinstalling"}, not: []string{"is disabled"}}
 		}
 		for name, tc := range cases {
 			t.Run(kind+"/"+name, func(t *testing.T) {
 				s := map[string]string{
 					"systemctl": `case "$*" in is-enabled*) [ -z "$OFF" ] ;; *) [ -e "$UP" ] ;; esac`,
+					// Like curl, read the headers to the end: under pipefail an unread pipe fails the call.
 					"curl": record + `
+case "$*" in *"-K -"*) cat >/dev/null ;; esac
 out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 [ "$out" = /dev/null ] || printf '%s\n' 'echo install >> "$LOG"; ` + installer + `' > "$out"; printf 200`,
 				}
@@ -75,12 +84,18 @@ out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 				if server == "" {
 					server = "https://pm.example.com"
 				}
-				for _, p := range []string{"run/systemd/system", "etc/systemd/system", "patchmon"} {
+				unit := "etc/systemd/system/patchmon-agent.service"
+				dirs := []string{"run/systemd/system", "etc/systemd/system", "patchmon"}
+				if tc.openrc {
+					unit = "etc/init.d/patchmon-agent"
+					dirs = []string{"etc/init.d", "patchmon"}
+				}
+				for _, p := range dirs {
 					if err := os.MkdirAll(filepath.Join(dir, p), 0o755); err != nil {
 						t.Fatal(err)
 					}
 				}
-				for _, p := range []string{"etc/systemd/system/patchmon-agent.service", "patchmon/config.yml", "patchmon/credentials.yml", "log"} {
+				for _, p := range []string{unit, "patchmon/config.yml", "patchmon/credentials.yml", "log"} {
 					if err := os.WriteFile(filepath.Join(dir, p), []byte("api_id: id1\napi_key: key1\npatchmon_server: "+server+"\n"), 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -93,7 +108,7 @@ out=; while [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done
 				}
 				served := buildEnrollmentScript(script, kind, enrollmentScriptEnv{ServerURL: "https://pm.example.com", TokenKey: "k", TokenSecret: "s", CurlFlags: "-s"})
 				served = strings.NewReplacer("/usr/local/bin/patchmon-agent", dir+"/patchmon-agent", "/run/systemd/system", dir+"/run/systemd/system",
-					"/etc/systemd/system", dir+"/etc/systemd/system", "/etc/patchmon", dir+"/patchmon", "_pi_me=$(id -u)", "_pi_me="+strconv.Itoa(os.Getuid())).Replace(served)
+					"/etc/systemd/system", dir+"/etc/systemd/system", "/etc/init.d", dir+"/etc/init.d", "/etc/patchmon", dir+"/patchmon", "_pi_me=$(id -u)", "_pi_me="+strconv.Itoa(os.Getuid())).Replace(served)
 				cmd := exec.Command("sh")
 				if kind == "proxmox-lxc" {
 					cmd = exec.Command(bashWithArrays(t))

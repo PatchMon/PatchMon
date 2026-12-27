@@ -112,3 +112,28 @@ func TestReconnectNudgesDedupePerHost(t *testing.T) {
 		}
 	}
 }
+
+func TestAnArchivedStatusRefreshDoesNotBlockTheNext(t *testing.T) {
+	mr, client, inspector := newMiniredisClient(t)
+	enqueue := func() (*asynq.TaskInfo, error) {
+		task, err := NewRefreshIntegrationStatusTask("patchmon_abc", "ctx-a.example.com")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client.Enqueue(task)
+	}
+	info, err := enqueue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := enqueue(); !errors.Is(err, asynq.ErrDuplicateTask) && !errors.Is(err, asynq.ErrTaskIDConflict) {
+		t.Fatalf("second refresh while the first is pending: %v", err)
+	}
+	if err := inspector.ArchiveTask(QueueAgentCommands, info.ID); err != nil {
+		t.Fatal(err)
+	}
+	mr.FastForward(refreshStatusUniqueTTL + time.Second)
+	if _, err := enqueue(); err != nil {
+		t.Fatalf("refresh after an archived one: %v", err)
+	}
+}

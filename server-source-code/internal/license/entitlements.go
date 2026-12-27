@@ -219,6 +219,12 @@ func (s *Service) Has(ctx context.Context, key string) ModuleState {
 	return s.Entitlements(ctx).Module(key)
 }
 
+// HasStrict is Has that returns the error of a licence that could not be read, instead of calling the module absent.
+func (s *Service) HasStrict(ctx context.Context, key string) (ModuleState, error) {
+	e, err := s.entitlementsStrict(ctx)
+	return e.Module(key), err
+}
+
 func registryCore(entry *hostctx.Entry) []string {
 	core := CoreModuleKeys()
 	if entry == nil || entry.Modules == nil {

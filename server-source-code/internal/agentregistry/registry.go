@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -208,6 +209,12 @@ func (r *Registry) SendJSON(apiID string, v any) error {
 // ErrSendTimeout is returned when another write to the agent held the connection past the timeout.
 var ErrSendTimeout = errors.New("agent connection busy past the send timeout")
 
+// IsSendTimeout reports whether a timed send ran out of time. The connection is closed by then, and the agent reconnects.
+func IsSendTimeout(err error) bool {
+	var ne net.Error
+	return errors.Is(err, ErrSendTimeout) || (errors.As(err, &ne) && ne.Timeout())
+}
+
 // SendJSONWithTimeout is SendJSON bounded by timeout, both waiting for the connection and writing, for
 // callers that must not wait on a stalled agent.
 func (r *Registry) SendJSONWithTimeout(apiID string, v any, timeout time.Duration) error {
@@ -215,19 +222,7 @@ func (r *Registry) SendJSONWithTimeout(apiID string, v any, timeout time.Duratio
 	if e == nil {
 		return r.SendJSON(apiID, v)
 	}
-	deadline := time.Now().Add(timeout)
-	for !e.writeMu.TryLock() {
-		if !time.Now().Before(deadline) {
-			return ErrSendTimeout
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	defer e.writeMu.Unlock()
-	if err := e.ws.SetWriteDeadline(deadline); err != nil {
-		return err
-	}
-	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
-	return e.ws.WriteJSON(v)
+	return e.writeWithin(timeout, func() error { return e.ws.WriteJSON(v) })
 }
 
 // SendMessage writes a raw WebSocket frame (TextMessage, BinaryMessage,
@@ -248,10 +243,31 @@ func (r *Registry) SendMessage(apiID string, messageType int, data []byte) error
 	return e.ws.WriteMessage(messageType, data)
 }
 
-// SendMessageWithTimeout writes a raw WebSocket frame with a bounded write
-// deadline. The deadline is cleared after the write so subsequent writers on
-// the same (shared) connection are not poisoned — Gorilla deadlines are
-// sticky unless explicitly reset.
+// writeWithin runs write under the agent's write lock, bounded by timeout both waiting for the lock and writing.
+// The deadline is cleared afterwards: Gorilla deadlines are sticky and the connection is shared. A connection that
+// lets the timeout pass is closed, or every later send would wait for it too.
+func (e *agentConn) writeWithin(timeout time.Duration, write func() error) error {
+	deadline := time.Now().Add(timeout)
+	for !e.writeMu.TryLock() {
+		if !time.Now().Before(deadline) {
+			_ = e.ws.Close()
+			return ErrSendTimeout
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer e.writeMu.Unlock()
+	if err := e.ws.SetWriteDeadline(deadline); err != nil {
+		return err
+	}
+	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
+	err := write()
+	if IsSendTimeout(err) {
+		_ = e.ws.Close()
+	}
+	return err
+}
+
+// SendMessageWithTimeout is SendMessage bounded by timeout.
 func (r *Registry) SendMessageWithTimeout(apiID string, messageType int, data []byte, timeout time.Duration) error {
 	e := r.getEntry(apiID)
 	if e == nil {
@@ -262,12 +278,7 @@ func (r *Registry) SendMessageWithTimeout(apiID string, messageType int, data []
 		}
 		return ErrNotConnected
 	}
-	e.writeMu.Lock()
-	defer e.writeMu.Unlock()
-	_ = e.ws.SetWriteDeadline(time.Now().Add(timeout))
-	err := e.ws.WriteMessage(messageType, data)
-	_ = e.ws.SetWriteDeadline(time.Time{})
-	return err
+	return e.writeWithin(timeout, func() error { return e.ws.WriteMessage(messageType, data) })
 }
 
 // scopedEntry returns the connection for apiID only while the agent is connected in scope. ok is false on
@@ -321,19 +332,7 @@ func (r *Registry) SendJSONScopedWithTimeout(apiID, scope string, v any, timeout
 	if e == nil {
 		return r.SendJSONScoped(apiID, scope, v)
 	}
-	deadline := time.Now().Add(timeout)
-	for !e.writeMu.TryLock() {
-		if !time.Now().Before(deadline) {
-			return ErrSendTimeout
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	defer e.writeMu.Unlock()
-	if err := e.ws.SetWriteDeadline(deadline); err != nil {
-		return err
-	}
-	defer func() { _ = e.ws.SetWriteDeadline(time.Time{}) }()
-	return e.ws.WriteJSON(v)
+	return e.writeWithin(timeout, func() error { return e.ws.WriteJSON(v) })
 }
 
 func (r *Registry) SendMessageScoped(apiID, scope string, messageType int, data []byte) error {
@@ -357,12 +356,7 @@ func (r *Registry) SendMessageScopedWithTimeout(apiID, scope string, messageType
 	if e == nil {
 		return r.forwardScoped(pod, apiID, scope, messageType, data)
 	}
-	e.writeMu.Lock()
-	defer e.writeMu.Unlock()
-	_ = e.ws.SetWriteDeadline(time.Now().Add(timeout))
-	err := e.ws.WriteMessage(messageType, data)
-	_ = e.ws.SetWriteDeadline(time.Time{})
-	return err
+	return e.writeWithin(timeout, func() error { return e.ws.WriteMessage(messageType, data) })
 }
 
 // WithLock runs fn with the per-agent write mutex held. fn receives the raw

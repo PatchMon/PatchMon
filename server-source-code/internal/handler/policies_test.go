@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -1220,5 +1221,19 @@ func TestAClearedIntegrationsNoteDoesNotComeBack(t *testing.T) {
 	f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"docker_enabled":false}}}`, "hostId", "h3")
 	if got := open(); got != "n3" {
 		t.Errorf("an override that still sets integrations keeps its note: open %q", got)
+	}
+}
+
+func TestReconnectScanTaskIDIsNewEveryHour(t *testing.T) {
+	at := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	id := reconnectScanTaskID("ctx-a.example.com", "h", at)
+	if again := reconnectScanTaskID("ctx-a.example.com", "h", at.Add(59*time.Minute)); again != id {
+		t.Errorf("same hour: %q and %q", id, again)
+	}
+	if later := reconnectScanTaskID("ctx-a.example.com", "h", at.Add(time.Hour)); later == id {
+		t.Errorf("the next hour reuses %q", id)
+	}
+	if other := reconnectScanTaskID("ctx-b.example.com", "h", at); other == id {
+		t.Errorf("two contexts share %q", id)
 	}
 }

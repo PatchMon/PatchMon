@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { createContext, useContext } from "react";
 import { isAuthReady } from "../constants/authPhases";
+import { isClientUser } from "../ee/msp/clientUser";
 import { setGlobalTimezone, settingsAPI } from "../utils/api";
 import { useAuth } from "./AuthContext";
 
@@ -15,7 +16,8 @@ export const useSettings = () => {
 };
 
 export const SettingsProvider = ({ children }) => {
-	const { authPhase, isAuthenticated } = useAuth();
+	const { authPhase, isAuthenticated, user } = useAuth();
+	const clientUser = isClientUser(user);
 
 	const {
 		data: settings,
@@ -31,7 +33,10 @@ export const SettingsProvider = ({ children }) => {
 				data = await settingsAPI.getPublic().then((res) => res.data);
 			} catch (error) {
 				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (error.response?.status === 403 || error.response?.status === 401) {
+				if (
+					!clientUser &&
+					(error.response?.status === 403 || error.response?.status === 401)
+				) {
 					try {
 						data = await settingsAPI.get().then((res) => res.data);
 					} catch (_e) {

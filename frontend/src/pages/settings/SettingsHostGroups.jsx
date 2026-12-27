@@ -15,7 +15,7 @@ import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { hostGroupsAPI } from "../../utils/api";
 
-const SettingsHostGroups = () => {
+const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 	const [showCreateModal, setShowCreateModal] = useState(false);
 	const [showEditModal, setShowEditModal] = useState(false);
 	const [selectedGroup, setSelectedGroup] = useState(null);
@@ -214,6 +214,12 @@ const SettingsHostGroups = () => {
 										</div>
 									)}
 
+									{groupClients.shown && (
+										<div className="text-sm text-secondary-900 dark:text-white">
+											Client: {groupClients.nameOf(group.id) ?? "None"}
+										</div>
+									)}
+
 									{/* Color and Hosts */}
 									<div className="flex items-center justify-between gap-3 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 										<div className="flex items-center gap-2">
@@ -251,6 +257,11 @@ const SettingsHostGroups = () => {
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Description
 										</th>
+										{groupClients.shown && (
+											<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
+												Client
+											</th>
+										)}
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Color
 										</th>
@@ -288,6 +299,15 @@ const SettingsHostGroups = () => {
 													)}
 												</div>
 											</td>
+											{groupClients.shown && (
+												<td className="px-6 py-4 text-sm text-secondary-900 dark:text-white">
+													{groupClients.nameOf(group.id) ?? (
+														<span className="text-secondary-400 italic">
+															None
+														</span>
+													)}
+												</td>
+											)}
 											<td className="px-6 py-4 whitespace-nowrap">
 												<div className="flex items-center">
 													<div
@@ -402,6 +422,7 @@ const SettingsHostGroups = () => {
 			{showDeleteModal && groupToDelete && (
 				<DeleteHostGroupModal
 					group={groupToDelete}
+					warning={groupClients.deleteWarning?.(groupToDelete.id)}
 					onClose={() => {
 						setShowDeleteModal(false);
 						setGroupToDelete(null);
@@ -702,7 +723,13 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 };
 
 // Delete Confirmation Modal
-const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
+const DeleteHostGroupModal = ({
+	group,
+	warning,
+	onClose,
+	onConfirm,
+	isLoading,
+}) => {
 	// Fetch hosts for this group
 	const { data: hostsData } = useQuery({
 		queryKey: ["hostGroupHosts", group?.id],
@@ -752,6 +779,11 @@ const DeleteHostGroupModal = ({ group, onClose, onConfirm, isLoading }) => {
 						Are you sure you want to delete the host group{" "}
 						<span className="font-semibold">"{group.name}"</span>?
 					</p>
+					{warning && (
+						<p className="mt-3 rounded-md border border-warning-200 bg-warning-50 p-3 text-sm text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200">
+							{warning}
+						</p>
+					)}
 					{group._count?.hosts > 0 && (
 						<div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-md">
 							<p className="text-sm text-blue-800 mb-2">

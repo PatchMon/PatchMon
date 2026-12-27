@@ -60,12 +60,12 @@ func (s *Service) stored(ctx context.Context) (*serverLink, *store.AccountLinkSe
 	return &serverLink{credential: credential{clientID: srv.ClientID, secret: secret}, install: install}, srv, nil
 }
 
-func (s *Service) serverLink(ctx context.Context) (*serverLink, error) {
+func (s *Service) serverLink(ctx context.Context, wait time.Duration) (*serverLink, error) {
 	l, _, err := s.stored(ctx)
 	if err != nil || l != nil {
 		return l, err
 	}
-	return s.register(ctx, false, waitLimit)
+	return s.register(ctx, false, wait)
 }
 
 func workKey(work string, bySweep bool) string {
@@ -213,20 +213,25 @@ func (s *Service) dropServer(ctx context.Context, l *serverLink) {
 
 // asServer runs a call that needs the server credential, proving again or registering again once when the portal asks for it.
 func asServer[T any](ctx context.Context, s *Service, call func(context.Context, *serverLink) (T, error)) (T, *serverLink, error) {
+	return asServerWithin(ctx, s, waitLimit, call)
+}
+
+// asServerWithin waits at most wait for a proof or a registration.
+func asServerWithin[T any](ctx context.Context, s *Service, wait time.Duration, call func(context.Context, *serverLink) (T, error)) (T, *serverLink, error) {
 	var zero T
-	l, err := s.serverLink(ctx)
+	l, err := s.serverLink(ctx, wait)
 	if err != nil {
 		return zero, nil, err
 	}
 	v, err := call(ctx, l)
 	if hasCode(err, codeProofRequired) {
-		if err = s.prove(ctx, false, waitLimit); err == nil {
+		if err = s.prove(ctx, false, wait); err == nil {
 			v, err = call(ctx, l)
 		}
 	}
 	if hasCode(err, codeInvalidClient) {
 		s.dropServer(ctx, l)
-		if l, err = s.serverLink(ctx); err != nil {
+		if l, err = s.serverLink(ctx, wait); err != nil {
 			return zero, nil, err
 		}
 		v, err = call(ctx, l)

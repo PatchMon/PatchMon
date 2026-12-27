@@ -121,15 +121,19 @@ func bothEnds(f *os.File) string {
 // waitOrLeave returns once run does, or errCommandStuck when it has not ended stopGrace after ctx. While a
 // command left behind is still there, no other is started.
 func waitOrLeave(ctx context.Context, run func() error) error {
-	done := make(chan error, 1)
-	go func() { done <- run() }()
+	var err error
+	done := make(chan struct{})
+	go func() {
+		err = run()
+		close(done)
+	}()
 	select {
-	case err := <-done:
+	case <-done:
 		return err
 	case <-ctx.Done():
 	}
 	select {
-	case err := <-done:
+	case <-done:
 		return err
 	case <-time.After(stopGrace):
 		stuckCommands.Add(1)

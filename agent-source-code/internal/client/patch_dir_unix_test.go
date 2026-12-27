@@ -135,3 +135,8 @@ func TestARefusedResultsFolderDoesNotFailADeliveredResult(t *testing.T) {
 		})
 	}
 }
+
+func TestPatchOutboxDiskFailureStillReportsForRoot(t *testing.T) {
+	asRoot(t, func(st *syscall.Stat_t) bool { return int(st.Uid) == os.Getuid() })
+	TestPatchOutboxDiskFailureStillReports(t)
+}

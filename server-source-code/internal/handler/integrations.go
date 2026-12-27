@@ -497,6 +497,9 @@ func (h *IntegrationsHandler) ReceiveIntegrationStatus(w http.ResponseWriter, r 
 		payload.Message = strings.ToValidUTF8(payload.Message[:maxIntegrationStatusMessage], "")
 	}
 
+	payload.Status, payload.InstallJobID = store.CutText(payload.Status, 64), store.CutText(payload.InstallJobID, 128)
+	payload.InstallEvents = store.CutInstallEvents(payload.InstallEvents)
+
 	if payload.Integration == "docker" {
 		switch payload.Status {
 		case DockerAccessReady, DockerAccessBlockedByPolicy, DockerAccessUnavailable:
@@ -603,8 +606,7 @@ func (h *IntegrationsHandler) AgentGetIntegrationStatus(w http.ResponseWriter, r
 	})
 }
 
-// recordInstallOutcome settles the install's job_history row when the agent
-// finishes after the install worker has stopped waiting.
+// recordInstallOutcome settles the install's job_history row: the install job ends once the command is sent.
 func (h *IntegrationsHandler) recordInstallOutcome(ctx context.Context, hostID, eventsJobID string, events interface{}) {
 	if h.jobHistory == nil || h.integrationStatus == nil {
 		return

@@ -62,7 +62,7 @@ func EnqueueRunSteps(q taskEnqueuer, contextHost, runID string) error {
 	if err != nil {
 		return err
 	}
-	_, err = q.Enqueue(asynq.NewTask(TypeAdvanceRunSteps, b, asynq.Queue(QueuePatching), asynq.MaxRetry(2)))
+	_, err = q.Enqueue(asynq.NewTask(TypeAdvanceRunSteps, b, asynq.Queue(QueueContextWork), asynq.MaxRetry(2)))
 	return err
 }
 
@@ -100,10 +100,7 @@ func (h *RunStepsHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 		return nil
 	}
 	if len(t.Payload()) == 0 {
-		forEachDB(ctx, h.defaultDB, h.poolCache, func(ctx context.Context, d *database.DB, host string) {
-			if d == nil {
-				return
-			}
+		sweepContexts(ctx, TypeAdvanceRunSteps, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
 			if err := h.Sweep(hostctx.WithDB(ctx, d), d, host); err != nil {
 				h.log.Warn("run steps: sweep failed", "context", host, "error", err)
 			}
