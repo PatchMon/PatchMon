@@ -161,6 +161,18 @@ func hostDirectory(entry string) bool {
 	return true
 }
 
+// identity is want with what the live guest says of itself.
+func (c guestConfig) identity(want hypervisor.Identity) hypervisor.Identity {
+	want.PlatformUID, want.HardwareUUID, want.MACs = "", "", c.macs(false)
+	if uid := c.platformUID(); uid != nil {
+		want.PlatformUID = *uid
+	}
+	if uuid := c.hardwareUUID(); uuid != nil {
+		want.HardwareUUID = *uuid
+	}
+	return want
+}
+
 func identityMismatch(c guestConfig, want hypervisor.Identity) string {
 	if uid := c.platformUID(); uid != nil && want.PlatformUID != "" && *uid != want.PlatformUID {
 		return "its Proxmox uid differs"
@@ -348,6 +360,16 @@ func (d *Driver) readiness(ctx context.Context, g *guest) (hypervisor.Readiness,
 	}
 	if g.conf.template() || g.clustered && !snapshotsOnClusters {
 		return refuse(hypervisor.CodeNotSupported)
+	}
+	if g.kind == hypervisor.KindContainer {
+		// Without this answer nobody could tell after the snapshot whether the container was thawed.
+		live, err := d.withFreezeState(ctx, g, "")
+		if err != nil {
+			return r, err
+		}
+		if live.freeze == freezeUnknown {
+			return refuse(hypervisor.CodeNotSupported)
+		}
 	}
 	all, err := d.storages(ctx, g.node)
 	if err != nil {
@@ -695,10 +717,10 @@ func (d *Driver) SnapshotStatus(ctx context.Context, want hypervisor.Identity, s
 	}
 	g, err := d.snapshotGuest(ctx, want)
 	if err != nil {
-		if !task.runs(want.ExternalID) && d.goneFromChangedGuest(ctx, g, err, s.Name) {
-			return hypervisor.State{State: hypervisor.SnapshotAbsent}, nil
+		if task.runs(want.ExternalID) || !d.goneFromChangedGuest(ctx, g, err, s.Name) {
+			return hypervisor.State{}, err
 		}
-		return hypervisor.State{}, err
+		return d.statusOfChangedGuest(ctx, g, err)
 	}
 	var list []snapshotEntry
 	var qemu string
@@ -803,9 +825,33 @@ func (g *guest) heldByAnother(e *snapshotEntry) bool {
 	return g.conf["lock"] != "" && !lockIsOurs(e, g.conf["lock"])
 }
 
-// goneFromChangedGuest reports whether the only thing wrong is the identity of a guest that has no snapshot called name.
+// statusOfChangedGuest answers for a guest that has no snapshot of ours any more, and still says what is wrong with it.
+func (d *Driver) statusOfChangedGuest(ctx context.Context, g *guest, changed error) (hypervisor.State, error) {
+	g.want = g.conf.identity(g.want)
+	qemu, err := d.runState(ctx, g)
+	if err != nil {
+		return hypervisor.State{}, err
+	}
+	task, err := d.runningTask(ctx)
+	if err != nil {
+		return hypervisor.State{}, err
+	}
+	if task.runs(g.id) {
+		return hypervisor.State{}, changed
+	}
+	st := hypervisor.State{State: hypervisor.SnapshotAbsent}
+	if err := d.lookAtGuest(ctx, g, nil, qemu, &st); err != nil {
+		return hypervisor.State{}, err
+	}
+	if g.conf["lock"] != "" {
+		return hypervisor.State{}, changed
+	}
+	return st, nil
+}
+
+// goneFromChangedGuest reports whether the only thing wrong is the identity of an unlocked guest that has no snapshot called name.
 func (d *Driver) goneFromChangedGuest(ctx context.Context, g *guest, why error, name string) bool {
-	if g == nil || hypervisor.CodeOf(why, "") != hypervisor.CodeIdentityChanged {
+	if g == nil || hypervisor.CodeOf(why, "") != hypervisor.CodeIdentityChanged || g.conf["lock"] != "" {
 		return false
 	}
 	list, err := d.snapshots(ctx, g)
