@@ -872,7 +872,8 @@ const HostMobileCardImpl = ({
 								: "text-secondary-900 hover:text-secondary-700 dark:text-white dark:hover:text-secondary-200"
 						}`}
 					>
-						{host.updatesCount || 0} Updates
+						{host.updatesCount || 0}{" "}
+						{host.updatesCount === 1 ? "Update" : "Updates"}
 					</button>
 				)}
 				{has("security_updates") && (
