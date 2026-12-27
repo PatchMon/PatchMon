@@ -150,6 +150,7 @@ describe("VerifyLink", () => {
 			"node_no_answer",
 			/pve1 did not answer in time, so PatchMon could not check the link\./,
 		],
+		["check_failed", /pve1 ran into an error and could not check the link\./],
 		["provider_busy", /pve1 was busy with other tasks for too long/],
 	])("gives the reason when it comes with the link: %s", (code, text) => {
 		const { container } = show({ ...LINK, problem_code: code });

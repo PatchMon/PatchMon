@@ -82,6 +82,10 @@ describe("reason texts", () => {
 			text: "pve1 did not answer in time, so PatchMon did not start a snapshot.",
 			fix: "Check the agent on pve1, then patch db-01 again.",
 		});
+		expect(reasonInfo("check_failed", names)).toMatchObject({
+			text: "pve1 could not check db-01, so PatchMon did not start a snapshot.",
+			fix: "Check the agent on pve1, then patch db-01 again.",
+		});
 		expect(reasonInfo("old_snapshot_not_removed", names)).toMatchObject({
 			text: "The older snapshot of db-01 could not be deleted, so PatchMon did not take a new one.",
 			fix: "The list of snapshots on the host's page says why.",
@@ -92,6 +96,11 @@ describe("reason texts", () => {
 		expect(
 			deleteProblem({ last_code: "node_no_answer", node_name: "pve2" }),
 		).toBe("pve2 did not answer in time. Check the agent on pve2.");
+		expect(
+			deleteProblem({ last_code: "check_failed", node_name: "pve2" }),
+		).toBe(
+			"pve2 ran into an error when it checked the guest. Check the agent on pve2.",
+		);
 		expect(deleteProblem({ last_code: "node_no_answer" })).toBe(
 			"The hypervisor did not answer in time. Check the agent on the hypervisor.",
 		);
