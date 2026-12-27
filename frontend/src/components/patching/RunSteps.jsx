@@ -1,5 +1,11 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Camera, RefreshCw, Trash2 } from "lucide-react";
+import {
+	AlertTriangle,
+	Camera,
+	ChevronRight,
+	RefreshCw,
+	Trash2,
+} from "lucide-react";
 import { useId } from "react";
 import { Link } from "react-router-dom";
 import { useConfirm } from "../../contexts/ConfirmContext";
@@ -94,6 +100,8 @@ export const useDeleteSnapshot = (onDeleted) => {
 	return { ask, pending: mutation.isPending };
 };
 
+const ofDeletedHost = (snapshot) => snapshot.host_id === null;
+
 const ConfirmThawed = ({ snapshot }) => {
 	const confirm = useConfirm();
 	const toast = useToast();
@@ -111,8 +119,10 @@ const ConfirmThawed = ({ snapshot }) => {
 	const ask = async () => {
 		const ok = await confirm({
 			title: "Confirm that the guest is running again",
-			message: `Check first that programs in ${snapshot.host_name || guestTitle(snapshot)} can write to its disks. PatchMon then closes the alert and may patch this host again. It changes nothing on the guest.`,
+			message: `Check first that programs in ${snapshot.host_name || guestTitle(snapshot)} can write to its disks. PatchMon then closes the alert${ofDeletedHost(snapshot) ? "" : " and may patch this host again"}. It changes nothing on the guest.`,
 			confirmLabel: "The guest is running again",
+			subtitle: "PatchMon cannot check this itself",
+			variant: "primary",
 		});
 		if (ok) mutation.mutate();
 	};
@@ -131,8 +141,12 @@ const ConfirmThawed = ({ snapshot }) => {
 export const RollbackHelp = ({ snapshot }) => {
 	const { steps, command } = rollbackHelp(snapshot);
 	return (
-		<details className="rounded-md border border-secondary-200 dark:border-secondary-600 p-3">
-			<summary className="cursor-pointer text-sm font-medium text-secondary-900 dark:text-white min-h-[44px] md:min-h-0 flex items-center">
+		<details className="group rounded-md border border-secondary-200 dark:border-secondary-600 p-3">
+			<summary className="cursor-pointer text-sm font-medium text-secondary-900 dark:text-white min-h-[44px] md:min-h-0 flex items-center gap-2 [&::-webkit-details-marker]:hidden">
+				<ChevronRight
+					aria-hidden="true"
+					className="h-4 w-4 flex-shrink-0 transition-transform group-open:rotate-90"
+				/>
 				How to go back to this snapshot
 			</summary>
 			<div className="mt-2 flex flex-col gap-3 text-sm text-secondary-700 dark:text-secondary-200 [overflow-wrap:anywhere]">
@@ -154,8 +168,9 @@ export const RollbackHelp = ({ snapshot }) => {
 					<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
 					<span>
 						Everything written to the guest since the snapshot is lost, not only
-						the updates. Its next scheduled run installs the updates again, so
-						change its policy first if you do not want that.
+						the updates.
+						{!ofDeletedHost(snapshot) &&
+							" Its next scheduled run installs the updates again, so change its policy first if you do not want that."}
 					</span>
 				</p>
 			</div>
@@ -205,6 +220,7 @@ export const SnapshotDetails = ({
 				id: snapshot.external_id,
 				since: snapshot.stuck_at,
 				thawed: snapshot.thawed,
+				hostDeleted: ofDeletedHost(snapshot),
 				platform: snapshot.platform,
 			})
 		: null;

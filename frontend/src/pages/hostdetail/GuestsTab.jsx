@@ -31,7 +31,6 @@ import {
 } from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
-	entryInfo,
 	guestState,
 	guestTitle,
 	hostLabel,
@@ -41,6 +40,7 @@ import {
 	KIND_LABELS,
 	METHOD_LABELS,
 	platformText,
+	verifyEntryInfo,
 } from "../../utils/hypervisorText";
 
 const PAGE_SIZE = 50;
@@ -168,7 +168,7 @@ const GuestList = ({ hostId, host, platform }) => {
 			const n = result?.queued ?? 0;
 			const skipped = result?.not_ready ?? [];
 			if (skipped.length > 0) {
-				const { text, fix } = entryInfo(skipped[0], platform);
+				const { text, fix } = verifyEntryInfo(skipped[0], platform);
 				toast.warning(
 					`${hostsCount(skipped.length)} could not be checked. ${[text, fix].filter(Boolean).join(" ")}`,
 				);

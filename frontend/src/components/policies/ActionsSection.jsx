@@ -92,7 +92,7 @@ const ActionsSection = ({
 						disabled={disabled}
 						error={errorFor(errors, "keep_days")}
 						onChange={(v) => update({ keep_days: v })}
-						help="From 1 to 14. PatchMon then deletes it. If the run failed, it is kept for 7 days from the failure instead."
+						help="From 1 to 14. PatchMon then deletes it. If the run failed or the host is not healthy after it, it is kept for at least 7 days from then."
 					/>
 					<p className="md:col-span-2 text-xs text-secondary-600 dark:text-secondary-300">
 						<span className="badge-secondary mr-1.5">Beta on clusters</span>
