@@ -404,13 +404,53 @@ The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as 
 | Platform | Command | Ready for 2.2.0 when |
 |----------|---------|----------------------|
 | Linux, FreeBSD, macOS | `sudo ls -l /etc/patchmon/policy.yaml; sudo cat /etc/patchmon/policy.yaml` | There is no such file, or the first line starts with `-rw-r--r--` and names `root` as the owner, and `mode` is missing or is the one you want |
-| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also run the install command again in any case, once your server runs 2.2.0: the agent trusts the file only in a data folder that the 2.2.0 installer has locked down, and this check does not show that |
+| Windows, in PowerShell as administrator | `Get-Acl "$env:ProgramData\PatchMon\policy.yaml" \| Format-List Owner, AccessToString; Get-Content "$env:ProgramData\PatchMon\policy.yaml"` | There is no such file, or the owner is Administrators or SYSTEM, only those two have access, and `mode` is missing or is the one you want. If the file exists, also follow [Windows hosts with a `policy.yaml`](#windows-policy-file) once your server runs 2.2.0 |
 
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
 
 ```bash
 sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
+
+##### Windows Hosts With a `policy.yaml` {#windows-policy-file}
+
+The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer made. Until you have run that installer, it refuses patch runs on the host. **The installer replaces an older data folder and does not bring `policy.yaml` back. Without the file, PatchMon may patch and reboot the host.** So save the file first and put it back straight after the install. Do this once your server runs 2.2.0, and make sure no patch run is queued or due for the host until you have finished. Use one PowerShell window, opened as administrator:
+
+1. Save the file:
+
+   ```powershell
+   Copy-Item -LiteralPath "$env:ProgramData\PatchMon\policy.yaml" -Destination "$env:USERPROFILE\patchmon-policy.yaml" -ErrorAction Stop
+   ```
+
+2. Read the copy and check that it holds the settings you want. If this shows an error or nothing, stop here:
+
+   ```powershell
+   Get-Content -LiteralPath "$env:USERPROFILE\patchmon-policy.yaml"
+   ```
+
+3. On the host's page in PatchMon, click the key icon (**View host credentials**), then **Regenerate** on the **Quick Install** tab. Copy the install command and run it in the PowerShell window.
+
+4. As soon as it has finished, put the file back:
+
+   ```powershell
+   Stop-Service PatchMonAgent
+   Copy-Item -LiteralPath "$env:USERPROFILE\patchmon-policy.yaml" -Destination "$env:ProgramData\PatchMon\policy.yaml" -ErrorAction Stop
+   icacls "$env:ProgramData\PatchMon\policy.yaml" /reset
+   icacls "$env:ProgramData\PatchMon\policy.yaml" /setowner "*S-1-5-32-544"
+   Start-Service PatchMonAgent
+   ```
+
+5. Check what the agent makes of it:
+
+   ```powershell
+   & "$env:ProgramFiles\PatchMon\patchmon-agent.exe" diagnostics
+   ```
+
+   The **Host Policy** section must show the mode from your file. If it says that the file does not exist or is not trusted, do step 4 again.
+
+Later installs keep the file, because the folder is then the new one.
+
+##### What the Agent Makes of the File
 
 Once an agent runs 2.2.0, it tells you itself what it makes of the file. `sudo patchmon-agent diagnostics` (on Windows, `& 'C:\Program Files\PatchMon\patchmon-agent.exe' diagnostics` as administrator) has a **Host Policy** section with the mode, whether patch runs are allowed, and the reason and the fix when they are not.
 
@@ -5562,7 +5602,7 @@ sudo pkill -f 'patchmon-agent serve' && sudo /usr/local/bin/patchmon-agent serve
 This concerns hosts where `systemctl` is installed but systemd is not running, as in some containers. The old agent performs the restart during the update to 2.2.0, and it can fail there. If the host stays offline in PatchMon after the update, start the agent once as root:
 
 ```bash
-/usr/local/bin/patchmon-agent serve &
+nohup /usr/local/bin/patchmon-agent serve >/dev/null 2>&1 &
 ```
 
 Restarting the host or container works as well if `crontab -l`, run as root, shows the `@reboot` entry above and cron runs there. From 2.2.0 on, the agent restarts itself on such hosts.
