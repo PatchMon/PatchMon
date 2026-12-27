@@ -2924,7 +2924,7 @@ To replace the licence, replace the file; the server picks it up within 15 minut
 
 #### Joining your IT provider's fleet {#fleet-join-code}
 
-If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join.
+If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join. A workspace on PatchMon Cloud cannot join a fleet.
 
 **Whoever controls `.env` agrees to the join.** With a code in `.env` the server does not ask again.
 
@@ -2940,6 +2940,7 @@ Your server sends a summary to the provider about every 5 minutes. The provider 
 | How many hosts it has, in total and in the last 30 days | |
 | How many hosts have updates waiting | |
 | How many hosts have security updates waiting, and how many different packages these are | |
+| If the provider gives you a licence: why it could not be installed | |
 | Totals per client with their names, only if you switch on **Share totals per client**. The switch is there only if your server has clients of its own | |
 
 **Settings → Licence** lists what this server shares, under **What is shared**. You need the **Manage licence** permission to see it, and to join or leave.
@@ -3012,7 +3013,7 @@ While the server has no working licence of its own, PatchMon sends people to the
 | The menu | **Managed** next to **Licence** |
 | A page that needs a PRO module | That people should ask the provider |
 
-Everybody who signs in on the server sees the provider's name. If the provider's server sends no name, its address is shown.
+Everybody who signs in on the server sees the provider's name, except external users (people of a client who see only their own hosts). If the provider's server sends no name, its address is shown.
 
 **Apply licence** stays. With a working licence of your own, also the free Community Registered one or a trial, you see the normal pages again. The same goes for a paid licence of your own that has ended, because you can still renew it.
 
@@ -3020,7 +3021,9 @@ Everybody who signs in on the server sees the provider's name. If the provider's
 
 Go to **Settings → Licence** and click **Leave fleet**. This works also when the provider's server cannot be reached. Your hosts and data stay, and the normal pages come back at once. To join again you need a new code.
 
-If you leave within about a day after you moved the server or restored it from a backup, the provider may not be told. Ask them to remove your server from their fleet.
+**If your licence comes from the provider,** PRO features stop straight away when you leave, unless you apply your own licence first.
+
+If you leave within about a day after you moved the server or restored it from a backup, the provider may not be told. Ask them to remove your server from their fleet. A licence from the provider then stays until you choose **Remove licence**.
 
 #### CVE scanning
 
