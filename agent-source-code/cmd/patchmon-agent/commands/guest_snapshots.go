@@ -44,6 +44,8 @@ var guestOpLimits = map[string]time.Duration{
 
 var (
 	guestMutating atomic.Bool
+	// snapshotInHand is the snapshot this process is preparing or taking. Until its task runs, nothing else shows that it will come.
+	snapshotInHand atomic.Pointer[string]
 	// These count where root is, so also when their agent has gone.
 	patchesUnderWay, restartsUnderWay atomic.Int32
 )
@@ -95,8 +97,14 @@ func runGuestOperation(ctx context.Context, req *privileged.Request, policyPath 
 	case privileged.OpGuestCheck:
 		return codedResult(p.Check(ctx, *req.Guest))
 	case privileged.OpGuestSnapshotCreate:
+		inHand := snapshotKey(req)
+		snapshotInHand.Store(&inHand)
+		defer snapshotInHand.Store(nil)
 		return codedResult(p.CreateSnapshot(ctx, *req.Guest, *req.Snapshot))
 	case privileged.OpGuestSnapshotStatus:
+		if inHand := snapshotInHand.Load(); inHand != nil && *inHand == snapshotKey(req) {
+			return hypervisor.State{State: hypervisor.SnapshotCreating}, nil
+		}
 		return codedResult(p.SnapshotStatus(ctx, *req.Guest, *req.Snapshot))
 	case privileged.OpGuestSnapshotDelete:
 		if err := p.DeleteSnapshot(ctx, *req.Guest, *req.Snapshot); err != nil {
@@ -105,6 +113,10 @@ func runGuestOperation(ctx context.Context, req *privileged.Request, policyPath 
 		return map[string]bool{"deleted": true}, nil
 	}
 	return nil, errors.New("unknown guest operation")
+}
+
+func snapshotKey(req *privileged.Request) string {
+	return req.Guest.ExternalID + " " + req.Snapshot.Name
 }
 
 func codedResult[T any](res T, err error) (any, error) {

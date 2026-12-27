@@ -273,6 +273,65 @@ func TestNoPatchOfTheNodeWhileASnapshotTaskOutlivesItsAgent(t *testing.T) {
 	}
 }
 
+type preparingHypervisor struct {
+	snapshotHypervisor
+	during func()
+}
+
+func (h *preparingHypervisor) CreateSnapshot(context.Context, hypervisor.Identity, hypervisor.Snapshot) (hypervisor.Ref, error) {
+	h.during()
+	return hypervisor.Ref{}, nil
+}
+
+func TestStatusSaysCreatingFromTheFirstMomentOfACreate(t *testing.T) {
+	resetPatchGuard(t)
+	hv := &preparingHypervisor{}
+	useHypervisor(t, hv, allowed)
+	status, err := contractJob(t, "job_snapshot_status.json").request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := func(req *privileged.Request) string {
+		t.Helper()
+		res, err := runGuestOperation(t.Context(), req, "")
+		st, ok := res.(hypervisor.State)
+		if err != nil || !ok {
+			t.Fatal(res, err)
+		}
+		if st.State == hypervisor.SnapshotCreating && (st.Thawed != nil || st.CanFreeze != nil || st.Problem != nil) {
+			t.Errorf("says more than it knows: %+v", st)
+		}
+		return st.State
+	}
+	create, err := contractJob(t, "job_snapshot_create.json").request()
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked := false
+	hv.during = func() {
+		asked = true
+		if got := ask(status); got != hypervisor.SnapshotCreating {
+			t.Errorf("while the snapshot is prepared: %s", got)
+		}
+		for name, change := range map[string]func(g *hypervisor.Identity, s *hypervisor.Snapshot){
+			"another guest":    func(g *hypervisor.Identity, _ *hypervisor.Snapshot) { g.ExternalID = "105" },
+			"another snapshot": func(_ *hypervisor.Identity, s *hypervisor.Snapshot) { s.Name = "patchmon-20261229T0200-00000000" },
+		} {
+			g, s := *status.Guest, *status.Snapshot
+			change(&g, &s)
+			if got := ask(&privileged.Request{Op: status.Op, Guest: &g, Snapshot: &s}); got != hypervisor.SnapshotAbsent {
+				t.Errorf("%s: %s", name, got)
+			}
+		}
+	}
+	if _, err := runGuestOperation(t.Context(), create, ""); err != nil || !asked {
+		t.Fatal(asked, err)
+	}
+	if got := ask(status); got != hypervisor.SnapshotAbsent {
+		t.Errorf("afterwards the guest itself is asked: %s", got)
+	}
+}
+
 type deadlineHypervisor struct {
 	snapshotHypervisor
 	left time.Duration
