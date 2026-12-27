@@ -3392,7 +3392,12 @@ PatchMon does not stop the task, because that can leave the guest locked, paused
    for p in $(pgrep -x bindfs); do awk -v p=$p '{for (i=7; i<NF && $i != "-"; i++); t=$(i+1)} t ~ /^fuse/ && t != "fuse.lxcfs" && t != "fusectl" {split($3,a,":"); print p, a[2], $5}' /proc/$p/mountinfo; done
    ```
 
-   Each line shows a process, the number of the connection and the folder, for example `7818 57 /mnt/f`. Take only the line with the folder of your mount, never one under `/proc` or `/sys`. The command finds the processes of all containers on the node, so make sure that `cat /proc/7818/cgroup` names `lxc/112/`. Do not guess the number: Proxmox VE uses such a connection for all containers of the node together. Then end the one of your mount:
+   Each line shows a process, the number of the connection and the folder, for example `7818 57 /mnt/f`. The list covers all containers on the node, and two containers can use the same folder. So take a line only if both are true:
+
+   - The folder is the one of your mount. Never take a line under `/proc` or `/sys`.
+   - The process belongs to your container: `cat /proc/7818/cgroup` names `lxc/112/`.
+
+   Do not guess the number: Proxmox VE uses such a connection for all containers of the node together. Then end the one of your mount:
 
    ```bash
    echo 1 > /sys/fs/fuse/connections/57/abort
