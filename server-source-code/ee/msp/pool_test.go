@@ -223,10 +223,15 @@ func TestSchemaChangesStayHiddenFromClients(t *testing.T) {
 	if _, err := d.Exec(ctx, `SELECT new_id FROM hosts`); err == nil {
 		t.Error("a column whose type has no blank value is visible")
 	}
-	for _, table := range []string{"hypervisors", "hypervisor_guests", "host_hypervisor_links", "guest_jobs", "guest_snapshots", "patch_run_steps"} {
+	for _, table := range []string{"hypervisors", "hypervisor_guests", "host_hypervisor_links"} {
 		var n int
 		if err := d.RawQueryRow(ctx, `SELECT count(*) FROM `+table).Scan(&n); err != nil || n != 0 {
 			t.Errorf("%s: %d rows, %v", table, n, err)
+		}
+	}
+	for _, table := range []string{"guest_jobs", "guest_snapshots", "patch_run_steps"} {
+		if _, err := d.Exec(ctx, `SELECT 1 FROM `+table); err == nil {
+			t.Errorf("a client user's connection can read %s", table)
 		}
 	}
 	for path, total := range map[string]int{"": 2, "&search=4242": 0, "&hypervisor=privatemark": 0, "&guest_kind=vm": 0, "&guest_kind=none": 2} {

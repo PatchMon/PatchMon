@@ -124,9 +124,6 @@ var clientViews = []clientView{
 	{name: "hypervisors", where: hidden},
 	{name: "hypervisor_guests", where: hidden},
 	{name: "host_hypervisor_links", where: hidden},
-	{name: "guest_jobs", where: hidden},
-	{name: "guest_snapshots", where: hidden},
-	{name: "patch_run_steps", where: hidden},
 }
 
 const createAnchorSQL = `DO $$ BEGIN
