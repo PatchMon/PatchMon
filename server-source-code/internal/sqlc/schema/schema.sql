@@ -1976,7 +1976,7 @@ CREATE TABLE IF NOT EXISTS guest_snapshots (
     last_code TEXT,
     last_error TEXT,
     ask_at TIMESTAMPTZ,
-    stuck_code TEXT CHECK (stuck_code IN ('guest_locked', 'guest_paused')),
+    stuck_code TEXT CHECK (stuck_code IN ('guest_locked', 'guest_paused', 'guest_frozen', 'task_hanging')),
     stuck_at TIMESTAMPTZ,
     stuck_answers INTEGER NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL
