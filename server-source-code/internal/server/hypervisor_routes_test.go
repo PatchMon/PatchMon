@@ -107,6 +107,7 @@ func TestHypervisorRoutesNeedTheirPermissions(t *testing.T) {
 		{http.MethodGet, host + "/guest-snapshots", "", http.StatusOK, http.StatusForbidden},
 		{http.MethodPost, "/api/v1/policies/readiness", `{"host_ids":[]}`, http.StatusOK, http.StatusForbidden},
 		{http.MethodDelete, "/api/v1/guest-snapshots/" + hostID, "", http.StatusForbidden, http.StatusForbidden},
+		{http.MethodPost, "/api/v1/guest-snapshots/" + hostID + "/confirm-thawed", "", http.StatusForbidden, http.StatusForbidden},
 	} {
 		if got := call(viewer, c.method, c.path, c.body); got != c.viewer {
 			t.Errorf("%s %s as a viewer: %d, want %d", c.method, c.path, got, c.viewer)

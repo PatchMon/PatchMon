@@ -23,6 +23,8 @@ CREATE INDEX IF NOT EXISTS guest_jobs_open ON guest_jobs (status, deadline_at) W
 CREATE INDEX IF NOT EXISTS guest_jobs_host ON guest_jobs (host_id, created_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS guest_jobs_one_change_per_node ON guest_jobs (node_host_id)
     WHERE op IN ('snapshot_create', 'snapshot_delete') AND status IN ('sent', 'started');
+CREATE UNIQUE INDEX IF NOT EXISTS guest_jobs_one_proof_per_host ON guest_jobs (host_id)
+    WHERE op = 'read_proof' AND status IN ('queued', 'sent', 'started');
 
 CREATE TABLE IF NOT EXISTS guest_snapshots (
     id TEXT PRIMARY KEY,
@@ -54,6 +56,9 @@ CREATE TABLE IF NOT EXISTS guest_snapshots (
     stuck_code TEXT CHECK (stuck_code IN ('guest_locked', 'guest_paused', 'guest_frozen', 'task_hanging')),
     stuck_at TIMESTAMPTZ,
     stuck_answers INTEGER NOT NULL DEFAULT 0,
+    thawed BOOLEAN,
+    thaw_needed BOOLEAN NOT NULL DEFAULT false,
+    thaw_confirmed BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMPTZ NOT NULL
 );
 

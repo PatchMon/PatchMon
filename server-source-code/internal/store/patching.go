@@ -1542,6 +1542,12 @@ func (t disruptionTx) MarkRebootSent(ctx context.Context, id string, bootTime *t
 	return n > 0, err
 }
 
+// GuestIsStuck reports whether a snapshot may have left the host locked, paused or frozen.
+func (s *PatchRunsStore) GuestIsStuck(ctx context.Context, hostID string) (bool, error) {
+	snap, err := StuckSnapshotOf(ctx, s.db.DB(ctx).Queries, hostID)
+	return snap != nil, err
+}
+
 // LinkedNode is the hypervisor node a host has a verified link to, or "".
 func (s *PatchRunsStore) LinkedNode(ctx context.Context, hostID string) (string, error) {
 	id, err := s.db.DB(ctx).Queries.GetLinkedNodeID(ctx, hostID)

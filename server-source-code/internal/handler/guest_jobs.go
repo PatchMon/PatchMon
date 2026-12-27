@@ -18,6 +18,8 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // MaxGuestJobResult is the longest answer of a node to a guest job.
@@ -179,6 +181,7 @@ func (h *HypervisorsHandler) ConfirmLink(w http.ResponseWriter, r *http.Request)
 type snapshotResponse struct {
 	ID              string     `json:"id"`
 	HostID          *string    `json:"host_id"`
+	HostName        string     `json:"host_name"`
 	NodeHostID      *string    `json:"node_host_id"`
 	PatchRunID      *string    `json:"patch_run_id"`
 	Name            string     `json:"name"`
@@ -198,13 +201,16 @@ type snapshotResponse struct {
 	LastCode        *string    `json:"last_code"`
 	LastError       *string    `json:"last_error"`
 	StuckCode       *string    `json:"stuck_code"`
+	StuckAt         *time.Time `json:"stuck_at"`
+	// Thawed is what the node last said about the guest's file systems, null when it does not know.
+	Thawed *bool `json:"thawed"`
 	// Clustered is null when the node is no longer in PatchMon.
 	Clustered *bool `json:"clustered"`
 }
 
 func snapshotJSON(s db.GuestSnapshot, clustered map[string]bool) snapshotResponse {
 	if s.StuckAnswers < 2 {
-		s.StuckCode = nil
+		s.StuckCode, s.StuckAt = nil, pgtype.Timestamptz{}
 	}
 	var inCluster *bool
 	if s.NodeHostID != nil {
@@ -212,9 +218,9 @@ func snapshotJSON(s db.GuestSnapshot, clustered map[string]bool) snapshotRespons
 			inCluster = &c
 		}
 	}
-	return snapshotResponse{Clustered: inCluster, ID: s.ID, HostID: s.HostID, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
+	return snapshotResponse{Clustered: inCluster, ID: s.ID, HostID: s.HostID, HostName: s.HostName, NodeHostID: s.NodeHostID, PatchRunID: s.PatchRunID, Name: s.Name, NodeName: s.NodeName, ExternalID: s.ExternalID, Kind: s.Kind, Platform: s.Platform, IDLabel: s.IDLabel,
 		UncoveredMounts: s.UncoveredMounts, Attempts: s.Attempts,
-		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError, StuckCode: s.StuckCode}
+		State: s.State, TakenAt: pgtime.PtrTz(s.TakenAt), DeleteAfter: s.DeleteAfter.Time.UTC(), DeletedAt: pgtime.PtrTz(s.DeletedAt), Healthy: s.Healthy, Frozen: s.Frozen, LastCode: s.LastCode, LastError: s.LastError, StuckCode: s.StuckCode, StuckAt: pgtime.PtrTz(s.StuckAt), Thawed: s.Thawed}
 }
 
 // ListSnapshots handles GET /hosts/{hostId}/guest-snapshots.
@@ -224,9 +230,13 @@ func (h *HypervisorsHandler) ListSnapshots(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	rows, err := h.jobs.Snapshots(r.Context(), host.ID)
+	var here []db.GuestSnapshot
+	if err == nil {
+		here, err = h.jobs.OnNode(r.Context(), host.ID)
+	}
 	var clustered map[string]bool
 	if err == nil {
-		clustered, err = h.jobs.Clustered(r.Context(), rows...)
+		clustered, err = h.jobs.Clustered(r.Context(), slices.Concat(rows, here)...)
 	}
 	if err != nil {
 		slog.Error("hypervisor: could not list snapshots", "host_id", host.ID, "error", err)
@@ -237,7 +247,33 @@ func (h *HypervisorsHandler) ListSnapshots(w http.ResponseWriter, r *http.Reques
 	for i, s := range rows {
 		out[i] = snapshotJSON(s, clustered)
 	}
-	JSON(w, http.StatusOK, map[string]any{"snapshots": out})
+	open := make([]snapshotResponse, len(here))
+	for i, s := range here {
+		open[i] = snapshotJSON(s, clustered)
+	}
+	JSON(w, http.StatusOK, map[string]any{"snapshots": out, "open_on_node": open})
+}
+
+// ConfirmThawed handles POST /guest-snapshots/{snapshotId}/confirm-thawed.
+func (h *HypervisorsHandler) ConfirmThawed(w http.ResponseWriter, r *http.Request) {
+	id := chi.URLParam(r, "snapshotId")
+	if !isValidPatchUUID(id) {
+		Error(w, http.StatusNotFound, "Snapshot not found")
+		return
+	}
+	err := h.jobs.ConfirmThawed(r.Context(), id, linkAudit(r), h.now().UTC())
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		Error(w, http.StatusNotFound, "Snapshot not found")
+	case errors.Is(err, store.ErrNotToConfirm):
+		JSON(w, http.StatusConflict, map[string]string{"error": "There is nothing to confirm for this guest, or its hypervisor says that its file systems are still frozen", "code": "thaw_not_confirmable"})
+	case err != nil:
+		slog.Error("hypervisor: could not confirm that a guest is thawed", "snapshot_id", id, "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to store the confirmation")
+	default:
+		h.advance(r.Context(), "")
+		JSON(w, http.StatusOK, map[string]string{"id": id})
+	}
 }
 
 // DeleteSnapshot handles DELETE /guest-snapshots/{snapshotId}.

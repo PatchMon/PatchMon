@@ -162,14 +162,22 @@ func (h *RunStepsHandler) agentsIn(contextHost string) contextAgents {
 }
 
 // sendJobs sends each waiting job whose node is connected. A job is claimed first, so two servers never both send
-// it, and a node is never asked to make or remove two snapshots at once.
+// it, and a node is never asked to make or remove two snapshots at once. The jobs a node has no place for yet stay queued.
 func (h *RunStepsHandler) sendJobs(ctx context.Context, d *database.DB, contextHost string) error {
 	jobs := h.jobs(d)
 	queued, err := jobs.Queued(ctx, h.now())
 	if err != nil {
 		return err
 	}
+	if len(queued) == 0 {
+		return nil
+	}
+	reads, err := jobs.ReadsUnderWay(ctx)
+	if err != nil {
+		return err
+	}
 	in := h.agentsIn(contextHost)
+	var full []string
 	for _, j := range queued {
 		if !in.HasCapability(j.NodeApiID, hypervisor.CapabilityGuestJobs) {
 			continue
@@ -177,27 +185,41 @@ func (h *RunStepsHandler) sendJobs(ctx context.Context, d *database.DB, contextH
 		if j.Op == store.GuestJobReadProof && !in.HasCapability(j.HostApiID, hypervisor.CapabilityGuestProof) {
 			continue
 		}
-		claimed, err := jobs.Claim(ctx, j.ID, j.Op, h.now())
+		read := store.IsGuestRead(j.Op)
+		if read && reads[j.NodeHostID] >= store.MaxGuestReads {
+			full = append(full, j.ID)
+			continue
+		}
+		job, err := jobs.Claim(ctx, j.ID, j.Op, h.now())
 		if err != nil {
 			return err
 		}
-		if !claimed {
+		if job == nil {
+			if read {
+				full = append(full, j.ID)
+			}
 			continue
 		}
-		if j.Op == store.GuestJobReadProof && j.Proof != nil {
-			err = sendJSONInTaskScope(h.agents, j.HostApiID, contextHost, map[string]any{"type": "guest_proof", "proof": *j.Proof, "ttl_seconds": guestProofTTLSeconds})
+		if read {
+			reads[j.NodeHostID]++
+		}
+		if j.Op == store.GuestJobReadProof && job.Proof != nil {
+			err = sendJSONInTaskScope(h.agents, j.HostApiID, contextHost, map[string]any{"type": "guest_proof", "proof": *job.Proof, "ttl_seconds": guestProofTTLSeconds})
 		}
 		if err == nil {
-			err = sendJSONInTaskScope(h.agents, j.NodeApiID, contextHost, json.RawMessage(j.Request))
+			err = sendJSONInTaskScope(h.agents, j.NodeApiID, contextHost, json.RawMessage(job.Request))
 		}
 		if err != nil {
 			h.log.Warn("run steps: could not send a guest job; it stays queued", "job_id", j.ID, "op", j.Op, "error", err)
 			if err := jobs.Unclaim(ctx, j.ID); err != nil {
 				return err
 			}
+			if read {
+				reads[j.NodeHostID]--
+			}
 		}
 	}
-	return nil
+	return jobs.KeepQueued(ctx, full, h.now())
 }
 
 // stepRun is one run held in a transaction.
@@ -264,11 +286,15 @@ func (r *stepRun) move(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	actions, err := hypervisor.ParseActions(r.Actions)
-	if err != nil {
-		return false, err
-	}
 	action := hypervisor.SnapshotAction(actions)
-	if action == nil {
+	if (err != nil || action == nil) && *r.Phase == "pre" && r.Status == "running" {
+		why, err := r.reason(ctx, hypervisor.SnapshotFailed)
+		if err != nil {
+			return false, err
+		}
+		return false, r.end(ctx, "failed", why, "The actions stored with this run hold no snapshot, so nothing was patched.")
+	}
+	if err != nil || action == nil {
 		return false, r.q.SkipOpenPatchRunSteps(ctx, db.SkipOpenPatchRunStepsParams{PatchRunID: r.ID, Now: tz(r.now)})
 	}
 	r.action = *action
@@ -531,7 +557,7 @@ func (r *stepRun) ask(ctx context.Context, s db.PatchRunStep, g hypervisor.Actio
 	} else {
 		id, err = store.StartCheck(ctx, r.q, r.now, g, r.ID)
 	}
-	if err != nil {
+	if err != nil || id == "" {
 		return err
 	}
 	return r.setJob(ctx, s, &id, nil)
@@ -785,6 +811,13 @@ func (r *stepRun) guestSnapshot(ctx context.Context, s db.PatchRunStep) (bool, e
 		return false, err
 	}
 	if !ok {
+		older, err := r.q.GetLiveSnapshotOfGuest(ctx, db.GetLiveSnapshotOfGuestParams{NodeHostID: g.NodeID(), ExternalID: g.Identity().ExternalID})
+		if err == nil {
+			err = r.setJob(ctx, s, nil, &older.ID)
+		}
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, err
+		}
 		return r.failCode(ctx, s, hypervisor.SnapshotExists, nil, true)
 	}
 	return false, r.setJob(ctx, s, &jobID, &snapshotID)

@@ -14,9 +14,10 @@ LEFT JOIN hosts n ON n.id = hv.host_id
 WHERE h.id = ANY(sqlc.arg('host_ids')::text[])
 ORDER BY h.id;
 
--- name: InsertGuestJob :exec
+-- name: InsertGuestJob :execrows
 INSERT INTO guest_jobs (id, node_host_id, host_id, op, request, proof, patch_run_id, snapshot_id, guest_id, requested_by_user_id, status, deadline_at, created_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12);
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12)
+ON CONFLICT (host_id) WHERE op = 'read_proof' AND status IN ('queued', 'sent', 'started') DO NOTHING;
 
 -- name: GetGuestJob :one
 SELECT * FROM guest_jobs WHERE id = $1;
@@ -25,21 +26,34 @@ SELECT * FROM guest_jobs WHERE id = $1;
 SELECT * FROM guest_jobs WHERE id = $1 FOR UPDATE;
 
 -- name: ListQueuedGuestJobs :many
-SELECT j.id, j.op, j.request, j.proof, j.node_host_id, n.api_id AS node_api_id, h.api_id AS host_api_id
+SELECT j.id, j.op, j.node_host_id, n.api_id AS node_api_id, h.api_id AS host_api_id
 FROM guest_jobs j
 JOIN hosts n ON n.id = j.node_host_id
 JOIN hosts h ON h.id = j.host_id
 WHERE j.status = 'queued' AND j.deadline_at > sqlc.arg('now')::timestamptz
-ORDER BY j.created_at, j.id
-LIMIT 500;
+ORDER BY (j.patch_run_id IS NULL AND j.snapshot_id IS NULL), j.created_at, j.id
+LIMIT 10000;
+
+-- name: ListGuestReadsUnderWay :many
+SELECT node_host_id, COUNT(*) AS jobs FROM guest_jobs
+WHERE status IN ('sent', 'started') AND op NOT IN ('snapshot_create', 'snapshot_delete') GROUP BY node_host_id;
+
+-- A job whose node is connected but busy with others keeps waiting.
+-- name: KeepGuestJobsQueued :exec
+UPDATE guest_jobs SET deadline_at = LEAST(sqlc.arg('until')::timestamptz, created_at + sqlc.arg('longest_seconds')::float8 * INTERVAL '1 second')
+WHERE id = ANY(sqlc.arg('ids')::text[]) AND status = 'queued' AND deadline_at < sqlc.arg('soon')::timestamptz
+  AND deadline_at < created_at + sqlc.arg('longest_seconds')::float8 * INTERVAL '1 second';
 
 -- A snapshot is only made of the guest that passed the proof.
--- name: ClaimGuestJob :execrows
+-- name: ClaimGuestJob :one
 UPDATE guest_jobs SET status = 'sent', sent_at = sqlc.arg('now')::timestamptz, deadline_at = sqlc.arg('deadline_at')::timestamptz
 WHERE guest_jobs.id = sqlc.arg('id') AND guest_jobs.status = 'queued' AND guest_jobs.deadline_at > sqlc.arg('now')::timestamptz
   AND (guest_jobs.op <> 'snapshot_create' OR EXISTS (SELECT 1 FROM host_hypervisor_links l
       WHERE l.host_id = guest_jobs.host_id AND l.guest_id = guest_jobs.guest_id AND l.trust = 'verified' AND NOT l.unlinked
-      AND (l.problem IS NULL OR (l.problem = 'ambiguous' AND l.verified_by = 'proof'))));
+      AND (l.problem IS NULL OR (l.problem = 'ambiguous' AND l.verified_by = 'proof'))))
+  AND (guest_jobs.op IN ('snapshot_create', 'snapshot_delete') OR (SELECT COUNT(*) FROM guest_jobs o
+      WHERE o.node_host_id = guest_jobs.node_host_id AND o.op NOT IN ('snapshot_create', 'snapshot_delete') AND o.status IN ('sent', 'started')) < sqlc.arg('reads')::int)
+RETURNING guest_jobs.request, guest_jobs.proof;
 
 -- name: UnclaimGuestJob :execrows
 UPDATE guest_jobs SET status = 'queued' WHERE id = $1 AND status = 'sent';
@@ -100,7 +114,7 @@ UPDATE guest_snapshots SET next_attempt_at = sqlc.arg('at')::timestamptz, last_c
 UPDATE guest_snapshots SET node_host_id = sqlc.arg('node_host_id')::text, node_name = sqlc.arg('node_name'), attempts = 0, next_attempt_at = NULL,
     last_code = CASE state WHEN 'creating' THEN last_code END, last_error = CASE state WHEN 'creating' THEN last_error END,
     ask_at = CASE WHEN state = 'present' AND (ask_at IS NOT NULL OR stuck_code IS NOT NULL) THEN sqlc.arg('now')::timestamptz END,
-    stuck_code = NULL, stuck_at = NULL, stuck_answers = 0
+    stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, thawed = NULL, thaw_needed = false, thaw_confirmed = false
 WHERE guest_snapshots.id = sqlc.arg('id') AND guest_snapshots.state IN ('creating', 'present')
   AND NOT EXISTS (SELECT 1 FROM guest_snapshots o WHERE o.id <> guest_snapshots.id AND o.node_host_id = sqlc.arg('node_host_id')::text
       AND o.external_id = guest_snapshots.external_id AND o.state IN ('creating', 'present', 'deleting'));
@@ -119,14 +133,15 @@ UPDATE guest_snapshots SET attempts = attempts + 1, next_attempt_at = sqlc.arg('
 WHERE id = sqlc.arg('id') AND state = 'present';
 
 -- name: MarkSnapshotMissing :execrows
-UPDATE guest_snapshots SET state = 'missing', deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL
+UPDATE guest_snapshots SET state = 'missing', deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, last_code = NULL, last_error = NULL,
+    stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, ask_at = NULL
 WHERE id = sqlc.arg('id') AND (state = 'present' OR (node_host_id IS NULL AND state IN ('creating', 'deleting')));
 
 -- name: ListClusteredNodes :many
 SELECT host_id, clustered FROM hypervisors WHERE host_id = ANY(sqlc.arg('host_ids')::text[]);
 
 -- name: ListClusterNodes :many
-SELECT h.host_id, h.inventory_allowed, h.reported_at, COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label
+SELECT h.host_id, h.inventory_allowed, h.reported_at, h.left_out, COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label
 FROM hypervisors own
 JOIN hypervisors h ON h.cluster_key = own.cluster_key
 JOIN hosts n ON n.id = h.host_id
@@ -151,6 +166,23 @@ UPDATE guest_snapshots SET stuck_code = sqlc.arg('code'), stuck_at = sqlc.arg('a
     next_attempt_at = CASE state WHEN 'creating' THEN sqlc.arg('ask_at')::timestamptz ELSE next_attempt_at END,
     ask_at = CASE state WHEN 'present' THEN sqlc.arg('ask_at')::timestamptz END
 WHERE id = sqlc.arg('id') AND state IN ('creating', 'present');
+
+-- name: SetSnapshotThaw :exec
+UPDATE guest_snapshots SET thawed = sqlc.narg('thawed')::boolean, thaw_needed = sqlc.arg('needed'), thaw_confirmed = sqlc.arg('confirmed') WHERE id = sqlc.arg('id');
+
+-- The node is asked again at once: what else it says about the guest still counts.
+-- name: ConfirmSnapshotThawed :execrows
+UPDATE guest_snapshots SET thaw_needed = false, thaw_confirmed = true, stuck_code = NULL, stuck_at = NULL, stuck_answers = 0,
+    ask_at = CASE state WHEN 'present' THEN sqlc.arg('now')::timestamptz END,
+    next_attempt_at = CASE state WHEN 'creating' THEN sqlc.arg('now')::timestamptz ELSE next_attempt_at END
+WHERE id = sqlc.arg('id') AND state IN ('creating', 'present') AND stuck_code = 'guest_frozen' AND thawed IS DISTINCT FROM false;
+
+-- name: CloseSnapshotsNobodyHolds :many
+UPDATE guest_snapshots SET state = 'missing', deleted_at = sqlc.arg('now')::timestamptz, next_attempt_at = NULL, stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, ask_at = NULL
+WHERE host_id IS NULL AND node_host_id IS NULL AND state IN ('creating', 'present', 'deleting') RETURNING *;
+
+-- name: ListOpenSnapshotsOnNode :many
+SELECT * FROM guest_snapshots WHERE node_host_id = sqlc.arg('node_host_id')::text AND state IN ('creating', 'present', 'deleting') ORDER BY host_name, id;
 
 -- name: ClearSnapshotStuck :exec
 UPDATE guest_snapshots SET stuck_code = NULL, stuck_at = NULL, stuck_answers = 0, ask_at = NULL WHERE id = $1;
@@ -228,8 +260,12 @@ JOIN hypervisor_guests g ON g.node_host_id = s.node_host_id AND g.external_id = 
 WHERE s.state IN ('creating', 'present', 'deleting') AND g.snapshot IS NOT NULL
 ORDER BY s.node_host_id, s.id;
 
+-- A node also lists what it holds of hosts that are no longer in PatchMon.
 -- name: ListHostSnapshots :many
-SELECT * FROM guest_snapshots WHERE host_id = sqlc.arg('host_id')::text ORDER BY created_at DESC, id DESC LIMIT 100;
+SELECT * FROM guest_snapshots WHERE host_id = sqlc.arg('host_id')::text OR (host_id IS NULL AND node_host_id = sqlc.arg('host_id')::text) ORDER BY created_at DESC, id DESC LIMIT 100;
+
+-- name: GetLiveSnapshotOfGuest :one
+SELECT * FROM guest_snapshots WHERE node_host_id = sqlc.arg('node_host_id')::text AND external_id = sqlc.arg('external_id') AND state IN ('creating', 'present', 'deleting');
 
 -- name: InsertPatchRunStep :exec
 INSERT INTO patch_run_steps (id, patch_run_id, ordinal, kind) VALUES ($1, $2, $3, $4) ON CONFLICT (patch_run_id, ordinal) DO NOTHING;

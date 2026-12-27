@@ -42,6 +42,7 @@ func newSnapLab(t *testing.T, d *database.DB) *snapLab {
 	r.Post("/hosts/{hostId}/guests/verify-all", l.h.VerifyAll)
 	r.Get("/hosts/{hostId}/guest-snapshots", l.h.ListSnapshots)
 	r.Delete("/guest-snapshots/{snapshotId}", l.h.DeleteSnapshot)
+	r.Post("/guest-snapshots/{snapshotId}/confirm-thawed", l.h.ConfirmThawed)
 	l.node, l.db01 = l.host("pve1"), l.host("db-01")
 	l.registry.Register(l.node.apiID, true, "", hypervisor.CapabilityGuestJobs)
 	l.registry.Register(l.db01.apiID, true, "", hypervisor.CapabilityGuestProof)
@@ -161,8 +162,8 @@ func (l *snapLab) result(node hvHost, jobID string, body map[string]any) (int, m
 
 func (l *snapLab) send(jobID, op string) string {
 	l.t.Helper()
-	if ok, err := store.NewGuestSnapshotsStore(l.d).Claim(context.Background(), jobID, op, l.now); err != nil || !ok {
-		l.t.Fatalf("claim: %v %v", ok, err)
+	if job, err := store.NewGuestSnapshotsStore(l.d).Claim(context.Background(), jobID, op, l.now); err != nil || job == nil {
+		l.t.Fatalf("claim: %v %v", job, err)
 	}
 	job, err := l.d.Queries.GetGuestJob(context.Background(), jobID)
 	if err != nil {
@@ -325,6 +326,7 @@ func TestSnapshotEndpointsOtherContextIsNotFound(t *testing.T) {
 		t.Fatal(ok, err)
 	}
 	mine.want(http.StatusNotFound, http.MethodDelete, "/guest-snapshots/"+snap, "")
+	mine.want(http.StatusNotFound, http.MethodPost, "/guest-snapshots/"+snap+"/confirm-thawed", "")
 	mine.want(http.StatusNotFound, http.MethodGet, "/hosts/"+theirs.db01.id+"/guest-snapshots", "")
 	for _, p := range []string{"/hypervisor-link/verify", "/hypervisor-link/confirm", "/guests/verify-all"} {
 		mine.want(http.StatusNotFound, http.MethodPost, "/hosts/"+theirs.db01.id+p, `{"guest_id":"a","external_id":"b"}`)
@@ -334,6 +336,9 @@ func TestSnapshotEndpointsOtherContextIsNotFound(t *testing.T) {
 	}
 
 	theirs.want(http.StatusConflict, http.MethodDelete, "/guest-snapshots/"+snap, "")
+	if out := theirs.want(http.StatusConflict, http.MethodPost, "/guest-snapshots/"+snap+"/confirm-thawed", ""); out["code"] != "thaw_not_confirmable" {
+		t.Errorf("nothing to confirm: %v", out)
+	}
 	theirs.exec(`UPDATE guest_snapshots SET state = 'present', ref = name, taken_at = NOW()`)
 	theirs.exec(`UPDATE guest_jobs SET status = 'succeeded'`)
 	list := theirs.want(http.StatusOK, http.MethodGet, "/hosts/"+theirs.db01.id+"/guest-snapshots", "")
@@ -615,7 +620,36 @@ func TestClosingTheSnapshotOfADestroyedGuest(t *testing.T) {
 		list(l, l.other, "pve2", func(inv map[string]any) { inv["inventory_allowed"], inv["guests"] = false, []any{} })
 		remove(l, http.StatusConflict, hypervisor.ClusterSilent, "pve2 does not send its guest list")
 		list(l, l.other, "pve2", only())
+		for left, says := range map[int]string{1: "pve2 has 1 guest that PatchMon does not store, and it may be VMID 104.", 12: "pve2 has 12 guests that PatchMon does not store, and one of them may be VMID 104."} {
+			l.exec(`UPDATE hypervisors SET left_out = $1 WHERE host_id = $2`, left, l.other.id)
+			remove(l, http.StatusConflict, hypervisor.ClusterSilent, says)
+		}
+		l.exec(`UPDATE hypervisors SET left_out = 0`)
 		remove(l, http.StatusOK, "")
+	})
+	t.Run("its host was removed from PatchMon", func(t *testing.T) {
+		l := start(t, hypervisor.SnapshotFailed)
+		l.exec(`UPDATE guest_snapshots SET stuck_code = 'task_hanging', stuck_answers = 2, stuck_at = $1`, l.now)
+		onNode := func() []any {
+			return l.want(http.StatusOK, http.MethodGet, "/hosts/"+l.node.id+"/guest-snapshots", "")["snapshots"].([]any)
+		}
+		if got := onNode(); len(got) != 0 {
+			t.Errorf("the node lists %v of a host that has its own page", got)
+		}
+		l.exec(`DELETE FROM hosts WHERE id = $1`, l.db01.id)
+		matchesFixture(t, "guest_snapshots_of_a_deleted_host.json", l.want(http.StatusOK, http.MethodGet, "/hosts/"+l.node.id+"/guest-snapshots", ""))
+		got := onNode()
+		if len(got) != 1 {
+			t.Fatalf("the node lists %v", got)
+		}
+		s := got[0].(map[string]any)
+		if s["id"] != l.snap || s["host_id"] != nil || s["host_name"] != "db-01" || s["stuck_code"] != "task_hanging" || s["stuck_at"] == nil {
+			t.Errorf("snapshot = %v", s)
+		}
+		l.exec(`UPDATE guest_snapshots SET stuck_code = NULL, stuck_answers = 0, stuck_at = NULL`)
+		if out := remove(l, http.StatusAccepted, ""); out["state"] != "deleting" {
+			t.Errorf("%v", out)
+		}
 	})
 	t.Run("the ID is used again", func(t *testing.T) {
 		l := start(t, hypervisor.IdentityChanged)
