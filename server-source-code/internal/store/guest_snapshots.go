@@ -544,7 +544,7 @@ func finishJob(ctx context.Context, q *db.Queries, job db.GuestJob, r GuestJobRe
 // snapshot may exist, so the node is asked.
 func neverStarted(code string) bool {
 	switch code {
-	case hypervisor.IdentityChanged, hypervisor.SnapshotsNotAllowed, hypervisor.SnapshotsNotSupported, hypervisor.StorageUnsupported, hypervisor.StorageTooFull,
+	case hypervisor.IdentityChanged, hypervisor.SnapshotsNotAllowed, hypervisor.SnapshotsNotSupported, hypervisor.HypervisorTooOld, hypervisor.StorageUnsupported, hypervisor.StorageTooFull,
 		hypervisor.GuestProtected, hypervisor.GuestLocked, hypervisor.GuestPaused, hypervisor.GuestGone, hypervisor.GuestNotHere, hypervisor.SnapshotExists, hypervisor.RefusedByPolicy:
 		return true
 	}

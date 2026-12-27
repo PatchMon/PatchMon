@@ -910,7 +910,7 @@ func TestNotReadyFixturesMatchTheServer(t *testing.T) {
 	}
 	var all []notReadyHost
 	read("not_ready_reasons.json", &all)
-	if len(all) != 17 {
+	if len(all) != 18 {
 		t.Errorf("%d reasons in the fixture", len(all))
 	}
 	for _, h := range all {

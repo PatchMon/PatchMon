@@ -2781,3 +2781,34 @@ func TestASnapshotStaysInItsOwnWorkspace(t *testing.T) {
 		}
 	}
 }
+
+func TestRunStepsOnAHypervisorThatIsTooOld(t *testing.T) {
+	for _, action := range []string{blockAction, continueAction} {
+		for op, refuse := range map[string]func(l *stepLab){
+			"check": func(l *stepLab) {
+				l.prove()
+				l.tick(time.Second)
+				l.ok(l.job("check"), map[string]any{"ready": false, "code": hypervisor.HypervisorTooOld})
+			},
+			"create": func(l *stepLab) { l.refuse(l.toCreate(), hypervisor.HypervisorTooOld) },
+		} {
+			t.Run(op+" "+strings.Split(action, `"`)[11], func(t *testing.T) {
+				l := newStepLab(t)
+				id := l.run(l.guest.id, action)
+				refuse(l)
+				l.tick(time.Second)
+				if c := l.code(id); c != hypervisor.HypervisorTooOld {
+					t.Errorf("code = %q", c)
+				}
+				if m := l.node.next(); m != nil {
+					t.Errorf("the node was asked again: %v", m)
+				}
+				if action == continueAction {
+					l.patched(id)
+				} else {
+					l.noPatch()
+				}
+			})
+		}
+	}
+}

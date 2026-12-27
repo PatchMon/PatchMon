@@ -32,6 +32,7 @@ const (
 	InventoryNotAllowed   = "inventory_not_allowed"
 	SnapshotsNotAllowed   = "snapshots_not_allowed"
 	SnapshotsNotSupported = "snapshots_not_supported"
+	HypervisorTooOld      = "hypervisor_too_old"
 	StorageUnsupported    = "storage_unsupported"
 	StorageTooFull        = "storage_too_full"
 	GuestProtected        = "guest_protected"
@@ -143,7 +144,7 @@ func (r Reason) Fix() (kind, hostID string) {
 		return "link", r.HostID
 	case HostAgentTooOld:
 		return "host", r.HostID
-	case NodeOffline, InventoryStale, NodeAgentTooOld, StorageTooFull:
+	case NodeOffline, InventoryStale, NodeAgentTooOld, HypervisorTooOld, StorageTooFull:
 		return "node", r.NodeID
 	case InventoryNotAllowed, SnapshotsNotAllowed:
 		return "node_policy", r.NodeID
@@ -195,6 +196,8 @@ func (r Reason) message(names bool) string {
 		return "Snapshots are not allowed on " + node + "."
 	case SnapshotsNotSupported:
 		return "PatchMon cannot take snapshots on " + node + "."
+	case HypervisorTooOld:
+		return "The hypervisor version on " + node + " is too old for snapshots."
 	case StorageUnsupported:
 		return "A disk or mount of " + host + " is on storage PatchMon cannot snapshot."
 	case StorageTooFull:
@@ -257,7 +260,7 @@ func LeavesStuck(code string) bool {
 func KnownCode(code, fallback string) string {
 	switch code {
 	case NotLinked, LinkAmbiguous, LinkNotVerified, LinkChanged, LinkMismatch, GuestGone, NodeOffline, InventoryStale, NodeAgentTooOld, HostAgentTooOld,
-		InventoryNotAllowed, SnapshotsNotAllowed, SnapshotsNotSupported, StorageUnsupported, StorageTooFull, GuestProtected, GuestLocked,
+		InventoryNotAllowed, SnapshotsNotAllowed, SnapshotsNotSupported, HypervisorTooOld, StorageUnsupported, StorageTooFull, GuestProtected, GuestLocked,
 		IdentityChanged, GuestNotHere, GuestPaused, GuestFrozen, TaskHanging, ProofFailed, ProviderBusy, SnapshotExists, SnapshotFailed, SnapshotTimeout, NotOurSnapshot, WindowClosed, GuestOffline, RefusedByPolicy:
 		return code
 	}

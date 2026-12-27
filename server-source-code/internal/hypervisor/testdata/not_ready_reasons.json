@@ -246,6 +246,25 @@
 	{
 		"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01",
 		"host_name": "example-host",
+		"reason": "hypervisor_too_old",
+		"message": "The hypervisor version on pve1 is too old for snapshots.",
+		"waits": false,
+		"outcome": "not_patched",
+		"params": {
+			"node": "pve1",
+			"id": "104",
+			"label": "VMID",
+			"n": null,
+			"m": null
+		},
+		"fix": {
+			"kind": "node",
+			"host_id": "8a4d2c10-1b3e-4f5a-8c7d-6e9f0a1b2c3d"
+		}
+	},
+	{
+		"host_id": "3f0e6a52-7c1b-4d8e-9a20-5b6c7d8e9f01",
+		"host_name": "example-host",
 		"reason": "storage_unsupported",
 		"message": "A disk or mount of example-host is on storage PatchMon cannot snapshot.",
 		"waits": false,
