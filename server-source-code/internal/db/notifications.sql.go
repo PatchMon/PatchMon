@@ -350,7 +350,9 @@ func (q *Queries) InsertScheduledReportRun(ctx context.Context, arg InsertSchedu
 }
 
 const listNotificationDeliveryLog = `-- name: ListNotificationDeliveryLog :many
-SELECT id, event_fingerprint, reference_type, reference_id, destination_id, event_type, status, error_message, attempt_count, provider_message_id, created_at, updated_at FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2
+SELECT id, event_fingerprint, reference_type, reference_id, destination_id, event_type, status, COALESCE(left(error_message, 1024), '')::text AS error_message,
+    attempt_count, provider_message_id, created_at, updated_at
+FROM notification_delivery_log ORDER BY created_at DESC LIMIT $1 OFFSET $2
 `
 
 type ListNotificationDeliveryLogParams struct {
@@ -358,15 +360,30 @@ type ListNotificationDeliveryLogParams struct {
 	Offset int32 `json:"offset"`
 }
 
-func (q *Queries) ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]NotificationDeliveryLog, error) {
+type ListNotificationDeliveryLogRow struct {
+	ID                string           `json:"id"`
+	EventFingerprint  string           `json:"event_fingerprint"`
+	ReferenceType     string           `json:"reference_type"`
+	ReferenceID       string           `json:"reference_id"`
+	DestinationID     string           `json:"destination_id"`
+	EventType         string           `json:"event_type"`
+	Status            string           `json:"status"`
+	ErrorMessage      string           `json:"error_message"`
+	AttemptCount      int32            `json:"attempt_count"`
+	ProviderMessageID *string          `json:"provider_message_id"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+}
+
+func (q *Queries) ListNotificationDeliveryLog(ctx context.Context, arg ListNotificationDeliveryLogParams) ([]ListNotificationDeliveryLogRow, error) {
 	rows, err := q.db.Query(ctx, listNotificationDeliveryLog, arg.Limit, arg.Offset)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []NotificationDeliveryLog
+	var items []ListNotificationDeliveryLogRow
 	for rows.Next() {
-		var i NotificationDeliveryLog
+		var i ListNotificationDeliveryLogRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.EventFingerprint,

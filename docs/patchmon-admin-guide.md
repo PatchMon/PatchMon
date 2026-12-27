@@ -4545,6 +4545,8 @@ Alerts are grouped into categories in Settings and the UI: **host**, **patching*
 
 The global master switch lives under **Reporting → Alert Lifecycle → Alerts system**. When this is off, no alerts are created at all, regardless of per-type configuration. **Reporting** also disappears from the menu. To switch alerts back on, open `/reporting?tab=alert-settings`. Events such as patch runs and sign-ins are still sent to email, chat and webhook destinations; disable those event rules or destinations to stop them.
 
+The numbers on the Alerts tab of the dashboard count every alert. A script that reads `GET /api/v1/alerts` without `page` or `limit` gets the newest 1,000 and the total; see [Most Rows in One Answer](https://patchmon.net/docs/patchmon-operator-guide#most-rows-in-one-answer) in the Operator Guide.
+
 ### Alert types implemented today
 
 The server raises the following alert types. Each can be individually enabled, tuned, and routed.
@@ -5121,7 +5123,7 @@ Duplicates suppressed by the 2-minute dedup window do **not** appear in the deli
 
 #### Diagnosing a webhook with `LOG_LEVEL=debug`
 
-The delivery log records the outcome of a delivery, not how it was built. To see which payload format a webhook destination actually received, set `LOG_LEVEL` to `debug` (**Settings > Environment**, or the `LOG_LEVEL` env var). Every webhook delivery then writes one line:
+The delivery log keeps the first 1,024 characters of what a mail server or webhook answered. It records the outcome of a delivery, not how it was built. To see which payload format a webhook destination actually received, set `LOG_LEVEL` to `debug` (**Settings > Environment**, or the `LOG_LEVEL` env var). Every webhook delivery then writes one line:
 
 ```
 level=DEBUG msg="webhook dispatch" destination_id=... event_type=host_down
@@ -5168,7 +5170,7 @@ A **scheduled report** is a periodic fleet summary that PatchMon renders to HTML
 
 Scheduled reports are managed under **Reporting → Scheduled Reports**. They share the same destinations as event-driven notifications, so any email, webhook, or ntfy destination you have already set up can receive reports too.
 
-All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. A new one beyond that is refused with a message; what is stored already stays. The server builds one report at a time. A report on alerts or host updates fails as too large when the alerts, or the notes of all hosts, have more than 32 MB.
+All scheduled reports together can have 8 MB of settings, and so can all event rules and all enrolment and API tokens. A new one beyond that is refused with a message; what is stored already stays. The server builds one report at a time. A report with **Hosts by outstanding updates** fails as too large when the notes of all hosts have more than 32 MB.
 
 ### Permissions
 

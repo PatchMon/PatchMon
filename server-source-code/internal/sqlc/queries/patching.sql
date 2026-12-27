@@ -217,7 +217,7 @@ WHERE id = sqlc.arg('id') AND status = 'failed' AND failure_cause IS NULL;
 -- The 'status' filter is a comma-separated list of statuses. The pseudo-value
 -- 'active' matches the in-flight runs that block a host: queued, pending_validation, running.
 -- No list of runs reads shell_output: one run can have 2 MB. GetPatchRunByID does.
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -241,7 +241,7 @@ ORDER BY pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCreatedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -265,7 +265,7 @@ ORDER BY pr.created_at ASC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStartedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -289,7 +289,7 @@ ORDER BY COALESCE(pr.started_at, pr.created_at) DESC NULLS LAST, pr.created_at D
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStartedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -313,7 +313,7 @@ ORDER BY COALESCE(pr.started_at, pr.created_at) ASC NULLS LAST, pr.created_at DE
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCompletedAt :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -337,7 +337,7 @@ ORDER BY COALESCE(pr.completed_at, pr.created_at) DESC NULLS LAST, pr.created_at
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByCompletedAtAsc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -361,7 +361,7 @@ ORDER BY COALESCE(pr.completed_at, pr.created_at) ASC NULLS LAST, pr.created_at 
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStatus :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -385,7 +385,7 @@ ORDER BY pr.status ASC, pr.created_at DESC
 LIMIT sqlc.arg('limit_arg') OFFSET sqlc.arg('offset_arg');
 
 -- name: ListPatchRunsOrderByStatusDesc :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -451,7 +451,7 @@ UPDATE patch_runs SET agent_end_pending = false
 WHERE agent_end_pending AND COALESCE(started_at, completed_at, created_at) <= NOW() - INTERVAL '6 hours';
 
 -- name: ListActivePatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,
@@ -513,7 +513,7 @@ SELECT
 SELECT status, COUNT(*)::int AS count FROM patch_runs GROUP BY status;
 
 -- name: ListRecentPatchRuns :many
-SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, pr.error_message, pr.started_at, pr.completed_at,
+SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_names, pr.status, COALESCE(left(pr.error_message, 1024), '')::text AS error_message, pr.started_at, pr.completed_at,
     pr.scheduled_at, pr.triggered_by_user_id, pr.dry_run,
     (CASE WHEN octet_length(pr.packages_affected::text) <= 32768 THEN pr.packages_affected
         WHEN octet_length(jsonb_path_query_array(pr.packages_affected, '$[0 to 99]')::text) <= 32768 THEN jsonb_path_query_array(pr.packages_affected, '$[0 to 99]') END)::jsonb AS packages_affected,

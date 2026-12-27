@@ -130,60 +130,18 @@ func resolveHostGroupIDs(ctx context.Context, d *database.DB, groupIDs []string)
 	return ids, nil
 }
 
-func alertHostID(a store.AlertWithDetails) string {
-	if len(a.Metadata) == 0 {
-		return ""
-	}
-	var m map[string]interface{}
-	if err := json.Unmarshal(a.Metadata, &m); err != nil {
-		return ""
-	}
-	if id, ok := m["host_id"].(string); ok {
-		return id
-	}
-	return ""
-}
-
-// Host-less alerts are dropped except release notices: user events can name accounts outside the group.
-func scopeAlertsToHostGroup(alerts []store.AlertWithDetails, groupHostIDs map[string]struct{}) []store.AlertWithDetails {
-	filtered := make([]store.AlertWithDetails, 0, len(alerts))
-	for _, a := range alerts {
-		hostID := alertHostID(a)
-		if hostID == "" {
-			if a.Type == "server_update" || a.Type == "agent_update" {
-				filtered = append(filtered, a)
-			}
-			continue
-		}
-		if _, ok := groupHostIDs[hostID]; ok {
-			filtered = append(filtered, a)
-		}
-	}
-	return filtered
-}
-
 // oneReport lets one report at a time be built: with maxReportReads each takes more than 100 MB.
 var oneReport = make(chan struct{}, 1)
 
-func reportSize(ctx context.Context, d *database.DB, sections []string) (size int64, err error) {
-	for section, query := range map[string]string{
-		"open_alerts":      `SELECT COALESCE(SUM(octet_length(title) + octet_length(message) + COALESCE(octet_length(metadata::text), 0)), 0)::bigint FROM alerts`,
-		"hosts_by_updates": `SELECT COALESCE(SUM(octet_length(notes)), 0)::bigint FROM hosts`,
-	} {
-		if !slices.Contains(sections, section) {
-			continue
-		}
-		var n int64
-		if err := d.RawQueryRow(ctx, query).Scan(&n); err != nil {
-			return 0, err
-		}
-		size += n
-	}
-	return size, nil
+// tooManyNotes says whether the list of hosts, which has their notes, is more than a report may read.
+func tooManyNotes(ctx context.Context, d *database.DB) (bool, error) {
+	var size int64
+	err := d.RawQueryRow(ctx, `SELECT COALESCE(SUM(octet_length(notes)), 0)::bigint FROM hosts`).Scan(&size)
+	return size > maxReportReads, err
 }
 
 // BuildScheduledReport produces HTML and CSV for a scheduled report.
-// It returns ErrReportTooLarge when the alerts and notes it reads have more than maxReportReads.
+// It returns ErrReportTooLarge when the hosts it lists have more than maxReportReads of notes.
 func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string, defJSON []byte, branding ReportBranding) (subject string, html string, csvOut string, err error) {
 	select {
 	case oneReport <- struct{}{}:
@@ -196,10 +154,12 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 		_ = json.Unmarshal(defJSON, &def)
 	}
 	top := def.rows()
-	if size, err := reportSize(ctx, d, def.sections()); err != nil {
-		return "", "", "", fmt.Errorf("read report size: %w", err)
-	} else if size > maxReportReads {
-		return "", "", "", ErrReportTooLarge
+	if slices.Contains(def.sections(), "hosts_by_updates") {
+		if tooMany, err := tooManyNotes(ctx, d); err != nil {
+			return "", "", "", fmt.Errorf("read report size: %w", err)
+		} else if tooMany {
+			return "", "", "", ErrReportTooLarge
+		}
 	}
 
 	esc := TemplateEscape
@@ -417,31 +377,19 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 			body.WriteString(sectionHeader("Open Alerts"))
 			alertsStore := store.NewAlertsStore(d)
 
-			alerts, e := alertsStore.List(ctx, nil)
-			if e == nil && groupHostIDs != nil {
-				alerts = scopeAlertsToHostGroup(alerts, groupHostIDs)
+			filter := store.AlertListParams{ActiveOnly: true, Limit: top}
+			if groupHostIDs != nil {
+				filter.HostIDs = append([]string{}, groupHostIDList...)
+			}
+			open, e := alertsStore.CountOpenBySeverity(ctx, filter)
+			var alerts []store.AlertWithDetails
+			if e == nil {
+				alerts, _, e = alertsStore.ListFiltered(ctx, filter)
 			}
 
 			if e == nil {
-				total, critical, errorCount, warning, informational := 0, 0, 0, 0, 0
-				for _, a := range alerts {
-					if !a.IsActive || a.ResolvedAt != nil {
-						continue
-					}
-					switch strings.ToLower(a.Severity) {
-					case "critical":
-						critical++
-					case "error":
-						errorCount++
-					case "warning":
-						warning++
-					case "informational":
-						informational++
-					default:
-						continue
-					}
-					total++
-				}
+				critical, errorCount, warning, informational := open["critical"], open["error"], open["warning"], open["informational"]
+				total := critical + errorCount + warning + informational
 				body.WriteString(`<table width="100%" cellpadding="0" cellspacing="0" style="margin-bottom:16px;"><tr>`)
 				writeKPICard(&body, fmt.Sprintf("%d", total), "Total Open", "#6366f1")
 				writeKPICard(&body, fmt.Sprintf("%d", critical), "Critical", criticalColor(critical))
@@ -460,10 +408,7 @@ func BuildScheduledReport(ctx context.Context, d *database.DB, reportName string
 				body.WriteString(tableOpen([]string{"Severity", "Title", "Created", "Assigned To"}))
 				n := 0
 				for _, a := range alerts {
-					if !a.IsActive {
-						continue
-					}
-					if n >= top || left < 0 {
+					if left < 0 {
 						break
 					}
 					sevBadge := severityBadgeHTML(a.Severity)

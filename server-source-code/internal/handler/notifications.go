@@ -485,7 +485,7 @@ func (h *NotificationsHandler) ListDeliveryLog(w http.ResponseWriter, r *http.Re
 			"destination_id":      row.DestinationID,
 			"event_type":          row.EventType,
 			"status":              row.Status,
-			"error_message":       notifications.StoredDeliveryError(row.ErrorMessage),
+			"error_message":       notifications.StoredDeliveryError(nonEmptyText(row.ErrorMessage)),
 			"attempt_count":       row.AttemptCount,
 			"provider_message_id": row.ProviderMessageID,
 			"created_at":          pgTime(row.CreatedAt),

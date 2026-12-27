@@ -15,12 +15,23 @@ SELECT
     (SELECT MAX(checked_at) FROM docker_image_checks)::timestamp(3) AS last_image_check_at;
 
 -- name: GetContainersByStatus :many
-SELECT status, COUNT(*)::int as count FROM docker_containers GROUP BY status;
+-- The 50 most frequent, and 'other' for the rest: the texts come from agents.
+WITH counted AS (
+    SELECT status, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, status) <= 50 AS named
+    FROM docker_containers
+    GROUP BY status
+)
+SELECT (CASE WHEN named THEN status ELSE 'other' END)::text AS status, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1;
 
 -- name: GetImagesBySource :many
-SELECT source, COUNT(*)::int as count FROM docker_images di
-WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
-GROUP BY source;
+-- The 50 most frequent, and 'other' for the rest: the texts come from agents.
+WITH counted AS (
+    SELECT source, COUNT(*) AS n, row_number() OVER (ORDER BY COUNT(*) DESC, source) <= 50 AS named
+    FROM docker_images di
+    WHERE (EXISTS (SELECT 1 FROM docker_containers dc0 WHERE dc0.image_id = di.id) OR EXISTS (SELECT 1 FROM docker_host_images dhi0 WHERE dhi0.image_id = di.id))
+    GROUP BY source
+)
+SELECT (CASE WHEN named THEN source ELSE 'other' END)::text AS source, SUM(n)::int AS count FROM counted GROUP BY named, 1 ORDER BY named DESC, 2 DESC, 1;
 
 -- Containers
 -- name: GetContainerByID :one

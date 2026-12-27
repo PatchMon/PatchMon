@@ -16,19 +16,20 @@ func TestAReportReadsALimitedAmount(t *testing.T) {
 		return html, err
 	}
 	for _, c := range []struct {
-		alerts  int
+		hosts   int
 		refused bool
-	}{{1000, false}, {5000, true}} {
-		if _, err := d.Exec(t.Context(), `INSERT INTO alerts (id, type, severity, title, message, is_active, updated_at) SELECT i, 't', 'error', 'Disk full', repeat('x', 10000), true, NOW() FROM generate_series(1, $1::int) i ON CONFLICT DO NOTHING`, c.alerts); err != nil {
+	}{{100, false}, {900, true}} {
+		if _, err := d.Exec(t.Context(), `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, api_id, api_key, notes, created_at, updated_at)
+			SELECT i, 'web-01', 'debian', '12', 'active', i, i, repeat('n', 40000), NOW(), NOW() FROM generate_series(1, $1::int) i ON CONFLICT DO NOTHING`, c.hosts); err != nil {
 			t.Fatal(err)
 		}
-		html, err := build(t.Context(), "open_alerts")
-		if errors.Is(err, ErrReportTooLarge) != c.refused || strings.Contains(html, "Disk full") == c.refused {
-			t.Errorf("%d alerts: %v, %d bytes", c.alerts, err, len(html))
+		html, err := build(t.Context(), "hosts_by_updates")
+		if errors.Is(err, ErrReportTooLarge) != c.refused || strings.Contains(html, "web-01") == c.refused {
+			t.Errorf("%d hosts: %v, %d bytes", c.hosts, err, len(html))
 		}
 	}
 	if _, err := build(t.Context(), "hosts_offline"); err != nil {
-		t.Errorf("a report without alerts: %v", err)
+		t.Errorf("a report without notes: %v", err)
 	}
 	oneReport <- struct{}{}
 	defer func() { <-oneReport }()
