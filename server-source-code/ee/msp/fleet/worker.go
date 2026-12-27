@@ -53,7 +53,8 @@ func (m *module) worker(o queue.MuxOpts, lic *license.Service) worker {
 	return worker{m: m, lic: lic, enc: o.Enc, defaultDB: o.DB, poolCache: o.PoolCache, queue: o.QueueClient, log: log}
 }
 
-func (w *worker) multiContext() bool { return w.poolCache != nil }
+// multiContext is false on a server with workspaces, where only main is in a fleet.
+func (w *worker) multiContext() bool { return w.poolCache != nil && w.poolCache.Workspaces() == nil }
 
 func (w *worker) contexts() []string {
 	if w.lic == nil || !w.m.available(w.multiContext()) {

@@ -695,7 +695,7 @@ func (h *ComplianceHandler) ownRunScanTask(ctx context.Context, hostID string) (
 }
 
 func payloadHostIsHere(ctx context.Context, payloadHost string) bool {
-	return payloadHostMatches(hostctx.TenantHostKey(ctx), payloadHost, hostctx.MultiContextEnabled())
+	return payloadHostMatches(hostctx.TenantHostKey(ctx), hostctx.PayloadHost(ctx, payloadHost), hostctx.MultiContextEnabled())
 }
 
 func payloadHostMatches(here, payloadHost string, multiContext bool) bool {

@@ -2,6 +2,7 @@ import { ArrowUpRight, Lock, Mail } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
 import { managedText } from "../ee/msp/fleet/providedText";
+import { useInWorkspace } from "../ee/msp/workspaces/useInWorkspace";
 import { managerName } from "../utils/edition";
 
 const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
@@ -10,9 +11,10 @@ const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
 	const label =
 		entitlements?.catalogue?.find((entry) => entry.key === moduleKey)?.label ??
 		moduleKey;
+	const inWorkspace = useInWorkspace();
 	const manager = managerName(entitlements);
 	const link =
-		!manager && canManageLicense()
+		!manager && !inWorkspace && canManageLicense()
 			? { to: "/settings/licence", text: "Open Licence settings" }
 			: null;
 
@@ -49,7 +51,11 @@ const UpgradeRequiredContent = ({ module: moduleKey, variant = "page" }) => {
 					<div className="inline-flex items-start gap-3 px-4 py-3 rounded-md bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 text-sm text-primary-800 dark:text-primary-200 max-w-md text-left">
 						<Mail className="h-4 w-4 mt-0.5 flex-shrink-0" />
 						<span className="min-w-0 [overflow-wrap:anywhere]">
-							{manager ? managedText(manager) : "Ask an administrator."}
+							{inWorkspace
+								? "Ask your provider."
+								: manager
+									? managedText(manager)
+									: "Ask an administrator."}
 						</span>
 					</div>
 				)}

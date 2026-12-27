@@ -126,6 +126,10 @@ func ownVersion() string {
 
 func (m *member) summary(ctx context.Context, shareClients bool) (summary, error) {
 	out := summary{V: summaryVersion, Version: ownVersion(), Licence: licenceOf(m.ent(ctx).Licence)}
+	elsewhere, err := m.lic.Elsewhere(ctx)
+	if err != nil {
+		return summary{}, err
+	}
 	if shareClients {
 		c, err := countOwn(ctx, m.d, maxLabels)
 		if err != nil {
@@ -135,18 +139,24 @@ func (m *member) summary(ctx context.Context, shareClients bool) (summary, error
 		if rows, ok := c.rowsToSend(); ok {
 			out.Labels = rows
 		}
-		return out, nil
+	} else {
+		usage, err := store.NewLicenseStore(m.d).Usage(ctx)
+		if err != nil {
+			return summary{}, err
+		}
+		hosts, err := m.d.Queries.CountFleetHosts(ctx)
+		if err != nil {
+			return summary{}, err
+		}
+		out.Hosts = hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d), Outdated: hosts.Outdated, Security: hosts.Security}
+		out.SecurityUpdates = hosts.SecurityUpdates
 	}
-	usage, err := store.NewLicenseStore(m.d).Usage(ctx)
-	if err != nil {
-		return summary{}, err
-	}
-	hosts, err := m.d.Queries.CountFleetHosts(ctx)
-	if err != nil {
-		return summary{}, err
-	}
-	out.Hosts = hostCounts{Total: safeconv.ClampToInt32(usage.TotalHosts), Active30d: safeconv.ClampToInt32(usage.ActiveHosts30d), Outdated: hosts.Outdated, Security: hosts.Security}
-	out.SecurityUpdates = hosts.SecurityUpdates
+	plus := func(n *int32, more int) { *n = safeconv.ClampToInt32(int(*n) + more) }
+	plus(&out.Hosts.Total, elsewhere.TotalHosts)
+	plus(&out.Hosts.Active30d, elsewhere.ActiveHosts30d)
+	plus(&out.Hosts.Outdated, elsewhere.Outdated)
+	plus(&out.Hosts.Security, elsewhere.Security)
+	plus(&out.SecurityUpdates, elsewhere.SecurityUpdates)
 	return out, nil
 }
 

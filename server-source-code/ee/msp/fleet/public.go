@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/jsonlimit"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
@@ -30,7 +31,7 @@ func (a *api) publicRoutes(r chi.Router) {
 
 func (a *api) refuseUnserved(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !a.m.available(a.d.MultiContext) {
+		if !a.m.available(a.d.MultiContext) || hostctx.KindOf(r.Context()) == hostctx.KindWorkspace {
 			fleetUnavailable(w)
 			return
 		}

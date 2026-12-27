@@ -8,6 +8,7 @@ import {
 
 const state = vi.hoisted(() => ({
 	entitlements: undefined,
+	tenant: undefined,
 	perms: {},
 	adminMode: false,
 	navigate: null,
@@ -17,6 +18,7 @@ const state = vi.hoisted(() => ({
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		entitlements: state.entitlements,
+		tenant: state.tenant,
 		canManageLicense: () => Boolean(state.perms.can_manage_license),
 		hasPermission: (p) => Boolean(state.perms[p]),
 	}),
@@ -58,6 +60,7 @@ describe("useMacLicenceGate", () => {
 	beforeEach(() => {
 		state.entitlements = { ui: { mac_agents: "unlicensed" } };
 		state.perms = {};
+		state.tenant = undefined;
 		state.adminMode = false;
 		state.navigate = vi.fn();
 		state.info = vi.fn();
@@ -95,6 +98,19 @@ describe("useMacLicenceGate", () => {
 			result.current.redirect();
 		});
 		expect(state.navigate).toHaveBeenCalledWith("/settings/licence");
+	});
+
+	it("tells the administrator of a workspace to ask the provider", () => {
+		state.tenant = { workspace: true };
+		state.perms = { can_manage_license: true };
+		const { result } = renderHook(() => useMacLicenceGate());
+		act(() => {
+			result.current.redirect();
+		});
+		expect(state.navigate).not.toHaveBeenCalled();
+		expect(state.info).toHaveBeenCalledWith(
+			"macOS agents need a licence. Ask your provider.",
+		);
 	});
 
 	it("tells everyone else to ask an administrator", () => {

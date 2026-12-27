@@ -94,7 +94,7 @@ func TestWebhookFailureStoresNoURL(t *testing.T) {
 	add("ntfy", "ntfy", `{"server_url":"`+base+`/s3cr3t","topic":"t"}`)
 	for _, guarded := range []bool{false, true} {
 		want := notifications.DeliveryUnreachable
-		outboundClient = func(d time.Duration) *http.Client { return &http.Client{Timeout: d} }
+		outboundClient = func(_ context.Context, d time.Duration) *http.Client { return &http.Client{Timeout: d} }
 		if guarded {
 			want, outboundClient = notifications.DeliveryBlocked, prev
 		}

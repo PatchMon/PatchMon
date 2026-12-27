@@ -27,9 +27,9 @@ func NewMetricsHandler(settings *store.SettingsStore, hosts *store.HostsStore, c
 	return &MetricsHandler{settings: settings, hosts: hosts, cfg: cfg}
 }
 
-// adminModeGuard returns true (and writes a 403) when AdminMode is active.
-func (h *MetricsHandler) adminModeGuard(w http.ResponseWriter) bool {
-	if h.cfg != nil && h.cfg.AdminMode {
+// adminModeGuard returns true (and writes a 403) under ADMIN_MODE and in a workspace.
+func (h *MetricsHandler) adminModeGuard(w http.ResponseWriter, r *http.Request) bool {
+	if h.cfg != nil && h.cfg.AdminMode || inWorkspace(r.Context()) {
 		Error(w, http.StatusForbidden, "Metrics is not available in managed mode")
 		return true
 	}
@@ -38,7 +38,7 @@ func (h *MetricsHandler) adminModeGuard(w http.ResponseWriter) bool {
 
 // Get handles GET /api/v1/metrics - returns metrics settings.
 func (h *MetricsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	if h.adminModeGuard(w) {
+	if h.adminModeGuard(w, r) {
 		return
 	}
 	s, err := h.settings.GetFirst(r.Context())
@@ -75,7 +75,7 @@ func (h *MetricsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // Update handles PUT /api/v1/metrics - updates metrics_enabled.
 func (h *MetricsHandler) Update(w http.ResponseWriter, r *http.Request) {
-	if h.adminModeGuard(w) {
+	if h.adminModeGuard(w, r) {
 		return
 	}
 	var req struct {
@@ -107,7 +107,7 @@ func (h *MetricsHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // RegenerateID handles POST /api/v1/metrics/regenerate-id.
 func (h *MetricsHandler) RegenerateID(w http.ResponseWriter, r *http.Request) {
-	if h.adminModeGuard(w) {
+	if h.adminModeGuard(w, r) {
 		return
 	}
 	newID := uuid.New().String()
@@ -127,7 +127,7 @@ func (h *MetricsHandler) RegenerateID(w http.ResponseWriter, r *http.Request) {
 
 // SendNow handles POST /api/v1/metrics/send-now - sends metrics to patchmon.cloud.
 func (h *MetricsHandler) SendNow(w http.ResponseWriter, r *http.Request) {
-	if h.adminModeGuard(w) {
+	if h.adminModeGuard(w, r) {
 		return
 	}
 	s, err := h.settings.GetFirst(r.Context())

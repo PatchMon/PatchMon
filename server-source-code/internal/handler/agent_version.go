@@ -107,12 +107,17 @@ func (h *AgentVersionHandler) GetVersionInfo(w http.ResponseWriter, r *http.Requ
 	// self-update logic.
 	latestVersion := h.currentVersion
 
+	upstream := h.upstreamVersion
+	if inWorkspace(ctx) {
+		upstream = h.currentVersion
+	}
+
 	// Server-vs-upstream staleness, for the admin UI.
 	var hasUpdate bool
 	var updateStatus string
 	switch {
-	case h.currentVersion != "" && h.upstreamVersion != "":
-		cmp := util.CompareVersions(h.currentVersion, h.upstreamVersion)
+	case h.currentVersion != "" && upstream != "":
+		cmp := util.CompareVersions(h.currentVersion, upstream)
 		switch {
 		case cmp < 0:
 			hasUpdate = true
@@ -122,10 +127,10 @@ func (h *AgentVersionHandler) GetVersionInfo(w http.ResponseWriter, r *http.Requ
 		default:
 			updateStatus = "up-to-date"
 		}
-	case h.upstreamVersion != "" && h.currentVersion == "":
+	case upstream != "" && h.currentVersion == "":
 		hasUpdate = true
 		updateStatus = "no-agent"
-	case h.currentVersion != "" && h.upstreamVersion == "":
+	case h.currentVersion != "" && upstream == "":
 		// "github-unavailable" is kept for wire compat with the shipped frontend
 		// bundle (AgentManagementTab.jsx keys on this exact string). It no longer
 		// reflects the true source (DNS TXT), but the user-facing semantics —
@@ -138,7 +143,7 @@ func (h *AgentVersionHandler) GetVersionInfo(w http.ResponseWriter, r *http.Requ
 	resp := map[string]interface{}{
 		"currentVersion":         h.currentVersion,
 		"latestVersion":          latestVersion,
-		"upstreamVersion":        h.upstreamVersion,
+		"upstreamVersion":        upstream,
 		"hasUpdate":              hasUpdate,
 		"updateStatus":           updateStatus,
 		"lastChecked":            h.lastChecked,
@@ -234,6 +239,10 @@ func (h *AgentVersionHandler) ServeMacOSPkg(w http.ResponseWriter, r *http.Reque
 // version (what the agent will receive on download).
 func (h *AgentVersionHandler) CheckForUpdates(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	if inWorkspace(ctx) {
+		h.GetVersionInfo(w, r)
+		return
+	}
 	v, err := h.getLatestVersionFromDNS(ctx)
 	now := time.Now()
 	if err != nil {

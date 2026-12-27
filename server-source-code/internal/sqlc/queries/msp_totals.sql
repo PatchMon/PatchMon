@@ -23,7 +23,7 @@ LIMIT sqlc.arg(most)::bigint;
 SELECT COUNT(*)::int FROM msp_clients;
 
 -- name: ListFleetClientRows :many
--- One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name.
+-- One row per client of every server. The home itself has no server_id, hosts of no single client have no name, and a server without rows is one row with its own name. A number of an own workspace that was never counted is -1.
 WITH server AS (
     SELECT c.id AS server_id, c.name AS server, m.licence_owner AS licence, m.hosts_total AS hosts, m.hosts_active_30d AS active_30d, m.hosts_outdated AS outdated, m.hosts_security AS security, m.labels
     FROM msp_fleet_members m JOIN msp_fleet_clients c ON c.id = m.client_id
@@ -36,12 +36,17 @@ WITH server AS (
     WHERE s.labels IS NOT NULL
     UNION ALL
     SELECT s.server_id, s.server, s.licence, s.server, s.hosts, s.active_30d, s.outdated, s.security FROM server s WHERE s.labels IS NULL
+), every AS (
+    SELECT false AS workspace, r.* FROM row_of r
+    UNION ALL
+    SELECT true, NULL, item->>'address', sqlc.arg(own_licence)::text, item->>'label', (item->>'hosts')::int, (item->>'active_30d')::int, (item->>'outdated')::int, (item->>'security')::int
+    FROM jsonb_array_elements(sqlc.arg(workspaces)::jsonb) AS item
 )
-SELECT COALESCE(r.server_id, '')::text AS server_id, r.server::text AS server, r.licence::text AS licence, COALESCE(r.name, '')::text AS name, r.hosts::int AS hosts, r.active_30d::int AS active_30d, r.outdated::int AS outdated, r.security::int AS security,
+SELECT r.workspace, COALESCE(r.server_id, '')::text AS server_id, r.server::text AS server, r.licence::text AS licence, COALESCE(r.name, '')::text AS name, COALESCE(r.hosts, -1)::int AS hosts, COALESCE(r.active_30d, -1)::int AS active_30d, COALESCE(r.outdated, -1)::int AS outdated, COALESCE(r.security, -1)::int AS security,
     (COUNT(*) OVER ())::int AS total
-FROM row_of r
+FROM every r
 WHERE sqlc.arg(search)::text = '' OR POSITION(LOWER(sqlc.arg(search)) IN LOWER(r.name)) > 0 OR POSITION(LOWER(sqlc.arg(search)) IN LOWER(r.server)) > 0
-ORDER BY r.hosts DESC, NULLIF(LOWER(r.name), '') NULLS LAST, LOWER(r.server), r.server_id
+ORDER BY r.hosts DESC NULLS LAST, NULLIF(LOWER(r.name), '') NULLS LAST, LOWER(r.server), r.server_id
 LIMIT sqlc.arg(page_size) OFFSET sqlc.arg(page_start);
 
 -- name: ListFleetServersForCSV :many

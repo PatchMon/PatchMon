@@ -7,6 +7,7 @@ import { clientPrefetchQueries } from "../ee/msp/client/clientPrefetch";
 import { clientsPageOpens } from "../ee/msp/clientsModule";
 import { fleetClientsQuery } from "../ee/msp/fleet/fleetApi";
 import { mspClientsQuery } from "../ee/msp/mspApi";
+import { workspacesQuery } from "../ee/msp/workspaces/workspacesApi";
 import {
 	accountLinkStatusQuery,
 	alertStatsQuery,
@@ -71,6 +72,7 @@ export const pageLoaders = {
 	Calendar: () => import("../pages/Calendar"),
 	SettingsCalendar: () => import("../pages/settings/SettingsCalendar"),
 	Fleet: () => import("../ee/msp/fleet/Fleet"),
+	MspWorkspaces: () => import("../ee/msp/workspaces/Workspaces"),
 	MspClientRoutes: () => import("../ee/msp/client/ClientRoutes"),
 };
 
@@ -144,7 +146,13 @@ const pagePrefetchers = {
 		...(clientsPageOpens(qc.getQueryData(licenseEntitlementsQuery.queryKey)) &&
 		permissions?.can_view_users === true &&
 		permissions?.can_view_hosts === true
-			? [qc.prefetchQuery(mspClientsQuery)]
+			? [
+					qc.prefetchQuery(mspClientsQuery),
+					...(qc.getQueryData(licenseEntitlementsQuery.queryKey)
+						?.own_workspaces === true
+						? [qc.prefetchQuery(workspacesQuery), pageLoaders.MspWorkspaces()]
+						: []),
+				]
 			: []),
 	],
 	"/policies": (qc) => [
@@ -245,7 +253,9 @@ export const warmPages = () => {
 	if (warmed) return;
 	warmed = true;
 	const run = () => {
-		for (const load of Object.values(pageLoaders)) load().catch(() => {});
+		for (const [name, load] of Object.entries(pageLoaders)) {
+			if (name !== "MspWorkspaces") load().catch(() => {});
+		}
 	};
 	if (typeof window.requestIdleCallback === "function") {
 		window.requestIdleCallback(run);

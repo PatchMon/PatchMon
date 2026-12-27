@@ -130,7 +130,9 @@ const AccountSetupRequired = () => {
 						<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
 							{needsPassword
 								? `An administrator set a temporary password on ${user?.username || "your account"}. Replace it with a password only you know to continue.`
-								: `An administrator reset two-factor authentication on ${user?.username || "your account"}. Set it up again with your authenticator app to continue.`}
+								: user?.workspace
+									? `${user?.username || "Your account"} needs two-factor authentication. Set it up with your authenticator app to continue.`
+									: `An administrator reset two-factor authentication on ${user?.username || "your account"}. Set it up again with your authenticator app to continue.`}
 						</p>
 					</div>
 				</div>

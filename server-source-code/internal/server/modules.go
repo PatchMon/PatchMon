@@ -28,6 +28,8 @@ type ModuleDeps struct {
 	Redis       *hostctx.RedisResolver
 	// MultiContext is true when the server has a context registry.
 	MultiContext bool
+	// Workspaces is nil unless this server has workspaces.
+	Workspaces *hostctx.Workspaces
 	// VulnScanGate is always non-nil once the server is assembled.
 	VulnScanGate vulngate.VulnScanGate
 	Users        *handler.UsersHandler

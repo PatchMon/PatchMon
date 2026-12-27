@@ -53,6 +53,10 @@ func (h *LicenseHandler) writeErr(w http.ResponseWriter, err error) {
 }
 
 func (h *LicenseHandler) writeStatus(w http.ResponseWriter, r *http.Request, code int) {
+	if inWorkspace(r.Context()) {
+		JSON(w, code, map[string]*string{"provided_by": h.svc.Provider(r.Context())})
+		return
+	}
 	st, err := h.svc.Status(r.Context())
 	if err != nil {
 		h.writeErr(w, err)
@@ -87,6 +91,12 @@ func (h *LicenseHandler) Entitlements(w http.ResponseWriter, r *http.Request) {
 			h.log.Warn("licence: could not tell whether client logins were in use", "error", err)
 		}
 		out.HadClients = had
+		if hostctx.KindOf(r.Context()) == hostctx.KindMain {
+			out.OwnWorkspaces = true
+			if out.HasWorkspaces, err = h.users.HasWorkspaces(r.Context()); err != nil && h.log != nil {
+				h.log.Warn("licence: could not tell whether this server has workspaces", "error", err)
+			}
+		}
 	}
 	JSON(w, http.StatusOK, out)
 }

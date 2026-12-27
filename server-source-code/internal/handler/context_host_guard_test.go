@@ -48,6 +48,8 @@ func TestForwardedHostIsReadOnlyWhereAllowed(t *testing.T) {
 	allowed := map[string]int{
 		"internal/context/context.go":  2,
 		"internal/handler/settings.go": 1,
+		// Only sent, to see whether the proxy replaces it.
+		"ee/msp/workspace/check.go": 1,
 	}
 	root := filepath.Join("..", "..")
 	found := map[string]int{}

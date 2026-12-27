@@ -151,11 +151,26 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 		out.macs = by["darwin"]
 		return nil
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	elsewhere, err := s.KnownElsewhere(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.seats += elsewhere.ActiveHosts30d
+	out.macs += elsewhere.Limits[macOSLimitKey]
+	for key := range out.limits {
+		out.limits[key] += elsewhere.Limits[key]
+	}
+	return out, nil
 }
 
 // Status builds the Licence page status for the request's context.
 func (s *Service) Status(ctx context.Context) (*Status, error) {
+	if inWorkspace(ctx) {
+		return nil, managedElsewhere()
+	}
 	now := s.now().UTC()
 	st, err := s.store.State(ctx)
 	if err != nil {
@@ -284,6 +299,9 @@ func visibleSupportTier(st *store.LicenseState, v Verified) *string {
 }
 
 func (s *Service) SupportTier(ctx context.Context) (*string, error) {
+	if inWorkspace(ctx) {
+		return nil, nil
+	}
 	st, err := s.store.State(ctx)
 	if err != nil {
 		return nil, err
@@ -317,11 +335,18 @@ type EntitlementsView struct {
 	ManagedBy *FleetHome `json:"managed_by,omitempty"`
 	// HadClients is for staff who may see users. The way out of client logins stays on their pages without the module.
 	HadClients bool `json:"had_clients,omitempty"`
+	// OwnWorkspaces is for the same staff, on a server that can have workspaces.
+	OwnWorkspaces bool `json:"own_workspaces,omitempty"`
+	// HasWorkspaces is for the same staff, once this server has or had a workspace.
+	HasWorkspaces bool `json:"has_workspaces,omitempty"`
 }
 
 // View builds the entitlements body; the banner is only computed for licence managers.
 func (s *Service) View(ctx context.Context, withBanner bool) EntitlementsView {
 	e := s.Entitlements(ctx)
+	if inWorkspace(ctx) {
+		return EntitlementsView{Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e)}
+	}
 	out := EntitlementsView{State: e.Licence.State, Trial: e.Licence.Trial(), Modules: e.Modules, Catalogue: Catalogue(), Edition: edition(e), UI: uiFlags(e),
 		Cloud: hostctx.EntryFromContext(ctx) != nil, Provided: e.Licence.Provided(), ManagedBy: s.managedBy(ctx, e.Licence)}
 	if e.Licence.Usable() && e.Licence.Payload != nil {

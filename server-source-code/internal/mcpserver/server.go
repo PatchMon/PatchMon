@@ -49,8 +49,17 @@ func (s *Server) issuer(ctx context.Context) string {
 	}
 	return s.config.Issuer
 }
+
+// configFor leaves the apps in MCP_CLIENTS to whoever runs the server: a workspace registers its own.
+func (s *Server) configFor(ctx context.Context) Config {
+	c := s.config
+	if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
+		c.Clients = nil
+	}
+	return c
+}
 func (s *Server) storage(r *http.Request) *storage {
-	return &storage{db: s.db.DB(r.Context()), config: s.config, resource: s.issuer(r.Context()) + Endpoint, log: s.log}
+	return &storage{db: s.db.DB(r.Context()), config: s.configFor(r.Context()), resource: s.issuer(r.Context()) + Endpoint, log: s.log}
 }
 func (s *Server) fetchingStorage(r *http.Request) *storage {
 	st := s.storage(r)

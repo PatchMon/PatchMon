@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 
+	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -22,6 +23,9 @@ var agentSemverRe = regexp.MustCompile(`^\d+\.\d+\.\d+`)
 // Called by the version-update-check queue job.
 // Uses the same bundled-binary version as the Agent Version tab in Settings.
 func ProcessAgentUpdate(ctx context.Context, d *database.DB, agentsDir string, tenantHost string, emit *notifications.Emitter, log *slog.Logger) error {
+	if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
+		return nil
+	}
 	enabled, err := IsAlertsEnabled(ctx, d)
 	if err != nil || !enabled {
 		log.Debug("agent_update: alerts disabled")
@@ -32,7 +36,7 @@ func ProcessAgentUpdate(ctx context.Context, d *database.DB, agentsDir string, t
 	currentVersion := util.GetCurrentAgentVersionFromBinary(ctx, agentsDir)
 
 	// Latest version from DNS
-	latest, dnsErr := util.LookupVersionFromDNS(agentVersionDNS)
+	latest, dnsErr := lookupVersion(agentVersionDNS)
 	if dnsErr != nil {
 		log.Warn("agent_update: DNS lookup failed", "error", dnsErr)
 	} else if latest != "" {

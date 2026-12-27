@@ -835,7 +835,7 @@ func (h *NotificationDeliverHandler) sendWebhook(ctx context.Context, plain stri
 		sig := hex.EncodeToString(mac.Sum(nil))
 		req.Header.Set("X-PatchMon-Signature", "sha256="+sig)
 	}
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return notifications.NewDeliveryError(err)
@@ -1171,7 +1171,7 @@ func (h *NotificationDeliverHandler) sendNtfy(ctx context.Context, plain string,
 		req.SetBasicAuth(cfg.Username, cfg.Password)
 	}
 
-	client := outboundClient(30 * time.Second)
+	client := outboundClient(ctx, 30*time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return notifications.NewDeliveryError(err)

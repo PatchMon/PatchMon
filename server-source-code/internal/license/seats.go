@@ -24,12 +24,16 @@ func (s *Service) SeatCheck(ctx context.Context, h *models.Host) (func(context.C
 			limits = append(limits, l)
 		}
 	}
+	elsewhere, err := s.elsewhereFor(ctx, e, limits)
+	if err != nil {
+		return nil, unavailable(err)
+	}
 	return func(ctx context.Context, tx store.SeatTx) error {
 		if err := s.admitSeat(ctx, tx, e, h, true); err != nil {
 			return unavailable(err)
 		}
 		for _, l := range limits {
-			if err := s.admitLimit(ctx, tx, e, l, h); err != nil {
+			if err := s.admitLimit(ctx, tx, e, elsewhere, l, h); err != nil {
 				return unavailable(err)
 			}
 		}
@@ -97,9 +101,9 @@ func (s *Service) admitSeat(ctx context.Context, tx store.SeatTx, e Entitlements
 	return nil
 }
 
-func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlements, l LimitInfo, h *models.Host) error {
+func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlements, elsewhere Usage, l LimitInfo, h *models.Host) error {
 	if st := e.Module(l.Module); st != ModuleActive {
-		return s.moduleRefusal(l.Module, st)
+		return s.moduleRefusal(ctx, l.Module, st)
 	}
 	key, label, usage := l.Key, l.Label, l.Usage
 	limit, capped := e.Limits[l.Key]
@@ -120,17 +124,20 @@ func (s *Service) admitLimit(ctx context.Context, tx store.SeatTx, e Entitlement
 	if err != nil {
 		return err
 	}
+	used += elsewhere.Limits[key]
 	if used < limit {
 		return nil
 	}
 	if e.OverLimit == licfmt.OverLimitBlock {
-		return s.refusedHost(ctx, &Refusal{Body: map[string]any{
+		body := map[string]any{
 			"error":     fmt.Sprintf("Licence limit reached: %s", label),
 			"code":      "module_limit_reached",
 			"limit_key": key,
-			"limit":     limit,
-			"used":      used,
-		}})
+		}
+		if !inWorkspace(ctx) {
+			body["limit"], body["used"] = limit, used
+		}
+		return s.refusedHost(ctx, &Refusal{Body: body})
 	}
 	s.log.Warn("licence limit exceeded; allowing because the licence is in warn mode", "limit_key", key, "limit", limit, "used", used)
 	return nil
@@ -173,6 +180,10 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 	if err != nil {
 		return unavailable(err)
 	}
+	elsewhere, err := s.elsewhereFor(ctx, e, pending)
+	if err != nil {
+		return unavailable(err)
+	}
 	err = s.store.WithSeatLock(ctx, func(tx store.SeatTx) error {
 		if needSeat {
 			if err := s.admitSeat(ctx, tx, e, after, false); err != nil {
@@ -180,7 +191,7 @@ func (s *Service) AdmitHostChange(ctx context.Context, before, after *models.Hos
 			}
 		}
 		for _, l := range pending {
-			if err := s.admitLimit(ctx, tx, e, l, before); err != nil {
+			if err := s.admitLimit(ctx, tx, e, elsewhere, l, before); err != nil {
 				return err
 			}
 			if l.Mark != nil && !l.Consumes(before) {

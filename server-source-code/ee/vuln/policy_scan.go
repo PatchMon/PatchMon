@@ -29,6 +29,7 @@ const scanSendTimeout = 5 * time.Second
 type scanLicence interface {
 	Refuse(ctx context.Context, key string) *license.Refusal
 	Entitlements(ctx context.Context) license.Entitlements
+	Elsewhere(ctx context.Context) (license.Usage, error)
 }
 
 const auditEventPolicyVulnScansStarted = "policy_vuln_scans_started"
@@ -133,6 +134,14 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 			dayLimit, hasDayLimit = limits["pmvas_scans_day"]
 		}
 		scanned, _ := q.CountMacOrVulnHosts(ctx, "")
+		if hasHostLimit {
+			elsewhere, err := lic.Elsewhere(ctx)
+			if err != nil {
+				slog.Warn("vuln: could not count the hosts of the licence to start policy scans", "error", err)
+				return nil
+			}
+			scanned += int64(elsewhere.Limits["pmvas"])
+		}
 		scope := hostctx.TenantHostKey(ctx)
 		var sent []string
 		for _, s := range states {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 )
 
@@ -285,7 +286,7 @@ func onlyIf(ok bool) *time.Time {
 func shownNames(p tablePage) []string {
 	var out []string
 	for _, r := range p.Rows {
-		out = append(out, deref(r.Name)+"@"+r.Server+"/"+strconv.Itoa(int(r.Hosts)))
+		out = append(out, deref(r.Name)+"@"+r.Server+"/"+strconv.Itoa(int(*r.Hosts)))
 	}
 	return out
 }
@@ -321,7 +322,7 @@ func TestTableOfAllClients(t *testing.T) {
 	if r := all.Rows[4]; r.ServerID != nil || r.Licence != ownerOwn {
 		t.Errorf("the home's own row: %+v", r)
 	}
-	if r := all.Rows[1]; deref(r.ServerID) != "s0" || r.Licence != ownerProvided || r.Active30d != 80 || r.Outdated != 5 || r.Security != 3 {
+	if r := all.Rows[1]; deref(r.ServerID) != "s0" || r.Licence != ownerProvided || *r.Active30d != 80 || *r.Outdated != 5 || *r.Security != 3 {
 		t.Errorf("a client's row: %+v", r)
 	}
 	if p := load("", 2, 2); !slices.Equal(shownNames(p), want[2:4]) || p.Total != 7 {
@@ -649,5 +650,79 @@ func TestCSVUsesTheBilledFigure(t *testing.T) {
 	home.exec(`UPDATE msp_fleet_members SET licence_owner = 'own'`)
 	if file := home.must(200, "GET", "/fleet/clients.csv", nil); !strings.Contains(string(file.body), "Harbour Dental,Harbour Dental,own,1,1,0,0,") {
 		t.Errorf("a client's own licence: %s", file.body)
+	}
+}
+
+func TestOwnWorkspacesInTheTableAndTheCSV(t *testing.T) {
+	home, client := newWorkspacesNode(t, "home", "core", "msp"), newWorkspacesNode(t, "client")
+	id, code := home.addClient("Harbour Dental", false)
+	client.mustJoin(code)
+	home.confirm(id)
+	client.totalsRig().host("1 hour", false, false)
+	client.report()
+	home.totalsRig().client("Coastline Cars", "coast")
+	home.totalsRig().host("1 hour", true, false, "coast")
+	home.totalsRig().host("1 hour", false, false)
+	formula := `=HYPERLINK("http://evil","x")`
+	for i, w := range []struct {
+		name, state string
+		hosts       int
+	}{{"Active Ltd", "active", 12}, {formula, "suspended", 7}, {"Never counted", "active", -1}, {"Deleted", "deleted", 90}, {"Released", "released", 91}, {"Half made", "creating", -1}} {
+		var usage []byte
+		if w.hosts >= 0 {
+			usage, _ = json.Marshal(license.Usage{TotalHosts: w.hosts, ActiveHosts30d: w.hosts - 1, Outdated: 2, Security: 1})
+		}
+		home.exec(`INSERT INTO msp_workspaces (id, name, address, state, database_name, password_enc, admin_username, admin_email, admin_first_name, admin_last_name, active_at, usage, counted_at)
+			VALUES ($1::text, $2, 'w' || $1::text || '.example.test', $3, 'patchmon_ws_000000000000000' || $1::text, 'x', 'a', 'a', 'a', 'a', NOW(), $4::jsonb, CASE WHEN $4::jsonb IS NOT NULL THEN TIMESTAMPTZ '2026-12-27T01:00:00Z' END)`,
+			strconv.Itoa(i), w.name, w.state, usage)
+	}
+
+	list := home.must(200, "GET", "/fleet/clients", nil)
+	onThePage := list.get("totals.hosts").(float64) + list.get("own.summary.hosts.total").(float64) + 12 + 7
+	raw := home.must(200, "GET", "/fleet/clients.csv", nil).body
+	lines, err := csv.NewReader(bytes.NewReader(raw[3:])).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, seen := 0, map[string][]string{}
+	for _, l := range lines[1:] {
+		if seen[l[0]] != nil {
+			t.Errorf("twice: %q", l)
+		}
+		seen[l[0]] = l
+		n, _ := strconv.Atoi(l[3])
+		sum += n
+	}
+	if float64(sum) != onThePage || len(lines) != 1+6 {
+		t.Errorf("the file adds up to %d, the page to %v: %q", sum, onThePage, lines)
+	}
+	for name, want := range map[string][]string{
+		"Active Ltd":    {"Active Ltd", "w0.example.test", "own", "12", "11", "2", "1", "2026-12-27T01:00:00Z"},
+		"'" + formula:   {"'" + formula, "w1.example.test", "own", "7", "6", "2", "1", "2026-12-27T01:00:00Z"},
+		"Never counted": {"Never counted", "w2.example.test", "own", "", "", "", "", ""},
+	} {
+		if !slices.Equal(seen[name], want) {
+			t.Errorf("%q, want %q", seen[name], want)
+		}
+	}
+
+	var page tablePage
+	if err := json.Unmarshal(home.must(200, "GET", "/fleet/client-totals", nil).body, &page); err != nil || page.Total != 6 {
+		t.Fatalf("%v %+v", err, page)
+	}
+	sum = 0
+	for _, r := range page.Rows {
+		if r.Workspace != (r.ServerID == nil && strings.HasPrefix(r.Server, "w")) {
+			t.Errorf("%+v", r)
+		}
+		if r.Hosts != nil {
+			sum += int(*r.Hosts)
+		}
+	}
+	if last := page.Rows[5]; float64(sum) != onThePage || !last.Workspace || last.Hosts != nil || last.Active30d != nil || *last.Name != "Never counted" || *page.Rows[2].Name != formula {
+		t.Errorf("the table adds up to %d, the page to %v: %+v", sum, onThePage, last)
+	}
+	if err := json.Unmarshal(home.must(200, "GET", "/fleet/client-totals?search=w1.example", nil).body, &page); err != nil || page.Total != 1 {
+		t.Errorf("search by address: %v %+v", err, page)
 	}
 }

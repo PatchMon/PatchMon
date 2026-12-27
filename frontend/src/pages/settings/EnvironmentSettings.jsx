@@ -5,6 +5,7 @@ import { TimezoneSelect } from "../../components/TimezoneSelect";
 import InfoTooltip from "../../components/ui/InfoTooltip";
 import TableShell from "../../components/ui/TableShell";
 import { useToast } from "../../contexts/ToastContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { settingsAPI } from "../../utils/api";
 
 const sourceLabels = {
@@ -119,6 +120,10 @@ const EnvironmentSettings = () => {
 
 	const variables = data?.variables || [];
 	const hasConflict = variables.some((v) => v.conflict);
+	const inWorkspace = useInWorkspace();
+	const usesEnvFile =
+		!inWorkspace ||
+		variables.some((v) => !v.editable || v.effectiveSource === "env");
 
 	// Group variables by category (preserve backend order, matches .env.example)
 	const categoryOrder = [
@@ -372,24 +377,30 @@ const EnvironmentSettings = () => {
 		<div className="space-y-6">
 			<div>
 				<div>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400">
-						<strong>Priority 1</strong> - .env file •{" "}
-						<strong>Priority 2</strong> - Database settings (configurable below){" "}
-						• <strong>Priority 3</strong> - Coded defaults
-					</p>
+					{usesEnvFile && (
+						<>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400">
+								<strong>Priority 1</strong> - .env file •{" "}
+								<strong>Priority 2</strong> - Database settings (configurable
+								below) • <strong>Priority 3</strong> - Coded defaults
+							</p>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
+								Variables marked &quot;Configure via .env&quot; are
+								startup/deployment related and can only be changed in the .env
+								file (not in the database).
+							</p>
+							<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
+								Variables marked &quot;Set in .env&quot; already have a value in
+								the .env file, which takes priority, so they cannot be changed
+								here. Edit or remove them in .env and restart the PatchMon
+								server.
+							</p>
+						</>
+					)}
 					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Variables marked &quot;Configure via .env&quot; are
-						startup/deployment related and can only be changed in the .env file
-						(not in the database).
-					</p>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Variables marked &quot;Set in .env&quot; already have a value in the
-						.env file, which takes priority, so they cannot be changed here.
-						Edit or remove them in .env and restart the PatchMon server.
-					</p>
-					<p className="text-sm text-secondary-500 dark:text-secondary-400 mt-1">
-						Most changes apply straight away. After saving you will be told if a
-						restart is needed.
+						Most changes apply straight away.
+						{usesEnvFile &&
+							" After saving you will be told if a restart is needed."}
 					</p>
 				</div>
 			</div>
