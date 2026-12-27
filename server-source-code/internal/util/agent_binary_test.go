@@ -308,7 +308,7 @@ func foreignArch() string {
 // buildFixtureAgent cross-compiles a stand-in agent stamped with the same
 // -ldflags the real build uses, so build-info parsing is exercised against a
 // genuine binary for the target platform. An empty version omits the -X flag.
-func buildFixtureAgent(t *testing.T, goos, goarch, version string) string {
+func buildFixtureAgent(t *testing.T, goos, goarch, version string, flags ...string) string {
 	t.Helper()
 
 	if _, err := exec.LookPath("go"); err != nil {
@@ -344,7 +344,7 @@ func buildFixtureAgent(t *testing.T, goos, goarch, version string) string {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "go", "build", "-ldflags", ldflags, "-o", outPath, ".")
+	cmd := exec.CommandContext(ctx, "go", slices.Concat([]string{"build"}, flags, []string{"-ldflags", ldflags, "-o", outPath, "."})...)
 	cmd.Dir = srcDir
 	cmd.Env = append(os.Environ(),
 		"GOOS="+goos,
