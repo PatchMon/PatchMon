@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -31,6 +32,9 @@ const (
 	sshTerminalPongWait   = 90 * time.Second
 	sshTerminalPingPeriod = 30 * time.Second
 	sshTerminalWriteWait  = 10 * time.Second
+
+	// maxTerminals is for one context. The server can hold 2 MB for each terminal whose browser reads slowly.
+	maxTerminals = 50
 )
 
 // SshTerminalWSHandler handles SSH terminal WebSocket connections.
@@ -127,7 +131,7 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	host, err := h.hosts.GetWithInventory(r.Context(), hostID)
+	host, err := h.hosts.GetByID(r.Context(), hostID)
 	if err != nil || host == nil {
 		h.log.Info("ssh-terminal host not found", "host_id", hostID)
 		h.rejectUpgrade(w, r, 404, "Host not found")
@@ -144,6 +148,11 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	addresses, err := h.hosts.Addresses(r.Context(), hostID)
+	if err != nil {
+		h.log.Warn("ssh-terminal could not read the addresses of the host", "host_id", hostID, "error", err)
+	}
+
 	conn, err := h.upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		h.log.Warn("ssh-terminal upgrade failed", "host_id", hostID, "error", err)
@@ -156,8 +165,15 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 		_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, reason), time.Now().Add(time.Second))
 		_ = conn.Close()
 	}
-	remove := h.conns.add(r.Context(), user.ID, sessionID, closeWith)
+	remove, ok := h.conns.addUpTo(r.Context(), user.ID, sessionID, closeWith, maxTerminals)
 	defer remove()
+	if !ok {
+		reason := fmt.Sprintf("%d terminals are open already. Close one and connect again.", maxTerminals)
+		_ = conn.SetWriteDeadline(time.Now().Add(sshTerminalWriteWait))
+		_ = conn.WriteJSON(map[string]string{"type": "error", "message": reason})
+		closeWith(reason)
+		return
+	}
 	if h.current != nil && !h.current(r.Context()) {
 		closeWith(TerminalCloseSessionEnded)
 		return
@@ -174,7 +190,7 @@ func (h *SshTerminalWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 	CarryOverHostKeys(r.Context(), h.hosts, tenantKey, h.log)
 
 	h.log.Info("ssh-terminal connected", "user", user.Username, "host", host.FriendlyName, "host_id", hostID)
-	h.handleConnection(conn, host, user, tenantKey)
+	h.handleConnection(conn, host, addresses, user, tenantKey)
 }
 
 // CarryOverHostKeys moves host keys pinned by address to the host's ID, once per context. Until it
@@ -224,7 +240,7 @@ func (h *SshTerminalWSHandler) rejectUpgrade(w http.ResponseWriter, r *http.Requ
 	http.Error(w, msg, code)
 }
 
-func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *models.Host, user *models.User, tenantKey string) {
+func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *models.Host, addresses []string, user *models.User, tenantKey string) {
 	defer func() { _ = conn.Close() }()
 
 	var sshClient *ssh.Client
@@ -355,7 +371,7 @@ func (h *SshTerminalWSHandler) handleConnection(conn *websocket.Conn, host *mode
 					send(map[string]string{"type": "error", "message": "Invalid proxy host format"})
 					continue
 				}
-				if !proxyTargetAllowed(host, proxyHost, h.registry.Get(host.ApiID).HasCapability(AgentCapabilitySSHProxyOwnAddress)) {
+				if !proxyTargetAllowed(host, addresses, proxyHost, h.registry.Get(host.ApiID).HasCapability(AgentCapabilitySSHProxyOwnAddress)) {
 					h.log.Info("ssh-terminal proxy host rejected", "host_id", host.ID, "proxy_host", proxyHost)
 					send(map[string]string{"type": "error", "message": "Proxy host must be localhost or an address on one of the host's own network interfaces"})
 					continue
@@ -747,7 +763,7 @@ const AgentCapabilitySSHProxyOwnAddress = "ssh-proxy-own-address"
 // proxyTargetAllowed reports whether the agent may be asked to dial proxyHost. Loopback and the
 // interface addresses the agent reported always are. The host's ip and hostname can be edited, so
 // they count only when the agent checks the target itself.
-func proxyTargetAllowed(host *models.Host, proxyHost string, agentChecks bool) bool {
+func proxyTargetAllowed(host *models.Host, addresses []string, proxyHost string, agentChecks bool) bool {
 	candidate := strings.ToLower(strings.TrimSpace(proxyHost))
 	if candidate == "" {
 		return false
@@ -761,15 +777,7 @@ func proxyTargetAllowed(host *models.Host, proxyHost string, agentChecks bool) b
 			allowed = append(allowed, *host.Hostname)
 		}
 	}
-	var ifaces []models.NetworkInterface
-	if len(host.NetworkInterfaces) > 0 {
-		_ = json.Unmarshal(host.NetworkInterfaces, &ifaces)
-	}
-	for _, iface := range ifaces {
-		for _, addr := range iface.Addresses {
-			allowed = append(allowed, addr.Address)
-		}
-	}
+	allowed = append(allowed, addresses...)
 	candidateIP := net.ParseIP(candidate)
 	for _, a := range allowed {
 		a = stripZoneAndMask(strings.ToLower(strings.TrimSpace(a)))

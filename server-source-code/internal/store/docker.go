@@ -21,6 +21,14 @@ func NewDockerStore(db database.DBProvider) *DockerStore {
 	return &DockerStore{db: db}
 }
 
+// MaxDockerPage is the most rows a Docker list returns at once.
+const MaxDockerPage = 1000
+
+// ListSize returns how many containers, images, volumes or networks there are, up to MaxDockerPage.
+func (s *DockerStore) ListSize(ctx context.Context, kind string) (int64, error) {
+	return s.db.DB(ctx).Queries.CountDockerRows(ctx, db.CountDockerRowsParams{Kind: kind, Most: MaxDockerPage})
+}
+
 // validatePagination validates and caps pagination params.
 func validatePagination(page, limit, maxLimit int) (skip, take int) {
 	if page < 1 {
@@ -133,7 +141,7 @@ type HostInfo struct {
 // ListContainers returns containers with host info.
 func (s *DockerStore) ListContainers(ctx context.Context, params ContainerListParams) ([]ContainerWithHost, int, error) {
 	d := s.db.DB(ctx)
-	skip, take := validatePagination(params.Page, params.Limit, 10000)
+	skip, take := validatePagination(params.Page, params.Limit, MaxDockerPage)
 
 	arg := db.ListContainersParams{Limit: safeconv.ClampToInt32(take), Offset: safeconv.ClampToInt32(skip)}
 	if params.Status != "" {
@@ -235,8 +243,8 @@ func (s *DockerStore) GetContainer(ctx context.Context, id string) (*ContainerDe
 			}
 			dockerImage = &imgs[0]
 		}
-		sim, _ := d.Queries.GetContainersByImageID(ctx, db.GetContainersByImageIDParams{ImageID: c.ImageID, ID: id})
-		similar = convertContainers(sim)
+		sim, _ := d.Queries.ListContainersOfImage(ctx, db.ListContainersOfImageParams{ImageID: c.ImageID, ExceptID: id, Limit: 10})
+		similar = convertContainersOfImage(sim)
 	}
 
 	all := append([]models.DockerContainer{dbDockerContainerToModel(c)}, similar...)
@@ -285,7 +293,7 @@ type ImageWithCounts struct {
 // ListImages returns images with container count and update-check summary.
 func (s *DockerStore) ListImages(ctx context.Context, params ImageListParams) ([]ImageWithCounts, int, error) {
 	d := s.db.DB(ctx)
-	skip, take := validatePagination(params.Page, params.Limit, 10000)
+	skip, take := validatePagination(params.Page, params.Limit, MaxDockerPage)
 
 	arg := db.ListImagesParams{Limit: safeconv.ClampToInt32(take), Offset: safeconv.ClampToInt32(skip)}
 	if params.Source != "" {
@@ -362,11 +370,11 @@ func (s *DockerStore) GetImage(ctx context.Context, id string) (*ImageDetail, er
 		return nil, err
 	}
 
-	containerRows, err := d.Queries.GetContainersByImageIDAll(ctx, &id)
+	containerRows, err := d.Queries.ListContainersOfImage(ctx, db.ListContainersOfImageParams{ImageID: &id, Limit: 100})
 	if err != nil {
 		return nil, err
 	}
-	containers := convertContainers(containerRows)
+	containers := convertContainersOfImage(containerRows)
 	if err := annotateContainers(ctx, d.Queries, containers); err != nil {
 		return nil, err
 	}
@@ -430,6 +438,14 @@ func convertListedContainers(rows []db.ListContainersRow) []models.DockerContain
 	return out
 }
 
+func convertContainersOfImage(rows []db.ListContainersOfImageRow) []models.DockerContainer {
+	out := make([]models.DockerContainer, len(rows))
+	for i := range rows {
+		out[i] = dbDockerContainerToModel(db.DockerContainer(rows[i]))
+	}
+	return out
+}
+
 func convertContainers(dc []db.DockerContainer) []models.DockerContainer {
 	out := make([]models.DockerContainer, len(dc))
 	for i := range dc {
@@ -486,7 +502,7 @@ type DockerStats struct {
 // ListHosts returns hosts that have Docker containers with stats.
 func (s *DockerStore) ListHosts(ctx context.Context, page, limit int) ([]HostWithDockerStats, int, error) {
 	d := s.db.DB(ctx)
-	skip, take := validatePagination(page, limit, 10000)
+	skip, take := validatePagination(page, limit, MaxDockerPage)
 
 	hostIDs, err := d.Queries.GetDistinctDockerHostIDs(ctx)
 	if err != nil {
@@ -634,7 +650,7 @@ type VolumeWithHost struct {
 // ListVolumes returns volumes with host info.
 func (s *DockerStore) ListVolumes(ctx context.Context, params VolumeListParams) ([]VolumeWithHost, int, error) {
 	d := s.db.DB(ctx)
-	skip, take := validatePagination(params.Page, params.Limit, 10000)
+	skip, take := validatePagination(params.Page, params.Limit, MaxDockerPage)
 
 	arg := db.ListVolumesParams{Limit: safeconv.ClampToInt32(take), Offset: safeconv.ClampToInt32(skip)}
 	if params.Driver != "" {
@@ -740,7 +756,7 @@ type NetworkWithHost struct {
 // ListNetworks returns networks with host info.
 func (s *DockerStore) ListNetworks(ctx context.Context, params NetworkListParams) ([]NetworkWithHost, int, error) {
 	d := s.db.DB(ctx)
-	skip, take := validatePagination(params.Page, params.Limit, 10000)
+	skip, take := validatePagination(params.Page, params.Limit, MaxDockerPage)
 
 	arg := db.ListNetworksParams{Limit: safeconv.ClampToInt32(take), Offset: safeconv.ClampToInt32(skip)}
 	if params.Driver != "" {

@@ -5317,6 +5317,8 @@ Users without `can_use_remote_access` attempting to open the terminal are reject
 
 Removing `can_use_remote_access` from a role closes every web SSH terminal that users of that role have open. A user whose role changes when they sign in through SSO with role sync on has their open terminals closed too.
 
+Up to 50 web SSH terminals can be open at once. The next one says so and closes: close a terminal and connect again.
+
 The **Terminal** tab on the host detail page is only shown to users whose role has `can_use_remote_access`.
 
 ### Opening a terminal

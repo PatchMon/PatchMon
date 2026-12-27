@@ -369,7 +369,7 @@ func (h *DashboardHandler) placeForPage(w http.ResponseWriter, r *http.Request, 
 	size := readJSONCopies*n.InventoryBytes + readPackageRow*n.Packages
 	if withDocker && err == nil {
 		docker, dockerErr := h.docker.HostReadSize(r.Context(), hostID)
-		size, err = size+readJSONCopies*docker.TextBytes+readDockerItem*docker.Items, dockerErr
+		size, err = size+dockerDetailSize(docker), dockerErr
 	}
 	return placeToRead(w, r, size, err)
 }

@@ -161,6 +161,11 @@ func (s *HostsStore) Count(ctx context.Context) (int, error) {
 	return int(n), nil
 }
 
+// Addresses returns the addresses of a host's interfaces, up to 1,000.
+func (s *HostsStore) Addresses(ctx context.Context, id string) ([]string, error) {
+	return s.db.DB(ctx).Queries.ListHostAddresses(ctx, id)
+}
+
 // GetWithInventory returns a host with its disks, interfaces, DNS servers and installation events, which can take megabytes. The other
 // lookups leave them empty.
 func (s *HostsStore) GetWithInventory(ctx context.Context, id string) (*models.Host, error) {

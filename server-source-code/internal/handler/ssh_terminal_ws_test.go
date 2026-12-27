@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -33,7 +32,7 @@ func startTerminalWS(t *testing.T, pongWait, pingPeriod time.Duration) (*websock
 			t.Errorf("upgrade: %v", err)
 			return
 		}
-		h.handleConnection(conn, &models.Host{}, &models.User{}, "")
+		h.handleConnection(conn, &models.Host{}, nil, &models.User{}, "")
 		close(done)
 	}))
 	t.Cleanup(srv.Close)
@@ -173,15 +172,8 @@ func TestProxyTargetAllowed(t *testing.T) {
 
 	ip := "203.0.113.5"
 	hostname := "web01.example.com"
-	ifaces := []models.NetworkInterface{{
-		Name:      "eth0",
-		Addresses: []models.NetworkAddress{{Address: "10.1.2.3/24", Family: "inet"}},
-	}}
-	raw, err := json.Marshal(ifaces)
-	if err != nil {
-		t.Fatalf("marshal interfaces: %v", err)
-	}
-	host := &models.Host{IP: &ip, Hostname: &hostname, NetworkInterfaces: models.JSON(raw)}
+	addresses := []string{"10.1.2.3/24"}
+	host := &models.Host{IP: &ip, Hostname: &hostname}
 
 	tests := []struct {
 		name      string
@@ -204,10 +196,10 @@ func TestProxyTargetAllowed(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := proxyTargetAllowed(host, tc.proxyHost, false); got != tc.oldAgent {
+			if got := proxyTargetAllowed(host, addresses, tc.proxyHost, false); got != tc.oldAgent {
 				t.Fatalf("agent without the check: proxyTargetAllowed(%q) = %v, want %v", tc.proxyHost, got, tc.oldAgent)
 			}
-			if got := proxyTargetAllowed(host, tc.proxyHost, true); got != tc.newAgent {
+			if got := proxyTargetAllowed(host, addresses, tc.proxyHost, true); got != tc.newAgent {
 				t.Fatalf("agent with the check: proxyTargetAllowed(%q) = %v, want %v", tc.proxyHost, got, tc.newAgent)
 			}
 		})

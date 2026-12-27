@@ -31,7 +31,7 @@ func directConnect(t *testing.T, host *models.Host, port int) (string, string) {
 		if err != nil {
 			return
 		}
-		h.handleConnection(conn, host, &models.User{}, "")
+		h.handleConnection(conn, host, nil, &models.User{}, "")
 	}))
 	defer srv.Close()
 	ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)

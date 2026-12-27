@@ -22,6 +22,7 @@ const (
 	readPackageRow  = 2000
 	readTextBytes   = 5
 	readDockerItem  = 3000
+	readDockerRow   = 8000
 	readOutputBytes = 14
 )
 

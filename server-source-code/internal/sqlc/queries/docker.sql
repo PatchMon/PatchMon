@@ -70,8 +70,14 @@ DELETE FROM docker_images WHERE id = ANY($1::text[]);
 DELETE FROM docker_containers
 WHERE host_id = $1 AND NOT (container_id = ANY(sqlc.arg(container_ids)::text[]));
 
--- name: GetContainersByImageID :many
-SELECT * FROM docker_containers WHERE image_id = $1 AND id != $2 LIMIT 10;
+-- name: ListContainersOfImage :many
+-- The same columns as ListContainers.
+SELECT id, host_id, container_id, name, image_id, image_name, image_tag, status, state, (CASE WHEN octet_length(ports::text) <= 1024 THEN ports END)::jsonb AS ports,
+    (CASE WHEN octet_length(labels::text) <= 1024 THEN labels WHEN labels IS NOT NULL THEN jsonb_strip_nulls(jsonb_build_object(
+        'com.docker.compose.project', left(labels ->> 'com.docker.compose.project', 255), 'com.docker.compose.service', left(labels ->> 'com.docker.compose.service', 255)))
+    END)::jsonb AS labels,
+    created_at, started_at, updated_at, last_checked, image_stale, restart_count, image_digest
+FROM docker_containers WHERE image_id = sqlc.arg('image_id') AND id <> sqlc.arg('except_id')::text LIMIT sqlc.arg('limit');
 
 -- name: ListContainerStatesByHostID :many
 SELECT container_id, name, status FROM docker_containers WHERE host_id = $1;
@@ -128,9 +134,6 @@ SELECT image_id, COUNT(*)::int as cnt FROM docker_containers WHERE image_id = AN
 
 -- name: GetStaleContainerCountsByImageIDs :many
 SELECT image_id, COUNT(*)::int as cnt FROM docker_containers WHERE image_id = ANY($1::text[]) AND image_stale GROUP BY image_id;
-
--- name: GetContainersByImageIDAll :many
-SELECT * FROM docker_containers WHERE image_id = $1 LIMIT 100;
 
 -- name: CountContainersByImageID :one
 SELECT COUNT(*)::int FROM docker_containers WHERE image_id = $1;
@@ -441,3 +444,11 @@ SELECT COUNT(*)::bigint AS items, COALESCE(SUM(size), 0)::bigint AS text_bytes F
     UNION ALL
     SELECT 0 FROM docker_host_images WHERE docker_host_images.host_id = $1
 ) items;
+
+-- name: CountDockerRows :one
+-- How many rows a list can have, up to most.
+SELECT (CASE sqlc.arg('kind')::text
+    WHEN 'containers' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_containers LIMIT sqlc.arg('most')::int) c)
+    WHEN 'images' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_images LIMIT sqlc.arg('most')::int) i)
+    WHEN 'volumes' THEN (SELECT COUNT(*) FROM (SELECT 1 FROM docker_volumes LIMIT sqlc.arg('most')::int) v)
+    ELSE (SELECT COUNT(*) FROM (SELECT 1 FROM docker_networks LIMIT sqlc.arg('most')::int) n) END)::bigint;

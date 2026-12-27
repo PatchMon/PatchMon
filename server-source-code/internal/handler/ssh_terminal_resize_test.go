@@ -100,7 +100,7 @@ func TestDirectModeForwardsResize(t *testing.T) {
 		if err != nil {
 			return
 		}
-		h.handleConnection(conn, &models.Host{ID: "host-1", IP: &ip}, &models.User{}, "")
+		h.handleConnection(conn, &models.Host{ID: "host-1", IP: &ip}, nil, &models.User{}, "")
 	}))
 	defer srv.Close()
 
