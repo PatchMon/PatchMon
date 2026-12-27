@@ -1,9 +1,6 @@
 -- name: ListWorkspaces :many
 SELECT * FROM msp_workspaces ORDER BY lower(name), created_at, id;
 
--- name: HasWorkspaces :one
-SELECT EXISTS (SELECT 1 FROM msp_workspaces);
-
 -- name: SetWorkspaceUsage :exec
 UPDATE msp_workspaces SET usage = $2, counted_at = $3 WHERE id = $1;
 

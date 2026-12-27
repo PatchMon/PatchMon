@@ -294,3 +294,6 @@ WHERE id = $1 AND oidc_relink_allowed_until IS NOT NULL;
 -- name: ConfirmUserEmail :execrows
 UPDATE users SET email_set_by = 'admin', updated_at = NOW()
 WHERE id = sqlc.arg(id) AND email = sqlc.arg(email) AND is_active AND email_set_by IS NULL;
+
+-- name: HasWorkspaces :one
+SELECT EXISTS (SELECT 1 FROM msp_workspaces);
