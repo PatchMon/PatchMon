@@ -3216,13 +3216,16 @@ Snapshots need Proxmox VE 9.1 or newer; Proxmox VE 8 has been [out of support si
 
 **Clusters.** Snapshots work on Proxmox VE clusters. Install the PatchMon agent on every node. We tested this on a cluster of two virtual nodes, also with guests on local ZFS that we switched off and moved to the other node, before a run or together with their snapshot. PatchMon then deleted the snapshot on the new node. We have not tested moving a guest while it runs or while updates are being installed on it, shared storage, larger clusters or physical ones. A guest under high availability or replication gets no snapshot; in our test PatchMon refused both.
 
-After a guest has moved, PatchMon knows its new node only when both nodes have sent their guest lists again. That takes up to about 15 minutes; in our test it took 12. Until then PatchMon says that the guest is no longer on the old node. You need not link it again: the link follows by itself, but a link that you confirmed by hand must then be confirmed again. To speed it up, run `systemctl restart patchmon-agent` on both nodes, while no patch run or snapshot is under way there.
+After a guest has moved to another node of the cluster, PatchMon knows its new node only when both nodes have sent their guest lists again. That takes up to about 15 minutes; in our test it took 12. You need not link it again: the link follows by itself, but a link that you confirmed by hand must then be confirmed again. To speed it up, run `systemctl restart patchmon-agent` on both nodes, while no patch run or snapshot is under way there.
 
 What happens to a patch run in these minutes:
 
-- **With "Do not patch",** a run that you start by hand is refused. A scheduled run of a policy without rollout rings starts once the link has followed, if its maintenance window is still open. If not, the host waits for the next window.
-- **With "Patch anyway",** a new run installs the updates at once, without a snapshot.
-- **A run that had already started when the guest moved** and has no snapshot yet waits up to 20 minutes for the link, with either choice. It then takes the snapshot on the new node.
+- **Until the old node has sent its next list,** PatchMon still expects the guest there. A run that starts then, or that had already started and has no snapshot yet, waits up to 20 minutes for the link, with either choice. It then takes the snapshot on the new node. If the link has not followed by then, your choice under "If a snapshot cannot be taken" applies.
+- **Once PatchMon says that the guest is no longer on the old node,** your choice applies to new runs at once:
+  - **Do not patch:** a run that you start by hand is refused. A scheduled run of a policy without rollout rings starts once the link has followed, if its maintenance window is still open. If not, the host waits for the next window.
+  - **Patch anyway:** the updates are installed without a snapshot.
+
+Two kinds of runs do not wait and get no snapshot: a run that was just checking the guest when you switched it off for the move, and a run of a guest whose link you confirmed by hand.
 
 So do not move guests shortly before or during their maintenance window.
 

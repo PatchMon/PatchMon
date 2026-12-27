@@ -35,7 +35,7 @@ const EXPECTED = {
 	],
 	guest_gone: [
 		"VMID 104 is no longer on pve1.",
-		"If db-01 was moved to another node, PatchMon finds it there by itself, usually within 15 minutes. If it was deleted or restored, link it again.",
+		"If db-01 was moved to another node of its cluster, PatchMon finds it there by itself, usually within 15 minutes. If it was deleted or restored, link it again.",
 	],
 	node_offline: ["The agent on pve1 is offline.", "Bring it back online."],
 	inventory_stale: [

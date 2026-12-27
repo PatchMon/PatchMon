@@ -168,7 +168,7 @@ export const linkProblemText = (link, hostName) => {
 			return link.guest && link.node
 				? {
 						text: `${idLabel(link.guest)} ${link.guest.external_id} is no longer on ${link.node.name || "its hypervisor"}.`,
-						fix: `If the guest was moved to another node, ${FOLLOWS_BY_ITSELF} Otherwise: ${fix}`,
+						fix: `If the guest was moved to another node of its cluster, ${FOLLOWS_BY_ITSELF} Otherwise: ${fix}`,
 					}
 				: {
 						text: `PatchMon no longer finds the guest that ${hostName} was linked to.`,
@@ -235,7 +235,7 @@ const REASONS = {
 		text: id
 			? `${label} ${id} is no longer on ${node}.`
 			: `The guest linked to ${host} is no longer on ${node}.`,
-		fix: `If ${host} was moved to another node, ${FOLLOWS_BY_ITSELF} If it was deleted or restored, link it again.`,
+		fix: `If ${host} was moved to another node of its cluster, ${FOLLOWS_BY_ITSELF} If it was deleted or restored, link it again.`,
 	}),
 	node_offline: ({ node }) => ({
 		text: `The agent on ${node} is offline.`,
