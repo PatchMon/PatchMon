@@ -403,7 +403,7 @@ To keep an agent running as root instead, write `run_as_root: true` into the fil
 
 **9. Check `policy.yaml` on hosts that already have it**
 
-The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as root: on Windows, macOS and FreeBSD, and on Linux with `run_as_root: true` or without systemd or OpenRC. A host without the file is patched as before. `mode: report-only` stops patch runs on the host. `mode: security-only` stops them too, except on `dnf` and `yum`, where a run now installs security updates only, also when an agent that runs as root used to install everything. **A file the agent does not trust counts as `report-only`.** A refused run ends as failed, and its message names the file, the reason and the fix. Look at the file before you upgrade the agents:
+Version 2.1.8 and earlier ignore this file. The 2.2.0 agent follows `policy.yaml` in every patch run, also where it runs as root: on Windows, macOS and FreeBSD, and on Linux with `run_as_root: true` or without systemd or OpenRC. A host without the file is patched as before. `mode: report-only` stops patch runs on the host. `mode: security-only` stops them too, except on `dnf` and `yum`, where a run now installs security updates only, also when an agent that runs as root used to install everything. **A file the agent does not trust counts as `report-only`.** A refused run ends as failed, and its message names the file, the reason and the fix. Look at the file before you upgrade the agents:
 
 | Platform | Command | Ready for 2.2.0 when |
 |----------|---------|----------------------|
@@ -419,8 +419,6 @@ sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && ca
 ##### Windows Hosts With a `policy.yaml` {#windows-policy-file}
 
 The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer made. Until you have run that installer, it refuses patch runs on the host. **The installer moves an older data folder aside and does not bring `policy.yaml` back. Without the file, the host is patched and may be rebooted.** So save the file first and put it back straight after the install. Do this once your server runs 2.2.0, and make sure no patch run is queued or due for the host until you have finished. Use one PowerShell window, opened as administrator:
-
-
 
 1. Save the file in a new folder that only administrators can open:
 
@@ -506,7 +504,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 - **Custom roles that manage administrators.** 2.2.0 adds the permissions **Manage licence**, **Reboot Hosts**, **Manage Approval Rules**, **View Fleet** and **Manage Fleet**. The upgrade gives them to the built-in `superadmin` and `admin` roles (and **Reboot Hosts** to `host_manager`), not to custom roles. A custom role can edit only users whose permissions it holds itself, so a role that was meant to do everything can no longer edit administrators.
   - **To allow it again:** a `superadmin` opens **Settings → Roles**, clicks the edit icon of that role, ticks the five permissions and saves.
   - **If the role should not reboot hosts,** leave **Reboot Hosts** off. It then cannot edit administrators, which is on purpose.
-  - **Without a `superadmin`:** an `admin` can do the same, unless the role has **Manage Superusers**. In that case, make one account `superadmin` with the first `UPDATE` in step 2 of [Recovering administrator access](#recovering-administrator-access).
+  - **Without a `superadmin`:** an `admin` can do the same, unless the role has **Manage Superusers**. In that case, make one account `superadmin` with the first `UPDATE` in step 2 of [Recovering administrator access](#recovering-administrator-access), and sign in again with it.
 - **Hosts you had excluded from a patch policy.** Host Policies have no exclusions. The **Host Policies** page lists each of these hosts with what the upgrade did. Read the list before you give a policy an automatic trigger: see [below](#upgrading-rollout-rings).
 - **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
 - **Proxmox hosts.** Once their agent is updated, they are listed as Proxmox VE, Proxmox Backup Server or Proxmox Mail Gateway instead of Debian. Change saved filters and integrations that look for `Debian`.
