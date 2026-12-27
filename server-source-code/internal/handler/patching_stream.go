@@ -114,7 +114,8 @@ func (h *PatchingHandler) ServeRunStream(w http.ResponseWriter, r *http.Request)
 
 	// If the run is already in a terminal state when the client connects,
 	// there is nothing live to wait for; emit a synthetic done and return.
-	if isTerminalPatchStatus(run.Status) {
+	// A run that is stopping still sends output until its agent reports the end.
+	if isTerminalPatchStatus(run.Status) && !runStopping(run.Status, run.AgentEndPending, run.DryRun) {
 		_ = writeJSONWithDeadline(conn, map[string]any{
 			"type":         "done",
 			"patch_run_id": patchRunID,

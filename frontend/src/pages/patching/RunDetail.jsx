@@ -56,7 +56,7 @@ import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
 
 // Statuses where we should open the live WebSocket stream and show the Stop
 // Run affordance. Everything else is already terminal or still scheduled.
-const LIVE_STATUSES = new Set(["running"]);
+const isLiveRun = (run) => run?.status === "running" || Boolean(run?.stopping);
 
 // Statuses that indicate the run has reached a final state and we should stop
 // any open live stream.
@@ -348,10 +348,11 @@ const RunDetail = () => {
 	// Open / close the live output WebSocket based on run status. We
 	// intentionally key the effect on the status (not the full run object)
 	// so we don't churn the socket on unrelated metadata updates.
-	const runStatus = run?.status;
+	const isLoaded = Boolean(run?.status);
+	const isLive = isLiveRun(run);
 	useEffect(() => {
-		if (!id || !runStatus) return undefined;
-		if (!LIVE_STATUSES.has(runStatus)) {
+		if (!id || !isLoaded) return undefined;
+		if (!isLive) {
 			setIsStreamOpen(false);
 			return undefined;
 		}
@@ -412,7 +413,7 @@ const RunDetail = () => {
 				// ignore: socket may already be closed.
 			}
 		};
-	}, [id, runStatus, queryClient]);
+	}, [id, isLoaded, isLive, queryClient]);
 
 	// Reset the live buffer when the run id changes so stale output from a
 	// previous page doesn't leak into a freshly-opened run.
@@ -509,10 +510,7 @@ const RunDetail = () => {
 	// sees stdout/stderr lines as they arrive. Once the run reaches a
 	// terminal state the agent re-sends the full authoritative output and
 	// we display the persisted value from the run query.
-	const rawShell =
-		LIVE_STATUSES.has(run.status) && liveOutput
-			? liveOutput
-			: run.shell_output || "";
+	const rawShell = isLive && liveOutput ? liveOutput : run.shell_output || "";
 
 	// Normalize shell output: apt/dpkg use \r to overwrite the same line
 	// (progress bars); show each overwrite as its own line so the user gets
@@ -941,7 +939,7 @@ const RunDetail = () => {
 								<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 									Shell output
 								</h3>
-								{isStreamOpen && run.status === "running" && (
+								{isStreamOpen && isLive && (
 									<span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300">
 										<span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
 										Live
