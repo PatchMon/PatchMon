@@ -2888,7 +2888,7 @@ These variables are read from the environment only. They are not shown or editab
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL` | _(off)_ | No | Set to `on` (any other value leaves it off) to delete hosts that have stayed read-only for the removal period. This deletes the host and all its data and cannot be undone. Each removal is logged at warning level and written to the audit log as `license.read_only_host_removed`. |
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS` | `30` | No | Days a host stays read-only before it is removed, 1 to 3650. Used only while removal is on. |
 | `PATCHMON_LICENSE_READ_ONLY_WARNING_DAYS` | `7` | No | Days before removal at which the warning date reported to the licence service falls, 0 up to the removal period. PatchMon itself sends no warning email. |
-| `PATCHMON_FLEET_JOIN` | _(none)_ | No | One-time join code (`pmjoin1_...`) from your IT provider. The server uses it once, after it starts, to join the provider's fleet. It does nothing on a server that is in a fleet already or has used the code, and is ignored on a multi-context server. See [Joining your IT provider's fleet](#fleet-join-code). |
+| `PATCHMON_FLEET_JOIN` | _(none)_ | No | One-time join code (`pmjoin1_...`) from your IT provider. The server uses it once, after it starts, to join the provider's fleet. It does nothing on a server that is in a fleet already or has used the code, and is ignored when `REGISTRY_DATABASE_URL` is set. See [Joining your IT provider's fleet](#fleet-join-code). |
 
 #### Hosts over the limit
 
@@ -2926,7 +2926,7 @@ To replace the licence, replace the file; the server picks it up within 15 minut
 
 If an IT provider looks after your PatchMon server, they can give you a join code. Each code works once, for one server, and runs out after 7 days (24 hours if your provider set it to confirm by itself). If a code is refused, the server never tries it again: ask your provider for a new one. Your server must be able to reach the provider's PatchMon over HTTPS. You do not need a licence to join.
 
-**Whoever controls `.env` agrees to the join.** The server does not ask again. It gives the provider its install ID when it joins, and from then on regularly sends its address, PatchMon version, licence state, host counts, and how many hosts and packages have updates waiting. It does not send host names, users or package names. To see the fleet or leave it, go to **Settings → Licence**.
+**Whoever controls `.env` agrees to the join.** The server does not ask again. It gives the provider its install ID when it joins, and from then on regularly sends its address, PatchMon version, licence state, host counts, how many hosts have updates or security updates waiting, and how many different packages have security updates. It does not send host names, users or package names. **Settings → Licence** lists exactly what this server shares. There you can also leave the fleet.
 
 **One server**
 
