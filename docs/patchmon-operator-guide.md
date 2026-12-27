@@ -353,7 +353,7 @@ docker compose up -d
 
 Paste it as one block. It first checks that the backup is complete, and stops before it deletes anything if it is not. If nothing happens at all, the backup is missing or incomplete. If it stops with an error later on, your backup file is not changed. Correct the cause and paste the block again.
 
-If it says that a volume is still there, your volumes have names of their own: find them with `docker volume ls`, remove them with `docker volume rm`, and paste the block again. If your compose file keeps the data in folders instead of volumes, empty the folders of `database` and `redis` yourself after `docker compose down`.
+If it says that a volume is still there, your volumes have names of their own: find them with `docker volume ls`, remove them with `docker volume rm`, and paste the block again. If your compose file declares the volumes as `external` or keeps the data in folders instead of volumes, the block cannot tell: remove the volumes, or empty the folders, of `database` and `redis` yourself after `docker compose down`.
 
 Anything recorded after the backup was taken is lost.
 
@@ -367,20 +367,21 @@ The community script always installs the newest version. It cannot install an ol
 
 **Before the upgrade**
 
-1. In the container, as root, stop PatchMon and keep it from starting by itself. A container restored from the backup then starts without it:
+1. Do steps 2 to 9 below while PatchMon is still running. Instead of `docker compose exec database psql ...`, use `sudo -u postgres psql -d patchmon_db`. Step 10 is for Docker only.
+2. In the container, as root, stop PatchMon and keep it from starting by itself. A container restored from the backup then starts without it:
 
    ```bash
    systemctl disable --now patchmon-server
    ```
 
-2. In Proxmox, back up the container: select it, open **Backup** and click **Backup now**, or use `vzdump`. Check that the backup finished without an error.
-3. In the container, switch the service on again:
+3. In Proxmox, back up the container: select it, open **Backup** and click **Backup now**, or use `vzdump`. Check that the backup finished without an error.
+4. In the container, switch the service on again:
 
    ```bash
    systemctl enable patchmon-server
    ```
 
-4. Do steps 2 to 9 below, then run the script's update. It starts PatchMon. Instead of `docker compose exec database psql ...`, use `sudo -u postgres psql -d patchmon_db`. Step 10 is for Docker only.
+5. Run the script's update straight away. It starts PatchMon. If it finds no newer version, PatchMon stays off: start it with `systemctl start patchmon-server`.
 
 **Going back**
 
