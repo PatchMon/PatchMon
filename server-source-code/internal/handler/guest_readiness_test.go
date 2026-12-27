@@ -3,11 +3,14 @@ package handler
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -991,5 +994,188 @@ func TestVerifyIsRefusedForAnAgentInAnotherContext(t *testing.T) {
 	l.registry.Register(l.node.apiID, true, "other.example.com", hypervisor.CapabilityGuestJobs)
 	if out := l.want(http.StatusConflict, http.MethodPost, "/hosts/"+l.db01.id+"/hypervisor-link/verify", ""); out["code"] != hypervisor.NodeOffline {
 		t.Errorf("%v", out)
+	}
+}
+
+// notReadyCheck is the check of a whole list, worked out in one piece.
+func notReadyCheck(reasons []hypervisor.Reason) string {
+	pairs := make([]string, len(reasons))
+	for i, r := range reasons {
+		pairs[i] = r.HostID + ":" + r.Code + ":" + r.Outcome
+	}
+	slices.Sort(pairs)
+	sum := sha256.Sum256([]byte(strings.Join(pairs, "\n")))
+	return hex.EncodeToString(sum[:])
+}
+
+func swapReadLanes(t *testing.T, wait time.Duration) (full func() (release func())) {
+	t.Helper()
+	oldLarge, oldUsual := readLane, usualReadLane
+	readLane, usualReadLane = newBodyBudget(32*mib), newBodyBudget(32*mib)
+	readLane.wait, usualReadLane.wait = wait, wait
+	t.Cleanup(func() {
+		if n := used(readLane) + used(usualReadLane); n != 0 {
+			t.Errorf("%d bytes of places were not given back", n)
+		}
+		readLane, usualReadLane = oldLarge, oldUsual
+	})
+	return func() func() {
+		release, err := usualReadLane.acquire(context.Background(), "", 32*mib)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+}
+
+func TestManyHostsThatAreNotReady(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.h.WithReadiness(NewGuestReadiness(f.d, agentregistry.New()))
+	swapReadLanes(t, time.Second)
+	n := 2*hypervisor.HostsAtATime + 30
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key)
+		SELECT id, (ARRAY['Web','web','db'])[1 + i % 3] || '-' || i % 40, 'linux', '1', NOW(), id, id
+		FROM (SELECT i, CASE WHEN i % 2 = 0 THEN 'h' || i / 2 ELSE 'h' || i / 2 || '-1' END AS id FROM generate_series(1, $1::int) i) x`, n)
+	f.group("g")
+	f.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) SELECT id || '-g', id, 'g' FROM hosts`)
+	p := f.create(`{"name":"Snap","settings":{"version":1}}`)
+	if rec := f.assign(p.ID, "group", "g"); rec.Code != http.StatusCreated {
+		t.Fatalf("assign: %d %s", rec.Code, rec.Body)
+	}
+
+	var all []hypervisor.Reason
+	rows, err := f.d.Raw(f.ctx, `SELECT id, friendly_name FROM hosts`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		r := hypervisor.Reason{Code: hypervisor.NotLinked, Outcome: hypervisor.OutcomeNotPatched}
+		if err := rows.Scan(&r.HostID, &r.HostName); err != nil {
+			t.Fatal(err)
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	slices.SortFunc(all, byName)
+
+	type answer struct {
+		Total int            `json:"total"`
+		Check string         `json:"check"`
+		Hosts []notReadyHost `json:"hosts"`
+	}
+	same := func(name string, rec *httptest.ResponseRecorder, code int) answer {
+		t.Helper()
+		var a answer
+		if err := json.Unmarshal(rec.Body.Bytes(), &a); err != nil || rec.Code != code {
+			t.Fatalf("%s: %d %v", name, rec.Code, err)
+		}
+		if a.Total != n || a.Check != notReadyCheck(all) || len(a.Hosts) != maxNotReadyHosts {
+			t.Fatalf("%s: total %d, %d hosts, check %s", name, a.Total, len(a.Hosts), a.Check)
+		}
+		for i, h := range a.Hosts {
+			if h.HostID != all[i].HostID {
+				t.Fatalf("%s: host %d is %s, want %s", name, i, h.HostID, all[i].HostID)
+			}
+		}
+		return a
+	}
+	update := func(extra string) *httptest.ResponseRecorder {
+		return f.do(f.h.Update, http.MethodPut, "/policies/"+p.ID, `{"name":"Snap","settings":`+snapshotSettings+extra+`}`, "policyId", p.ID)
+	}
+	asked := same("save", update(""), http.StatusConflict)
+	twice := make([]string, 0, 2*n)
+	for _, r := range all {
+		twice = append(twice, r.HostID, r.HostID)
+	}
+	ids, _ := json.Marshal(twice)
+	same("hosts listed twice", f.do(f.h.Readiness, http.MethodPost, "/policies/readiness", `{"host_ids":`+string(ids)+`,"actions":[{"phase":"pre","kind":"guest_snapshot"}]}`), http.StatusOK)
+
+	if rec := update(`,"acknowledge":"` + asked.Check + `","without_snapshot":["` + all[1].HostID + `","` + all[0].HostID + `","nobody"]`); rec.Code != http.StatusOK {
+		t.Fatalf("answered: %d %s", rec.Code, rec.Body)
+	}
+	var saved struct {
+		Hosts   int      `json:"hosts"`
+		HostIDs []string `json:"host_ids"`
+	}
+	if err := json.Unmarshal([]byte(f.text(`SELECT details::text FROM audit_logs WHERE event = $1`, store.AuditPolicySavedHostsNotReady)), &saved); err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, 0, maxAuditedNotReadyIDs)
+	for _, r := range all[2 : 2+maxAuditedNotReadyIDs] {
+		want = append(want, r.HostID)
+	}
+	if saved.Hosts != n-2 || !slices.Equal(saved.HostIDs, want) {
+		t.Errorf("audited %d hosts, first %v, want %v", saved.Hosts, saved.HostIDs, want)
+	}
+	if got := f.count(`SELECT count(*) FROM host_policy_overrides`); got != 2 {
+		t.Errorf("%d overrides", got)
+	}
+	var got policyResponse
+	if rec := f.do(f.h.Get, http.MethodGet, "/policies/"+p.ID, "", "policyId", p.ID); json.Unmarshal(rec.Body.Bytes(), &got) != nil || got.NotReadyCount == nil || *got.NotReadyCount != n-2 {
+		t.Errorf("not ready count: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestAFullServerRefusesTheWholePolicyWrite(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.h.WithReadiness(NewGuestReadiness(f.d, agentregistry.New()))
+	f.host("h1")
+	f.host("h2")
+	p := f.create(`{"name":"Snap","settings":{"version":1}}`)
+	if rec := f.assign(p.ID, "host", "h1"); rec.Code != http.StatusCreated {
+		t.Fatalf("assign: %d %s", rec.Code, rec.Body)
+	}
+	state := func() string {
+		return f.text(`SELECT (SELECT string_agg(p::text, ',' ORDER BY p.id) FROM policies p) || (SELECT string_agg(a::text, ',' ORDER BY a.target_id) FROM policy_assignments a)
+			|| (SELECT count(*) FROM host_policy_overrides) || '/' || (SELECT count(*) FROM audit_logs)`)
+	}
+	fill := swapReadLanes(t, 50*time.Millisecond)
+	release, before := fill(), state()
+	for name, call := range map[string]func() *httptest.ResponseRecorder{
+		"read": func() *httptest.ResponseRecorder {
+			return f.do(f.h.Get, http.MethodGet, "/policies/"+p.ID, "", "policyId", p.ID)
+		},
+		"check": func() *httptest.ResponseRecorder {
+			return f.do(f.h.Readiness, http.MethodPost, "/policies/readiness", `{"policy_id":"`+p.ID+`"}`)
+		},
+		"save": func() *httptest.ResponseRecorder {
+			return f.do(f.h.Update, http.MethodPut, "/policies/"+p.ID, `{"name":"Renamed","settings":{"version":1,"actions":[]}}`, "policyId", p.ID)
+		},
+		"assign": func() *httptest.ResponseRecorder { return f.assign(p.ID, "host", "h2") },
+	} {
+		if rec := call(); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") == "" {
+			t.Errorf("%s on a full server: %d %s", name, rec.Code, rec.Body)
+		}
+	}
+	if after := state(); after != before {
+		t.Errorf("a refused write left something behind:\n%s\n%s", before, after)
+	}
+	release()
+	if rec := f.assign(p.ID, "host", "h2"); rec.Code != http.StatusCreated {
+		t.Errorf("once there is room: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestReadinessOfWhatAGuestReported(t *testing.T) {
+	l := newSnapLab(t, pgtest.OpenEmpty(t))
+	l.verified(l.db01)
+	for snapshot, want := range map[string]hypervisor.Reason{
+		`{"supported":true,"reason":null,"storage":[{"name":"a","used_percent":84.99,"metadata_percent":null}]}`:           {},
+		`{"supported":true,"reason":null,"storage":[{"name":"a","used_percent":85}]}`:                                      {Code: hypervisor.StorageTooFull, UsedPercent: 85},
+		`{"supported":true,"reason":null,"storage":[{"name":"a","used_percent":10,"metadata_percent":91.9},{"name":"b"}]}`: {Code: hypervisor.StorageTooFull, UsedPercent: 91},
+		`{"supported":true,"reason":null,"storage":[{"name":"a","used_percent":90.2},{"name":"b","used_percent":99.9}]}`:   {Code: hypervisor.StorageTooFull, UsedPercent: 99},
+		`{"supported":true,"reason":null,"storage":null}`:                                                                  {},
+		`{"supported":true,"reason":"guest_protected"}`:                                                                    {},
+		`{"supported":false,"reason":"guest_protected","storage":[{"name":"a","used_percent":99}]}`:                        {Code: hypervisor.GuestProtected},
+		`{"supported":false,"reason":"something_new","storage":[]}`:                                                        {Code: hypervisor.SnapshotsNotSupported},
+		`{"supported":false,"reason":null,"storage":[]}`:                                                                   {Code: hypervisor.SnapshotsNotSupported},
+		`{}`:   {Code: hypervisor.SnapshotsNotSupported},
+		`null`: {Code: hypervisor.SnapshotsNotSupported},
+		``:     {Code: hypervisor.SnapshotsNotSupported},
+	} {
+		l.exec(`UPDATE hypervisor_guests SET snapshot = NULLIF($1, '')::jsonb WHERE id = (SELECT guest_id FROM host_hypervisor_links WHERE host_id = $2)`, snapshot, l.db01.id)
+		if got := l.reason(l.db01); got.Code != want.Code || got.UsedPercent != want.UsedPercent {
+			t.Errorf("%s: %s %d, want %s %d", snapshot, got.Code, got.UsedPercent, want.Code, want.UsedPercent)
+		}
 	}
 }

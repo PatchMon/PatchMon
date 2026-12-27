@@ -130,7 +130,7 @@ SELECT id, friendly_name, hostname FROM hosts WHERE id = ANY(sqlc.arg('ids')::te
 SELECT * FROM hypervisors WHERE host_id = $1;
 
 -- name: GetHypervisorGuests :many
-SELECT g.id, g.node_host_id, g.external_id, g.name, g.kind, g.state, g.hardware_uuid, g.platform_uid, g.macs, g.snapshot, g.gone_at,
+SELECT g.id, g.node_host_id, g.external_id, g.name, g.kind, g.state, g.hardware_uuid, g.platform_uid, g.macs, g.gone_at,
     h.platform, h.platform_name, h.id_label, h.cluster_name, h.reported_at,
     COALESCE(NULLIF(n.friendly_name, ''), h.node_name)::text AS node_label, n.api_id AS node_api_id,
     host.id AS linked_host_id, host.friendly_name AS linked_host_name
