@@ -11,7 +11,7 @@ $$;
 CREATE FUNCTION pg_temp.policies_copy_when(kind TEXT, delay INTEGER, fixed TEXT) RETURNS JSONB LANGUAGE sql IMMUTABLE AS $$
     SELECT CASE
         WHEN kind = 'delayed' AND delay > 0 THEN jsonb_build_object('patch_delay_type', 'delayed', 'delay_minutes', LEAST(delay, 525600))
-        WHEN kind = 'fixed_time' AND pg_temp.policies_copy_hhmm(fixed) THEN jsonb_build_object('patch_delay_type', 'fixed_time', 'fixed_time_utc', replace(btrim(fixed), '+', ''))
+        WHEN kind = 'fixed_time' AND pg_temp.policies_copy_hhmm(fixed) THEN jsonb_build_object('patch_delay_type', 'fixed_time', 'fixed_time_utc', regexp_replace(fixed, '[\s+]', '', 'g'))
         ELSE jsonb_build_object('patch_delay_type', 'immediate')
     END
 $$;
