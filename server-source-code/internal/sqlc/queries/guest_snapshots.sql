@@ -225,7 +225,7 @@ UPDATE guest_snapshots SET state = 'present', attempts = attempts + sqlc.arg('fa
 WHERE id = sqlc.arg('id') AND state = 'deleting';
 
 -- name: SetSnapshotDeleteAfter :execrows
-UPDATE guest_snapshots SET delete_after = sqlc.arg('delete_after')::timestamptz, next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
+UPDATE guest_snapshots SET delete_after = LEAST(delete_after, sqlc.arg('delete_after')::timestamptz), next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
 WHERE id = sqlc.arg('id') AND state IN ('creating', 'present');
 
 -- name: ExtendSnapshot :execrows

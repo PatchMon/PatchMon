@@ -2352,7 +2352,7 @@ func (q *Queries) SetSkippedStepReason(ctx context.Context, arg SetSkippedStepRe
 }
 
 const setSnapshotDeleteAfter = `-- name: SetSnapshotDeleteAfter :execrows
-UPDATE guest_snapshots SET delete_after = $1::timestamptz, next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
+UPDATE guest_snapshots SET delete_after = LEAST(delete_after, $1::timestamptz), next_attempt_at = CASE WHEN state = 'present' THEN NULL ELSE next_attempt_at END
 WHERE id = $2 AND state IN ('creating', 'present')
 `
 
