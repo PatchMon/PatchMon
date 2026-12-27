@@ -145,7 +145,10 @@ const ClientsPage = () => {
 			: setModal({ kind: "client" });
 	const addClient = () => {
 		if (!canAddClients) chooseClient("own");
-		else setModal({ kind: own.canManage ? "choose" : "client" });
+		else
+			setModal({
+				kind: own.canManage && own.server.state !== "off" ? "choose" : "client",
+			});
 	};
 	const canAdd = canAddClients || canAddWorkspaces;
 

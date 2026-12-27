@@ -119,7 +119,7 @@ const Actions = ({ workspace, server, onPassword }) => {
 				run(workspacesAPI.suspend, {
 					title: `Suspend ${name}?`,
 					message:
-						"Its address stops answering, its agents and open terminals are cut off and its jobs stop. Nothing is deleted, and you can resume it.",
+						"Its address stops answering, its agents and open terminals are cut off and its jobs stop. Nothing is deleted, and you can resume it. Patch runs and reboots that are due meanwhile are not made up for afterwards.",
 					confirmLabel: "Suspend",
 				}),
 		},

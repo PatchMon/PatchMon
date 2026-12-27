@@ -165,10 +165,15 @@ func (c *counter) count(ctx context.Context, known map[string]license.Usage, due
 }
 
 func (c *counter) last(row db.MspWorkspace) (u license.Usage, fresh bool) {
+	u, ok := lastUsage(row)
+	return u, ok && c.fresh(row.CountedAt.Time)
+}
+
+func lastUsage(row db.MspWorkspace) (u license.Usage, ok bool) {
 	if !row.CountedAt.Valid || json.Unmarshal(row.Usage, &u) != nil {
 		return license.Usage{}, false
 	}
-	return u, c.fresh(row.CountedAt.Time)
+	return u, true
 }
 
 func (c *counter) failedLately(id string) bool {

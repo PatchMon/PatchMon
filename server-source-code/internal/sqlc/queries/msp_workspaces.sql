@@ -47,10 +47,12 @@ UPDATE users SET password_hash = $2, previous_password_hash = NULL, password_cha
 WHERE username = $1
 RETURNING id;
 
+-- Only while nobody has ever signed in: later it would be a way in for the staff of the server.
 -- name: RenewFirstAdministratorPassword :one
 UPDATE users SET password_hash = $2, updated_at = NOW()
-WHERE username = $1 AND password_change_required AND is_active
+WHERE users.username = $1 AND users.password_change_required AND users.is_active
+    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.last_login IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM user_sessions)
 RETURNING id;
 
--- name: WorkspaceAdministratorSignedIn :one
-SELECT NOT password_change_required FROM users WHERE username = $1;
+-- name: WorkspaceSignedIn :one
+SELECT (EXISTS (SELECT 1 FROM users WHERE last_login IS NOT NULL) OR EXISTS (SELECT 1 FROM user_sessions))::boolean AS signed_in;

@@ -66,7 +66,7 @@ func upgradeContextsCommand(args []string, stdout, stderr io.Writer) int {
 		return fail(1, err)
 	}
 	if cfg.RegistryDatabaseURL == "" && !cfg.MSPWorkspacesEnabled {
-		return fail(1, errors.New("upgrade-contexts is for servers with a context registry or with MSP_WORKSPACES_ENABLED only; any other server upgrades its database when it starts"))
+		return fail(1, errors.New("upgrade-contexts is for servers with a context registry or with MSP_WORKSPACES_ENABLED only; any other server upgrades its database when it starts. If this server still has workspaces, set MSP_WORKSPACES_ENABLED=true for this command"))
 	}
 	if a.limit > 0 {
 		cfg.ContextMigrationLimit = a.limit

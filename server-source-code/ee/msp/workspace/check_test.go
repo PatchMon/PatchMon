@@ -148,7 +148,7 @@ func TestWhyTheServerCouldNotOpenTheAddress(t *testing.T) {
 func TestFirstPasswordsMeetEveryRule(t *testing.T) {
 	seen := map[string]bool{}
 	for range 200 {
-		p, err := randomPassword()
+		p, err := randomPassword(passwordLength)
 		if err != nil || len(p) != passwordLength || seen[p] || strings.ContainsAny(p, "0O1lI \"'") {
 			t.Fatalf("%q %v", p, err)
 		}

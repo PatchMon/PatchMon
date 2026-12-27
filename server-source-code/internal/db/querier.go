@@ -1183,6 +1183,7 @@ type Querier interface {
 	RemoveMSPClientGroupsExcept(ctx context.Context, arg RemoveMSPClientGroupsExceptParams) error
 	RenameFleetClient(ctx context.Context, arg RenameFleetClientParams) error
 	RenameMSPClient(ctx context.Context, arg RenameMSPClientParams) error
+	// Only while nobody has ever signed in: later it would be a way in for the staff of the server.
 	RenewFirstAdministratorPassword(ctx context.Context, arg RenewFirstAdministratorPasswordParams) (string, error)
 	ReopenUserPortalRelink(ctx context.Context, arg ReopenUserPortalRelinkParams) (pgtype.Timestamp, error)
 	// The snapshot is what Apply covers: the host's settings with what is pending now merged in.
@@ -1503,7 +1504,7 @@ type Querier interface {
 	UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int64, error)
 	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.
 	VulnScanningEnabledForHosts(ctx context.Context, hostIds []string) ([]VulnScanningEnabledForHostsRow, error)
-	WorkspaceAdministratorSignedIn(ctx context.Context, username string) (*bool, error)
+	WorkspaceSignedIn(ctx context.Context) (bool, error)
 }
 
 var _ Querier = (*Queries)(nil)

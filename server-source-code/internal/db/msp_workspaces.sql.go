@@ -282,7 +282,8 @@ func (q *Queries) PrepareWorkspaceSettings(ctx context.Context, arg PrepareWorks
 
 const renewFirstAdministratorPassword = `-- name: RenewFirstAdministratorPassword :one
 UPDATE users SET password_hash = $2, updated_at = NOW()
-WHERE username = $1 AND password_change_required AND is_active
+WHERE users.username = $1 AND users.password_change_required AND users.is_active
+    AND NOT EXISTS (SELECT 1 FROM users u WHERE u.last_login IS NOT NULL) AND NOT EXISTS (SELECT 1 FROM user_sessions)
 RETURNING id
 `
 
@@ -291,6 +292,7 @@ type RenewFirstAdministratorPasswordParams struct {
 	PasswordHash *string `json:"password_hash"`
 }
 
+// Only while nobody has ever signed in: later it would be a way in for the staff of the server.
 func (q *Queries) RenewFirstAdministratorPassword(ctx context.Context, arg RenewFirstAdministratorPasswordParams) (string, error) {
 	row := q.db.QueryRow(ctx, renewFirstAdministratorPassword, arg.Username, arg.PasswordHash)
 	var id string
@@ -371,13 +373,13 @@ func (q *Queries) SetWorkspaceUsage(ctx context.Context, arg SetWorkspaceUsagePa
 	return err
 }
 
-const workspaceAdministratorSignedIn = `-- name: WorkspaceAdministratorSignedIn :one
-SELECT NOT password_change_required FROM users WHERE username = $1
+const workspaceSignedIn = `-- name: WorkspaceSignedIn :one
+SELECT (EXISTS (SELECT 1 FROM users WHERE last_login IS NOT NULL) OR EXISTS (SELECT 1 FROM user_sessions))::boolean AS signed_in
 `
 
-func (q *Queries) WorkspaceAdministratorSignedIn(ctx context.Context, username string) (*bool, error) {
-	row := q.db.QueryRow(ctx, workspaceAdministratorSignedIn, username)
-	var column_1 *bool
-	err := row.Scan(&column_1)
-	return column_1, err
+func (q *Queries) WorkspaceSignedIn(ctx context.Context) (bool, error) {
+	row := q.db.QueryRow(ctx, workspaceSignedIn)
+	var signed_in bool
+	err := row.Scan(&signed_in)
+	return signed_in, err
 }

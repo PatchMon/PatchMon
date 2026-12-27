@@ -565,3 +565,19 @@ func TestAWorkspaceDuringItsUpgradeOnThePage(t *testing.T) {
 		t.Errorf("after the upgrade: %+v", got)
 	}
 }
+
+func TestADeletionWhoseLastStepIsNotInForceIsRepeated(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	w, _ := r.active("Acme Ltd", acmeHost)
+	confirm := map[string]string{"confirm": "Acme Ltd"}
+	r.want(r.as("root", http.MethodPost, "/"+w.ID+"/suspend", nil), http.StatusOK, "")
+	r.api.svc.after = func(string) error { r.src.fails.Store(true); return nil }
+	r.want(r.as("root", http.MethodDelete, "/"+w.ID, confirm), http.StatusServiceUnavailable, "reload_failed")
+	r.src.fails.Store(false)
+	if a := r.want(r.as("root", http.MethodDelete, "/"+w.ID, confirm), http.StatusOK, "").Workspace; a.State != deleted {
+		t.Errorf("repeated: %+v", a)
+	}
+	if n := r.count(`SELECT COUNT(*) FROM audit_logs WHERE event = 'msp_workspace_deleted'`); n != 1 {
+		t.Errorf("%d audit entries", n)
+	}
+}

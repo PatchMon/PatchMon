@@ -67,8 +67,26 @@ func TestTheHostsOfAllWorkspacesCount(t *testing.T) {
 			t.Errorf("%s: %+v, want %d hosts and %d Macs", what, u, want, macs)
 		}
 	}
+	if w := r.want(r.as("root", http.MethodGet, "/"+acme.ID, nil), http.StatusOK, "").Workspace; w.Counts != nil {
+		t.Errorf("a page view counted: %+v", w.Counts)
+	}
 	hosts("for main", "", 11, 4)
 	hosts("for acme", acme.ID, 101, 1)
+	counts := func(what, id string, want *countsBody) {
+		t.Helper()
+		got := r.want(r.as("root", http.MethodGet, "/"+id, nil), http.StatusOK, "").Workspace.Counts
+		if want == nil || got == nil {
+			if got != want {
+				t.Errorf("%s: %+v, want %+v", what, got, want)
+			}
+			return
+		}
+		at := got.CountedAt
+		if got.CountedAt = nil; *got != *want || at == nil {
+			t.Errorf("%s: %+v at %v, want %+v", what, got, at, want)
+		}
+	}
+	counts("on the page", acme.ID, &countsBody{Total: 10, Active30d: 10})
 	hosts("for beta", beta.ID, 110, 3)
 
 	r.inside(beta.ID, addHosts, 1, 0)
@@ -92,6 +110,7 @@ func TestTheHostsOfAllWorkspacesCount(t *testing.T) {
 	r.exec(`UPDATE msp_workspaces SET password_enc = 'unreadable' WHERE id = $1`, beta.ID)
 	now = now.Add(countFresh)
 	hosts("one that cannot be read", "", 13, 4)
+	counts("on the page, one that cannot be read", beta.ID, &countsBody{Total: 3, Active30d: 3})
 	c = restarted()
 	hosts("after a restart", "", 13, 4)
 	r.exec(`UPDATE msp_workspaces SET password_enc = $2 WHERE id = $1`, beta.ID, password)
@@ -106,6 +125,7 @@ func TestTheHostsOfAllWorkspacesCount(t *testing.T) {
 	hosts("a deletion that stopped", "", 14, 4)
 	r.want(r.as("root", http.MethodDelete, "/"+beta.ID, map[string]string{"confirm": "Beta Ltd"}), http.StatusOK, "")
 	hosts("a deleted one", "", 10, 3)
+	counts("on the page, a deleted one", beta.ID, nil)
 
 	ended, end := context.WithCancel(context.Background())
 	end()

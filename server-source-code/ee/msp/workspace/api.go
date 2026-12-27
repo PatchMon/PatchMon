@@ -258,6 +258,23 @@ type connectionsBody struct {
 	Limit int `json:"limit"`
 }
 
+// countsBody is the last count for the licence, which can be older than hosts.
+type countsBody struct {
+	Total     int     `json:"total"`
+	Active30d int     `json:"active_30d"`
+	Outdated  int     `json:"outdated"`
+	Security  int     `json:"security"`
+	CountedAt *string `json:"counted_at"`
+}
+
+func lastCounts(row db.MspWorkspace) *countsBody {
+	u, ok := lastUsage(row)
+	if !ok || row.State == deleted || row.State == released {
+		return nil
+	}
+	return &countsBody{Total: u.TotalHosts, Active30d: u.ActiveHosts30d, Outdated: u.Outdated, Security: u.Security, CountedAt: stamp(row.CountedAt)}
+}
+
 type workspaceBody struct {
 	ID            string            `json:"id"`
 	Name          string            `json:"name"`
@@ -267,6 +284,7 @@ type workspaceBody struct {
 	Creation      *creationBody     `json:"creation"`
 	Administrator administratorBody `json:"administrator"`
 	Hosts         *int64            `json:"hosts"`
+	Counts        *countsBody       `json:"counts"`
 	Connections   *connectionsBody  `json:"connections"`
 	SizeBytes     *int64            `json:"size_bytes"`
 	Problem       *string           `json:"problem"`
@@ -287,7 +305,7 @@ func stamp(t pgtype.Timestamptz) *string {
 
 // body takes what was running before row was read. The other way round, a creation that just ended would look stopped without a reason.
 func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usage, running string) workspaceBody {
-	b := workspaceBody{ID: row.ID, Name: row.Name, Address: row.Address, State: row.State, Administrator: administratorBody{Username: row.AdminUsername, Email: row.AdminEmail},
+	b := workspaceBody{ID: row.ID, Counts: lastCounts(row), Name: row.Name, Address: row.Address, State: row.State, Administrator: administratorBody{Username: row.AdminUsername, Email: row.AdminEmail},
 		CreatedAt: stamp(row.CreatedAt), ActiveAt: stamp(row.ActiveAt), SuspendedAt: stamp(row.SuspendedAt), DeletedAt: stamp(row.DeletedAt)}
 	if row.State == active && running == row.ID {
 		// The row is active a moment before the address is.
@@ -333,8 +351,8 @@ func (a *api) body(ctx context.Context, row db.MspWorkspace, use map[string]usag
 	if n, err := d.Queries.CountHosts(ctx); err == nil {
 		b.Hosts = &n
 	}
-	if in, err := d.Queries.WorkspaceAdministratorSignedIn(ctx, row.AdminUsername); err == nil {
-		b.Administrator.SignedIn = in
+	if in, err := d.Queries.WorkspaceSignedIn(ctx); err == nil {
+		b.Administrator.SignedIn = &in
 	}
 	return b
 }
@@ -446,7 +464,7 @@ func (a *api) create(w http.ResponseWriter, r *http.Request) {
 	if n.Address, ok = a.usableAddress(w, r, req.Address); !ok {
 		return
 	}
-	sample, err := randomPassword()
+	sample, err := randomPassword(a.svc.passwordLength(ctx))
 	if err != nil {
 		a.fail(w, "create the workspace", err)
 		return
@@ -669,7 +687,7 @@ func (a *api) refuseError(w http.ResponseWriter, what string, err error) {
 	case errors.Is(err, errWrongState):
 		refuse(w, http.StatusConflict, "wrong_state", "That does not fit the current state of the workspace")
 	case errors.Is(err, errAlreadyUsed):
-		refuse(w, http.StatusConflict, "already_used", "The administrator has chosen a password already. Only they can change it.")
+		refuse(w, http.StatusConflict, "already_used", "Somebody has signed in to this workspace already. Only its own administrators can reset passwords there.")
 	case errors.Is(err, hostctx.ErrUpgrading):
 		refuse(w, http.StatusServiceUnavailable, upgrading, "This workspace is being upgraded. Try again when that is done.")
 	case errors.Is(err, errReload):

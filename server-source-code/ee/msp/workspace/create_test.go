@@ -67,33 +67,29 @@ func TestCreatingAWorkspace(t *testing.T) {
 		t.Errorf("the workspace's database user has extra rights: %v", err)
 	}
 
-	if _, rec := r.login(acmeHost, "ana", made.Password); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "token") {
+	renewed := r.want(r.as("root", http.MethodPost, "/"+w.ID+"/first-password", nil), http.StatusOK, "").Password
+	if _, rec := r.login(acmeHost, "ana", made.Password); rec.Code == http.StatusOK || renewed == made.Password {
+		t.Error("the old first password still works")
+	}
+	var told int
+	if err := own.QueryRow(ctx, `SELECT COUNT(*) FROM audit_logs WHERE event = 'msp_workspace_first_password_renewed'`).Scan(&told); err != nil || told != 1 {
+		t.Errorf("%d entries in the workspace's own audit log, %v", told, err)
+	}
+	if _, rec := r.login(acmeHost, "ana", renewed); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "token") {
 		t.Errorf("the administrator signs in: %d %s", rec.Code, rec.Body)
 	}
-	if _, rec := r.login(mainHost, "ana", made.Password); rec.Code == http.StatusOK {
+	if _, rec := r.login(mainHost, "ana", renewed); rec.Code == http.StatusOK {
 		t.Error("the administrator exists on main")
 	}
 	if _, rec := r.login(acmeHost, "root", testPassword); rec.Code == http.StatusOK {
 		t.Error("main's staff have a way into the workspace")
 	}
-	if n := r.count(`SELECT COUNT(*) FROM msp_workspaces w WHERE w::text LIKE '%' || $1 || '%' OR w.admin_password_hash IS NOT NULL`, made.Password); n != 0 {
+	if n := r.count(`SELECT COUNT(*) FROM msp_workspaces w WHERE w::text LIKE '%' || $1 || '%' OR w.admin_password_hash IS NOT NULL OR w::text LIKE '%' || $2 || '%'`, made.Password, renewed); n != 0 {
 		t.Error("the first password is stored")
 	}
 	if n := r.count(`SELECT COUNT(*) FROM audit_logs WHERE event IN ('msp_workspace_requested', 'msp_workspace_created') AND success AND user_id = (SELECT id FROM users WHERE username = 'root')`); n != 2 {
 		t.Errorf("%d audit entries", n)
 	}
-
-	renewed := r.want(r.as("root", http.MethodPost, "/"+w.ID+"/first-password", nil), http.StatusOK, "").Password
-	if _, rec := r.login(acmeHost, "ana", made.Password); rec.Code == http.StatusOK || renewed == made.Password {
-		t.Error("the old first password still works")
-	}
-	if _, rec := r.login(acmeHost, "ana", renewed); rec.Code != http.StatusOK {
-		t.Errorf("the new first password: %d %s", rec.Code, rec.Body)
-	}
-	if _, err := own.Exec(ctx, `UPDATE users SET password_change_required = false`); err != nil {
-		t.Fatal(err)
-	}
-	r.want(r.as("root", http.MethodPost, "/"+w.ID+"/first-password", nil), http.StatusConflict, "already_used")
 
 	other, _ := r.active("Beta Ltd", "beta.example.test")
 	for name, db := range map[string]string{"another workspace's database": other.ID} {
@@ -179,4 +175,48 @@ func TestACreationContinuesAfterEveryStop(t *testing.T) {
 		t.Error("the first password of an earlier try still works")
 	}
 	r.want(r.as("root", http.MethodPost, "/"+id+"/continue", nil), http.StatusConflict, "wrong_state")
+}
+
+func TestNoNewFirstPasswordOnceSomebodySignedIn(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	w, password := r.active("Acme Ltd", acmeHost)
+	refused := func(when string) {
+		t.Helper()
+		page := r.want(r.as("root", http.MethodGet, "/"+w.ID, nil), http.StatusOK, "").Workspace.Administrator.SignedIn
+		rec := r.as("root", http.MethodPost, "/"+w.ID+"/first-password", nil)
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "already_used") || page == nil || !*page {
+			t.Errorf("%s: %d %s, the page says %v", when, rec.Code, rec.Body, page)
+		}
+	}
+	r.inside(w.ID, `UPDATE users SET oidc_sub = 'sso', last_login = NOW()`)
+	refused("single sign-on, which leaves the first password as it is")
+	r.inside(w.ID, `UPDATE users SET oidc_sub = NULL, last_login = NULL`)
+	if _, rec := r.login(acmeHost, "ana", password); rec.Code != http.StatusOK {
+		t.Fatalf("sign in: %d %s", rec.Code, rec.Body)
+	}
+	refused("signed in")
+	r.inside(w.ID, `UPDATE users SET last_login = NULL`)
+	refused("the time of the sign-in was not stored")
+	r.inside(w.ID, `UPDATE users SET last_login = NOW(), password_change_required = false`)
+	r.inside(w.ID, `DELETE FROM user_sessions`)
+	refused("an own password")
+	r.inside(w.ID, `UPDATE users SET previous_password_hash = NULL, password_change_required = true`)
+	refused("a temporary password from another administrator")
+	r.inside(w.ID, `UPDATE users SET username = 'boss' WHERE username = 'ana'`)
+	r.inside(w.ID, `INSERT INTO users (id, username, email, role, is_active, updated_at, password_change_required) VALUES ('new', 'ana', 'new@example.test', 'superadmin', true, NOW(), true)`)
+	refused("a new user with the name of the first one")
+}
+
+func TestFirstPasswordsFollowALongerRule(t *testing.T) {
+	r := newRig(t, rigOptions{})
+	t.Setenv("PASSWORD_MIN_LENGTH", "24")
+	r.cfg.PasswordMinLength = 24
+	if n := r.api.svc.passwordLength(context.Background()); n != 24 {
+		t.Errorf("length %d", n)
+	}
+	r.cfg.PasswordMinLength = 8
+	t.Setenv("PASSWORD_MIN_LENGTH", "8")
+	if n := r.api.svc.passwordLength(context.Background()); n != passwordLength {
+		t.Errorf("length %d", n)
+	}
 }

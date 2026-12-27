@@ -121,11 +121,24 @@ describe("own workspaces on the Clients page", () => {
 		expect(await dialog().findByLabelText(/^Name/)).toBeInTheDocument();
 	});
 
-	it("says why an own workspace cannot be made here", async () => {
-		const message = "Own workspaces are switched off on this server.";
+	it("opens the form at once where own workspaces are switched off", async () => {
 		const { mock } = createWorkspaceServer({
 			workspaces: [],
-			server: { state: "off", message, room: 0 },
+			server: { state: "off", message: "Switched off.", room: 0 },
+		});
+		openApp(mock, LIST);
+		await screen.findByText("No clients yet");
+		await waitFor(() => expect(mock.calls).toContain("GET /msp/workspaces"));
+		fireEvent.click(screen.getAllByRole("button", { name: "Add client" })[0]);
+		expect(dialog().getByLabelText(/^Name/)).toBeInTheDocument();
+		expect(dialog().queryByRole("radio")).toBeNull();
+	});
+
+	it("says why an own workspace cannot be made here", async () => {
+		const message = "This server's database user may not create databases.";
+		const { mock } = createWorkspaceServer({
+			workspaces: [],
+			server: { state: "no_rights", message, room: 0 },
 		});
 		openApp(mock, LIST);
 		await screen.findByText("No clients yet");
@@ -284,6 +297,15 @@ describe("one workspace", () => {
 		expect(screen.queryByText("Database size")).toBeNull();
 		expect(screen.queryByText("Database connections")).toBeNull();
 		expect(screen.queryByText("Suspended")).toBeNull();
+	});
+
+	it("says before a suspension what does not come back", async () => {
+		const { mock } = createWorkspaceServer({ workspaces: [workspace()] });
+		openApp(mock, PAGE);
+		fireEvent.click(await screen.findByRole("button", { name: "Suspend" }));
+		expect(
+			await screen.findByText(/are not made up for afterwards/),
+		).toBeInTheDocument();
 	});
 
 	it("does not call idle database connections in use", async () => {

@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -71,7 +72,7 @@ const (
 var (
 	errBusy        = errors.New("another workspace is being created")
 	errWrongState  = errors.New("the workspace is in another state")
-	errAlreadyUsed = errors.New("the administrator has chosen a password already")
+	errAlreadyUsed = errors.New("somebody has signed in to the workspace already")
 	errReload      = errors.New("the change is stored but not in force yet")
 )
 
@@ -127,7 +128,7 @@ func (s *service) create(ctx context.Context, n newWorkspace, audit store.AuditE
 			s.release()
 		}
 	}()
-	password, hash, err := newPassword()
+	password, hash, err := s.newPassword(ctx)
 	if err != nil {
 		return db.MspWorkspace{}, "", err
 	}
@@ -165,7 +166,7 @@ func (s *service) resumeCreation(ctx context.Context, id string, audit store.Aud
 			s.release()
 		}
 	}()
-	password, hash, err := newPassword()
+	password, hash, err := s.newPassword(ctx)
 	if err != nil {
 		return db.MspWorkspace{}, "", err
 	}
@@ -325,6 +326,9 @@ func (s *service) remove(ctx context.Context, row db.MspWorkspace, audit store.A
 	defer s.release()
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dropLimit)
 	defer cancel()
+	if row.State == deleted {
+		return s.move(ctx, row.ID, deleted)
+	}
 	row, err := s.move(ctx, row.ID, deleting, creating, suspended)
 	if err != nil {
 		return row, err
@@ -341,7 +345,7 @@ func (s *service) remove(ctx context.Context, row db.MspWorkspace, audit store.A
 		to = released
 	}
 	row, err = s.move(ctx, row.ID, to, deleting)
-	if err == nil {
+	if err == nil || errors.Is(err, errReload) {
 		s.record(ctx, audit, auditDeleted, row, nil)
 	}
 	return row, err
@@ -360,9 +364,9 @@ func (s *service) drop(ctx context.Context, row db.MspWorkspace) error {
 	return err
 }
 
-// renewFirstPassword works only until the administrator has chosen a password.
+// renewFirstPassword works only until somebody has signed in.
 func (s *service) renewFirstPassword(ctx context.Context, row db.MspWorkspace) (string, error) {
-	password, hash, err := newPassword()
+	password, hash, err := s.newPassword(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -377,6 +381,9 @@ func (s *service) renewFirstPassword(ctx context.Context, row db.MspWorkspace) (
 	}
 	if err != nil {
 		return "", err
+	}
+	if err := store.NewAuditLogsStore(d).Record(ctx, store.AuditEntry{Event: auditFirstPassword, TargetUserID: id, Success: true, Metadata: map[string]any{"by": "the server's administrator"}}); err != nil {
+		s.log.Error("workspace: audit entry not written in the workspace", "workspace_id", row.ID, "error", err)
 	}
 	return password, d.Queries.RevokeAllSessionsForUser(ctx, id)
 }
@@ -461,9 +468,18 @@ func shortReason(err error) string {
 
 const passwordLength = 20
 
+// passwordLength follows a longer rule of this server, up to what bcrypt can take.
+func (s *service) passwordLength(ctx context.Context) int {
+	settings, err := store.NewSettingsStore(s.db).GetFirst(ctx)
+	if err != nil {
+		return passwordLength
+	}
+	return min(max(passwordLength, config.ResolveConfig(ctx, s.ws.Config(), settings).PasswordMinLength), 72)
+}
+
 // newPassword returns a first password and what is stored of it.
-func newPassword() (password, hash string, err error) {
-	if password, err = randomPassword(); err != nil {
+func (s *service) newPassword(ctx context.Context) (password, hash string, err error) {
+	if password, err = randomPassword(s.passwordLength(ctx)); err != nil {
 		return "", "", err
 	}
 	h, err := bcrypt.GenerateFromPassword([]byte(password), 12)
@@ -471,10 +487,10 @@ func newPassword() (password, hash string, err error) {
 }
 
 // randomPassword has a character of every kind that a password rule can ask for, and none that is easy to misread.
-func randomPassword() (string, error) {
+func randomPassword(length int) (string, error) {
 	kinds := []string{"ABCDEFGHJKLMNPQRSTUVWXYZ", "abcdefghijkmnpqrstuvwxyz", "23456789", "-+=.:"}
 	for {
-		b := make([]byte, passwordLength)
+		b := make([]byte, length)
 		for i := range b {
 			all := strings.Join(kinds, "")
 			n, err := rand.Int(rand.Reader, big.NewInt(int64(len(all))))
