@@ -3376,17 +3376,27 @@ PatchMon does not stop the task, because that can leave the guest locked, paused
 
 **A container with a FUSE mount.** The snapshot freezes the container, and with it the process that has to answer for the mount. Do not use `lxc-unfreeze` while the task is running: in our tests it hung and did not thaw the container. Do this as root on the node:
 
-If the process of the mount was stopped, let it go on. Then take the freeze off for a few seconds and put it back:
+1. If the process of the mount was stopped, let it go on. Then take the freeze off for a few seconds and put it back:
 
-```bash
-echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
-sleep 5
-echo 1 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
-```
+   ```bash
+   echo 0 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
+   sleep 5
+   echo 1 > /sys/fs/cgroup/lxc/112/ns/cgroup.freeze
+   ```
 
-In our tests the task then ended within 2 seconds, the container was thawed, and the mount still worked.
+   In our tests the task then ended within 2 seconds, the container was thawed, and the mount still worked.
 
-If the task still does not end, stop it as described in step 3.
+2. If the task still does not end, end the mount. The container loses it until you mount it again. Find the number of its connection first. This example is for a mount of the program `bindfs`:
+
+   ```bash
+   for p in $(pgrep -x bindfs); do awk -v p=$p '{for (i=7; i<NF && $i != "-"; i++); t=$(i+1)} t ~ /^fuse/ && t != "fuse.lxcfs" && t != "fusectl" {split($3,a,":"); print p, a[2], $5}' /proc/$p/mountinfo; done
+   ```
+
+   Each line shows a process, the number of the connection and the folder, for example `7818 57 /mnt/f`. Take only the line with the folder of your mount, never one under `/proc` or `/sys`. The command finds the processes of all containers on the node, so make sure that `cat /proc/7818/cgroup` names `lxc/112/`. Do not guess the number: Proxmox VE uses such a connection for all containers of the node together. Then end the one of your mount:
+
+   ```bash
+   echo 1 > /sys/fs/fuse/connections/57/abort
+   ```
 
 When the task has ended, read both `cgroup.freeze` files again. If one says `1`, thaw the container as described [above](#guest-frozen).
 
