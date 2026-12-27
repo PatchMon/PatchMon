@@ -1,3 +1,5 @@
+import { formatDate } from "./api";
+
 export const STUCK_GUEST_GUIDE =
 	"https://patchmon.net/docs/patchmon-admin-guide#if-a-snapshot-task-was-interrupted";
 
@@ -15,6 +17,10 @@ const PLATFORM_TEXT = {
 			"PatchMon supports LVM-thin and local ZFS. Proxmox VE cannot snapshot a container with a bind mount at all, so remove the bind mount or turn the snapshot off for this host.",
 		stuckFix:
 			"In Proxmox VE, check in the guest's task history that no snapshot task is still running. Then follow the recovery steps in the guide in their order. Do not unlock a virtual machine first.",
+		frozenFix:
+			"In Proxmox VE, check whether its file systems are frozen and thaw them. The guide has the steps.",
+		hangingFix:
+			"In Proxmox VE, open the guest's task history and read the log of the snapshot task to see what it waits for. The guide says what to do then.",
 		rollback: ({ guest, node, name }) => ({
 			steps: [
 				`Open the Proxmox VE web interface for ${node}.`,
@@ -30,6 +36,9 @@ const PLATFORM_TEXT = {
 const NEUTRAL_TEXT = {
 	policyPath: "policy.yaml",
 	storageFix: null,
+	frozenFix:
+		"Check in the hypervisor whether the file systems of this guest are frozen, and thaw them.",
+	hangingFix: "Check in the hypervisor what the snapshot task waits for.",
 	stuckFix:
 		"Check in the hypervisor that no snapshot task is still running for this guest. Then follow the recovery steps in the guide.",
 	rollback: ({ guest, node, name }) => ({
@@ -171,8 +180,10 @@ const ERROR_TEXT = {
 		"This link cannot be confirmed by hand, because this host matches more than one guest. Use Verify instead.",
 	confirm_other_host:
 		"This link cannot be confirmed by hand, because another host matches this guest too. Use Verify instead.",
+	thaw_not_confirmable:
+		"There is nothing to confirm, or the hypervisor says that the file systems of this guest are still frozen.",
 	snapshot_in_use:
-		"This snapshot cannot be deleted now. A patch run is using it, its guest was left locked or paused, or it is already gone.",
+		"This snapshot cannot be deleted now. A patch run is using it, its guest needs attention first, or it is already gone.",
 };
 
 export const apiErrorText = (error, fallback) => {
@@ -183,6 +194,9 @@ export const apiErrorText = (error, fallback) => {
 		fallback
 	);
 };
+
+const hostAsGuest = ({ host, node, label, id }) =>
+	id ? `${host} (${label} ${id} on ${node})` : `${host} on ${node}`;
 
 const REASONS = {
 	not_linked: ({ host }) => ({
@@ -276,6 +290,20 @@ const REASONS = {
 		text: `${id ? `${label} ${id}` : "The guest"} is no longer on ${node}.`,
 		fix: "Find out which hypervisor has the guest now. If its link there cannot be verified, delete the snapshot in that hypervisor.",
 	}),
+	node_busy: ({ node }) => ({
+		text: `${node} is still being patched or restarted. PatchMon takes no snapshot there until that has ended.`,
+		fix: "Patch this host again when that has ended.",
+	}),
+	guest_frozen: ({ platform, thawed, ...at }) => ({
+		text: `After a snapshot, the file systems of ${hostAsGuest(at)} may still be frozen, so programs in it cannot write. PatchMon does not repair this and patches nothing on this host until they are thawed.${thawed === null ? " PatchMon does not know whether the guest is running again." : ""}`,
+		fix: platformText(platform).frozenFix,
+		guide: STUCK_GUEST_GUIDE,
+	}),
+	task_hanging: ({ platform, since, ...at }) => ({
+		text: `A snapshot task for ${hostAsGuest(at)} has been running ${since ? `since ${since}` : "for more than 10 minutes"} and does not end. The guest may be frozen. PatchMon does not stop the task and patches nothing on this host until it has ended.`,
+		fix: platformText(platform).hangingFix,
+		guide: STUCK_GUEST_GUIDE,
+	}),
 	proof_failed: ({ host, node, id, canConfirm }) => ({
 		text: `${node} could not confirm that ${id ? `guest ${id}` : "the linked guest"} is ${host}.`,
 		fix: canConfirm
@@ -354,6 +382,8 @@ export const nodeIsGone = (snapshot) =>
 const STUCK_CODES = new Map([
 	["guest_locked", "guest_left_locked"],
 	["guest_paused", "guest_left_paused"],
+	["guest_frozen", "guest_frozen"],
+	["task_hanging", "task_hanging"],
 ]);
 
 export const stuckCode = (snapshot) =>
@@ -370,6 +400,27 @@ export const stepCode = (run, step) => {
 	const snapshot = run?.guest_snapshot;
 	return code && code === snapshot?.stuck_code ? stuckCode(snapshot) : code;
 };
+
+const VERIFY_REASONS = {
+	guest_offline: ({ host }) => ({
+		text: `The agent on ${host} is offline, so PatchMon cannot check the link.`,
+		fix: "Check that the host is running and its agent is connected, then verify again.",
+	}),
+};
+
+const VERIFY_CODES = new Set([
+	"guest_offline",
+	"host_agent_too_old",
+	"node_agent_too_old",
+	"node_offline",
+]);
+
+export const isVerifyReason = (code) => VERIFY_CODES.has(code);
+
+export const verifyReason = (code, params) =>
+	Object.hasOwn(VERIFY_REASONS, code ?? "")
+		? VERIFY_REASONS[code]({ host: params.host || "this host" })
+		: reasonInfo(code, params);
 
 const REASON_ALIASES = { identity_changed: "link_changed" };
 
@@ -394,6 +445,8 @@ export const reasonInfo = (code, params = {}, message = null) => {
 		node: params.node || "the hypervisor",
 		label: params.label || "Guest",
 		id: params.id,
+		since: params.since && formatDate(params.since),
+		thawed: params.thawed,
 		platform: params.platform,
 		canConfirm: params.canConfirm !== false,
 		used: params.n,
@@ -501,7 +554,7 @@ export const SNAPSHOT_STATES = {
 	deleted: { label: "Deleted", badge: "badge-secondary" },
 	failed: { label: "Failed", badge: "badge-danger" },
 	missing: { label: "No longer there", badge: "badge-warning" },
-	interrupted: { label: "Interrupted", badge: "badge-danger" },
+	stuck: { label: "Needs attention", badge: "badge-danger" },
 };
 
 export const snapshotState = (state) =>

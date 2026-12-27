@@ -15,6 +15,7 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import HostSnapshots from "../../components/host/HostSnapshots";
 import { ChooseHostDialog } from "../../components/host/LinkGuestDialogs";
 import Pager from "../../components/policies/Pager";
 import SegmentedControl from "../../components/ui/SegmentedControl";
@@ -30,9 +31,11 @@ import {
 } from "../../utils/hypervisorApi";
 import {
 	apiErrorText,
+	entryInfo,
 	guestState,
 	guestTitle,
 	hostLabel,
+	hostsCount,
 	idLabel,
 	isInventoryStale,
 	KIND_LABELS,
@@ -103,7 +106,7 @@ const StateBadge = ({ state }) => (
 	</span>
 );
 
-const GuestsTab = ({ hostId, host, platform }) => {
+const GuestList = ({ hostId, host, platform }) => {
 	const { canManageHosts } = useAuth();
 	const canManage = canManageHosts();
 	const now = useTick(60000);
@@ -163,6 +166,14 @@ const GuestsTab = ({ hostId, host, platform }) => {
 		mutationFn: () => hypervisorAPI.verifyAll(hostId),
 		onSuccess: (result) => {
 			const n = result?.queued ?? 0;
+			const skipped = result?.not_ready ?? [];
+			if (skipped.length > 0) {
+				const { text, fix } = entryInfo(skipped[0], platform);
+				toast.warning(
+					`${hostsCount(skipped.length)} could not be checked. ${[text, fix].filter(Boolean).join(" ")}`,
+				);
+			}
+			if (n === 0 && skipped.length > 0) return;
 			if (n === 0) toast.info("There are no links left to verify.");
 			else
 				toast.success(
@@ -462,5 +473,12 @@ const GuestsTab = ({ hostId, host, platform }) => {
 		</div>
 	);
 };
+
+const GuestsTab = (props) => (
+	<>
+		<GuestList {...props} />
+		<HostSnapshots hostId={props.hostId} ofDeletedHosts />
+	</>
+);
 
 export default GuestsTab;
