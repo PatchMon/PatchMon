@@ -1530,8 +1530,9 @@ func TestHypervisorBurstLeavesOtherContextsAlone(t *testing.T) {
 		}
 	}
 	t.Logf("%d lists of another context during the burst, the slowest in %s", lists, worst)
-	if worst > 500*time.Millisecond {
-		t.Errorf("a list of another context took %s", worst)
+	// Counted and not timed, so a slow machine does not matter: about 35 on their own, at most 14 when the contexts share a queue or a pool.
+	if lists < len(nodes)/3 {
+		t.Errorf("another context got only %d lists through during a burst of %d", lists, len(nodes))
 	}
 }
 
