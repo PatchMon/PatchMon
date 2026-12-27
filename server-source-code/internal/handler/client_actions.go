@@ -40,7 +40,7 @@ func (h *PatchingHandler) addPackagesRemovedForClient(ctx context.Context, runID
 	if normal == nil {
 		return nil
 	}
-	run, err := h.patchRuns.GetByID(hostctx.WithDB(ctx, normal), runID)
+	run, err := h.patchRuns.GetWithOutput(hostctx.WithDB(ctx, normal), runID)
 	if err != nil {
 		return err
 	}

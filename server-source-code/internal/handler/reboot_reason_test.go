@@ -401,7 +401,7 @@ func TestAPolicyYAMLRefusalNamesTheAvailabilityReason(t *testing.T) {
 	rc.URLParams.Add("hostId", newAgentHost(t, d))
 	rec = httptest.NewRecorder()
 	off.Reboot(rec, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(`{}`)).WithContext(context.WithValue(ctx, chi.RouteCtxKey, rc)))
-	if !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"reboots_disabled"`) || !strings.Contains(rec.Body.String(), `Settings \u003e Environment`) {
+	if !strings.Contains(rec.Body.String(), `"reboot_unavailable_reason":"reboots_disabled"`) || !strings.Contains(rec.Body.String(), `Settings > Environment`) {
 		t.Fatalf("reboots turned off by the context's setting: %d %s", rec.Code, rec.Body.String())
 	}
 	t.Setenv("REBOOTS_ENABLED", "false")
