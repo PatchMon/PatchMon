@@ -19,6 +19,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/testnet"
 )
 
 type aiTransport func(*http.Request) (*http.Response, error)
@@ -37,9 +38,9 @@ func TestAIErrorsShowAShortReason(t *testing.T) {
 	h := NewAIHandler(settings, ai.NewService(enc), enc, &hostctx.RedisResolver{})
 
 	var logs bytes.Buffer
-	prevLog, prevTransport := slog.Default(), http.DefaultTransport
+	prevLog, restore := slog.Default(), testnet.Stub(testnet.Current())
 	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
-	defer func() { slog.SetDefault(prevLog); http.DefaultTransport = prevTransport }()
+	defer func() { slog.SetDefault(prevLog); restore() }()
 
 	routes := map[string]struct {
 		serve http.HandlerFunc
@@ -78,7 +79,7 @@ func TestAIErrorsShowAShortReason(t *testing.T) {
 			for route, rt := range routes {
 				label := provider + ", " + what + ", " + route
 				logs.Reset()
-				http.DefaultTransport = aiTransport(func(r *http.Request) (*http.Response, error) {
+				testnet.Stub(aiTransport(func(r *http.Request) (*http.Response, error) {
 					if strings.Contains(r.URL.String(), key) || r.URL.RawQuery != "" {
 						t.Errorf("%s: the URL is %s", label, r.URL)
 					}
@@ -86,7 +87,7 @@ func TestAIErrorsShowAShortReason(t *testing.T) {
 						t.Errorf("%s: the key's header is %q", label, h)
 					}
 					return c.answer(r)
-				})
+				}))
 				rec := httptest.NewRecorder()
 				rt.serve(rec, httptest.NewRequest(http.MethodPost, "/ai/"+route, strings.NewReader(rt.body)))
 				raw := rec.Body.String()
