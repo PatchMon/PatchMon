@@ -48,7 +48,7 @@ it("shows the first names and loads the others in pages", async () => {
 		(await screen.findAllByRole("button", { name: "Show more names" }))[0],
 	);
 	expect(
-		(await screen.findAllByText("a.example, b.example, c.example"))[0],
+		(await screen.findAllByText("b.example, c.example"))[0],
 	).toBeInTheDocument();
 	expect(api.get.mock.calls.map((c) => c[1].params)).toEqual([
 		{ host_id: "h1", ref: "/etc/site.pem", page: 1 },

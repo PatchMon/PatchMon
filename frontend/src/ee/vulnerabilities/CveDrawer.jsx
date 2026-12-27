@@ -18,6 +18,7 @@ import LoadingBlock from "../../components/ui/LoadingBlock";
 import ModalPortal from "../../components/ui/ModalPortal";
 import TableShell from "../../components/ui/TableShell";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
+import { queryRetryDelay, shouldRetryQuery } from "../../utils/license";
 import {
 	ErrorPanel,
 	ExploitBadge,
@@ -131,6 +132,8 @@ const CveDrawer = ({
 		mutationFn: async ({ affected, total }) =>
 			affected.length < total ? vulnAPI.getAllAffected(cveId) : affected,
 		onSuccess: (rows) => onPatch(patchTarget(rows)),
+		retry: shouldRetryQuery,
+		retryDelay: queryRetryDelay,
 	});
 
 	if (!cveId) return null;

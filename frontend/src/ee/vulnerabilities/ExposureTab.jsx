@@ -150,11 +150,12 @@ const ServerNames = ({ finding }) => {
 	const shown = finding.data?.server_names?.length ?? 0;
 	if (finding.kind !== "website" || !(total > shown)) return null;
 	const loaded = (names.data?.pages || []).flatMap((p) => p.items);
+	const rest = loaded.slice(shown);
 	const done = names.data && !names.hasNextPage;
 	return (
 		<div className="basis-full space-y-1">
-			{loaded.length > 0 && (
-				<p className="max-h-60 overflow-auto">{loaded.join(", ")}</p>
+			{rest.length > 0 && (
+				<p className="max-h-60 overflow-auto">{rest.join(", ")}</p>
 			)}
 			{done ? (
 				loaded.length < total && (
