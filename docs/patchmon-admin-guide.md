@@ -3220,9 +3220,11 @@ After a guest has moved, PatchMon knows its new node only when both nodes have s
 
 What happens to a patch run in these minutes:
 
-- **With "Do not patch",** a run that you start by hand is refused. A scheduled run of a policy without rollout rings starts once the link has followed, if its maintenance window is still open. If not, the host misses that window.
+- **With "Do not patch",** a run that you start by hand is refused. A scheduled run of a policy without rollout rings starts once the link has followed, if its maintenance window is still open. If not, the host waits for the next window.
 - **With "Patch anyway",** a new run installs the updates at once, without a snapshot.
 - **A run that had already started when the guest moved** and has no snapshot yet waits up to 20 minutes for the link, with either choice. It then takes the snapshot on the new node.
+
+So do not move guests shortly before or during their maintenance window.
 
 If the cluster has no quorum, PatchMon cannot take a snapshot, and your choice under "If a snapshot cannot be taken" applies. The run can then say that the node could not confirm which guest the host is, although the link is fine. Run `pvecm status` on the node. If it says `Quorate: No`, bring the cluster back first, then start the run again.
 
