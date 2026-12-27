@@ -1,11 +1,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "../../../contexts/AuthContext";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
 import { licenseStatusQuery } from "../../../queries/pageQueries";
 import { formatDate, formatRelativeTime } from "../../../utils/api";
+import { LICENSE_QUERY_KEY } from "../../../utils/license";
 import FleetNotice from "./FleetNotice";
 import { fleetMembershipQuery, membershipAPI } from "./fleetApi";
 import {
@@ -145,6 +146,16 @@ const FleetMembershipCard = () => {
 				queryKey: fleetMembershipQuery.queryKey,
 			}),
 	});
+
+	const inFleet = membership && membership.state === "joined";
+	const wasInFleet = useRef();
+	useEffect(() => {
+		const before = wasInFleet.current;
+		wasInFleet.current = inFleet;
+		if (before !== undefined && before !== inFleet) {
+			queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
+		}
+	}, [inFleet, queryClient]);
 
 	if (!allowed || error?.response?.status === 404) return null;
 	if (!membership) {

@@ -6,6 +6,7 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { useClientMode } from "../../ee/msp/useClientMode";
 import { licenseStatusQuery } from "../../queries/pageQueries";
+import { managerName } from "../../utils/edition";
 import { refusedRenewal } from "../../utils/licenceDisplay";
 import {
 	LICENCE_SETTINGS_PATH,
@@ -52,8 +53,10 @@ export const useLicenseModuleRequired = () => {
 	if (!throttleRef.current) throttleRef.current = createModuleToastThrottle();
 	const stateRef = useRef({});
 	stateRef.current = {
+		loaded: Boolean(entitlements),
 		canManage: canManageLicense(),
 		catalogue: entitlements?.catalogue ?? [],
+		manager: managerName(entitlements),
 	};
 
 	useEffect(() => {
@@ -62,8 +65,8 @@ export const useLicenseModuleRequired = () => {
 			queryClient.invalidateQueries({ queryKey: LICENSE_QUERY_KEY });
 			if (clientMode) return;
 			if (detail.code !== "module_not_available" || !detail.module) return;
-			if (!throttleRef.current(detail.module)) return;
-			const { canManage, catalogue } = stateRef.current;
+			const { loaded, canManage, catalogue, manager } = stateRef.current;
+			if (!loaded || !throttleRef.current(detail.module)) return;
 			const label =
 				catalogue.find((entry) => entry.key === detail.module)?.label ??
 				detail.module;
@@ -72,7 +75,7 @@ export const useLicenseModuleRequired = () => {
 					? `The ${label} module is read-only.`
 					: `This needs the ${label} module.`;
 			toast.warning(
-				canManage ? (
+				canManage && !manager ? (
 					<span>
 						{lead}{" "}
 						<Link to={LICENCE_SETTINGS_PATH} className="underline font-medium">
@@ -80,7 +83,7 @@ export const useLicenseModuleRequired = () => {
 						</Link>
 					</span>
 				) : (
-					`${lead} Ask an administrator.`
+					`${lead} Ask ${manager ?? "an administrator"}.`
 				),
 			);
 		};
