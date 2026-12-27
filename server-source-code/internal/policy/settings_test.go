@@ -70,6 +70,9 @@ func TestParseForWriteRejects(t *testing.T) {
 		{"window zero", `{"version":1,"schedule":{"window_minutes":0}}`, "schedule.window_minutes"},
 		{"timezone", `{"version":1,"schedule":{"timezone":"Mars/Olympus"}}`, "schedule.timezone"},
 		{"timezone Local", `{"version":1,"schedule":{"timezone":"Local"}}`, "schedule.timezone"},
+		{"long window start", `{"version":1,"schedule":{"window_start":"` + strings.Repeat("0", 250000) + `8:00"}}`, "schedule.window_start"},
+		{"long fixed time", `{"version":1,"schedule":{"fixed_time_utc":"008:00:00"}}`, "schedule.fixed_time_utc"},
+		{"long timezone", `{"version":1,"schedule":{"timezone":"Europe/` + strings.Repeat("./", 60) + `London"}}`, "schedule.timezone"},
 		{"scope", `{"version":1,"schedule":{"scope":"kernel"}}`, "schedule.scope"},
 		{"approval", `{"version":1,"schedule":{"approval":"never"}}`, "schedule.approval"},
 		{"delay type", `{"version":1,"schedule":{"patch_delay_type":"later"}}`, "schedule.patch_delay_type"},
@@ -89,6 +92,24 @@ func TestParseForWriteRejects(t *testing.T) {
 				t.Errorf("error %v does not name field %q", err, tc.field)
 			}
 		})
+	}
+}
+
+func TestTimesAreStoredWithoutSpaces(t *testing.T) {
+	wide := strings.Repeat(" ", 250000)
+	s, err := policy.ParseForWrite([]byte(`{"version":1,"schedule":{"window_start":"` + wide + `08:00\t","fixed_time_utc":"\n 23:59:59` + wide + `","timezone":"America/Argentina/ComodRivadavia"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Marshal()
+	if err != nil || string(b) != `{"version":1,"schedule":{"window_start":"08:00","timezone":"America/Argentina/ComodRivadavia","fixed_time_utc":"23:59:59"}}` {
+		t.Errorf("stored %d bytes: %.200s %v", len(b), b, err)
+	}
+	for _, v := range []string{wide + "08:00", "08:00" + wide} {
+		got := (policy.Settings{Schedule: &policy.ScheduleDoc{WindowStart: &v, FixedTimeUTC: &v}}).Validate()
+		if len(got) != 2 {
+			t.Errorf("Validate alone: %d fields refused", len(got))
+		}
 	}
 }
 
