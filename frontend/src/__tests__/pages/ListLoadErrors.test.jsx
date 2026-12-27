@@ -8,17 +8,26 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useCalendarPrefs } from "../../components/calendar/useCalendarPrefs";
+import ComplianceSettings from "../../components/compliance/ComplianceSettings";
 import InlineMultiGroupEdit from "../../components/InlineMultiGroupEdit";
 import LoadError from "../../components/LoadError";
 import AssignmentsPanel from "../../components/policies/AssignmentsPanel";
 import RingsPanel from "../../components/policies/RingsPanel";
 import { TargetPicker } from "../../components/policies/targets";
+import AgentUpdatesTab from "../../components/settings/AgentUpdatesTab";
+import ProtocolUrlTab from "../../components/settings/ProtocolUrlTab";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
+import AiSettings from "../../pages/settings/AiSettings";
 import { NotificationPanel } from "../../pages/settings/AlertChannels";
+import AlertSettings from "../../pages/settings/AlertSettings";
+import DiscordSettings from "../../pages/settings/DiscordSettings";
+import EnvironmentSettings from "../../pages/settings/EnvironmentSettings";
 import Integrations from "../../pages/settings/Integrations";
+import OidcSettings from "../../pages/settings/OidcSettings";
 import SettingsHostGroups from "../../pages/settings/SettingsHostGroups";
-import api from "../../utils/api";
+import api, { userPreferencesAPI } from "../../utils/api";
 
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
@@ -29,6 +38,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canManagePatching: () => true,
 		canManagePolicies: () => true,
 		canViewHosts: () => true,
+		hasModule: () => true,
 		hasPermission: () => true,
 	}),
 	useAuthOptional: () => null,
@@ -252,7 +262,7 @@ describe("a form whose list could not be loaded", () => {
 		const dialog = await screen.findByRole("dialog");
 		await waitFor(() =>
 			expect(dialog).toHaveTextContent(
-				/Could not load the host groups and hosts.*chosen before stay in this rule/,
+				/Could not load the host groups and hosts.*of this rule stay as they are/,
 			),
 		);
 		fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
@@ -261,6 +271,49 @@ describe("a form whose list could not be loaded", () => {
 			host_group_ids: ["g1"],
 			host_ids: ["h1"],
 		});
+	});
+
+	it.each([
+		["routes", "/notifications/routes", /Add event rule/],
+		["reports", "/notifications/scheduled-reports", /New report/],
+	])(
+		"does not save a new entry of %s that would cover every host unseen",
+		async (panel, path, open) => {
+			answers[path] = [];
+			answers["/notifications/destinations"] = [DESTINATION];
+			show(<NotificationPanel panel={panel} />);
+			const button = await screen.findByRole("button", { name: open });
+			await waitFor(() => expect(button).toBeEnabled());
+			fireEvent.click(button);
+			const dialog = await screen.findByRole("dialog");
+			await waitFor(() =>
+				expect(dialog).toHaveTextContent(
+					/would cover all hosts, so it cannot be saved now/,
+				),
+			);
+			const save = within(dialog).getAllByRole("button").at(-1);
+			expect(save).toBeDisabled();
+			answers["/host-groups"] = [];
+			answers["/hosts/admin/list"] = { data: [] };
+			fireEvent.click(
+				within(dialog).getByRole("button", { name: "Try again" }),
+			);
+			await waitFor(() =>
+				expect(within(dialog).getAllByRole("button").at(-1)).toBeEnabled(),
+			);
+		},
+	);
+
+	it("does not open a destination whose stored settings did not load", async () => {
+		answers["/notifications/destinations"] = [
+			{ ...DESTINATION, has_secret: true },
+		];
+		show(<NotificationPanel panel="destinations" />);
+		fireEvent.click(await screen.findByRole("button", { name: /Edit/ }));
+		expect(
+			await screen.findByText(/Could not load the settings of "Ops mail"/),
+		).toBeVisible();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("does not offer to write rings over rings it does not know", async () => {
@@ -287,5 +340,54 @@ describe("a form whose list could not be loaded", () => {
 		fireEvent.click(screen.getByTitle("Edit groups"));
 		fireEvent.click(screen.getByRole("button", { name: "1 group selected" }));
 		expect(screen.getByText(/The host keeps the ones it has/)).toBeVisible();
+	});
+});
+
+describe("settings that could not be loaded", () => {
+	it.each([
+		["AI assistant", <AiSettings key="1" />, /AI assistant settings/],
+		["Discord", <DiscordSettings key="2" />, /Discord settings/],
+		["SSO", <OidcSettings key="3" />, /SSO settings/],
+		["compliance", <ComplianceSettings key="4" />, /compliance settings/],
+		["server URL", <ProtocolUrlTab key="5" />, /the settings/],
+		["agent updates", <AgentUpdatesTab key="6" />, /the settings/],
+		["environment", <EnvironmentSettings key="7" />, /environment settings/],
+		["alerts", <AlertSettings key="8" />, /alert settings/],
+	])("%s: shows no values and nothing to save", async (_n, page, what) => {
+		const { container } = show(page);
+		expect(
+			await screen.findByText(
+				(text) => text.startsWith("Could not load") && what.test(text),
+			),
+		).toBeVisible();
+		expect(container.querySelector("input, select, textarea")).toBeNull();
+		for (const button of screen.getAllByRole("button")) {
+			expect(button).toHaveTextContent("Try again");
+		}
+	});
+
+	it("does not write calendar preferences over ones it does not know", async () => {
+		const save = vi.spyOn(userPreferencesAPI, "update").mockResolvedValue({});
+		const Probe = () => {
+			const prefs = useCalendarPrefs();
+			return prefs.ready ? (
+				<>
+					<button type="button" onClick={() => prefs.saveFilters({ a: 1 })}>
+						filters
+					</button>
+					<button
+						type="button"
+						onClick={() => prefs.updateHidden((old) => [...old, "x"])}
+					>
+						hide
+					</button>
+				</>
+			) : null;
+		};
+		show(<Probe />);
+		fireEvent.click(await screen.findByRole("button", { name: "filters" }));
+		fireEvent.click(screen.getByRole("button", { name: "hide" }));
+		expect(await screen.findByText(/nothing was saved/)).toBeVisible();
+		expect(save).not.toHaveBeenCalled();
 	});
 });

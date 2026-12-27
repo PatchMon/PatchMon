@@ -478,7 +478,7 @@ const Hosts = () => {
 				}
 			}
 		}
-		column_config_initialized.current = true;
+		column_config_initialized.current = user_preferences !== undefined;
 		if (!saved_config) return;
 		const merged = defaultConfig.map((defaultCol) => {
 			const savedCol = saved_config.find((col) => col.id === defaultCol.id);
@@ -500,7 +500,7 @@ const Hosts = () => {
 		);
 		setColumnConfig(updated);
 		// If we had only localStorage and no server config, persist to server for cross-browser sync
-		if (!server_config?.length) {
+		if (user_preferences && !server_config?.length) {
 			const payload = updated.map((col) => ({
 				id: col.id,
 				visible: col.visible,

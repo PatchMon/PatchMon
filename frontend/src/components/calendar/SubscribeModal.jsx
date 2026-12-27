@@ -26,8 +26,10 @@ import {
 	calendarKeys,
 	feedUrl,
 } from "../../utils/calendarApi";
+import { failedToLoad } from "../../utils/loadErrors";
 import { useGlassSegmented } from "../glass/useGlassSegmented";
 import InlineEdit from "../InlineEdit";
+import LoadError from "../LoadError";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import {
@@ -660,6 +662,8 @@ const MyFeeds = ({
 				<div className="page-fallback-delayed flex items-center justify-center py-8">
 					<RefreshCw className="h-6 w-6 animate-spin text-primary-600" />
 				</div>
+			) : failedToLoad(feeds) ? (
+				<LoadError query={feeds} what="your feeds" />
 			) : list.length === 0 ? (
 				!disabled && (
 					<div className="text-center py-8">
@@ -708,12 +712,8 @@ export const AllFeeds = () => {
 			</div>
 		);
 	}
-	if (feeds.isError) {
-		return (
-			<p className="text-sm text-danger-600 dark:text-danger-400">
-				Could not load feeds.
-			</p>
-		);
+	if (failedToLoad(feeds)) {
+		return <LoadError query={feeds} what="the feeds" />;
 	}
 	const list = Array.isArray(feeds.data) ? feeds.data : [];
 	if (list.length === 0) {

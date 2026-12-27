@@ -115,8 +115,11 @@ it("clears a role mapping group and shows it empty after saving", async () => {
 
 it("sends nothing when the settings could not be loaded", async () => {
 	renderPage(null);
-	fireEvent.click(await screen.findByRole("button", { name: "Apply" }));
-	await waitFor(() => expect(mocks.toast.error).toHaveBeenCalled());
+	expect(
+		await screen.findByText("Could not load the SSO settings"),
+	).toBeInTheDocument();
+	expect(screen.queryByRole("button", { name: "Apply" })).toBeNull();
+	expect(screen.queryByRole("textbox")).toBeNull();
 	expect(mocks.api.updateSettings).not.toHaveBeenCalled();
 });
 

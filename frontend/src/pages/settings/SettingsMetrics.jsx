@@ -12,8 +12,10 @@ import {
 	Shield,
 } from "lucide-react";
 import { useState } from "react";
+import LoadError from "../../components/LoadError";
 import Toggle from "../../components/ui/Toggle";
 import { formatDate } from "../../utils/api";
+import { failedToLoad } from "../../utils/loadErrors";
 
 // These bypass the shared axios client, which rejects on non-2xx. Raw fetch
 // resolves for a 401 or 500, so onSuccess would run for a failed request.
@@ -64,14 +66,11 @@ const SettingsMetrics = () => {
 	const [showFullId, setShowFullId] = useState(false);
 
 	// Fetch metrics settings
-	const {
-		data: metricsSettings,
-		isLoading,
-		error,
-	} = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["metrics-settings"],
 		queryFn: () => metricsAPI.getSettings(),
 	});
+	const { data: metricsSettings, isLoading } = settingsQuery;
 
 	// Toggle metrics mutation
 	const toggleMetricsMutation = useMutation({
@@ -106,22 +105,8 @@ const SettingsMetrics = () => {
 		);
 	}
 
-	if (error) {
-		return (
-			<div className="bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700 rounded-md p-4">
-				<div className="flex">
-					<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-					<div className="ml-3">
-						<h3 className="text-sm font-medium text-red-800 dark:text-red-200">
-							Error loading metrics settings
-						</h3>
-						<p className="mt-1 text-sm text-red-700 dark:text-red-300">
-							{error.message || "Failed to load settings"}
-						</p>
-					</div>
-				</div>
-			</div>
-		);
+	if (failedToLoad(settingsQuery)) {
+		return <LoadError query={settingsQuery} what="the metrics settings" />;
 	}
 
 	const maskId = (id) => {

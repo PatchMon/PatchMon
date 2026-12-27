@@ -540,10 +540,11 @@ const UsersTab = () => {
 	const { data: roles, isLoading: rolesLoading } = rolesQuery;
 
 	// Fetch current settings for user registration
-	const { data: settings, isLoading: settingsLoading } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: () => settingsAPI.get().then((res) => res.data),
 	});
+	const { data: settings, isLoading: settingsLoading } = settingsQuery;
 
 	useEffect(() => {
 		if (!settings) return;
@@ -1248,10 +1249,11 @@ const UsersTab = () => {
 						</h3>
 					</div>
 					<div className="px-6 py-4 space-y-4">
+						<LoadError query={settingsQuery} what="these settings" compact />
 						<Toggle
 							checked={signupFormData.signupEnabled}
 							onChange={(value) => saveSignup({ signupEnabled: value })}
-							disabled={settingsLoading}
+							disabled={settingsLoading || failedToLoad(settingsQuery)}
 							loading={updateSignupSettingsMutation.isPending}
 							label="Enable user self-registration"
 							description={

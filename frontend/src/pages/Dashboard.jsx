@@ -555,14 +555,19 @@ const Dashboard = ({ onEditModeChange }) => {
 	});
 
 	const defaultCards = defaultCardsQuery.data;
-	const cardQueriesFailed = failedToLoad(preferencesQuery, defaultCardsQuery);
 
 	// Fetch dashboard row layout (column counts per row type)
-	const { data: dashboard_layout } = useQuery({
+	const layoutQuery = useQuery({
 		queryKey: ["dashboardLayout"],
 		queryFn: () => dashboardPreferencesAPI.getLayout().then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 	});
+	const dashboard_layout = layoutQuery.data;
+	const cardQueriesFailed = failedToLoad(
+		preferencesQuery,
+		defaultCardsQuery,
+		layoutQuery,
+	);
 
 	// Update dashboard preferences (used by edit-mode save; state reset is in handle_edit_mode_save)
 	const update_preferences_mutation = useMutation({
@@ -2061,7 +2066,7 @@ const Dashboard = ({ onEditModeChange }) => {
 				}
 			/>
 			<LoadError
-				query={[preferencesQuery, defaultCardsQuery]}
+				query={[preferencesQuery, defaultCardsQuery, layoutQuery]}
 				what="your choice of dashboard cards"
 				compact
 			/>

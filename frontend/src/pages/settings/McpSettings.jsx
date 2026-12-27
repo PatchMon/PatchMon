@@ -26,6 +26,7 @@ import {
 	mcpSettingsQuery,
 	mcpStatusQuery,
 } from "../../queries/pageQueries";
+import { failedToLoad } from "../../utils/loadErrors";
 
 const TABS = [
 	{ id: "overview", label: "Overview", icon: SlidersHorizontal },
@@ -113,9 +114,9 @@ const McpSettings = () => {
 				<RefreshCw className="h-8 w-8 animate-spin text-primary-600" />
 			</div>
 		);
-	} else if (status.isError || settings.isError) {
+	} else if (failedToLoad(status, settings)) {
 		const retry = () =>
-			status.isError ? status.refetch() : settings.refetch();
+			failedToLoad(status) ? status.refetch() : settings.refetch();
 		body = (
 			<div className="bg-danger-50 dark:bg-danger-900/30 border border-danger-200 dark:border-danger-700 rounded-md p-4 flex">
 				<AlertTriangle className="h-5 w-5 text-danger-400 flex-shrink-0" />

@@ -164,10 +164,11 @@ const AlertSettings = () => {
 	const [localConfigs, setLocalConfigs] = useState(null);
 	const [collapsedCategories, setCollapsedCategories] = useState({});
 
-	const { data: settings } = useQuery({
+	const settingsQuery = useQuery({
 		queryKey: ["settings"],
 		queryFn: async () => (await settingsAPI.get()).data,
 	});
+	const { data: settings } = settingsQuery;
 
 	const configQuery = useQuery({
 		queryKey: ["alert-config"],
@@ -297,7 +298,7 @@ const AlertSettings = () => {
 		setCollapsedCategories((prev) => ({ ...prev, [cat]: !prev[cat] }));
 	};
 
-	if (isLoading) {
+	if (isLoading || settingsQuery.isLoading) {
 		return (
 			<div className="flex justify-center py-12">
 				<Loader2 className="h-6 w-6 animate-spin text-secondary-400" />
@@ -305,8 +306,13 @@ const AlertSettings = () => {
 		);
 	}
 
-	if (failedToLoad(configQuery)) {
-		return <LoadError query={configQuery} what="the alert settings" />;
+	if (failedToLoad(settingsQuery, configQuery)) {
+		return (
+			<LoadError
+				query={[settingsQuery, configQuery]}
+				what="the alert settings"
+			/>
+		);
 	}
 
 	return (

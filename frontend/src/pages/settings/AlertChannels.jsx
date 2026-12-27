@@ -48,7 +48,7 @@ import {
 	hostGroupsAPI,
 	notificationsAPI,
 } from "../../utils/api";
-import { failedToLoad } from "../../utils/loadErrors";
+import { failedToLoad, loadErrorText } from "../../utils/loadErrors";
 import {
 	detectWebhookFormat,
 	WEBHOOK_FORMATS,
@@ -822,10 +822,10 @@ const DestinationModal = ({
 
 /* ───────────────── Route Modal ───────────────── */
 
-const restrictionNote = (chosen, what) =>
-	chosen > 0
-		? `The hosts and groups chosen before stay in this ${what}.`
-		: `Without a choice, this ${what} covers all hosts.`;
+const restrictionNote = (editing, what) =>
+	editing
+		? `The hosts and groups of this ${what} stay as they are.`
+		: `A new ${what} would cover all hosts, so it cannot be saved now.`;
 
 const RouteModal = ({
 	isOpen,
@@ -852,6 +852,9 @@ const RouteModal = ({
 		enabled: editingRoute?.enabled !== false,
 	});
 	const toast = useToast();
+
+	const unknownHosts =
+		!editingRoute && listQueries.some((q) => q.isLoading || failedToLoad(q));
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen, onClose });
@@ -1012,10 +1015,7 @@ const RouteModal = ({
 					<LoadError
 						query={listQueries}
 						what="the host groups and hosts to choose from"
-						note={restrictionNote(
-							form.host_group_ids.length + form.host_ids.length,
-							"rule",
-						)}
+						note={restrictionNote(editingRoute, "rule")}
 						compact
 					/>
 
@@ -1083,8 +1083,8 @@ const RouteModal = ({
 					</button>
 					<button
 						type="button"
-						className="btn-primary flex items-center gap-1"
-						disabled={isPending}
+						className="btn-primary flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+						disabled={isPending || unknownHosts}
 						onClick={handleSave}
 					>
 						{isPending ? (
@@ -1166,6 +1166,9 @@ const ReportModal = ({
 		top_hosts: defRow.limits?.top_hosts ?? 20,
 	});
 	const toast = useToast();
+
+	const unknownHosts =
+		!editingReport && (groupsQuery.isLoading || failedToLoad(groupsQuery));
 
 	const panelRef = useRef(null);
 	useDialogFocus(panelRef, { isOpen, onClose });
@@ -1408,7 +1411,7 @@ const ReportModal = ({
 					<LoadError
 						query={groupsQuery}
 						what="the host groups to choose from"
-						note={restrictionNote(form.host_group_ids.length, "report")}
+						note={restrictionNote(editingReport, "report")}
 						compact
 					/>
 
@@ -1464,8 +1467,8 @@ const ReportModal = ({
 					</button>
 					<button
 						type="button"
-						className="btn-primary flex items-center gap-1"
-						disabled={isPending}
+						className="btn-primary flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
+						disabled={isPending || unknownHosts}
 						onClick={handleSave}
 					>
 						{isPending ? (
@@ -1733,8 +1736,11 @@ export const NotificationPanel = ({ panel }) => {
 			try {
 				const resp = await notificationsAPI.getDestinationConfig(d.id);
 				loadedConfig = resp.data;
-			} catch {
-				/* fallback to empty */
+			} catch (err) {
+				toast.error(
+					`Could not load the settings of "${d.display_name}". ${loadErrorText(err)}`,
+				);
+				return;
 			}
 		}
 		setDestModal({

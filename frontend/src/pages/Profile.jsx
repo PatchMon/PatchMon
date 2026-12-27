@@ -1384,10 +1384,11 @@ const TfaTab = () => {
 	const queryClient = useQueryClient();
 
 	// Fetch TFA status
-	const { data: tfaStatus, isLoading: statusLoading } = useQuery({
+	const statusQuery = useQuery({
 		queryKey: ["tfaStatus"],
 		queryFn: () => tfaAPI.status().then((res) => res.data),
 	});
+	const { data: tfaStatus, isLoading: statusLoading } = statusQuery;
 
 	// Setup TFA mutation
 	const setupMutation = useMutation({
@@ -1655,8 +1656,15 @@ const TfaTab = () => {
 				</div>
 			)}
 
+			{setupStep === "status" && failedToLoad(statusQuery) && (
+				<LoadError
+					query={statusQuery}
+					what="the state of multi-factor authentication"
+				/>
+			)}
+
 			{/* TFA Status */}
-			{setupStep === "status" && (
+			{setupStep === "status" && !failedToLoad(statusQuery) && (
 				<div className="space-y-4 md:space-y-6">
 					<div className="bg-white dark:bg-secondary-800 border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 md:p-6">
 						<div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">

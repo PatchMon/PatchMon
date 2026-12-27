@@ -58,7 +58,7 @@ describe("PortalSignInSettings", () => {
 		expect(screen.getByTestId("host")).toBeEmptyDOMElement();
 	});
 
-	it("renders nothing when the settings cannot be loaded", async () => {
+	it("offers no switch when the settings cannot be loaded", async () => {
 		mocks.api.getSettings.mockRejectedValue(httpError(500, "Boom"));
 		const queryClient = renderCard();
 		await waitFor(() =>
@@ -66,7 +66,8 @@ describe("PortalSignInSettings", () => {
 				"error",
 			),
 		);
-		expect(screen.getByTestId("host")).toBeEmptyDOMElement();
+		expect(screen.getByText("Boom")).toBeInTheDocument();
+		expect(screen.queryByRole("switch")).toBeNull();
 	});
 
 	it("lets a superadmin turn it off", async () => {
