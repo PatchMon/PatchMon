@@ -168,8 +168,13 @@ const trialEndText = (status, end) => {
 export const showsCloudNotice = (status, notice) => {
 	if (notice?.code !== "term_ending") return true;
 	if (refusedRenewal(status)) return false;
+	if (!status.trial) return true;
 	const left = trialDaysLeft(status);
-	return !status.trial || (left !== null && left <= CLOUD_TRIAL_NOTICE_DAYS);
+	return (
+		left !== null &&
+		left <= CLOUD_TRIAL_NOTICE_DAYS &&
+		!termEnded(status.licence)
+	);
 };
 
 export const noticeText = (status, notice) => {
