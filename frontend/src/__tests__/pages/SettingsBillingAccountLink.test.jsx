@@ -235,6 +235,23 @@ describe("linked", () => {
 		).toEqual(["Billing", "Plan", "Payment method", "Invoices"]);
 	});
 
+	it("shows a card added in the portal on return to the tab", async () => {
+		accountLinkAPI.getBilling.mockResolvedValue({
+			data: billing({ card: null, invoices: [], total: 0 }),
+		});
+		renderPage();
+		expect(await screen.findByText("PatchMon Cloud")).toBeInTheDocument();
+		expect(screen.queryByText("Visa ending 4242")).toBeNull();
+		accountLinkAPI.getBilling.mockResolvedValue({ data: billing() });
+		act(() => {
+			focusManager.setFocused(false);
+			focusManager.setFocused(true);
+		});
+		expect(await screen.findByText("Visa ending 4242")).toBeInTheDocument();
+		expect((await table()).getByText("INV-1042")).toBeInTheDocument();
+		focusManager.setFocused(undefined);
+	});
+
 	it("shows Direct Debit without a card", async () => {
 		accountLinkAPI.getBilling.mockResolvedValue({
 			data: billing({ card: null, direct_debit: true }),
@@ -424,13 +441,18 @@ describe("linked", () => {
 		).toBeInTheDocument();
 		expect(screen.getByText("PatchMon Cloud")).toBeInTheDocument();
 		expect(accountLinkAPI.getBilling).toHaveBeenLastCalledWith(2);
-		accountLinkAPI.getBilling.mockResolvedValue({
-			data: billing({
-				page: 2,
-				total: 45,
-				invoices: [invoice({ id: "2", number: "INV-2" })],
+		accountLinkAPI.getBilling.mockImplementation((page) =>
+			Promise.resolve({
+				data:
+					page === 1
+						? billing({ total: 45 })
+						: billing({
+								page: 2,
+								total: 45,
+								invoices: [invoice({ id: "2", number: "INV-2" })],
+							}),
 			}),
-		});
+		);
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 		expect((await table()).getByText("INV-2")).toBeInTheDocument();
 		fireEvent.click(screen.getByRole("button", { name: "Previous" }));

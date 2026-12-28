@@ -70,7 +70,7 @@ export const accountLinkBillingQuery = (userId, connectedAs, page) => ({
 				throw error;
 			},
 		),
-	staleTime: (query) => (query.state.data?.refusal ? 0 : 60 * 1000),
+	staleTime: 0,
 	retry: false,
 });
 

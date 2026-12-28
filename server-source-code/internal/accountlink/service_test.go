@@ -36,6 +36,10 @@ func TestFirstLinkRegistersThenShowsBilling(t *testing.T) {
 	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil || f.portal.Count("/billing") != 1 {
 		t.Errorf("a fresh page was read again: %d calls, %v", f.portal.Count("/billing"), err)
 	}
+	f.advance(11 * time.Second)
+	if _, err := f.s.Billing(f.a, f.who(f.a, "u1"), 1); err != nil || f.portal.Count("/billing") != 2 {
+		t.Errorf("a card just added stays unseen: %d calls, %v", f.portal.Count("/billing"), err)
+	}
 }
 
 func TestFiftyCallsMakeOneRefresh(t *testing.T) {
