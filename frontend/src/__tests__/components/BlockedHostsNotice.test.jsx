@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+	act,
 	fireEvent,
 	render,
 	screen,
@@ -144,6 +145,25 @@ describe("hosts that block Docker monitoring", () => {
 		expect(await screen.findByRole("alert")).toHaveTextContent(
 			/Could not load the list of hosts that block Docker monitoring/,
 		);
+	});
+
+	it("checks again when the page gets the focus back, and never on a timer", async () => {
+		vi.useFakeTimers();
+		try {
+			hosts = [host(1)];
+			withData = ["h1"];
+			show();
+			await act(() => vi.advanceTimersByTimeAsync(100));
+			expect(screen.getByRole("status")).toBeInTheDocument();
+			expect(api.get).toHaveBeenCalledTimes(2);
+			await act(() => vi.advanceTimersByTimeAsync(60 * 60 * 1000));
+			expect(api.get).toHaveBeenCalledTimes(2);
+			window.dispatchEvent(new Event("visibilitychange"));
+			await act(() => vi.advanceTimersByTimeAsync(100));
+			expect(api.get).toHaveBeenCalledTimes(4);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("shows five of many hosts first, and all of them on request", async () => {

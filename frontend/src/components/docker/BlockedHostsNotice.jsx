@@ -10,7 +10,7 @@ import GuideLink from "../ui/GuideLink";
 const GUIDE =
 	"https://patchmon.net/docs/patchmon-operator-guide#docker-monitoring-after-2-2-0";
 const NAMED = 5;
-const REFRESH_MS = 5 * 60 * 1000;
+const FRESH_MS = 5 * 60 * 1000;
 
 const BlockedHostsNotice = () => {
 	const { canViewHosts } = useAuth();
@@ -19,8 +19,7 @@ const BlockedHostsNotice = () => {
 		queryKey: ["docker", "blocked-hosts"],
 		queryFn: findBlockedDockerHosts,
 		enabled: canViewHosts(),
-		staleTime: REFRESH_MS,
-		refetchInterval: REFRESH_MS,
+		staleTime: FRESH_MS,
 	});
 	const hosts = canViewHosts() ? (query.data ?? []) : [];
 

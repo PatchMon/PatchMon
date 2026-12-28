@@ -477,7 +477,7 @@ On a host where `systemctl` is installed but systemd is not running, as in some 
 **Docker monitoring stops on these hosts until you allow it.** The host's Docker status then says that `policy.yaml` blocks it. The **Docker** page lists the hosts this affects, once they run the new agent. To allow it, run this on each host whose containers you want to see:
 
 ```bash
-sudo sh -c 'cd /etc/patchmon && umask 022 && if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
 
 It sets `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`. This gives the agent's account, `patchmon`, access to the Docker socket, which is equivalent to root on that host.
@@ -485,31 +485,43 @@ It sets `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`. This gives t
 - **Before the upgrade:** Docker data carries on without a gap.
 - **After the upgrade:** Docker data stops until you run the command, and is back within about two minutes. The agent restarts itself.
 
-The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 below, and run this one again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 below, and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`, check the settings in the file, and run the command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
 
 On a host with `mode: report-only`, `allow_docker_socket: true` alone is not enough, because that mode refuses Docker access too. Such a host also needs another `mode`.
 
-**Many hosts at once.** This works before and after the upgrade. Save the script below as `allow-docker.sh`. It does the same as the command above, and it leaves out hosts that have no Docker socket or no PatchMon agent. It refuses a file that others can write to, or that does not have one setting per line, and says so. You can run it as often as you like.
+**Many hosts at once.** This works before and after the upgrade. Save the script below as `allow-docker.sh`. It does the same as the command above, and it leaves out hosts that have no Docker socket or no PatchMon agent. It changes nothing and says so if others can write to the file or replace it, if the file has more than one setting on a line, a setting twice, a second document after `---` or Windows line endings. You can run it as often as you like.
+
+**On every host it changes, the account `patchmon` gets access that is equivalent to root.** Name only the hosts whose containers you want to see.
 
 ```sh
 #!/bin/sh
 set -eu
-file=/etc/patchmon/policy.yaml
+export LC_ALL=C
 refuse() { echo "Refused, nothing was changed: $1" >&2; exit 1; }
 
 [ "$(id -u)" = 0 ] || refuse "run this as root"
 [ -S /var/run/docker.sock ] || { echo "Skipped: no Docker on this host"; exit 0; }
 [ -d /etc/patchmon ] || { echo "Skipped: no PatchMon agent on this host"; exit 0; }
 
+cd /etc/patchmon
+[ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] ||
+  refuse "other accounts can replace files in /etc/patchmon"
+
 old=/dev/null
-if [ -e "$file" ] || [ -L "$file" ]; then
-  [ -n "$(find "$file" -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] ||
-    refuse "$file is not a plain file that only root can write"
-  if grep -Evq '^[[:space:]]*(#.*)?$|^---[[:space:]]*$|^[a-z_]+:([[:space:]]|$)' "$file"; then
-    refuse "$file does not have one setting per line, edit it by hand"
-  fi
-  old=$file
+if [ -e policy.yaml ] || [ -L policy.yaml ]; then
+  [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] ||
+    refuse "/etc/patchmon/policy.yaml is not a plain file that only root can write"
+  old=policy.yaml
 fi
+awk '
+  /[\001-\010\013-\037\177]|\302\205|\342\200[\250\251]/ { bad = 1; exit }
+  /^[ \t]*(#.*)?$/ { next }
+  /^---[ \t]*$/ && !started { started = 1; next }
+  !/^[a-z_]+:([ \t]|$)/ { bad = 1; exit }
+  { started = 1; key = $0; sub(/:.*/, "", key) }
+  key != "allow_docker_socket" && seen[key]++ { bad = 1; exit }
+  END { exit bad }
+' "$old" || refuse "/etc/patchmon/policy.yaml is not a simple list of settings, one per line and each only once. Edit it by hand"
 
 if [ "$(grep -c '^allow_docker_socket:' "$old")" = 1 ] &&
   grep -Eq '^allow_docker_socket:[[:space:]]+true[[:space:]]*(#.*)?$' "$old"; then
@@ -517,12 +529,12 @@ if [ "$(grep -c '^allow_docker_socket:' "$old")" = 1 ] &&
   exit 0
 fi
 
-umask 022
-new=$(mktemp -d /etc/patchmon/.policy.XXXXXX)
+new=$(mktemp -d .policy.XXXXXX)
 trap 'rm -f "$new/policy.yaml"; rmdir "$new"' EXIT
 sed '/^allow_docker_socket:/d' "$old" > "$new/policy.yaml"
 printf '\nallow_docker_socket: true\n' >> "$new/policy.yaml"
-mv "$new/policy.yaml" "$file"
+chmod 0644 "$new/policy.yaml"
+mv "$new/policy.yaml" policy.yaml
 echo "Changed: Docker monitoring is allowed"
 ```
 
@@ -530,7 +542,7 @@ echo "Changed: Docker monitoring is allowed"
 
   ```yaml
   - name: Allow PatchMon to read Docker
-    hosts: all
+    hosts: "{{ docker_hosts }}"
     become: true
     gather_facts: false
     tasks:
@@ -539,31 +551,32 @@ echo "Changed: Docker monitoring is allowed"
           cmd: allow-docker.sh
           executable: /bin/sh
         register: docker_access
-        changed_when: "'Changed:' in docker_access.stdout"
+        changed_when: "'Changed:' in (docker_access.stdout | default(''))"
 
       - name: Show the result
         ansible.builtin.debug:
           msg: "{{ docker_access.stdout | trim }}"
+        when: docker_access.stdout is defined
   ```
 
-  Run it with your inventory. Add `--ask-become-pass` if `sudo` asks for a password:
+  Run it with your inventory, and put the group of hosts you chose in place of `docker_monitoring`. Without a group it stops with an error and changes nothing. Add `--ask-become-pass` if `sudo` asks for a password. With `--check`, Ansible skips the script, so that does not show what would change:
 
   ```bash
-  ansible-playbook -i inventory.ini allow-docker.yml
+  ansible-playbook -i inventory.ini allow-docker.yml -e docker_hosts=docker_monitoring
   ```
 
-- **Without Ansible,** list your hosts in `hosts.txt`, one per line, and run this in the same folder. It needs a login with an SSH key and a `sudo` that asks for no password. If you sign in as root, write `sh -s` instead of `sudo -n sh -s`:
+- **Without Ansible,** list the hosts you chose in `hosts.txt`, one per line, and run this in the same folder. It needs a login with an SSH key and a `sudo` that asks for no password: a host where it asks is reported as `FAILED` and stays as it was. If you sign in as root, write `sh -s` instead of `sudo -n sh -s`:
 
   ```bash
-  while read -r host; do
+  while read -r host || [ -n "$host" ]; do
     [ -n "$host" ] || continue
     echo "== $host"
-    ssh -o BatchMode=yes -o ConnectTimeout=10 "$host" 'sudo -n sh -s' < allow-docker.sh ||
+    ssh -o BatchMode=yes -o ConnectTimeout=10 -- "$host" 'sudo -n sh -s' < allow-docker.sh ||
       echo "FAILED: $host" >&2
   done < hosts.txt
   ```
 
-Each host answers with `Changed`, `Unchanged`, `Skipped` or `Refused`. Refused hosts are left as they were: check the file there, as described above.
+Each host answers with `Changed`, `Unchanged`, `Skipped` or `Refused`. Refused hosts are left as they were: check the file and the folder there, as described above.
 
 To keep an agent running as root instead, write `run_as_root: true` into the file before the agent updates. Such an agent reads the Docker socket itself. See [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 
@@ -579,7 +592,7 @@ Version 2.1.8 and earlier ignore this file. The 2.2.0 agent follows `policy.yaml
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
 
 ```bash
-sudo sh -c 'cd /etc/patchmon && umask 022 && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+sudo sh -c 'cd /etc/patchmon && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
 
 ##### Windows Hosts With a `policy.yaml` {#windows-policy-file}
@@ -5175,12 +5188,12 @@ On a host where the agent runs as root (FreeBSD, macOS, and Linux with `run_as_r
 To allow Docker on a host that is already installed, run:
 
 ```bash
-sudo sh -c 'cd /etc/patchmon && umask 022 && if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; if [ -e policy.yaml ] || [ -L policy.yaml ]; then old=policy.yaml; [ -n "$(find policy.yaml -prune -type f -user 0 -links 1 ! -perm -020 ! -perm -002)" ] || { echo "Nothing was changed: /etc/patchmon/policy.yaml is not a plain file that only root can write." >&2; exit 1; }; else old=/dev/null; fi && d=$(mktemp -d .policy.XXXXXX) && sed "/^allow_docker_socket:/d" "$old" > "$d/policy.yaml" && printf "\nallow_docker_socket: true\n" >> "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
 
 Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. If the Docker integration is not on for the host yet, turn it on in PatchMon.
 
-The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run this one again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`, check the settings in the file, and run the command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
 
 A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`. So is a file with a second hard link, but only when somebody other than root can write to `/etc/patchmon` or a folder above it. `harden` will not convert the host until the file is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
 
