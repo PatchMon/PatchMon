@@ -1231,14 +1231,19 @@ describe("SettingsLicence states", () => {
 
 		it.each([
 			[true, 14, false],
-			[true, 1, false],
+			[true, 4, false],
+			[true, 3, true],
+			[true, 0, true],
+			[true, 0, false, "2020-01-01T00:00:00Z"],
+			[true, null, false],
 			[false, 14, true],
 		])(
-			"trial %s with %i days left shows the term notice: %s",
-			async (trial, term, shown) => {
+			"trial %s with %s days left shows the term notice: %s",
+			async (trial, term, shown, term_end = "2999-01-01T00:00:00Z") => {
 				renderPage(
 					cloudStatus({
 						trial,
+						licence: { ...licence, plan: "cloud_paid", term_end },
 						days_left: { term, document: null, grace: null },
 						online: {
 							...base.online,

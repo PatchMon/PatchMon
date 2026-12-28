@@ -2,6 +2,7 @@ import { formatRelativeTime } from "./api";
 import { licenseErrorText } from "./license";
 
 export const TRIAL_WARNING_DAYS = 7;
+const CLOUD_TRIAL_NOTICE_DAYS = 3;
 
 export const daysText = (n) => `${n} ${n === 1 ? "day" : "days"}`;
 
@@ -164,8 +165,17 @@ const trialEndText = (status, end) => {
 	return `Your PRO trial ends on ${formatLicenceDate(end)}. ${stops}${named}. ${carriesOn(active("macos"))}, and nothing is deleted. Buy PRO to keep PRO features, or register this server for free in the portal after the trial to cover 25 hosts.`;
 };
 
-export const showsCloudNotice = (status, notice) =>
-	notice?.code !== "term_ending" || !(status.trial || refusedRenewal(status));
+export const showsCloudNotice = (status, notice) => {
+	if (notice?.code !== "term_ending") return true;
+	if (refusedRenewal(status)) return false;
+	if (!status.trial) return true;
+	const left = trialDaysLeft(status);
+	return (
+		left !== null &&
+		left <= CLOUD_TRIAL_NOTICE_DAYS &&
+		!termEnded(status.licence)
+	);
+};
 
 export const noticeText = (status, notice) => {
 	if (notice?.code !== "term_ending") return notice?.message;
