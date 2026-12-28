@@ -459,6 +459,11 @@ func limitParts(e Entitlements, u usageView, shared LimitInfo) []LimitPart {
 	return parts
 }
 
+func onlineLicence(e Entitlements) bool {
+	p := e.Licence.Payload
+	return p != nil && p.Mode == licfmt.ModeOnline
+}
+
 func limitRows(e Entitlements, use usageView) ([]StatusLimit, bool) {
 	rows := []StatusLimit{}
 	over := false
@@ -477,7 +482,7 @@ func limitRows(e Entitlements, use usageView) ([]StatusLimit, bool) {
 			sl.Parts = limitParts(e, use, l)
 		}
 		if l.Flag {
-			sl.ComingSoon = use.soon[l.Key] && sl.Limit != nil && *sl.Limit > 0
+			sl.ComingSoon = l.Running != nil && sl.Limit != nil && *sl.Limit > 0 && (use.soon[l.Key] || !onlineLicence(e))
 			rows = append(rows, sl)
 			continue
 		}

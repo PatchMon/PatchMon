@@ -340,43 +340,59 @@ func TestLicencePageFigures(t *testing.T) {
 	}
 }
 
-func TestLiveUpdatesAreComingSoonUntilTheFeedAnswers(t *testing.T) {
+func TestLiveUpdatesRunOnlyWhileTheFeedAnswers(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	ctx := hostctx.WithDB(context.Background(), d)
-	registerCombinedLimits()
 	lst := store.NewLicenseStore(d)
-	soon := func(svc *license.Service) bool {
+	running := func() bool {
 		t.Helper()
-		st, err := svc.Status(ctx)
-		if err != nil {
+		var got bool
+		if err := lst.Read(ctx, func(tx store.SeatTx) (err error) {
+			got, err = LiveUpdatesRunning(ctx, tx)
+			return err
+		}); err != nil {
 			t.Fatal(err)
 		}
-		for _, l := range st.Limits {
-			if l.Key == liveLimit {
-				return l.ComingSoon
-			}
-		}
-		t.Fatal("no live updates row")
-		return false
+		return got
 	}
-	svc := uploadLicence(t, ctx, lst, map[string]int{liveLimit: 1}, []string{"core", Module})
-	if !soon(svc) {
-		t.Error("never polled: not coming soon")
+	if running() {
+		t.Error("never polled: running")
 	}
 	now := time.Now()
 	for _, tc := range []struct {
 		status string
 		ok     *time.Time
 		want   bool
-	}{{feedStatusUnavailable, nil, true}, {feedStatusBackoff, nil, true}, {feedStatusOK, &now, false}, {feedStatusMore, &now, false}, {feedStatusBackoff, &now, false}, {feedStatusUnavailable, &now, true}} {
+	}{
+		{feedStatusUnavailable, nil, false}, {feedStatusBackoff, nil, false}, {feedStatusOK, &now, true}, {feedStatusMore, &now, true}, {feedStatusBackoff, &now, true},
+		{feedStatusUnavailable, &now, false}, {feedStatusNotLicensed, &now, false}, {feedStatusLicence, &now, false},
+	} {
 		if err := saveFeedState(ctx, d, feedState{Status: tc.status, NextPollAt: now, LastSuccessAt: tc.ok}); err != nil {
 			t.Fatal(err)
 		}
-		if got := soon(svc); got != tc.want {
-			t.Errorf("%s, answered before %v: coming soon %v", tc.status, tc.ok != nil, got)
+		if got := running(); got != tc.want {
+			t.Errorf("%s, answered before %v: running %v", tc.status, tc.ok != nil, got)
 		}
 	}
-	if soon(uploadLicence(t, ctx, lst, map[string]int{liveLimit: 0}, []string{"core", Module})) {
-		t.Error("a licence without live updates says coming soon")
+}
+
+func TestAnOfflineLicenceDoesNotKeepLiveUpdatesOn(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	registerCombinedLimits()
+	now := time.Now()
+	if err := saveFeedState(ctx, d, feedState{Status: feedStatusOK, NextPollAt: now, LastSuccessAt: &now}); err != nil {
+		t.Fatal(err)
+	}
+	lst := store.NewLicenseStore(d)
+	for limit, want := range map[int]bool{1: true, 0: false} {
+		st, err := uploadLicence(t, ctx, lst, map[string]int{liveLimit: limit}, []string{"core", Module}).Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(st.Limits, func(l license.StatusLimit) bool { return l.Key == liveLimit })
+		if i < 0 || st.Limits[i].ComingSoon != want {
+			t.Errorf("limit %d: %+v", limit, st.Limits)
+		}
 	}
 }

@@ -246,6 +246,27 @@ func TestFlagLimitRowsCarryNoUsage(t *testing.T) {
 	}
 }
 
+func TestFlagIsComingSoonUnlessAnOnlineLicenceHasARunningService(t *testing.T) {
+	registerEE(t)
+	RegisterLimit(LimitInfo{Key: "eeflag", Label: "Live updates", Module: "macos", Flag: true,
+		Running: func(context.Context, store.SeatTx) (bool, error) { return true, nil }})
+	for _, tc := range []struct {
+		mode      string
+		limit     int
+		soon, out bool
+	}{
+		{licfmt.ModeOnline, 1, false, false}, {licfmt.ModeOnline, 1, true, true}, {licfmt.ModeOffline, 1, false, true}, {licfmt.ModeOffline, 0, false, false}, {licfmt.ModeOnline, 0, true, false},
+	} {
+		p := payload(nil, 30)
+		p.Mode = tc.mode
+		e := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: p, Limits: map[string]int{"eeflag": tc.limit}})
+		rows, _ := limitRows(e, usageView{soon: map[string]bool{"eeflag": tc.soon}})
+		if got := rows[len(rows)-1]; got.Key != "eeflag" || got.ComingSoon != tc.out {
+			t.Errorf("%+v: %+v", tc, got)
+		}
+	}
+}
+
 func TestPoolRowsShowIncludedUsedAndOverage(t *testing.T) {
 	registerEE(t)
 	RegisterLimit(LimitInfo{Key: "eepool", Label: "Pooled lookups", Module: "macos", Pooled: true})
