@@ -297,6 +297,7 @@ export const adminHostsAPI = {
 };
 
 export const dockerAPI = {
+	getHosts: (params) => api.get("/docker/hosts", { params }),
 	runImageChecks: () => api.post("/docker/image-checks/run"),
 };
 

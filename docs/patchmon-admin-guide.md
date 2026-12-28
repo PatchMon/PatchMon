@@ -3889,6 +3889,8 @@ Click **Docker** under **Assets** in the left navigation. You land on `/docker` 
 
 If no hosts have the Docker integration enabled, the list sections are empty. See [Enabling Docker Integration](#enabling-docker-integration) to turn it on for a host.
 
+If hosts with Docker monitoring on stop sending data because their `policy.yaml` does not allow it, a notice at the top names them, with links to their **Policy** tab. This happens after the update to 2.2 until you allow it on each host. See [Docker Monitoring After the Upgrade](https://patchmon.net/docs/patchmon-operator-guide#docker-monitoring-after-2-2-0) in the Operator Guide.
+
 ### Top-of-Page Statistics
 
 Four summary cards sit above the tabs:

@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import BlockedHostsNotice from "../components/docker/BlockedHostsNotice";
 import UpdateStatusBadge, {
 	RecreateNeededBadge,
 } from "../components/docker/UpdateStatusBadge";
@@ -755,6 +756,8 @@ const Docker = () => {
 					</>
 				}
 			/>
+
+			<BlockedHostsNotice />
 
 			<PageStats count={4}>
 				<StatPill
