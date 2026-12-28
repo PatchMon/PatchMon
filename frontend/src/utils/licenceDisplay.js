@@ -164,6 +164,9 @@ const trialEndText = (status, end) => {
 	return `Your PRO trial ends on ${formatLicenceDate(end)}. ${stops}${named}. ${carriesOn(active("macos"))}, and nothing is deleted. Buy PRO to keep PRO features, or register this server for free in the portal after the trial to cover 25 hosts.`;
 };
 
+export const showsCloudNotice = (status, notice) =>
+	notice?.code !== "term_ending" || !(status.trial || refusedRenewal(status));
+
 export const noticeText = (status, notice) => {
 	if (notice?.code !== "term_ending") return notice?.message;
 	if (refusedRenewal(status)) return null;
