@@ -592,7 +592,7 @@ Version 2.1.8 and earlier ignore this file. The 2.2.0 agent follows `policy.yaml
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
 
 ```bash
-sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; plain() { [ -n "$(find policy.yaml -prune -type f -links 1)" ]; }; plain && chown -h root policy.yaml && plain || { echo "The file was not replaced: /etc/patchmon/policy.yaml is missing, a link or not a plain file." >&2; exit 1; }; d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; plain() { [ -n "$(find policy.yaml -prune -type f -links 1)" ]; }; plain && chown -h root policy.yaml && [ -n "$(find policy.yaml -prune -type f -user 0 -links 1)" ] || { echo "The file was not replaced: /etc/patchmon/policy.yaml is missing, a link or not a plain file." >&2; exit 1; }; d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
 
 It checks the folder and the file first:
