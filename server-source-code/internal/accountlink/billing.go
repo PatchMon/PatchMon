@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	billingFresh = 5 * time.Minute
+	billingFresh = 10 * time.Second
 	billingStale = 24 * time.Hour
 	keyBilling   = "acctlink:billing:"
 	keyViewed    = "acctlink:viewed:"
