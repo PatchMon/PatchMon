@@ -260,6 +260,11 @@ func (f feedFX) rescan(ctx context.Context, hostIDs []string) {
 	}
 }
 
+func LiveUpdatesRunning(ctx context.Context, tx store.SeatTx) (bool, error) {
+	status, answered, err := tx.VulnFeed(ctx)
+	return answered && status != feedStatusUnavailable, err
+}
+
 func liveDocument(ctx context.Context, lic *license.Service, api *cveapiClient, host string) string {
 	if lic == nil || !strings.HasPrefix(api.base, "https://") {
 		return ""

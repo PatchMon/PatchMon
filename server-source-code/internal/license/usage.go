@@ -19,6 +19,7 @@ type Usage struct {
 	SecurityUpdates int            `json:"security_updates"`
 	ByPlatform      map[string]int `json:"platforms"`
 	Limits          map[string]int `json:"limits"`
+	Alone           map[string]int `json:"alone,omitempty"`
 }
 
 func (u *Usage) Add(o Usage) {
@@ -30,6 +31,7 @@ func (u *Usage) Add(o Usage) {
 	u.SecurityUpdates += o.SecurityUpdates
 	u.ByPlatform = added(u.ByPlatform, o.ByPlatform)
 	u.Limits = added(u.Limits, o.Limits)
+	u.Alone = added(u.Alone, o.Alone)
 }
 
 func added(sum, more map[string]int) map[string]int {
@@ -54,7 +56,7 @@ func CountUsage(ctx context.Context, d *database.DB) (Usage, error) {
 		return Usage{}, err
 	}
 	u := Usage{ActiveHosts30d: hosts.ActiveHosts30d, TotalHosts: hosts.TotalHosts, ActiveUsers: hosts.ActiveUsers, ByPlatform: hosts.ByPlatform,
-		Outdated: int(updates.Outdated), Security: int(updates.Security), SecurityUpdates: int(updates.SecurityUpdates), Limits: map[string]int{}}
+		Outdated: int(updates.Outdated), Security: int(updates.Security), SecurityUpdates: int(updates.SecurityUpdates), Limits: map[string]int{}, Alone: map[string]int{}}
 	err = st.Read(ctx, func(tx store.SeatTx) error {
 		for _, l := range registeredLimits() {
 			if l.Usage == nil {
@@ -65,6 +67,12 @@ func CountUsage(ctx context.Context, d *database.DB) (Usage, error) {
 				return err
 			}
 			u.Limits[l.Key] = n
+			if l.Alone == nil {
+				continue
+			}
+			if u.Alone[l.Key], err = l.Alone.Usage(ctx, tx); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

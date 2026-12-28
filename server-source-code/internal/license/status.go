@@ -46,15 +46,23 @@ func statusLicence(v Verified, keyHint string) *StatusLicence {
 
 // StatusLimit is one licence limit with its usage.
 type StatusLimit struct {
-	Key      string `json:"key"`
-	Label    string `json:"label"`
-	Module   string `json:"module"`
-	Limit    *int   `json:"limit"`
-	Used     *int   `json:"used"`
-	Over     bool   `json:"over"`
-	Enforced bool   `json:"enforced"`
-	Flag     bool   `json:"flag"`
-	External bool   `json:"external"`
+	Key        string      `json:"key"`
+	Label      string      `json:"label"`
+	Module     string      `json:"module"`
+	Limit      *int        `json:"limit"`
+	Used       *int        `json:"used"`
+	Over       bool        `json:"over"`
+	Enforced   bool        `json:"enforced"`
+	Flag       bool        `json:"flag"`
+	External   bool        `json:"external"`
+	ComingSoon bool        `json:"coming_soon,omitempty"`
+	Parts      []LimitPart `json:"parts,omitempty"`
+}
+
+type LimitPart struct {
+	Key   string `json:"key"`
+	Label string `json:"label"`
+	Used  int    `json:"used"`
 }
 
 // StatusPool is a pooled allowance that another service enforces; PatchMon only shows it.
@@ -120,10 +128,12 @@ type usageView struct {
 	seats  int
 	macs   int
 	limits map[string]int
+	alone  map[string]int
+	soon   map[string]bool
 }
 
 func (s *Service) usageView(ctx context.Context) (usageView, error) {
-	out := usageView{limits: map[string]int{}}
+	out := usageView{limits: map[string]int{}, alone: map[string]int{}, soon: map[string]bool{}}
 	err := s.store.Read(ctx, func(tx store.SeatTx) error {
 		n, err := tx.Seats(ctx)
 		if err != nil {
@@ -131,6 +141,13 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 		}
 		out.seats = n
 		for _, l := range registeredLimits() {
+			if l.Running != nil {
+				running, err := l.Running(ctx, tx)
+				if err != nil {
+					return err
+				}
+				out.soon[l.Key] = !running
+			}
 			if l.Usage == nil {
 				continue
 			}
@@ -139,6 +156,12 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 				return err
 			}
 			out.limits[l.Key] = u
+			if l.Alone == nil {
+				continue
+			}
+			if out.alone[l.Key], err = l.Alone.Usage(ctx, tx); err != nil {
+				return err
+			}
 		}
 		if u, ok := out.limits[macOSLimitKey]; ok {
 			out.macs = u
@@ -162,6 +185,9 @@ func (s *Service) usageView(ctx context.Context) (usageView, error) {
 	out.macs += elsewhere.Limits[macOSLimitKey]
 	for key := range out.limits {
 		out.limits[key] += elsewhere.Limits[key]
+	}
+	for key := range out.alone {
+		out.alone[key] += elsewhere.Alone[key]
 	}
 	return out, nil
 }
@@ -224,7 +250,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		"registry_max_hosts": e.RegistryMaxHosts,
 		"over":               over,
 	}
-	rows, limitsOver := limitRows(e, u.limits)
+	rows, limitsOver := limitRows(e, u)
 	out.Limits = rows
 	over = over || limitsOver
 	pools, err := s.store.PoolUsage(ctx)
@@ -413,7 +439,27 @@ func (s *Service) banner(ctx context.Context, e Entitlements) map[string]string 
 	return nil
 }
 
-func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
+func limitParts(e Entitlements, u usageView, shared LimitInfo) []LimitPart {
+	alone, ok := u.alone[shared.Key]
+	if !ok {
+		return nil
+	}
+	parts := []LimitPart{{Key: shared.Key, Label: shared.Alone.Label, Used: alone}}
+	for _, l := range registeredLimits() {
+		if l.Combined == nil || l.Combined.Key != shared.Key || e.Module(l.Module) == ModuleAbsent {
+			continue
+		}
+		if n, ok := u.limits[l.Key]; ok {
+			parts = append(parts, LimitPart{Key: l.Key, Label: l.Label, Used: n})
+		}
+	}
+	if len(parts) == 1 {
+		return nil
+	}
+	return parts
+}
+
+func limitRows(e Entitlements, use usageView) ([]StatusLimit, bool) {
 	rows := []StatusLimit{}
 	over := false
 	for _, l := range registeredLimits() {
@@ -428,13 +474,18 @@ func limitRows(e Entitlements, used map[string]int) ([]StatusLimit, bool) {
 		sl := StatusLimit{Key: l.Key, Label: l.Label, Module: l.Module, Enforced: l.External || (l.Usage != nil && l.Consumes != nil), Flag: l.Flag, External: l.External}
 		if lim, ok := e.Limits[l.Key]; ok {
 			sl.Limit = &lim
+			sl.Parts = limitParts(e, use, l)
 		}
 		if l.Flag {
+			sl.ComingSoon = use.soon[l.Key] && sl.Limit != nil && *sl.Limit > 0
 			rows = append(rows, sl)
 			continue
 		}
-		if u, ok := used[l.Key]; ok {
+		if u, ok := use.limits[l.Key]; ok {
 			sl.Used = &u
+		}
+		if u, ok := use.alone[l.Key]; ok && sl.Limit == nil {
+			sl.Label, sl.Used = l.Alone.Label, &u
 		}
 		sl.Over = sl.Limit != nil && sl.Used != nil && *sl.Used > *sl.Limit
 		over = over || sl.Over

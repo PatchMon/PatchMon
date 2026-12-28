@@ -451,6 +451,19 @@ func (t SeatTx) MacOrVulnHostsExcept(ctx context.Context, hostID string) (int, e
 	return int(n), err
 }
 
+func (t SeatTx) CVEHosts(ctx context.Context) (int, error) {
+	n, err := t.q.CountCveHosts(ctx)
+	return int(n), err
+}
+
+func (t SeatTx) VulnFeed(ctx context.Context) (status string, answered bool, err error) {
+	st, err := t.q.GetVulnFeedState(ctx)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	return st.Status, st.LastSuccessAt.Valid, err
+}
+
 // Seats counts seats inside the transaction.
 func (t SeatTx) Seats(ctx context.Context) (int, error) {
 	n, err := t.q.CountLicenseSeats(ctx)

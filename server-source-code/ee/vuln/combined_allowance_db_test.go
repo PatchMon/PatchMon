@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"fmt"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,7 +29,9 @@ func registerCombinedLimits() {
 	}
 	license.RegisterModule(Module, "CVE scanning", "")
 	license.RegisterModule("macos", "macOS agent", "")
-	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: Module, External: true, Usage: combined})
+	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: Module, External: true, Usage: combined,
+		Alone: &license.AloneUse{Label: license.CVEHostsLabel, Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.CVEHosts(ctx) }}})
+	license.RegisterLimit(license.LimitInfo{Key: liveLimit, Label: "CVE live updates", Module: Module, Flag: true, Running: LiveUpdatesRunning})
 	license.RegisterLimit(license.LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: Module, External: true})
 	license.RegisterLimit(license.LimitInfo{
 		Key: "macos", Label: "macOS agents", Module: "macos",
@@ -275,5 +279,104 @@ func TestMacClassifierCopiesAgree(t *testing.T) {
 	}
 	if all, err := d.Queries.CountMacOrVulnHosts(ctx, ""); err != nil || all != 10 {
 		t.Fatalf("with a slot on every host counted %d, %v; want 10 (6 Macs, 4 others, none twice)", all, err)
+	}
+}
+
+func TestLicencePageFigures(t *testing.T) {
+	for name, tc := range map[string]struct {
+		limits map[string]int
+		want   string
+	}{
+		"no limit":        {nil, "pmvas/Hosts with CVE scanning/3[] macos/macOS agents/2[]"},
+		"limit on Macs":   {map[string]int{"macos": 5}, "pmvas/Hosts with CVE scanning/3[] macos/macOS agents/2[]"},
+		"shared":          {map[string]int{"pmvas": 25}, "pmvas/Hosts with CVE scanning or macOS/4[Hosts with CVE scanning/3 macOS agents/2 ]"},
+		"shared and Macs": {map[string]int{"pmvas": 25, "macos": 25}, "pmvas/Hosts with CVE scanning or macOS/4[Hosts with CVE scanning/3 macOS agents/2 ]"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := pgtest.OpenEmpty(t)
+			ctx := hostctx.WithDB(context.Background(), d)
+			registerCombinedLimits()
+			svc := uploadLicence(t, ctx, store.NewLicenseStore(d), tc.limits, []string{"core", Module, "macos"})
+			hosts := store.NewHostsStore(d)
+			for _, h := range []struct {
+				name                string
+				mac, scanned, stale bool
+			}{{"linux-1", false, true, false}, {"linux-2", false, true, true}, {"linux-3", false, false, false}, {"mac-1", true, true, false}, {"mac-2", true, false, false}, {"mac-3", true, true, true}} {
+				host, err := newHost(t, ctx, hosts, h.name, h.mac)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if h.scanned {
+					if _, err := d.Exec(ctx, `INSERT INTO vuln_host_state (host_id, last_scan_at) VALUES ($1, NOW())`, host.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if h.stale {
+					if _, err := d.Exec(ctx, `UPDATE hosts SET last_update = NOW() - interval '40 days' WHERE id = $1`, host.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			st, err := svc.Status(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, l := range st.Limits {
+				if l.Flag || l.Used == nil {
+					continue
+				}
+				parts := ""
+				for _, p := range l.Parts {
+					parts += fmt.Sprintf("%s/%d ", p.Label, p.Used)
+				}
+				got = append(got, fmt.Sprintf("%s/%s/%d[%s]", l.Key, l.Label, *l.Used, parts))
+			}
+			slices.SortFunc(got, func(a, b string) int { return strings.Compare(b, a) })
+			if strings.Join(got, " ") != tc.want {
+				t.Errorf("got  %s\nwant %s", strings.Join(got, " "), tc.want)
+			}
+		})
+	}
+}
+
+func TestLiveUpdatesAreComingSoonUntilTheFeedAnswers(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	ctx := hostctx.WithDB(context.Background(), d)
+	registerCombinedLimits()
+	lst := store.NewLicenseStore(d)
+	soon := func(svc *license.Service) bool {
+		t.Helper()
+		st, err := svc.Status(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range st.Limits {
+			if l.Key == liveLimit {
+				return l.ComingSoon
+			}
+		}
+		t.Fatal("no live updates row")
+		return false
+	}
+	svc := uploadLicence(t, ctx, lst, map[string]int{liveLimit: 1}, []string{"core", Module})
+	if !soon(svc) {
+		t.Error("never polled: not coming soon")
+	}
+	now := time.Now()
+	for _, tc := range []struct {
+		status string
+		ok     *time.Time
+		want   bool
+	}{{feedStatusUnavailable, nil, true}, {feedStatusBackoff, nil, true}, {feedStatusOK, &now, false}, {feedStatusMore, &now, false}, {feedStatusBackoff, &now, false}, {feedStatusUnavailable, &now, true}} {
+		if err := saveFeedState(ctx, d, feedState{Status: tc.status, NextPollAt: now, LastSuccessAt: tc.ok}); err != nil {
+			t.Fatal(err)
+		}
+		if got := soon(svc); got != tc.want {
+			t.Errorf("%s, answered before %v: coming soon %v", tc.status, tc.ok != nil, got)
+		}
+	}
+	if soon(uploadLicence(t, ctx, lst, map[string]int{liveLimit: 0}, []string{"core", Module})) {
+		t.Error("a licence without live updates says coming soon")
 	}
 }

@@ -221,7 +221,7 @@ func TestLimitRowsNeedTheirModule(t *testing.T) {
 	registerEE(t)
 	RegisterLimit(LimitInfo{Key: "pmvas", Label: CombinedHostsLabel, Module: "pmvas"})
 	e := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30), Limits: map[string]int{"macos": 0, "pmvas": 5}})
-	rows, over := limitRows(e, map[string]int{"macos": 1, "pmvas": 9})
+	rows, over := limitRows(e, usageView{limits: map[string]int{"macos": 1, "pmvas": 9}})
 	if len(rows) != 1 || rows[0].Key != "macos" {
 		t.Fatalf("rows %+v, want only the macos row because pmvas is not licensed", rows)
 	}
@@ -234,7 +234,7 @@ func TestFlagLimitRowsCarryNoUsage(t *testing.T) {
 	registerEE(t)
 	RegisterLimit(LimitInfo{Key: "eeflag", Label: "Live updates", Module: "macos", Flag: true})
 	e := merge(nil, Verified{State: StateActive, Modules: []string{"core", "macos"}, Payload: payload(nil, 30), Limits: map[string]int{"eeflag": 1}})
-	rows, over := limitRows(e, map[string]int{"eeflag": 5})
+	rows, over := limitRows(e, usageView{limits: map[string]int{"eeflag": 5}})
 	var flag *StatusLimit
 	for i := range rows {
 		if rows[i].Key == "eeflag" {
@@ -259,7 +259,7 @@ func TestPoolRowsShowIncludedUsedAndOverage(t *testing.T) {
 	if rows[0].Used == nil || *rows[0].Used != 42 || rows[0].OverBy != 12 || rows[0].ResetAt == nil {
 		t.Fatalf("reported usage: %+v", rows[0])
 	}
-	if limits, _ := limitRows(e, nil); len(limits) != 1 || limits[0].Key != "macos" {
+	if limits, _ := limitRows(e, usageView{}); len(limits) != 1 || limits[0].Key != "macos" {
 		t.Fatalf("a pooled limit must not show as an enforced limit row: %+v", limits)
 	}
 	if rows[0].Unlimited {

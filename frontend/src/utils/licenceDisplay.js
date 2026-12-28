@@ -388,7 +388,32 @@ export const sourceLabel = (source, mode) => {
 	return null;
 };
 
-export const flagText = (limit) => ((limit?.limit ?? 0) > 0 ? "On" : "Off");
+export const COMING_SOON = "Coming soon";
+
+export const flagText = (limit) => {
+	if (limit?.coming_soon) return COMING_SOON;
+	return (limit?.limit ?? 0) > 0 ? "On" : "Off";
+};
+
+const partAsLimit = ({ key, label, used }) => ({
+	key: `part-${key}`,
+	label,
+	used,
+});
+
+export const limitTiles = (limits) =>
+	limits.flatMap((l) => [l, ...(l.parts ?? []).map(partAsLimit)]);
+
+export const countedTwiceText = (limits) => {
+	const shared = limits.find((l) => l.parts?.length > 1);
+	const figures = shared
+		? shared.parts
+		: limits.filter((l) => l.key === "pmvas" || l.key === "macos");
+	if (figures.length < 2 || figures.some((l) => !(l.used > 0))) return null;
+	return shared
+		? "A Mac with CVE scanning is in both figures, but uses one place of the shared allowance."
+		: "A Mac with CVE scanning is in both figures.";
+};
 
 export const poolIncludedText = (pool) => {
 	if (pool.included != null)
