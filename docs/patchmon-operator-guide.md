@@ -485,7 +485,7 @@ It sets `allow_docker_socket: true` in `/etc/patchmon/policy.yaml`. This gives t
 - **Before the upgrade:** Docker data carries on without a gap.
 - **After the upgrade:** Docker data stops until you run the command, and is back within about two minutes. The agent restarts itself.
 
-The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 below, and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`, check the settings in the file, and run the command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 below, and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`. A file or link that somebody put there stays, so replace the file with the command in step 9 below, check its settings, and run this command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. Do the same if it has `---` below the first setting, or line ends other than the usual Linux ones, for example from Windows. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
 
 On a host with `mode: report-only`, `allow_docker_socket: true` alone is not enough, because that mode refuses Docker access too. Such a host also needs another `mode`.
 
@@ -592,8 +592,15 @@ Version 2.1.8 and earlier ignore this file. The 2.2.0 agent follows `policy.yaml
 On Linux, FreeBSD and macOS this replaces the file with a copy that only root can write. Run it only if the file exists:
 
 ```bash
-sudo sh -c 'cd /etc/patchmon && d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
+sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm -020 ! -perm -002 -o -perm -1000 \))" ] || { echo "Nothing was changed: other accounts can replace files in /etc/patchmon, or it does not exist." >&2; exit 1; }; plain() { [ -n "$(find policy.yaml -prune -type f -links 1)" ]; }; plain && chown -h root policy.yaml && plain || { echo "The file was not replaced: /etc/patchmon/policy.yaml is missing, a link or not a plain file." >&2; exit 1; }; d=$(mktemp -d .policy.XXXXXX) && cat policy.yaml > "$d/policy.yaml" && chmod 0644 "$d/policy.yaml" && mv "$d/policy.yaml" policy.yaml && rmdir "$d"'
 ```
+
+It checks the folder and the file first:
+
+- **Other accounts can replace files in the folder:** run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`, then run the command above again. Repairing the folder does not make the file in it safe, so always do both.
+- **The file is a link or not a plain file:** do not use its contents, because it can point to any file on the host. Remove it with `sudo rm /etc/patchmon/policy.yaml` and write the settings you want into a new file. Without the file the host is patched as before, whatever `mode` it had, so make sure no patch run is due until the new file is in place.
+
+Afterwards, check the settings in the file: another account may have written them.
 
 ##### Windows Hosts With a `policy.yaml` {#windows-policy-file}
 
@@ -5193,7 +5200,7 @@ sudo sh -c 'cd /etc/patchmon && [ -n "$(find . -prune -type d -user 0 \( ! -perm
 
 Within a minute the agent sees the change, the helper adds `patchmon` to the `docker` group, and the agent restarts itself to pick up the group. If the Docker integration is not on for the host yet, turn it on in PatchMon.
 
-The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`, check the settings in the file, and run the command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
+The command keeps the other settings in the file, and you can run it twice. If the file is not a plain file that only root can write, it changes nothing and says so. Then check the settings in the file, replace it with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and run this one again. If it says that other accounts can replace files in the folder, run `sudo chown root /etc/patchmon && sudo chmod o-w,+t /etc/patchmon`. A file or link that somebody put there stays, so replace the file with the command in step 9 of [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), check its settings, and run this command again. It expects one setting per line, as PatchMon writes them: edit a file in another form, such as `{allow_reboot: true}`, by hand. Do the same if it has `---` below the first setting, or line ends other than the usual Linux ones, for example from Windows. After editing the file by hand, check it with `sudo cat /etc/patchmon/policy.yaml`: no setting may appear twice.
 
 A file that is not owned by root, can be written by anyone else, is a symlink, or does not parse is treated as `report-only`. So is a file with a second hard link, but only when somebody other than root can write to `/etc/patchmon` or a folder above it. `harden` will not convert the host until the file is fixed. On Windows the same goes for a file that anyone other than SYSTEM and Administrators can open, and for a data directory an older installer created. Patch runs on such a host end as failed, with a message that names the file, the reason and the fix.
 
