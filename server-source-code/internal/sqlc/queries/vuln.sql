@@ -47,6 +47,21 @@ SELECT (EXISTS (SELECT 1 FROM vuln_scans s WHERE s.id = @id AND s.running_since 
 -- name: GetLastVulnScanResult :one
 SELECT status, error, finished_at FROM vuln_scans WHERE host_id = @host_id AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1;
 
+-- name: ListVulnHostsAtCveLimit :many
+SELECT l.host_id, l.status, l.error
+FROM hosts h
+LEFT JOIN vuln_host_state st ON st.host_id = h.id
+CROSS JOIN LATERAL (
+    SELECT s.host_id, s.status, s.error FROM vuln_scans s
+    WHERE s.host_id = h.id
+      AND s.started_at > COALESCE(st.matched_at, '-infinity') - INTERVAL '1 day'
+      AND s.finished_at > COALESCE(st.matched_at, '-infinity')
+      AND s.error LIKE @mark::text || '%'
+    ORDER BY s.started_at DESC, s.id DESC
+    LIMIT 1
+) l
+WHERE sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text;
+
 -- name: ListVulnScans :many
 SELECT s.id, s.host_id, h.friendly_name AS hostname, s.trigger, s.status, s.started_at, s.finished_at,
        s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.items_unanswered, s.error

@@ -69,6 +69,11 @@ const VulnStats = ({ summary, goTo }) => {
 						value={`${totals.hosts_scanned ?? 0}/${totals.hosts_total ?? 0}`}
 					/>
 				}
+				suffix={
+					totals.hosts_not_checked
+						? `${totals.hosts_not_checked.toLocaleString("en-GB")} not checked`
+						: undefined
+				}
 				onClick={() => goTo("scans")}
 			/>
 		</PageStats>

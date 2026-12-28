@@ -1,0 +1,265 @@
+package vuln
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
+)
+
+const limitReset = "2027-02-01T00:00:00Z"
+
+type limitRig struct {
+	*scanRig
+	pages         http.Handler
+	match, search string
+	reset         string
+	calls         atomic.Int32
+	hits          int
+}
+
+func newLimitRig(t *testing.T) *limitRig {
+	r := &limitRig{scanRig: &scanRig{t: t, d: pgtest.OpenEmpty(t)}, reset: limitReset}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		r.calls.Add(1)
+		code := r.search
+		if strings.HasPrefix(req.URL.Path, "/v1/match/") {
+			code = r.match
+		}
+		if code != "" {
+			w.Header().Set("Retry-After", "3600")
+			if r.reset != "" {
+				w.Header().Set("X-Lookups-Reset", r.reset)
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = fmt.Fprintf(w, `{"error":%q}`, code)
+			return
+		}
+		var in struct {
+			Items []matchItem `json:"items"`
+			IDs   []string    `json:"ids"`
+		}
+		_ = json.NewDecoder(req.Body).Decode(&in)
+		results := []any{}
+		for _, id := range in.IDs {
+			results = append(results, map[string]any{"id": id, "cvss": map[string]any{"score": 7.5, "severity": "high"}})
+		}
+		for _, it := range in.Items {
+			list := []any{}
+			for n := range r.hits {
+				list = append(list, map[string]any{"vuln_id": fmt.Sprintf("CVE-2026-%06d", n), "version_check": "range", "fixed_versions": []string{"2.0"},
+					"summary": map[string]any{"cvss": map[string]any{"score": 7.5, "severity": "high"}}})
+			}
+			results = append(results, map[string]any{"ref": it.Ref, "status": "ok", "vulnerabilities": list})
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
+	}))
+	t.Cleanup(srv.Close)
+	r.m = &matcher{defaultDB: r.d, api: &cveapiClient{base: srv.URL, apiKey: "k", http: srv.Client()}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	a, mux := &api{d: server.ModuleDeps{DB: r.d}}, chi.NewRouter()
+	mux.Get("/summary", a.summary)
+	mux.Get("/hosts", a.listHosts)
+	mux.Get("/hosts/{hostId}", a.getHost)
+	mux.Get("/scans", a.listScans)
+	r.pages = mux
+	return r
+}
+
+func (r *limitRig) scan(host, scan, pkg string, changelog ...string) error {
+	r.t.Helper()
+	inv := &Inventory{Packages: []Package{{Name: pkg, Version: "1.0", PURL: "pkg:deb/debian/" + pkg + "@1.0"}}}
+	if len(changelog) > 0 {
+		inv.PendingFixCVEs = []PendingFix{{Package: pkg, CandidateVersion: "3.0", Source: "apt", CVEs: changelog}}
+	}
+	r.report(host, inv)
+	return r.m.ProcessTask(r.t.Context(), r.start(host, scan))
+}
+
+func (r *limitRig) get(path string) map[string]any {
+	r.t.Helper()
+	rec := httptest.NewRecorder()
+	r.pages.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+	var out map[string]any
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil || strings.Contains(rec.Body.String(), limitMark) {
+		r.t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+	}
+	return out
+}
+
+func (r *limitRig) shows(host string, scanned, notChecked bool, limit any, cves int) {
+	r.t.Helper()
+	one := r.get("/hosts/" + host)
+	rows := r.get("/hosts")["items"].([]any)
+	for where, h := range map[string]map[string]any{"host": one["host"].(map[string]any), "list": rows[0].(map[string]any)} {
+		if h["scanned"] != scanned || h["not_checked"] != notChecked || fmt.Sprint(h["cve_limit"]) != fmt.Sprint(limit) || h["cves"] != float64(cves) {
+			r.t.Errorf("%s: scanned %v, not checked %v, limit %v, %v CVEs", where, h["scanned"], h["not_checked"], h["cve_limit"], h["cves"])
+		}
+	}
+	if n := len(one["vulnerabilities"].([]any)); n != cves {
+		r.t.Errorf("%d vulnerabilities, want %d", n, cves)
+	}
+	sum := r.get("/summary")
+	totals := sum["totals"].(map[string]any)
+	counted, unknown := 1.0, 0.0
+	if !scanned || notChecked {
+		counted = 0
+	}
+	if notChecked {
+		unknown = 1
+	}
+	if totals["hosts_scanned"] != counted || totals["hosts_not_checked"] != unknown || len(sum["severity_by_host"].([]any)) != int(counted) || (sum["cve_limit"] != nil) != notChecked {
+		r.t.Errorf("summary: %v, limit %v", totals, sum["cve_limit"])
+	}
+}
+
+func atLimit(resets any, incomplete bool) map[string]any {
+	return map[string]any{"resets_at": resets, "incomplete": incomplete}
+}
+
+func TestTheFirstScanAtTheCVELimit(t *testing.T) {
+	r := newLimitRig(t)
+	r.match = codeLookupsExhausted
+	if err := r.scan("h", "s1", "a"); err != nil {
+		t.Fatalf("the scan is tried again: %v", err)
+	}
+	if status, note := r.state("s1"); status != "failed" || note != limitMark+" "+limitReset || r.calls.Load() != 1 {
+		t.Errorf("%s, %q, %d calls", status, note, r.calls.Load())
+	}
+	r.shows("h", false, true, atLimit(limitReset, false), 0)
+	last := r.get("/hosts/h")["last_scan"].(map[string]any)
+	row := r.get("/scans")["items"].([]any)[0].(map[string]any)
+	for where, s := range map[string]map[string]any{"last scan": last, "scans": row} {
+		if s["status"] != "failed" || s["error"] != nil || s["reason"] != limitReason || s["resets_at"] != limitReset {
+			t.Errorf("%s: %v", where, s)
+		}
+	}
+	r.match = ""
+	if err := r.scan("h", "s2", "a"); err != nil {
+		t.Fatal(err)
+	}
+	r.shows("h", true, false, nil, 0)
+}
+
+func TestOldResultsStayAtTheCVELimit(t *testing.T) {
+	for name, hits := range map[string]int{"with CVEs": 2, "without CVEs": 0} {
+		t.Run(name, func(t *testing.T) {
+			r := newLimitRig(t)
+			r.hits = hits
+			if err := r.scan("h", "s1", "a"); err != nil {
+				t.Fatal(err)
+			}
+			r.shows("h", true, false, nil, hits)
+			r.match, r.reset = codeLookupsExhausted, ""
+			if err := r.scan("h", "s2", "b"); err != nil {
+				t.Fatal(err)
+			}
+			r.shows("h", true, hits == 0, atLimit(nil, false), hits)
+
+			r.match = "invalid_request"
+			_ = r.scan("h", "s3", "c")
+			r.shows("h", true, hits == 0, atLimit(nil, false), hits)
+
+			r.match = codeLookupsExhausted
+			if err := r.scan("h", "s4", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if status, _ := r.state("s4"); status != "completed" {
+				t.Errorf("a scan with known answers: %s", status)
+			}
+			r.shows("h", true, false, nil, hits)
+		})
+	}
+}
+
+func TestOtherRefusalsOfAScanAreTriedAgain(t *testing.T) {
+	for _, code := range []string{"rate_limited", "licence_capacity", "too_many_in_flight", "", "not lookups_exhausted"} {
+		r := newLimitRig(t)
+		r.match = code
+		if code == "" {
+			r.match = " "
+		}
+		if err := r.scan("h", "s1", "a"); err == nil {
+			t.Errorf("%q: not tried again", code)
+		}
+		if _, note := r.state("s1"); strings.Contains(note, limitMark) {
+			t.Errorf("%q: %s", code, note)
+		}
+		r.shows("h", false, false, nil, 0)
+	}
+}
+
+func TestOnlyTheChangelogLookupAtTheCVELimit(t *testing.T) {
+	for name, hits := range map[string]int{"with CVEs": 1, "without CVEs": 0} {
+		t.Run(name, func(t *testing.T) {
+			r := newLimitRig(t)
+			r.hits, r.search = hits, codeLookupsExhausted
+			begin := time.Now()
+			if err := r.scan("h", "s1", "a", "CVE-2026-900001"); err != nil {
+				t.Fatal(err)
+			}
+			if status, note := r.state("s1"); status != "partial" || note != limitMark+" "+limitReset || r.calls.Load() != 2 || time.Since(begin) > 4*time.Second {
+				t.Errorf("%s, %q, %d calls in %v", status, note, r.calls.Load(), time.Since(begin))
+			}
+			r.shows("h", true, hits == 0, atLimit(limitReset, true), hits)
+		})
+	}
+}
+
+func TestLookupsOneByOneStopAtTheCVELimit(t *testing.T) {
+	r := newLimitRig(t)
+	r.search = codeLookupsExhausted
+	begin := time.Now()
+	err := r.m.enrichEach(t.Context(), &fakeCVEStore{}, credential{}, testIDs(200))
+	if lookupsRefusal(err) == nil || r.calls.Load() > 8 || time.Since(begin) > 4*time.Second {
+		t.Errorf("%v after %d calls in %v", err, r.calls.Load(), time.Since(begin))
+	}
+}
+
+func TestOnlyOtherRefusalsAreAskedAgainSoon(t *testing.T) {
+	refusal := func(status int, body string) error {
+		return fmt.Errorf("x: %w", &apiError{Status: status, full: []byte(body)})
+	}
+	for _, tc := range []struct {
+		err  error
+		soon bool
+	}{
+		{refusal(429, `{"error":"lookups_exhausted"}`), false}, {refusal(429, `{"error":"rate_limited"}`), true}, {refusal(429, `{"error":"licence_capacity"}`), true},
+		{refusal(429, `{"error":"too_many_in_flight"}`), true}, {refusal(429, `oops`), true}, {refusal(500, `{}`), false}, {errors.New("x"), false},
+	} {
+		if got := tryAgainSoon(tc.err); got != tc.soon {
+			t.Errorf("%v: %v", tc.err, got)
+		}
+	}
+}
+
+func TestReadLimitNote(t *testing.T) {
+	text := func(s string) *string { return &s }
+	for _, tc := range []struct {
+		note           *string
+		reached, reset bool
+		rest           string
+	}{
+		{nil, false, false, ""}, {text("boom; x"), false, false, "boom; x"}, {text(limitMark), true, false, ""}, {text(limitMark + " " + limitReset), true, true, ""},
+		{text(limitMark + " " + limitReset + "; 3 items; more"), true, true, "3 items; more"},
+	} {
+		reached, reset, rest := readLimitNote(tc.note)
+		if reached != tc.reached || (reset != nil) != tc.reset || (rest == nil) != (tc.rest == "") || (rest != nil && *rest != tc.rest) {
+			t.Errorf("%+v: %v %v %v", tc, reached, reset, rest)
+		}
+	}
+	if got := limitNote(&apiError{reset: "soon"}); got != limitMark {
+		t.Errorf("an unreadable date: %q", got)
+	}
+}

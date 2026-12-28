@@ -329,3 +329,47 @@ export const firstSentence = (text) => {
 	const m = t.match(/^(.{20,}?[.!?])\s/);
 	return m ? m[1] : t;
 };
+
+const longDate = (value, options) =>
+	new Date(value).toLocaleDateString("en-GB", {
+		day: "numeric",
+		month: "long",
+		...options,
+	});
+
+const limitResetSentence = (resetsAt) =>
+	new Date(resetsAt ?? Number.NaN) > new Date()
+		? `New results start again on ${longDate(resetsAt, { year: "numeric", timeZone: "UTC" })}.`
+		: null;
+
+const resultsFromSentence = (at) => {
+	const d = new Date(at ?? Number.NaN);
+	if (Number.isNaN(d.getTime())) return null;
+	const year =
+		d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
+	return `The results below are from ${longDate(d, { year })}.`;
+};
+
+export const cveLimitText = (limit, { resultsFrom } = {}) =>
+	[
+		limit?.incomplete
+			? "Monthly CVE limit reached, so CVEs can be missing here."
+			: "Monthly CVE limit reached.",
+		limitResetSentence(limit?.resets_at),
+		limit?.incomplete ? null : resultsFromSentence(resultsFrom),
+	]
+		.filter(Boolean)
+		.join(" ");
+
+export const scanErrorText = (scan) =>
+	[
+		scan?.reason === "cve_limit"
+			? cveLimitText({
+					resets_at: scan.resets_at,
+					incomplete: scan.status === "partial",
+				})
+			: null,
+		scan?.error,
+	]
+		.filter(Boolean)
+		.join(" ");

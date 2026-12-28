@@ -52,6 +52,7 @@ import { limitReasonText, vulnAPI, vulnKeys } from "./vulnApi";
 import {
 	actionHosts,
 	actionPackageNames,
+	cveLimitText,
 	formatCvss,
 	formatEpss,
 	SEVERITIES,
@@ -72,6 +73,10 @@ const Stat = ({ label, value, tone = "" }) => (
 );
 
 const VULN_PAGE = 50;
+
+const showsLastScan = (scan) =>
+	["partial", "failed"].includes(scan?.status) &&
+	(scan.reason !== "cve_limit" || Boolean(scan.error));
 
 const sortVulns = (rows) =>
 	[...rows].sort(
@@ -138,7 +143,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 			<div className="card">
 				<EmptyState
 					icon={ScanSearch}
-					title="This host has not been scanned yet"
+					title={
+						host.not_checked
+							? "Not checked yet"
+							: "This host has not been scanned yet"
+					}
 					action={
 						canScan ? (
 							<button
@@ -153,7 +162,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						) : null
 					}
 				>
-					{data?.host?.limit_reason ? (
+					{host.cve_limit ? (
+						cveLimitText(host.cve_limit)
+					) : data?.host?.limit_reason ? (
 						<>
 							Not scanned.{" "}
 							{limitReasonText(
@@ -193,7 +204,13 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<p className="text-xs text-secondary-500 dark:text-white/70 mb-1">
 								Risk score
 							</p>
-							<RiskMeter score={host.risk} />
+							{host.not_checked ? (
+								<span className="badge-secondary whitespace-nowrap">
+									Not checked yet
+								</span>
+							) : (
+								<RiskMeter score={host.risk} />
+							)}
 						</div>
 						<Stat
 							label="Critical"
@@ -275,6 +292,10 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 					<SectionTitle>What to do on this host</SectionTitle>
 					{actionsQ.isLoading ? (
 						<LoadingBlock className="h-24" />
+					) : hostActions.length === 0 && host.not_checked ? (
+						<p className="text-sm text-secondary-600 dark:text-white/80">
+							Nothing is known yet: this host is not checked.
+						</p>
 					) : hostActions.length === 0 ? (
 						<p className="flex items-center gap-2 text-sm text-success-700 dark:text-success-300">
 							<CheckCircle className="h-4 w-4" />
@@ -308,7 +329,14 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 
 			<div className="card p-4 sm:p-6 flex flex-col gap-4">
 				<SectionTitle>Vulnerabilities ({vulns.length})</SectionTitle>
-				{["partial", "failed"].includes(data?.last_scan?.status) && (
+				{host.cve_limit && (
+					<p className="text-sm text-warning-700 dark:text-warning-300">
+						{cveLimitText(host.cve_limit, {
+							resultsFrom: host.not_checked ? null : host.last_scan_at,
+						})}
+					</p>
+				)}
+				{showsLastScan(data?.last_scan) && (
 					<p className="text-sm text-warning-700 dark:text-warning-300">
 						{data.last_scan.status === "partial"
 							? "The last scan is incomplete"
@@ -316,7 +344,12 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						{data.last_scan.error ? `: ${data.last_scan.error}` : ""}.
 					</p>
 				)}
-				{vulns.length === 0 ? (
+				{vulns.length === 0 && host.not_checked ? (
+					<EmptyState icon={ScanSearch} title="Not checked yet">
+						PatchMon could not look up all software on this host, so it does not
+						know whether the host has CVEs.
+					</EmptyState>
+				) : vulns.length === 0 ? (
 					<EmptyState
 						icon={CheckCircle}
 						title="No known vulnerabilities"

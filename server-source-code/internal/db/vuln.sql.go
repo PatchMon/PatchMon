@@ -1319,6 +1319,53 @@ func (q *Queries) ListVulnHostStates(ctx context.Context, hostID *string) ([]Lis
 	return items, nil
 }
 
+const listVulnHostsAtCveLimit = `-- name: ListVulnHostsAtCveLimit :many
+SELECT l.host_id, l.status, l.error
+FROM hosts h
+LEFT JOIN vuln_host_state st ON st.host_id = h.id
+CROSS JOIN LATERAL (
+    SELECT s.host_id, s.status, s.error FROM vuln_scans s
+    WHERE s.host_id = h.id
+      AND s.started_at > COALESCE(st.matched_at, '-infinity') - INTERVAL '1 day'
+      AND s.finished_at > COALESCE(st.matched_at, '-infinity')
+      AND s.error LIKE $1::text || '%'
+    ORDER BY s.started_at DESC, s.id DESC
+    LIMIT 1
+) l
+WHERE $2::text IS NULL OR h.id = $2::text
+`
+
+type ListVulnHostsAtCveLimitParams struct {
+	Mark   string  `json:"mark"`
+	HostID *string `json:"host_id"`
+}
+
+type ListVulnHostsAtCveLimitRow struct {
+	HostID string  `json:"host_id"`
+	Status string  `json:"status"`
+	Error  *string `json:"error"`
+}
+
+func (q *Queries) ListVulnHostsAtCveLimit(ctx context.Context, arg ListVulnHostsAtCveLimitParams) ([]ListVulnHostsAtCveLimitRow, error) {
+	rows, err := q.db.Query(ctx, listVulnHostsAtCveLimit, arg.Mark, arg.HostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVulnHostsAtCveLimitRow
+	for rows.Next() {
+		var i ListVulnHostsAtCveLimitRow
+		if err := rows.Scan(&i.HostID, &i.Status, &i.Error); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVulnHostsForCves = `-- name: ListVulnHostsForCves :many
 SELECT DISTINCT host_id FROM host_vulnerabilities WHERE cve_id = ANY($1::text[])
 `

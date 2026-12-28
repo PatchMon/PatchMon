@@ -357,7 +357,12 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	totals := map[string]int{"cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
+	atLimit, err := a.hostsAtLimit(ctx, q, nil)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	totals := map[string]int{"hosts_not_checked": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
 	fix := map[string]int{"fixable": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
 		if c.Status == statusUnconfirmed {
@@ -388,15 +393,26 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	var scores []float64
 	byHost := []map[string]any{}
-	var last *time.Time
+	var last, resets *time.Time
+	limited := false
 	for _, s := range states {
-		if !s.Scanned {
+		unknown := notChecked(s, atLimit)
+		if unknown {
+			totals["hosts_not_checked"]++
+			if l := atLimit[s.HostID]; !l.hidden {
+				limited = true
+				if l.resets != nil && (resets == nil || l.resets.After(*resets)) {
+					resets = l.resets
+				}
+			}
+		}
+		if s.Scanned && (s.RebootRequired || s.Reboot > 0) {
+			totals["reboot_pending"]++
+		}
+		if !s.Scanned || unknown {
 			continue
 		}
 		totals["hosts_scanned"]++
-		if s.RebootRequired || s.Reboot > 0 {
-			totals["reboot_pending"]++
-		}
 		scores = append(scores, float64(s.Risk))
 		byHost = append(byHost, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low, "unknown": max(0, s.Cves-s.Critical-s.High-s.Medium-s.Low), "kev": s.Kev, "risk": round1(s.Risk)})
 		if s.LastScanAt.Valid && (last == nil || s.LastScanAt.Time.After(*last)) {
@@ -413,7 +429,12 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	for _, p := range packages {
 		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion})
 	}
+	var cveLimit any
+	if limited {
+		cveLimit = map[string]any{"resets_at": resets}
+	}
 	place.JSON(map[string]any{
+		"cve_limit":        cveLimit,
 		"totals":           totals,
 		"risk":             map[string]any{"score": fleetRisk(scores), "trend": trend},
 		"severity_by_host": byHost,
@@ -684,11 +705,16 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
+	atLimit, err := a.hostsAtLimit(r.Context(), q, nil)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
 	limits := a.scanLimits(r, q)
 	out := make([]map[string]any, 0, len(states))
 	for _, s := range states {
 		reason := limits.hostLimitReason(s, 0)
-		out = append(out, hostRow(s, reason, limits.value(reason)))
+		out = append(out, addLimit(hostRow(s, reason, limits.value(reason)), s, atLimit))
 	}
 	place.JSON(map[string]any{"items": out})
 }
@@ -708,6 +734,11 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
+	atLimit, err := a.hostsAtLimit(ctx, q, &hostID)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
 	var row map[string]any
 	for _, s := range states {
 		if s.HostID == hostID {
@@ -719,7 +750,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			reason := limits.hostLimitReason(s, today)
-			row = hostRow(s, reason, limits.value(reason))
+			row = addLimit(hostRow(s, reason, limits.value(reason)), s, atLimit)
 			break
 		}
 	}
@@ -883,9 +914,10 @@ func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	total, _ := q.CountVulnScans(ctx, hostID)
 	out := make([]map[string]any, 0, len(rows))
 	for _, s := range rows {
-		out = append(out, map[string]any{"id": s.ID, "host_id": s.HostID, "hostname": s.Hostname, "trigger": s.Trigger, "status": s.Status,
+		reached, resets, rest := readLimitNote(s.Error)
+		out = append(out, map[string]any{"reason": scanReason(reached), "resets_at": resets, "id": s.ID, "host_id": s.HostID, "hostname": s.Hostname, "trigger": s.Trigger, "status": s.Status,
 			"started_at": tsPtr(s.StartedAt), "finished_at": tsPtr(s.FinishedAt), "items_total": s.ItemsTotal, "items_sent": s.ItemsSent, "items_unanswered": s.ItemsUnanswered,
-			"cache_hits": s.CacheHits, "cves_found": s.CvesFound, "error": s.Error})
+			"cache_hits": s.CacheHits, "cves_found": s.CvesFound, "error": rest})
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": page, "page_size": size})
 }

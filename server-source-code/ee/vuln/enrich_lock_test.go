@@ -42,7 +42,7 @@ func TestEnrichLockSkipsWhenHeldAndDedupes(t *testing.T) {
 		t.Fatalf("holder lock: %v %v", ok, err)
 	}
 	start := time.Now()
-	if n := m.enrichLocked(ctx, d, cred, items, now); n != 0 || api.batches.Load() != 0 {
+	if n, _ := m.enrichLocked(ctx, d, cred, items, now); n != 0 || api.batches.Load() != 0 {
 		t.Fatalf("held lock: enriched %d with %d requests, want a skip", n, api.batches.Load())
 	}
 	if waited := time.Since(start); waited > time.Second {
@@ -52,13 +52,13 @@ func TestEnrichLockSkipsWhenHeldAndDedupes(t *testing.T) {
 
 	var wg sync.WaitGroup
 	for range 2 {
-		wg.Go(func() { m.enrichLocked(ctx, d, cred, items, now) })
+		wg.Go(func() { _, _ = m.enrichLocked(ctx, d, cred, items, now) })
 	}
 	wg.Wait()
 	if b := api.batches.Load(); b != 1 {
 		t.Fatalf("two concurrent scans sent %d batches, want 1", b)
 	}
-	if n := m.enrichLocked(ctx, d, cred, items, now); n != 0 || api.batches.Load() != 1 {
+	if n, _ := m.enrichLocked(ctx, d, cred, items, now); n != 0 || api.batches.Load() != 1 {
 		t.Fatalf("fresh ids re-sent: %d", api.batches.Load())
 	}
 	known, err := d.Queries.ListKnownVulnCveIDs(ctx, ids)

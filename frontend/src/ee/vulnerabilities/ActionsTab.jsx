@@ -1,4 +1,4 @@
-import { CheckCircle, Search } from "lucide-react";
+import { CheckCircle, ScanSearch, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import LoadingBlock from "../../components/ui/LoadingBlock";
@@ -11,7 +11,7 @@ import {
 	SearchBox,
 	useUrlSearch,
 } from "./shared";
-import { useVulnCoverage } from "./useVulnCoverage";
+import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
 import {
 	ACTION_KIND_LABELS,
 	ACTION_KINDS,
@@ -40,6 +40,7 @@ const ActionsTab = ({
 	const q = urlSearch.toLowerCase();
 	const seg = useGlassSegmented([kind]);
 	const coverage = useVulnCoverage();
+	const nothingChecked = useNothingChecked();
 
 	const counts = useMemo(() => countByKind(actions), [actions]);
 	const kinds = ACTION_KINDS.filter((k) => counts[k]);
@@ -75,12 +76,13 @@ const ActionsTab = ({
 		return (
 			<div className="card">
 				<EmptyState
-					icon={CheckCircle}
-					title="No actions needed"
+					icon={nothingChecked ? ScanSearch : CheckCircle}
+					title={nothingChecked ? "Not checked yet" : "No actions needed"}
 					note={coverage}
 				>
-					Every scanned host is clear of known vulnerabilities and exposure
-					findings. New CVEs are matched on every scan.
+					{nothingChecked
+						? null
+						: "Every scanned host is clear of known vulnerabilities and exposure findings. New CVEs are matched on every scan."}
 				</EmptyState>
 			</div>
 		);

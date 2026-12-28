@@ -22,6 +22,8 @@ const (
 	maxResponseBytes = 8 << 20
 	maxVulnsPerItem  = 200
 	maxSearchIDs     = 500
+
+	codeLookupsExhausted = "lookups_exhausted"
 )
 
 var errResponseTooLarge = errors.New("cveapi response is over the size cap")
@@ -109,10 +111,32 @@ type apiError struct {
 	Status int
 	Body   string
 	full   []byte
+	reset  string
 }
 
 func (e *apiError) Error() string {
 	return fmt.Sprintf("cveapi returned %d: %s", e.Status, e.Body)
+}
+
+func (e *apiError) code() string {
+	var body struct {
+		Error string `json:"error"`
+	}
+	_ = json.Unmarshal(e.full, &body)
+	return body.Error
+}
+
+func lookupsRefusal(err error) *apiError {
+	var ae *apiError
+	if errors.As(err, &ae) && ae.code() == codeLookupsExhausted {
+		return ae
+	}
+	return nil
+}
+
+func tryAgainSoon(err error) bool {
+	var ae *apiError
+	return errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests && ae.code() != codeLookupsExhausted
 }
 
 func (c *cveapiClient) fields(cred credential) []string {
@@ -153,8 +177,7 @@ func (c *cveapiClient) vuln(ctx context.Context, cred credential, id string) (js
 	var out json.RawMessage
 	h, err := c.doH(ctx, cred, http.MethodGet, "/v1/vuln/"+url.PathEscape(id), nil, &out)
 	if err != nil {
-		var ae *apiError
-		if errors.As(err, &ae) && ae.Status == http.StatusTooManyRequests && strings.Contains(ae.Body, "lookups_exhausted") {
+		if lookupsRefusal(err) != nil {
 			return nil, usageFrom(h), errLookupsExhausted
 		}
 		return nil, usageFrom(h), err
@@ -275,7 +298,7 @@ func (c *cveapiClient) doH(ctx context.Context, cred credential, method, path st
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return resp.Header, &apiError{Status: resp.StatusCode, Body: msg, full: raw}
+		return resp.Header, &apiError{Status: resp.StatusCode, Body: msg, full: raw, reset: resp.Header.Get("X-Lookups-Reset")}
 	}
 	return resp.Header, json.Unmarshal(raw, out)
 }

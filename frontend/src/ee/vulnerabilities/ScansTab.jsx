@@ -14,7 +14,7 @@ import {
 	THEAD_CLASS,
 } from "./shared";
 import { vulnAPI, vulnKeys } from "./vulnApi";
-import { isScanActive, pct, scanStatusBadge } from "./vulnUtils";
+import { isScanActive, pct, scanErrorText, scanStatusBadge } from "./vulnUtils";
 
 const duration = (s) => {
 	if (!s.started_at || !s.finished_at) return null;
@@ -157,7 +157,7 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 									<td
 										className={`${TD_CLASS} text-xs text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere] max-w-xs`}
 									>
-										{s.error || ""}
+										{scanErrorText(s)}
 									</td>
 								</tr>
 							);
@@ -188,9 +188,9 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 								<span>{cacheText(s)} cached</span>
 								<span>{s.cves_found ?? "-"} CVEs</span>
 							</div>
-							{s.error && (
+							{scanErrorText(s) && (
 								<p className="text-xs text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
-									{s.error}
+									{scanErrorText(s)}
 								</p>
 							)}
 						</li>

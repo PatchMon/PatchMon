@@ -21,7 +21,7 @@ import {
 	THEAD_CLASS,
 	useUrlSearch,
 } from "./shared";
-import { useVulnCoverage } from "./useVulnCoverage";
+import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
 import { asItems, vulnAPI, vulnKeys } from "./vulnApi";
 import {
 	firstSentence,
@@ -76,6 +76,7 @@ const packagesLabel = (row) => {
 const CvesTab = ({ onOpenCve, hostName }) => {
 	const [sp, setSp] = useSearchParams();
 	const coverage = useVulnCoverage();
+	const nothingChecked = useNothingChecked();
 	const [search, setSearch] = useUrlSearch("search");
 	const params = cveQueryParams(sp);
 
@@ -208,8 +209,14 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 						Try adjusting your search terms or filters.
 					</EmptyState>
 				) : (
-					<EmptyState icon={Bug} title="No open CVEs" note={coverage}>
-						No installed package matches a known vulnerability.
+					<EmptyState
+						icon={Bug}
+						title={nothingChecked ? "Not checked yet" : "No open CVEs"}
+						note={coverage}
+					>
+						{nothingChecked
+							? null
+							: "No installed package matches a known vulnerability."}
 					</EmptyState>
 				)
 			) : (

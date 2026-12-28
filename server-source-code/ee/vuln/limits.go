@@ -486,5 +486,49 @@ func (a *api) lastScan(ctx context.Context, q *db.Queries, hostID string) map[st
 	if client {
 		s.Error = nil
 	}
-	return map[string]any{"status": s.Status, "error": s.Error, "finished_at": tsPtr(s.FinishedAt)}
+	reached, resets, rest := readLimitNote(s.Error)
+	return map[string]any{"status": s.Status, "error": rest, "reason": scanReason(reached), "resets_at": resets, "finished_at": tsPtr(s.FinishedAt)}
+}
+
+func scanReason(limitReached bool) any {
+	if limitReached {
+		return limitReason
+	}
+	return nil
+}
+
+type hostAtLimit struct {
+	resets     *time.Time
+	incomplete bool
+	hidden     bool
+}
+
+func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[string]hostAtLimit, error) {
+	client := clientscope.IsClient(ctx)
+	if normal := clientscope.Normal(ctx); client && normal != nil {
+		q = normal.Queries
+	}
+	rows, err := q.ListVulnHostsAtCveLimit(ctx, db.ListVulnHostsAtCveLimitParams{Mark: limitMark, HostID: hostID})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]hostAtLimit, len(rows))
+	for _, r := range rows {
+		_, resets, _ := readLimitNote(r.Error)
+		out[r.HostID] = hostAtLimit{resets: resets, incomplete: r.Status == "partial", hidden: client}
+	}
+	return out, nil
+}
+
+func notChecked(s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) bool {
+	_, at := atLimit[s.HostID]
+	return at && s.Cves == 0 && s.Unconfirmed == 0
+}
+
+func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) map[string]any {
+	row["not_checked"], row["cve_limit"] = notChecked(s, atLimit), nil
+	if l, at := atLimit[s.HostID]; at && !l.hidden {
+		row["cve_limit"] = map[string]any{"resets_at": l.resets, "incomplete": l.incomplete}
+	}
+	return row
 }
