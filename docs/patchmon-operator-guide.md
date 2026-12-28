@@ -3225,14 +3225,14 @@ If you leave within about a day after you moved the server or restored it from a
 
 #### CVE scanning
 
-The CVE scanning module (`pmvas`) sends each host's package and software inventory to the PatchMon CVE service to find known vulnerabilities. Results are stored in your database and reused: a package version is looked up again after 24 hours at the earliest, and CVE details after 7 days. With an online licence that includes CVE scanning the server authenticates with the licence itself and needs no extra configuration. An offline or air-gapped server needs an API key.
+The CVE scanning module (`pmvas`) sends each host's package and software inventory to the PatchMon CVE service to find known vulnerabilities. Results are stored in your database and reused: a package version is looked up again after 24 hours at the earliest, and CVE details after 7 days. With an online licence that includes CVE scanning the server authenticates with the licence itself and needs no extra configuration. A server with an offline licence needs an API key. Either way the server must be able to reach the CVE service: on an air-gapped network, scans are collected but cannot be matched.
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `CVEAPI_URL` | `https://api.cve.ms` | No | Base URL of the CVE service. Point it at your own CVE service container on an air-gapped network. |
+| `CVEAPI_URL` | `https://api.cve.ms` | No | Base URL of the CVE service. Leave the default unless PatchMon support gave you another address. |
 | `CVEAPI_API_KEY` | _(none)_ | Only without an online licence | API key for the CVE service, used when the licence is an offline licence. Without a key or an online licence, scans are collected but cannot be matched, and the scan history shows the error. |
 
-With a licence that includes CVE live updates, the server also polls `CVEAPI_URL` for changes to the CVEs it has seen: every 15 minutes plus up to 5 minutes of random delay, never more than once a minute, following the service's `Retry-After`. It stops polling when the service says the licence has no live updates, until the licence changes, and backs off for a day when the service has no change feed. Live updates use the licence document, so they need an online licence and an `https://` `CVEAPI_URL`; an API key does not enable them. There is nothing to configure.
+CVE live updates are coming soon: our CVE service does not offer them yet, and the Licence page shows **Coming soon** until it answers this server. With a licence that includes them, the server also polls `CVEAPI_URL` for changes to the CVEs it has seen: every 15 minutes plus up to 5 minutes of random delay, never more than once a minute, following the service's `Retry-After`. It stops polling when the service says the licence has no live updates, until the licence changes, and backs off for a day when the service has no change feed. Live updates use the licence document, so they need an online licence and an `https://` `CVEAPI_URL`; an API key does not enable them. There is nothing to configure.
 
 The server needs outbound HTTPS to `CVEAPI_URL`. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
 

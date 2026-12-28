@@ -1186,6 +1186,88 @@ describe("SettingsLicence states", () => {
 		});
 		afterEach(() => vi.restoreAllMocks());
 
+		const figures = {
+			unshared: [
+				limit("pmvas", "Hosts with CVE scanning", null, 3),
+				limit("macos", "macOS agents", null, 2),
+			],
+			shared: [
+				limit("pmvas", "Hosts with CVE scanning or macOS", 25, 4, {
+					parts: [
+						{ key: "pmvas", label: "Hosts with CVE scanning", used: 3 },
+						{ key: "macos", label: "macOS agents", used: 2 },
+					],
+				}),
+			],
+		};
+
+		it("shows two separate figures and no shared allowance on a licence without one", async () => {
+			renderPage(cloudStatus({ limits: figures.unshared }));
+			for (const [label, value] of [
+				["Hosts with CVE scanning", "3"],
+				["macOS agents", "2"],
+			]) {
+				const tile = (await screen.findByText(label)).parentElement;
+				expect(within(tile).getByText(value)).toBeInTheDocument();
+			}
+			expect(screen.queryByText("Hosts with CVE scanning or macOS")).toBeNull();
+			expect(
+				screen.getByText("A Mac with CVE scanning is in both figures."),
+			).toBeInTheDocument();
+		});
+
+		it("shows the shared allowance with both figures and says what counts once", async () => {
+			renderPage(cloudStatus({ limits: figures.shared }));
+			for (const [label, value] of [
+				["Hosts with CVE scanning or macOS", "4 / 25"],
+				["Hosts with CVE scanning", "3"],
+				["macOS agents", "2"],
+			]) {
+				const tile = (await screen.findByText(label)).parentElement;
+				expect(within(tile).getByText(value)).toBeInTheDocument();
+			}
+			expect(
+				screen.getByText(
+					"A Mac with CVE scanning is in both figures, but uses one place of the shared allowance.",
+				),
+			).toBeInTheDocument();
+		});
+
+		it("explains nothing while there are no Macs", async () => {
+			renderPage(
+				cloudStatus({
+					limits: [
+						figures.unshared[0],
+						limit("macos", "macOS agents", null, 0),
+					],
+				}),
+			);
+			await screen.findByText("macOS agents");
+			expect(screen.queryByText(/is in both figures/)).toBeNull();
+		});
+
+		it.each([
+			[true, "Coming soon"],
+			[undefined, "On"],
+		])(
+			"shows live updates, feed not answering: %s, as %s",
+			async (coming_soon, text) => {
+				renderPage(
+					cloudStatus({
+						limits: [
+							limit("pmvas_live", "CVE live updates", 1, null, {
+								flag: true,
+								coming_soon,
+							}),
+						],
+					}),
+				);
+				const tile = (await screen.findByText("CVE live updates"))
+					.parentElement;
+				expect(within(tile).getByText(text)).toBeInTheDocument();
+			},
+		);
+
 		it.each([false, true])(
 			"keeps every tile's label, over the limit: %s",
 			async (over) => {

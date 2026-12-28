@@ -180,6 +180,12 @@ describe("planCells", () => {
 				),
 			),
 		).toMatchObject({ live: "On", lookups: "No monthly limit" });
+		expect(
+			planCells(status("pro", [{ ...live(1), coming_soon: true }])).live,
+		).toBe("Coming soon");
+		expect(PLAN_ROWS.find((r) => r.key === "live").cells.pro).toBe(
+			"Coming soon",
+		);
 		expect(planCells({ state: "unlicensed", limits: [live(0)] })).toEqual({});
 		expect(
 			planUsage(

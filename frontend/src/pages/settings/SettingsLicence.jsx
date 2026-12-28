@@ -83,6 +83,7 @@ export {
 } from "../../utils/licenceSignup";
 
 import {
+	countedTwiceText,
 	countText,
 	daysText,
 	flagNotices,
@@ -92,6 +93,7 @@ import {
 	isUsableState,
 	licenceDates,
 	licenceLabelClass,
+	limitTiles,
 	limitValueText,
 	moduleSourceText,
 	moduleStateBadge,
@@ -430,9 +432,11 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 	const seats = status.seats ?? {};
 	const limits = visibleLimits(status.limits);
 	const notice = overLimitNotice(status, limits);
+	const tiles = limitTiles(limits);
+	const countedTwice = countedTwiceText(limits);
 
 	const pillCount =
-		1 + limits.length + (status.days_left?.grace != null ? 1 : 0);
+		1 + tiles.length + (status.days_left?.grace != null ? 1 : 0);
 
 	const handleCopy = async () => {
 		const ok = await copyToClipboard(installId);
@@ -490,7 +494,7 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 					}
 					className={seats.over ? "ring-2 ring-danger-500" : ""}
 				/>
-				{limits.map((limit) => (
+				{tiles.map((limit) => (
 					<LicenceTile
 						key={limit.key}
 						icon={Layers}
@@ -528,6 +532,12 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 					/>
 				)}
 			</div>
+
+			{countedTwice && (
+				<p className="text-sm text-secondary-600 dark:text-secondary-300">
+					{countedTwice}
+				</p>
+			)}
 
 			{licence?.plan === "community" &&
 				limits.some((l) => l.key === "pmvas_scans_day" && l.limit === 1) && (

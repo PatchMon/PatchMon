@@ -31,10 +31,19 @@ type LimitInfo struct {
 	// External limits are enforced by their module, never at host enrolment.
 	External bool
 	Combined *CombinedLimit
+	Alone    *AloneUse
+	Running  func(ctx context.Context, tx store.SeatTx) (bool, error)
+}
+
+type AloneUse struct {
+	Label string
+	Usage func(ctx context.Context, tx store.SeatTx) (int, error)
 }
 
 // CombinedHostsLabel names the shared allowance of hosts with CVE scanning or the macOS agent.
 const CombinedHostsLabel = "Hosts with CVE scanning or macOS"
+
+const CVEHostsLabel = "Hosts with CVE scanning"
 
 // CombinedLimit replaces a limit with a shared allowance whenever the licence carries Key.
 type CombinedLimit struct {

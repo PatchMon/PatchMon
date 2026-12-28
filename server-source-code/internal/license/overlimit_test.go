@@ -367,7 +367,7 @@ func TestCombinedAllowanceHidesTheSeparateMacRow(t *testing.T) {
 		Combined: &CombinedLimit{Key: "pmvas", Label: CombinedHostsLabel}})
 	active := map[string]ModuleState{"pmvas": ModuleActive, "macos": ModuleActive, "core": ModuleActive}
 	keys := func(e Entitlements) []string {
-		rows, _ := limitRows(e, map[string]int{"pmvas": 7, "macos": 2})
+		rows, _ := limitRows(e, usageView{limits: map[string]int{"pmvas": 7, "macos": 2}})
 		var out []string
 		for _, r := range rows {
 			out = append(out, r.Key)

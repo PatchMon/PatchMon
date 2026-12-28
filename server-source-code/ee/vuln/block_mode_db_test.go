@@ -23,10 +23,7 @@ import (
 func TestSelfHostedBlockModeRefusesTheExtraScannedHostButNotEnrolment(t *testing.T) {
 	d := pgtest.OpenEmpty(t)
 	ctx := hostctx.WithDB(context.Background(), d)
-	license.RegisterModule(Module, "CVE scanning", "")
-	license.RegisterLimit(license.LimitInfo{Key: "pmvas", Label: license.CombinedHostsLabel, Module: Module, External: true,
-		Usage: func(ctx context.Context, tx store.SeatTx) (int, error) { return tx.MacOrVulnHosts(ctx) }})
-	license.RegisterLimit(license.LimitInfo{Key: "pmvas_scans_day", Label: "CVE scans per host per day", Module: Module, External: true})
+	registerCombinedLimits()
 	lst := store.NewLicenseStore(d)
 	id, err := lst.InstallIdentity(ctx)
 	if err != nil {

@@ -235,6 +235,7 @@ type Querier interface {
 	CountCoordinationRules(ctx context.Context) (int32, error)
 	// All rows of a CVE, its hosts, and how large the texts of one row get.
 	CountCveAffected(ctx context.Context, cveID string) (CountCveAffectedRow, error)
+	CountCveHosts(ctx context.Context) (int64, error)
 	CountDefaultPolicyGovernedHosts(ctx context.Context) (CountDefaultPolicyGovernedHostsRow, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
 	// Dashboard stats

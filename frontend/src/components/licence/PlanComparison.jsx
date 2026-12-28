@@ -1,5 +1,7 @@
 import {
+	COMING_SOON,
 	countText,
+	flagText,
 	formatLicenceDate,
 	isInactiveState,
 	visibleLimits,
@@ -35,7 +37,7 @@ export const PLAN_ROWS = [
 	{
 		key: "live",
 		label: "CVE live updates",
-		cells: { community: "No", registered: "No", pro: "Yes" },
+		cells: { community: "No", registered: "No", pro: COMING_SOON },
 	},
 	{
 		key: "lookups",
@@ -172,7 +174,7 @@ export const planCells = (status) => {
 	const absent = (key) => moduleState(status, key) === "absent";
 	const cells = { support: supportCell(status) };
 	const live = limits.find((l) => l.key === "pmvas_live" && l.flag);
-	if (live) cells.live = (live.limit ?? 0) > 0 ? "On" : "Off";
+	if (live) cells.live = flagText(live);
 	const pool = lookupsPool(status);
 	if (pool) {
 		if (pool.included != null) cells.lookups = countText(pool.included);

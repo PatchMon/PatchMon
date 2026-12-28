@@ -159,6 +159,24 @@ func (q *Queries) CountAllHosts(ctx context.Context) (int64, error) {
 	return column_1, err
 }
 
+const countCveHosts = `-- name: CountCveHosts :one
+SELECT count(*)::bigint FROM hosts h
+WHERE EXISTS (SELECT 1 FROM vuln_host_state v WHERE v.host_id = h.id)
+  AND ((h.status = 'pending' AND h.created_at >= CURRENT_TIMESTAMP - interval '30 days')
+   OR (h.status <> 'pending' AND h.last_update >= CURRENT_TIMESTAMP - interval '30 days')
+   OR h.read_only_released_at >= CURRENT_TIMESTAMP - interval '30 days'
+   OR NOT COALESCE(h.package_manager = 'macos'
+          OR lower(h.os_type) LIKE '%darwin%' OR lower(h.os_type) LIKE '%macos%' OR lower(h.os_type) LIKE '%mac os%'
+          OR lower(COALESCE(h.expected_platform, '')) IN ('darwin', 'macos'), FALSE))
+`
+
+func (q *Queries) CountCveHosts(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countCveHosts)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countFleetHosts = `-- name: CountFleetHosts :one
 SELECT
     (SELECT COUNT(*) FROM hosts h WHERE EXISTS (SELECT 1 FROM host_packages p WHERE p.host_id = h.id AND p.needs_update))::int AS outdated,
