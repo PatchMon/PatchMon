@@ -1231,10 +1231,13 @@ describe("SettingsLicence states", () => {
 
 		it.each([
 			[true, 14, false],
-			[true, 1, false],
+			[true, 4, false],
+			[true, 3, true],
+			[true, 0, true],
+			[true, null, false],
 			[false, 14, true],
 		])(
-			"trial %s with %i days left shows the term notice: %s",
+			"trial %s with %s days left shows the term notice: %s",
 			async (trial, term, shown) => {
 				renderPage(
 					cloudStatus({
