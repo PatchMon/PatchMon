@@ -1229,6 +1229,33 @@ describe("SettingsLicence states", () => {
 			},
 		);
 
+		it.each([
+			[true, 14, false],
+			[true, 1, false],
+			[false, 14, true],
+		])(
+			"trial %s with %i days left shows the term notice: %s",
+			async (trial, term, shown) => {
+				renderPage(
+					cloudStatus({
+						trial,
+						days_left: { term, document: null, grace: null },
+						online: {
+							...base.online,
+							notices: [
+								{ code: "term_ending", message: "The licence term ends soon." },
+								{ code: "other", message: "Another notice." },
+							],
+						},
+					}),
+				);
+				await screen.findByText("Another notice.");
+				expect(
+					screen.queryAllByText("The licence term ends soon."),
+				).toHaveLength(shown ? 1 : 0);
+			},
+		);
+
 		it("groups the thousands in included usage", async () => {
 			renderPage(
 				cloudStatus({

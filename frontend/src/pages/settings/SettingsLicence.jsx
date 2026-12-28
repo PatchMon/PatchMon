@@ -99,7 +99,7 @@ import {
 	overLimitNotice,
 	poolIncludedText,
 	poolUsageText,
-	refusedRenewal,
+	showsCloudNotice,
 	sourceLabel,
 	statusBadge,
 	statusSummary,
@@ -464,7 +464,7 @@ const StatusCard = ({ status, cloud, onRelease, releasing }) => {
 			))}
 
 			{(status.online?.notices ?? [])
-				.filter((n) => !refusedRenewal(status) || n.code !== "term_ending")
+				.filter((n) => showsCloudNotice(status, n))
 				.map((n) => (
 					<Notice key={n.code}>{n.message}</Notice>
 				))}
