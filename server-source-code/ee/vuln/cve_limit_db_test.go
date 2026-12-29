@@ -30,6 +30,7 @@ type limitRig struct {
 	hits          int
 	status, times int
 	searches      atomic.Int32
+	unanswered    string
 }
 
 func newLimitRig(t *testing.T) *limitRig {
@@ -61,6 +62,9 @@ func newLimitRig(t *testing.T) *limitRig {
 			results = append(results, map[string]any{"id": id, "cvss": map[string]any{"score": 7.5, "severity": "high"}})
 		}
 		for _, it := range in.Items {
+			if it.Ref == r.unanswered {
+				continue
+			}
 			list := []any{}
 			for n := range r.hits {
 				list = append(list, map[string]any{"vuln_id": fmt.Sprintf("CVE-2026-%06d", n), "version_check": "range", "fixed_versions": []string{"2.0"},
@@ -348,6 +352,49 @@ func TestReadLimitNote(t *testing.T) {
 	for reset, want := range map[string]string{"soon": limitMark, "": limitMark, at(63): limitMark, at(4000): limitMark, at(61): limitMark + " " + at(61)} {
 		if got := limitNote(&apiError{reset: reset}); got != want {
 			t.Errorf("%q: %q, want %q", reset, got, want)
+		}
+	}
+}
+
+func TestProgramsWithoutAVersionAreNotLookedUp(t *testing.T) {
+	const devel, empty, normal, odd = "pkg:golang/github.com/stripe/stripe-cli@%28devel%29", "pkg:golang/example.com/own", "pkg:golang/example.com/lib@v1.2.0", "pkg:golang/example.com/odd@unknown"
+	for name, tc := range map[string]struct {
+		purls  []string
+		status string
+		total  int
+		count  float64
+		names  []any
+	}{
+		"only such programs":    {[]string{devel, empty, normal}, "completed", 1, 2, []any{"github.com/stripe/stripe-cli", "example.com/own"}},
+		"and a real unanswered": {[]string{devel, normal, odd}, "partial", 2, 1, []any{"github.com/stripe/stripe-cli"}},
+		"none":                  {[]string{normal}, "completed", 1, 0, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newLimitRig(t)
+			r.unanswered = odd
+			r.report("h", &Inventory{Unmanaged: []Unmanaged{{Path: "/opt/a", PURLs: tc.purls}, {Path: "/opt/b", PURLs: tc.purls}}})
+			if err := r.m.ProcessTask(t.Context(), r.start("h", "s1")); err != nil {
+				t.Fatal(err)
+			}
+			status, note := r.state("s1")
+			if total := r.count(`SELECT items_total FROM vuln_scans`); status != tc.status || total != tc.total || (tc.status == "partial") != (note == "1 items not answered by the CVE service") {
+				t.Errorf("%s, %q, %d items", status, note, total)
+			}
+			got, _ := r.get("/hosts/h")["no_version"].(map[string]any)
+			if tc.count == 0 && got != nil || tc.count > 0 && (got["count"] != tc.count || fmt.Sprint(got["names"]) != fmt.Sprint(tc.names)) {
+				t.Errorf("page: %v", got)
+			}
+		})
+	}
+}
+
+func TestOnlyAnEmptyOrDevelVersionIsUnusable(t *testing.T) {
+	for purl, want := range map[string]bool{
+		"pkg:golang/a.b/c@%28devel%29": false, "pkg:golang/a.b/c@(devel)": false, "pkg:golang/a.b/c": false, "pkg:golang/a.b/c@": false, "pkg:deb/debian/x@?arch=amd64": false,
+		"pkg:golang/a.b/c@v0.0.0-20260101000000-abcdef123456": true, "pkg:golang/a.b/c@unknown": true, "pkg:deb/debian/x@1.0?arch=amd64": true,
+	} {
+		if got := hasVersion(purl); got != want {
+			t.Errorf("%s: %v", purl, got)
 		}
 	}
 }

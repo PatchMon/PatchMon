@@ -813,6 +813,30 @@ describe("the monthly CVE limit", () => {
 		},
 	);
 
+	it.each([
+		[
+			{ count: 1, names: ["a.b/one"] },
+			"1 program reports no version, so it could not be checked: a.b/one.",
+		],
+		[
+			{ count: 2, names: ["a.b/one", "a.b/two"] },
+			"2 programs report no version, so they could not be checked: a.b/one and a.b/two.",
+		],
+		[
+			{ count: 5, names: ["a.b/one", "a.b/two"] },
+			"5 programs report no version, so they could not be checked: a.b/one, a.b/two and 3 more.",
+		],
+	])("names programs without a version: %j", async (no_version, text) => {
+		showHost({ cve_limit: null }, { no_version, last_scan: null });
+		expect(await screen.findByText(text)).toBeInTheDocument();
+	});
+
+	it("says nothing when every program has a version", async () => {
+		showHost({ cve_limit: null }, { no_version: null, last_scan: null });
+		await screen.findByText("Vulnerabilities (0)");
+		expect(screen.queryByText(/no version/)).toBeNull();
+	});
+
 	it("says that CVE details are missing", async () => {
 		showHost(
 			{ cve_limit: null },

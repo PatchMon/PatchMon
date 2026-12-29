@@ -56,6 +56,7 @@ import {
 	cveLimitText,
 	formatCvss,
 	formatEpss,
+	noVersionText,
 	SEVERITIES,
 	SEVERITY_META,
 	severityRank,
@@ -341,6 +342,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 			<div className="card p-4 sm:p-6 flex flex-col gap-4">
 				<SectionTitle>Vulnerabilities ({vulns.length})</SectionTitle>
 				<KernelNote os={host.os} />
+				{noVersionText(data?.no_version) && (
+					<p className="text-sm text-secondary-600 dark:text-white/80 [overflow-wrap:anywhere]">
+						{noVersionText(data.no_version)}
+					</p>
+				)}
 				{host.cve_limit && (
 					<p className="text-sm text-warning-700 dark:text-warning-300">
 						{cveLimitText(host.cve_limit, {

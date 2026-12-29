@@ -759,11 +759,12 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := map[string]any{"host": row, "collected_at": nil, "os": nil, "kernel": nil, "vulnerabilities": []any{}, "findings": []any{},
-		"last_scan": a.lastScan(ctx, q, hostID), "listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
+		"no_version": nil, "last_scan": a.lastScan(ctx, q, hostID), "listening": []any{}, "firewall": nil, "users": []any{}, "websites": []any{}, "unmanaged": []any{}, "collector_errors": []any{}}
 	if inv, err := q.GetVulnInventory(ctx, hostID); err == nil {
 		var parsed Inventory
 		if json.Unmarshal(inv.Inventory, &parsed) == nil {
 			resp["collected_at"] = tsPtr(inv.CollectedAt)
+			resp["no_version"] = unversioned(&parsed)
 			resp["os"], resp["kernel"], resp["firewall"] = parsed.OS, parsed.Kernel, parsed.Firewall
 			resp["listening"], resp["users"], resp["websites"] = nonNil(parsed.Listening), nonNil(parsed.Users), nonNil(parsed.Websites)
 			resp["unmanaged"], resp["collector_errors"] = nonNil(parsed.Unmanaged), nonNil(parsed.CollectorErrors)

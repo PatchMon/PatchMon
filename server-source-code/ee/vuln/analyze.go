@@ -154,6 +154,39 @@ func parsePURL(purl string) (name, version string) {
 	return name, version
 }
 
+func hasVersion(purl string) bool {
+	_, version := parsePURL(purl)
+	return version != "" && version != "(devel)"
+}
+
+const shownUnversioned = 10
+
+func unversioned(inv *Inventory) any {
+	seen, names := map[string]bool{}, []string{}
+	note := func(purl string) {
+		if purl == "" || hasVersion(purl) || seen[purl] {
+			return
+		}
+		seen[purl] = true
+		if len(names) < shownUnversioned {
+			name, _ := parsePURL(purl)
+			names = append(names, name)
+		}
+	}
+	for _, p := range inv.Packages {
+		note(p.PURL)
+	}
+	for _, u := range inv.Unmanaged {
+		for _, purl := range u.PURLs {
+			note(purl)
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return map[string]any{"count": len(seen), "names": names}
+}
+
 func newestKernel(k Kernel) string {
 	newest := ""
 	for _, v := range k.Installed {
@@ -251,7 +284,7 @@ func planItems(inv *Inventory) []plannedItem {
 	var out []plannedItem
 	index := map[string]int{}
 	add := func(it plannedItem) {
-		if it.key == "" {
+		if it.key == "" || (it.kind == "purl" && !hasVersion(it.key)) {
 			return
 		}
 		i, ok := index[it.key]
