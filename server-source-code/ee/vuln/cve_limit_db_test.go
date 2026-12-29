@@ -28,22 +28,26 @@ type limitRig struct {
 	reset         string
 	calls         atomic.Int32
 	hits          int
+	status, times int
+	searches      atomic.Int32
 }
 
 func newLimitRig(t *testing.T) *limitRig {
-	r := &limitRig{scanRig: &scanRig{t: t, d: pgtest.OpenEmpty(t)}, reset: limitReset}
+	r := &limitRig{scanRig: &scanRig{t: t, d: pgtest.OpenEmpty(t)}, reset: limitReset, status: http.StatusTooManyRequests}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		r.calls.Add(1)
 		code := r.search
 		if strings.HasPrefix(req.URL.Path, "/v1/match/") {
 			code = r.match
+		} else if n := int(r.searches.Add(1)); r.times > 0 && n > r.times {
+			code = ""
 		}
 		if code != "" {
 			w.Header().Set("Retry-After", "3600")
 			if r.reset != "" {
 				w.Header().Set("X-Lookups-Reset", r.reset)
 			}
-			w.WriteHeader(http.StatusTooManyRequests)
+			w.WriteHeader(r.status)
 			_, _ = fmt.Fprintf(w, `{"error":%q}`, code)
 			return
 		}
@@ -214,6 +218,46 @@ func TestOnlyTheChangelogLookupAtTheCVELimit(t *testing.T) {
 			}
 			r.shows("h", true, hits == 0, atLimit(limitReset, true), hits)
 		})
+	}
+}
+
+func TestAScanWithoutAllCVEDetailsIsPartial(t *testing.T) {
+	wait := enrichRetryWait
+	enrichRetryWait = 0
+	t.Cleanup(func() { enrichRetryWait = wait })
+	for name, tc := range map[string]struct {
+		code                    string
+		status, times, searches int
+		want                    string
+	}{
+		"refused twice":                {"rate_limited", http.StatusTooManyRequests, 0, 2, "partial"},
+		"a server error":               {"internal", http.StatusInternalServerError, 0, 1, "partial"},
+		"answered at the second try":   {"rate_limited", http.StatusTooManyRequests, 1, 2, "completed"},
+		"one refusal and then no more": {"licence_capacity", http.StatusTooManyRequests, 1, 2, "completed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newLimitRig(t)
+			r.hits, r.search, r.status, r.times = 1, tc.code, tc.status, tc.times
+			if err := r.scan("h", "s1", "a", "CVE-2026-900001"); err != nil {
+				t.Fatal(err)
+			}
+			note, cves := "", 2
+			if tc.want == "partial" {
+				note, cves = detailsNote, 1
+			}
+			if status, got := r.state("s1"); status != tc.want || got != note || int(r.searches.Load()) != tc.searches {
+				t.Errorf("%s, %q, %d searches", status, got, r.searches.Load())
+			}
+			r.shows("h", true, false, nil, cves)
+		})
+	}
+}
+
+func TestLookupsOneByOneReportAFailure(t *testing.T) {
+	r := newLimitRig(t)
+	r.search, r.status = "internal", http.StatusInternalServerError
+	if err := r.m.enrichEach(t.Context(), &fakeCVEStore{}, credential{}, testIDs(2)); err == nil {
+		t.Error("no error")
 	}
 }
 

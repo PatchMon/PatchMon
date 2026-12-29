@@ -788,6 +788,25 @@ describe("the monthly CVE limit", () => {
 		expect(screen.queryByText(/Monthly CVE limit/)).toBeNull();
 	});
 
+	it("says that CVE details are missing", async () => {
+		showHost(
+			{ cve_limit: null },
+			{
+				vulnerabilities: [cve],
+				last_scan: {
+					status: "partial",
+					error:
+						"CVE details could not all be loaded, so CVEs can be missing here",
+				},
+			},
+		);
+		expect(
+			await screen.findByText(
+				"The last scan is incomplete: CVE details could not all be loaded, so CVEs can be missing here.",
+			),
+		).toBeInTheDocument();
+	});
+
 	it("marks the host in the list and the scan in the history", async () => {
 		vulnAPI.getHosts.mockResolvedValue([
 			{
