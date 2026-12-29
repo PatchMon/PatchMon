@@ -14,6 +14,7 @@ import LoadingBlock from "../../components/ui/LoadingBlock";
 import TableShell from "../../components/ui/TableShell";
 import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery } from "../../queries/pageQueries";
+import { isProxmox } from "../../utils/proxmox";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
 import {
 	clientVulnHost,
@@ -86,6 +87,13 @@ const sortVulns = (rows) =>
 			(Number(b.epss) || 0) - (Number(a.epss) || 0),
 	);
 
+const KernelNote = ({ os }) =>
+	isProxmox(os) ? (
+		<p className="text-sm text-secondary-600 dark:text-white/80">
+			The Proxmox kernel is not checked for CVEs yet.
+		</p>
+	) : null;
+
 const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const { canManageHosts, entitlements } = useAuth();
 	const workspacesOn = useWorkspacesOn();
@@ -141,6 +149,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	if (missing || data?.host?.scanned === false) {
 		return (
 			<div className="card">
+				<div className="px-4 pt-4 sm:px-6 empty:hidden">
+					<KernelNote os={host.os} />
+				</div>
 				<EmptyState
 					icon={ScanSearch}
 					title={
@@ -329,6 +340,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 
 			<div className="card p-4 sm:p-6 flex flex-col gap-4">
 				<SectionTitle>Vulnerabilities ({vulns.length})</SectionTitle>
+				<KernelNote os={host.os} />
 				{host.cve_limit && (
 					<p className="text-sm text-warning-700 dark:text-warning-300">
 						{cveLimitText(host.cve_limit, {

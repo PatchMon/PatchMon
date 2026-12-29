@@ -22,6 +22,7 @@ const HOST_OS = new Set([
 	"ee/msp/client/ClientRebootDialog.jsx",
 	"ee/msp/client/clientPatch.js",
 	"ee/msp/client/clientRuns.js",
+	"ee/vulnerabilities/HostVulnerabilitiesTab.jsx",
 	"pages/hostdetail/CredentialsModal.jsx",
 	"utils/patchReview.js",
 	"utils/proxmox.js",

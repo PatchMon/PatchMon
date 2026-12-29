@@ -788,6 +788,31 @@ describe("the monthly CVE limit", () => {
 		expect(screen.queryByText(/Monthly CVE limit/)).toBeNull();
 	});
 
+	it.each([
+		["Proxmox VE 9.1", { scanned: true }, [cve], 1],
+		["Proxmox VE 9.1", { scanned: true }, [], 1],
+		["Proxmox Backup Server 4.0", { scanned: false }, [], 1],
+		["Debian GNU/Linux 13", { scanned: true }, [cve], 0],
+	])(
+		"names the unchecked kernel of %s, %j",
+		async (os, host, vulnerabilities, shown) => {
+			showHost(
+				{ os, cve_limit: null, ...host },
+				{ vulnerabilities, last_scan: null },
+			);
+			await screen.findByText(
+				host.scanned
+					? `Vulnerabilities (${vulnerabilities.length})`
+					: "This host has not been scanned yet",
+			);
+			expect(
+				screen.queryAllByText(
+					"The Proxmox kernel is not checked for CVEs yet.",
+				),
+			).toHaveLength(shown);
+		},
+	);
+
 	it("says that CVE details are missing", async () => {
 		showHost(
 			{ cve_limit: null },
