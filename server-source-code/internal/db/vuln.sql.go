@@ -1329,6 +1329,7 @@ CROSS JOIN LATERAL (
       AND s.started_at > COALESCE(st.matched_at, '-infinity') - INTERVAL '1 day'
       AND s.finished_at > COALESCE(st.matched_at, '-infinity')
       AND s.error LIKE $1::text || '%'
+      AND NOT EXISTS (SELECT 1 FROM vuln_scans g WHERE g.host_id = s.host_id AND g.started_at > s.started_at AND g.status IN ('completed', 'partial'))
     ORDER BY s.started_at DESC, s.id DESC
     LIMIT 1
 ) l

@@ -212,10 +212,11 @@ func retryable(err error) bool {
 const (
 	limitMark   = "cve_limit_reached"
 	limitReason = "cve_limit"
+	maxResetIn  = 62 * 24 * time.Hour
 )
 
 func limitNote(refusal *apiError) string {
-	if t, err := time.Parse(time.RFC3339, refusal.reset); err == nil {
+	if t, err := time.Parse(time.RFC3339, refusal.reset); err == nil && time.Until(t) <= maxResetIn {
 		return limitMark + " " + t.UTC().Format(time.RFC3339)
 	}
 	return limitMark
@@ -312,8 +313,8 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		}
 		if refusal := lookupsRefusal(err); refusal != nil {
 			st.limit = limitNote(refusal)
-		} else if err != nil {
-			m.log.Warn("vuln: cve details not all loaded", "host_id", p.HostID, "scan_id", p.ScanID, "error", err)
+		} else if left := len(m.unknownChangelogCVEs(ctx, q, items, now)); left > 0 {
+			m.log.Warn("vuln: cve details not all loaded", "host_id", p.HostID, "scan_id", p.ScanID, "missing", left, "error", err)
 			st.cut = append(st.cut, detailsNote)
 		}
 	}

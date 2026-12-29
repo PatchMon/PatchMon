@@ -187,6 +187,47 @@ func TestOldResultsStayAtTheCVELimit(t *testing.T) {
 	}
 }
 
+func TestARefusedScanThatEndsAfterANewerOneChangesNothing(t *testing.T) {
+	r := newLimitRig(t)
+	if err := r.scan("h", "s1", "a"); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id, status string, started, finished int, note *string) {
+		r.exec(`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, finished_at, error)
+			VALUES ($1, 'h', 'agent', $2, NOW() + make_interval(secs => $3), NOW() + make_interval(secs => $4), $5)`, id, status, started, finished, note)
+	}
+	note := limitMark
+	insert("old", "failed", -60, 60, &note)
+	r.shows("h", true, false, nil, 0)
+	insert("new", "failed", 30, 90, &note)
+	r.shows("h", true, true, atLimit(nil, false), 0)
+}
+
+func TestAScanThatSkipsTheDetailsIsPartial(t *testing.T) {
+	r := newLimitRig(t)
+	holder, err := r.d.BeginApart(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(t.Context()) }()
+	if ok, err := r.d.Queries.WithTx(holder).TryLockVulnEnrich(t.Context()); err != nil || !ok {
+		t.Fatalf("lock: %v %v", ok, err)
+	}
+	if err := r.scan("h", "s1", "a", "CVE-2026-900001"); err != nil {
+		t.Fatal(err)
+	}
+	if status, note := r.state("s1"); status != "partial" || note != detailsNote {
+		t.Errorf("%s, %q", status, note)
+	}
+	r.exec(`INSERT INTO vuln_cves (id, severity, doc, fetched_at) VALUES ('CVE-2026-900001', 'high', '{"x": 1}', NOW())`)
+	if err := r.scan("h", "s2", "a", "CVE-2026-900001"); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := r.state("s2"); status != "completed" {
+		t.Errorf("details that another scan loaded: %s", status)
+	}
+}
+
 func TestOtherRefusalsOfAScanAreTriedAgain(t *testing.T) {
 	for _, code := range []string{"rate_limited", "licence_capacity", "too_many_in_flight", "", "not lookups_exhausted"} {
 		r := newLimitRig(t)
@@ -303,7 +344,10 @@ func TestReadLimitNote(t *testing.T) {
 			t.Errorf("%+v: %v %v %v", tc, reached, reset, rest)
 		}
 	}
-	if got := limitNote(&apiError{reset: "soon"}); got != limitMark {
-		t.Errorf("an unreadable date: %q", got)
+	at := func(days int) string { return time.Now().AddDate(0, 0, days).UTC().Format(time.RFC3339) }
+	for reset, want := range map[string]string{"soon": limitMark, "": limitMark, at(63): limitMark, at(4000): limitMark, at(61): limitMark + " " + at(61)} {
+		if got := limitNote(&apiError{reset: reset}); got != want {
+			t.Errorf("%q: %q, want %q", reset, got, want)
+		}
 	}
 }
