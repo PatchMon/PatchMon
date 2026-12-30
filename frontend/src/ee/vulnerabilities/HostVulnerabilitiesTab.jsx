@@ -80,6 +80,10 @@ const showsLastScan = (scan) =>
 	["partial", "failed"].includes(scan?.status) &&
 	(scan.reason !== "cve_limit" || Boolean(scan.error));
 
+const isPartial = (view) =>
+	view?.last_scan?.status === "partial" ||
+	Boolean(view?.host?.cve_limit?.incomplete);
+
 const sortVulns = (rows) =>
 	[...rows].sort(
 		(a, b) =>
@@ -366,6 +370,15 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 					<EmptyState icon={ScanSearch} title="Not checked yet">
 						PatchMon could not look up all software on this host, so it does not
 						know whether the host has CVEs.
+					</EmptyState>
+				) : vulns.length === 0 && isPartial(data) ? (
+					<EmptyState
+						icon={ScanSearch}
+						title="No CVEs found so far"
+						note={hostVulnCoverageSentence(host)}
+					>
+						Not everything on this host was checked, so CVEs can be missing
+						here.
 					</EmptyState>
 				) : vulns.length === 0 ? (
 					<EmptyState

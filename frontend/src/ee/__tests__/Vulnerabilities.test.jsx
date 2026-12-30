@@ -856,6 +856,77 @@ describe("the monthly CVE limit", () => {
 		).toBeInTheDocument();
 	});
 
+	it.each([
+		[
+			"with an error text",
+			{ cve_limit: null },
+			{ status: "partial", error: "3 items not answered by the CVE service" },
+		],
+		[
+			"at the CVE limit",
+			{ cve_limit: { resets_at, incomplete: true } },
+			{ status: "partial", error: null, reason: "cve_limit" },
+		],
+		[
+			"at the CVE limit, then a failed one",
+			{ cve_limit: { resets_at, incomplete: true } },
+			{ status: "failed", error: "timeout", reason: null },
+		],
+		[
+			"in a client login",
+			{ cve_limit: null },
+			{ status: "partial", error: null, reason: null },
+		],
+	])(
+		"does not call an empty list clean after a partial scan %s",
+		async (_name, host, last_scan) => {
+			showHost(host, { last_scan });
+			const title = await screen.findByRole("heading", {
+				name: "No CVEs found so far",
+			});
+			expect(
+				screen.getByText(
+					"Not everything on this host was checked, so CVEs can be missing here.",
+				),
+			).toBeInTheDocument();
+			expect(
+				title.parentElement.querySelector(".lucide-scan-search"),
+			).not.toBeNull();
+			expect(screen.queryByText("No known vulnerabilities")).toBeNull();
+			expect(screen.queryByText(/matches a known CVE/)).toBeNull();
+		},
+	);
+
+	it("calls an empty list clean after a complete scan", async () => {
+		showHost(
+			{ cve_limit: null },
+			{ last_scan: { status: "completed", error: null, reason: null } },
+		);
+		const title = await screen.findByRole("heading", {
+			name: "No known vulnerabilities",
+		});
+		expect(
+			screen.getByText(
+				"No installed package on this host matches a known CVE.",
+			),
+		).toBeInTheDocument();
+		expect(title.parentElement.querySelector("svg")).not.toHaveClass(
+			"lucide-scan-search",
+		);
+		expect(screen.queryByText("No CVEs found so far")).toBeNull();
+	});
+
+	it("keeps a host that is not checked apart from a partial scan", async () => {
+		showHost(
+			{ not_checked: true, cve_limit: { resets_at, incomplete: true } },
+			{ last_scan: { status: "partial", error: null, reason: "cve_limit" } },
+		);
+		expect(
+			await screen.findByRole("heading", { name: "Not checked yet" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText("No CVEs found so far")).toBeNull();
+	});
+
 	it("marks the host in the list and the scan in the history", async () => {
 		vulnAPI.getHosts.mockResolvedValue([
 			{
