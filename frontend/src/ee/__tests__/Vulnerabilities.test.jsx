@@ -858,27 +858,32 @@ describe("the monthly CVE limit", () => {
 
 	it.each([
 		[
-			"with an error text",
+			"that is partial with an error text",
 			{ cve_limit: null },
 			{ status: "partial", error: "3 items not answered by the CVE service" },
 		],
 		[
-			"at the CVE limit",
+			"that is partial at the CVE limit",
 			{ cve_limit: { resets_at, incomplete: true } },
 			{ status: "partial", error: null, reason: "cve_limit" },
 		],
 		[
-			"at the CVE limit, then a failed one",
+			"that is partial at the CVE limit, then a failed one",
 			{ cve_limit: { resets_at, incomplete: true } },
 			{ status: "failed", error: "timeout", reason: null },
 		],
 		[
-			"in a client login",
+			"that is partial in a client login",
 			{ cve_limit: null },
 			{ status: "partial", error: null, reason: null },
 		],
+		[
+			"that failed",
+			{ not_checked: false, cve_limit: null },
+			{ status: "failed", error: "timeout", reason: null },
+		],
 	])(
-		"does not call an empty list clean after a partial scan %s",
+		"does not call an empty list clean after a scan %s",
 		async (_name, host, last_scan) => {
 			showHost(host, { last_scan });
 			const title = await screen.findByRole("heading", {
@@ -886,7 +891,7 @@ describe("the monthly CVE limit", () => {
 			});
 			expect(
 				screen.getByText(
-					"Not everything on this host was checked, so CVEs can be missing here.",
+					"The last scan did not check everything on this host, so CVEs can be missing here.",
 				),
 			).toBeInTheDocument();
 			expect(
