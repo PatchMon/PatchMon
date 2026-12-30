@@ -181,7 +181,8 @@ const VulnerabilitiesPage = () => {
 		);
 	}
 
-	const blocking = vulnSetupNeeded(totals).blocked && activeTab === "actions";
+	const blocking =
+		vulnSetupNeeded(totals, actionsQ.data).blocked && activeTab === "actions";
 
 	return (
 		<div className="flex flex-col gap-4 sm:gap-6">
@@ -191,6 +192,7 @@ const VulnerabilitiesPage = () => {
 			{blocking && (
 				<VulnSetupState
 					totals={totals}
+					cveLimit={summary?.cve_limit}
 					canScan={canScan}
 					readOnly={readOnly}
 					scan={scan}

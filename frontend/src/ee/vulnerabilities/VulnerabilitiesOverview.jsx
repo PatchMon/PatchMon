@@ -104,9 +104,10 @@ const VulnerabilitiesOverviewContent = () => {
 		<div className="flex flex-col gap-4 sm:gap-6">
 			{header}
 			<VulnStats summary={summary} goTo={goTo} />
-			{vulnSetupNeeded(totals).blocked ? (
+			{vulnSetupNeeded(totals, actionsQ.data).blocked ? (
 				<VulnSetupState
 					totals={totals}
+					cveLimit={summary?.cve_limit}
 					canScan={canScan}
 					readOnly={readOnly}
 					scan={scan}

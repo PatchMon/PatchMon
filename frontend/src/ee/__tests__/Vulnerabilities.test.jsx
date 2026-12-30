@@ -673,3 +673,315 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 		expect(notes[0]).toHaveTextContent("Checked 3 of 4 hosts");
 	});
 });
+
+describe("the monthly CVE limit", () => {
+	const year = new Date().getFullYear() + 1;
+	const resets_at = `${year}-02-01T00:00:00Z`;
+	const again = `New results start again on 1 February ${year}.`;
+	const showHost = (host, rest = {}) => {
+		vulnAPI.getHost.mockResolvedValue({
+			host: {
+				host_id: "h1",
+				hostname: "web1",
+				scanned: true,
+				not_checked: false,
+				cve_limit: { resets_at, incomplete: false },
+				last_scan_at: "2025-01-14T12:00:00Z",
+				...host,
+			},
+			vulnerabilities: [],
+			last_scan: { status: "failed", error: null, reason: "cve_limit" },
+			...rest,
+		});
+		render(
+			<QueryClientProvider
+				client={
+					new QueryClient({ defaultOptions: { queries: { retry: false } } })
+				}
+			>
+				<MemoryRouter>
+					<HostVulnerabilitiesTab hostId="h1" hostName="web1" />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+	};
+	const cve = {
+		cve_id: "CVE-2025-0001",
+		severity: "high",
+		package: "openssl",
+		status: "fixable",
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		auth.module = true;
+		vulnAPI.getActions.mockResolvedValue([]);
+		vulnAPI.getSummary.mockResolvedValue(summaryFixture);
+	});
+
+	it("names both dates above results that stay", async () => {
+		showHost({}, { vulnerabilities: [cve] });
+		expect(
+			await screen.findByText(
+				`Monthly CVE limit reached. ${again} The results below are from 14 January 2025.`,
+			),
+		).toBeInTheDocument();
+		expect(screen.getAllByText("CVE-2025-0001").length).toBeGreaterThan(0);
+		expect(screen.queryByText(/The last scan did not finish/)).toBeNull();
+	});
+
+	it.each([null, "2025-02-01T00:00:00Z"])(
+		"leaves out the date of new results: %s",
+		async (at) => {
+			showHost(
+				{ cve_limit: { resets_at: at, incomplete: false } },
+				{ vulnerabilities: [cve] },
+			);
+			expect(
+				await screen.findByText(
+					"Monthly CVE limit reached. The results below are from 14 January 2025.",
+				),
+			).toBeInTheDocument();
+		},
+	);
+
+	it("does not call a host with an empty list clean", async () => {
+		showHost({ not_checked: true });
+		expect(
+			await screen.findByRole("heading", { name: "Not checked yet" }),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(`Monthly CVE limit reached. ${again}`),
+		).toBeInTheDocument();
+		expect(screen.queryByText("No known vulnerabilities")).toBeNull();
+		expect(screen.queryByText(/Nothing to do on this host/)).toBeNull();
+	});
+
+	it("explains the first scan of a host", async () => {
+		showHost({ scanned: false, not_checked: true, last_scan_at: null });
+		expect(await screen.findByText("Not checked yet")).toBeInTheDocument();
+		expect(
+			screen.getByText(`Monthly CVE limit reached. ${again}`),
+		).toBeInTheDocument();
+	});
+
+	it("says that new results can be incomplete", async () => {
+		showHost(
+			{ cve_limit: { resets_at, incomplete: true } },
+			{ vulnerabilities: [cve] },
+		);
+		expect(
+			await screen.findByText(
+				`Monthly CVE limit reached, so CVEs can be missing here. ${again}`,
+			),
+		).toBeInTheDocument();
+	});
+
+	it("keeps the limit from a client login, but not that the host is not checked", async () => {
+		showHost(
+			{ cve_limit: null, not_checked: true },
+			{ last_scan: { status: "failed", error: null } },
+		);
+		expect(
+			await screen.findByRole("heading", { name: "Not checked yet" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/Monthly CVE limit/)).toBeNull();
+	});
+
+	it.each([
+		["Proxmox VE 9.1", { scanned: true }, [cve], 1],
+		["Proxmox VE 9.1", { scanned: true }, [], 1],
+		["Proxmox Backup Server 4.0", { scanned: false }, [], 1],
+		["Debian GNU/Linux 13", { scanned: true }, [cve], 0],
+	])(
+		"names the unchecked kernel of %s, %j",
+		async (os, host, vulnerabilities, shown) => {
+			showHost(
+				{ os, cve_limit: null, ...host },
+				{ vulnerabilities, last_scan: null },
+			);
+			await screen.findByText(
+				host.scanned
+					? `Vulnerabilities (${vulnerabilities.length})`
+					: "This host has not been scanned yet",
+			);
+			expect(
+				screen.queryAllByText(
+					"The Proxmox kernel is not checked for CVEs yet.",
+				),
+			).toHaveLength(shown);
+		},
+	);
+
+	it.each([
+		[
+			{ count: 1, names: ["/opt/one"] },
+			"1 program reports no version, so CVEs in its own code could not be checked: /opt/one.",
+		],
+		[
+			{ count: 2, names: ["a.b/one", "a.b/two"] },
+			"2 programs report no version, so CVEs in their own code could not be checked: a.b/one and a.b/two.",
+		],
+		[
+			{ count: 5, names: ["a.b/one", "a.b/two"] },
+			"5 programs report no version, so CVEs in their own code could not be checked: a.b/one, a.b/two and 3 more.",
+		],
+	])("names programs without a version: %j", async (no_version, text) => {
+		showHost({ cve_limit: null }, { no_version, last_scan: null });
+		expect(await screen.findByText(text)).toBeInTheDocument();
+	});
+
+	it("says nothing when every program has a version", async () => {
+		showHost({ cve_limit: null }, { no_version: null, last_scan: null });
+		await screen.findByText("Vulnerabilities (0)");
+		expect(screen.queryByText(/no version/)).toBeNull();
+	});
+
+	it("says that CVE details are missing", async () => {
+		showHost(
+			{ cve_limit: null },
+			{
+				vulnerabilities: [cve],
+				last_scan: {
+					status: "partial",
+					error:
+						"CVE details could not all be loaded, so CVEs can be missing here",
+				},
+			},
+		);
+		expect(
+			await screen.findByText(
+				"The last scan is incomplete: CVE details could not all be loaded, so CVEs can be missing here.",
+			),
+		).toBeInTheDocument();
+	});
+
+	it.each([
+		[
+			"that is partial with an error text",
+			{ cve_limit: null },
+			{ status: "partial", error: "3 items not answered by the CVE service" },
+		],
+		[
+			"that is partial at the CVE limit",
+			{ cve_limit: { resets_at, incomplete: true } },
+			{ status: "partial", error: null, reason: "cve_limit" },
+		],
+		[
+			"that is partial at the CVE limit, then a failed one",
+			{ cve_limit: { resets_at, incomplete: true } },
+			{ status: "failed", error: "timeout", reason: null },
+		],
+		[
+			"that is partial in a client login",
+			{ cve_limit: null },
+			{ status: "partial", error: null, reason: null },
+		],
+		[
+			"that failed",
+			{ not_checked: false, cve_limit: null },
+			{ status: "failed", error: "timeout", reason: null },
+		],
+	])(
+		"does not call an empty list clean after a scan %s",
+		async (_name, host, last_scan) => {
+			showHost(host, { last_scan });
+			const title = await screen.findByRole("heading", {
+				name: "No CVEs found so far",
+			});
+			expect(
+				screen.getByText(
+					"The last scan did not check everything on this host, so CVEs can be missing here.",
+				),
+			).toBeInTheDocument();
+			expect(
+				title.parentElement.querySelector(".lucide-scan-search"),
+			).not.toBeNull();
+			expect(screen.queryByText("No known vulnerabilities")).toBeNull();
+			expect(screen.queryByText(/matches a known CVE/)).toBeNull();
+		},
+	);
+
+	it("calls an empty list clean after a complete scan", async () => {
+		showHost(
+			{ cve_limit: null },
+			{ last_scan: { status: "completed", error: null, reason: null } },
+		);
+		const title = await screen.findByRole("heading", {
+			name: "No known vulnerabilities",
+		});
+		expect(
+			screen.getByText(
+				"No installed package on this host matches a known CVE.",
+			),
+		).toBeInTheDocument();
+		expect(title.parentElement.querySelector("svg")).not.toHaveClass(
+			"lucide-scan-search",
+		);
+		expect(screen.queryByText("No CVEs found so far")).toBeNull();
+	});
+
+	it("keeps a host that is not checked apart from a partial scan", async () => {
+		showHost(
+			{ not_checked: true, cve_limit: { resets_at, incomplete: true } },
+			{ last_scan: { status: "partial", error: null, reason: "cve_limit" } },
+		);
+		expect(
+			await screen.findByRole("heading", { name: "Not checked yet" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText("No CVEs found so far")).toBeNull();
+	});
+
+	it("marks the host in the list and the scan in the history", async () => {
+		vulnAPI.getHosts.mockResolvedValue([
+			{
+				host_id: "h1",
+				hostname: "web1",
+				scanned: true,
+				not_checked: true,
+				risk: 0,
+				cve_limit: { resets_at, incomplete: false },
+			},
+		]);
+		vulnAPI.getScans.mockResolvedValue([
+			{
+				id: "s1",
+				host_id: "h1",
+				hostname: "web1",
+				status: "failed",
+				error: null,
+				reason: "cve_limit",
+				resets_at,
+			},
+		]);
+		const { unmount } = renderPage("/vulnerabilities?tab=hosts");
+		expect((await screen.findAllByText("Not checked yet")).length).toBe(2);
+		unmount();
+		renderPage("/vulnerabilities?tab=scans");
+		expect(
+			(await screen.findAllByText(`Monthly CVE limit reached. ${again}`))
+				.length,
+		).toBe(2);
+	});
+
+	it("does not show an empty fleet as clean when nothing is checked", async () => {
+		vulnAPI.getSummary.mockResolvedValue({
+			...summaryFixture,
+			cve_limit: { resets_at },
+			totals: { hosts_total: 2, hosts_scanned: 0, hosts_not_checked: 2 },
+		});
+		vulnAPI.getCves.mockResolvedValue({ items: [], total: 0 });
+		const { unmount } = renderPage("/vulnerabilities?tab=cves");
+		expect(await screen.findByText("Not checked yet")).toBeInTheDocument();
+		expect(screen.queryByText("No open CVEs")).toBeNull();
+		expect(screen.getByTestId("coverage-note")).toHaveTextContent(
+			"None of the 2 hosts has been checked yet, so nothing is known about them.",
+		);
+		unmount();
+		renderOverview();
+		expect(
+			await screen.findByText("No host is checked yet"),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/Nothing to do right now/)).toBeNull();
+	});
+});

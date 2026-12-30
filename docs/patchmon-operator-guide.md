@@ -152,7 +152,7 @@ ghcr.io/patchmon/patchmon-server
 | Tag | Description |
 |-----|-------------|
 | `latest` | Latest stable release |
-| `x.y.z` | Exact version pin (e.g. `2.2.0`) |
+| `x.y.z` | Exact version pin (e.g. `2.2.1`) |
 | `x.y` | Latest patch in a minor series (e.g. `2.2`) |
 | `x` | Latest minor and patch in a major series (e.g. `2`) |
 | `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
@@ -288,7 +288,7 @@ If you prefer to control when you update, pin the image tag in your `docker-comp
 ```yaml
 services:
   server:
-    image: ghcr.io/patchmon/patchmon-server:2.2.0
+    image: ghcr.io/patchmon/patchmon-server:2.2.1
 ```
 
 Then pull and restart when you are ready to upgrade:
@@ -394,7 +394,7 @@ The community script always installs the newest version. It cannot install an ol
 6. Check that the server can offer every agent. As root in the container, with the version you have now:
 
    ```bash
-   /opt/patchmon/patchmon-server agent-files --without-macos 2.2.0 /opt/patchmon/agents
+   /opt/patchmon/patchmon-server agent-files --without-macos 2.2.1 /opt/patchmon/agents
    ```
 
    This must list ten files and end without an error.
@@ -957,7 +957,7 @@ If your version of the chart still ships with separate backend and frontend depl
 | Tag | Description |
 |-----|-------------|
 | `latest` | Latest stable release |
-| `x.y.z` | Exact version pin (e.g. `2.2.0`) |
+| `x.y.z` | Exact version pin (e.g. `2.2.1`) |
 | `x.y` | Latest patch in a minor series (e.g. `2.2`) |
 | `x` | Latest minor and patch in a major series (e.g. `2`) |
 | `edge` | Latest development build from the main branch, published separately as `ghcr.io/patchmon/patchmon-server-edge:edge`. Unstable, for testing only. |
@@ -1273,7 +1273,7 @@ For detailed reverse proxy configuration (Nginx, Caddy, Traefik), see [Reverse p
 helm upgrade patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
   -n patchmon \
   -f values-prod.yaml \
-  --set global.imageTag=2.2.0
+  --set global.imageTag=2.2.1
 ```
 
 When the new pod starts, `golang-migrate` applies any pending schema migrations automatically. No manual Job is required.
@@ -1291,7 +1291,7 @@ The upgrade then starts the new version. If your chart or manifest does not set 
 ```yaml
 server:
   image:
-    tag: "2.2.0"
+    tag: "2.2.1"
 ```
 
 #### Upgrading the chart version
@@ -1334,7 +1334,7 @@ This changes every image pull to use the specified registry:
 
 - `registry.example.com/postgres:17-alpine`
 - `registry.example.com/redis:7-alpine`
-- `registry.example.com/patchmon/patchmon-server:2.2.0`
+- `registry.example.com/patchmon/patchmon-server:2.2.1`
 
 #### Number of server replicas
 
@@ -8855,7 +8855,7 @@ ls -la /usr/local/bin/patchmon-agent.backup.*
 **Common causes:**
 
 - **Update loop cooldown**: the agent refuses to re-update within 5 minutes of the last attempt. Wait 5 minutes.
-- **Server has not shipped a new binary**: verify on the server that the file in `AGENT_BINARIES_DIR` (or `AGENTS_DIR`) matches the expected architecture. From 2.2.0, `patchmon-server agent-files 2.2.0` (with the version you expect) checks every agent file the server offers and names each one it cannot offer as that version.
+- **Server has not shipped a new binary**: verify on the server that the file in `AGENT_BINARIES_DIR` (or `AGENTS_DIR`) matches the expected architecture. From 2.2.0, `patchmon-server agent-files 2.2.1` (with the version you expect) checks every agent file the server offers and names each one it cannot offer as that version.
 - **Hash mismatch**: the server must send a SHA-256 hash of the binary. If it doesn't, the agent refuses to install (this is mandatory for security, not a bug). Update your server to a release that provides hashes.
 - **SSL error during download**: treat as [Cannot reach server: TLS](#cannot-reach-server-tls). Fix the certificate trust rather than turning verification off.
 - **Auto-update disabled**: the agent log says `Auto-update is disabled in server settings` or `Auto-update is disabled for this host`. Enable it at **Settings → Agent Updates → Enable Automatic Agent Updates** and the per-host toggle on the host detail page.
@@ -9159,7 +9159,7 @@ The licences of PatchMon and the licences of the third-party software in it are 
 To copy them out of an image without starting it:
 
 ```bash
-cid=$(docker create ghcr.io/patchmon/patchmon-server:2.2.0)
+cid=$(docker create ghcr.io/patchmon/patchmon-server:2.2.1)
 docker cp "$cid:/app/licences" .
 docker rm "$cid"
 ```
@@ -9180,13 +9180,13 @@ The CLI must be signed in to GitHub, with `gh auth login` or with a token in `GH
 
 ```bash
 gh attestation verify \
-  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  oci://ghcr.io/patchmon/patchmon-server:2.2.1 \
   --repo PatchMon/PatchMon \
   --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
-  --source-ref refs/tags/v2.2.0
+  --source-ref refs/tags/v2.2.1
 ```
 
-Replace `2.2.0` with the version you are deploying, in both places. The command works for every release from 2.1.3.
+Replace `2.2.1` with the version you are deploying, in both places. The command works for every release from 2.1.3.
 
 - `--signer-workflow` accepts only an attestation signed by the workflow that builds our release images.
 - `--source-ref` accepts only a build of that release tag. Without it, a development build of the main branch passes as well.
@@ -9202,7 +9202,7 @@ gh attestation verify \
   oci://ghcr.io/patchmon/patchmon-server@sha256:<digest> \
   --repo PatchMon/PatchMon \
   --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
-  --source-ref refs/tags/v2.2.0
+  --source-ref refs/tags/v2.2.1
 ```
 
 ### Verifying release binaries
@@ -9227,10 +9227,10 @@ To get the image SBOM, verify its attestation and write the contents to a file:
 
 ```bash
 gh attestation verify \
-  oci://ghcr.io/patchmon/patchmon-server:2.2.0 \
+  oci://ghcr.io/patchmon/patchmon-server:2.2.1 \
   --repo PatchMon/PatchMon \
   --signer-workflow PatchMon/PatchMon/.github/workflows/docker.yml \
-  --source-ref refs/tags/v2.2.0 \
+  --source-ref refs/tags/v2.2.1 \
   --predicate-type https://cyclonedx.org/bom \
   --format json \
   --jq '.[0].verificationResult.statement.predicate' > sbom-image.cdx.json
@@ -9254,7 +9254,7 @@ One component is in neither file: the SCAP security policy content used for comp
 Verification works against a digest, so you can check an image that is already on the host:
 
 ```bash
-docker image inspect ghcr.io/patchmon/patchmon-server:2.2.0 \
+docker image inspect ghcr.io/patchmon/patchmon-server:2.2.1 \
   --format '{{index .RepoDigests 0}}'
 ```
 
@@ -9267,7 +9267,7 @@ Feed the resulting `name@sha256:...` value to `gh attestation verify` with the `
 GitHub has no attestation for that digest. This is expected in two cases:
 
 - Images of releases before 2.1.3 have no attestation.
-- The digest is that of one platform (`linux/amd64` or `linux/arm64`). The attestation belongs to the digest of the whole image, which is the one that `docker buildx imagetools inspect ghcr.io/patchmon/patchmon-server:2.2.0` shows at the top.
+- The digest is that of one platform (`linux/amd64` or `linux/arm64`). The attestation belongs to the digest of the whole image, which is the one that `docker buildx imagetools inspect ghcr.io/patchmon/patchmon-server:2.2.1` shows at the top.
 
 In any other case, do not deploy the image.
 

@@ -17,7 +17,7 @@ import {
 	useUrlSearch,
 } from "./shared";
 import { SortTh, useSortable } from "./sortable";
-import { useVulnCoverage } from "./useVulnCoverage";
+import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
 import { vulnAPI, vulnKeys } from "./vulnApi";
 import { severityRank } from "./vulnUtils";
 
@@ -56,6 +56,7 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 	const [search, setSearch, urlSearch] = useUrlSearch("q");
 	const q = urlSearch.toLowerCase();
 	const coverage = useVulnCoverage();
+	const nothingChecked = useNothingChecked();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.packages,
 		queryFn: vulnAPI.getPackages,
@@ -82,10 +83,12 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 			{(data || []).length === 0 ? (
 				<EmptyState
 					icon={Package}
-					title="No vulnerable packages"
+					title={nothingChecked ? "Not checked yet" : "No vulnerable packages"}
 					note={coverage}
 				>
-					No installed package matches a known vulnerability.
+					{nothingChecked
+						? null
+						: "No installed package matches a known vulnerability."}
 				</EmptyState>
 			) : filtered.length === 0 ? (
 				<EmptyState icon={Search} title="No packages match your search" />

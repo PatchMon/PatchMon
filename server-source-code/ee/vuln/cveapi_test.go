@@ -165,7 +165,7 @@ func TestEnrichBatchesIDs(t *testing.T) {
 	m := &matcher{api: &cveapiClient{base: api.srv.URL, http: api.srv.Client()}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	st := &fakeCVEStore{}
 	ids := testIDs(1600)
-	if n := m.enrich(context.Background(), st, credential{header: "PMLIC x", licence: true}, ids); n != 1600 {
+	if n, _ := m.enrich(context.Background(), st, credential{header: "PMLIC x", licence: true}, ids); n != 1600 {
 		t.Fatalf("enrich returned %d", n)
 	}
 	if b, s := api.batches.Load(), api.singles.Load(); b != 4 || s != 0 || api.maxBatch.Load() != maxSearchIDs {
@@ -188,7 +188,7 @@ func TestEnrichFallsBackPerIDWithoutIDsFilter(t *testing.T) {
 	api := newFakeCVEAPI(t, false, evenKnown)
 	m := &matcher{api: &cveapiClient{base: api.srv.URL, http: api.srv.Client()}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	st := &fakeCVEStore{}
-	m.enrich(context.Background(), st, credential{header: "Bearer k"}, testIDs(6))
+	_, _ = m.enrich(context.Background(), st, credential{header: "Bearer k"}, testIDs(6))
 	if b, s := api.batches.Load(), api.singles.Load(); b != 0 || s != 6 {
 		t.Fatalf("requests: %d batches, %d single, want 0 and 6", b, s)
 	}
@@ -207,7 +207,7 @@ func TestEnrichKeepsBatchOnOtherErrors(t *testing.T) {
 	defer srv.Close()
 	m := &matcher{api: &cveapiClient{base: srv.URL, http: srv.Client()}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	st := &fakeCVEStore{}
-	m.enrich(context.Background(), st, credential{header: "Bearer k"}, append(testIDs(2), "not-a-cve"))
+	_, _ = m.enrich(context.Background(), st, credential{header: "Bearer k"}, append(testIDs(2), "not-a-cve"))
 	if calls.Load() != 1 || st.writes != 0 || len(st.stubs) != 0 {
 		t.Fatalf("calls = %d writes = %d stubs = %v: a non-ids error must neither fall back nor stub", calls.Load(), st.writes, st.stubs)
 	}
@@ -232,7 +232,7 @@ func TestEnrichStoresFirstHalfWhenSecondFails(t *testing.T) {
 	defer srv.Close()
 	m := &matcher{api: &cveapiClient{base: srv.URL, http: srv.Client(), respLimit: 1024}, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	st := &fakeCVEStore{}
-	m.enrich(context.Background(), st, credential{header: "Bearer k"}, testIDs(4))
+	_, _ = m.enrich(context.Background(), st, credential{header: "Bearer k"}, testIDs(4))
 	if calls.Load() != 3 || len(st.docs) != 1 || len(st.stubs) != 1 {
 		t.Fatalf("calls = %d docs = %d stubs = %v", calls.Load(), len(st.docs), st.stubs)
 	}

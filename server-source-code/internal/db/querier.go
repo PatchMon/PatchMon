@@ -1171,6 +1171,7 @@ type Querier interface {
 	ListVulnCveIDsAfter(ctx context.Context, arg ListVulnCveIDsAfterParams) ([]string, error)
 	ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVulnCveInfoRow, error)
 	ListVulnHostStates(ctx context.Context, hostID *string) ([]ListVulnHostStatesRow, error)
+	ListVulnHostsAtCveLimit(ctx context.Context, arg ListVulnHostsAtCveLimitParams) ([]ListVulnHostsAtCveLimitRow, error)
 	ListVulnHostsForCves(ctx context.Context, ids []string) ([]string, error)
 	ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error)
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)

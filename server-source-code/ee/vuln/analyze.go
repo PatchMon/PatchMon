@@ -154,6 +154,57 @@ func parsePURL(purl string) (name, version string) {
 	return name, version
 }
 
+func hasVersion(purl string) bool {
+	_, version := parsePURL(purl)
+	return version != "" && version != "(devel)"
+}
+
+func builtWithoutVersion(u Unmanaged) bool {
+	switch u.Kind {
+	case "go":
+		return u.Version == "" || strings.HasPrefix(u.Version, "go")
+	case "container":
+		return strings.HasPrefix(u.Version, "go") || u.Version == "" && len(u.PURLs) > 0
+	}
+	return false
+}
+
+const shownUnversioned = 10
+
+func unversioned(inv *Inventory) any {
+	seen, names := map[string]bool{}, []string{}
+	note := func(key, name string) {
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		if len(names) < shownUnversioned {
+			names = append(names, name)
+		}
+	}
+	notePURL := func(purl string) {
+		if purl != "" && !hasVersion(purl) {
+			name, _ := parsePURL(purl)
+			note(purl, name)
+		}
+	}
+	for _, p := range inv.Packages {
+		notePURL(p.PURL)
+	}
+	for _, u := range inv.Unmanaged {
+		if builtWithoutVersion(u) {
+			note(u.Path, u.Path)
+		}
+		for _, purl := range u.PURLs {
+			notePURL(purl)
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	return map[string]any{"count": len(seen), "names": names}
+}
+
 func newestKernel(k Kernel) string {
 	newest := ""
 	for _, v := range k.Installed {
@@ -251,7 +302,7 @@ func planItems(inv *Inventory) []plannedItem {
 	var out []plannedItem
 	index := map[string]int{}
 	add := func(it plannedItem) {
-		if it.key == "" {
+		if it.key == "" || (it.kind == "purl" && !hasVersion(it.key)) {
 			return
 		}
 		i, ok := index[it.key]

@@ -32,6 +32,7 @@ import {
 } from "./shared";
 import { SortTh, useSortable } from "./sortable";
 import { limitReasonText, vulnAPI, vulnKeys } from "./vulnApi";
+import { cveLimitText } from "./vulnUtils";
 
 const ACCESSORS = {
 	hostname: (h) => h.hostname,
@@ -43,6 +44,13 @@ const ACCESSORS = {
 	exposed: (h) => (h.exposed ? 1 : 0),
 	findings: (h) => Number(h.findings) || 0,
 	last_scan: (h) => (h.last_scan_at ? new Date(h.last_scan_at).getTime() : 0),
+};
+
+const unscannedLabel = (h) => {
+	if (h.not_checked) return "Not checked yet";
+	return h.limit_reason === "host_limit"
+		? "Not scanned: host limit"
+		: "Not scanned";
 };
 
 export const ExposedBadge = ({ exposed }) =>
@@ -225,22 +233,22 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 												)}
 											</td>
 											<td className={TD_CLASS}>
-												{h.scanned === false ? (
+												{h.not_checked || h.scanned === false ? (
 													<span
 														className="badge-secondary whitespace-nowrap"
 														title={
-															h.limit_reason
-																? limitReasonText(
-																		h.limit_reason,
-																		h.limit_value,
-																		workspacesOn,
-																	)
-																: undefined
+															h.cve_limit
+																? cveLimitText(h.cve_limit)
+																: h.limit_reason
+																	? limitReasonText(
+																			h.limit_reason,
+																			h.limit_value,
+																			workspacesOn,
+																		)
+																	: undefined
 														}
 													>
-														{h.limit_reason === "host_limit"
-															? "Not scanned: host limit"
-															: "Not scanned"}
+														{unscannedLabel(h)}
 													</span>
 												) : (
 													<RiskMeter score={h.risk} />
@@ -372,12 +380,8 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 										</div>
 										<FirewallBadge firewall={h.firewall} />
 									</div>
-									{h.scanned === false ? (
-										<span className="badge-secondary">
-											{h.limit_reason === "host_limit"
-												? "Not scanned: host limit"
-												: "Not scanned"}
-										</span>
+									{h.not_checked || h.scanned === false ? (
+										<span className="badge-secondary">{unscannedLabel(h)}</span>
 									) : (
 										<RiskMeter score={h.risk} />
 									)}

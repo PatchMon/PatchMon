@@ -38,6 +38,15 @@ describe("security coverage sentences", () => {
 	});
 
 	it("never claims coverage when nothing was scanned", () => {
+		expect(
+			vulnCoverageSentence(
+				{ hosts_scanned: 2, hosts_not_checked: 1, hosts_total: 4 },
+				null,
+				{ scope: "exposure" },
+			),
+		).toBe(
+			"Checked 2 of 4 hosts. 1 host has not been scanned yet, so nothing is known about it. 1 host is not checked yet, so nothing is known about its CVEs.",
+		);
 		expect(vulnCoverageSentence({ hosts_scanned: 0, hosts_total: 3 })).toBe(
 			"None of the 3 hosts has been scanned yet, so nothing is known about them.",
 		);

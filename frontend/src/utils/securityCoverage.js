@@ -9,10 +9,15 @@ const CVE_SCOPE =
 export const vulnCoverage = (totals = {}) => {
 	const total = toInt(totals?.hosts_total);
 	const scanned = Math.min(toInt(totals?.hosts_scanned), total);
+	const notChecked = Math.min(
+		toInt(totals?.hosts_not_checked),
+		total - scanned,
+	);
 	return {
 		total,
 		scanned,
-		unscanned: total - scanned,
+		notChecked,
+		unscanned: total - scanned - notChecked,
 		unconfirmed: toInt(totals?.unconfirmed),
 	};
 };
@@ -53,14 +58,19 @@ export const vulnCoverageSentence = (
 	lastScanAt,
 	{ scope = "cve" } = {},
 ) => {
-	const { total, scanned, unscanned, unconfirmed } = vulnCoverage(totals);
+	const { total, scanned, notChecked, unscanned, unconfirmed } =
+		vulnCoverage(totals);
 	if (total === 0) return "No hosts are enrolled, so nothing has been checked.";
 	if (scanned === 0)
-		return `None of the ${count(total, "host", "hosts")} has been scanned yet, so nothing is known about them.`;
+		return `None of the ${count(total, "host", "hosts")} has been ${notChecked > 0 ? "checked" : "scanned"} yet, so nothing is known about them.`;
 	const parts = [`${checkedHostsPhrase(scanned, total)}.`];
 	if (unscanned > 0)
 		parts.push(
 			`${count(unscanned, "host has", "hosts have")} not been scanned yet, so nothing is known about ${unscanned === 1 ? "it" : "them"}.`,
+		);
+	if (notChecked > 0)
+		parts.push(
+			`${count(notChecked, "host is", "hosts are")} not checked yet, so nothing is known about ${notChecked === 1 ? "its" : "their"} CVEs.`,
 		);
 	parts.push(lastScanSentence(lastScanAt));
 	if (scope === "cve") {

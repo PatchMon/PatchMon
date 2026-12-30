@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -559,5 +560,27 @@ func TestAClientUserSeesOnlyTheirOwnMembership(t *testing.T) {
 	}
 	if got := strings.Join(rows["users"], " "); !strings.Contains(got, mate) {
 		t.Errorf("the colleague is not in the users view, so the check above proves nothing: %s", got)
+	}
+}
+
+func TestAClientLoginDoesNotLearnOfTheCVELimit(t *testing.T) {
+	r := newRig(t, rigOptions{modules: allModules})
+	seedAll(r)
+	o := r.alpha
+	r.exec(`UPDATE vuln_host_state SET cves = 0, unconfirmed = 0, matched_at = NOW() - INTERVAL '1 hour'`)
+	for _, id := range o.hosts {
+		r.insert("vuln_scans", map[string]any{"id": "s-" + id, "host_id": id, "trigger": "agent", "status": "failed", "started_at": time.Now(), "finished_at": time.Now(), "error": "cve_limit_reached 2027-02-01T00:00:00Z"})
+	}
+	for who, client := range map[string]bool{o.userName: true, staff + "-admin": false} {
+		token := r.login(who)
+		for _, path := range []string{"/hosts", "/hosts/" + o.hosts[0], "/summary"} {
+			rec := r.do(token, http.MethodGet, "/api/v1/vulnerabilities"+path, "")
+			body := rec.Body.String()
+			told := strings.Contains(body, "2027-02-01") || strings.Contains(body, `"reason":"cve_limit"`) || strings.Contains(body, `"cve_limit":{`)
+			unchecked := strings.Contains(body, `"not_checked":true`) || (path == "/summary" && !strings.Contains(body, `"hosts_not_checked":0`))
+			if rec.Code != http.StatusOK || told == client || !unchecked {
+				t.Errorf("%s %s: %d, told %v, not checked %v: %s", who, path, rec.Code, told, unchecked, body)
+			}
+		}
 	}
 }

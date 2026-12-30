@@ -1,14 +1,17 @@
 import { ScanSearch, Server } from "lucide-react";
 import { Link } from "react-router-dom";
 import { EmptyState } from "./shared";
+import { cveLimitText } from "./vulnUtils";
 
-export const vulnSetupNeeded = (totals = {}) => {
+export const vulnSetupNeeded = (totals = {}, actions = []) => {
 	const noHosts = (totals.hosts_total ?? 0) === 0;
-	const neverScanned = !noHosts && (totals.hosts_scanned ?? 0) === 0;
+	const hasOldFindings = totals.hosts_not_checked > 0 && actions.length > 0;
+	const neverScanned =
+		!noHosts && (totals.hosts_scanned ?? 0) === 0 && !hasOldFindings;
 	return { noHosts, neverScanned, blocked: noHosts || neverScanned };
 };
 
-const VulnSetupState = ({ totals = {}, canScan, readOnly, scan }) => {
+const VulnSetupState = ({ totals = {}, cveLimit, canScan, readOnly, scan }) => {
 	const { noHosts } = vulnSetupNeeded(totals);
 	if (noHosts) {
 		return (
@@ -29,6 +32,15 @@ const VulnSetupState = ({ totals = {}, canScan, readOnly, scan }) => {
 					Vulnerability scanning runs on hosts with the PatchMon agent. Add a
 					host, then its packages, ports and users are checked here
 					automatically.
+				</EmptyState>
+			</div>
+		);
+	}
+	if (cveLimit) {
+		return (
+			<div className="card">
+				<EmptyState icon={ScanSearch} title="No host is checked yet">
+					{cveLimitText(cveLimit)}
 				</EmptyState>
 			</div>
 		);
