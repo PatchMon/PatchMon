@@ -20,6 +20,7 @@ const (
 	defaultCVEAPIURL = "https://api.cve.ms"
 	maxMatchItems    = 200
 	maxResponseBytes = 8 << 20
+	maxErrorBytes    = 4 << 10
 	maxVulnsPerItem  = 200
 	maxSearchIDs     = 500
 
@@ -294,11 +295,8 @@ func (c *cveapiClient) doH(ctx context.Context, cred credential, method, path st
 		return resp.Header, fmt.Errorf("%w (%d bytes)", errResponseTooLarge, limit)
 	}
 	if resp.StatusCode/100 != 2 {
-		msg := string(raw)
-		if len(msg) > 300 {
-			msg = msg[:300]
-		}
-		return resp.Header, &apiError{Status: resp.StatusCode, Body: msg, full: raw, reset: resp.Header.Get("X-Lookups-Reset")}
+		kept := bytes.Clone(raw[:min(len(raw), maxErrorBytes)])
+		return resp.Header, &apiError{Status: resp.StatusCode, Body: string(kept[:min(len(kept), 300)]), full: kept, reset: resp.Header.Get("X-Lookups-Reset")}
 	}
 	return resp.Header, json.Unmarshal(raw, out)
 }

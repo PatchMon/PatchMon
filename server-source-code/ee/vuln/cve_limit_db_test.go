@@ -317,6 +317,32 @@ func TestLookupsOneByOneStopAtTheCVELimit(t *testing.T) {
 	}
 }
 
+func TestAnErrorKeepsOnlyTheStartOfItsBody(t *testing.T) {
+	for body, code := range map[string]string{
+		`{"error":"lookups_exhausted"}`:                                      codeLookupsExhausted,
+		`{"error":"rate_limited"}`:                                           "rate_limited",
+		`{"error":"internal","detail":"` + strings.Repeat("x", 1<<20) + `"}`: "",
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = io.WriteString(w, body)
+		}))
+		c := &cveapiClient{base: srv.URL, http: srv.Client()}
+		_, err := c.match(t.Context(), credential{}, "/v1/match/purl", nil)
+		srv.Close()
+		var ae *apiError
+		if !errors.As(err, &ae) {
+			t.Fatal(err)
+		}
+		if ae.code() != code || (lookupsRefusal(err) != nil) != (code == codeLookupsExhausted) || tryAgainSoon(err) == (code == codeLookupsExhausted) {
+			t.Errorf("%.40s: code %q", body, ae.code())
+		}
+		if len(ae.full) != min(len(body), maxErrorBytes) || cap(ae.full) > 2*maxErrorBytes || len(ae.Body) > 300 {
+			t.Errorf("%.40s: keeps %d of %d bytes, message %d", body, len(ae.full), cap(ae.full), len(ae.Body))
+		}
+	}
+}
+
 func TestOnlyOtherRefusalsAreAskedAgainSoon(t *testing.T) {
 	refusal := func(status int, body string) error {
 		return fmt.Errorf("x: %w", &apiError{Status: status, full: []byte(body)})
