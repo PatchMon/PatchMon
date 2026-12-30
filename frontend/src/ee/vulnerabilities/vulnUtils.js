@@ -381,5 +381,5 @@ export const noVersionText = (unversioned) => {
 	const more = count - names.length;
 	const listed = more > 0 ? [...names, `${more} more`] : names;
 	const one = count === 1;
-	return `${count.toLocaleString("en-GB")} ${one ? "program reports" : "programs report"} no version, so ${one ? "it" : "they"} could not be checked: ${new Intl.ListFormat("en-GB").format(listed)}.`;
+	return `${count.toLocaleString("en-GB")} ${one ? "program reports" : "programs report"} no version, so CVEs in ${one ? "its" : "their"} own code could not be checked: ${new Intl.ListFormat("en-GB").format(listed)}.`;
 };

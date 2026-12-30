@@ -1,6 +1,7 @@
 package vuln
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -360,19 +361,21 @@ func TestProgramsWithoutAVersionAreNotLookedUp(t *testing.T) {
 	const devel, empty, normal, odd = "pkg:golang/github.com/stripe/stripe-cli@%28devel%29", "pkg:golang/example.com/own", "pkg:golang/example.com/lib@v1.2.0", "pkg:golang/example.com/odd@unknown"
 	for name, tc := range map[string]struct {
 		purls  []string
+		goVer  string
 		status string
 		total  int
 		count  float64
 		names  []any
 	}{
-		"only such programs":    {[]string{devel, empty, normal}, "completed", 1, 2, []any{"github.com/stripe/stripe-cli", "example.com/own"}},
-		"and a real unanswered": {[]string{devel, normal, odd}, "partial", 2, 1, []any{"github.com/stripe/stripe-cli"}},
-		"none":                  {[]string{normal}, "completed", 1, 0, nil},
+		"only such programs":    {[]string{devel, empty, normal}, "", "completed", 1, 2, []any{"github.com/stripe/stripe-cli", "example.com/own"}},
+		"and a real unanswered": {[]string{devel, normal, odd}, "", "partial", 2, 1, []any{"github.com/stripe/stripe-cli"}},
+		"none":                  {[]string{normal}, "", "completed", 1, 0, nil},
+		"built from source":     {[]string{"pkg:golang/stdlib@1.26.11", normal, devel}, "go1.26.11", "completed", 2, 3, []any{"/opt/a", "github.com/stripe/stripe-cli", "/opt/b"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newLimitRig(t)
 			r.unanswered = odd
-			r.report("h", &Inventory{Unmanaged: []Unmanaged{{Path: "/opt/a", PURLs: tc.purls}, {Path: "/opt/b", PURLs: tc.purls}}})
+			r.report("h", &Inventory{Unmanaged: []Unmanaged{{Path: "/opt/a", Kind: "go", Version: cmp.Or(tc.goVer, "v1.0.0"), PURLs: tc.purls}, {Path: "/opt/b", Kind: "go", Version: cmp.Or(tc.goVer, "v1.0.0"), PURLs: tc.purls}}})
 			if err := r.m.ProcessTask(t.Context(), r.start("h", "s1")); err != nil {
 				t.Fatal(err)
 			}
@@ -385,6 +388,36 @@ func TestProgramsWithoutAVersionAreNotLookedUp(t *testing.T) {
 				t.Errorf("page: %v", got)
 			}
 		})
+	}
+}
+
+func TestGoProgramsBuiltFromSourceAreNamedByPath(t *testing.T) {
+	stdlib := []string{"pkg:golang/stdlib@1.26.11"}
+	many := make([]Unmanaged, shownUnversioned+2)
+	for i := range many {
+		many[i] = Unmanaged{Path: fmt.Sprintf("/opt/%d", i), Kind: "go", Version: "go1.26.11", PURLs: stdlib}
+	}
+	if got, _ := unversioned(&Inventory{Unmanaged: many}).(map[string]any); got["count"] != len(many) || len(got["names"].([]string)) != shownUnversioned {
+		t.Errorf("many: %v", got)
+	}
+	for name, tc := range map[string]struct {
+		programs []Unmanaged
+		want     []string
+	}{
+		"go":                      {[]Unmanaged{{Path: "/a", Kind: "go", Version: "go1.26.11", PURLs: stdlib}}, []string{"/a"}},
+		"experiment toolchain":    {[]Unmanaged{{Path: "/a", Kind: "go", Version: "go1.22.1 X:boringcrypto", PURLs: stdlib}}, []string{"/a"}},
+		"development toolchain":   {[]Unmanaged{{Path: "/a", Kind: "go"}}, []string{"/a"}},
+		"container":               {[]Unmanaged{{Path: "/a", Kind: "container", Version: "go1.26.11", PURLs: stdlib}}, []string{"/a"}},
+		"one path in two":         {[]Unmanaged{{Path: "/a", Kind: "container", Version: "go1.26.11", PURLs: stdlib}, {Path: "/a", Kind: "container", Version: "go1.25.1", PURLs: stdlib}}, []string{"/a"}},
+		"real version":            {[]Unmanaged{{Path: "/a", Kind: "go", Version: "v1.2.0", PURLs: stdlib}, {Path: "/b", Kind: "container", Version: "v0.0.0-20260101000000-abcdef123456", PURLs: stdlib}}, nil},
+		"not a Go program":        {[]Unmanaged{{Path: "/a", Kind: "elf"}, {Path: "/b", Kind: "container"}}, nil},
+		"dependency without one":  {[]Unmanaged{{Path: "/a", Kind: "go", Version: "v1.2.0", PURLs: []string{"pkg:golang/a.b/c@%28devel%29"}}}, []string{"a.b/c"}},
+		"container, no toolchain": {[]Unmanaged{{Path: "/a", Kind: "container", PURLs: []string{"pkg:golang/a.b/c@v1.0.0"}}}, []string{"/a"}},
+	} {
+		got, _ := unversioned(&Inventory{Unmanaged: tc.programs}).(map[string]any)
+		if len(tc.want) == 0 && got != nil || len(tc.want) > 0 && (got["count"] != len(tc.want) || fmt.Sprint(got["names"]) != fmt.Sprint(tc.want)) {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
 

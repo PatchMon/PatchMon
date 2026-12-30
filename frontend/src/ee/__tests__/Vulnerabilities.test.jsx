@@ -815,16 +815,16 @@ describe("the monthly CVE limit", () => {
 
 	it.each([
 		[
-			{ count: 1, names: ["a.b/one"] },
-			"1 program reports no version, so it could not be checked: a.b/one.",
+			{ count: 1, names: ["/opt/one"] },
+			"1 program reports no version, so CVEs in its own code could not be checked: /opt/one.",
 		],
 		[
 			{ count: 2, names: ["a.b/one", "a.b/two"] },
-			"2 programs report no version, so they could not be checked: a.b/one and a.b/two.",
+			"2 programs report no version, so CVEs in their own code could not be checked: a.b/one and a.b/two.",
 		],
 		[
 			{ count: 5, names: ["a.b/one", "a.b/two"] },
-			"5 programs report no version, so they could not be checked: a.b/one, a.b/two and 3 more.",
+			"5 programs report no version, so CVEs in their own code could not be checked: a.b/one, a.b/two and 3 more.",
 		],
 	])("names programs without a version: %j", async (no_version, text) => {
 		showHost({ cve_limit: null }, { no_version, last_scan: null });

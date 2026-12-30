@@ -159,26 +159,44 @@ func hasVersion(purl string) bool {
 	return version != "" && version != "(devel)"
 }
 
+func builtWithoutVersion(u Unmanaged) bool {
+	switch u.Kind {
+	case "go":
+		return u.Version == "" || strings.HasPrefix(u.Version, "go")
+	case "container":
+		return strings.HasPrefix(u.Version, "go") || u.Version == "" && len(u.PURLs) > 0
+	}
+	return false
+}
+
 const shownUnversioned = 10
 
 func unversioned(inv *Inventory) any {
 	seen, names := map[string]bool{}, []string{}
-	note := func(purl string) {
-		if purl == "" || hasVersion(purl) || seen[purl] {
+	note := func(key, name string) {
+		if seen[key] {
 			return
 		}
-		seen[purl] = true
+		seen[key] = true
 		if len(names) < shownUnversioned {
-			name, _ := parsePURL(purl)
 			names = append(names, name)
 		}
 	}
+	notePURL := func(purl string) {
+		if purl != "" && !hasVersion(purl) {
+			name, _ := parsePURL(purl)
+			note(purl, name)
+		}
+	}
 	for _, p := range inv.Packages {
-		note(p.PURL)
+		notePURL(p.PURL)
 	}
 	for _, u := range inv.Unmanaged {
+		if builtWithoutVersion(u) {
+			note(u.Path, u.Path)
+		}
 		for _, purl := range u.PURLs {
-			note(purl)
+			notePURL(purl)
 		}
 	}
 	if len(seen) == 0 {
