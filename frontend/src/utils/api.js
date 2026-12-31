@@ -246,10 +246,6 @@ export const adminHostsAPI = {
 		api.post("/hosts/bulk/groups/add", { hostIds, groupIds }),
 	toggleAutoUpdate: (hostId, autoUpdate) =>
 		api.patch(`/hosts/${hostId}/auto-update`, { auto_update: autoUpdate }),
-	toggleHostDownAlerts: (hostId, enabled) =>
-		api.patch(`/hosts/${hostId}/host-down-alerts`, {
-			host_down_alerts_enabled: enabled,
-		}),
 	forceAgentUpdate: (hostId) => api.post(`/hosts/${hostId}/force-agent-update`),
 	refreshIntegrationStatus: (hostId) =>
 		api.post(`/hosts/${hostId}/refresh-integration-status`),

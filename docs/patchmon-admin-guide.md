@@ -1111,7 +1111,7 @@ The **Host Detail** page is the single-host workbench in PatchMon. Reach it by c
 
 This page is a guided tour of the layout: what to click and what each tab is for.
 
-**Permission required:** `can_view_hosts` to open the page. A control is shown only to users who hold the permission its action needs, so a read-only user sees the host's details and **Refresh** in the **Actions** menu but no editing pencils or action buttons. `can_manage_hosts` covers renaming, the hostname and IP, groups, notes, agent auto-update and **Update Now**, host-down alert settings, **Fetch report**, **API keys**, Docker **Re-sync**, the policy tab's **Refresh status** and **Delete**. **Patch all** needs `can_manage_patching`, **Reboot** needs `can_reboot_hosts`, and the compliance tab's **Install scanner** and **Run scan now** need `can_manage_compliance`.
+**Permission required:** `can_view_hosts` to open the page. A control is shown only to users who hold the permission its action needs, so a read-only user sees the host's details and **Refresh** in the **Actions** menu but no editing pencils or action buttons. `can_manage_hosts` covers renaming, the hostname and IP, groups, notes, agent auto-update and **Update Now**, **Fetch report**, **API keys**, Docker **Re-sync**, the policy tab's **Refresh status** and **Delete**. **Patch all** needs `can_manage_patching`, **Reboot** needs `can_reboot_hosts`, and the compliance tab's **Install scanner** and **Run scan now** need `can_manage_compliance`.
 
 ### Page Header
 
@@ -1183,7 +1183,7 @@ The tab strip is context-aware. Some tabs only appear under certain conditions:
 |-----|:---:|-------|
 | **Overview** | Yes | Default landing tab: the host's details, recent patch runs, compliance, alerts and notes. |
 | **System** | Yes | Hardware, operating system, network and reboot status. |
-| **Policy** | Yes | The host's effective policy, where each value comes from, integration status, and the host-down alert setting. |
+| **Policy** | Yes | The host's effective policy, where each value comes from, integration status, and whether the host raises [host agent down alerts](#host-down-setting). |
 | **Vulnerabilities** | Yes | Shows a padlock unless the licence includes CVE scanning. |
 | **Activity** | Yes | Timeline of the agent's reports and the jobs sent to it. |
 | **Patching** | Yes | |
@@ -1345,17 +1345,17 @@ Status rows sit above the values:
 
 ### Host-down alerts {#host-down-setting}
 
-At the bottom of the **Policy** tab: whether this host raises host-down alerts. Each host has its own setting. It is hidden when global alerts are disabled in **Settings**.
+The **Reporting** card of the **Policy** tab shows whether this host raises host agent down alerts, after how long the regular check counts it as down, and where each value comes from. If alerts, or the **Host agent down** alert type, are turned off for the whole server, the card says so.
 
-Primary feature: **Host Agent Down Alerts** with three states:
+To change it for this host, click **Edit in Policies** and set **Host agent down alerts** in the **Reporting** section of its override:
 
-- **Inherit from global settings** (default): the host's policy decides and, where no policy sets it, the global alert settings.
-- **Enabled**: create alerts when this host's agent goes down, even if its policy turns them off.
-- **Disabled**: never create alerts for this host, even if its policy or the global setting is on.
+- **Inherit** (default): the host's policy decides and, where no policy sets it, the global alert settings.
+- **On**: raise the alert when this host's agent goes down, even if its policy turns it off. It has no effect while the alert is turned off for the whole server.
+- **Off**: never raise the alert for this host, even if its policy or the global setting is on.
 
-The choice is stored in the host's policy override, the same one you edit in **Host Policies > Host overrides**. **Enabled** has no effect while alerts, or the **Host agent down** alert type, are turned off for the whole server. To set this for many hosts at once, or to change how long a host may be disconnected, use the **Reporting** section of a policy; see [Host Policies](#host-policies).
+This needs both `can_manage_policies` and `can_manage_hosts`. A user without `can_manage_policies` sees **View in Policies** and a note saying who can change the values. The API route `PATCH /hosts/{id}/host-down-alerts` still accepts `can_manage_hosts` alone. To set it for many hosts at once, use the **Reporting** section of a policy; see [Host Policies](#host-policies).
 
-Use the Disabled override for hosts that are expected to be intermittent (dev laptops, ephemeral CI runners) so they don't spam your alert channels.
+Use **Off** for hosts that are expected to be intermittent (dev laptops, ephemeral CI runners) so they don't spam your alert channels.
 
 ### Docker (conditional)
 
