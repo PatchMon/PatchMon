@@ -36,7 +36,11 @@ import MacLicenceNotice from "../../ee/macos/MacLicenceNotice";
 import { useMacLicenceGate } from "../../ee/macos/useMacLicenceGate";
 import { hostGroupsQuery } from "../../queries/pageQueries";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
-import { readCatalogue } from "../../utils/apiScopes";
+import {
+	canCreateHosts,
+	readCatalogue,
+	widensLimit,
+} from "../../utils/apiScopes";
 import {
 	GETHOMEPAGE_MAPPINGS,
 	gethomepageConfig,
@@ -194,6 +198,7 @@ const EMPTY_FORM = {
 	scopes: {},
 	limit_to_groups: false,
 	allowed_host_group_ids: [],
+	limit_error: "",
 };
 
 const SaveProblem = ({ id, problem }) =>
@@ -322,11 +327,18 @@ const Integrations = () => {
 			storedGroupIds={stored?.allowed_host_group_ids}
 			limited={form_data.limit_to_groups}
 			groupIds={form_data.allowed_host_group_ids}
-			onChange={(change) => setFormData((prev) => ({ ...prev, ...change }))}
+			maxHostsPerDay={form_data.max_hosts_per_day}
+			limitError={form_data.limit_error}
+			onChange={(change) =>
+				setFormData((prev) => ({ ...prev, ...change, limit_error: "" }))
+			}
 			required={show_create_modal}
 		/>
 	);
-	const scoped_payload = () => ({
+	const scoped_payload = (stored) => ({
+		max_hosts_per_day: canCreateHosts(form_data.scopes)
+			? Number.parseInt(form_data.max_hosts_per_day, 10)
+			: stored?.max_hosts_per_day || EMPTY_FORM.max_hosts_per_day,
 		scopes: form_data.scopes,
 		allowed_host_group_ids: form_data.limit_to_groups
 			? form_data.allowed_host_group_ids
@@ -470,7 +482,7 @@ const Integrations = () => {
 			}
 
 			if (edit_token?.metadata?.integration_type === "api")
-				Object.assign(data, scoped_payload());
+				Object.assign(data, scoped_payload(edit_token));
 
 			await api.patch(`/auto-enrollment/tokens/${edit_token.id}`, data);
 			setShowEditModal(false);
@@ -484,6 +496,17 @@ const Integrations = () => {
 			const error_message = error.response?.data?.errors
 				? error.response.data.errors.map((e) => e.msg).join(", ")
 				: error.response?.data?.error || "Failed to update token";
+			if (
+				error.response?.status === 403 &&
+				edit_token?.metadata?.integration_type === "api" &&
+				widensLimit(
+					edit_token.allowed_host_group_ids,
+					scoped_payload(edit_token).allowed_host_group_ids,
+				)
+			) {
+				setFormData((prev) => ({ ...prev, limit_error: error_message }));
+				return;
+			}
 			toast.error(error_message);
 		}
 	};
@@ -2399,29 +2422,31 @@ const Integrations = () => {
 										</p>
 									</label>
 
-									<label className="block">
-										<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
-											Max Hosts Per Day
-										</span>
-										<input
-											type="number"
-											min="1"
-											max="1000"
-											value={form_data.max_hosts_per_day}
-											onChange={(e) =>
-												setFormData({
-													...form_data,
-													max_hosts_per_day:
-														parseInt(e.target.value, 10) || 100,
-												})
-											}
-											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-										/>
-										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-											Maximum number of hosts that can be enrolled per day with
-											this token
-										</p>
-									</label>
+									{edit_token?.metadata?.integration_type !== "api" && (
+										<label className="block">
+											<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
+												Max Hosts Per Day
+											</span>
+											<input
+												type="number"
+												min="1"
+												max="1000"
+												value={form_data.max_hosts_per_day}
+												onChange={(e) =>
+													setFormData({
+														...form_data,
+														max_hosts_per_day:
+															parseInt(e.target.value, 10) || 100,
+													})
+												}
+												className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+											/>
+											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+												Maximum number of hosts that can be enrolled per day
+												with this token
+											</p>
+										</label>
+									)}
 
 									{(edit_token?.metadata?.integration_type === "proxmox-lxc" ||
 										edit_token?.metadata?.integration_type ===

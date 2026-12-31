@@ -1,5 +1,8 @@
 import { AlertTriangle } from "lucide-react";
+import { useId } from "react";
 import {
+	canCreateHosts,
+	describeScopes,
 	hasAnyScope,
 	listInWords,
 	reachesNoHost,
@@ -46,9 +49,17 @@ const ScopedCredentialFields = ({
 	storedGroupIds,
 	limited,
 	groupIds,
+	maxHostsPerDay,
+	limitError,
 	onChange,
 	required,
 }) => {
+	const maxHostsId = useId();
+	const catalogue = catalogueQuery.data;
+	const doesNothing =
+		!required &&
+		catalogue &&
+		describeScopes(scopes, catalogue).used.length === 0;
 	const risky = riskyAbilities(scopes);
 	return (
 		<>
@@ -59,10 +70,43 @@ const ScopedCredentialFields = ({
 				onChange={(next) => onChange({ scopes: next })}
 				required={required}
 			/>
+			<div aria-live="polite">
+				{doesNothing && (
+					<p className="text-sm text-warning-700 dark:text-warning-300">
+						No permission is chosen, so this credential can do nothing.
+					</p>
+				)}
+			</div>
+			{canCreateHosts(scopes) && (
+				<div>
+					<label htmlFor={maxHostsId} className="label mb-1">
+						Max Hosts Per Day
+					</label>
+					<input
+						id={maxHostsId}
+						type="number"
+						required
+						min="1"
+						max="1000"
+						value={maxHostsPerDay}
+						onChange={(e) => onChange({ max_hosts_per_day: e.target.value })}
+						aria-describedby={`${maxHostsId}-help`}
+						className="input w-28 min-h-[44px] md:min-h-0"
+					/>
+					<p
+						id={`${maxHostsId}-help`}
+						className="mt-1 text-xs text-secondary-600 dark:text-secondary-300"
+					>
+						Limits how many hosts this credential can create through the API
+						each day.
+					</p>
+				</div>
+			)}
 			<HostGroupLimit
 				limited={limited}
 				wasLimited={storedGroupIds?.length > 0}
 				groupIds={groupIds}
+				error={limitError}
 				groupsQuery={groupsQuery}
 				onLimitedChange={(next) => onChange({ limit_to_groups: next })}
 				onGroupIdsChange={(next) => onChange({ allowed_host_group_ids: next })}

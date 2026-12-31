@@ -26,6 +26,8 @@ export const toggleScope = (scopes, resource, action) => {
 export const hasAnyScope = (scopes) =>
 	Object.values(scopes ?? {}).some((a) => Array.isArray(a) && a.length > 0);
 
+export const canCreateHosts = (scopes) => hasScope(scopes, "host", "create");
+
 export const isReadAction = (action) => action.key === "get";
 
 export const readCatalogue = (data) => {
@@ -112,6 +114,10 @@ export const resolveGroups = (ids, groupsQuery) => {
 		deleted: settled && !byId.has(id),
 	}));
 };
+
+export const widensLimit = (storedIds, sentIds) =>
+	storedIds?.length > 0 &&
+	(sentIds.length === 0 || sentIds.some((id) => !storedIds.includes(id)));
 
 export const reachesNoHost = (groups) =>
 	groups.length > 0 && groups.every((g) => g.deleted);

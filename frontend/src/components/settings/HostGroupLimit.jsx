@@ -1,5 +1,5 @@
 import { AlertTriangle } from "lucide-react";
-import { useId } from "react";
+import { useEffect, useId, useRef } from "react";
 import { reachesNoHost, resolveGroups } from "../../utils/apiScopes";
 import LoadError from "../LoadError";
 import { TargetChip, TargetPicker } from "../policies/targets";
@@ -10,11 +10,19 @@ const HostGroupLimit = ({
 	wasLimited = false,
 	groupIds,
 	groupsQuery,
+	error,
 	onLimitedChange,
 	onGroupIdsChange,
 }) => {
 	const titleId = useId();
 	const noteId = useId();
+	const errorId = useId();
+	const errorRef = useRef(null);
+
+	useEffect(() => {
+		if (error) errorRef.current?.scrollIntoView?.({ block: "center" });
+	}, [error]);
+
 	const groups = resolveGroups(groupIds, groupsQuery);
 	const nameOf = (group) =>
 		group.name ?? (group.deleted ? "Deleted group" : "Group (name not loaded)");
@@ -34,7 +42,8 @@ const HostGroupLimit = ({
 			</legend>
 			<SegmentedControl
 				ariaLabelledby={titleId}
-				ariaDescribedby={noteId}
+				ariaDescribedby={error ? `${noteId} ${errorId}` : noteId}
+				invalid={Boolean(error)}
 				value={limited ? "groups" : "all"}
 				onChange={(value) => onLimitedChange(value === "groups")}
 				options={[
@@ -50,6 +59,16 @@ const HostGroupLimit = ({
 					? "The credential sees and changes only hosts in the chosen groups."
 					: "Includes hosts you add later."}
 			</p>
+			{error && (
+				<p
+					ref={errorRef}
+					id={errorId}
+					role="alert"
+					className="mt-1 text-sm text-danger-600 dark:text-danger-400 [overflow-wrap:anywhere]"
+				>
+					{error}
+				</p>
+			)}
 			<div aria-live="polite">
 				{wasLimited && !limited && (
 					<div className="mt-3 flex items-start gap-2 rounded-md border border-warning-200 dark:border-warning-700 bg-warning-50 dark:bg-warning-900/30 p-3 text-sm text-warning-800 dark:text-warning-200">

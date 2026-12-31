@@ -24,9 +24,8 @@ vi.mock("../../contexts/ThemeContext", () => ({
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({ settings: { admin_mode: false } }),
 }));
-vi.mock("../../contexts/ToastContext", () => ({
-	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
-}));
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+vi.mock("../../contexts/ToastContext", () => ({ useToast: () => toast }));
 vi.mock("../../contexts/ConfirmContext", () => ({
 	useConfirm: () => vi.fn(() => Promise.resolve(true)),
 }));
@@ -50,7 +49,7 @@ const action = (key, label, extra) => ({
 	description: `About ${label}`,
 	available: true,
 	grantable: true,
-	reason: null,
+	reason: "",
 	...extra,
 });
 const resource = (key, label, actions, extra) => ({
@@ -58,7 +57,7 @@ const resource = (key, label, actions, extra) => ({
 	label,
 	description: "",
 	available: true,
-	reason: null,
+	reason: "",
 	actions,
 	...extra,
 });
@@ -66,6 +65,7 @@ const RESOURCES = [
 	resource("host", "Hosts", [
 		action("get", "Read hosts"),
 		action("delete", "Delete hosts"),
+		action("create", "Create hosts"),
 	]),
 	resource("patching", "Patching", [
 		action("get", "Read patch runs"),
@@ -237,6 +237,59 @@ describe("scopes from the catalogue", () => {
 	});
 });
 
+describe("a credential left without permissions", () => {
+	const HINT = "No permission is chosen, so this credential can do nothing.";
+
+	it("can be saved, with a hint", async () => {
+		await openEdit();
+		expect(screen.queryByText(HINT)).toBeNull();
+		press("Read hosts Read");
+		expect(screen.getByText(HINT)).toBeVisible();
+		press("Update Credential");
+		expect((await sent(api.patch)).scopes).toEqual({});
+	});
+
+	it("has the hint when only unused permissions are left", async () => {
+		await openEdit({ scopes: { host: ["put"] } });
+		expect(screen.getByText(HINT)).toBeVisible();
+	});
+});
+
+describe("hosts created per day", () => {
+	const field = () => screen.queryByLabelText("Max Hosts Per Day");
+
+	it("is asked for only with the permission to create hosts", async () => {
+		await openEdit({ max_hosts_per_day: 7 });
+		expect(field()).toBeNull();
+		press("Create hosts Write");
+		expect(field()).toHaveValue(7);
+		expect(
+			screen.getByText(/can create through the API each day/),
+		).toBeVisible();
+		fireEvent.change(field(), { target: { value: "12" } });
+		press("Update Credential");
+		expect((await sent(api.patch)).max_hosts_per_day).toBe(12);
+	});
+
+	it("sends the stored value when the field is hidden again", async () => {
+		await openEdit({ max_hosts_per_day: 7 });
+		press("Create hosts Write");
+		fireEvent.change(field(), { target: { value: "12" } });
+		press("Create hosts Write");
+		expect(field()).toBeNull();
+		press("Update Credential");
+		expect((await sent(api.patch)).max_hosts_per_day).toBe(7);
+	});
+
+	it("is sent for a new credential", async () => {
+		await openCreate();
+		press("Create hosts Write");
+		fireEvent.change(field(), { target: { value: "5" } });
+		press("Create Token");
+		expect((await sent(api.post)).max_hosts_per_day).toBe(5);
+	});
+});
+
 describe("older host permissions", () => {
 	it("are never offered, even if the catalogue lists them", async () => {
 		scopesAnswer = () =>
@@ -299,6 +352,43 @@ describe("host group limit", () => {
 		).toBeVisible();
 		press("Update Credential");
 		expect((await sent(api.patch)).allowed_host_group_ids).toEqual([]);
+	});
+
+	const REFUSED = "Your role does not cover all permissions of this one.";
+	const refuse = () =>
+		api.patch.mockRejectedValueOnce({
+			response: { status: 403, data: { error: REFUSED } },
+		});
+
+	it.each([
+		["taking the limit off", "radio", "All hosts"],
+		["adding a group", "button", "Database"],
+	])("shows a refusal of %s at the field", async (_what, role, name) => {
+		await openEdit({ allowed_host_group_ids: ["g1"] });
+		refuse();
+		fireEvent.click(await screen.findByRole(role, { name }));
+		press("Update Credential");
+		expect(await screen.findByRole("alert")).toHaveTextContent(REFUSED);
+		expect(screen.getByRole("radiogroup")).toHaveAccessibleDescription(
+			expect.stringContaining(REFUSED),
+		);
+		expect(screen.getByRole("dialog")).toBeVisible();
+		expect(toast.error).not.toHaveBeenCalled();
+		fireEvent.click(
+			screen.getByRole("radio", {
+				name: role === "radio" ? /only these/i : "All hosts",
+			}),
+		);
+		expect(screen.queryByRole("alert")).toBeNull();
+	});
+
+	it("keeps other refusals out of the field", async () => {
+		await openEdit({ allowed_host_group_ids: ["g1"] });
+		refuse();
+		press("Delete hosts Write");
+		press("Update Credential");
+		await waitFor(() => expect(toast.error).toHaveBeenCalledWith(REFUSED));
+		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
 	it("does not warn when there was no limit", async () => {
