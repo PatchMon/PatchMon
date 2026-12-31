@@ -109,6 +109,7 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 - **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection. On a phone or narrow window, where the table becomes a list of cards, a **Select all** button above the cards does what the header checkbox does on a wider screen.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
+- **What's New**: the first time you open PatchMon after an upgrade, a window shows the release notes of the new version, if it has any. On a self-hosted server a second step, **Stay Updated**, lets you turn on security and release emails if you do not get them yet. Closing the window at any step marks the version as read, and it does not open again for you until the next version.
 - **Keyboard shortcuts**: press **?** anywhere to see the list, or click **Shortcuts** at the bottom of the sidebar (the keyboard icon when the sidebar is collapsed). The list closes with **Esc** or a click outside it.
   - **1** to **9** open the main sections in the order the main sidebar menu lists them (also while the sidebar is showing the settings menu), top to bottom, counting each top-level entry once (for example **1** Dashboard, **2** Inventory, **3** Docker, **4** Patching). Which section a number opens depends on what your role can see, so the list under **?** always shows your own numbering. Entries after the ninth have no number.
   - **R** refreshes everything on the page you are looking at, the same as the refresh button next to **Updated** at the bottom of the sidebar.
@@ -270,7 +271,7 @@ The `superadmin`, `admin` and `user` roles cannot be edited. The other two built
 
 Your own account settings. Every authenticated user has access. The tabs at the top of the page:
 
-- **Profile**: your username, email address and name. If your account is linked to SSO, these come from your identity provider and cannot be changed here. Below them is **Appearance**:
+- **Profile**: your username, email address and name. If your account is linked to SSO, these come from your identity provider and cannot be changed here. On a self-hosted server, **Subscribe** under **Email notifications** signs you up for emails about new releases and product updates; to unsubscribe, email support@patchmon.net. Below them is **Appearance**:
   - light or dark mode
   - **Interface style**: **Glass**, the default, with frosted panels, a softly moving colour backdrop tinted by your colour theme, and gentle motion, or **Classic**, the original look. In Glass, **Reduce motion** turns off its animations. Glass also respects your operating system's reduced-motion setting. Both are saved to your account, so they follow you between browsers
   - the colour theme
@@ -471,7 +472,7 @@ Shows which edition this server runs, the licence status, its limits and usage, 
 
 **What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and patch policies, compliance scanning, Docker, the SSH terminal and AI assist, AI assistant access (MCP), alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
 
-**PRO modules.** The **macOS agent** and **CVE scanning** come only from a licence that includes them. Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it. PatchMon does not start patch runs, including queued and scheduled ones, on a host whose last report or check-in the licence refused.
+**PRO modules.** The **macOS agent** and **CVE scanning** come only from a licence that includes them. On a new install, CVE scanning also stays off until you turn it on in **Host Policies**; the steps are under *Vulnerabilities (PatchMon PRO)* in [Host Detail Page](#host-detail-page). Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it. PatchMon does not start patch runs, including queued and scheduled ones, on a host whose last report or check-in the licence refused.
 
 **Licence in the main menu.** The left sidebar shows only the logo; your edition is shown by **Licence** in the **System** section of the main menu, which opens **Settings > Licence**. Next to the word it names your edition: **Community** when there is no licence, **Registered** for the free registered licence (Community Registered), **PRO trial** during a trial, **PRO** for a licence without a name that holds a PRO module, otherwise the licence's own name; on PatchMon Cloud your licence's label, such as **Cloud Free** or **Cloud Pro**, or **Cloud** when it has none. A long name is cut short with an ellipsis. Under it, a status appears only when it needs attention: **Trial: N days left** (amber in the last 7 days), **Expires in N days** (only once the licence service reports that the term is ending, so a licence that renews automatically never shows it; red in the last 7 days), **Over limit** (red), **Trial ended** (red) when a trial has ended, and **Read-only** (red) when a licence has become read-only. The item has no payment status. When the sidebar is collapsed, the item is an icon with a small amber or red dot for a warning; hover over it for the edition and status. The item is shown to everyone who can see **Settings**. For users who can open the Licence page (`can_manage_license`, or on PatchMon Cloud also `can_manage_billing`) it is a link; for everyone else it is plain text showing the edition. Only `can_manage_license` sees the status, because it comes from the licence status, which needs that permission.
 
@@ -515,7 +516,7 @@ Under the status bar: the customer, the term end (not on a Community plan licenc
 
 **Security is unlocked on 25 hosts** (Community Registered). The number comes from your licence. **Add packs** opens the client portal in a new tab, where you can buy packs of 10 hosts.
 
-**Compare plans**. One table with three columns, **Community**, **Community Registered** and **PRO**; your current one is marked **(you)** and highlighted. The rows are patching and automation (unlimited on all three), CVE scanning (locked, unlocked on 25 hosts with one scan a day, or packs of 10 hosts with unlimited scans), **CVE live updates** (No, No, Coming soon), **CVE lookups a month** (None, 100,000, or per your licence), the macOS agent (locked, unlocked on the same 25 hosts, or within your packs) and support. Each column ends with its action: **Register free** and **See prices** open the PatchMon client portal, which shows prices and PRO trials; PatchMon itself shows no prices. On a licensed install the current column also shows your usage, for example "18 of 40 hosts used" (in red when the allowance is exceeded), and **CVE scans per host per day** from your licence, for example "3 scans per host a day"; on Community Registered that reads "Free: one scan per host a day". On a licensed install the current column shows what this server has now instead of the general description: your licence's own numbers for CVE scanning and Macs, and your support. When the licence is **Read-only**, it shows what is left. On a licensed install the current column also shows the state of **CVE live updates** (**Coming soon** while your licence includes them but our CVE service does not offer them yet, then **On**; **Off** when your licence does not include them) and your monthly CVE lookups with their usage, for example **100,000** and "0 of 100,000 used" with the reset date, plus **Over by** and the amount when over (in red), **No monthly limit** when the licence has no monthly number, or **No usage reported yet** until the CVE service reports usage. PatchMon never blocks on lookups: when they run out, scanning and assessment keep working and only new CVE details wait for the reset. Once a licence is installed, **See prices** opens the client portal's self-hosted setup page for this server's licence in a new tab, where you can change or add to it. On a phone the columns become stacked cards.
+**Compare plans**. One table with three columns, **Community**, **Community Registered** and **PRO**; your current one is marked **(you)** and highlighted. The rows are patching and automation (unlimited on all three), CVE scanning (locked, unlocked on 25 hosts with one scan a day, or packs of 10 hosts with unlimited scans), **CVE live updates** (No, No, Coming soon), **CVE lookups a month** (None, 100,000, or per your licence), the macOS agent (locked, unlocked on the same 25 hosts, or within your packs) and support. Each column ends with its action: **Register free** and **See prices** open the PatchMon client portal, which shows prices and PRO trials; PatchMon itself shows no prices. On a licensed install the current column also shows your usage, for example "18 of 40 hosts used" (in red when the allowance is exceeded), and **CVE scans per host per day** from your licence, for example "3 scans per host a day"; on Community Registered that reads "Free: one scan per host a day". On a licensed install the current column shows what this server has now instead of the general description: your licence's own numbers for CVE scanning and Macs, and your support. When the licence is **Read-only**, it shows what is left. On a licensed install the current column also shows the state of **CVE live updates** (**Coming soon** while your licence includes them but our CVE service does not offer them yet, then **On**; **Off** when your licence does not include them) and your monthly CVE lookups with their usage, for example **100,000** and "0 of 100,000 used" with the reset date, plus **Over by** and the amount when over (in red), **No monthly limit** when the licence has no monthly number, or **No usage reported yet** until the CVE service reports usage. When the lookups run out, a licence that refuses use over its limits gets no new full CVE records until the reset, and the CVE service can refuse scans too; hosts keep the results they already have (see *When the monthly CVE limit is reached* in [Host Detail Page](#host-detail-page)). Once a licence is installed, **See prices** opens the client portal's self-hosted setup page for this server's licence in a new tab, where you can change or add to it. On a phone the columns become stacked cards.
 
 **Included usage** (only when the licence has allowances other than CVE lookups, which are in the table): allowances counted by another service, with the amount included, how much has been used, when it resets and how far over it is. A licence without a monthly number shows **No monthly limit**: usage is still counted and shown, but never runs out. Until the service reports usage, the page says **No usage reported yet**. PatchMon never blocks on these.
 
@@ -765,7 +766,8 @@ In 1.4.x these lived inside Settings. In 2.0 they've moved to more natural homes
 - **Event Rules** (routing alerts to destinations): `/reporting` → **Event Rules** tab
 - **Delivery Log**: `/reporting` → **Delivery Log** tab
 - **Scheduled Reports**: `/reporting` → **Scheduled Reports** tab
-- **Patch Policies** (scheduling, approval rules, exclusions): `/patching?tab=policies`. These are read-only for one release after they moved into Host Policies: the write endpoints (`POST/PUT/DELETE /patching/policies/*`) answer 410 `legacy_patch_policies_read_only`, and changes are made in **Policies**
+- **Host Policies** (patch schedules, approval, reboots): `/policies`, **Host Policies** in the sidebar
+- **Patch policies from before Host Policies**: `/patching?tab=policies`, the **Legacy patch policies** tab. They are read-only for one release: the write endpoints (`POST/PUT/DELETE /patching/policies/*`) answer 410 `legacy_patch_policies_read_only`
 
 The Settings sidebar doesn't list them because the pages where you actually use them (Reporting and Patching) are the right home for them. Opening **Reporting** needs `can_view_reports`. **Alert Lifecycle** also needs `can_manage_settings`; **Destinations**, **Event Rules** and **Scheduled Reports** need `can_manage_notifications`; **Delivery Log** needs `can_view_notification_logs`; acting on alerts needs `can_manage_alerts`; changing **Host Policies** needs `can_manage_policies`.
 
@@ -934,7 +936,7 @@ For a Mac, step 3 shows three install methods instead of one command. The wizard
 
 Check the server address the enrolment window shows before you continue. A code opened from a link never replaces a code you have already pasted. The window warns that the code came from a link and names its server, **Enrol** is not the default button (pressing Return does not enrol), and if the code turns off certificate checking you must tick a box acknowledging that first.
 
-To move an enrolled Mac to another server or host record, use **Re-enrol…** in the menu bar app. You must tick a confirmation that it replaces the current enrolment. The Mac's current PatchMon server then raises a **Host re-enrolled** alert (see [Alerts Overview](#alerts-overview)). **Re-enrol…** is greyed out when the Mac's enrolment is locked by a configuration profile.
+To move an enrolled Mac to another server or host record, use **Re-enrol…** in the menu bar app. You must tick a confirmation that it replaces the current enrolment. The Mac's current PatchMon server then raises a **Host re-enrolled** alert (see [Alerts Overview](#alerts-overview)). When a configuration profile locks the Mac's enrolment, **Re-enrol…** still opens, but the Mac can only be re-enrolled with the server set in the profile.
 
 An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or under the key icon (**View host credentials**) after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
 
@@ -1349,7 +1351,23 @@ On Windows Server the tab shows results against Microsoft's Azure security basel
 
 Every host has this tab. Without a licence that includes CVE scanning it shows a padlock and a licence notice. With one it shows the CVEs of Linux and macOS hosts with the package or program each one is in, the fixed version and whether this host can install it, plus the host's findings: firewall state, open ports, local accounts (empty passwords, unused administrators, accounts that never logged in), expiring certificates and running programs that no package manager updates.
 
+**CVE scanning is off until you turn it on.** On a new install the **Default** policy has **CVE scanning** set to **Off**, so no host is scanned, even with a licence that includes it. To turn it on you need `can_manage_policies` and `can_manage_hosts`:
+
+1. Click **Host Policies** in the sidebar and, on the **Policies** tab, open the **Default** policy. To turn it on for some hosts only, open the policy that is assigned to them, or pick one host on the **Host overrides** tab.
+2. Under **Integrations**, set **CVE scanning** to **On**.
+3. Click **Save**. CVE scanning does not need **Apply**.
+
+The Default policy's value reaches every host, unless the host's own policy or override sets **CVE scanning** itself. If your licence covers fewer hosts than you have, turn it on only for the hosts you want scanned: a host takes one of the licence's places at its first scan and keeps it (see **CVE scanning limits** below). PatchMon then asks each connected Linux and macOS agent to scan straight away, up to that limit. Windows and FreeBSD hosts are not scanned, even where their policy says **On**. To check a host, open its **Policy** tab: under **Integrations**, **CVE scanning** shows **On** and where that value comes from. The results appear on its **Vulnerabilities** tab once the agent has sent its inventory. Scanning stays off if the host's `policy.yaml` sets `allow_vuln_inventory: false`, or if its `mode` is `security-only` or `report-only` and `allow_vuln_inventory: true` is not written there.
+
+If you upgraded from a version without Host Policies, hosts that had already been scanned keep CVE scanning on: the upgrade gave each of them a host override with **CVE scanning** set to **On**. Changing the Default policy does not turn it off on those hosts; change their overrides instead.
+
 The fleet overview (risk score, what to do next, threat map, fixability and top packages) is the **Dashboard → Vulnerabilities** tab. The **Vulnerabilities** page in the sidebar, next to Compliance, opens on its **Actions** tab, which lists the recommended order of work: which package upgrades, reboots and settings changes close the most CVEs, starting with known exploited and exposed ones. Upgrade actions on installable packages can be sent straight to patching.
+
+Three more tabs of the **Vulnerabilities** page show the details:
+
+- **CVEs**: every open CVE once, with its severity, CVSS and EPSS scores, fix status, packages and hosts. Search by CVE ID, package or summary, and filter by severity, by fix status or with **Known exploited only**. Click a CVE for its details and the affected hosts. **Open in Vulnerabilities** on a host's own tab opens this list for that host.
+- **Packages**: the packages with known CVEs, with the worst severity, the number of CVEs and hosts, and the fixed version. Click a name to see its CVEs. **Patch** opens the patch wizard for a package that has a fix; it needs **Manage hosts** to show and **Manage Patching** to start the run.
+- **Exposure**: findings other than CVEs, in six sections: **Ports** (exposed or risky listening ports), **Firewall** (hosts without an active firewall, and the state on each host), **Users** (stale or insecure accounts), **Websites** (website and certificate problems), **Blind spots** (running programs that belong to no package) and **Kernel** (hosts that do not run their newest installed kernel).
 
 Each CVE on a host has one status:
 
@@ -1358,7 +1376,7 @@ Each CVE on a host has one status:
 - **No fix yet**: a fix exists upstream but not in this host's repositories, or no fixed release exists.
 - **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals. The **Open CVEs** tile shows their number beside the count when there is room, and always in its tooltip, and the CVEs table lists them too, so its total is the sum of both.
 
-An empty result never stands alone. Wherever a vulnerability page shows nothing to report (**No actions needed**, **No open CVEs**, **No vulnerable packages**, **Nothing to fix here**, and the **What to do next**, fixability and top packages panels on the Dashboard), it also says what was checked: how many of the enrolled hosts have been scanned (for example "Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them."), when the most recent scan finished, that only software matched against known CVE records is covered, and how many unconfirmed matches are left out of the count. A host's own **Vulnerabilities** tab says when that host was last scanned. Hosts that have not been scanned are listed on the **Hosts** tab of the Vulnerabilities page and can be scanned from there.
+An empty result never stands alone. Wherever a vulnerability page shows nothing to report (**No actions needed**, **No open CVEs**, **No vulnerable packages**, **Nothing to fix here**, and the **What to do next**, fixability and top packages panels on the Dashboard), it also says what was checked: how many of the enrolled hosts have been scanned (for example "Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them."), when the most recent scan finished, that only software matched against known CVE records is covered, and how many unconfirmed matches are left out of the count. A host's own **Vulnerabilities** tab says when that host was last scanned. Hosts that have not been scanned are listed on the **Hosts** tab of the Vulnerabilities page and can be scanned from there if their policy has CVE scanning on.
 
 On a Mac the scan covers macOS itself, applications in `/Applications`, and Homebrew formulae, matched against the NVD by product name and version. Coverage is narrower than on Linux:
 
@@ -1369,7 +1387,7 @@ On a Mac the scan covers macOS itself, applications in `/Applications`, and Home
 - There is no check for running programs outside a package manager, and no web server certificate check.
 - Findings cover the macOS application firewall (or pf), open ports, administrators and local accounts. Password states come from Directory Services and never from password hashes.
 
-The agent collects its inventory once a day and when you click **Scan now**. Hosts whose agent is too old to collect an inventory are skipped with the message "Please update agent first"; update the agent and the host can be scanned once it reconnects. A host whose policy has CVE scanning turned off is skipped with "CVE scanning is turned off in the host's policy", and the server refuses its uploads, so the agent pauses its scheduled scans for a week. Turning CVE scanning back on asks each connected agent to scan straight away, which also resumes its scheduled scans; for a host that was offline at the time, click **Scan now** once it reconnects. A skipped host does not use any of the licence's host or daily scan allowance.
+Where CVE scanning is on, the agent collects its inventory once a day and when you click **Scan now**. After **Scan now** has started a scan, the page refreshes itself every 10 seconds for 3 minutes. Hosts whose agent is too old to collect an inventory are skipped with the message "Please update agent first"; update the agent and the host can be scanned once it reconnects. A host whose policy has CVE scanning turned off is skipped with "CVE scanning is turned off in the host's policy": **Scan now** does not turn it on. The server also refuses its uploads, so the agent pauses its scheduled scans for a week. Turning CVE scanning back on asks each connected agent to scan straight away, which also resumes its scheduled scans; a host that was offline at the time is asked when it reconnects. A skipped host does not use any of the licence's host or daily scan allowance.
 
 **CVE scanning limits.** The licence sets one allowance of hosts including Macs, and how many scans each host gets per day. A host counts once if it is a Mac that has reported in the last 30 days, holds a CVE scanning place, or both, so the 25 hosts that Community Registered unlocks include your Macs. A Mac that is already counted can always be scanned. Once the allowance is used, other hosts are not scanned from **Scan now** or by a host policy, whatever the licence's over-limit mode, and new Macs cannot enrol on a licence that refuses hosts over its limits. These limits never affect other hosts: enrolment of Linux, Windows and FreeBSD hosts, patching and every other feature carry on as normal. Hosts take a scanning place the first time they are scanned and keep it, so the hosts scanned first stay scanned; a place is freed when its host is deleted, or when a Mac has not reported for 30 days. A limit the licence does not set is unlimited. Scans started from **Scan now** or by a host policy always respect CVE limits; the agent's daily uploads beyond a limit are refused only on a licence that refuses hosts over its limits, and otherwise accepted with a warning in the server log. Once every place is taken, other hosts are not scanned. The **Hosts** tab shows them as **Not scanned: host limit**, with a note such as "Your licence covers 25 hosts including Macs. Add a pack to cover more." (using your licence's number), and the host's vulnerability page says the same. When a host has used its scans for the day (counted per UTC day), further scans from **Scan now** are skipped, and so are the agent's daily uploads on a licence that refuses hosts over its limits, without an error, and PatchMon says, for example, "Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow." Each message links to the Licence page (**Get a licence**) on an unlicensed self-hosted install, and to the PatchMon client portal otherwise. Viewing the page needs **View hosts**; starting a scan needs **Manage hosts**. Opening a CVE's full record uses one CVE lookup from the licence's monthly allowance, once per CVE. The CVE service also limits how much can be looked up per minute. If a scan reaches that limit, PatchMon tries again shortly, and otherwise with the host's next inventory. Until then, results can be incomplete.
 
@@ -1719,6 +1737,8 @@ Above the table:
   - **Security Updates Only**
   - **Regular Updates Only**
 - **Host**: limits the list to packages present on a single host. When set, the page shows only that host's packages and unlocks the **Patch all** button to run a patch on just that host.
+- **Deprecated only**: shown when you have Macs. Lists only packages that Homebrew has marked as deprecated or disabled on them.
+- **Requested only**: shown when the **Host** filter is set to a Mac. Hides Homebrew dependencies that were not installed on request.
 - **Columns**: customise which columns are visible and in which order.
 
 > **Note:** The toolbar filters by a single **host**, not by **host group**. To review packages across a group, open the **Hosts** page, filter by group, bulk-select the hosts, and review their packages via the individual host links or patch wizards. Group-wide patching is driven from the Patching page, not from here.
@@ -2000,7 +2020,7 @@ Patching and patch policies are part of every edition, including Community. Patc
 
 ### Who Can Use It
 
-Patching uses two RBAC permissions:
+Patching uses these RBAC permissions:
 
 | Action | Permission | Route pattern |
 |---|---|---|
@@ -2052,7 +2072,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 | `completed` | The run finished successfully. The persisted `shell_output` is now authoritative. |
 | `failed` | The run finished with a non-zero exit status or the host reported an error. On Linux, FreeBSD and macOS the agent also stops a run, and reports it failed, when the package manager has printed nothing for 30 minutes (longer when the run waits for the apt lock) or the run has lasted 6 hours. The error says which limit was reached. A package manager that is changing packages finishes first; see [Stopping a running patch](#stopping-a-running-patch). |
 | `cancelled` | The run was stopped by an operator clicking **Stop Run**, or a scheduled run was skipped because another run was active on the host when its window arrived. The cancel is applied authoritatively in the database first; if the agent is connected the server also sends a courtesy `patch_run_stop` so the running subprocess is interrupted. With this ordering, an offline or unresponsive agent can't leave the row stuck in `running`. |
-| `timed_out` | The periodic patch-run cleanup found this run in `running` state with no progress from the agent for longer than the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out. Agents from 2.2.0 report every two minutes while a run is working, even when the package manager prints nothing, so a working run is not timed out; this status means the agent stopped reporting. The cleanup also marks a `scheduled`, `queued` or `pending_validation` run timed out when it was not dispatched within 24 hours of becoming due. The cleanup sweep runs every 10 minutes. |
+| `timed_out` | The periodic patch-run cleanup found this run in `running` state with no progress from the agent for longer than the configured stall timeout (`PATCH_RUN_STALL_TIMEOUT_MIN`, default 30 minutes) and marked it as timed out. Agents from 2.2.0 report every two minutes while a run is working, even when the package manager prints nothing, so a working run is not timed out; this status means the agent stopped reporting. The cleanup also marks a `scheduled`, `queued` or `pending_validation` run timed out when it was not dispatched within 24 hours of becoming due (72 hours for a run waiting its turn in a multi-host patch). The cleanup sweep runs every 10 minutes. |
 | `declined` | Someone with `can_manage_patching` declined a run that was waiting for approval (`pending_approval`, `validated` or `pending_validation`), with a reason. Nothing is installed and the run is kept, with who declined it, when and why, as a record. A declined run cannot be approved, retried or deleted. |
 | `agent_disconnected` | The agent's WebSocket dropped while this run was `running`. The server marks every in-flight run for that host as `agent_disconnected` so the row doesn't sit at `running` indefinitely. If the agent reconnects and posts a late `completed` / `failed` / `cancelled` for the same run, the server will update the row to that final state. An agent keeps a run's result on disk until the server has it, and from agent 2.2.0 that includes the per-update results of Windows and macOS runs, so they arrive with the late result if the server is reachable again within seven days. If the agent itself stopped during the run, because it crashed, was restarted or the host went down, there is no result: an agent from 2.2.0 reports that once it is back and nothing of the run can still be at work, and the run becomes `failed` with the output received so far. It can tell that after a restart of the host, and where systemd runs the agent's service also without one. Until one of these reports arrives, PatchMon does not reboot the host; see [Rebooting hosts](#rebooting-hosts) for how long. |
 
@@ -2378,6 +2398,17 @@ Report-only items still appear in the package list with their available version,
 
 When a cask has the same name as an installed formula, the cask is listed as `<token> (cask)`, and selecting that name patches the cask.
 
+The package pages can also show these labels for a Mac's packages:
+
+| Label | Meaning |
+|---|---|
+| **Updates itself** | The app updates itself. PatchMon does not count it as outdated and does not patch it |
+| **Deprecated**, **Disabled** | Homebrew has marked the package so. The label's tooltip gives the reason when there is one |
+| **Dependency** | Homebrew installed it for another package, not on request |
+| **Possible update: *version*** | Apple's catalogue lists another version of an App Store app, but it may be the iPhone or iPad one. Check the App Store |
+
+**Homepage** opens the package's website. For an App Store app the link is **View in App Store**.
+
 ##### App Store apps
 
 App Store apps carry an **App Store** badge on the Packages page and on the package's own page. An app whose name clashes with a Homebrew package or Apple update is listed as `<name> (App Store)`. Whether an app is outdated comes from Apple's App Store lookup, which a Mac's administrator can turn off; with it off, App Store apps are listed but never shown as outdated. An app whose newer version needs a later macOS is listed with a note and is not counted as outdated.
@@ -2419,13 +2450,17 @@ The agent never runs Homebrew as root. Casks that run an installer package ask f
 
 ##### Patch all
 
-Patch all upgrades every outdated Homebrew formula and cask except pinned casks and formulae, installer-package casks and casks that update themselves, installs every Apple update that needs no reboot, and updates every outdated App Store app (when App Store updates can run on that Mac). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
+The wizard's **Validate** step shows four boxes under **Include**, all ticked by default: **Homebrew formulae**, **Homebrew casks**, **App Store apps** and **macOS system updates**. Untick what this run should leave alone; at least one must stay ticked.
+
+With all four ticked, Patch all upgrades every outdated Homebrew formula and cask except pinned casks and formulae, installer-package casks and casks that update themselves, installs every Apple update that needs no reboot, and updates every outdated App Store app (when App Store updates can run on that Mac). The **Patch all** button's tooltip on a Mac says so. The agent reads the host's inventory again when the run starts, so it acts on what is outdated at that moment.
 
 ##### Validate first
 
 macOS supports a dry run for both **Patch selected** and **Patch all**, so the wizard offers the **Validate** step for both. A dry run runs `brew upgrade --dry-run` and lists the Apple updates that would be installed. Nothing is installed. Each item that would install appears in the output as `PATCHMON: would-install <name> <version>`.
 
 ##### Run output
+
+When a run left items out, its page shows **Completed with skipped items** (**Validated with skipped items** for a dry run) with each item and the reason.
 
 Each package ends with a line the server uses to fill in the run's affected packages:
 
@@ -2491,7 +2526,7 @@ There are two ways into patching from the left-hand navigation:
 You can also enter the Patching UI from:
 
 - A package link in the Packages page. **Patch** in a host's row, or **Patch selected** for the hosts you tick, starts a `patch_package` wizard pre-loaded with the package and those hosts.
-- The **Dashboard → Patching** tab: the fleet patching overview (run status, outcomes, recent runs, pending approval, runs by type, active policies). Its cards deep-link into the Runs & History tab with the appropriate status filter applied.
+- The **Dashboard → Patching** tab: the fleet patching overview (run status, outcomes, recent runs, pending approval, runs by type, active runs). Its cards deep-link into the Runs & History tab with the appropriate status filter applied.
 
 ---
 
@@ -2542,7 +2577,7 @@ These are the entry points into a patch run:
 | **Packages → *open a package* → Patch** in a host's row, or tick hosts and **Patch selected** | Package name is locked; host list is discovered from fleet inventory (only hosts that actually need the update) | "Roll out this specific package across the fleet." |
 | **Hosts → *select hosts* → Patch selected** | The selected hosts are locked; patch type is `patch_all` | "Update everything on these 40 web servers, five at a time." |
 
-All of them funnel into the same **Patch Wizard**, a single modal used everywhere patching is initiated, so the mental model is identical regardless of where you started from.
+When the target is one Linux or FreeBSD host, these open a [single review screen](#single-host-patch-review), except **Patch selected** on a package's page. That one, several hosts, Windows hosts and Macs open the **Patch Wizard**.
 
 ---
 
@@ -2609,7 +2644,7 @@ What happens next on the server:
 
 This is the richer flow and the one to use for anything security-sensitive. The dry-run runs first, you review the transaction, then you approve.
 
-1. Open **Patching** → click into the package from a host, or start from **Packages** → *package name* → **Patch** in the host's row.
+1. Open **Packages** → *package name* → **Patch** in the host's row. For a Linux or FreeBSD host, click **Use the step-by-step wizard** at the bottom of the review screen that opens.
 2. The wizard opens at the **Validate** step (Hosts and Packages steps may be visible for fleet rollouts).
 3. Click **Run validation**. The browser calls `POST /patching/trigger` with `dry_run=true`. For each target host, the server:
     - Creates a `patch_runs` row in `pending_validation` status.
@@ -2688,7 +2723,7 @@ Same as Flow B, but starting from the **Packages** page. The wizard discovers wh
 Use this to patch everything on a set of hosts in one go.
 
 1. Open **Hosts** from **Inventory** in the left navigation.
-2. Tick the hosts you want to patch. Filters and grouping help you pick a set, such as one host group or one OS.
+2. Tick the hosts you want to patch, at most 500 at a time. Filters and grouping help you pick a set, such as one host group or one OS.
 3. Click **Patch selected** in the bar at the bottom of the screen. The wizard opens with those hosts locked and the patch type set to `patch_all`.
 4. On **Timing**, set the run options:
    - **Reboot after patching**: **Never** (the default), **If the host requires it** or **Always**. Needs `can_reboot_hosts`. See [Rebooting after patching](#reboot-after-patching).
@@ -2735,7 +2770,7 @@ The reboot control is shown when your role has `can_reboot_hosts`: the **Reboot*
 
 **One host.** Click the reboot control, then choose **Now**, **After a delay** (1, 5, 15 or 30 minutes, or 1 hour) or **At a scheduled time** (your local time, at least a minute ahead and up to 30 days), optionally type a **Reason** (up to 500 characters), and confirm with **Reboot now**, **Reboot after delay** or **Schedule reboot**. When the agent is offline only **At a scheduled time** can be chosen, and the dialog explains why. If the server refuses the reboot, for example because the host's `policy.yaml` changed since the page loaded, the dialog switches to the reason and its fix.
 
-**Several hosts.** On **Hosts**, tick the hosts and click **Reboot selected**. Choose **When** (now, a delay, or **At a scheduled time**, at least a minute ahead and up to 30 days) and, optionally, **Seconds between hosts** to reboot them one after another rather than all together, and a **Reason**. Hosts that cannot be rebooted are counted by reason before you confirm and are not sent. Hosts whose agent is offline are included only with **At a scheduled time**; with now or a delay they are skipped. After you confirm, PatchMon lists every host it skipped and why, including any the server refused, for example a host that already has a reboot or a patch run in progress.
+**Several hosts.** On **Hosts**, tick the hosts, at most 500 at a time, and click **Reboot selected**. Choose **When** (now, a delay, or **At a scheduled time**, at least a minute ahead and up to 30 days) and, optionally, **Seconds between hosts** to reboot them one after another rather than all together, and a **Reason**. Hosts that cannot be rebooted are counted by reason before you confirm and are not sent. Hosts whose agent is offline are included only with **At a scheduled time**; with now or a delay they are skipped. After you confirm, PatchMon lists every host it skipped and why, including any the server refused, for example a host that already has a reboot or a patch run in progress.
 
 A host can have only one reboot in progress at a time, and a reboot is not started while a patch run is queued or running on that host. A run you stopped, or that ended as **Timed out** or **Agent disconnected**, counts as running until the agent has reported its end, because the package manager may still be at work. PatchMon stops waiting 6 hours after the run started, when the host has restarted, or when a later run on the host has completed. If the agent itself was stopped during the run, its report after the next start ends the wait as well; see `agent_disconnected` under [Run statuses](#run-statuses). Until then a new reboot is refused with that reason, and a scheduled or staggered one waits and shows the run it waits for. To reboot sooner, restart the host yourself, or complete another patch run on it. A dry run holds a reboot back only while it is active.
 
@@ -3097,7 +3132,7 @@ Runs are whole-host patch runs (`patch_all`), or with `scope` set to `security` 
 - **A reboot can fall outside the window.** A run must start inside the window. Its reboot follows when it finishes, even if the window has closed.
 - **Always reboots every time.** A recurring policy with all updates also runs on hosts with nothing to install, so with **Reboot after patching** set to **Always** and no rings, every host reboots in every window.
 - **Some hosts refuse patching.** A host whose `policy.yaml` sets `mode: report-only` refuses every patch run. With `mode: security-only`, only `dnf` and `yum` hosts accept one. Set the trigger to **Manual** for such hosts, or their runs fail.
-- **CVE scanning needs a licence.** That integration needs a PatchMon PRO licence that includes it; the other settings work in every edition.
+- **CVE scanning needs a licence.** That integration needs a PatchMon PRO licence that includes it, and it is off in the Default policy of a new install; the other settings work in every edition.
 
 **Stopping a policy.** Set the policy's trigger to **Manual**. This ends its rollout if it has one, and a run it queued that nobody approved is cancelled when it is due. If the policy has no rings, a host whose own override sets another trigger keeps being patched by that, so change the override as well. Runs that somebody approved still start: delete them in **Runs & History** if you don't want them. A run keeps the reboot setting it was created with. To stop only the reboots, set `REBOOTS_ENABLED` to `false` in **Settings > Environment**. A halted rollout also holds its policy: until you resume, override or cancel it, the policy patches none of its hosts.
 
@@ -3190,7 +3225,7 @@ Every window that starts runs, and every check that starts on-available runs, is
 
 **Turning reboots off.** `REBOOTS_ENABLED=false`, in the server environment or in **Settings > Environment**, stops PatchMon sending any reboot: manual and bulk reboots are refused (`reboots_disabled`), reboots after a patch run are recorded as refused with the reason, a reboot already queued is failed instead of sent, and scheduled runs are created with reboot after patching set to never. `false`, `0`, `no` and `off` all turn reboots off, and if PatchMon cannot read the setting it treats reboots as off. It can only block: `false` in either place wins over `true` in the other, and **Settings > Environment** shows which side is blocking. Every change made in **Settings > Environment** is written to the audit log as `environment_setting_changed`. On managed installs where **Settings > Environment** shows only a few settings, `REBOOTS_ENABLED` is one of them, so an administrator can still turn reboots off for their own organisation.
 
-When a change turns CVE scanning on for a host, including adding the host to a group, taking it out of one or deleting a group, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan. A host that was asked to scan in the last hour, by a change like this or by **Scan now**, is not asked again. Each batch is written to the audit log (`policy_vuln_scans_started`). A newly added host needs nothing extra: its agent runs its first scan 10 to 30 minutes after it starts.
+When a change turns CVE scanning on for a host, including adding the host to a group, taking it out of one or deleting a group, PatchMon asks that host's agent to scan straight away, so it does not wait for its next scheduled scan. A host that was asked to scan in the last hour, by a change like this or by **Scan now**, is not asked again. Each batch is written to the audit log (`policy_vuln_scans_started`). A newly added host needs nothing extra if its policy has CVE scanning on: its agent runs its first scan 10 to 30 minutes after it starts.
 
 ### Snapshot before Patching {#snapshot-before-patching}
 
@@ -3204,7 +3239,7 @@ A host policy can take a snapshot of a virtual machine or container on its Proxm
    allow_guest_snapshots: true
    ```
 
-2. Verify the link of each host (needs `can_manage_hosts`): **Verify** in the [Linked hypervisor](#linked-hypervisor) card, or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. The agents on the host and on the node must both be connected for that; if one is offline or too old, PatchMon says so at once. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
+2. Verify the link of each host (needs `can_manage_hosts`): **Verify** in the [Linked hypervisor](#linked-hypervisor) card, or **Verify all links** on the node's **Guests** tab. PatchMon writes a random value inside the guest and reads it back through the node. For a virtual machine this needs the QEMU guest agent, running in the guest and turned on for it in Proxmox VE; a container does not need it. The agents on the host and on the node must both be connected for that; if one is offline or too old, PatchMon says so at once. If that does not work, **Confirm by hand** lets you type the guest's ID instead. PatchMon accepts that only when the host and the guest share a hardware UUID or MAC address, and no other guest matches the host.
 3. In the host policy, open **Snapshot** and turn on **Take a snapshot first**.
 
 A link you confirmed by hand must be confirmed again after the guest moves to another node. For a link PatchMon verified itself, it repeats the check before every snapshot.
@@ -3571,6 +3606,9 @@ While the page is open, the Run Detail query refetches on a status-dependent int
 - `queued`, `pending_validation`: every 3 seconds.
 - `running`: every 5 seconds if the live WebSocket is open, every 3 seconds otherwise (the faster poll is a safety net if the WebSocket drops).
 - `completed` and the host is still flagged as "awaiting post-patch inventory report": every 3 seconds so the **Awaiting inventory report** pill flips to **New report received** as soon as the agent's next report arrives.
+- `scheduled`: every 30 seconds.
+- A stopped run whose end the agent has not reported yet: every 5 seconds.
+- A finished run that still waits for the host to say whether it needs a reboot, for a health check, or for its snapshot to be made or deleted: every 5 seconds.
 - Everything else: no automatic refetch.
 
 ---
@@ -4393,7 +4431,7 @@ Scans of many hosts at once can be started through the API. See [Bulk Scans](#bu
 
 1. Open **Hosts → *select the host* → Compliance** tab.
 2. Under **Profile**, keep the suggested profile or choose another, for example `level2_server`, or **All Profiles** to run every scanner enabled for this host. The browser remembers the profile you pick for each host.
-3. Click **Run scan now**. If the agent is offline the button reads **Queue scan for when agent is online**.
+3. Click **Run scan now**. If the agent is offline the button reads **Queue scan for when agent is online**. The queued scan is dropped if the agent stays offline for about 30 minutes.
 4. The UI calls `POST /api/v1/compliance/trigger/{hostId}`. The response includes a `jobId` you can match with the server logs if needed.
 
 **Run Scan** on the Compliance host page (**Compliance** → host name) starts a scan with every enabled scanner. There the host must be connected.
@@ -4404,7 +4442,7 @@ Scans of many hosts at once can be started through the API. See [Bulk Scans](#bu
 2. Click the green Play button in the **Run** column for the host you want to scan. This has exactly the same effect as **Run Scan** on Host Detail, with `profile_type=all`.
 3. Watch the row turn blue: the **Last activity** column shows an animated "OpenSCAP" / "Docker Bench" / "Scanning…" label while the scan is in progress.
 
-If the host's agent is offline, the scan is queued rather than started. The toast reads "Scan queued. *host* is offline; it will start when the agent reconnects.", and the row shows **Queued, host offline** until the agent reconnects and the scan begins. The queued scan is kept on the server, so the row still shows it after you reload the page or open Compliance in another browser, with the cancel button in place of **Run**. Clicking **Run** again for a host that already has a scan queued or running queues nothing; a notice says a scan is already queued or running, and the row shows it. On the dashboard's **Scans in Progress** card the scan reads "Queued *time ago*, waiting for the host". The trigger response (`POST /api/v1/compliance/trigger/{hostId}`) carries `agentConnected`, `false` when the scan was only queued.
+If the host's agent is offline, the scan is queued rather than started. The toast reads "Scan queued. *host* is offline; it will start when the agent reconnects.", and the row shows **Queued, host offline**. The server tries once a minute for about 30 minutes. If the agent reconnects in that time, the scan begins; if not, the queued scan is dropped and you have to click **Run** again. The queued scan is kept on the server, so the row still shows it after you reload the page or open Compliance in another browser, with the cancel button in place of **Run**. Clicking **Run** again for a host that already has a scan queued or running queues nothing; a notice says a scan is already queued or running, and the row shows it. On the dashboard's **Scans in Progress** card the scan reads "Queued *time ago*, waiting for the host". The trigger response (`POST /api/v1/compliance/trigger/{hostId}`) carries `agentConnected`, `false` when the scan was only queued.
 
 The Play button turns into a red **StopCircle** button when the scan is active. Click it to cancel. See [Cancelling a Scan](#cancelling-a-scan) below.
 
@@ -5038,7 +5076,7 @@ Each row exposes:
 | Column | Meaning |
 |--------|---------|
 | **Active** | Master switch for this alert type. When off, no alerts of this type are created and no notifications are emitted. |
-| **Severity** | Severity for new alerts of this type. It applies to host agent down and recovered, the update thresholds, server and agent updates, patch runs, compliance scans, halted rollouts and rejected host reports. Other types have a fixed severity, whatever is chosen here. **Container stopped** is always Informational. |
+| **Severity** | Severity for new alerts of this type. It applies to host agent down and recovered, the update thresholds, server and agent updates, patch runs, compliance scans, halted rollouts, rejected host reports, **Snapshot could not be deleted**, **Guest stuck after a snapshot** and **Hypervisor storage nearly full**. Other types have a fixed severity, whatever is chosen here. **Container stopped** is always Informational. |
 | **Alert delay** | Seconds to wait before delivering the outbound notification. If a cancelling counterpart event (e.g. `host_recovered` for `host_down`) fires within the delay window, the notification is suppressed. Useful for flappy hosts. |
 | **Frequency** | For periodic checks only (`host_down`, `host_security_updates_exceeded`, `host_pending_updates_exceeded`). Minutes between checks. For the two update-threshold types any whole number of minutes is used, and a change applies from the next check without a restart. For `host_down`, minutes that divide into 60 are used as given. Others are rounded down, for example 7 to 5 and 45 to 30, and 60 or more to whole hours; a change applies after a server restart. |
 | **Reminder** | For `host_security_updates_exceeded` and `host_pending_updates_exceeded` only. Hours between reminder notifications while a host stays above the threshold. `0` or empty means no reminders. A reminder is sent at the first check after the interval has passed, so it can arrive up to one **Frequency** later. |
@@ -5103,7 +5141,7 @@ PatchMon has four types of destination:
 | **ntfy** | `ntfy` | Push notification via [ntfy.sh](https://ntfy.sh) or a self-hosted ntfy server. |
 | **Internal Alerts** | `internal` | Built-in destination that drops events into the **Alerts** tab. You cannot create or delete this one; it is created automatically and can only be enabled or disabled. |
 
-> **Discord is a webhook, not a channel type.** To post alerts to a Discord channel, create a **Webhook** destination with the Discord webhook URL. The separate **Settings → Discord Authentication** area is only for Discord OAuth2 sign-in; it is unrelated to notifications.
+> **Discord is a webhook, not a channel type.** To post alerts to a Discord channel, create a **Webhook** destination with the Discord webhook URL. The separate **Settings → Discord Auth** area is only for Discord OAuth2 sign-in; it is unrelated to notifications.
 
 ### Permissions
 
@@ -5269,7 +5307,7 @@ The two "Discord" areas in PatchMon are independent:
 
 | Area | Purpose | Where |
 |------|---------|-------|
-| **Discord Authentication** | OAuth2 sign-in, users log in to PatchMon with their Discord account, optionally requiring membership of a server and role. | Settings → Discord Authentication |
+| **Discord Auth** | OAuth2 sign-in, users log in to PatchMon with their Discord account. | Settings → Discord Auth |
 | **Discord webhook destination** | Post alerts into a Discord channel via a channel webhook URL. | Reporting → Destinations → Add destination → Webhook |
 
 Configure them separately. The OAuth2 settings are not required to send alerts to Discord.
@@ -5343,6 +5381,8 @@ Per-type **Alert delay** in **Alert Lifecycle** applies *before* the route fan-o
 | `host_pending_updates_exceeded` | `host_pending_updates_resolved` |
 
 A delayed `host_down` is sent once per outage: later checks that find the host still down do not queue another notification (an alert resolved by hand while the host is still down is not raised again), and a new outage after the host recovers notifies again.
+
+The two messages of a pair in this table reach a destination in order. The second waits until the first has been sent or given up, for at most 30 minutes.
 
 ### Editing and deleting routes
 
@@ -5940,7 +5980,7 @@ These values match the product defaults in `internal/ai/service.go` and are not 
 
 - **Per-deployment**: the admin toggle in **Settings → AI Terminal**. Off = panel is hidden for everyone.
 - **Per-user** (soft): any user can simply keep the panel closed. There is no per-user opt-out flag.
-- **Emergency off**: turn off **Enable AI Assistant** in **Settings → AI Terminal Assistant**, or click **Remove key**, which does the same and deletes the stored key. The server-side AI endpoints then return `400 AI assistant is not enabled`. If the key may have leaked, revoke it at the provider as well.
+- **Emergency off**: turn off **Enable AI Assistant** in **Settings → AI Terminal**, or click **Remove key**, which does the same and deletes the stored key. The server-side AI endpoints then return `400 AI assistant is not enabled`. If the key may have leaked, revoke it at the provider as well.
 
 ### Troubleshooting
 
@@ -6032,7 +6072,7 @@ Day-to-day NOC tasks.
 
 | Permission key | Label | What it lets the user do |
 |----------------|-------|--------------------------|
-| `can_manage_patching` | Manage Patching | Trigger patches, approve patch runs, manage policies |
+| `can_manage_patching` | Manage Patching | Trigger patches and approve patch runs. Changing host policies needs `can_manage_policies` |
 | `can_reboot_hosts` | Reboot Hosts | Reboot hosts on demand, one at a time or in bulk, and cancel queued reboots. Granted to `superadmin`, `admin` and `host_manager` by default. See [Rebooting hosts](#rebooting-hosts) |
 | `can_manage_policies` | Manage Policies | Create, edit, reorder, delete and assign host policies, set per-host overrides and acknowledge upgrade notes. Granted on upgrade to every role that could manage patching. See [Host Policies](#host-policies) |
 | `can_manage_approval_rules` | Manage Approval Rules | Remove four-eyes approval (`approval.approver_must_differ`) from hosts in any way. Granted to `superadmin` and `admin`, including on upgrade; not given to any other built-in role or with any other permission. See [Four-eyes approval](#host-policies) |
@@ -6112,7 +6152,7 @@ You can only delete a role that is **not assigned to any user**. If any user hol
 To delete:
 
 1. Click the pencil in the role's column header to open the editor panel.
-2. Click **Delete** (appears only for non-built-in roles).
+2. Click **Delete**. It is not shown for `superadmin`, `admin` and `user`. It can show for the built-in roles `host_manager` and `readonly`, but the server refuses to delete them with "Cannot delete built-in role".
 3. Confirm.
 
 ---
@@ -6278,7 +6318,7 @@ Disabling is the safer alternative to deletion. The user record, their history, 
 1. Go to **Settings → Users**.
 2. Click the **Edit** icon on the user you want to disable.
 3. Turn the **Account active** switch off.
-4. Click **Save**.
+4. Click **Save changes**.
 
 Effects:
 
@@ -6286,7 +6326,7 @@ Effects:
 - Any web SSH terminal they have open is closed straight away.
 - All their trusted devices are revoked (so re-activating them later cannot reuse a "remember this device" cookie that predates the deactivation window).
 - API tokens they created are **not** disabled: they belong to PatchMon, not to the user. Before saving, PatchMon lists the user's active tokens and asks you to confirm; review them in **Settings > API integrations**.
-- The user's row is shown with a red **Inactive** badge in the users table.
+- The **Status** column of the users table shows a grey crossed circle for the user.
 - A sign-in attempt with a wrong password gets the usual `Invalid credentials` message. Only someone who enters the account's correct password is told `Account is disabled`, so the message cannot be used to find out which accounts exist.
 
 Restrictions:
@@ -6400,7 +6440,7 @@ This page covers enabling 2FA per user, using backup codes, the "Remember Me" tr
 Each user enables 2FA themselves from their profile. Admins cannot enable it on behalf of another user.
 
 1. Sign in to PatchMon with your username and password.
-2. Click your avatar (top-right) → **Profile**.
+2. Click your name at the bottom of the left sidebar to open **My Profile**.
 3. Open the **Multi-factor** tab.
 4. Click **Enable TFA**.
 5. A QR code appears. Scan it with your authenticator app of choice. Known-good options:
@@ -6479,9 +6519,8 @@ The default lifetime is **30 days**. On a self-hosted server you can change `TFA
 1. Go to **Profile → Trusted devices**.
 2. You'll see a list with, for each device:
    - **Label** (best-effort device name derived from the user agent)
-   - **User agent**
-   - **IP address** at the time it was last used
-   - **Created** / **Last used** / **Expires** timestamps
+   - **IP at trust**: the IP address when you chose to trust the device
+   - **Last used**, **Trusted since** and **Expires**
    - A **This device** badge next to the one you're currently logged in from
 
 #### Revoking a trusted device
@@ -6894,7 +6933,7 @@ Then add it to your calendar app:
 - **Outlook or Microsoft 365**: **Add calendar**, then **Subscribe from web**, and paste the URL.
 - **Apple Calendar**: **File**, then **New Calendar Subscription**, and paste the URL.
 
-Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account. If your account is disabled, your role loses `can_view_calendar` or `can_subscribe_calendar`, you are moved to a role without them, or your role is deleted, PatchMon deletes your feeds straight away. Giving the access back does not bring the old links back: create new feeds and add them to your calendar app again. Before saving a change that would do this, the **Roles** editor and the user edit window say how many feeds it deletes and ask you to confirm. PatchMon also deletes all your feeds when your password is changed or reset, when you sign out all other sessions, when two-factor authentication is turned on or off for your account or reset by an administrator, or you regenerate your backup codes, when an administrator unlinks your SSO identity or your client portal sign-in, and when you set a first password. Each deleted feed is recorded in the audit log as `calendar_feed_deleted`. If your role only loses access to a type of event, the feed stays and stops showing that type.
+A feed holds events from the past 30 days and the next 90 days, at most 2,000 of them. Your calendar app decides how often it fetches the feed, not PatchMon, and it can lag behind by several hours. When nothing in a feed has changed since the app last fetched it, PatchMon tells the app so instead of sending the whole feed again. A feed follows your account. If your account is disabled, your role loses `can_view_calendar` or `can_subscribe_calendar`, you are moved to a role without them, or your role is deleted, PatchMon deletes your feeds straight away. Giving the access back does not bring the old links back: create new feeds and add them to your calendar app again. Before saving a change that would do this, the **Roles** editor and the user edit window say how many feeds it deletes and ask you to confirm. PatchMon also deletes all your feeds when your password is changed or reset, when you sign out all other sessions, when two-factor authentication is turned on or off for your account or reset by an administrator, or you regenerate your backup codes, when an administrator unlinks your SSO identity or your client portal sign-in, and when you set a first password. Each deleted feed is recorded in the audit log as `calendar_feed_deleted`. If your role only loses access to a type of event, the feed stays and stops showing that type.
 
 ### Managing feeds
 

@@ -137,7 +137,7 @@ On Cloud with your own domain, linking works on the address in the **Redirect UR
 
 #### Unlinking
 
-Same panel → **Unlink Discord**. PatchMon refuses to unlink if Discord is the user's only login method (no password set, no OIDC linked), as this would lock the user out. Set a password in the **Change Password** panel first, then retry the unlink.
+Same panel → **Unlink**. PatchMon refuses to unlink if Discord is the user's only login method (no password set, no OIDC linked), as this would lock the user out. The account needs a password first. An administrator whose only sign-in is Discord sets one on the profile page under **Set a Password**. Anyone else asks an administrator to use **Reset password** on their row in **Settings → Users**. Then retry the unlink.
 
 ### Troubleshooting: OAuth login
 
@@ -177,7 +177,7 @@ PatchMon can push alerts, events and scheduled reports to a Discord channel via 
 ### What you'll end up with
 
 - A Discord channel that receives rich embedded messages for every PatchMon event of the type(s) you've subscribed.
-- Critical events are red. Other events are blue.
+- The colour shows the severity: critical is red, informational is Discord's blue-purple, warnings and errors are blue.
 - Extra fields for host, patching, compliance and update events. Other events show the severity.
 - Scheduled reports as embeds, with a text excerpt and a short CSV preview. Use an email destination if you need the whole report.
 
@@ -203,10 +203,10 @@ PatchMon can push alerts, events and scheduled reports to a Discord channel via 
 5. Fill in:
    - **Display Name**: e.g. `Ops Discord`. Any label that helps you identify the channel later.
    - **Webhook URL**: paste the Discord webhook URL from Step 1.
-6. PatchMon detects it is a Discord URL automatically (the UI shows "Discord and Slack URLs are auto-detected for rich formatting"). Nothing else to configure for Discord.
+6. PatchMon detects it is a Discord URL automatically (under the URL, the form shows "Detected Discord. Rich embed with severity colour."). Nothing else to configure for Discord.
 7. Click **Save**.
 
-> **Heads-up:** Anything else that starts with `https://discord.com/api/webhooks/`, `https://discordapp.com/api/webhooks/`, or `https://www.discord.com/api/webhooks/` is treated as Discord and formatted with embeds. Slack URLs are detected similarly. Everything else is sent as a plain JSON `{"title":..., "message":..., "severity":...}` POST, which you can consume with your own handler.
+> **Heads-up:** Anything else that starts with `https://discord.com/api/webhooks/`, `https://discordapp.com/api/webhooks/`, or `https://www.discord.com/api/webhooks/` is treated as Discord and formatted with embeds. Slack URLs (`https://hooks.slack.com/services/`) are detected similarly. Mattermost and Rocket.Chat webhook URLs, recognised by `/hooks/` followed by one or two long tokens, get the same message format as Slack. For an alert or event, everything else gets a plain JSON POST with `event_type`, `severity`, `title`, `message`, `reference`, `metadata` and `text`, plus `app_link` when there is a link to PatchMon. You can consume it with your own handler.
 
 ### Step 3: Route alerts to the destination
 
@@ -248,7 +248,7 @@ Each event becomes a Discord embed:
 
 - **Title**: the event title (e.g. `Host Down: web01.example.com`).
 - **Description**: the full event message.
-- **Colour**: red for `critical`, blue for everything else.
+- **Colour**: red for `critical`, Discord's blue-purple for `informational`, blue for `warning` and `error`.
 - **Fields**: extra fields for host, patching, compliance and update events; the severity for other events.
 - **Footer**: `PatchMon`.
 
@@ -377,7 +377,7 @@ Additional metrics can be added by editing the `mappings:` in your GetHomepage `
 #### Step 1: Create a GetHomepage API key
 
 1. Sign in to PatchMon as an admin.
-2. Go to **Settings → Integrations**.
+2. Go to **Settings → API integrations**.
 3. Open the **GetHomepage** tab.
 4. Click **New API Key** and fill in:
    - **Token Name**: e.g. `GetHomepage dashboard`.
@@ -779,7 +779,7 @@ icon: /icons/patchmon.png
 
 #### Viewing existing keys
 
-Go to **Settings → Integrations → GetHomepage**. For each key you see:
+Go to **Settings → API integrations → GetHomepage**. For each key you see:
 
 - Token name
 - Creation date
@@ -815,7 +815,7 @@ GetHomepage is not sending the `Authorization` header correctly.
 
 The key does not exist in PatchMon.
 
-- Check **Settings → Integrations → GetHomepage** for the key.
+- Check **Settings → API integrations → GetHomepage** for the key.
 - Re-create the key if it's missing, update the GetHomepage config with the new credentials.
 
 #### Error: "API key is disabled" / "API key has expired"
@@ -824,7 +824,7 @@ Enable the key, or create a new one with a later expiration.
 
 #### Error: "IP address not allowed"
 
-Your GetHomepage instance's outbound IP is not in the credential's allowlist. Either add it, or remove the allowlist if not needed.
+Your GetHomepage instance's outbound IP is not in the credential's allowlist. The allowlist of a GetHomepage key cannot be edited in the web interface. Create a new key with the right addresses, or with none, put its credentials in the GetHomepage config and delete the old key. Or change `allowed_ip_ranges` through the API (Chapter 6, *Update Token*).
 
 #### Widget shows nothing
 
@@ -933,7 +933,7 @@ The **patchmon.dynamic_inventory** Ansible plugin queries PatchMon's scoped inte
 For each request, the plugin:
 
 1. Calls `GET /api/v1/api/hosts` on your PatchMon instance with HTTP Basic Auth.
-2. Receives a JSON list of active hosts, their IPs, and their PatchMon host-group memberships.
+2. Receives a JSON list of all hosts, including pending ones that have not reported yet, with their IPs and their PatchMon host-group memberships.
 3. Builds an Ansible inventory in memory:
    - Each PatchMon host becomes an Ansible host, keyed by `hostname`.
    - `ansible_host` is set to the host's `ip` field (so Ansible connects directly to the IP even if DNS is iffy).
@@ -1953,7 +1953,7 @@ Response: {"error":"Invalid token secret"}
 **Cause:** Token key not found or disabled (`Invalid or inactive token`), or secret doesn't match (`Invalid token secret`), or token has expired (`Token expired`)
 
 **Solution:**
-1. Check token status in PatchMon UI (Settings → Integrations)
+1. Check token status in PatchMon UI (Settings → API integrations → Proxmox)
 2. Enable if disabled
 3. Extend expiration if expired
 4. Verify the secret matches the one shown when the token was created
@@ -1970,12 +1970,12 @@ Response: {"error":"Invalid token secret"}
 
 **Solution for the daily limit:**
 ```bash
-# Option 1: Wait until tomorrow (limit resets at midnight)
-date
-# Check current time, wait until 00:00
+# Option 1: Wait until the limit resets at midnight UTC
+date -u
+# Shows the current time in UTC, wait until 00:00
 
 # Option 2: Increase limit in PatchMon UI
-# Settings → Integrations → Edit Token → Max Hosts Per Day: 200
+# Settings → API integrations → Proxmox → Edit → Max Hosts Per Day: 200
 
 # Option 3: Create additional token for large enrollments
 ```
@@ -1997,7 +1997,7 @@ Response: {"error":"IP address not authorized for this token"}
    ```
 
 2. Update token in PatchMon UI:
-   - Settings → Integrations → Edit Token
+   - Settings → API integrations → Proxmox → Edit
    - Allowed IP Addresses: Add your IP
 
 3. Or remove IP restriction entirely (not recommended for production)
@@ -3163,7 +3163,7 @@ Builds a macOS configuration profile (`.mobileconfig`) that enrols Macs with thi
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `secret` | string | Yes | The token secret. Checked against the stored hash, never stored |
-| `lock_enrolment` | boolean | No, default `false` | Adds `EnrolmentLocked` = `true` to the managed preferences, which locks the Mac's enrolment while the profile is installed: no re-enrolment, no first enrolment with a server other than `ServerURL`, and no uninstall through PatchMon's tools. The web UI's **Lock enrolment** checkbox sends `true` by default |
+| `lock_enrolment` | boolean | No, default `false` | Adds `EnrolmentLocked` = `true` to the managed preferences, which locks the Mac's enrolment while the profile is installed: no enrolment or re-enrolment with a server other than `ServerURL`, and no uninstall through PatchMon's tools. The web UI's **Lock enrolment** checkbox sends `true` by default |
 
 **Response:** `200 OK`, `Content-Type: application/x-apple-aspen-config`, `Content-Disposition: attachment; filename="PatchMonAgent.mobileconfig"`, `Cache-Control: no-store`. The profile has two payloads:
 
@@ -3668,7 +3668,7 @@ vault_patchmon_token_secret: "def456ghi789..."
 
     - name: Run enrollment with retry logic
       shell: |
-        for i in {1..{{ max_retries }}}; do
+        for i in $(seq 1 {{ max_retries }}); do
           echo "Attempt $i of {{ max_retries }}"
           if /root/proxmox_auto_enroll.sh; then
             echo "Enrollment successful"
@@ -3681,6 +3681,7 @@ vault_patchmon_token_secret: "def456ghi789..."
         echo "All enrollment attempts failed"
         exit 1
       register: enrollment_result
+      failed_when: false
 
     - name: Handle enrollment failure
       fail:
@@ -3689,8 +3690,8 @@ vault_patchmon_token_secret: "def456ghi789..."
 
     - name: Parse enrollment results
       set_fact:
-        enrolled_count: "{{ enrollment_result.stdout | regex_search('Successfully Enrolled:\\s+(\\d+)', '\\1') | default('0') }}"
-        failed_count: "{{ enrollment_result.stdout | regex_search('Failed:\\s+(\\d+)', '\\1') | default('0') }}"
+        enrolled_count: "{{ enrollment_result.stdout | regex_findall('Successfully Enrolled:\\s+(\\d+)') | last | default('0') }}"
+        failed_count: "{{ enrollment_result.stdout | regex_findall('Failed:\\s+(\\d+)') | last | default('0') }}"
 
     - name: Report enrollment statistics
       debug:
@@ -4029,6 +4030,7 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox
   - [Get Host Integrations](#get-host-integrations)
   - [Delete Host](#delete-host)
 - [Usage Examples](#integration-api-usage-examples)
+- [Exporting Hosts to Checkmk](#checkmk-csv-export)
 - [Security Best Practices](#integration-api-security)
 - [Troubleshooting](#integration-api-troubleshooting)
 
@@ -4069,6 +4071,14 @@ https://<your-patchmon-url>/api/v1/api-docs
 > **Note:** The Swagger UI requires you to be logged in to PatchMon (JWT authentication). Log in to your PatchMon dashboard first, then navigate to the URL above in the same browser session.
 
 Swagger covers the scoped API, GetHomepage, agent and enrolment endpoints. It does not cover the web UI's own API. This documentation page focuses specifically on the **scoped Integration API** that uses Basic Authentication with API credentials.
+
+The same description is available as an OpenAPI 3.0 file, for example to import into an API client or to generate code. It needs no login:
+
+```bash
+curl -o patchmon-openapi.json https://patchmon.example.com/api/v1/openapi.json
+```
+
+The paths in the file are relative to `/api/v1`. If your tool asks for a base URL, enter `https://patchmon.example.com/api/v1` with your own address.
 
 ---
 
@@ -5311,6 +5321,19 @@ ansible -i patchmon_inventory.py all -m ping
 
 ---
 
+### Exporting Hosts to Checkmk {#checkmk-csv-export}
+
+PatchMon can write your host list to a CSV file that Checkmk imports. This needs no API credential. Your role needs `can_manage_settings` and `can_view_hosts`.
+
+1. Go to **Settings → API integrations** and open the **Checkmk** tab.
+2. Leave **Add additional fields** off for a file with four columns: host name, IP address, alias and agent. Turn it on for all the columns Checkmk can import. PatchMon fills only the host name, alias, IP address and agent; the other columns are empty for you to fill in.
+3. Click **Export CSV**. The browser saves `checkmk_hosts_export_<date>.csv`, with semicolons between the columns.
+4. In Checkmk, import the file under **Setup > Hosts > Import hosts via CSV file**.
+
+The alias is the host's friendly name in PatchMon. The agent column is `cmk-agent` for every host, so change it for hosts without the Checkmk agent. The file is a copy of the list at that moment: export again after you add hosts. One file holds at most 5,000 hosts.
+
+---
+
 ### Security Best Practices {#integration-api-security}
 
 #### Credential Management
@@ -5353,7 +5376,7 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 
 #### If Credentials Are Compromised
 
-1. **Immediately disable** the credential in PatchMon UI (Settings → Integrations → toggle off)
+1. **Immediately disable** the credential in PatchMon UI (Settings → API integrations → Scoped credentials → **Disable**)
 2. **Review the "Last Used" timestamp** to understand the window of exposure
 3. **Check server logs** for any unauthorised access
 4. **Create new credentials** with a different scope if needed
@@ -5370,8 +5393,8 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 |---------------|-----------|-------|----------|
 | `Missing or invalid authorization header` | 401 | No `Authorization` header, or it doesn't start with `Basic ` | Use `-u key:secret` with cURL, or set `Authorization: Basic <base64>` header |
 | `Invalid credentials format` | 401 | Base64-decoded value doesn't contain a colon separator | Check format is `key:secret` and ensure no extra characters |
-| `Invalid API key` | 401 | Token key not found in the database | Verify the credential exists in Settings → Integrations |
-| `API key is disabled` | 401 | Credential has been manually deactivated | Re-enable in Settings → Integrations, or create a new credential |
+| `Invalid API key` | 401 | Token key not found in the database | Verify the credential exists in Settings → API integrations → Scoped credentials |
+| `API key is disabled` | 401 | Credential has been manually deactivated | Re-enable in Settings → API integrations → Scoped credentials, or create a new credential |
 | `API key has expired` | 401 | The expiration date has passed | Create a new credential to replace the expired one |
 | `Invalid API key type` | 401 | The credential's `integration_type` is not `"api"` | Create the credential under **Scoped credentials** |
 | `Invalid API secret` | 401 | Secret doesn't match the stored bcrypt hash | Create a new credential (secrets cannot be retrieved) |
