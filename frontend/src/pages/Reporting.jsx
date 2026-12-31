@@ -44,6 +44,7 @@ import { useAuth } from "../contexts/AuthContext";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useToast } from "../contexts/ToastContext";
 import { useAlertMutations } from "../hooks/useAlertMutations";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
 import {
 	alertAssigneesQuery,
@@ -107,6 +108,13 @@ const VALID_TABS = new Set([
 const ALERT_TH =
 	"px-3 sm:px-4 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
 const ALERT_TD = "px-3 sm:px-4 py-2";
+
+const REFRESH_KEYS = [
+	["alerts"],
+	["alert-stats"],
+	["alert-config"],
+	["notifications"],
+];
 
 const ALERT_COLUMNS = 8;
 const DEFAULT_SORT = DEFAULT_ALERT_SORT;
@@ -294,11 +302,7 @@ const Reporting = () => {
 		staleTime: 0,
 	});
 
-	const {
-		data: alertsResponse,
-		isLoading: alertsLoading,
-		isFetching: isFetchingAlerts,
-	} = alertsQuery;
+	const { data: alertsResponse, isLoading: alertsLoading } = alertsQuery;
 
 	// Distinct alert types for the type filter. A single page of rows can no
 	// longer supply the full option list.
@@ -407,7 +411,7 @@ const Reporting = () => {
 	const alerts = alertsResponse?.data || [];
 	const stats = statsData || {};
 
-	const isRefreshing = isFetchingAlerts;
+	const { refresh, isRefreshing } = usePageRefresh(REFRESH_KEYS);
 
 	// Derive the row range from the response rather than local state so the
 	// count stays in step with the rows on screen while a new page loads.
@@ -467,11 +471,6 @@ const Reporting = () => {
 	const handlePageSizeChange = (newPageSize) => {
 		setPageSize(newPageSize);
 		localStorage.setItem(ALERT_PAGE_SIZE_STORAGE_KEY, String(newPageSize));
-	};
-
-	const handleRefresh = () => {
-		queryClient.invalidateQueries({ queryKey: ["alerts"] });
-		queryClient.invalidateQueries({ queryKey: ["alert-stats"] });
 	};
 
 	// Handle sort
@@ -725,7 +724,7 @@ const Reporting = () => {
 					<HeaderIconButton
 						icon={RefreshCw}
 						label="Refresh reporting data"
-						onClick={handleRefresh}
+						onClick={refresh}
 						disabled={isRefreshing}
 						spinning={isRefreshing}
 					/>

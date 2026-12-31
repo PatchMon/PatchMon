@@ -378,16 +378,37 @@ const Compliance = () => {
 		},
 	});
 
+	const header = (
+		<PageHeader
+			tabs={
+				<HeaderTabs
+					tabs={COMPLIANCE_TABS}
+					active={activeTab}
+					onChange={setActiveTab}
+					label="Compliance sections"
+				/>
+			}
+		/>
+	);
+
 	if (isLoading) {
 		return (
-			<div className="flex items-center justify-center h-64">
-				<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500"></div>
-			</div>
+			<>
+				{header}
+				<div className="flex items-center justify-center h-64">
+					<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500"></div>
+				</div>
+			</>
 		);
 	}
 
 	if (failedToLoad(dashboardQuery)) {
-		return <LoadError query={dashboardQuery} what="the compliance dashboard" />;
+		return (
+			<>
+				{header}
+				<LoadError query={dashboardQuery} what="the compliance dashboard" />
+			</>
+		);
 	}
 
 	const {
@@ -668,16 +689,7 @@ const Compliance = () => {
 
 	return (
 		<div className="space-y-6">
-			<PageHeader
-				tabs={
-					<HeaderTabs
-						tabs={COMPLIANCE_TABS}
-						active={activeTab}
-						onChange={setActiveTab}
-						label="Compliance sections"
-					/>
-				}
-			/>
+			{header}
 
 			<ComplianceStats
 				summary={summary}

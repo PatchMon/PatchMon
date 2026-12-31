@@ -17,7 +17,10 @@ import {
 import { useId, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import LoadError from "../../components/LoadError";
-import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
+import PageHeader, {
+	HeaderActionButton,
+	HeaderTabs,
+} from "../../components/layout/PageHeader";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
@@ -168,6 +171,13 @@ const INTEGRATION_TABS = [
 	{ id: "docker", label: "Docker" },
 	{ id: "checkmk", label: "Checkmk" },
 ];
+
+const NEW_CREDENTIAL_LABELS = {
+	proxmox: "New Token",
+	"auto-enrollment-direct": "New Token",
+	"scoped-credentials": "New Credential",
+	gethomepage: "New API Key",
+};
 
 const Integrations = () => {
 	const confirm = useConfirm();
@@ -547,13 +557,22 @@ const Integrations = () => {
 						label="Integration sections"
 					/>
 				}
+				actions={
+					NEW_CREDENTIAL_LABELS[activeTab] ? (
+						<HeaderActionButton
+							icon={Plus}
+							label={NEW_CREDENTIAL_LABELS[activeTab]}
+							onClick={() => setShowCreateModal(true)}
+							primary
+						/>
+					) : null
+				}
 			/>
 			<div>
 				<div>
 					{/* Proxmox Tab */}
 					{activeTab === "proxmox" && (
 						<div className="space-y-6">
-							{/* Header with New Token Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -568,14 +587,6 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New Token
-								</button>
 							</div>
 
 							{/* Token List */}
@@ -783,7 +794,6 @@ const Integrations = () => {
 					{/* Auto-Enrollment (Direct) Tab */}
 					{activeTab === "auto-enrollment-direct" && (
 						<div className="space-y-6">
-							{/* Header with New Token Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -798,14 +808,6 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New Token
-								</button>
 							</div>
 
 							{/* Token List */}
@@ -1032,7 +1034,6 @@ const Integrations = () => {
 					{/* Scoped Credentials Tab */}
 					{activeTab === "scoped-credentials" && (
 						<div className="space-y-6">
-							{/* Header with New Token Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -1048,14 +1049,6 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New Credential
-								</button>
 							</div>
 
 							{/* Token List */}
@@ -1243,7 +1236,6 @@ const Integrations = () => {
 					{/* GetHomepage Tab */}
 					{activeTab === "gethomepage" && (
 						<div className="space-y-6">
-							{/* Header with New API Key Button */}
 							<div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
 								<div className="flex items-center gap-3 flex-1 min-w-0">
 									<div className="w-10 h-10 bg-primary-100 dark:bg-primary-900 rounded-lg flex items-center justify-center flex-shrink-0">
@@ -1259,14 +1251,6 @@ const Integrations = () => {
 										</p>
 									</div>
 								</div>
-								<button
-									type="button"
-									onClick={() => setShowCreateModal(true)}
-									className="btn-primary flex items-center gap-2 w-full sm:w-auto justify-center sm:justify-start"
-								>
-									<Plus className="h-4 w-4" />
-									New API Key
-								</button>
 							</div>
 
 							{/* API Keys List */}
@@ -1402,7 +1386,9 @@ const Integrations = () => {
 									</a>
 								</div>
 								<ol className="list-decimal list-inside space-y-2 text-sm text-primary-800 dark:text-primary-300">
-									<li>Create a new API key using the button above</li>
+									<li>
+										Create a new API key using the button at the top right
+									</li>
 									<li>Copy the API key and secret from the success dialog</li>
 									<li>
 										Add the following widget configuration to your GetHomepage{" "}

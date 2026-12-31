@@ -102,11 +102,11 @@ The same links, plus the community channels, support email and Buy Me a Coffee, 
 ### Finding Your Way Around
 
 - **Sidebar**: the left sidebar lists every module. Under **Assets**, **Inventory** groups **Hosts**, **Repos** and **Packages**, and **Docker** sits next to it. Collapse the sidebar with the arrow on its edge; hovering a collapsed sidebar expands it temporarily.
-- **Top header**: shows the page's search and filter controls where the page has them (for example on **Hosts**), and the page's actions (for example **Add Host** and, last, **Refresh**). Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
+- **Top header**: shows the page's section tabs, or its search and filter controls where the page has them (for example on **Hosts**), and on the right the page's actions (for example **Add Host** and **Refresh**). An action that belongs to one tab, such as **Add destination** on **Reporting**, is shown only while that tab is open. Hover an icon-only button to see what it does. The **Links** button is not in the header; it sits at the bottom of the left sidebar, above your username. On a phone, the header also shows the name of the page you are on.
 - **Dashboard tabs**: the **Dashboard** has tabs for **Overview** (your customisable card grid, see [The Overview Tab](#overview-tab)), **Patching**, **Compliance**, **Vulnerabilities** and **Alerts**. Each module tab is the fleet-wide overview that used to open first on that module's own page; the module pages now open on their first working tab (for example **Patching** opens on **Runs & History**). You only see the tabs your role can view, and the **Alerts** tab is hidden when alerting is turned off. The **Overview** tab needs the dashboard permission; a role that can view hosts or reports but not the dashboard still gets the Dashboard, opening on its first module tab. The selected tab is kept in the address (for example `/?tab=compliance`), and old links to a module's Overview tab open the matching Dashboard tab. The calendar icon at the end of the tabs opens the [Calendar](#calendar).
 - **Backup password reminder** (PatchMon Cloud): if the client portal is your only way to sign in, a reminder above the dashboard asks you to set a password. See [Set a Backup Password](#backup-password)
 - **Needs attention**: one line at the top of the **Overview** tab says what needs you, for example "2 hosts need you: web-01 failed to patch, db-02 is offline.", or "All 40 hosts are up to date." when nothing does. Click **Details** to open the list behind it; it stays open or closed until you close the browser tab. The line is red for an offline host, a failed run or a critical alert, amber for everything else, such as security updates alone, and green when nothing needs you. A host that has not yet sent its package list is never counted as up to date. The list has up to eight rows, most urgent first: an offline host with an unacknowledged host agent down alert, a critical alert no one has acknowledged, an offline host, a patch run waiting for your approval, an unacknowledged error alert, a patch run or dry run that failed in the last 24 hours (unless a later run on that host succeeded), a host with security updates (most first), a host that needs a reboot, and a patch run waiting for someone else to approve it. Each host appears once, with all of its reasons on one line, and an alert already explained by a host or run row is not repeated. When PatchMon could not count everything, the sentence says "At least" before the number; when there are more rows than fit, the list says how many it shows. Click a row to open the host, the run, or the Alerts list filtered to alerts no one has acknowledged. What you see depends on your role: host and patch run rows need permission to view hosts, and alert rows need permission to view reports with alerting turned on. A run only says it needs *your* approval when you can manage patching, its patch window has not closed, and the host's policy does not require someone other than the requester to approve it. A host counts as offline when its agent is not connected and it has not reported for twice the update interval; if you can also see alerts, a host with an unacknowledged host agent down alert of any severity counts as offline too. An alert counts as acknowledged once someone has acknowledged, investigated, escalated, silenced, marked done or resolved it; an alert assigned automatically still counts as not acknowledged. An alert someone has acted on stays acknowledged even if it is later reopened or unsilenced, so check the **Alerts** tab for alerts that have come back. The list refreshes every minute and with the dashboard's **Refresh** button.
-- **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs sit directly under the summary cards at the top of the page, or at the very top where a page has no cards. The selected tab is kept in the address, so a link or bookmark opens the same section.
+- **Page sections**: on pages with several sections (for example **Patching**, **Compliance** and **Docker**), the section tabs are in the top header, as on the **Dashboard**. When there is not enough room for all of them, the row scrolls sideways: use the arrows at its ends, or swipe on a phone, where the tabs are on a second line of the header. The host page is the exception: on a phone it has no tabs. On most pages the selected tab is kept in the address, so a link or bookmark opens the same section.
 - **Selecting rows**: on pages that support bulk actions, ticking one or more rows brings up a bar floating at the bottom of the screen. It shows how many items are selected and the actions you can take on them. Click **Clear** or press **Esc** to clear the selection. On the Hosts page, once at least one host is selected you can also click the empty space of any other row to add or remove it, and **Ctrl**- or **Cmd**-click a row to start a selection without using the checkbox. Clicks on links, buttons and switches inside a row do not change the selection. On a phone or narrow window, where the table becomes a list of cards, a **Select all** button above the cards does what the header checkbox does on a wider screen.
 - **Search**: click the magnifying glass in the sidebar (next to **Dashboard**), or press **Cmd+K** (macOS) or **Ctrl+K** (Windows and Linux) anywhere. Search needs permission to view hosts; without it, the magnifying glass and the shortcut are not available. Type at least 2 characters. Search can cover hosts, packages, repositories, host groups, users, Docker containers and Docker images, showing up to 10 matches per category, but only includes the categories your role can see: users need permission to view users, and packages need permission to view packages. Use the arrow keys and **Enter** to open a result, **Esc** to close. **See all in ...** opens that list page filtered by your search, so you can see every match.
 - **What's New**: the first time you open PatchMon after an upgrade, a window shows the release notes of the new version, if it has any. On a self-hosted server a second step, **Stay Updated**, lets you turn on security and release emails if you do not get them yet. Closing the window at any step marks the version as read, and it does not open again for you until the next version.
@@ -221,7 +221,7 @@ The settings menu groups pages into four sections, and only shows the pages your
 3. **Integrations**: API integrations (auto-enrolment tokens), AI Terminal, calendar feeds, and AI assistants (MCP) where the server has it enabled
 4. **Server**: server URL, environment variables, branding, server version, metrics, automation, licence, billing and support
 
-Some pages with more than one part, such as **Users** and **Roles** or **Agent Updates** and **Agent Version**, also show those parts as tabs at the top of the page.
+Some pages with more than one part, such as **Users** and **Roles** or **Agent Updates** and **Agent Version**, also show those parts as tabs in the top header.
 
 Some items only appear depending on your deployment. For example, **Server URL**, **Environment**, **Server Version** and **Metrics** are only shown on the self-hosted version. **Roles**, **Branding** and **AI Terminal** are part of every edition, including Community.
 
@@ -292,7 +292,7 @@ The `superadmin`, `admin` and `user` roles cannot be edited. The other two built
 
 **Path:** `/settings/profile`
 
-Your own account settings. Every authenticated user has access. The tabs at the top of the page:
+Your own account settings. Every authenticated user has access. The tabs in the top header:
 
 - **Profile**: your username, email address and name. If your account is linked to SSO, these come from your identity provider and cannot be changed here. On a self-hosted server, **Subscribe** under **Email notifications** signs you up for emails about new releases and product updates; to unsubscribe, email support@patchmon.net. Below them is **Appearance**:
   - light or dark mode
@@ -367,7 +367,7 @@ The **Agent Uninstall Command** card at the bottom has the commands that remove 
 
 **Path:** `/settings/agent-version`
 
-See the agent version bundled with this server and the latest release. **Check for Updates** only checks: the agents come with the server image, so upgrade the server to get newer ones. Agents then pick up the new version through auto-update. No manual distribution is needed.
+See the agent version bundled with this server and the latest release. **Check for Updates** at the top right only checks: the agents come with the server image, so upgrade the server to get newer ones. Agents then pick up the new version through auto-update. No manual distribution is needed.
 
 From agent 2.1.4, each host's page also shows a **Config Version** next to the agent version. An upgraded agent updates its `config.yml` to the new release when it restarts, so the two match once the host has reported after the upgrade. See [Overview](#host-overview).
 
@@ -3989,7 +3989,7 @@ If hosts with Docker monitoring on stop sending data because their `policy.yaml`
 
 ### Top-of-Page Statistics
 
-Four summary cards sit above the tabs:
+Four summary cards sit under the top header, on every tab:
 
 | Card | Meaning | Click behaviour |
 |------|---------|-----------------|
@@ -4985,7 +4985,7 @@ A type that has no settings of its own counts as switched on.
 
 ### The Reporting page
 
-Alerts are managed from **Reporting** in the main navigation. The page has a fixed header with four severity cards (Informational, Warning, Error, Critical) plus a **Total Active** card, and a tab bar underneath. The page opens on the **Alerts** tab. The alert charts (severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination) are on the **Dashboard → Alerts** tab.
+Alerts are managed from **Reporting** in the main navigation. The tabs are in the top header. Under it are four severity cards (Informational, Warning, Error, Critical) and a **Total Active** card, on every tab. **Refresh** at the top right reloads the alerts, the alert settings, the destinations, rules and reports, and the delivery log. The page opens on the **Alerts** tab. The alert charts (severity, volume trend, alerts by type, recent alerts, responder workload, deliveries by destination) are on the **Dashboard → Alerts** tab.
 
 #### Tabs
 
@@ -5029,7 +5029,7 @@ The **Alerts** tab supports four filters in addition to the views and a free-tex
 | **Status** | `All Status`, `Open`, `Not acknowledged`, `Acknowledged`, `Investigating`, `Escalated`, `Silenced`, `Done`, `Resolved`. **Not acknowledged** shows active alerts that no one has acknowledged, investigated, escalated, silenced, marked done or resolved; an alert assigned automatically still counts as not acknowledged. |
 | **Assignment** | `All Assignments`, `Assigned to me`, `Assigned`, `Unassigned`, or a specific responder |
 
-Filters persist in the URL (`?tab=alerts&severity=critical&status=open`), so you can deep-link directly to a filtered view. The severity cards in the header also highlight when a filter is active.
+Filters persist in the URL (`?tab=alerts&severity=critical&status=open`), so you can deep-link directly to a filtered view. The severity cards also highlight when a filter is active.
 
 Filtering and searching are applied by the server across every alert, not just the alerts on the page you are looking at, so a search always returns matches from the whole history. The search box waits briefly after you stop typing before it runs, so results settle rather than flickering on every keystroke.
 
@@ -5135,7 +5135,7 @@ Each row exposes:
 | **Retention** | Days to keep alerts of this type before clean-up, counted from when they were raised. Empty = never. |
 | **Auto-resolve** | Days after an alert is raised at which PatchMon resolves it, even if someone is working on it. Empty = never. |
 
-Changes are staged locally. Use the **Apply** button on the top bar to save them, or **Discard** to revert. The browser warns you only if you close or reload the page with unsaved changes, not when you go to another page inside PatchMon.
+Changes are staged locally. Use the **Apply** button in the bar above the table to save them, or **Discard** to revert. The browser warns you only if you close or reload the page with unsaved changes, not when you go to another page inside PatchMon.
 
 The update-threshold alerts (`host_security_updates_exceeded`, `host_pending_updates_exceeded`) notify once per host each time the threshold is crossed, whichever destinations the event is routed to. While the host stays above the threshold, later checks send nothing more unless **Reminder** is set, in which case each destination receives a reminder (title starting "Reminder:") at that interval until the host drops back. Once its count drops to the threshold or below, the next time it goes above the threshold sends a new notification. Switching the alert type off, or switching alerts off globally, clears every host, so switching it back on notifies again for hosts still above the threshold. To stop reminders for an alert, silence it. Reminders are held only while Silenced is the alert's current status, so unsilencing it, or recording another action such as assigning or acknowledging it, lets them resume at their usual interval. Resolving an alert, by hand or through **Auto-resolve**, while the host is still above the threshold does not stop reminders: the next reminder raises it again. Silencing needs the alert to exist in **Reporting**, so if these alert types are not routed to Internal Alerts there is nothing to silence and reminders continue until the host drops back. When you first set **Reminder**, hosts that have already been above the threshold for longer than the interval get a reminder at the next check.
 

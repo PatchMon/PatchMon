@@ -1970,10 +1970,9 @@ const HostDetail = () => {
 		<div className="min-h-[calc(100vh-var(--app-main-inset))] flex flex-col">
 			<PageHeader
 				title={host.friendly_name}
-				toolbar={
+				tabs={
 					isDesktop ? (
 						<HeaderTabs
-							variant="underline"
 							tabs={hostTabs}
 							active={activeTab}
 							onChange={handleTabChange}
