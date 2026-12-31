@@ -12,6 +12,7 @@ import { failedToLoad } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
 
 const ActionOption = ({
+	headingId,
 	action,
 	checked,
 	reason,
@@ -27,7 +28,7 @@ const ActionOption = ({
 		<button
 			type="button"
 			aria-pressed={checked}
-			aria-labelledby={`${id}-label ${id}-kind`}
+			aria-labelledby={`${headingId} ${id}-label${read ? "" : ` ${id}-kind`}`}
 			aria-describedby={`${id}-about`}
 			disabled={disabled}
 			onClick={onToggle}
@@ -57,12 +58,11 @@ const ActionOption = ({
 					>
 						{action.label}
 					</span>
-					<span
-						id={`${id}-kind`}
-						className={read ? "badge-secondary" : "badge-warning"}
-					>
-						{read ? "Read" : "Write"}
-					</span>
+					{!read && (
+						<span id={`${id}-kind`} className="badge-warning">
+							Write
+						</span>
+					)}
 				</span>
 				<span
 					id={`${id}-about`}
@@ -93,7 +93,7 @@ const ResourceScopes = ({ resource, scopes, storedScopes, onChange }) => {
 			>
 				{resource.label}
 			</h4>
-			{resource.description && (
+			{resource.description && resource.description !== resource.label && (
 				<p className="px-2 text-xs text-secondary-600 dark:text-secondary-300">
 					{resource.description}
 				</p>
@@ -107,6 +107,7 @@ const ResourceScopes = ({ resource, scopes, storedScopes, onChange }) => {
 				{resource.actions.map((action) => (
 					<ActionOption
 						key={action.key}
+						headingId={headingId}
 						action={action}
 						checked={hasScope(scopes, resource.key, action.key)}
 						held={hasScope(storedScopes, resource.key, action.key)}
@@ -180,7 +181,7 @@ const ApiScopePicker = ({
 			{catalogue && (
 				<>
 					<p className="mb-2 text-xs text-secondary-600 dark:text-secondary-300">
-						Read: shows data. Write: changes something or starts a job.
+						Write: changes something or starts a job. The others only read.
 					</p>
 					<div className="rounded-md border border-secondary-300 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-900 p-3 divide-y divide-secondary-200 dark:divide-secondary-600">
 						{catalogue.map((resource) => (

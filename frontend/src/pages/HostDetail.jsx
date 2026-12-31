@@ -76,6 +76,7 @@ import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
+import RunApiCredential from "../components/patching/RunApiCredential";
 import LatestRebootStatus from "../components/reboot/LatestRebootStatus";
 import RebootHostsModal from "../components/reboot/RebootHostsModal";
 import SshTerminal from "../components/SshTerminal";
@@ -3742,6 +3743,7 @@ const HostDetail = () => {
 												<p className="text-sm text-warning-700 dark:text-warning-300 mt-1">
 													{complianceLastScan.error_message || "Scan failed"}
 												</p>
+												<RunApiCredential run={complianceLastScan} />
 											</div>
 										</div>
 									</div>
@@ -3826,6 +3828,9 @@ const HostDetail = () => {
 											}
 										/>
 									</div>
+								)}
+								{complianceLatest && (
+									<RunApiCredential run={complianceLatest} />
 								)}
 
 								{windowsNotice && (

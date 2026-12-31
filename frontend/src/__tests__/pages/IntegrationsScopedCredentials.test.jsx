@@ -63,27 +63,27 @@ const resource = (key, label, actions, extra) => ({
 });
 const RESOURCES = [
 	resource("host", "Hosts", [
-		action("get", "Read hosts"),
-		action("delete", "Delete hosts"),
-		action("create", "Create hosts"),
+		action("get", "Read"),
+		action("delete", "Delete"),
+		action("create", "Create"),
 	]),
 	resource("patching", "Patching", [
-		action("get", "Read patch runs"),
-		action("run", "Start patching"),
+		action("get", "Read"),
+		action("run", "Run"),
 	]),
 	resource("reboot", "Reboots", [
-		action("run", "Reboot hosts", {
+		action("run", "Reboot", {
 			grantable: false,
 			reason: "Your role cannot reboot hosts.",
 		}),
 	]),
 	resource("alert", "Alerts", [
-		action("get", "Read alerts", {
+		action("get", "Read", {
 			grantable: false,
 			reason: "Your role cannot view reports.",
 		}),
 	]),
-	resource("vulnerability", "Vulnerabilities", [action("get", "Read CVEs")], {
+	resource("vulnerability", "Vulnerabilities", [action("get", "Read")], {
 		available: false,
 		reason: "The Vulnerabilities module is not active.",
 	}),
@@ -164,11 +164,11 @@ const sent = async (method) => {
 describe("scopes from the catalogue", () => {
 	it("marks writes and gives the reason for what cannot be chosen", async () => {
 		await openCreate();
-		expect(button("Read hosts Read")).toBeEnabled();
-		expect(button("Start patching Write")).toBeEnabled();
-		expect(button("Reboot hosts Write")).toBeDisabled();
+		expect(button("Hosts Read")).toBeEnabled();
+		expect(button("Patching Run Write")).toBeEnabled();
+		expect(button("Reboots Reboot Write")).toBeDisabled();
 		expect(screen.getByText("Your role cannot reboot hosts.")).toBeVisible();
-		expect(button("Read CVEs Read")).toBeDisabled();
+		expect(button("Vulnerabilities Read")).toBeDisabled();
 		expect(
 			screen.getByText("The Vulnerabilities module is not active."),
 		).toBeVisible();
@@ -196,7 +196,7 @@ describe("scopes from the catalogue", () => {
 		scopesAnswer = () => Promise.resolve({ data: { resources: RESOURCES } });
 		fireEvent.click(retry);
 		expect(
-			await screen.findByRole("button", { name: "Read hosts Read" }),
+			await screen.findByRole("button", { name: "Hosts Read" }),
 		).toBeVisible();
 	});
 
@@ -212,10 +212,10 @@ describe("scopes from the catalogue", () => {
 
 	it("warns about risky actions and says which hosts they reach", async () => {
 		await openCreate();
-		press("Read hosts Read");
+		press("Hosts Read");
 		expect(screen.queryByText(/This credential can/)).toBeNull();
-		press("Start patching Write");
-		press("Delete hosts Write");
+		press("Patching Run Write");
+		press("Hosts Delete Write");
 		const warning = screen.getByText(
 			"This credential can start patching and delete hosts.",
 		).parentElement;
@@ -228,7 +228,7 @@ describe("scopes from the catalogue", () => {
 
 	it("lets a permission above the editor's role be kept or removed", async () => {
 		await openEdit({ scopes: { reboot: ["run"] } });
-		const reboot = button("Reboot hosts Write");
+		const reboot = button("Reboots Reboot Write");
 		expect(reboot).toHaveAttribute("aria-pressed", "true");
 		fireEvent.click(reboot);
 		expect(reboot).toHaveAttribute("aria-pressed", "false");
@@ -243,7 +243,7 @@ describe("a credential left without permissions", () => {
 	it("can be saved, with a hint", async () => {
 		await openEdit();
 		expect(screen.queryByText(HINT)).toBeNull();
-		press("Read hosts Read");
+		press("Hosts Read");
 		expect(screen.getByText(HINT)).toBeVisible();
 		press("Update Credential");
 		expect((await sent(api.patch)).scopes).toEqual({});
@@ -261,7 +261,7 @@ describe("hosts created per day", () => {
 	it("is asked for only with the permission to create hosts", async () => {
 		await openEdit({ max_hosts_per_day: 7 });
 		expect(field()).toBeNull();
-		press("Create hosts Write");
+		press("Hosts Create Write");
 		expect(field()).toHaveValue(7);
 		expect(
 			screen.getByText(/can create through the API each day/),
@@ -273,9 +273,9 @@ describe("hosts created per day", () => {
 
 	it("sends the stored value when the field is hidden again", async () => {
 		await openEdit({ max_hosts_per_day: 7 });
-		press("Create hosts Write");
+		press("Hosts Create Write");
 		fireEvent.change(field(), { target: { value: "12" } });
-		press("Create hosts Write");
+		press("Hosts Create Write");
 		expect(field()).toBeNull();
 		press("Update Credential");
 		expect((await sent(api.patch)).max_hosts_per_day).toBe(7);
@@ -283,7 +283,7 @@ describe("hosts created per day", () => {
 
 	it("is sent for a new credential", async () => {
 		await openCreate();
-		press("Create hosts Write");
+		press("Hosts Create Write");
 		fireEvent.change(field(), { target: { value: "5" } });
 		press("Create Token");
 		expect((await sent(api.post)).max_hosts_per_day).toBe(5);
@@ -297,7 +297,7 @@ describe("older host permissions", () => {
 				data: {
 					resources: [
 						resource("host", "Hosts", [
-							action("get", "Read hosts"),
+							action("get", "Read"),
 							action("put", "Replace hosts"),
 						]),
 					],
@@ -385,7 +385,7 @@ describe("host group limit", () => {
 	it("keeps other refusals out of the field", async () => {
 		await openEdit({ allowed_host_group_ids: ["g1"] });
 		refuse();
-		press("Delete hosts Write");
+		press("Hosts Delete Write");
 		press("Update Credential");
 		await waitFor(() => expect(toast.error).toHaveBeenCalledWith(REFUSED));
 		expect(screen.queryByRole("alert")).toBeNull();
@@ -425,7 +425,7 @@ describe("host group limit", () => {
 		press("Cancel");
 		press("New Credential");
 		expect(screen.queryByText("Not used")).toBeNull();
-		expect(button("Delete hosts Write")).toHaveAttribute(
+		expect(button("Hosts Delete Write")).toHaveAttribute(
 			"aria-pressed",
 			"false",
 		);
@@ -442,8 +442,8 @@ describe("credential list", () => {
 			}),
 		];
 		show();
-		expect(await screen.findByText("Hosts: Read hosts")).toBeVisible();
-		expect(screen.getByText("Patching: Start patching")).toBeVisible();
+		expect(await screen.findByText("Hosts: Read")).toBeVisible();
+		expect(screen.getByText("Patching: Run")).toBeVisible();
 		expect(screen.getByText("Not used: Hosts (put)")).toBeVisible();
 		expect(
 			await screen.findByText(
