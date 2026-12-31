@@ -109,6 +109,7 @@ const AlertHostCard = ({ hostId }) => {
 			...h,
 			updatesCount: h.stats?.outdated_packages || 0,
 			securityUpdatesCount: h.stats?.security_updates || 0,
+			totalPackagesCount: h.stats?.total_packages,
 		};
 		const connected = ws.data ? Boolean(ws.data.connected) : null;
 		const sentence = [

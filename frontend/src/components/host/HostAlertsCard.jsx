@@ -1,0 +1,59 @@
+import { useQuery } from "@tanstack/react-query";
+import { BellOff } from "lucide-react";
+import { Link } from "react-router-dom";
+import { alertsPageQuery } from "../../queries/pageQueries";
+import { formatRelativeTime } from "../../utils/api";
+import { SeverityBadge, StatusBadge } from "../alerting/alertBadges";
+import LoadError from "../LoadError";
+import OverviewCard from "./OverviewCard";
+
+const HostAlertsCard = ({ hostId, className }) => {
+	const query = useQuery(
+		alertsPageQuery({ host_id: hostId, page: 1, limit: 5 }),
+	);
+	const alerts = query.data?.data ?? [];
+	return (
+		<OverviewCard
+			title="Recent alerts"
+			className={className}
+			link={{
+				to: "/reporting?tab=alerts",
+				label: "Open the alerts of all hosts",
+			}}
+		>
+			<LoadError query={query} what="the alerts" compact />
+			{query.data && alerts.length === 0 && (
+				<div className="text-center py-8">
+					<BellOff className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
+					<p className="text-sm text-secondary-500 dark:text-white">
+						No alerts for this host
+					</p>
+				</div>
+			)}
+			{alerts.length > 0 && (
+				<ul className="divide-y divide-secondary-200 dark:divide-secondary-700">
+					{alerts.map((alert) => (
+						<li
+							key={alert.id}
+							className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+						>
+							<Link
+								to={`/reporting?tab=alerts&alert=${encodeURIComponent(alert.id)}`}
+								className="inline-flex items-center min-h-[44px] md:min-h-0 min-w-0 flex-1 basis-40 break-words font-medium text-primary-600 dark:text-primary-400 hover:underline"
+							>
+								{alert.title}
+							</Link>
+							<SeverityBadge severity={alert.severity} />
+							<StatusBadge alert={alert} />
+							<span className="text-xs text-secondary-600 dark:text-secondary-300">
+								{formatRelativeTime(alert.created_at)}
+							</span>
+						</li>
+					))}
+				</ul>
+			)}
+		</OverviewCard>
+	);
+};
+
+export default HostAlertsCard;

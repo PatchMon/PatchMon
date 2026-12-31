@@ -2,14 +2,11 @@ import { useCallback, useEffect } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 
 export const HOST_DETAIL_TABS = [
-	"host",
-	"network",
+	"overview",
 	"system",
 	"activity",
-	"notes",
 	"policy",
 	"guests",
-	"reporting",
 	"docker",
 	"patching",
 	"compliance",
@@ -18,6 +15,10 @@ export const HOST_DETAIL_TABS = [
 ];
 
 const LEGACY_TABS = {
+	host: "overview",
+	notes: "overview",
+	network: "system",
+	reporting: "policy",
 	history: "activity",
 	queue: "activity",
 	integrations: "policy",
@@ -46,7 +47,7 @@ export const useHostDetailTab = () => {
 	const rawUrlTab = searchParams.get("tab");
 	const urlTab = normaliseTab(rawUrlTab);
 	const stateTab = normaliseTab(location.state?.tab);
-	const activeTab = urlTab || stateTab || "host";
+	const activeTab = urlTab || stateTab || "overview";
 
 	const handleTabChange = useCallback(
 		(tabName) => {

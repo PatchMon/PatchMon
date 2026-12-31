@@ -45,7 +45,7 @@ func TestDefaultDashboardPreferencesForNewUser(t *testing.T) {
 	t.Parallel()
 	wantOn := []string{
 		"totalHosts", "hostsNotReporting", "hostsNeedingUpdates", "securityUpdates", "hostsNeedingReboot", "complianceStats",
-		"favouriteHosts", "inventory", "serverStatus", "packageTrends", "patchingRecentRuns", "recentAlerts",
+		"favouriteHosts", "packageTrends", "osDistributionBar", "serverStatus", "recentAlerts", "patchingRecentRuns", "recentUsers",
 	}
 	prefs := DefaultDashboardPreferencesForNewUser("u1")
 	if len(prefs) != len(defaultCardLayout) || len(prefs) != len(cardMetadata) {
@@ -81,7 +81,7 @@ func TestDefaultDashboardPreferencesForNewUser(t *testing.T) {
 	if !slices.Equal(on, wantOn) {
 		t.Errorf("cards on by default = %v, want %v", on, wantOn)
 	}
-	if spans["inventory"] != 2 || spans["serverStatus"] != 2 || spans["packageTrends"] != 2 {
+	if spans["packageTrends"] != 2 || spans["recentAlerts"] != 2 || spans["osDistributionBar"] != 1 || spans["serverStatus"] != 1 {
 		t.Errorf("spans = %v", spans)
 	}
 }

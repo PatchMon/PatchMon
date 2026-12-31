@@ -58,7 +58,11 @@ import {
 	STILL_RUNNING_MESSAGE,
 } from "../utils/patchingApi";
 import { singleHostReviewApplies } from "../utils/patchReview";
-import { extraDependencies } from "../utils/patchRun";
+import {
+	extraDependencies,
+	LIVE_OUTPUT_LIMIT,
+	tailOutput,
+} from "../utils/patchRun";
 import { scheduleSummary } from "../utils/policySettings";
 import {
 	isProxmox,
@@ -87,6 +91,7 @@ import FailedDryRunNotice, {
 import OfflineHostsNotice from "./patching/OfflineHostsNotice";
 import RemovedPackagesNotice from "./patching/RemovedPackagesNotice";
 import SingleHostPatchReview from "./patching/SingleHostPatchReview";
+import ValidationOutput from "./patching/ValidationOutput";
 import ModalPortal from "./ui/ModalPortal";
 import TableShell from "./ui/TableShell";
 import { useDialogFocus } from "./ui/useDialogFocus";
@@ -193,6 +198,21 @@ const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
 	);
 };
 
+const sessionKeyFor = ({
+	mode = "trigger",
+	patchType = "patch_package",
+	packageNames,
+	lockHosts,
+	lockPackages,
+	presetHosts,
+	validationRunIds,
+}) =>
+	`${mode}|${patchType}|${lockHosts ? "LH" : ""}|${
+		lockPackages ? "LP" : ""
+	}|H:${(presetHosts || []).map((h) => h?.id || "").join(",")}|R:${(
+		validationRunIds || []
+	).join(",")}|P:${(packageNames || []).join("\n")}`;
+
 /**
  * Unified patch wizard. Every place in the app that initiates patching funnels
  * through this component for UI consistency.
@@ -259,6 +279,8 @@ const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
  *                      Host discovery fills the same map on its own.
  *   presetHosts[].os_type  optional; enables the Windows behaviour.
  *   notice             string - optional informational banner shown on every step.
+ *   draft              choices carried over from the single-host review.
+ *   onUseReview        (draft) => void - optional; offers the way back to it.
  */
 function PatchWizardSteps({
 	isOpen,
@@ -279,6 +301,8 @@ function PatchWizardSteps({
 	macosScopeByRun,
 	packageMeta,
 	notice,
+	draft,
+	onUseReview,
 }) {
 	const queryClient = useQueryClient();
 	const { warning: toastWarning } = useToast();
@@ -321,11 +345,15 @@ function PatchWizardSteps({
 	// join and using it as a raw primitive dep is what makes the reset effect
 	// actually stable — a memoized object would still be re-created every
 	// render due to the same upstream identity thrash.
-	const sessionKey = `${mode}|${patchType}|${lockHosts ? "LH" : ""}|${
-		lockPackages ? "LP" : ""
-	}|H:${(presetHosts || []).map((h) => h?.id || "").join(",")}|R:${(
-		validationRunIds || []
-	).join(",")}|P:${(packageNames || []).join("\n")}`;
+	const sessionKey = sessionKeyFor({
+		mode,
+		patchType,
+		packageNames,
+		lockHosts,
+		lockPackages,
+		presetHosts,
+		validationRunIds,
+	});
 
 	// Build the list of enabled steps from props. We use string IDs so the
 	// render code can branch on them without relying on index math, which
@@ -390,8 +418,8 @@ function PatchWizardSteps({
 	const [approvalDecision, setApprovalDecision] = useState("approve_now");
 	const [windowsScope, setWindowsScope] = useState(DEFAULT_WINDOWS_SCOPE);
 	const [macosScope, setMacosScope] = useState(DEFAULT_MACOS_SCOPE);
-	const [chosenRebootPolicy, setRebootPolicy] = useState("never");
-	const rebootPolicy = canRebootHosts ? chosenRebootPolicy : "never";
+	const [chosenRebootPolicy, setRebootPolicy] = useState(null);
+	const rebootPolicy = (canRebootHosts && chosenRebootPolicy) || "never";
 	const [maxConcurrent, setMaxConcurrent] = useState(DEFAULT_MAX_CONCURRENT);
 	const [staggerSeconds, setStaggerSeconds] = useState(0);
 
@@ -541,17 +569,23 @@ function PatchWizardSteps({
 	useEffect(() => {
 		hasInitialized.current = false;
 		setSelectedTargetIds(new Set());
-		setSelectedPackageNames(packageNames || []);
-		setStep(clampedInitialStep);
-		setValidationByTarget({});
+		setSelectedPackageNames(draft?.packageNames ?? packageNames ?? []);
+		setStep(draft?.step ?? clampedInitialStep);
+		setValidationByTarget(draft?.validationByTarget ?? {});
+		lastNotPassed.current = draft?.notPassed ?? null;
+		timingSeen.current = false;
 		setError(null);
 		setExpandedDepsByTarget({});
-		setPolicyOverrides({});
-		setPatchAnywayIds(new Set());
-		setApprovalDecision("approve_now");
+		setPolicyOverrides(
+			draft?.when === "now" && presetHosts?.[0]
+				? { [presetHosts[0].id]: "immediate" }
+				: {},
+		);
+		setPatchAnywayIds(new Set(draft?.patchAnywayIds));
+		setApprovalDecision(draft?.askApproval ? "submit" : "approve_now");
 		setWindowsScope(DEFAULT_WINDOWS_SCOPE);
 		setMacosScope(DEFAULT_MACOS_SCOPE);
-		setRebootPolicy("never");
+		setRebootPolicy(draft?.restart ?? null);
 		setMaxConcurrent(DEFAULT_MAX_CONCURRENT);
 		setStaggerSeconds(0);
 		setSubmitResultByTarget({});
@@ -599,6 +633,10 @@ function PatchWizardSteps({
 	const [validationByTarget, setValidationByTarget] = useState({});
 	const [isValidating, setIsValidating] = useState(false);
 	const validationAbort = useRef(null);
+	const pollWakers = useRef({});
+	// Only a passed dry run clears it: a re-run that was stopped or timed out does not.
+	const lastNotPassed = useRef(null);
+	const timingSeen = useRef(false);
 	// Rows whose dry run exists on the server become still_running, the rest not_started.
 	const stopValidation = useCallback(() => {
 		if (!validationAbort.current || validationAbort.current.signal.aborted) {
@@ -718,6 +756,18 @@ function PatchWizardSteps({
 	]);
 
 	const currentStepId = steps[step]?.id;
+	useEffect(() => {
+		if (currentStepId === "timing") timingSeen.current = true;
+	}, [currentStepId]);
+	useEffect(() => {
+		if (!onUseReview) return;
+		for (const v of Object.values(validationByTarget)) {
+			if (v.status === "validated") lastNotPassed.current = null;
+			else if ([...NOT_PASSED_STATUSES, "still_running"].includes(v.status)) {
+				lastNotPassed.current = v;
+			}
+		}
+	}, [onUseReview, validationByTarget]);
 	// Find the current interactive step's index within allSteps so the
 	// indicator can paint everything before it as "done" and everything
 	// after as "pending", while still drawing the auto-skipped steps in
@@ -1086,6 +1136,7 @@ function PatchWizardSteps({
 		}
 		setValidationByTarget(seeded);
 		setPatchAnywayIds(new Set());
+		setExpandedOutput(selectedTargets[0].id);
 
 		await runWithConcurrency(
 			selectedTargets,
@@ -1155,9 +1206,12 @@ function PatchWizardSteps({
 							rebootPolicy,
 						},
 					}));
+					const wake = new EventTarget();
+					pollWakers.current[target.id] = wake;
 					const result = await pollDryRunUntilDone(runId, {
 						signal,
-						onStatus: (status) =>
+						wake,
+						onStatus: (status, run) =>
 							setValidationByTarget((prev) =>
 								prev[target.id]?.status === "validating"
 									? {
@@ -1165,6 +1219,10 @@ function PatchWizardSteps({
 											[target.id]: {
 												...prev[target.id],
 												reconnecting: status === "agent_disconnected",
+												polled_output: tailOutput(
+													run?.shell_output || "",
+													LIVE_OUTPUT_LIMIT,
+												),
 											},
 										}
 									: prev,
@@ -1618,6 +1676,31 @@ function PatchWizardSteps({
 						selectedPkgs.length === 1 ? "" : "s"
 					} on ${singleLockedHostLabel}`
 				: "Patch packages on hosts";
+
+	const canUseReview =
+		Boolean(onUseReview) &&
+		submittedRuns.length === 0 &&
+		(isPatchAll || selectedPackageNames.length > 0);
+	const useReview = () => {
+		const target = targets[0];
+		const v = validationByTarget[target.id];
+		onUseReview({
+			packageNames: isPatchAll ? undefined : selectedPackageNames,
+			restart: chosenRebootPolicy || timingSeen.current ? rebootPolicy : null,
+			when: policyOverrides[target.id] === "immediate" ? "now" : "window",
+			askApproval: approvalDecision === "submit",
+			step,
+			validationByTarget,
+			patchAnywayIds: [...patchAnywayIds],
+			notPassed: lastNotPassed.current,
+			passedDryRun:
+				v?.status === "validated" &&
+				v.patch_run_id &&
+				v.selection === selectionKey(target)
+					? v
+					: null,
+		});
+	};
 
 	const submitVerb = submitVerbFor(submitMode);
 
@@ -2187,6 +2270,11 @@ function PatchWizardSteps({
 											v.status,
 										);
 
+										const isRunning =
+											v.status === "validating" && Boolean(v.patch_run_id);
+										const hasOutput =
+											isRunning || (isTerminal && Boolean(v.shell_output));
+
 										const borderClass =
 											v.status === "pending"
 												? "border-secondary-200 dark:border-secondary-700"
@@ -2280,78 +2368,96 @@ function PatchWizardSteps({
 														</span>
 													)}
 												</div>
-												{isTerminal && (
+												{(isTerminal || hasOutput) && (
 													<div className="px-3 py-2 bg-white dark:bg-secondary-800">
-														{v.status === "validated" && v.skip_note && (
-															<div
-																role="status"
-																className="mb-2 p-2 rounded border border-secondary-200 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-700/40 text-secondary-700 dark:text-secondary-200"
-															>
-																<p className="text-xs font-medium">
-																	Validated with skipped items
-																</p>
-																<p className="text-xs mt-0.5 break-words">
-																	{v.skip_note}
-																</p>
-															</div>
-														)}
-														<RemovedPackagesNotice run={v} compact />
-														{v.error ? (
-															<p className="text-amber-600 dark:text-amber-400 text-xs">
-																{v.error}
-															</p>
-														) : v.packages_affected?.length > 0 ? (
+														{isTerminal && (
 															<>
-																<p className="text-secondary-600 dark:text-secondary-300 text-xs mb-1">
-																	{v.packages_affected.length} package
-																	{v.packages_affected.length !== 1 ? "s" : ""}{" "}
-																	will be updated:
-																</p>
-																<ul className="text-xs text-secondary-600 dark:text-secondary-400 list-disc list-inside space-y-0.5 max-h-48 overflow-y-auto scrollbar-thin">
-																	{v.packages_affected.map((p) => (
-																		<li
-																			key={p}
-																			className={
-																				extraSet.has(p.toLowerCase())
-																					? "text-amber-600 dark:text-amber-400 font-medium"
-																					: ""
-																			}
-																		>
-																			{p}
-																			{extraSet.has(p.toLowerCase()) && (
-																				<span className="ml-1 text-amber-500 dark:text-amber-400">
-																					(dependency)
-																				</span>
-																			)}
-																		</li>
-																	))}
-																</ul>
+																{v.status === "validated" && v.skip_note && (
+																	<div
+																		role="status"
+																		className="mb-2 p-2 rounded border border-secondary-200 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-700/40 text-secondary-700 dark:text-secondary-200"
+																	>
+																		<p className="text-xs font-medium">
+																			Validated with skipped items
+																		</p>
+																		<p className="text-xs mt-0.5 break-words">
+																			{v.skip_note}
+																		</p>
+																	</div>
+																)}
+																<RemovedPackagesNotice run={v} compact />
+																{v.error ? (
+																	<p className="text-amber-600 dark:text-amber-400 text-xs">
+																		{v.error}
+																	</p>
+																) : v.packages_affected?.length > 0 ? (
+																	<>
+																		<p className="text-secondary-600 dark:text-secondary-300 text-xs mb-1">
+																			{v.packages_affected.length} package
+																			{v.packages_affected.length !== 1
+																				? "s"
+																				: ""}{" "}
+																			will be updated:
+																		</p>
+																		<ul className="text-xs text-secondary-600 dark:text-secondary-400 list-disc list-inside space-y-0.5 max-h-48 overflow-y-auto scrollbar-thin">
+																			{v.packages_affected.map((p) => (
+																				<li
+																					key={p}
+																					className={
+																						extraSet.has(p.toLowerCase())
+																							? "text-amber-600 dark:text-amber-400 font-medium"
+																							: ""
+																					}
+																				>
+																					{p}
+																					{extraSet.has(p.toLowerCase()) && (
+																						<span className="ml-1 text-amber-500 dark:text-amber-400">
+																							(dependency)
+																						</span>
+																					)}
+																				</li>
+																			))}
+																		</ul>
+																	</>
+																) : (
+																	<p className="text-xs text-secondary-500 dark:text-secondary-400">
+																		{isPatchAll
+																			? "Nothing to install."
+																			: "No additional packages."}
+																	</p>
+																)}
 															</>
-														) : (
-															<p className="text-xs text-secondary-500 dark:text-secondary-400">
-																{isPatchAll
-																	? "Nothing to install."
-																	: "No additional packages."}
-															</p>
 														)}
-														{v.shell_output && (
+														{hasOutput && (
 															<button
 																type="button"
+																aria-expanded={isExpanded}
 																onClick={() =>
 																	setExpandedOutput(
 																		isExpanded ? null : target.id,
 																	)
 																}
-																className="mt-2 text-xs text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1"
+																className="text-xs text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 sm:mt-2"
 															>
 																<Terminal className="h-3 w-3" />
-																{isExpanded ? "Hide" : "Show"} validation output
+																{isExpanded ? "Hide" : "Show"}{" "}
+																{isRunning ? "live" : "validation"} output
 															</button>
 														)}
-														{isExpanded && v.shell_output && (
-															<pre className="mt-2 p-2 rounded bg-[#0d1117] text-[#e6edf3] text-[11px] font-mono max-h-48 overflow-auto whitespace-pre-wrap break-words">
-																{v.shell_output}
-															</pre>
+														{isExpanded && hasOutput && (
+															<ValidationOutput
+																runId={v.patch_run_id}
+																hostLabel={hostLabel}
+																running={isRunning}
+																reconnecting={v.reconnecting}
+																polledOutput={v.polled_output}
+																finalOutput={v.shell_output}
+																onDone={() =>
+																	pollWakers.current[target.id]?.dispatchEvent(
+																		new Event("wake"),
+																	)
+																}
+															/>
 														)}
 													</div>
 												)}
@@ -3293,7 +3399,7 @@ function PatchWizardSteps({
 				</div>
 
 				{/* Footer */}
-				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex justify-between items-center shrink-0">
+				<div className="px-6 py-4 border-t border-secondary-200 dark:border-secondary-600 flex flex-wrap gap-y-2 justify-between items-center shrink-0">
 					<div className="flex gap-2">
 						{step > 0 && (
 							<button
@@ -3441,6 +3547,19 @@ function PatchWizardSteps({
 							</button>
 						)}
 					</div>
+					{canUseReview && (
+						<div className="basis-full">
+							<button
+								type="button"
+								onClick={useReview}
+								disabled={isPatching || isValidating}
+								className="text-sm text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+							>
+								<Zap className="h-4 w-4" />
+								Use the quick review
+							</button>
+						</div>
+					)}
 				</div>
 			</div>
 		</div>
@@ -3450,21 +3569,36 @@ function PatchWizardSteps({
 }
 
 export default function PatchWizard({ stepped = false, ...props }) {
+	const queryClient = useQueryClient();
 	const [useSteps, setUseSteps] = useState(stepped);
 	const [osOverride, setOsOverride] = useState(null);
+	const [savedDraft, setSavedDraft] = useState(null);
 	const { isOpen } = props;
 	useEffect(() => {
 		if (!isOpen) {
 			setUseSteps(stepped);
 			setOsOverride(null);
+			setSavedDraft(null);
 		}
 	}, [isOpen, stepped]);
-	if (isOpen && !useSteps && singleHostReviewApplies(props)) {
+
+	const sessionKey = sessionKeyFor(props);
+	const draft = savedDraft?.sessionKey === sessionKey ? savedDraft : null;
+	const reviewApplies = !osOverride && singleHostReviewApplies(props);
+	const onUnsupportedOs = useCallback((osType) => {
+		setOsOverride(osType);
+		setUseSteps(true);
+	}, []);
+
+	if (isOpen && !useSteps && reviewApplies) {
 		return (
 			<SingleHostPatchReview
 				{...props}
-				onUseWizard={(osType) => {
-					if (typeof osType === "string") setOsOverride(osType);
+				packageNames={draft?.packageNames ?? props.packageNames}
+				draft={draft}
+				onUnsupportedOs={onUnsupportedOs}
+				onUseWizard={(choices) => {
+					setSavedDraft({ ...draft, ...choices, sessionKey });
 					setUseSteps(true);
 				}}
 			/>
@@ -3474,5 +3608,22 @@ export default function PatchWizard({ stepped = false, ...props }) {
 		osOverride && props.presetHosts
 			? props.presetHosts.map((h) => ({ ...h, os_type: osOverride }))
 			: props.presetHosts;
-	return <PatchWizardSteps {...props} presetHosts={presetHosts} />;
+	return (
+		<PatchWizardSteps
+			{...props}
+			presetHosts={presetHosts}
+			draft={draft}
+			onUseReview={
+				reviewApplies
+					? (choices) => {
+							queryClient.invalidateQueries({
+								queryKey: ["patching-preflight", props.presetHosts[0].id],
+							});
+							setSavedDraft({ ...choices, sessionKey });
+							setUseSteps(false);
+						}
+					: undefined
+			}
+		/>
+	);
 }

@@ -92,6 +92,7 @@ const HostPatchActions = ({
 	connected,
 	onPatchAll,
 	onPatchSuccess,
+	compact = false,
 }) => {
 	const queryClient = useQueryClient();
 	const [selection, setSelection] = useState(null);
@@ -145,6 +146,66 @@ const HostPatchActions = ({
 		}
 	};
 
+	const securityButton = (
+		<button
+			type="button"
+			onClick={openSecurityWizard}
+			disabled={securityDisabled}
+			aria-describedby={securityReason ? reasonsId : undefined}
+			title={compact ? securityReason || undefined : undefined}
+			className={`${compact ? "btn-outline text-sm" : "btn-primary"} flex items-center justify-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed`}
+		>
+			{loading ? (
+				<RefreshCw className="h-4 w-4 animate-spin" />
+			) : (
+				<Shield className="h-4 w-4" />
+			)}
+			{`Patch security updates (${selectable})`}
+		</button>
+	);
+	const wizard = wizardOpen && selection && (
+		<PatchWizard
+			isOpen={wizardOpen}
+			onClose={() => setWizardOpen(false)}
+			mode="trigger"
+			patchType="patch_package"
+			packageNames={selection.names}
+			lockHosts
+			presetHosts={[
+				{
+					id: hostId,
+					friendly_name: host?.friendly_name,
+					hostname: host?.hostname,
+					os_type: host?.os_type || host?.expected_platform,
+				},
+			]}
+			packageMeta={selection.packageMeta}
+			notice={selection.appStore ? APP_STORE_PATCH_NOTE : undefined}
+			onSuccess={(mode, info) => {
+				setWizardOpen(false);
+				setSelection(null);
+				queryClient.removeQueries({
+					queryKey: hostSecurityPackagesKey(hostId),
+				});
+				onPatchSuccess?.(mode, info);
+			}}
+		/>
+	);
+
+	if (compact) {
+		return (
+			<>
+				{securityButton}
+				{securityReason && (
+					<span id={reasonsId} className="sr-only">
+						{securityReason}
+					</span>
+				)}
+				{wizard}
+			</>
+		);
+	}
+
 	return (
 		<div className="card p-4">
 			<div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -157,20 +218,7 @@ const HostPatchActions = ({
 					</p>
 				</div>
 				<div className="flex flex-col gap-2 sm:flex-row">
-					<button
-						type="button"
-						onClick={openSecurityWizard}
-						disabled={securityDisabled}
-						aria-describedby={securityReason ? reasonsId : undefined}
-						className="btn-primary flex items-center justify-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						{loading ? (
-							<RefreshCw className="h-4 w-4 animate-spin" />
-						) : (
-							<Shield className="h-4 w-4" />
-						)}
-						{`Patch security updates (${selectable})`}
-					</button>
+					{securityButton}
 					<button
 						type="button"
 						onClick={onPatchAll}
@@ -191,34 +239,7 @@ const HostPatchActions = ({
 					{reasons.join(" ")}
 				</p>
 			)}
-			{wizardOpen && selection && (
-				<PatchWizard
-					isOpen={wizardOpen}
-					onClose={() => setWizardOpen(false)}
-					mode="trigger"
-					patchType="patch_package"
-					packageNames={selection.names}
-					lockHosts
-					presetHosts={[
-						{
-							id: hostId,
-							friendly_name: host?.friendly_name,
-							hostname: host?.hostname,
-							os_type: host?.os_type || host?.expected_platform,
-						},
-					]}
-					packageMeta={selection.packageMeta}
-					notice={selection.appStore ? APP_STORE_PATCH_NOTE : undefined}
-					onSuccess={(mode, info) => {
-						setWizardOpen(false);
-						setSelection(null);
-						queryClient.removeQueries({
-							queryKey: hostSecurityPackagesKey(hostId),
-						});
-						onPatchSuccess?.(mode, info);
-					}}
-				/>
-			)}
+			{wizard}
 		</div>
 	);
 };

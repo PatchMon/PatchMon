@@ -14,6 +14,7 @@ vi.mock("../../ee/macos/useMacLicenceGate", () => ({
 }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
+		user: { id: "u1" },
 		canViewHosts: () => true,
 		canViewPackages: () => true,
 		canManagePatching: () => true,
@@ -98,6 +99,7 @@ describe("favourite star on the host list", () => {
 			fireEvent.click(star);
 			await waitFor(() =>
 				expect(api.update).toHaveBeenCalledWith({
+					for_user: "u1",
 					favourite_hosts: ["bravo", "alpha"],
 				}),
 			);

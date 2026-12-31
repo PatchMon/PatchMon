@@ -175,6 +175,7 @@ const ClientHostDetail = () => {
 						...host,
 						updatesCount: stats.outdated_packages || 0,
 						securityUpdatesCount: stats.security_updates || 0,
+						totalPackagesCount: stats.total_packages,
 					}}
 					wsStatus={connection ?? host.ws_status ?? null}
 					updateIntervalMinutes={interval > 0 ? interval : undefined}

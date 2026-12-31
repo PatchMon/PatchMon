@@ -1,6 +1,5 @@
 import { hasNeverReported } from "./hostStatus";
 import {
-	ACTIVE_REBOOT_STATUSES,
 	rebootHoldText,
 	rebootSourceLabel,
 	rebootStatusMeta,
@@ -50,25 +49,5 @@ export const lastRebootSummary = (reboot, now = Date.now()) => {
 		error: String(reboot.error_message || "").trim() || null,
 		held: upcoming ? null : rebootHoldText(reboot.held_by),
 		heldRunId: (!upcoming && reboot.held_by?.patch_run_id) || null,
-	};
-};
-
-export const rebootAction = (rebootState, canReboot, latestReboot) => {
-	if (!canReboot) return { show: false, enabled: false, note: null };
-	if (ACTIVE_REBOOT_STATUSES.includes(latestReboot?.status)) {
-		return {
-			show: true,
-			enabled: false,
-			note: "A reboot is already queued or in progress for this host. Cancel it from the reboot history to request another.",
-		};
-	}
-	if (rebootState?.available) return { show: true, enabled: true, note: null };
-	const note = [rebootState?.message, rebootState?.fix]
-		.filter(Boolean)
-		.join(" ");
-	return {
-		show: true,
-		enabled: Boolean(rebootState?.schedulable),
-		note: note || null,
 	};
 };

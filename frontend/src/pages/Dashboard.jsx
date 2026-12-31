@@ -39,7 +39,7 @@ import {
 	WifiOff,
 	X,
 } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Doughnut, Line, Pie } from "react-chartjs-2";
 import { useNavigate } from "react-router-dom";
 import AddHostWizard from "../components/AddHostWizard";
@@ -669,6 +669,7 @@ const Dashboard = ({ onEditModeChange }) => {
 
 	const { favourites } = useFavouriteHosts();
 	const hasFavourites = favourites.length > 0;
+	const had_favourites_ref = useRef(false);
 	const savedCardsPending = preferencesQuery.isPending;
 
 	useEffect(() => {
@@ -721,7 +722,11 @@ const Dashboard = ({ onEditModeChange }) => {
 
 	const handle_edit_mode_save = useCallback(async () => {
 		if (!edit_mode_order) return;
-		const next = cardsToSave(edit_mode_order, preferences, hasFavourites);
+		const next = cardsToSave(
+			edit_mode_order,
+			preferences,
+			had_favourites_ref.current,
+		);
 		const layout_changed =
 			edit_mode_layout &&
 			(dashboard_layout?.stats_columns !== edit_mode_layout.stats_columns ||
@@ -749,7 +754,6 @@ const Dashboard = ({ onEditModeChange }) => {
 		edit_mode_layout,
 		dashboard_layout,
 		preferences,
-		hasFavourites,
 		update_preferences_mutation,
 		update_layout_mutation,
 	]);
@@ -777,6 +781,7 @@ const Dashboard = ({ onEditModeChange }) => {
 	// Enter rearrange-cards (edit) mode: used by settings icon and openDashboardSettings event
 	const handle_enter_edit_mode = useCallback(() => {
 		if (!savedCardsKnown) return;
+		had_favourites_ref.current = hasFavourites;
 		set_edit_mode_order(
 			cardPreferences.map((c) => ({
 				cardId: c.cardId,
@@ -790,7 +795,7 @@ const Dashboard = ({ onEditModeChange }) => {
 			charts_columns: dashboard_layout?.charts_columns ?? 4,
 		});
 		set_dashboard_edit_mode(true);
-	}, [cardPreferences, dashboard_layout, savedCardsKnown]);
+	}, [cardPreferences, dashboard_layout, savedCardsKnown, hasFavourites]);
 
 	// Listen for custom event from Layout component (e.g. header settings icon)
 	useEffect(() => {
@@ -839,17 +844,28 @@ const Dashboard = ({ onEditModeChange }) => {
 	const CHARTS_ROW_HEIGHT = "grid-auto-rows-[320px]";
 	const FULLWIDTH_ROW_HEIGHT = "grid-auto-rows-[300px]";
 
+	const isSixPillRow = (cards) => {
+		const pills = cards.filter((card) => card.enabled !== false);
+		return (
+			pills.some((card) => card.cardId === "hostsNotReporting") &&
+			pills.reduce(
+				(count, card) => count + (card.cardId === "quickStats" ? 4 : 1),
+				0,
+			) === 6
+		);
+	};
+
 	const SIX_PILLS_GRID =
 		"grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6";
 
 	// Helper: get grid class for a group type given a layout object (used for edit mode and normal view)
-	const getGroupClassNameForLayout = (cardType, layout, pillCount) => {
+	const getGroupClassNameForLayout = (cardType, layout, cards) => {
 		const stats_cols = layout?.stats_columns ?? 6;
 		const charts_cols = layout?.charts_columns ?? 4;
 		const charts_lg = GRID_COLS_CLASS[charts_cols] ?? "lg:grid-cols-4";
 		switch (cardType) {
 			case "stats":
-				if (stats_cols === 6 && pillCount === 6)
+				if (stats_cols === 6 && isSixPillRow(cards))
 					return `grid ${SIX_PILLS_GRID} gap-2 sm:gap-3 xl:gap-2 2xl:gap-3`;
 				return `grid ${STATS_GRID_COLS[stats_cols] ?? STATS_GRID_COLS[6]} gap-2 sm:gap-3`;
 			case "charts":
@@ -865,14 +881,7 @@ const Dashboard = ({ onEditModeChange }) => {
 
 	// Helper function to get CSS class for card group (uses saved layout when present)
 	const getGroupClassName = (group) =>
-		getGroupClassNameForLayout(
-			group.type,
-			dashboard_layout,
-			group.cards.reduce(
-				(count, card) => count + (card.cardId === "quickStats" ? 4 : 1),
-				0,
-			),
-		);
+		getGroupClassNameForLayout(group.type, dashboard_layout, group.cards);
 
 	// Column span class per card (1–3 columns)
 	const COL_SPAN_CLASS = {
@@ -2285,7 +2294,11 @@ const Dashboard = ({ onEditModeChange }) => {
 									{card_groups.map((group) => (
 										<div
 											key={group.key}
-											className={getGroupClassNameForLayout(group.type, layout)}
+											className={getGroupClassNameForLayout(
+												group.type,
+												layout,
+												group.cards,
+											)}
 										>
 											{group.cards.map((card) => {
 												const is_drop_target =

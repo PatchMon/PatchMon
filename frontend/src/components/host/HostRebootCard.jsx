@@ -7,7 +7,6 @@ import { formatDate, formatRelativeTime } from "../../utils/api";
 import {
 	kernelMismatch,
 	lastRebootSummary,
-	rebootAction,
 	rebootNeed,
 } from "../../utils/hostRebootCard";
 import { failedToLoad } from "../../utils/loadErrors";
@@ -27,16 +26,8 @@ const NEED_BADGE = {
 	unknown: { className: "badge-secondary", text: "Not known yet" },
 };
 
-const HostRebootCard = ({
-	hostId,
-	host,
-	rebootState,
-	canReboot,
-	onReboot,
-	framed = false,
-}) => {
+const HostRebootCard = ({ hostId, host, framed = false }) => {
 	const titleId = useId();
-	const noteId = useId();
 	const now = useTick(60000);
 	const rebootsQuery = useQuery({
 		queryKey: latestRebootQueryKey(hostId),
@@ -47,7 +38,6 @@ const HostRebootCard = ({
 	const need = rebootNeed(host);
 	const kernels = kernelMismatch(host);
 	const last = lastRebootSummary(reboots?.[0], now);
-	const action = rebootAction(rebootState, canReboot, reboots?.[0]);
 	const badge = NEED_BADGE[need.state];
 
 	return (
@@ -59,37 +49,13 @@ const HostRebootCard = ({
 					: "pt-4 border-t border-secondary-200 dark:border-secondary-600"
 			}
 		>
-			<div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-				<h3
-					id={titleId}
-					className="text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
-				>
-					<Power className="h-5 w-5 text-primary-600" />
-					Reboot
-				</h3>
-				{action.show && (
-					<button
-						type="button"
-						onClick={onReboot}
-						disabled={!action.enabled}
-						aria-describedby={action.note ? noteId : undefined}
-						className="btn-outline gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						<Power className="h-4 w-4" />
-						{rebootState?.available || !rebootState?.schedulable
-							? "Reboot this host"
-							: "Schedule a reboot"}
-					</button>
-				)}
-			</div>
-			{action.show && action.note && (
-				<p
-					id={noteId}
-					className="text-sm text-secondary-600 dark:text-secondary-300 mb-4"
-				>
-					{action.note}
-				</p>
-			)}
+			<h3
+				id={titleId}
+				className="mb-4 text-lg font-medium text-secondary-900 dark:text-white flex items-center gap-2"
+			>
+				<Power className="h-5 w-5 text-primary-600" />
+				Reboot
+			</h3>
 			<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
 				<Row label="Reboot needed">
 					<div className="flex flex-col gap-1">
