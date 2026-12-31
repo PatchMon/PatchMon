@@ -5,6 +5,7 @@ import {
 	useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
+import { useAuth } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { userPreferencesQuery } from "../../queries/pageQueries";
 import { dashboardAPI, userPreferencesAPI } from "../../utils/api";
@@ -58,6 +59,9 @@ export const favouriteHostsQuery = (ids) => ({
 	refetchIntervalInBackground: false,
 });
 
+const preferencesEntry = (queryClient) =>
+	queryClient.getQueryCache().find({ queryKey: KEY });
+
 const goneIds = (queryClient, ids) => {
 	const state = queryClient.getQueryState(favouriteHostsQuery(ids).queryKey);
 	if (state?.status !== "success" || !Array.isArray(state.data?.items))
@@ -80,22 +84,30 @@ const undoChange = (ids, { id, add, index }) => {
 export const useFavouriteHosts = () => {
 	const queryClient = useQueryClient();
 	const { error: showError, info: showInfo } = useToast();
+	const { user } = useAuth();
+	const userId = user?.id;
 	const { data } = useQuery(userPreferencesQuery);
 	const loaded = data !== undefined;
 	const favourites = useMemo(() => readFavourites(data), [data]);
+	const { data: found } = useQuery({
+		...favouriteHostsQuery(favourites),
+		enabled: favourites.length >= MAX_FAVOURITE_HOSTS,
+		refetchInterval: false,
+	});
 	const favouriteSet = useMemo(() => new Set(favourites), [favourites]);
 
 	const { mutate } = useMutation({
 		mutationKey: MUTATION_KEY,
 		scope: { id: "favourite-hosts" },
 		mutationFn: async (change) => {
-			const latest = queryClient.getQueryData(KEY);
-			if (!latest) throw new Error("Preferences are not loaded");
+			const latest = await userPreferencesQuery.queryFn();
 			return userPreferencesAPI.update({
+				for_user: change.userId,
 				favourite_hosts: applyChange(readFavourites(latest), change),
 			});
 		},
 		onError: (_error, change) => {
+			if (preferencesEntry(queryClient) !== change.entry) return;
 			writeFavourites(queryClient, (ids) => undoChange(ids, change));
 			showError("Could not save your favourite hosts");
 		},
@@ -108,7 +120,7 @@ export const useFavouriteHosts = () => {
 	const toggle = useCallback(
 		(id) => {
 			const latest = queryClient.getQueryData(KEY);
-			if (!latest) {
+			if (!latest || !userId) {
 				showError(FAVOURITES_NOT_LOADED_TEXT);
 				return;
 			}
@@ -119,6 +131,8 @@ export const useFavouriteHosts = () => {
 				add: index === -1,
 				index,
 				gone: goneIds(queryClient, current),
+				userId,
+				entry: preferencesEntry(queryClient),
 			};
 			const next = applyChange(current, change);
 			if (next.length > MAX_FAVOURITE_HOSTS) {
@@ -129,13 +143,13 @@ export const useFavouriteHosts = () => {
 			writeFavourites(queryClient, () => next);
 			mutate(change);
 		},
-		[queryClient, mutate, showError, showInfo],
+		[queryClient, mutate, showError, showInfo, userId],
 	);
 
 	const isFavourite = useCallback((id) => favouriteSet.has(id), [favouriteSet]);
 	const full =
 		favourites.length >= MAX_FAVOURITE_HOSTS &&
-		goneIds(queryClient, favourites).length === 0;
+		(!found || goneIds(queryClient, favourites).length === 0);
 
 	return {
 		favourites,

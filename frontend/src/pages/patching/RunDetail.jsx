@@ -37,6 +37,7 @@ import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuthOptional } from "../../contexts/AuthContext";
 import { useToast } from "../../contexts/ToastContext";
 import { MacSkippedNotice } from "../../ee/macos/lazy";
+import { useRunOutputStream } from "../../hooks/useRunOutputStream";
 import { formatDate } from "../../utils/api";
 import {
 	nodeIsGone,
@@ -44,11 +45,12 @@ import {
 	snapshotWarningText,
 } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
-import { buildRunStreamURL, patchingAPI } from "../../utils/patchingApi";
+import { patchingAPI } from "../../utils/patchingApi";
 import {
 	hasExtraDependencies,
 	noOutputText,
 	runMessageNotice,
+	splitOverwrittenLines,
 	TERMINAL_STATUSES,
 } from "../../utils/patchRun";
 import { rebootAPI } from "../../utils/rebootApi";
@@ -140,18 +142,11 @@ const RunDetail = () => {
 	const canManage = auth?.canManagePatching ? auth.canManagePatching() : true;
 	const [declineOpen, setDeclineOpen] = useState(false);
 	const [declineError, setDeclineError] = useState(null);
-	const [lastOutputAt, setLastOutputAt] = useState(null);
 	const [approvingId, setApprovingId] = useState(null);
 	const [stopConfirmOpen, setStopConfirmOpen] = useState(false);
 	const [stopError, setStopError] = useState(null);
 
-	// Live output buffer built from the WebSocket snapshot + chunks. When the
-	// run is still active this is the source-of-truth for the terminal view;
-	// on terminal stages we fall back to the persisted shell_output returned
-	// by the run query (which the agent re-sends as the final authoritative
-	// blob).
-	const [liveOutput, setLiveOutput] = useState("");
-	const [isStreamOpen, setIsStreamOpen] = useState(false);
+	const isStreamOpenRef = useRef(false);
 	const outputRef = useRef(null);
 	// Tracks whether the user is currently pinned to the bottom of the
 	// terminal pane. We only auto-scroll when true so we don't fight a user
@@ -323,7 +318,7 @@ const RunDetail = () => {
 				return 30000;
 			}
 			if (status === "running") {
-				return isStreamOpen ? 5000 : 3000;
+				return isStreamOpenRef.current ? 5000 : 3000;
 			}
 			if (data?.stopping) {
 				return 5000;
@@ -363,82 +358,21 @@ const RunDetail = () => {
 				: false,
 	});
 
-	// Open / close the live output WebSocket based on run status. We
-	// intentionally key the effect on the status (not the full run object)
-	// so we don't churn the socket on unrelated metadata updates.
 	const isLoaded = Boolean(run?.status);
 	const isLive = isLiveRun(run);
-	useEffect(() => {
-		if (!id || !isLoaded) return undefined;
-		if (!isLive) {
-			setIsStreamOpen(false);
-			return undefined;
-		}
+	const {
+		output: liveOutput,
+		lastOutputAt,
+		isOpen: isStreamOpen,
+	} = useRunOutputStream(id, {
+		enabled: isLoaded && isLive,
+		onDone: () =>
+			queryClient.invalidateQueries({ queryKey: ["patching-run", id] }),
+	});
+	isStreamOpenRef.current = isStreamOpen;
 
-		const ws = new WebSocket(buildRunStreamURL(id));
-		let closed = false;
-
-		ws.onopen = () => {
-			setIsStreamOpen(true);
-		};
-		ws.onmessage = (event) => {
-			let msg;
-			try {
-				msg = JSON.parse(event.data);
-			} catch {
-				return;
-			}
-			if (!msg || typeof msg !== "object") return;
-			switch (msg.type) {
-				case "snapshot":
-					setLiveOutput(msg.shell_output || "");
-					break;
-				case "chunk":
-					if (typeof msg.chunk === "string" && msg.chunk.length > 0) {
-						setLiveOutput((prev) => prev + msg.chunk);
-						setLastOutputAt(Date.now());
-					}
-					break;
-				case "done":
-					// The server will immediately persist the final output
-					// and the run query will refetch with fresh data; close
-					// the socket so we stop showing "Live" in the UI.
-					if (!closed) {
-						closed = true;
-						ws.close();
-					}
-					// Refetch so the terminal state (completed / failed /
-					// cancelled) lands in the UI without waiting for the
-					// next poll tick.
-					queryClient.invalidateQueries({ queryKey: ["patching-run", id] });
-					break;
-				default:
-					break;
-			}
-		};
-		ws.onerror = () => {
-			// Swallow: onclose fires right after and handles state cleanup.
-		};
-		ws.onclose = () => {
-			setIsStreamOpen(false);
-		};
-
-		return () => {
-			closed = true;
-			try {
-				ws.close();
-			} catch {
-				// ignore: socket may already be closed.
-			}
-		};
-	}, [id, isLoaded, isLive, queryClient]);
-
-	// Reset the live buffer when the run id changes so stale output from a
-	// previous page doesn't leak into a freshly-opened run.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: this effect is intentionally keyed on id only.
 	useEffect(() => {
-		setLiveOutput("");
-		setLastOutputAt(null);
 		stickToBottomRef.current = true;
 	}, [id]);
 
@@ -538,7 +472,7 @@ const RunDetail = () => {
 	// (progress bars); show each overwrite as its own line so the user gets
 	// a readable scrollback.
 	const shellDisplay = rawShell
-		? rawShell.replace(/\r\n/g, "\n").replace(/\r/g, "\n")
+		? splitOverwrittenLines(rawShell)
 		: noOutputText(run);
 
 	const canStop =

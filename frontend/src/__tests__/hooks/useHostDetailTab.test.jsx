@@ -18,9 +18,9 @@ const setup = (initialEntry) => {
 };
 
 describe("useHostDetailTab", () => {
-	it("defaults to the host tab", () => {
+	it("defaults to the Overview tab", () => {
 		const { result } = setup("/hosts/abc");
-		expect(result.current.activeTab).toBe("host");
+		expect(result.current.activeTab).toBe("overview");
 	});
 
 	it("restores the tab from the URL on load", () => {
@@ -37,7 +37,7 @@ describe("useHostDetailTab", () => {
 
 	it("ignores an unknown tab in the URL", () => {
 		const { result } = setup("/hosts/abc?tab=bogus");
-		expect(result.current.activeTab).toBe("host");
+		expect(result.current.activeTab).toBe("overview");
 	});
 
 	it("redirects legacy history and queue tabs to activity", () => {
@@ -46,11 +46,29 @@ describe("useHostDetailTab", () => {
 		expect(result.current.location.search).toBe("?tab=activity");
 	});
 
+	it.each([
+		["host", "overview"],
+		["notes", "overview"],
+		["network", "system"],
+		["reporting", "policy"],
+		["integrations", "policy"],
+	])("sends the old ?tab=%s address to %s", (from, to) => {
+		const { result } = setup(`/hosts/abc?tab=${from}`);
+		expect(result.current.activeTab).toBe(to);
+		expect(result.current.location.search).toBe(`?tab=${to}`);
+	});
+
+	it("keeps the Vulnerabilities address", () => {
+		const { result } = setup("/hosts/abc?tab=vulnerabilities");
+		expect(result.current.activeTab).toBe("vulnerabilities");
+		expect(result.current.location.search).toBe("?tab=vulnerabilities");
+	});
+
 	it("drops activity filters when leaving the activity tab", () => {
 		const { result } = setup("/hosts/abc?tab=activity&status=failed&page=2");
 		expect(result.current.activeTab).toBe("activity");
-		act(() => result.current.handleTabChange("network"));
-		expect(result.current.location.search).toBe("?tab=network");
+		act(() => result.current.handleTabChange("system"));
+		expect(result.current.location.search).toBe("?tab=system");
 	});
 
 	it("opens the tab requested through navigation state", () => {
@@ -67,8 +85,8 @@ describe("useHostDetailTab", () => {
 			pathname: "/hosts/abc",
 			state: { apiKey: "k" },
 		});
-		act(() => result.current.handleTabChange("notes"));
-		expect(result.current.activeTab).toBe("notes");
+		act(() => result.current.handleTabChange("policy"));
+		expect(result.current.activeTab).toBe("policy");
 		expect(result.current.location.state).toEqual({ apiKey: "k" });
 	});
 });

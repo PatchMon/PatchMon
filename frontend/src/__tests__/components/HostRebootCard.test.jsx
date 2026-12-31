@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -13,7 +13,6 @@ import api from "../../utils/api";
 import {
 	kernelMismatch,
 	lastRebootSummary,
-	rebootAction,
 	rebootNeed,
 } from "../../utils/hostRebootCard";
 
@@ -135,42 +134,6 @@ describe("lastRebootSummary", () => {
 	});
 });
 
-describe("rebootAction", () => {
-	it("blocks a second reboot while one is queued or running", () => {
-		for (const status of ["queued", "sent", "rebooting"]) {
-			const a = rebootAction({ available: true }, true, { status });
-			expect(a.enabled).toBe(false);
-			expect(a.note).toMatch(/already queued or in progress/);
-		}
-		expect(
-			rebootAction({ available: true }, true, { status: "failed" }).enabled,
-		).toBe(true);
-	});
-	it("hides the action without the reboot permission", () => {
-		expect(rebootAction({ available: true }, false).show).toBe(false);
-	});
-	it("explains why a reboot cannot be sent and only allows scheduling", () => {
-		expect(
-			rebootAction(
-				{
-					available: false,
-					schedulable: false,
-					message: "This host's policy.yaml does not allow reboots.",
-					fix: "Set allow_reboot: true.",
-				},
-				true,
-			),
-		).toEqual({
-			show: true,
-			enabled: false,
-			note: "This host's policy.yaml does not allow reboots. Set allow_reboot: true.",
-		});
-		expect(
-			rebootAction({ available: false, schedulable: true }, true).enabled,
-		).toBe(true);
-	});
-});
-
 const renderCard = (props, reboots = []) => {
 	api.get.mockResolvedValue({ data: { reboots } });
 	const client = new QueryClient({
@@ -182,9 +145,6 @@ const renderCard = (props, reboots = []) => {
 				<HostRebootCard
 					hostId="h1"
 					host={{ status: "active", needs_reboot: false }}
-					rebootState={{ available: true }}
-					canReboot
-					onReboot={() => {}}
 					{...props}
 				/>
 			</MemoryRouter>
@@ -195,10 +155,8 @@ const renderCard = (props, reboots = []) => {
 describe("HostRebootCard", () => {
 	beforeEach(() => api.get.mockReset());
 
-	it("opens the reboot flow for a user who may reboot", () => {
-		const onReboot = vi.fn();
+	it("says why a reboot is needed and has no button", () => {
 		renderCard({
-			onReboot,
 			host: {
 				status: "active",
 				needs_reboot: true,
@@ -206,26 +164,6 @@ describe("HostRebootCard", () => {
 			},
 		});
 		expect(screen.getByText("Kernel updated")).toBeTruthy();
-		fireEvent.click(screen.getByRole("button", { name: /Reboot this host/ }));
-		expect(onReboot).toHaveBeenCalledTimes(1);
-	});
-
-	it("offers scheduling when the agent is offline", () => {
-		renderCard({
-			rebootState: {
-				available: false,
-				schedulable: true,
-				message:
-					"The agent is not connected, so the host cannot be rebooted now.",
-			},
-		});
-		expect(
-			screen.getByRole("button", { name: /Schedule a reboot/ }).disabled,
-		).toBe(false);
-	});
-
-	it("has no reboot button without can_reboot_hosts", () => {
-		renderCard({ canReboot: false });
 		expect(screen.queryByRole("button")).toBeNull();
 		expect(screen.getByRole("link", { name: /Reboot history/ })).toBeTruthy();
 	});
@@ -245,27 +183,5 @@ describe("HostRebootCard", () => {
 		expect(api.get).toHaveBeenCalledWith("/hosts/h1/reboots", {
 			params: { limit: 1 },
 		});
-	});
-
-	it("disables the button and says why when the host cannot be rebooted", () => {
-		renderCard({
-			rebootState: {
-				available: false,
-				schedulable: false,
-				message: "Reboots are turned off on this server.",
-				fix: "",
-			},
-		});
-		expect(
-			screen.getByRole("button", { name: /Reboot this host/ }).disabled,
-		).toBe(true);
-		expect(
-			screen
-				.getByRole("button", { name: /Reboot this host/ })
-				.getAttribute("aria-describedby"),
-		).toBeTruthy();
-		expect(
-			screen.getByText("Reboots are turned off on this server."),
-		).toBeTruthy();
 	});
 });

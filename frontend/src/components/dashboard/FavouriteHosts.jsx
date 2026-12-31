@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { RefreshCw, Search, Star } from "lucide-react";
-import { useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
@@ -141,8 +141,13 @@ const HostTile = ({
 	);
 };
 
-const HostPicker = ({ onPicked, onDone }) => {
+const HostPicker = ({ onPicked, onDone, focusOnOpen }) => {
 	const inputId = useId();
+	const inputRef = useRef(null);
+	const focusFirst = useRef(focusOnOpen);
+	useEffect(() => {
+		if (focusFirst.current) inputRef.current?.focus();
+	}, []);
 	const [search, setSearch] = useState("");
 	const [opened, setOpened] = useState(false);
 	const term = useDebouncedValue(search.trim());
@@ -175,6 +180,7 @@ const HostPicker = ({ onPicked, onDone }) => {
 						aria-hidden="true"
 					/>
 					<input
+						ref={inputRef}
 						id={inputId}
 						type="search"
 						autoComplete="off"
@@ -416,6 +422,7 @@ const FavouriteHostsCard = () => {
 				{loaded && (empty || picking) && (
 					<HostPicker
 						key="picker"
+						focusOnOpen={picking}
 						onPicked={() => setPicking(true)}
 						onDone={
 							picking && !empty

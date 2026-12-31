@@ -43,6 +43,7 @@ vi.mock("../../contexts/AuthContext", () => {
 			canManageCompliance: () => has("can_manage_compliance"),
 			canRebootHosts: () => has("can_reboot_hosts"),
 			canUseRemoteAccess: () => false,
+			canViewReports: () => has("can_view_reports"),
 		}),
 	};
 });
@@ -374,36 +375,34 @@ describe("Hosts page selection and bulk actions", () => {
 });
 
 describe("Host page actions", () => {
-	const managed = [
-		/^Fetch report/,
-		/View host credentials|Deploy agent/,
-		"Delete host",
-	];
+	const managed = [/^Fetch report/, /API keys|Deploy agent/, "Delete"];
+	const openActions = () =>
+		fireEvent.click(screen.getByRole("button", { name: "Actions" }));
 
 	it("shows a read-only user no host-changing actions", async () => {
 		perms.current = new Set(viewOnly);
 		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
 		await screen.findAllByText("alpha");
+		openActions();
 		for (const name of managed) {
-			expect(screen.queryByRole("button", { name }), name).toBeNull();
+			expect(screen.queryByRole("menuitem", { name }), name).toBeNull();
 		}
-		expect(screen.queryByRole("button", { name: /^Reboot host/ })).toBeNull();
+		expect(screen.queryByRole("menuitem", { name: /^Reboot/ })).toBeNull();
 		expect(screen.queryAllByTitle("Edit")).toHaveLength(0);
 		expect(screen.queryByRole("button", { name: /Save Notes/ })).toBeNull();
 		expect(
 			screen.queryByRole("button", { name: /Update Now|Offline/ }),
 		).toBeNull();
-		expect(
-			screen.getByRole("button", { name: "Refresh host data" }),
-		).toBeTruthy();
+		expect(screen.getByRole("menuitem", { name: "Refresh" })).toBeTruthy();
 	});
 
 	it("shows host managers the host actions", async () => {
 		perms.current = new Set([...viewOnly, "can_manage_hosts"]);
 		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
 		await screen.findAllByText("alpha");
+		openActions();
 		for (const name of managed) {
-			expect(screen.getByRole("button", { name }), name).toBeTruthy();
+			expect(screen.getByRole("menuitem", { name }), name).toBeTruthy();
 		}
 		expect(screen.queryAllByTitle("Edit").length).toBeGreaterThan(0);
 	});
@@ -412,7 +411,8 @@ describe("Host page actions", () => {
 		perms.current = new Set([...viewOnly, "can_reboot_hosts"]);
 		renderAt("/hosts/h1", <HostDetail />, "/hosts/:hostId");
 		await screen.findAllByText("alpha");
-		expect(screen.getByRole("button", { name: /^Reboot host/ })).toBeTruthy();
+		openActions();
+		expect(screen.getByRole("menuitem", { name: /^Reboot/ })).toBeTruthy();
 	});
 });
 

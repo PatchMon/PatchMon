@@ -126,13 +126,16 @@ Until you change it, the **Overview** tab shows these cards. Each one appears on
 |------|---------------|
 | **Total Hosts**, **Not Reporting**, **Needs Updating**, **Security Updates**, **Needs Reboots**, **Compliance** | One number each. Click one to open the list behind it. **Not Reporting** counts the hosts that have not reported for twice the update interval. |
 | **Favourite hosts** | The hosts you starred: status, updates, security updates, whether a reboot is needed, and the last report. Hosts that need attention come first. |
-| **Inventory** | How many hosts are up, stale or down, and your operating systems with their versions. Click a system to list its hosts. A host is stale after twice the update interval without a report, and down after three times. |
+| **Package Trends** | Outdated packages over time. |
+| **OS Distribution** | How many hosts run each operating system. |
 | **PatchMon** | Whether PatchMon's own database and Redis are healthy. With permission to manage the licence, and a licence that includes CVE lookups, also how many of them you have used this month. |
-| **Package Trends**, **Recent Runs**, **Recent Alerts** | Outdated packages over time, the latest patch runs and the latest alerts. |
+| **Recent Alerts**, **Recent Runs**, **Recent Users** | The latest alerts, the latest patch runs and the users who signed in last. |
 
 **To choose favourite hosts,** click the star next to a host's name in the host list or on the host's page, or click **Add hosts** on the **Favourite hosts** card (an empty card shows the search box straight away). You can have up to 50. Click the star again to remove a host. Your favourites are your own: other users do not see them. A host that is deleted disappears from the card. MSP client users have no favourites.
 
 **To change the cards,** click **Edit dashboard** (not on a phone). You can show or hide each card, move it and change its width. **Reset to Defaults** returns to the set above.
+
+The **Inventory** card is off until you show it. It shows how many hosts are up, stale or down, and your operating systems with their versions. Click a system to list its hosts. A host is stale after twice the update interval without a report, and down after three times.
 
 **If you saved your own layout in an earlier version,** it stays as it was. The **Favourite hosts** card appears once you star your first host. The other new cards, **Not Reporting**, **Inventory** and **PatchMon**, are off until you show them under **Edit dashboard**.
 
@@ -366,7 +369,7 @@ The **Agent Uninstall Command** card at the bottom has the commands that remove 
 
 See the agent version bundled with this server and the latest release. **Check for Updates** only checks: the agents come with the server image, so upgrade the server to get newer ones. Agents then pick up the new version through auto-update. No manual distribution is needed.
 
-From agent 2.1.4, each host's page also shows a **Config Version** next to the agent version. An upgraded agent updates its `config.yml` to the new release when it restarts, so the two match once the host has reported after the upgrade. See [Host Info](#host-info).
+From agent 2.1.4, each host's page also shows a **Config Version** next to the agent version. An upgraded agent updates its `config.yml` to the new release when it restarts, so the two match once the host has reported after the upgrade. See [Overview](#host-overview).
 
 See Managing the PatchMon Agent for how agents consume this information.
 
@@ -958,7 +961,7 @@ Check the server address the enrolment window shows before you continue. A code 
 
 To move an enrolled Mac to another server or host record, use **Re-enrol…** in the menu bar app. You must tick a confirmation that it replaces the current enrolment. The Mac's current PatchMon server then raises a **Host re-enrolled** alert (see [Alerts Overview](#alerts-overview)). When a configuration profile locks the Mac's enrolment, **Re-enrol…** still opens, but the Mac can only be re-enrolled with the server set in the profile.
 
-An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or under the key icon (**View host credentials**) after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
+An enrolment code needs the host's plaintext API key, so it is only available while the key is on screen: in the wizard straight after the host is created, or under **Actions > API keys** after **Regenerate**. Without it the section reads "An enrolment code needs this host's API key, which is only available straight after the host is created. Regenerate the credentials to get a code." If the server has no installer package, the download says so; use the Terminal method instead.
 
 **Terminal.** Copy the command and run it in Terminal on the Mac. It asks for an administrator password and installs the agent, plus the menu bar app when the server has the installer package. If the package is missing or fails its signature checks, the agent is still installed and the script says why the app was not. The command contains the host's API key and works until you regenerate the credentials, so treat it as a secret. The script it downloads must finish enrolling within 5 minutes.
 
@@ -968,13 +971,13 @@ The **Compliance** toggle in step 2 works for Macs too: it turns on macOS benchm
 
 macOS shows a **Background Items Added** notification when the agent's service is installed. That is expected. The Operator Guide chapter *Installing the PatchMon Agent* covers the install methods, file locations and limitations in full.
 
-The key icon (**View host credentials**) on a Mac's Host Detail page opens the same installer package and enrolment code section, and its install command targets macOS.
+**Actions > API keys** on a Mac's Host Detail page opens the same installer package and enrolment code section, and its install command targets macOS.
 
 #### Copy
 
 Click the **Copy command** button (or the **Copy** icon). The command is placed in your clipboard and the wizard advances to Step 4. If your browser blocks clipboard access, the wizard falls back to a `prompt()` dialog with the command pre-selected; copy from there.
 
-> **Tip:** Store the command somewhere safe only if you need it for later re-use. The API key is not shown again from this screen. If you lose it, open the host, click the key icon (**View host credentials**), and choose **Regenerate** on the **Quick Install** tab.
+> **Tip:** Store the command somewhere safe only if you need it for later re-use. The API key is not shown again from this screen. If you lose it, open the host, choose **Actions > API keys**, and choose **Regenerate** on the **Quick Install** tab.
 
 ### Step 4: Waiting for Connection
 
@@ -991,7 +994,7 @@ Run the copied command on the target host. Within a few seconds the status flips
 
 If you need to see the command again (for example because you pasted it into the wrong terminal), click **View command again** to jump back to Step 3. The command and credentials are preserved.
 
-> **Note:** Closing the wizard before the agent connects does **not** cancel the host. The host remains in **Pending** state and you can finish enrolment later from the Host Detail page. However, the **plaintext API key** is cleared from memory once the modal closes. If enrolment is not complete, open the host, click the key icon (**View host credentials**), and choose **Regenerate** on the **Quick Install** tab to get a fresh command. That command carries no permission settings, so on a new Linux host Docker stays blocked until its `policy.yaml` allows it.
+> **Note:** Closing the wizard before the agent connects does **not** cancel the host. The host remains in **Pending** state and you can finish enrolment later from the Host Detail page. However, the **plaintext API key** is cleared from memory once the modal closes. If enrolment is not complete, open the host, choose **Actions > API keys**, and choose **Regenerate** on the **Quick Install** tab to get a fresh command. That command carries no permission settings, so on a new Linux host Docker stays blocked until its `policy.yaml` allows it.
 
 ### After Enrolment
 
@@ -1016,7 +1019,7 @@ On Linux / FreeBSD the install script is verbose. Look for:
 - `PatchMon Agent service started successfully`
 - `PatchMon Agent installation completed successfully!`
 
-If the script aborted early, re-run it. If `apt-get` fails because of broken packages, open the host again from the Hosts page, click the key icon (**View host credentials**), tick **Force install (bypass broken packages)** on the **Quick Install** tab, and use the regenerated command.
+If the script aborted early, re-run it. If `apt-get` fails because of broken packages, open the host again from the Hosts page, choose **Actions > API keys**, tick **Force install (bypass broken packages)** on the **Quick Install** tab, and use the regenerated command.
 
 #### Confirm the service is running
 
@@ -1071,7 +1074,7 @@ sudo tail -n 50 /etc/patchmon/logs/patchmon-agent.log
 
 Common causes:
 
-- **HTTP 401**: the API key on the host does not match the one stored on the server. Usually this means the wizard was closed and the host was re-created, or credentials were rotated. Regenerate the credentials: on the host's page, click the key icon (**View host credentials**), then **Regenerate** on the **Quick Install** tab.
+- **HTTP 401**: the API key on the host does not match the one stored on the server. Usually this means the wizard was closed and the host was re-created, or credentials were rotated. Regenerate the credentials: on the host's page, choose **Actions > API keys**, then **Regenerate** on the **Quick Install** tab.
 - **TLS / certificate error**: the host does not trust the server's TLS certificate. Either install the CA into the host trust store, or set `skip_ssl_verify: true` in `/etc/patchmon/config.yml` (lab only).
 - **Connection refused / timeout**: firewall, DNS, or reverse-proxy issue. From the host, `curl -I https://patchmon.example.com` should return an HTTP response.
 
@@ -1079,9 +1082,9 @@ See Managing the PatchMon Agent for a full diagnostic walkthrough and the `patch
 
 #### Nothing wrong on the host: still "Waiting"?
 
-Open the host record regardless: from the Hosts page, click the host's friendly name (even while it's in **Pending**). The page shows a key icon (**View host credentials**) near the top right. Click it to open the install command, and try again.
+Open the host record regardless: from the Hosts page, click the host's friendly name (even while it's in **Pending**). Choose **Actions > API keys** (or **Deploy agent**) at the top right to open the install command, and try again.
 
-If the host has been **Pending** for a long time and you want to start over, select it on the Hosts page and click **Delete**, or use the trash icon on the host's own page, then add it again from scratch.
+If the host has been **Pending** for a long time and you want to start over, select it on the Hosts page and click **Delete**, or use **Actions > Delete** on the host's own page, then add it again from scratch.
 
 ### Bulk / Automated Enrolment
 
@@ -1108,7 +1111,7 @@ The **Host Detail** page is the single-host workbench in PatchMon. Reach it by c
 
 This page is a guided tour of the layout: what to click and what each tab is for.
 
-**Permission required:** `can_view_hosts` to open the page. A control is shown only to users who hold the permission its action needs, so a read-only user sees the host's details and the **Refresh** button but no editing pencils or action buttons. `can_manage_hosts` covers renaming, the hostname and IP, groups, notes, agent auto-update and **Update Now**, host-down alert settings, **Fetch Report**, the key icon (**View host credentials**), Docker **Re-sync**, the policy tab's **Refresh status** and **Delete host**. **Patch all** needs `can_manage_patching`, **Reboot** needs `can_reboot_hosts`, and the compliance tab's **Install scanner** and **Run scan now** need `can_manage_compliance`.
+**Permission required:** `can_view_hosts` to open the page. A control is shown only to users who hold the permission its action needs, so a read-only user sees the host's details and **Refresh** in the **Actions** menu but no editing pencils or action buttons. `can_manage_hosts` covers renaming, the hostname and IP, groups, notes, agent auto-update and **Update Now**, host-down alert settings, **Fetch report**, **API keys**, Docker **Re-sync**, the policy tab's **Refresh status** and **Delete**. **Patch all** needs `can_manage_patching`, **Reboot** needs `can_reboot_hosts`, and the compliance tab's **Install scanner** and **Run scan now** need `can_manage_compliance`.
 
 ### Page Header
 
@@ -1116,7 +1119,7 @@ The top of the page has four main areas:
 
 #### Identity strip
 
-- **Friendly name** (large heading). With `can_manage_hosts` you edit the name, hostname and IP on the **Host Info** tab. The star next to it adds the host to your [favourite hosts](#overview-tab).
+- **Friendly name** (large heading). With `can_manage_hosts` you edit the name, hostname and IP on the **Overview** tab. The star next to it adds the host to your [favourite hosts](#overview-tab).
 - **Status sentence**: one line under the name that sums up the host from the same information as the pills, most important fact first, for example "web-01 is online and up to date." or "web-01 has been offline for 3 hours; at its last report 3 security updates were waiting (12 in total)." It leads with the host's state, in this order: waiting for its first report, rebooting, offline (and for how long), being patched, patched and waiting for its next report, reconnecting, the server refusing its package reports, report overdue, then online. It then adds the waiting updates (security updates first, with the total), whether the host needs a reboot, and a reboot that is queued or scheduled, or that failed, was refused or timed out in the last seven days. While the host is offline, or its reports are being refused, the update counts are given in the past tense, because they come from the last report the server accepted. While a patch run is in progress, or the host has been patched and its next report has not arrived, the counts are left out because they are out of date.
 - **Status pills** (four independent indicators, each with a hover tooltip explaining what it means). A host that is read-only because the host limit is exceeded shows a single **Read-only** pill in place of **WS** and **Reporting** (see [Licence](#licence), *Read-only hosts*):
   - **WS**: WebSocket control channel state. Green when connected, amber while disconnected within the configured grace window, red once the grace window elapses. The grace window is the `host_down` alert threshold (default 30 seconds, see [Per-alert-type configuration](#per-alert-type-configuration)).
@@ -1126,7 +1129,7 @@ The top of the page has four main areas:
   - **Updates**: grey "No package data" until PatchMon has the host's packages, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
 - **Uptime** and **Last updated** relative timestamps.
 
-**Suspended machines catch up on their own.** A laptop or VM does not run its report timer while it is asleep, so it wakes up with an amber Reporting pill (red, while it was still asleep and its WebSocket was down). When an agent connects and the host has not reported within its update interval, the server asks it for a fresh report within the following minute, so the pill clears without anyone pressing **Fetch Report**. The same applies to a host that was powered off, or cut off by a network outage. Hosts that keep reporting on schedule are unaffected.
+**Suspended machines catch up on their own.** A laptop or VM does not run its report timer while it is asleep, so it wakes up with an amber Reporting pill (red, while it was still asleep and its WebSocket was down). When an agent connects and the host has not reported within its update interval, the server asks it for a fresh report within the following minute, so the pill clears without anyone pressing **Fetch report**. The same applies to a host that was powered off, or cut off by a network outage. Hosts that keep reporting on schedule are unaffected.
 
 If there's a pending patch run awaiting a fresh post-patch report, you'll see an **Awaiting inventory report** chip that links to the run.
 
@@ -1134,24 +1137,30 @@ If there's a pending patch run awaiting a fresh post-patch report, you'll see an
 
 When the server refuses a host's report for its size, the host page shows a **Package data is out of date** warning under the header, with the time of the first refusal, the server's reason, and when the package list on the page was last updated. The **Hosts** list shows a red **Report rejected** badge next to the host's reporting status (an icon-only pill on mobile).
 
-- **Over the body size limit:** raise `AGENT_UPDATE_BODY_LIMIT` in **Settings → Environment** (and the body size limit on any reverse proxy in front of PatchMon), then press **Fetch Report** to send a new report at once.
+- **Over the body size limit:** raise `AGENT_UPDATE_BODY_LIMIT` in **Settings → Environment** (and the body size limit on any reverse proxy in front of PatchMon), then press **Fetch report** to send a new report at once.
 - **More than 10,000 packages:** one report cannot hold that many packages; raising the body limit does not help.
-- **Too many entries in another list:** the message names the list and its limit, for example `networkInterfaces`. The limits are fixed and far above what a host normally sends, so look for the cause on the host, such as thousands of network interfaces or mounts that something left behind. Remove them, then press **Fetch Report**.
+- **Too many entries in another list:** the message names the list and its limit, for example `networkInterfaces`. The limits are fixed and far above what a host normally sends, so look for the cause on the host, such as thousands of network interfaces or mounts that something left behind. Remove them, then press **Fetch report**.
 - **A text is too long:** one text in a report, such as a package description, can have 1 MB. The message names the field. The [Operator Guide](https://patchmon.net/docs/patchmon-operator-guide) lists the limits under *Upload / Body-Limit Errors*.
 
-After a refusal the agent keeps checking in but holds back its package report, retrying after 1 hour and then at doubling intervals up to every 12 hours, instead of uploading it on every check-in. **Fetch Report** and restarting the agent both retry straight away. The warning and badge clear as soon as a report with the package list is accepted. A refused check-in, Docker upload or compliance scan does not raise this warning: it appears as an error, with the reason, in the host's [Agent Activity](#agent-activity). To be notified, route the **Host report rejected** event (see [Alerts Overview](#alerts-overview)).
+After a refusal the agent keeps checking in but holds back its package report, retrying after 1 hour and then at doubling intervals up to every 12 hours, instead of uploading it on every check-in. **Fetch report** and restarting the agent both retry straight away. The warning and badge clear as soon as a report with the package list is accepted. A refused check-in, Docker upload or compliance scan does not raise this warning: it appears as an error, with the reason, in the host's [Agent Activity](#agent-activity). To be notified, route the **Host report rejected** event (see [Alerts Overview](#alerts-overview)).
 
 #### Action buttons (top right)
 
 | Button | What it does | Requires agent online? |
 |--------|--------------|:---:|
-| **Apply** | Appears only when pending config changes (e.g. integration toggles) need to be pushed to the agent. | No, it is queued |
-| **Fetch Report** | Sends a WebSocket command asking the agent to collect and submit a fresh report now. Shown only with `can_manage_hosts`. | Yes |
 | **Patch all** | Opens the Patching wizard pre-scoped to this host. Shown only with `can_manage_patching`. Disabled, with **Nothing to patch** in its tooltip, when the host has no outdated packages; it is highlighted only when there is something to patch. On Windows hosts it needs agent 2.1.4 or later (see [Windows patching](#windows-patching)). | Yes |
-| **Reboot** (power icon) | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. Greyed out, with the reason in its tooltip, when the host's `policy.yaml` disallows reboots. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
-| Key icon (**View host credentials**) | Opens the Credentials modal with the install command and API credentials. Shown only with `can_manage_hosts`. | No |
-| **Refresh** (circular arrow) | Re-fetches host data from the PatchMon server (UI only). | No |
-| **Delete host** (trash icon) | Last, after a divider. Opens a confirmation dialog and then removes the host record. Shown only with `can_manage_hosts`. | No |
+| **Apply** | Appears only when pending config changes (e.g. integration toggles) need to be pushed to the agent. | No, it is queued |
+| **Actions** | Opens the menu below. | |
+
+The **Actions** menu has:
+
+| Item | What it does | Requires agent online? |
+|------|--------------|:---:|
+| **Fetch report** | Asks the agent to collect and submit a fresh report now. Shown only with `can_manage_hosts`. | Yes |
+| **Reboot** | Asks you to confirm, with an optional delay, then reboots the host. Shown only with `can_reboot_hosts`. When the host cannot be rebooted now, the reason is written under the item. See [Rebooting hosts](#rebooting-hosts). | Sent when the agent is online |
+| **Refresh** | Re-fetches host data from the PatchMon server (UI only). | No |
+| **API keys** (**Deploy agent** before the first report) | Opens the Credentials modal with the install command and API credentials. Shown only with `can_manage_hosts`. | No |
+| **Delete** | Opens a confirmation dialog and then removes the host record. Shown only with `can_manage_hosts`. | No |
 
 #### Package statistics cards
 
@@ -1166,30 +1175,39 @@ Use these as quick jump-offs, with the host pre-selected. The **Packages** page 
 
 ### The Tab Strip
 
-On a wider screen the tabs run along the top of the page, above the host's name, and all content is inside them; on mobile, sections are stacked as cards and tabs are replaced by quick-jump links.
+On a wider screen the tabs are in the bar at the top of the page. On a phone there are no tabs: the sections are stacked as cards.
 
 The tab strip is context-aware. Some tabs only appear under certain conditions:
 
 | Tab | Always visible? | Notes |
 |-----|:---:|-------|
-| **Host Info** | Yes | Default landing tab. |
-| **Network** | Yes | |
-| **System** | Yes | |
-| **Agent Activity** | Yes | Unified timeline of agent comm cycles (ping, full report, partial report, Docker, compliance) and outbound queue jobs. Replaces the separate Package Reports and Agent Queue tabs from earlier releases. |
-| **Notes** | Yes | Free-text notes. |
-| **Policy** | Yes | The host's effective policy, where each value comes from, and integration status. Replaces the Integrations tab. |
-| **Reporting** | Conditional | Hidden when global alerts are off. |
-| **Docker** | Conditional | When the Docker integration is turned on for the host. |
-| **Patching** | Yes | |
-| **Compliance** | Conditional | When compliance is turned on for the host, even before the first scan. |
+| **Overview** | Yes | Default landing tab: the host's details, recent patch runs, compliance, alerts and notes. |
+| **System** | Yes | Hardware, operating system, network and reboot status. |
+| **Policy** | Yes | The host's effective policy, where each value comes from, integration status, and the host-down alert setting. |
 | **Vulnerabilities** | Yes | Shows a padlock unless the licence includes CVE scanning. |
+| **Activity** | Yes | Timeline of the agent's reports and the jobs sent to it. |
+| **Patching** | Yes | |
+| **Docker** | Conditional | When the Docker integration is turned on for the host. |
+| **Compliance** | Conditional | When compliance is turned on for the host, even before the first scan. |
+| **Guests** | Conditional | On a hypervisor node that reports to PatchMon. |
 | **Terminal** | Conditional | Needs `can_use_remote_access`. Browser-based SSH. Windows hosts need OpenSSH Server enabled. |
+
+Older links to the Host Info, Notes, Network and Reporting tabs open the tab that now has that content.
 
 Each tab below is described as what you see and what you can do.
 
-### Host Info
+### Overview {#host-overview}
 
-Quick reference panel for the host's identity and agent settings. Fields include:
+The host at a glance, in cards:
+
+- **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. The arrow on **Enabled integrations** opens the host's policy.
+- **Recent patch runs**: the last five runs, each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
+- **Compliance**, when compliance is on for the host: scanner status, last result, content file in use, and whether scans are scheduled. **Run scan** uses the profile named on the card; choose another one on the **Compliance** tab.
+- **Recent alerts**: the last five alerts about this host. Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**.
+- **Notes**: see [Notes](#notes).
+- **Linked hypervisor**, when there is one: see [Linked hypervisor](#linked-hypervisor).
+
+The fields include:
 
 - **Friendly Name**: inline-editable.
 - **IP Address**: inline-editable; if the agent has picked a primary interface, this field is read-only and tagged *from eth0* (or whatever the interface is).
@@ -1204,13 +1222,13 @@ Quick reference panel for the host's identity and agent settings. Fields include
   - a **not reported** warning when the agent is 2.1.4 or later but no config version has been recorded;
   - a note that agent 2.1.4 is required when the agent is older.
 - **Agent Auto-update**: per-host toggle, on by default for new hosts so the global setting alone decides whether agents update. Turn it off to keep a single host on its current agent version. If global auto-update is disabled, a yellow warning badge is shown with a tooltip pointing to **Settings → Agent Updates**.
-- **Force Agent Version Upgrade**: the **Update Now** button sends an immediate upgrade command via WebSocket. Disabled when the agent is offline. While a patch run is queued, validating or running on the host, it is refused with "A patch run is in progress on this host. Try again when it finishes.", and automatic agent updates wait until the run is over, so an agent restart never cuts a patch run short.
+- **Force Agent Update**: the **Update Now** button sends an immediate upgrade command via WebSocket. Disabled when the agent is offline. While a patch run is queued, validating or running on the host, it is refused with "A patch run is in progress on this host. Try again when it finishes.", and automatic agent updates wait until the run is over, so an agent restart never cuts a patch run short.
 
 See Managing the PatchMon Agent for what the agent does when it receives an upgrade command.
 
 #### Reboot card {#reboot-card}
 
-Below the host's details, the **Reboot** card answers whether the host needs a reboot and what happened to the last one:
+On the **System** tab, the **Reboot** card answers whether the host needs a reboot and what happened to the last one:
 
 - **Reboot needed**: **Yes**, with the reason the agent gave (or, when the running kernel is older than the installed one and the agent gave no reason, that the new kernel only takes effect after a reboot), **No**, or **Not known yet** until the first report.
 - **Last booted**: when the host last started, from the boot time the agent reports.
@@ -1218,7 +1236,7 @@ Below the host's details, the **Reboot** card answers whether the host needs a r
 - **Last reboot request**: the status of the latest reboot requested through PatchMon (for example **Completed**, **Failed**, **Timed out**, or **Scheduled** with its time), when it happened, where it came from (**Manual**, **After patching**, **Policy** or **Rollout**), and its reason and error, if any.
 - **Reboot history** opens the host's reboots in Agent Activity, where an active reboot can be cancelled.
 
-Users with `can_reboot_hosts` also get a **Reboot this host** button, which opens the same reboot dialog as the header's **Reboot** icon. When the agent is offline the button reads **Schedule a reboot**. When the host cannot be rebooted at all (for example its `policy.yaml` does not allow it, or reboots are turned off on the server), the button is disabled and the reason and its fix are written above the details. It is also disabled while a reboot is already queued, scheduled or in progress for the host; cancel that one from **Reboot history** to request another.
+To reboot the host, use **Actions > Reboot**. When the agent is offline you can schedule a reboot there.
 
 #### Host identity warnings
 
@@ -1251,7 +1269,7 @@ On the Hosts page, turn on the **Hypervisor** and **VMID** columns under **Colum
 
 ### Network
 
-Visible when the agent has reported network data. Two sections:
+On the **System** tab. Two sections:
 
 - **DNS Servers**: grid of resolvers the host uses.
 - **Network Interfaces**: one card per NIC with:
@@ -1272,9 +1290,9 @@ Hardware and OS specifics collected on each report:
 - **System uptime** and **load average**.
 - **Disk usage**.
 
-This tab is read-only. All values come from the agent report.
+These values are read-only and come from the agent report. The host's network and its [Reboot card](#reboot-card) are on the same tab.
 
-### Agent Activity
+### Activity {#agent-activity}
 
 Unified timeline of every agent comm cycle for this host. Each row is one of:
 
@@ -1298,7 +1316,7 @@ Retention is governed by the `AGENT_REPORTS_RETENTION_DAYS` environment variable
 
 ### Notes
 
-A free-text area for operator notes: change windows, ownership, special configuration, support contacts. Click into the text area to edit, then **Save Notes**.
+A free-text area on the **Overview** tab for operator notes: change windows, ownership, special configuration, support contacts. Click into the text area to edit, then **Save Notes**.
 
 Notes are visible to any user with `can_view_hosts` on this PatchMon deployment.
 
@@ -1324,9 +1342,9 @@ Status rows sit above the values:
 
 **Refresh status** asks the agent to report its current integration readiness immediately, for example after installing OpenSCAP or Docker on the host. It needs the agent to be connected.
 
-### Reporting
+### Host-down alerts {#host-down-setting}
 
-Host-scoped overrides for alerting. The tab is hidden when global alerts are disabled in **Settings**.
+At the bottom of the **Policy** tab: whether this host raises host-down alerts. Each host has its own setting. It is hidden when global alerts are disabled in **Settings**.
 
 Primary feature: **Host Agent Down Alerts** with three states:
 
@@ -1447,7 +1465,7 @@ On Windows hosts the tab connects to the Windows OpenSSH Server, which is not en
 
 ### Credentials Modal
 
-Click the key icon (**View host credentials**) in the page header to open the modal. Two tabs:
+Choose **Actions > API keys** in the page header to open the modal. Two tabs:
 
 #### Quick Install
 
@@ -1474,23 +1492,23 @@ Quick reference for the most-asked "how do I…" questions:
 
 | Goal | Where |
 |------|-------|
-| Trigger an immediate report | Page header → **Fetch Report** |
-| Force the agent to self-update | **Host Info** tab → **Update Now** |
+| Trigger an immediate report | **Actions** → **Fetch report** |
+| Force the agent to self-update | **Overview** tab → **Update Now** |
 | Open a shell in the browser | **Terminal** tab |
-| See what the agent is doing right now | **Agent Activity** tab |
-| Change which host groups the host is in | **Host Info** tab → **Host Groups** field (or the Hosts table inline edit) |
+| See what the agent is doing right now | **Activity** tab |
+| Change which host groups the host is in | **Overview** tab → **Host Groups** field (or the Hosts table inline edit) |
 | Turn Docker monitoring on / off | **Policies** (the host's policy or an override), then **Apply** in the header; check it on the **Policy** tab |
 | Run CIS scans | **Policies** → compliance mode **Scheduled** or **On demand**, then **Apply** |
-| Re-copy the install command | Key icon (**View host credentials**) → **Quick Install** |
-| Rotate the API key | Key icon (**View host credentials**) → **Quick Install** → **Regenerate** |
+| Re-copy the install command | **Actions** → **API keys** → **Quick Install** |
+| Rotate the API key | **Actions** → **API keys** → **Quick Install** → **Regenerate** |
 | Patch this single host | Page header → **Patch all** (opens wizard scoped to host) |
-| Permanently remove the host | Page header → trash icon |
+| Permanently remove the host | **Actions** → **Delete** |
 
 ### Mobile Layout
 
-On smaller screens, the tab strip is replaced with stacked cards (**Host Information**, **Network**, **System** and so on). The action buttons collapse into an icon row. The **Host Information** card has a **See in Policy tab** shortcut to the host's policy card.
+On a phone the tabs are replaced with stacked cards: the Overview cards first, then **Network**, **System**, **Reboot** and **Policy**. The **Actions** menu is the same. The arrow on **Enabled integrations** goes to the host's policy card, and the arrow on **Compliance** opens the full compliance details.
 
-Phones do not show the Agent Activity, Docker, Compliance and Terminal sections. Use a wider screen for those.
+Phones do not show the Activity, Docker, Vulnerabilities and Terminal sections, or the full Patching tab. Use a wider screen for those.
 
 ### Related Pages
 
@@ -1565,7 +1583,7 @@ On step 2 of the **Add Host** wizard (**Host details**) tick each group the host
 
 #### From the Host Detail page
 
-Open any host (**Hosts** → click friendly name). On the **Host Info** tab, the **Host Groups** field is a multi-select identical to the one on the Hosts list. Tick or untick groups, then click the green tick (**Save**).
+Open any host (**Hosts** → click friendly name). On the **Overview** tab, the **Host Groups** field is a multi-select identical to the one on the Hosts list. Tick or untick groups, then click the green tick (**Save**).
 
 ### Editing a Group
 
@@ -1849,7 +1867,7 @@ From there, you can drill into individual packages, set up a patch run, or narro
 
 ### Tips
 
-- **Live list, periodic backing data.** Rows are fetched from the PatchMon server and reflect the most recent reports submitted by each host. To refresh a host's data immediately, open the host's detail page and click **Fetch Report**. The Packages list picks up the new state on its next refetch (or click **Refresh** on the Packages page).
+- **Live list, periodic backing data.** Rows are fetched from the PatchMon server and reflect the most recent reports submitted by each host. To refresh a host's data immediately, open the host's detail page and click **Fetch report**. The Packages list picks up the new state on its next refetch (or click **Refresh** on the Packages page).
 - **Drilling down into patch state.** The **Hosts** page is the better starting point when you care about which *hosts* are behind on updates. Use the Packages page when you care about which *packages* expose the fleet.
 - **Windows hosts.** Package reporting covers installed applications (enriched with winget update data) and Windows Updates; Chocolatey is not used. **Patch all** and **Patch selected** work on Windows hosts running agent 2.1.4 or later. Windows Update rows show a **Windows Update** source and apps a **winget** source; apps winget does not recognise are listed as **Not patchable**. See [Windows patching](#windows-patching).
 - **Arch Linux hosts.** Only **Patch all** is available. On a package's detail page an Arch host shows **Patch all only** instead of a **Patch** button. See [Arch Linux patching](#arch-patching).
@@ -1989,7 +2007,7 @@ Agents collect their repository configuration on every report cycle:
    - Removed repositories are unlinked from the host. A repository no host uses is deleted by the daily **Orphaned Repo Cleanup** job.
    - URL or distribution changes are reconciled. If you change a URL in `/etc/apt/sources.list`, the next report updates it.
 
-Because updates are **report-driven**, the Repositories page reflects the last known state. To force an immediate refresh for one host, open the host and click **Fetch Report**.
+Because updates are **report-driven**, the Repositories page reflects the last known state. To force an immediate refresh for one host, open the host and click **Fetch report**.
 
 ### Security Filter in Practice
 
@@ -1998,7 +2016,7 @@ The **HTTPS Only** / **HTTP Only** filter is the quickest audit tool for enforci
 1. Set **Security** to **HTTP Only**.
 2. The list now shows every plaintext repository in the fleet. WSUS servers always count as secure, even over `http://`, so check those separately.
 3. For each, click into the repo and use the **Hosts Using This Repository** list to see who needs reconfiguring.
-4. Fix on the host (swap URL to HTTPS in the relevant `.list` / `.repo` / `apk repositories` file, update the distribution's certificate stores if needed), then run **Fetch Report** on the host.
+4. Fix on the host (swap URL to HTTPS in the relevant `.list` / `.repo` / `apk repositories` file, update the distribution's certificate stores if needed), then run **Fetch report** on the host.
 5. The next report will move the host off the insecure record and onto the HTTPS one.
 
 Some legitimate setups (for example, local intranet mirrors, or signed-but-insecure-transport repos such as classic Debian archives protected purely by GPG) are unavoidably HTTP. PatchMon does not keep a lasting note on a repository, so record approved HTTP repositories elsewhere.
@@ -2670,9 +2688,11 @@ This is the richer flow and the one to use for anything security-sensitive. The 
     - Creates a `patch_runs` row in `pending_validation` status.
     - Sends the `run_patch` command to the agent with `DryRun=true`.
     - The agent runs the package-manager simulation step (for example `apt-get -s install <packages>`).
-4. The wizard polls each run until it terminates. While you wait you see:
-    - The per-host status badge (pending validation → running → validated).
-    - A live terminal excerpt for the currently running host.
+4. The wizard follows each run until it ends. While you wait you see:
+    - The per-host status badge (**Pending**, **Validating**, then the result).
+    - The live output of one host, as the package manager prints it. The first host is open from the start; click **Show live output** on another host to follow that one instead, or **Hide live output** to close it. When the dry-run ends, the same place shows its full output.
+
+    The live output needs a WebSocket connection to the server. If a proxy blocks it, the wizard says so and refreshes the output every few seconds instead. While a dry-run is running only the newest part of a very long output (about 256 KB) is shown.
 
     If the server has not dispatched the dry-run to the agent within 30 seconds, the host is shown as **Offline**; it will patch without validation, by approving that pending validation, once the host is back. Once the server has dispatched it to the agent, the wizard waits for the result, which matters on Windows where a Windows Update search can take several minutes. If the agent drops its connection meanwhile, the host shows **Agent reconnecting** until it returns. After 25 minutes the host is shown as **Still running**.
 
@@ -2687,6 +2707,16 @@ This is the richer flow and the one to use for anything security-sensitive. The 
     - Creates a **new** `patch_runs` row with `dry_run=false`, linked to the validation via `validation_run_id`.
     - Enqueues the real `run_patch` task with the effective policy delay.
     - Returns the new run ID; the UI deep-links you into its Run Detail page if it's going to start immediately.
+
+#### Switching between the quick review and the wizard {#switch-patch-review}
+
+For one Linux or FreeBSD host you can switch at any time: **Use the step-by-step wizard** at the bottom of the review screen, and **Use the quick review** at the bottom of the wizard. Your choices come along in both directions: the selected packages, the reboot setting, starting now or in the patch window, and waiting for approval.
+
+A finished dry-run comes along too, as long as the package selection is still the one it checked. The review says that it passed and patching from there uses that dry-run. If you ask for approval with a different reboot setting than the one it was validated with, a new request is made and the dry-run is declined, so that only one of them can be approved.
+
+If the last dry-run on the host failed, was declined, did not start or is still running, the review shows the reason and the patch button stays off until you tick **Patch <host> anyway**. That also holds after you change the packages, until a new dry-run passes. It lasts only while the dialog is open: once you close it and start again, the review no longer knows about the earlier dry-run, which you can still find in Runs & History.
+
+**Use the quick review** is not available while a dry-run is running or when no package is selected. Windows and macOS hosts, several hosts at once and approvals always use the wizard.
 
 #### Retrying a stuck validation
 
@@ -2779,7 +2809,7 @@ The reboot is requested one minute after the run completes successfully and show
 
 You can reboot a host on demand, without patching it. You need the `can_reboot_hosts` permission. When it was added, it was granted to the `superadmin`, `admin` and `host_manager` roles if they could already manage patching. Custom roles do not get it automatically: tick **Reboot Hosts** for them in **Settings → Roles**.
 
-The reboot control is shown when your role has `can_reboot_hosts`: the **Reboot** icon in the Host Detail header, the **Reboot this host** button on the [Reboot card](#reboot-card) (disabled, with the reason beside it, when the host cannot be rebooted or scheduled), the reboot button in each row of the **Hosts** table (next to **View**), and the **Reboot pending** pill or **Required** badge. When the host cannot be rebooted it is greyed out, but you can still click it: the dialog then says why and how to fix it, and has no reboot button. The reasons are:
+The reboot control is shown when your role has `can_reboot_hosts`: **Actions > Reboot** on the host page, the reboot button in each row of the **Hosts** table (next to **View**), and the **Reboot pending** pill or **Required** badge. When the host cannot be rebooted, the control is greyed out (in the **Actions** menu the reason is written under it), but you can still click it: the dialog then says why and how to fix it, and has no reboot button. The reasons are:
 
 | Reason | Fix |
 |---|---|
@@ -2806,9 +2836,9 @@ Each reboot records a reason, shown in Agent Activity. A reboot you request can 
 
 | Status | Meaning |
 |---|---|
-| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot, or for a patch run on the host. When a patch run holds it back, the **Reboot** card and the badge say which run, how long PatchMon waits at most, and how to reboot sooner; the limit of 6 hours also applies to Windows, where a long run may take up to 8 hours. You can cancel it from its row in **Agent Activity**. |
-| **Sent** | Sent to the agent, which has not answered yet, or is waiting for a patch run to end. You can still cancel it from **Agent Activity**. |
-| **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then reboots the host. Until the reboot you can cancel it from **Agent Activity**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
+| **Queued** | Waiting to be sent to the agent, for example for its turn in a staggered bulk reboot, or for a patch run on the host. When a patch run holds it back, the **Reboot** card and the badge say which run, how long PatchMon waits at most, and how to reboot sooner; the limit of 6 hours also applies to Windows, where a long run may take up to 8 hours. You can cancel it from its row in **Activity**. |
+| **Sent** | Sent to the agent, which has not answered yet, or is waiting for a patch run to end. You can still cancel it from **Activity**. |
+| **Rebooting** | The agent accepted the request and is counting down until the delay you chose ends, then reboots the host. Until the reboot you can cancel it from **Activity**: the toast says **Cancel requested**, and the row changes to **Cancelled** once the agent confirms. |
 | **Completed** | The host came back with a new boot time. Its **Reboot pending** pill clears at the same time. |
 | **Failed** | The reboot could not be sent or run, for example because the host was offline or a patch run did not end in time. The reason is shown in **Details**. |
 | **Refused** | The agent refused, because the host's `policy.yaml` does not allow reboots. |
@@ -2959,7 +2989,7 @@ If the agent is not connected, the run is still marked `cancelled` and the messa
 
 When a `patch_all` or non-dry-run `patch_package` completes, the server sets `awaiting_post_patch_report_run_id` on the host. The Run Detail page shows an **Awaiting inventory report** pill next to the status badge, and the polling interval keeps ticking every 3 seconds.
 
-The agent sends a new inventory report as soon as the run finishes. If that report cannot be sent, its next scheduled report does the same job. A failed run does not send one, so click **Fetch Report** to see what was installed. The report updates the host's package list. The server clears the awaiting flag, and:
+The agent sends a new inventory report as soon as the run finishes. If that report cannot be sent, its next scheduled report does the same job. A failed run does not send one, so click **Fetch report** to see what was installed. The report updates the host's package list. The server clears the awaiting flag, and:
 
 - If the host's `last_update` timestamp is newer than the run's `completed_at`, the pill changes to **New report received**.
 - Otherwise the pill disappears. Absence is the soft success signal.
@@ -3927,7 +3957,7 @@ For the full logging reference, see Managing the PatchMon Agent.
 
 #### 5. Force a report and recheck
 
-Back in the UI, on the Host Detail page, click **Fetch Report**. The agent collects a fresh inventory (including Docker) and reports immediately. Watch the **Docker** tab count badges update.
+Back in the UI, on the Host Detail page, click **Fetch report**. The agent collects a fresh inventory (including Docker) and reports immediately. Watch the **Docker** tab count badges update.
 
 #### 6. Refresh integration status
 
@@ -4159,7 +4189,7 @@ Docker data flows into PatchMon on two channels:
 
 On every check-in the agent collects containers, images, volumes, and networks and compares a fingerprint of them with what the server last received. When anything has changed, it sends the full snapshot. The inventory in `/docker` reflects the **last snapshot** from each host.
 
-To force an immediate refresh for a single host, open its **Host Detail** page and click **Fetch Report**.
+To force an immediate refresh for a single host, open its **Host Detail** page and click **Fetch report**.
 
 #### Container changes
 
@@ -4169,7 +4199,7 @@ When the Docker integration is enabled, the agent also watches the Docker event 
 
 On top of those agent-driven pushes, the `/docker` page itself refreshes the dashboard summary every 30 seconds via polling, and per-tab queries refetch when you switch tabs. The manual **Refresh** button (top right, circular arrow) forces an immediate refetch of whichever tab is active.
 
-> **Tip:** Container changes appear within a few seconds. Changes that do not touch a container, such as pulling an image or creating a volume on its own, appear at the next check-in. Use **Fetch Report** on the Host Detail page if you can't wait.
+> **Tip:** Container changes appear within a few seconds. Changes that do not touch a container, such as pulling an image or creating a volume on its own, appear at the next check-in. Use **Fetch report** on the Host Detail page if you can't wait.
 
 ### Deleting Docker Resources
 

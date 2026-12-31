@@ -34,6 +34,7 @@ import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import PatchingStats from "../components/patching/PatchingStats";
+import RunsHostFilter from "../components/patching/RunsHostFilter";
 import RunsNeedYou from "../components/patching/RunsNeedYou";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
@@ -75,6 +76,7 @@ const Patching = () => {
 	const initialTab = urlTab === "policies" ? "policies" : "runs";
 	const initialStatus = searchParams.get("status") || "";
 	const initialType = searchParams.get("type") || "";
+	const initialHost = clientMode ? "" : searchParams.get("host") || "";
 	const [activeTab, setActiveTab] = useState(initialTab);
 
 	useTabParam(activeTab);
@@ -90,11 +92,13 @@ const Patching = () => {
 		const params = new URLSearchParams(filterSearch);
 		setRunsFilterStatus(params.get("status") || "");
 		setRunsFilterType(params.get("type") || "");
+		setRunsFilterHost(clientMode ? "" : params.get("host") || "");
 		setRunsPage(1);
-	}, [filterSearch]);
+	}, [filterSearch, clientMode]);
 
 	const [runsFilterStatus, setRunsFilterStatus] = useState(initialStatus);
 	const [runsFilterType, setRunsFilterType] = useState(initialType);
+	const [runsFilterHost, setRunsFilterHost] = useState(initialHost);
 	const [runsPage, setRunsPage] = useState(1);
 	const [runsLimit, setRunsLimit] = useState(() => {
 		if (typeof window === "undefined") return 25;
@@ -118,6 +122,7 @@ const Patching = () => {
 			"patching-runs",
 			runsFilterStatus,
 			runsFilterType,
+			runsFilterHost,
 			runsPage,
 			runsLimit,
 		],
@@ -125,6 +130,7 @@ const Patching = () => {
 			patchingAPI.getRuns({
 				...(runsFilterStatus ? { status: runsFilterStatus } : {}),
 				...(runsFilterType ? { patch_type: runsFilterType } : {}),
+				...(runsFilterHost ? { host_id: runsFilterHost } : {}),
 				limit: runsLimit,
 				offset: (runsPage - 1) * runsLimit,
 			}),
@@ -357,7 +363,7 @@ const Patching = () => {
 
 			{activeTab === "runs" && (
 				<RunsTab
-					groupCounts={dashboard?.run_groups}
+					groupCounts={runsFilterHost ? undefined : dashboard?.run_groups}
 					runsQuery={runsQuery}
 					runs={runs}
 					runsPage={runsPage}
@@ -369,6 +375,8 @@ const Patching = () => {
 					setRunsFilterStatus={setRunsFilterStatus}
 					runsFilterType={runsFilterType}
 					setRunsFilterType={setRunsFilterType}
+					runsFilterHost={runsFilterHost}
+					setRunsFilterHost={setRunsFilterHost}
 					selectedRunIds={selectedRunIds}
 					setSelectedRunIds={setSelectedRunIds}
 					selectedApproveIds={selectedApproveIds}
@@ -648,6 +656,8 @@ function RunsTab({
 	setRunsFilterStatus,
 	runsFilterType,
 	setRunsFilterType,
+	runsFilterHost,
+	setRunsFilterHost,
 	selectedRunIds,
 	setSelectedRunIds,
 	selectedApproveIds,
@@ -677,7 +687,9 @@ function RunsTab({
 	const totalPages = Math.max(runsPagination.pages || 0, 1);
 	const rangeStart = totalRuns === 0 ? 0 : (runsPage - 1) * runsLimit + 1;
 	const rangeEnd = Math.min(runsPage * runsLimit, totalRuns);
-	const hasFilters = Boolean(runsFilterStatus || runsFilterType);
+	const hasFilters = Boolean(
+		runsFilterStatus || runsFilterType || runsFilterHost,
+	);
 	const hasSelection = selectedRunIds.size > 0 || selectedApproveIds.size > 0;
 	const clientMode = useClientMode();
 
@@ -788,6 +800,15 @@ function RunsTab({
 								<ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-4 w-4 text-secondary-400 pointer-events-none" />
 							</div>
 						</div>
+						{!clientMode && (
+							<RunsHostFilter
+								value={runsFilterHost}
+								onChange={(id) => {
+									setRunsFilterHost(id);
+									setRunsPage(1);
+								}}
+							/>
+						)}
 						{hasFilters && (
 							<div className="flex items-end">
 								<button
@@ -795,6 +816,7 @@ function RunsTab({
 									onClick={() => {
 										setRunsFilterStatus("");
 										setRunsFilterType("");
+										setRunsFilterHost("");
 										setRunsPage(1);
 									}}
 									className="btn-outline min-h-[44px] sm:min-h-0 text-sm"
@@ -820,7 +842,7 @@ function RunsTab({
 									No runs match your filters
 								</p>
 								<p className="text-sm text-secondary-400 dark:text-white mt-2">
-									Try adjusting the status or type filter to see more results
+									Try adjusting the filters to see more results
 								</p>
 							</div>
 						) : (
