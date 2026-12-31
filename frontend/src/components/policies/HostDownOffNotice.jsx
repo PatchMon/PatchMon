@@ -5,22 +5,20 @@ import { useAuth } from "../../contexts/AuthContext";
 import { alertsAPI, settingsAPI } from "../../utils/api";
 
 const HostDownOffNotice = () => {
-	const { canViewReports } = useAuth();
-	const mayView = canViewReports();
+	const { canManageSettings, canViewReports } = useAuth();
+	const mayOpen = canManageSettings() && canViewReports();
 	const { data: settings } = useQuery({
 		queryKey: ["settings", "public"],
 		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 	});
-	const { data: config } = useQuery({
-		queryKey: ["alert-config", "host_down"],
-		queryFn: () =>
-			alertsAPI.getAlertConfigByType("host_down").then((res) => res.data.data),
-		enabled: mayView,
+	const { data: type } = useQuery({
+		queryKey: ["alert-config", "host_down", "enabled"],
+		queryFn: () => alertsAPI.getHostDownEnabled().then((res) => res.data),
 		staleTime: 5 * 60 * 1000,
 	});
 	const alertsOff = settings?.alerts_enabled === false;
-	if (!alertsOff && config?.is_enabled !== false) return null;
+	if (!alertsOff && type?.enabled !== false) return null;
 	return (
 		<div
 			role="status"
@@ -34,7 +32,7 @@ const HostDownOffNotice = () => {
 				Host agent down alerts are off for the whole server
 				{alertsOff ? ", because alerts are turned off" : ""}. No host raises
 				them, whatever its policy says.{" "}
-				{mayView && (
+				{mayOpen && (
 					<Link
 						to="/reporting?tab=alert-settings"
 						className="font-medium underline"

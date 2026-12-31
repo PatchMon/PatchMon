@@ -985,6 +985,7 @@ export const alertsAPI = {
 	resolveAlert: (id) => api.put(`/alerts/${id}/resolve`),
 	getAlertConfig: () => api.get("/alerts/config"),
 	getAlertConfigByType: (alertType) => api.get(`/alerts/config/${alertType}`),
+	getHostDownEnabled: () => api.get("/alerts/config/host_down/enabled"),
 	updateAlertConfig: (alertType, config) =>
 		api.put(`/alerts/config/${alertType}`, config),
 	bulkUpdateAlertConfig: (configs) =>

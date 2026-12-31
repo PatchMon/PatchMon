@@ -3,16 +3,19 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-let mayViewReports;
+let mayManageSettings;
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canViewReports: () => mayViewReports }),
+	useAuth: () => ({
+		canViewReports: () => true,
+		canManageSettings: () => mayManageSettings,
+	}),
 }));
 vi.mock("../../utils/api", async (importOriginal) => {
 	const real = await importOriginal();
 	return {
 		...real,
 		settingsAPI: { ...real.settingsAPI, getPublic: vi.fn() },
-		alertsAPI: { ...real.alertsAPI, getAlertConfigByType: vi.fn() },
+		alertsAPI: { ...real.alertsAPI, getHostDownEnabled: vi.fn() },
 	};
 });
 
@@ -35,9 +38,7 @@ const SECONDS = "reporting.host_down_threshold_seconds";
 
 const server = (alerts, type) => {
 	settingsAPI.getPublic.mockResolvedValue({ data: { alerts_enabled: alerts } });
-	alertsAPI.getAlertConfigByType.mockResolvedValue({
-		data: { data: { is_enabled: type } },
-	});
+	alertsAPI.getHostDownEnabled.mockResolvedValue({ data: { enabled: type } });
 };
 
 const show = (props) =>
@@ -51,7 +52,7 @@ const show = (props) =>
 
 beforeEach(() => {
 	vi.clearAllMocks();
-	mayViewReports = true;
+	mayManageSettings = true;
 	server(true, true);
 });
 
@@ -77,18 +78,17 @@ describe("when the server raises no host agent down alerts", () => {
 	it("says nothing while both are on", async () => {
 		show();
 		await waitFor(() =>
-			expect(alertsAPI.getAlertConfigByType).toHaveBeenCalled(),
+			expect(alertsAPI.getHostDownEnabled).toHaveBeenCalled(),
 		);
 		expect(screen.queryByRole("status")).toBeNull();
 	});
 
-	it("gives no link, and asks for no alert settings, without View Reports", async () => {
-		mayViewReports = false;
-		server(false, true);
+	it("says so without a link to someone who cannot open the alert settings", async () => {
+		mayManageSettings = false;
+		server(true, false);
 		show();
 		expect(await screen.findByRole("status")).toBeVisible();
 		expect(screen.queryByRole("link")).toBeNull();
-		expect(alertsAPI.getAlertConfigByType).not.toHaveBeenCalled();
 	});
 });
 

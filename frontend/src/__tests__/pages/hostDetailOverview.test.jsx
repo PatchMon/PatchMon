@@ -61,6 +61,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canManageCompliance: () => true,
 		canRebootHosts: () => true,
 		canUseRemoteAccess: () => state.terminal,
+		canManageSettings: () => true,
 		canViewReports: () => state.reports,
 	}),
 }));
@@ -84,6 +85,7 @@ vi.mock("../../utils/api", async (importOriginal) => {
 		userPreferencesAPI: { get: ok({}), update: ok({}) },
 		alertsAPI: {
 			getAlertConfigByType: ok({ data: {} }),
+			getHostDownEnabled: ok({ enabled: true }),
 			getAlerts: vi.fn(),
 		},
 		adminHostsAPI: {
