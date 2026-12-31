@@ -123,6 +123,21 @@ export const TERMINAL_STATUSES = new Set([
 ]);
 
 // A host that reconnects can still send the output of its run.
+export const LIVE_OUTPUT_LIMIT = 256 * 1024;
+
+const OUTPUT_CUT_NOTE = "[Earlier output is shown when the run ends]\n";
+
+export const tailOutput = (text, limit) => {
+	if (!limit || text.length <= limit + OUTPUT_CUT_NOTE.length) return text;
+	const tail = text.slice(-limit);
+	const lineEnd = tail.indexOf("\n");
+	return OUTPUT_CUT_NOTE + tail.slice(lineEnd + 1);
+};
+
+// apt and dpkg overwrite progress lines with \r; each becomes a line of its own.
+export const splitOverwrittenLines = (text) =>
+	text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+
 export const noOutputText = (run) =>
 	TERMINAL_STATUSES.has(run?.status) &&
 	run.status !== "agent_disconnected" &&

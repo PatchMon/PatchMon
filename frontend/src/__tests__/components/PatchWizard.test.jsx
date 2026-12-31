@@ -58,6 +58,7 @@ vi.mock("../../utils/patchingApi", () => ({
 		getPreviewRun: vi.fn(),
 	},
 	pollDryRunUntilDone: vi.fn(),
+	buildRunStreamURL: (id) => `ws://test/${id}`,
 	STILL_RUNNING_MESSAGE: "Validation is still running on the host.",
 	FOUR_EYES_WAITING_LABEL: "Waiting for approval by another user",
 	awaitsSecondApprover: (r) => r?.four_eyes === "approval_required",
@@ -72,6 +73,9 @@ import {
 	runMessageNotice,
 	skippedItemsSummary,
 } from "../../utils/patchRun";
+import { FakeSocket } from "../helpers/fakeSocket";
+
+vi.stubGlobal("WebSocket", FakeSocket);
 
 const HOSTS = [
 	{ id: "h1", friendly_name: "alpha", hostname: "alpha.local" },
@@ -1125,6 +1129,108 @@ describe("PatchWizard validation lifecycle", () => {
 		expect(
 			screen.getByRole("button", { name: /Re-run validation/ }),
 		).toBeInTheDocument();
+	});
+
+	describe("live output", () => {
+		const openSockets = () => FakeSocket.instances.filter((ws) => !ws.closed);
+		const say = (ws, msg) => act(async () => ws.emit(msg));
+
+		beforeEach(() => {
+			FakeSocket.instances = [];
+		});
+
+		it("streams the first host at once and shows its final output at the end", async () => {
+			let finish;
+			pollDryRunUntilDone.mockImplementation((runId, opts) =>
+				runId === "v-w1"
+					? new Promise((resolve) => {
+							finish = resolve;
+						})
+					: hangUntilAborted()(runId, opts),
+			);
+			renderOpen(props());
+			await startValidation();
+			expect(FakeSocket.instances.map((ws) => ws.url)).toEqual([
+				"ws://test/v-w1",
+			]);
+			const [ws] = FakeSocket.instances;
+			await act(async () => ws.open());
+			await say(ws, { type: "snapshot", shell_output: "Reading lists\n" });
+			await say(ws, { type: "chunk", chunk: "Inst KB1\rInst KB2" });
+			expect(screen.getByRole("log").textContent).toBe(
+				"Reading lists\nInst KB1\nInst KB2",
+			);
+			expect(screen.getByText("Live")).toBeInTheDocument();
+			const toggle = screen.getByRole("button", { name: "Hide live output" });
+			toggle.focus();
+			await act(async () =>
+				finish({ ...validated, shell_output: "The whole output" }),
+			);
+			expect(screen.getByRole("log")).toHaveTextContent("The whole output");
+			expect(screen.queryByText("Live")).toBeNull();
+			expect(document.activeElement).toHaveTextContent(
+				"Hide validation output",
+			);
+			expect(openSockets()).toHaveLength(0);
+		});
+
+		it("follows one host at a time and closes the socket on collapse", async () => {
+			pollDryRunUntilDone.mockImplementation(hangUntilAborted());
+			renderOpen(props());
+			await startValidation();
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Show live output" }),
+			);
+			expect(openSockets().map((ws) => ws.url)).toEqual(["ws://test/v-w2"]);
+			await clickAndSettle(
+				screen.getByRole("button", { name: "Hide live output" }),
+			);
+			expect(openSockets()).toHaveLength(0);
+			expect(signals.some((sig) => sig.aborted)).toBe(false);
+		});
+
+		it.each(["Continue without waiting", "Cancel"])(
+			"closes the socket on %s",
+			async (name) => {
+				pollDryRunUntilDone.mockImplementation(hangUntilAborted());
+				renderOpen(props());
+				await startValidation();
+				expect(openSockets()).toHaveLength(1);
+				await clickAndSettle(screen.getByRole("button", { name }));
+				expect(openSockets()).toHaveLength(0);
+			},
+		);
+
+		it("shows the polled output when the socket fails", async () => {
+			let status;
+			pollDryRunUntilDone.mockImplementation(
+				hangUntilAborted((onStatus) => {
+					status = onStatus;
+				}),
+			);
+			renderOpen(props({ presetHosts: [WIN2[0]] }));
+			await startValidation();
+			await act(async () => FakeSocket.instances[0].close());
+			expect(
+				screen.getByText(/live connection is not available/),
+			).toBeInTheDocument();
+			await act(async () => status("running", { shell_output: "From a poll" }));
+			expect(screen.getByRole("log")).toHaveTextContent("From a poll");
+		});
+
+		it("asks for the result as soon as the stream ends", async () => {
+			let wake;
+			pollDryRunUntilDone.mockImplementation((runId, opts) => {
+				wake = vi.fn();
+				opts.wake.addEventListener("wake", wake);
+				return hangUntilAborted()(runId, opts);
+			});
+			renderOpen(props({ presetHosts: [WIN2[0]] }));
+			await startValidation();
+			await say(FakeSocket.instances[0], { type: "done", stage: "validated" });
+			expect(wake).toHaveBeenCalledTimes(1);
+			expect(screen.queryByText(/live connection is not available/)).toBeNull();
+		});
 	});
 
 	it("moves on without waiting and stops polling", async () => {

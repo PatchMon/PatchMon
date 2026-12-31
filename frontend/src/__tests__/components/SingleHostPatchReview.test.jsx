@@ -2,20 +2,33 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeSocket } from "../helpers/fakeSocket";
 
 const HOST_ID = "a91135ca-f016-4852-b0b3-6b5a4bf5fa0d";
 const RUN_ID = "5b0f7c43-3e62-4331-b099-0ad486e1e08a";
 
 const getPreflight = vi.fn();
 const trigger = vi.fn();
+const approveRun = vi.fn();
+const pollDryRun = vi.fn();
 
 vi.mock("../../utils/patchingApi", async (importOriginal) => ({
 	...(await importOriginal()),
 	patchingAPI: {
 		getPreflight: (...args) => getPreflight(...args),
 		trigger: (...args) => trigger(...args),
+		approveRun: (...args) => approveRun(...args),
+		getPreviewRun: async () => ({}),
 	},
+	pollDryRunUntilDone: (...args) => pollDryRun(...args),
 }));
+
+vi.mock("../../utils/hostPolicy", async (importOriginal) => ({
+	...(await importOriginal()),
+	hostPolicyAPI: { getEffective: async () => ({}) },
+}));
+
+vi.stubGlobal("WebSocket", FakeSocket);
 
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn() }),
@@ -280,5 +293,158 @@ describe("single-host patch review", () => {
 		expect(
 			screen.queryByTestId("patch-review-sentences"),
 		).not.toBeInTheDocument();
+	});
+});
+
+describe("switching between the quick review and the wizard", () => {
+	const PACKAGES = ["openssl", "curl"];
+	const press = async (name) =>
+		fireEvent.click(await screen.findByRole("button", { name }));
+	const toWizard = () => press("Use the step-by-step wizard");
+	const toReview = () => press("Use the quick review");
+	const renderPackages = (over) => {
+		getPreflight.mockResolvedValue(preflight(over));
+		trigger.mockResolvedValue({ patch_run_id: "dry-1" });
+		return renderWizard({ patchType: "patch_package", packageNames: PACKAGES });
+	};
+	const validate = async (result) => {
+		pollDryRun.mockResolvedValue({
+			packages_affected: ["curl"],
+			shell_output: "Inst curl",
+			error: null,
+			...result,
+		});
+		await press("Run validation");
+		await screen.findByRole("button", { name: "Hide validation output" });
+	};
+
+	afterEach(() => {
+		for (const fn of [getPreflight, trigger, approveRun, pollDryRun]) {
+			fn.mockReset();
+		}
+	});
+
+	it("keeps the choices in both directions", async () => {
+		renderPackages({
+			schedule: { delayed: true, run_at: "2027-01-01T02:00:00Z" },
+			approval: {
+				required: false,
+				others_can_approve: true,
+				others_can_approve_reboot: true,
+			},
+		});
+		fireEvent.click(await screen.findByRole("radio", { name: "Now" }));
+		fireEvent.click(screen.getByRole("radio", { name: /Always reboot/ }));
+		fireEvent.click(
+			screen.getByRole("radio", { name: "Wait for approval before it runs" }),
+		);
+		await toWizard();
+		await press("Select none");
+		fireEvent.click(
+			screen.getByText("curl").closest("tr").querySelector("button"),
+		);
+		await press("Next");
+		await press("Skip validation");
+		expect(screen.getByLabelText("Reboot after patching")).toHaveValue(
+			"always",
+		);
+		await toReview();
+		expect(
+			await screen.findByText("1 update will be installed on web-01."),
+		).toBeInTheDocument();
+		expect(screen.getByRole("radio", { name: /Always reboot/ })).toBeChecked();
+		expect(
+			screen.getByRole("radio", { name: "Wait for approval before it runs" }),
+		).toBeChecked();
+		fireEvent.click(
+			screen.getByRole("radio", { name: "Run without approval" }),
+		);
+		expect(screen.getByRole("radio", { name: "Now" })).toBeChecked();
+
+		await toWizard();
+		expect(screen.getByLabelText("Reboot after patching")).toHaveValue(
+			"always",
+		);
+		await press("Back");
+		await press("Back");
+		expect(screen.getByText("1 of 2 selected")).toBeInTheDocument();
+	});
+
+	it("uses a passed dry run of the same selection", async () => {
+		const { onSuccess } = renderPackages();
+		await toWizard();
+		await press("Next");
+		await validate({ status: "validated" });
+		await toReview();
+		expect(await screen.findByTestId("patch-review-dry-run")).toHaveTextContent(
+			"The dry run passed: 1 package will be updated",
+		);
+		approveRun.mockResolvedValue({
+			patch_run_id: RUN_ID,
+			run_at: new Date().toISOString(),
+		});
+		await press("Patch 2 updates");
+		await press("Done");
+		expect(approveRun).toHaveBeenCalledWith("dry-1", {
+			reboot_policy: "if_required",
+		});
+		expect(trigger).toHaveBeenCalledTimes(1);
+		expect(onSuccess).toHaveBeenCalledWith("patch", expect.anything());
+	});
+
+	it("leaves out a dry run of another selection and finds it again in the wizard", async () => {
+		renderPackages();
+		await toWizard();
+		await press("Next");
+		await validate({ status: "validated" });
+		await press("Back");
+		fireEvent.click(
+			screen.getByText("openssl").closest("tr").querySelector("button"),
+		);
+		await toReview();
+		await screen.findByText("1 update will be installed on web-01.");
+		expect(screen.queryByTestId("patch-review-dry-run")).toBeNull();
+		await toWizard();
+		await press("Next");
+		expect(
+			await screen.findByRole("button", { name: "Show validation output" }),
+		).toBeInTheDocument();
+	});
+
+	it("names a dry run that did not pass", async () => {
+		renderPackages();
+		await toWizard();
+		await press("Next");
+		await validate({ status: "failed", error: "Not enough disk space" });
+		await toReview();
+		expect(await screen.findByTestId("patch-review-dry-run")).toHaveTextContent(
+			"This selection has no passed dry run. Not enough disk space",
+		);
+	});
+
+	it("offers no way back without packages or while validating", async () => {
+		renderPackages();
+		await toWizard();
+		await press("Select none");
+		expect(
+			screen.queryByRole("button", { name: "Use the quick review" }),
+		).toBeNull();
+		await press("Select all");
+		await press("Next");
+		pollDryRun.mockReturnValue(new Promise(() => {}));
+		await press("Run validation");
+		expect(
+			screen.getByRole("button", { name: "Use the quick review" }),
+		).toBeDisabled();
+	});
+
+	it("offers no way back when the preflight forced the wizard", async () => {
+		renderPackages({ os_type: "Windows Server 2022" });
+		await waitFor(() =>
+			expect(document.getElementById("patch-wizard-title")).not.toBeNull(),
+		);
+		expect(
+			screen.queryByRole("button", { name: "Use the quick review" }),
+		).toBeNull();
 	});
 });

@@ -2670,9 +2670,11 @@ This is the richer flow and the one to use for anything security-sensitive. The 
     - Creates a `patch_runs` row in `pending_validation` status.
     - Sends the `run_patch` command to the agent with `DryRun=true`.
     - The agent runs the package-manager simulation step (for example `apt-get -s install <packages>`).
-4. The wizard polls each run until it terminates. While you wait you see:
-    - The per-host status badge (pending validation → running → validated).
-    - A live terminal excerpt for the currently running host.
+4. The wizard follows each run until it ends. While you wait you see:
+    - The per-host status badge (**Pending**, **Validating**, then the result).
+    - The live output of one host, as the package manager prints it. The first host is open from the start; click **Show live output** on another host to follow that one instead, or **Hide live output** to close it. When the dry-run ends, the same place shows its full output.
+
+    The live output needs a WebSocket connection to the server. If a proxy blocks it, the wizard says so and refreshes the output every few seconds instead. While a dry-run is running only the newest part of a very long output (about 256 KB) is shown.
 
     If the server has not dispatched the dry-run to the agent within 30 seconds, the host is shown as **Offline**; it will patch without validation, by approving that pending validation, once the host is back. Once the server has dispatched it to the agent, the wizard waits for the result, which matters on Windows where a Windows Update search can take several minutes. If the agent drops its connection meanwhile, the host shows **Agent reconnecting** until it returns. After 25 minutes the host is shown as **Still running**.
 
@@ -2687,6 +2689,12 @@ This is the richer flow and the one to use for anything security-sensitive. The 
     - Creates a **new** `patch_runs` row with `dry_run=false`, linked to the validation via `validation_run_id`.
     - Enqueues the real `run_patch` task with the effective policy delay.
     - Returns the new run ID; the UI deep-links you into its Run Detail page if it's going to start immediately.
+
+#### Switching between the quick review and the wizard {#switch-patch-review}
+
+For one Linux or FreeBSD host you can switch at any time: **Use the step-by-step wizard** at the bottom of the review screen, and **Use the quick review** at the bottom of the wizard. Your choices come along in both directions: the selected packages, the reboot setting, starting now or in the patch window, and waiting for approval.
+
+A finished dry-run comes along too, as long as the package selection is still the one it checked. The review says that it passed and patching from there uses that dry-run; if it did not pass, the review shows the reason. **Use the quick review** is not available while a dry-run is running or when no package is selected. Windows and macOS hosts, several hosts at once and approvals always use the wizard.
 
 #### Retrying a stuck validation
 
