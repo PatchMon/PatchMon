@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import AlertDrawer from "../components/alerting/AlertDrawer";
+import AlertHostFilter from "../components/alerting/AlertHostFilter";
 import AlertStats from "../components/alerting/AlertStats";
 import {
 	SeverityBadge,
@@ -123,6 +124,7 @@ const withoutDrawerParams = (search) => {
 	const params = new URLSearchParams(searchWithoutTab(search));
 	params.delete("alert");
 	params.delete("view");
+	params.delete("host");
 	return params.toString();
 };
 
@@ -157,6 +159,7 @@ const Reporting = () => {
 	const urlStatus = searchParams.get("status");
 	const urlType = searchParams.get("type");
 	const urlAssignment = searchParams.get("assignment");
+	const hostFilter = searchParams.get("host") || "";
 
 	const [searchTerm, setSearchTerm] = useState("");
 	const [severityFilter, setSeverityFilter] = useState(urlSeverity || "all");
@@ -175,6 +178,7 @@ const Reporting = () => {
 		maxHeight: 0,
 	});
 	const menuAnchorRef = useRef(null);
+	const searchInputRef = useRef(null);
 	const [selectedAlerts, setSelectedAlerts] = useState(new Set());
 	const [activeTab, setActiveTab] = useState(
 		VALID_TABS.has(urlTab) ? urlTab : "alerts",
@@ -276,6 +280,7 @@ const Reporting = () => {
 				type: typeFilter,
 				status: statusFilter,
 				assignment: assignmentFilter,
+				host: hostFilter,
 				viewId,
 			}),
 		[
@@ -288,6 +293,7 @@ const Reporting = () => {
 			typeFilter,
 			statusFilter,
 			assignmentFilter,
+			hostFilter,
 			viewId,
 		],
 	);
@@ -429,7 +435,8 @@ const Reporting = () => {
 		severityFilter !== "all" ||
 		typeFilter !== "all" ||
 		statusFilter !== "all" ||
-		assignmentFilter !== "all";
+		assignmentFilter !== "all" ||
+		Boolean(hostFilter);
 	const activeView = handlingView(viewId);
 	const grouped = sortField === DEFAULT_SORT;
 	const runs = groupRuns(alerts, grouped);
@@ -450,6 +457,7 @@ const Reporting = () => {
 		typeFilter,
 		statusFilter,
 		assignmentFilter,
+		hostFilter,
 		viewId,
 		sortField,
 		sortDirection,
@@ -779,12 +787,22 @@ const Reporting = () => {
 								</button>
 							)}
 						</div>
+						{hostFilter && (
+							<AlertHostFilter
+								hostId={hostFilter}
+								onClear={() => {
+									updateParams((p) => p.delete("host"));
+									searchInputRef.current?.focus();
+								}}
+							/>
+						)}
 						<div className="flex flex-col md:flex-row gap-4">
 							{/* Search */}
 							<div className="flex-1">
 								<div className="relative">
 									<Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-secondary-400" />
 									<input
+										ref={searchInputRef}
 										type="text"
 										placeholder="Search alerts..."
 										value={searchTerm}

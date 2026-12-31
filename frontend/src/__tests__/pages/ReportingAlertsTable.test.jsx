@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../contexts/AuthContext", () => ({
@@ -56,6 +56,10 @@ vi.mock("../../utils/api", async (importOriginal) => {
 			}),
 			getAlertHistory: ok({ data: [] }),
 		},
+		dashboardAPI: {
+			...actual.dashboardAPI,
+			getHostOptions: ok([{ id: "h1", friendly_name: "web-01" }]),
+		},
 		adminUsersAPI: {
 			listForAssignment: ok({ data: [{ id: "u1", username: "admin" }] }),
 		},
@@ -67,20 +71,24 @@ import {
 	TypeBadge,
 } from "../../components/alerting/alertBadges";
 import Reporting from "../../pages/Reporting";
+import { alertsAPI } from "../../utils/api";
 import {
 	prefetchRoute,
 	registerPrefetchClient,
 } from "../../utils/routePrefetch";
 
-const renderPage = () =>
+const Address = () => <span data-testid="address">{useLocation().search}</span>;
+
+const renderPage = (entry = "/reporting?tab=alerts") =>
 	render(
 		<QueryClientProvider
 			client={
 				new QueryClient({ defaultOptions: { queries: { retry: false } } })
 			}
 		>
-			<MemoryRouter initialEntries={["/reporting?tab=alerts"]}>
+			<MemoryRouter initialEntries={[entry]}>
 				<Reporting />
+				<Address />
 			</MemoryRouter>
 		</QueryClientProvider>,
 	);
@@ -149,6 +157,7 @@ describe("Alerts page prefetch", () => {
 		"/reporting",
 		"/reporting?tab=alerts",
 		"/reporting?tab=alerts&view=urgent&severity=critical&assignment=unassigned",
+		"/reporting?tab=alerts&host=h1",
 	])("warms the query the page then reads for %s", async (url) => {
 		const client = new QueryClient({
 			defaultOptions: { queries: { retry: false } },
@@ -182,6 +191,42 @@ describe("Alerts page prefetch", () => {
 		registerPrefetchClient(client);
 		prefetchRoute("/reporting?tab=log");
 		expect(spy).not.toHaveBeenCalled();
+	});
+});
+
+describe("Host filter from the address", () => {
+	const lastRequest = () => alertsAPI.getAlerts.mock.calls.at(-1)[0];
+
+	it("shows the alerts of that host until the filter is removed, and keeps the other filters", async () => {
+		const user = userEvent.setup();
+		renderPage("/reporting?tab=alerts&host=h1");
+		const chip = await screen.findByRole("button", {
+			name: "Remove the host filter: web-01",
+		});
+		expect(lastRequest()).toMatchObject({ host_id: "h1" });
+		await user.selectOptions(
+			screen.getByDisplayValue("All Severities"),
+			"warning",
+		);
+		await waitFor(() =>
+			expect(lastRequest()).toMatchObject({
+				host_id: "h1",
+				severity: "warning",
+			}),
+		);
+		await user.click(chip);
+		await waitFor(() => expect(lastRequest()).not.toHaveProperty("host_id"));
+		expect(lastRequest()).toMatchObject({ severity: "warning" });
+		expect(screen.getByTestId("address")).toHaveTextContent(/^\?tab=alerts$/);
+		expect(screen.getByPlaceholderText("Search alerts...")).toHaveFocus();
+		expect(screen.queryByText(/^Host:/)).toBeNull();
+	});
+
+	it("has no host filter without a host in the address", async () => {
+		renderPage();
+		await screen.findByRole("table");
+		expect(lastRequest()).not.toHaveProperty("host_id");
+		expect(screen.queryByText(/^Host:/)).toBeNull();
 	});
 });
 

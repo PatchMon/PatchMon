@@ -1203,7 +1203,7 @@ The host at a glance, in cards:
 - **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. The arrow on **Enabled integrations** opens the host's policy.
 - **Recent patch runs**: the last five runs, each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
 - **Compliance**, when compliance is on for the host: scanner status, last result, content file in use, and whether scans are scheduled. **Run scan** uses the profile named on the card; choose another one on the **Compliance** tab.
-- **Recent alerts**: the last five alerts about this host. Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**.
+- **Recent alerts**: the last five alerts about this host. Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**. The arrow opens the alerts of this host in **Reporting**.
 - **Notes**: see [Notes](#notes).
 - **Linked hypervisor**, when there is one: see [Linked hypervisor](#linked-hypervisor).
 
@@ -5029,7 +5029,7 @@ The **Alerts** tab supports four filters in addition to the views and a free-tex
 | **Status** | `All Status`, `Open`, `Not acknowledged`, `Acknowledged`, `Investigating`, `Escalated`, `Silenced`, `Done`, `Resolved`. **Not acknowledged** shows active alerts that no one has acknowledged, investigated, escalated, silenced, marked done or resolved; an alert assigned automatically still counts as not acknowledged. |
 | **Assignment** | `All Assignments`, `Assigned to me`, `Assigned`, `Unassigned`, or a specific responder |
 
-Filters persist in the URL (`?tab=alerts&severity=critical&status=open`), so you can deep-link directly to a filtered view. The severity cards also highlight when a filter is active.
+Filters persist in the URL (`?tab=alerts&severity=critical&status=open`), so you can deep-link directly to a filtered view. The severity cards also highlight when a filter is active. A link from a host page also filters by that host (`&host=<host id>`): the host is shown above the search box, and a click on it shows the alerts of all hosts again.
 
 Filtering and searching are applied by the server across every alert, not just the alerts on the page you are looking at, so a search always returns matches from the whole history. The search box waits briefly after you stop typing before it runs, so results settle rather than flickering on every keystroke.
 

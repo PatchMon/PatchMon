@@ -17,14 +17,14 @@ const HostAlertsCard = ({ hostId, className }) => {
 			title="Recent alerts"
 			className={className}
 			link={{
-				to: "/reporting?tab=alerts",
-				label: "Open the alerts of all hosts",
+				to: `/reporting?tab=alerts&host=${encodeURIComponent(hostId)}`,
+				label: "View all alerts of this host",
 			}}
 		>
 			<LoadError query={query} what="the alerts" compact />
 			{query.data && alerts.length === 0 && (
-				<div className="text-center py-8">
-					<BellOff className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
+				<div className="flex h-full flex-col items-center justify-center py-4 text-center">
+					<BellOff className="h-8 w-8 text-secondary-400 mb-2" />
 					<p className="text-sm text-secondary-500 dark:text-white">
 						No alerts for this host
 					</p>
