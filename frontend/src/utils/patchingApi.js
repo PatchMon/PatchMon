@@ -328,9 +328,11 @@ export const patchingAPI = {
 			.get("/patching/preflight", { params: { host_id } })
 			.then((res) => res.data),
 	deleteRun: (id) => api.delete(`/patching/runs/${id}`),
-	getPreviewRun: (host_id) =>
+	getPreviewRun: (host_id, run_id) =>
 		api
-			.get("/patching/preview-run", { params: { host_id } })
+			.get("/patching/preview-run", {
+				params: run_id ? { host_id, run_id } : { host_id },
+			})
 			.then((res) => res.data),
 
 	// Policies

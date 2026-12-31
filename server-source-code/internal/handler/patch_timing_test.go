@@ -291,3 +291,48 @@ func TestADelayWithoutItsNumberStartsNothingUnlessToldTo(t *testing.T) {
 		t.Errorf("immediate trigger: %d %v", code, out)
 	}
 }
+
+func TestPreviewOfARunToApproveUsesWhatTheApprovalWillUse(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	f := newFourEyesFixture(t, d)
+	asBob := clarityCaller{t: t, d: d, role: "superadmin", user: bob}
+	h, other := insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt")
+	timingAssign(t, d, timingPolicy(t, d, "Two hours", 500, `{"patch_delay_type":"delayed","delay_minutes":120}`), "host", h)
+	run := clarityRun(t, d, h, "patch_all", "pending_approval", nil, false, nil)
+	preview := func(host, runID string) (int, map[string]any) {
+		return asBob.call(f.h.PreviewRun, http.MethodGet, "/patching/preview-run?host_id="+host+"&run_id="+runID, nil, "")
+	}
+	at := func(out map[string]any) time.Time {
+		t.Helper()
+		got, err := time.Parse(time.RFC3339, fmt.Sprint(out["run_at_iso"]))
+		if err != nil {
+			t.Fatalf("%v: %v", out, err)
+		}
+		return got
+	}
+	if _, out := preview(h, run); !near(at(out), time.Now().Add(2*time.Hour)) {
+		t.Errorf("a run a person asked for: %v", out)
+	}
+	clarityExec(t, d, `UPDATE patch_runs SET policy_name = 'Nightly', policy_snapshot = '{"source":"policy","policy_id":"p1","name":"Nightly","delay_minutes":15}' WHERE id = $1`, run)
+	_, out := preview(h, run)
+	src, _ := out["timing_source"].(map[string]any)
+	if !near(at(out), time.Now().Add(15*time.Minute)) || out["patch_delay_type"] != "delayed" || out["policy_name"] != "Nightly" || src["policy_name"] != "Nightly" {
+		t.Errorf("a run a policy queued: %v", out)
+	}
+	code, raw := approveWith(f.h, d, run, bob, `{}`)
+	var approved map[string]any
+	_ = json.Unmarshal([]byte(raw), &approved)
+	id, _ := approved["patch_run_id"].(string)
+	if code != http.StatusOK || id == "" {
+		t.Fatalf("approve: %d %s", code, raw)
+	}
+	if got := timingOf(t, d, id); got.scheduledAt == nil || !near(*got.scheduledAt, at(out)) {
+		t.Errorf("approved run scheduled at %v, previewed %v", got.scheduledAt, at(out))
+	}
+	for _, c := range [][2]string{{other, run}, {h, uuid.NewString()}, {h, "x"}} {
+		if code, out := preview(c[0], c[1]); code != http.StatusNotFound {
+			t.Errorf("preview of %v: %d %v", c, code, out)
+		}
+	}
+}

@@ -44,6 +44,37 @@ func (h *PatchingHandler) manualRunTiming(ctx context.Context, hostID string) (*
 	return h.manualRunTimingFrom(ctx, hostID, eff), nil
 }
 
+var errPreviewRunNotFound = errors.New("patch run not found")
+
+// previewTiming is when a run started now, or the run in run_id if approved now, would begin.
+func (h *PatchingHandler) previewTiming(r *http.Request, hostID string) (*runTiming, error) {
+	runID := r.URL.Query().Get("run_id")
+	if runID == "" {
+		return h.manualRunTiming(r.Context(), hostID)
+	}
+	if !isValidPatchUUID(runID) {
+		return nil, errPreviewRunNotFound
+	}
+	run, err := h.patchRuns.GetByID(r.Context(), runID)
+	if err != nil {
+		return nil, err
+	}
+	if run == nil || run.HostID != hostID {
+		return nil, errPreviewRunNotFound
+	}
+	own, _, fromPolicy := policyRunTiming(run.PolicySnapshot)
+	if !fromPolicy {
+		return h.manualRunTiming(r.Context(), hostID)
+	}
+	t := &runTiming{runAt: time.Now().Add(own), policyID: stringPtrValue(runPolicyID(run)), policyName: stringPtrValue(run.PolicyName)}
+	t.source = policy.Source{Kind: "run", PolicyID: t.policyID, PolicyName: t.policyName}
+	t.schedule.PatchDelayType = "immediate"
+	if own > 0 {
+		t.schedule.PatchDelayType = "delayed"
+	}
+	return t, nil
+}
+
 func (h *PatchingHandler) manualRunTimingFrom(ctx context.Context, hostID string, eff *policy.Effective) *runTiming {
 	t := &runTiming{policyID: eff.WinningPolicy.ID, policyName: eff.WinningPolicy.Name,
 		source: eff.Sources["schedule.patch_delay_type"], schedule: eff.Schedule}

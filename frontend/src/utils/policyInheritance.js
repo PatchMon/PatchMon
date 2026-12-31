@@ -56,6 +56,11 @@ const BUILT_IN_TEXT = {
 	"schedule.timezone": "the organisation time zone",
 };
 
+const NOTHING_TO_INHERIT = {
+	"schedule.delay_minutes": "Set a number: there is none to inherit.",
+	"schedule.fixed_time_utc": "Set a time: there is none to inherit.",
+};
+
 const dayName = (d) => WEEKDAYS.find((w) => w.value === d)?.short ?? String(d);
 
 export const formatValue = (path, value) => {
@@ -80,7 +85,9 @@ export const formatValue = (path, value) => {
 const builtInPhrase = (path, built) =>
 	path === "run_options.apt_lock_wait_seconds"
 		? "the agent default"
-		: `the built-in ${built}`;
+		: path === "schedule.timezone"
+			? built
+			: `the built-in ${built}`;
 
 const builtInText = (path) => {
 	if (BUILT_IN_TEXT[path]) return BUILT_IN_TEXT[path];
@@ -111,7 +118,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 			const built = builtInText(path);
 			return built
 				? `Inherits ${builtInPhrase(path, built)}.`
-				: "Inherits from the Default policy.";
+				: (NOTHING_TO_INHERIT[path] ?? "Inherits from the Default policy.");
 		}
 		const src = effective?.sources?.[path];
 		if (!effective || ownOverride(src))
@@ -125,7 +132,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 			const built = builtInText(path);
 			return built
 				? `Inherits ${builtInPhrase(path, built)}.`
-				: "Inherits from the host's policy.";
+				: (NOTHING_TO_INHERIT[path] ?? "Inherits from the host's policy.");
 		}
 		if (src?.policy_name) {
 			const from =

@@ -514,7 +514,7 @@ export const approvalReview = (run, viewer, now = Date.now()) => {
 	const delay = run.policy_snapshot?.patch_delay_type;
 	lines.push(
 		delay && delay !== "immediate"
-			? "After approval it starts when the host's patch policy allows."
+			? "After approval it starts at the time the host's policy sets for manual patch runs."
 			: "Starts as soon as it is approved.",
 	);
 	lines.push(restartSentence(run.reboot_policy));

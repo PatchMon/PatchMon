@@ -298,6 +298,51 @@ describe("single-host patch review", () => {
 	});
 });
 
+describe("a host whose policy sets a delay without a number", () => {
+	const problem =
+		"The host policy Lost sets a delay for manual patch runs, but no number of minutes. Set it in Host Policies, or choose to run immediately";
+	const broken = (over = {}) =>
+		preflight({
+			schedule: {
+				delayed: false,
+				run_at: null,
+				patch_delay_type: "delayed",
+				timing_error: problem,
+			},
+			...over,
+		});
+
+	it("starts only when Run immediately is chosen", async () => {
+		getPreflight.mockResolvedValue(broken());
+		trigger.mockReset();
+		trigger.mockResolvedValue({ patch_run_id: "r1" });
+		renderWizard();
+		const review = await screen.findByTestId("patch-review-sentences");
+		expect(review).toHaveTextContent("No start time is set.");
+		expect(review).toHaveTextContent("no number of minutes");
+		expect(review).not.toHaveTextContent("Starts now");
+		const start = screen.getByRole("button", { name: "Patch 49 updates" });
+		expect(start).toBeDisabled();
+		fireEvent.click(screen.getByRole("radio", { name: "Run immediately" }));
+		expect(start).toBeEnabled();
+		fireEvent.click(start);
+		await waitFor(() => expect(trigger).toHaveBeenCalled());
+		expect(trigger.mock.calls[0][4]).toMatchObject({
+			schedule_override: "immediate",
+		});
+	});
+
+	it("can still be sent for approval", async () => {
+		getPreflight.mockResolvedValue(broken({ approval: { required: true } }));
+		renderWizard();
+		expect(
+			await screen.findByRole("button", {
+				name: "Request approval for 49 updates",
+			}),
+		).toBeEnabled();
+	});
+});
+
 describe("switching between the quick review and the wizard", () => {
 	const PACKAGES = ["openssl", "curl"];
 	const press = async (name) =>

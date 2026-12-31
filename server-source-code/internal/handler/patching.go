@@ -866,7 +866,7 @@ func (h *PatchingHandler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// PreviewRun returns GET /patching/preview-run?host_id=.
+// PreviewRun returns GET /patching/preview-run?host_id=, with &run_id= for approving that run.
 func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 	hostID := r.URL.Query().Get("host_id")
 	if hostID == "" || !isValidPatchUUID(hostID) {
@@ -878,7 +878,11 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Host not found"})
 		return
 	}
-	timing, err := h.manualRunTiming(r.Context(), hostID)
+	timing, err := h.previewTiming(r, hostID)
+	if errors.Is(err, errPreviewRunNotFound) {
+		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
+		return
+	}
 	if err != nil {
 		h.log.Error("patching: preview policy error", "host_id", hostID, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": policyLoadFailed})

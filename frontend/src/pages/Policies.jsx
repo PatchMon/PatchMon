@@ -65,9 +65,12 @@ const EXCLUSION_OUTCOMES = {
 const NOTE_KINDS = {
 	delay_missing: {
 		title: (n) =>
-			`${n} ${n === 1 ? "host override has" : "host overrides have"} lost the delay for manual patch runs`,
-		body: "These overrides say that manual patch runs start after a delay, but no longer say how long. PatchMon could not tell what the number was. Until you set it, the delay comes from the host's policy, or a run is refused if the policy has none. Open each host and set the delay, or choose Immediately.",
-		detail: () => "Delay of manual patch runs is not set in its override",
+			`${n} ${n === 1 ? "host has" : "hosts have"} no number of minutes for the delay of manual patch runs`,
+		body: "The host override or policy says that manual patch runs start after a delay, but no longer says how long. PatchMon did not put the number back where it was not certain, or where it would also have delayed automatic runs. While no number is set, starting a run is refused unless you choose Run immediately. Set the delay in the override or policy, or choose Immediately there.",
+		detail: (note) =>
+			note.policy_name
+				? `Not set in its policy, ${note.policy_name}`
+				: "Not set in its host override",
 	},
 	patch_exclusion: {
 		title: (n) =>

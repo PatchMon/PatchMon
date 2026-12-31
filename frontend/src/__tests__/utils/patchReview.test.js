@@ -97,7 +97,12 @@ describe("review sentences and button", () => {
 	const preflight = {
 		pending_updates: 49,
 		security_updates: 15,
-		schedule: { delayed: true, run_at: "2026-12-08T02:00:00Z" },
+		schedule: {
+			delayed: true,
+			run_at: "2026-12-08T02:00:00Z",
+			patch_delay_type: "fixed_time",
+			timing_source: { kind: "group", policy_id: "w", policy_name: "Weekly" },
+		},
 		reboot: { default_policy: "if_required", can_reboot: true },
 		approval: { required: false },
 		agent_connected: true,
@@ -116,7 +121,7 @@ describe("review sentences and button", () => {
 		).toEqual([
 			"49 updates will be installed on web-01.",
 			"15 are security updates.",
-			"Starts Tue 8 Dec 02:00 in this host's patch window.",
+			"Starts Tue 8 Dec 02:00, a time set by host policy Weekly.",
 			"The host reboots afterwards if the updates need it.",
 		]);
 		expect(

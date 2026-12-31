@@ -53,6 +53,22 @@ describe("inheritance hints name the inherited value", () => {
 		);
 	});
 
+	it("says when a manual start has nothing to inherit", () => {
+		const inh = inheritanceFor({ mode: "policy", defaultSettings: {} });
+		expect(inh.hint("schedule.patch_delay_type")).toBe(
+			"Inherits the built-in Immediately.",
+		);
+		expect(inh.hint("schedule.delay_minutes")).toBe(
+			"Set a number: there is none to inherit.",
+		);
+		expect(inh.hint("schedule.fixed_time_utc")).toBe(
+			"Set a time: there is none to inherit.",
+		);
+		expect(inh.hint("schedule.timezone")).toBe(
+			"Inherits the organisation time zone.",
+		);
+	});
+
 	it("uses the effective policy and its source for an override", () => {
 		const effective = {
 			schedule: { scope: "security", trigger: "manual" },
