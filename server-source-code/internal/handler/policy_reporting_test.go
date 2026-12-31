@@ -25,7 +25,7 @@ func TestTheHostDownRouteWritesTheOverrideAndTheOldColumn(t *testing.T) {
 	f.host("h1")
 	f.host("h2")
 	f.exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('h2', '{"version":1,"reboot":{"wait_minutes":7},"reporting":{"host_down_threshold_seconds":90}}')`)
-	hh := &HostsHandler{hosts: store.NewHostsStore(f.d), policies: store.NewPoliciesStore(f.d), policyGuard: NewPolicyGuard(store.NewPermissionsStore(f.d))}
+	hh := &HostsHandler{hosts: store.NewHostsStore(f.d), policies: store.NewPoliciesStore(f.d), policyGuard: NewPolicyGuard(store.NewPermissionsStore(f.d)), audit: store.NewAuditLogsStore(f.d)}
 	patch := func(id, body string, want int, says string) {
 		t.Helper()
 		rec := f.do(hh.UpdateHostDownAlerts, http.MethodPatch, "/", body, "hostId", id)
@@ -50,6 +50,15 @@ func TestTheHostDownRouteWritesTheOverrideAndTheOldColumn(t *testing.T) {
 	check("h2", `{"reboot": {"wait_minutes": 7}, "version": 1, "reporting": {"host_down_alerts": false, "host_down_threshold_seconds": 90}}`, "false")
 	patch("h2", `{"host_down_alerts_enabled":null}`, 200, "inherit")
 	check("h2", `{"reboot": {"wait_minutes": 7}, "version": 1, "reporting": {"host_down_threshold_seconds": 90}}`, "null")
+	audited := func(event, before, after string) int {
+		return f.count(`SELECT count(*) FROM audit_logs WHERE event = $1 AND details::jsonb ->> 'host_id' = 'h1'
+			AND details::jsonb -> 'settings_before' = $2::text::jsonb AND details::jsonb -> 'settings_after' = $3::text::jsonb`, event, before, after)
+	}
+	off, on := `{"version": 1, "reporting": {"host_down_alerts": false}}`, `{"version": 1, "reporting": {"host_down_alerts": true}}`
+	if a, b, c := audited(auditEventHostOverrideSet, `{}`, off), audited(auditEventHostOverrideSet, off, on), audited(auditEventHostOverrideCleared, on, `{}`); a != 1 || b != 1 || c != 1 {
+		t.Errorf("audit rows: off %d, on %d, cleared %d", a, b, c)
+	}
+	f.exec(`DELETE FROM audit_logs`)
 	patch("gone", `{"host_down_alerts_enabled":true}`, 404, "Host not found")
 
 	put := func(body string) {
@@ -135,4 +144,33 @@ func thresholdOf(items []map[string]interface{}, id string) any {
 		}
 	}
 	return "missing"
+}
+
+func TestAnOldDefaultNeverBecomesAnOverride(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.host("h1")
+	f.exec(`UPDATE hosts SET host_down_alerts_enabled = true`)
+	hh := &HostsHandler{hosts: store.NewHostsStore(f.d), policies: store.NewPoliciesStore(f.d), policyGuard: NewPolicyGuard(store.NewPermissionsStore(f.d))}
+	has := func(what, want string) {
+		t.Helper()
+		if got, _ := f.hostDown("h1"); got != want {
+			t.Errorf("%s: %s", what, got)
+		}
+	}
+	patch := func(body string) {
+		t.Helper()
+		if rec := f.do(hh.UpdateHostDownAlerts, http.MethodPatch, "/", body, "hostId", "h1"); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", body, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"reboot":{"wait_minutes":1}}}`, "hostId", "h1"); rec.Code != 200 {
+		t.Fatalf("override: %d %s", rec.Code, rec.Body.String())
+	}
+	has("saving another section", `{"reboot": {"wait_minutes": 1}, "version": 1}`)
+	f.exec(`UPDATE hosts SET host_down_alerts_enabled = true`)
+	patch(`{"host_down_alerts_enabled":null}`)
+	has("the old route with null", `{"reboot": {"wait_minutes": 1}, "version": 1}`)
+	f.exec(`UPDATE hosts SET host_down_alerts_enabled = true`)
+	patch(`{"host_down_alerts_enabled":true}`)
+	has("an explicit On", `{"reboot": {"wait_minutes": 1}, "version": 1, "reporting": {"host_down_alerts": true}}`)
 }

@@ -30,6 +30,7 @@ import {
 	CONNECTED_AGENTS_NOTE,
 	pendingApplyState,
 } from "../../utils/pendingConfig";
+import HostDownOffNotice from "../policies/HostDownOffNotice";
 import { NotReadyReason } from "../policies/NotReadyList";
 import TableShell from "../ui/TableShell";
 
@@ -330,6 +331,7 @@ const HostPolicyTab = ({
 							{section.title}
 						</h3>
 						<div className="flex flex-col gap-3">
+							{section.id === "reporting" && <HostDownOffNotice />}
 							<div className="md:hidden flex flex-col gap-3" data-glass-table>
 								{section.rows.map((row) => (
 									<div

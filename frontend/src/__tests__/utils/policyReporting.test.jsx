@@ -1,5 +1,20 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+let mayViewReports;
+vi.mock("../../contexts/AuthContext", () => ({
+	useAuth: () => ({ canViewReports: () => mayViewReports }),
+}));
+vi.mock("../../utils/api", async (importOriginal) => {
+	const real = await importOriginal();
+	return {
+		...real,
+		settingsAPI: { ...real.settingsAPI, getPublic: vi.fn() },
+		alertsAPI: { ...real.alertsAPI, getAlertConfigByType: vi.fn() },
+	};
+});
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
@@ -9,6 +24,7 @@ vi.mock("../../contexts/ThemeContext", () => ({
 import HostStatusPills from "../../components/HostStatusPills";
 import { ReportingSection } from "../../components/policies/PolicySettingsSections";
 import { navEntries } from "../../components/policies/policyNav";
+import { alertsAPI, settingsAPI } from "../../utils/api";
 import { effectiveRows, sourceBadge } from "../../utils/hostPolicy";
 import { hostStatusSentence } from "../../utils/hostStatusSentence";
 import { cardForErrorKey, inheritanceFor } from "../../utils/policyInheritance";
@@ -16,6 +32,65 @@ import { setSetting, settingsForWrite } from "../../utils/policySettings";
 
 const ALERTS = "reporting.host_down_alerts";
 const SECONDS = "reporting.host_down_threshold_seconds";
+
+const server = (alerts, type) => {
+	settingsAPI.getPublic.mockResolvedValue({ data: { alerts_enabled: alerts } });
+	alertsAPI.getAlertConfigByType.mockResolvedValue({
+		data: { data: { is_enabled: type } },
+	});
+};
+
+const show = (props) =>
+	render(
+		<QueryClientProvider client={new QueryClient()}>
+			<MemoryRouter>
+				<ReportingSection onChange={() => {}} mode="policy" {...props} />
+			</MemoryRouter>
+		</QueryClientProvider>,
+	);
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	mayViewReports = true;
+	server(true, true);
+});
+
+describe("when the server raises no host agent down alerts", () => {
+	it.each([
+		["policy", true, false],
+		["override", true, false],
+		["override", false, true],
+	])(
+		"says so in the %s form (alerts %s, type %s)",
+		async (mode, alerts, type) => {
+			server(alerts, type);
+			show({ mode });
+			expect(await screen.findByRole("status")).toHaveTextContent(
+				/off for the whole server/,
+			);
+			expect(
+				screen.getByRole("link", { name: "Open Alert Lifecycle" }),
+			).toHaveAttribute("href", "/reporting?tab=alert-settings");
+		},
+	);
+
+	it("says nothing while both are on", async () => {
+		show();
+		await waitFor(() =>
+			expect(alertsAPI.getAlertConfigByType).toHaveBeenCalled(),
+		);
+		expect(screen.queryByRole("status")).toBeNull();
+	});
+
+	it("gives no link, and asks for no alert settings, without View Reports", async () => {
+		mayViewReports = false;
+		server(false, true);
+		show();
+		expect(await screen.findByRole("status")).toBeVisible();
+		expect(screen.queryByRole("link")).toBeNull();
+		expect(alertsAPI.getAlertConfigByType).not.toHaveBeenCalled();
+	});
+});
 
 describe("the Reporting section of a policy", () => {
 	it("is in the editor and in the host override", () => {
@@ -70,13 +145,7 @@ describe("the Reporting section of a policy", () => {
 
 	it("shows the controls and says when On does nothing", () => {
 		const onChange = vi.fn();
-		render(
-			<ReportingSection
-				settings={{ reporting: { host_down_alerts: false } }}
-				onChange={onChange}
-				mode="policy"
-			/>,
-		);
+		show({ settings: { reporting: { host_down_alerts: false } }, onChange });
 		const group = screen.getByRole("radiogroup", {
 			name: "Host agent down alerts",
 		});
@@ -87,8 +156,14 @@ describe("the Reporting section of a policy", () => {
 			"host_down_alerts",
 			true,
 		);
-		expect(screen.getByLabelText("Down after")).toHaveAttribute("min", "1");
+		expect(screen.getByLabelText("Regular check: down after")).toHaveAttribute(
+			"min",
+			"1",
+		);
 		expect(screen.getByText(/On has no effect while alerts/)).toBeVisible();
+		expect(
+			screen.getByText(/A dropped connection raises the alert at once/),
+		).toBeVisible();
 	});
 });
 

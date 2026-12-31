@@ -13,6 +13,7 @@ import {
 	toggleWeekday,
 	WEEKDAYS,
 } from "../../utils/policySettings";
+import HostDownOffNotice from "./HostDownOffNotice";
 import {
 	FieldError,
 	NumberField,
@@ -395,6 +396,7 @@ export const ReportingSection = (props) => {
 			title="Reporting"
 			description={`Whether PatchMon raises an alert when the agent of ${who} goes down. Severity and delivery stay in Reporting, under Alert Lifecycle and Event Rules.`}
 		>
+			<HostDownOffNotice />
 			<TriStateField
 				label="Host agent down alerts"
 				disabled={disabled}
@@ -402,12 +404,12 @@ export const ReportingSection = (props) => {
 				help="On has no effect while alerts, or the Host agent down alert type, are turned off for the whole server."
 			/>
 			<NumberField
-				label="Down after"
+				label="Regular check: down after"
 				min={1}
 				max={86400}
 				suffix="seconds"
 				disabled={disabled}
-				help="How long the agent may be disconnected before the regular check and the WS pill count the host as down. A dropped connection still raises the alert at once; to ignore short ones, set Alert delay in Alert Lifecycle."
+				help="Covers the regular check and the WS pill only. A dropped connection raises the alert at once, whatever is set here; to ignore short ones, set Alert delay in Alert Lifecycle."
 				{...numberBind("host_down_threshold_seconds")}
 			/>
 		</SectionCard>

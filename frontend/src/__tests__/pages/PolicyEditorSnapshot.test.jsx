@@ -13,6 +13,7 @@ vi.mock("../../contexts/ThemeContext", () => ({
 vi.mock("../../contexts/AuthContext", () => {
 	const auth = {
 		canViewHosts: () => true,
+		canViewReports: () => true,
 		canManagePolicies: () => true,
 		canManageHosts: () => true,
 		canManageApprovalRules: () => true,

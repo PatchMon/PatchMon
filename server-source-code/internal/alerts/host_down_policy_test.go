@@ -158,3 +158,27 @@ func TestHostDownThresholdFollowsThePolicy(t *testing.T) {
 		t.Errorf("with a global threshold of 1 second %d hosts are down, want every host but the one with an hour", got)
 	}
 }
+
+func TestAPolicyReachesHostsWithTheOldDefault(t *testing.T) {
+	r := newHostDownRig(t)
+	r.exec(`INSERT INTO policies (id, name, settings) VALUES ('p', 'p', '{"version": 1}')`)
+	for _, id := range []string{"a", "b", "c"} {
+		r.host(id, true, time.Now().UTC().Add(-48*time.Hour))
+	}
+	r.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('p', 'host', 'a'), ('p', 'host', 'b')`)
+	if got := r.sweep(); got != 3 {
+		t.Fatalf("before the move %d of 3 hosts alert", got)
+	}
+	r.copyToPolicies()
+	if got := r.sweep(); got != 3 {
+		t.Errorf("after the move %d of 3 hosts alert", got)
+	}
+	r.exec(`UPDATE policies SET settings = '{"version": 1, "reporting": {"host_down_alerts": false}}' WHERE id = 'p'`)
+	if got := r.sweep(); got != 1 || r.disconnectAlerts("a") || !r.disconnectAlerts("c") {
+		t.Errorf("with the policy Off for two hosts, %d alert; on a disconnect a %v, c %v", got, r.disconnectAlerts("a"), r.disconnectAlerts("c"))
+	}
+	r.exec(`UPDATE policies SET settings = '{"version": 1, "reporting": {"host_down_alerts": false}}' WHERE is_default`)
+	if got := r.sweep(); got != 0 {
+		t.Errorf("with the Default policy Off as well, %d alert", got)
+	}
+}

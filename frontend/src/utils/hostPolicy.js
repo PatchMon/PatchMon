@@ -265,7 +265,7 @@ export const POLICY_SECTIONS = [
 			},
 			{
 				key: "reporting.host_down_threshold_seconds",
-				label: "Down after",
+				label: "Regular check: down after",
 				value: (e) =>
 					e.reporting?.host_down_threshold_seconds != null
 						? `${e.reporting.host_down_threshold_seconds} seconds`

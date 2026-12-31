@@ -36,13 +36,13 @@ func TestHostDownSettingsMoveIntoTheOverride(t *testing.T) {
 
 	migrateTo(t, pmmigrate.Open, dbURL, 133)
 	exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key, host_down_alerts_enabled)
-		SELECT n, n, 'linux', '1', NOW(), n, n, v FROM (VALUES ('inherits', NULL), ('on', true), ('off', false), ('own', false), ('plain', NULL)) x(n, v)`)
+		SELECT n, n, 'linux', '1', NOW(), n, n, v FROM (VALUES ('inherits', NULL), ('on', true), ('off', false), ('own', false), ('plain', true)) x(n, v)`)
 	exec(`INSERT INTO host_policy_overrides (host_id, settings) VALUES ('own', '{"version": 1, "reboot": {"reboot_policy": "always"}, "integrations": {"docker_enabled": true}}'), ('plain', '{"version": 1, "reboot": {"reboot_policy": "never"}}')`)
 
 	moved := func(when string) {
 		t.Helper()
 		has(when, "inherits", "none")
-		has(when, "on", `{"version": 1, "reporting": {"host_down_alerts": true}}`)
+		has(when, "on", "none")
 		has(when, "off", `{"version": 1, "reporting": {"host_down_alerts": false}}`)
 		has(when, "own", `{"version": 1, "reboot": {"reboot_policy": "always"}, "integrations": {"docker_enabled": true}, "reporting": {"host_down_alerts": false}}`)
 		has(when, "plain", `{"version": 1, "reboot": {"reboot_policy": "never"}}`)
@@ -58,7 +58,7 @@ func TestHostDownSettingsMoveIntoTheOverride(t *testing.T) {
 	has("down", "own", `{"version": 1, "reboot": {"reboot_policy": "always"}, "integrations": {"docker_enabled": true}}`)
 	has("down", "plain", `{"version": 1, "reboot": {"reboot_policy": "never"}}`)
 	var left, kept int
-	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM policies WHERE settings ? 'reporting'), (SELECT count(*) FROM hosts WHERE host_down_alerts_enabled IS NOT NULL)`).Scan(&left, &kept); err != nil || left != 0 || kept != 3 {
+	if err := conn.QueryRow(ctx, `SELECT (SELECT count(*) FROM policies WHERE settings ? 'reporting'), (SELECT count(*) FROM hosts WHERE host_down_alerts_enabled IS NOT NULL)`).Scan(&left, &kept); err != nil || left != 0 || kept != 4 {
 		t.Errorf("down: %d policies keep the section, %d hosts keep their old value, %v", left, kept, err)
 	}
 
@@ -82,7 +82,7 @@ func TestMovingHostDownSettingsOfManyHostsIsQuick(t *testing.T) {
 		t.Errorf("50000 hosts took %s", took)
 	}
 	var n int
-	if err := conn.QueryRow(ctx, `SELECT count(*) FROM host_policy_overrides o JOIN hosts h ON h.id = o.host_id WHERE o.settings -> 'reporting' -> 'host_down_alerts' = to_jsonb(h.host_down_alerts_enabled)`).Scan(&n); err != nil || n != 50000 {
+	if err := conn.QueryRow(ctx, `SELECT count(*) FROM host_policy_overrides o JOIN hosts h ON h.id = o.host_id WHERE NOT h.host_down_alerts_enabled AND o.settings -> 'reporting' -> 'host_down_alerts' = 'false'`).Scan(&n); err != nil || n != 25000 {
 		t.Errorf("%d hosts moved, %v", n, err)
 	}
 }

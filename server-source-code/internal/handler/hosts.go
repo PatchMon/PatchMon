@@ -107,24 +107,27 @@ func (h *HostsHandler) WithPolicies(p *store.PoliciesStore) *HostsHandler {
 // setIntegrationOverride applies edit to the integrations section of the host's policy override in one
 // policy write, whose check queues the pending config.
 func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, edit func(*policy.IntegrationsDoc)) error {
-	return h.editOverride(r, hostID, func(s *policy.Settings) {
+	_, _, err := h.editOverride(r, hostID, func(s *policy.Settings) {
 		if s.Integrations == nil {
 			s.Integrations = &policy.IntegrationsDoc{}
 		}
 		edit(s.Integrations)
 	})
+	return err
 }
 
-// editOverride applies edit to the host's policy override in one policy write. An override left empty is removed.
-func (h *HostsHandler) editOverride(r *http.Request, hostID string, edit func(*policy.Settings)) error {
+// editOverride applies edit to the host's policy override in one policy write and returns the document before and
+// after, nil when there is none. An override left empty is removed.
+func (h *HostsHandler) editOverride(r *http.Request, hostID string, edit func(*policy.Settings)) (before, after []byte, err error) {
 	if h.policies == nil {
-		return errors.New("policies store not configured")
+		return nil, nil, errors.New("policies store not configured")
 	}
 	guard := h.policyGuard
 	if guard == nil {
 		guard = NewPolicyGuard(nil)
 	}
-	return h.policies.EditHostOverride(r.Context(), hostID, func(cur []byte) ([]byte, error) {
+	err = h.policies.EditHostOverride(r.Context(), hostID, func(cur []byte) ([]byte, error) {
+		before = cur
 		s := policy.Settings{Version: policy.SettingsVersion}
 		if cur != nil {
 			var err error
@@ -136,8 +139,11 @@ func (h *HostsHandler) editOverride(r *http.Request, hostID string, edit func(*p
 		if s.Empty() {
 			return nil, nil
 		}
-		return s.Marshal()
+		var err error
+		after, err = s.Marshal()
+		return after, err
 	}, guard.For(r, hostsOf(hostID)))
+	return before, after, err
 }
 
 // lockedBy is the policy.yaml key that forbids the integration on the host, or empty.
@@ -639,7 +645,7 @@ func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	err := h.editOverride(r, hostID, func(s *policy.Settings) {
+	before, after, err := h.editOverride(r, hostID, func(s *policy.Settings) {
 		if s.Reporting == nil {
 			s.Reporting = &policy.ReportingDoc{}
 		}
@@ -659,6 +665,15 @@ func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Reque
 		slog.Error("host down alerts: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to update host down alerts")
 		return
+	}
+	if before != nil || after != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		event := auditEventHostOverrideSet
+		if after == nil {
+			event = auditEventHostOverrideCleared
+		}
+		h.recordAudit(r.Context(), newAuditEntry(r, event, actor, "", true, map[string]any{"host_id": hostID,
+			"settings_before": settingsJSON(before), "settings_after": settingsJSON(after)}))
 	}
 	host, _ := h.hosts.GetByID(r.Context(), hostID)
 	statusMsg := "inherit from global settings"
