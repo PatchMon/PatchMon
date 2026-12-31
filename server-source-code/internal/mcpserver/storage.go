@@ -66,20 +66,32 @@ func (s *storage) registration(ctx context.Context, id string) (Client, error) {
 	}
 	if isMetadataClientID(id) {
 		if !s.config.trustsMetadataURL(id) {
-			return Client{}, fosite.ErrNotFound
+			return Client{}, clientError{clientUntrusted}
 		}
 		if s.tx == nil && s.fetch != nil {
 			return s.metadataClient(ctx, id)
 		}
 	}
 	r, err := s.q(ctx).Client(ctx, id)
-	if err != nil && !authfail.Outage(err) {
-		return Client{}, fosite.ErrNotFound
-	}
 	if err != nil {
-		return Client{}, unavailableError{err}
+		return Client{}, s.missing(ctx, id, err)
 	}
 	return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, nil
+}
+
+// missing tells a disabled client from an unknown one, for the sign-in page only.
+func (s *storage) missing(ctx context.Context, id string, err error) error {
+	if s.fetch == nil || !errors.Is(err, pgx.ErrNoRows) {
+		return lookupError(err)
+	}
+	rec, err := s.q(ctx).ClientRecord(ctx, id)
+	if err != nil {
+		return lookupError(err)
+	}
+	if !rec.Enabled {
+		return clientError{clientDisabled}
+	}
+	return clientError{clientUnknown}
 }
 func lookupError(err error) error {
 	if authfail.Outage(err) {
@@ -95,7 +107,7 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	}
 	if cached {
 		if !rec.Enabled {
-			return Client{}, fosite.ErrNotFound
+			return Client{}, clientError{clientDisabled}
 		}
 		if rec.Source != "metadata_document" || (rec.MetadataExpiresAt != nil && time.Now().Before(*rec.MetadataExpiresAt)) {
 			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
@@ -104,22 +116,26 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	c, ttl, err := s.fetch(ctx, id)
 	if err != nil {
 		s.log.Warn("MCP client metadata fetch failed", "client_id", id, "transient", isTransient(err), "error", err.Error())
+		refusal := metadataRefusal(err)
+		if refusal == clientUnreachable {
+			s.auditMetadata(ctx, store.MCPEventClientMetadataUnreachable, id, metadataFailureDetail(err))
+		}
 		if cached && isTransient(err) && (rec.MetadataExpiresAt == nil || time.Now().Before(rec.MetadataExpiresAt.Add(cimdMaxStale))) {
 			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
 		}
 		if cached && isInvalid(err) {
 			s.invalidateMetadataClient(ctx, id, err)
 		}
-		if isRejected(err) {
-			s.auditRejectedMetadata(ctx, id, err)
+		if isRejected(err) || (isInvalid(err) && !cached) {
+			s.auditMetadata(ctx, store.MCPEventClientMetadataRejected, id, err.Error())
 		}
-		return Client{}, fosite.ErrNotFound
+		return Client{}, clientError{refusal}
 	}
 	enabled, err := s.q(ctx).UpsertMetadataClient(ctx, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
 	if errors.Is(err, pgx.ErrNoRows) {
 		r, err := s.q(ctx).Client(ctx, id)
 		if err != nil {
-			return Client{}, lookupError(err)
+			return Client{}, s.missing(ctx, id, err)
 		}
 		return Client{ID: r.ID, Name: r.Name, RedirectURIs: r.RedirectURIs}, nil
 	}
@@ -127,7 +143,7 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		return Client{}, lookupError(err)
 	}
 	if !enabled {
-		return Client{}, fosite.ErrNotFound
+		return Client{}, clientError{clientDisabled}
 	}
 	return c, nil
 }
@@ -140,14 +156,25 @@ func (s *storage) invalidateMetadataClient(ctx context.Context, id string, cause
 		s.log.Error("MCP grant revocation for an invalid client metadata document failed", "client_id", id, "error", err)
 		return
 	}
-	if n > 0 {
-		s.log.Warn("MCP client metadata document became invalid; grants revoked", "client_id", id, "revoked", n)
+	if n == 0 {
+		s.auditMetadata(ctx, e.Event, id, e.Detail)
+		return
 	}
+	s.log.Warn("MCP client metadata document became invalid; grants revoked", "client_id", id, "revoked", n)
 }
-func (s *storage) auditRejectedMetadata(ctx context.Context, id string, cause error) {
+func metadataRefusal(err error) clientRefusal {
+	switch {
+	case errors.Is(err, errFetchBudget):
+		return clientBusy
+	case isRejected(err), isInvalid(err):
+		return clientRejected
+	}
+	return clientUnreachable
+}
+func (s *storage) auditMetadata(ctx context.Context, event, id, detail string) {
 	ip, _ := ctx.Value(requestIPKey{}).(string)
 	actor, _ := ctx.Value(middleware.UserIDKey).(string)
-	e := store.MCPAuditEntry{ActorID: actor, ClientID: id, Event: store.MCPEventClientMetadataRejected, Detail: cause.Error(), IP: ip}
+	e := store.MCPAuditEntry{ActorID: actor, ClientID: id, Event: event, Detail: detail, IP: ip}
 	if _, err := store.NewMCPAdminStore(s.db).AuditClientOncePerDay(ctx, e); err != nil {
 		s.log.Error("MCP audit write failed", "event", e.Event, "client_id", id, "error", err)
 	}

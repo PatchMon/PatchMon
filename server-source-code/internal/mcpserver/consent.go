@@ -18,7 +18,7 @@ import (
 	"github.com/ory/fosite"
 )
 
-const consentStyle = `:root{color-scheme:light dark;--bg:#0f172a;--card:#fff;--text:#0f172a;--muted:#475569;--border:#e2e8f0;--code:#f1f5f9;--primary:#2563eb;--primary-hover:#1d4ed8;--warn-bg:#fffbeb;--warn-text:#92400e}@media (prefers-color-scheme:dark){:root{--card:#1e293b;--text:#f8fafc;--muted:#cbd5e1;--border:#334155;--code:#0f172a;--warn-bg:#451a03;--warn-text:#fde68a}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{width:100%;max-width:520px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:32px;box-shadow:0 10px 30px rgba(0,0,0,.35)}h1{margin:0 0 16px;font-size:22px}p,li{color:var(--muted)}strong{color:var(--text)}ul{padding-left:20px}code{display:block;padding:8px 10px;border-radius:6px;background:var(--code);color:var(--text);word-break:break-all;font-size:13px}[role=alert]{padding:12px;border-radius:8px;background:var(--warn-bg);color:var(--warn-text)}[role=alert] strong{color:inherit}form{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}button{flex:1 1 auto;min-height:44px;padding:10px 16px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit;font-weight:600;cursor:pointer}button[value=allow]{background:var(--primary);border-color:var(--primary);color:#fff}button[value=allow]:hover{background:var(--primary-hover)}`
+const consentStyle = `:root{color-scheme:light dark;--bg:#0f172a;--card:#fff;--text:#0f172a;--muted:#475569;--border:#e2e8f0;--code:#f1f5f9;--primary:#2563eb;--primary-hover:#1d4ed8;--warn-bg:#fffbeb;--warn-text:#92400e}@media (prefers-color-scheme:dark){:root{--card:#1e293b;--text:#f8fafc;--muted:#cbd5e1;--border:#334155;--code:#0f172a;--warn-bg:#451a03;--warn-text:#fde68a}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{width:100%;max-width:520px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:32px;box-shadow:0 10px 30px rgba(0,0,0,.35)}h1{margin:0 0 16px;font-size:22px}p,li{color:var(--muted)}strong{color:var(--text)}ul{padding-left:20px}code{display:block;padding:8px 10px;border-radius:6px;background:var(--code);color:var(--text);word-break:break-all;font-size:13px}li{margin:8px 0}li code{margin-top:6px}[role=alert]{padding:12px;border-radius:8px;background:var(--warn-bg);color:var(--warn-text)}[role=alert] strong{color:inherit}form{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}button{flex:1 1 auto;min-height:44px;padding:10px 16px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit;font-weight:600;cursor:pointer}button[value=allow]{background:var(--primary);border-color:var(--primary);color:#fff}button[value=allow]:hover{background:var(--primary-hover)}`
 
 var consentStyleHash = func() string {
 	sum := sha256.Sum256([]byte(consentStyle))
@@ -46,27 +46,24 @@ func loginLocation(r *http.Request) string {
 	return "/login?return_to=" + url.QueryEscape("/oauth/authorize?"+r.URL.RawQuery)
 }
 
-type loginRedirectWriter struct {
+type signedOutWriter struct {
 	http.ResponseWriter
-	location   string
-	reached    bool
-	redirected bool
+	signedOut func(http.ResponseWriter)
+	reached   bool
+	answered  bool
 }
 
-func (w *loginRedirectWriter) WriteHeader(status int) {
+func (w *signedOutWriter) WriteHeader(status int) {
 	if !w.reached && status == http.StatusUnauthorized {
-		w.redirected = true
-		w.Header().Del("Content-Type")
-		w.Header().Del("X-Content-Type-Options")
-		w.Header().Set("Location", w.location)
-		w.ResponseWriter.WriteHeader(http.StatusFound)
+		w.answered = true
+		w.signedOut(w.ResponseWriter)
 		return
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
-func (w *loginRedirectWriter) Write(b []byte) (int, error) {
-	if w.redirected {
+func (w *signedOutWriter) Write(b []byte) (int, error) {
+	if w.answered {
 		return len(b), nil
 	}
 	return w.ResponseWriter.Write(b)
@@ -75,25 +72,34 @@ func (w *loginRedirectWriter) Write(b []byte) (int, error) {
 func (s *Server) AuthorizationEntry(auth func(http.Handler) http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		securityHeaders(w)
-		if r.Method != http.MethodGet {
+		get := r.Method == http.MethodGet
+		if !get && !wantsHTML(r) {
 			auth(http.HandlerFunc(s.Authorize)).ServeHTTP(w, r)
 			return
 		}
-		if len(r.URL.RawQuery) > maxAuthorizeQuery {
-			fail(w, 400, "invalid_request")
-			return
+		signedOut := func(w http.ResponseWriter) { writeProblem(w, r, problemSignedOut) }
+		if get {
+			if len(r.URL.RawQuery) > maxAuthorizeQuery {
+				writeProblem(w, r, problemRequest)
+				return
+			}
+			signedOut = func(w http.ResponseWriter) {
+				w.Header().Del("Content-Type")
+				w.Header().Del("X-Content-Type-Options")
+				w.Header().Set("Location", loginLocation(r))
+				w.WriteHeader(http.StatusFound)
+			}
+			if _, err := r.Cookie("token"); err != nil && r.Header.Get("Authorization") == "" {
+				w.Header().Set("Location", loginLocation(r))
+				w.WriteHeader(http.StatusFound)
+				return
+			}
 		}
-		location := loginLocation(r)
-		if _, err := r.Cookie("token"); err != nil && r.Header.Get("Authorization") == "" {
-			w.Header().Set("Location", location)
-			w.WriteHeader(http.StatusFound)
-			return
-		}
-		lw := &loginRedirectWriter{ResponseWriter: w, location: location}
+		sw := &signedOutWriter{ResponseWriter: w, signedOut: signedOut}
 		auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			lw.reached = true
+			sw.reached = true
 			s.Authorize(w, r)
-		})).ServeHTTP(lw, r)
+		})).ServeHTTP(sw, r)
 	})
 }
 
@@ -132,14 +138,6 @@ func hasResourceScope(list []string) bool {
 	return false
 }
 
-func refuse(w http.ResponseWriter, err error, status int, message string) {
-	if ue := (unavailableError{}); errors.As(err, &ue) {
-		unavailable(w, ue)
-		return
-	}
-	fail(w, status, message)
-}
-
 func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	securityHeaders(w)
 	w = &issuerResponseWriter{ResponseWriter: w, issuer: s.issuer(r.Context())}
@@ -147,7 +145,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	userID, _ := ctx.Value(middleware.UserIDKey).(string)
 	sessionID, _ := ctx.Value(middleware.SessionIDKey).(string)
 	if userID == "" || sessionID == "" {
-		fail(w, 401, "unauthorized")
+		writeProblem(w, r, problemSignedOut)
 		return
 	}
 	st := s.fetchingStorage(r)
@@ -155,47 +153,47 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	if r.Method == http.MethodPost {
 		if r.Header.Get("Origin") != s.issuer(ctx) {
-			fail(w, 403, "invalid_origin")
+			writeProblem(w, r, problemOrigin)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 16384)
 		if err := r.ParseForm(); err != nil {
-			fail(w, 400, "invalid_request")
+			writeProblem(w, r, problemRequest)
 			return
 		}
 		raw, err := st.q(ctx).ConsumeConsent(ctx, r.PostForm.Get("consent"), userID, sessionID)
 		if err != nil {
-			fail(w, 400, "invalid_consent")
+			writeProblem(w, r, problemConsent)
 			return
 		}
 		query, _ = url.ParseQuery(raw)
 	}
 	for _, values := range query {
 		if len(values) != 1 {
-			fail(w, 400, "invalid_request")
+			writeProblem(w, r, problemRequest)
 			return
 		}
 	}
 	if query.Has("request") {
-		fail(w, 400, "request_not_supported")
+		writeProblem(w, r, problemRequest.as("request_not_supported", "The request parameter is not supported."))
 		return
 	}
 	if query.Has("request_uri") {
-		fail(w, 400, "request_uri_not_supported")
+		writeProblem(w, r, problemRequest.as("request_uri_not_supported", "The request_uri parameter is not supported."))
 		return
 	}
 	if !validResource(query, st.resource) || query.Get("code_challenge_method") != "S256" || len(query.Get("code_challenge")) != 43 || len(query.Get("scope")) == 0 {
-		fail(w, 400, "invalid_request")
+		writeProblem(w, r, problemRequest)
 		return
 	}
 	u, perms, err := userPermissions(ctx, st.q(ctx), userID)
 	if err != nil {
-		refuse(w, err, 403, "insufficient_permissions")
+		refuse(w, r, err, problemPermissions)
 		return
 	}
 	client, err := st.GetClient(ctx, query.Get("client_id"))
 	if err != nil {
-		refuse(w, err, 400, "invalid_client")
+		s.refuseClient(w, r, query.Get("client_id"), err)
 		return
 	}
 	matched := false
@@ -205,7 +203,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if !matched {
-		fail(w, 400, "invalid_redirect_uri")
+		writeProblem(w, r, problemRedirect)
 		return
 	}
 	st.redirect = query.Get("redirect_uri")
@@ -227,7 +225,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", consentCSP("'self' "+callback.Scheme+"://"+callback.Host))
 	settings, err := s.contextSettings(ctx)
 	if err != nil {
-		fail(w, 500, "server_error")
+		writeProblem(w, r, problemServer)
 		return
 	}
 	allowed, dropped := grantableScopes(perms, settings, ar.GetRequestedScopes())
@@ -239,7 +237,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		s.purge(ctx)
 		id := base64.RawURLEncoding.EncodeToString(randomBytes())
 		if err = st.q(ctx).CreateConsent(ctx, id, userID, sessionID, query.Encode(), time.Now().Add(10*time.Minute)); err != nil {
-			fail(w, 500, "server_error")
+			writeProblem(w, r, problemServer)
 			return
 		}
 		name := client.GetID()
@@ -263,29 +261,29 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	tx, err := st.begin(ctx)
 	if err != nil {
-		fail(w, 500, "server_error")
+		writeProblem(w, r, problemServer)
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if err := tx.LockConsentSubject(ctx, userID, sessionID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			fail(w, 403, "insufficient_permissions")
+			writeProblem(w, r, problemPermissions)
 			return
 		}
-		fail(w, 500, "server_error")
+		writeProblem(w, r, problemServer)
 		return
 	}
 	if _, perms, err = userPermissions(ctx, tx.MCPOAuthQueries, userID); err != nil {
-		refuse(w, err, 403, "insufficient_permissions")
+		refuse(w, r, err, problemPermissions)
 		return
 	}
 	current, err := tx.Settings(ctx)
 	if err != nil {
-		fail(w, 500, "server_error")
+		writeProblem(w, r, problemServer)
 		return
 	}
 	if !current.Enabled {
-		NotFound(w, r)
+		writeProblem(w, r, problemSwitchedOff)
 		return
 	}
 	settings = ContextSettings{Enabled: current.Enabled, PatchingWrite: current.PatchingWrite}
@@ -301,7 +299,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	ar.GrantAudience(st.resource)
 	b, _ := json.Marshal(allowed)
 	if _, err := st.GetClient(ctx, client.GetID()); err != nil {
-		refuse(w, err, 400, "invalid_client")
+		s.refuseClient(w, r, query.Get("client_id"), err)
 		return
 	}
 	expires := time.Now().Add(time.Hour + 5*time.Minute)
@@ -309,7 +307,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		expires = time.Now().Add(30 * 24 * time.Hour)
 	}
 	if err = tx.CreateGrant(ctx, store.MCPGrant{ID: ar.GetID(), UserID: userID, ClientID: client.GetID(), Resource: st.resource, Scopes: b, ExpiresAt: expires}); err != nil {
-		fail(w, 500, "server_error")
+		writeProblem(w, r, problemServer)
 		return
 	}
 	response, err := p.NewAuthorizeResponse(ctx, ar, &fosite.DefaultSession{Subject: userID, Username: u.Username})
@@ -318,7 +316,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err = tx.Commit(ctx); err != nil {
-		fail(w, 500, "server_error")
+		writeProblem(w, r, problemServer)
 		return
 	}
 	response.AddParameter("iss", s.issuer(ctx))

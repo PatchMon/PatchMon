@@ -85,14 +85,15 @@ type MCPConnection struct {
 }
 
 const (
-	MCPEventClientCreated          = "client_created"
-	MCPEventClientDisabled         = "client_disabled"
-	MCPEventClientEnabled          = "client_enabled"
-	MCPEventSettingsChanged        = "settings_changed"
-	MCPEventUserConnectionsRevoked = "user_connections_revoked"
-	MCPEventGrantRevoked           = "grant_revoked"
-	MCPEventClientMetadataInvalid  = "client_metadata_invalid"
-	MCPEventClientMetadataRejected = "client_metadata_rejected"
+	MCPEventClientCreated             = "client_created"
+	MCPEventClientDisabled            = "client_disabled"
+	MCPEventClientEnabled             = "client_enabled"
+	MCPEventSettingsChanged           = "settings_changed"
+	MCPEventUserConnectionsRevoked    = "user_connections_revoked"
+	MCPEventGrantRevoked              = "grant_revoked"
+	MCPEventClientMetadataInvalid     = "client_metadata_invalid"
+	MCPEventClientMetadataRejected    = "client_metadata_rejected"
+	MCPEventClientMetadataUnreachable = "client_metadata_unreachable"
 )
 
 func optString(s string) *string {

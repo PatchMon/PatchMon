@@ -89,6 +89,32 @@ describe("McpSettings", () => {
 		mocks.api.getSettings.mockResolvedValue({
 			data: { enabled: true, patching_write_enabled: false, licensed: true },
 		});
+		mocks.api.getActivity.mockResolvedValue({ data: { audit: [] } });
+	});
+
+	it("says when a client's metadata could not be fetched", async () => {
+		mocks.api.getActivity.mockResolvedValue({
+			data: {
+				audit: [
+					{
+						at: new Date().toISOString(),
+						client_id: "https://claude.ai/oauth/client",
+						event: "client_metadata_unreachable",
+						detail: "DNS lookup failed",
+					},
+				],
+			},
+		});
+		renderPage();
+		expect(
+			await screen.findByText(
+				"PatchMon could not check an application that tried to connect",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(/https:\/\/claude\.ai\/oauth\/client/),
+		).toHaveTextContent("DNS lookup failed");
+		expect(screen.queryByRole("link")).toBeNull();
 	});
 
 	it("explains how to set it up when the server has no MCP config", async () => {
@@ -115,6 +141,11 @@ describe("McpSettings", () => {
 		).toBeInTheDocument();
 		expect(
 			screen.queryByText("Your licence does not include AI assistant access"),
+		).toBeNull();
+		expect(
+			screen.queryByText(
+				"PatchMon could not check an application that tried to connect",
+			),
 		).toBeNull();
 	});
 
