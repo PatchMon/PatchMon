@@ -14,7 +14,10 @@ import {
 	snapshotRefusalText,
 	snapshotWarningText,
 } from "../../utils/hypervisorText";
-import { patchingAPI } from "../../utils/patchingApi";
+import {
+	FOUR_EYES_APPROVAL_REQUIRED,
+	patchingAPI,
+} from "../../utils/patchingApi";
 import {
 	defaultRestart,
 	ONLY_APPROVER_NOTE,
@@ -30,6 +33,8 @@ import {
 import { isProxmoxVE, PROXMOX_VE_REBOOT_WARNING } from "../../utils/proxmox";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
+import { PatchAnywayRow } from "./FailedDryRunNotice";
+import RemovedPackagesNotice from "./RemovedPackagesNotice";
 
 const RadioRow = ({ name, value, checked, onChange, disabled, children }) => (
 	<label
@@ -63,6 +68,23 @@ const Section = ({ title, children }) => (
 	</fieldset>
 );
 
+const REPLACED_REASON =
+	"Replaced by a new request with a different reboot setting";
+const LEFTOVER_DRY_RUN_WARNING =
+	"The earlier dry run could not be withdrawn. It may still be waiting for approval, or may already have been approved. Check Runs & History before approving anything else, so that the host is not patched twice.";
+
+const notPassedText = ({ status, earlier, error }) =>
+	status === "failed" && !earlier
+		? `The last dry run on this host did not pass: ${error}`
+		: error;
+
+const dryRunPassedText = ({ packages_affected: affected }) => {
+	const n = affected?.length || 0;
+	return n === 0
+		? "The dry run passed."
+		: `The dry run passed: ${n} ${n === 1 ? "package" : "packages"} will be updated, dependencies included.`;
+};
+
 const SingleHostPatchReview = ({
 	onClose,
 	onSuccess,
@@ -70,16 +92,21 @@ const SingleHostPatchReview = ({
 	packageNames,
 	presetHosts,
 	notice,
+	draft,
 	onUseWizard,
+	onUnsupportedOs,
 }) => {
 	const host = presetHosts[0];
 	const hostName = host.friendly_name || host.hostname || host.id;
 	const panelRef = useRef(null);
 	const titleId = useId();
 	const navigate = useNavigate();
-	const [when, setWhen] = useState("window");
-	const [restartChoice, setRestart] = useState(null);
-	const [askApproval, setAskApproval] = useState(false);
+	const [when, setWhen] = useState(draft?.when ?? "window");
+	const [restartChoice, setRestart] = useState(draft?.restart ?? null);
+	const [askApproval, setAskApproval] = useState(Boolean(draft?.askApproval));
+	const [patchAnyway, setPatchAnyway] = useState(
+		Boolean(draft?.patchAnywayIds?.includes(host.id)),
+	);
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState(null);
 	const [result, setResult] = useState(null);
@@ -97,9 +124,9 @@ const SingleHostPatchReview = ({
 	const preflightOs = preflight?.os_type;
 	useEffect(() => {
 		if (preflightOs && reviewUnsupportedOs(preflightOs)) {
-			onUseWizard?.(preflightOs);
+			onUnsupportedOs?.(preflightOs);
 		}
-	}, [preflightOs, onUseWizard]);
+	}, [preflightOs, onUnsupportedOs]);
 
 	const locked = restartLock(preflight);
 	const restart = locked
@@ -108,6 +135,8 @@ const SingleHostPatchReview = ({
 	const delayed = scheduleDelayed(preflight);
 	const selfApproves = Boolean(preflight) && onlyApprover(preflight, restart);
 	const waitForApproval = askApproval && !selfApproves;
+	const passedDryRun = draft?.passedDryRun;
+	const notPassed = draft?.notPassed;
 	const formatTime = (iso) => formatDate(iso);
 	const sentences = preflight
 		? reviewSentences({
@@ -153,26 +182,60 @@ const SingleHostPatchReview = ({
 		setError(null);
 		setSubmitting(true);
 		try {
-			const response = await patchingAPI.trigger(
-				host.id,
-				patchType,
-				null,
-				patchType === "patch_all" ? null : packageNames,
-				{
+			const override =
+				delayed && when === "now" ? { schedule_override: "immediate" } : {};
+			const waits = Boolean(preflight.approval?.required) || waitForApproval;
+			let response;
+			let leftoverWarning = null;
+			if (passedDryRun && !waits) {
+				response = await patchingAPI.approveRun(passedDryRun.patch_run_id, {
 					reboot_policy: restart,
-					...(waitForApproval ? { pending_approval: true } : {}),
-					...(delayed && when === "now"
-						? { schedule_override: "immediate" }
+					...override,
+				});
+			} else if (
+				passedDryRun &&
+				(passedDryRun.rebootPolicy || "never") === restart
+			) {
+				response = {
+					patch_run_id: passedDryRun.patch_run_id,
+					pending_approval: true,
+					...(preflight.approval?.required
+						? { four_eyes: FOUR_EYES_APPROVAL_REQUIRED }
 						: {}),
-				},
-			);
+				};
+			} else {
+				response = await patchingAPI.trigger(
+					host.id,
+					patchType,
+					null,
+					patchType === "patch_all" ? null : packageNames,
+					{
+						reboot_policy: restart,
+						...(waitForApproval ? { pending_approval: true } : {}),
+						...override,
+					},
+				);
+				if (passedDryRun && response?.patch_run_id) {
+					leftoverWarning = await patchingAPI
+						.declineRun(passedDryRun.patch_run_id, REPLACED_REASON)
+						.then(
+							() => null,
+							() => LEFTOVER_DRY_RUN_WARNING,
+						);
+				}
+			}
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
 			}
 			setResult({
 				response,
 				message: reviewResult({ response, hostName, preflight, formatTime }),
-				warning: snapshotWarningText(response.snapshot_warnings),
+				warning: [
+					snapshotWarningText(response.snapshot_warnings),
+					leftoverWarning,
+				]
+					.filter(Boolean)
+					.join(" "),
 			});
 		} catch (err) {
 			setError(
@@ -271,6 +334,34 @@ const SingleHostPatchReview = ({
 										</p>
 									))}
 								</div>
+
+								{passedDryRun && (
+									<div data-testid="patch-review-dry-run">
+										<p className="mb-2 flex items-start gap-2 text-sm text-secondary-600 dark:text-secondary-300">
+											<CheckCircle2 className="h-4 w-4 mt-0.5 flex-shrink-0 text-success-600 dark:text-success-400" />
+											{dryRunPassedText(passedDryRun)}
+										</p>
+										<RemovedPackagesNotice
+											run={passedDryRun}
+											compact
+											truncatedText="The step-by-step wizard has the full output."
+										/>
+									</div>
+								)}
+								{notPassed && (
+									<div
+										data-testid="patch-review-dry-run"
+										className="rounded-md overflow-hidden border border-b-0 border-warning-200 dark:border-warning-700"
+									>
+										<PatchAnywayRow
+											hostLabel={hostName}
+											reason={notPassedText(notPassed)}
+											checked={patchAnyway}
+											onToggle={() => setPatchAnyway((prev) => !prev)}
+											disabled={submitting}
+										/>
+									</div>
+								)}
 
 								{delayed &&
 									!preflight?.approval?.required &&
@@ -396,7 +487,12 @@ const SingleHostPatchReview = ({
 									type="button"
 									onClick={() => {
 										if (submitting) return;
-										onUseWizard?.();
+										onUseWizard?.({
+											restart: preflight ? restart : restartChoice,
+											when,
+											askApproval,
+											patchAnywayIds: patchAnyway ? [host.id] : [],
+										});
 									}}
 									className="text-sm text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0"
 								>
@@ -426,7 +522,9 @@ const SingleHostPatchReview = ({
 									<button
 										type="button"
 										onClick={submit}
-										disabled={!preflight || submitting}
+										disabled={
+											!preflight || submitting || (notPassed && !patchAnyway)
+										}
 										className="btn-primary inline-flex items-center justify-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										{submitting && (

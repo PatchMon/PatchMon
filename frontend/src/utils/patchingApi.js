@@ -104,28 +104,39 @@ const DRY_RUN_FAILED_STATUSES = ["failed", "cancelled", "timed_out"];
 // The server lets a reconnecting agent move agent_disconnected back to running.
 const DRY_RUN_ACTIVE_STATUSES = ["running", "agent_disconnected"];
 
-const sleep = (ms, signal) =>
+const sleep = (ms, signal, wake) =>
 	new Promise((resolve) => {
 		const timer = setTimeout(done, ms);
 		function done() {
 			clearTimeout(timer);
 			signal?.removeEventListener("abort", done);
+			wake?.removeEventListener("wake", done);
 			resolve();
 		}
 		signal?.addEventListener("abort", done);
+		wake?.addEventListener("wake", done);
 	});
 
 /**
  * Poll a patch run until it reaches a terminal state or timeout.
  * The 30s offline timeout only applies until the server has dispatched the run
  * to the agent: a Windows Update search can take minutes.
- * onStatus receives each raw run status while the run is still in progress.
+ * onStatus receives each raw run status, and the run, while it is still in progress.
+ * A "wake" event on the wake EventTarget ends the current wait early, or skips
+ * the next one when it arrives during a request.
  * Returns { status, packages_affected, error }, or null once signal aborts.
  */
-export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
+export async function pollDryRunUntilDone(
+	runId,
+	{ signal, onStatus, wake } = {},
+) {
 	const start = Date.now();
 	let interval = DRY_RUN_POLL_INTERVAL_MS;
 	let fetchErrors = 0;
+	let woken = false;
+	wake?.addEventListener("wake", () => {
+		woken = true;
+	});
 	for (;;) {
 		if (signal?.aborted) return null;
 		let run;
@@ -206,14 +217,15 @@ export async function pollDryRunUntilDone(runId, { signal, onStatus } = {}) {
 				error: "Validation skipped (host offline)",
 			};
 		}
-		onStatus?.(status);
+		onStatus?.(status, run);
 		if (active) {
 			interval = Math.min(
 				interval + DRY_RUN_POLL_INTERVAL_MS,
 				DRY_RUN_MAX_POLL_INTERVAL_MS,
 			);
 		}
-		await sleep(interval, signal);
+		if (!woken) await sleep(interval, signal, wake);
+		woken = false;
 	}
 }
 

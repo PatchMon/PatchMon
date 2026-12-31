@@ -49,6 +49,26 @@ describe("pollDryRunUntilDone", () => {
 		expect(result.packages_affected).toEqual(["KB5001"]);
 	});
 
+	it.each([
+		["while it waits", 1_000],
+		["during a request", 0],
+	])("asks again at once when woken %s", async (_label, at) => {
+		const wake = new EventTarget();
+		let done = false;
+		api.get.mockImplementation(async () => {
+			const status = done ? "validated" : "running";
+			await new Promise((resolve) => setTimeout(resolve, 100));
+			return { data: { status } };
+		});
+		setTimeout(() => {
+			done = true;
+			wake.dispatchEvent(new Event("wake"));
+		}, at + 50);
+		const result = await settle(pollDryRunUntilDone("r1", { wake }), at + 300);
+		expect(result?.status).toBe("validated");
+		expect(api.get).toHaveBeenCalledTimes(2);
+	});
+
 	it("reports a declined validation as declined, with who and why", async () => {
 		respondWith(() => ({
 			status: "declined",
