@@ -44,6 +44,7 @@ import InlineEdit from "../InlineEdit";
 import InlineMultiGroupEdit from "../InlineMultiGroupEdit";
 import InlineToggle from "../InlineToggle";
 import Tooltip from "../ui/Tooltip";
+import { FavouriteStarButton } from "./FavouriteStar";
 
 export const CENTRED_COLUMNS = new Set([
 	"select",
@@ -227,6 +228,24 @@ export const rowPropsEqual = (prev, next) => {
 	);
 };
 
+const RowStar = ({
+	host,
+	isFavourite,
+	onToggleFavourite,
+	favouritesLoaded,
+	favouritesFull,
+}) =>
+	onToggleFavourite ? (
+		<FavouriteStarButton
+			hostId={host.id}
+			hostName={host.friendly_name || host.hostname}
+			pressed={isFavourite === true}
+			loaded={favouritesLoaded}
+			full={favouritesFull}
+			onToggle={onToggleFavourite}
+		/>
+	) : null;
+
 const renderHostCell = (column, host, p) => {
 	const {
 		isSelected,
@@ -263,23 +282,26 @@ const renderHostCell = (column, host, p) => {
 			);
 		case "host":
 			return (
-				<InlineEdit
-					value={host.friendly_name}
-					onSave={(newName) => onRename(host.id, newName)}
-					disabled={!onRename}
-					placeholder="Enter friendly name..."
-					maxLength={100}
-					linkTo={`/hosts/${host.id}`}
-					validate={(value) => {
-						if (!value.trim()) return "Friendly name is required";
-						if (value.trim().length < 1)
-							return "Friendly name must be at least 1 character";
-						if (value.trim().length > 100)
-							return "Friendly name must be less than 100 characters";
-						return null;
-					}}
-					className="w-full"
-				/>
+				<div className="flex items-center gap-1">
+					<RowStar host={host} {...p} />
+					<InlineEdit
+						value={host.friendly_name}
+						onSave={(newName) => onRename(host.id, newName)}
+						disabled={!onRename}
+						placeholder="Enter friendly name..."
+						maxLength={100}
+						linkTo={`/hosts/${host.id}`}
+						validate={(value) => {
+							if (!value.trim()) return "Friendly name is required";
+							if (value.trim().length < 1)
+								return "Friendly name must be at least 1 character";
+							if (value.trim().length > 100)
+								return "Friendly name must be less than 100 characters";
+							return null;
+						}}
+						className="w-full"
+					/>
+				</div>
 			);
 		case "hostname":
 			return (
@@ -717,6 +739,10 @@ const HostMobileCardImpl = ({
 	onNavigate,
 	onRebootHost,
 	statusText,
+	isFavourite,
+	onToggleFavourite,
+	favouritesLoaded,
+	favouritesFull,
 }) => {
 	const has = (id) => visibleColumns.some((col) => col.id === id);
 	const isInactive = (host.effectiveStatus || host.status) === "inactive";
@@ -767,6 +793,13 @@ const HostMobileCardImpl = ({
 						</div>
 					)}
 				</div>
+				<RowStar
+					host={host}
+					isFavourite={isFavourite}
+					onToggleFavourite={onToggleFavourite}
+					favouritesLoaded={favouritesLoaded}
+					favouritesFull={favouritesFull}
+				/>
 			</div>
 			{has("actions") && (
 				<div className="flex items-center justify-end gap-2">

@@ -3,6 +3,7 @@ import {
 	AlertOctagon,
 	AlertTriangle,
 	CheckCircle2,
+	ChevronDown,
 	ChevronRight,
 	Power,
 	RefreshCw,
@@ -11,6 +12,7 @@ import {
 	WifiOff,
 	XOctagon,
 } from "lucide-react";
+import { useId, useState } from "react";
 import { Link } from "react-router-dom";
 import { dashboardAttentionQuery } from "../../queries/pageQueries";
 import {
@@ -18,16 +20,30 @@ import {
 	attentionTone,
 	itemActionLabel,
 	itemDetail,
+	itemTone,
 } from "../../utils/attention";
 
-const SEVERITY_BADGE = {
-	critical:
+const OPEN_KEY = "patchmon_attention_open";
+
+const readOpen = () => {
+	try {
+		return sessionStorage.getItem(OPEN_KEY) === "1";
+	} catch {
+		return false;
+	}
+};
+
+const writeOpen = (open) => {
+	try {
+		sessionStorage.setItem(OPEN_KEY, open ? "1" : "0");
+	} catch {}
+};
+
+const TONE_BADGE = {
+	danger:
 		"bg-danger-100 text-danger-700 dark:bg-danger-900/30 dark:text-danger-400",
-	error:
-		"bg-orange-100 text-orange-700 dark:bg-orange-900/30 dark:text-orange-400",
 	warning:
 		"bg-warning-100 text-warning-700 dark:bg-warning-900/30 dark:text-warning-400",
-	info: "bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-400",
 };
 
 const REASON_LOOK = {
@@ -62,7 +78,7 @@ const AttentionRow = ({ item }) => {
 		tag: "Attention",
 	};
 	const Icon = look.icon;
-	const badge = SEVERITY_BADGE[item.severity] || SEVERITY_BADGE.info;
+	const badge = TONE_BADGE[itemTone(item)];
 	return (
 		<li>
 			<Link
@@ -100,6 +116,8 @@ const AttentionRow = ({ item }) => {
 };
 
 const NeedsAttention = () => {
+	const [open, setOpen] = useState(readOpen);
+	const listId = useId();
 	const { data, isLoading, isError, refetch, isFetching } = useQuery({
 		...dashboardAttentionQuery,
 		refetchInterval: 60 * 1000,
@@ -108,7 +126,7 @@ const NeedsAttention = () => {
 	if (isLoading) {
 		return (
 			<section
-				className="card p-4 sm:p-6 page-fallback-delayed"
+				className="card px-4 py-3 page-fallback-delayed"
 				aria-busy="true"
 				aria-label="Needs attention"
 			>
@@ -124,7 +142,7 @@ const NeedsAttention = () => {
 		if (!isError) return null;
 		return (
 			<section
-				className="card p-4 sm:p-6"
+				className="card px-4 py-3"
 				aria-label="Needs attention"
 				role="alert"
 			>
@@ -151,48 +169,62 @@ const NeedsAttention = () => {
 	const items = data.items || [];
 	const total = data.total ?? items.length;
 
+	const toggle = () => {
+		setOpen(!open);
+		writeOpen(!open);
+	};
+
 	return (
 		<section
-			className="card p-4 sm:p-6"
+			className="card px-4 py-3"
 			aria-labelledby="needs-attention-sentence"
 		>
-			<div className="flex items-start gap-3">
+			<div className="flex items-center gap-3">
 				<ToneIcon
-					className={`h-6 w-6 flex-shrink-0 mt-0.5 ${tone.className}`}
+					className={`h-5 w-5 flex-shrink-0 ${tone.className}`}
 					aria-hidden="true"
 				/>
-				<div className="flex-1 min-w-0">
-					<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400">
-						{items.length > 0
-							? "Needs attention"
-							: data.summary?.total_hosts === 0
-								? "Getting started"
-								: "All clear"}
-					</p>
-					<h2
-						id="needs-attention-sentence"
-						className="text-lg font-medium text-secondary-900 dark:text-white break-words"
+				<h2
+					id="needs-attention-sentence"
+					className="flex-1 min-w-0 text-sm font-medium text-secondary-900 dark:text-white [overflow-wrap:anywhere]"
+				>
+					{attentionSentence(data)}
+				</h2>
+				{items.length > 0 && (
+					<button
+						type="button"
+						onClick={toggle}
+						aria-expanded={open}
+						aria-controls={open ? listId : undefined}
+						aria-label="Details of what needs attention"
+						className="inline-flex flex-shrink-0 items-center gap-1 -my-2 -mr-2 px-2 min-h-[44px] md:my-0 md:min-h-[32px] rounded-lg text-sm font-medium text-primary-600 hover:bg-secondary-100 dark:text-primary-400 dark:hover:bg-secondary-700/60 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
 					>
-						{attentionSentence(data)}
-					</h2>
-				</div>
+						Details
+						<ChevronDown
+							className={`h-4 w-4 transition-transform duration-200 motion-reduce:transition-none ${open ? "rotate-180" : ""}`}
+							aria-hidden="true"
+						/>
+					</button>
+				)}
 			</div>
 			{isError && (
-				<p className="mt-3 text-xs text-secondary-500 dark:text-secondary-400">
+				<p className="mt-2 text-xs text-secondary-500 dark:text-secondary-400">
 					Could not refresh. Showing what was loaded before.
 				</p>
 			)}
-			{items.length > 0 && (
-				<ul className="mt-3 sm:ml-9 divide-y divide-secondary-200 dark:divide-secondary-600">
-					{items.map((item) => (
-						<AttentionRow key={item.id} item={item} />
-					))}
-				</ul>
-			)}
-			{total > items.length && (
-				<p className="mt-2 sm:ml-9 text-xs text-secondary-500 dark:text-secondary-400">
-					Showing the {items.length} most urgent.
-				</p>
+			{open && items.length > 0 && (
+				<div id={listId}>
+					<ul className="mt-2 sm:ml-8 divide-y divide-secondary-200 dark:divide-secondary-600">
+						{items.map((item) => (
+							<AttentionRow key={item.id} item={item} />
+						))}
+					</ul>
+					{total > items.length && (
+						<p className="mt-2 sm:ml-8 text-xs text-secondary-500 dark:text-secondary-400">
+							Showing the {items.length} most urgent.
+						</p>
+					)}
+				</div>
 			)}
 		</section>
 	);

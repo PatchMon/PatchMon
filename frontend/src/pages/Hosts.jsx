@@ -45,7 +45,9 @@ import ErrorPanel from "../components/ErrorPanel";
 import CountUp from "../components/glass/CountUp";
 import OpenSnapshotsWarning from "../components/host/OpenSnapshotsWarning";
 import BulkApplyModal from "../components/hosts/BulkApplyModal";
+import { useCanFavouriteHosts } from "../components/hosts/FavouriteStar";
 import HostsGroupSection from "../components/hosts/HostsGroupSection";
+import { useFavouriteHosts } from "../components/hosts/useFavouriteHosts";
 import LoadError from "../components/LoadError";
 import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
@@ -63,7 +65,6 @@ import {
 	isClientHostColumn,
 	openColumnFilters,
 } from "../ee/msp/client/clientHosts";
-import { fetchWhenFree } from "../ee/msp/clientBusy";
 import { useClientMode } from "../ee/msp/useClientMode";
 import { useAllHosts } from "../hooks/useAllHosts";
 import {
@@ -104,6 +105,7 @@ import { getOSDisplayName } from "../utils/osIcons.jsx";
 import { patchRunsToast } from "../utils/patchingApi";
 import { invalidateHostScope } from "../utils/queryScopes";
 import { rebootHostRecord } from "../utils/rebootApi";
+import { fetchWsStatusBatches } from "../utils/wsStatus";
 
 // Everything the page renders, not just the table: the stat cards, the filter
 // dropdowns and the connection badge each have their own query.
@@ -119,7 +121,6 @@ const HOSTS_PAGE_SIZE_OPTIONS = [25, 50, 100, 200, 500];
 export const HOSTS_PAGE_SIZE_ALL = "all";
 const HOSTS_DEFAULT_PAGE_SIZE = 50;
 const HOSTS_PAGE_SIZE_STORAGE_KEY = "hosts-page-size";
-const WS_STATUS_BATCH_SIZE = 200;
 
 const COLUMN_FILTERS = {
 	host: { kind: "text", param: "fName" },
@@ -185,25 +186,6 @@ export const normalisePageSize = (value) => {
 		: HOSTS_DEFAULT_PAGE_SIZE;
 };
 
-const fetchWsStatusBatches = async (apiIds) => {
-	const merged = {};
-	for (let i = 0; i < apiIds.length; i += WS_STATUS_BATCH_SIZE) {
-		const batch = apiIds.slice(i, i + WS_STATUS_BATCH_SIZE);
-		const query = new URLSearchParams({ apiIds: batch.join(",") }).toString();
-		const response = await fetchWhenFree(() =>
-			fetch(`/api/v1/ws/status?${query}`, { credentials: "include" }),
-		);
-		if (!response.ok) {
-			throw new Error("Failed to fetch WebSocket status");
-		}
-		const result = await response.json();
-		if (result.data) {
-			Object.assign(merged, result.data);
-		}
-	}
-	return merged;
-};
-
 const Hosts = () => {
 	const hostGroupFilterId = useId();
 	const statusFilterId = useId();
@@ -238,6 +220,13 @@ const Hosts = () => {
 	});
 	const [searchParams, setSearchParams] = useSearchParams();
 	const navigate = useNavigate();
+	const canFavourite = useCanFavouriteHosts();
+	const {
+		isFavourite,
+		loaded: favouritesLoaded,
+		full: favouritesFull,
+		toggle: toggleFavourite,
+	} = useFavouriteHosts();
 
 	// Single 60s tick for the whole table — every row's "Uptime" cell reads
 	// from this so we don't spawn N intervals on N rows.
@@ -1644,6 +1633,9 @@ const Hosts = () => {
 			onAutoUpdateToggle: canEditHosts ? onAutoUpdateToggle : null,
 			onNavigate,
 			onRebootHost: canReboot ? onRebootHost : null,
+			onToggleFavourite: canFavourite ? toggleFavourite : null,
+			favouritesLoaded,
+			favouritesFull,
 			statusText: clientMode ? CLIENT_STATUS_TEXT : undefined,
 		}),
 		[
@@ -1659,6 +1651,10 @@ const Hosts = () => {
 			onRebootHost,
 			canEditHosts,
 			canReboot,
+			canFavourite,
+			toggleFavourite,
+			favouritesLoaded,
+			favouritesFull,
 			clientMode,
 		],
 	);
@@ -2338,6 +2334,7 @@ const Hosts = () => {
 													wsStatusMap={wsStatusMap}
 													tickNow={tickBucketNow}
 													rowCtx={rowCtx}
+													isFavourite={isFavourite}
 													sortField={sortField}
 													sortDirection={sortDirection}
 													onSort={handleSort}

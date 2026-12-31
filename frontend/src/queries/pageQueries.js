@@ -21,6 +21,7 @@ import { ACCOUNT_LINK_QUERY_KEY } from "../utils/license";
 import { fetchMcpStatus, mcpAPI, mcpKeys } from "../utils/mcpApi";
 import { patchingAPI } from "../utils/patchingApi";
 import { coordinationAPI, policiesAPI, policyKeys } from "../utils/policiesApi";
+import { readServerHealth } from "../utils/serverHealth";
 import { supportRefusal, withArrival } from "../utils/supportTickets";
 
 export const licenseEntitlementsQuery = {
@@ -137,6 +138,19 @@ export const hostFilterOptionsQuery = {
 export const hostCountsQuery = {
 	queryKey: ["hostCounts"],
 	queryFn: () => dashboardAPI.getHostCounts().then((res) => res.data),
+};
+
+export const notReportingCount = (counts) =>
+	counts
+		? (counts.stale ?? 0) + (counts.down ?? 0) + (counts.inactive ?? 0)
+		: undefined;
+
+export const serverHealthQuery = {
+	queryKey: ["serverHealth"],
+	queryFn: readServerHealth,
+	staleTime: 60 * 1000,
+	refetchInterval: 60 * 1000,
+	refetchIntervalInBackground: false,
 };
 
 export const HOSTS_CHUNK_SIZE = 500;

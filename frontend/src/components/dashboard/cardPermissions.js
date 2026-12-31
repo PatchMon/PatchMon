@@ -1,11 +1,17 @@
 const USER_CARDS = ["totalUsers", "recentUsers"];
+const HOST_CARDS = [
+	"favouriteHosts",
+	"hostsNotReporting",
+	"inventory",
+	"recentCollection",
+];
 
 export const cardPermissionRequirements = (
 	cardId,
 	{ compliance = [], patching = [], alerting = [] } = {},
 ) => {
 	if (USER_CARDS.includes(cardId)) return ["can_view_users"];
-	if (cardId === "recentCollection") return ["can_view_hosts"];
+	if (HOST_CARDS.includes(cardId)) return ["can_view_hosts"];
 	if (cardId === "packageTrends") return ["can_view_packages"];
 	if (cardId === "complianceStats" || compliance.includes(cardId)) {
 		return ["can_view_hosts", "can_view_reports"];

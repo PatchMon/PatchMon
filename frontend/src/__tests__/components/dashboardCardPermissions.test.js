@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isCardPermitted } from "../../components/dashboard/cardPermissions";
+import { isClientCard } from "../../ee/msp/client/clientDashboard";
 
 const WIDGETS = {
 	compliance: ["complianceHostStatus"],
@@ -16,6 +17,9 @@ describe("dashboard card permissions", () => {
 
 	it("hides cards whose endpoints a dashboard-only role cannot load", () => {
 		for (const cardId of [
+			"favouriteHosts",
+			"hostsNotReporting",
+			"inventory",
 			"recentCollection",
 			"packageTrends",
 			"recentUsers",
@@ -32,6 +36,7 @@ describe("dashboard card permissions", () => {
 	it("keeps stats-backed cards for a dashboard-only role", () => {
 		expect(permitted("totalHosts", dashboardOnly)).toBe(true);
 		expect(permitted("osDistribution", dashboardOnly)).toBe(true);
+		expect(permitted("serverStatus", dashboardOnly)).toBe(true);
 	});
 
 	it("matches each card to the permission its endpoint checks", () => {
@@ -66,6 +71,19 @@ describe("dashboard card permissions", () => {
 				allow("can_view_hosts", "can_view_notification_logs"),
 			),
 		).toBe(true);
+	});
+
+	it("opens the host cards with can_view_hosts", () => {
+		for (const cardId of ["favouriteHosts", "hostsNotReporting", "inventory"]) {
+			expect(permitted(cardId, allow("can_view_hosts"))).toBe(true);
+		}
+	});
+
+	it("gives MSP client users the host cards but no favourites or server status", () => {
+		expect(isClientCard("hostsNotReporting")).toBe(true);
+		expect(isClientCard("inventory")).toBe(true);
+		expect(isClientCard("favouriteHosts")).toBe(false);
+		expect(isClientCard("serverStatus")).toBe(false);
 	});
 
 	it("denies everything gated while permissions are unknown", () => {

@@ -140,10 +140,34 @@ export const attentionSentence = (data) => {
 	return `${subject}: ${list}.`;
 };
 
+const URGENT_REASONS = new Set([
+	"offline",
+	"host_down_alert",
+	"failed_run",
+	"critical_alert",
+]);
+
+export const itemTone = (item) => {
+	const reasons = item?.reasons || [];
+	if (reasons.length === 0)
+		return item?.severity === "critical" ? "danger" : "warning";
+	return reasons.some((reason) => URGENT_REASONS.has(reason.code))
+		? "danger"
+		: "warning";
+};
+
+const URGENT_COUNTS = [
+	"offline_hosts",
+	"failed_runs",
+	"unacknowledged_critical_alerts",
+];
+
 export const attentionTone = (data) => {
-	const first = data?.items?.[0];
-	if (!first) return "ok";
-	if (first.severity === "critical" || first.severity === "error")
-		return "danger";
-	return "warning";
+	const items = data?.items || [];
+	if (items.length === 0) return "ok";
+	if (items.some((item) => itemTone(item) === "danger")) return "danger";
+	const partial = data.truncated || (data.total ?? 0) > items.length;
+	return partial && URGENT_COUNTS.some((key) => data.summary?.[key] > 0)
+		? "danger"
+		: "warning";
 };

@@ -299,14 +299,19 @@ const HostStatusPills = ({
 	let updatesVariant = "success";
 	let updatesLabel = "Up to date";
 	let updatesTooltip = "All packages up to date.";
-	if (neverReported && securityCount === 0 && updatesCount === 0) {
+	if (
+		(neverReported || host.totalPackagesCount === 0) &&
+		securityCount === 0 &&
+		updatesCount === 0
+	) {
 		// Zero packages known is not the same as zero updates outstanding.
 		// Claiming "Up to date" for a host that has never sent an inventory
 		// would be the most misleading pill on the page.
 		updatesVariant = "neutral";
 		updatesLabel = "No package data";
-		updatesTooltip =
-			"Package data will appear once the agent sends its first report.";
+		updatesTooltip = neverReported
+			? "Package data will appear once the agent sends its first report."
+			: "The agent has reported, but PatchMon has no packages for this host yet.";
 	} else if (updateState === "security_required" || securityCount > 0) {
 		updatesVariant = "danger";
 		updatesLabel = "Security patches required";

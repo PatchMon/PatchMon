@@ -47,6 +47,7 @@ const HostsGroupSection = ({
 	wsStatusMap,
 	tickNow,
 	rowCtx,
+	isFavourite = () => false,
 	sortField,
 	sortDirection,
 	onSort,
@@ -134,6 +135,10 @@ const HostsGroupSection = ({
 							onNavigate={rowCtx.onNavigate}
 							onRebootHost={rowCtx.onRebootHost}
 							statusText={rowCtx.statusText}
+							isFavourite={isFavourite(host.id)}
+							onToggleFavourite={rowCtx.onToggleFavourite}
+							favouritesLoaded={rowCtx.favouritesLoaded}
+							favouritesFull={rowCtx.favouritesFull}
 						/>
 					))}
 					{windowed && bottomSpacer > 0 && (
@@ -255,6 +260,7 @@ const HostsGroupSection = ({
 									isSelected={selectedHostsSet.has(host.id)}
 									wsStatus={wsStatusMap[host.api_id]}
 									tickNow={tickNow}
+									isFavourite={isFavourite(host.id)}
 									rowIndex={windowed ? start + index + 2 : undefined}
 									{...rowCtx}
 								/>

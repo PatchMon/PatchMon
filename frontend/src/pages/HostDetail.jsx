@@ -67,6 +67,7 @@ import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
 import UpgradeMethodField from "../components/host/UpgradeMethodField";
+import FavouriteStar from "../components/hosts/FavouriteStar";
 import InlineEdit from "../components/InlineEdit";
 import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import LoadError from "../components/LoadError";
@@ -1841,6 +1842,10 @@ const HostDetail = () => {
 				<h1 className="text-lg font-semibold text-secondary-900 dark:text-white">
 					{host.friendly_name}
 				</h1>
+				<FavouriteStar
+					hostId={hostId}
+					hostName={host.friendly_name || host.hostname}
+				/>
 				<HostStatusSentence
 					hostId={hostId}
 					host={hostForPills}

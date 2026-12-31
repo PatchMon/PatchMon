@@ -1,5 +1,6 @@
 const CLIENT_CARDS = new Set([
 	"totalHosts",
+	"hostsNotReporting",
 	"hostsNeedingUpdates",
 	"upToDateHosts",
 	"hostsNeedingReboot",
@@ -8,6 +9,7 @@ const CLIENT_CARDS = new Set([
 	"quickStats",
 	"erroredHosts",
 	"offlineHosts",
+	"inventory",
 	"osDistribution",
 	"osDistributionBar",
 	"osDistributionDoughnut",

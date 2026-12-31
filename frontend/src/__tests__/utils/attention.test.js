@@ -230,4 +230,25 @@ describe("item helpers", () => {
 		expect(attentionTone({ items: [{ severity: "critical" }] })).toBe("danger");
 		expect(attentionTone({ items: [{ severity: "warning" }] })).toBe("warning");
 	});
+
+	it("looks at every reason of every item", () => {
+		const items = [
+			{ severity: "error", reasons: [{ code: "security_updates" }] },
+			{
+				severity: "warning",
+				reasons: [{ code: "approval_yours" }, { code: "failed_run" }],
+			},
+		];
+		expect(attentionTone({ items })).toBe("danger");
+		expect(attentionTone({ items: items.slice(0, 1) })).toBe("warning");
+	});
+
+	it("counts urgent things that did not fit in the list", () => {
+		const items = [
+			{ severity: "warning", reasons: [{ code: "approval_yours" }] },
+		];
+		const summary = { failed_runs: 1 };
+		expect(attentionTone({ items, total: 2, summary })).toBe("danger");
+		expect(attentionTone({ items, total: 1, summary })).toBe("warning");
+	});
 });

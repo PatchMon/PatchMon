@@ -66,12 +66,20 @@ import {
 } from "../components/compliance/widgets";
 import { chartGridColor } from "../components/compliance/widgets/chartOptions";
 import { isCardPermitted } from "../components/dashboard/cardPermissions";
+import FavouriteHosts from "../components/dashboard/FavouriteHosts";
 import GettingStarted, {
 	shouldShowGettingStarted,
 } from "../components/dashboard/GettingStarted";
+import InventoryCard from "../components/dashboard/InventoryCard";
+import {
+	cardsToSave,
+	defaultCardOrder,
+	mergeCards,
+} from "../components/dashboard/mergeCards";
 import NeedsAttention from "../components/dashboard/NeedsAttention";
 import OsDistributionChart from "../components/dashboard/OsDistributionChart";
 import OsDistributionPie from "../components/dashboard/OsDistributionPie";
+import ServerStatusCard from "../components/dashboard/ServerStatusCard";
 import SortableDashboardCard, {
 	EDIT_CONTROL_BUTTON,
 	EDIT_CONTROLS_POSITION,
@@ -79,6 +87,10 @@ import SortableDashboardCard, {
 } from "../components/dashboard/SortableDashboardCard";
 import FailedCard from "../components/FailedCard";
 import CountUp from "../components/glass/CountUp";
+import {
+	FAVOURITE_HOSTS_KEY,
+	useFavouriteHosts,
+} from "../components/hosts/useFavouriteHosts";
 import LoadError from "../components/LoadError";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import {
@@ -104,6 +116,8 @@ import {
 	alertAssigneesQuery,
 	alertsOverviewQuery,
 	dashboardStatsQuery,
+	hostCountsQuery,
+	notReportingCount,
 } from "../queries/pageQueries";
 import {
 	alertsAPI,
@@ -158,7 +172,48 @@ const DASHBOARD_REFRESH_KEYS = [
 	["patching-dashboard"],
 	["alerts"],
 	["alert-stats"],
+	["hostCounts"],
+	["serverHealth"],
+	["license", "status"],
+	FAVOURITE_HOSTS_KEY,
 ];
+
+const STATS_CARDS = [
+	"totalHosts",
+	"hostsNotReporting",
+	"hostsNeedingUpdates",
+	"upToDateHosts",
+	"totalOutdatedPackages",
+	"securityUpdates",
+	"hostsNeedingReboot",
+	"totalHostGroups",
+	"totalUsers",
+	"totalRepos",
+	"complianceStats",
+	"quickStats",
+];
+
+const CHART_CARDS = [
+	"osDistribution",
+	"osDistributionBar",
+	"osDistributionDoughnut",
+	"updateStatus",
+	"packagePriority",
+	"recentUsers",
+	"recentCollection",
+	"packageTrends",
+	"inventory",
+	"serverStatus",
+	...COMPLIANCE_WIDGET_CARD_IDS,
+	...PATCHING_WIDGET_CARD_IDS,
+	...ALERTING_WIDGET_CARD_IDS,
+];
+
+const getCardType = (cardId) => {
+	if (STATS_CARDS.includes(cardId)) return "stats";
+	if (CHART_CARDS.includes(cardId)) return "charts";
+	return "fullwidth";
+};
 
 // Drag-to-resize handle on the right edge of a card in edit mode
 const CARD_RESIZE_PIXELS_PER_COLUMN = 40;
@@ -473,6 +528,17 @@ const Dashboard = ({ onEditModeChange }) => {
 
 	const recentUsers = recentUsersQuery.data;
 
+	const hostCountsResult = useQuery({
+		...hostCountsQuery,
+		enabled:
+			cardPermitted("hostsNotReporting") &&
+			(dashboard_edit_mode ||
+				cardPreferences.some(
+					(c) => c.cardId === "hostsNotReporting" && c.enabled,
+				)),
+	});
+	const notReporting = notReportingCount(hostCountsResult.data);
+
 	// Fetch recent collection (permission protected server-side)
 	const recentCollectionQuery = useQuery({
 		queryKey: ["dashboardRecentCollection"],
@@ -601,48 +667,19 @@ const Dashboard = ({ onEditModeChange }) => {
 		},
 	});
 
-	// Merge preferences with default cards (normalize snake_case from API).
-	// The /defaults endpoint now returns col_span per card so the frontend
-	// no longer needs to hardcode fallback spans.
+	const { favourites } = useFavouriteHosts();
+	const hasFavourites = favourites.length > 0;
+	const savedCardsPending = preferencesQuery.isPending;
+
 	useEffect(() => {
-		if (preferences && defaultCards) {
-			const normalizedPreferences = preferences.map((p) => ({
-				cardId: p.cardId ?? p.card_id,
-				enabled: p.enabled,
-				order: p.order,
-				col_span: p.col_span ?? p.colSpan ?? 1,
-			}));
-
-			const mergedCards = defaultCards
-				.map((defaultCard) => {
-					const userPreference = normalizedPreferences.find(
-						(p) => p.cardId === defaultCard.cardId,
-					);
-					return {
-						...defaultCard,
-						enabled: userPreference
-							? userPreference.enabled
-							: defaultCard.enabled,
-						order: userPreference ? userPreference.order : defaultCard.order,
-						col_span:
-							userPreference?.col_span != null
-								? Math.min(3, Math.max(1, Number(userPreference.col_span)))
-								: Math.min(3, Math.max(1, Number(defaultCard.col_span ?? 1))),
-					};
-				})
-				.sort((a, b) => a.order - b.order);
-
-			setCardPreferences(mergedCards);
-		} else if (defaultCards) {
-			const with_default_col_span = defaultCards.map((c) => ({
-				...c,
-				col_span: Math.min(3, Math.max(1, Number(c.col_span ?? 1))),
-			}));
-			setCardPreferences(
-				with_default_col_span.sort((a, b) => a.order - b.order),
-			);
-		}
-	}, [preferences, defaultCards]);
+		if (!defaultCards || savedCardsPending) return;
+		setCardPreferences(
+			mergeCards(defaultCards, preferences, {
+				hasFavourites,
+				typeOf: getCardType,
+			}),
+		);
+	}, [preferences, savedCardsPending, defaultCards, hasFavourites]);
 
 	// Clear edit-mode order when exiting dashboard edit mode (e.g. after cancel)
 	useEffect(() => {
@@ -684,18 +721,13 @@ const Dashboard = ({ onEditModeChange }) => {
 
 	const handle_edit_mode_save = useCallback(async () => {
 		if (!edit_mode_order) return;
-		const preferences = edit_mode_order.map((c) => ({
-			cardId: c.cardId,
-			enabled: c.enabled,
-			order: Number(c.order),
-			col_span: Math.min(3, Math.max(1, Number(c.col_span ?? 1))),
-		}));
+		const next = cardsToSave(edit_mode_order, preferences, hasFavourites);
 		const layout_changed =
 			edit_mode_layout &&
 			(dashboard_layout?.stats_columns !== edit_mode_layout.stats_columns ||
 				dashboard_layout?.charts_columns !== edit_mode_layout.charts_columns);
 		const pending = [];
-		pending.push(update_preferences_mutation.mutateAsync(preferences));
+		pending.push(update_preferences_mutation.mutateAsync(next));
 		if (layout_changed) {
 			pending.push(
 				update_layout_mutation.mutateAsync({
@@ -716,6 +748,8 @@ const Dashboard = ({ onEditModeChange }) => {
 		edit_mode_order,
 		edit_mode_layout,
 		dashboard_layout,
+		preferences,
+		hasFavourites,
 		update_preferences_mutation,
 		update_layout_mutation,
 	]);
@@ -730,14 +764,12 @@ const Dashboard = ({ onEditModeChange }) => {
 	const handle_edit_mode_reset = useCallback(() => {
 		if (!defaultCards) return;
 		set_edit_mode_order(
-			defaultCards
-				.map((c) => ({
-					cardId: c.cardId,
-					enabled: c.enabled,
-					order: c.order,
-					col_span: Math.min(3, Math.max(1, Number(c.col_span ?? 1))),
-				}))
-				.sort((a, b) => a.order - b.order),
+			defaultCardOrder(defaultCards).map((c) => ({
+				cardId: c.cardId,
+				enabled: c.enabled,
+				order: c.order,
+				col_span: c.col_span,
+			})),
 		);
 		set_edit_mode_layout({ stats_columns: 6, charts_columns: 4 });
 	}, [defaultCards]);
@@ -789,47 +821,6 @@ const Dashboard = ({ onEditModeChange }) => {
 		return card.enabled;
 	};
 
-	// Helper function to get card type for layout grouping
-	const getCardType = (cardId) => {
-		if (
-			[
-				"totalHosts",
-				"hostsNeedingUpdates",
-				"upToDateHosts",
-				"totalOutdatedPackages",
-				"securityUpdates",
-				"hostsNeedingReboot",
-				"totalHostGroups",
-				"totalUsers",
-				"totalRepos",
-				"complianceStats",
-				"quickStats",
-			].includes(cardId)
-		) {
-			return "stats";
-		} else if (
-			[
-				"osDistribution",
-				"osDistributionBar",
-				"osDistributionDoughnut",
-				"updateStatus",
-				"packagePriority",
-				"recentUsers",
-				"recentCollection",
-				...COMPLIANCE_WIDGET_CARD_IDS,
-				...PATCHING_WIDGET_CARD_IDS,
-				...ALERTING_WIDGET_CARD_IDS,
-			].includes(cardId)
-		) {
-			return "charts";
-		} else if (["packageTrends"].includes(cardId)) {
-			return "charts";
-		} else if (["erroredHosts"].includes(cardId)) {
-			return "fullwidth";
-		}
-		return "fullwidth"; // Default to full width
-	};
-
 	const GRID_COLS_CLASS = {
 		2: "lg:grid-cols-2",
 		3: "lg:grid-cols-3",
@@ -848,13 +839,18 @@ const Dashboard = ({ onEditModeChange }) => {
 	const CHARTS_ROW_HEIGHT = "grid-auto-rows-[320px]";
 	const FULLWIDTH_ROW_HEIGHT = "grid-auto-rows-[300px]";
 
+	const SIX_PILLS_GRID =
+		"grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6";
+
 	// Helper: get grid class for a group type given a layout object (used for edit mode and normal view)
-	const getGroupClassNameForLayout = (cardType, layout) => {
+	const getGroupClassNameForLayout = (cardType, layout, pillCount) => {
 		const stats_cols = layout?.stats_columns ?? 6;
 		const charts_cols = layout?.charts_columns ?? 4;
 		const charts_lg = GRID_COLS_CLASS[charts_cols] ?? "lg:grid-cols-4";
 		switch (cardType) {
 			case "stats":
+				if (stats_cols === 6 && pillCount === 6)
+					return `grid ${SIX_PILLS_GRID} gap-2 sm:gap-3 xl:gap-2 2xl:gap-3`;
 				return `grid ${STATS_GRID_COLS[stats_cols] ?? STATS_GRID_COLS[6]} gap-2 sm:gap-3`;
 			case "charts":
 				return `grid grid-cols-1 ${charts_lg} gap-4 sm:gap-6 ${CHARTS_ROW_HEIGHT}`;
@@ -868,8 +864,15 @@ const Dashboard = ({ onEditModeChange }) => {
 	};
 
 	// Helper function to get CSS class for card group (uses saved layout when present)
-	const getGroupClassName = (cardType) =>
-		getGroupClassNameForLayout(cardType, dashboard_layout);
+	const getGroupClassName = (group) =>
+		getGroupClassNameForLayout(
+			group.type,
+			dashboard_layout,
+			group.cards.reduce(
+				(count, card) => count + (card.cardId === "quickStats" ? 4 : 1),
+				0,
+			),
+		);
 
 	// Column span class per card (1–3 columns)
 	const COL_SPAN_CLASS = {
@@ -929,10 +932,35 @@ const Dashboard = ({ onEditModeChange }) => {
 						icon={Server}
 						iconClass={statTone(false).iconClass}
 						label="Total Hosts"
+						short="Hosts"
 						value={<CountUp value={stats.cards.totalHosts} />}
 						onClick={handleTotalHostsClick}
 					/>
 				);
+
+			case "hostsNotReporting":
+				return (
+					<StatPill
+						icon={WifiOff}
+						{...statTone(
+							notReporting > 0,
+							hostCountsResult.data?.down > 0 ? "danger" : "warning",
+						)}
+						label="Not Reporting"
+						short="No report"
+						value={<CountUp value={notReporting ?? "-"} />}
+						onClick={handleErroredHostsClick}
+					/>
+				);
+
+			case "favouriteHosts":
+				return <FavouriteHosts />;
+
+			case "inventory":
+				return <InventoryCard distribution={stats.charts.osDistribution} />;
+
+			case "serverStatus":
+				return <ServerStatusCard />;
 
 			case "hostsNeedingUpdates":
 				return (
@@ -940,7 +968,7 @@ const Dashboard = ({ onEditModeChange }) => {
 						icon={AlertTriangle}
 						iconClass={statTone(stats.cards.hostsNeedingUpdates > 0).iconClass}
 						label="Needs Updating"
-						short="Updating"
+						short="Updates"
 						value={<CountUp value={stats.cards.hostsNeedingUpdates} />}
 						onClick={handleHostsNeedingUpdatesClick}
 					/>
@@ -979,7 +1007,7 @@ const Dashboard = ({ onEditModeChange }) => {
 							statTone(stats.cards.securityUpdates > 0, "danger").iconClass
 						}
 						label="Security Updates"
-						short="Sec. Updates"
+						short="Security"
 						value={<CountUp value={stats.cards.securityUpdates} />}
 						suffix={securityCoverage?.suffix}
 						title={securityCoverage?.sentence}
@@ -1035,6 +1063,7 @@ const Dashboard = ({ onEditModeChange }) => {
 							statTone(compliance_compliant < compliance_total).iconClass
 						}
 						label="Compliance"
+						short="Compliant"
 						value={
 							<CountUp
 								value={
@@ -2413,7 +2442,7 @@ const Dashboard = ({ onEditModeChange }) => {
 							{cardGroups.map((group) => (
 								<div
 									key={group.key}
-									className={`${getGroupClassName(group.type)} motion-stagger`}
+									className={`${getGroupClassName(group)} motion-stagger`}
 								>
 									{group.cards.map((card) => (
 										<div
