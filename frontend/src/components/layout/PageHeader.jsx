@@ -252,6 +252,13 @@ export const HeaderTabs = ({
 	);
 };
 
+export const HeaderSection = ({ icon: Icon, label }) => (
+	<h2 className="flex min-w-0 items-center gap-1.5 px-3 text-sm font-semibold text-secondary-900 dark:text-white min-h-[44px] md:h-14">
+		<Icon className="h-4 w-4 flex-shrink-0" aria-hidden="true" />
+		<span className="truncate">{label}</span>
+	</h2>
+);
+
 export const HeaderIconButton = ({
 	icon: Icon,
 	label,
