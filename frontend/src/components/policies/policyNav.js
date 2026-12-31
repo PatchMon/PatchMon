@@ -1,4 +1,5 @@
 import {
+	BellRing,
 	CalendarClock,
 	Camera,
 	Clock,
@@ -28,6 +29,7 @@ const ALL = [
 	{ key: "run-options", label: "Run options", icon: SlidersHorizontal },
 	{ key: "integrations", label: "Integrations", icon: Plug },
 	{ key: "approval", label: "Approval", icon: UserCheck },
+	{ key: "reporting", label: "Reporting", icon: BellRing },
 	{
 		key: "coordination",
 		label: "Coordination",

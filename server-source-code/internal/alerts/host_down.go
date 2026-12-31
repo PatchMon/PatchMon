@@ -11,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
@@ -60,7 +61,6 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 	if thresholdSeconds <= 0 {
 		thresholdSeconds = defaultHostDownThresholdSeconds
 	}
-	wsThreshold := time.Duration(thresholdSeconds) * time.Second
 
 	// Fallback threshold for hosts the registry has never seen a WebSocket for
 	// (agent too old to hold a WS, or one that has never connected since this
@@ -74,6 +74,11 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 	reportCadenceThreshold := time.Now().Add(-time.Duration(updateIntervalMin*reportCadenceStaleMultiplier) * time.Minute)
 
 	hostRows, err := d.Queries.ListHosts(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+
+	reporting, err := policy.ReportingFor(ctx, d.Queries, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -104,18 +109,11 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 		if !lastUpdate.Valid || host.ReadOnlyAt.Valid {
 			continue
 		}
+		own := reporting.For(host.ID)
+		wsThreshold := time.Duration(hostDownThreshold(own, thresholdSeconds)) * time.Second
 		decision := hostDownState(reg, host.ApiID, now, wsThreshold, lastUpdate.Time, reportCadenceThreshold, updateIntervalMin)
 		isStale := decision.down
-		hostDownEnabled := host.HostDownAlertsEnabled
-
-		shouldCreate := false
-		if hostDownEnabled != nil {
-			if *hostDownEnabled {
-				shouldCreate = true
-			}
-		} else {
-			shouldCreate = cfg.IsEnabled
-		}
+		shouldCreate := own.HostDownAlerts == nil || *own.HostDownAlerts
 
 		if isStale && host.Status == "active" && shouldCreate {
 			alertID, exists := alertsByHostID[host.ID]
@@ -220,11 +218,13 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 	if err != nil || host.ReadOnlyAt.Valid {
 		return
 	}
-	shouldCreate := cfg.IsEnabled
-	if host.HostDownAlertsEnabled != nil {
-		shouldCreate = *host.HostDownAlertsEnabled
+	reporting, err := policy.ReportingFor(ctx, d.Queries, []string{host.ID})
+	if err != nil {
+		log.Warn("host_down: policy read failed, leaving the host to the periodic check", "host_id", host.ID, "error", err)
+		return
 	}
-	if !shouldCreate {
+	own := reporting.For(host.ID)
+	if own.HostDownAlerts != nil && !*own.HostDownAlerts {
 		return
 	}
 
@@ -258,6 +258,7 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 	if thresholdSeconds <= 0 {
 		thresholdSeconds = defaultHostDownThresholdSeconds
 	}
+	thresholdSeconds = hostDownThreshold(own, thresholdSeconds)
 	meta := map[string]interface{}{
 		"host_id":           host.ID,
 		"host_name":         hostName,
@@ -363,6 +364,13 @@ func OnConnect(ctx context.Context, d *database.DB, apiID string, tenantHost str
 			}
 		}
 	}
+}
+
+func hostDownThreshold(own policy.ReportingSettings, global int) int {
+	if own.HostDownThresholdSeconds != nil && *own.HostDownThresholdSeconds > 0 {
+		return int(*own.HostDownThresholdSeconds)
+	}
+	return global
 }
 
 // Detection rules recorded on host_down alert metadata so operators (and

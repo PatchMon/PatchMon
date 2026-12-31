@@ -52,6 +52,8 @@ var (
 		msg: "Patching that reboots hosts on its own needs the can_reboot_hosts permission"}
 	errIntegrationsPermission = &policyPermissionError{code: "integrations_permission_required",
 		msg: "Changing integration settings needs the can_manage_hosts permission"}
+	errReportingPermission = &policyPermissionError{code: "reporting_permission_required",
+		msg: "Changing host-down alert settings needs the can_manage_hosts permission"}
 )
 
 const approvalRulesPermissionCode = "approval_rules_permission_required"
@@ -206,6 +208,7 @@ type automationCheck struct {
 	before         map[string]policy.Automation
 	approvalBefore map[string]bool
 	integBefore    map[string]policy.IntegrationSettings
+	reportBefore   policy.HostReporting
 }
 
 func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
@@ -225,13 +228,16 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 	if c.before, c.approvalBefore, err = policy.AutomationAndApprovalFor(ctx, q, c.ids); err != nil {
 		return err
 	}
-	c.integBefore, err = policy.IntegrationsFor(ctx, q, c.ids)
+	if c.integBefore, err = policy.IntegrationsFor(ctx, q, c.ids); err != nil || c.canHosts {
+		return err
+	}
+	c.reportBefore, err = policy.ReportingFor(ctx, q, c.ids)
 	return err
 }
 
 // After refuses when a host goes from manual to automatic runs without can_manage_patching, or ends up
 // with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts, or changes
-// a host's effective integrations without can_manage_hosts. Otherwise it writes pending config for the
+// a host's effective integrations or host-down alerts without can_manage_hosts. Otherwise it writes pending config for the
 // hosts whose effective integrations changed.
 func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	after, approval, err := policy.AutomationAndApprovalFor(ctx, q, c.ids)
@@ -275,6 +281,13 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 			if !policy.SameIntegrations(c.integBefore[id], a) {
 				return errIntegrationsPermission
 			}
+		}
+		report, err := policy.ReportingFor(ctx, q, c.ids)
+		if err != nil {
+			return err
+		}
+		if !report.Same(c.reportBefore) {
+			return errReportingPermission
 		}
 	}
 	_, err = policy.SyncPendingConfig(ctx, q, c.integBefore, integ)

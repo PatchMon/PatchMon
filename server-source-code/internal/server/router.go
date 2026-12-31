@@ -261,7 +261,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		dockerStore,
 		agentActivityStore,
 		queueInspector,
-	).WithConnectedAgents(registry)
+	).WithConnectedAgents(registry).WithPolicies(dbProvider)
 	rebootAvail := handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), nil)
 	if registry != nil {
 		rebootAvail = handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), registry)

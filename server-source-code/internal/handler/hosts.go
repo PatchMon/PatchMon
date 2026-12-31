@@ -107,6 +107,16 @@ func (h *HostsHandler) WithPolicies(p *store.PoliciesStore) *HostsHandler {
 // setIntegrationOverride applies edit to the integrations section of the host's policy override in one
 // policy write, whose check queues the pending config.
 func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, edit func(*policy.IntegrationsDoc)) error {
+	return h.editOverride(r, hostID, func(s *policy.Settings) {
+		if s.Integrations == nil {
+			s.Integrations = &policy.IntegrationsDoc{}
+		}
+		edit(s.Integrations)
+	})
+}
+
+// editOverride applies edit to the host's policy override in one policy write. An override left empty is removed.
+func (h *HostsHandler) editOverride(r *http.Request, hostID string, edit func(*policy.Settings)) error {
 	if h.policies == nil {
 		return errors.New("policies store not configured")
 	}
@@ -122,10 +132,10 @@ func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, ed
 				return nil, err
 			}
 		}
-		if s.Integrations == nil {
-			s.Integrations = &policy.IntegrationsDoc{}
+		edit(&s)
+		if s.Empty() {
+			return nil, nil
 		}
-		edit(s.Integrations)
 		return s.Marshal()
 	}, guard.For(r, hostsOf(hostID)))
 }
@@ -618,7 +628,7 @@ func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// UpdateHostDownAlerts handles PATCH /hosts/:hostId/host-down-alerts.
+// UpdateHostDownAlerts handles PATCH /hosts/:hostId/host-down-alerts, which writes the host's policy override.
 func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
@@ -629,7 +639,24 @@ func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := h.hosts.UpdateHostDownAlerts(r.Context(), hostID, req.HostDownAlertsEnabled); err != nil {
+	err := h.editOverride(r, hostID, func(s *policy.Settings) {
+		if s.Reporting == nil {
+			s.Reporting = &policy.ReportingDoc{}
+		}
+		s.Reporting.HostDownAlerts = req.HostDownAlertsEnabled
+		if *s.Reporting == (policy.ReportingDoc{}) {
+			s.Reporting = nil
+		}
+	})
+	if errors.Is(err, store.ErrPolicyHostNotFound) {
+		Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	if err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
+		slog.Error("host down alerts: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to update host down alerts")
 		return
 	}

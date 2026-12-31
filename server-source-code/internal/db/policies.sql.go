@@ -302,6 +302,10 @@ func (q *Queries) DeleteExpiredLeases(ctx context.Context, prefix string) error 
 }
 
 const deleteHostPolicyOverride = `-- name: DeleteHostPolicyOverride :execrows
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = NULL, updated_at = NOW()
+    WHERE h.id = $1 AND h.host_down_alerts_enabled IS NOT NULL
+)
 DELETE FROM host_policy_overrides WHERE host_id = $1
 `
 
@@ -1327,6 +1331,68 @@ func (q *Queries) ListPolicyIDsWithRings(ctx context.Context) ([]string, error) 
 	return items, nil
 }
 
+const listPolicyReportingLayers = `-- name: ListPolicyReportingLayers :many
+WITH reporting_policies AS (
+    SELECT pa.target_type, pa.target_id FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default AND p.settings ? 'reporting'
+), cand AS (
+    SELECT host_id FROM host_policy_overrides WHERE settings ? 'reporting'
+    UNION
+    SELECT target_id FROM reporting_policies WHERE target_type = 'host'
+    UNION
+    SELECT m.host_id FROM reporting_policies r JOIN host_group_memberships m ON m.host_group_id = r.target_id WHERE r.target_type = 'group'
+)
+SELECT c.host_id::TEXT AS host_id, (COALESCE(o.settings -> 'reporting', '{}'))::jsonb AS override_reporting,
+       COALESCE(w.id, '')::TEXT AS policy_id, (COALESCE(w.settings -> 'reporting', '{}'))::jsonb AS policy_reporting
+FROM cand c
+LEFT JOIN host_policy_overrides o ON o.host_id = c.host_id
+LEFT JOIN LATERAL (
+    SELECT p.id, p.settings
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = c.host_id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = c.host_id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE $1::TEXT[] IS NULL OR c.host_id = ANY($1::TEXT[])
+`
+
+type ListPolicyReportingLayersRow struct {
+	HostID            string `json:"host_id"`
+	OverrideReporting []byte `json:"override_reporting"`
+	PolicyID          string `json:"policy_id"`
+	PolicyReporting   []byte `json:"policy_reporting"`
+}
+
+// Only hosts whose override or an assigned policy has a reporting section. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListPolicyReportingLayers(ctx context.Context, hostIds []string) ([]ListPolicyReportingLayersRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyReportingLayers, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyReportingLayersRow
+	for rows.Next() {
+		var i ListPolicyReportingLayersRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.OverrideReporting,
+			&i.PolicyID,
+			&i.PolicyReporting,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPolicyScheduleLayers = `-- name: ListPolicyScheduleLayers :many
 SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status, h.os_type AS host_os_type, h.package_manager AS host_package_manager,
        COALESCE(o.settings, '{}'::jsonb) AS override_settings,
@@ -1734,6 +1800,12 @@ func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) erro
 }
 
 const upsertHostPolicyOverride = `-- name: UpsertHostPolicyOverride :exec
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = v.enabled, updated_at = NOW()
+    FROM (SELECT CASE jsonb_typeof($2::jsonb -> 'reporting' -> 'host_down_alerts') WHEN 'boolean'
+                 THEN ($2::jsonb -> 'reporting' -> 'host_down_alerts')::BOOLEAN END AS enabled) v
+    WHERE h.id = $1 AND h.host_down_alerts_enabled IS DISTINCT FROM v.enabled
+)
 INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
 VALUES ($1, $2, false, CURRENT_TIMESTAMP)
 ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP
@@ -1744,6 +1816,7 @@ type UpsertHostPolicyOverrideParams struct {
 	Settings []byte `json:"settings"`
 }
 
+// hosts.host_down_alerts_enabled follows the override, for older API clients and an older server on the same database.
 func (q *Queries) UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error {
 	_, err := q.db.Exec(ctx, upsertHostPolicyOverride, arg.HostID, arg.Settings)
 	return err

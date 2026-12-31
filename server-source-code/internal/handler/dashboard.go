@@ -15,7 +15,9 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
@@ -34,6 +36,36 @@ type DashboardHandler struct {
 	inspector    *asynq.Inspector
 	agents       connectedAgents
 	reboots      *RebootAvailability
+	policies     database.DBProvider
+}
+
+// WithPolicies adds the host-down threshold a policy sets to the hosts list and host detail.
+func (h *DashboardHandler) WithPolicies(d database.DBProvider) *DashboardHandler {
+	h.policies = d
+	return h
+}
+
+func (h *DashboardHandler) annotateHostDown(ctx context.Context, items ...map[string]interface{}) {
+	if h.policies == nil || len(items) == 0 || clientscope.IsClient(ctx) {
+		return
+	}
+	ids := make([]string, 0, len(items))
+	for _, m := range items {
+		if id, _ := m["id"].(string); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	reporting, err := policy.ReportingFor(ctx, h.policies.DB(ctx).Queries, ids)
+	if err != nil {
+		slog.Warn("hosts: host-down thresholds not read", "error", err)
+		return
+	}
+	for _, m := range items {
+		id, _ := m["id"].(string)
+		if own := reporting.For(id).HostDownThresholdSeconds; own != nil {
+			m["host_down_threshold_seconds"] = *own
+		}
+	}
 }
 
 // WithRebootAvailability adds the caller's reboot availability to the hosts list and host detail.
@@ -254,6 +286,7 @@ func (h *DashboardHandler) Hosts(w http.ResponseWriter, r *http.Request) {
 	if h.reboots != nil {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs(res.Items)), res.Items)
 	}
+	h.annotateHostDown(r.Context(), res.Items...)
 	unknownToClients(r.Context(), res.Items...)
 	if limitRaw == "" {
 		// Legacy unwrapped shape — the bare array.
@@ -411,6 +444,7 @@ func (h *DashboardHandler) HostDetail(w http.ResponseWriter, r *http.Request) {
 		annotateRebootItems(h.reboots.view(r, itemAPIIDs([]map[string]interface{}{detail})), []map[string]interface{}{detail})
 	}
 	attachConnection(detail, h.agents, hostctx.TenantHostKey(r.Context()))
+	h.annotateHostDown(r.Context(), detail)
 	unknownToClients(r.Context(), detail)
 	if h.clientWindow != nil {
 		if window := h.clientWindow(r.Context(), hostID); window != nil {

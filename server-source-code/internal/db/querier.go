@@ -1121,6 +1121,8 @@ type Querier interface {
 	// The hosts a non-default policy governs after resolution; keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListPolicyGovernedHosts(ctx context.Context, arg ListPolicyGovernedHostsParams) ([]ListPolicyGovernedHostsRow, error)
 	ListPolicyIDsWithRings(ctx context.Context) ([]string, error)
+	// Only hosts whose override or an assigned policy has a reporting section. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+	ListPolicyReportingLayers(ctx context.Context, hostIds []string) ([]ListPolicyReportingLayersRow, error)
 	ListPolicyRings(ctx context.Context, policyID string) ([]ListPolicyRingsRow, error)
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListPolicyScheduleLayers(ctx context.Context, hostIds []string) ([]ListPolicyScheduleLayersRow, error)
@@ -1511,7 +1513,6 @@ type Querier interface {
 	UpdateHostConnection(ctx context.Context, arg UpdateHostConnectionParams) error
 	UpdateHostDockerEnabled(ctx context.Context, arg UpdateHostDockerEnabledParams) error
 	UpdateHostDockerHash(ctx context.Context, arg UpdateHostDockerHashParams) error
-	UpdateHostDownAlerts(ctx context.Context, arg UpdateHostDownAlertsParams) error
 	UpdateHostFriendlyName(ctx context.Context, arg UpdateHostFriendlyNameParams) error
 	// Host report/update flow (agent sends package and system info)
 	UpdateHostFromReport(ctx context.Context, arg UpdateHostFromReportParams) error
@@ -1622,6 +1623,7 @@ type Querier interface {
 	UpsertDockerNetwork(ctx context.Context, arg UpsertDockerNetworkParams) error
 	UpsertDockerVolume(ctx context.Context, arg UpsertDockerVolumeParams) error
 	UpsertHostFinding(ctx context.Context, arg UpsertHostFindingParams) error
+	// hosts.host_down_alerts_enabled follows the override, for older API clients and an older server on the same database.
 	UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
 	UpsertHypervisor(ctx context.Context, arg UpsertHypervisorParams) error

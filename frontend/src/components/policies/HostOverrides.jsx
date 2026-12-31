@@ -21,7 +21,7 @@ import {
 	policyOverridesAPI,
 	refusalMessage,
 } from "../../utils/policiesApi";
-import { inheritanceFor } from "../../utils/policyInheritance";
+import { formatValue, inheritanceFor } from "../../utils/policyInheritance";
 import {
 	actionsSummary,
 	emptySettings,
@@ -47,6 +47,7 @@ import {
 	ApprovalSection,
 	IntegrationsSection,
 	RebootSection,
+	ReportingSection,
 	RunOptionsSection,
 	ScheduleSection,
 } from "./PolicySettingsSections";
@@ -61,6 +62,7 @@ const SOURCE_LABEL = {
 	group: "Group",
 	default: "Default",
 	host_lock: "Locked by host",
+	alert_settings: "Global alert settings",
 };
 
 export const sourceText = (src) => {
@@ -141,6 +143,14 @@ const EffectiveSummary = ({ effective }) => {
 			"Four-eyes approval",
 			effective.approval?.approver_must_differ ? "On" : "Off",
 			src["approval.approver_must_differ"],
+		],
+		[
+			"Host agent down alerts",
+			formatValue(
+				"reporting.host_down_alerts",
+				effective.reporting?.host_down_alerts,
+			) ?? "Not set",
+			src["reporting.host_down_alerts"],
 		],
 	];
 	return (
@@ -486,6 +496,10 @@ const OverrideEditor = ({ host }) => {
 						{...sectionProps}
 						canManageApprovalRules={canManageApprovalRules()}
 					/>
+					<ReportingSection
+						{...sectionProps}
+						disabled={!canWrite || !canManageHosts()}
+					/>
 				</div>
 			</div>
 			{gate.modal}
@@ -499,6 +513,7 @@ const SECTION_NAMES = {
 	run_options: "Run options",
 	integrations: "Integrations",
 	approval: "Approval",
+	reporting: "Reporting",
 	actions: "Snapshot before patching",
 };
 

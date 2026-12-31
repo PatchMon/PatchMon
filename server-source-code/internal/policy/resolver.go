@@ -19,6 +19,8 @@ const (
 	SourceGroup    = "group"
 	SourceDefault  = "default"
 	SourceHostLock = "host_lock"
+	// SourceAlertSettings is the global alert settings, beneath the default policy.
+	SourceAlertSettings = "alert_settings"
 )
 
 // ErrHostNotFound is returned by ForHost when the host does not exist in the request's context.
@@ -85,6 +87,12 @@ type IntegrationSettings struct {
 	VulnScanningEnabled *bool   `json:"vuln_scanning_enabled"`
 }
 
+// ReportingSettings are the effective host-down alert settings; nil means the global alert settings decide.
+type ReportingSettings struct {
+	HostDownAlerts           *bool  `json:"host_down_alerts"`
+	HostDownThresholdSeconds *int32 `json:"host_down_threshold_seconds"`
+}
+
 // Effective is a host's resolved policy.
 type Effective struct {
 	Schedule     ScheduleSettings    `json:"schedule"`
@@ -92,6 +100,7 @@ type Effective struct {
 	RunOptions   RunOptions          `json:"run_options"`
 	Integrations IntegrationSettings `json:"integrations"`
 	Approval     ApprovalSettings    `json:"approval"`
+	Reporting    ReportingSettings   `json:"reporting"`
 	Actions      []ActionDoc         `json:"actions"`
 	// Sources is keyed by field path, e.g. "integrations.docker_enabled".
 	Sources map[string]Source `json:"sources"`
@@ -383,6 +392,15 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	opt(f, "integrations.openscap_enabled", &e.Integrations.OpenSCAPEnabled, func(s *Settings) *bool { return s.integrations().OpenSCAPEnabled })
 	opt(f, "integrations.docker_bench_enabled", &e.Integrations.DockerBenchEnabled, func(s *Settings) *bool { return s.integrations().DockerBenchEnabled })
 	opt(f, "integrations.vuln_scanning_enabled", &e.Integrations.VulnScanningEnabled, func(s *Settings) *bool { return s.integrations().VulnScanningEnabled })
+
+	opt(f, "reporting.host_down_alerts", &e.Reporting.HostDownAlerts, func(s *Settings) *bool { return s.reporting().HostDownAlerts })
+	opt(f, "reporting.host_down_threshold_seconds", &e.Reporting.HostDownThresholdSeconds, func(s *Settings) *int32 { return s.reporting().HostDownThresholdSeconds })
+	if e.Reporting.HostDownAlerts == nil {
+		e.Sources["reporting.host_down_alerts"] = Source{Kind: SourceAlertSettings}
+	}
+	if e.Reporting.HostDownThresholdSeconds == nil {
+		e.Sources["reporting.host_down_threshold_seconds"] = Source{Kind: SourceAlertSettings}
+	}
 
 	e.applyHostLocks()
 	return e

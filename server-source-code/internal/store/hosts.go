@@ -499,15 +499,6 @@ func (s *HostsStore) UpdateAutoUpdate(ctx context.Context, id string, autoUpdate
 	})
 }
 
-// UpdateHostDownAlerts updates a host's host_down_alerts_enabled setting.
-func (s *HostsStore) UpdateHostDownAlerts(ctx context.Context, id string, enabled *bool) error {
-	d := s.db.DB(ctx)
-	return d.Queries.UpdateHostDownAlerts(ctx, db.UpdateHostDownAlertsParams{
-		HostDownAlertsEnabled: enabled,
-		ID:                    id,
-	})
-}
-
 // UpdateDockerEnabled updates a host's docker_enabled setting. When the
 // operator transitions docker from disabled → enabled, docker_hash is also
 // cleared so the next agent ping is forced to ship a full docker payload.

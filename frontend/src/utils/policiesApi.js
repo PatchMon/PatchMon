@@ -169,6 +169,8 @@ const REFUSALS = {
 		"Too many loop checks are running at the moment. Try again in a minute.",
 	integrations_permission_required:
 		'Changing integration settings needs the "Manage Hosts" permission.',
+	reporting_permission_required:
+		'Changing host agent down alerts needs the "Manage Hosts" permission.',
 	reboot_permission_required:
 		'Rebooting hosts after patching needs the "Reboot Hosts" permission.',
 	legacy_patch_policies_read_only:

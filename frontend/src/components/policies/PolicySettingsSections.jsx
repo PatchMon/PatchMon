@@ -31,6 +31,7 @@ export const CARD_IDS = {
 	runOptions: "run-options",
 	integrations: "integrations",
 	approval: "approval",
+	reporting: "reporting",
 };
 
 const fallbackInherit = (mode) => inheritanceFor({ mode });
@@ -379,6 +380,35 @@ export const IntegrationsSection = (props) => {
 				label="CVE scanning"
 				disabled={disabled}
 				{...bind("vuln_scanning_enabled")}
+			/>
+		</SectionCard>
+	);
+};
+
+export const ReportingSection = (props) => {
+	const { disabled, idPrefix, mode } = props;
+	const { bind, numberBind } = bindSection("reporting", props);
+	const who = mode === "override" ? "this host" : "this policy's hosts";
+	return (
+		<SectionCard
+			id={cardId(idPrefix, "reporting")}
+			title="Reporting"
+			description={`Whether PatchMon raises an alert when the agent of ${who} goes down. Severity and delivery stay in Reporting, under Alert Lifecycle and Event Rules.`}
+		>
+			<TriStateField
+				label="Host agent down alerts"
+				disabled={disabled}
+				{...bind("host_down_alerts")}
+				help="On has no effect while alerts, or the Host agent down alert type, are turned off for the whole server."
+			/>
+			<NumberField
+				label="Down after"
+				min={1}
+				max={86400}
+				suffix="seconds"
+				disabled={disabled}
+				help="How long the agent may be disconnected before the regular check and the WS pill count the host as down. A dropped connection still raises the alert at once; to ignore short ones, set Alert delay in Alert Lifecycle."
+				{...numberBind("host_down_threshold_seconds")}
 			/>
 		</SectionCard>
 	);

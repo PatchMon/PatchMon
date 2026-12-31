@@ -27,6 +27,7 @@ import {
 	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
 } from "../../utils/hostStatus";
+import { hostDownSeconds } from "../../utils/hostStatusSentence";
 import {
 	idLabel,
 	KIND_LABELS,
@@ -253,7 +254,7 @@ const renderHostCell = (column, host, p) => {
 		tickNow,
 		globalAutoUpdate,
 		hostGroups,
-		hostDownThresholdSeconds,
+		hostDownThresholdSeconds: globalHostDownSeconds,
 		updateIntervalMinutes,
 		onSelect,
 		onRename,
@@ -405,6 +406,10 @@ const renderHostCell = (column, host, p) => {
 				);
 			}
 			const seconds = wsStatus.disconnected_seconds_ago;
+			const hostDownThresholdSeconds = hostDownSeconds(
+				host,
+				globalHostDownSeconds,
+			);
 			const withinGrace =
 				typeof seconds === "number" && seconds <= hostDownThresholdSeconds;
 			const protocol = wsStatus.secure ? "WSS" : "WS";

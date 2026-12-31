@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -238,6 +239,13 @@ func (h *PoliciesHandler) checkPolicy(r *http.Request, p *db.Policy) store.Polic
 	return h.check(r, hostsOfPolicies(p.ID))
 }
 
+func reportingOf(s *policy.Settings) policy.ReportingDoc {
+	if s == nil || s.Reporting == nil {
+		return policy.ReportingDoc{}
+	}
+	return *s.Reporting
+}
+
 func integrationsJSON(s *policy.Settings) string {
 	if s == nil || s.Integrations == nil {
 		return "{}"
@@ -250,7 +258,7 @@ func integrationsJSON(s *policy.Settings) string {
 }
 
 // settingsRefusal requires can_reboot_hosts to set a reboot_policy other than never, and can_manage_hosts to
-// change the integrations section, as the patching and per-host integration routes do. before is nil on create.
+// change the integrations or reporting section, as the patching and per-host routes do. before is nil on create.
 func (h *PoliciesHandler) settingsRefusal(w http.ResponseWriter, r *http.Request, before *policy.Settings, after []byte) bool {
 	next, err := policy.Parse(after)
 	if err != nil {
@@ -283,6 +291,10 @@ func (h *PoliciesHandler) settingsRefusal(w http.ResponseWriter, r *http.Request
 			"error": "Changing integration settings needs the can_manage_hosts permission",
 			"code":  "integrations_permission_required",
 		})
+		return true
+	}
+	if !reflect.DeepEqual(reportingOf(before), reportingOf(&next)) && !h.hasPermission(r, "can_manage_hosts") {
+		writePolicyPermissionError(w, errReportingPermission)
 		return true
 	}
 	return false
@@ -589,7 +601,7 @@ func (h *PoliciesHandler) Overrides(w http.ResponseWriter, r *http.Request) {
 		sections := []string{}
 		if s, err := policy.Parse(row.Settings); err == nil {
 			for name, set := range map[string]bool{"schedule": s.Schedule != nil, "reboot": s.Reboot != nil, "run_options": s.RunOptions != nil,
-				"integrations": s.Integrations != nil, "approval": s.Approval != nil, "actions": s.Actions != nil} {
+				"integrations": s.Integrations != nil, "approval": s.Approval != nil, "actions": s.Actions != nil, "reporting": s.Reporting != nil} {
 				if set {
 					sections = append(sections, name)
 				}
