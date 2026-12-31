@@ -285,7 +285,7 @@ func (q *Queries) GetMCPOAuthSessionForUpdate(ctx context.Context, arg GetMCPOAu
 }
 
 const getMCPPatchRequestState = `-- name: GetMCPPatchRequestState :one
-SELECT state, run_id, result, updated_at FROM mcp_patch_requests WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4
+SELECT state, run_id, snapshot, result, updated_at FROM mcp_patch_requests WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4
 `
 
 type GetMCPPatchRequestStateParams struct {
@@ -298,6 +298,7 @@ type GetMCPPatchRequestStateParams struct {
 type GetMCPPatchRequestStateRow struct {
 	State     string             `json:"state"`
 	RunID     string             `json:"run_id"`
+	Snapshot  []byte             `json:"snapshot"`
 	Result    []byte             `json:"result"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
@@ -313,6 +314,7 @@ func (q *Queries) GetMCPPatchRequestState(ctx context.Context, arg GetMCPPatchRe
 	err := row.Scan(
 		&i.State,
 		&i.RunID,
+		&i.Snapshot,
 		&i.Result,
 		&i.UpdatedAt,
 	)

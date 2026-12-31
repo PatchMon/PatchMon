@@ -25,6 +25,7 @@ func (h *PatchingHandler) PreviewSelectedPatch(ctx context.Context, hostID strin
 		if e != nil {
 			return e
 		}
+		h.addSnapshotWarning(ctx, p, rv.notReady)
 		plan = p
 		return errPreviewOnly
 	})
@@ -84,6 +85,7 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 		"pending_approval":   out.PendingApproval,
 		"maintenance_window": w.view(),
 	}
+	h.addSnapshotWarning(ctx, result, out.NotReady)
 	switch {
 	case out.FourEyes != "":
 		result["four_eyes"] = out.FourEyes
@@ -159,7 +161,7 @@ func sameSnapshot(plan map[string]interface{}, snapshot json.RawMessage) bool {
 	if json.Unmarshal(current, &a) != nil || json.Unmarshal(snapshot, &b) != nil {
 		return false
 	}
-	for _, k := range []string{"last_report", "maintenance_window"} {
+	for _, k := range []string{"last_report", "maintenance_window", "snapshot_warnings"} {
 		delete(a, k)
 		delete(b, k)
 	}

@@ -105,7 +105,7 @@ WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4 AND state = 
 RETURNING host_id, run_id, package_names, snapshot;
 
 -- name: GetMCPPatchRequestState :one
-SELECT state, run_id, result, updated_at FROM mcp_patch_requests WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4;
+SELECT state, run_id, snapshot, result, updated_at FROM mcp_patch_requests WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4;
 
 -- name: FinishMCPPatchRequest :exec
 UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now() WHERE id = $1 AND state = 'submitting';

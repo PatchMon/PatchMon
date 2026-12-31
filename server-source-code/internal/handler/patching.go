@@ -1998,6 +1998,7 @@ type runReview struct {
 	scheduleErr      error
 	approvalRequired bool
 	policyRunAt      time.Time
+	notReady         *hypervisor.Reason
 }
 
 type fixedRunTiming struct {
@@ -2220,7 +2221,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	createOpts.Actions = plan.actions
 	if origin.review != nil {
-		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
+		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != "", policyRunAt: policyRunAt, notReady: plan.reason}); e != nil {
 			return nil, e
 		}
 	}

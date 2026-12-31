@@ -231,6 +231,9 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 			return nil, nil, err
 		}
 		list, err := s.filteredHosts(ctx, in, limit)
+		if errors.Is(err, errNoHostGroup) {
+			return nil, nil, err
+		}
 		if err != nil {
 			return nil, nil, errors.New("unable to retrieve hosts")
 		}

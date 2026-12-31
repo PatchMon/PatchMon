@@ -47,6 +47,7 @@ type MCPPatchClaim struct {
 type MCPPatchRequestState struct {
 	State     string
 	RunID     string
+	Snapshot  []byte
 	Result    []byte
 	UpdatedAt time.Time
 }
@@ -69,7 +70,7 @@ func (s *MCPPatchRequestsStore) Claim(ctx context.Context, id string, o MCPPatch
 // State returns the recorded state of an owned intent.
 func (s *MCPPatchRequestsStore) State(ctx context.Context, id string, o MCPPatchRequestOwner) (MCPPatchRequestState, error) {
 	r, err := s.db.DB(ctx).Queries.GetMCPPatchRequestState(ctx, db.GetMCPPatchRequestStateParams{ID: id, UserID: o.UserID, ClientID: o.ClientID, GrantID: o.GrantID})
-	return MCPPatchRequestState{State: r.State, RunID: r.RunID, Result: r.Result, UpdatedAt: r.UpdatedAt.Time}, err
+	return MCPPatchRequestState{State: r.State, RunID: r.RunID, Snapshot: r.Snapshot, Result: r.Result, UpdatedAt: r.UpdatedAt.Time}, err
 }
 
 // Finish records the outcome of a submitting intent.
