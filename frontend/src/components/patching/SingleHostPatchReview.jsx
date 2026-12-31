@@ -71,7 +71,7 @@ const Section = ({ title, children }) => (
 const REPLACED_REASON =
 	"Replaced by a new request with a different reboot setting";
 const LEFTOVER_DRY_RUN_WARNING =
-	"The earlier dry run may still be waiting for approval. Decline it in Runs & History, so that the host is not patched twice.";
+	"The earlier dry run could not be withdrawn. It may still be waiting for approval, or may already have been approved. Check Runs & History before approving anything else, so that the host is not patched twice.";
 
 const notPassedText = ({ status, earlier, error }) =>
 	status === "failed" && !earlier

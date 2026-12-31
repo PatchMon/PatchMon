@@ -582,7 +582,9 @@ describe("switching between the quick review and the wizard", () => {
 			declineRun.mockRejectedValue(new Error("no"));
 			await askWith(/Always reboot/);
 			expect(
-				screen.getByText(/earlier dry run may still be waiting for approval/),
+				screen.getByText(
+					/may still be waiting for approval, or may already have been approved/,
+				),
 			).toBeInTheDocument();
 		});
 	});
