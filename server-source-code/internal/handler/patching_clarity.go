@@ -586,7 +586,7 @@ func (h *PatchingHandler) Preflight(w http.ResponseWriter, r *http.Request) {
 	}
 
 	timing := h.manualRunTimingFrom(ctx, hostID, eff)
-	schedule := map[string]interface{}{"run_at": timing.runAt.UTC().Format(time.RFC3339), "delayed": time.Until(timing.runAt) > 0,
+	schedule := map[string]interface{}{"run_at": timing.startISO(), "delayed": time.Until(timing.runAt) > 0, "timing_error": timing.problemPtr(),
 		"policy_id": timing.policyID, "policy_name": timing.displayName(), "patch_delay_type": timing.schedule.PatchDelayType, "timing_source": timing.source}
 
 	rebootDefault := eff.Reboot.RebootPolicy

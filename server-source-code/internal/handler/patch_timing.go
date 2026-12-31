@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -24,7 +25,7 @@ type runTiming struct {
 	schedule policy.ScheduleSettings
 	// zone is the time zone a fixed time was worked out in.
 	zone string
-	// err is a fixed time that could not be read; runAt is then now.
+	// err says why the policy gives no start time; only a run that skips the timing may start then.
 	err error
 }
 
@@ -51,10 +52,51 @@ func (h *PatchingHandler) manualRunTimingFrom(ctx context.Context, hostID string
 	}
 	t.runAt, t.zone, t.err = policy.ManualStart(t.schedule, time.Now(), h.resolveOrgTimezone(ctx))
 	if t.err != nil {
-		h.log.Warn("patching: the host policy's fixed time cannot be read, so a run starts at once",
-			"host_id", hostID, "policy_id", t.policyID, "fixed_time_utc", t.schedule.FixedTimeUTC, "error", t.err)
+		h.log.Warn("patching: the host policy gives no start time for manual runs", "host_id", hostID, "policy_id", t.policyID, "error", t.err)
 	}
 	return t
+}
+
+const manualStartUnset = "manual_start_unset"
+
+// refusal is the answer to a run that would follow a timing the policy leaves incomplete, or nil.
+func (t *runTiming) refusal() *runRequestError {
+	if t.err == nil {
+		return nil
+	}
+	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": t.problem(), "code": manualStartUnset}}
+}
+
+func (t *runTiming) problem() string {
+	missing := "a fixed time for manual patch runs that cannot be read"
+	switch {
+	case errors.Is(t.err, policy.ErrManualDelayMissing):
+		missing = "a delay for manual patch runs, but no number of minutes"
+	case errors.Is(t.err, policy.ErrManualTimeMissing):
+		missing = "a fixed time for manual patch runs, but no time"
+	}
+	where := "The host policy " + t.source.PolicyName + " sets "
+	if t.source.PolicyID == "" {
+		where = "The host's own policy override sets "
+	}
+	return where + missing + ". Set it in Host Policies, or choose to run immediately"
+}
+
+// startISO is the start time for the API, nil when the policy leaves it incomplete.
+func (t *runTiming) startISO() *string {
+	if t.err != nil {
+		return nil
+	}
+	s := t.runAt.UTC().Format(time.RFC3339)
+	return &s
+}
+
+func (t *runTiming) problemPtr() *string {
+	if t.err == nil {
+		return nil
+	}
+	s := t.problem()
+	return &s
 }
 
 func (t *runTiming) displayName() string {

@@ -3,6 +3,7 @@ import {
 	actionsSummary,
 	COMPLIANCE_MODE_OPTIONS,
 	formatMinutes,
+	MANUAL_START_OPTIONS,
 	NTH_OPTIONS,
 	REBOOT_OPTIONS,
 	RECURRENCE_OPTIONS,
@@ -15,6 +16,7 @@ const ON_OFF = { true: "On", false: "Off" };
 
 const FORMATS = {
 	"schedule.trigger": TRIGGER_OPTIONS,
+	"schedule.patch_delay_type": MANUAL_START_OPTIONS,
 	"schedule.recurrence": RECURRENCE_OPTIONS,
 	"schedule.scope": SCOPE_OPTIONS,
 	"schedule.approval": APPROVAL_OPTIONS,
@@ -35,6 +37,7 @@ const UNITS = {
 
 export const BUILT_IN_VALUES = {
 	"schedule.trigger": "manual",
+	"schedule.patch_delay_type": "immediate",
 	"schedule.scope": "all",
 	"schedule.approval": "auto",
 	"schedule.max_concurrent": 5,

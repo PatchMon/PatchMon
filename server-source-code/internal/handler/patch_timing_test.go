@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -241,5 +242,52 @@ func TestAnUnreadableHostPolicyStartsNothing(t *testing.T) {
 	}
 	if n := countRuns(t, d, h); n != 0 {
 		t.Errorf("%d runs were created", n)
+	}
+}
+
+func TestADelayWithoutItsNumberStartsNothingUnlessToldTo(t *testing.T) {
+	alice, bob := uuid.NewString(), uuid.NewString()
+	d := fourEyesDB(t, false, alice, bob)
+	f := newFourEyesFixture(t, d)
+	asAlice := clarityCaller{t: t, d: d, role: "superadmin", user: alice}
+	h := insertBulkTestHost(t, d, "apt")
+	timingAssign(t, d, timingPolicy(t, d, "Lost delay", 500, `{"patch_delay_type":"delayed"}`), "host", h)
+	refused := func(where string, code int, out map[string]any) {
+		t.Helper()
+		if msg, _ := out["error"].(string); code != http.StatusConflict || out["code"] != manualStartUnset || !strings.Contains(msg, "Lost delay") || !strings.Contains(msg, "no number of minutes") {
+			t.Errorf("%s: %d %v", where, code, out)
+		}
+	}
+
+	_, preview := asAlice.call(f.h.PreviewRun, http.MethodGet, "/patching/preview-run?host_id="+h, nil, "")
+	if msg, _ := preview["timing_error"].(string); preview["run_at_iso"] != nil || !strings.Contains(msg, "no number of minutes") {
+		t.Errorf("preview = %v", preview)
+	}
+	_, pre := asAlice.call(f.h.Preflight, http.MethodGet, "/patching/preflight?host_id="+h, nil, "")
+	if s, _ := pre["schedule"].(map[string]any); s["run_at"] != nil || s["timing_error"] == nil {
+		t.Errorf("preflight = %v", pre["schedule"])
+	}
+
+	code, out := asAlice.call(f.h.Trigger, http.MethodPost, "/patching/trigger", nil, `{"host_id":"`+h+`","patch_type":"patch_all"}`)
+	refused("trigger", code, out)
+	code, out = asAlice.call(f.h.TriggerBulk, http.MethodPost, "/patching/trigger/bulk", nil, `{"host_ids":["`+h+`"],"patch_type":"patch_all"}`)
+	if skipped, _ := out["skipped"].([]any); code != http.StatusOK || len(skipped) != 1 || !strings.Contains(fmt.Sprint(skipped[0]), "no number of minutes") {
+		t.Errorf("bulk: %d %v", code, out)
+	}
+	if n := countRuns(t, d, h); n != 0 {
+		t.Fatalf("%d runs were created", n)
+	}
+
+	pending := clarityRun(t, d, h, "patch_all", "pending_approval", &alice, false, nil)
+	code, raw := approveWith(f.h, d, pending, bob, `{}`)
+	out = nil
+	_ = json.Unmarshal([]byte(raw), &out)
+	refused("approve", code, out)
+	if code, raw := approveWith(f.h, d, pending, bob, `{"schedule_override":"immediate"}`); code != http.StatusOK {
+		t.Errorf("immediate approval: %d %s", code, raw)
+	}
+	clarityExec(t, d, `UPDATE patch_runs SET status = 'cancelled' WHERE host_id = $1`, h)
+	if code, out := asAlice.call(f.h.Trigger, http.MethodPost, "/patching/trigger", nil, `{"host_id":"`+h+`","patch_type":"patch_all","schedule_override":"immediate"}`); code != http.StatusOK {
+		t.Errorf("immediate trigger: %d %v", code, out)
 	}
 }

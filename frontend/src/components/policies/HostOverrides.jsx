@@ -81,7 +81,7 @@ const isOverrideOwn = (src) => src?.kind === "host" && !src?.policy_id;
 export const inheritedSchedule = (effective) => {
 	const out = {};
 	if (!effective?.schedule) return out;
-	for (const key of ["trigger", "recurrence"]) {
+	for (const key of ["trigger", "recurrence", "patch_delay_type"]) {
 		const value = effective.schedule[key];
 		if (
 			value !== null &&

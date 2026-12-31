@@ -894,11 +894,12 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"host_id":          hostID,
 		"host_name":        hostName,
-		"run_at_iso":       timing.runAt.UTC().Format(time.RFC3339),
+		"run_at_iso":       timing.startISO(),
 		"policy_name":      timing.displayName(),
 		"policy_id":        timing.policyID,
 		"patch_delay_type": timing.schedule.PatchDelayType,
 		"timing_source":    timing.source,
+		"timing_error":     timing.problemPtr(),
 		"agent_connected":  agentConnectedState(r.Context(), h.registry, host.ApiID),
 	})
 }
@@ -1231,6 +1232,10 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			h.log.Error("patching: could not read the host policy's timing for approval", "validation_run_id", validationID, "error", err)
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": policyLoadFailed})
+			return
+		}
+		if e := timing.refusal(); e != nil && body.ScheduleOverride != "immediate" {
+			writeRunRequestError(w, e)
 			return
 		}
 		runAt = timing.runAt
@@ -2097,6 +2102,9 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		if err != nil {
 			h.log.Error("patching: could not read the host policy's timing", "host_id", host.ID, "error", err)
 			return nil, serverRunError(policyLoadFailed)
+		}
+		if e := timing.refusal(); e != nil && !body.DryRun && !body.PendingApproval && body.ScheduleOverride != "immediate" {
+			return nil, e
 		}
 		runAt, scheduleErr = timing.runAt, timing.err
 		policyID, policyNamePtr, policySnapshot = timing.idPtr(), timing.namePtr(), timing.snapshot()

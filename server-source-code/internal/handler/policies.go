@@ -613,7 +613,7 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, errs)
 		return
 	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, false) {
+	if h.refuseIncompleteSchedule(w, r, in.Settings, false) {
 		return
 	}
 	if h.settingsRefusal(w, r, nil, in.Settings) {
@@ -663,7 +663,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Policy change failed")
 		return
 	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, cur.IsDefault) {
+	if h.refuseIncompleteSchedule(w, r, in.Settings, cur.IsDefault) {
 		return
 	}
 	if h.settingsRefusal(w, r, &stored, in.Settings) {
@@ -930,6 +930,10 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 			writeValidation(w, errs)
 			return
 		}
+		if errs := policy.CheckManualStart(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
+			writeValidation(w, prefixSettings(errs))
+			return
+		}
 		if policy.TouchesWindow(&s) {
 			if errs := policy.CheckWindow(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
 				writeWindowIncomplete(w, errs, whereOnHost)
@@ -1066,8 +1070,8 @@ func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http
 		writeValidation(w, []policy.FieldError{{Field: "kind", Message: "send either ids or kind, not both"}})
 		return
 	case b.Kind != "":
-		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" && b.Kind != "patch_exclusion" {
-			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group, legacy_integrations or patch_exclusion"}})
+		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" && b.Kind != "patch_exclusion" && b.Kind != "delay_missing" {
+			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group, legacy_integrations, patch_exclusion or delay_missing"}})
 			return
 		}
 		n, err = h.store.AcknowledgeUpgradeNotesOfKind(r.Context(), b.Kind)

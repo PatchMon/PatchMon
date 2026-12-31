@@ -82,6 +82,21 @@ const windowText = (s) => {
 	return `${s.window_start} for ${mins} min`;
 };
 
+const manualStartText = (s) => {
+	switch (s.patch_delay_type) {
+		case "delayed":
+			return s.delay_minutes != null
+				? `${s.delay_minutes} min after someone starts them`
+				: "After a delay, but no number of minutes is set";
+		case "fixed_time":
+			return s.fixed_time_utc
+				? `At ${s.fixed_time_utc} (${s.timezone || "organisation time zone"})`
+				: "At a fixed time, but no time is set";
+		default:
+			return "Immediately";
+	}
+};
+
 export const POLICY_SECTIONS = [
 	{
 		id: "schedule",
@@ -101,6 +116,11 @@ export const POLICY_SECTIONS = [
 						? `${e.schedule.delay_minutes} min`
 						: null,
 				hidden: (e) => e.schedule?.trigger !== "on_available_delay",
+			},
+			{
+				key: "schedule.patch_delay_type",
+				label: "Manual patch runs start",
+				value: (e) => manualStartText(e.schedule || {}),
 			},
 			{
 				key: "schedule.recurrence",

@@ -129,6 +129,31 @@ describe("cleanSchedule", () => {
 		expect(cleanSchedule({ delay_minutes: 30 })).toEqual({});
 	});
 
+	it("keeps the delay of manual runs, whatever the trigger", () => {
+		const own = { trigger: "manual", patch_delay_type: "delayed" };
+		expect(cleanSchedule({ ...own, delay_minutes: 30 })).toEqual({
+			...own,
+			delay_minutes: 30,
+		});
+		expect(
+			cleanSchedule(
+				{ delay_minutes: 30 },
+				{ override: true, inherited: { patch_delay_type: "delayed" } },
+			),
+		).toEqual({ delay_minutes: 30 });
+		expect(
+			cleanSchedule({ patch_delay_type: "immediate", delay_minutes: 30 }),
+		).toEqual({ patch_delay_type: "immediate" });
+	});
+
+	it("keeps the fixed time only while manual runs use it", () => {
+		const own = { patch_delay_type: "fixed_time", fixed_time_utc: "02:00" };
+		expect(cleanSchedule(own)).toEqual(own);
+		expect(
+			cleanSchedule({ patch_delay_type: "delayed", fixed_time_utc: "02:00" }),
+		).toEqual({ patch_delay_type: "delayed" });
+	});
+
 	it("drops the delay unless the trigger waits", () => {
 		expect(
 			cleanSchedule({ trigger: "on_available", delay_minutes: 30 }),

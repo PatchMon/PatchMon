@@ -71,9 +71,9 @@ func (h *PoliciesHandler) defaultSettings(ctx context.Context) (*policy.Settings
 	return &s, nil
 }
 
-// refuseIncompleteWindow refuses settings whose recurring window, combined with the Default policy, can never
-// open. What the change does to the windows other policies and host overrides inherit is checked by windowCheck.
-func (h *PoliciesHandler) refuseIncompleteWindow(w http.ResponseWriter, r *http.Request, raw []byte, isDefault bool) bool {
+// refuseIncompleteSchedule refuses settings that, combined with the Default policy, have a recurring window that
+// can never open or a manual start without its delay or time. What the change does to the windows other policies and host overrides inherit is checked by windowCheck.
+func (h *PoliciesHandler) refuseIncompleteSchedule(w http.ResponseWriter, r *http.Request, raw []byte, isDefault bool) bool {
 	s, err := policy.Parse(raw)
 	if err != nil {
 		writeValidation(w, []policy.FieldError{{Field: "settings", Message: err.Error()}})
@@ -82,6 +82,10 @@ func (h *PoliciesHandler) refuseIncompleteWindow(w http.ResponseWriter, r *http.
 	if isDefault {
 		if errs := policy.CheckWindow(&s); len(errs) > 0 {
 			writeWindowIncomplete(w, errs, "on this policy")
+			return true
+		}
+		if errs := policy.CheckManualStart(&s); len(errs) > 0 {
+			writeValidation(w, prefixSettings(errs))
 			return true
 		}
 		return false
@@ -93,6 +97,10 @@ func (h *PoliciesHandler) refuseIncompleteWindow(w http.ResponseWriter, r *http.
 	}
 	if errs := policy.CheckWindow(&s, def); len(errs) > 0 {
 		writeWindowIncomplete(w, errs, whereOnPolicy)
+		return true
+	}
+	if errs := policy.CheckManualStart(&s, def); len(errs) > 0 {
+		writeValidation(w, prefixSettings(errs))
 		return true
 	}
 	return false
