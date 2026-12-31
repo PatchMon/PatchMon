@@ -700,7 +700,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 
 **12. After the upgrade**
 
-- **Secrets.** Check that `JWT_SECRET` in your `.env` is a generated value, for example the 128 characters that `openssl rand -hex 64` prints. If it is not, replace it and run `docker compose up -d`. Everybody then has to sign in again.
+- **`JWT_SECRET`.** Check that its value in your `.env` is a generated one, for example the 128 characters that `openssl rand -hex 64` prints, and not a command. If it is not: run `openssl rand -hex 64`, put the value it prints in place of the old one, and run `docker compose up -d server`. Everybody then has to sign in again; hosts, settings and saved passwords are not affected. You can do this before or after the upgrade. Do not change `AI_ENCRYPTION_KEY` or `SESSION_SECRET` at the same time: saved passwords and keys are encrypted with them and could no longer be read.
 - **Backup codes.** If you ever regenerated your two-factor backup codes in an earlier version, do it again in **My Profile**. That page did not show the new codes, so the ones you wrote down no longer work.
 - **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
 - **Scripts that use the API.** Some lists now have an end, for example 1,000 alerts in one answer: [Most Rows in One Answer](#most-rows-in-one-answer) shows how to get the rest. Requests that change the old patch policies (`/api/v1/patching/policies`) are answered with `410`.
