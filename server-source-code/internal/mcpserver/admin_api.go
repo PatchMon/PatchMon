@@ -331,6 +331,7 @@ func (s *Server) CreateClient(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "A client with this ID already exists")
 		return
 	}
+	s.clientAdded(r.Context(), Client{ID: req.ID, Name: req.Name}, SourceDatabase, actorID(r))
 	c, err := s.admin().Client(r.Context(), req.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "Failed to register client")

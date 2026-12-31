@@ -26,6 +26,7 @@ type storage struct {
 	requestClient string
 	redirect      string
 	fetch         func(context.Context, string) (Client, time.Duration, error)
+	added         func(context.Context, Client)
 	log           *slog.Logger
 }
 
@@ -131,7 +132,7 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		}
 		return Client{}, clientError{refusal}
 	}
-	enabled, err := s.q(ctx).UpsertMetadataClient(ctx, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
+	enabled, added, err := s.q(ctx).UpsertMetadataClient(ctx, id, c.Name, c.RedirectURIs, time.Now().Add(ttl))
 	if errors.Is(err, pgx.ErrNoRows) {
 		r, err := s.q(ctx).Client(ctx, id)
 		if err != nil {
@@ -141,6 +142,9 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 	}
 	if err != nil {
 		return Client{}, lookupError(err)
+	}
+	if added && s.added != nil {
+		s.added(ctx, c)
 	}
 	if !enabled {
 		return Client{}, clientError{clientDisabled}

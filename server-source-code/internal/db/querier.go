@@ -1626,7 +1626,7 @@ type Querier interface {
 	UpsertHostVulnerabilities(ctx context.Context, arg UpsertHostVulnerabilitiesParams) error
 	UpsertHypervisor(ctx context.Context, arg UpsertHypervisorParams) error
 	UpsertHypervisorGuests(ctx context.Context, arg UpsertHypervisorGuestsParams) error
-	UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (bool, error)
+	UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (UpsertMCPOAuthMetadataClientRow, error)
 	UpsertMCPSettings(ctx context.Context, arg UpsertMCPSettingsParams) (UpsertMCPSettingsRow, error)
 	UpsertPatchRunItemsFromAgent(ctx context.Context, arg UpsertPatchRunItemsFromAgentParams) error
 	UpsertPendingConfig(ctx context.Context, arg UpsertPendingConfigParams) error

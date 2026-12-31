@@ -386,6 +386,8 @@ Auto-enrolment tokens and per-integration API credentials:
 - **Auto-enrolment tokens**: tokens that let enrolment scripts register new hosts without a human in the loop. Each has a daily host limit, and can have an expiry date, allowed IP addresses and one default host group. A token is for Proxmox LXC containers or for direct hosts.
 - **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget. These tokens cannot enrol hosts; create an auto-enrolment token for that.
 
+Creating any of them raises the **API credential created** alert (`api_credential_created`), which appears on the Alerts page by default. See [Alert types](#alerts-overview).
+
 ##### macOS configuration profiles {#macos-configuration-profile}
 
 On the **Auto-enrolment (direct)** tab you can download a macOS configuration profile (`.mobileconfig`) for a direct host token (other token types are refused), to deploy through your MDM (Jamf, Intune, Kandji and similar) together with `PatchMonAgent.pkg`. Macs with the profile enrol themselves with that token when the agent starts. The profile also pre-approves the agent's background service, so users do not get a prompt they could decline.
@@ -4969,13 +4971,15 @@ The server raises the following alert types. Each can be individually enabled, t
 | `user_created` | security | An administrator creates a user, or the first superadmin is created. Accounts created by SSO or Discord sign-in do not raise it |
 | `user_role_changed` | security | An administrator changes a user's role. SSO role sync does not raise it |
 | `user_tfa_disabled` | security | A user's two-factor authentication is removed, by the user or by an administrator's reset |
+| `api_credential_created` | security | A credential is created under **Settings → API integrations**: a scoped credential, a GetHomepage credential or an auto-enrolment token. Displayed as **API credential created**, severity **Warning**, with its name and kind, who created it, what it gives access to, when it expires and its allowed IP addresses. It never contains the token key or secret. Changing or deleting a credential does not raise it. On by default and routed to Internal Alerts |
+| `mcp_client_added` | security | An AI assistant (MCP) client is added: a user registers it, or it connects for the first time and is added from its metadata document. Displayed as **MCP client added**, severity **Warning**, with the client's name and ID, how it was added, and the user who registered it or was connecting. Later connections, metadata updates and enabling or disabling the client do not raise it, and neither do clients the operator sets in `MCP_CLIENTS`. On by default and routed to Internal Alerts |
 | `sso_fallback_login` | system | A superadmin signs in with a password because the SSO provider is unreachable (see **Superadmin password login if SSO is down**) |
 | `sso_fallback_refused` | system | A superadmin without two-factor authentication gives the correct password while the SSO provider is unreachable, and is refused |
 | `oidc_role_sync_refused` | system | An SSO sign-in with role sync on would have demoted the last active superadmin, or the last active administrator, so the user kept their role |
 
 #### Failures on the Alerts page {#failures-on-the-alerts-page}
 
-Failed patch runs (`patch_run_failed`), failed reboots (`host_reboot_failed`) and failed compliance scans (`compliance_scan_failed`) each have an Internal Alerts event rule out of the box (all hosts, any severity), so they appear on the Alerts page without any setup. Host down, server update, agent update, policy rollout halted and host re-enrolled are routed the same way. An upgrade adds a rule only for a failure that none of your Internal Alerts rules covers yet, counting rules for all events and disabled rules, so a rule you already set up is never doubled or changed. You can edit, disable or delete these rules like any other.
+Failed patch runs (`patch_run_failed`), failed reboots (`host_reboot_failed`) and failed compliance scans (`compliance_scan_failed`) each have an Internal Alerts event rule out of the box (all hosts, any severity), so they appear on the Alerts page without any setup. Host down, server update, agent update, policy rollout halted, host re-enrolled, API credential created and MCP client added are routed the same way. An upgrade adds a rule only for a failure that none of your Internal Alerts rules covers yet, counting rules for all events and disabled rules, so a rule you already set up is never doubled or changed. You can edit, disable or delete these rules like any other.
 
 If one of these failures is not covered by an Internal Alerts rule, for example because you deleted its rule, **Reporting → Event Rules** says which failures do not reach the Alerts page and offers **Send to Internal Alerts**, which adds the missing rules in one click. To be told elsewhere as well, add rules for the same events to an email, chat or webhook destination.
 
@@ -5417,7 +5421,7 @@ Pick from the same set documented in [Alerts Overview](#alerts-overview). `host_
 
 If both **host groups** and **individual hosts** are set, the event must satisfy **both** filters. In practice you usually pick one or the other, not both.
 
-Events without a host context (e.g. `server_update`, `user_created`) are filtered out by **any** host scope you add. Leave both scope fields empty to match those as well.
+Events without a host context (e.g. `server_update`, `user_created`, `api_credential_created`) are filtered out by **any** host scope you add. Leave both scope fields empty to match those as well.
 
 #### Severity, delay, and lifecycle
 
@@ -6847,6 +6851,8 @@ Most clients that publish a metadata document need nothing from you. Use **Regis
 3. Click **Register client**.
 
 For `http://` redirect URIs on `localhost`, `127.0.0.1` or `[::1]`, the port may differ at sign-in, because many desktop clients pick a free port each time; the address and path must still match. A redirect URI cannot be edited later: to change one, disable the client and register a new client ID.
+
+A client added from its metadata document, or registered on this page, raises the **MCP client added** alert (`mcp_client_added`) once, which appears on the Alerts page by default. Clients set in `MCP_CLIENTS` do not raise it. See [Alert types](#alerts-overview).
 
 **Disabling a client** revokes every connection to it straight away. Users cannot connect it again until you enable it, and enabling it does not bring old connections back: each user approves it again.
 

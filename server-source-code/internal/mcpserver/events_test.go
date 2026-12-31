@@ -1,0 +1,189 @@
+package mcpserver
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+)
+
+type recordedEvents struct {
+	mu     sync.Mutex
+	events []notifications.Event
+	stored func() bool
+	early  int
+}
+
+func (e *recordedEvents) Raise(_ context.Context, _ string, build func(string) notifications.Event) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stored != nil && !e.stored() {
+		e.early++
+	}
+	e.events = append(e.events, build("alice"))
+}
+
+func (e *recordedEvents) take() []notifications.Event {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	out := e.events
+	e.events = nil
+	return out
+}
+
+func (f *fixture) clientStored(id string) bool {
+	var n int
+	err := f.db.RawQueryRow(context.Background(), `SELECT count(*) FROM mcp_oauth_clients WHERE id = $1`, id).Scan(&n)
+	return err == nil && n == 1
+}
+
+func (f *fixture) newMetadataClient() (*metadataHost, string, url.Values) {
+	h := newMetadataHost(f.t)
+	f.s.cimd = h.dialer(true)
+	path := "/" + uuid.NewString() + "/client"
+	id := h.set(path, "", nil, 0)
+	h.set(path, metadataDoc(id), nil, 0)
+	return h, id, f.metadataQuery(id, "http://127.0.0.1:43123/callback")
+}
+
+func (f *fixture) expireMetadata(id string) {
+	f.t.Helper()
+	if _, err := f.db.Exec(context.Background(), `UPDATE mcp_oauth_clients SET metadata_expires_at = now() - interval '1 minute' WHERE id = $1`, id); err != nil {
+		f.t.Fatal(err)
+	}
+	f.s.cimdCache.forget()
+}
+
+func TestAMetadataClientRaisesOneEventWhenItIsAdded(t *testing.T) {
+	f := newFixture(t)
+	h, id, q := f.newMetadataClient()
+	events := &recordedEvents{stored: func() bool { return f.clientStored(id) }}
+	f.s.SetEvents(events)
+	connect := func(want int) {
+		t.Helper()
+		if out := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); out.Code != want {
+			t.Fatalf("%d %s", out.Code, out.Body)
+		}
+	}
+	connect(200)
+	got := events.take()
+	if len(got) != 1 || events.early != 0 {
+		t.Fatalf("%d events, %d before the client was stored", len(got), events.early)
+	}
+	ev := got[0]
+	if ev.Type != "mcp_client_added" || ev.Severity != "warning" || ev.Title != "MCP Client Added - Metadata app" ||
+		ev.Message != "The MCP client \"Metadata app\" was added from its metadata document when alice first connected it.\nClient ID: "+id ||
+		ev.ReferenceType != "mcp_client" || ev.ReferenceID != id || ev.Metadata["source"] != "metadata_document" || ev.Metadata["user_id"] != f.user {
+		t.Errorf("%+v", ev)
+	}
+
+	connect(200)
+	f.code(q)
+	f.expireMetadata(id)
+	hits := h.hits.Load()
+	connect(200)
+	if h.hits.Load() == hits {
+		t.Fatal("the metadata was not refreshed")
+	}
+	for _, body := range []string{`{"enabled":false}`, `{"enabled":true}`} {
+		if out := apiCall(f.s, f.user, "PATCH", "/api/v1/mcp/clients/"+url.PathEscape(id), body); out.Code != 200 {
+			t.Fatalf("%d %s", out.Code, out.Body)
+		}
+	}
+	f.expireMetadata(id)
+	connect(200)
+	if got := events.take(); len(got) != 0 {
+		t.Errorf("later use raised %+v", got)
+	}
+}
+
+func TestParallelFirstConnectionsRaiseOneEvent(t *testing.T) {
+	f := newFixture(t)
+	_, id, q := f.newMetadataClient()
+	events := &recordedEvents{}
+	f.s.SetEvents(events)
+	var wg sync.WaitGroup
+	codes := make([]int, 12)
+	for i := range codes {
+		wg.Go(func() { codes[i] = f.browser("GET", "/oauth/authorize?"+q.Encode(), nil).Code })
+	}
+	wg.Wait()
+	for _, code := range codes {
+		if code != 200 {
+			t.Fatalf("%v", codes)
+		}
+	}
+	if got := events.take(); len(got) != 1 || !f.clientStored(id) {
+		t.Errorf("%d events", len(got))
+	}
+}
+
+func TestOnlyOneOfParallelUpsertsAddsTheClient(t *testing.T) {
+	f := newFixture(t)
+	id := "https://example.com/" + uuid.NewString()
+	st := f.s.storage(httptest.NewRequest("GET", "/", nil))
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	added := 0
+	for range 16 {
+		wg.Go(func() {
+			enabled, isNew, err := st.q(context.Background()).UpsertMetadataClient(context.Background(), id, "App", []string{"http://localhost/callback"}, time.Now().Add(time.Hour))
+			mu.Lock()
+			defer mu.Unlock()
+			if err != nil || !enabled {
+				t.Errorf("enabled %v, %v", enabled, err)
+			}
+			if isNew {
+				added++
+			}
+		})
+	}
+	wg.Wait()
+	if added != 1 {
+		t.Errorf("%d calls added the client", added)
+	}
+}
+
+func TestARegisteredClientRaisesOneEvent(t *testing.T) {
+	f := newFixture(t)
+	id := "app-" + uuid.NewString()
+	events := &recordedEvents{stored: func() bool { return f.clientStored(id) }}
+	f.s.SetEvents(events)
+	register := func(id, name string) int {
+		return apiCall(f.s, f.user, "POST", "/api/v1/mcp/clients", `{"id":"`+id+`","name":"`+name+`","redirect_uris":["http://localhost/callback"]}`).Code
+	}
+	if code := register(id, `Codex\nClient ID: other\u202e`); code != http.StatusCreated {
+		t.Fatal(code)
+	}
+	got := events.take()
+	if len(got) != 1 || events.early != 0 {
+		t.Fatalf("%d events, %d before the client was stored", len(got), events.early)
+	}
+	if ev := got[0]; ev.Type != "mcp_client_added" || ev.ReferenceID != id || ev.Metadata["source"] != "database" || ev.Metadata["user_id"] != f.user ||
+		ev.Title != "MCP Client Added - CodexClient ID: other" || ev.Message != "The MCP client \"CodexClient ID: other\" was registered by alice.\nClient ID: "+id {
+		t.Errorf("%+v", ev)
+	}
+	for name, want := range map[string]struct {
+		id   string
+		code int
+	}{"the same ID": {id, 409}, "an environment client": {"test", 409}, "an invalid ID": {"a b", 400}} {
+		if code := register(want.id, "x"); code != want.code {
+			t.Errorf("%s: %d", name, code)
+		}
+	}
+	f.token(f.authorizeQuery())
+	if got := events.take(); len(got) != 0 {
+		t.Errorf("raised %+v", got)
+	}
+	f.s.SetEvents(nil)
+	if code := register("app-"+uuid.NewString(), "x"); code != http.StatusCreated {
+		t.Errorf("without events: %d", code)
+	}
+}

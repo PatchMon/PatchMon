@@ -355,6 +355,10 @@ func (e *Emitter) injectAppLink(ctx context.Context, d *database.DB, ev Event) m
 		link = baseURL + "/vulnerabilities?cve=" + url.QueryEscape(ev.ReferenceID)
 	case "user":
 		link = baseURL + "/settings/users"
+	case "api_credential":
+		link = baseURL + "/settings/integrations"
+	case "mcp_client":
+		link = baseURL + "/settings/mcp"
 	case "test":
 		link = baseURL + "/reporting"
 	default:

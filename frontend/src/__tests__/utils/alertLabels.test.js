@@ -20,6 +20,8 @@ describe("formatAlertType", () => {
 		["host_recovered", "Host agent recovered"],
 		["host_reenrolled", "Host re-enrolled"],
 		["guest_snapshot_stuck", "Guest stuck after a snapshot"],
+		["api_credential_created", "API credential created"],
+		["mcp_client_added", "MCP client added"],
 	])("labels %s as the Event Rules list does", (type, label) => {
 		expect(formatAlertType(type)).toBe(label);
 	});
@@ -32,7 +34,7 @@ describe("formatAlertType", () => {
 	});
 
 	it("uses sentence case for every label", () => {
-		const acronyms = new Set(["SSH", "SSO", "2FA"]);
+		const acronyms = new Set(["SSH", "SSO", "2FA", "API", "MCP"]);
 		const offenders = EVENT_TYPE_OPTIONS.filter(({ label }) =>
 			label
 				.split(" ")

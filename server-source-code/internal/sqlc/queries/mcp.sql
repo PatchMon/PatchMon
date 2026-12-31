@@ -13,7 +13,7 @@ VALUES ($1, $2, $3, 'metadata_document', now(), $4)
 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, redirect_uris = EXCLUDED.redirect_uris,
   metadata_fetched_at = EXCLUDED.metadata_fetched_at, metadata_expires_at = EXCLUDED.metadata_expires_at
 WHERE mcp_oauth_clients.source = 'metadata_document'
-RETURNING enabled;
+RETURNING enabled, (xmax = 0)::boolean AS added;
 
 -- name: InsertMCPOAuthSession :exec
 INSERT INTO mcp_oauth_sessions (kind, signature, grant_id, request, expires_at) VALUES ($1, $2, $3, $4, $5);

@@ -24,6 +24,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/license"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtime"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -58,6 +59,13 @@ type AutoEnrollmentHandler struct {
 	guard      *PolicyGuard
 	loopNotes  *CoordinationLoopNotifier
 	perms      *store.PermissionsStore
+	events     *SecurityEvents
+}
+
+// WithSecurityEvents raises an event for each new credential.
+func (h *AutoEnrollmentHandler) WithSecurityEvents(e *SecurityEvents) *AutoEnrollmentHandler {
+	h.events = e
+	return h
 }
 
 // WithPermissions lets a token carry only the host scopes its creator's role covers.
@@ -232,7 +240,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	now := pgtime.Now()
 	id := uuid.New().String()
 
-	err = h.tokens.Create(r.Context(), db.CreateAutoEnrollmentTokenParams{
+	created := db.CreateAutoEnrollmentTokenParams{
 		ID:                 id,
 		TokenName:          req.TokenName,
 		TokenKey:           tokenKey,
@@ -246,7 +254,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Metadata:           metadataBytes,
 		Scopes:             scopesBytes,
 		UpdatedAt:          now,
-	})
+	}
+	err = h.tokens.Create(r.Context(), created)
 	if writeNoRoom(w, err) {
 		return
 	}
@@ -265,6 +274,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, msg)
 		return
 	}
+
+	h.events.Raise(r.Context(), userID, func(actor string) notifications.Event { return credentialCreatedEvent(created, actor) })
 
 	// Fetch back with joins so we have host_groups and users in response
 	row, err := h.tokens.GetByID(r.Context(), id)
