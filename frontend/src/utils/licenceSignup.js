@@ -36,7 +36,14 @@ export const installUsage = (status) => ({
 	macs: status?.seats?.macos_agents,
 });
 
-export const signupURL = (portalBase, installId, returnURL, state, usage) => {
+export const signupURL = (
+	portalBase,
+	installId,
+	returnURL,
+	state,
+	usage,
+	{ offline = false } = {},
+) => {
 	const params = new URLSearchParams({
 		product: "patchmon",
 		intent: "selfhosted",
@@ -50,6 +57,7 @@ export const signupURL = (portalBase, installId, returnURL, state, usage) => {
 			params.set(key, String(Math.min(Math.max(value, 0), MAX_USAGE_PARAM)));
 		}
 	}
+	if (offline) params.set("offline", "1");
 	return `${portalBase}/customer-signup?${params.toString()}`;
 };
 

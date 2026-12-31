@@ -143,6 +143,17 @@ func (h *LicenseHandler) Status(w http.ResponseWriter, r *http.Request) {
 	h.writeStatus(w, r, http.StatusOK)
 }
 
+// Reach handles GET /license/reach.
+func (h *LicenseHandler) Reach(w http.ResponseWriter, r *http.Request) {
+	state, err := h.svc.Reach(r.Context())
+	if err != nil {
+		h.writeErr(w, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	JSON(w, http.StatusOK, map[string]license.ReachState{"state": state})
+}
+
 // Activate handles POST /license/activate.
 func (h *LicenseHandler) Activate(w http.ResponseWriter, r *http.Request) {
 	var req struct {

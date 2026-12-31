@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	licenceManageURL,
 	SIGNUP_STATE_KEY,
+	signupURL,
 	startSignup,
 	takeSignupFromWizard,
 	WIZARD_SIGNUP_KEY,
@@ -63,5 +64,18 @@ describe("licenceManageURL", () => {
 			`${base}/patchmon/self-hosted/setup?install=a%20b%26c`,
 		);
 		expect(licenceManageURL(base, {})).toBe(`${base}/patchmon/pricing`);
+	});
+});
+
+describe("signupURL", () => {
+	const args = ["https://portal.example.invalid", "i", "r", "s", undefined];
+
+	it("names an offline server only when told to", () => {
+		expect(signupURL(...args)).not.toContain("offline");
+		expect(
+			new URL(signupURL(...args, { offline: true })).searchParams.get(
+				"offline",
+			),
+		).toBe("1");
 	});
 });

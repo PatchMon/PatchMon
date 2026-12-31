@@ -145,6 +145,7 @@ describe("SettingsBilling", () => {
 			});
 			await waitFor(() => expect(button).toBeEnabled());
 			fireEvent.click(button);
+			await waitFor(() => expect(assign).toHaveBeenCalled());
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
 			expect(url.searchParams.get("install")).toBe("inst-1");
@@ -160,6 +161,7 @@ describe("SettingsBilling", () => {
 			const button = await screen.findByRole("button", { name: "See prices" });
 			await waitFor(() => expect(button).toBeEnabled());
 			fireEvent.click(button);
+			await waitFor(() => expect(assign).toHaveBeenCalled());
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
 			expect(url.searchParams.get("install")).toBe("inst-1");
@@ -223,6 +225,7 @@ describe("SettingsBilling", () => {
 		await withAssign(async (assign) => {
 			renderPage({ state: "read_only", trial: true });
 			fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
+			await waitFor(() => expect(assign).toHaveBeenCalled());
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.origin + url.pathname).toBe(`${PORTAL}/customer-signup`);
 			expect(url.searchParams.get("install")).toBe("inst-1");
@@ -239,6 +242,7 @@ describe("SettingsBilling", () => {
 		await withAssign(async (assign) => {
 			renderPage({ state: "active", trial: true, plan: "pro", edition: "pro" });
 			fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
+			await waitFor(() => expect(assign).toHaveBeenCalled());
 			const url = new URL(assign.mock.calls[0][0]);
 			expect(url.pathname).toBe("/customer-signup");
 		});

@@ -26,6 +26,7 @@ func TestLicenceTrialCancelAndClaimRoutesNeedManageLicence(t *testing.T) {
 	t.Setenv("AI_ENCRYPTION_KEY", "router-test-encryption-key-0123456")
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("CORS_ORIGIN", "http://example.com")
+	t.Setenv("PATCHMON_LICENSE_SERVER_URL", "http://127.0.0.1:9")
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -76,16 +77,17 @@ func TestLicenceTrialCancelAndClaimRoutesNeedManageLicence(t *testing.T) {
 		}
 		return resp.Token
 	}
-	call := func(tok, path, body string) int {
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+	send := func(method, tok, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		if tok != "" {
 			req.Header.Set("Authorization", "Bearer "+tok)
 		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
-		return rec.Code
+		return rec
 	}
+	call := func(tok, path, body string) int { return send(http.MethodPost, tok, path, body).Code }
 
 	plain, manager := token(newUser(plainRole)), token(newUser(managerRole))
 	routes := []struct{ path, body string }{
@@ -103,5 +105,14 @@ func TestLicenceTrialCancelAndClaimRoutesNeedManageLicence(t *testing.T) {
 		if got := call(manager, r.path, r.body); got == http.StatusForbidden || got == http.StatusUnauthorized {
 			t.Errorf("%s with can_manage_license: got %d", r.path, got)
 		}
+	}
+	const reach = "/api/v1/license/reach"
+	for tok, want := range map[string]int{"": http.StatusUnauthorized, plain: http.StatusForbidden, manager: http.StatusOK} {
+		if got := send(http.MethodGet, tok, reach, "").Code; got != want {
+			t.Errorf("%s: got %d, want %d", reach, got, want)
+		}
+	}
+	if got := strings.TrimSpace(send(http.MethodGet, manager, reach+"?server_url=https://example.test", "").Body.String()); got != `{"state":"bad_address"}` {
+		t.Errorf("%s answered %s", reach, got)
 	}
 }

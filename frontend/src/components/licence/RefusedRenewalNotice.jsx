@@ -1,16 +1,14 @@
 import { AlertTriangle } from "lucide-react";
 import ProvidedRefusedNotice from "../../ee/msp/fleet/ProvidedRefusedNotice";
 import { managedText } from "../../ee/msp/fleet/providedText";
+import { usePortalSignup } from "../../hooks/usePortalSignup";
 import { refusedRenewalText } from "../../utils/licenceDisplay";
-import {
-	installUsage,
-	portalBaseURL,
-	startSignup,
-} from "../../utils/licenceSignup";
+import { portalBaseURL } from "../../utils/licenceSignup";
 import PortalButton from "./PortalButton";
 
 const RefusedRenewalNotice = ({ account }) => {
 	const { refused, cloud, settings, status, linkTo, manager } = account;
+	const portal = usePortalSignup();
 	if (!refused) return null;
 	if (account.provided) {
 		return (
@@ -48,17 +46,11 @@ const RefusedRenewalNotice = ({ account }) => {
 			{manager ? null : newLicence ? (
 				<button
 					type="button"
-					onClick={() =>
-						startSignup(
-							portalBaseURL(settings),
-							installId,
-							installUsage(status),
-						)
-					}
-					disabled={!installId}
+					onClick={() => portal.signup(status, "Get a new licence")}
+					disabled={!installId || portal.busy}
 					className="btn-outline min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed"
 				>
-					Get a new licence
+					{portal.text("Get a new licence")}
 				</button>
 			) : (
 				<PortalButton
