@@ -700,6 +700,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 
 **12. After the upgrade**
 
+- **Secrets.** Check that `JWT_SECRET` in your `.env` is a generated value, for example the 128 characters that `openssl rand -hex 64` prints. If it is not, replace it and run `docker compose up -d`. Everybody then has to sign in again.
 - **Backup codes.** If you ever regenerated your two-factor backup codes in an earlier version, do it again in **My Profile**. That page did not show the new codes, so the ones you wrote down no longer work.
 - **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
 - **Scripts that use the API.** Some lists now have an end, for example 1,000 alerts in one answer: [Most Rows in One Answer](#most-rows-in-one-answer) shows how to get the rest. Requests that change the old patch policies (`/api/v1/patching/policies`) are answered with `410`.
@@ -2564,11 +2565,13 @@ The server will refuse to start if either of these is missing or empty.
 | `DATABASE_URL` | _(none)_ | **Yes** | PostgreSQL connection string. |
 | `JWT_SECRET` | _(none)_ | **Yes** | Secret key used to sign JWT tokens. Must be a strong, randomly generated value. |
 
+Generate the secret first with `openssl rand -hex 64`, then paste the value it prints into `.env`. Commands are not run inside `.env`.
+
 **Examples:**
 
 ```bash
 DATABASE_URL="postgresql://patchmon_user:strongpassword@localhost:5432/patchmon_db"
-JWT_SECRET="$(openssl rand -hex 64)"
+JWT_SECRET=<paste the generated value>
 ```
 
 > Keep `JWT_SECRET` stable across restarts. Changing it invalidates all active sessions and forces every user to log in again.
@@ -3287,10 +3290,12 @@ These variables are read from the environment only. They are not shown or editab
 
 If any MCP value is invalid, the server still starts, logs `MCP configuration invalid; endpoints disabled` with the reason, and does not register the MCP routes, so the web app answers those paths. Secrets are not written to the log.
 
+Generate the secret first with `openssl rand -hex 32`, then paste the value it prints into `.env`. Commands are not run inside `.env`.
+
 ```bash
 MCP_ENABLED=true
 MCP_ISSUER_URL=https://patchmon.example.com
-MCP_SECRET="$(openssl rand -hex 32)"
+MCP_SECRET=<paste the generated value>
 ```
 
 #### Enabling AI assistant access (MCP) {#enabling-ai-assistant-access-mcp}
