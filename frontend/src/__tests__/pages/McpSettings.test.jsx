@@ -384,7 +384,11 @@ describe("McpSettings", () => {
 			});
 			const name = "Connect Claude Code";
 			const setup = await screen.findByRole("dialog", { name });
-			expect(within(setup).getByText(command)).toBeInTheDocument();
+			const add = within(setup).getByText(command);
+			const remove = within(setup).getByText("claude mcp remove patchmon");
+			expect(
+				remove.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
 			expect(
 				within(setup).getByRole("button", { name: "Copy Claude Code command" }),
 			).toBeInTheDocument();
@@ -409,6 +413,35 @@ describe("McpSettings", () => {
 			});
 			expect(
 				within(again).getByText(/cannot use this client's redirect URIs/),
+			).toBeInTheDocument();
+		});
+
+		it("opens an unrecognised client on Other and says what is untested", async () => {
+			mocks.api.listClients.mockResolvedValue({
+				data: [
+					{
+						id: "inhouse-bot",
+						name: "Bot",
+						redirect_uris: [
+							"http://localhost:3000/callback",
+							"http://127.0.0.1:19876/callback",
+						],
+						enabled: true,
+						source: "database",
+					},
+				],
+			});
+			renderPage("clients");
+			await screen.findByRole("table", { name: "AI assistant clients" });
+			fireEvent.click(
+				within(table()).getByRole("button", { name: "Set-up steps for Bot" }),
+			);
+			const dialog = screen.getByRole("dialog", { name: "Connect Bot" });
+			const choice = within(dialog).getByLabelText("Show steps for");
+			expect(choice).toHaveValue("other");
+			fireEvent.change(choice, { target: { value: "opencode" } });
+			expect(
+				within(dialog).getByText(/have not been tested with PatchMon/),
 			).toBeInTheDocument();
 		});
 

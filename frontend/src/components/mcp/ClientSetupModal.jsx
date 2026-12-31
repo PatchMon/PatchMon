@@ -31,19 +31,20 @@ const Steps = ({ appId, client, mcpUrl, value }) => {
 		case "claude-code":
 			return (
 				<>
-					<p className={TEXT}>Each user runs this command:</p>
-					<CopyField value={value} label="Claude Code command" />
 					<p className={TEXT}>
-						Then start Claude Code, run /mcp, choose patchmon and sign in to
-						PatchMon.
-					</p>
-					<p className={TEXT}>
-						If patchmon was already added to Claude Code, remove it first:
+						Each user runs these commands in a terminal. If patchmon was already
+						added to Claude Code, remove it first:
 					</p>
 					<CopyField
 						value="claude mcp remove patchmon"
 						label="Claude Code remove command"
 					/>
+					<p className={TEXT}>Then add PatchMon:</p>
+					<CopyField value={value} label="Claude Code command" />
+					<p className={TEXT}>
+						Then start Claude Code, run /mcp, choose patchmon and sign in to
+						PatchMon.
+					</p>
 				</>
 			);
 		case "claude":
@@ -57,18 +58,23 @@ const Steps = ({ appId, client, mcpUrl, value }) => {
 						className={`${TEXT} list-decimal pl-5 flex flex-col gap-1 [overflow-wrap:anywhere]`}
 					>
 						<li>
-							In Claude, open the connectors page, click Add, then Add custom
-							connector.
+							In Claude, open Customize, then Connectors, click Add, then Add
+							custom connector. On a Team or Enterprise plan, an owner first
+							adds it for everyone in Organization settings, under Connectors.
 						</li>
 						<li>Enter the MCP URL below.</li>
 						<li>
-							Choose OAuth as the sign-in method, then Your own OAuth client.
+							Choose OAuth as the sign-in method, then Your own OAuth client
+							(Claude may call it Use your own OAuth client).
 						</li>
 						<li>
 							Enter the client ID below, leave the client secret empty and add
 							the connector.
 						</li>
-						<li>Connect it, sign in to PatchMon and click Allow access.</li>
+						<li>
+							Each user clicks Connect, signs in to PatchMon and clicks Allow
+							access.
+						</li>
 					</ol>
 					<Values client={client} mcpUrl={mcpUrl} />
 				</>
@@ -76,9 +82,13 @@ const Steps = ({ appId, client, mcpUrl, value }) => {
 		case "codex":
 			return (
 				<>
-					<p className={TEXT}>Add this to Codex's config.toml:</p>
+					<p className={TEXT}>
+						Add this to Codex's settings file, ~/.codex/config.toml:
+					</p>
 					<CopyField value={value} label="Codex settings" />
-					<p className={TEXT}>Then sign in to PatchMon with this command:</p>
+					<p className={TEXT}>
+						Then sign in to PatchMon. Run this in a terminal:
+					</p>
 					<CopyField value="codex mcp login patchmon" label="Codex command" />
 					<p className={TEXT}>{READ_ONLY}</p>
 				</>
@@ -87,8 +97,10 @@ const Steps = ({ appId, client, mcpUrl, value }) => {
 			return (
 				<>
 					<p className={TEXT}>
-						Add this to Goose's config.yaml. If the file already has an
-						extensions section, add only the patchmon part to it.
+						Add this to Goose's settings file: ~/.config/goose/config.yaml on
+						macOS and Linux, or %APPDATA%\Block\goose\config\config.yaml on
+						Windows. If the file already has an extensions section, add only the
+						patchmon part to it.
 					</p>
 					<CopyField value={value} label="Goose settings" />
 					<p className={TEXT}>
@@ -102,12 +114,19 @@ const Steps = ({ appId, client, mcpUrl, value }) => {
 			return (
 				<>
 					<p className={TEXT}>
-						Add this to opencode.json. If the file already has an mcp section,
-						add only the patchmon part to its servers. These settings are for
-						OpenCode 2; the guide has the ones for OpenCode 1.
+						These settings are for OpenCode 2. They follow its documentation but
+						have not been tested with PatchMon. The guide has tested settings
+						for OpenCode 1.
+					</p>
+					<p className={TEXT}>
+						Add this to OpenCode's settings file,
+						~/.config/opencode/opencode.json. If the file already has an mcp
+						section, add only the patchmon part to its servers.
 					</p>
 					<CopyField value={value} label="OpenCode settings" />
-					<p className={TEXT}>Then sign in to PatchMon with this command:</p>
+					<p className={TEXT}>
+						Then sign in to PatchMon. Run this in a terminal:
+					</p>
 					<CopyField
 						value="opencode mcp auth patchmon"
 						label="OpenCode command"
@@ -134,11 +153,22 @@ const Steps = ({ appId, client, mcpUrl, value }) => {
 	}
 };
 
+const problemText = (problem, app) => {
+	switch (problem) {
+		case "redirect":
+			return `${app.label} cannot use this client's redirect URIs. Register a new client for it with a redirect URI such as ${app.needs}.`;
+		case "mcp-url":
+			return "PatchMon cannot show ready-made settings, because this server's MCP URL contains characters that are not safe to paste. Whoever runs the server can change its address. Registering another client does not help.";
+		case "client-id":
+			return "PatchMon cannot show ready-made settings, because the client ID contains characters that are not safe to paste. Register a new client whose ID has only letters, digits, dots, dashes and underscores.";
+		default:
+			return `PatchMon cannot show ready-made settings, because a redirect URI contains characters that are not safe to paste. Register a new client with a plain redirect URI such as ${app.needs}.`;
+	}
+};
+
 const Problem = ({ problem, app }) => (
 	<p className="text-sm text-warning-800 dark:text-warning-200 p-3 rounded-lg border border-warning-200 dark:border-warning-700 bg-warning-50 dark:bg-warning-900/30 [overflow-wrap:anywhere]">
-		{problem === "redirect"
-			? `${app.label} cannot use this client's redirect URIs. Register a new client for it with a redirect URI such as ${app.needs}.`
-			: "PatchMon cannot show ready-made settings, because the client ID or the MCP URL contains characters that are not safe to paste. Register a client whose ID has only letters, digits, dots, dashes and underscores."}
+		{problemText(problem, app)}
 	</p>
 );
 

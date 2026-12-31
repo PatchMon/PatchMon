@@ -1,5 +1,5 @@
 const CLIENT_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
-const MCP_URL = /^https?:\/\/[A-Za-z0-9.:[\]-]+(\/[A-Za-z0-9._~/-]*)?$/;
+const PLAIN_URL = /^https?:\/\/[A-Za-z0-9._:[\]-]+(\/[A-Za-z0-9._~/-]*)?$/;
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 const MAX_NAME_BYTES = 100;
 const MAX_REDIRECT_URIS = 10;
@@ -153,19 +153,11 @@ const USABLE = {
 const usableUri = (appId, uris) =>
 	(uris ?? []).find((uri) => USABLE[appId]?.(splitUri(uri), uri));
 
-export const guessApp = (client) => {
-	const uris = client.redirect_uris ?? [];
-	const byId = MCP_APPS.find(
-		(app) => app.clientId && app.clientId === client.id,
-	);
-	if (byId && usableUri(byId.id, uris)) return byId.id;
-	if (uris.some((uri) => splitUri(uri)?.path === "/mcp/oauth/callback"))
-		return usableUri("opencode", uris) ? "opencode" : OTHER_APP;
-	return (
-		["claude-code", "claude", "goose"].find((id) => usableUri(id, uris)) ??
-		OTHER_APP
-	);
-};
+export const guessApp = (client) =>
+	MCP_APPS.find(
+		(app) =>
+			app.clientId === client.id && usableUri(app.id, client.redirect_uris),
+	)?.id ?? OTHER_APP;
 
 export const hasSetupSteps = (client) => client.source !== "metadata_document";
 
@@ -234,8 +226,10 @@ export const buildSetup = (appId, client, mcpUrl) => {
 	const uri = usableUri(appId, client.redirect_uris);
 	if (!uri) return { problem: "redirect" };
 	if (appId === "claude") return {};
-	if (!CLIENT_ID.test(client.id) || !MCP_URL.test(mcpUrl))
-		return { problem: "unsafe" };
+	if (!PLAIN_URL.test(mcpUrl)) return { problem: "mcp-url" };
+	if (!CLIENT_ID.test(client.id)) return { problem: "client-id" };
+	if (!client.redirect_uris.every((value) => PLAIN_URL.test(value)))
+		return { problem: "redirect-characters" };
 	const { port: rawPort } = splitUri(uri);
 	const port = rawPort ? Number(rawPort) : undefined;
 	switch (appId) {

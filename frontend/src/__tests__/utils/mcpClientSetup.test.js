@@ -34,6 +34,19 @@ describe("presets", () => {
 	});
 });
 
+describe("guessApp", () => {
+	it.each([
+		["inhouse-bot", "http://localhost:3000/callback"],
+		["codex", "http://localhost:3000/callback"],
+		["opencode", "http://localhost:3000/callback"],
+		["inhouse-bot", "https://claude.ai/api/mcp/auth_callback"],
+		["claude-code", "https://a.example/cb"],
+		["", ""],
+	])("opens %s with %s on Other", (id, uri) => {
+		expect(guessApp({ id, redirect_uris: [uri] })).toBe("other");
+	});
+});
+
 describe("validateClient redirect URIs", () => {
 	const check = (uri) =>
 		validateClient({ id: "a", name: "A", redirectUris: [uri] });
@@ -150,7 +163,9 @@ describe("buildSetup", () => {
 		),
 	)("%s refuses the client ID %j", (appId, id) => {
 		const client = { ...presetClient(appId), id };
-		expect(buildSetup(appId, client, URL_)).toEqual({ problem: "unsafe" });
+		expect(buildSetup(appId, client, URL_)).toEqual({
+			problem: "client-id",
+		});
 	});
 
 	it.each(["https://pm.example/mcp;id", "https://$(id)/mcp", "", undefined])(
@@ -158,9 +173,56 @@ describe("buildSetup", () => {
 		(url) => {
 			expect(
 				buildSetup("claude-code", presetClient("claude-code"), url),
-			).toEqual({ problem: "unsafe" });
+			).toEqual({ problem: "mcp-url" });
 		},
 	);
+
+	it.each(
+		configApps.flatMap((appId) =>
+			[
+				"{file:~/.ssh/id_rsa}",
+				"{env:HOME}",
+				'"',
+				"'",
+				"\n",
+				"$HOME",
+				"`id`",
+				"\\",
+				"%22",
+			].map((text) => [appId, text]),
+		),
+	)("%s gives no settings with %j in any redirect URI", (appId, text) => {
+		const client = presetClient(appId);
+		const redirect_uris = [
+			...client.redirect_uris,
+			`http://127.0.0.1:19876/${text}`,
+		];
+		expect(buildSetup(appId, { ...client, redirect_uris }, URL_)).toEqual({
+			problem: "redirect-characters",
+		});
+	});
+
+	it.each(["{file:~/.ssh/id_rsa}", "{env:HOME}", '"', "a\nb"])(
+		"gives no settings when the only redirect URI contains %j",
+		(text) => {
+			const redirect_uris = [`http://127.0.0.1:19876/${text}`];
+			for (const appId of ["codex", "opencode"]) {
+				expect(buildSetup(appId, { id: appId, redirect_uris }, URL_)).toEqual({
+					problem: "redirect-characters",
+				});
+			}
+		},
+	);
+
+	it("allows an underscore in the host of the MCP URL", () => {
+		expect(
+			buildSetup(
+				"claude-code",
+				presetClient("claude-code"),
+				"https://patch_mon.example/mcp",
+			).value,
+		).toMatch(/ patchmon https:\/\/patch_mon\.example\/mcp$/);
+	});
 
 	it("says when the redirect URIs do not suit the application", () => {
 		const client = { id: "a", redirect_uris: ["https://a.example/cb"] };

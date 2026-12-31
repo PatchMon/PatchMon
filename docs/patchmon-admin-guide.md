@@ -6847,7 +6847,7 @@ Most clients that publish a metadata document at an address the server trusts ne
 3. Check the **Client ID** (1 to 100 letters, digits, dots, dashes or underscores, starting with a letter or digit; it must not already exist), the **Name** shown to users when they approve it, and the one to ten **Redirect URIs**, one per line. Each redirect URI must be `https://`, or `http://` on `localhost`, `127.0.0.1` or `[::1]`, with no query string or fragment.
 4. Click **Register client**. PatchMon then shows what users have to do next, with this server's MCP URL and the client ID filled in: a command for Claude Code, settings for Codex, Goose and OpenCode, and steps for Claude. Use the **Copy** buttons and pass these on to your users.
 
-To see this again later, click **Set-up steps** on the client's row. If PatchMon cannot tell which application the client is for, choose it under **Show steps for**. Clients added from a metadata document have no set-up steps: they need only the MCP URL.
+To see this again later, click **Set-up steps** on the client's row. PatchMon picks the application only when both the client ID and the redirect URI are the usual ones for it. Otherwise it opens on **Other**, and you choose the application under **Show steps for**. Clients added from a metadata document have no set-up steps: they need only the MCP URL.
 
 For `http://` redirect URIs on `localhost`, `127.0.0.1` or `[::1]`, the port may differ at sign-in, because many desktop clients pick a free port each time; the address and path must still match. A redirect URI cannot be edited later: to change one, disable the client and register a new client ID.
 
