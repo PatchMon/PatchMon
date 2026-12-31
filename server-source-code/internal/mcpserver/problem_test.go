@@ -54,7 +54,7 @@ func (f *fixture) wantProblem(name string, status int, code, title, description,
 	if csp := page.Header().Get("Content-Security-Policy"); csp != consentCSP("'none'") || page.Header().Get("X-Frame-Options") != "DENY" || page.Header().Get("Cache-Control") != "no-store" {
 		f.t.Errorf("%s page headers: %v", name, page.Header())
 	}
-	if strings.Contains(body, "<a ") || strings.Contains(body, "href") || page.Header().Get("Location") != "" {
+	if strings.Contains(strings.ReplaceAll(body, `<a href="`+f.s.config.Issuer+`/settings/mcp?tab=clients">`, ""), "href") || page.Header().Get("Location") != "" {
 		f.t.Errorf("%s page holds a link or a redirect: %s", name, body)
 	}
 	for _, accept := range []string{"", "*/*", "application/json", "text/html;q=0, application/json"} {
@@ -164,6 +164,7 @@ func TestUnreachableMetadataIsToldWithoutTheCause(t *testing.T) {
 	f.s.cimd = &cimdDialer{lookup: failingLookup(&calls)}
 	f.s.config.CIMDTrustedPrefixes = []string{claudeCodeMetadataID, "https://example.com/"}
 	const title, description = "PatchMon could not check this application", "PatchMon could not fetch this client's metadata document."
+	const link = `<a href="http://localhost:3000/settings/mcp?tab=clients">Settings → AI assistants (MCP) → Clients</a> → Register client, with `
 	noLeak := func(name, body string) {
 		t.Helper()
 		for _, secret := range []string{leakMarker, leakAddress, "no such host", "lookup claude.ai", "dial tcp"} {
@@ -177,7 +178,7 @@ func TestUnreachableMetadataIsToldWithoutTheCause(t *testing.T) {
 	body := f.wantProblem("Claude Code", 400, "invalid_client", title, description, "GET", authorizePath(q), nil)
 	noLeak("page", body)
 	noLeak("JSON", f.signIn("application/json", "GET", authorizePath(q), nil).Body.String())
-	for _, want := range []string{"fetch a document from claude.ai.", "<code>claude-code</code>", "<code>http://localhost:8080/callback</code>", "<code>claude mcp add --transport http --client-id claude-code --callback-port 8080 patchmon http://localhost:3000/mcp</code>"} {
+	for _, want := range []string{"Or register Claude Code by hand in " + link, "fetch a document from claude.ai.", "<code>claude-code</code>", "<code>http://localhost:8080/callback</code>", "<code>claude mcp add --transport http --client-id claude-code --callback-port 8080 patchmon http://localhost:3000/mcp</code>"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("Claude Code page has no %q: %s", want, body)
 		}
@@ -194,8 +195,22 @@ func TestUnreachableMetadataIsToldWithoutTheCause(t *testing.T) {
 	other := "https://example.com/" + uuid.NewString()
 	body = f.wantProblem("other client", 400, "invalid_client", title, description, "GET", authorizePath(f.metadataQuery(other, "http://localhost:43123/callback")), nil)
 	noLeak("page", body)
-	if strings.Contains(body, "claude") || strings.Contains(body, other) || !strings.Contains(body, "Register client") {
+	if strings.Contains(body, "claude") || strings.Contains(body, other) || !strings.Contains(body, "Or register the application by hand in "+link) {
 		t.Errorf("another client's page: %s", body)
+	}
+
+	role := "mcp-" + uuid.NewString()
+	if _, err := f.db.Exec(context.Background(), `INSERT INTO role_permissions(id,role,can_view_hosts,can_manage_settings,updated_at) VALUES($1,$2,true,false,now())`, uuid.NewString(), role); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec(context.Background(), `UPDATE users SET role=$2 WHERE id=$1`, f.user, role); err != nil {
+		t.Fatal(err)
+	}
+	for id, name := range map[string]string{claudeCodeMetadataID: "Claude Code", other: "the application"} {
+		body = f.signIn(browserAccept, "GET", authorizePath(f.metadataQuery(id, "http://localhost:43123/callback")), nil).Body.String()
+		if strings.Contains(body, "href") || !strings.Contains(body, "Or ask an administrator to register "+name+" by hand in Settings → AI assistants (MCP) → Clients → Register client, with ") {
+			t.Errorf("page for a user who cannot manage settings: %s", body)
+		}
 	}
 
 	var detail, actor string
@@ -246,7 +261,7 @@ func TestUnreachableMetadataStaysInItsContext(t *testing.T) {
 	ctx = hostctx.WithDB(hostctx.WithEntry(ctx, &hostctx.Entry{Host: host}), other)
 	out := httptest.NewRecorder()
 	first.s.Authorize(out, req.WithContext(ctx))
-	if out.Code != 400 || !strings.Contains(out.Body.String(), " patchmon https://b.example/mcp</code>") {
+	if out.Code != 400 || !strings.Contains(out.Body.String(), " patchmon https://b.example/mcp</code>") || !strings.Contains(out.Body.String(), `<a href="https://b.example/settings/mcp?tab=clients">`) {
 		t.Fatalf("page of the second context: %d %s", out.Code, out.Body.String())
 	}
 	if audited(second) != 1 || audited(first) != 0 {

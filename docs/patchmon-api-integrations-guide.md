@@ -5654,7 +5654,7 @@ Host names, OS names, package names and versions, update titles and other text i
 
 ### Troubleshooting {#mcp-troubleshooting}
 
-When a sign-in fails, the browser page says what went wrong and what to do next, with the error code at the bottom. Programs that call the sign-in endpoints get JSON with the same `error` code and a short `error_description`.
+When a sign-in fails, the browser page says what went wrong and what to do next, with the error code at the bottom. If the server could not fetch the client's metadata document and you have `can_manage_settings`, the page links to the **Clients** tab, where you can register the client. Programs that call the sign-in endpoints get JSON with the same `error` code and a short `error_description`.
 
 | Symptom | Cause | Fix |
 |---|---|---|
