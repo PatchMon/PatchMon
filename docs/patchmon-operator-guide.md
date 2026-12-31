@@ -1221,7 +1221,7 @@ The chart sets the environment variables of the server from its `server.env.*` k
 
 | Key | Description | Default |
 |-----|-------------|---------|
-| `corsOrigin` | Browser origin(s) allowed to use PatchMon; must match the URL users type in their browser. Comma-separate to allow more than one, e.g. `https://patchmon.example.com,https://patchmon.internal.lan` | `http://localhost:3000` |
+| `corsOrigin` | Browser origin(s) allowed to use PatchMon; must match the URL users type in their browser. Comma-separate to allow more than one, e.g. `https://patchmon.example.com,https://patchmon.internal.lan` | `http://patchmon.example.com` |
 | `enableHsts` | Enable HSTS header for HTTPS | `false` |
 | `trustProxy` | Trust proxy headers when behind an Ingress controller | `true` |
 | `enableLogging` | Enable structured logging to stdout | `true` |
@@ -1238,7 +1238,7 @@ The chart sets these from `server.oidc.*`:
 | `enabled` | Enable OIDC authentication | `false` |
 | `issuerUrl` | OIDC issuer URL | `""` |
 | `clientId` | OIDC client ID | `""` |
-| `clientSecret` | OIDC client secret. If you use `server.existingSecret`, store it there under the key `oidc-client-secret` instead | `""` |
+| `clientSecret` | OIDC client secret. If you use `server.existingSecret`, store it there under the key `oidc-client-secret` instead, and name that Secret in `server.oidc.existingSecret` too | `""` |
 | `scopes` | Space-separated scopes | `openid profile email` |
 | `autoCreateUsers` | Auto-provision users on first login | `true` |
 | `defaultRole` | Default role for new OIDC users | `user` |
@@ -1374,6 +1374,8 @@ database:
     existingSecret: "patchmon-secrets"
     existingSecretPasswordKey: "postgres-password"
 ```
+
+Use a password of letters and digits only: the chart puts it into a connection URL as it is, where characters such as `@`, `/` or `#` break the address.
 
 #### OIDC / SSO integration
 
