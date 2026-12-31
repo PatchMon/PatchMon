@@ -10,6 +10,7 @@ import {
 	mcpAPI,
 	mcpKeys,
 } from "../../utils/mcpApi";
+import { hasSetupSteps } from "../../utils/mcpClientSetup";
 import InfoTooltip from "../ui/InfoTooltip";
 import Toggle from "../ui/Toggle";
 import McpDataTable from "./McpDataTable";
@@ -69,7 +70,7 @@ const useClientToggle = () => {
 	};
 };
 
-const McpClients = ({ onRegister }) => {
+const McpClients = ({ onRegister, onSetup }) => {
 	const { data, isLoading, isError, refetch } = useQuery(mcpClientsQuery);
 	const toggle = useClientToggle();
 
@@ -170,6 +171,24 @@ const McpClients = ({ onRegister }) => {
 			render: (c) =>
 				c.created_at ? (
 					formatDate(c.created_at)
+				) : (
+					<span className={MUTED}>-</span>
+				),
+		},
+		{
+			key: "setup",
+			label: "Set-up",
+			nowrap: true,
+			render: (c) =>
+				hasSetupSteps(c) ? (
+					<button
+						type="button"
+						onClick={() => onSetup(c)}
+						aria-label={`Set-up steps for ${c.name}`}
+						className="btn-outline text-xs min-h-[44px] md:min-h-0"
+					>
+						Set-up steps
+					</button>
 				) : (
 					<span className={MUTED}>-</span>
 				),

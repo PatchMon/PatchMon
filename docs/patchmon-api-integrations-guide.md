@@ -5485,7 +5485,11 @@ Claude (claude.ai, Claude Desktop and the mobile apps) adds PatchMon as a custom
 2. Paste the MCP URL and add the connector.
 3. Claude opens PatchMon in your browser. Sign in and click **Allow access**.
 
-Claude connects to custom connectors from Anthropic's cloud, not from your device, so PatchMon must be reachable from the internet over HTTPS at the MCP URL. Claude identifies itself with a client metadata document. PatchMon trusts Claude's two documents by default, `https://claude.ai/oauth/claude-code-client-metadata` and `https://claude.ai/oauth/mcp-oauth-client-metadata` (`MCP_CIMD_TRUSTED_PREFIXES`), so no client registration is needed. The approval page shows that document's URL. See Anthropic's [custom connectors guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) for the current menus and plan availability.
+Claude connects to custom connectors from Anthropic's cloud, not from your device, so PatchMon must be reachable from the internet over HTTPS at the MCP URL. Claude identifies itself with a client metadata document. PatchMon trusts Claude's two documents by default, `https://claude.ai/oauth/claude-code-client-metadata` and `https://claude.ai/oauth/mcp-oauth-client-metadata` (`MCP_CIMD_TRUSTED_PREFIXES`), so no client registration is needed. The approval page shows that document's URL.
+
+If the PatchMon server cannot reach `claude.ai`, register a client first (see [Registering a client manually](#mcp-registering-a-client-manually)) and choose **Claude (claude.ai and desktop)**, which fills in the redirect URI `https://claude.ai/api/mcp/auth_callback`. When you add the connector, choose **OAuth** as the sign-in method, then **Your own OAuth client**, enter that client ID and leave the client secret empty.
+
+See Anthropic's [custom connectors guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) for the current menus and plan availability.
 
 ### Connecting Claude Code {#mcp-connecting-claude-code}
 
@@ -5499,7 +5503,7 @@ Then start Claude Code, run `/mcp`, choose **patchmon** and authenticate. Claude
 
 The first time Claude Code connects, the PatchMon server fetches Claude's client metadata document from `claude.ai` over HTTPS. It connects directly and does not use an outbound proxy. If your server cannot reach `claude.ai` that way, for example because it has no internet access, the browser shows **PatchMon could not check this application** (error code `invalid_client`).
 
-Either let the server reach `claude.ai` directly over HTTPS (port 443), or register Claude Code manually. A failed fetch is remembered for 5 minutes, so wait that long before you try again. For a server without internet access, manual registration is the way to connect Claude Code: nothing is fetched for a registered client. Register it (see [Registering a client manually](#mcp-registering-a-client-manually)) with the redirect URI `http://localhost:8080/callback`. Then remove the entry you added above and add the server again with that client ID and port:
+Either let the server reach `claude.ai` directly over HTTPS (port 443), or register Claude Code manually. A failed fetch is remembered for 5 minutes, so wait that long before you try again. For a server without internet access, manual registration is the way to connect Claude Code: nothing is fetched for a registered client. Register it (see [Registering a client manually](#mcp-registering-a-client-manually)) with the redirect URI `http://localhost:8080/callback`, which is what choosing **Claude Code** in the form fills in. Then remove the entry you added above and add the server again with that client ID and port; the web UI shows this command after you register the client:
 
 ```bash
 claude mcp remove patchmon
@@ -5566,6 +5570,29 @@ Goose picks a free local port at sign-in; PatchMon accepts that because only the
 }
 ```
 
+OpenCode 2 uses a different format, described in the [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/) and not tested here. Register the redirect URI `http://127.0.0.1:19876/callback`, then add:
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "patchmon": {
+        "type": "remote",
+        "url": "https://patchmon.example.com/mcp",
+        "oauth": {
+          "client_id": "opencode",
+          "scope": "hosts:read packages:read",
+          "callback_port": 19876,
+          "redirect_uri": "http://127.0.0.1:19876/callback"
+        }
+      }
+    }
+  }
+}
+```
+
+Choosing **OpenCode** when you register a client in the web UI fills in the redirect URIs for both versions, and the settings shown afterwards are for OpenCode 2.
+
 Run `opencode mcp auth patchmon` to sign in and `opencode mcp list` to check the connection.
 
 These examples request read access only. Add `patching:read` and `patching:write` to the scopes to let the client preview and install updates, and `offline_access` to let it stay connected for up to 30 days. The scope names are listed under [Permissions](#mcp-permissions).
@@ -5574,7 +5601,7 @@ These examples request read access only. Add `patching:read` and `patching:write
 
 Register a client when it cannot identify itself with a client metadata document, or when you want a fixed client ID. Either:
 
-- **In the web UI:** **Settings → AI assistants (MCP) → Clients → Register client**. Enter a client ID, a name shown to users, and the client's redirect URIs. Requires `can_manage_settings`.
+- **In the web UI:** **Settings → AI assistants (MCP) → Clients → Register client**. Choose the application (Claude Code, Claude, Codex, Goose, OpenCode or Other) to fill in the client ID, the name shown to users and the redirect URIs, and change them if you need to. After you register the client, PatchMon shows the command or settings for that application with your MCP URL and client ID filled in; **Set-up steps** on the client's row shows them again. Requires `can_manage_settings`.
 - **In the server environment:** add the client to `MCP_CLIENTS` and restart, for example:
 
   ```bash
