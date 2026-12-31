@@ -2694,7 +2694,11 @@ This is the richer flow and the one to use for anything security-sensitive. The 
 
 For one Linux or FreeBSD host you can switch at any time: **Use the step-by-step wizard** at the bottom of the review screen, and **Use the quick review** at the bottom of the wizard. Your choices come along in both directions: the selected packages, the reboot setting, starting now or in the patch window, and waiting for approval.
 
-A finished dry-run comes along too, as long as the package selection is still the one it checked. The review says that it passed and patching from there uses that dry-run; if it did not pass, the review shows the reason. **Use the quick review** is not available while a dry-run is running or when no package is selected. Windows and macOS hosts, several hosts at once and approvals always use the wizard.
+A finished dry-run comes along too, as long as the package selection is still the one it checked. The review says that it passed and patching from there uses that dry-run. If you ask for approval with a different reboot setting than the one it was validated with, a new request is made and the dry-run is declined, so that only one of them can be approved.
+
+If the last dry-run on the host failed, was declined, did not start or is still running, the review shows the reason and the patch button stays off until you tick **Patch <host> anyway**. That also holds after you change the packages, until a new dry-run passes.
+
+**Use the quick review** is not available while a dry-run is running or when no package is selected. Windows and macOS hosts, several hosts at once and approvals always use the wizard.
 
 #### Retrying a stuck validation
 

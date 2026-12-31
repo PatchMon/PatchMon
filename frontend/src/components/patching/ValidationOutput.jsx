@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useRunOutputStream } from "../../hooks/useRunOutputStream";
 import { LIVE_OUTPUT_LIMIT, splitOverwrittenLines } from "../../utils/patchRun";
 
@@ -19,9 +19,14 @@ const ValidationOutput = ({
 	const paneRef = useRef(null);
 	const followsEnd = useRef(running);
 
-	const useStream =
-		stream.output &&
-		(stream.isOpen || stream.output.length >= polledOutput.length);
+	const polledWhileOpen = useRef("");
+	useEffect(() => {
+		if (stream.isOpen) polledWhileOpen.current = polledOutput;
+	}, [stream.isOpen, polledOutput]);
+
+	const hasNewerPoll =
+		!stream.isOpen && polledOutput && polledOutput !== polledWhileOpen.current;
+	const useStream = stream.output && !hasNewerPoll;
 	const text = running
 		? (useStream ? stream.output : polledOutput) || "(No output yet)"
 		: finalOutput;

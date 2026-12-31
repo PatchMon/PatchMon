@@ -572,6 +572,8 @@ function PatchWizardSteps({
 		setSelectedPackageNames(draft?.packageNames ?? packageNames ?? []);
 		setStep(draft?.step ?? clampedInitialStep);
 		setValidationByTarget(draft?.validationByTarget ?? {});
+		lastNotPassed.current = draft?.notPassed ?? null;
+		timingSeen.current = false;
 		setError(null);
 		setExpandedDepsByTarget({});
 		setPolicyOverrides(
@@ -632,6 +634,9 @@ function PatchWizardSteps({
 	const [isValidating, setIsValidating] = useState(false);
 	const validationAbort = useRef(null);
 	const pollWakers = useRef({});
+	// Only a passed dry run clears it: a re-run that was stopped or timed out does not.
+	const lastNotPassed = useRef(null);
+	const timingSeen = useRef(false);
 	// Rows whose dry run exists on the server become still_running, the rest not_started.
 	const stopValidation = useCallback(() => {
 		if (!validationAbort.current || validationAbort.current.signal.aborted) {
@@ -751,6 +756,18 @@ function PatchWizardSteps({
 	]);
 
 	const currentStepId = steps[step]?.id;
+	useEffect(() => {
+		if (currentStepId === "timing") timingSeen.current = true;
+	}, [currentStepId]);
+	useEffect(() => {
+		if (!onUseReview) return;
+		for (const v of Object.values(validationByTarget)) {
+			if (v.status === "validated") lastNotPassed.current = null;
+			else if ([...NOT_PASSED_STATUSES, "still_running"].includes(v.status)) {
+				lastNotPassed.current = v;
+			}
+		}
+	}, [onUseReview, validationByTarget]);
 	// Find the current interactive step's index within allSteps so the
 	// indicator can paint everything before it as "done" and everything
 	// after as "pending", while still drawing the auto-skipped steps in
@@ -1669,14 +1686,19 @@ function PatchWizardSteps({
 		const v = validationByTarget[target.id];
 		onUseReview({
 			packageNames: isPatchAll ? undefined : selectedPackageNames,
-			restart: chosenRebootPolicy,
+			restart: chosenRebootPolicy || timingSeen.current ? rebootPolicy : null,
 			when: policyOverrides[target.id] === "immediate" ? "now" : "window",
 			askApproval: approvalDecision === "submit",
 			step,
 			validationByTarget,
 			patchAnywayIds: [...patchAnywayIds],
-			validation:
-				v && (!v.selection || v.selection === selectionKey(target)) ? v : null,
+			notPassed: lastNotPassed.current,
+			passedDryRun:
+				v?.status === "validated" &&
+				v.patch_run_id &&
+				v.selection === selectionKey(target)
+					? v
+					: null,
 		});
 	};
 

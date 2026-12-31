@@ -1,6 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
 import {
-	AlertTriangle,
 	CheckCircle2,
 	Info,
 	ListChecks,
@@ -34,6 +33,7 @@ import {
 import { isProxmoxVE, PROXMOX_VE_REBOOT_WARNING } from "../../utils/proxmox";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
+import { PatchAnywayRow } from "./FailedDryRunNotice";
 import RemovedPackagesNotice from "./RemovedPackagesNotice";
 
 const RadioRow = ({ name, value, checked, onChange, disabled, children }) => (
@@ -68,6 +68,16 @@ const Section = ({ title, children }) => (
 	</fieldset>
 );
 
+const REPLACED_REASON =
+	"Replaced by a new request with a different reboot setting";
+const LEFTOVER_DRY_RUN_WARNING =
+	"The earlier dry run may still be waiting for approval. Decline it in Runs & History, so that the host is not patched twice.";
+
+const notPassedText = ({ status, earlier, error }) =>
+	status === "failed" && !earlier
+		? `The last dry run on this host did not pass: ${error}`
+		: error;
+
 const dryRunPassedText = ({ packages_affected: affected }) => {
 	const n = affected?.length || 0;
 	return n === 0
@@ -94,6 +104,9 @@ const SingleHostPatchReview = ({
 	const [when, setWhen] = useState(draft?.when ?? "window");
 	const [restartChoice, setRestart] = useState(draft?.restart ?? null);
 	const [askApproval, setAskApproval] = useState(Boolean(draft?.askApproval));
+	const [patchAnyway, setPatchAnyway] = useState(
+		Boolean(draft?.patchAnywayIds?.includes(host.id)),
+	);
 	const [submitting, setSubmitting] = useState(false);
 	const [error, setError] = useState(null);
 	const [result, setResult] = useState(null);
@@ -122,11 +135,8 @@ const SingleHostPatchReview = ({
 	const delayed = scheduleDelayed(preflight);
 	const selfApproves = Boolean(preflight) && onlyApprover(preflight, restart);
 	const waitForApproval = askApproval && !selfApproves;
-	const validation = draft?.validation;
-	const passedDryRun =
-		validation?.status === "validated" && validation.patch_run_id
-			? validation
-			: null;
+	const passedDryRun = draft?.passedDryRun;
+	const notPassed = draft?.notPassed;
 	const formatTime = (iso) => formatDate(iso);
 	const sentences = preflight
 		? reviewSentences({
@@ -176,6 +186,7 @@ const SingleHostPatchReview = ({
 				delayed && when === "now" ? { schedule_override: "immediate" } : {};
 			const waits = Boolean(preflight.approval?.required) || waitForApproval;
 			let response;
+			let leftoverWarning = null;
 			if (passedDryRun && !waits) {
 				response = await patchingAPI.approveRun(passedDryRun.patch_run_id, {
 					reboot_policy: restart,
@@ -204,6 +215,14 @@ const SingleHostPatchReview = ({
 						...override,
 					},
 				);
+				if (passedDryRun && response?.patch_run_id) {
+					leftoverWarning = await patchingAPI
+						.declineRun(passedDryRun.patch_run_id, REPLACED_REASON)
+						.then(
+							() => null,
+							() => LEFTOVER_DRY_RUN_WARNING,
+						);
+				}
 			}
 			if (!response?.patch_run_id) {
 				throw new Error("The server did not return a run for this host");
@@ -211,7 +230,12 @@ const SingleHostPatchReview = ({
 			setResult({
 				response,
 				message: reviewResult({ response, hostName, preflight, formatTime }),
-				warning: snapshotWarningText(response.snapshot_warnings),
+				warning: [
+					snapshotWarningText(response.snapshot_warnings),
+					leftoverWarning,
+				]
+					.filter(Boolean)
+					.join(" "),
 			});
 		} catch (err) {
 			setError(
@@ -324,14 +348,19 @@ const SingleHostPatchReview = ({
 										/>
 									</div>
 								)}
-								{["failed", "not_started"].includes(validation?.status) && (
-									<p
+								{notPassed && (
+									<div
 										data-testid="patch-review-dry-run"
-										className="flex items-start gap-2 text-sm text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere]"
+										className="rounded-md overflow-hidden border border-b-0 border-warning-200 dark:border-warning-700"
 									>
-										<AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
-										{`This selection has no passed dry run. ${validation.error || ""}`}
-									</p>
+										<PatchAnywayRow
+											hostLabel={hostName}
+											reason={notPassedText(notPassed)}
+											checked={patchAnyway}
+											onToggle={() => setPatchAnyway((prev) => !prev)}
+											disabled={submitting}
+										/>
+									</div>
 								)}
 
 								{delayed &&
@@ -462,6 +491,7 @@ const SingleHostPatchReview = ({
 											restart: preflight ? restart : restartChoice,
 											when,
 											askApproval,
+											patchAnywayIds: patchAnyway ? [host.id] : [],
 										});
 									}}
 									className="text-sm text-primary-600 dark:text-primary-400 hover:underline inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-0"
@@ -492,7 +522,9 @@ const SingleHostPatchReview = ({
 									<button
 										type="button"
 										onClick={submit}
-										disabled={!preflight || submitting}
+										disabled={
+											!preflight || submitting || (notPassed && !patchAnyway)
+										}
 										className="btn-primary inline-flex items-center justify-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 									>
 										{submitting && (

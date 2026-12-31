@@ -1218,6 +1218,25 @@ describe("PatchWizard validation lifecycle", () => {
 			expect(screen.getByRole("log")).toHaveTextContent("From a poll");
 		});
 
+		it("prefers a newer poll over the text of a socket that failed", async () => {
+			let status;
+			pollDryRunUntilDone.mockImplementation(
+				hangUntilAborted((onStatus) => {
+					status = onStatus;
+				}),
+			);
+			renderOpen(props({ presetHosts: [WIN2[0]] }));
+			await startValidation();
+			const [ws] = FakeSocket.instances;
+			await act(async () => ws.open());
+			await act(async () => status("running", { shell_output: "old" }));
+			await say(ws, { type: "chunk", chunk: "a long text from the socket" });
+			await act(async () => ws.close());
+			expect(screen.getByRole("log")).toHaveTextContent("from the socket");
+			await act(async () => status("running", { shell_output: "newer" }));
+			expect(screen.getByRole("log").textContent).toBe("newer");
+		});
+
 		it("asks for the result as soon as the stream ends", async () => {
 			let wake;
 			pollDryRunUntilDone.mockImplementation((runId, opts) => {

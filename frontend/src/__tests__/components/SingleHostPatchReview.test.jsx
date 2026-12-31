@@ -10,6 +10,7 @@ const RUN_ID = "5b0f7c43-3e62-4331-b099-0ad486e1e08a";
 const getPreflight = vi.fn();
 const trigger = vi.fn();
 const approveRun = vi.fn();
+const declineRun = vi.fn();
 const pollDryRun = vi.fn();
 
 vi.mock("../../utils/patchingApi", async (importOriginal) => ({
@@ -18,6 +19,7 @@ vi.mock("../../utils/patchingApi", async (importOriginal) => ({
 		getPreflight: (...args) => getPreflight(...args),
 		trigger: (...args) => trigger(...args),
 		approveRun: (...args) => approveRun(...args),
+		declineRun: (...args) => declineRun(...args),
 		getPreviewRun: async () => ({}),
 	},
 	pollDryRunUntilDone: (...args) => pollDryRun(...args),
@@ -319,7 +321,13 @@ describe("switching between the quick review and the wizard", () => {
 	};
 
 	afterEach(() => {
-		for (const fn of [getPreflight, trigger, approveRun, pollDryRun]) {
+		for (const fn of [
+			getPreflight,
+			trigger,
+			approveRun,
+			declineRun,
+			pollDryRun,
+		]) {
 			fn.mockReset();
 		}
 	});
@@ -411,15 +419,172 @@ describe("switching between the quick review and the wizard", () => {
 		).toBeInTheDocument();
 	});
 
-	it("names a dry run that did not pass", async () => {
+	const NOT_PASSED = [
+		["failed", { status: "failed", error: "Not enough disk space" }],
+		[
+			"declined",
+			{
+				status: "failed",
+				declined: true,
+				error: "Declined by bob: Release freeze",
+			},
+		],
+	];
+	const patchButton = (name) => screen.findByRole("button", { name });
+	const ANYWAY = "Patch web-01 anyway";
+
+	it.each(NOT_PASSED)(
+		"holds the patch back after a %s dry run until it is ticked",
+		async (_label, result) => {
+			renderPackages();
+			await toWizard();
+			await press("Next");
+			await validate(result);
+			await toReview();
+			expect(await patchButton("Patch 2 updates")).toBeDisabled();
+			expect(screen.getByTestId("patch-review-dry-run")).toHaveTextContent(
+				`The last dry run on this host did not pass: ${result.error}`,
+			);
+			await press(ANYWAY);
+			expect(await patchButton("Patch 2 updates")).toBeEnabled();
+
+			await toWizard();
+			await toReview();
+			expect(await patchButton(ANYWAY)).toHaveAttribute("aria-pressed", "true");
+			await press("Patch 2 updates");
+			await screen.findByRole("button", { name: "Done" });
+			expect(trigger).toHaveBeenCalledTimes(2);
+			expect(trigger.mock.calls[1][4]).not.toHaveProperty("dry_run");
+		},
+	);
+
+	it("holds the patch back when the selection changed after the failure, until a dry run passes", async () => {
 		renderPackages();
 		await toWizard();
 		await press("Next");
-		await validate({ status: "failed", error: "Not enough disk space" });
-		await toReview();
-		expect(await screen.findByTestId("patch-review-dry-run")).toHaveTextContent(
-			"This selection has no passed dry run. Not enough disk space",
+		await validate(NOT_PASSED[0][1]);
+		await press("Back");
+		fireEvent.click(
+			screen.getByText("openssl").closest("tr").querySelector("button"),
 		);
+		await toReview();
+		expect(await patchButton("Patch 1 update")).toBeDisabled();
+
+		await toWizard();
+		await press("Next");
+		pollDryRun.mockReturnValue(new Promise(() => {}));
+		await press("Re-run validation");
+		await press("Continue without waiting");
+		await toReview();
+		expect(await patchButton("Patch 1 update")).toBeDisabled();
+
+		await toWizard();
+		await press("Back");
+		pollDryRun.mockResolvedValue({
+			status: "validated",
+			packages_affected: ["curl"],
+			shell_output: "Inst curl",
+		});
+		await press("Re-run validation");
+		await screen.findByText("Clean");
+		await toReview();
+		expect(await patchButton("Patch 1 update")).toBeEnabled();
+		expect(screen.queryByRole("button", { name: ANYWAY })).toBeNull();
+	});
+
+	it("holds the patch back when the dry run could not be started", async () => {
+		renderPackages();
+		trigger.mockRejectedValue(new Error("Host is busy"));
+		await toWizard();
+		await press("Next");
+		await press("Run validation");
+		await screen.findByText("Failed");
+		await toReview();
+		expect(await patchButton("Patch 2 updates")).toBeDisabled();
+	});
+
+	it("uses the host's own reboot setting while Timing was not shown", async () => {
+		getPreflight.mockRejectedValueOnce(new Error("down"));
+		getPreflight.mockResolvedValue(
+			preflight({
+				reboot: {
+					default_policy: "always",
+					can_reboot: true,
+					host_allows: true,
+				},
+			}),
+		);
+		renderWizard({ patchType: "patch_package", packageNames: PACKAGES });
+		await screen.findByRole("alert");
+		await toWizard();
+		await toReview();
+		expect(
+			await screen.findByRole("radio", { name: /Always reboot/ }),
+		).toBeChecked();
+	});
+
+	it("does not turn Never on Timing into the policy's reboot", async () => {
+		getPreflight.mockRejectedValueOnce(new Error("down"));
+		getPreflight.mockResolvedValue(preflight());
+		renderWizard({ patchType: "patch_package", packageNames: PACKAGES });
+		await screen.findByRole("alert");
+		await toWizard();
+		await press("Next");
+		await press("Skip validation");
+		expect(screen.getByLabelText("Reboot after patching")).toHaveValue("never");
+		await toReview();
+		expect(
+			await screen.findByRole("radio", { name: /Do not reboot/ }),
+		).toBeChecked();
+	});
+
+	describe("asking for approval after a passed dry run", () => {
+		const askWith = async (reboot) => {
+			renderPackages({
+				approval: {
+					required: false,
+					others_can_approve: true,
+					others_can_approve_reboot: true,
+				},
+			});
+			await screen.findByTestId("patch-review-sentences");
+			await toWizard();
+			await press("Next");
+			await validate({ status: "validated" });
+			await toReview();
+			fireEvent.click(await screen.findByRole("radio", { name: reboot }));
+			fireEvent.click(
+				screen.getByRole("radio", { name: "Wait for approval before it runs" }),
+			);
+			trigger.mockResolvedValue({
+				patch_run_id: RUN_ID,
+				pending_approval: true,
+			});
+			await press("Request approval for 2 updates");
+			await screen.findByRole("button", { name: "Done" });
+		};
+
+		it("sends the dry run itself when the reboot setting is the same", async () => {
+			await askWith(/Reboot if the updates need it/);
+			expect(trigger).toHaveBeenCalledTimes(1);
+			expect(declineRun).not.toHaveBeenCalled();
+		});
+
+		it("withdraws the dry run that a new request replaces", async () => {
+			declineRun.mockResolvedValue({});
+			await askWith(/Always reboot/);
+			expect(trigger).toHaveBeenCalledTimes(2);
+			expect(declineRun).toHaveBeenCalledWith("dry-1", expect.any(String));
+			expect(screen.queryByText(/earlier dry run/)).toBeNull();
+		});
+
+		it("says so when the dry run could not be withdrawn", async () => {
+			declineRun.mockRejectedValue(new Error("no"));
+			await askWith(/Always reboot/);
+			expect(
+				screen.getByText(/earlier dry run may still be waiting for approval/),
+			).toBeInTheDocument();
+		});
 	});
 
 	it("offers no way back without packages or while validating", async () => {

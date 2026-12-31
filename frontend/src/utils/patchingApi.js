@@ -122,7 +122,8 @@ const sleep = (ms, signal, wake) =>
  * The 30s offline timeout only applies until the server has dispatched the run
  * to the agent: a Windows Update search can take minutes.
  * onStatus receives each raw run status, and the run, while it is still in progress.
- * A "wake" event on the wake EventTarget ends the current wait early.
+ * A "wake" event on the wake EventTarget ends the current wait early, or skips
+ * the next one when it arrives during a request.
  * Returns { status, packages_affected, error }, or null once signal aborts.
  */
 export async function pollDryRunUntilDone(
@@ -132,6 +133,10 @@ export async function pollDryRunUntilDone(
 	const start = Date.now();
 	let interval = DRY_RUN_POLL_INTERVAL_MS;
 	let fetchErrors = 0;
+	let woken = false;
+	wake?.addEventListener("wake", () => {
+		woken = true;
+	});
 	for (;;) {
 		if (signal?.aborted) return null;
 		let run;
@@ -219,7 +224,8 @@ export async function pollDryRunUntilDone(
 				DRY_RUN_MAX_POLL_INTERVAL_MS,
 			);
 		}
-		await sleep(interval, signal, wake);
+		if (!woken) await sleep(interval, signal, wake);
+		woken = false;
 	}
 }
 
