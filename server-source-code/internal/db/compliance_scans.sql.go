@@ -101,7 +101,27 @@ type CreateComplianceScanParams struct {
 	RawOutput     *string          `json:"raw_output"`
 }
 
-func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateComplianceScanParams) (ComplianceScan, error) {
+type CreateComplianceScanRow struct {
+	ID            string           `json:"id"`
+	HostID        string           `json:"host_id"`
+	ProfileID     string           `json:"profile_id"`
+	StartedAt     pgtype.Timestamp `json:"started_at"`
+	CompletedAt   pgtype.Timestamp `json:"completed_at"`
+	Status        string           `json:"status"`
+	TotalRules    int32            `json:"total_rules"`
+	Passed        int32            `json:"passed"`
+	Failed        int32            `json:"failed"`
+	Warnings      int32            `json:"warnings"`
+	Skipped       int32            `json:"skipped"`
+	NotApplicable int32            `json:"not_applicable"`
+	Score         *float64         `json:"score"`
+	ErrorMessage  *string          `json:"error_message"`
+	RawOutput     *string          `json:"raw_output"`
+	CreatedAt     pgtype.Timestamp `json:"created_at"`
+	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+}
+
+func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateComplianceScanParams) (CreateComplianceScanRow, error) {
 	row := q.db.QueryRow(ctx, createComplianceScan,
 		arg.ID,
 		arg.HostID,
@@ -119,7 +139,7 @@ func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateCompliance
 		arg.ErrorMessage,
 		arg.RawOutput,
 	)
-	var i ComplianceScan
+	var i CreateComplianceScanRow
 	err := row.Scan(
 		&i.ID,
 		&i.HostID,

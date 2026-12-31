@@ -288,7 +288,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
 	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
-		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore)
+		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore).WithAudit(auditLogsStore).WithModules(apiModuleReason(lic))
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore
@@ -998,6 +998,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_docker", permissionsStore), middleware.RateLimitPerContext(redisResolver, "docker-image-checks-run", 6, time.Minute)).Post("/docker/image-checks/run", dockerHandler.RunImageChecks)
 
 			// Auto-enrollment tokens
+			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auto-enrollment/scopes", autoEnrollmentHandler.Scopes)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auto-enrollment/tokens", autoEnrollmentHandler.List)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/auto-enrollment/tokens", autoEnrollmentHandler.Create)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/auto-enrollment/tokens/{tokenId}", autoEnrollmentHandler.GetByID)

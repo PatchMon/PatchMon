@@ -39,10 +39,10 @@ func TestATokenCarriesOnlyWhatItsCreatorMayDo(t *testing.T) {
 		{"hosts", []string{"get"}, "can_view_hosts and can_view_packages"},
 		{"hosts and packages", []string{"get"}, ""},
 		{"hosts and packages", []string{"get", "delete"}, "can_manage_hosts"},
-		{"hosts and packages", []string{"put"}, "can_manage_hosts"},
+		{"hosts and packages", []string{"get", "edit"}, "can_manage_hosts"},
 		{"manages hosts", []string{"delete"}, ""},
 		{"manages hosts", []string{"delete", "get"}, "can_view_hosts and can_view_packages"},
-		{"admin", []string{"get", "put", "patch", "update", "delete"}, ""},
+		{"admin", []string{"get", "create", "edit", "report", "delete"}, ""},
 	} {
 		before := tokens()
 		_, code, body := who[c.who].issueToken("api", map[string]any{"scopes": map[string]any{"host": c.actions}})
@@ -116,14 +116,16 @@ func TestATokenOnlyGetsScopesPatchMonKnows(t *testing.T) {
 		}
 	}
 	for says, scopes := range map[string]any{
-		`Unknown scope \"*\"`:         map[string]any{"*": []string{"*"}},
-		`Unknown scope \"patching\"`:  map[string]any{"host": []string{"get"}, "patching": []string{"run"}},
-		`Unknown scope \"Host\"`:      map[string]any{"Host": []string{"get"}},
-		`Unknown action \"*\" for`:    map[string]any{"host": []string{"*"}},
-		`Unknown action \"GET\" for`:  map[string]any{"host": []string{"GET"}},
-		`Unknown action \"\" for`:     map[string]any{"host": []string{" "}},
-		"must be an array of actions": map[string]any{"host": "get"},
-		"must be strings":             map[string]any{"host": []any{1}},
+		`Unknown scope \"*\"`:          map[string]any{"*": []string{"*"}},
+		`patching:run cannot be added`: map[string]any{"host": []string{"get"}, "patching": []string{"run"}},
+		`host:put does nothing`:        map[string]any{"host": []string{"put"}},
+		`Unknown scope \"users\"`:      map[string]any{"users": []string{"get"}},
+		`Unknown scope \"Host\"`:       map[string]any{"Host": []string{"get"}},
+		`Unknown action \"*\" for`:     map[string]any{"host": []string{"*"}},
+		`Unknown action \"GET\" for`:   map[string]any{"host": []string{"GET"}},
+		`Unknown action \"\" for`:      map[string]any{"host": []string{" "}},
+		"must be an array of actions":  map[string]any{"host": "get"},
+		"must be strings":              map[string]any{"host": []any{1}},
 	} {
 		if _, code, body := boss.issueToken("api", map[string]any{"scopes": scopes}); code != http.StatusBadRequest || !strings.Contains(body, says) {
 			t.Errorf("create with %v: %d %s, want %s", scopes, code, body, says)
