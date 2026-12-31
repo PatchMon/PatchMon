@@ -16,7 +16,11 @@ const api = vi.hoisted(() => ({
 	getHosts: vi.fn(),
 }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canViewHosts: () => true, canViewPackages: () => true }),
+	useAuth: () => ({
+		user: { id: "u1" },
+		canViewHosts: () => true,
+		canViewPackages: () => true,
+	}),
 }));
 vi.mock("../../utils/api", async (importOriginal) => ({
 	...(await importOriginal()),
@@ -135,7 +139,10 @@ describe("FavouriteHosts", () => {
 			await screen.findByRole("button", { name: "Favourite host-a" }),
 		);
 		expect(await tile("host-a")).toBeInTheDocument();
-		expect(api.update).toHaveBeenCalledWith({ favourite_hosts: ["a"] });
+		expect(api.update).toHaveBeenCalledWith({
+			for_user: "u1",
+			favourite_hosts: ["a"],
+		});
 		expect(screen.queryByText(HINT)).toBeNull();
 		fireEvent.click(screen.getByRole("button", { name: "Done" }));
 		expect(screen.queryByRole("searchbox")).toBeNull();

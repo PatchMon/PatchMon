@@ -42,6 +42,7 @@ type preferencesUpdate struct {
 	CalendarFilters   json.RawMessage `json:"calendar_filters"`
 	CalendarHidden    json.RawMessage `json:"calendar_hidden"`
 	FavouriteHosts    json.RawMessage `json:"favourite_hosts"`
+	ForUser           *string         `json:"for_user"`
 
 	BackupPasswordReminderDismissed *bool `json:"backup_password_reminder_dismissed"`
 }
@@ -200,6 +201,10 @@ func (h *UserPreferencesHandler) Update(w http.ResponseWriter, r *http.Request) 
 	var req preferencesUpdate
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
+		return
+	}
+	if req.ForUser != nil && *req.ForUser != userID {
+		Error(w, http.StatusConflict, "Another user is signed in")
 		return
 	}
 	if msg := validatePreferencesUpdate(&req); msg != "" {

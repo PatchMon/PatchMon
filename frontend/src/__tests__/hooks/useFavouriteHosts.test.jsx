@@ -14,6 +14,8 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 	userPreferencesAPI: { get: api.get, update: api.update },
 	dashboardAPI: { getHosts: api.getHosts },
 }));
+const auth = vi.hoisted(() => ({ user: { id: "u1" } }));
+vi.mock("../../contexts/AuthContext", () => ({ useAuth: () => auth }));
 vi.mock("../../contexts/ToastContext", () => ({ useToast: () => toast }));
 
 import {
@@ -60,12 +62,14 @@ describe("useFavouriteHosts", () => {
 		);
 		await waitFor(() =>
 			expect(api.update).toHaveBeenCalledWith({
+				for_user: "u1",
 				favourite_hosts: ["a", "b", "c", "d"],
 			}),
 		);
 		act(() => view.result.current.toggle("a"));
 		await waitFor(() =>
 			expect(api.update).toHaveBeenLastCalledWith({
+				for_user: "u1",
 				favourite_hosts: ["b", "c", "d"],
 			}),
 		);
@@ -120,6 +124,7 @@ describe("useFavouriteHosts", () => {
 		});
 		await waitFor(() => expect(api.update).toHaveBeenCalledTimes(2));
 		expect(api.update).toHaveBeenLastCalledWith({
+			for_user: "u1",
 			favourite_hosts: ["a", "b", "c", "e"],
 		});
 	});
@@ -131,9 +136,38 @@ describe("useFavouriteHosts", () => {
 		act(() => view.result.current.toggle("d"));
 		await waitFor(() =>
 			expect(api.update).toHaveBeenCalledWith({
+				for_user: "u1",
 				favourite_hosts: ["a", "b", "c", "other-tab", "d"],
 			}),
 		);
+	});
+
+	it("names the user who clicked, and leaves the next user's data alone when refused", async () => {
+		let refuse;
+		api.update.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				refuse = reject;
+			}),
+		);
+		const view = setup();
+		await ready(view);
+		act(() => view.result.current.toggle("b"));
+		await waitFor(() =>
+			expect(api.update).toHaveBeenCalledWith({
+				for_user: "u1",
+				favourite_hosts: ["a", "c"],
+			}),
+		);
+		view.client.clear();
+		view.client.setQueryData(["userPreferences"], {
+			ui_preferences: { favourite_hosts: ["theirs"] },
+		});
+		await act(async () => refuse(new Error("409")));
+		expect(toast.error).not.toHaveBeenCalled();
+		expect(
+			view.client.getQueryData(["userPreferences"]).ui_preferences
+				.favourite_hosts,
+		).toEqual(["theirs"]);
 	});
 
 	it("is not full when some of the 50 hosts are gone", async () => {
@@ -169,6 +203,7 @@ describe("useFavouriteHosts", () => {
 		act(() => view.result.current.toggle("h0"));
 		await waitFor(() =>
 			expect(api.update).toHaveBeenCalledWith({
+				for_user: "u1",
 				favourite_hosts: ids.slice(1),
 			}),
 		);
@@ -185,6 +220,7 @@ describe("useFavouriteHosts", () => {
 		act(() => view.result.current.toggle("d"));
 		await waitFor(() =>
 			expect(api.update).toHaveBeenCalledWith({
+				for_user: "u1",
 				favourite_hosts: ["a", "c", "d"],
 			}),
 		);
