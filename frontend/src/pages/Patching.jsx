@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
+	Check,
 	CheckCircle,
 	CheckSquare,
 	ChevronDown,
@@ -1040,6 +1041,7 @@ function RunsTab({
 													) : (
 														<Square className="h-4 w-4" />
 													)}
+													<Trash2 className="h-3.5 w-3.5 ml-1" />
 												</button>
 											) : null}
 										</th>
@@ -1061,6 +1063,7 @@ function RunsTab({
 													) : (
 														<Square className="h-4 w-4" />
 													)}
+													<Check className="h-3.5 w-3.5 ml-1" />
 												</button>
 											) : null}
 										</th>
