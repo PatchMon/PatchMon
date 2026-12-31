@@ -79,13 +79,15 @@ it("clears the figures when the session expires, and keeps the marker so that th
 	expect(cached("u1")).toBeUndefined();
 });
 
-it("removes only the old user's entries when the user changes", async () => {
-	client.setQueryData([...KEY, "u2", "status"], "u2 figures");
+it("keeps the cache for the same user and empties it when the user changes", async () => {
+	client.setQueryData(["userPreferences"], "u1 favourites");
+	await act(() => auth.refetchUser());
+	expect(client.getQueryData(["userPreferences"])).toBe("u1 favourites");
 	profile = { ...profile, id: "u2" };
 	await act(() => auth.refetchUser());
 	expect(screen.getByTestId("user")).toHaveTextContent("u2");
 	expect(cached("u1")).toBeUndefined();
-	expect(cached("u2")).toBe("u2 figures");
+	expect(client.getQueryData(["userPreferences"])).toBeUndefined();
 });
 
 const storage = (oldValue, newValue) =>

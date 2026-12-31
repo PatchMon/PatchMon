@@ -83,14 +83,18 @@ export const useFavouriteHosts = () => {
 	const { data } = useQuery(userPreferencesQuery);
 	const loaded = data !== undefined;
 	const favourites = useMemo(() => readFavourites(data), [data]);
+	const { data: found } = useQuery({
+		...favouriteHostsQuery(favourites),
+		enabled: favourites.length >= MAX_FAVOURITE_HOSTS,
+		refetchInterval: false,
+	});
 	const favouriteSet = useMemo(() => new Set(favourites), [favourites]);
 
 	const { mutate } = useMutation({
 		mutationKey: MUTATION_KEY,
 		scope: { id: "favourite-hosts" },
 		mutationFn: async (change) => {
-			const latest = queryClient.getQueryData(KEY);
-			if (!latest) throw new Error("Preferences are not loaded");
+			const latest = await userPreferencesQuery.queryFn();
 			return userPreferencesAPI.update({
 				favourite_hosts: applyChange(readFavourites(latest), change),
 			});
@@ -135,7 +139,7 @@ export const useFavouriteHosts = () => {
 	const isFavourite = useCallback((id) => favouriteSet.has(id), [favouriteSet]);
 	const full =
 		favourites.length >= MAX_FAVOURITE_HOSTS &&
-		goneIds(queryClient, favourites).length === 0;
+		(!found || goneIds(queryClient, favourites).length === 0);
 
 	return {
 		favourites,

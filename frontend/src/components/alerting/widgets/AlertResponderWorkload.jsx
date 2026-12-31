@@ -1,6 +1,7 @@
 import { ChevronRight, User, UserCheck, Users } from "lucide-react";
 import { useMemo } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 const AlertResponderWorkload = ({ overview, users }) => {
 	const navigate = useNavigate();
@@ -35,16 +36,16 @@ const AlertResponderWorkload = ({ overview, users }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<div className="flex items-center justify-between mb-4 flex-shrink-0">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-					Responder Workload
-				</h3>
+			<ChartCardHeader
+				title="Responder Workload"
+				link={{ to: "/reporting?tab=alerts", label: "View all alerts" }}
+			>
 				{avg_load > 0 && (
 					<span className="text-xs text-secondary-500 dark:text-secondary-400">
 						Avg: {avg_load}
 					</span>
 				)}
-			</div>
+			</ChartCardHeader>
 
 			<div className="flex-1 min-h-0 flex flex-col">
 				{responders.length === 0 && unassigned_count === 0 ? (
@@ -149,14 +150,6 @@ const AlertResponderWorkload = ({ overview, users }) => {
 					</div>
 				)}
 			</div>
-
-			<Link
-				to="/reporting?tab=alerts"
-				className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-			>
-				View all alerts
-				<ChevronRight className="h-4 w-4" />
-			</Link>
 		</div>
 	);
 };

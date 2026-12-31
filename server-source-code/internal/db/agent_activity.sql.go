@@ -254,7 +254,7 @@ SELECT kind, row_id, occurred_at, type, job_id, job_name, queue_name, sections_s
            OR (r.error_message IS NOT NULL AND r.error_message ILIKE '%' || $6::text || '%')
            OR (r.reason IS NOT NULL AND r.reason ILIKE '%' || $6::text || '%'))
 ) merged
-ORDER BY occurred_at DESC
+ORDER BY occurred_at DESC, kind, row_id
 LIMIT $8::int
 OFFSET $7::int
 `

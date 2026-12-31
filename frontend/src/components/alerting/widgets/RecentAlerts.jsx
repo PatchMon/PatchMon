@@ -1,7 +1,8 @@
 import { formatDistanceToNow } from "date-fns";
-import { BellOff, ChevronRight } from "lucide-react";
-import { Link, useNavigate } from "react-router-dom";
+import { BellOff } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { humaniseIdentifier } from "../../../utils/humanise";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 import WidgetList from "../../ui/WidgetList";
 
 const DISPLAY_LIMIT = 5;
@@ -41,11 +42,10 @@ const RecentAlerts = ({ overview }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<div className="flex items-center justify-between mb-4 flex-shrink-0">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-					Recent Alerts
-				</h3>
-			</div>
+			<ChartCardHeader
+				title="Recent Alerts"
+				link={{ to: "/reporting?tab=alerts", label: "View all alerts" }}
+			/>
 
 			{recent.length === 0 ? (
 				<div className="flex flex-col items-center justify-center py-6 text-secondary-400 dark:text-white flex-1">
@@ -53,58 +53,49 @@ const RecentAlerts = ({ overview }) => {
 					<p className="text-sm">No recent alerts</p>
 				</div>
 			) : (
-				<div className="flex flex-col flex-1 min-h-0">
-					<WidgetList
-						rows={recent.map((alert) => {
-							const severity_lower =
-								alert.severity?.toLowerCase() || "informational";
-							const status = getStatus(alert);
-							return {
-								key: alert.id,
-								onClick: () => navigate("/reporting?tab=alerts"),
-								primary: (
-									<span className="font-medium text-secondary-900 dark:text-white">
-										{alert.title}
+				<WidgetList
+					rows={recent.map((alert) => {
+						const severity_lower =
+							alert.severity?.toLowerCase() || "informational";
+						const status = getStatus(alert);
+						return {
+							key: alert.id,
+							onClick: () => navigate("/reporting?tab=alerts"),
+							primary: (
+								<span className="font-medium text-secondary-900 dark:text-white">
+									{alert.title}
+								</span>
+							),
+							meta: (
+								<>
+									<span
+										className={`font-medium px-2 py-0.5 rounded ${
+											SEVERITY_COLORS[severity_lower] ||
+											SEVERITY_COLORS.informational
+										}`}
+									>
+										{humaniseIdentifier(alert.severity)}
 									</span>
-								),
-								meta: (
-									<>
+									<span className="flex items-center gap-1.5">
 										<span
-											className={`font-medium px-2 py-0.5 rounded ${
-												SEVERITY_COLORS[severity_lower] ||
-												SEVERITY_COLORS.informational
+											className={`h-2 w-2 rounded-full ${status.color} ${
+												status.pulse ? "animate-pulse" : ""
 											}`}
-										>
-											{humaniseIdentifier(alert.severity)}
+										/>
+										<span className="text-secondary-600 dark:text-secondary-300">
+											{status.label}
 										</span>
-										<span className="flex items-center gap-1.5">
-											<span
-												className={`h-2 w-2 rounded-full ${status.color} ${
-													status.pulse ? "animate-pulse" : ""
-												}`}
-											/>
-											<span className="text-secondary-600 dark:text-secondary-300">
-												{status.label}
-											</span>
-										</span>
-										<span className="whitespace-nowrap">
-											{formatDistanceToNow(new Date(alert.created_at), {
-												addSuffix: true,
-											})}
-										</span>
-									</>
-								),
-							};
-						})}
-					/>
-					<Link
-						to="/reporting?tab=alerts"
-						className="mt-3 flex items-center justify-center gap-1.5 w-full py-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400 dark:hover:text-primary-300 hover:underline flex-shrink-0"
-					>
-						View all alerts
-						<ChevronRight className="h-4 w-4" />
-					</Link>
-				</div>
+									</span>
+									<span className="whitespace-nowrap">
+										{formatDistanceToNow(new Date(alert.created_at), {
+											addSuffix: true,
+										})}
+									</span>
+								</>
+							),
+						};
+					})}
+				/>
 			)}
 		</div>
 	);

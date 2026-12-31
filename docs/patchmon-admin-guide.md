@@ -126,13 +126,16 @@ Until you change it, the **Overview** tab shows these cards. Each one appears on
 |------|---------------|
 | **Total Hosts**, **Not Reporting**, **Needs Updating**, **Security Updates**, **Needs Reboots**, **Compliance** | One number each. Click one to open the list behind it. **Not Reporting** counts the hosts that have not reported for twice the update interval. |
 | **Favourite hosts** | The hosts you starred: status, updates, security updates, whether a reboot is needed, and the last report. Hosts that need attention come first. |
-| **Inventory** | How many hosts are up, stale or down, and your operating systems with their versions. Click a system to list its hosts. A host is stale after twice the update interval without a report, and down after three times. |
+| **Package Trends** | Outdated packages over time. |
+| **OS Distribution** | How many hosts run each operating system. |
 | **PatchMon** | Whether PatchMon's own database and Redis are healthy. With permission to manage the licence, and a licence that includes CVE lookups, also how many of them you have used this month. |
-| **Package Trends**, **Recent Runs**, **Recent Alerts** | Outdated packages over time, the latest patch runs and the latest alerts. |
+| **Recent Alerts**, **Recent Runs**, **Recent Users** | The latest alerts, the latest patch runs and the users who signed in last. |
 
 **To choose favourite hosts,** click the star next to a host's name in the host list or on the host's page, or click **Add hosts** on the **Favourite hosts** card (an empty card shows the search box straight away). You can have up to 50. Click the star again to remove a host. Your favourites are your own: other users do not see them. A host that is deleted disappears from the card. MSP client users have no favourites.
 
 **To change the cards,** click **Edit dashboard** (not on a phone). You can show or hide each card, move it and change its width. **Reset to Defaults** returns to the set above.
+
+The **Inventory** card is off until you show it. It shows how many hosts are up, stale or down, and your operating systems with their versions. Click a system to list its hosts. A host is stale after twice the update interval without a report, and down after three times.
 
 **If you saved your own layout in an earlier version,** it stays as it was. The **Favourite hosts** card appears once you star your first host. The other new cards, **Not Reporting**, **Inventory** and **PatchMon**, are off until you show them under **Edit dashboard**.
 

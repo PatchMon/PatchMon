@@ -43,6 +43,7 @@ beforeEach(() => {
 	vi.clearAllMocks();
 	saved = { theme: "dark", favourite_hosts: ["a", "b", "c"] };
 	api.get.mockImplementation(async () => ({ data: { ui_preferences: saved } }));
+	api.getHosts.mockRejectedValue(new Error("not asked for in this test"));
 	api.update.mockImplementation(async (patch) => {
 		saved = { ...saved, ...patch };
 		return { data: {} };
@@ -96,12 +97,12 @@ describe("useFavouriteHosts", () => {
 		);
 		const view = setup();
 		await ready(view);
-		api.get.mockReturnValue(new Promise(() => {}));
 		act(() => view.result.current.toggle("b"));
 		await waitFor(() =>
 			expect(view.result.current.favourites).toEqual(["a", "c"]),
 		);
 		await waitFor(() => expect(api.update).toHaveBeenCalled());
+		api.get.mockReturnValue(new Promise(() => {}));
 		refuse(new Error("no"));
 		await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(1));
 		await waitFor(() =>
@@ -121,6 +122,29 @@ describe("useFavouriteHosts", () => {
 		expect(api.update).toHaveBeenLastCalledWith({
 			favourite_hosts: ["a", "b", "c", "e"],
 		});
+	});
+
+	it("keeps a favourite that another tab saved in the meantime", async () => {
+		const view = setup();
+		await ready(view);
+		saved = { ...saved, favourite_hosts: ["a", "b", "c", "other-tab"] };
+		act(() => view.result.current.toggle("d"));
+		await waitFor(() =>
+			expect(api.update).toHaveBeenCalledWith({
+				favourite_hosts: ["a", "b", "c", "other-tab", "d"],
+			}),
+		);
+	});
+
+	it("is not full when some of the 50 hosts are gone", async () => {
+		const ids = Array.from({ length: 50 }, (_, i) => `h${i}`);
+		saved = { favourite_hosts: ids };
+		api.getHosts.mockResolvedValue({
+			data: { items: ids.slice(1).map((id) => ({ id })) },
+		});
+		const view = setup();
+		await waitFor(() => expect(api.getHosts).toHaveBeenCalledTimes(1));
+		await waitFor(() => expect(view.result.current.full).toBe(false));
 	});
 
 	it("never writes when the preferences are not loaded", async () => {
