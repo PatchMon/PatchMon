@@ -1,7 +1,10 @@
 // Package patchfailure names the likely cause of a patch run that did not succeed.
 package patchfailure
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Causes a run can be classified with.
 const (
@@ -19,6 +22,7 @@ const (
 	Cancelled            = "cancelled"
 	NoSnapshot           = "no_snapshot"
 	WentOffline          = "went_offline"
+	PackageNotFound      = "package_not_found"
 	Unknown              = "unknown"
 )
 
@@ -54,6 +58,22 @@ var rules = []rule{
 	}},
 }
 
+// Checked only when no rule matches: a package is also not found when its repository could not be read.
+var (
+	packageNotFound = regexp.MustCompile(`no match for argument: \S` +
+		`|unable to find a match: \S` +
+		`|no package \S+ available` +
+		`|unable to locate package \S` +
+		`|package '[^']+' has no installation candidate` +
+		`|version '[^']+' for '[^']+' was not found` +
+		`|no provider of '[^']+' found` +
+		`|package '[^']+' not found` +
+		`|\S \(no such package\)` +
+		`|target not found: \S` +
+		`|no packages available to \S+ matching '`)
+	noPackageMarked = regexp.MustCompile(`no packages marked for (upgrade|update)`)
+)
+
 // Applies reports whether a run in status has a failure cause.
 func Applies(status string) bool {
 	switch status {
@@ -73,6 +93,13 @@ func Classify(status, errorMessage, shellOutput string) (cause, evidence string)
 				return c, evidenceLine(line)
 			}
 		}
+		for _, re := range []*regexp.Regexp{packageNotFound, noPackageMarked} {
+			for _, text := range []string{shellOutput, errorMessage} {
+				if line := lastLine(text, re.MatchString); line != "" {
+					return PackageNotFound, evidenceLine(line)
+				}
+			}
+		}
 		return Unknown, ""
 	case "timed_out":
 		msg := strings.ToLower(errorMessage)
@@ -90,19 +117,30 @@ func Classify(status, errorMessage, shellOutput string) (cause, evidence string)
 	return "", ""
 }
 
-func lastMatch(text string) (string, string) {
-	lines := strings.Split(text, "\n")
-	for i := len(lines) - 1; i >= 0; i-- {
-		lower := strings.Join(strings.Fields(strings.ToLower(lines[i])), " ")
+func lastMatch(text string) (cause, line string) {
+	line = lastLine(text, func(l string) bool {
 		for _, r := range rules {
 			for _, n := range r.needles {
-				if strings.Contains(lower, n) {
-					return r.cause, lines[i]
+				if strings.Contains(l, n) {
+					cause = r.cause
+					return true
 				}
 			}
 		}
+		return false
+	})
+	return cause, line
+}
+
+// lastLine returns the last line of text whose lower-case form, with single spaces, matches.
+func lastLine(text string, matches func(string) bool) string {
+	lines := strings.Split(text, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		if matches(strings.Join(strings.Fields(strings.ToLower(lines[i])), " ")) {
+			return lines[i]
+		}
 	}
-	return "", ""
+	return ""
 }
 
 func firstLine(s string) string {

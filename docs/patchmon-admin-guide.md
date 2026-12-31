@@ -2878,6 +2878,7 @@ The outcome sentence is worked out from the run:
 
 - A finished run counts what it installed: from the per-update results on Windows and macOS ("9 of 12 updates installed on web-01. 2 failed and 1 was skipped."), otherwise from the packages affected. When nothing is recorded as changed it says so ("Patch finished on web-01. Nothing is recorded as changed.") rather than calling it a success; the log has the package manager's own summary.
 - A failed run says whether it failed on the host or never started, and names the likely cause (below).
+- When only a dry run failed, it says so: "The preview for web-01 failed. Nothing was installed." A dry run that timed out, lost its agent or was stopped also says that nothing was installed. The runs list and **Copy summary** say the same, and so does the notification of a failed dry run.
 - A timed-out run says whether it stopped reporting mid-run (some updates may be installed) or never started.
 - A stopped run says whether anything was installed before it stopped; a declined run says who declined it and the reason.
 
@@ -2896,6 +2897,7 @@ When a run fails, times out, loses its agent or is stopped, a panel above the sh
 | The host could not reach its package repositories (DNS, mirror or network errors) | Check the host's network, DNS and proxy settings |
 | The host ran out of disk space | Free some space, for example by clearing the package cache |
 | Some packages are held back or conflict | Review the held or conflicting packages |
+| A package was not found in the host's repositories, or there is no update for it (names the package when the log does) | Click **Fetch report** on the host's page, and check that its repositories are enabled and offer the package |
 | A package repository could not be verified (missing signing key, failed signature, refused credentials) | Check the repository's key or credentials |
 | A package's install script failed (names the package when the log does) | Read that package's error in the log and fix it |
 | The agent disconnected during the run | Check the host is up; the result is not known until it reports again |

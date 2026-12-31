@@ -629,7 +629,7 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 
 			var msgParts []string
 			if body.Stage == "failed" {
-				msgParts = append(msgParts, fmt.Sprintf("Patch run failed on host %s.", hostName))
+				msgParts = append(msgParts, runFailedText(hostName, run.DryRun))
 				if body.ErrorMessage != "" {
 					errMsg := body.ErrorMessage
 					if len(errMsg) > 300 {
@@ -683,6 +683,13 @@ func (h *PatchingHandler) ServePatchOutput(w http.ResponseWriter, r *http.Reques
 		h.advanceRunSteps(r.Context(), hostFromRequest(r), run)
 	}
 	JSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func runFailedText(hostName string, dryRun bool) string {
+	if dryRun {
+		return fmt.Sprintf("The preview for %s failed. Nothing was installed.", hostName)
+	}
+	return fmt.Sprintf("Patch run failed on host %s.", hostName)
 }
 
 func isAgentFinalStage(stage string) bool {
