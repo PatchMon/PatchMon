@@ -1,5 +1,6 @@
--- The interval the agent was last told. NULL is unknown; an agent that does not scan on a schedule ignores it.
+-- The interval the agent has. Without a time it is what the old settings said, which the agent may never have been told.
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS compliance_interval_sent INTEGER;
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS compliance_interval_sent_at TIMESTAMPTZ;
 
 CREATE TEMP TABLE policy_compliance_new ON COMMIT DROP AS
 SELECT CASE s.default_compliance_mode WHEN 'disabled' THEN 'off' WHEN 'enabled' THEN 'scheduled' ELSE 'on_demand' END AS mode,

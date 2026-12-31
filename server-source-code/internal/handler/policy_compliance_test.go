@@ -5,14 +5,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gorilla/websocket"
+	"github.com/hibiken/asynq"
 )
 
 func (f *policiesFixture) defaultCompliance(mode string) {
@@ -238,7 +242,7 @@ func TestTheOldComplianceSettingsWriteTheDefaultPolicy(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Error("the agent was not told the update interval")
 	}
-	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = $1 AND details::jsonb -> 'settings_after' -> 'integrations' ->> 'compliance_mode' = 'scheduled'`, auditEventPolicyUpdated); n != 1 {
+	if n := f.count(`SELECT count(*) FROM audit_logs WHERE event = $1 AND details::jsonb ->> 'name' = 'Default' AND details::jsonb ->> 'policy_id' = 'policy-default' AND details::jsonb -> 'settings_after' -> 'integrations' ->> 'compliance_mode' = 'scheduled'`, auditEventPolicyUpdated); n != 1 {
 		t.Errorf("%d audit rows", n)
 	}
 	for mode, want := range map[string]string{"disabled": "off", "on-demand": "on_demand", "enabled": "scheduled"} {
@@ -310,4 +314,112 @@ func TestIntegrationsOnAnEmptyGroupNeedManageHosts(t *testing.T) {
 	if rec := f.do(h.Create, http.MethodPost, "/", `{"token_name":"t","default_host_group_id":"empty"}`); rec.Code != http.StatusCreated {
 		t.Errorf("a token for a group without such a policy: %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestManyAgentsAreToldOverTime(t *testing.T) {
+	f := newPoliciesFixture(t)
+	reg := agentregistry.New()
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, updated_at, api_id, api_key, compliance_enabled, compliance_on_demand_only, compliance_interval_sent)
+		SELECT 'h' || n, 'h' || n, 'linux', '1', NOW(), 'h' || n, 'h' || n, true, false, 1440 FROM generate_series(1, 600) n`)
+	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{integrations,compliance_scan_interval_minutes}', '360') WHERE is_default`)
+	for i := range 500 {
+		reg.Register("h"+strconv.Itoa(i+1), false, "")
+	}
+	mr := miniredis.RunT(t)
+	opt := asynq.RedisClientOpt{Addr: mr.Addr()}
+	client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+	t.Cleanup(func() { _ = client.Close(); _ = inspector.Close() })
+	s := NewScanIntervals(f.d, reg).WithQueue(client)
+	waiting := func() []*asynq.TaskInfo {
+		t.Helper()
+		tasks, err := inspector.ListScheduledTasks(queue.QueueContextWork, asynq.PageSize(2000))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tasks
+	}
+	began := time.Now()
+	s.Send(f.ctx)
+	s.Send(f.ctx)
+	tasks := waiting()
+	if len(tasks) != 500 {
+		t.Fatalf("%d tasks for 500 connected agents of 600, asked twice", len(tasks))
+	}
+	perMinute := map[int]int{}
+	for _, task := range tasks {
+		perMinute[int(task.NextProcessAt.Sub(began)/time.Minute)]++
+	}
+	for minute, n := range perMinute {
+		if minute < 0 || minute > 50 || n > 30 {
+			t.Errorf("minute %d has %d agents; 500 agents are spread over 50 minutes", minute, n)
+		}
+	}
+	if len(perMinute) < 45 {
+		t.Errorf("the agents are told in only %d different minutes", len(perMinute))
+	}
+	s.Reconnected(f.ctx, "h1")
+	if n := len(waiting()); n != 500 {
+		t.Errorf("an agent that reconnects while it waits is queued again: %d tasks", n)
+	}
+	reg.Register("h600", false, "")
+	s.Reconnected(f.ctx, "h600")
+	if n := len(waiting()); n != 501 {
+		t.Errorf("an agent that connects later is not queued: %d tasks", n)
+	}
+	f.exec(`UPDATE hosts SET compliance_interval_sent = 360`)
+	s.Reconnected(f.ctx, "h599")
+	if n := len(waiting()); n != 501 {
+		t.Errorf("an agent that already has the interval was queued: %d tasks", n)
+	}
+}
+
+func TestApplySendsAnIntervalThatWasOnlyAssumed(t *testing.T) {
+	f := newPoliciesFixture(t)
+	for _, id := range []string{"known", "assumed", "offline", "ondemand"} {
+		f.host(id)
+	}
+	f.exec(`UPDATE hosts SET compliance_enabled = true, compliance_on_demand_only = (id = 'ondemand'), compliance_interval_sent = 1440, compliance_interval_sent_at = CASE WHEN id = 'known' THEN NOW() END`)
+	agents := &agentSockets{t: t, reg: agentregistry.New(), got: map[string]chan string{}}
+	for _, id := range []string{"known", "assumed", "ondemand"} {
+		agents.connect(id)
+	}
+	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), store.NewSettingsStore(f.d), nil, agents.reg, nil, store.NewPendingConfigStore(f.d), f.d, nil).
+		WithScanIntervals(NewScanIntervals(f.d, agents.reg)).WithAudit(store.NewAuditLogsStore(f.d))
+	state := func(id, want string) {
+		t.Helper()
+		rec := f.do(f.h.EffectivePolicy, http.MethodGet, "/", "", "hostId", id)
+		var out struct {
+			State json.RawMessage `json:"compliance_scan_interval_state"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || string(out.State) != want {
+			t.Errorf("%s: %s %v, want %s", id, out.State, err, want)
+		}
+	}
+	apply := func(id string, code int, says string) {
+		t.Helper()
+		if rec := f.do(hh.ApplyPendingConfig, http.MethodPost, "/", "", "hostId", id); rec.Code != code || !strings.Contains(rec.Body.String(), says) {
+			t.Errorf("%s: %d %s", id, rec.Code, rec.Body.String())
+		}
+	}
+	const sent, unknown = `{"state":"sent","agent_minutes":1440}`, `{"state":"unknown","agent_minutes":null}`
+	state("known", sent)
+	state("assumed", unknown)
+	state("ondemand", "")
+
+	apply("known", http.StatusBadRequest, "No pending configuration changes")
+	agents.want("its timer must keep running", "known", "")
+	apply("assumed", http.StatusOK, "scan interval was sent")
+	agents.want("Apply", "assumed", intervalMessage("1440"))
+	state("assumed", sent)
+	apply("assumed", http.StatusBadRequest, "No pending")
+	agents.want("a second Apply", "assumed", "")
+	apply("ondemand", http.StatusBadRequest, "No pending")
+	agents.want("not on a schedule", "ondemand", "")
+	apply("offline", http.StatusOK, "when it next connects")
+	state("offline", `{"state":"waiting","agent_minutes":null}`)
+	if n := f.auditCount(auditEventPendingConfigApplied); n != 2 {
+		t.Errorf("%d audit rows for two sends", n)
+	}
+	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{integrations,compliance_scan_interval_minutes}', '360') WHERE is_default`)
+	state("known", `{"state":"waiting","agent_minutes":1440}`)
 }

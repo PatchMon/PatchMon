@@ -33,6 +33,7 @@ import {
 import HostDownOffNotice from "../policies/HostDownOffNotice";
 import { NotReadyReason } from "../policies/NotReadyList";
 import TableShell from "../ui/TableShell";
+import ScanIntervalNotice from "./ScanIntervalNotice";
 
 const SourceBadge = ({ source }) => {
 	const b = sourceBadge(source);
@@ -346,6 +347,17 @@ const HostPolicyTab = ({
 						</h3>
 						<div className="flex flex-col gap-3">
 							{section.id === "reporting" && <HostDownOffNotice />}
+							{section.id === "integrations" &&
+								effective.compliance_scan_interval_state && (
+									<ScanIntervalNotice
+										hostId={hostId}
+										state={effective.compliance_scan_interval_state}
+										minutes={
+											effective.integrations?.compliance_scan_interval_minutes
+										}
+										canManageHosts={canManageHosts}
+									/>
+								)}
 							<div className="md:hidden flex flex-col gap-3" data-glass-table>
 								{section.rows.map((row) => (
 									<div

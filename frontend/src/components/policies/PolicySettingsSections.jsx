@@ -373,7 +373,7 @@ export const IntegrationsSection = (props) => {
 				max={10080}
 				suffix="minutes"
 				disabled={disabled}
-				help="For hosts whose compliance scanning is Scheduled: 60 minutes to 7 days, 1440 is a day. Connected agents get a change as soon as it is saved, without Apply."
+				help="For hosts whose compliance scanning is Scheduled: 60 minutes to 7 days, 1440 is a day. Agents get a change without Apply: a few at once, many over up to an hour, so that they do not all scan together."
 				{...numberBind("compliance_scan_interval_minutes")}
 			/>
 			<TriStateField

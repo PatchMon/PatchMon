@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
@@ -19,11 +20,19 @@ vi.mock("../../utils/complianceApi", async (importOriginal) => {
 	};
 });
 
+vi.mock("../../utils/pendingConfig", async (importOriginal) => ({
+	...(await importOriginal()),
+	pendingConfigAPI: { applyHost: vi.fn() },
+}));
+
 import SettingsTabRedirect from "../../components/compliance/SettingsTabRedirect";
+import ScanIntervalNotice from "../../components/host/ScanIntervalNotice";
 import { IntegrationsSection } from "../../components/policies/PolicySettingsSections";
 import OpenScapContentCard from "../../components/settings/OpenScapContentCard";
+import { ToastProvider } from "../../contexts/ToastContext";
 import { complianceAPI } from "../../utils/complianceApi";
 import { effectiveRows } from "../../utils/hostPolicy";
+import { pendingConfigAPI } from "../../utils/pendingConfig";
 import { inheritanceFor } from "../../utils/policyInheritance";
 
 const INTERVAL = "integrations.compliance_scan_interval_minutes";
@@ -121,5 +130,44 @@ describe("the OpenSCAP content card", () => {
 		expect(
 			await screen.findByText("Bundled on server: SSG 0.1.81 · 2 files"),
 		).toBeVisible();
+	});
+});
+
+describe("what the Policy tab says about the agent's interval", () => {
+	const show = (state, props) =>
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<ToastProvider>
+					<ScanIntervalNotice
+						hostId="h1"
+						state={state}
+						minutes={360}
+						canManageHosts
+						{...props}
+					/>
+				</ToastProvider>
+			</QueryClientProvider>,
+		);
+
+	it("says nothing once the agent was told", () => {
+		show({ state: "sent", agent_minutes: 360 });
+		expect(screen.queryByText(/scan interval/)).toBeNull();
+	});
+
+	it("does not claim an interval nobody told the agent, and can send it", async () => {
+		pendingConfigAPI.applyHost.mockResolvedValue({ message: "It was sent" });
+		show({ state: "unknown", agent_minutes: null });
+		expect(screen.getByText(/no record of telling this agent/)).toBeVisible();
+		await userEvent.click(screen.getByRole("button", { name: "Send now" }));
+		await waitFor(() =>
+			expect(pendingConfigAPI.applyHost).toHaveBeenCalledWith("h1"),
+		);
+		expect(await screen.findByText("It was sent")).toBeVisible();
+	});
+
+	it("shows what the agent still uses while a change waits", () => {
+		show({ state: "waiting", agent_minutes: 1440 }, { canManageHosts: false });
+		expect(screen.getByText(/Until then it scans every 1 day/)).toBeVisible();
+		expect(screen.queryByRole("button")).toBeNull();
 	});
 });

@@ -191,7 +191,7 @@ SELECT
     notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
     compliance_openscap_enabled, compliance_docker_bench_enabled,
     (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
-    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
     awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
     config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
     identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
@@ -244,6 +244,7 @@ type GetCompactHostByApiIDRow struct {
 	ComplianceScannerUpdatedAt   pgtype.Timestamp   `json:"compliance_scanner_updated_at"`
 	ComplianceDefaultProfileID   *string            `json:"compliance_default_profile_id"`
 	ComplianceIntervalSent       *int32             `json:"compliance_interval_sent"`
+	ComplianceIntervalSentAt     pgtype.Timestamptz `json:"compliance_interval_sent_at"`
 	HostDownAlertsEnabled        *bool              `json:"host_down_alerts_enabled"`
 	ExpectedPlatform             *string            `json:"expected_platform"`
 	PackageManager               *string            `json:"package_manager"`
@@ -326,6 +327,7 @@ func (q *Queries) GetCompactHostByApiID(ctx context.Context, apiID string) (GetC
 		&i.ComplianceScannerUpdatedAt,
 		&i.ComplianceDefaultProfileID,
 		&i.ComplianceIntervalSent,
+		&i.ComplianceIntervalSentAt,
 		&i.HostDownAlertsEnabled,
 		&i.ExpectedPlatform,
 		&i.PackageManager,
@@ -370,7 +372,7 @@ SELECT
     notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only,
     compliance_openscap_enabled, compliance_docker_bench_enabled,
     (CASE WHEN jsonb_typeof(compliance_scanner_status) = 'object' THEN compliance_scanner_status - 'install_events' END)::jsonb AS compliance_scanner_status,
-    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
+    compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, host_down_alerts_enabled, expected_platform, package_manager, primary_interface,
     awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at,
     config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint,
     identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions,
@@ -423,6 +425,7 @@ type GetCompactHostsByIDsRow struct {
 	ComplianceScannerUpdatedAt   pgtype.Timestamp   `json:"compliance_scanner_updated_at"`
 	ComplianceDefaultProfileID   *string            `json:"compliance_default_profile_id"`
 	ComplianceIntervalSent       *int32             `json:"compliance_interval_sent"`
+	ComplianceIntervalSentAt     pgtype.Timestamptz `json:"compliance_interval_sent_at"`
 	HostDownAlertsEnabled        *bool              `json:"host_down_alerts_enabled"`
 	ExpectedPlatform             *string            `json:"expected_platform"`
 	PackageManager               *string            `json:"package_manager"`
@@ -512,6 +515,7 @@ func (q *Queries) GetCompactHostsByIDs(ctx context.Context, dollar_1 []string) (
 			&i.ComplianceScannerUpdatedAt,
 			&i.ComplianceDefaultProfileID,
 			&i.ComplianceIntervalSent,
+			&i.ComplianceIntervalSentAt,
 			&i.HostDownAlertsEnabled,
 			&i.ExpectedPlatform,
 			&i.PackageManager,
@@ -556,7 +560,7 @@ func (q *Queries) GetCompactHostsByIDs(ctx context.Context, dollar_1 []string) (
 }
 
 const getHostByApiID = `-- name: GetHostByApiID :one
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE api_id = $1
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE api_id = $1
 `
 
 func (q *Queries) GetHostByApiID(ctx context.Context, apiID string) (Host, error) {
@@ -606,6 +610,7 @@ func (q *Queries) GetHostByApiID(ctx context.Context, apiID string) (Host, error
 		&i.ComplianceScannerUpdatedAt,
 		&i.ComplianceDefaultProfileID,
 		&i.ComplianceIntervalSent,
+		&i.ComplianceIntervalSentAt,
 		&i.HostDownAlertsEnabled,
 		&i.ExpectedPlatform,
 		&i.PackageManager,
@@ -643,7 +648,7 @@ func (q *Queries) GetHostByApiID(ctx context.Context, apiID string) (Host, error
 }
 
 const getHostByID = `-- name: GetHostByID :one
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE id = $1
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE id = $1
 `
 
 func (q *Queries) GetHostByID(ctx context.Context, id string) (Host, error) {
@@ -693,6 +698,7 @@ func (q *Queries) GetHostByID(ctx context.Context, id string) (Host, error) {
 		&i.ComplianceScannerUpdatedAt,
 		&i.ComplianceDefaultProfileID,
 		&i.ComplianceIntervalSent,
+		&i.ComplianceIntervalSentAt,
 		&i.HostDownAlertsEnabled,
 		&i.ExpectedPlatform,
 		&i.PackageManager,
@@ -866,7 +872,7 @@ func (q *Queries) GetHostReadSize(ctx context.Context, id string) (GetHostReadSi
 }
 
 const getHostsByIDs = `-- name: GetHostsByIDs :many
-SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE id = ANY($1::text[])
+SELECT id, machine_id, friendly_name, ip, os_type, os_version, architecture, last_update, status, created_at, updated_at, api_id, api_key, agent_version, auto_update, cpu_cores, cpu_model, disk_details, dns_servers, gateway_ip, hostname, kernel_version, installed_kernel_version, load_average, network_interfaces, ram_installed, selinux_status, swap_size, system_uptime, boot_time, notes, needs_reboot, reboot_reason, patch_reboot_pending_boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, compliance_openscap_enabled, compliance_docker_bench_enabled, compliance_scanner_status, compliance_scanner_updated_at, compliance_default_profile_id, compliance_interval_sent, compliance_interval_sent_at, host_down_alerts_enabled, expected_platform, package_manager, primary_interface, awaiting_post_patch_report_run_id, packages_hash, repos_hash, interfaces_hash, hostname_hash, docker_hash, compliance_hash, last_full_report_at, config_version, reported_host_id, enrolment_token_id, credentials_reissued_at, identity_fingerprint, identity_prev_fingerprint, identity_fingerprint_changed_at, identity_conflict_at, enrolment_machine_id, install_warning, license_refused_platform, agent_permissions, agent_permissions_updated_at, vuln_scan_enabled_at, integrations_reapply_at, report_rejected_at, report_rejected_reason, report_rejected_message, read_only_at, read_only_released_at FROM hosts WHERE id = ANY($1::text[])
 `
 
 func (q *Queries) GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host, error) {
@@ -922,6 +928,7 @@ func (q *Queries) GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host,
 			&i.ComplianceScannerUpdatedAt,
 			&i.ComplianceDefaultProfileID,
 			&i.ComplianceIntervalSent,
+			&i.ComplianceIntervalSentAt,
 			&i.HostDownAlertsEnabled,
 			&i.ExpectedPlatform,
 			&i.PackageManager,
@@ -1420,6 +1427,7 @@ UPDATE hosts SET
     api_id = $1,
     api_key = $2,
     compliance_interval_sent = NULL,
+    compliance_interval_sent_at = NULL,
     reported_host_id = NULL,
     identity_fingerprint = NULL,
     identity_prev_fingerprint = NULL,

@@ -83,8 +83,15 @@ func (h *SettingsHandler) writeComplianceDefaults(r *http.Request, c complianceD
 	if h.policies == nil {
 		return errors.New("policies store not configured")
 	}
+	def, err := h.policies.DefaultPolicy(r.Context())
+	if err != nil {
+		return err
+	}
+	if def == nil {
+		return store.ErrPolicyNotFound
+	}
 	var before, after []byte
-	err := h.policies.EditDefaultPolicy(r.Context(), func(cur []byte) ([]byte, error) {
+	err = h.policies.EditDefaultPolicy(r.Context(), func(cur []byte) ([]byte, error) {
 		before = cur
 		var err error
 		after, err = c.apply(cur)
@@ -96,7 +103,7 @@ func (h *SettingsHandler) writeComplianceDefaults(r *http.Request, c complianceD
 	h.flips.After(r, nil)
 	if h.audit != nil {
 		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-		_ = h.audit.Record(context.WithoutCancel(r.Context()), newAuditEntry(r, auditEventPolicyUpdated, actor, "", true, map[string]any{"name": "Default", "path": r.URL.Path,
+		_ = h.audit.Record(context.WithoutCancel(r.Context()), newAuditEntry(r, auditEventPolicyUpdated, actor, "", true, map[string]any{"policy_id": def.ID, "name": def.Name, "path": r.URL.Path,
 			"settings_before": settingsJSON(before), "settings_after": settingsJSON(after)}))
 	}
 	return nil

@@ -244,10 +244,14 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	vulnFlips.UseStore(store.NewPoliciesStore(dbProvider))
 	vulnFlips.UseRegistry(registry)
 	scanIntervals := handler.NewScanIntervals(dbProvider, registry)
+	if queueClient != nil {
+		scanIntervals.WithQueue(queueClient)
+	}
 	vulnFlips.UseScanIntervals(scanIntervals)
 	settingsHandler.WithPolicies(store.NewPoliciesStore(dbProvider), permissionsStore, store.NewAuditLogsStore(dbProvider), vulnFlips)
 	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).WithPolicies(store.NewPoliciesStore(dbProvider)).WithAudit(store.NewAuditLogsStore(dbProvider))
 	hostsHandler.WithDefaultRedis(rdb)
+	hostsHandler.WithScanIntervals(scanIntervals)
 	if queueClient != nil {
 		hostsHandler.WithApplyQueue(queueClient)
 	}

@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const beforeCompliancePolicy, withCompliancePolicy = 134, 138
+const beforeCompliancePolicy, withCompliancePolicy = 134, 137
 
 type complianceRig struct {
 	t    *testing.T
@@ -147,7 +147,7 @@ func TestNoHostScansDifferentlyAfterTheComplianceMove(t *testing.T) {
 			if got := r.text(`SELECT settings::text FROM host_policy_overrides WHERE host_id = 'scheduled-cleared'`); global != "enabled" && got != `{"reboot": {"wait_minutes": 5}, "version": 1, "integrations": {"docker_enabled": true, "compliance_mode": "scheduled"}}` {
 				t.Errorf("the override lost something: %s", got)
 			}
-			if got := r.text(`SELECT count(*)::text FROM hosts WHERE (compliance_enabled AND NOT compliance_on_demand_only) <> (compliance_interval_sent IS NOT DISTINCT FROM 720)`); got != "0" {
+			if got := r.text(`SELECT count(*)::text FROM hosts WHERE (compliance_enabled AND NOT compliance_on_demand_only) <> (compliance_interval_sent IS NOT DISTINCT FROM 720) OR compliance_interval_sent_at IS NOT NULL`); got != "0" {
 				t.Errorf("%s hosts have the wrong interval on record", got)
 			}
 			follow := map[string]string{"disabled": "off", "on-demand": "on_demand", "enabled": "scheduled"}[global]

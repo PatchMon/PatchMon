@@ -376,6 +376,16 @@ func (q *Queries) EnsurePolicyPatchBatch(ctx context.Context, arg EnsurePolicyPa
 	return err
 }
 
+const forgetUntoldScanInterval = `-- name: ForgetUntoldScanInterval :exec
+UPDATE hosts SET compliance_interval_sent = NULL WHERE id = $1 AND compliance_interval_sent_at IS NULL
+`
+
+// Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
+func (q *Queries) ForgetUntoldScanInterval(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, forgetUntoldScanInterval, hostID)
+	return err
+}
+
 const getAssignedPolicyForHost = `-- name: GetAssignedPolicyForHost :one
 SELECT p.id, p.name, pa.target_type,
        COALESCE(g.id, '')::TEXT AS group_id,
@@ -493,6 +503,25 @@ func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (Hos
 		&i.LegacyCopy,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const getHostScanInterval = `-- name: GetHostScanInterval :one
+SELECT (compliance_enabled AND NOT compliance_on_demand_only)::BOOLEAN AS scheduled, compliance_interval_sent AS minutes,
+       (compliance_interval_sent_at IS NOT NULL)::BOOLEAN AS told
+FROM hosts WHERE id = $1
+`
+
+type GetHostScanIntervalRow struct {
+	Scheduled bool   `json:"scheduled"`
+	Minutes   *int32 `json:"minutes"`
+	Told      bool   `json:"told"`
+}
+
+func (q *Queries) GetHostScanInterval(ctx context.Context, hostID string) (GetHostScanIntervalRow, error) {
+	row := q.db.QueryRow(ctx, getHostScanInterval, hostID)
+	var i GetHostScanIntervalRow
+	err := row.Scan(&i.Scheduled, &i.Minutes, &i.Told)
 	return i, err
 }
 
@@ -1699,7 +1728,7 @@ func (q *Queries) LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTrig
 }
 
 const markScanIntervalsSent = `-- name: MarkScanIntervalsSent :exec
-UPDATE hosts h SET compliance_interval_sent = t.minutes
+UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW()
 FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::INTEGER[]) AS minutes) t
 WHERE h.id = t.id
 `

@@ -1083,7 +1083,45 @@ func (h *PoliciesHandler) EffectivePolicy(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusInternalServerError, "Could not resolve the host's policy")
 		return
 	}
-	JSON(w, http.StatusOK, e)
+	JSON(w, http.StatusOK, struct {
+		*policy.Effective
+		ScanInterval *scanIntervalState `json:"compliance_scan_interval_state,omitempty"`
+	}{e, h.scanIntervalState(r.Context(), chi.URLParam(r, "hostId"), e)})
+}
+
+// scanIntervalState is what the server knows about the interval the host's agent uses, for a host that scans on a
+// schedule. Agents do not report theirs.
+type scanIntervalState struct {
+	// State is "sent", "waiting" for a change the agent gets shortly or when it connects, or "unknown" when the server never told it.
+	State string `json:"state"`
+	// AgentMinutes is what the agent was last told, when it was.
+	AgentMinutes *int32 `json:"agent_minutes"`
+}
+
+func (h *PoliciesHandler) scanIntervalState(ctx context.Context, hostID string, e *policy.Effective) *scanIntervalState {
+	row, err := h.store.HostScanInterval(ctx, hostID)
+	if err != nil {
+		slog.Warn("policies: the agent's scan interval was not read", "host_id", hostID, "error", err)
+		return nil
+	}
+	if !row.Scheduled {
+		return nil
+	}
+	want := int32(policy.DefaultScanIntervalMinutes)
+	if m := e.Integrations.ComplianceScanIntervalMinutes; m != nil {
+		want = *m
+	}
+	s := &scanIntervalState{State: "sent"}
+	if row.Told {
+		s.AgentMinutes = row.Minutes
+	}
+	switch {
+	case row.Minutes == nil || *row.Minutes != want:
+		s.State = "waiting"
+	case !row.Told:
+		s.State = "unknown"
+	}
+	return s
 }
 
 const upgradeNotesPerKind = 50

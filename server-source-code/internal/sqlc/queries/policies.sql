@@ -597,6 +597,15 @@ WHERE x.compliance_interval_sent IS DISTINCT FROM x.minutes
 ORDER BY x.id;
 
 -- name: MarkScanIntervalsSent :exec
-UPDATE hosts h SET compliance_interval_sent = t.minutes
+UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW()
 FROM (SELECT unnest(@host_ids::TEXT[]) AS id, unnest(@minutes::INTEGER[]) AS minutes) t
 WHERE h.id = t.id;
+
+-- name: GetHostScanInterval :one
+SELECT (compliance_enabled AND NOT compliance_on_demand_only)::BOOLEAN AS scheduled, compliance_interval_sent AS minutes,
+       (compliance_interval_sent_at IS NOT NULL)::BOOLEAN AS told
+FROM hosts WHERE id = @host_id;
+
+-- Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
+-- name: ForgetUntoldScanInterval :exec
+UPDATE hosts SET compliance_interval_sent = NULL WHERE id = @host_id AND compliance_interval_sent_at IS NULL;
