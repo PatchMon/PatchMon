@@ -49,7 +49,7 @@ import { usePageRefresh } from "../hooks/usePageRefresh";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
 import {
 	alertAssigneesQuery,
-	alertStatsQuery,
+	alertStatsQueryFor,
 	alertsPageQuery,
 } from "../queries/pageQueries";
 import {
@@ -322,7 +322,9 @@ const Reporting = () => {
 		staleTime: 5 * 60 * 1000,
 	});
 
-	const statsQuery = useQuery(alertStatsQuery);
+	const statsQuery = useQuery(
+		alertStatsQueryFor(activeTab === "alerts" ? hostFilter : ""),
+	);
 	const { data: statsData, isLoading: statsLoading } = statsQuery;
 
 	// Fetch available actions
@@ -745,7 +747,11 @@ const Reporting = () => {
 				loading={statsLoading}
 				selectedFilter={activeTab === "alerts" ? severityFilter : null}
 				onSelect={(filter) => {
-					setActiveTab("alerts");
+					if (activeTab !== "alerts")
+						updateParams((p) => {
+							p.delete("host");
+							p.set("tab", "alerts");
+						});
 					setSeverityFilter(filter);
 					setStatusFilter("open");
 				}}

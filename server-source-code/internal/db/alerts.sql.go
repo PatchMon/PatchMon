@@ -283,6 +283,7 @@ const getAlertStatsBySeverity = `-- name: GetAlertStatsBySeverity :many
 SELECT severity, COUNT(*)::int AS count
 FROM alerts
 WHERE is_active = true AND resolved_at IS NULL
+  AND ($1::text = '' OR metadata->>'host_id' = $1::text)
 GROUP BY severity
 `
 
@@ -291,8 +292,8 @@ type GetAlertStatsBySeverityRow struct {
 	Count    int32  `json:"count"`
 }
 
-func (q *Queries) GetAlertStatsBySeverity(ctx context.Context) ([]GetAlertStatsBySeverityRow, error) {
-	rows, err := q.db.Query(ctx, getAlertStatsBySeverity)
+func (q *Queries) GetAlertStatsBySeverity(ctx context.Context, hostID string) ([]GetAlertStatsBySeverityRow, error) {
+	rows, err := q.db.Query(ctx, getAlertStatsBySeverity, hostID)
 	if err != nil {
 		return nil, err
 	}

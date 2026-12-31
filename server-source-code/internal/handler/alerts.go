@@ -174,9 +174,9 @@ func (h *AlertsHandler) ListTypes(w http.ResponseWriter, r *http.Request) {
 	successData(w, types)
 }
 
-// GetStats handles GET /alerts/stats.
+// GetStats handles GET /alerts/stats. host_id keeps only the alerts about that host.
 func (h *AlertsHandler) GetStats(w http.ResponseWriter, r *http.Request) {
-	stats, err := h.alerts.GetStats(r.Context())
+	stats, err := h.alerts.GetStats(r.Context(), r.URL.Query().Get("host_id"))
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch alert stats")
 		return

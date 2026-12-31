@@ -5029,7 +5029,7 @@ The **Alerts** tab supports four filters in addition to the views and a free-tex
 | **Status** | `All Status`, `Open`, `Not acknowledged`, `Acknowledged`, `Investigating`, `Escalated`, `Silenced`, `Done`, `Resolved`. **Not acknowledged** shows active alerts that no one has acknowledged, investigated, escalated, silenced, marked done or resolved; an alert assigned automatically still counts as not acknowledged. |
 | **Assignment** | `All Assignments`, `Assigned to me`, `Assigned`, `Unassigned`, or a specific responder |
 
-Filters persist in the URL (`?tab=alerts&severity=critical&status=open`), so you can deep-link directly to a filtered view. The severity cards also highlight when a filter is active. A link from a host page also filters by that host (`&host=<host id>`): the host is shown above the search box, and a click on it shows the alerts of all hosts again.
+Filters persist in the URL (`?tab=alerts&severity=critical&status=open`), so you can deep-link directly to a filtered view. The severity cards also highlight when a filter is active. A link from a host page also filters by that host (`&host=<host id>`): the host is shown above the search box, the severity cards on this tab count only its alerts, and a click on the host shows the alerts of all hosts again.
 
 Filtering and searching are applied by the server across every alert, not just the alerts on the page you are looking at, so a search always returns matches from the whole history. The search box waits briefly after you stop typing before it runs, so results settle rather than flickering on every keystroke.
 

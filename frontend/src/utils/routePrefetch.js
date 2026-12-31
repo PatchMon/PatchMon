@@ -11,6 +11,7 @@ import { workspacesQuery } from "../ee/msp/workspaces/workspacesApi";
 import {
 	accountLinkStatusQuery,
 	alertStatsQuery,
+	alertStatsQueryFor,
 	alertsOverviewQuery,
 	alertsPageQuery,
 	calendarEventsQuery,
@@ -169,14 +170,18 @@ const pagePrefetchers = {
 			? []
 			: [qc.prefetchQuery(defaultCalendarEventsQuery(qc))],
 	"/reporting": (qc, search) => {
-		const tab = new URLSearchParams(search).get("tab");
+		const url = new URLSearchParams(search);
+		const tab = url.get("tab");
 		if (tab && tab !== "alerts") return [];
 		return [
 			qc.prefetchQuery({
 				...alertsPageQuery(landingAlertListParams(search)),
 				staleTime: 30 * 1000,
 			}),
-			qc.prefetchQuery({ ...alertStatsQuery, staleTime: 30 * 1000 }),
+			qc.prefetchQuery({
+				...alertStatsQueryFor(url.get("host")),
+				staleTime: 30 * 1000,
+			}),
 		];
 	},
 	"/settings/licence": licencePrefetch,
