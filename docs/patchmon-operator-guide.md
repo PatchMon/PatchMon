@@ -1008,7 +1008,7 @@ kubectl get pods -n patchmon -w
 The server pod runs embedded migrations on first boot. Follow the logs to watch them apply:
 
 ```bash
-kubectl logs -n patchmon deploy/patchmon-server -f
+kubectl logs -n patchmon statefulset/patchmon-dev-server -f
 ```
 
 #### 3. Access PatchMon
@@ -1018,7 +1018,7 @@ If an Ingress is configured, open the host you set (e.g. `https://patchmon.examp
 Without Ingress, use port-forwarding:
 
 ```bash
-kubectl port-forward -n patchmon svc/patchmon-server 3000:3000
+kubectl port-forward -n patchmon svc/patchmon-dev-server 3000:3000
 ```
 
 Then open `http://localhost:3000` and complete the [first-time admin setup](#first-time-admin-setup).
@@ -1217,7 +1217,7 @@ In 2.0 the server is a single Go binary that serves `/api/*` and the embedded Re
 
 ##### Server environment variables
 
-The chart sets the environment variables of the server from its `server.env.*` keys. It passes on only the keys it knows, written as in `corsOrigin`: a key such as `CORS_ORIGIN` there has no effect. The chart's `values.yaml` lists the keys your chart version has. See the [Environment Variables Reference](#patchmon-environment-variables-reference) for the full list.
+The chart sets the environment variables of the server from its `server.env.*` keys. It passes on only the keys it knows, written as in `corsOrigin`: a key such as `CORS_ORIGIN` there has no effect. Set any other variable under `server.extraEnv`, as a list of `name` and `value`. The chart's `values.yaml` lists the keys your chart version has. See the [Environment Variables Reference](#patchmon-environment-variables-reference) for the full list.
 
 | Key | Description | Default |
 |-----|-------------|---------|
@@ -1238,7 +1238,7 @@ The chart sets these from `server.oidc.*`:
 | `enabled` | Enable OIDC authentication | `false` |
 | `issuerUrl` | OIDC issuer URL | `""` |
 | `clientId` | OIDC client ID | `""` |
-| `clientSecret` | OIDC client secret. Better: put it in a Secret and name that in `existingSecret` | `""` |
+| `clientSecret` | OIDC client secret. If you use `server.existingSecret`, store it there under the key `oidc-client-secret` instead | `""` |
 | `scopes` | Space-separated scopes | `openid profile email` |
 | `autoCreateUsers` | Auto-provision users on first login | `true` |
 | `defaultRole` | Default role for new OIDC users | `user` |
@@ -1298,8 +1298,10 @@ When the new pod starts, `golang-migrate` applies any pending schema migrations 
 Before moving to 2.2.0, work through [Before you upgrade to 2.2.0](#before-you-upgrade-to-2-2-0), and at least back up the database and run its duplicate username and email check against your PatchMon database. An earlier image will not start against a database that 2.2.0 has upgraded. Stop the old server first, so that both versions never run at the same time:
 
 ```bash
-kubectl scale -n patchmon deploy/patchmon-server --replicas=0
+kubectl scale -n patchmon statefulset/patchmon-prod-server --replicas=0
 ```
+
+The name is your `fullnameOverride` followed by `-server`. With the plain manifests below it is `deploy/patchmon-server`.
 
 The upgrade then starts the new version. If your chart or manifest does not set the number of replicas, scale it back to `1` afterwards.
 
@@ -1359,34 +1361,40 @@ Run one server replica, and leave `server.autoscaling.enabled` at `false`. With 
 
 #### Using an external database
 
-Disable the built-in database and set `DATABASE_URL` to an external PostgreSQL instance:
+Disable the built-in database and name the external PostgreSQL instance:
 
 ```yaml
 database:
   enabled: false
-
-server:
-  env:
-    DATABASE_URL: "postgresql://patchmon:password@external-db.example.com:5432/patchmon"
+  host: "external-db.example.com"
+  port: 5432
+  auth:
+    database: "patchmon"
+    username: "patchmon"
+    existingSecret: "patchmon-secrets"
+    existingSecretPasswordKey: "postgres-password"
 ```
 
 #### OIDC / SSO integration
 
 ```yaml
 server:
-  env:
-    OIDC_ENABLED: "true"
-    OIDC_ISSUER_URL: "https://auth.example.com/realms/master"
-    OIDC_CLIENT_ID: "patchmon"
-    OIDC_REDIRECT_URI: "https://patchmon.example.com/api/v1/auth/oidc/callback"
-    OIDC_SCOPES: "openid profile email groups"
-    OIDC_BUTTON_TEXT: "Login with SSO"
-    OIDC_AUTO_CREATE_USERS: "true"
-    OIDC_SYNC_ROLES: "true"
-    OIDC_ADMIN_GROUP: "patchmon-admins"
+  existingSecret: "patchmon-secrets"
+  oidc:
+    enabled: true
+    issuerUrl: "https://auth.example.com/realms/master"
+    clientId: "patchmon"
+    existingSecret: "patchmon-secrets"
+    existingSecretClientSecretKey: "oidc-client-secret"
+    scopes: "openid profile email groups"
+    buttonText: "Login with SSO"
+    autoCreateUsers: true
+    syncRoles: true
+    groups:
+      admin: "patchmon-admins"
 ```
 
-The client secret should live in a Kubernetes Secret and be mounted as `OIDC_CLIENT_SECRET`, not set inline.
+Store the client secret in the Secret named in `server.existingSecret`, under the key `oidc-client-secret`. The chart builds the callback address from `serverProtocol`, `serverHost` and `serverPort` under `server.env`.
 
 ---
 
