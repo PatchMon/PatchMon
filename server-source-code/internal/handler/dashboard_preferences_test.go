@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -42,41 +43,71 @@ func TestLayoutColumns(t *testing.T) {
 
 func TestDefaultDashboardPreferencesForNewUser(t *testing.T) {
 	t.Parallel()
-	want := map[string]bool{
-		"totalHosts":         true,
-		"quickStats":         true,
-		"hostsNeedingReboot": true,
-		"complianceStats":    true,
-		"osDistributionBar":  true,
-		"packageTrends":      true,
-		"patchingRecentRuns": true,
-		"recentAlerts":       true,
+	wantOn := []string{
+		"totalHosts", "hostsNotReporting", "hostsNeedingUpdates", "securityUpdates", "hostsNeedingReboot", "complianceStats",
+		"favouriteHosts", "inventory", "serverStatus", "packageTrends", "patchingRecentRuns", "recentAlerts",
 	}
 	prefs := DefaultDashboardPreferencesForNewUser("u1")
-	if len(prefs) != len(defaultCardLayout) {
-		t.Fatalf("got %d preferences, want one per card (%d)", len(prefs), len(defaultCardLayout))
+	if len(prefs) != len(defaultCardLayout) || len(prefs) != len(cardMetadata) {
+		t.Fatalf("got %d preferences, %d cards, %d metadata entries", len(prefs), len(defaultCardLayout), len(cardMetadata))
 	}
-	enabled := map[string]bool{}
+	ids, orders := map[string]bool{}, map[int]bool{}
+	spans := map[string]int{}
+	on := make([]string, len(wantOn))
 	for _, p := range prefs {
 		if p.UserID != "u1" {
 			t.Errorf("card %s has user %q", p.CardID, p.UserID)
 		}
-		if _, ok := cardMetadata[p.CardID]; !ok {
+		if ids[p.CardID] || orders[p.Order] {
+			t.Errorf("card %s or order %d is used twice", p.CardID, p.Order)
+		}
+		ids[p.CardID], orders[p.Order] = true, true
+		spans[p.CardID] = p.ColSpan
+		if meta := cardMetadata[p.CardID]; meta.Title == "" || meta.Icon == "" {
 			t.Errorf("card %s has no metadata", p.CardID)
 		}
-		if p.Enabled {
-			enabled[p.CardID] = true
+		if !p.Enabled {
+			if p.Order < len(wantOn) {
+				t.Errorf("card %s is off but has order %d", p.CardID, p.Order)
+			}
+			continue
+		}
+		if p.Order >= len(wantOn) {
+			t.Errorf("card %s should be off by default", p.CardID)
+			continue
+		}
+		on[p.Order] = p.CardID
+	}
+	if !slices.Equal(on, wantOn) {
+		t.Errorf("cards on by default = %v, want %v", on, wantOn)
+	}
+	if spans["inventory"] != 2 || spans["serverStatus"] != 2 || spans["packageTrends"] != 2 {
+		t.Errorf("spans = %v", spans)
+	}
+}
+
+func TestOverviewCardDefinitions(t *testing.T) {
+	t.Parallel()
+	want := map[string][3]string{
+		"favouriteHosts":    {"can_view_hosts", "Favourite Hosts", "Star"},
+		"hostsNotReporting": {"can_view_hosts", "Not Reporting", "WifiOff"},
+		"inventory":         {"can_view_hosts", "Inventory", "Server"},
+		"serverStatus":      {"can_view_dashboard", "PatchMon", "Activity"},
+	}
+	found := 0
+	for _, c := range defaultCardLayout {
+		w, ok := want[c.CardID]
+		if !ok {
+			continue
+		}
+		found++
+		meta := cardMetadata[c.CardID]
+		if got := [3]string{c.RequiredPermission, meta.Title, meta.Icon}; got != w {
+			t.Errorf("%s = %v, want %v", c.CardID, got, w)
 		}
 	}
-	for id := range want {
-		if !enabled[id] {
-			t.Errorf("card %s should be on by default", id)
-		}
-	}
-	for id := range enabled {
-		if !want[id] {
-			t.Errorf("card %s should be off by default", id)
-		}
+	if found != len(want) {
+		t.Errorf("found %d of %d cards", found, len(want))
 	}
 }
 

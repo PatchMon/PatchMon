@@ -11,6 +11,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/google/uuid"
 )
 
 const (
@@ -19,6 +20,7 @@ const (
 
 	maxCalendarHiddenPrefs = 200
 	maxCalendarPrefText    = 200
+	maxFavouriteHosts      = 50
 )
 
 // UserPreferencesHandler handles /user/preferences routes.
@@ -39,6 +41,7 @@ type preferencesUpdate struct {
 	ReduceMotion      *bool           `json:"reduce_motion"`
 	CalendarFilters   json.RawMessage `json:"calendar_filters"`
 	CalendarHidden    json.RawMessage `json:"calendar_hidden"`
+	FavouriteHosts    json.RawMessage `json:"favourite_hosts"`
 
 	BackupPasswordReminderDismissed *bool `json:"backup_password_reminder_dismissed"`
 }
@@ -56,7 +59,10 @@ type calendarHiddenPref struct {
 	Label string `json:"label"`
 }
 
-var errInvalidCalendarPrefs = errors.New("invalid calendar preferences")
+var (
+	errInvalidCalendarPrefs  = errors.New("invalid calendar preferences")
+	errInvalidFavouriteHosts = errors.New("invalid favourite hosts")
+)
 
 func isJSONNull(raw json.RawMessage) bool {
 	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
@@ -137,6 +143,28 @@ func validateCalendarHidden(raw json.RawMessage) string {
 	return ""
 }
 
+func validateFavouriteHosts(raw json.RawMessage) string {
+	if raw == nil || isJSONNull(raw) {
+		return ""
+	}
+	var ids []string
+	if !decodeStrict(raw, &ids) {
+		return "Invalid favourite_hosts"
+	}
+	if len(ids) > maxFavouriteHosts {
+		return "Too many favourite_hosts. The maximum is 50"
+	}
+	seen := make(map[uuid.UUID]bool, len(ids))
+	for _, id := range ids {
+		parsed, err := uuid.Parse(id)
+		if err != nil || len(id) != 36 || seen[parsed] {
+			return "Invalid favourite_hosts"
+		}
+		seen[parsed] = true
+	}
+	return ""
+}
+
 var validColorThemes = map[string]bool{
 	"default": true, "cyber_blue": true, "neon_purple": true,
 	"matrix_green": true, "ocean_blue": true, "sunset_gradient": true,
@@ -201,13 +229,16 @@ func (h *UserPreferencesHandler) Update(w http.ResponseWriter, r *http.Request) 
 func validatePreferencesUpdate(req *preferencesUpdate) string {
 	if req.ThemePreference == nil && req.ColorTheme == nil && req.HostsColumnConfig == nil &&
 		req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil &&
-		req.BackupPasswordReminderDismissed == nil {
+		req.FavouriteHosts == nil && req.BackupPasswordReminderDismissed == nil {
 		return "No preferences provided to update"
 	}
 	if msg := validateCalendarFilters(req.CalendarFilters); msg != "" {
 		return msg
 	}
 	if msg := validateCalendarHidden(req.CalendarHidden); msg != "" {
+		return msg
+	}
+	if msg := validateFavouriteHosts(req.FavouriteHosts); msg != "" {
 		return msg
 	}
 	if req.ThemePreference != nil && *req.ThemePreference != "light" && *req.ThemePreference != "dark" {
@@ -225,7 +256,7 @@ func validatePreferencesUpdate(req *preferencesUpdate) string {
 // uiPreferencesPatch returns nil when no ui_preferences key changes; the store merges a non-nil patch into the column.
 func uiPreferencesPatch(req *preferencesUpdate) ([]byte, error) {
 	if req.HostsColumnConfig == nil && req.UIStyle == nil && req.ReduceMotion == nil && req.CalendarFilters == nil && req.CalendarHidden == nil &&
-		req.BackupPasswordReminderDismissed == nil {
+		req.FavouriteHosts == nil && req.BackupPasswordReminderDismissed == nil {
 		return nil, nil
 	}
 	patch := map[string]interface{}{}
@@ -257,6 +288,16 @@ func uiPreferencesPatch(req *preferencesUpdate) ([]byte, error) {
 			items = []calendarHiddenPref{}
 		}
 		patch["calendar_hidden"] = items
+	}
+	if req.FavouriteHosts != nil {
+		var ids []string
+		if !isJSONNull(req.FavouriteHosts) && json.Unmarshal(req.FavouriteHosts, &ids) != nil {
+			return nil, errInvalidFavouriteHosts
+		}
+		if ids == nil {
+			ids = []string{}
+		}
+		patch["favourite_hosts"] = ids
 	}
 	return json.Marshal(patch)
 }
