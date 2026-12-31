@@ -60,9 +60,13 @@ var rules = []rule{
 
 // Checked only when no rule matches: a package is also not found when its repository could not be read.
 var (
-	packageNotFound = regexp.MustCompile(`no match for argument: \S` +
-		`|unable to find a match: \S` +
-		`|no package \S+ available` +
+	notFoundHints = []string{
+		"no match for argument: ", "unable to find a match: ", "no packages marked for ", "no package ",
+		"unable to locate package ", "' has no installation candidate", "' was not found", "no provider of '", "' not found",
+		" (no such package)", "target not found: ", "no packages available to ", "not found in the current inventory",
+		"no available formula with the name ", "no cask with this name exists",
+	}
+	notFound = regexp.MustCompile(`unable to find a match: \S` +
 		`|unable to locate package \S` +
 		`|package '[^']+' has no installation candidate` +
 		`|version '[^']+' for '[^']+' was not found` +
@@ -70,8 +74,25 @@ var (
 		`|package '[^']+' not found` +
 		`|\S \(no such package\)` +
 		`|target not found: \S` +
-		`|no packages available to \S+ matching '`)
-	noPackageMarked = regexp.MustCompile(`no packages marked for (upgrade|update)`)
+		`|no packages available to (install|upgrade) matching '` +
+		`|no available formula with the name "` +
+		`|cask '[^']+' is unavailable: no cask with this name exists`)
+	noneMarked = regexp.MustCompile(`no packages marked for (upgrade|update)`)
+
+	// dnf, yum and the macOS agent print these also while other packages go ahead. They are the
+	// cause only when the log says that nothing was left to do or that the preview was refused.
+	notFoundWarning  = regexp.MustCompile(`no match for argument: \S|no package \S+ available|patchmon: skipped .+: not found in the current inventory`)
+	nothingWentAhead = []string{
+		"no packages marked for ", "unable to find a match: ", "failed to resolve the transaction", "error: nothing to do",
+		"operation aborted.", "exiting on user command", "none of the requested packages can be patched",
+	}
+
+	othersWentAhead = []string{
+		"running transaction", " newly installed, ", " going to be ", ") upgrading ", ") installing ",
+		":: processing package changes", "will be affected (of ", "==> upgrading ", "softwareupdate --install",
+		"patchmon: installed ", "patchmon: confirmed ", "patchmon: would-install ",
+	}
+	agentLimit = []string{"stopped by the agent: ", "time limit was reached"}
 )
 
 // Applies reports whether a run in status has a failure cause.
@@ -93,12 +114,8 @@ func Classify(status, errorMessage, shellOutput string) (cause, evidence string)
 				return c, evidenceLine(line)
 			}
 		}
-		for _, re := range []*regexp.Regexp{packageNotFound, noPackageMarked} {
-			for _, text := range []string{shellOutput, errorMessage} {
-				if line := lastLine(text, re.MatchString); line != "" {
-					return PackageNotFound, evidenceLine(line)
-				}
-			}
+		if line := missingPackage(shellOutput, errorMessage); line != "" {
+			return PackageNotFound, evidenceLine(line)
 		}
 		return Unknown, ""
 	case "timed_out":
@@ -117,30 +134,51 @@ func Classify(status, errorMessage, shellOutput string) (cause, evidence string)
 	return "", ""
 }
 
-func lastMatch(text string) (cause, line string) {
-	line = lastLine(text, func(l string) bool {
-		for _, r := range rules {
-			for _, n := range r.needles {
-				if strings.Contains(l, n) {
-					cause = r.cause
-					return true
-				}
-			}
-		}
-		return false
-	})
-	return cause, line
-}
-
-// lastLine returns the last line of text whose lower-case form, with single spaces, matches.
-func lastLine(text string, matches func(string) bool) string {
+func lastMatch(text string) (string, string) {
 	lines := strings.Split(text, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
-		if matches(strings.Join(strings.Fields(strings.ToLower(lines[i])), " ")) {
-			return lines[i]
+		lower := strings.Join(strings.Fields(strings.ToLower(lines[i])), " ")
+		for _, r := range rules {
+			if containsAny(lower, r.needles) {
+				return r.cause, lines[i]
+			}
 		}
 	}
-	return ""
+	return "", ""
+}
+
+func containsAny(text string, needles []string) bool {
+	for _, n := range needles {
+		if strings.Contains(text, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// missingPackage returns the line that names the package that ended the run by not being found, or an empty string.
+func missingPackage(shellOutput, errorMessage string) string {
+	output, message := strings.ToLower(shellOutput), strings.ToLower(errorMessage)
+	logged := func(needles []string) bool { return containsAny(output, needles) || containsAny(message, needles) }
+	if !logged(notFoundHints) || logged(othersWentAhead) || logged(agentLimit) {
+		return ""
+	}
+	warningCounts := logged(nothingWentAhead)
+	unnamed := ""
+	for _, text := range []string{shellOutput, errorMessage} {
+		lines := strings.Split(text, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			lower := strings.ToLower(lines[i])
+			switch {
+			case !containsAny(lower, notFoundHints):
+			case notFound.MatchString(lower), warningCounts && notFoundWarning.MatchString(lower):
+				return lines[i]
+			case unnamed == "" && noneMarked.MatchString(lower):
+				unnamed = lines[i]
+			}
+		}
+	}
+	return unnamed
 }
 
 func firstLine(s string) string {

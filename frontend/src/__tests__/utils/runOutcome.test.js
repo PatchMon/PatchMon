@@ -143,9 +143,9 @@ describe("runOutcome", () => {
 		["cancelled", "The preview for web-01 was stopped."],
 	])("says that a %s preview installed nothing", (status, text) => {
 		const run = { ...PREVIEW, status, failure: { cause: status } };
-		expect(runOutcome(run, null, NOW).headline).toBe(
-			`${text} Nothing was installed.`,
-		);
+		const { headline, detail } = runOutcome(run, null, NOW);
+		expect(headline).toBe(`${text} Nothing was installed.`);
+		expect(detail ?? "").not.toMatch(/timed out|cause/);
 	});
 
 	it("does not call a missing reason a likely cause", () => {
@@ -215,6 +215,9 @@ describe("failureExplanation", () => {
 		"MariaDB-server (no such package):",
 		"error: target not found: MariaDB-server",
 		"pkg: No packages available to install matching 'MariaDB-server' have been found in the repositories",
+		"PATCHMON: skipped MariaDB-server: not found in the current inventory",
+		'Error: No available formula with the name "MariaDB-server".',
+		"Error: Cask 'MariaDB-server' is unavailable: No Cask with this name exists.",
 	])("names the package in: %s", (evidence) => {
 		const run = {
 			status: "failed",
@@ -235,6 +238,11 @@ describe("failureExplanation", () => {
 		expect(title("Error: Unable to find a match: foo bar", ["x"])).toMatch(
 			/^Packages foo, bar were not found/,
 		);
+		expect(
+			title(
+				"PATCHMON: skipped Visual Studio: not found in the current inventory",
+			),
+		).toMatch(/^Package Visual Studio was not found/);
 		const nameless = "Error: No packages marked for upgrade.";
 		expect(title(nameless, ["nano"])).toMatch(/^Package nano was not found/);
 		expect(title(nameless, ["a", "b"])).toMatch(/^A package was not found/);

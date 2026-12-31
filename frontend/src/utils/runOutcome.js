@@ -154,7 +154,6 @@ const scriptPackage = (line) => {
 
 const MISSING_PACKAGE_PATTERNS = [
 	/no match for argument: (\S+)/i,
-	/unable to find a match: (.+)/i,
 	/no package (\S+) available/i,
 	/unable to locate package (\S+)/i,
 	/package '([^']+)' has no installation candidate/i,
@@ -164,12 +163,17 @@ const MISSING_PACKAGE_PATTERNS = [
 	/(\S+) \(no such package\)/i,
 	/target not found: (\S+)/i,
 	/no packages available to \S+ matching '([^']+)'/i,
+	/PATCHMON: skipped (.+): not found in the current inventory/i,
+	/no available formula with the name "([^"]+)"/i,
+	/cask '([^']+)' is unavailable: no cask with this name exists/i,
 ];
 
 const missingPackages = (run, evidence) => {
+	const several = evidence?.match(/unable to find a match: (.+)/i);
+	if (several) return several[1].trim().split(/\s+/);
 	for (const re of MISSING_PACKAGE_PATTERNS) {
 		const m = evidence?.match(re);
-		if (m) return m[1].trim().split(/\s+/);
+		if (m) return [m[1]];
 	}
 	const requested = requestedNames(run);
 	return requested.length === 1 ? requested : [];
@@ -296,7 +300,7 @@ const previewOutcome = (run, host, failure) => {
 			return {
 				tone: "danger",
 				headline: `The preview for ${host} timed out. ${NOTHING_INSTALLED}`,
-				detail: causeSentence(failure),
+				detail: failure?.cause === "timed_out" ? null : causeSentence(failure),
 			};
 		case "agent_disconnected":
 			return {

@@ -86,8 +86,7 @@ func parseStatusFilter(raw string) (string, bool) {
 
 func runFailure(status string, cause, evidence, errMsg *string, output string) map[string]interface{} {
 	var c, e string
-	// An unknown cause may have been stored before PatchMon knew more of them.
-	if cause != nil && *cause != "" && *cause != patchfailure.Unknown && patchfailure.Applies(status) {
+	if cause != nil && *cause != "" && patchfailure.Applies(status) {
 		c, e = *cause, stringPtrValue(evidence)
 	} else {
 		c, e = patchfailure.Classify(status, stringPtrValue(errMsg), output)
