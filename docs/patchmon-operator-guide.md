@@ -639,7 +639,7 @@ The 2.2.0 agent trusts the file only in a data folder that the 2.2.0 installer m
    Get-Content -LiteralPath "$save\policy.yaml"
    ```
 
-3. On the host's page in PatchMon, click the key icon (**View host credentials**), then **Regenerate** on the **Quick Install** tab. Copy the install command and run it in the PowerShell window.
+3. On the host's page in PatchMon, choose **Actions > API keys**, then **Regenerate** on the **Quick Install** tab. Copy the install command and run it in the PowerShell window.
 
 4. As soon as it has finished, put the file back:
 
@@ -714,7 +714,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
   - **Without a `superadmin`:** an `admin` can do the same, unless the role has **Manage Superusers**. In that case, make one account `superadmin` with the first `UPDATE` in step 2 of [Recovering administrator access](#recovering-administrator-access), and sign in again with it.
 - **Hosts you had excluded from a patch policy.** Host Policies have no exclusions. The **Host Policies** page lists each of these hosts with what the upgrade did. Read the list before you give a policy an automatic trigger: see [below](#upgrading-rollout-rings).
 - **Rollout rings.** If you already use Host Policies with rollout rings, open each policy and check its first ring. A rollout leaves out hosts whose trigger is **Manual**. If the first ring holds only such hosts, the policy patches nothing until you add another host to the ring or change the trigger.
-- **Hosts that have never sent a report.** The server does not know their agent version, so it does not update their agent on its own. If such a host is connected, open it, go to the **Host Info** tab and click **Update Now**. If the **Host Setup** window opens first, close it.
+- **Hosts that have never sent a report.** The server does not know their agent version, so it does not update their agent on its own. If such a host is connected, open it, go to the **Overview** tab and click **Update Now**. If the **Host Setup** window opens first, close it.
 - **Proxmox hosts.** Once their agent is updated, they are listed as Proxmox VE, Proxmox Backup Server or Proxmox Mail Gateway instead of Debian. Change saved filters and integrations that look for `Debian`.
 - **Guest names on Proxmox VE nodes.** The agent on a node sends PatchMon the names of all virtual machines and containers on it, and everyone who can view hosts sees them. To turn that off for a node, set `allow_guest_inventory: false` in its `policy.yaml`: see *Guest list of a Proxmox VE node* under [Agent Privilege Separation (Linux)](#agent-privilege-separation).
 - **Log searches.** Server logs name an agent by `host_id` or by a short `agent_ref` instead of its API ID. See [Following One Agent in the Server Log](#following-one-agent-in-the-server-log).
@@ -4568,7 +4568,7 @@ If your server is using a commercially signed TLS certificate (Let's Encrypt, co
 
 These steps give a host that already reports a new API ID and key. The old ones are refused as soon as you have done step 1, so do all four in one go.
 
-1. On the host's page, click the key icon (**View host credentials**), then **Regenerate** on the **Quick Install** tab. Copy the new values from the **API Credentials** tab before you close the window: the key is not shown again.
+1. On the host's page, choose **Actions > API keys**, then **Regenerate** on the **Quick Install** tab. Copy the new values from the **API Credentials** tab before you close the window: the key is not shown again.
 2. On the machine, open a **Command Prompt** as administrator. Do not use PowerShell, because it can write the command to a log.
 3. Set the new values and restart the agent:
 
@@ -4667,7 +4667,7 @@ Best for a single Mac where someone is sitting at it.
 
 If **Install Homebrew** was ticked when you generated the code, the enrolment window says "Homebrew will be installed if it is missing." The agent starts the installation within 30 minutes of enrolling. An administrator must be logged in at the Mac; if not, the agent tries again every 6 hours. After a failed installation it waits at least 24 hours, or at least an hour when GitHub's rate limit was the reason.
 
-An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on the host's page (the key icon **View host credentials**, then **Quick Install**). Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
+An enrolment code can only be generated while the host's plaintext API key is on screen: straight after the host is created, or after **Regenerate** on the host's page (**Actions > API keys**, then **Quick Install**). Each code carries the server URL, a single-use bootstrap token, your **Ignore SSL self-signed** setting, and whether to install Homebrew. It does not contain the API key.
 
 If the server has no installer package, the download fails with "The macOS installer package is not available on this server yet". Use the Terminal method instead.
 
@@ -8425,7 +8425,7 @@ COMPLIANCE_BODY_LIMIT=32
 
 `32` is the highest value accepted. All four are also editable from **Settings > Environment** in the web UI, which takes effect without a restart.
 
-After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch Report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch Report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists or texts is too long; no limit change fixes those.
+After raising `AGENT_UPDATE_BODY_LIMIT`, press **Fetch report** on each affected host. Once refused, the agent holds back its package report for an hour or more (doubling up to 12 hours) rather than uploading it on every check-in, so without **Fetch report** or an agent restart the fix can take that long to show. A report is also refused, with the same 413, when it lists more than 10,000 packages or when one of its lists or texts is too long; no limit change fixes those.
 
 Apply it:
 
@@ -8941,7 +8941,7 @@ sudo cat /etc/patchmon/credentials.yml
 ```bash
 # Reconfigure using the credentials shown at enrolment time.
 # If you don't have them, regenerate from the UI:
-#   Hosts -> <host> -> key icon (View host credentials) -> Quick Install -> Regenerate
+#   Hosts -> <host> -> Actions -> API keys -> Quick Install -> Regenerate
 sudo patchmon-agent config set-api <API_ID> <API_KEY> <SERVER_URL>
 ```
 
