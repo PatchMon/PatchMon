@@ -5497,9 +5497,12 @@ claude mcp add --transport http patchmon https://patchmon.example.com/mcp
 
 Then start Claude Code, run `/mcp`, choose **patchmon** and authenticate. Claude Code opens PatchMon in your browser; sign in and click **Allow access**. `claude mcp login patchmon` does the same from the shell.
 
-If the connection fails with `invalid_client`, Claude Code is not using a client identity PatchMon accepts. Register it manually (see [Registering a client manually](#mcp-registering-a-client-manually)) with the redirect URI `http://localhost:8080/callback`, then add the server with that client ID and port:
+The first time Claude Code connects, the PatchMon server fetches Claude's client metadata document from `claude.ai` over HTTPS. It connects directly and does not use an outbound proxy. If your server cannot reach `claude.ai` that way, for example because it has no internet access, sign-in fails with `invalid_client`, and you need to register Claude Code manually.
+
+If the connection fails with `invalid_client`, PatchMon could not fetch that document, or Claude Code is not using a client identity PatchMon accepts. Register it manually (see [Registering a client manually](#mcp-registering-a-client-manually)) with the redirect URI `http://localhost:8080/callback`. Then remove the entry you added above and add the server again with that client ID and port:
 
 ```bash
+claude mcp remove patchmon
 claude mcp add --transport http --client-id claude-code --callback-port 8080 patchmon https://patchmon.example.com/mcp
 ```
 

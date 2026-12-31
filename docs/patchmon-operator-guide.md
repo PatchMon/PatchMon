@@ -700,7 +700,7 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 
 **12. After the upgrade**
 
-- **`JWT_SECRET`.** Check that its value in your `.env` is a generated one, for example the 128 characters that `openssl rand -hex 64` prints, and not a command. If it is not: run `openssl rand -hex 64`, put the value it prints in place of the old one, and run `docker compose up -d server`. Everybody then has to sign in again; hosts, settings and saved passwords are not affected. You can do this before or after the upgrade. Do not change `AI_ENCRYPTION_KEY` or `SESSION_SECRET` at the same time: saved passwords and keys are encrypted with them and could no longer be read.
+- **`JWT_SECRET`.** Check that its value in your `.env` is a generated one, for example the 128 characters that `openssl rand -hex 64` prints, and not a command. If it is not: run `openssl rand -hex 64`, put the value it prints in place of the old one, and run `docker compose up -d server`. Everybody then has to sign in again; hosts, settings and saved passwords are not affected. You can do this before or after the upgrade. Leave `AI_ENCRYPTION_KEY` and `SESSION_SECRET` as they are, even if one of them is empty: PatchMon encrypts saved passwords and keys with them, and could no longer read those after a change.
 - **Backup codes.** If you ever regenerated your two-factor backup codes in an earlier version, do it again in **My Profile**. That page did not show the new codes, so the ones you wrote down no longer work.
 - **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
 - **Scripts that use the API.** Some lists now have an end, for example 1,000 alerts in one answer: [Most Rows in One Answer](#most-rows-in-one-answer) shows how to get the rest. Requests that change the old patch policies (`/api/v1/patching/policies`) are answered with `410`.
@@ -970,8 +970,8 @@ If your version of the chart still ships with separate backend and frontend depl
 | Component | Image | Default Tag |
 |-----------|-------|-------------|
 | Server | `ghcr.io/patchmon/patchmon-server` | See the chart's `values.yaml` |
-| Database | `docker.io/postgres` | `17-alpine` |
-| Redis | `docker.io/redis` | `7-alpine` |
+| Database | `docker.io/postgres` | `18-alpine` |
+| Redis | `docker.io/redis` | `8-alpine` |
 
 #### Available tags (server image)
 
@@ -1166,7 +1166,7 @@ helm install patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
 | `database.enabled` | Deploy the PostgreSQL StatefulSet | `true` |
 | `database.image.registry` | Image registry | `docker.io` |
 | `database.image.repository` | Image repository | `postgres` |
-| `database.image.tag` | Image tag | `17-alpine` |
+| `database.image.tag` | Image tag | `18-alpine` |
 | `database.auth.database` | Database name | `patchmon_db` |
 | `database.auth.username` | Database user | `patchmon_user` |
 | `database.auth.password` | Database password (required unless `existingSecret` is set) | `""` |
@@ -1184,7 +1184,7 @@ helm install patchmon oci://ghcr.io/ruthlessbeat200/charts/patchmon \
 | Parameter | Description | Default |
 |-----------|-------------|---------|
 | `redis.enabled` | Deploy the Redis StatefulSet | `true` |
-| `redis.image.tag` | Image tag | `7-alpine` |
+| `redis.image.tag` | Image tag | `8-alpine` |
 | `redis.auth.password` | Redis password (required unless `existingSecret` is set) | `""` |
 | `redis.auth.existingSecret` | Existing Secret containing the password | `""` |
 | `redis.auth.existingSecretPasswordKey` | Key inside the existing Secret | `redis-password` |
@@ -1354,8 +1354,8 @@ global:
 
 This changes every image pull to use the specified registry:
 
-- `registry.example.com/postgres:17-alpine`
-- `registry.example.com/redis:7-alpine`
+- `registry.example.com/postgres:18-alpine`
+- `registry.example.com/redis:8-alpine`
 - `registry.example.com/patchmon/patchmon-server:2.2.1`
 
 #### Number of server replicas
@@ -1378,7 +1378,7 @@ database:
     existingSecretPasswordKey: "postgres-password"
 ```
 
-Use a password of letters and digits only: the chart puts it into a connection URL as it is, where characters such as `@`, `/` or `#` break the address.
+The key must hold the password of that database user. Use a password of letters and digits only: the chart puts it into a connection URL as it is, where characters such as `@`, `/` or `#` break the address.
 
 #### OIDC / SSO integration
 
