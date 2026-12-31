@@ -6828,6 +6828,8 @@ The badge beside **Access** shows **On** or **Off**.
 
 **Connect an assistant** shows the MCP URL for this server (for example `https://patchmon.example.com/mcp`) with a **Copy** button, and the matching Claude Code command. Give the URL to your users; each of them approves the assistant for their own account.
 
+A warning appears here when, in the last 24 hours, PatchMon could not fetch the metadata document of an application that tried to connect, and nobody has approved that application since. It names the document's address and the kind of failure. Let the server reach that address over HTTPS, or register the application in the **Clients** tab.
+
 #### Clients
 
 A client is an application that may ask users for access, such as Claude or Claude Code. The table lists every client with its redirect URIs, when it was added, and its **Source**:
@@ -6854,7 +6856,7 @@ Three tables, each showing the latest 200 entries. Use the refresh button in the
 
 - **Tool calls:** every permission check for a tool an assistant tried to use, from the last 30 days, with the user, client, tool and whether it was **allowed**. Allowed means the check passed, not that the tool succeeded. Arguments and results are not recorded.
 - **Patch requests:** update previews and submissions made by assistants, with the user, client, host, selected packages, submission state and the patch run's status. Follow the run link to the normal run details for output.
-- **Audit log:** changes to connections, clients and settings: approvals, refreshes, revocations (including a connection revoked because a token was reused), clients registered, enabled or disabled, **Client metadata became invalid**, **Client metadata rejected**, and settings changes.
+- **Audit log:** changes to connections, clients and settings: approvals, refreshes, revocations (including a connection revoked because a token was reused), clients registered, enabled or disabled, **Client metadata became invalid**, **Client metadata rejected**, **Client metadata could not be fetched**, and settings changes.
 
 PatchMon deletes tool calls older than 30 days, and finished or expired patch requests older than 30 days. Audit entries are not deleted automatically; include them in your data retention policy.
 
@@ -6920,6 +6922,8 @@ For a client added from a metadata document, PatchMon fetches the document again
 - If the document breaks another rule, for example a redirect URI PatchMon refuses, a bad name, no `authorization_code` grant, another token authentication method such as `private_key_jwt` or an empty one, or an empty client secret field, new connections to that client are refused and existing ones are kept. The audit log shows **Client metadata rejected** with the reason, at most once a day per client.
 - If the document's address answers 404 or 410, new connections to that client are refused until it is back, and existing connections are kept.
 - Any other problem, such as an error page, a redirect, an outage, or a response that is not this client's document, leaves everything working on the cached copy for up to 7 days past its expiry. After that, new connections are refused until the document can be fetched again; existing connections are kept.
+
+Whenever the document cannot be fetched, also on a client's first connection, the audit log shows **Client metadata could not be fetched** with the kind of failure, at most once a day per client. The server log has the full error.
 
 ---
 
