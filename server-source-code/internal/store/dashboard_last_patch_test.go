@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
@@ -50,7 +51,8 @@ func TestHostsListLastPatch(t *testing.T) {
 	s := NewDashboardStore(d)
 	list := func(sort, order string, limit, offset int) []string {
 		t.Helper()
-		res, err := s.GetHostsWithCounts(ctx, HostsListParams{Search: "lastp-", Sort: sort, Order: order, Limit: limit, Offset: offset})
+		res, err := s.GetHostsWithCounts(ctx, HostsListParams{Search: "lastp-", Sort: sort, Order: order, Limit: limit, Offset: offset,
+			LastPatch: !strings.HasPrefix(sort, "last_patch")})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,6 +74,17 @@ func TestHostsListLastPatch(t *testing.T) {
 		return ids
 	}
 
+	for _, sort := range []string{"hostname", "updates"} {
+		res, err := s.GetHostsWithCounts(ctx, HostsListParams{Search: "lastp-", Sort: sort, Limit: 50})
+		if err != nil || len(res.Items) != len(want) {
+			t.Fatalf("without the last patch: %v", err)
+		}
+		for _, key := range []string{"last_patched_at", "last_patch_run"} {
+			if _, ok := res.Items[0][key]; ok {
+				t.Errorf("sort %s: %s is returned without being asked for", sort, key)
+			}
+		}
+	}
 	for _, sort := range []string{"hostname", "updates", "security_updates"} {
 		if ids := list(sort, "asc", 50, 0); len(ids) != len(want) {
 			t.Errorf("sort %s: got %d hosts", sort, len(ids))

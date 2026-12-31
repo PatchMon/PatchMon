@@ -560,6 +560,7 @@ const Hosts = () => {
 		Object.assign(params, columnFilters);
 		params.sort = HOSTS_SORT_FIELDS[sortField] || "last_update";
 		params.order = sortDirection;
+		params.lastPatch = "true";
 		return params;
 	}, [
 		columnFilters,
@@ -1472,7 +1473,12 @@ const Hosts = () => {
 	);
 
 	const facetParams = useMemo(() => {
-		const { sort: _sort, order: _order, ...rest } = hostsFilterParams;
+		const {
+			sort: _sort,
+			order: _order,
+			lastPatch: _lastPatch,
+			...rest
+		} = hostsFilterParams;
 		return rest;
 	}, [hostsFilterParams]);
 

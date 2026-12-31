@@ -204,7 +204,8 @@ func validHostsListFilter(filter string) bool {
 //
 // Supports server-side pagination via `limit` (default 100, max 500),
 // `offset` (default 0), `sort` (whitelisted: last_update, friendly_name,
-// hostname, os_type, status), `order` (asc|desc).
+// hostname, os_type, status), `order` (asc|desc). `lastPatch=true` adds
+// last_patched_at and last_patch_run to each host.
 //
 // Backwards compat: when no `limit` param is sent, the response shape
 // stays the legacy bare-array form so older frontend builds keep
@@ -335,6 +336,7 @@ func hostsListParamsFromQuery(w http.ResponseWriter, q url.Values) (store.HostsL
 		SelectedIDs: selectedIDs,
 		RebootOnly:  q.Get("reboot") == "true",
 		HideStale:   q.Get("hideStale") == "true",
+		LastPatch:   q.Get("lastPatch") == "true",
 		Columns:     columns,
 		Connection:  connection,
 		Reporting:   reporting,

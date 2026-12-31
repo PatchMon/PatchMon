@@ -377,6 +377,7 @@ type HostsListParams struct {
 	SelectedIDs []string
 	RebootOnly  bool
 	HideStale   bool
+	LastPatch   bool // return last_patched_at and last_patch_run; sorting by either implies it
 	Columns     HostColumnFilters
 	// ConnectedAPIIDs must come only from the requesting context's registry scope.
 	Connection      string
@@ -517,6 +518,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 	if !ok {
 		sortKey = "last_update"
 	}
+	withLastPatch := params.LastPatch || sortKey == "last_patched" || sortKey == "last_patch_status"
 	order := strings.ToLower(params.Order)
 	if order != "asc" && order != "desc" {
 		order = "desc"
@@ -698,7 +700,9 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		if hvMap, err = hostHypervisors(ctx, q, hostIDs); err != nil {
 			return err
 		}
-		patchMap, err = hostsLastPatch(ctx, q, hostIDs)
+		if withLastPatch {
+			patchMap, err = hostsLastPatch(ctx, q, hostIDs)
+		}
 		return err
 	}); err != nil {
 		return nil, err
@@ -759,8 +763,9 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			"report_rejected_reason": h.ReportRejectedReason,
 			"read_only_at":           pgTimePtr(h.ReadOnlyAt),
 			"hypervisor":             hvMap[h.ID],
-			"last_patched_at":        patchMap[h.ID].PatchedAt,
-			"last_patch_run":         patchMap[h.ID].Run,
+		}
+		if withLastPatch {
+			result[i]["last_patched_at"], result[i]["last_patch_run"] = patchMap[h.ID].PatchedAt, patchMap[h.ID].Run
 		}
 	}
 	return &HostsListResult{

@@ -862,15 +862,15 @@ func (q *Queries) GetHostsForPackageTrends(ctx context.Context) ([]GetHostsForPa
 const getHostsLastPatch = `-- name: GetHostsLastPatch :many
 WITH page AS (
     SELECT unnest($1::text[]) AS host_id
-),
-patched AS (
-    SELECT pr.host_id, MAX(pr.completed_at)::timestamp AS completed_at
-    FROM page
-    JOIN patch_runs pr ON pr.host_id = page.host_id
-    WHERE pr.status = 'completed' AND NOT pr.dry_run
-    GROUP BY pr.host_id
 )
-SELECT lr.host_id, patched.completed_at AS last_patched_at, lr.id AS run_id, lr.status, lr.scheduled_at,
+SELECT lr.host_id,
+    (
+        SELECT pr.completed_at FROM patch_runs pr
+        WHERE pr.host_id = lr.host_id AND pr.status = 'completed' AND NOT pr.dry_run AND pr.completed_at IS NOT NULL
+        ORDER BY pr.completed_at DESC
+        LIMIT 1
+    )::timestamp AS last_patched_at,
+    lr.id AS run_id, lr.status, lr.scheduled_at,
     (lr.agent_end_pending AND lr.status IN ('running', 'cancelled'))::boolean AS stopping
 FROM page
 JOIN LATERAL (
@@ -880,7 +880,6 @@ JOIN LATERAL (
     ORDER BY pr.created_at DESC, pr.id DESC
     LIMIT 1
 ) lr ON true
-LEFT JOIN patched ON patched.host_id = lr.host_id
 `
 
 type GetHostsLastPatchRow struct {
@@ -892,8 +891,7 @@ type GetHostsLastPatchRow struct {
 	Stopping      bool             `json:"stopping"`
 }
 
-// Hosts without a real run are left out. The completed runs are joined and grouped, not looked up per host:
-// a per-host MAX reads the whole completed index for each host that was never patched.
+// Hosts without a real run are left out.
 func (q *Queries) GetHostsLastPatch(ctx context.Context, hostIds []string) ([]GetHostsLastPatchRow, error) {
 	rows, err := q.db.Query(ctx, getHostsLastPatch, hostIds)
 	if err != nil {
@@ -1291,7 +1289,12 @@ WITH base_hosts AS (
             WHEN h.last_update >= $3::timestamp THEN 'overdue'
             ELSE 'stale'
         END AS reporting_state,
-        lp.completed_at AS last_patched_at,
+        CASE WHEN $1::text = 'last_patched' THEN (
+            SELECT pr.completed_at FROM patch_runs pr
+            WHERE pr.host_id = h.id AND pr.status = 'completed' AND NOT pr.dry_run AND pr.completed_at IS NOT NULL
+            ORDER BY pr.completed_at DESC
+            LIMIT 1
+        ) END AS last_patched_at,
         CASE WHEN $1::text = 'last_patch_status' THEN (
             SELECT pr.status FROM patch_runs pr
             WHERE pr.host_id = h.id AND NOT pr.dry_run
@@ -1299,12 +1302,6 @@ WITH base_hosts AS (
             LIMIT 1
         ) END AS last_patch_status
     FROM hosts h
-    LEFT JOIN (
-        SELECT pr.host_id, MAX(pr.completed_at) AS completed_at
-        FROM patch_runs pr
-        WHERE $1::text = 'last_patched' AND pr.status = 'completed' AND NOT pr.dry_run
-        GROUP BY pr.host_id
-    ) lp ON lp.host_id = h.id
     WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%'
         OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $5 || '%'))
     AND (

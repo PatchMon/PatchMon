@@ -247,7 +247,7 @@ func tableHashes(t *testing.T, r *rig) map[string]string {
 func pageRequests(o *owner) []string {
 	host, api, q := o.hosts[0], o.apis[0], url.QueryEscape(o.mark)
 	out := strings.Fields(`msp/me permissions/user-permissions dashboard/stats dashboard/navigation-stats dashboard/host-filter-options dashboard/hosts
-		dashboard/hosts?limit=50 dashboard/hosts?limit=50&connection=connected dashboard/hosts?limit=50&connection=offline dashboard/hosts?limit=50&reporting=reporting
+		dashboard/hosts?limit=50 dashboard/hosts?limit=50&lastPatch=true dashboard/hosts?limit=50&connection=connected dashboard/hosts?limit=50&connection=offline dashboard/hosts?limit=50&reporting=reporting
 		dashboard/hosts?limit=50&filter=needsUpdates dashboard/hosts?limit=50&reboot=true dashboard/hosts?limit=50&group=ungrouped
 		dashboard/host-counts dashboard/recent-collection
 		hosts/options host-groups packages packages?needsUpdate=true packages?isSecurityUpdate=true packages?isSecurityUpdate=false packages?deprecated=true

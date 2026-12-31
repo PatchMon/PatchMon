@@ -249,6 +249,14 @@ describe("Hosts patch columns", () => {
 		).toBeNull();
 	});
 
+	it("asks the server for the last patch", async () => {
+		renderHosts();
+		await screen.findAllByText("alpha");
+		expect(dashboardAPI.getHosts).toHaveBeenLastCalledWith(
+			expect.objectContaining({ lastPatch: "true" }),
+		);
+	});
+
 	it("sorts on the server by either column", async () => {
 		renderHosts();
 		await screen.findAllByText("alpha");

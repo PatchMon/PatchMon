@@ -287,7 +287,12 @@ WITH base_hosts AS (
             WHEN h.last_update >= sqlc.arg('stale_threshold')::timestamp THEN 'overdue'
             ELSE 'stale'
         END AS reporting_state,
-        lp.completed_at AS last_patched_at,
+        CASE WHEN sqlc.arg('sort_key')::text = 'last_patched' THEN (
+            SELECT pr.completed_at FROM patch_runs pr
+            WHERE pr.host_id = h.id AND pr.status = 'completed' AND NOT pr.dry_run AND pr.completed_at IS NOT NULL
+            ORDER BY pr.completed_at DESC
+            LIMIT 1
+        ) END AS last_patched_at,
         CASE WHEN sqlc.arg('sort_key')::text = 'last_patch_status' THEN (
             SELECT pr.status FROM patch_runs pr
             WHERE pr.host_id = h.id AND NOT pr.dry_run
@@ -295,12 +300,6 @@ WITH base_hosts AS (
             LIMIT 1
         ) END AS last_patch_status
     FROM hosts h
-    LEFT JOIN (
-        SELECT pr.host_id, MAX(pr.completed_at) AS completed_at
-        FROM patch_runs pr
-        WHERE sqlc.arg('sort_key')::text = 'last_patched' AND pr.status = 'completed' AND NOT pr.dry_run
-        GROUP BY pr.host_id
-    ) lp ON lp.host_id = h.id
     WHERE (sqlc.narg('search')::text IS NULL OR h.friendly_name ILIKE '%' || sqlc.narg('search') || '%' OR h.hostname ILIKE '%' || sqlc.narg('search') || '%' OR h.ip ILIKE '%' || sqlc.narg('search') || '%' OR h.os_type ILIKE '%' || sqlc.narg('search') || '%' OR h.notes ILIKE '%' || sqlc.narg('search') || '%'
         OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || sqlc.narg('search') || '%'))
     AND (
@@ -486,19 +485,18 @@ ORDER BY
     op.id ASC;
 
 -- name: GetHostsLastPatch :many
--- Hosts without a real run are left out. The completed runs are joined and grouped, not looked up per host:
--- a per-host MAX reads the whole completed index for each host that was never patched.
+-- Hosts without a real run are left out.
 WITH page AS (
     SELECT unnest(sqlc.arg('host_ids')::text[]) AS host_id
-),
-patched AS (
-    SELECT pr.host_id, MAX(pr.completed_at)::timestamp AS completed_at
-    FROM page
-    JOIN patch_runs pr ON pr.host_id = page.host_id
-    WHERE pr.status = 'completed' AND NOT pr.dry_run
-    GROUP BY pr.host_id
 )
-SELECT lr.host_id, patched.completed_at AS last_patched_at, lr.id AS run_id, lr.status, lr.scheduled_at,
+SELECT lr.host_id,
+    (
+        SELECT pr.completed_at FROM patch_runs pr
+        WHERE pr.host_id = lr.host_id AND pr.status = 'completed' AND NOT pr.dry_run AND pr.completed_at IS NOT NULL
+        ORDER BY pr.completed_at DESC
+        LIMIT 1
+    )::timestamp AS last_patched_at,
+    lr.id AS run_id, lr.status, lr.scheduled_at,
     (lr.agent_end_pending AND lr.status IN ('running', 'cancelled'))::boolean AS stopping
 FROM page
 JOIN LATERAL (
@@ -507,8 +505,7 @@ JOIN LATERAL (
     WHERE pr.host_id = page.host_id AND NOT pr.dry_run
     ORDER BY pr.created_at DESC, pr.id DESC
     LIMIT 1
-) lr ON true
-LEFT JOIN patched ON patched.host_id = lr.host_id;
+) lr ON true;
 
 -- name: CountHostsForList :one
 -- Total count matching the same filter set as GetHostsWithCounts. Used by
