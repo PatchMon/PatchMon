@@ -182,3 +182,34 @@ func TestAPolicyReachesHostsWithTheOldDefault(t *testing.T) {
 		t.Errorf("with the Default policy Off as well, %d alert", got)
 	}
 }
+
+func TestUnreadableAlertSettingsAreAnErrorAndAMissingRowIsOff(t *testing.T) {
+	for _, table := range []string{"settings", "alert_config"} {
+		for name, tc := range map[string]struct {
+			sql    string
+			failed bool
+		}{
+			"unreadable": {"ALTER TABLE " + table + " RENAME TO gone", true},
+			"no row":     {"DELETE FROM " + table, false},
+		} {
+			t.Run(table+" "+name, func(t *testing.T) {
+				r := newHostDownRig(t)
+				r.host("h", nil, time.Now().UTC().Add(-48*time.Hour))
+				if n := r.sweep(); n != 1 {
+					t.Fatalf("before the change %d alerts", n)
+				}
+				r.exec(tc.sql)
+				var logs bytes.Buffer
+				log, emit := slog.New(slog.NewTextHandler(&logs, nil)), notifications.NewEmitter(nil, nil, nil)
+				n, err := ProcessHostStatusMonitor(context.Background(), r.d, "", r.reg, emit, log)
+				if n != 0 || (err != nil) != tc.failed {
+					t.Errorf("periodic check: %d alerts, error %v", n, err)
+				}
+				OnDisconnect(context.Background(), r.d, "h", "", time.Now(), emit, log)
+				if s := logs.String(); strings.Contains(s, "level=WARN") != tc.failed || strings.Contains(s, "emitted alert event") {
+					t.Errorf("disconnect log: %q", s)
+				}
+			})
+		}
+	}
+}

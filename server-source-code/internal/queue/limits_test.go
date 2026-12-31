@@ -187,9 +187,7 @@ func TestAFailedHostDownCheckIsLoggedAndTheOthersCarryOn(t *testing.T) {
 		&hostctx.Entry{ID: "ca", Host: "a.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/a"},
 		&hostctx.Entry{ID: "cb", Host: "b.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/b"})
 	main, a, b := pgtest.OpenEmpty(t), pgtest.OpenEmpty(t), pgtest.OpenEmpty(t)
-	if _, err := a.Exec(t.Context(), `ALTER TABLE host_policy_overrides RENAME TO gone`); err != nil {
-		t.Fatal(err)
-	}
+	a.Close()
 	if _, err := b.Exec(t.Context(), `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, last_update, updated_at, api_id, api_key)
 		VALUES ('h', 'h', 'linux', '1', 'active', NOW() - interval '2 days', NOW(), 'h', 'h')`); err != nil {
 		t.Fatal(err)
