@@ -172,13 +172,12 @@ func (h *PatchingHandler) withFourEyesPolicy(ctx context.Context, hostID, outcom
 	meta["four_eyes_policy_id"], meta["four_eyes_policy_name"] = *id, *name
 }
 
-// runPolicyID is the host policy that queued the run, else its legacy patch policy, or nil.
+// runPolicyID is the host policy recorded on the run, else its legacy patch policy, or nil.
 func runPolicyID(run *db.GetPatchRunByIDRow) *string {
 	var snap struct {
-		Source   string `json:"source"`
 		PolicyID string `json:"policy_id"`
 	}
-	if len(run.PolicySnapshot) > 0 && json.Unmarshal(run.PolicySnapshot, &snap) == nil && snap.Source == "policy" && snap.PolicyID != "" {
+	if len(run.PolicySnapshot) > 0 && json.Unmarshal(run.PolicySnapshot, &snap) == nil && snap.PolicyID != "" {
 		return &snap.PolicyID
 	}
 	return run.PolicyID
@@ -328,27 +327,6 @@ func (h *PatchingHandler) resolveOrgTimezone(ctx context.Context) string {
 func isValidPatchUUID(s string) bool {
 	_, err := uuid.Parse(s)
 	return err == nil
-}
-
-// policyIDForLog returns a stable, log-safe identifier for a patch policy or
-// "<none>" when the policy is nil. Used in scheduling log lines so a parse
-// failure can be traced back to the offending policy.
-func policyIDForLog(p *db.PatchPolicy) string {
-	if p == nil {
-		return "<none>"
-	}
-	return p.ID
-}
-
-// fixedTimeForLog returns the raw fixed_time_utc value (or "<nil>") for a
-// policy, suitable for inclusion in slog fields. slog escapes control
-// characters in JSON/text output so log injection via this value is contained
-// to the field itself.
-func fixedTimeForLog(p *db.PatchPolicy) string {
-	if p == nil || p.FixedTimeUtc == nil {
-		return "<nil>"
-	}
-	return *p.FixedTimeUtc
 }
 
 func isValidPackageName(s string) bool {
@@ -900,14 +878,11 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Host not found"})
 		return
 	}
-	policy, _ := h.patchPolicies.ResolveEffectivePolicy(r.Context(), hostID)
-	runAt, schedMeta := h.patchPolicies.ComputeRunAtWithMeta(policy, h.resolveOrgTimezone(r.Context()))
-	if schedMeta.Err != nil {
-		// Surface malformed legacy policy data in the preview path too, so the
-		// audit trail is complete and operators can find offenders before they
-		// hit the trigger button.
-		h.log.Warn("patching: fixed_time_utc parse failed in preview - returning immediate",
-			"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
+	timing, err := h.manualRunTiming(r.Context(), hostID)
+	if err != nil {
+		h.log.Error("patching: preview policy error", "host_id", hostID, "error", err)
+		JSON(w, http.StatusInternalServerError, map[string]string{"error": policyLoadFailed})
+		return
 	}
 	hostName := host.FriendlyName
 	if hostName == "" && host.Hostname != nil {
@@ -916,21 +891,14 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 	if hostName == "" {
 		hostName = hostID
 	}
-	policyName := "Default (immediate)"
-	policyID := ""
-	patchDelayType := "immediate"
-	if policy != nil {
-		policyName = policy.Name
-		policyID = policy.ID
-		patchDelayType = policy.PatchDelayType
-	}
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"host_id":          hostID,
 		"host_name":        hostName,
-		"run_at_iso":       runAt.UTC().Format(time.RFC3339),
-		"policy_name":      policyName,
-		"policy_id":        policyID,
-		"patch_delay_type": patchDelayType,
+		"run_at_iso":       timing.runAt.UTC().Format(time.RFC3339),
+		"policy_name":      timing.displayName(),
+		"policy_id":        timing.policyID,
+		"patch_delay_type": timing.schedule.PatchDelayType,
+		"timing_source":    timing.source,
 		"agent_connected":  agentConnectedState(r.Context(), h.registry, host.ApiID),
 	})
 }
@@ -1259,36 +1227,15 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		runAt = time.Now().Add(own)
 		delayMs = own.Milliseconds()
 	} else {
-		orgTZ := h.resolveOrgTimezone(r.Context())
-		policy, _ := h.patchPolicies.ResolveEffectivePolicy(r.Context(), valRun.HostID)
-		var schedMeta store.ScheduleMeta
-		runAt, schedMeta = h.patchPolicies.ComputeRunAtWithMeta(policy, orgTZ)
-		if schedMeta.Err != nil {
-			h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
-				"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
+		timing, err := h.manualRunTiming(r.Context(), valRun.HostID)
+		if err != nil {
+			h.log.Error("patching: could not read the host policy's timing for approval", "validation_run_id", validationID, "error", err)
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": policyLoadFailed})
+			return
 		}
+		runAt = timing.runAt
 		delayMs = time.Until(runAt).Milliseconds()
-		if policy != nil {
-			policyID = &policy.ID
-			n := policy.Name
-			policyNamePtr = &n
-			// schedule_timezone records the IANA zone actually used to compute run_at, for fixed-time schedules only.
-			snap := map[string]interface{}{
-				"name":             policy.Name,
-				"patch_delay_type": policy.PatchDelayType,
-				"delay_minutes":    policy.DelayMinutes,
-				"fixed_time_utc":   policy.FixedTimeUtc,
-				"timezone":         policy.Timezone,
-			}
-			if policy.PatchDelayType == "fixed_time" {
-				snap["schedule_timezone"] = schedMeta.Timezone
-			}
-			policySnap, _ = json.Marshal(snap)
-		} else {
-			policySnap, _ = json.Marshal(map[string]interface{}{
-				"patch_delay_type": "immediate",
-			})
-		}
+		policyID, policyNamePtr, policySnap = timing.idPtr(), timing.namePtr(), timing.snapshot()
 	}
 	policySnap = store.KeepRunClient(valRun.PolicySnapshot, policySnap)
 	if delayMs < 0 {
@@ -1394,7 +1341,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		entry := newAuditEntry(r, auditEventPatchRunApproved, approver, "", true, auditMeta)
 		approveOpts.Audit = &entry
 	}
-	if err := h.patchRuns.ApproveAndCreateRun(r.Context(), validationID, approvedBy, newRunID, valRun.HostID, jobID, valRun.PatchType, pkgName, pkgNames, valRun.TriggeredByUserID, schedAt, policyID, policyNamePtr, policySnap, approveOpts); err != nil {
+	if err := h.patchRuns.ApproveAndCreateRun(r.Context(), validationID, approvedBy, newRunID, valRun.HostID, jobID, valRun.PatchType, pkgName, pkgNames, valRun.TriggeredByUserID, schedAt, nil, policyNamePtr, policySnap, approveOpts); err != nil {
 		switch {
 		case errors.Is(err, clientscope.ErrAccessChanged):
 			writeRunRequestError(w, accessChanged())
@@ -1974,8 +1921,8 @@ func serverRunError(msg string) *runRequestError {
 	return &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": msg}}
 }
 
-// runOrigin says who asked for a run and in which context. fixed, when set, replaces the legacy patch
-// policy's timing and snapshot (the policy scheduler decides both itself).
+// runOrigin says who asked for a run and in which context. fixed, when set, replaces the host policy's
+// manual timing and snapshot (the policy scheduler decides both itself).
 type runOrigin struct {
 	by          *string
 	contextHost string
@@ -1994,7 +1941,6 @@ type runReview struct {
 	opts             *store.CreateRunOpts
 	policyID         *string
 	policySnapshot   []byte
-	policyErr        error
 	scheduleErr      error
 	approvalRequired bool
 	policyRunAt      time.Time
@@ -2013,7 +1959,7 @@ type fixedRunTiming struct {
 }
 
 // createTriggeredRun validates body against host, creates the run and queues it.
-// extraDelay postpones dispatch on top of the host's patch policy; batchID ties the run to a bulk trigger.
+// extraDelay postpones dispatch on top of the host policy's timing; batchID ties the run to a bulk trigger.
 func (h *PatchingHandler) createTriggeredRun(r *http.Request, host *models.Host, body *triggerBody, batchID *string, extraDelay time.Duration) (*triggerOutcome, *runRequestError) {
 	return h.createRun(r.Context(), host, body, batchID, extraDelay, runOrigin{by: requestUserID(r), contextHost: hostFromRequest(r), request: r})
 }
@@ -2139,21 +2085,23 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 		}
 	}
 
-	var policy *db.PatchPolicy
-	var policyErr error
 	var runAt time.Time
-	var schedMeta store.ScheduleMeta
+	var policyID, policyNamePtr *string
+	var policySnapshot []byte
+	var scheduleErr error
 	if origin.fixed != nil {
 		runAt = time.Now().Add(origin.fixed.delay)
+		policyNamePtr, policySnapshot = &origin.fixed.policyName, origin.fixed.snapshot
 	} else {
-		policy, policyErr = h.patchPolicies.ResolveEffectivePolicy(ctx, host.ID)
-		runAt, schedMeta = h.patchPolicies.ComputeRunAtWithMeta(policy, h.resolveOrgTimezone(ctx))
+		timing, err := h.manualRunTiming(ctx, host.ID)
+		if err != nil {
+			h.log.Error("patching: could not read the host policy's timing", "host_id", host.ID, "error", err)
+			return nil, serverRunError(policyLoadFailed)
+		}
+		runAt, scheduleErr = timing.runAt, timing.err
+		policyID, policyNamePtr, policySnapshot = timing.idPtr(), timing.namePtr(), timing.snapshot()
 	}
 	policyRunAt := runAt
-	if schedMeta.Err != nil {
-		h.log.Warn("patching: fixed_time_utc parse failed - running immediately",
-			"policy_id", policyIDForLog(policy), "fixed_time_utc", fixedTimeForLog(policy), "error", schedMeta.Err)
-	}
 	delay := time.Until(runAt)
 	// Dry runs fire at once and pending-approval runs wait for ApproveRun, so neither takes the policy delay.
 	if delay < 0 || body.DryRun || body.PendingApproval || body.ScheduleOverride == "immediate" {
@@ -2187,40 +2135,13 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	if delay > 0 {
 		scheduledAt = &runAt
 	}
-	var policyID, policyNamePtr *string
-	var policySnapshot []byte
-	if origin.fixed != nil {
-		policySnapshot = origin.fixed.snapshot
-		n := origin.fixed.policyName
-		policyNamePtr = &n
-	} else if policy != nil {
-		policyID = &policy.ID
-		// schedule_timezone records the IANA zone used to compute run_at; see ApproveRun.
-		snap := map[string]interface{}{
-			"name":             policy.Name,
-			"patch_delay_type": policy.PatchDelayType,
-			"delay_minutes":    policy.DelayMinutes,
-			"fixed_time_utc":   policy.FixedTimeUtc,
-			"timezone":         policy.Timezone,
-		}
-		if policy.PatchDelayType == "fixed_time" {
-			snap["schedule_timezone"] = schedMeta.Timezone
-		}
-		policySnapshot, _ = json.Marshal(snap)
-		n := policy.Name
-		policyNamePtr = &n
-	} else {
-		policySnapshot, _ = json.Marshal(map[string]interface{}{
-			"patch_delay_type": "immediate",
-		})
-	}
 	plan, e := h.snapshotPlan(ctx, origin.contextHost, host.ID, body.DryRun)
 	if e != nil {
 		return nil, e
 	}
 	createOpts.Actions = plan.actions
 	if origin.review != nil {
-		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, policyErr: policyErr, scheduleErr: schedMeta.Err, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
+		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, scheduleErr: scheduleErr, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
 			return nil, e
 		}
 	}
@@ -2244,7 +2165,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	case scheduledAt != nil:
 		status = "scheduled"
 	}
-	_, err := h.patchRuns.CreateRun(ctx, patchRunID, host.ID, jobID, body.PatchType, pkgName, pkgNames, origin.by, body.DryRun, scheduledAt, policyID, policyNamePtr, policySnapshot, createOpts)
+	_, err := h.patchRuns.CreateRun(ctx, patchRunID, host.ID, jobID, body.PatchType, pkgName, pkgNames, origin.by, body.DryRun, scheduledAt, nil, policyNamePtr, policySnapshot, createOpts)
 	if errors.Is(err, store.ErrHostHasActivePatchRun) {
 		return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": activePatchRunMessage}}
 	}
@@ -2747,7 +2668,7 @@ func patchRunToResponse(r *db.GetPatchRunByIDRow) map[string]interface{} {
 		"approved_by_username":  r.ApprovedByUsername,
 		"dry_run":               r.DryRun,
 		"validation_run_id":     r.ValidationRunID,
-		"policy_id":             r.PolicyID,
+		"policy_id":             runPolicyID(r),
 		"policy_name":           r.PolicyName,
 		"reboot_required":       r.RebootRequired,
 		"reboot_policy":         r.RebootPolicy,
