@@ -702,6 +702,8 @@ The upgrade is complete when `docker compose logs server` shows a `[migrate]` li
 
 - **Backup codes.** If you ever regenerated your two-factor backup codes in an earlier version, do it again in **My Profile**. That page did not show the new codes, so the ones you wrote down no longer work.
 - **Gemini.** The Gemini API key is now sent in a request header. If you use Gemini, we recommend creating a new key after upgrading.
+- **Scripts that use the API.** Some lists now have an end, for example 1,000 alerts in one answer: [Most Rows in One Answer](#most-rows-in-one-answer) shows how to get the rest. Requests that change the old patch policies (`/api/v1/patching/policies`) are answered with `410`.
+- **Notification rules.** Rules set to **All events** also receive the new event types.
 - **Windows machines.** If other people sign in to a Windows machine that runs the agent, [renew its key](#renewing-the-key-of-a-windows-host) after the upgrade.
 - **Intune.** Download the scripts and `patchmon-settings.txt` again and build the package again. Your server's address and the token now go into `patchmon-settings.txt`. Create a new token for it, upload the package to the same app, then delete the old token. A package built earlier keeps the old scripts. See *Deploying the Windows Agent with Microsoft Intune* in the API & Integrations Guide.
 - **Sign-in settings.** Changing the Discord sign-in settings or the SSO scopes now needs the **Manage Superusers** permission as well as **Manage Settings**. The built-in `admin` role does not have it; `superadmin` does.
