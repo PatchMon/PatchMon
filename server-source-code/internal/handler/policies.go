@@ -23,6 +23,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -257,47 +258,97 @@ func integrationsJSON(s *policy.Settings) string {
 	return string(b)
 }
 
-// settingsRefusal requires can_reboot_hosts to set a reboot_policy other than never, and can_manage_hosts to
-// change the integrations or reporting section, as the patching and per-host routes do. before is nil on create.
-func (h *PoliciesHandler) settingsRefusal(w http.ResponseWriter, r *http.Request, before *policy.Settings, after []byte) bool {
-	next, err := policy.Parse(after)
-	if err != nil {
-		Error(w, http.StatusBadRequest, "Invalid policy settings")
-		return true
+// settingsCheck reads the stored document under the write lock, for the audit row, and refuses a changed section
+// the caller may not change. next is nil for a delete.
+type settingsCheck struct {
+	inner                         store.PolicyWriteCheck
+	read                          func(ctx context.Context, q *db.Queries) ([]byte, error)
+	next                          []byte
+	canReboot, canPatch, canHosts bool
+	before                        []byte
+}
+
+func (h *PoliciesHandler) settingsCheck(r *http.Request, inner store.PolicyWriteCheck, next []byte, read func(ctx context.Context, q *db.Queries) ([]byte, error)) *settingsCheck {
+	return &settingsCheck{inner: inner, read: read, next: next, canReboot: h.hasPermission(r, "can_reboot_hosts"),
+		canPatch: h.hasPermission(r, "can_manage_patching"), canHosts: h.hasPermission(r, "can_manage_hosts")}
+}
+
+func storedPolicy(id string) func(ctx context.Context, q *db.Queries) ([]byte, error) {
+	return func(ctx context.Context, q *db.Queries) ([]byte, error) {
+		p, err := q.GetPolicy(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, store.ErrPolicyNotFound
+		}
+		return p.Settings, err
 	}
-	var was *string
-	if before != nil && before.Reboot != nil {
+}
+
+func storedOverride(hostID string) func(ctx context.Context, q *db.Queries) ([]byte, error) {
+	return func(ctx context.Context, q *db.Queries) ([]byte, error) {
+		o, err := q.GetHostPolicyOverride(ctx, hostID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return o.Settings, err
+	}
+}
+
+func noStored(context.Context, *db.Queries) ([]byte, error) { return nil, nil }
+
+func (c *settingsCheck) Before(ctx context.Context, q *db.Queries) error {
+	var err error
+	if c.before, err = c.read(ctx, q); err != nil {
+		return err
+	}
+	if c.next != nil {
+		if err := c.refusal(); err != nil {
+			return err
+		}
+	}
+	if c.inner != nil {
+		return c.inner.Before(ctx, q)
+	}
+	return nil
+}
+
+func (c *settingsCheck) After(ctx context.Context, q *db.Queries) error {
+	if c.inner != nil {
+		return c.inner.After(ctx, q)
+	}
+	return nil
+}
+
+// refusal requires can_reboot_hosts to set a reboot_policy other than never, can_manage_patching for an automatic
+// trigger, and can_manage_hosts to change the integrations or reporting section, as the per-host routes do.
+func (c *settingsCheck) refusal() error {
+	before, err := policy.Parse(c.before)
+	if err != nil {
+		return fmt.Errorf("stored settings: %w", err)
+	}
+	next, err := policy.Parse(c.next)
+	if err != nil {
+		return err
+	}
+	var was, wasTrigger *string
+	if before.Reboot != nil {
 		was = before.Reboot.RebootPolicy
 	}
-	if next.Reboot != nil && next.Reboot.RebootPolicy != nil && *next.Reboot.RebootPolicy != store.RebootPolicyNever &&
-		(was == nil || *was != *next.Reboot.RebootPolicy) && !h.hasPermission(r, "can_reboot_hosts") {
-		JSON(w, http.StatusForbidden, map[string]any{
-			"error": "Rebooting after patching needs the can_reboot_hosts permission",
-			"code":  "reboot_permission_required",
-		})
-		return true
-	}
-	var wasTrigger *string
-	if before != nil && before.Schedule != nil {
+	if before.Schedule != nil {
 		wasTrigger = before.Schedule.Trigger
 	}
-	if next.Schedule != nil && next.Schedule.Trigger != nil && *next.Schedule.Trigger != "manual" &&
-		(wasTrigger == nil || *wasTrigger != *next.Schedule.Trigger) && !h.hasPermission(r, "can_manage_patching") {
-		writePolicyPermissionError(w, errAutoPatchPermission)
-		return true
+	switch {
+	case !c.canReboot && next.Reboot != nil && next.Reboot.RebootPolicy != nil && *next.Reboot.RebootPolicy != store.RebootPolicyNever &&
+		(was == nil || *was != *next.Reboot.RebootPolicy):
+		return errRebootSettingPermission
+	case !c.canPatch && next.Schedule != nil && next.Schedule.Trigger != nil && *next.Schedule.Trigger != "manual" &&
+		(wasTrigger == nil || *wasTrigger != *next.Schedule.Trigger):
+		return errAutoPatchPermission
+	case !c.canHosts && integrationsJSON(&before) != integrationsJSON(&next):
+		return errIntegrationsPermission
+	case !c.canHosts && !reflect.DeepEqual(reportingOf(&before), reportingOf(&next)):
+		return errReportingPermission
 	}
-	if integrationsJSON(before) != integrationsJSON(&next) && !h.hasPermission(r, "can_manage_hosts") {
-		JSON(w, http.StatusForbidden, map[string]any{
-			"error": "Changing integration settings needs the can_manage_hosts permission",
-			"code":  "integrations_permission_required",
-		})
-		return true
-	}
-	if !reflect.DeepEqual(reportingOf(before), reportingOf(&next)) && !h.hasPermission(r, "can_manage_hosts") {
-		writePolicyPermissionError(w, errReportingPermission)
-		return true
-	}
-	return false
+	return nil
 }
 
 // NewPoliciesHandler creates a policies handler.
@@ -628,15 +679,13 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if h.refuseIncompleteWindow(w, r, in.Settings, false) {
 		return
 	}
-	if h.settingsRefusal(w, r, nil, in.Settings) {
-		return
-	}
-	p, err := h.store.CreatePolicy(r.Context(), in, &windowCheck{ownAll: true, where: whereOnPolicy})
+	p, err := h.store.CreatePolicy(r.Context(), in, &windowCheck{inner: h.settingsCheck(r, nil, in.Settings, noStored), ownAll: true, where: whereOnPolicy})
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
-	h.record(r, auditEventPolicyCreated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority})
+	h.record(r, auditEventPolicyCreated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority,
+		"settings": settingsJSON(p.Settings)})
 	JSON(w, http.StatusCreated, policyJSON(p))
 }
 
@@ -669,16 +718,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "The Default policy's name and description cannot be changed; its settings can", "code": "default_policy_fixed_fields"})
 		return
 	}
-	stored, err := policy.Parse(cur.Settings)
-	if err != nil {
-		slog.Error("policies: stored settings do not parse", "policy_id", id, "error", err)
-		Error(w, http.StatusInternalServerError, "Policy change failed")
-		return
-	}
 	if h.refuseIncompleteWindow(w, r, in.Settings, cur.IsDefault) {
-		return
-	}
-	if h.settingsRefusal(w, r, &stored, in.Settings) {
 		return
 	}
 	place := h.placeForReadiness(w, r)
@@ -690,7 +730,8 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	ready := h.readyCheck(r, &windowCheck{inner: h.checkPolicy(r, cur), own: "policy:" + id, where: whereOnPolicy,
+	settings := h.settingsCheck(r, h.checkPolicy(r, cur), in.Settings, storedPolicy(id))
+	ready := h.readyCheck(r, &windowCheck{inner: settings, own: "policy:" + id, where: whereOnPolicy,
 		showHosts: h.hasPermission(r, "can_view_hosts")}, b.acknowledgement, hostsUnderPolicy(cur), actionsFrom(id))
 	p, err := h.store.UpdatePolicy(r.Context(), id, in, ready)
 	if err != nil {
@@ -699,7 +740,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	h.flips.After(r, before)
 	h.record(r, auditEventPolicyUpdated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority,
-		"settings_before": json.RawMessage(settingsJSON(cur.Settings)), "settings_after": json.RawMessage(settingsJSON(p.Settings))})
+		"settings_before": settingsJSON(settings.before), "settings_after": json.RawMessage(settingsJSON(p.Settings))})
 	h.recordReady(r, ready, map[string]any{"policy_id": p.ID, "name": p.Name})
 	JSON(w, http.StatusOK, policyJSON(p))
 }
@@ -720,12 +761,13 @@ func (h *PoliciesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if !cur.IsDefault {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	if err := h.store.DeletePolicy(r.Context(), id, h.checkPolicy(r, cur)); err != nil {
+	settings := h.settingsCheck(r, h.checkPolicy(r, cur), nil, storedPolicy(id))
+	if err := h.store.DeletePolicy(r.Context(), id, settings); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
 	h.flips.After(r, before)
-	h.record(r, auditEventPolicyDeleted, map[string]any{"policy_id": cur.ID, "name": cur.Name})
+	h.record(r, auditEventPolicyDeleted, map[string]any{"policy_id": cur.ID, "name": cur.Name, "settings_before": settingsJSON(settings.before)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -974,24 +1016,16 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, err)
 		return
 	}
-	prev := policy.Settings{Version: policy.SettingsVersion}
 	oldRaw := []byte(`{}`)
 	if old != nil {
 		oldRaw = old.Settings
-		if prev, err = policy.Parse(old.Settings); err != nil {
-			slog.Error("policies: stored override does not parse", "host_id", hostID, "error", err)
-			Error(w, http.StatusInternalServerError, "Policy change failed")
-			return
-		}
-	}
-	if h.settingsRefusal(w, r, &prev, raw) {
-		return
 	}
 	var before map[string]bool
 	if vulnSetting(oldRaw) != vulnSetting(raw) {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	check := h.readyCheck(r, &windowCheck{inner: h.check(r, hostsOf(hostID)), own: "host:" + hostID, where: whereOnHost}, b.acknowledgement,
+	settings := h.settingsCheck(r, h.check(r, hostsOf(hostID)), raw, storedOverride(hostID))
+	check := h.readyCheck(r, &windowCheck{inner: settings, own: "host:" + hostID, where: whereOnHost}, b.acknowledgement,
 		func(context.Context, *db.Queries) ([]string, error) { return []string{hostID}, nil }, nil)
 	if err := h.store.SetHostOverride(r.Context(), hostID, raw, check); err != nil {
 		h.writeStoreError(w, err)
@@ -999,7 +1033,7 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	}
 	h.flips.After(r, before)
 	h.record(r, auditEventHostOverrideSet, map[string]any{"host_id": hostID,
-		"settings_before": json.RawMessage(settingsJSON(oldRaw)), "settings_after": json.RawMessage(raw)})
+		"settings_before": settingsJSON(settings.before), "settings_after": json.RawMessage(raw)})
 	h.recordReady(r, check, map[string]any{"host_id": hostID})
 	JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": json.RawMessage(raw)})
 }
@@ -1011,7 +1045,8 @@ func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request)
 	if ov, err := h.store.HostOverride(r.Context(), hostID); err == nil && ov != nil && vulnSetting(ov.Settings) != "" {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	removed, err := h.store.DeleteHostOverride(r.Context(), hostID, h.check(r, hostsOf(hostID)))
+	settings := h.settingsCheck(r, h.check(r, hostsOf(hostID)), nil, storedOverride(hostID))
+	removed, err := h.store.DeleteHostOverride(r.Context(), hostID, settings)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -1021,7 +1056,7 @@ func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.flips.After(r, before)
-	h.record(r, auditEventHostOverrideCleared, map[string]any{"host_id": hostID})
+	h.record(r, auditEventHostOverrideCleared, map[string]any{"host_id": hostID, "settings_before": settingsJSON(settings.before)})
 	w.WriteHeader(http.StatusNoContent)
 }
 

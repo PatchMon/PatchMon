@@ -694,6 +694,46 @@ func (q *Queries) ListAllHostIDs(ctx context.Context) ([]string, error) {
 	return items, nil
 }
 
+const listAssignedReporting = `-- name: ListAssignedReporting :many
+SELECT pa.target_type, pa.target_id, p.id AS policy_id, (COALESCE(p.settings -> 'reporting', '{}'))::jsonb AS reporting
+FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+WHERE NOT p.is_default
+ORDER BY pa.target_type, pa.target_id, p.priority, p.created_at, p.id
+`
+
+type ListAssignedReportingRow struct {
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+	PolicyID   string `json:"policy_id"`
+	Reporting  []byte `json:"reporting"`
+}
+
+// Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListAssignedReporting(ctx context.Context) ([]ListAssignedReportingRow, error) {
+	rows, err := q.db.Query(ctx, listAssignedReporting)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssignedReportingRow
+	for rows.Next() {
+		var i ListAssignedReportingRow
+		if err := rows.Scan(
+			&i.TargetType,
+			&i.TargetID,
+			&i.PolicyID,
+			&i.Reporting,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDefaultPolicyGovernedHosts = `-- name: ListDefaultPolicyGovernedHosts :many
 WITH governed AS (
     SELECT h.id, h.friendly_name FROM hosts h

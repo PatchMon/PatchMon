@@ -266,6 +266,13 @@ LEFT JOIN LATERAL (
 ) w ON true
 WHERE h.id = ANY(@host_ids::TEXT[]);
 
+-- Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListAssignedReporting :many
+SELECT pa.target_type, pa.target_id, p.id AS policy_id, (COALESCE(p.settings -> 'reporting', '{}'))::jsonb AS reporting
+FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+WHERE NOT p.is_default
+ORDER BY pa.target_type, pa.target_id, p.priority, p.created_at, p.id;
+
 -- Only hosts whose override or an assigned policy has a reporting section. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 -- name: ListPolicyReportingLayers :many
 WITH reporting_policies AS (

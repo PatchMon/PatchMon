@@ -461,7 +461,7 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 
 	before := h.vulnFlips.Before(r.Context(), []string{hostID})
 	oldGroups := h.groupsOf(r, []string{hostID})
-	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.For(r, hostsOf(hostID))); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.ForGroups(r, hostsOf(hostID))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
@@ -1106,7 +1106,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	oldGroups := h.groupsOf(r, req.HostIds)
-	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.ForGroups(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
@@ -1168,7 +1168,7 @@ func (h *HostsHandler) BulkAddGroups(w http.ResponseWriter, r *http.Request) {
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	oldGroups := h.groupsOf(r, req.HostIds)
-	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.ForGroups(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}

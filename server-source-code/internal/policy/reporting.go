@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/jackc/pgx/v5"
@@ -26,17 +27,85 @@ func (h HostReporting) For(hostID string) ReportingSettings {
 
 // Same reports whether every host has the same settings in both.
 func (h HostReporting) Same(o HostReporting) bool {
-	if !sameReporting(h.rest, o.rest) {
-		return false
-	}
+	return sameReporting(h.rest, o.rest) && len(h.Changed(o)) == 0
+}
+
+// Changed lists, in order, the hosts named in either whose settings differ.
+func (h HostReporting) Changed(o HostReporting) []string {
+	var out []string
 	for _, m := range []map[string]ReportingSettings{h.hosts, o.hosts} {
 		for id := range m {
 			if !sameReporting(h.For(id), o.For(id)) {
-				return false
+				out = append(out, id)
 			}
 		}
 	}
-	return true
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// AssignedReporting is what the policy assignments say about reporting, whether or not their groups have hosts.
+type AssignedReporting struct {
+	// sections holds each assignment's own section, members what a host in only that group gets.
+	sections, members HostReporting
+}
+
+// Same reports whether no assignment gives, changes or removes a reporting section, and no group's result differs.
+func (a AssignedReporting) Same(o AssignedReporting) bool {
+	return a.sections.Same(o.sections) && a.members.Same(o.members)
+}
+
+// GroupDiffers reports whether a host that joins only groupID gets other settings than the default policy's.
+func (a AssignedReporting) GroupDiffers(groupID string) bool {
+	return !sameReporting(a.members.For(groupID), a.members.rest)
+}
+
+// AssignedReportingNow reads the assignments through q, so a caller inside a transaction sees its own changes.
+func AssignedReportingNow(ctx context.Context, q *db.Queries) (AssignedReporting, error) {
+	a := AssignedReporting{sections: HostReporting{hosts: map[string]ReportingSettings{}}, members: HostReporting{hosts: map[string]ReportingSettings{}}}
+	var err error
+	if a.members.rest, err = defaultReporting(ctx, q); err != nil {
+		return a, err
+	}
+	rows, err := q.ListAssignedReporting(ctx)
+	if err != nil {
+		return a, err
+	}
+	for _, r := range rows {
+		own := reportingSection(r.Reporting, "policy_id", r.PolicyID)
+		a.sections.hosts[r.TargetType+" "+r.TargetID+" "+r.PolicyID] = own
+		if _, decided := a.members.hosts[r.TargetID]; r.TargetType == "group" && !decided {
+			a.members.hosts[r.TargetID] = own.over(a.members.rest)
+		}
+	}
+	return a, nil
+}
+
+func (s ReportingSettings) over(below ReportingSettings) ReportingSettings {
+	if s.HostDownAlerts == nil {
+		s.HostDownAlerts = below.HostDownAlerts
+	}
+	if s.HostDownThresholdSeconds == nil {
+		s.HostDownThresholdSeconds = below.HostDownThresholdSeconds
+	}
+	return s
+}
+
+func defaultReporting(ctx context.Context, q *db.Queries) (ReportingSettings, error) {
+	def, err := q.GetDefaultPolicySettings(ctx)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return ReportingSettings{}, err
+	}
+	if len(def.Settings) == 0 {
+		return ReportingSettings{}, nil
+	}
+	var doc struct {
+		Reporting json.RawMessage `json:"reporting"`
+	}
+	if err := json.Unmarshal(def.Settings, &doc); err != nil {
+		slog.Warn("policies: default policy cannot be read", "error", err)
+	}
+	return reportingSection(doc.Reporting, "policy_id", def.ID), nil
 }
 
 // ReportingFor returns the effective reporting settings of the hosts (every host when hostIDs is nil) in two queries.
@@ -46,34 +115,17 @@ func ReportingFor(ctx context.Context, q *db.Queries, hostIDs []string) (HostRep
 	if hostIDs != nil && len(hostIDs) == 0 {
 		return out, nil
 	}
-	def, err := q.GetDefaultPolicySettings(ctx)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var err error
+	if out.rest, err = defaultReporting(ctx, q); err != nil {
 		return out, err
-	}
-	if len(def.Settings) > 0 {
-		var doc struct {
-			Reporting json.RawMessage `json:"reporting"`
-		}
-		if err := json.Unmarshal(def.Settings, &doc); err != nil {
-			slog.Warn("policies: default policy cannot be read", "error", err)
-		}
-		out.rest = reportingSection(doc.Reporting, "policy_id", def.ID)
 	}
 	rows, err := q.ListPolicyReportingLayers(ctx, hostIDs)
 	if err != nil {
 		return out, err
 	}
 	for _, r := range rows {
-		s := reportingSection(r.OverrideReporting, "host_id", r.HostID)
-		for _, below := range []ReportingSettings{reportingSection(r.PolicyReporting, "policy_id", r.PolicyID), out.rest} {
-			if s.HostDownAlerts == nil {
-				s.HostDownAlerts = below.HostDownAlerts
-			}
-			if s.HostDownThresholdSeconds == nil {
-				s.HostDownThresholdSeconds = below.HostDownThresholdSeconds
-			}
-		}
-		out.hosts[r.HostID] = s
+		out.hosts[r.HostID] = reportingSection(r.OverrideReporting, "host_id", r.HostID).
+			over(reportingSection(r.PolicyReporting, "policy_id", r.PolicyID)).over(out.rest)
 	}
 	return out, nil
 }

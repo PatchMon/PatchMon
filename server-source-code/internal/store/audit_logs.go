@@ -36,6 +36,11 @@ func (s *AuditLogsStore) Record(ctx context.Context, e AuditEntry) error {
 	return insertAuditLog(ctx, s.db.DB(ctx).Queries, e)
 }
 
+// RecordAudit writes one audit record through q, so it is kept only if q's transaction is.
+func RecordAudit(ctx context.Context, q *db.Queries, e AuditEntry) error {
+	return insertAuditLog(ctx, q, e)
+}
+
 func insertAuditLog(ctx context.Context, q *db.Queries, e AuditEntry) error {
 	var details *string
 	if len(e.Metadata) > 0 {
