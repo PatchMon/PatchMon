@@ -459,23 +459,25 @@ type HostsListResult struct {
 // used in the SQL CASE statements. Keep in sync with the ORDER BY clause
 // in queries/dashboard.sql:GetHostsWithCounts.
 var hostsListSortWhitelist = map[string]string{
-	"agent_version":    "agent_version",
-	"config_version":   "config_version",
-	"friendly_name":    "friendly_name",
-	"group":            "group",
-	"hostname":         "hostname",
-	"integrations":     "integrations",
-	"ip":               "ip",
-	"last_update":      "last_update",
-	"needs_reboot":     "needs_reboot",
-	"notes":            "notes",
-	"os_type":          "os_type",
-	"os_version":       "os_version",
-	"security_updates": "security_updates",
-	"ssg_version":      "ssg_version",
-	"status":           "status",
-	"updates":          "updates",
-	"uptime":           "uptime",
+	"agent_version":     "agent_version",
+	"config_version":    "config_version",
+	"friendly_name":     "friendly_name",
+	"group":             "group",
+	"hostname":          "hostname",
+	"integrations":      "integrations",
+	"ip":                "ip",
+	"last_patch_status": "last_patch_status",
+	"last_patched":      "last_patched",
+	"last_update":       "last_update",
+	"needs_reboot":      "needs_reboot",
+	"notes":             "notes",
+	"os_type":           "os_type",
+	"os_version":        "os_version",
+	"security_updates":  "security_updates",
+	"ssg_version":       "ssg_version",
+	"status":            "status",
+	"updates":           "updates",
+	"uptime":            "uptime",
 }
 
 // HostsListSortKey normalises a public sort key to the identifier used by
@@ -621,6 +623,7 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		total     int32
 		groupsMap = make(map[string][]map[string]interface{})
 		hvMap     map[string]*HostHypervisor
+		patchMap  map[string]hostLastPatch
 	)
 	if err := withWorkMemTxRaw(ctx, s.db, func(q *db.Queries, tx pgx.Tx) error {
 		setCustomPlans(ctx, tx)
@@ -692,7 +695,10 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			}
 			groupsMap[r.HostID] = append(groupsMap[r.HostID], m)
 		}
-		hvMap, err = hostHypervisors(ctx, q, hostIDs)
+		if hvMap, err = hostHypervisors(ctx, q, hostIDs); err != nil {
+			return err
+		}
+		patchMap, err = hostsLastPatch(ctx, q, hostIDs)
 		return err
 	}); err != nil {
 		return nil, err
@@ -753,6 +759,8 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 			"report_rejected_reason": h.ReportRejectedReason,
 			"read_only_at":           pgTimePtr(h.ReadOnlyAt),
 			"hypervisor":             hvMap[h.ID],
+			"last_patched_at":        patchMap[h.ID].PatchedAt,
+			"last_patch_run":         patchMap[h.ID].Run,
 		}
 	}
 	return &HostsListResult{
@@ -761,6 +769,34 @@ func (s *DashboardStore) GetHostsWithCounts(ctx context.Context, params HostsLis
 		Limit:  limit,
 		Offset: offset,
 	}, nil
+}
+
+// HostPatchRun is the newest real patch run of a host, whatever its outcome.
+type HostPatchRun struct {
+	ID          string     `json:"id"`
+	Status      string     `json:"status"`
+	ScheduledAt *time.Time `json:"scheduled_at"`
+	Stopping    bool       `json:"stopping"`
+}
+
+type hostLastPatch struct {
+	PatchedAt *time.Time
+	Run       *HostPatchRun
+}
+
+func hostsLastPatch(ctx context.Context, q *db.Queries, hostIDs []string) (map[string]hostLastPatch, error) {
+	rows, err := q.GetHostsLastPatch(ctx, hostIDs)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]hostLastPatch, len(rows))
+	for _, r := range rows {
+		out[r.HostID] = hostLastPatch{
+			PatchedAt: pgTimePtr(r.LastPatchedAt),
+			Run:       &HostPatchRun{ID: r.RunID, Status: r.Status, ScheduledAt: pgTimePtr(r.ScheduledAt), Stopping: r.Stopping},
+		}
+	}
+	return out, nil
 }
 
 // HostFacetValue is one distinct value of a host column and how many hosts

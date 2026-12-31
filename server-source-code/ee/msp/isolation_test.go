@@ -255,7 +255,7 @@ func pageRequests(o *owner) []string {
 		patching/runs?sort_by=started_at patching/runs?sort_by=started_at&sort_dir=asc patching/runs?sort_by=completed_at patching/runs?sort_by=completed_at&sort_dir=asc
 		patching/runs?sort_by=status patching/runs?sort_by=status&sort_dir=desc patching/runs?sort_dir=asc
 		patching/runs?status=pending_approval vulnerabilities/summary vulnerabilities/cves vulnerabilities/packages vulnerabilities/hosts vulnerabilities/findings`)
-	for _, s := range []string{"updates", "security_updates", "group", "notes", "integrations", "ssg_version"} {
+	for _, s := range []string{"updates", "security_updates", "group", "notes", "integrations", "ssg_version", "last_patched", "last_patch_status"} {
 		out = append(out, "dashboard/hosts?limit=50&sort="+s)
 	}
 	for _, c := range []string{"os", "os_version", "agent_version", "config_version", "ssg_version", "auto_update", "needs_reboot", "group", "integrations", "connection", "reporting"} {

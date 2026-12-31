@@ -399,6 +399,20 @@ const Hosts = () => {
 				{ id: "group", label: "Group", visible: true, order: 7 },
 				{ id: "os", label: "OS", visible: true, order: 8 },
 				{ id: "last_update", label: "Last update", visible: true, order: 9 },
+				{
+					id: "last_patched",
+					label: "Last patched",
+					visible: true,
+					order: 9,
+					after: "last_update",
+				},
+				{
+					id: "last_patch_status",
+					label: "Last patch status",
+					visible: true,
+					order: 9,
+					after: "last_update",
+				},
 				{ id: "agent_version", label: "Agent", visible: true, order: 10 },
 				{ id: "integrations", label: "Integrations", visible: true, order: 11 },
 				{ id: "os_version", label: "OS version", visible: false, order: 12 },
@@ -482,7 +496,10 @@ const Hosts = () => {
 						: defaultCol.order;
 				return { ...defaultCol, visible: savedCol.visible, order };
 			}
-			return defaultCol;
+			const anchor = saved_config.find((col) => col.id === defaultCol.after);
+			return typeof anchor?.order === "number"
+				? { ...defaultCol, order: anchor.order }
+				: defaultCol;
 		});
 		const sorted = merged
 			.slice()
@@ -1206,6 +1223,14 @@ const Hosts = () => {
 				case "last_update":
 					aValue = new Date(a.last_update);
 					bValue = new Date(b.last_update);
+					break;
+				case "last_patched":
+					aValue = a.last_patched_at || "";
+					bValue = b.last_patched_at || "";
+					break;
+				case "last_patch_status":
+					aValue = a.last_patch_run?.status || "";
+					bValue = b.last_patch_run?.status || "";
 					break;
 				case "ssg_version":
 					aValue = a.ssg_version || "";

@@ -859,6 +859,68 @@ func (q *Queries) GetHostsForPackageTrends(ctx context.Context) ([]GetHostsForPa
 	return items, nil
 }
 
+const getHostsLastPatch = `-- name: GetHostsLastPatch :many
+WITH page AS (
+    SELECT unnest($1::text[]) AS host_id
+),
+patched AS (
+    SELECT pr.host_id, MAX(pr.completed_at)::timestamp AS completed_at
+    FROM page
+    JOIN patch_runs pr ON pr.host_id = page.host_id
+    WHERE pr.status = 'completed' AND NOT pr.dry_run
+    GROUP BY pr.host_id
+)
+SELECT lr.host_id, patched.completed_at AS last_patched_at, lr.id AS run_id, lr.status, lr.scheduled_at,
+    (lr.agent_end_pending AND lr.status IN ('running', 'cancelled'))::boolean AS stopping
+FROM page
+JOIN LATERAL (
+    SELECT pr.host_id, pr.id, pr.status, pr.scheduled_at, pr.agent_end_pending
+    FROM patch_runs pr
+    WHERE pr.host_id = page.host_id AND NOT pr.dry_run
+    ORDER BY pr.created_at DESC, pr.id DESC
+    LIMIT 1
+) lr ON true
+LEFT JOIN patched ON patched.host_id = lr.host_id
+`
+
+type GetHostsLastPatchRow struct {
+	HostID        string           `json:"host_id"`
+	LastPatchedAt pgtype.Timestamp `json:"last_patched_at"`
+	RunID         string           `json:"run_id"`
+	Status        string           `json:"status"`
+	ScheduledAt   pgtype.Timestamp `json:"scheduled_at"`
+	Stopping      bool             `json:"stopping"`
+}
+
+// Hosts without a real run are left out. The completed runs are joined and grouped, not looked up per host:
+// a per-host MAX reads the whole completed index for each host that was never patched.
+func (q *Queries) GetHostsLastPatch(ctx context.Context, hostIds []string) ([]GetHostsLastPatchRow, error) {
+	rows, err := q.db.Query(ctx, getHostsLastPatch, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetHostsLastPatchRow
+	for rows.Next() {
+		var i GetHostsLastPatchRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.LastPatchedAt,
+			&i.RunID,
+			&i.Status,
+			&i.ScheduledAt,
+			&i.Stopping,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getHostsWithCounts = `-- name: GetHostsWithCounts :many
 WITH base_hosts AS (
     SELECT h.id, h.machine_id, h.friendly_name, h.hostname, h.ip, h.os_type, h.os_version,
@@ -1228,8 +1290,21 @@ WITH base_hosts AS (
             WHEN h.last_update >= $4::timestamp THEN 'reporting'
             WHEN h.last_update >= $3::timestamp THEN 'overdue'
             ELSE 'stale'
-        END AS reporting_state
+        END AS reporting_state,
+        lp.completed_at AS last_patched_at,
+        CASE WHEN $1::text = 'last_patch_status' THEN (
+            SELECT pr.status FROM patch_runs pr
+            WHERE pr.host_id = h.id AND NOT pr.dry_run
+            ORDER BY pr.created_at DESC, pr.id DESC
+            LIMIT 1
+        ) END AS last_patch_status
     FROM hosts h
+    LEFT JOIN (
+        SELECT pr.host_id, MAX(pr.completed_at) AS completed_at
+        FROM patch_runs pr
+        WHERE $1::text = 'last_patched' AND pr.status = 'completed' AND NOT pr.dry_run
+        GROUP BY pr.host_id
+    ) lp ON lp.host_id = h.id
     WHERE ($5::text IS NULL OR h.friendly_name ILIKE '%' || $5 || '%' OR h.hostname ILIKE '%' || $5 || '%' OR h.ip ILIKE '%' || $5 || '%' OR h.os_type ILIKE '%' || $5 || '%' OR h.notes ILIKE '%' || $5 || '%'
         OR h.id IN (SELECT hl.host_id FROM host_hypervisor_links hl JOIN hypervisor_guests hg ON hg.id = hl.guest_id AND hg.gone_at IS NULL WHERE hg.external_id ILIKE '%' || $5 || '%'))
     AND (
@@ -1285,7 +1360,7 @@ WITH base_hosts AS (
     )
 ),
 filtered_hosts AS (
-    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, report_rejected_at, report_rejected_reason, read_only_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
+    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, report_rejected_at, report_rejected_reason, read_only_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state, last_patched_at, last_patch_status
     FROM base_hosts bh
     WHERE (
         $10::text IS NULL
@@ -1308,7 +1383,7 @@ filtered_hosts AS (
     AND ($32::boolean = false OR bh.is_stale = false)
 ),
 ordered_page AS (
-    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, report_rejected_at, report_rejected_reason, read_only_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state
+    SELECT id, machine_id, friendly_name, hostname, ip, os_type, os_version, status, agent_version, auto_update, notes, api_id, needs_reboot, reboot_reason, system_uptime, boot_time, docker_enabled, compliance_enabled, compliance_on_demand_only, last_update, config_version, reported_host_id, host_id_mismatch, identity_conflict_at, agent_permissions, report_rejected_at, report_rejected_reason, read_only_at, ssg_version, first_group_name, is_stale, effective_status, integrations_count, reporting_state, last_patched_at, last_patch_status
     FROM filtered_hosts
     ORDER BY
         CASE WHEN $1::text = 'friendly_name'    AND $2::text = 'asc'  THEN friendly_name END ASC,
@@ -1343,6 +1418,10 @@ ordered_page AS (
         CASE WHEN $1::text = 'notes'            AND $2::text = 'desc' THEN notes END DESC NULLS LAST,
         CASE WHEN $1::text = 'integrations'     AND $2::text = 'asc'  THEN integrations_count END ASC,
         CASE WHEN $1::text = 'integrations'     AND $2::text = 'desc' THEN integrations_count END DESC,
+        CASE WHEN $1::text = 'last_patched'     AND $2::text = 'asc'  THEN last_patched_at END ASC NULLS LAST,
+        CASE WHEN $1::text = 'last_patched'     AND $2::text = 'desc' THEN last_patched_at END DESC NULLS LAST,
+        CASE WHEN $1::text = 'last_patch_status'AND $2::text = 'asc'  THEN last_patch_status END ASC NULLS LAST,
+        CASE WHEN $1::text = 'last_patch_status'AND $2::text = 'desc' THEN last_patch_status END DESC NULLS LAST,
         last_update DESC NULLS LAST,
         id ASC
     LIMIT  $34::int
@@ -1403,6 +1482,10 @@ ORDER BY
     CASE WHEN $1::text = 'notes'            AND $2::text = 'desc' THEN op.notes END DESC NULLS LAST,
     CASE WHEN $1::text = 'integrations'     AND $2::text = 'asc'  THEN op.integrations_count END ASC,
     CASE WHEN $1::text = 'integrations'     AND $2::text = 'desc' THEN op.integrations_count END DESC,
+    CASE WHEN $1::text = 'last_patched'     AND $2::text = 'asc'  THEN op.last_patched_at END ASC NULLS LAST,
+    CASE WHEN $1::text = 'last_patched'     AND $2::text = 'desc' THEN op.last_patched_at END DESC NULLS LAST,
+    CASE WHEN $1::text = 'last_patch_status'AND $2::text = 'asc'  THEN op.last_patch_status END ASC NULLS LAST,
+    CASE WHEN $1::text = 'last_patch_status'AND $2::text = 'desc' THEN op.last_patch_status END DESC NULLS LAST,
     op.last_update DESC NULLS LAST,
     op.id ASC
 `

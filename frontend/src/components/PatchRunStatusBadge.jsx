@@ -65,6 +65,11 @@ const STATUS_MAP = {
 	},
 };
 
+const statusKey = (run) => (run?.stopping ? "stopping" : (run?.status ?? ""));
+
+export const patchRunStatusLabel = (run) =>
+	STATUS_MAP[statusKey(run)]?.label ?? statusKey(run);
+
 /**
  * Status badge for patch runs. For queued or scheduled runs with scheduled_at, shows a countdown timer.
  */
@@ -81,7 +86,7 @@ export function PatchRunStatusBadge({ run }) {
 		);
 	}
 
-	const s = STATUS_MAP[run?.stopping ? "stopping" : status] || {
+	const s = STATUS_MAP[statusKey(run)] || {
 		class: "bg-secondary-100 text-secondary-800",
 		label: status,
 	};
