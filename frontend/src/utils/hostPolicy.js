@@ -1,5 +1,5 @@
 import api from "./api";
-import { actionsSummary } from "./policySettings";
+import { actionsSummary, formatMinutes } from "./policySettings";
 import { isWindowsOs } from "./windowsPatching";
 
 export const hostPolicyAPI = {
@@ -231,6 +231,15 @@ export const POLICY_SECTIONS = [
 					e.integrations?.compliance_mode ||
 					null,
 				lock: "allow_compliance",
+			},
+			{
+				key: "integrations.compliance_scan_interval_minutes",
+				label: "Compliance scan interval",
+				value: (e) =>
+					formatMinutes(
+						e.integrations?.compliance_scan_interval_minutes ?? 1440,
+					),
+				hidden: (e) => e.integrations?.compliance_mode !== "scheduled",
 			},
 			{
 				key: "integrations.openscap_enabled",

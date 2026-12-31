@@ -938,7 +938,7 @@ type Querier interface {
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
 	// Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
-	ListAssignedReporting(ctx context.Context) ([]ListAssignedReportingRow, error)
+	ListAssignedSections(ctx context.Context) ([]ListAssignedSectionsRow, error)
 	ListAttentionFailedRuns(ctx context.Context, arg ListAttentionFailedRunsParams) ([]ListAttentionFailedRunsRow, error)
 	ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error)
 	ListAttentionPendingApprovalRuns(ctx context.Context, arg ListAttentionPendingApprovalRunsParams) ([]ListAttentionPendingApprovalRunsRow, error)
@@ -1151,6 +1151,9 @@ type Querier interface {
 	ListRunConfirmedSoftwareUpdates(ctx context.Context, patchRunID string) ([]ListRunConfirmedSoftwareUpdatesRow, error)
 	ListRunInstalledWUA(ctx context.Context, patchRunID string) ([]ListRunInstalledWUARow, error)
 	ListRunsWithOpenSteps(ctx context.Context) ([]string, error)
+	// Hosts that scan on a schedule and were last told another interval than their policies give them now. Keep the ORDER BY
+	// in step with GetAssignedPolicyForHost. Assignments are looked up only when a policy other than the default sets an interval.
+	ListScanIntervalsToSend(ctx context.Context, arg ListScanIntervalsToSendParams) ([]ListScanIntervalsToSendRow, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
 	ListSelectedHostUpdates(ctx context.Context, arg ListSelectedHostUpdatesParams) ([]ListSelectedHostUpdatesRow, error)
@@ -1258,6 +1261,7 @@ type Querier interface {
 	// outcome the agent later reports.
 	MarkPatchRunsTimedOut(ctx context.Context, arg MarkPatchRunsTimedOutParams) ([]MarkPatchRunsTimedOutRow, error)
 	MarkRunOptionsIgnored(ctx context.Context, arg MarkRunOptionsIgnoredParams) error
+	MarkScanIntervalsSent(ctx context.Context, arg MarkScanIntervalsSentParams) error
 	MarkSetupCompleted(ctx context.Context) (int64, error)
 	MarkSnapshotDeleted(ctx context.Context, arg MarkSnapshotDeletedParams) (int64, error)
 	MarkSnapshotFailed(ctx context.Context, arg MarkSnapshotFailedParams) (int64, error)
@@ -1584,6 +1588,7 @@ type Querier interface {
 	// output on the terminal stage; REPLACE (not append) so the final record is never
 	// a duplicate of the streamed progress. Only an open dry run can become validated.
 	UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRunValidatedParams) (int64, error)
+	// The old settings columns follow the default policy, for older API clients and an older server on the same database.
 	UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error
 	UpdateRepository(ctx context.Context, arg UpdateRepositoryParams) error
 	UpdateScheduledReport(ctx context.Context, arg UpdateScheduledReportParams) (ScheduledReport, error)

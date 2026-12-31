@@ -243,6 +243,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	vulnFlips.UseStore(store.NewPoliciesStore(dbProvider))
 	vulnFlips.UseRegistry(registry)
+	scanIntervals := handler.NewScanIntervals(dbProvider, registry)
+	vulnFlips.UseScanIntervals(scanIntervals)
+	settingsHandler.WithPolicies(store.NewPoliciesStore(dbProvider), permissionsStore, store.NewAuditLogsStore(dbProvider), vulnFlips)
 	hostsHandler := handler.NewHostsHandler(hostsStore, hostGroupsStore, settingsStore, queueClient, registry, integrationStatusStore, pendingConfigStore, dbProvider, notifyEmit).WithQueueInspector(queueInspector).WithVulnScanFlips(vulnFlips).WithPolicyGuard(policyGuard).WithPolicies(store.NewPoliciesStore(dbProvider)).WithAudit(store.NewAuditLogsStore(dbProvider))
 	hostsHandler.WithDefaultRedis(rdb)
 	if queueClient != nil {
@@ -350,7 +353,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	agentOpts := []handler.AgentWSHandlerOption{
 		handler.WithCurrentContext(poolCache.Current),
 		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
-		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
+		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, scanIntervals.Reconnected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
 	}
 	if sshTicketStore != nil {
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(

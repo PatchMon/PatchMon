@@ -343,22 +343,16 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	complianceEnabled := false
-	complianceOnDemandOnly := true
-	if req.ComplianceEnabled != nil {
-		complianceEnabled = *req.ComplianceEnabled
-		complianceOnDemandOnly = !complianceEnabled
-	}
-	s, _ := h.settings.GetFirst(r.Context())
-	if s != nil && s.DefaultComplianceMode == "enabled" {
-		complianceOnDemandOnly = false
+	start := policy.NewHostCompliance{Mode: "off", Chosen: req.ComplianceEnabled != nil}
+	if start.Chosen && *req.ComplianceEnabled {
+		start.Mode = "scheduled"
 	}
 
 	machineID := "pending-" + uuid.New().String()
 	host := newPendingHost(req.FriendlyName, machineID, apiID, apiKeyHash)
 	host.DockerEnabled = req.DockerEnabled != nil && *req.DockerEnabled
-	host.ComplianceEnabled = complianceEnabled
-	host.ComplianceOnDemandOnly = complianceOnDemandOnly
+	host.ComplianceEnabled = start.Mode == "scheduled"
+	host.ComplianceOnDemandOnly = !host.ComplianceEnabled
 	host.ExpectedPlatform = req.ExpectedPlatform
 	if host.ID == "" {
 		host.ID = uuid.New().String()
@@ -388,8 +382,8 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{host.ID}); err != nil {
-		slog.Warn("create host: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
+	if err := policy.SettleNewHost(r.Context(), h.db.DB(r.Context()), host.ID, start); err != nil {
+		slog.Warn("create host: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	if len(req.HostGroupIds) > 0 {
 		h.noteLoops(r, req.HostGroupIds)

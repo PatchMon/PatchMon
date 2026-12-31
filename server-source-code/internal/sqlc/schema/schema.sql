@@ -316,6 +316,7 @@ CREATE TABLE IF NOT EXISTS hosts (
     compliance_scanner_status JSONB,
     compliance_scanner_updated_at TIMESTAMP(3),
     compliance_default_profile_id TEXT,
+    compliance_interval_sent INTEGER,
     host_down_alerts_enabled BOOLEAN,
     expected_platform TEXT,
     package_manager TEXT,

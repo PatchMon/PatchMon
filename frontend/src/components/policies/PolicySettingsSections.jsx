@@ -349,7 +349,7 @@ export const RunOptionsSection = (props) => {
 
 export const IntegrationsSection = (props) => {
 	const { disabled, idPrefix, mode } = props;
-	const { bind } = bindSection("integrations", props);
+	const { bind, numberBind } = bindSection("integrations", props);
 	return (
 		<SectionCard
 			id={cardId(idPrefix, "integrations")}
@@ -366,6 +366,15 @@ export const IntegrationsSection = (props) => {
 				options={COMPLIANCE_MODE_OPTIONS}
 				disabled={disabled}
 				{...bind("compliance_mode")}
+			/>
+			<NumberField
+				label="Compliance scan interval"
+				min={60}
+				max={10080}
+				suffix="minutes"
+				disabled={disabled}
+				help="For hosts whose compliance scanning is Scheduled: 60 minutes to 7 days, 1440 is a day. Connected agents get a change as soon as it is saved, without Apply."
+				{...numberBind("compliance_scan_interval_minutes")}
 			/>
 			<TriStateField
 				label="OpenSCAP"

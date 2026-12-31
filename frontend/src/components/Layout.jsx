@@ -485,11 +485,6 @@ const Layout = ({ children }) => {
 							icon: ListChecks,
 						},
 						{ name: "History", href: "/compliance?tab=history", icon: History },
-						{
-							name: "Settings",
-							href: "/compliance?tab=settings",
-							icon: Settings,
-						},
 					],
 				});
 			}

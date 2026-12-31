@@ -7,7 +7,6 @@ import {
 	ListChecks,
 	Play,
 	RefreshCw,
-	Settings,
 	ShieldAlert,
 	ShieldCheck,
 	ShieldOff,
@@ -18,7 +17,6 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import ComplianceCoverageNote from "../components/compliance/ComplianceCoverageNote";
-import ComplianceSettings from "../components/compliance/ComplianceSettings";
 import ComplianceStats from "../components/compliance/ComplianceStats";
 import ScanHistoryTab from "../components/compliance/ScanHistoryTab";
 import ScanResultsTab from "../components/compliance/ScanResultsTab";
@@ -60,7 +58,6 @@ const COMPLIANCE_TABS = [
 	{ id: "hosts", label: "Hosts", icon: Users },
 	{ id: "scan-results", label: "Scan Results", icon: ListChecks },
 	{ id: "history", label: "History", icon: History },
-	{ id: "settings", label: "Settings", icon: Settings },
 ];
 
 const OS_SCANNER_NAMES = {
@@ -1337,9 +1334,6 @@ const Compliance = () => {
 			{activeTab === "history" && (
 				<ScanHistoryTab scanned_hosts={hosts_with_latest_scan} />
 			)}
-
-			{/* ==================== SETTINGS TAB ==================== */}
-			{activeTab === "settings" && <ComplianceSettings />}
 		</div>
 	);
 };

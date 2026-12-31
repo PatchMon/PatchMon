@@ -772,29 +772,13 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 		return nil, "", false
 	}
 
-	complianceEnabled := true
-	complianceOnDemandOnly := true
-	if h.settings != nil {
-		if s, _ := h.settings.GetFirst(ctx); s != nil {
-			switch s.DefaultComplianceMode {
-			case "disabled":
-				complianceEnabled = false
-			case "enabled":
-				complianceOnDemandOnly = false
-			default:
-				complianceOnDemandOnly = true
-			}
-		}
-	}
-
 	if !usable && !strings.HasPrefix(machineID, "pending-") {
 		machineID = "pending-" + uuid.New().String()
 	}
 
 	host := newPendingHost(friendlyName, machineID, apiID, string(apiKeyHash))
 	host.ExpectedPlatform = expectedPlatform
-	host.ComplianceEnabled = complianceEnabled
-	host.ComplianceOnDemandOnly = complianceOnDemandOnly
+	host.ComplianceEnabled, host.ComplianceOnDemandOnly = true, true
 	if tokenID != "" {
 		host.EnrolmentTokenID = &tokenID
 	}
@@ -845,8 +829,8 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 	if len(groups) > 0 {
 		h.loopNotes.Note(ctx, "", groups)
 	}
-	if _, err := policy.SyncHosts(ctx, hostctx.DBFromContext(ctx), []string{host.ID}); err != nil && h.log != nil {
-		h.log.Warn("auto-enrollment: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
+	if err := policy.SettleNewHost(ctx, hostctx.DBFromContext(ctx), host.ID, policy.NewHostCompliance{Mode: "on_demand"}); err != nil && h.log != nil {
+		h.log.Warn("auto-enrollment: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	return host, apiKey, true
 }

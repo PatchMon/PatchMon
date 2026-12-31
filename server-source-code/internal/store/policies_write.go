@@ -397,3 +397,31 @@ func (s *PoliciesStore) WinningPolicies(ctx context.Context, hostIDs []string) (
 	}
 	return out, nil
 }
+
+// EditDefaultPolicy rewrites the default policy's settings in one policy write; edit gets the current document. A nil
+// result changes nothing.
+func (s *PoliciesStore) EditDefaultPolicy(ctx context.Context, edit func([]byte) ([]byte, error), check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(tx pgx.Tx, q *db.Queries) error {
+		if err := Policies.lock(ctx, tx); err != nil {
+			return err
+		}
+		def, err := q.GetDefaultPolicy(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyNotFound
+		}
+		if err != nil {
+			return err
+		}
+		cur, err := q.GetPolicyForUpdate(ctx, def.ID)
+		if err != nil {
+			return err
+		}
+		next, err := edit(cur.Settings)
+		if err != nil || next == nil {
+			return err
+		}
+		return Policies.guarded(ctx, tx, cur.ID, func() error {
+			return q.UpdatePolicy(ctx, db.UpdatePolicyParams{ID: cur.ID, Name: cur.Name, Description: cur.Description, Priority: cur.Priority, Settings: next})
+		})
+	})
+}

@@ -9,7 +9,6 @@ import {
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useCalendarPrefs } from "../../components/calendar/useCalendarPrefs";
-import ComplianceSettings from "../../components/compliance/ComplianceSettings";
 import InlineMultiGroupEdit from "../../components/InlineMultiGroupEdit";
 import LoadError from "../../components/LoadError";
 import AssignmentsPanel from "../../components/policies/AssignmentsPanel";
@@ -426,7 +425,6 @@ describe("settings that could not be loaded", () => {
 		["AI assistant", <AiSettings key="1" />, /AI assistant settings/],
 		["Discord", <DiscordSettings key="2" />, /Discord settings/],
 		["SSO", <OidcSettings key="3" />, /SSO settings/],
-		["compliance", <ComplianceSettings key="4" />, /compliance settings/],
 		["server URL", <ProtocolUrlTab key="5" />, /the settings/],
 		["agent updates", <AgentUpdatesTab key="6" />, /the settings/],
 		["environment", <EnvironmentSettings key="7" />, /environment settings/],

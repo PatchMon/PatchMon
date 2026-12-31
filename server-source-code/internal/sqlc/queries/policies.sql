@@ -109,10 +109,18 @@ SELECT (COALESCE(MAX(priority), 0) + 10)::INTEGER FROM policies WHERE NOT is_def
 INSERT INTO policies (id, name, description, priority, is_default, settings)
 VALUES (@id, @name, @description, @priority, false, @settings);
 
+-- The old settings columns follow the default policy, for older API clients and an older server on the same database.
 -- name: UpdatePolicy :exec
+WITH follows AS (
+    UPDATE settings SET
+        default_compliance_mode = COALESCE(CASE @settings::jsonb -> 'integrations' ->> 'compliance_mode'
+            WHEN 'off' THEN 'disabled' WHEN 'on_demand' THEN 'on-demand' WHEN 'scheduled' THEN 'enabled' END, default_compliance_mode),
+        compliance_scan_interval = COALESCE((@settings::jsonb -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER, compliance_scan_interval)
+    WHERE EXISTS (SELECT 1 FROM policies d WHERE d.id = @id AND d.is_default)
+)
 UPDATE policies SET name = @name, description = @description, priority = @priority, settings = @settings,
        updated_at = CURRENT_TIMESTAMP
-WHERE id = @id;
+WHERE policies.id = @id;
 
 -- name: SetPolicyPriority :execrows
 UPDATE policies SET priority = @priority, updated_at = CURRENT_TIMESTAMP WHERE id = @id AND NOT is_default;
@@ -267,8 +275,9 @@ LEFT JOIN LATERAL (
 WHERE h.id = ANY(@host_ids::TEXT[]);
 
 -- Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
--- name: ListAssignedReporting :many
-SELECT pa.target_type, pa.target_id, p.id AS policy_id, (COALESCE(p.settings -> 'reporting', '{}'))::jsonb AS reporting
+-- name: ListAssignedSections :many
+SELECT pa.target_type, pa.target_id, p.id AS policy_id,
+       jsonb_strip_nulls(jsonb_build_object('integrations', p.settings -> 'integrations', 'reporting', p.settings -> 'reporting'))::jsonb AS sections
 FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
 WHERE NOT p.is_default
 ORDER BY pa.target_type, pa.target_id, p.priority, p.created_at, p.id;
@@ -557,3 +566,37 @@ ORDER BY h.friendly_name, o.host_id LIMIT @lim OFFSET @off;
 
 -- name: CountHostPolicyOverrides :one
 SELECT count(*)::INTEGER FROM host_policy_overrides;
+
+-- Hosts that scan on a schedule and were last told another interval than their policies give them now. Keep the ORDER BY
+-- in step with GetAssignedPolicyForHost. Assignments are looked up only when a policy other than the default sets an interval.
+-- name: ListScanIntervalsToSend :many
+WITH d AS (SELECT (settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER AS minutes FROM policies WHERE is_default)
+SELECT x.id, x.api_id, x.minutes::INTEGER AS minutes
+FROM (
+    SELECT h.id, h.api_id, h.compliance_interval_sent,
+           COALESCE((o.settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER,
+                    (w.settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER,
+                    (SELECT minutes FROM d), @fallback::INTEGER) AS minutes
+    FROM hosts h
+    LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+    LEFT JOIN LATERAL (
+        SELECT p.settings
+        FROM policy_assignments pa
+        JOIN policies p ON p.id = pa.policy_id
+        WHERE NOT p.is_default
+          AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+               OR (pa.target_type = 'group' AND EXISTS (
+                    SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+        LIMIT 1
+    ) w ON EXISTS (SELECT 1 FROM policies s WHERE NOT s.is_default AND s.settings -> 'integrations' ? 'compliance_scan_interval_minutes')
+    WHERE h.compliance_enabled AND NOT h.compliance_on_demand_only
+      AND (sqlc.narg(api_id)::TEXT IS NULL OR h.api_id = sqlc.narg(api_id)::TEXT)
+) x
+WHERE x.compliance_interval_sent IS DISTINCT FROM x.minutes
+ORDER BY x.id;
+
+-- name: MarkScanIntervalsSent :exec
+UPDATE hosts h SET compliance_interval_sent = t.minutes
+FROM (SELECT unnest(@host_ids::TEXT[]) AS id, unnest(@minutes::INTEGER[]) AS minutes) t
+WHERE h.id = t.id;

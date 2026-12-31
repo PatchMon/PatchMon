@@ -80,11 +80,12 @@ type RunOptions struct {
 
 // IntegrationSettings are the effective integration states; nil means leave the host as it is.
 type IntegrationSettings struct {
-	DockerEnabled       *bool   `json:"docker_enabled"`
-	ComplianceMode      *string `json:"compliance_mode"`
-	OpenSCAPEnabled     *bool   `json:"openscap_enabled"`
-	DockerBenchEnabled  *bool   `json:"docker_bench_enabled"`
-	VulnScanningEnabled *bool   `json:"vuln_scanning_enabled"`
+	DockerEnabled                 *bool   `json:"docker_enabled"`
+	ComplianceMode                *string `json:"compliance_mode"`
+	ComplianceScanIntervalMinutes *int32  `json:"compliance_scan_interval_minutes"`
+	OpenSCAPEnabled               *bool   `json:"openscap_enabled"`
+	DockerBenchEnabled            *bool   `json:"docker_bench_enabled"`
+	VulnScanningEnabled           *bool   `json:"vuln_scanning_enabled"`
 }
 
 // ReportingSettings are the effective host-down alert settings; nil means the global alert settings decide.
@@ -389,6 +390,7 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 
 	opt(f, "integrations.docker_enabled", &e.Integrations.DockerEnabled, func(s *Settings) *bool { return s.integrations().DockerEnabled })
 	opt(f, "integrations.compliance_mode", &e.Integrations.ComplianceMode, func(s *Settings) *string { return s.integrations().ComplianceMode })
+	opt(f, "integrations.compliance_scan_interval_minutes", &e.Integrations.ComplianceScanIntervalMinutes, func(s *Settings) *int32 { return s.integrations().ComplianceScanIntervalMinutes })
 	opt(f, "integrations.openscap_enabled", &e.Integrations.OpenSCAPEnabled, func(s *Settings) *bool { return s.integrations().OpenSCAPEnabled })
 	opt(f, "integrations.docker_bench_enabled", &e.Integrations.DockerBenchEnabled, func(s *Settings) *bool { return s.integrations().DockerBenchEnabled })
 	opt(f, "integrations.vuln_scanning_enabled", &e.Integrations.VulnScanningEnabled, func(s *Settings) *bool { return s.integrations().VulnScanningEnabled })

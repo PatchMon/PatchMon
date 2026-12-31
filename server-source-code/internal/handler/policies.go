@@ -59,6 +59,14 @@ type VulnScanFlips struct {
 	queue    VulnScanEnqueuer
 	awaiting func(ctx context.Context, apiID string) (string, string, bool, error)
 	agents   func(apiID string) agentregistry.ConnectionInfo
+	scans    *ScanIntervals
+}
+
+// UseScanIntervals makes After also send agents the compliance scan interval a change gave them.
+func (v *VulnScanFlips) UseScanIntervals(s *ScanIntervals) {
+	if v != nil {
+		v.scans = s
+	}
 }
 
 // UseStore lets Reconnected read whether a host has scanned since its scanning was turned on.
@@ -157,6 +165,9 @@ func (v *VulnScanFlips) Before(ctx context.Context, hostIDs []string) map[string
 // After queues the hosts that had CVE scanning off before the change, on a context detached from the
 // request so a client that disconnects after the commit does not lose them.
 func (v *VulnScanFlips) After(r *http.Request, before map[string]bool) {
+	if v != nil {
+		v.scans.Send(r.Context())
+	}
 	if !v.active() || before == nil {
 		return
 	}

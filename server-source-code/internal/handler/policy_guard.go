@@ -150,11 +150,14 @@ func (g *PolicyGuard) GroupRefusal(r *http.Request, groupID string) error {
 		return errAutoRebootPermission
 	}
 	if !roleHasPermission(r, g.perms, "can_manage_hosts") {
-		assigned, err := policy.AssignedReportingNow(r.Context(), d.Queries)
+		assigned, err := policy.AssignedSectionsNow(r.Context(), d.Queries)
 		if err != nil {
 			return err
 		}
-		if assigned.GroupDiffers(groupID) {
+		if assigned.GroupChangesIntegrations(groupID) {
+			return errIntegrationsPermission
+		}
+		if assigned.GroupChangesReporting(groupID) {
 			return errReportingPermission
 		}
 	}
@@ -237,7 +240,7 @@ type automationCheck struct {
 	approvalBefore map[string]bool
 	integBefore    map[string]policy.IntegrationSettings
 	reportBefore   policy.HostReporting
-	assignedBefore policy.AssignedReporting
+	assignedBefore policy.AssignedSections
 	groupAudit     *store.AuditEntry
 }
 
@@ -267,14 +270,14 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 		}
 	}
 	if !c.canHosts {
-		c.assignedBefore, err = policy.AssignedReportingNow(ctx, q)
+		c.assignedBefore, err = policy.AssignedSectionsNow(ctx, q)
 	}
 	return err
 }
 
 // After refuses when a host goes from manual to automatic runs without can_manage_patching, or ends up
 // with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts, or changes
-// a host's effective integrations or host-down alerts, or what an assignment says about those alerts even for a
+// a host's effective integrations or host-down alerts, or what an assignment says about either even for a
 // group without hosts, without can_manage_hosts. Otherwise it writes pending config for the
 // hosts whose effective integrations changed.
 func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
@@ -320,11 +323,14 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 				return errIntegrationsPermission
 			}
 		}
-		assigned, err := policy.AssignedReportingNow(ctx, q)
+		assigned, err := policy.AssignedSectionsNow(ctx, q)
 		if err != nil {
 			return err
 		}
-		if !assigned.Same(c.assignedBefore) {
+		if !assigned.SameIntegrations(c.assignedBefore) {
+			return errIntegrationsPermission
+		}
+		if !assigned.SameReporting(c.assignedBefore) {
 			return errReportingPermission
 		}
 	}
