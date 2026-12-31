@@ -36,6 +36,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canManageCompliance: () => false,
 		canRebootHosts: () => true,
 		canUseRemoteAccess: () => false,
+		canViewReports: () => false,
 	}),
 }));
 
@@ -104,7 +105,7 @@ const baseHost = {
 	reboot_reason: "Kernel updated",
 };
 
-const renderHost = (host) => {
+const renderHost = (host, entry = "/hosts/h1") => {
 	dashboardAPI.getHostDetail.mockResolvedValue({ data: host });
 	const queryClient = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
@@ -112,7 +113,7 @@ const renderHost = (host) => {
 	render(
 		<QueryClientProvider client={queryClient}>
 			<ToastProvider>
-				<MemoryRouter initialEntries={["/hosts/h1"]}>
+				<MemoryRouter initialEntries={[entry]}>
 					<ConfirmProvider>
 						<Routes>
 							<Route path="/hosts/:hostId" element={<HostDetail />} />
@@ -197,8 +198,11 @@ describe("HostDetail status sentence", () => {
 		);
 	});
 
-	it("puts the reboot card on the Host Info tab", async () => {
-		renderHost({ ...baseHost, ws_status: { connected: true } });
+	it("puts the reboot card on the System tab", async () => {
+		renderHost(
+			{ ...baseHost, ws_status: { connected: true } },
+			"/hosts/h1?tab=system",
+		);
 		await screen.findByTestId("host-status-sentence");
 		const headings = await screen.findAllByRole("heading", { name: "Reboot" });
 		expect(headings.length).toBeGreaterThan(0);

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,6 +44,26 @@ func TestAlertsListSQLHandlingFilterAndSort(t *testing.T) {
 	count, _ := countAlertsSQL(p)
 	if strings.Contains(count, "LEFT JOIN LATERAL") {
 		t.Fatal("handling filter must not need the latest-history LATERAL")
+	}
+}
+
+func TestAlertsListByHost(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(t.Context(), `INSERT INTO alerts (id, type, severity, title, message, metadata, created_at, updated_at) VALUES
+		('mine', 'host_down', 'error', 't', 'm', '{"host_id":"h1"}', NOW(), NOW()), ('other', 'host_down', 'error', 't', 'm', '{"host_id":"h2"}', NOW(), NOW()),
+		('release', 'server_update', 'error', 't', 'm', '{}', NOW(), NOW()), ('none', 'host_down', 'error', 't', 'm', NULL, NOW(), NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string][]string{"h1": {"mine"}, "missing": {}, "": {"mine", "none", "other", "release"}} {
+		got, total, err := NewAlertsStore(d).ListFiltered(t.Context(), AlertListParams{HostID: host, Limit: 10})
+		ids := []string{}
+		for _, a := range got {
+			ids = append(ids, a.ID)
+		}
+		sort.Strings(ids)
+		if err != nil || total != len(want) || !reflect.DeepEqual(ids, want) {
+			t.Errorf("host %q: %v, total %d, %v; want %v", host, ids, total, err, want)
+		}
 	}
 }
 

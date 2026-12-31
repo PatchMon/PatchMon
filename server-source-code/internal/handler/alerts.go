@@ -86,6 +86,7 @@ func (h *AlertsHandler) List(w http.ResponseWriter, r *http.Request) {
 	}
 
 	params.Handling = store.ParseAlertHandling(q.Get("handling"))
+	params.HostID = q.Get("host_id")
 
 	// assignedToMe resolves against the caller, so it wins over an explicit
 	// assignment value. The frontend only ever sends one of the two.

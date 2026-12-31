@@ -36,6 +36,7 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canManageCompliance: () => true,
 		canRebootHosts: () => false,
 		canUseRemoteAccess: () => false,
+		canViewReports: () => false,
 	}),
 }));
 

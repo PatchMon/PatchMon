@@ -8,7 +8,6 @@ import {
 	ArrowUp,
 	ArrowUpDown,
 	Calendar,
-	CheckCircle,
 	CheckCircle2,
 	ChevronLeft,
 	ChevronRight,
@@ -32,7 +31,6 @@ import {
 	Server,
 	Shield,
 	SkipForward,
-	Star,
 	Terminal,
 	Trash2,
 	Wifi,
@@ -54,27 +52,27 @@ import CountUp from "../components/glass/CountUp";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import HostStatusPills from "../components/HostStatusPills";
 import ApplyPendingModal from "../components/host/ApplyPendingModal";
-import {
-	AgentVersionIndicators,
-	ConfigVersionValue,
-	HostIdentityBanners,
-} from "../components/host/HostIdentity";
+import HostActionsMenu from "../components/host/HostActionsMenu";
+import HostAgentCard from "../components/host/HostAgentCard";
+import HostAlertsCard from "../components/host/HostAlertsCard";
+import HostComplianceCard from "../components/host/HostComplianceCard";
+import HostDownAlertSetting from "../components/host/HostDownAlertSetting";
+import { HostIdentityBanners } from "../components/host/HostIdentity";
+import HostInfoCard from "../components/host/HostInfoCard";
+import HostIntegrationsCard from "../components/host/HostIntegrationsCard";
+import HostNetworkSection from "../components/host/HostNetworkSection";
+import HostNotesCard from "../components/host/HostNotesCard";
 import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
+import HostRunsCard from "../components/host/HostRunsCard";
 import HostStatusSentence from "../components/host/HostStatusSentence";
 import HypervisorCard from "../components/host/HypervisorCard";
 import InstallWarningBanner from "../components/host/InstallWarningBanner";
 import ReadOnlyHostBanner from "../components/host/ReadOnlyHostBanner";
 import ReportRejectedBanner from "../components/host/ReportRejectedBanner";
-import UpgradeMethodField from "../components/host/UpgradeMethodField";
 import FavouriteStar from "../components/hosts/FavouriteStar";
-import InlineEdit from "../components/InlineEdit";
-import InlineMultiGroupEdit from "../components/InlineMultiGroupEdit";
 import LoadError from "../components/LoadError";
-import PageHeader, {
-	HeaderIconButton,
-	HeaderTabs,
-} from "../components/layout/PageHeader";
+import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
 import { PackageListDisplay } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
@@ -86,7 +84,6 @@ import EmphasisFrame from "../components/ui/EmphasisFrame";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill, { statPillGridClass } from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
-import Toggle from "../components/ui/Toggle";
 import Tooltip from "../components/ui/Tooltip";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
@@ -133,7 +130,6 @@ import {
 	loadState,
 	nullWhenMissing,
 } from "../utils/loadErrors";
-import { OSIcon } from "../utils/osIcons.jsx";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
 	APPLY_DELIVERY,
@@ -210,6 +206,42 @@ const INSTALL_CHECKLIST_STEPS = [
 	{ id: "complete", label: "Complete" },
 ];
 
+const NEUTRAL_BADGE =
+	"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
+
+const scannerBadgeFor = ({ ready, installing, windows, status, unknown }) => {
+	if (ready)
+		return {
+			label: "Ready",
+			className:
+				"bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300",
+		};
+	if (installing)
+		return {
+			label: "Installing…",
+			className:
+				"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300",
+		};
+	if (windows)
+		return {
+			label: unknown
+				? "Unknown"
+				: status
+					? "Not available"
+					: "Not reported yet",
+			className: NEUTRAL_BADGE,
+		};
+	if (status === "error")
+		return {
+			label: "Error",
+			className: "bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300",
+		};
+	return {
+		label: unknown ? "Unknown" : "Not installed",
+		className: NEUTRAL_BADGE,
+	};
+};
+
 const useMinWidth = (px) => {
 	const query = `(min-width: ${px}px)`;
 	const [matches, setMatches] = useState(
@@ -239,6 +271,7 @@ const HostDetail = () => {
 		canManagePolicies,
 		canRebootHosts,
 		canUseRemoteAccess,
+		canViewReports,
 		hasModule,
 	} = useAuth();
 	const mayManageHost = canManageHosts();
@@ -368,6 +401,7 @@ const HostDetail = () => {
 			["compliance-setup-status", hostId],
 			["docker", "host", hostId],
 			["patching-runs", hostId],
+			["alerts", "page"],
 			hostSecurityPackagesKey(hostId),
 			hypervisorKeys.link(hostId),
 			hypervisorKeys.guests(hostId),
@@ -490,11 +524,15 @@ const HostDetail = () => {
 	}, [host, location.state?.fromWizard, mayManageHost]);
 
 	// Sync notes state with host data
+	const savedNotes = host?.notes || "";
+	const loadedNotesRef = useRef({ hostId: null, text: "" });
 	useEffect(() => {
-		if (host) {
-			setNotes(host.notes || "");
-		}
-	}, [host]);
+		const loaded = loadedNotesRef.current;
+		loadedNotesRef.current = { hostId, text: savedNotes };
+		setNotes((draft) =>
+			loaded.hostId !== hostId || draft === loaded.text ? savedNotes : draft,
+		);
+	}, [hostId, savedNotes]);
 
 	const isWindowsHost = hostIsWindows(host);
 	const remoteAccessTabs = getRemoteAccessTabs({
@@ -964,6 +1002,12 @@ const HostDetail = () => {
 		return tools;
 	}, [complianceSetupStatus]);
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: install and scan state belong to one host
+	useEffect(() => {
+		setComplianceInstallJob(null);
+		setComplianceScanFeedback(null);
+	}, [hostId]);
+
 	// On entering Compliance tab: check for install job and request fresh scanner status from agent
 	useEffect(() => {
 		if (
@@ -1013,10 +1057,12 @@ const HostDetail = () => {
 	]);
 
 	// Poll install job status while job is active or waiting
+	const showsInstallState =
+		!isDesktop || activeTab === "overview" || activeTab === "compliance";
 	useEffect(() => {
 		const status = complianceInstallJob?.status;
 		if (
-			activeTab !== "compliance" ||
+			!showsInstallState ||
 			!hostId ||
 			(status !== "active" && status !== "waiting")
 		) {
@@ -1060,7 +1106,7 @@ const HostDetail = () => {
 			}
 		};
 	}, [
-		activeTab,
+		showsInstallState,
 		hostId,
 		complianceInstallJob?.status,
 		refetchComplianceStatus,
@@ -1634,6 +1680,7 @@ const HostDetail = () => {
 		...host,
 		updatesCount: host.stats?.outdated_packages || 0,
 		securityUpdatesCount: host.stats?.security_updates || 0,
+		totalPackagesCount: host.stats?.total_packages,
 	};
 	const connection = wsStatus ?? host.ws_status ?? null;
 
@@ -1649,96 +1696,284 @@ const HostDetail = () => {
 				<Lock className="h-3 w-3" aria-label="Not licensed" />
 			</span>
 		);
+	const alertsOn = settings?.alerts_enabled !== false;
+	const complianceOn = Boolean(
+		integrationsData?.data?.integrations?.compliance,
+	);
 	const hostTabs = [
-		{ id: "host", label: "Host Info" },
-		{ id: "network", label: "Network" },
+		{ id: "overview", label: "Overview" },
 		{ id: "system", label: "System" },
-		{ id: "activity", label: "Agent Activity" },
-		{ id: "notes", label: "Notes" },
 		{ id: "policy", label: "Policy" },
+		{
+			id: "vulnerabilities",
+			label: moduleLabel("Vulnerabilities", "pmvas"),
+		},
+		{ id: "activity", label: "Activity" },
+		{ id: "patching", label: "Patching" },
+		integrationsData?.data?.integrations?.docker && {
+			id: "docker",
+			label: "Docker",
+		},
+		complianceOn && { id: "compliance", label: "Compliance" },
 		isHypervisor && {
 			id: "guests",
 			label:
 				nodeSummary?.total > 0 ? `Guests (${nodeSummary.total})` : "Guests",
 		},
-		settings?.alerts_enabled !== false && {
-			id: "reporting",
-			label: "Reporting",
-		},
-		integrationsData?.data?.integrations?.docker && {
-			id: "docker",
-			label: "Docker",
-		},
-		{ id: "patching", label: "Patching" },
-		integrationsData?.data?.integrations?.compliance && {
-			id: "compliance",
-			label: "Compliance",
-		},
-		{
-			id: "vulnerabilities",
-			label: moduleLabel("Vulnerabilities", "pmvas"),
-		},
-		remoteAccessTabs.terminal && {
-			id: "terminal",
-			label: "Terminal",
-		},
+		remoteAccessTabs.terminal && { id: "terminal", label: "Terminal" },
 	].filter(Boolean);
-
-	const credentialsAction = host?.machine_id ? (
-		<HeaderIconButton
-			icon={Key}
-			label="View host credentials"
-			onClick={() => setShowCredentialsModal(true)}
-		/>
-	) : (
-		<button
-			type="button"
-			onClick={() => setShowCredentialsModal(true)}
-			aria-label="Deploy agent"
-			className="btn-outline flex items-center gap-2 whitespace-nowrap min-h-[44px] md:min-h-0"
-		>
-			<Key className="h-4 w-4" />
-			<span className="hidden lg:inline">Deploy Agent</span>
-		</button>
-	);
-	const deleteAction = (
-		<HeaderIconButton
-			icon={Trash2}
-			label="Delete host"
-			onClick={() => setShowDeleteModal(true)}
-			className="text-danger-600 hover:text-danger-700 dark:text-danger-400 dark:hover:text-danger-300"
-		/>
-	);
 
 	const canReboot = canRebootHosts();
 	const rebootState = rebootAvailability(host, {
 		canReboot,
 		connected: connection ? Boolean(connection.connected) : undefined,
 	});
-	const rebootAction = (
-		<HeaderIconButton
-			icon={Power}
-			label={
-				rebootState.available
-					? "Reboot host"
-					: `Reboot host: ${REBOOT_REASON_SHORT[rebootState.reason] || "unavailable"}`
-			}
-			onClick={() => setShowRebootModal(true)}
-			className={rebootState.available ? "" : "opacity-50"}
-		/>
-	);
+	const hostActions = [
+		mayManageHost && {
+			id: "fetch",
+			label: "Fetch report",
+			icon: Download,
+			note: wsStatus?.connected ? null : "Agent not connected",
+			disabled: fetchReportMutation.isPending || !wsStatus?.connected,
+			spinning: fetchReportMutation.isPending,
+			onSelect: () => fetchReportMutation.mutate(),
+		},
+		canReboot && {
+			id: "reboot",
+			label: "Reboot",
+			icon: Power,
+			note: rebootState.available
+				? null
+				: REBOOT_REASON_SHORT[rebootState.reason] || "Unavailable",
+			onSelect: () => setShowRebootModal(true),
+		},
+		{
+			id: "refresh",
+			label: "Refresh",
+			icon: RefreshCw,
+			disabled: isRefreshing,
+			spinning: isRefreshing,
+			onSelect: () => refreshHost(),
+		},
+		mayManageHost && {
+			id: "credentials",
+			label: host.machine_id ? "API keys" : "Deploy agent",
+			icon: Key,
+			onSelect: () => setShowCredentialsModal(true),
+		},
+		mayManageHost && {
+			id: "delete",
+			label: "Delete",
+			icon: Trash2,
+			danger: true,
+			onSelect: () => setShowDeleteModal(true),
+		},
+	].filter(Boolean);
 	const applyState = pendingApplyState(integrationsData);
 
 	const liveUptime = formatLiveUptime(host.boot_time, tickNow);
 	const displayUptime = liveUptime || host.system_uptime || null;
 
+	const scannerStatus = complianceSetupStatus?.status?.status;
+	const scannerInstalling =
+		scannerStatus === "installing" ||
+		complianceInstallJob?.status === "active" ||
+		complianceInstallJob?.status === "waiting";
+	const scannerReady = scannerStatus === "ready" || scannerStatus === "partial";
+	const scannerBadge = scannerBadgeFor({
+		ready: scannerReady,
+		installing: scannerInstalling,
+		windows: isWindowsHost,
+		status: scannerStatus,
+		unknown: setupFailed,
+	});
+	const scanDisabled =
+		!effectiveHostId ||
+		triggerComplianceScanMutation.isPending ||
+		!scannerReady;
+	const scanTitle = !scannerReady
+		? setupFailed
+			? "The scanner status could not be loaded"
+			: isWindowsHost
+				? "No compliance scanner is available on this host"
+				: "Install scanner first"
+		: wsStatus?.connected
+			? "Start compliance scan on this host"
+			: "Queue scan to run when agent is back online (max 1 per host)";
+	const runComplianceScan = () => {
+		if (complianceProfileId === "all") {
+			triggerComplianceScanMutation.mutate({
+				profileType: "all",
+				profileId: null,
+			});
+			return;
+		}
+		const profile =
+			complianceProfiles.find(
+				(p) => (p.xccdf_id || p.id) === complianceProfileId,
+			) || complianceProfiles[0];
+		triggerComplianceScanMutation.mutate({
+			profileType: profile?.type ?? "openscap",
+			profileId: complianceProfileId,
+		});
+	};
+
+	const openPolicy = () => {
+		if (isDesktop) handleTabChange("policy");
+		else
+			mobileIntegrationsRef.current?.scrollIntoView({
+				behavior: "smooth",
+				block: "start",
+			});
+	};
+
+	const networkSection = (
+		<HostNetworkSection
+			host={host}
+			canManage={mayManageHost}
+			onSetPrimary={(name) => setPrimaryInterfaceMutation.mutate(name)}
+			settingPrimary={setPrimaryInterfaceMutation.isPending}
+		/>
+	);
+	const rebootCard = (framed) => (
+		<HostRebootCard framed={framed} hostId={hostId} host={host} />
+	);
+	const hostDownAlertSetting = alertsOn ? (
+		<HostDownAlertSetting
+			host={host}
+			globalConfig={hostDownAlertConfig}
+			alertsEnabled={settings?.alerts_enabled}
+			canManage={mayManageHost}
+			saving={toggleHostDownAlertsMutation.isPending}
+			onChange={(enabled) => toggleHostDownAlertsMutation.mutate(enabled)}
+			message={updateMessage.text}
+		/>
+	) : null;
+	const mobileGuests = isHypervisor && (
+		<div ref={mobileGuestsRef} className="card p-4 scroll-mt-20">
+			<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+				Guests
+			</h3>
+			<GuestsTab hostId={hostId} host={host} platform={hypervisorPlatform} />
+		</div>
+	);
+	const showAlertsCard = alertsOn && canViewReports();
+
+	const overview = (
+		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4">
+			<div className="min-w-0 grid grid-cols-1 lg:col-span-6 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+				<HostInfoCard
+					host={host}
+					canManage={mayManageHost}
+					onRename={(name) => updateFriendlyNameMutation.mutate(name)}
+					onConnectionChange={(change) =>
+						updateConnectionMutation.mutate(change)
+					}
+				/>
+				<HostAgentCard
+					host={host}
+					hostGroups={hostGroups}
+					canManage={mayManageHost}
+					connected={Boolean(wsStatus?.connected)}
+					globalAutoUpdate={Boolean(settings?.auto_update)}
+					onGroupsChange={(groupIds) =>
+						updateHostGroupsMutation.mutate({ hostId: host.id, groupIds })
+					}
+					onToggleAutoUpdate={() => handleAutoUpdateToggle()}
+					togglingAutoUpdate={toggleAutoUpdateMutation.isPending}
+					onForceUpdate={() => forceAgentUpdateMutation.mutate()}
+					forcingUpdate={forceAgentUpdateMutation.isPending}
+					message={updateMessage}
+				/>
+				<HostIntegrationsCard
+					query={integrationsQuery}
+					onOpenPolicy={openPolicy}
+				/>
+			</div>
+			<HostRunsCard
+				hostId={hostId}
+				className={complianceOn ? "lg:col-span-3" : "lg:col-span-6"}
+				actions={
+					isDesktop && canManagePatching() ? (
+						<HostPatchActions
+							compact
+							host={host}
+							hostId={hostId}
+							connected={Boolean(wsStatus?.connected)}
+							onPatchSuccess={handlePatchWizardSuccess}
+						/>
+					) : null
+				}
+			/>
+			{complianceOn && (
+				<HostComplianceCard
+					className="lg:col-span-3"
+					latestQuery={complianceLatestQuery}
+					lastScan={complianceLastScan}
+					scanner={scannerBadge}
+					scannerInfo={complianceSetupStatus?.status?.scanner_info}
+					mode={integrationsData?.compliance_mode}
+					profileName={
+						complianceProfileId === "all"
+							? "All Profiles"
+							: complianceProfiles.find(
+									(p) => (p.xccdf_id || p.id) === complianceProfileId,
+								)?.name
+					}
+					scan={{
+						allowed: canManageCompliance(),
+						run: runComplianceScan,
+						disabled: scanDisabled,
+						title: scanTitle,
+						pending: triggerComplianceScanMutation.isPending,
+					}}
+					feedback={complianceScanFeedback}
+					link={
+						isDesktop
+							? {
+									onClick: () => handleTabChange("compliance"),
+									label: "Open the Compliance tab",
+								}
+							: {
+									to: `/compliance/hosts/${hostId}`,
+									label: "View full compliance details",
+								}
+					}
+				/>
+			)}
+			{showAlertsCard && (
+				<HostAlertsCard hostId={hostId} className="lg:col-span-3" />
+			)}
+			<HostNotesCard
+				className={showAlertsCard ? "lg:col-span-3" : "lg:col-span-6"}
+				notes={notes}
+				onChange={setNotes}
+				onSave={() => updateNotesMutation.mutate({ hostId: host.id, notes })}
+				saving={updateNotesMutation.isPending}
+				canManage={mayManageHost}
+				message={notesMessage}
+			/>
+			{!nodeSummaryPending && (
+				<div className="min-w-0 lg:col-span-6 empty:hidden">
+					<HypervisorCard
+						framed
+						hostId={hostId}
+						host={host}
+						isHypervisor={isHypervisor}
+					/>
+				</div>
+			)}
+		</div>
+	);
+
 	return (
 		<div className="min-h-[calc(100vh-var(--app-main-inset))] flex flex-col">
 			<PageHeader
 				title={host.friendly_name}
-				tabs={
+				toolbar={
 					isDesktop ? (
 						<HeaderTabs
+							variant="underline"
 							tabs={hostTabs}
 							active={activeTab}
 							onChange={handleTabChange}
@@ -1796,37 +2031,7 @@ const HostDetail = () => {
 								</button>
 							</Tooltip>
 						)}
-						{canManageHosts() && (
-							<HeaderIconButton
-								icon={Download}
-								label={
-									wsStatus?.connected
-										? "Fetch report from agent"
-										: "Fetch report (agent not connected)"
-								}
-								onClick={() => fetchReportMutation.mutate()}
-								disabled={fetchReportMutation.isPending || !wsStatus?.connected}
-								spinning={fetchReportMutation.isPending}
-							/>
-						)}
-						{canReboot && rebootAction}
-						{isDesktop && canManageHosts() && credentialsAction}
-						<HeaderIconButton
-							icon={RefreshCw}
-							label="Refresh host data"
-							onClick={() => refreshHost()}
-							disabled={isRefreshing}
-							spinning={isRefreshing}
-						/>
-						{isDesktop && canManageHosts() && (
-							<>
-								<span
-									aria-hidden="true"
-									className="mx-1 h-6 w-px self-center bg-secondary-300 dark:bg-secondary-600"
-								/>
-								{deleteAction}
-							</>
-						)}
+						<HostActionsMenu items={hostActions} />
 					</>
 				}
 			/>
@@ -1880,12 +2085,6 @@ const HostDetail = () => {
 						<span className="font-medium">Uptime:</span>
 						{displayUptime}
 					</span>
-				)}
-				{!isDesktop && canManageHosts() && (
-					<div className="ml-auto flex items-center gap-2">
-						{credentialsAction}
-						{deleteAction}
-					</div>
 				)}
 				{reportMessage.text && (
 					<span className="text-xs text-secondary-600 dark:text-white">
@@ -1960,1188 +2159,313 @@ const HostDetail = () => {
 			</div>
 
 			{/* Main Content - Full Width */}
-			<div className="flex-1 md:overflow-hidden">
+			<div
+				className={`flex-1 ${activeTab === "overview" ? "" : "md:overflow-hidden"}`}
+			>
 				{/* Mobile View - All sections as cards stacked vertically */}
-				<div className="md:hidden space-y-4 pb-4">
-					{canManagePatching() && (
-						<HostPatchActions
-							host={host}
-							hostId={hostId}
-							connected={Boolean(wsStatus?.connected)}
-							onPatchAll={() => setShowPatchConfirmModal(true)}
-							onPatchSuccess={handlePatchWizardSuccess}
-						/>
-					)}
-					{/* Host Info Card */}
-					<div className="card p-4">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-							<Server className="h-5 w-5 text-primary-600" />
-							Host Information
-						</h3>
-						<div className="space-y-4">
-							<div className="space-y-3">
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Friendly Name
-									</p>
-									<InlineEdit
-										value={host.friendly_name}
-										onSave={(newName) =>
-											updateFriendlyNameMutation.mutate(newName)
-										}
-										disabled={!canManageHosts()}
-										placeholder="Enter friendly name..."
-										maxLength={100}
-										validate={(value) => {
-											if (!value.trim()) return "Friendly name is required";
-											if (value.trim().length < 1)
-												return "Friendly name must be at least 1 character";
-											if (value.trim().length > 100)
-												return "Friendly name must be less than 100 characters";
-											return null;
-										}}
-										className="w-full text-sm"
-									/>
-								</div>
-
-								{host.hostname && (
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											System Hostname
-										</p>
-										<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm">
-											{host.hostname}
-										</p>
-									</div>
-								)}
-
-								{host.machine_id && (
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Machine ID
-										</p>
-										<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-											{host.machine_id}
-										</p>
-									</div>
-								)}
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Host Groups
-									</p>
-									{(() => {
-										const groupIds =
-											host.host_group_memberships?.map(
-												(membership) => membership.host_groups.id,
-											) || [];
-										return (
-											<InlineMultiGroupEdit
-												key={`${host.id}-${groupIds.join(",")}`}
-												value={groupIds}
-												onSave={(newGroupIds) =>
-													updateHostGroupsMutation.mutate({
-														hostId: host.id,
-														groupIds: newGroupIds,
-													})
-												}
-												options={hostGroups}
-												placeholder="Select groups..."
-												disabled={!canManageHosts()}
-												className="w-full"
-											/>
-										);
-									})()}
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Policy
-									</p>
-									<button
-										type="button"
-										onClick={() =>
-											mobileIntegrationsRef.current?.scrollIntoView({
-												behavior: "smooth",
-												block: "start",
-											})
-										}
-										className="inline-flex items-center min-h-[44px] text-sm text-primary-600 dark:text-primary-400 hover:underline"
-									>
-										See the host's policy
-									</button>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Operating System
-									</p>
-									<div className="flex items-center gap-2">
-										<OSIcon osType={host.os_type} className="h-4 w-4" />
-										<p className="font-medium text-secondary-900 dark:text-white text-sm">
-											{host.os_type} {host.os_version}
-										</p>
-									</div>
-								</div>
-
-								<UpgradeMethodField host={host} />
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Agent Version
-									</p>
-									<div className="flex items-center gap-1.5 font-medium text-secondary-900 dark:text-white text-sm">
-										<span>{host.agent_version || "Unknown"}</span>
-										<AgentVersionIndicators host={host} />
-									</div>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Config Version
-									</p>
-									<div className="font-medium text-secondary-900 dark:text-white text-sm">
-										<ConfigVersionValue host={host} />
-									</div>
-								</div>
-
-								<div>
-									<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-										Agent Auto-update
-									</p>
-									<div className="flex items-center gap-2">
-										<Toggle
-											size="sm"
-											checked={Boolean(host.auto_update)}
-											onChange={() => handleAutoUpdateToggle()}
-											disabled={!canManageHosts()}
-											loading={toggleAutoUpdateMutation.isPending}
-											ariaLabel="Agent auto-update"
-										/>
-										{/* Warning badge when global auto-update is disabled */}
-										{!settings?.auto_update && host.auto_update && (
-											<span
-												className="text-amber-500 dark:text-amber-400"
-												title="Global auto-updates disabled in Settings > Agent Updates"
-											>
-												<AlertTriangle className="h-4 w-4" />
-											</span>
-										)}
-									</div>
-								</div>
-
-								{canManageHosts() && (
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Force Agent Version Upgrade
-										</p>
-										<button
-											type="button"
-											onClick={() => forceAgentUpdateMutation.mutate()}
-											disabled={
-												forceAgentUpdateMutation.isPending ||
-												!wsStatus?.connected
-											}
-											title={
-												!wsStatus?.connected
-													? "Agent is not connected"
-													: "Force agent to update now"
-											}
-											className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											<RefreshCw
-												className={`h-3 w-3 ${
-													forceAgentUpdateMutation.isPending
-														? "animate-spin"
-														: ""
-												}`}
-											/>
-											{forceAgentUpdateMutation.isPending
-												? "Updating..."
-												: wsStatus?.connected
-													? "Update Now"
-													: "Offline"}
-										</button>
-										{updateMessage.text && (
-											<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-												{updateMessage.text}
-												{updateMessage.jobId && (
-													<span className="ml-1 font-mono text-secondary-500">
-														(Job #{updateMessage.jobId})
-													</span>
-												)}
-											</p>
-										)}
-									</div>
-								)}
-							</div>
-						</div>
-					</div>
-
-					<HostRebootCard
-						framed
-						hostId={hostId}
-						host={host}
-						rebootState={rebootState}
-						canReboot={canReboot}
-						onReboot={() => setShowRebootModal(true)}
-					/>
-
-					{!isDesktop && !nodeSummaryPending && (
-						<HypervisorCard
-							framed
-							hostId={hostId}
-							host={host}
-							isHypervisor={isHypervisor}
-						/>
-					)}
-
-					{!isDesktop && isHypervisor && (
-						<div ref={mobileGuestsRef} className="card p-4 scroll-mt-20">
-							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-								Guests
-							</h3>
-							<GuestsTab
-								hostId={hostId}
+				{!isDesktop && (
+					<div className="space-y-4 pb-4">
+						{canManagePatching() && (
+							<HostPatchActions
 								host={host}
-								platform={hypervisorPlatform}
+								hostId={hostId}
+								connected={Boolean(wsStatus?.connected)}
+								onPatchAll={() => setShowPatchConfirmModal(true)}
+								onPatchSuccess={handlePatchWizardSuccess}
 							/>
-						</div>
-					)}
+						)}
+						{openGuestsOnMobile && mobileGuests}
+						{overview}
 
-					{/* Network Card */}
-					{(host.dns_servers || host.network_interfaces) && (
+						{!openGuestsOnMobile && mobileGuests}
+
 						<div className="card p-4">
 							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
 								<Wifi className="h-5 w-5 text-primary-600" />
 								Network
 							</h3>
-							<div className="space-y-4">
-								{host.dns_servers &&
-									Array.isArray(host.dns_servers) &&
-									host.dns_servers.length > 0 && (
-										<div>
-											<p className="text-xs text-secondary-500 dark:text-white mb-2">
-												DNS Servers
-											</p>
-											<div className="space-y-1">
-												{host.dns_servers.map((dns) => (
-													<div
-														key={dns}
-														className="bg-secondary-50 dark:bg-secondary-700 p-2 rounded border border-secondary-200 dark:border-secondary-600"
-													>
-														<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm">
-															{dns}
-														</p>
-													</div>
-												))}
-											</div>
-										</div>
-									)}
-
-								{host.network_interfaces &&
-									Array.isArray(host.network_interfaces) &&
-									host.network_interfaces.length > 0 && (
-										<div>
-											<p className="text-xs text-secondary-500 dark:text-white mb-3">
-												Network Interfaces
-											</p>
-											<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-												{host.network_interfaces.map((iface) => (
-													<div
-														key={iface.name}
-														className="border border-secondary-200 dark:border-secondary-700 rounded-lg p-3 bg-secondary-50 dark:bg-secondary-900/50"
-													>
-														{/* Interface Header */}
-														<div className="flex items-center justify-between mb-3">
-															<div className="flex items-center gap-2">
-																<p className="font-semibold text-secondary-900 dark:text-white text-sm">
-																	{iface.name}
-																</p>
-																{iface.type && (
-																	<span className="text-xs text-secondary-500 dark:text-white bg-secondary-200 dark:bg-secondary-700 px-2 py-0.5 rounded">
-																		{iface.type}
-																	</span>
-																)}
-																{iface.status && (
-																	<span
-																		className={`text-xs font-medium px-2 py-0.5 rounded ${
-																			iface.status === "up"
-																				? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																				: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
-																		}`}
-																	>
-																		{iface.status === "up" ? "UP" : "DOWN"}
-																	</span>
-																)}
-															</div>
-															{canManageHosts() && (
-																<button
-																	type="button"
-																	onClick={() =>
-																		setPrimaryInterfaceMutation.mutate(
-																			host?.primary_interface === iface.name
-																				? null
-																				: iface.name,
-																		)
-																	}
-																	disabled={
-																		setPrimaryInterfaceMutation.isPending
-																	}
-																	className="p-1 rounded hover:bg-secondary-200 dark:hover:bg-secondary-700 transition-colors"
-																	title={
-																		host?.primary_interface === iface.name
-																			? "Clear main interface"
-																			: "Set as main interface"
-																	}
-																>
-																	<Star
-																		className={`h-4 w-4 ${
-																			host?.primary_interface === iface.name
-																				? "fill-amber-400 text-amber-500"
-																				: "text-secondary-400 hover:text-amber-500"
-																		}`}
-																	/>
-																</button>
-															)}
-														</div>
-
-														{/* Interface Details */}
-														<div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs mb-3">
-															{iface.macAddress && (
-																<div>
-																	<p className="text-secondary-500 dark:text-white mb-0.5">
-																		MAC Address
-																	</p>
-																	<p className="font-mono text-secondary-900 dark:text-white">
-																		{iface.macAddress}
-																	</p>
-																</div>
-															)}
-															{iface.mtu && (
-																<div>
-																	<p className="text-secondary-500 dark:text-white mb-0.5">
-																		MTU
-																	</p>
-																	<p className="text-secondary-900 dark:text-white">
-																		{iface.mtu}
-																	</p>
-																</div>
-															)}
-															{iface.linkSpeed && iface.linkSpeed > 0 && (
-																<div>
-																	<p className="text-secondary-500 dark:text-white mb-0.5">
-																		Link Speed
-																	</p>
-																	<p className="text-secondary-900 dark:text-white">
-																		{iface.linkSpeed} Mbps
-																		{iface.duplex &&
-																			` (${iface.duplex} duplex)`}
-																	</p>
-																</div>
-															)}
-														</div>
-
-														{/* Addresses */}
-														{iface.addresses &&
-															Array.isArray(iface.addresses) &&
-															iface.addresses.length > 0 && (
-																<div className="space-y-2 pt-2 border-t border-secondary-200 dark:border-secondary-700">
-																	<p className="text-xs font-medium text-secondary-500 dark:text-white mb-2">
-																		IP Addresses
-																	</p>
-																	<div className="space-y-2">
-																		{iface.addresses.map((addr) => (
-																			<div
-																				key={`${addr.address}-${addr.family}`}
-																				className="bg-white dark:bg-secondary-800 rounded p-2 border border-secondary-200 dark:border-secondary-700"
-																			>
-																				<div className="flex items-center gap-2 mb-1">
-																					<span
-																						className={`inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium ${
-																							addr.family === "inet6"
-																								? "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
-																								: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																						}`}
-																					>
-																						{addr.family === "inet6"
-																							? "inet6"
-																							: "inet"}
-																					</span>
-																					<span className="font-mono text-sm font-semibold text-secondary-900 dark:text-white">
-																						{addr.address}
-																						{addr.netmask && (
-																							<span className="text-secondary-500 dark:text-white ml-1">
-																								{addr.netmask}
-																							</span>
-																						)}
-																					</span>
-																				</div>
-																				{addr.gateway && (
-																					<div className="text-xs text-secondary-600 dark:text-white ml-1">
-																						Gateway:{" "}
-																						<span className="font-mono">
-																							{addr.gateway}
-																						</span>
-																					</div>
-																				)}
-																			</div>
-																		))}
-																	</div>
-																</div>
-															)}
-													</div>
-												))}
-											</div>
-										</div>
-									)}
-							</div>
+							{networkSection}
 						</div>
-					)}
 
-					{/* System Card */}
-					<div className="card p-4">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-							<Terminal className="h-5 w-5 text-primary-600" />
-							System
-						</h3>
-						<div className="space-y-4">
-							{/* System Information */}
-							{(host.kernel_version || showSELinux || host.architecture) && (
-								<div>
-									<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-										<Terminal className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-										System Information
-									</h4>
-									<div className="space-y-3">
-										{host.architecture && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													Architecture
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{host.architecture}
-												</p>
-											</div>
-										)}
-
-										{host.kernel_version && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													Running Kernel
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-													{host.kernel_version}
-												</p>
-											</div>
-										)}
-
-										{host.installed_kernel_version && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													Installed Kernel
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-													{host.installed_kernel_version}
-												</p>
-											</div>
-										)}
-
-										{showSELinux && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													SELinux Status
-												</p>
-												<span
-													className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${
-														host.selinux_status === "enabled"
-															? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-															: host.selinux_status === "permissive"
-																? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
-																: "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
-													}`}
-												>
-													{host.selinux_status}
-												</span>
-											</div>
-										)}
-									</div>
-								</div>
-							)}
-
-							{/* Resource Information */}
-							{(host.boot_time ||
-								host.system_uptime ||
-								host.cpu_model ||
-								host.cpu_cores ||
-								host.ram_installed ||
-								host.swap_size !== undefined ||
-								(host.load_average &&
-									Array.isArray(host.load_average) &&
-									host.load_average.length > 0 &&
-									host.load_average.some((load) => load != null)) ||
-								(host.disk_details &&
-									Array.isArray(host.disk_details) &&
-									host.disk_details.length > 0)) && (
-								<div className="pt-4 border-t border-secondary-200 dark:border-secondary-600">
-									<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-										<Monitor className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-										Resource Information
-									</h4>
-									<div className="space-y-3">
-										{displayUptime && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													System Uptime
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{displayUptime}
-												</p>
-											</div>
-										)}
-
-										{host.cpu_model && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													CPU Model
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{host.cpu_model}
-												</p>
-											</div>
-										)}
-
-										{host.cpu_cores && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													CPU Cores
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{host.cpu_cores}
-												</p>
-											</div>
-										)}
-
-										{host.ram_installed != null && (
-											<div>
-												<p className="text-xs text-secondary-500 dark:text-white">
-													RAM Installed
-												</p>
-												<p className="font-medium text-secondary-900 dark:text-white text-sm">
-													{format_memory_gib(host.ram_installed)}
-												</p>
-											</div>
-										)}
-
-										{host.swap_size !== undefined &&
-											host.swap_size !== null && (
-												<div>
-													<p className="text-xs text-secondary-500 dark:text-white">
-														Swap Size
-													</p>
-													<p className="font-medium text-secondary-900 dark:text-white text-sm">
-														{format_memory_gib(host.swap_size)}
-													</p>
-												</div>
-											)}
-
-										{host.load_average &&
-											Array.isArray(host.load_average) &&
-											host.load_average.length > 0 &&
-											host.load_average.some((load) => load != null) && (
-												<div>
-													<p className="text-xs text-secondary-500 dark:text-white">
-														Load Average
-													</p>
-													<p className="font-medium text-secondary-900 dark:text-white text-sm">
-														{host.load_average
-															.map((load, slot) => ({ load, slot }))
-															.filter(({ load }) => load != null)
-															.map(({ load, slot }, index) => (
-																<span key={`load-${slot}`}>
-																	{typeof load === "number"
-																		? load.toFixed(2)
-																		: String(load)}
-																	{index <
-																		host.load_average.filter(
-																			(load) => load != null,
-																		).length -
-																			1 && ", "}
-																</span>
-															))}
-													</p>
-												</div>
-											)}
-
-										{host.disk_details &&
-											Array.isArray(host.disk_details) &&
-											host.disk_details.length > 0 && (
-												<div className="pt-3 border-t border-secondary-200 dark:border-secondary-600">
-													<h5 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-														<HardDrive className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-														Disk Usage
-													</h5>
-													<div className="space-y-3 max-h-80 overflow-y-auto pr-2">
-														{host.disk_details.map((disk, index) => (
-															<div
-																key={`${disk.name ?? ""}-${disk.mountpoint ?? index}`}
-																className="bg-secondary-50 dark:bg-secondary-700 p-3 rounded-lg"
-															>
-																<div className="flex items-center gap-2 mb-2">
-																	<HardDrive className="h-4 w-4 text-secondary-500" />
-																	<span className="font-medium text-secondary-900 dark:text-white text-sm">
-																		{disk.name || `Disk ${index + 1}`}
-																	</span>
-																</div>
-																{disk.size && (
-																	<p className="text-xs text-secondary-600 dark:text-white mb-1">
-																		Size: {disk.size}
-																	</p>
-																)}
-																{disk.mountpoint && (
-																	<p className="text-xs text-secondary-600 dark:text-white mb-1">
-																		Mount: {disk.mountpoint}
-																	</p>
-																)}
-																{disk.usage &&
-																	typeof disk.usage === "number" && (
-																		<div className="mt-2">
-																			<div className="flex justify-between text-xs text-secondary-600 dark:text-white mb-1">
-																				<span>Usage</span>
-																				<span>{disk.usage}%</span>
-																			</div>
-																			<div className="w-full bg-secondary-200 dark:bg-secondary-600 rounded-full h-2">
-																				<div
-																					className="bg-primary-600 dark:bg-primary-400 h-2 rounded-full transition-all duration-300"
-																					style={{
-																						width: `${Math.min(Math.max(disk.usage, 0), 100)}%`,
-																					}}
-																				></div>
-																			</div>
-																		</div>
-																	)}
-															</div>
-														))}
-													</div>
-												</div>
-											)}
-									</div>
-								</div>
-							)}
-
-							{/* No Data State */}
-							{!host.kernel_version &&
-								!showSELinux &&
-								!host.architecture &&
-								!host.boot_time &&
-								!host.system_uptime &&
-								!host.cpu_model &&
-								!host.cpu_cores &&
-								!host.ram_installed &&
-								host.swap_size === undefined &&
-								(!host.load_average ||
-									!Array.isArray(host.load_average) ||
-									host.load_average.length === 0 ||
-									!host.load_average.some((load) => load != null)) &&
-								(!host.disk_details ||
-									!Array.isArray(host.disk_details) ||
-									host.disk_details.length === 0) && (
-									<div className="text-center py-8">
-										<Terminal className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
-										<p className="text-sm text-secondary-500 dark:text-white">
-											No system information available
-										</p>
-									</div>
-								)}
-						</div>
-					</div>
-
-					{/* Package Reports + Agent Queue inline cards removed in v2.0.3.
-					    Both surfaces are now consolidated into the Agent Activity tab. */}
-
-					{/* Notes Card */}
-					<div className="card p-4">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-							Notes
-						</h3>
-						<div className="space-y-4">
-							{notesMessage.text && (
-								<div
-									className={`rounded-md p-4 ${
-										notesMessage.type === "success"
-											? "bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700"
-											: "bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700"
-									}`}
-								>
-									<div className="flex">
-										{notesMessage.type === "success" ? (
-											<CheckCircle className="h-5 w-5 text-green-400 dark:text-green-300" />
-										) : (
-											<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-										)}
-										<div className="ml-3">
-											<p
-												className={`text-sm font-medium ${
-													notesMessage.type === "success"
-														? "text-green-800 dark:text-green-200"
-														: "text-red-800 dark:text-red-200"
-												}`}
-											>
-												{notesMessage.text}
-											</p>
-										</div>
-									</div>
-								</div>
-							)}
-
-							<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4">
-								<textarea
-									value={notes}
-									onChange={(e) => setNotes(e.target.value)}
-									readOnly={!canManageHosts()}
-									placeholder="Add notes about this host..."
-									className="w-full h-32 p-3 border border-secondary-200 dark:border-secondary-600 rounded-lg bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
-									maxLength={1000}
-								/>
-								<div className="flex justify-between items-center mt-3">
-									<p className="text-xs text-secondary-500 dark:text-white">
-										{notes.length}/1000
-									</p>
-									{canManageHosts() && (
-										<button
-											type="button"
-											onClick={() => {
-												updateNotesMutation.mutate({
-													hostId: host.id,
-													notes: notes,
-												});
-											}}
-											disabled={updateNotesMutation.isPending}
-											className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-										>
-											{updateNotesMutation.isPending
-												? "Saving..."
-												: "Save Notes"}
-										</button>
-									)}
-								</div>
-							</div>
-						</div>
-					</div>
-
-					{/* Integrations Card */}
-					<div ref={mobileIntegrationsRef} className="scroll-mt-20">
-						<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-							Policy
-						</h3>
-						{renderPolicyPanel()}
-					</div>
-
-					{/* Reporting Card */}
-					{settings?.alerts_enabled !== false && (
+						{/* System Card */}
 						<div className="card p-4">
 							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-								<AlertTriangle className="h-5 w-5 text-primary-600" />
-								Reporting
+								<Terminal className="h-5 w-5 text-primary-600" />
+								System
 							</h3>
 							<div className="space-y-4">
-								<p className="text-xs text-secondary-600 dark:text-white">
-									Control whether this host triggers alert entries when it goes
-									offline. When disabled, no alerts will be created for this
-									host even if the global setting is enabled.
-								</p>
-
-								{/* Settings - Side by Side on larger mobile, stacked on small */}
-								<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-									{/* Current Setting */}
+								{/* System Information */}
+								{(host.kernel_version || showSELinux || host.architecture) && (
 									<div>
-										<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-											Current Setting
-										</label>
-										<div className="text-sm text-secondary-900 dark:text-white">
-											{host?.host_down_alerts_enabled === null ? (
-												<span className="inline-flex items-center px-2 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-													Inherit from global settings
-												</span>
-											) : host?.host_down_alerts_enabled === true ? (
-												<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-													Enabled
-												</span>
-											) : (
-												<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-													Disabled
-												</span>
+										<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
+											<Terminal className="h-4 w-4 text-primary-600 dark:text-primary-400" />
+											System Information
+										</h4>
+										<div className="space-y-3">
+											{host.architecture && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														Architecture
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{host.architecture}
+													</p>
+												</div>
+											)}
+
+											{host.kernel_version && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														Running Kernel
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
+														{host.kernel_version}
+													</p>
+												</div>
+											)}
+
+											{host.installed_kernel_version && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														Installed Kernel
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
+														{host.installed_kernel_version}
+													</p>
+												</div>
+											)}
+
+											{showSELinux && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														SELinux Status
+													</p>
+													<span
+														className={`inline-flex items-center px-2 py-1 rounded text-xs font-medium ${
+															host.selinux_status === "enabled"
+																? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
+																: host.selinux_status === "permissive"
+																	? "bg-yellow-100 text-yellow-800 dark:bg-yellow-900 dark:text-yellow-200"
+																	: "bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200"
+														}`}
+													>
+														{host.selinux_status}
+													</span>
+												</div>
 											)}
 										</div>
 									</div>
+								)}
 
-									{/* Global Setting Reference */}
-									{hostDownAlertConfig && (
-										<div>
-											<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-												Global Setting
-											</label>
-											<div className="text-sm text-secondary-600 dark:text-white">
-												{settings?.alerts_enabled === false ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-														Disabled (Master Switch Off)
-													</span>
-												) : hostDownAlertConfig.is_enabled ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-														Enabled
-													</span>
-												) : (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-														Disabled
-													</span>
+								{/* Resource Information */}
+								{(host.boot_time ||
+									host.system_uptime ||
+									host.cpu_model ||
+									host.cpu_cores ||
+									host.ram_installed ||
+									host.swap_size !== undefined ||
+									(host.load_average &&
+										Array.isArray(host.load_average) &&
+										host.load_average.length > 0 &&
+										host.load_average.some((load) => load != null)) ||
+									(host.disk_details &&
+										Array.isArray(host.disk_details) &&
+										host.disk_details.length > 0)) && (
+									<div className="pt-4 border-t border-secondary-200 dark:border-secondary-600">
+										<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
+											<Monitor className="h-4 w-4 text-primary-600 dark:text-primary-400" />
+											Resource Information
+										</h4>
+										<div className="space-y-3">
+											{displayUptime && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														System Uptime
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{displayUptime}
+													</p>
+												</div>
+											)}
+
+											{host.cpu_model && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														CPU Model
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{host.cpu_model}
+													</p>
+												</div>
+											)}
+
+											{host.cpu_cores && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														CPU Cores
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{host.cpu_cores}
+													</p>
+												</div>
+											)}
+
+											{host.ram_installed != null && (
+												<div>
+													<p className="text-xs text-secondary-500 dark:text-white">
+														RAM Installed
+													</p>
+													<p className="font-medium text-secondary-900 dark:text-white text-sm">
+														{format_memory_gib(host.ram_installed)}
+													</p>
+												</div>
+											)}
+
+											{host.swap_size !== undefined &&
+												host.swap_size !== null && (
+													<div>
+														<p className="text-xs text-secondary-500 dark:text-white">
+															Swap Size
+														</p>
+														<p className="font-medium text-secondary-900 dark:text-white text-sm">
+															{format_memory_gib(host.swap_size)}
+														</p>
+													</div>
 												)}
-												{host?.host_down_alerts_enabled === null &&
-													settings?.alerts_enabled !== false && (
-														<span className="ml-2 text-xs text-secondary-500 dark:text-white block mt-1">
-															(currently inherited)
-														</span>
-													)}
-											</div>
+
+											{host.load_average &&
+												Array.isArray(host.load_average) &&
+												host.load_average.length > 0 &&
+												host.load_average.some((load) => load != null) && (
+													<div>
+														<p className="text-xs text-secondary-500 dark:text-white">
+															Load Average
+														</p>
+														<p className="font-medium text-secondary-900 dark:text-white text-sm">
+															{host.load_average
+																.map((load, slot) => ({ load, slot }))
+																.filter(({ load }) => load != null)
+																.map(({ load, slot }, index) => (
+																	<span key={`load-${slot}`}>
+																		{typeof load === "number"
+																			? load.toFixed(2)
+																			: String(load)}
+																		{index <
+																			host.load_average.filter(
+																				(load) => load != null,
+																			).length -
+																				1 && ", "}
+																	</span>
+																))}
+														</p>
+													</div>
+												)}
+
+											{host.disk_details &&
+												Array.isArray(host.disk_details) &&
+												host.disk_details.length > 0 && (
+													<div className="pt-3 border-t border-secondary-200 dark:border-secondary-600">
+														<h5 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
+															<HardDrive className="h-4 w-4 text-primary-600 dark:text-primary-400" />
+															Disk Usage
+														</h5>
+														<div className="space-y-3 max-h-80 overflow-y-auto pr-2">
+															{host.disk_details.map((disk, index) => (
+																<div
+																	key={`${disk.name ?? ""}-${disk.mountpoint ?? index}`}
+																	className="bg-secondary-50 dark:bg-secondary-700 p-3 rounded-lg"
+																>
+																	<div className="flex items-center gap-2 mb-2">
+																		<HardDrive className="h-4 w-4 text-secondary-500" />
+																		<span className="font-medium text-secondary-900 dark:text-white text-sm">
+																			{disk.name || `Disk ${index + 1}`}
+																		</span>
+																	</div>
+																	{disk.size && (
+																		<p className="text-xs text-secondary-600 dark:text-white mb-1">
+																			Size: {disk.size}
+																		</p>
+																	)}
+																	{disk.mountpoint && (
+																		<p className="text-xs text-secondary-600 dark:text-white mb-1">
+																			Mount: {disk.mountpoint}
+																		</p>
+																	)}
+																	{disk.usage &&
+																		typeof disk.usage === "number" && (
+																			<div className="mt-2">
+																				<div className="flex justify-between text-xs text-secondary-600 dark:text-white mb-1">
+																					<span>Usage</span>
+																					<span>{disk.usage}%</span>
+																				</div>
+																				<div className="w-full bg-secondary-200 dark:bg-secondary-600 rounded-full h-2">
+																					<div
+																						className="bg-primary-600 dark:bg-primary-400 h-2 rounded-full transition-all duration-300"
+																						style={{
+																							width: `${Math.min(Math.max(disk.usage, 0), 100)}%`,
+																						}}
+																					></div>
+																				</div>
+																			</div>
+																		)}
+																</div>
+															))}
+														</div>
+													</div>
+												)}
+										</div>
+									</div>
+								)}
+
+								{/* No Data State */}
+								{!host.kernel_version &&
+									!showSELinux &&
+									!host.architecture &&
+									!host.boot_time &&
+									!host.system_uptime &&
+									!host.cpu_model &&
+									!host.cpu_cores &&
+									!host.ram_installed &&
+									host.swap_size === undefined &&
+									(!host.load_average ||
+										!Array.isArray(host.load_average) ||
+										host.load_average.length === 0 ||
+										!host.load_average.some((load) => load != null)) &&
+									(!host.disk_details ||
+										!Array.isArray(host.disk_details) ||
+										host.disk_details.length === 0) && (
+										<div className="text-center py-8">
+											<Terminal className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
+											<p className="text-sm text-secondary-500 dark:text-white">
+												No system information available
+											</p>
 										</div>
 									)}
-								</div>
-
-								{/* Action Buttons */}
-								{canManageHosts() && (
-									<div className="flex flex-wrap gap-2">
-										<button
-											type="button"
-											onClick={() => {
-												if (host?.host_down_alerts_enabled !== null) {
-													toggleHostDownAlertsMutation.mutate(null);
-												}
-											}}
-											aria-pressed={host?.host_down_alerts_enabled === null}
-											disabled={toggleHostDownAlertsMutation.isPending}
-											className={`px-3 py-1.5 ${
-												host?.host_down_alerts_enabled === null
-													? "btn-primary cursor-default"
-													: "btn-outline"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Inherit
-										</button>
-										<button
-											type="button"
-											onClick={() => {
-												if (host?.host_down_alerts_enabled !== true) {
-													toggleHostDownAlertsMutation.mutate(true);
-												}
-											}}
-											aria-pressed={host?.host_down_alerts_enabled === true}
-											disabled={toggleHostDownAlertsMutation.isPending}
-											className={`px-3 py-1.5 ${
-												host?.host_down_alerts_enabled === true
-													? "btn-success cursor-default"
-													: "btn-outline"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Enable
-										</button>
-										<button
-											type="button"
-											onClick={() => {
-												if (host?.host_down_alerts_enabled !== false) {
-													toggleHostDownAlertsMutation.mutate(false);
-												}
-											}}
-											aria-pressed={host?.host_down_alerts_enabled === false}
-											disabled={toggleHostDownAlertsMutation.isPending}
-											className={`px-3 py-1.5 ${
-												host?.host_down_alerts_enabled === false
-													? "btn-danger cursor-default"
-													: "btn-outline"
-											} disabled:opacity-50 disabled:cursor-not-allowed`}
-										>
-											Disable
-										</button>
-									</div>
-								)}
-
-								{/* Success/Error Message */}
-								{updateMessage.text && (
-									<div
-										className={`text-sm ${
-											updateMessage.text.includes("successfully")
-												? "text-green-600 dark:text-green-400"
-												: "text-red-600 dark:text-red-400"
-										}`}
-									>
-										{updateMessage.text}
-									</div>
-								)}
 							</div>
 						</div>
-					)}
-				</div>
+
+						{rebootCard(true)}
+
+						{/* Integrations Card */}
+						<div ref={mobileIntegrationsRef} className="scroll-mt-20">
+							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+								Policy
+							</h3>
+							{renderPolicyPanel()}
+						</div>
+
+						{hostDownAlertSetting}
+					</div>
+				)}
 
 				{/* Desktop View - Tab Interface */}
-				<div className="hidden md:block card">
+				{isDesktop && activeTab === "overview" && overview}
+				<div
+					className={
+						activeTab === "overview" ? "hidden" : "hidden md:block card"
+					}
+				>
 					<div className="p-4">
-						{/* Host Information */}
-						{activeTab === "host" && (
-							<div className="space-y-4">
-								<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Friendly Name
-										</p>
-										<InlineEdit
-											value={host.friendly_name}
-											onSave={(newName) =>
-												updateFriendlyNameMutation.mutate(newName)
-											}
-											disabled={!canManageHosts()}
-											placeholder="Enter friendly name..."
-											maxLength={100}
-											validate={(value) => {
-												if (!value.trim()) return "Friendly name is required";
-												if (value.trim().length < 1)
-													return "Friendly name must be at least 1 character";
-												if (value.trim().length > 100)
-													return "Friendly name must be less than 100 characters";
-												return null;
-											}}
-											className="w-full text-sm"
-										/>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5 flex items-center gap-2">
-											IP Address
-											{host?.primary_interface && (
-												<span className="text-xs text-amber-600 dark:text-amber-400">
-													(from {host.primary_interface})
-												</span>
-											)}
-										</p>
-										<InlineEdit
-											value={host.ip || ""}
-											onSave={(newIp) => {
-												if (!newIp.trim()) {
-													updateConnectionMutation.mutate({ ip: null });
-												} else {
-													updateConnectionMutation.mutate({ ip: newIp.trim() });
-												}
-											}}
-											placeholder="No IP set (click to add)"
-											disabled={!canManageHosts() || !!host?.primary_interface}
-											validate={(value) => {
-												if (
-													value.trim() &&
-													!/^(\d{1,3}\.){3}\d{1,3}$/.test(value.trim()) &&
-													!/^(?=.*:.*:)[0-9a-fA-F:]+(\d{1,3}(\.\d{1,3}){3})?$/.test(
-														value.trim(),
-													)
-												) {
-													return "Invalid IP address format";
-												}
-												return null;
-											}}
-											className="w-full text-sm font-mono"
-										/>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Hostname
-										</p>
-										<InlineEdit
-											value={host.hostname || ""}
-											onSave={(newHostname) => {
-												if (!newHostname.trim()) {
-													updateConnectionMutation.mutate({ hostname: null });
-												} else {
-													updateConnectionMutation.mutate({
-														hostname: newHostname.trim(),
-													});
-												}
-											}}
-											disabled={!canManageHosts()}
-											placeholder="No hostname set (click to add)"
-											maxLength={255}
-											className="w-full text-sm font-mono"
-										/>
-									</div>
-
-									{host.machine_id && (
-										<div>
-											<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-												Machine ID
-											</p>
-											<p className="font-medium text-secondary-900 dark:text-white font-mono text-sm break-all">
-												{host.machine_id}
-											</p>
-										</div>
-									)}
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Host Groups
-										</p>
-										{/* Extract group IDs from the new many-to-many structure */}
-										{(() => {
-											const groupIds =
-												host.host_group_memberships?.map(
-													(membership) => membership.host_groups.id,
-												) || [];
-											return (
-												<InlineMultiGroupEdit
-													key={`${host.id}-${groupIds.join(",")}`}
-													value={groupIds}
-													onSave={(newGroupIds) =>
-														updateHostGroupsMutation.mutate({
-															hostId: host.id,
-															groupIds: newGroupIds,
-														})
-													}
-													options={hostGroups}
-													placeholder="Select groups..."
-													disabled={!canManageHosts()}
-													className="w-full"
-												/>
-											);
-										})()}
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Policy
-										</p>
-										<button
-											type="button"
-											onClick={() => handleTabChange("policy")}
-											className="text-sm text-primary-600 dark:text-primary-400 hover:underline"
-										>
-											See in Policy tab
-										</button>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Operating System
-										</p>
-										<div className="flex items-center gap-2">
-											<OSIcon osType={host.os_type} className="h-4 w-4" />
-											<p className="font-medium text-secondary-900 dark:text-white text-sm">
-												{host.os_type} {host.os_version}
-											</p>
-										</div>
-									</div>
-
-									<UpgradeMethodField host={host} />
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Agent Version
-										</p>
-										<div className="flex items-center gap-1.5 font-medium text-secondary-900 dark:text-white text-sm">
-											<span>{host.agent_version || "Unknown"}</span>
-											<AgentVersionIndicators host={host} />
-										</div>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Config Version
-										</p>
-										<div className="font-medium text-secondary-900 dark:text-white text-sm">
-											<ConfigVersionValue host={host} />
-										</div>
-									</div>
-
-									<div>
-										<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-											Agent Auto-update
-										</p>
-										<div className="flex items-center gap-2">
-											<Toggle
-												size="sm"
-												checked={Boolean(host.auto_update)}
-												onChange={() => handleAutoUpdateToggle()}
-												disabled={!canManageHosts()}
-												loading={toggleAutoUpdateMutation.isPending}
-												ariaLabel="Agent auto-update"
-											/>
-											{/* Warning badge when global auto-update is disabled */}
-											{!settings?.auto_update && host.auto_update && (
-												<span
-													className="text-amber-500 dark:text-amber-400"
-													title="Global auto-updates disabled in Settings > Agent Updates"
-												>
-													<AlertTriangle className="h-4 w-4" />
-												</span>
-											)}
-										</div>
-									</div>
-
-									{canManageHosts() && (
-										<div>
-											<p className="text-xs text-secondary-500 dark:text-white mb-1.5">
-												Force Agent Version Upgrade
-											</p>
-											<button
-												type="button"
-												onClick={() => forceAgentUpdateMutation.mutate()}
-												disabled={
-													forceAgentUpdateMutation.isPending ||
-													!wsStatus?.connected
-												}
-												title={
-													!wsStatus?.connected
-														? "Agent is not connected"
-														: "Force agent to update now"
-												}
-												className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-primary-600 dark:text-primary-400 bg-primary-50 dark:bg-primary-900/20 border border-primary-200 dark:border-primary-800 rounded-md hover:bg-primary-100 dark:hover:bg-primary-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-											>
-												<RefreshCw
-													className={`h-3 w-3 ${
-														forceAgentUpdateMutation.isPending
-															? "animate-spin"
-															: ""
-													}`}
-												/>
-												{forceAgentUpdateMutation.isPending
-													? "Updating..."
-													: wsStatus?.connected
-														? "Update Now"
-														: "Offline"}
-											</button>
-											{updateMessage.text && (
-												<p className="text-xs mt-1.5 text-secondary-600 dark:text-white">
-													{updateMessage.text}
-													{updateMessage.jobId && (
-														<span className="ml-1 font-mono text-secondary-500">
-															(Job #{updateMessage.jobId})
-														</span>
-													)}
-												</p>
-											)}
-										</div>
-									)}
-								</div>
-								<HostRebootCard
-									hostId={hostId}
-									host={host}
-									rebootState={rebootState}
-									canReboot={canReboot}
-									onReboot={() => setShowRebootModal(true)}
-								/>
-								{isDesktop && !nodeSummaryPending && (
-									<HypervisorCard
-										hostId={hostId}
-										host={host}
-										isHypervisor={isHypervisor}
-									/>
-								)}
-							</div>
-						)}
-
 						{isDesktop && activeTab === "guests" && (
 							<GuestsTab
 								hostId={hostId}
@@ -3149,195 +2473,6 @@ const HostDetail = () => {
 								platform={hypervisorPlatform}
 							/>
 						)}
-
-						{/* Network Information */}
-						{activeTab === "network" &&
-							(host.dns_servers || host.network_interfaces) && (
-								<div className="space-y-6">
-									{/* DNS Servers */}
-									{host.dns_servers &&
-										Array.isArray(host.dns_servers) &&
-										host.dns_servers.length > 0 && (
-											<div>
-												<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-3 flex items-center gap-2">
-													<Wifi className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-													DNS Servers
-												</h4>
-												<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-													{host.dns_servers.map((dns) => (
-														<div
-															key={dns}
-															className="bg-secondary-50 dark:bg-secondary-700 p-3 rounded-lg border border-secondary-200 dark:border-secondary-600"
-														>
-															<p className="font-mono text-sm font-medium text-secondary-900 dark:text-white">
-																{dns}
-															</p>
-														</div>
-													))}
-												</div>
-											</div>
-										)}
-
-									{/* Network Interfaces */}
-									{host.network_interfaces &&
-										Array.isArray(host.network_interfaces) &&
-										host.network_interfaces.length > 0 && (
-											<div>
-												<h4 className="text-sm font-medium text-secondary-900 dark:text-white mb-4 flex items-center gap-2">
-													<Wifi className="h-4 w-4 text-primary-600 dark:text-primary-400" />
-													Network Interfaces
-												</h4>
-												<div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-													{host.network_interfaces.map((iface) => (
-														<div
-															key={iface.name}
-															className="border border-secondary-200 dark:border-secondary-700 rounded-lg p-4 bg-secondary-50 dark:bg-secondary-900/50"
-														>
-															{/* Interface Header */}
-															<div className="flex items-center justify-between mb-3">
-																<div className="flex items-center gap-2">
-																	<p className="font-semibold text-secondary-900 dark:text-white text-sm">
-																		{iface.name}
-																	</p>
-																	{iface.type && (
-																		<span className="text-xs text-secondary-500 dark:text-white bg-secondary-200 dark:bg-secondary-700 px-2 py-0.5 rounded">
-																			{iface.type}
-																		</span>
-																	)}
-																	{iface.status && (
-																		<span
-																			className={`text-xs font-medium px-2 py-0.5 rounded ${
-																				iface.status === "up"
-																					? "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																					: "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-200"
-																			}`}
-																		>
-																			{iface.status === "up" ? "UP" : "DOWN"}
-																		</span>
-																	)}
-																</div>
-																{canManageHosts() && (
-																	<button
-																		type="button"
-																		onClick={() =>
-																			setPrimaryInterfaceMutation.mutate(
-																				host?.primary_interface === iface.name
-																					? null
-																					: iface.name,
-																			)
-																		}
-																		disabled={
-																			setPrimaryInterfaceMutation.isPending
-																		}
-																		className="p-1 rounded hover:bg-secondary-200 dark:hover:bg-secondary-700 transition-colors"
-																		title={
-																			host?.primary_interface === iface.name
-																				? "Clear main interface"
-																				: "Set as main interface"
-																		}
-																	>
-																		<Star
-																			className={`h-4 w-4 ${
-																				host?.primary_interface === iface.name
-																					? "fill-amber-400 text-amber-500"
-																					: "text-secondary-400 hover:text-amber-500"
-																			}`}
-																		/>
-																	</button>
-																)}
-															</div>
-
-															{/* Interface Details */}
-															<div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs mb-3">
-																{iface.macAddress && (
-																	<div>
-																		<p className="text-secondary-500 dark:text-white mb-0.5">
-																			MAC Address
-																		</p>
-																		<p className="font-mono text-secondary-900 dark:text-white">
-																			{iface.macAddress}
-																		</p>
-																	</div>
-																)}
-																{iface.mtu && (
-																	<div>
-																		<p className="text-secondary-500 dark:text-white mb-0.5">
-																			MTU
-																		</p>
-																		<p className="text-secondary-900 dark:text-white">
-																			{iface.mtu}
-																		</p>
-																	</div>
-																)}
-																{iface.linkSpeed && iface.linkSpeed > 0 && (
-																	<div>
-																		<p className="text-secondary-500 dark:text-white mb-0.5">
-																			Link Speed
-																		</p>
-																		<p className="text-secondary-900 dark:text-white">
-																			{iface.linkSpeed} Mbps
-																			{iface.duplex &&
-																				` (${iface.duplex} duplex)`}
-																		</p>
-																	</div>
-																)}
-															</div>
-
-															{/* Addresses */}
-															{iface.addresses &&
-																Array.isArray(iface.addresses) &&
-																iface.addresses.length > 0 && (
-																	<div className="space-y-2 pt-3 border-t border-secondary-200 dark:border-secondary-700">
-																		<p className="text-xs font-medium text-secondary-500 dark:text-white mb-2">
-																			IP Addresses
-																		</p>
-																		<div className="space-y-2">
-																			{iface.addresses.map((addr) => (
-																				<div
-																					key={`${addr.address}-${addr.family}`}
-																					className="bg-white dark:bg-secondary-800 rounded p-2 border border-secondary-200 dark:border-secondary-700"
-																				>
-																					<div className="flex items-center gap-2 mb-1">
-																						<span
-																							className={`inline-flex items-center px-1.5 py-0.5 rounded text-xs font-medium ${
-																								addr.family === "inet6"
-																									? "bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200"
-																									: "bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200"
-																							}`}
-																						>
-																							{addr.family === "inet6"
-																								? "inet6"
-																								: "inet"}
-																						</span>
-																						<span className="font-mono text-sm font-semibold text-secondary-900 dark:text-white">
-																							{addr.address}
-																							{addr.netmask && (
-																								<span className="text-secondary-500 dark:text-white ml-1">
-																									{addr.netmask}
-																								</span>
-																							)}
-																						</span>
-																					</div>
-																					{addr.gateway && (
-																						<div className="text-xs text-secondary-600 dark:text-white ml-1">
-																							Gateway:{" "}
-																							<span className="font-mono">
-																								{addr.gateway}
-																							</span>
-																						</div>
-																					)}
-																				</div>
-																			))}
-																		</div>
-																	</div>
-																)}
-														</div>
-													))}
-												</div>
-											</div>
-										)}
-								</div>
-							)}
 
 						{/* System Information */}
 						{activeTab === "system" && (
@@ -3637,20 +2772,12 @@ const HostDetail = () => {
 							</div>
 						)}
 
-						{activeTab === "network" &&
-							!(
-								host.ip ||
-								host.gateway_ip ||
-								host.dns_servers ||
-								host.network_interfaces
-							) && (
-								<div className="text-center py-8">
-									<Wifi className="h-8 w-8 text-secondary-400 mx-auto mb-2" />
-									<p className="text-sm text-secondary-500 dark:text-white">
-										No network information available
-									</p>
-								</div>
-							)}
+						{isDesktop && activeTab === "system" && (
+							<div className="mt-6 pt-4 border-t border-secondary-200 dark:border-secondary-600 space-y-6">
+								{networkSection}
+								{rebootCard(false)}
+							</div>
+						)}
 
 						{activeTab === "vulnerabilities" &&
 							(hasModule("pmvas") ? (
@@ -3673,94 +2800,18 @@ const HostDetail = () => {
 								<SshTerminal
 									host={host}
 									isOpen={true}
-									onClose={() => handleTabChange("host")}
+									onClose={() => handleTabChange("overview")}
 									embedded={true}
 								/>
 							</div>
 						)}
 
-						{/* Notes */}
-						{activeTab === "notes" && (
-							<div className="space-y-4">
-								<div className="flex items-center justify-between">
-									<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-										Host Notes
-									</h3>
-								</div>
-
-								{/* Success/Error Message */}
-								{notesMessage.text && (
-									<div
-										className={`rounded-md p-4 ${
-											notesMessage.type === "success"
-												? "bg-green-50 dark:bg-green-900 border border-green-200 dark:border-green-700"
-												: "bg-red-50 dark:bg-red-900 border border-red-200 dark:border-red-700"
-										}`}
-									>
-										<div className="flex">
-											{notesMessage.type === "success" ? (
-												<CheckCircle className="h-5 w-5 text-green-400 dark:text-green-300" />
-											) : (
-												<AlertCircle className="h-5 w-5 text-red-400 dark:text-red-300" />
-											)}
-											<div className="ml-3">
-												<p
-													className={`text-sm font-medium ${
-														notesMessage.type === "success"
-															? "text-green-800 dark:text-green-200"
-															: "text-red-800 dark:text-red-200"
-													}`}
-												>
-													{notesMessage.text}
-												</p>
-											</div>
-										</div>
-									</div>
-								)}
-
-								<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4">
-									<textarea
-										value={notes}
-										onChange={(e) => setNotes(e.target.value)}
-										readOnly={!canManageHosts()}
-										placeholder="Add notes about this host... (e.g., purpose, special configurations, maintenance notes)"
-										className="w-full h-32 p-3 border border-secondary-200 dark:border-secondary-600 rounded-lg bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 resize-none"
-										maxLength={1000}
-									/>
-									<div className="flex justify-between items-center mt-3">
-										<p className="text-xs text-secondary-500 dark:text-white">
-											Use this space to add important information about this
-											host for your team
-										</p>
-										<div className="flex items-center gap-2">
-											<span className="text-xs text-secondary-400 dark:text-white">
-												{notes.length}/1000
-											</span>
-											{canManageHosts() && (
-												<button
-													type="button"
-													onClick={() => {
-														updateNotesMutation.mutate({
-															hostId: host.id,
-															notes: notes,
-														});
-													}}
-													disabled={updateNotesMutation.isPending}
-													className="btn-primary px-3 py-1.5 text-xs disabled:opacity-50 disabled:cursor-not-allowed"
-												>
-													{updateNotesMutation.isPending
-														? "Saving..."
-														: "Save Notes"}
-												</button>
-											)}
-										</div>
-									</div>
-								</div>
+						{isDesktop && activeTab === "policy" && (
+							<div className="flex flex-col gap-4">
+								{renderPolicyPanel()}
+								{hostDownAlertSetting}
 							</div>
 						)}
-
-						{/* Integrations */}
-						{activeTab === "policy" && renderPolicyPanel()}
 
 						{/* Docker Tab */}
 						{activeTab === "docker" && (
@@ -4791,52 +3842,11 @@ const HostDetail = () => {
 												<span className="text-sm font-medium text-secondary-900 dark:text-white whitespace-nowrap">
 													Compliance scanner
 												</span>
-												{(() => {
-													const isJobActive =
-														complianceInstallJob?.status === "active" ||
-														complianceInstallJob?.status === "waiting";
-													const scannerStatus =
-														complianceSetupStatus?.status?.status;
-													let label, colorClass;
-													if (
-														scannerStatus === "ready" ||
-														scannerStatus === "partial"
-													) {
-														label = "Ready";
-														colorClass =
-															"bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-300";
-													} else if (
-														scannerStatus === "installing" ||
-														isJobActive
-													) {
-														label = "Installing…";
-														colorClass =
-															"bg-blue-100 text-blue-800 dark:bg-blue-900/30 dark:text-blue-300";
-													} else if (isWindowsHost) {
-														label = setupFailed
-															? "Unknown"
-															: scannerStatus
-																? "Not available"
-																: "Not reported yet";
-														colorClass =
-															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
-													} else if (scannerStatus === "error") {
-														label = "Error";
-														colorClass =
-															"bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-300";
-													} else {
-														label = setupFailed ? "Unknown" : "Not installed";
-														colorClass =
-															"bg-secondary-100 text-secondary-700 dark:bg-secondary-600 dark:text-secondary-200";
-													}
-													return (
-														<span
-															className={`px-2 py-0.5 rounded text-xs font-medium ${colorClass}`}
-														>
-															{label}
-														</span>
-													);
-												})()}
+												<span
+													className={`px-2 py-0.5 rounded text-xs font-medium ${scannerBadge.className}`}
+												>
+													{scannerBadge.label}
+												</span>
 												{complianceSetupStatus?.source === "cached" && (
 													<span className="text-xs text-secondary-500 dark:text-white italic">
 														(cached)
@@ -4962,51 +3972,10 @@ const HostDetail = () => {
 														</select>
 														<button
 															type="button"
-															onClick={() => {
-																const profiles = complianceProfiles;
-																const profile =
-																	profiles.find(
-																		(p) =>
-																			(p.xccdf_id || p.id) ===
-																			complianceProfileId,
-																	) ||
-																	(complianceProfileId === "all"
-																		? null
-																		: profiles[0]);
-																triggerComplianceScanMutation.mutate({
-																	profileType:
-																		complianceProfileId === "all"
-																			? "all"
-																			: (profile?.type ?? "openscap"),
-																	profileId:
-																		complianceProfileId === "all"
-																			? null
-																			: complianceProfileId,
-																});
-															}}
-															disabled={
-																!effectiveHostId ||
-																triggerComplianceScanMutation.isPending ||
-																(complianceSetupStatus?.status?.status !==
-																	"ready" &&
-																	complianceSetupStatus?.status?.status !==
-																		"partial")
-															}
+															onClick={runComplianceScan}
+															disabled={scanDisabled}
 															className="btn-primary inline-flex items-center gap-2 text-sm whitespace-nowrap flex-shrink-0"
-															title={
-																complianceSetupStatus?.status?.status !==
-																	"ready" &&
-																complianceSetupStatus?.status?.status !==
-																	"partial"
-																	? setupFailed
-																		? "The scanner status could not be loaded"
-																		: isWindowsHost
-																			? "No compliance scanner is available on this host"
-																			: "Install scanner first"
-																	: wsStatus?.connected
-																		? "Start compliance scan on this host"
-																		: "Queue scan to run when agent is back online (max 1 per host)"
-															}
+															title={scanTitle}
 														>
 															<Play className="h-4 w-4" />
 															{triggerComplianceScanMutation.isPending
@@ -5070,7 +4039,8 @@ const HostDetail = () => {
 												info?.ssg_needs_upgrade &&
 													(info.ssg_upgrade_message ||
 														"SSG upgrade recommended"),
-												(info?.content_mismatch || info?.mismatch_warning) &&
+												!scannerInstalling &&
+													(info?.content_mismatch || info?.mismatch_warning) &&
 													(info.mismatch_warning || "Content mismatch with OS"),
 											].filter(Boolean);
 											return (
@@ -5264,150 +4234,6 @@ const HostDetail = () => {
 										</Link>
 									</div>
 								)}
-							</div>
-						)}
-
-						{/* Reporting */}
-						{activeTab === "reporting" && (
-							<div className="space-y-4">
-								<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-4 border border-secondary-200 dark:border-secondary-600">
-									<div className="flex items-center gap-3 mb-3">
-										<AlertTriangle className="h-5 w-5 text-primary-600 dark:text-primary-400" />
-										<h4 className="text-sm font-medium text-secondary-900 dark:text-white">
-											Host Agent Down Alerts
-										</h4>
-									</div>
-									<p className="text-xs text-secondary-600 dark:text-white mb-4">
-										Control whether this host triggers alert entries when it
-										goes offline. When disabled, no alerts will be created for
-										this host even if the global setting is enabled.
-									</p>
-
-									{/* Settings and Buttons - Side by Side */}
-									<div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
-										{/* Current Setting */}
-										<div>
-											<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-												Current Setting
-											</label>
-											<div className="text-sm text-secondary-900 dark:text-white">
-												{host?.host_down_alerts_enabled === null ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-blue-100 text-blue-800 dark:bg-blue-900 dark:text-blue-200">
-														Inherit from global settings
-													</span>
-												) : host?.host_down_alerts_enabled === true ? (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-														Enabled
-													</span>
-												) : (
-													<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-														Disabled
-													</span>
-												)}
-											</div>
-										</div>
-
-										{/* Global Setting Reference */}
-										{hostDownAlertConfig && (
-											<div>
-												<label className="text-xs font-medium text-secondary-500 dark:text-white mb-2 block">
-													Global Setting
-												</label>
-												<div className="text-sm text-secondary-600 dark:text-white">
-													{settings?.alerts_enabled === false ? (
-														<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-															Disabled (Master Switch Off)
-														</span>
-													) : hostDownAlertConfig.is_enabled ? (
-														<span className="inline-flex items-center px-2 py-1 rounded bg-green-100 text-green-800 dark:bg-green-900 dark:text-green-200">
-															Enabled
-														</span>
-													) : (
-														<span className="inline-flex items-center px-2 py-1 rounded bg-gray-100 text-gray-800 dark:bg-gray-700 dark:text-gray-200">
-															Disabled
-														</span>
-													)}
-													{host?.host_down_alerts_enabled === null &&
-														settings?.alerts_enabled !== false && (
-															<span className="ml-2 text-xs text-secondary-500 dark:text-white">
-																(currently inherited)
-															</span>
-														)}
-												</div>
-											</div>
-										)}
-									</div>
-
-									{/* Action Buttons */}
-									{canManageHosts() && (
-										<div className="flex flex-wrap gap-2">
-											<button
-												type="button"
-												onClick={() => {
-													if (host?.host_down_alerts_enabled !== null) {
-														toggleHostDownAlertsMutation.mutate(null);
-													}
-												}}
-												aria-pressed={host?.host_down_alerts_enabled === null}
-												disabled={toggleHostDownAlertsMutation.isPending}
-												className={`px-3 py-1.5 ${
-													host?.host_down_alerts_enabled === null
-														? "btn-primary cursor-default"
-														: "btn-outline"
-												} disabled:opacity-50 disabled:cursor-not-allowed`}
-											>
-												Inherit
-											</button>
-											<button
-												type="button"
-												onClick={() => {
-													if (host?.host_down_alerts_enabled !== true) {
-														toggleHostDownAlertsMutation.mutate(true);
-													}
-												}}
-												aria-pressed={host?.host_down_alerts_enabled === true}
-												disabled={toggleHostDownAlertsMutation.isPending}
-												className={`px-3 py-1.5 ${
-													host?.host_down_alerts_enabled === true
-														? "btn-success cursor-default"
-														: "btn-outline"
-												} disabled:opacity-50 disabled:cursor-not-allowed`}
-											>
-												Enable
-											</button>
-											<button
-												type="button"
-												onClick={() => {
-													if (host?.host_down_alerts_enabled !== false) {
-														toggleHostDownAlertsMutation.mutate(false);
-													}
-												}}
-												aria-pressed={host?.host_down_alerts_enabled === false}
-												disabled={toggleHostDownAlertsMutation.isPending}
-												className={`px-3 py-1.5 ${
-													host?.host_down_alerts_enabled === false
-														? "btn-danger cursor-default"
-														: "btn-outline"
-												} disabled:opacity-50 disabled:cursor-not-allowed`}
-											>
-												Disable
-											</button>
-										</div>
-									)}
-
-									{/* Success/Error Message */}
-									{updateMessage.text && (
-										<div
-											className={`mt-3 text-sm ${
-												updateMessage.text.includes("successfully")
-													? "text-green-600 dark:text-green-400"
-													: "text-red-600 dark:text-red-400"
-											}`}
-										>
-											{updateMessage.text}
-										</div>
-									)}
-								</div>
 							</div>
 						)}
 					</div>
