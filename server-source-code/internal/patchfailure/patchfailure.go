@@ -42,7 +42,10 @@ var rules = []rule{
 		"waiting for process with pid", "another app is currently holding the yum lock",
 		"database is locked", "system management is locked",
 	}},
-	{DiskFull, []string{"no space left on device", "you don't have enough free space", "disk quota exceeded"}},
+	{DiskFull, []string{
+		"no space left on device", "you don't have enough free space", "disk quota exceeded",
+		"more space on the ", "more space needed on the ", "insufficient space in download directory", "database or disk is full",
+	}},
 	{RepoAuth, []string{
 		"no_pubkey", "signatures couldn't be verified", "gpg check failed", "is not signed",
 		"401 unauthorized", "403 forbidden",
