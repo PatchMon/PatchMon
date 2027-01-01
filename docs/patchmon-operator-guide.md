@@ -2769,6 +2769,8 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord, turning off two-factor authentication and generating new backup codes (default: 15 minutes). |
 | `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
+Credentials of the Integration API have fixed limits for each credential, which these variables do not change: 3,000 `GET` requests and 60 other requests a minute, and 60 failed sign-ins in 5 minutes from one IP address. See [Rate Limits](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-rate-limits) in the API & Integrations Guide.
+
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
 **Quick reference: window conversions**

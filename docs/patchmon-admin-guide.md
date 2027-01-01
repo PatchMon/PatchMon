@@ -384,7 +384,12 @@ See Managing the PatchMon Agent for how agents consume this information.
 Auto-enrolment tokens and per-integration API credentials:
 
 - **Auto-enrolment tokens**: tokens that let enrolment scripts register new hosts without a human in the loop. Each has a daily host limit, and can have an expiry date, allowed IP addresses and one default host group. A token is for Proxmox LXC containers or for direct hosts.
-- **Integration-type tokens**: the scoped token model used by the integration `/api/*` routes, including `gethomepage` for the dashboard widget. These tokens cannot enrol hosts; create an auto-enrolment token for that.
+- **Scoped credentials**: for scripts and other tools that use the Integration API. You choose what each may read and change, and which host groups it can reach. A credential with **Create** under **Hosts** can add hosts, up to its own daily limit. See [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-documentation).
+- **GetHomepage keys**: for the dashboard widget. They only read its numbers.
+
+Neither of these works with the enrolment scripts; create an auto-enrolment token for that.
+
+Most permissions of a scoped credential work only while the user who created it is active and their role still has the matching permission. Before you disable a user or change a role, check which scripts use credentials that this user created.
 
 ##### macOS configuration profiles {#macos-configuration-profile}
 
@@ -1091,7 +1096,7 @@ If the host has been **Pending** for a long time and you want to start over, sel
 The Add Host wizard is designed for one host at a time. For automated enrolment:
 
 - **Proxmox LXC:** PatchMon can auto-enrol all containers on a Proxmox host. See Proxmox LXC Auto-Enrolment Guide.
-- **Scripted deployments:** Use the Integration API to create hosts, then deploy the install command via configuration management (Ansible, Salt, Chef, cloud-init). See Integration API Documentation.
+- **Scripted deployments:** Use the Integration API to create hosts, then deploy the install command via configuration management (Ansible, Salt, Chef, cloud-init). See [Creating a Host From a Script](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-example-create-host).
 
 ### Related Pages
 
@@ -1696,13 +1701,13 @@ For the full patching flow, see the Patching chapter.
 
 #### Integration API
 
-The Integration API exposes host-group membership as a filter on host-related endpoints. Common patterns:
+The Integration API uses host groups in three ways:
 
-- Listing hosts in a specific group.
-- Fetching package status rolled up by group for an external dashboard.
-- Triggering bulk reports only for hosts in `Production`.
+- **Filter**: list only the hosts of one or more groups.
+- **Limit**: a credential can be limited to host groups. It then sees and changes only their hosts. If you delete all its groups, it reaches no host.
+- **Manage**: a credential with the matching permission can create, change and delete groups, and change the groups of a host.
 
-See Integration API Documentation for the exact endpoints and parameters.
+See [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-host-groups) for the exact endpoints and parameters.
 
 #### Alerts and Reporting
 
@@ -1896,7 +1901,7 @@ From there, you can drill into individual packages, set up a patch run, or narro
 - [Host Detail Page](#host-detail-page): per-host package summary and fetch-report actions.
 - [Repository Tracking](#repository-tracking): see which repositories each package comes from.
 - Managing the PatchMon Agent: how the agent collects package data.
-- Integration API Documentation: fetch the same inventory programmatically.
+- [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-packages): fetch the same inventory programmatically.
 
 ---
 
@@ -2055,7 +2060,7 @@ Because the agent re-reports every cycle, a delete is only permanent if no host 
 - [Package Inventory](#package-inventory): browse packages, and use the repository chips there to jump to the repo detail.
 - [Host Detail Page](#host-detail-page): per-host repositories surface through the **Repos** summary card.
 - Managing the PatchMon Agent: how the agent collects repository data on each report.
-- Integration API Documentation: repositories are exposed as API objects for external tooling and compliance reporting.
+- [Integration API Documentation](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-repositories): list repositories, and the hosts that use them, from a script.
 
 ---
 
@@ -6157,7 +6162,7 @@ Create, modify and delete hosts, packages, and containers.
 |----------------|-------|--------------------------|
 | `can_manage_hosts` | Manage Hosts | Create / edit / delete hosts, host groups, repositories and integrations |
 | `can_manage_packages` | Manage Packages | Reserved. It does not currently unlock any action |
-| `can_manage_docker` | Manage Docker | Delete Docker containers, images, volumes and networks |
+| `can_manage_docker` | Manage Docker | Delete Docker containers, images, volumes and networks, and check all hosts for image updates |
 | `can_subscribe_calendar` | Subscribe to Calendar | Create, rename and regenerate calendar subscription feeds, which copy events to an outside calendar app. Needs `can_view_calendar` as well. Granted on upgrade to the same roles as `can_view_calendar`; new roles made from the Read-only preset do not get it |
 
 #### Operations (Medium-High risk)
