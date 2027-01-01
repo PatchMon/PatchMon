@@ -6853,7 +6853,7 @@ The **Access** section has two switches. Both are off until you turn them on.
 
 The badge beside **Access** shows **On** or **Off**.
 
-**Connect an assistant** shows the MCP URL for this server (for example `https://patchmon.example.com/mcp`) with a **Copy** button, and the matching Claude Code command. Give the URL to your users; each of them approves the assistant for their own account.
+**Connect an assistant** shows the MCP URL for this server (for example `https://patchmon.example.com/mcp`) with a **Copy** button, and the matching Claude Code command. Give the URL to your users; each of them approves the assistant for their own account. If the server cannot reach `claude.ai`, that command fails: register Claude Code in the **Clients** tab and give users the command shown there.
 
 A warning appears here when, in the last 24 hours, PatchMon could not fetch the metadata document of an application that tried to connect, and since then nobody has approved that application or registered a client by hand. It names the document's address and the kind of failure. Register the application in the **Clients** tab, or let the server reach that address over HTTPS (if you do not run the server, ask whoever does).
 
@@ -6867,11 +6867,14 @@ A client is an application that may ask users for access, such as Claude or Clau
 | **Registered** | Registered on this page with **Register client** | Enable or disable |
 | **Metadata document** | Added automatically the first time the client connected, from a client metadata document at a URL the operator trusts (by default Claude's two client documents) | Enable or disable |
 
-Most clients that publish a metadata document need nothing from you. Use **Register client** for a client that needs a fixed client ID:
+Most clients that publish a metadata document at an address the server trusts need nothing from you, as long as the server can reach that address. Use **Register client** when it cannot, for example on a server without internet access, or for a client that needs a fixed client ID:
 
 1. Click **Register client**.
-2. Enter a **Client ID** (1 to 100 letters, digits, dots, dashes or underscores; it must not already exist), a **Name** shown to users when they approve it, and one to ten **Redirect URIs**, one per line. Each redirect URI must be `https://`, or `http://` on `localhost`, `127.0.0.1` or `[::1]`, with no query string or fragment. Take the values from the client's documentation.
-3. Click **Register client**.
+2. Choose the **Application**: Claude Code, Claude (claude.ai and desktop), Codex, Goose, OpenCode or Other. This fills in the fields below, and you can change them. For **Other**, take the values from the application's documentation.
+3. Check the **Client ID** (1 to 100 letters, digits, dots, dashes or underscores, starting with a letter or digit; it must not already exist), the **Name** shown to users when they approve it, and the one to ten **Redirect URIs**, one per line. Each redirect URI must be `https://`, or `http://` on `localhost`, `127.0.0.1` or `[::1]`, with no query string or fragment.
+4. Click **Register client**. PatchMon then shows what users have to do next, with this server's MCP URL and the client ID filled in: a command for Claude Code, settings for Codex, Goose and OpenCode, and steps for Claude. Use the **Copy** buttons and pass these on to your users.
+
+To see this again later, click **Set-up steps** on the client's row. PatchMon picks the application only when both the client ID and the redirect URI are the usual ones for it. Otherwise it opens on **Other**, and you choose the application under **Show steps for**. Clients added from a metadata document have no set-up steps: they need only the MCP URL.
 
 For `http://` redirect URIs on `localhost`, `127.0.0.1` or `[::1]`, the port may differ at sign-in, because many desktop clients pick a free port each time; the address and path must still match. A redirect URI cannot be edited later: to change one, disable the client and register a new client ID.
 
