@@ -1438,7 +1438,7 @@ Where CVE scanning is on, the agent collects its inventory once a day and when y
 | What PatchMon says | What it means | What to do |
 |---|---|---|
 | **PatchMon could not reach the CVE service** | The service was unreachable, or busy after three tries | Scan again in a few minutes. If it keeps happening, check that the PatchMon server can reach the CVE service |
-| **The CVE service has no data for** Debian 13 (your host's system) | The service does not cover this operating system at the moment. The host shows **Not checked yet**, never **No known vulnerabilities**, unless CVEs were found in other software | Scan again later, or ask PatchMon support |
+| **The CVE service has no data for** your host's system | The CVE service this server uses has no source for this operating system. If the service says so in advance, the page shows it before the first scan. The host shows **Not checked yet**, never **No known vulnerabilities**, unless CVEs were found in other software | Scanning again does not change it. Ask PatchMon support about the system |
 | **The CVE service did not recognise** 12 of 310 packages | The system is covered, but these packages are not, for example because they come from your own repository | Check them with their vendor. Scanning again does not help |
 | **The CVE service gave no answer for** 200 of 310 packages | The answer was incomplete | Scan again |
 | **The CVE service did not accept the licence**, or **has no access to the CVE service** | The server's licence or API key is the cause | Check **Settings → Licence**, then scan again |
@@ -1446,7 +1446,11 @@ Where CVE scanning is on, the agent collects its inventory once a day and when y
 
 **Scan now** reads **Scan again** after such a scan. While a scan cannot start, the button is disabled and the reason is next to it, with the time if there is one: a scan is running, the limit is used, the agent is offline or too old, or the policy has CVE scanning off.
 
-**Incomplete scans.** A scan is marked **Partial** when it could not check everything, for example because the details of some CVEs could not be loaded. If the last scan was partial or did not finish and the list is empty, the host's **Vulnerabilities** tab shows **No CVEs found so far**, because CVEs can be missing.
+**The first scan starts by itself.** When CVE scanning is turned on for a host, in a policy or an override, PatchMon asks its agent to scan, and that scan counts towards the day's limit. The override page shows beside the setting, and the host's **Vulnerabilities** tab shows, that the scan was requested, that it runs, and what it found, without a reload. If the limit is then used, **Scan now** answers with the time of that scan, the number of CVEs found and when the next one is possible. CVE scanning is not supported on Windows and FreeBSD: turning it on has no effect there, and both places say so.
+
+**CVEs without a severity.** New CVEs are often published before they have a score. PatchMon asks for such a CVE again about once a day, with the host's next scan. This uses none of the monthly CVE lookups.
+
+**Incomplete scans.** A scan is marked **Partial** when it could not check everything. A package with more than 200 CVEs does not make a scan partial: the page lists its newest 200 and says so. A scan is partial, for example, because the details of some CVEs could not be loaded. If the last scan was partial or did not finish and the list is empty, the host's **Vulnerabilities** tab shows **No CVEs found so far**, because CVEs can be missing.
 
 **When the monthly CVE limit is reached.** This concerns only licences with a monthly CVE limit. If the CVE service refuses a scan because that limit is reached, the host's **Vulnerabilities** tab says **Monthly CVE limit reached**, when new results start again if PatchMon knows it, and the date of the results it still shows. The host keeps its earlier results. A host without any known CVE then shows **Not checked yet** instead of **No known vulnerabilities**, because its software may have changed since, and it does not count as scanned on the overview. PatchMon tries again with the host's next inventory.
 

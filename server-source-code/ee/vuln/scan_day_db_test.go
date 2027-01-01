@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +31,9 @@ type dayRig struct {
 	// answer is the answer to one item; code is a refusal of the whole request.
 	answer func(matchItem) map[string]any
 	code   int
+	// gap is the answer about the systems the service covers.
+	gap     string
+	gapAsks atomic.Int32
 }
 
 func newDayRig(t *testing.T, perDay int) *dayRig {
@@ -38,6 +42,11 @@ func newDayRig(t *testing.T, perDay int) *dayRig {
 		if r.code != 0 {
 			w.WriteHeader(r.code)
 			_, _ = fmt.Fprint(w, `{"error":"secret-internal-text"}`)
+			return
+		}
+		if req.URL.Path == "/v1/match/ecosystems" {
+			r.gapAsks.Add(1)
+			_, _ = fmt.Fprint(w, r.gap)
 			return
 		}
 		var in struct {
@@ -62,7 +71,7 @@ func newDayRig(t *testing.T, perDay int) *dayRig {
 	registerCombinedLimits()
 	ctx := hostctx.WithDB(t.Context(), r.d)
 	svc := uploadLicence(t, ctx, store.NewLicenseStore(r.d), map[string]int{"pmvas": 25, "pmvas_scans_day": perDay}, []string{"core", Module})
-	r.a = &api{d: server.ModuleDeps{DB: r.d, License: svc, Hosts: store.NewHostsStore(r.d), Registry: agentregistry.New()}}
+	r.a = &api{cve: r.m.api, d: server.ModuleDeps{DB: r.d, License: svc, Hosts: store.NewHostsStore(r.d), Registry: agentregistry.New()}}
 	return r
 }
 
@@ -117,6 +126,7 @@ func (r *dayRig) read(path string) map[string]any {
 	r.t.Helper()
 	mux := chi.NewRouter()
 	mux.Get("/hosts/{hostId}", r.a.getHost)
+	mux.Get("/hosts/{hostId}/scan", r.a.hostScan)
 	mux.Get("/hosts", r.a.listHosts)
 	mux.Get("/scans", r.a.listScans)
 	mux.Get("/summary", r.a.summary)
@@ -126,7 +136,7 @@ func (r *dayRig) read(path string) map[string]any {
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
 		r.t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
 	}
-	for _, internal := range []string{"secret-internal-text", failedMark, noDataMark, unrecognisedMark} {
+	for _, internal := range []string{"secret-internal-text", failedMark, noDataMark, unrecognisedMark, listCutMark} {
 		if strings.Contains(rec.Body.String(), internal) {
 			r.t.Errorf("%s shows %q: %s", path, internal, rec.Body)
 		}
@@ -388,6 +398,134 @@ func TestDayBlock(t *testing.T) {
 		reason, at := dayBlock(tc.d, tc.limit)
 		if reason != tc.reason || (at == nil) != tc.at.IsZero() || at != nil && !at.Equal(tc.at) {
 			t.Errorf("%s: %q at %v", name, reason, at)
+		}
+	}
+}
+
+func TestAListThatIsCutDoesNotMakeAScanPartial(t *testing.T) {
+	r := newDayRig(t, 1)
+	r.addHost("h")
+	r.answer = func(it matchItem) map[string]any {
+		return map[string]any{"status": "ok", "truncated": true, "vulnerabilities": []any{map[string]any{"vuln_id": "CVE-2026-000001", "version_check": "range"}}}
+	}
+	_, page := r.run("h")
+	check := func(where string, last map[string]any) {
+		t.Helper()
+		if last["status"] != "completed" || last["reason"] != nil || last["error"] != nil || last["items_cut"] != 3.0 {
+			t.Errorf("%s: %v", where, last)
+		}
+	}
+	check("new", page["last_scan"].(map[string]any))
+	if r.count(`SELECT count(*) FROM vuln_scans WHERE status = 'completed'`) != 1 || block(page)["reason"] != skipDailyLimit {
+		t.Errorf("block %v", block(page))
+	}
+	r.exec(`UPDATE vuln_scans SET status = 'partial', error = '3 items had more than 200 CVEs and list only the newest 200'`)
+	check("stored by an older version", r.page("h")["last_scan"].(map[string]any))
+	check("in the list", r.read("/scans")["items"].([]any)[0].(map[string]any))
+	r.refused("h", skipDailyLimit)
+	r.exec(`UPDATE vuln_scans SET error = error || '; 1 items not answered by the CVE service'`)
+	if last := r.page("h")["last_scan"].(map[string]any); last["status"] != "partial" {
+		t.Errorf("with an item without answer: %v", last)
+	}
+}
+
+func TestAHostSaysThatItsScanIsOnItsWay(t *testing.T) {
+	r := newDayRig(t, 1)
+	r.addHost("h")
+	scope := hostctx.TenantHostKey(hostctx.WithDB(t.Context(), r.d))
+	connectScanAgent(t, r.a.d.Registry, "h", scope)
+	progress := func(want any) {
+		t.Helper()
+		if got := r.read("/hosts/h/scan")["scan_progress"]; got != want {
+			t.Errorf("%v, want %v", got, want)
+		}
+		if got := r.page("h")["host"].(map[string]any)["scan_progress"]; got != want {
+			t.Errorf("host page: %v, want %v", got, want)
+		}
+	}
+	progress(nil)
+	r.exec(`UPDATE hosts SET vuln_scan_enabled_at = NOW() - INTERVAL '6 minutes'`)
+	progress(nil)
+	r.exec(`UPDATE hosts SET vuln_scan_enabled_at = NOW()`)
+	progress("requested")
+	id := r.send("h")["scan_id"].(string)
+	progress("running")
+	payload, _ := json.Marshal(matchPayload{HostID: "h", ScanID: id})
+	if err := r.m.ProcessTask(t.Context(), asynq.NewTask(taskMatch, payload)); err != nil {
+		t.Fatal(err)
+	}
+	progress(nil)
+	if last := r.read("/hosts/h/scan")["last_scan"].(map[string]any); last["finished_at"] == nil || last["cves_found"] != 0.0 {
+		t.Errorf("last scan %v", last)
+	}
+	r.exec(`UPDATE hosts SET os_type = 'FreeBSD', vuln_scan_enabled_at = NOW()`)
+	progress(nil)
+	if b := r.read("/hosts/h/scan")["scan_block"].(map[string]any); b["reason"] != "unsupported_os" {
+		t.Errorf("FreeBSD: %v", b)
+	}
+}
+
+func TestASystemWithoutDataIsNamedBeforeItsFirstScan(t *testing.T) {
+	r := newDayRig(t, 1)
+	r.addHost("h")
+	r.gap = `{"families":[{"family":"Debian","ecosystems":["Debian:12"],"coverage_gap":["x"]},{"family":"Oracle Linux","ecosystems":[],"coverage_gap":["oracle"]}]}`
+	lacks := func() any { return r.read("/hosts/h/scan")["no_coverage"] }
+	if lacks() != false {
+		t.Error("a system with data")
+	}
+	r.exec(`UPDATE hosts SET os_type = 'Oracle Linux Server'`)
+	for range 2 {
+		if lacks() != true || r.gapAsks.Load() != 1 {
+			t.Errorf("without data: %d requests", r.gapAsks.Load())
+		}
+	}
+	r.a.cve.coverage.until, r.code = time.Time{}, http.StatusBadGateway
+	if lacks() != true {
+		t.Error("the older answer is lost when the service is away")
+	}
+	r.code = 0
+	r.run("h")
+	if lacks() != false {
+		t.Error("after a scan its own result counts")
+	}
+}
+
+func TestCVEsWithoutASeverityAreAskedForDaily(t *testing.T) {
+	r := newLimitRig(t)
+	r.exec(`INSERT INTO vuln_cves (id, severity, doc, fetched_at) VALUES ('CVE-2026-900001', 'unknown', '{"x": 1}', NOW() - INTERVAL '21 hours'),
+		('CVE-2026-900002', 'high', '{"x": 1}', NOW() - INTERVAL '21 hours'), ('CVE-2026-900003', 'unknown', '{"x": 1}', NOW() - INTERVAL '1 hour')`)
+	severity := func() (s string) {
+		if err := r.d.RawQueryRow(t.Context(), `SELECT severity FROM vuln_cves WHERE id = 'CVE-2026-900001'`).Scan(&s); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	ids := []string{"CVE-2026-900001", "CVE-2026-900002", "CVE-2026-900003"}
+	r.search, r.status = "internal", http.StatusInternalServerError
+	if err := r.scan("h", "s1", "a", ids...); err != nil {
+		t.Fatal(err)
+	}
+	if status, note := r.state("s1"); status != "completed" || note != "" || severity() != "unknown" {
+		t.Errorf("a failed second look: %s, %q", status, note)
+	}
+	r.search = ""
+	for i, want := range []int32{2, 2} {
+		if err := r.scan("h", fmt.Sprint("t", i), "a", ids...); err != nil {
+			t.Fatal(err)
+		}
+		if severity() != "high" || r.searches.Load() != want {
+			t.Errorf("scan %d: %s, %d searches, want %d", i, severity(), r.searches.Load(), want)
+		}
+	}
+	if n := r.count(`SELECT count(*) FROM vuln_cves WHERE fetched_at < NOW() - INTERVAL '30 minutes'`); n != 2 {
+		t.Errorf("%d of the 2 others were left alone", n)
+	}
+}
+
+func TestNamesFamily(t *testing.T) {
+	for os, want := range map[string]bool{"SUSE Linux Enterprise Server": true, "suse": true, "openSUSE Leap": false, "Susetta": false, "": false, "Oracle Linux Server": true} {
+		if got := namesFamily(os, []string{"suse", "oracle linux"}); got != want {
+			t.Errorf("%q: %v", os, got)
 		}
 	}
 }

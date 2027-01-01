@@ -347,7 +347,7 @@ func (q *Queries) GetFindingsPageSize(ctx context.Context, arg GetFindingsPageSi
 }
 
 const getLastVulnScanResult = `-- name: GetLastVulnScanResult :one
-SELECT status, error, finished_at, items_total, items_unanswered FROM vuln_scans WHERE host_id = $1 AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1
+SELECT status, error, finished_at, items_total, items_unanswered, cves_found FROM vuln_scans WHERE host_id = $1 AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1
 `
 
 type GetLastVulnScanResultRow struct {
@@ -356,6 +356,7 @@ type GetLastVulnScanResultRow struct {
 	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
 	ItemsTotal      int32              `json:"items_total"`
 	ItemsUnanswered int32              `json:"items_unanswered"`
+	CvesFound       int32              `json:"cves_found"`
 }
 
 func (q *Queries) GetLastVulnScanResult(ctx context.Context, hostID string) (GetLastVulnScanResultRow, error) {
@@ -367,6 +368,7 @@ func (q *Queries) GetLastVulnScanResult(ctx context.Context, hostID string) (Get
 		&i.FinishedAt,
 		&i.ItemsTotal,
 		&i.ItemsUnanswered,
+		&i.CvesFound,
 	)
 	return i, err
 }
@@ -623,6 +625,33 @@ func (q *Queries) GetVulnScanDay(ctx context.Context, arg GetVulnScanDayParams) 
 		&i.CheckedAt,
 		&i.NextDay,
 	)
+	return i, err
+}
+
+const getVulnScanProgress = `-- name: GetVulnScanProgress :one
+SELECT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = h.id AND s.status = 'matching' AND COALESCE(s.touched_at, s.started_at) >= $1)::bool AS running,
+       COALESCE(a.at > NOW() - INTERVAL '5 minutes' AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = h.id AND s.trigger <> 'feed' AND s.started_at >= a.at), FALSE)::bool AS requested
+FROM hosts h
+LEFT JOIN vuln_manual_requests m ON m.host_id = h.id
+CROSS JOIN LATERAL (SELECT GREATEST(h.vuln_scan_enabled_at, m.requested_at) AS at) a
+WHERE h.id = $2
+`
+
+type GetVulnScanProgressParams struct {
+	StaleBefore pgtype.Timestamptz `json:"stale_before"`
+	HostID      string             `json:"host_id"`
+}
+
+type GetVulnScanProgressRow struct {
+	Running   bool `json:"running"`
+	Requested bool `json:"requested"`
+}
+
+// Whether a scan of the host runs, and whether its agent was asked for one in the last 5 minutes and has not sent it yet.
+func (q *Queries) GetVulnScanProgress(ctx context.Context, arg GetVulnScanProgressParams) (GetVulnScanProgressRow, error) {
+	row := q.db.QueryRow(ctx, getVulnScanProgress, arg.StaleBefore, arg.HostID)
+	var i GetVulnScanProgressRow
+	err := row.Scan(&i.Running, &i.Requested)
 	return i, err
 }
 
@@ -1131,6 +1160,35 @@ SELECT id FROM vuln_cves WHERE id = ANY($1::text[]) AND rejected
 
 func (q *Queries) ListRejectedVulnCveIDs(ctx context.Context, ids []string) ([]string, error) {
 	rows, err := q.db.Query(ctx, listRejectedVulnCveIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnscoredVulnCveIDs = `-- name: ListUnscoredVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY($1::text[]) AND severity = 'unknown' AND doc <> '{}'::jsonb AND fetched_at <= $2
+`
+
+type ListUnscoredVulnCveIDsParams struct {
+	Ids    []string           `json:"ids"`
+	Before pgtype.Timestamptz `json:"before"`
+}
+
+func (q *Queries) ListUnscoredVulnCveIDs(ctx context.Context, arg ListUnscoredVulnCveIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnscoredVulnCveIDs, arg.Ids, arg.Before)
 	if err != nil {
 		return nil, err
 	}
@@ -1849,7 +1907,7 @@ func (q *Queries) TakeVulnManualRequest(ctx context.Context, hostID string) (boo
 const touchVulnCveStubs = `-- name: TouchVulnCveStubs :exec
 INSERT INTO vuln_cves (id, doc, fetched_at)
 SELECT unnest($1::text[]), '{}'::jsonb, NOW()
-ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb
+ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb OR vuln_cves.severity = 'unknown'
 `
 
 func (q *Queries) TouchVulnCveStubs(ctx context.Context, ids []string) error {

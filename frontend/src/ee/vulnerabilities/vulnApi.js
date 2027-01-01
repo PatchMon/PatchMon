@@ -124,6 +124,10 @@ export const vulnAPI = {
 		api
 			.get(`${BASE}/hosts/${encodeURIComponent(hostId)}`)
 			.then((res) => normaliseHostView(res.data)),
+	getHostScan: (hostId) =>
+		api
+			.get(`${BASE}/hosts/${encodeURIComponent(hostId)}/scan`)
+			.then((res) => res.data),
 	getFindings: async (kind) => {
 		const all = new Map();
 		let after;
@@ -168,6 +172,18 @@ export const isLimitReason = (reason) =>
 	reason === "host_limit" || reason === "daily_limit";
 
 const plural = (n, one, many) => (n === 1 ? one : many);
+
+export const lastScanSummary = (scan) => {
+	const when = whenText(scan?.finished_at);
+	if (!when) return null;
+	if (
+		scan.status === "failed" ||
+		(scan.reason && scan.reason !== "unrecognised")
+	)
+		return `The last scan ended ${when} without a complete result.`;
+	const n = Number(scan.cves_found) || 0;
+	return `Scanned ${when}, ${n.toLocaleString("en-GB")} ${plural(n, "CVE", "CVEs")} found.`;
+};
 
 const whenText = (at) => {
 	const d = new Date(at ?? Number.NaN);
@@ -231,12 +247,13 @@ export const scanBlockText = (block, workspacesOn = false) => {
 	}
 	if (block.reason === "retry_wait") {
 		const when = whenText(block.next_scan_at) ?? "in a few minutes";
-		return `The last scan does not count towards today's limit. You can scan again ${when}.`;
+		return `The last scan does not count towards today's limit. A new scan is possible ${when}.`;
 	}
 	return BLOCK_TEXT[block.reason] ?? `${skipReasonText(block.reason)}.`;
 };
 
 export const hostRefetchMs = (view, now = Date.now()) => {
+	if (view?.host?.scan_progress) return 5000;
 	const block = view?.host?.scan_block;
 	if (!block) return false;
 	if (block.next_scan_at) {
@@ -261,6 +278,7 @@ export const vulnKeys = {
 	packages: [VULN_KEY, "packages"],
 	hosts: [VULN_KEY, "hosts"],
 	host: (hostId) => [VULN_KEY, "host", hostId],
+	hostScan: (hostId) => [VULN_KEY, "host-scan", hostId],
 	findings: (kind) => [VULN_KEY, "findings", kind],
 	serverNames: (f) => [VULN_KEY, "server-names", f.host_id, f.ref],
 	scans: [VULN_KEY, "scans"],
@@ -276,6 +294,16 @@ export const scanResultMessage = (res, body) => {
 	const skipped = res?.skipped || [];
 	const limited = skipped.find((s) => isLimitReason(s?.reason));
 	if (!queued && skipped.length) {
+		const [only] = skipped;
+		const last = skipped.length === 1 ? lastScanSummary(only.last_scan) : null;
+		if (last) {
+			return {
+				level: "warning",
+				text: `${last} ${scanBlockText(only)}`,
+				licenceLink: Boolean(limited),
+				resultsOf: only.host_id,
+			};
+		}
 		if (limited) {
 			return {
 				level: "warning",

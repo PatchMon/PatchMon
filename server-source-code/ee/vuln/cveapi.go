@@ -39,6 +39,7 @@ type cveapiClient struct {
 	http      *http.Client
 	respLimit int
 	usage     func(ctx context.Context, h http.Header)
+	coverage  coverageCache
 }
 
 func newCVEAPIClient() *cveapiClient {

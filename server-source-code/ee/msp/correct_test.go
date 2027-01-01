@@ -233,6 +233,8 @@ var allowedOnOnePage = []string{
 	"vulnerabilities/hosts .items[].findings",
 	"vulnerabilities/hosts/{id} .host.findings",
 	"vulnerabilities/hosts/{id} .host.scan_block",
+	"vulnerabilities/hosts/{id} .host.scan_progress",
+	"vulnerabilities/hosts/{id} .host.no_coverage",
 	"vulnerabilities/hosts/{id} .findings",
 	"vulnerabilities/hosts/{id} .users",
 	"vulnerabilities/hosts/{id} .unmanaged",

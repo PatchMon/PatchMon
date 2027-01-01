@@ -346,7 +346,7 @@ export const RunOptionsSection = (props) => {
 };
 
 export const IntegrationsSection = (props) => {
-	const { disabled, idPrefix, mode } = props;
+	const { disabled, idPrefix, mode, scanStatus } = props;
 	const { bind } = bindSection("integrations", props);
 	return (
 		<SectionCard
@@ -375,11 +375,15 @@ export const IntegrationsSection = (props) => {
 				disabled={disabled}
 				{...bind("docker_bench_enabled")}
 			/>
-			<TriStateField
-				label="CVE scanning"
-				disabled={disabled}
-				{...bind("vuln_scanning_enabled")}
-			/>
+			<div>
+				<TriStateField
+					label="CVE scanning"
+					disabled={disabled}
+					{...bind("vuln_scanning_enabled")}
+					help="Turning this on starts a first scan by itself. Windows and FreeBSD hosts are not supported."
+				/>
+				{scanStatus}
+			</div>
 		</SectionCard>
 	);
 };

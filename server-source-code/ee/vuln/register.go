@@ -80,6 +80,7 @@ func Register(lic *license.Service) {
 				r.With(view).Get("/packages", a.listPackages)
 				r.With(view).Get("/hosts", a.listHosts)
 				r.With(view).Get("/hosts/{hostId}", a.getHost)
+				r.With(view).Get("/hosts/{hostId}/scan", a.hostScan)
 				r.With(view).Get("/findings", a.listFindings)
 				r.With(view).Get("/findings/server-names", a.listServerNames)
 				r.With(view).Get("/scans", a.listScans)

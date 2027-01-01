@@ -3,11 +3,13 @@ import { sortThreatRows } from "../vulnerabilities/ThreatMap";
 import {
 	asItems,
 	hostRefetchMs,
+	lastScanSummary,
 	limitReasonText,
 	normaliseCveDetail,
 	normaliseCveRow,
 	normaliseHostRow,
 	normaliseHostView,
+	scanResultMessage,
 	skipReasonText,
 } from "../vulnerabilities/vulnApi";
 import {
@@ -22,11 +24,13 @@ import {
 	formatEpss,
 	heatIntensity,
 	lastScanText,
+	listCutText,
 	planImpact,
 	riskTone,
 	sortActions,
 	sortListening,
 	systemName,
+	unsupportedText,
 	userFlags,
 } from "../vulnerabilities/vulnUtils";
 import { actionsFixture, summaryFixture } from "./fixtures/vulnerabilities";
@@ -102,6 +106,66 @@ describe("why a scan has no complete result", () => {
 		expect(at({ reason: "scan_running" })).toBe(5000);
 		expect(at({ reason: "policy_off" })).toBe(false);
 		expect(at(null)).toBe(false);
+	});
+});
+
+describe("what happened on a host", () => {
+	const finished = new Date();
+	finished.setHours(0, 1, 0, 0);
+	const last_scan = {
+		status: "completed",
+		finished_at: finished.toISOString(),
+		cves_found: 507,
+	};
+
+	it("says when it was scanned and what was found", () => {
+		expect(lastScanSummary(last_scan)).toBe(
+			"Scanned at 00:01, 507 CVEs found.",
+		);
+		expect(lastScanSummary({ ...last_scan, status: "failed" })).toBe(
+			"The last scan ended at 00:01 without a complete result.",
+		);
+		expect(lastScanSummary(null)).toBeNull();
+	});
+
+	it("explains a refused scan and links to its results", () => {
+		const message = scanResultMessage(
+			{
+				queued: [],
+				skipped: [
+					{
+						host_id: "h1",
+						reason: "daily_limit",
+						limit: 1,
+						last_scan,
+						next_scan_at: null,
+					},
+				],
+			},
+			{ host_ids: ["h1"] },
+		);
+		expect(message).toEqual({
+			level: "warning",
+			text: "Scanned at 00:01, 507 CVEs found. Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow.",
+			licenceLink: true,
+			resultsOf: "h1",
+		});
+	});
+
+	it("calls a cut list what it is", () => {
+		expect(listCutText({ items_cut: 4 })).toBe(
+			"4 packages have more CVEs than a scan lists. The newest ones of each are shown.",
+		);
+		expect(listCutText({ items_cut: 0 })).toBeNull();
+	});
+
+	it("names the systems that are not scanned", () => {
+		expect(unsupportedText("Microsoft Windows Server 2022")).toMatch(
+			/not supported on Windows\./,
+		);
+		expect(unsupportedText("FreeBSD 14.1")).toMatch(
+			/not supported on FreeBSD\./,
+		);
 	});
 });
 

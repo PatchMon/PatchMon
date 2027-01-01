@@ -941,7 +941,7 @@ describe("the monthly CVE limit", () => {
 		items_unanswered: 266,
 	};
 	const noDataText =
-		"The CVE service has no data for Debian 13, so 266 of 310 packages on this host could not be checked. Scan again later, or ask PatchMon support whether Debian 13 will be covered.";
+		"The CVE service has no data for Debian 13, so 266 of 310 packages on this host could not be checked. Scanning again does not change that. Ask PatchMon support about Debian 13.";
 
 	it("names the system without data and never shows the host as clean", async () => {
 		showHost(
@@ -959,7 +959,7 @@ describe("the monthly CVE limit", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByText(/No known vulnerabilities/)).toBeNull();
 		expect(screen.queryByText("Vulnerabilities (0)")).toBeNull();
-		expect(screen.getByRole("button", { name: "Scan again" })).toBeEnabled();
+		expect(screen.getByRole("button", { name: "Scan now" })).toBeEnabled();
 	});
 
 	it.each([
@@ -969,7 +969,7 @@ describe("the monthly CVE limit", () => {
 		],
 		[
 			{ reason: "retry_wait", limit: null },
-			/The last scan does not count towards today's limit\. You can scan again on 2 January at 00:00\./,
+			/The last scan does not count towards today's limit\. A new scan is possible on 2 January at 00:00\./,
 		],
 		[
 			{ reason: "scan_running", next: null },
@@ -992,6 +992,51 @@ describe("the monthly CVE limit", () => {
 			expect(screen.getByRole("button", { name: "Scan now" })).toBeDisabled();
 		},
 	);
+
+	it.each([
+		["requested", /The agent was asked to scan this host/],
+		["running", /A scan of this host is running\. The results appear here/],
+	])("shows a scan that is %s", async (scan_progress, text) => {
+		showHost(
+			{ cve_limit: null, scanned: false, scan_progress },
+			{ last_scan: null },
+		);
+		expect(await screen.findByText(text)).toBeInTheDocument();
+		expect(
+			screen.getByRole("button", { name: "Scan this host now" }),
+		).toBeDisabled();
+	});
+
+	it("says that Windows is not supported", async () => {
+		showHost(
+			{
+				cve_limit: null,
+				scanned: false,
+				os: "Windows Server 2022",
+				scan_block: { reason: "unsupported_os" },
+			},
+			{ last_scan: null },
+		);
+		expect(
+			await screen.findByText("CVE scanning is not supported on Windows."),
+		).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: /Scan/ })).toBeNull();
+	});
+
+	it("names a system without data before its first scan", async () => {
+		showHost(
+			{
+				cve_limit: null,
+				scanned: false,
+				os: "SUSE Linux Enterprise 15",
+				no_coverage: true,
+			},
+			{ last_scan: null },
+		);
+		expect(
+			await screen.findByText(/has no data for SUSE Linux Enterprise 15\./),
+		).toBeInTheDocument();
+	});
 
 	it("explains a first scan that could not reach the CVE service", async () => {
 		showHost(

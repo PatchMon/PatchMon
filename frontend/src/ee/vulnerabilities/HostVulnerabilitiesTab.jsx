@@ -53,6 +53,7 @@ import { useVulnScan } from "./useVulnScan";
 import {
 	hostRefetchMs,
 	isLimitReason,
+	lastScanSummary,
 	scanBlockText,
 	vulnAPI,
 	vulnKeys,
@@ -64,12 +65,15 @@ import {
 	formatCvss,
 	formatEpss,
 	lastScanText,
+	listCutText,
+	noCoverageText,
 	noVersionText,
 	SEVERITIES,
 	SEVERITY_META,
 	scanProblemText,
 	severityRank,
 	sortActions,
+	unsupportedText,
 } from "./vulnUtils";
 
 const Stat = ({ label, value, tone = "" }) => (
@@ -85,8 +89,26 @@ const Stat = ({ label, value, tone = "" }) => (
 
 const VULN_PAGE = 50;
 
-const ScanBlockNote = ({ id, block, workspacesOn }) => (
+const PROGRESS_TEXT = {
+	requested:
+		"The agent was asked to scan this host. The scan starts by itself, and the results appear here.",
+	running:
+		"A scan of this host is running. The results appear here when it ends.",
+};
+
+const ScanProgress = ({ text }) => (
+	<span
+		role="status"
+		className="flex items-center gap-2 text-sm text-primary-700 dark:text-primary-300"
+	>
+		<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+		{text}
+	</span>
+);
+
+const ScanBlockNote = ({ id, block, lastScan, workspacesOn }) => (
 	<span id={id} className="text-xs text-warning-700 dark:text-warning-300">
+		{block.reason === "daily_limit" && lastScan ? `${lastScan} ` : ""}
 		{scanBlockText(block, workspacesOn)}
 		{isLimitReason(block.reason) && (
 			<>
@@ -168,13 +190,19 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 			? { reason: host.limit_reason, limit: host.limit_value }
 			: null);
 	const showsBlock =
-		blocked && (canScan || isLimitReason(blocked.reason)) && !clientMode;
+		blocked &&
+		!(host.scan_progress && blocked.reason === "scan_running") &&
+		(canScan || isLimitReason(blocked.reason)) &&
+		!clientMode;
 	const problemOptions = {
 		os: host.os,
 		provider: clientMode || inWorkspace,
 	};
 	const problem = scanProblemText(data?.last_scan, problemOptions);
 	const lastScan = lastScanText(data?.last_scan, problemOptions);
+	const progress = PROGRESS_TEXT[host.scan_progress];
+	const scanLabel =
+		problem && data?.last_scan?.reason !== "no_data" ? "Scan again" : null;
 	const known = (value) => (host.not_checked ? null : value);
 	const presetHost = { id: hostId, hostname: name, friendly_name: name };
 
@@ -182,6 +210,17 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const missing = error?.response?.status === 404;
 	if (error && !missing && !data) {
 		return <ErrorPanel error={error} onRetry={refetch} />;
+	}
+
+	if (blocked?.reason === "unsupported_os") {
+		return (
+			<div className="card">
+				<EmptyState icon={ScanSearch} title={unsupportedText(host.os)}>
+					Only Linux and macOS hosts are scanned. Turning CVE scanning on for
+					this host has no effect.
+				</EmptyState>
+			</div>
+		);
 	}
 
 	if (missing || data?.host?.scanned === false) {
@@ -202,30 +241,35 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<button
 								type="button"
 								onClick={() => scan.run({ host_ids: [hostId] })}
-								disabled={scan.isPending || Boolean(blocked)}
+								disabled={scan.isPending || Boolean(blocked || progress)}
 								aria-describedby={showsBlock ? "scan-block" : undefined}
 								className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
 							>
 								<ScanSearch className="h-4 w-4" />
-								{problem ? "Scan again" : "Scan this host now"}
+								{scanLabel ?? "Scan this host now"}
 							</button>
 						) : null
 					}
 				>
-					{host.cve_limit
-						? cveLimitText(host.cve_limit)
-						: problem
-							? problem
-							: showsBlock
-								? null
-								: clientMode
-									? "Results show here after its first scan. Ask your provider if you expected one."
-									: "The agent sends an inventory once a day. Results show here after the first scan."}
+					{host.cve_limit ? (
+						cveLimitText(host.cve_limit)
+					) : progress ? (
+						<ScanProgress text={progress} />
+					) : problem ? (
+						problem
+					) : host.no_coverage ? (
+						noCoverageText(host.os)
+					) : showsBlock ? null : clientMode ? (
+						"Results show here after its first scan. Ask your provider if you expected one."
+					) : (
+						"The agent sends an inventory once a day. Results show here after the first scan."
+					)}
 					{showsBlock && (
 						<span className="mt-2 block">
 							<ScanBlockNote
 								id="scan-block"
 								block={blocked}
+								lastScan={lastScanSummary(data?.last_scan)}
 								workspacesOn={workspacesOn}
 							/>
 						</span>
@@ -299,6 +343,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<ScanBlockNote
 								id="scan-block"
 								block={blocked}
+								lastScan={lastScanSummary(data?.last_scan)}
 								workspacesOn={workspacesOn}
 							/>
 						)}
@@ -317,12 +362,12 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<button
 								type="button"
 								onClick={() => scan.run({ host_ids: [hostId] })}
-								disabled={scan.isPending || Boolean(blocked)}
+								disabled={scan.isPending || Boolean(blocked || progress)}
 								aria-describedby={showsBlock ? "scan-block" : undefined}
 								className="btn-outline flex items-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50"
 							>
 								<ScanSearch className="h-4 w-4" />
-								{problem ? "Scan again" : "Scan now"}
+								{scanLabel ?? "Scan now"}
 							</button>
 						)}
 						<Link
@@ -393,6 +438,12 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						{cveLimitText(host.cve_limit, {
 							resultsFrom: host.not_checked ? null : host.last_scan_at,
 						})}
+					</p>
+				)}
+				{progress && <ScanProgress text={progress} />}
+				{listCutText(data?.last_scan) && (
+					<p className="text-sm text-secondary-600 dark:text-white/80">
+						{listCutText(data.last_scan)}
 					</p>
 				)}
 				{lastScan && (

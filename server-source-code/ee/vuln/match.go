@@ -33,6 +33,7 @@ const (
 	queueVuln      = "vuln"
 	matchCacheTTL  = 24 * time.Hour
 	cveCacheTTL    = 7 * 24 * time.Hour
+	unscoredTTL    = 20 * time.Hour
 	staleScanAfter = 2 * time.Hour
 	fetchLockWait  = 30 * time.Second
 	// A waiting scan looks for a slot again after deferDelay to twice that, for about half an hour.
@@ -150,8 +151,15 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		s := "A newer inventory from this host replaced this scan"
 		errMsg = &s
 	default:
-		if notes := stats.incomplete(); notes != "" {
-			status, errMsg = "partial", &notes
+		notes := stats.incomplete()
+		if notes != "" {
+			status = "partial"
+		}
+		if stats.truncated > 0 {
+			notes = strings.TrimPrefix(fmt.Sprintf("%s; %s %d", notes, listCutMark, stats.truncated), "; ")
+		}
+		if notes != "" {
+			errMsg = &notes
 		}
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -300,9 +308,6 @@ func (st *matchStats) incomplete() string {
 	if left := st.unanswered - st.noData - st.unrecognised; left > 0 {
 		notes = append(notes, fmt.Sprintf("%d items not answered by the CVE service", left))
 	}
-	if st.truncated > 0 {
-		notes = append(notes, fmt.Sprintf("%d items had more than %d CVEs and list only the newest %d", st.truncated, maxVulnsPerItem, maxVulnsPerItem))
-	}
 	return strings.Join(append(notes, st.cut...), "; ")
 }
 
@@ -348,7 +353,7 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	if err != nil {
 		return st, err
 	}
-	if len(m.unknownChangelogCVEs(ctx, q, items, now)) > 0 {
+	if len(m.changelogCVEsToAsk(ctx, q, items, now)) > 0 {
 		c, err := m.api.credential(m.licenceDoc(ctx, p.Host), p.Host)
 		if err == nil {
 			var n int
@@ -523,6 +528,26 @@ func (m *matcher) unknownChangelogCVEs(ctx context.Context, q *db.Queries, items
 	return out
 }
 
+// changelogCVEsToAsk lists the unknown changelog CVEs, then those without a severity, which the CVE service can have by now.
+func (m *matcher) changelogCVEsToAsk(ctx context.Context, q *db.Queries, items []plannedItem, now time.Time) []string {
+	out := m.unknownChangelogCVEs(ctx, q, items, now)
+	ids := changelogIDs(items)
+	if len(ids) == 0 || len(out) >= maxEnrichPerScan {
+		return out
+	}
+	unscored, err := q.ListUnscoredVulnCveIDs(ctx, db.ListUnscoredVulnCveIDsParams{Ids: ids, Before: ts(now.Add(-unscoredTTL))})
+	if err != nil {
+		return out
+	}
+	slices.Sort(unscored)
+	for _, id := range unscored {
+		if len(out) < maxEnrichPerScan && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 // enrichLocked takes the context's enrichment lock without waiting and skips when another scan holds it;
 // the next scan picks up whatever is still missing. Matching never waits on this lock.
 func (m *matcher) enrichLocked(ctx context.Context, d *database.DB, cred credential, items []plannedItem, now time.Time) (int, error) {
@@ -534,7 +559,7 @@ func (m *matcher) enrichLocked(ctx context.Context, d *database.DB, cred credent
 	if ok, err := d.Queries.WithTx(tx).TryLockVulnEnrich(ctx); err != nil || !ok {
 		return 0, err
 	}
-	ids := m.unknownChangelogCVEs(ctx, d.Queries, items, now)
+	ids := m.changelogCVEsToAsk(ctx, d.Queries, items, now)
 	if len(ids) == 0 {
 		return 0, nil
 	}

@@ -822,15 +822,12 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 				row = addLimit(hostRow(s, "", nil), s, atLimit)
 				break
 			}
-			reason, at := a.scanBlock(ctx, q, s, limits, scanGateReasons(ctx, a.d.VulnScanGate, []string{hostID})[hostID])
-			shown := ""
-			if reason == skipHostLimit || reason == skipDailyLimit {
-				shown = reason
+			state, shown := a.scanState(r, q, s, limits), ""
+			if block, ok := state["scan_block"].(map[string]any); ok && (block["reason"] == skipHostLimit || block["reason"] == skipDailyLimit) {
+				shown, _ = block["reason"].(string)
 			}
 			row = addLimit(hostRow(s, shown, limits.value(shown)), s, atLimit)
-			if reason != "" {
-				row["scan_block"] = map[string]any{"reason": reason, "limit": limits.value(reason), "next_scan_at": at}
-			}
+			maps.Copy(row, state)
 			break
 		}
 	}
@@ -996,7 +993,7 @@ func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(rows))
 	for _, s := range rows {
 		row := readOutcome(s.Status, s.Error, s.ItemsTotal, s.ItemsUnanswered).fields()
-		maps.Copy(row, map[string]any{"os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "id": s.ID, "host_id": s.HostID, "hostname": s.Hostname, "trigger": s.Trigger, "status": s.Status,
+		maps.Copy(row, map[string]any{"os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "id": s.ID, "host_id": s.HostID, "hostname": s.Hostname, "trigger": s.Trigger,
 			"started_at": tsPtr(s.StartedAt), "finished_at": tsPtr(s.FinishedAt), "items_total": s.ItemsTotal, "items_sent": s.ItemsSent, "items_unanswered": s.ItemsUnanswered,
 			"cache_hits": s.CacheHits, "cves_found": s.CvesFound})
 		out = append(out, row)
@@ -1088,6 +1085,9 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		}
 		if at != nil {
 			entry["next_scan_at"] = at
+		}
+		if len(req.HostIDs) == 1 && (reason == skipDailyLimit || reason == skipRetryWait) {
+			entry["last_scan"] = a.lastScan(ctx, q, s.HostID)
 		}
 		skipped = append(skipped, entry)
 	}

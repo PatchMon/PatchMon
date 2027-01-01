@@ -1,5 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import { useToast } from "../../contexts/ToastContext";
 import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
@@ -35,13 +36,23 @@ export const useVulnScan = () => {
 		mutationFn: ({ body }) => vulnAPI.scan(body),
 		onSuccess: (res, { body, done }) => {
 			const m = scanResultMessage(res, body);
-			const content = m.licenceLink ? (
-				<span>
-					{m.text} <LicenceLimitLink />
-				</span>
-			) : (
-				m.text
-			);
+			const content =
+				m.licenceLink || m.resultsOf ? (
+					<span>
+						{m.text}{" "}
+						{m.resultsOf && (
+							<Link
+								to={`/hosts/${m.resultsOf}?tab=vulnerabilities`}
+								className="underline font-medium"
+							>
+								See the results
+							</Link>
+						)}{" "}
+						{m.licenceLink && <LicenceLimitLink />}
+					</span>
+				) : (
+					m.text
+				);
 			if (m.level === "warning") toast.warning(content);
 			else toast.success(content);
 			done?.();

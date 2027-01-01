@@ -45,7 +45,7 @@ SELECT (EXISTS (SELECT 1 FROM vuln_scans s WHERE s.id = @id AND s.running_since 
         WHERE s.host_id = @host_id AND s.id <> @id AND s.error = @message::text AND s.started_at >= i.received_at))::bool;
 
 -- name: GetLastVulnScanResult :one
-SELECT status, error, finished_at, items_total, items_unanswered FROM vuln_scans WHERE host_id = @host_id AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1;
+SELECT status, error, finished_at, items_total, items_unanswered, cves_found FROM vuln_scans WHERE host_id = @host_id AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1;
 
 -- name: ListVulnHostsAtCveLimit :many
 SELECT l.host_id, l.status, l.error
@@ -128,6 +128,9 @@ DELETE FROM vuln_match_cache WHERE fetched_at < @before;
 
 -- name: ListFreshVulnCveIDs :many
 SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND fetched_at > @fresh_after;
+
+-- name: ListUnscoredVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY(@ids::text[]) AND severity = 'unknown' AND doc <> '{}'::jsonb AND fetched_at <= @before;
 
 -- name: UpsertVulnCve :one
 WITH prev AS (SELECT rejected FROM vuln_cves WHERE id = @id)
@@ -400,10 +403,19 @@ FROM (
     WHERE s.host_id = @host_id AND s.started_at >= CURRENT_DATE AND s.trigger <> 'feed'
 ) t;
 
+-- name: GetVulnScanProgress :one
+-- Whether a scan of the host runs, and whether its agent was asked for one in the last 5 minutes and has not sent it yet.
+SELECT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = h.id AND s.status = 'matching' AND COALESCE(s.touched_at, s.started_at) >= @stale_before)::bool AS running,
+       COALESCE(a.at > NOW() - INTERVAL '5 minutes' AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = h.id AND s.trigger <> 'feed' AND s.started_at >= a.at), FALSE)::bool AS requested
+FROM hosts h
+LEFT JOIN vuln_manual_requests m ON m.host_id = h.id
+CROSS JOIN LATERAL (SELECT GREATEST(h.vuln_scan_enabled_at, m.requested_at) AS at) a
+WHERE h.id = @host_id;
+
 -- name: TouchVulnCveStubs :exec
 INSERT INTO vuln_cves (id, doc, fetched_at)
 SELECT unnest(@ids::text[]), '{}'::jsonb, NOW()
-ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb;
+ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb OR vuln_cves.severity = 'unknown';
 
 -- name: LockVulnHostSlots :exec
 SELECT pg_advisory_xact_lock(7243150917204552);

@@ -5,12 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 )
 
 const (
@@ -22,7 +26,10 @@ const (
 	noDataMark       = "cve_no_data"
 	unrecognisedMark = "cve_unrecognised"
 	failedMark       = "scan_failed"
+	listCutMark      = "cve_list_cut"
 )
+
+var oldListCut = regexp.MustCompile(`^(\d+) items had more than \d+ CVEs and list only the newest \d+$`)
 
 // Why a scan brought no complete result.
 const (
@@ -103,6 +110,8 @@ func failureProblem(err error) string {
 }
 
 type scanOutcome struct {
+	status       string
+	listsCut     int
 	problem      string
 	resets       *time.Time
 	unrecognised int
@@ -111,22 +120,28 @@ type scanOutcome struct {
 }
 
 func (o scanOutcome) fields() map[string]any {
-	return map[string]any{"reason": optionalText(o.problem), "resets_at": o.resets, "error": o.rest, "items_no_data": o.noData, "items_unrecognised": o.unrecognised}
+	return map[string]any{"status": o.status, "items_cut": o.listsCut, "reason": optionalText(o.problem), "resets_at": o.resets, "error": o.rest, "items_no_data": o.noData, "items_unrecognised": o.unrecognised}
 }
 
 // readOutcome reads what is stored about the end of a scan. Text of a failure can be internal, so it stays out.
 func readOutcome(status string, note *string, total, unanswered int32) scanOutcome {
-	var o scanOutcome
+	o := scanOutcome{status: status}
 	reached, resets, rest := readLimitNote(note)
 	var others []string
 	if rest != nil {
 		for _, n := range strings.Split(*rest, "; ") {
+			if old := oldListCut.FindStringSubmatch(n); old != nil {
+				o.listsCut, _ = strconv.Atoi(old[1])
+				continue
+			}
 			mark, value, _ := strings.Cut(n, " ")
 			switch mark {
 			case noDataMark:
 				_, _ = fmt.Sscan(value, &o.noData)
 			case unrecognisedMark:
 				_, _ = fmt.Sscan(value, &o.unrecognised)
+			case listCutMark:
+				_, _ = fmt.Sscan(value, &o.listsCut)
 			case failedMark:
 				o.problem = value
 			default:
@@ -155,5 +170,43 @@ func readOutcome(status string, note *string, total, unanswered int32) scanOutco
 	if status != "failed" && text != "" {
 		o.rest = &text
 	}
+	if status == "partial" && o.problem == "" && o.rest == nil && o.listsCut > 0 {
+		o.status = "completed"
+	}
 	return o
+}
+
+// scanState is what the pages say about the scans of a host: whether one can start, whether one is on its way, and how the last one ended.
+func (a *api) scanState(r *http.Request, q *db.Queries, s db.ListVulnHostStatesRow, l scanLimits) map[string]any {
+	ctx := r.Context()
+	out := map[string]any{"scan_block": nil, "scan_progress": nil, "no_coverage": !s.Scanned && !unsupportedOS(s.OsType) && a.lacksCoverage(ctx, s.OsType)}
+	reason, at := a.scanBlock(ctx, q, s, l, scanGateReasons(ctx, a.d.VulnScanGate, []string{s.HostID})[s.HostID])
+	if reason != "" {
+		out["scan_block"] = map[string]any{"reason": reason, "limit": l.value(reason), "next_scan_at": at}
+	}
+	if p, err := q.GetVulnScanProgress(ctx, db.GetVulnScanProgressParams{HostID: s.HostID, StaleBefore: ts(time.Now().Add(-staleScanAfter))}); err == nil {
+		if p.Running {
+			out["scan_progress"] = "running"
+		} else if p.Requested && reason == "" {
+			out["scan_progress"] = "requested"
+		}
+	}
+	return out
+}
+
+// hostScan handles GET /vulnerabilities/hosts/{hostId}/scan.
+func (a *api) hostScan(w http.ResponseWriter, r *http.Request) {
+	ctx, q, hostID := r.Context(), a.q(r), chi.URLParam(r, "hostId")
+	states, err := q.ListVulnHostStates(ctx, &hostID)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load the host")
+		return
+	}
+	if len(states) == 0 {
+		handler.Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	out := a.scanState(r, q, states[0], a.scanLimits(r, q))
+	out["os"], out["last_scan"] = strings.TrimSpace(states[0].OsType+" "+states[0].OsVersion), a.lastScan(ctx, q, hostID)
+	handler.JSON(w, http.StatusOK, out)
 }

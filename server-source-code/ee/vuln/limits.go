@@ -492,7 +492,7 @@ func (a *api) lastScan(ctx context.Context, q *db.Queries, hostID string) map[st
 		}
 	}
 	out := o.fields()
-	out["status"], out["finished_at"], out["items_total"], out["items_unanswered"] = s.Status, tsPtr(s.FinishedAt), s.ItemsTotal, s.ItemsUnanswered
+	out["finished_at"], out["items_total"], out["items_unanswered"], out["cves_found"] = tsPtr(s.FinishedAt), s.ItemsTotal, s.ItemsUnanswered, s.CvesFound
 	return out
 }
 

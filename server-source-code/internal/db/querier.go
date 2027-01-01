@@ -820,6 +820,8 @@ type Querier interface {
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
 	// The scans of a host today, and how many of them brought no result through no fault of the user. Those of the change feed use no allowance.
 	GetVulnScanDay(ctx context.Context, arg GetVulnScanDayParams) (GetVulnScanDayRow, error)
+	// Whether a scan of the host runs, and whether its agent was asked for one in the last 5 minutes and has not sent it yet.
+	GetVulnScanProgress(ctx context.Context, arg GetVulnScanProgressParams) (GetVulnScanProgressRow, error)
 	GetWorkspace(ctx context.Context, id string) (MspWorkspace, error)
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
@@ -1162,6 +1164,7 @@ type Querier interface {
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
 	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perKind int32) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
 	ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit int32) ([]ListUnclassifiedFailedPatchRunsRow, error)
+	ListUnscoredVulnCveIDs(ctx context.Context, arg ListUnscoredVulnCveIDsParams) ([]string, error)
 	ListUnsettledSnapshots(ctx context.Context, now pgtype.Timestamptz) ([]ListUnsettledSnapshotsRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
 	ListUserIDsByRole(ctx context.Context, role string) ([]string, error)

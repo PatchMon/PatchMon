@@ -379,7 +379,7 @@ const PROBLEM_TEXT = {
 	unreachable: () =>
 		"PatchMon could not reach the CVE service. Scan again in a few minutes. If it keeps happening, whoever runs this PatchMon server should check that it can reach the CVE service.",
 	no_data: (scan, system, provider) =>
-		`The CVE service has no data for ${system}, so ${packagesOf(scan.items_no_data, scan.items_total)} on this host could not be checked. Scan again later, or ask ${provider ? "your provider" : "PatchMon support"} whether ${system} will be covered.`,
+		`The CVE service has no data for ${system}, so ${packagesOf(scan.items_no_data, scan.items_total)} on this host could not be checked. Scanning again does not change that. Ask ${provider ? "your provider" : "PatchMon support"} about ${system}.`,
 	unrecognised: (scan) =>
 		`The CVE service did not recognise ${packagesOf(scan.items_unrecognised, scan.items_total)} on this host, so their CVEs are not listed here. Scanning again does not change that: check these packages with their vendor.`,
 	unanswered: (scan) =>
@@ -403,6 +403,24 @@ export const foundNothingKnown = (scan) =>
 		2 * (Number(scan?.items_unanswered) || 0) >
 			(Number(scan?.items_total) || 0));
 
+export const listCutText = (scan) => {
+	const n = Number(scan?.items_cut) || 0;
+	if (n === 0) return null;
+	return `${n.toLocaleString("en-GB")} ${n === 1 ? "package has" : "packages have"} more CVEs than a scan lists. The newest ones of each are shown.`;
+};
+
+export const unsupportedText = (os) => {
+	const name = ["Windows", "FreeBSD"].find((n) =>
+		String(os || "")
+			.toLowerCase()
+			.includes(n.toLowerCase()),
+	);
+	return `CVE scanning is not supported on ${name ?? "this system"}.`;
+};
+
+export const noCoverageText = (os) =>
+	`The CVE service has no data for ${systemName(os)}. A scan can show open ports and other findings, but not the CVEs of this system's packages.`;
+
 export const scanErrorText = (scan, options) =>
 	[
 		scan?.reason === "cve_limit"
@@ -412,6 +430,7 @@ export const scanErrorText = (scan, options) =>
 				})
 			: scanProblemText(scan, { os: scan?.os, ...options }),
 		scan?.error,
+		listCutText(scan),
 	]
 		.filter(Boolean)
 		.join(" ");
