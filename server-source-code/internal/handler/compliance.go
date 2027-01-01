@@ -1177,7 +1177,7 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 	JSON(w, http.StatusOK, scanTriggerResponse(info.ID, hostID, agentConnectedHere(r.Context(), h.registry, host.ApiID)))
 }
 
-const scanRunningMessage = "A scan is already queued or running on this host"
+const scanRunningMessage = "A scan is already queued or running on this host. Cancel it to start another one at once."
 
 // startScan queues a scan of a host that has none. A refused one leaves a cancel that is under way alone.
 func (h *ComplianceHandler) startScan(ctx context.Context, p queue.RunScanPayload) (*asynq.TaskInfo, error) {

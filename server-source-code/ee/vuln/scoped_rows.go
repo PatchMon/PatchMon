@@ -11,7 +11,7 @@ import (
 func scopedCVERows(q *store.APIQuery, only string) *store.APIQuery {
 	return q.Select(`v.cve_id AS id, COALESCE(c.severity, 'unknown') AS severity, c.cvss, c.cvss_vector, c.epss, c.epss_percentile, COALESCE(c.kev, FALSE) AS known_exploited,
 		COALESCE(c.kev_ransomware, FALSE) AS known_ransomware, COALESCE(c.has_exploit, FALSE) AS has_exploit, COALESCE(c.remote, FALSE) AS remote, c.published, left(c.summary, 2000) AS summary,
-		`+rankStatusSQL+` AS status, v.exposed, v.hosts_count,
+		`+fixStateSQL(rankStatusSQL)+` AS fix_state, `+confirmedSQL(rankStatusSQL)+` AS confirmed, v.exposed, v.hosts_count,
 		ARRAY(SELECT DISTINCT p.package_name FROM host_vulnerabilities p WHERE p.cve_id = v.cve_id AND `+q.Hosts("p.host_id")+` ORDER BY 1 LIMIT 50) AS packages`,
 		`(SELECT cve_id, MAX(rank) AS rank, bool_or(exposed) AS exposed, COUNT(*) AS hosts_count
 			FROM (SELECT cve_id, host_id, MAX(`+statusRankSQL+`) AS rank, bool_or(exposed) AS exposed FROM host_vulnerabilities WHERE `+q.Hosts("host_id")+only+` GROUP BY 1, 2) h GROUP BY cve_id) v
@@ -20,7 +20,8 @@ func scopedCVERows(q *store.APIQuery, only string) *store.APIQuery {
 
 func scopedCVEs(ctx context.Context, p url.Values) *store.APIQuery {
 	q := scopedCVERows(store.NewAPIQuery(ctx, p), "")
-	return q.OneOf("severity", "COALESCE(c.severity, 'unknown') = %s", severityByRank...).OneOf("status", rankStatusSQL+" = %s", statusByRank[1:]...).
+	return q.OneOf("severity", "COALESCE(c.severity, 'unknown') = %s", severityByRank...).OneOf("fix_state", fixStateSQL(rankStatusSQL)+" = %s", fixStates...).
+		Flag("confirmed", confirmedSQL(rankStatusSQL), "NOT "+confirmedSQL(rankStatusSQL)).
 		Filter("search", "(v.cve_id ILIKE '%' || %s || '%' OR c.summary ILIKE '%' || %s || '%')").
 		Flag("known_exploited", "COALESCE(c.kev, FALSE)", "NOT COALESCE(c.kev, FALSE)").Flag("fixable", atRank("v.rank", statusFixable), "NOT "+atRank("v.rank", statusFixable)).
 		Filter("host_id", "EXISTS (SELECT 1 FROM host_vulnerabilities own WHERE own.cve_id = v.cve_id AND own.host_id = %s AND "+q.Hosts("own.host_id")+")")
@@ -36,18 +37,23 @@ func scopedCVEExists(ctx context.Context, id string) *store.APIQuery {
 	return q.Select("v.cve_id", "(SELECT cve_id FROM host_vulnerabilities WHERE cve_id = "+q.Arg(id)+" AND "+q.Hosts("host_id")+" LIMIT 1) v", "")
 }
 
-const scopedAffected = `v.package_name AS package, v.source_package, v.installed_version, v.fixed_version, v.candidate_version, v.status, v.exposed, v.source, v.first_seen, v.last_seen`
+var scopedAffected = `v.package_name AS package, v.source_package, v.installed_version, v.fixed_version, v.candidate_version, ` + fixStateSQL("v.status") + ` AS fix_state, ` +
+	confirmedSQL("v.status") + ` AS confirmed, v.exposed, v.source, v.first_seen, v.last_seen`
+
+func byFixState(q *store.APIQuery) *store.APIQuery {
+	return q.OneOf("fix_state", fixStateSQL("v.status")+" = %s", fixStates...).Flag("confirmed", confirmedSQL("v.status"), "NOT "+confirmedSQL("v.status"))
+}
 
 func scopedCVEHosts(ctx context.Context, p url.Values, id string) *store.APIQuery {
 	q := store.NewAPIQuery(ctx, p)
-	return q.Where(q.Hosts("v.host_id")).Where("v.cve_id = "+q.Arg(id)).OneOf("status", "v.status = %s", statusByRank[1:]...).
+	return byFixState(q.Where(q.Hosts("v.host_id")).Where("v.cve_id = "+q.Arg(id))).
 		Select("v.host_id, h.friendly_name, h.hostname, "+scopedAffected, "host_vulnerabilities v JOIN hosts h ON h.id = v.host_id",
 			"h.friendly_name, v.host_id, v.package_name, v.source_package")
 }
 
 func scopedHostVulnerabilities(ctx context.Context, p url.Values, hostID string) *store.APIQuery {
 	q := store.NewAPIQuery(ctx, p).Large()
-	return q.Where(q.Hosts("v.host_id")).Where("v.host_id = "+q.Arg(hostID)).OneOf("status", "v.status = %s", statusByRank[1:]...).
+	return byFixState(q.Where(q.Hosts("v.host_id")).Where("v.host_id = "+q.Arg(hostID))).
 		OneOf("severity", "COALESCE(c.severity, 'unknown') = %s", severityByRank...).
 		Select("v.cve_id, COALESCE(c.severity, 'unknown') AS severity, c.cvss, c.epss, COALESCE(c.kev, FALSE) AS known_exploited, c.summary, "+scopedAffected,
 			"host_vulnerabilities v LEFT JOIN vuln_cves c ON c.id = v.cve_id", "COALESCE(c.kev, FALSE) DESC, "+severityRankSQL+" DESC, v.cve_id DESC, v.package_name, v.source_package")
@@ -76,7 +82,8 @@ func scopedHosts(ctx context.Context, p url.Values, m hostMarks) *store.APIQuery
 	return q.Where(q.Hosts("h.id")).Filter("host_id", "h.id = %s").Flag("scanned", scanned, "NOT "+scanned).
 		Select(`h.id AS host_id, h.friendly_name, h.hostname, h.os_type, h.os_version, `+scanned+` AS scanned, h.id = ANY(`+q.Arg(m.unchecked)+`::text[]) AS not_checked,
 		h.id = ANY(`+q.Arg(m.incomplete)+`::text[]) AS last_scan_incomplete,
-		h.id = ANY(`+q.Arg(m.fewer)+`::text[]) AS counts_incomplete, s.matched_at AS last_scan_at,
+		h.id = ANY(`+q.Arg(m.fewer)+`::text[]) AS counts_incomplete, COALESCE(`+q.Arg(m.cutLists)+`::jsonb -> h.id, '[]') AS cut_lists,
+		(`+q.Arg(m.since)+`::jsonb ->> h.id)::timestamptz AT TIME ZONE 'UTC' AS not_checked_since, s.matched_at AS last_scan_at,
 		round(COALESCE(s.risk, 0)::numeric, 1)::float8 AS risk, COALESCE(s.cves, 0) AS cves, COALESCE(s.critical, 0) AS critical, COALESCE(s.high, 0) AS high, COALESCE(s.medium, 0) AS medium,
 		COALESCE(s.low, 0) AS low, COALESCE(s.kev, 0) AS known_exploited, COALESCE(s.fixable, 0) AS fixable, COALESCE(s.no_fix, 0) AS no_fix, COALESCE(s.unconfirmed, 0) AS unconfirmed,
 		COALESCE(s.findings, 0) AS findings, COALESCE(s.exposed, FALSE) AS exposed, COALESCE(s.reboot_required OR s.reboot > 0, FALSE) AS reboot_pending`,

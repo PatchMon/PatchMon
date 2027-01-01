@@ -43,6 +43,13 @@ const ComplianceHostDetail = () => {
 		},
 		onError: (error) => {
 			const errorMsg = error.response?.data?.error || error.message;
+			if (error.response?.status === 409) {
+				queryClient.invalidateQueries({
+					queryKey: ["compliance-active-scans"],
+				});
+				toast.info(`${errorMsg} You can cancel it on Security Compliance.`);
+				return;
+			}
 			toast.error(`Failed to start scan: ${errorMsg}`);
 		},
 	});

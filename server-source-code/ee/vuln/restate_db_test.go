@@ -242,14 +242,20 @@ func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 	}
 	getJSON(t, r.pages, "/api/summary", &api)
 	same("the API summary", map[string]int{statusFixable: api.Fixable, statusRebootRequired: api.Reboot, statusNotOffered: api.NotOffered, statusUnknown: api.FixUnknown, statusNoFix: api.NoFix, statusUnconfirmed: api.Unconfirmed}, want)
-	var listed struct{ CVEs []struct{ ID, Status string } }
-	getJSON(t, r.pages, "/api/cves?limit=500", &listed)
-	inAPI := map[string]string{}
-	for _, c := range listed.CVEs {
-		inAPI[c.ID] = c.Status
+	type apiCVE struct {
+		ID        string
+		FixState  string `json:"fix_state"`
+		Confirmed bool
 	}
-	if !maps.Equal(inAPI, all) {
-		t.Errorf("the API lists %v, want %v", inAPI, all)
+	var listed struct{ CVEs []apiCVE }
+	getJSON(t, r.pages, "/api/cves?limit=500", &listed)
+	if len(listed.CVEs) != len(all) {
+		t.Errorf("the API lists %d CVEs, want %d", len(listed.CVEs), len(all))
+	}
+	for _, c := range listed.CVEs {
+		if s := all[c.ID]; c.FixState != FixState(s) || c.Confirmed != (s != statusUnconfirmed) {
+			t.Errorf("the API says %+v, the page %s", c, s)
+		}
 	}
 	listed.CVEs = nil
 	getJSON(t, r.pages, "/api/cves?limit=500&fixable=true", &listed)

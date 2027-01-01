@@ -10,9 +10,10 @@ import (
 )
 
 func TestALockHeldApartLeavesThePoolFree(t *testing.T) {
+	url := pgtest.URL(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	d, err := pgtest.Connect(ctx, pgtest.URL(t), 1, 1)
+	d, err := pgtest.Connect(ctx, url, 1, 1)
 	if err != nil {
 		t.Fatal(err)
 	}

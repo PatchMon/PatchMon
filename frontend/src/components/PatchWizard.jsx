@@ -3047,7 +3047,9 @@ function PatchWizardSteps({
 												</strong>{" "}
 												did not respond to validation and may be offline.{" "}
 												{waiting === offline.length
-													? `${many ? "They are" : "It is"} patched without validation once approved and back online.`
+													? many
+														? "They wait for approval. Those approved before their host is back online are patched without validation."
+														: "It waits for approval. If it is approved before the host is back online, it is patched without validation."
 													: many
 														? "They will patch without validation once the hosts are back online."
 														: "It will patch without validation once the host is back online."}

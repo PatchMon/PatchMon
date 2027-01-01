@@ -218,7 +218,7 @@ func TestScanMarksStayInReach(t *testing.T) {
 	for _, h := range []string{"in", "out"} {
 		r.addHost(h)
 		r.exec(`INSERT INTO vuln_host_state (host_id, matched_at) VALUES ($1, NOW())`, h)
-		r.exec(`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, finished_at, items_total, error) VALUES ($1, $1, 'agent', 'completed', NOW(), NOW(), 3, 'cve_list_cut 1')`, h)
+		r.exec(`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, finished_at, items_total, error) VALUES ($1, $1, 'agent', 'completed', NOW(), NOW(), 3, 'cve_list_cut 1; cve_cut_lists pkg-' || $1 || '=1/300')`, h)
 	}
 	r.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'G', NOW())`)
 	r.exec(`INSERT INTO host_group_memberships (id, host_id, host_group_id) VALUES ('m', 'in', 'g')`)
@@ -233,6 +233,11 @@ func TestScanMarksStayInReach(t *testing.T) {
 		if ids := slices.Sorted(maps.Keys(got)); err != nil || !slices.Equal(ids, tc.want) {
 			t.Errorf("%s: %v %v, want %v", name, ids, err, tc.want)
 		}
+	}
+	rec := httptest.NewRecorder()
+	(&api{d: server.ModuleDeps{DB: r.d}}).scopedHosts(rec, httptest.NewRequest(http.MethodGet, "/", nil).WithContext(hostctx.WithDB(limited, r.d)))
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"pkg-in"`) || strings.Contains(body, "out") {
+		t.Errorf("the hosts of a limited credential: %d %s", rec.Code, body)
 	}
 }
 

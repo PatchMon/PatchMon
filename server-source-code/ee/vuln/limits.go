@@ -584,13 +584,24 @@ func (l hostAtLimit) notChecked() bool {
 	return l.unanswered || l.reached && !l.stored
 }
 
+func (l hostAtLimit) uncheckedSince() *time.Time {
+	if l.notChecked() || l.stale {
+		return l.checked
+	}
+	return nil
+}
+
 // hostMarks are the hosts that are not checked, those whose last scan was incomplete, and those whose counts are a lower limit, with the packages
 // whose list the CVE service cut, as "host/package".
-type hostMarks struct{ unchecked, incomplete, fewer, cut []string }
+type hostMarks struct {
+	unchecked, incomplete, fewer, cut []string
+	cutLists, since                   string
+}
 
 func markHosts(ctx context.Context, q *db.Queries) (hostMarks, error) {
 	atLimit, err := hostsAtLimit(ctx, q, nil)
-	m := hostMarks{[]string{}, []string{}, []string{}, []string{}}
+	m := hostMarks{unchecked: []string{}, incomplete: []string{}, fewer: []string{}, cut: []string{}}
+	cutLists, since := map[string][]cutList{}, map[string]time.Time{}
 	for id, l := range atLimit {
 		if l.notChecked() {
 			m.unchecked = append(m.unchecked, id)
@@ -604,7 +615,22 @@ func markHosts(ctx context.Context, q *db.Queries) (hostMarks, error) {
 		for c := range l.short() {
 			m.cut = append(m.cut, id+"/"+c.Package, id+"/"+c.key)
 		}
+		if len(l.cut) > 0 {
+			cutLists[id] = l.cut
+		}
+		if at := l.uncheckedSince(); at != nil {
+			since[id] = *at
+		}
 	}
+	if err != nil {
+		return m, err
+	}
+	lists, err := json.Marshal(cutLists)
+	if err != nil {
+		return m, err
+	}
+	times, err := json.Marshal(since)
+	m.cutLists, m.since = string(lists), string(times)
 	return m, err
 }
 
@@ -615,8 +641,8 @@ func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string
 	row["counts_incomplete"], row["cut_lists"], row["items_cut"], row["results_incomplete"] = l.fewer(), nonNil(l.cut), l.cuts, l.partly
 	row["cut_moved"] = movedPackages(l.moved)
 	row["last_scan_incomplete"], row["results_from"] = atLimit[s.HostID].lastIncomplete, atLimit[s.HostID].earlier
-	if unchecked || atLimit[s.HostID].stale {
-		row["not_checked_since"] = atLimit[s.HostID].checked
+	if at := l.uncheckedSince(); at != nil {
+		row["not_checked_since"] = at
 	}
 	if l, at := atLimit[s.HostID]; at && l.reached && !l.hidden {
 		row["cve_limit"] = map[string]any{"resets_at": l.resets, "incomplete": l.incomplete}

@@ -3,6 +3,7 @@ package vuln
 import (
 	"cmp"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -41,7 +42,7 @@ func sameRows(t *testing.T, what string, page, api map[string]map[string]any) {
 		t.Fatalf("%s: the page has %d, the API %d", what, len(page), len(api))
 	}
 	for id, want := range page {
-		if !maps.Equal(api[id], want) {
+		if !reflect.DeepEqual(api[id], want) {
 			t.Errorf("%s %s: the API says %v, the page %v", what, id, api[id], want)
 		}
 	}
@@ -82,6 +83,7 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 	scan("held", "1 hour", "completed", 0, "")
 	seed("unchecked", "", "zlib", false)
 	scan("unchecked", "1 hour", "partial", 10, noDataMark+" 10")
+	scan("unchecked", "3 days", "completed", 0, "")
 	seed("cut", statusNoFix, "linux", false)
 	scan("cut", "1 hour", "partial", 0, listCutMark+" 1; "+cutListsMark+" linux=1/5845")
 	seed("limit", "", "gawk", false)
@@ -94,7 +96,7 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 		maps.Copy(out, more)
 		return out
 	}
-	state := with(map[string]string{"scanned": "scanned", "not_checked": "not_checked", "incomplete": "last_scan_incomplete", "lower limit": "counts_incomplete", "risk": "risk", "no_fix": "no_fix", "reboot": "reboot_pending"})
+	state := with(map[string]string{"scanned": "scanned", "not_checked": "not_checked", "incomplete": "last_scan_incomplete", "lower limit": "counts_incomplete", "risk": "risk", "no_fix": "no_fix", "reboot": "reboot_pending", "cut": "cut_lists", "since": "not_checked_since"})
 	page, answer := answers(t, r, "/hosts", "items", "host_id", state), answers(t, r, "/api/hosts", "hosts", "host_id", state)
 	for _, h := range page {
 		h["scanned"] = h["scanned"] == true && h["not_checked"] == false
@@ -105,6 +107,12 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 		if got := [3]bool{h["scanned"].(bool), h["not_checked"].(bool), h["incomplete"].(bool)}; got != want {
 			t.Errorf("%s: scanned, not checked, incomplete %v, want %v", host, got, want)
 		}
+	}
+	if answer["unchecked"]["since"] == nil || answer["fixed"]["since"] != nil {
+		t.Errorf("not checked since: %v and %v", answer["unchecked"]["since"], answer["fixed"]["since"])
+	}
+	if lists, _ := answer["cut"]["cut"].([]any); len(lists) != 1 || !reflect.DeepEqual(lists[0], map[string]any{"package": "linux", "listed": 1.0, "total": 5845.0}) {
+		t.Errorf("cut lists %v", answer["cut"]["cut"])
 	}
 	for filter, n := range map[string]int{"true": 5, "false": 1} {
 		if got := answers(t, r, "/api/hosts?scanned="+filter, "hosts", "host_id", nil); len(got) != n {
@@ -128,7 +136,18 @@ func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
 	if packages["curl"]["fixable"] != 1.0 || packages["glibc"]["fixable"] != 0.0 {
 		t.Errorf("fixable: %v", packages)
 	}
-	sameRows(t, "CVE", answers(t, r, "/cves", "items", "id", map[string]string{"status": "status"}), answers(t, r, "/api/cves", "cves", "id", map[string]string{"status": "status"}))
+	sameRows(t, "CVE", answers(t, r, "/cves", "items", "id", map[string]string{"fix_state": "fix_state"}), answers(t, r, "/api/cves", "cves", "id", map[string]string{"fix_state": "fix_state"}))
+	for state, want := range map[string]string{FixAvailable: "CVE-2026-FIXED", FixRestartRequired: "CVE-2026-RESTART", FixNotInRepositories: "CVE-2026-HELD", FixNone: "CVE-2026-CUT"} {
+		if got := answers(t, r, "/api/cves?fix_state="+state, "cves", "id", nil); len(got) != 1 || got[want] == nil {
+			t.Errorf("fix_state=%s lists %v, want %s", state, got, want)
+		}
+		if got := answers(t, r, "/api/cves/"+want+"/hosts?fix_state="+state+"&confirmed=true", "hosts", "host_id", nil); len(got) != 1 {
+			t.Errorf("hosts of %s with fix_state=%s: %v", want, state, got)
+		}
+	}
+	if got := answers(t, r, "/api/cves?confirmed=false", "cves", "id", nil); len(got) != 0 {
+		t.Errorf("confirmed=false lists %v", got)
+	}
 
 	status := map[string]string{"status": "status"}
 	scans := answers(t, r, "/scans", "items", "id", status)

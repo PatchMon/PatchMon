@@ -1284,8 +1284,12 @@ const HostDetail = () => {
 			});
 		},
 		onError: (error) => {
+			const errorMsg = error.response?.data?.error || "Failed to start scan";
 			setComplianceScanFeedback({
-				text: error.response?.data?.error || "Failed to start scan",
+				text:
+					error.response?.status === 409
+						? `${errorMsg} You can cancel it on Security Compliance.`
+						: errorMsg,
 				isError: true,
 			});
 			safeSetTimeout(() => {

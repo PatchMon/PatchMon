@@ -24,6 +24,18 @@ func FixState(status string) string {
 	return FixUnknown
 }
 
+func fixStateSQL(status string) string {
+	sql := "CASE " + status
+	for _, s := range statusByRank[1:] {
+		sql += " WHEN '" + s + "' THEN '" + FixState(s) + "'"
+	}
+	return sql + " ELSE '" + FixUnknown + "' END"
+}
+
+func confirmedSQL(status string) string { return status + " <> '" + statusUnconfirmed + "'" }
+
+var fixStates = []string{FixAvailable, FixRestartRequired, FixNotInRepositories, FixNone, FixUnknown}
+
 // canPatch is whether PatchMon itself can install the update of a row.
 func canPatch(source, status string) bool {
 	return status == statusFixable && (source == "package" || source == "kernel")

@@ -1661,7 +1661,9 @@ describe("PatchWizard validation lifecycle", () => {
 			try {
 				await validateAndSubmit(offlineResult);
 				expect(
-					screen.getByText(/once approved and back online/),
+					screen.getByText(
+						/It waits for approval\. If it is approved before the host is back online/,
+					),
 				).toBeInTheDocument();
 				expect(screen.queryByText(/will patch without validation/)).toBeNull();
 				expect(patchingAPI.approveRun).not.toHaveBeenCalled();
