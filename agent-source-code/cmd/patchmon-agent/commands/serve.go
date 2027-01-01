@@ -2952,11 +2952,11 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 
 	switch {
 	case wasStopped:
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, "cancelled", fullOutput.String(), "stopped by user"); err != nil {
+		if err := httpClient.SendPatchFinal(finalCtx, patchRunID, "cancelled", fullOutput.String(), "stopped by user", nil); err != nil {
 			logger.WithError(err).Warn("Failed to send patch cancelled output to server")
 		}
 	case stepErr != nil:
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, "failed", fullOutput.String(), stepErr.Error()); err != nil {
+		if err := httpClient.SendPatchFinal(finalCtx, patchRunID, "failed", fullOutput.String(), stepErr.Error(), nil); err != nil {
 			logger.WithError(err).Warn("Failed to send patch failed output to server")
 		}
 		return stepErr
@@ -2965,7 +2965,7 @@ func runPatch(patchRunID, patchType string, packageNames []string, dryRun bool) 
 		if dryRun {
 			stage = "dry_run_completed"
 		}
-		if err := httpClient.SendPatchOutput(finalCtx, patchRunID, stage, fullOutput.String(), ""); err != nil {
+		if err := httpClient.SendPatchFinal(finalCtx, patchRunID, stage, fullOutput.String(), "", nil); err != nil {
 			logger.WithError(err).Warn("Failed to send patch output to server")
 			return err
 		}
