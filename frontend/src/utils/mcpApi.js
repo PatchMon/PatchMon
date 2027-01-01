@@ -82,6 +82,7 @@ export const recentUnreachableClient = (audit, now = Date.now()) => {
 	const approvedSince = new Set();
 	for (const row of audit ?? []) {
 		if (now - new Date(row.at).getTime() > DAY_MS) return null;
+		if (row.event === "client_created") return null;
 		if (row.event === "grant_created") approvedSince.add(row.client_id);
 		if (
 			row.event === "client_metadata_unreachable" &&

@@ -3,7 +3,9 @@ import { AlertTriangle, Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
+import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
 import { mcpActivityQuery } from "../../queries/pageQueries";
 import { formatDate } from "../../utils/api";
 import { copyText } from "../../utils/clipboard";
@@ -62,7 +64,9 @@ const StatusBadge = ({ status, settings }) => {
 };
 
 const UnreachableNotice = () => {
-	const { data } = useQuery(mcpActivityQuery);
+	const { data } = useQuery({ ...mcpActivityQuery, staleTime: 0 });
+	const { settings } = useSettings();
+	const inWorkspace = useInWorkspace();
 	const failure = recentUnreachableClient(data?.audit);
 	if (!failure) return null;
 	return (
@@ -74,9 +78,13 @@ const UnreachableNotice = () => {
 				</p>
 				<p className="mt-1 [overflow-wrap:anywhere]">
 					On {formatDate(failure.at)} the server could not fetch{" "}
-					{failure.client_id} ({failure.detail}). Let the server reach that
-					address over HTTPS, or register the application by hand in the Clients
-					tab.
+					{failure.client_id} ({failure.detail}). Register the application by
+					hand in the Clients tab, or{" "}
+					{inWorkspace
+						? "ask your provider to let the server reach that address."
+						: settings?.admin_mode
+							? "contact support about access to that address."
+							: "let the server reach that address over HTTPS."}
 				</p>
 			</div>
 		</div>

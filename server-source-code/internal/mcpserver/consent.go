@@ -18,7 +18,7 @@ import (
 	"github.com/ory/fosite"
 )
 
-const consentStyle = `:root{color-scheme:light dark;--bg:#0f172a;--card:#fff;--text:#0f172a;--muted:#475569;--border:#e2e8f0;--code:#f1f5f9;--primary:#2563eb;--primary-hover:#1d4ed8;--warn-bg:#fffbeb;--warn-text:#92400e}@media (prefers-color-scheme:dark){:root{--card:#1e293b;--text:#f8fafc;--muted:#cbd5e1;--border:#334155;--code:#0f172a;--warn-bg:#451a03;--warn-text:#fde68a}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{width:100%;max-width:520px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:32px;box-shadow:0 10px 30px rgba(0,0,0,.35)}h1{margin:0 0 16px;font-size:22px}p,li{color:var(--muted)}strong{color:var(--text)}ul{padding-left:20px}code{display:block;padding:8px 10px;border-radius:6px;background:var(--code);color:var(--text);word-break:break-all;font-size:13px}li{margin:8px 0}li code{margin-top:6px}[role=alert]{padding:12px;border-radius:8px;background:var(--warn-bg);color:var(--warn-text)}[role=alert] strong{color:inherit}form{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}button{flex:1 1 auto;min-height:44px;padding:10px 16px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit;font-weight:600;cursor:pointer}button[value=allow]{background:var(--primary);border-color:var(--primary);color:#fff}button[value=allow]:hover{background:var(--primary-hover)}`
+const consentStyle = `:root{color-scheme:light dark;--bg:#0f172a;--card:#fff;--text:#0f172a;--muted:#475569;--border:#e2e8f0;--code:#f1f5f9;--primary:#2563eb;--primary-hover:#1d4ed8;--warn-bg:#fffbeb;--warn-text:#92400e}@media (prefers-color-scheme:dark){:root{--card:#1e293b;--text:#f8fafc;--muted:#cbd5e1;--border:#334155;--code:#0f172a;--warn-bg:#451a03;--warn-text:#fde68a}}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:16px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}main{width:100%;max-width:520px;background:var(--card);border:1px solid var(--border);border-radius:12px;padding:32px;box-shadow:0 10px 30px rgba(0,0,0,.35)}h1{margin:0 0 16px;font-size:22px}p,li{color:var(--muted)}strong{color:var(--text)}ul{padding-left:20px}code{display:block;padding:8px 10px;border-radius:6px;background:var(--code);color:var(--text);word-break:break-all;font-size:13px}li{margin:8px 0}li code{margin-top:6px}a{color:inherit}[role=alert]{padding:12px;border-radius:8px;background:var(--warn-bg);color:var(--warn-text)}[role=alert] strong{color:inherit}form{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}button{flex:1 1 auto;min-height:44px;padding:10px 16px;border-radius:8px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit;font-weight:600;cursor:pointer}button[value=allow]{background:var(--primary);border-color:var(--primary);color:#fff}button[value=allow]:hover{background:var(--primary-hover)}`
 
 var consentStyleHash = func() string {
 	sum := sha256.Sum256([]byte(consentStyle))
@@ -193,7 +193,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	}
 	client, err := st.GetClient(ctx, query.Get("client_id"))
 	if err != nil {
-		s.refuseClient(w, r, query.Get("client_id"), err)
+		s.refuseClient(w, r, query.Get("client_id"), perms.CanManageSettings, err)
 		return
 	}
 	matched := false
@@ -299,7 +299,7 @@ func (s *Server) Authorize(w http.ResponseWriter, r *http.Request) {
 	ar.GrantAudience(st.resource)
 	b, _ := json.Marshal(allowed)
 	if _, err := st.GetClient(ctx, client.GetID()); err != nil {
-		s.refuseClient(w, r, query.Get("client_id"), err)
+		s.refuseClient(w, r, query.Get("client_id"), perms.CanManageSettings, err)
 		return
 	}
 	expires := time.Now().Add(time.Hour + 5*time.Minute)

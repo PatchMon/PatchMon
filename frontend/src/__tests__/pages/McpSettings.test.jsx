@@ -13,6 +13,8 @@ import McpSettings from "../../pages/settings/McpSettings";
 
 const mocks = vi.hoisted(() => ({
 	confirm: vi.fn(),
+	settings: {},
+	tenant: null,
 	toast: { success: vi.fn(), error: vi.fn() },
 	api: {
 		getStatus: vi.fn(),
@@ -35,10 +37,10 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false, isDark: false, reduceMotion: false }),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
-	useSettings: () => ({ settings: {} }),
+	useSettings: () => ({ settings: mocks.settings }),
 }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canManageLicense: () => true }),
+	useAuth: () => ({ canManageLicense: () => true, tenant: mocks.tenant }),
 }));
 vi.mock("../../utils/mcpApi", async () => {
 	const actual = await vi.importActual("../../utils/mcpApi");
@@ -81,6 +83,8 @@ const renderPage = (tab) => {
 
 describe("McpSettings", () => {
 	beforeEach(() => {
+		mocks.settings = {};
+		mocks.tenant = null;
 		for (const fn of Object.values(mocks.api)) fn.mockReset();
 		mocks.confirm.mockReset();
 		mocks.toast.success.mockReset();
@@ -92,30 +96,41 @@ describe("McpSettings", () => {
 		mocks.api.getActivity.mockResolvedValue({ data: { audit: [] } });
 	});
 
-	it("says when a client's metadata could not be fetched", async () => {
-		mocks.api.getActivity.mockResolvedValue({
-			data: {
-				audit: [
-					{
-						at: new Date().toISOString(),
-						client_id: "https://claude.ai/oauth/client",
-						event: "client_metadata_unreachable",
-						detail: "DNS lookup failed",
-					},
-				],
-			},
-		});
-		renderPage();
-		expect(
-			await screen.findByText(
-				"PatchMon could not check an application that tried to connect",
-			),
-		).toBeInTheDocument();
-		expect(
-			screen.getByText(/https:\/\/claude\.ai\/oauth\/client/),
-		).toHaveTextContent("DNS lookup failed");
-		expect(screen.queryByRole("link")).toBeNull();
-	});
+	it.each([
+		["whoever runs the server", {}, null, "let the server reach that address"],
+		["a hosted instance", { admin_mode: true }, null, "contact support"],
+		["a workspace", {}, { workspace: true }, "ask your provider"],
+	])(
+		"says when a client's metadata could not be fetched, for %s",
+		async (_name, settings, tenant, advice) => {
+			mocks.settings = settings;
+			mocks.tenant = tenant;
+			mocks.api.getActivity.mockResolvedValue({
+				data: {
+					audit: [
+						{
+							at: new Date().toISOString(),
+							client_id: "https://claude.ai/oauth/client",
+							event: "client_metadata_unreachable",
+							detail: "DNS lookup failed",
+						},
+					],
+				},
+			});
+			renderPage();
+			expect(
+				await screen.findByText(
+					"PatchMon could not check an application that tried to connect",
+				),
+			).toBeInTheDocument();
+			expect(
+				screen.getByText(/https:\/\/claude\.ai\/oauth\/client/),
+			).toHaveTextContent(
+				new RegExp(`DNS lookup failed.*Clients tab.*${advice}`),
+			);
+			expect(screen.queryByRole("link")).toBeNull();
+		},
+	);
 
 	it("explains how to set it up when the server has no MCP config", async () => {
 		mocks.api.getStatus.mockRejectedValue({ response: { status: 404 } });

@@ -277,6 +277,7 @@ type Querier interface {
 	// Unfinished predecessor work due by due_at. The mutual tie-break stops two after rules waiting on each other.
 	CountPendingPredecessors(ctx context.Context, arg CountPendingPredecessorsParams) (int32, error)
 	CountPolicyGovernedHosts(ctx context.Context, policyID string) (CountPolicyGovernedHostsRow, error)
+	CountRecentMCPOAuthAudit(ctx context.Context, arg CountRecentMCPOAuthAuditParams) (CountRecentMCPOAuthAuditRow, error)
 	CountRepositories(ctx context.Context) (int32, error)
 	CountRepositoriesForList(ctx context.Context, arg CountRepositoriesForListParams) (int32, error)
 	CountResolvedAlertsPerDay(ctx context.Context, starts []pgtype.Timestamp) ([]CountResolvedAlertsPerDayRow, error)
@@ -1308,7 +1309,6 @@ type Querier interface {
 	PruneVulnRiskHistory(ctx context.Context) error
 	PruneVulnScanRequests(ctx context.Context) error
 	PruneVulnScans(ctx context.Context) error
-	RecentMCPOAuthAuditExists(ctx context.Context, arg RecentMCPOAuthAuditExistsParams) (bool, error)
 	RecordAccountLinkServerError(ctx context.Context, arg RecordAccountLinkServerErrorParams) error
 	RecordAccountLinkServerOK(ctx context.Context, arg RecordAccountLinkServerOKParams) error
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error

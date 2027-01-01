@@ -6832,7 +6832,7 @@ The badge beside **Access** shows **On** or **Off**.
 
 **Connect an assistant** shows the MCP URL for this server (for example `https://patchmon.example.com/mcp`) with a **Copy** button, and the matching Claude Code command. Give the URL to your users; each of them approves the assistant for their own account.
 
-A warning appears here when, in the last 24 hours, PatchMon could not fetch the metadata document of an application that tried to connect, and nobody has approved that application since. It names the document's address and the kind of failure. Let the server reach that address over HTTPS, or register the application in the **Clients** tab.
+A warning appears here when, in the last 24 hours, PatchMon could not fetch the metadata document of an application that tried to connect, and since then nobody has approved that application or registered a client by hand. It names the document's address and the kind of failure. Register the application in the **Clients** tab, or let the server reach that address over HTTPS (if you do not run the server, ask whoever does).
 
 #### Clients
 
@@ -6925,11 +6925,13 @@ PatchMon also revokes a connection if the assistant presents the same refresh to
 For a client added from a metadata document, PatchMon fetches the document again when its cached copy expires:
 
 - If the document now describes a confidential client (it lists a non-empty client secret, or a secret-based token authentication method: `client_secret_basic`, `client_secret_post` or `client_secret_jwt`), PatchMon revokes every connection to that client, and the audit log shows **Client metadata became invalid**.
-- If the document breaks another rule, for example a redirect URI PatchMon refuses, a bad name, no `authorization_code` grant, another token authentication method such as `private_key_jwt` or an empty one, or an empty client secret field, new connections to that client are refused and existing ones are kept. The audit log shows **Client metadata rejected** with the reason, at most once a day per client.
+- If the document breaks another rule, for example a redirect URI PatchMon refuses, a bad name, no `authorization_code` grant, another token authentication method such as `private_key_jwt` or an empty one, or an empty client secret field, new connections to that client are refused and existing ones are kept. The audit log shows **Client metadata rejected** with the reason.
 - If the document's address answers 404 or 410, new connections to that client are refused until it is back, and existing connections are kept.
 - Any other problem, such as an error page, a redirect, an outage, or a response that is not this client's document, leaves everything working on the cached copy for up to 7 days past its expiry. After that, new connections are refused until the document can be fetched again; existing connections are kept.
 
-Whenever the document cannot be fetched, also on a client's first connection, the audit log shows **Client metadata could not be fetched** with the kind of failure, at most once a day per client. The server log has the full error.
+Whenever the document cannot be fetched, also on a client's first connection, the audit log shows **Client metadata could not be fetched** with the kind of failure. The server log has the full error.
+
+**Client metadata could not be fetched** and **Client metadata rejected** are each recorded at most once a day per client and 20 times a day in total. Every failure is in the server log.
 
 ---
 
