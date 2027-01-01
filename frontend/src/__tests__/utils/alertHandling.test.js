@@ -222,12 +222,51 @@ describe("metadataRows", () => {
 		},
 	);
 
-	it("uses the organisation's zone for an older alert, and leaves other alerts alone", () => {
+	it.each([
+		[
+			"an offset that the browser's own data does not have",
+			"Africa/Casablanca",
+			"2027-12-31T20:59:59-03:00",
+			"31 December 2027, 20:59 Casablanca time",
+		],
+		[
+			"a zone the browser does not know",
+			"Factory",
+			"2027-07-01T14:30:00+02:00",
+			"1 July 2027, 14:30 Factory",
+		],
+		[
+			"an alert without a zone, whose message is in UTC",
+			undefined,
+			"2027-07-01T23:30:00Z",
+			"1 July 2027, 23:30 UTC",
+		],
+		[
+			"an offset without a zone",
+			undefined,
+			"2027-07-02T01:30:00+02:00",
+			"1 July 2027, 23:30 UTC",
+		],
+		["a value that is not a date", "Europe/London", "soon", "soon"],
+		[
+			"a date that does not exist",
+			"Europe/London",
+			"2027-13-45T99:99:00Z",
+			"2027-13-45T99:99:00Z",
+		],
+	])("shows the expiry for %s", (_, zone, at, text) => {
+		setGlobalTimezone("Asia/Tokyo");
+		const rows = metadataRows({
+			credential_id: "c-1",
+			expires_at: at,
+			expires_at_timezone: zone,
+		});
+		expect(rows.find((r) => r.key === "expires_at").value).toBe(text);
+	});
+
+	it("leaves the times of other alerts alone", () => {
 		setGlobalTimezone("Asia/Tokyo");
 		const at = "2027-07-01T12:00:00Z";
-		expect(
-			metadataRows({ credential_id: "c-1", expires_at: at }).at(-1).value,
-		).toBe("1 July 2027, 21:00 Tokyo time");
 		expect(metadataRows({ expires_at: at })[0].value).toBe(formatDate(at));
 		expect(metadataRows({ credential_id: "c-1" })).toHaveLength(1);
 	});
