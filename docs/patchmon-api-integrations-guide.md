@@ -4037,12 +4037,17 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox
   - [Delete Host](#delete-host)
   - [Create Host](#integration-api-create-host)
   - [Edit Host](#integration-api-edit-host)
+  - [Changes of Groups and Host Policies](#integration-api-group-changes)
   - [Request a Report or an Agent Update](#integration-api-host-report)
   - [Host Groups](#integration-api-host-groups)
   - [Packages Across Hosts](#integration-api-packages)
   - [Repositories](#integration-api-repositories)
   - [Patch Runs](#integration-api-patch-runs)
+  - [Starting Patch Runs](#integration-api-start-patch-runs)
   - [Reboot History](#integration-api-reboots)
+  - [Starting Reboots](#integration-api-start-reboots)
+  - [Rules for Runs and Reboots](#integration-api-job-rules)
+  - [Sending a Request Twice Safely](#integration-api-idempotency)
   - [Compliance](#integration-api-compliance)
   - [Alerts](#integration-api-alerts)
   - [Docker](#integration-api-docker)
@@ -4073,7 +4078,7 @@ PatchMon's Integration API provides programmatic access to your PatchMon instanc
 
 #### Use Cases
 
-- **Automation**: Integrate PatchMon data into CI/CD pipelines
+- **Automation**: Integrate PatchMon data into CI/CD pipelines, and start dry runs, patch runs and reboots from scripts
 - **Inventory Management**: Use with Ansible, Terraform, or other IaC tools
 - **Reporting**: Export compliance results, patch runs and CVEs
 - **Monitoring**: Feed PatchMon data into monitoring dashboards
@@ -4134,7 +4139,6 @@ An action is greyed out when you cannot give it, and the form says why:
 
 - **Your role needs the permission ...**: you can give only what your own role may do.
 - **Your licence does not include this module**: the area needs a licence module. This applies to **Vulnerabilities**.
-- **Not available in this version yet**: the action has no endpoint so far.
 
 **Host groups.** With **Only these host groups** the credential sees and changes only hosts in the groups you choose, up to 500 groups. See [Host group limit](#integration-api-host-group-limit).
 
@@ -4264,7 +4268,7 @@ The last column is what the owner's role needs, with the name on the **Roles** p
 |-------|-------------|---------------|-----------------|
 | `host:get` | Hosts: Read | List hosts and read their details, packages, reports and notes | View Hosts (`can_view_hosts`) and View Packages (`can_view_packages`) |
 | `host:create` | Hosts: Create | Add a host, with its groups, and receive its enrolment credentials once | Manage Hosts (`can_manage_hosts`) |
-| `host:edit` | Hosts: Edit | Change a host's friendly name, notes and groups | Manage Hosts (`can_manage_hosts`) |
+| `host:edit` | Hosts: Edit | Change a host's friendly name, notes and groups. Its groups also decide which Host Policy applies to it | Manage Hosts (`can_manage_hosts`) |
 | `host:report` | Hosts: Request a report | Ask a host for a fresh report, and update its agent | Manage Hosts (`can_manage_hosts`) |
 | `host:delete` | Hosts: Delete | Delete a host and its history | Manage Hosts (`can_manage_hosts`) |
 | `host_group:get` | Host groups: Read | List host groups and the hosts in them | View Hosts (`can_view_hosts`) |
@@ -4272,7 +4276,11 @@ The last column is what the owner's role needs, with the name on the **Roles** p
 | `package:get` | Packages: Read | List packages and the hosts that have them | View Packages (`can_view_packages`) |
 | `repository:get` | Repositories: Read | List repositories and the hosts that use them | View Hosts (`can_view_hosts`) |
 | `patching:get` | Patching: Read | List patch runs, read their output, and see when a run on a host would start and what stands in its way | View Hosts (`can_view_hosts`) |
+| `patching:dry_run` | Patching: Dry run | Start dry runs, which install nothing | Manage Patching (`can_manage_patching`) |
+| `patching:run` | Patching: Run | Start and retry patch runs. Host Policies and approvals apply as for a run started by hand. A run that may reboot its host also needs `reboot:run` | Manage Patching (`can_manage_patching`) |
+| `patching:stop` | Patching: Stop | Stop a patch run | Manage Patching (`can_manage_patching`) |
 | `reboot:get` | Reboots: Read | Read the reboot history | View Hosts (`can_view_hosts`) |
+| `reboot:run` | Reboots: Reboot | Reboot hosts, now or later, and cancel a waiting reboot | Reboot Hosts (`can_reboot_hosts`) |
 | `compliance:get` | Compliance: Read | Read the summary, scans, results, rules and trends | View Reports (`can_view_reports`) |
 | `compliance:scan` | Compliance: Scan | Start and cancel compliance scans | Manage Compliance (`can_manage_compliance`) |
 | `alert:get` | Alerts: Read | List alerts, and read their details, history and counts | View Reports (`can_view_reports`) |
@@ -4306,15 +4314,18 @@ The last column is what the owner's role needs, with the name on the **Roles** p
 
 // Read hosts and compliance results, and start compliance scans
 { "host": ["get"], "compliance": ["get", "scan"] }
+
+// Start dry runs and patch runs, and see how they end
+{ "patching": ["get", "dry_run", "run"] }
 ```
 
 #### What No Credential Can Do {#integration-api-out-of-reach}
 
 There is no scope and no endpoint for these:
 
-- Start, retry or stop patch runs, or reboot hosts, in this version. The form shows these actions greyed out.
 - Approve or decline a patch run.
-- Create, change or assign Host Policies.
+- Create, change or assign Host Policies. A change of a host's groups can change which policy applies, see [Changes of groups and Host Policies](#integration-api-group-changes).
+- Take the rule of a second approver away from a host.
 - Fix compliance findings on a host. A scan started through the API only checks.
 - Delete alerts.
 - Manage users, roles, settings, licences, notification destinations or credentials.
@@ -4343,7 +4354,7 @@ The owner of a credential is the user who created it. On every request PatchMon 
 }
 ```
 
-A change to the user or the role therefore reaches the credential with its next request. What a credential does is done in the owner's name: an alert it resolves shows the owner as the person who resolved it.
+A change to the user or the role therefore reaches the credential with its next request. What a credential does is done in the owner's name: an alert it resolves shows the owner as the person who resolved it, and a patch run it starts is a request of the owner. Runs and reboots that are already waiting are not affected by such a change, see [Rules for runs and reboots](#integration-api-job-rules).
 
 `host:get` and `host:delete` are the exception. They existed before this check and go on working when the owner is gone. When someone leaves, disable or delete their credentials as well.
 
@@ -4354,7 +4365,8 @@ A credential with **Only these host groups** behaves as if the other hosts did n
 | Request | Answer |
 |---------|--------|
 | A list, a count or a summary | Only what belongs to its hosts. Totals count only those hosts |
-| One host outside its groups, or a run, scan or alert of such a host | `404`, the same as for a host that does not exist |
+| One host outside its groups, or a run, reboot, scan or alert of such a host | `404`, the same as for a host that does not exist |
+| Patch runs on several hosts, when one of them is outside its groups | `404`, and no run is started |
 | Alerts that belong to no host | Left out |
 | Alerts about snapshots and storage of guests | Shown without the names, because their text names other hosts |
 | Names of host groups, in `host_groups` of a host and in its effective policy | Only the credential's own groups |
@@ -4426,13 +4438,13 @@ If Redis cannot be reached, PatchMon keeps these counts in its own memory.
 
 #### Audit Log {#integration-api-audit-log}
 
-Every request that changes something or starts a job is written to the `audit_logs` table as `api_credential_write`, also when it is refused. The entry holds the credential's ID and name, its owner, the scope, the endpoint, the host or group in the path, the status code, the IP address and the user agent.
+Every request that changes something or starts a job is written to the `audit_logs` table as `api_credential_write`, also when it is refused. The entry holds the credential's ID and name, its owner, the scope, the endpoint, the host or group in the path, the status code, the IP address and the user agent. For patch runs and reboots it also holds the IDs of what was started.
 
 - Reads are not written to it. Neither are requests that fail to sign in, for example with a wrong secret.
 - Of the write requests above the rate limit, only the first in each minute is written.
-- Creating, changing and deleting a credential is written as `api_credential_created`, `api_credential_changed` and `api_credential_deleted`, with the old and new values of what changed. The secret is never written. The same events cover GetHomepage keys and auto-enrolment tokens, see `credential_type`.
+- Creating, changing and deleting a credential is written as `api_credential_created`, `api_credential_changed` and `api_credential_deleted`, with the old and new values of what changed. The secret is never written. A waiting run or reboot that does not start because its credential was disabled or deleted is written as `api_credential_job_cancelled`. The same events cover GetHomepage keys and auto-enrolment tokens, see `credential_type`.
 
-A compliance scan that a credential starts carries `api_credential_id` and `api_credential_name` in the API. In PatchMon, the compliance pages and the host's page show **Started by API credential** with its name. The name stays when you delete the credential.
+A patch run, a reboot or a compliance scan that a credential starts carries `api_credential_id` and `api_credential_name` in the API. In PatchMon, the patching pages, the compliance pages and the host's page show **Started by API credential** with its name. The name stays when you delete the credential.
 
 #### Lists and Pages {#integration-api-pages}
 
@@ -4549,7 +4561,7 @@ All endpoints are prefixed with `/api/v1/api` and require Basic Authentication w
 | `/api/v1/api/repositories/:id` | GET | `repository:get` | Get a repository |
 | `/api/v1/api/repositories/:id/hosts` | GET | `repository:get` | List the hosts that use a repository |
 
-**Patching and reboots (read only)**
+**Patching and reboots**
 
 | Endpoint | Method | Scope | Description |
 |----------|--------|-------|-------------|
@@ -4558,7 +4570,14 @@ All endpoints are prefixed with `/api/v1/api` and require Basic Authentication w
 | `/api/v1/api/patching/runs/:id` | GET | `patching:get` | Get a patch run with its output and items |
 | `/api/v1/api/hosts/:id/patching/preview` | GET | `patching:get` | See when a patch run on a host would start |
 | `/api/v1/api/hosts/:id/patching/preflight` | GET | `patching:get` | See what stands in the way of a patch run on a host |
+| `/api/v1/api/hosts/:id/patching/dry_run` | POST | `patching:dry_run` | Start a dry run on a host |
+| `/api/v1/api/hosts/:id/patching/run` | POST | `patching:run` | Start a patch run on a host |
+| `/api/v1/api/patching/runs` | POST | `patching:run` | Start patch runs on many hosts |
+| `/api/v1/api/patching/runs/:id/retry` | POST | `patching:run` | Retry a patch run |
+| `/api/v1/api/patching/runs/:id/stop` | POST | `patching:stop` | Stop a patch run |
 | `/api/v1/api/reboots` | GET | `reboot:get` | List reboots |
+| `/api/v1/api/hosts/:id/reboot` | POST | `reboot:run` | Reboot a host |
+| `/api/v1/api/reboots/:id/cancel` | POST | `reboot:run` | Cancel a reboot |
 
 **Compliance**
 
@@ -5329,7 +5348,7 @@ The host stays `pending` until its agent reports. [Creating a Host From a Script
 | 400 | `One or more host groups not found` | A group ID does not exist |
 | 402 | `Licence host limit reached` | The licence has no room for another host |
 | 403 | `Access denied` | The scope, the owner's role or the host group limit does not allow it |
-| 403 | with a `code` such as `patching_permission_required` | A Host Policy of the group would patch or reboot the host by itself, and the owner's role may not start that |
+| 403 | with a `code` such as `patching_permission_required` | A Host Policy of the group would patch or reboot the host by itself, and the credential or its owner may not start that. See [Changes of groups and Host Policies](#integration-api-group-changes) |
 | 429 | `Rate limit exceeded` | The credential has created its [hosts per day](#integration-api-hosts-per-day) |
 
 ---
@@ -5365,7 +5384,30 @@ curl -X PATCH -u "patchmon_ae_abc123:your_secret_here" \
 
 Either every change is made or none.
 
-A group can bring a Host Policy that patches or reboots the host by itself. Check the policies of a group before a script adds hosts to it. PatchMon refuses a change of groups with `403` and a `code` if the owner's role may not cause what the policy does.
+A group can bring a Host Policy that patches or reboots the host by itself. Check the policies of a group before a script adds hosts to it. PatchMon refuses some changes of groups with `403`, see the next section.
+
+---
+
+#### Changes of Groups and Host Policies {#integration-api-group-changes}
+
+The groups of a host decide which Host Policy applies to it. A change of groups can therefore start automatic patching and reboots, or take a second approver away. PatchMon checks this when a credential changes the groups of a host (`host:edit`), creates a host in a group (`host:create`) or deletes a group (`host_group:manage`). It compares the policy of each host before and after, and refuses the whole change with `403` in these cases:
+
+| `code` | When | What is needed |
+|--------|------|----------------|
+| `patching_permission_required` | A host would start to patch by itself, or do so in another way than before, such as on other days or without an approval | The scope `patching:run`, and an owner with **Manage Patching** |
+| `reboot_permission_required` | The same, with a policy that also reboots the host | The scope `reboot:run` as well, and an owner with **Reboot Hosts** |
+| `approval_rules_permission_required` | A host would lose the rule that a second person approves its runs | No credential can do this. Change the groups in PatchMon, with an account that has **Manage Approval Rules** |
+
+```json
+{
+  "error": "Starting or changing automatic patch runs needs the scope patching:run on this API key",
+  "code": "patching_permission_required"
+}
+```
+
+Nothing is changed when a request is refused. Moving a host to a group with the same automatic patching, or to one without it, is allowed.
+
+Integrations and host-down alerts can also come from the policy of a group. Such a change is allowed, and the audit log has `host_settings_changed_by_groups` with the credential, the hosts and the values before and after.
 
 ---
 
@@ -5409,7 +5451,7 @@ An agent update is refused with `409` while a patch run is active on the host. B
 | `GET /api/v1/api/host_groups/:id/hosts` | `page`, `limit` |
 | `POST /api/v1/api/host_groups` | Body: `name` (required, up to 255 characters), `description` (up to 2,000), `color` (such as `#3B82F6`) |
 | `PATCH /api/v1/api/host_groups/:id` | Body: the same fields. What you do not send stays as it is |
-| `DELETE /api/v1/api/host_groups/:id` | None. The hosts of the group stay |
+| `DELETE /api/v1/api/host_groups/:id` | None. The hosts of the group stay. Refused if it would change [what Host Policies do](#integration-api-group-changes) in a way the credential may not |
 
 ```bash
 curl -u "patchmon_ae_abc123:your_secret_here" \
@@ -5528,13 +5570,13 @@ The hosts of a repository have `host_id`, `friendly_name`, `hostname`, `os_type`
 
 #### Patch Runs {#integration-api-patch-runs}
 
-These endpoints only read. In this version a credential cannot start, retry or stop a run.
+These endpoints read. To start, retry or stop a run, see [Starting Patch Runs](#integration-api-start-patch-runs).
 
 **Required Scope:** `patching:get`
 
 | Endpoint | Parameters |
 |----------|------------|
-| `GET /api/v1/api/patching/runs` | `host_id`, `status` (such as `completed` or `failed`), `patch_type` (`patch_all` or `patch_package`), `dry_run`, `page`, `limit` |
+| `GET /api/v1/api/patching/runs` | `host_id`, `status` (such as `completed` or `failed`), `patch_type` (`patch_all` or `patch_package`), `dry_run`, `batch_id`, `started_by_this_credential`, `page`, `limit` |
 | `GET /api/v1/api/patching/runs/active` | `host_id`, `page`, `limit` |
 | `GET /api/v1/api/patching/runs/:id` | None |
 | `GET /api/v1/api/hosts/:id/patching/preview` | None |
@@ -5571,9 +5613,154 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 ```
 
 - **All runs** are listed newest first. **Active** runs are those that are scheduled, queued, running or waiting for validation or approval, oldest first.
+- `started_by_this_credential=true` shows only what this credential started. `batch_id` shows the runs that were started together.
 - **One run** also has `output`, `packages_affected` and `items`, the result for each update.
 - **`preview`** says when a run would start: `run_at_iso`, `policy_name`, `patch_delay_type` and `agent_connected`.
 - **`preflight`** says more: `pending_updates`, `security_updates`, `schedule`, `reboot`, `approval`, `active_run`, and in `can_patch` and `blocked` whether something stands in the way. `can_patch` looks at the host and at the owner's role, not at the scopes of the credential.
+
+---
+
+#### Starting Patch Runs {#integration-api-start-patch-runs}
+
+| Endpoint | Required scope | What it does |
+|----------|----------------|--------------|
+| `POST /api/v1/api/hosts/:id/patching/dry_run` | `patching:dry_run` | Tries updates on a host. Installs nothing |
+| `POST /api/v1/api/hosts/:id/patching/run` | `patching:run` | Starts a patch run on a host |
+| `POST /api/v1/api/patching/runs` | `patching:run` | Starts a run on each of up to 500 hosts, as one batch |
+| `POST /api/v1/api/patching/runs/:id/retry` | `patching:run` | Starts a run again that did not succeed |
+| `POST /api/v1/api/patching/runs/:id/stop` | `patching:stop` | Stops a run that has not ended |
+
+Give a credential that starts runs **Read** under **Patching** as well. Without it the script cannot see how a run ends. Read [Rules for Runs and Reboots](#integration-api-job-rules) before you create one.
+
+```bash
+curl -X POST -u "patchmon_ae_abc123:your_secret_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: web-server-01-2027-01-15" \
+  -d '{"updates": "security"}' \
+  https://patchmon.example.com/api/v1/api/hosts/HOST_UUID/patching/run
+```
+
+**Body of a dry run and a run:**
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `updates` | string | None, required | `all`, `security` or `packages`. `all` installs every pending update. `security` installs the pending security updates, at most 100 in one run |
+| `package_names` | array of strings | None | Required with `packages`, up to 100 names. Not allowed with the others |
+
+**More fields of a run:**
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `dry_run_id` | UUID | None | A dry run of this host that has passed. The run installs its updates. Send it instead of `updates` and `package_names`. Each dry run can be used once. Not for several hosts |
+| `reboot_policy` | string | `never` | `never`, `if_required` or `always`. The last two also need the scope `reboot:run`, and an owner who may reboot hosts |
+| `start` | string | `policy` | `policy` starts the run when the host's policy says under **Manual patch runs start**. `now` starts it at once |
+| `wait_for_approval` | boolean | `false` | `true` creates the run, but it starts only when somebody approves it in PatchMon |
+
+**More fields for several hosts:**
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `host_ids` | array of UUIDs | None, required | 1 to 500 hosts |
+| `max_concurrent` | integer | `5` | How many of the runs work at the same time, 1 to 50 |
+| `stagger_seconds` | integer | `0` | Seconds between the starts of two hosts, 0 to 3600 |
+
+A field that PatchMon does not know is refused with `400`, so a typing mistake never starts a run you did not mean.
+
+A dry run with `"updates": "all"` works only on Windows and macOS. On other systems use `security` or `packages`.
+
+**Response (202 Accepted):**
+
+```json
+{
+  "run_id": "aa0e8400-e29b-41d4-a716-446655440005",
+  "host_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "queued",
+  "run_at": "2027-01-15T09:15:00Z",
+  "pending_approval": false,
+  "warnings": [],
+  "message": "Patch queued"
+}
+```
+
+`202` means that the run exists, not that anything is installed. Read these fields before you go on:
+
+| Field | What to do |
+|-------|------------|
+| `status` | `queued` starts as soon as the host can. `scheduled` starts at `run_at`. `pending_validation` is a dry run. `pending_approval` waits for a person |
+| `pending_approval` | `true` means that nothing happens until somebody approves the run in PatchMon. `run_at` is `null`. Tell a person, and do not wait in a loop without an end |
+| `warnings` | `more_security_updates`: more than 100 are pending, so start another run after this one. `snapshot_not_ready`: the host will be patched **without** the snapshot its policy asks for. Stop the run if you need the snapshot |
+
+To see how the run goes, read `GET /api/v1/api/patching/runs/:id`. It has ended when `status` is one of these:
+
+| `status` | Meaning |
+|----------|---------|
+| `completed` | The run has ended well |
+| `failed`, `timed_out`, `agent_disconnected` | It did not. `error_message` says why |
+| `cancelled` | Somebody or something stopped it, see `error_message` |
+| `declined` | A person refused it, see `decline_reason` |
+| `validated` | A dry run has passed. It can be used with `dry_run_id` |
+| `approved` | The request was approved and a **new run** was created. For a dry run, `used_by_run_id` names it. Otherwise it is the run whose `validation_run_id` is this ID |
+
+If the host is offline, its run waits until the agent is back. Set a limit of your own for how long a script waits.
+
+**Several hosts.** The answer has the batch, the runs that were created and the hosts that were left out:
+
+```json
+{
+  "batch_id": "ab0e8400-e29b-41d4-a716-446655440011",
+  "max_concurrent": 5,
+  "stagger_seconds": 0,
+  "runs": [
+    {
+      "run_id": "aa0e8400-e29b-41d4-a716-446655440005",
+      "host_id": "550e8400-e29b-41d4-a716-446655440000",
+      "status": "queued",
+      "run_at": "2027-01-15T09:15:00Z",
+      "pending_approval": false,
+      "warnings": [],
+      "message": "Patch queued"
+    }
+  ],
+  "skipped": [
+    {
+      "host_id": "551e8400-e29b-41d4-a716-446655440012",
+      "error": "No security updates are pending on this host",
+      "code": "nothing_to_install"
+    }
+  ]
+}
+```
+
+- The answer is `202` even if **every** host was left out. Always look at `runs` and `skipped`.
+- `error` and `code` in `skipped` are those of the table below. `server_error` means that PatchMon could not do it for this host: try that host again.
+- If one of the hosts does not exist, or the credential does not reach it, the answer is `404` and **nothing** is started.
+- `GET /api/v1/api/patching/runs?batch_id=...` lists the runs of the batch.
+
+**Retry** works for a run that failed, timed out, lost its agent or was cancelled. The body is optional and has only `start`. The answer also has `retry_of`. The new run is a request of the credential's owner, whoever asked for the old one, and needs its own approval where the host's policy asks for one.
+
+**Stop** has no body and returns `200` with `run_id`, `"status": "cancelled"` and `message`. A package manager that is already changing packages may still finish its work, see [Stopping a Running Patch](https://patchmon.net/docs/patchmon-admin-guide#stopping-a-running-patch) in the Admin Guide.
+
+**Refusals.** `code` is for programs and `error` for people:
+
+| HTTP Code | `code` | Meaning | What a script should do |
+|-----------|--------|---------|-------------------------|
+| 400 | None | A field is missing, wrong or unknown | Correct the request |
+| 400 | `dry_run_not_possible` | This host cannot try all updates | Use `security` or `packages` |
+| 402 | `host_read_only`, `host_license_refused` or `module_not_available` | The licence does not allow patching this host | Tell a person |
+| 403 | `reboot_permission_required` | The run may reboot the host, and the credential or its owner may not | Send `reboot_policy` `never`, or give the credential **Reboot** under **Reboots** |
+| 409 | `active_run` | A run or dry run is queued or at work on the host | Wait for it, then try again |
+| 409 | `nothing_to_install` | No update is pending | Nothing. This is good news |
+| 409 | `manual_start_unset` | The policy sets a delay or a fixed time without its value | Correct the policy, or send `"start": "now"` |
+| 409 | `snapshot_not_ready` | The policy does not allow patching without a snapshot, and the host is not ready for one | Tell a person |
+| 409 | `security_only_not_possible` | The host cannot install only security updates. `error` says why | Use `all` |
+| 409 | `dry_run_not_usable` | The dry run has not passed or was used already | Start a new dry run |
+| 409 | `approval_rule_changed` | The approval rule changed at this moment | Try again |
+| 409 | `not_retryable` | The run has not ended, or ended well | Look at its `status` |
+| 409 | `already_retried` | Somebody retried it. `run_id` names the new run | Follow that run |
+| 409 | `policy_run` | A Host Policy started the run and starts the next one itself | Start a new run if you need one now |
+| 409 | None, on stop | `Run already finished` | Nothing |
+
+A dry run cannot be retried (`400`, `use_retry_validation`). Start a new one.
 
 ---
 
@@ -5617,6 +5804,113 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
   "pagination": { "page": 1, "limit": 50, "total": 1, "pages": 1 }
 }
 ```
+
+---
+
+#### Starting Reboots {#integration-api-start-reboots}
+
+**Required Scope:** `reboot:run`
+
+| Endpoint | Body |
+|----------|------|
+| `POST /api/v1/api/hosts/:id/reboot` | Optional, see below |
+| `POST /api/v1/api/reboots/:id/cancel` | None |
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `delay_seconds` | integer | `0` | Seconds the host waits before it restarts, 0 to 3600 |
+| `scheduled_at` | date and time | None | When to reboot, such as `2027-01-15T22:00:00Z`, in the next 30 days. Without it the reboot starts now |
+| `reason` | string | None | Up to 500 characters. Shown in the reboot history |
+
+```bash
+curl -X POST -u "patchmon_ae_abc123:your_secret_here" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: reboot-web-server-01-2027-01-15" \
+  -d '{"scheduled_at": "2027-01-15T22:00:00Z", "reason": "New kernel"}' \
+  https://patchmon.example.com/api/v1/api/hosts/HOST_UUID/reboot
+```
+
+**Response (202 Accepted):**
+
+```json
+{
+  "reboot_id": "bb0e8400-e29b-41d4-a716-446655440006",
+  "host_id": "550e8400-e29b-41d4-a716-446655440000",
+  "status": "queued",
+  "delay_seconds": 0,
+  "scheduled_at": "2027-01-15T22:00:00Z",
+  "message": "Reboot requested"
+}
+```
+
+One request reboots one host. Follow the reboot with `GET /api/v1/api/reboots?host_id=HOST_UUID`, which needs `reboot:get`.
+
+**Cancel** returns `200` with `reboot_id`, `status`, `cancel_requested` and `message`. A waiting reboot is cancelled at once, and `status` is `cancelled`. If the host already has the order, PatchMon asks its agent to stop it and `cancel_requested` is `true`. Look at the reboot again to see whether that came in time.
+
+| HTTP Code | `code` | Meaning | What a script should do |
+|-----------|--------|---------|-------------------------|
+| 400 | None or `scheduled_at_in_past` | A value is wrong or unknown, or the time has passed | Correct the request |
+| 402 | `host_read_only` | The host is read-only because the licence's host limit is exceeded | Tell a person |
+| 409 | `active_run` | A patch run holds the host. This includes a stopped run whose package manager still works | Wait, then try again |
+| 409 | `active_reboot` | A reboot is already queued or under way | Nothing, or cancel that one first |
+| 409 | None, on cancel | The reboot has finished, or the agent is not connected | Look at the reboot |
+| 422 | `reboot_not_permitted` | `policy.yaml` on the host forbids reboots | Do not try again. Change it on the host if that is wanted |
+| 422 | `reboots_disabled` | Reboots are switched off for the whole server | Tell a person |
+| 422 | `agent_update_required` | The host's agent is too old | Update the agent |
+| 502 | None, on cancel | PatchMon could not reach the agent | Try again |
+
+---
+
+#### Rules for Runs and Reboots {#integration-api-job-rules}
+
+**The same checks as by hand.** A run started with a credential gets the checks of a run that the credential's owner starts in PatchMon: the host's policy, its snapshot rule, the licence and approvals. As for every run started by hand, the maintenance window of an automatic schedule does not hold it back. Only `start` decides when it begins.
+
+**The run belongs to the owner.** The owner of the credential is its requester. The run, and the lists of runs, also show **Started by API credential** with the credential's name, in the API as `api_credential_id` and `api_credential_name`.
+
+**A credential never approves.** There is no endpoint to approve or decline. A run that waits for approval always waits for a person, even if the owner is the only one who could approve it.
+
+**A second approver.** If the host's policy asks for a second person, every run of the credential waits for approval, also with `"start": "now"`. The owner cannot approve it, because it is their own request. Dry runs do not need approval.
+
+> **Do not share such a credential with people who approve runs.** PatchMon knows only the owner of the credential, not who used it. Somebody who has the secret and may approve runs could start a run with the credential and then approve it with their own account. That would be one person, not two.
+
+**Ending waiting jobs.** What happens to runs and reboots that the credential started and that have not begun:
+
+| Change | Waiting runs and reboots |
+|--------|--------------------------|
+| You disable or delete the credential | They do not start. When their time comes they become `cancelled`, and `error_message` names the credential. The audit log has `api_credential_job_cancelled` |
+| A person has approved the run | It starts, also if the credential is disabled or deleted |
+| The credential expires | They start |
+| The owner is disabled or deleted, or their role changes | They start, as for runs started by hand. Only new requests are refused |
+
+A run that is already installing goes on, and so does a reboot that follows such a run. A request that still waits for approval stays in the list until a person approves or declines it.
+
+---
+
+#### Sending a Request Twice Safely {#integration-api-idempotency}
+
+A connection can break after PatchMon has started a run and before you see the answer. Send an `Idempotency-Key` header, and you can send the same request again without starting the work twice. All endpoints under [Starting Patch Runs](#integration-api-start-patch-runs) and [Starting Reboots](#integration-api-start-reboots) accept it. The others ignore it.
+
+- Use 1 to 200 characters, and a new key for each job, for example the host and the date. A retry of the same job sends the **same key** and **exactly the same body**.
+- For 24 hours, PatchMon answers the same request with the first answer and the header `Idempotent-Replayed: true`. Nothing is started again.
+- Only a good answer is kept. After a refusal, such as `409` with `active_run`, you can send the same key again.
+- The key belongs to the credential and the endpoint. The same key with another host or another body is refused.
+- While the first request is still at work, the second one waits up to 10 seconds for its answer.
+
+| HTTP Code | `code` | Meaning | What to do |
+|-----------|--------|---------|------------|
+| 409 | `idempotency_key_in_use` | The first request is still at work | Send it again with the same key after the seconds in `Retry-After` |
+| 409 | `idempotency_outcome_unknown` | The first request began more than 6 minutes ago and has no answer. It is over, but PatchMon does not know what it did | Look up what was started, as below. Then use a **new key** if the work is still needed |
+| 409 | `idempotency_key_reused` | The key was used for another request | Use a new key |
+| 400 | `idempotency_key_invalid` | The key is empty, too long or sent twice | Correct it |
+
+**Looking up what was started.** With `patching:get`:
+
+```bash
+curl -u "patchmon_ae_abc123:your_secret_here" \
+  "https://patchmon.example.com/api/v1/api/patching/runs?started_by_this_credential=true&host_id=HOST_UUID"
+```
+
+If you have the `batch_id` of several hosts, `?batch_id=...` lists its runs. For reboots, read `GET /api/v1/api/reboots?host_id=HOST_UUID` and compare `api_credential_id` or `api_credential_name`.
 
 ---
 
@@ -6506,6 +6800,94 @@ python3 cve_report.py
 
 The first line matters: hosts that were never scanned are missing from the report.
 
+##### Patching a Host With a Dry Run First {#integration-api-example-patch}
+
+Permissions: **Read**, **Dry run** and **Run** under **Patching**. This script tries the pending security updates on one host, waits for the result, installs exactly what it tried, and waits until the run has ended. Save it as `patch_host.py`:
+
+```python
+import os
+import sys
+import time
+
+import requests
+
+BASE = os.environ["PATCHMON_URL"] + "/api/v1/api"
+session = requests.Session()
+session.auth = (os.environ["PATCHMON_API_KEY"], os.environ["PATCHMON_API_SECRET"])
+
+POLL_SECONDS = float(os.environ.get("POLL_SECONDS", "20"))
+WAIT_SECONDS = float(os.environ.get("WAIT_SECONDS", "7200"))
+ENDED = {"completed", "failed", "timed_out", "agent_disconnected", "cancelled", "declined", "validated", "approved"}
+
+
+def send(method, path, **kwargs):
+    """Send a request, and send the same one again when that is safe."""
+    for attempt in range(10):
+        try:
+            response = session.request(method, BASE + path, timeout=60, **kwargs)
+        except (requests.ConnectionError, requests.Timeout):
+            time.sleep(POLL_SECONDS)
+            continue
+        busy = response.status_code == 409 and response.json().get("code") == "idempotency_key_in_use"
+        if response.status_code not in (429, 503) and not busy:
+            return response
+        time.sleep(int(response.headers.get("Retry-After", "10")))
+    sys.exit("PatchMon did not answer. Look at the runs of this credential before you try again.")
+
+
+def start(path, body, key):
+    response = send("POST", path, json=body, headers={"Idempotency-Key": key})
+    answer = response.json()
+    if answer.get("code") == "nothing_to_install":
+        print("Nothing to install.")
+        sys.exit(0)
+    if response.status_code != 202:
+        sys.exit(f"Refused: {answer.get('code', response.status_code)}: {answer.get('message') or answer.get('error')}")
+    for warning in answer["warnings"]:
+        print("Warning:", warning["message"])
+    return answer
+
+
+def wait_for(run_id):
+    """Return the run once it has ended."""
+    until = time.monotonic() + WAIT_SECONDS
+    while time.monotonic() < until:
+        response = send("GET", f"/patching/runs/{run_id}")
+        response.raise_for_status()
+        run = response.json()
+        if run["status"] in ENDED:
+            return run
+        time.sleep(POLL_SECONDS)
+    sys.exit(f"Run {run_id} has not ended in time. It may still go on.")
+
+
+host, job = sys.argv[1], sys.argv[2]
+
+dry_run = wait_for(start(f"/hosts/{host}/patching/dry_run", {"updates": "security"}, f"{job}-dry-run")["run_id"])
+if dry_run["status"] not in ("validated", "approved"):
+    sys.exit(f"The dry run ended as {dry_run['status']}: {dry_run['error_message']}")
+print("The dry run has passed:", ", ".join(dry_run["package_names"] or []))
+
+answer = start(f"/hosts/{host}/patching/run", {"dry_run_id": dry_run["id"]}, f"{job}-run")
+if answer["pending_approval"]:
+    print(f"Run {answer['run_id']} waits for approval in PatchMon: {answer['message']}")
+    sys.exit(3)
+
+run = wait_for(answer["run_id"])
+print(f"Run {run['id']} ended as {run['status']}", run["error_message"] or "")
+sys.exit(0 if run["status"] == "completed" else 1)
+```
+
+The second argument names the job. Use the same name when you start the script again after a break, and a new one for the next job:
+
+```bash
+python3 patch_host.py 550e8400-e29b-41d4-a716-446655440000 "web-server-01-$(date +%F)"
+```
+
+- If the script or the network stops half-way, run the same command again within 24 hours. It finds the dry run and the run it started, and goes on from there. That is why a dry run with the status `approved` is accepted: this job has used it already.
+- A run that waits for approval ends the script with the code 3. Nothing is installed until a person approves it.
+- The host is not rebooted. To allow that, add `"reboot_policy": "if_required"` to the body of the run, and give the credential **Reboot** under **Reboots**.
+
 ##### Creating a Host From a Script {#integration-api-example-create-host}
 
 Permission: **Create** under **Hosts**. Run this where you create the machine. Replace the group ID with one of yours, from `GET /api/v1/api/host_groups` or the list of hosts.
@@ -6561,6 +6943,7 @@ The alias is the host's friendly name in PatchMon. The agent column is `cmk-agen
 - Set expiration dates (recommended: 90 days)
 - Grant only the minimum permissions needed (principle of least privilege)
 - Limit a credential to host groups if it does not need every host, above all when it can write
+- Do not share a credential that starts patch runs with people who approve runs, see [Rules for runs and reboots](#integration-api-job-rules)
 - Create credentials for scripts with an account made for that purpose, whose role has only the permissions the script needs
 - Rotate credentials regularly and delete old ones after migration
 
@@ -6597,7 +6980,7 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 
 #### If Credentials Are Compromised
 
-1. **Immediately disable** the credential in PatchMon UI (Settings → API integrations → Scoped credentials → **Disable**)
+1. **Immediately disable** the credential in PatchMon UI (Settings → API integrations → Scoped credentials → **Disable**). Runs and reboots it started that have not begun do not start, except runs that a person approved
 2. **Review the "Last Used" timestamp** to understand the window of exposure
 3. **Check server logs** for any unauthorised access, and the `audit_logs` table for changes made with the credential
 4. **Create new credentials** with a different scope if needed
@@ -6629,6 +7012,7 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 | `Invalid value for ...` | 400 | A query parameter has a value it does not accept | See the parameters of the endpoint |
 | `The query holds characters that are not valid text`, or the same for the path or the request body | 400 | A broken `%` sequence, a plain `;`, or bytes that are not UTF-8 | [Encode the values](#integration-api-pages) |
 | `Too many requests. Try again later.` | 429 | Above a [rate limit](#integration-api-rate-limits), or too many failed sign-ins from this address | Wait for the seconds in `Retry-After`. Check for a script that uses an old secret |
+| An `error` with a `code`, from a request that starts or stops work | 402, 403, 409 or 422 | The host, its policy, the licence or the credential does not allow it now | See the tables under [Starting Patch Runs](#integration-api-start-patch-runs), [Starting Reboots](#integration-api-start-reboots) and [Sending a Request Twice Safely](#integration-api-idempotency) |
 | `Rate limit exceeded` | 429 | The credential has created its hosts for today | Wait until midnight UTC, or raise **Max Hosts Per Day** |
 | `Host not found` | 404 | The host UUID does not exist, or the credential is limited to host groups that do not hold the host | Verify the UUID from the list hosts endpoint |
 | `Invalid host ID format` | 400 | The host ID is not a valid UUID (DELETE endpoint) | Ensure the ID is a valid UUID format |
