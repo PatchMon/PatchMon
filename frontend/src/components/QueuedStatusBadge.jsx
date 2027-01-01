@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { formatDate } from "../utils/api";
+import { formatPlannedTime } from "../utils/plannedTime";
 
 /**
  * Formats remaining time until a target date as human-readable text.
@@ -56,7 +56,7 @@ export function QueuedStatusBadge({
 	return (
 		<span
 			className={`${baseClass} ${className}`}
-			title={scheduledAt ? `Runs at ${formatDate(scheduledAt)}` : label}
+			title={scheduledAt ? `Runs at ${formatPlannedTime(scheduledAt)}` : label}
 		>
 			{label}
 			{scheduledAt && countdown && (

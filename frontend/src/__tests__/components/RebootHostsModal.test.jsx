@@ -6,7 +6,7 @@ import {
 	screen,
 	waitFor,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const toast = vi.hoisted(() => ({
 	success: vi.fn(),
@@ -28,6 +28,7 @@ vi.mock("../../utils/rebootApi", async (importOriginal) => {
 import RebootHostsModal, {
 	scheduledAtError,
 } from "../../components/reboot/RebootHostsModal";
+import { setGlobalTimezone } from "../../utils/api";
 import { toLocalInputValue } from "../../utils/localDateTime";
 import { rebootAPI } from "../../utils/rebootApi";
 
@@ -61,6 +62,37 @@ const online = { reboot_available: true, reboot_schedulable: true };
 
 describe("RebootHostsModal, one host", () => {
 	beforeEach(() => vi.clearAllMocks());
+	afterEach(() => setGlobalTimezone(null));
+
+	it("shows the chosen time in the organisation's zone when it differs", async () => {
+		const pick = async () => {
+			await click(screen.getByLabelText("At a scheduled time"));
+			fireEvent.change(screen.getByLabelText("Scheduled time"), {
+				target: {
+					value: toLocalInputValue(new Date(Date.now() + 2 * 60 * 60 * 1000)),
+				},
+			});
+		};
+		setGlobalTimezone("Pacific/Kiritimati");
+		renderModal([{ id: "h1", ...online }]);
+		expect(screen.queryByText(/your time\)/)).toBeNull();
+		await pick();
+		expect(
+			screen.getByText(/^Reboot at .+ Kiritimati time \(.+ your time\)\.$/),
+		).toBeVisible();
+	});
+
+	it("adds nothing when both zones are the same", async () => {
+		setGlobalTimezone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+		renderModal([{ id: "h1", ...online }]);
+		await click(screen.getByLabelText("At a scheduled time"));
+		fireEvent.change(screen.getByLabelText("Scheduled time"), {
+			target: {
+				value: toLocalInputValue(new Date(Date.now() + 2 * 60 * 60 * 1000)),
+			},
+		});
+		expect(screen.queryByText(/your time\)/)).toBeNull();
+	});
 
 	it("warns that a Proxmox VE host's guests stop", () => {
 		renderModal([

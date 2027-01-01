@@ -3,6 +3,7 @@ import { AlertTriangle, Info, Power, RefreshCw, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import { toLocalInputValue } from "../../utils/localDateTime";
+import { timeInBothZones } from "../../utils/plannedTime";
 import { proxmoxRebootWarning } from "../../utils/proxmox";
 import {
 	clampSeconds,
@@ -283,6 +284,9 @@ const RebootHostsModal = ({
 		new Date(now.getTime() + MAX_REBOOT_SCHEDULE_DAYS * DAY_MS),
 	);
 
+	const scheduledText =
+		scheduledLocal && !scheduleProblem ? timeInBothZones(scheduledLocal) : null;
+
 	const scheduleField = (className) => (
 		<div className={className}>
 			<label htmlFor={scheduleId} className="sr-only">
@@ -300,6 +304,11 @@ const RebootHostsModal = ({
 			<p className="text-xs text-secondary-500 dark:text-secondary-400">
 				Your local time. Up to {MAX_REBOOT_SCHEDULE_DAYS} days ahead.
 			</p>
+			{scheduledText && (
+				<p className="text-xs text-secondary-700 dark:text-secondary-200">
+					Reboot at {scheduledText}.
+				</p>
+			)}
 			{scheduledLocal && scheduleProblem && (
 				<p className="text-xs text-danger-600 dark:text-danger-400">
 					{scheduleProblem}
