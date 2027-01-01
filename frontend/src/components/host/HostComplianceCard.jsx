@@ -3,6 +3,7 @@ import { formatDate } from "../../utils/api";
 import { loadState } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
 import RunApiCredential from "../patching/RunApiCredential";
+import CutText, { ONE_LINE } from "../ui/CutText";
 import Tooltip from "../ui/Tooltip";
 import { scanModeText } from "./HostIntegrationsCard";
 import OverviewCard, { Field } from "./OverviewCard";
@@ -49,7 +50,7 @@ const HostComplianceCard = ({
 					<RunApiCredential run={lastScan} />
 				</p>
 			)}
-			<div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-3">
+			<div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-3 lg:gap-y-2">
 				<Field label="Scanner">
 					<span
 						className={`px-2 py-0.5 rounded text-xs font-medium ${scanner.className}`}
@@ -70,14 +71,16 @@ const HostComplianceCard = ({
 					{latest && <RunApiCredential run={latest} />}
 				</Field>
 				{profileName && (
-					<Field label="Profile for next scan">{profileName}</Field>
+					<Field label="Profile for next scan">
+						<CutText text={profileName} className={ONE_LINE} />
+					</Field>
 				)}
 				{scannerInfo?.content_file && (
 					<Field label="Content file in use">
 						<Tooltip content={scannerInfo.content_file} className="break-all">
 							<button
 								type="button"
-								className="cursor-default text-left font-mono break-all rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
+								className="max-w-full cursor-default text-left font-mono break-all lg:truncate rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
 							>
 								{scannerInfo.content_file.split("/").pop()}
 							</button>
