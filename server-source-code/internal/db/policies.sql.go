@@ -1744,6 +1744,38 @@ func (q *Queries) PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOt
 	return column_1, err
 }
 
+const policyWindowState = `-- name: PolicyWindowState :one
+SELECT EXISTS (SELECT 1 FROM policy_fires f WHERE f.policy_id = $1 AND f.fire_at = $2)::BOOLEAN AS fired,
+       EXISTS (SELECT 1 FROM policy_fire_hosts c WHERE c.policy_id = $1 AND c.fire_at = $2 AND c.host_id = $3
+               AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => $4::FLOAT8)
+                    OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id)))::BOOLEAN AS covered
+`
+
+type PolicyWindowStateParams struct {
+	PolicyID     string           `json:"policy_id"`
+	FireAt       pgtype.Timestamp `json:"fire_at"`
+	HostID       string           `json:"host_id"`
+	StaleSeconds float64          `json:"stale_seconds"`
+}
+
+type PolicyWindowStateRow struct {
+	Fired   bool `json:"fired"`
+	Covered bool `json:"covered"`
+}
+
+// Whether the window of fire_at has fired, and whether the host has had its turn in it. Keep covered in step with ListPolicyFireCoveredHosts.
+func (q *Queries) PolicyWindowState(ctx context.Context, arg PolicyWindowStateParams) (PolicyWindowStateRow, error) {
+	row := q.db.QueryRow(ctx, policyWindowState,
+		arg.PolicyID,
+		arg.FireAt,
+		arg.HostID,
+		arg.StaleSeconds,
+	)
+	var i PolicyWindowStateRow
+	err := row.Scan(&i.Fired, &i.Covered)
+	return i, err
+}
+
 const refusePolicyFireHost = `-- name: RefusePolicyFireHost :exec
 UPDATE policy_fire_hosts SET refusal = $1, patch_run_id = NULL
 WHERE policy_id = $2 AND fire_at = $3 AND host_id = $4 AND patch_run_id = $5

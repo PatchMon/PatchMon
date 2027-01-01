@@ -36,7 +36,7 @@ GET:dashboard-preferences PUT:dashboard-preferences GET:dashboard-preferences/de
 GET:settings/public
 GET:permissions/user-permissions GET:msp/me GET:dashboard/stats GET:dashboard/navigation-stats GET:dashboard/host-filter-options GET:dashboard/hosts
 GET:dashboard/hosts/facets GET:dashboard/host-counts GET:dashboard/hosts/{hostId}
-GET:dashboard/recent-collection GET:hosts/options GET:ws/status GET:ws/status/{apiId} GET:host-groups
+GET:dashboard/recent-collection GET:hosts/options GET:hosts/{hostId}/next-activity GET:ws/status GET:ws/status/{apiId} GET:host-groups
 GET:packages GET:packages/categories/list GET:packages/{packageId} GET:packages/{packageId}/activity GET:packages/{packageId}/hosts
 GET:patching/dashboard GET:patching/runs GET:patching/runs/{id}
 GET:vulnerabilities/summary GET:vulnerabilities/cves GET:vulnerabilities/cves/{id} GET:vulnerabilities/packages GET:vulnerabilities/hosts

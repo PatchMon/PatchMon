@@ -910,6 +910,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(managePolicies).Put("/hosts/{hostId}/policy-override", policiesHandler.PutOverride)
 			r.With(managePolicies).Delete("/hosts/{hostId}/policy-override", policiesHandler.DeleteOverride)
 			r.With(viewPolicies).Get("/hosts/{hostId}/effective-policy", policiesHandler.EffectivePolicy)
+			r.With(viewPolicies).Get("/hosts/{hostId}/next-activity", handler.NewNextActivityHandler(dbProvider, patchingHandler).Get)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies", patchingHandler.ListPolicies)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies", handler.LegacyPatchPoliciesReadOnly)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies/{id}", patchingHandler.GetPolicy)

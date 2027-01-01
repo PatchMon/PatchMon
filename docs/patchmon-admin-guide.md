@@ -1127,6 +1127,15 @@ The top of the page has four main areas:
   - **Report rejected**: only shown when the server has refused the host's package report because it is too large (over the `AGENT_UPDATE_BODY_LIMIT` body size, more than 10,000 packages, or another list or text that is too long). The agent is still checking in, so **Reporting** can stay green, but the host's package data is out of date. See [Package report refused as too large](#package-report-refused-as-too-large).
   - **Reboot pending**: only shown when the host has flagged a pending reboot (e.g. `/var/run/reboot-required`, kernel updates). For users with `can_reboot_hosts`, clicking the pill opens the reboot dialog, which explains why if the host cannot be rebooted.
   - **Updates**: grey "No package data" until PatchMon has the host's packages, then green "Up to date", amber "Updates pending" (non-security only), red "Security patches required" when one or more security updates are available.
+- **Next**: one line next to the status sentence with what happens next to the host's patching. It shows the first of these that applies:
+  - **Next: patch run waiting for approval**, with the time it must be approved by if there is one. A preview that nobody approved does not hold up the host's policy, so it is shown only when nothing else is planned.
+  - **Next: patch run ...**, a run that is scheduled, being validated or waiting to start. While a host has one its policy starts no other run, so the run is shown even if a patch window opens earlier.
+  - **Next: patch window Sunday 3 January, 02:00 to 04:00 (Europe/London, policy Production)**, the next window of the host's [host policy](#host-policies) in the policy's time zone, or **Patch window open until ...** while it is open and the host has not had its run. **Not before** means the start can move to later: the policy patches in [rollout rings](#host-policies), or a coordination rule covers the host. **Runs need approval** means that the window only creates a run that someone has to approve. **Security updates only** means that the window passes without a run when the host has no security updates waiting.
+  - **Next: patching when updates are available**, for a policy without a window.
+  - **Next: no patching until the halted rollout is resumed or cancelled**.
+  - **Next: nothing planned**, for example with the **Manual** trigger.
+
+  Click it to open the run, or the **Policy** tab. The line is refreshed every minute.
 - **Uptime** and **Last updated** relative timestamps.
 
 **Suspended machines catch up on their own.** A laptop or VM does not run its report timer while it is asleep, so it wakes up with an amber Reporting pill (red, while it was still asleep and its WebSocket was down). When an agent connects and the host has not reported within its update interval, the server asks it for a fresh report within the following minute, so the pill clears without anyone pressing **Fetch report**. The same applies to a host that was powered off, or cut off by a network outage. Hosts that keep reporting on schedule are unaffected.

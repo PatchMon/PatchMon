@@ -46,6 +46,7 @@ var clientRoutes = map[route]clientscope.Access{
 	{http.MethodGet, "/api/v1/dashboard/hosts/{hostId}"}:       clientscope.ClientPool,
 	{http.MethodGet, "/api/v1/dashboard/recent-collection"}:    clientscope.ClientPool,
 	{http.MethodGet, "/api/v1/hosts/options"}:                  clientscope.ClientPool,
+	{http.MethodGet, "/api/v1/hosts/{hostId}/next-activity"}:   clientscope.ClientPool,
 	{http.MethodGet, "/api/v1/ws/status"}:                      clientscope.ClientPool,
 	{http.MethodGet, "/api/v1/ws/status/{apiId}"}:              clientscope.ClientPool,
 	{http.MethodGet, "/api/v1/host-groups"}:                    clientscope.ClientPool,

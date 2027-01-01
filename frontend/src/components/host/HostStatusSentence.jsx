@@ -49,7 +49,7 @@ const HostStatusSentence = ({
 	if (!sentence) return null;
 	return (
 		<p
-			className="basis-full text-sm font-medium text-secondary-800 dark:text-white"
+			className="text-sm font-medium text-secondary-800 dark:text-white"
 			data-testid="host-status-sentence"
 		>
 			{sentence}

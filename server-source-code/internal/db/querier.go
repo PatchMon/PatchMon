@@ -648,6 +648,11 @@ type Querier interface {
 	GetHostRepositoriesByHostID(ctx context.Context, hostID string) ([]GetHostRepositoriesByHostIDRow, error)
 	GetHostRepositoriesForRepo(ctx context.Context, repositoryID string) ([]GetHostRepositoriesForRepoRow, error)
 	GetHostRepositoryCountByHostIDs(ctx context.Context, dollar_1 []string) ([]GetHostRepositoryCountByHostIDsRow, error)
+	// How many rings the policy has, and the first one that contains the host, or 0.
+	GetHostRing(ctx context.Context, arg GetHostRingParams) (GetHostRingRow, error)
+	// The policy's active rollout and the host's place in it, if any. The host waits while it still gets a run, which
+	// includes a run that was never made or ran out of its window: the next sweep queues those again.
+	GetHostRollout(ctx context.Context, arg GetHostRolloutParams) (GetHostRolloutRow, error)
 	// Windows Update (WUA) specific queries
 	// These operate on host_packages rows where category='Windows Update' and wua_guid IS NOT NULL
 	// Returns all Windows Update entries for a host, most recently checked first.
@@ -1167,6 +1172,7 @@ type Querier interface {
 	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perKind int32) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
 	ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit int32) ([]ListUnclassifiedFailedPatchRunsRow, error)
 	ListUnsettledSnapshots(ctx context.Context, now pgtype.Timestamptz) ([]ListUnsettledSnapshotsRow, error)
+	ListUpcomingRunsForHost(ctx context.Context, hostID string) ([]ListUpcomingRunsForHostRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
 	ListUserIDsByRole(ctx context.Context, role string) ([]string, error)
 	ListUsers(ctx context.Context, arg ListUsersParams) ([]User, error)
@@ -1294,6 +1300,8 @@ type Querier interface {
 	PatchBatchHasOpenWork(ctx context.Context, batchID *string) (*bool, error)
 	PauseFleetMember(ctx context.Context, arg PauseFleetMemberParams) error
 	PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOtherRunParams) (bool, error)
+	// Whether the window of fire_at has fired, and whether the host has had its turn in it. Keep covered in step with ListPolicyFireCoveredHosts.
+	PolicyWindowState(ctx context.Context, arg PolicyWindowStateParams) (PolicyWindowStateRow, error)
 	PostponeSnapshotDelete(ctx context.Context, arg PostponeSnapshotDeleteParams) (int64, error)
 	PrepareWorkspaceSettings(ctx context.Context, arg PrepareWorkspaceSettingsParams) (int64, error)
 	PruneCalendarWindowOccurrences(ctx context.Context, arg PruneCalendarWindowOccurrencesParams) error
