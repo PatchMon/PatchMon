@@ -1,6 +1,5 @@
 import { licenseAPI } from "./api";
 
-const DEFAULT_HOST = "license.verify.patchmon.cloud";
 const BLOCKED = ["off", "bad_address", "no_answer", "untrusted"];
 
 export const checkLicenceReach = async () => {
@@ -13,8 +12,27 @@ export const checkLicenceReach = async () => {
 
 export const isReachBlocked = (state) => BLOCKED.includes(state);
 
+const addressText = (service) =>
+	service?.host
+		? `${service.host} (${service.scheme}, port ${service.port})`
+		: null;
+
 export const serviceAddress = (status) =>
-	`${status?.online?.host || DEFAULT_HOST}, port ${status?.online?.port || "443"}`;
+	addressText(status?.services?.licence) ?? "the PatchMon licence service";
+
+export const cveAddress = (status) => addressText(status?.services?.cve);
+
+export const cveAlsoText = (status) => {
+	const address = cveAddress(status);
+	return address ? `For CVE scanning, also allow ${address}.` : null;
+};
+
+export const offlineCveText = (status) => {
+	const address = cveAddress(status);
+	return address
+		? `An offline file covers the licence only: CVE scanning still needs this server to reach ${address}, and an API key (CVEAPI_API_KEY).`
+		: null;
+};
 
 const UNREACHABLE = "This server can't reach the licence service";
 
@@ -23,7 +41,7 @@ const APPLY =
 
 export const reachText = (state, status) => {
 	const address = serviceAddress(status);
-	const allow = `Allow outbound HTTPS from this server to ${address}.`;
+	const allow = `For the licence, allow outbound connections from this server to ${address}.`;
 	return (
 		{
 			off: {
@@ -62,3 +80,6 @@ export const isUnreachableError = (error) =>
 
 export const ONLY_WAY =
 	"Offline licences aren't available yet, so connecting this server to the licence service is the only way to install a licence.";
+
+export const OFFLINE_FREE =
+	"Offline files may not be available for the free licence.";

@@ -3,6 +3,7 @@ import { Download, RefreshCw, Upload } from "lucide-react";
 import { useRef, useState } from "react";
 import { useToast } from "../../contexts/ToastContext";
 import { licenseAPI } from "../../utils/api";
+import { OFFLINE_FREE, offlineCveText } from "../../utils/licenceReach";
 import { licenseErrorMessage } from "../../utils/license";
 
 export const MAX_LICENCE_FILE_BYTES = 16 * 1024;
@@ -40,12 +41,14 @@ const BUTTON =
 	"flex items-center gap-2 min-h-[44px] w-fit disabled:opacity-50 disabled:cursor-not-allowed";
 
 const OfflineLicenceSteps = ({
-	actions,
+	status,
 	portalHref,
 	registered,
 	onInstalled,
 }) => {
 	const toast = useToast();
+	const actions = status.actions ?? {};
+	const cveText = offlineCveText(status);
 	const [downloading, setDownloading] = useState(false);
 	const fileRef = useRef(null);
 
@@ -128,7 +131,7 @@ const OfflineLicenceSteps = ({
 					<span className="sr-only"> (opens in a new tab)</span>
 				</a>
 				.{!registered && " If the server isn't registered yet, do that first."}{" "}
-				We email you when the licence file is ready.
+				We sign each file by hand and email you when it's ready.
 			</span>
 		),
 		actions.upload && (
@@ -167,9 +170,13 @@ const OfflineLicenceSteps = ({
 				className="hidden"
 				data-testid="licence-file-input"
 			/>
-			<p className="text-xs text-secondary-500 dark:text-secondary-400">
-				An offline licence never contacts us. It lasts up to 12 months.
-			</p>
+			<div className="flex flex-col gap-2 text-xs text-secondary-500 [overflow-wrap:anywhere] dark:text-secondary-400">
+				<p>
+					With an offline file the server never contacts the licence service. A
+					file normally lasts 365 days. {OFFLINE_FREE}
+				</p>
+				{cveText && <p>{cveText}</p>}
+			</div>
 		</div>
 	);
 };

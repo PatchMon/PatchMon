@@ -74,10 +74,11 @@ const ReturnedClaimNotice = ({ claim, status, portalHref, onChanged }) => {
 					{offline && (
 						<div className="flex flex-col gap-3 border-t border-secondary-200 pt-4 dark:border-secondary-600">
 							<h3 className="font-medium text-secondary-900 dark:text-white">
-								If this server has to stay offline, use an offline licence file
+								If this server has to stay offline, ask for an offline licence
+								file
 							</h3>
 							<OfflineLicenceSteps
-								actions={status.actions}
+								status={status}
 								portalHref={portalHref}
 								registered={view.trusted}
 								onInstalled={onChanged}

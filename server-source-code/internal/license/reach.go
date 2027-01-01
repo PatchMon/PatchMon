@@ -125,24 +125,41 @@ func (c *client) reach(ctx context.Context) (ReachState, error) {
 	return ReachOK, nil
 }
 
-// serviceAddress is the host name and port this server needs to reach for its licence.
-func (c Config) serviceAddress() (host, port string) {
-	raw := c.ServerURL
-	if !c.serverURLValid() {
-		raw = DefaultServerURL
-	}
+// ServiceAddress is one address this server needs to reach.
+type ServiceAddress struct {
+	Scheme string `json:"scheme"`
+	Host   string `json:"host"`
+	Port   string `json:"port"`
+}
+
+// StatusServices names the services this server needs: one for the licence, one for CVE scanning.
+type StatusServices struct {
+	Licence *ServiceAddress `json:"licence"`
+	CVE     *ServiceAddress `json:"cve"`
+}
+
+func serviceAddress(raw string) *ServiceAddress {
 	u, err := url.Parse(raw)
-	if err != nil {
-		return "", ""
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return nil
 	}
-	port = u.Port()
+	port := u.Port()
 	if port == "" {
-		port = "443"
-		if u.Scheme == "http" {
-			port = "80"
-		}
+		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
 	}
-	return u.Hostname(), port
+	return &ServiceAddress{Scheme: u.Scheme, Host: u.Hostname(), Port: port}
+}
+
+func (c Config) services() *StatusServices {
+	licence := c.ServerURL
+	if !c.serverURLValid() {
+		licence = DefaultServerURL
+	}
+	out := &StatusServices{Licence: serviceAddress(licence)}
+	if cve := registeredCVEService(); cve != nil {
+		out.CVE = serviceAddress(cve())
+	}
+	return out
 }
 
 // offlineFiles reports whether this build holds a key that can verify offline licence files.

@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useConfirm } from "../contexts/ConfirmContext";
 import { useSettings } from "../contexts/SettingsContext";
-import { checkLicenceReach, ONLY_WAY, reachText } from "../utils/licenceReach";
+import {
+	checkLicenceReach,
+	cveAlsoText,
+	isReachBlocked,
+	OFFLINE_FREE,
+	ONLY_WAY,
+	offlineCveText,
+	reachText,
+} from "../utils/licenceReach";
 import {
 	installUsage,
 	portalBaseURL,
@@ -14,19 +22,26 @@ export const leaveOptions = (state, status) => {
 	const lines = [
 		text.reason,
 		text.todo,
+		isReachBlocked(state) && cveAlsoText(status),
 		"You can carry on in the portal now, but the licence can't be installed on this server until this works.",
 	];
-	if (state !== "failing") {
+	if (isReachBlocked(state)) {
 		lines.push(
 			status?.offline_files
-				? "If this server has to stay offline, use an offline licence file: Settings › Licence › Apply licence › Offline file."
+				? [
+						"If this server has to stay offline, you can ask for an offline licence file under Settings › Licence › Apply licence › Offline file.",
+						OFFLINE_FREE,
+						offlineCveText(status),
+					]
+						.filter(Boolean)
+						.join(" ")
 				: ONLY_WAY,
 		);
 	}
 	return {
 		title: text.title,
 		subtitle: null,
-		message: lines.map((line) => (
+		message: lines.filter(Boolean).map((line) => (
 			<span
 				key={line}
 				className="mb-3 block text-sm [overflow-wrap:anywhere] last:mb-0"
@@ -59,7 +74,8 @@ export const usePortalSignup = () => {
 			running.current = true;
 			setChecking(label);
 			try {
-				const warning = leaveOptions(await checkLicenceReach(), status);
+				const state = await checkLicenceReach();
+				const warning = leaveOptions(state, status);
 				if (!mounted.current) return;
 				setChecking(null);
 				if (warning && !(await confirm(warning))) return;
@@ -69,7 +85,10 @@ export const usePortalSignup = () => {
 					portalBaseURL(settings),
 					status?.install?.install_id,
 					installUsage(status),
-					{ fromWizard },
+					{
+						fromWizard,
+						offline: isReachBlocked(state) && status?.offline_files === true,
+					},
 				);
 			} finally {
 				running.current = false;

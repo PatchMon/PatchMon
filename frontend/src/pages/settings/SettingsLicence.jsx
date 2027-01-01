@@ -72,6 +72,7 @@ import {
 import { clearLicenceClaim } from "../../utils/licenceClaimHandoff";
 import {
 	checkLicenceReach,
+	cveAlsoText,
 	isReachBlocked,
 	isUnreachableError,
 	ONLY_WAY,
@@ -944,15 +945,15 @@ const ApplyLicenceDialog = ({
 							(status.offline_files &&
 							(actions.request_file || actions.upload) ? (
 								<OfflineLicenceSteps
-									actions={actions}
+									status={status}
 									portalHref={portalHref}
 									registered={Boolean(status.licence)}
 									onInstalled={done}
 								/>
 							) : (
 								<p className="text-sm text-secondary-600 [overflow-wrap:anywhere] dark:text-secondary-300">
-									{ONLY_WAY} Allow outbound HTTPS from this server to{" "}
-									{serviceAddress(status)}.
+									{ONLY_WAY} For the licence, allow outbound connections from
+									this server to {serviceAddress(status)}. {cveAlsoText(status)}
 								</p>
 							))}
 						{status.actions?.release && onRelease && (

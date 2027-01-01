@@ -71,11 +71,11 @@ describe("signupURL", () => {
 	const args = ["https://portal.example.invalid", "i", "r", "s", undefined];
 
 	it("names an offline server only when told to", () => {
-		expect(signupURL(...args)).not.toContain("offline");
+		expect(signupURL(...args)).not.toContain("delivery");
 		expect(
 			new URL(signupURL(...args, { offline: true })).searchParams.get(
-				"offline",
+				"delivery",
 			),
-		).toBe("1");
+		).toBe("offline");
 	});
 });

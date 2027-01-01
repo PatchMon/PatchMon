@@ -110,7 +110,8 @@ type Status struct {
 	ProvidedBy   *string         `json:"provided_by"`
 	Actions      map[string]any  `json:"actions"`
 	// OfflineFiles is whether this build can verify offline licence files. It stays false where the platform runs the licence.
-	OfflineFiles bool `json:"offline_files"`
+	OfflineFiles bool            `json:"offline_files"`
+	Services     *StatusServices `json:"services"`
 }
 
 func daysUntil(t, now time.Time) *int {
@@ -289,7 +290,7 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 		online["notices"] = notices
 	}
 	if !s.platformRuns() {
-		online["host"], online["port"] = s.cfg.serviceAddress()
+		out.Services = s.cfg.services()
 		out.OfflineFiles = offlineFiles(s.keyring)
 	}
 	out.Online = online

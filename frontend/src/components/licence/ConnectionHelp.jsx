@@ -1,4 +1,5 @@
 import {
+	cveAlsoText,
 	isReachBlocked,
 	ONLY_WAY,
 	reachText,
@@ -13,20 +14,17 @@ const ConnectionHelp = ({
 	withOffline = false,
 }) => {
 	const text = reachText(state, status);
+	const blocked = isReachBlocked(state) || (!text && unreachable);
 	const lines = text
 		? [text.reason, text.todo]
 		: [
 				message,
 				unreachable &&
-					`This server needs outbound HTTPS to ${serviceAddress(status)}.`,
+					`For the licence, allow outbound connections from this server to ${serviceAddress(status)}.`,
 			];
-	if (
-		withOffline &&
-		(isReachBlocked(state) || unreachable) &&
-		state !== "failing" &&
-		!status?.offline_files
-	) {
-		lines.push(ONLY_WAY);
+	if (blocked) {
+		lines.push(cveAlsoText(status));
+		if (withOffline && !status?.offline_files) lines.push(ONLY_WAY);
 	}
 	return (
 		<div className="flex flex-col gap-2 [overflow-wrap:anywhere]">

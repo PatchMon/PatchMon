@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -207,28 +208,40 @@ func TestPatchMonCloudIsNotAskedToReachTheService(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := st.Online["host"]; ok || st.OfflineFiles {
-			t.Errorf("%s: status names the licence service %v, offline files %v", name, st.Online, st.OfflineFiles)
+		if st.Services != nil || st.OfflineFiles {
+			t.Errorf("%s: status names services %v, offline files %v", name, st.Services, st.OfflineFiles)
 		}
 	}
 }
 
-func TestStatusNamesTheAddressToOpen(t *testing.T) {
-	cases := []struct{ url, host, port string }{
-		{DefaultServerURL, "license.verify.patchmon.cloud", "443"},
-		{"https://licence.example.test:8443", "licence.example.test", "8443"},
-		{"http://127.0.0.1:9", "license.verify.patchmon.cloud", "443"},
-		{"https://user:secret@licence.example.test/base", "licence.example.test", "443"},
+func TestStatusNamesTheAddressesToOpen(t *testing.T) {
+	at := func(scheme, host, port string) *ServiceAddress {
+		return &ServiceAddress{Scheme: scheme, Host: host, Port: port}
 	}
+	cases := []struct {
+		url, cveURL  string
+		licence, cve *ServiceAddress
+	}{
+		{DefaultServerURL, "https://cve.example.test", at("https", "license.verify.patchmon.cloud", "443"), at("https", "cve.example.test", "443")},
+		{"https://licence.example.test:8443", "http://cve.example.test:8080", at("https", "licence.example.test", "8443"), at("http", "cve.example.test", "8080")},
+		{"http://127.0.0.1:9", "not an address", at("https", "license.verify.patchmon.cloud", "443"), nil},
+		{"https://user:secret@licence.example.test/base", "https://user:secret@cve.example.test/x", at("https", "licence.example.test", "443"), at("https", "cve.example.test", "443")},
+	}
+	t.Cleanup(func() { RegisterCVEService(nil) })
 	for _, c := range cases {
+		RegisterCVEService(func() string { return c.cveURL })
 		svc, ctx := reachService(t, Config{ServerURL: c.url, Online: true})
 		st, err := svc.Status(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if st.Online["host"] != c.host || st.Online["port"] != c.port {
-			t.Errorf("%s: got %v:%v, want %s:%s", c.url, st.Online["host"], st.Online["port"], c.host, c.port)
+		if want := (&StatusServices{Licence: c.licence, CVE: c.cve}); !reflect.DeepEqual(st.Services, want) {
+			t.Errorf("%s, %s: got %+v %+v", c.url, c.cveURL, st.Services.Licence, st.Services.CVE)
 		}
+	}
+	RegisterCVEService(nil)
+	if got := (Config{ServerURL: DefaultServerURL}).services(); got.CVE != nil {
+		t.Errorf("without CVE scanning: got %+v", got.CVE)
 	}
 }
 

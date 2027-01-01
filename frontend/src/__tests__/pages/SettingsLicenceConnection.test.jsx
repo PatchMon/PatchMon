@@ -52,7 +52,8 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 
 const CODE = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
 const STATE = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
-const ADDRESS = "license.verify.patchmon.cloud, port 443";
+const ADDRESS = "licence.example.test (https, port 8443)";
+const CVE = "For CVE scanning, also allow cve.example.test (https, port 443).";
 const RETURN = `/settings/licence#claim=${CODE}&state=${STATE}`;
 
 const status = (over = {}) => ({
@@ -70,8 +71,10 @@ const status = (over = {}) => ({
 	online: {
 		enabled: true,
 		notices: [],
-		host: "license.verify.patchmon.cloud",
-		port: "443",
+	},
+	services: {
+		licence: { scheme: "https", host: "licence.example.test", port: "8443" },
+		cve: { scheme: "https", host: "cve.example.test", port: "443" },
 	},
 	actions: { activate: true, upload: true, request_file: true },
 	offline_files: false,
@@ -141,7 +144,7 @@ afterEach(() => {
 const PROBLEMS = [
 	["off", /PATCHMON_LICENSE_ONLINE=off/],
 	["bad_address", /PATCHMON_LICENSE_SERVER_URL is set to an address/],
-	["no_answer", /got no answer from license\.verify\.patchmon\.cloud/],
+	["no_answer", /got no answer from licence\.example\.test/],
 	["untrusted", /doesn't trust the certificate/],
 ];
 
@@ -152,7 +155,7 @@ describe("leaving for the portal", () => {
 		expect(licenseAPI.getReach).not.toHaveBeenCalled();
 		fireEvent.click(button);
 		await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
-		expect(assign.mock.calls[0][0]).not.toContain("offline");
+		expect(assign.mock.calls[0][0]).not.toContain("delivery");
 		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
@@ -167,6 +170,7 @@ describe("leaving for the portal", () => {
 			});
 			expect(within(dialog).getByText(reason)).toBeInTheDocument();
 			expect(dialog).toHaveTextContent(ADDRESS);
+			expect(dialog).toHaveTextContent(CVE);
 			expect(dialog).toHaveTextContent(/Offline licences aren't available yet/);
 			expect(assign).not.toHaveBeenCalled();
 			fireEvent.click(
@@ -180,6 +184,7 @@ describe("leaving for the portal", () => {
 				await screen.findByRole("button", { name: "Continue to the portal" }),
 			);
 			await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+			expect(assign.mock.calls[0][0]).not.toContain("delivery");
 		},
 	);
 
@@ -188,9 +193,38 @@ describe("leaving for the portal", () => {
 		show(status({ offline_files: true }));
 		fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
 		const dialog = await screen.findByRole("dialog");
-		expect(dialog).toHaveTextContent(/use an offline licence file/);
+		expect(dialog).toHaveTextContent(/ask for an offline licence file/);
+		expect(dialog).toHaveTextContent(
+			/may not be available for the free licence/,
+		);
+		expect(dialog).toHaveTextContent(
+			/still needs this server to reach cve\.example\.test/,
+		);
 		expect(dialog).not.toHaveTextContent(/aren't available yet/);
+		fireEvent.click(
+			within(dialog).getByRole("button", { name: "Continue to the portal" }),
+		);
+		await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+		expect(new URL(assign.mock.calls[0][0]).searchParams.get("delivery")).toBe(
+			"offline",
+		);
 	});
+
+	it.each(["reachable", "failing"])(
+		"does not ask for an offline file when the service is %s",
+		async (state) => {
+			reach(state);
+			show(status({ offline_files: true }));
+			fireEvent.click(await screen.findByRole("button", { name: "Buy PRO" }));
+			if (state === "failing") {
+				fireEvent.click(
+					await screen.findByRole("button", { name: "Continue to the portal" }),
+				);
+			}
+			await waitFor(() => expect(assign).toHaveBeenCalledTimes(1));
+			expect(assign.mock.calls[0][0]).not.toContain("delivery");
+		},
+	);
 
 	it("says that the service itself fails, without blaming the network", async () => {
 		reach("failing");
@@ -246,6 +280,7 @@ describe("coming back from the portal", () => {
 				screen.getByText(/Offline licences aren't available yet/),
 			).toBeInTheDocument();
 			expect(document.body).toHaveTextContent(ADDRESS);
+			expect(document.body).toHaveTextContent(CVE);
 			expect(
 				screen.queryByRole("button", { name: /Download licence request/ }),
 			).toBeNull();
@@ -284,6 +319,10 @@ describe("coming back from the portal", () => {
 			"https://portal.example.invalid/patchmon/self-hosted/setup?install=inst-1",
 		);
 		expect(screen.queryByText(/aren't available yet/)).toBeNull();
+		expect(screen.getByText(/We sign each file by hand/)).toBeInTheDocument();
+		expect(
+			screen.getByText(/An offline file covers the licence only/),
+		).toHaveTextContent("cve.example.test (https, port 443)");
 		licenseAPI.upload.mockResolvedValue({ data: {} });
 		fireEvent.change(screen.getByTestId("licence-file-input"), {
 			target: { files: [new File(["x"], "a.pmlic")] },
@@ -303,7 +342,7 @@ describe("coming back from the portal", () => {
 			await screen.findByRole("button", { name: "Try again" }),
 		).toBeInTheDocument();
 		expect(readWaitingClaim("u1")?.code).toBe(CODE);
-		expect(Boolean(screen.queryByText(/needs outbound HTTPS/))).toBe(
+		expect(Boolean(screen.queryByText(/For the licence, allow outbound/))).toBe(
 			code === "license_server_unreachable",
 		);
 	});
@@ -417,6 +456,7 @@ describe("Apply licence", () => {
 		const dialog = screen.getByRole("dialog");
 		expect(dialog).toHaveTextContent(/Offline licences aren't available yet/);
 		expect(dialog).toHaveTextContent(ADDRESS);
+		expect(dialog).toHaveTextContent(CVE);
 		expect(
 			screen.queryByRole("button", { name: /Upload licence file/ }),
 		).toBeNull();

@@ -57,7 +57,7 @@ export const signupURL = (
 			params.set(key, String(Math.min(Math.max(value, 0), MAX_USAGE_PARAM)));
 		}
 	}
-	if (offline) params.set("offline", "1");
+	if (offline) params.set("delivery", "offline");
 	return `${portalBase}/customer-signup?${params.toString()}`;
 };
 
@@ -75,7 +75,7 @@ export const startSignup = (
 	portalBase,
 	installId,
 	usage,
-	{ fromWizard = false } = {},
+	{ fromWizard = false, offline = false } = {},
 ) => {
 	const state = newSignupState();
 	try {
@@ -84,6 +84,8 @@ export const startSignup = (
 		else sessionStorage.removeItem(WIZARD_SIGNUP_KEY);
 	} catch {}
 	window.location.assign(
-		signupURL(portalBase, installId, window.location.origin, state, usage),
+		signupURL(portalBase, installId, window.location.origin, state, usage, {
+			offline,
+		}),
 	);
 };
