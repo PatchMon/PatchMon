@@ -52,10 +52,10 @@ func findScans(ctx context.Context, d *database.DB, f scanFilter) (out []db.List
 		return nil, 0, err
 	}
 	var s db.ListVulnScansRow
-	err = eachRow(ctx, d, `SELECT s.id, s.host_id, h.friendly_name, s.trigger, s.status, s.started_at, s.finished_at,
+	err = eachRow(ctx, d, `SELECT s.id, s.host_id, h.friendly_name, h.os_type, h.os_version, s.trigger, s.status, s.started_at, s.finished_at,
 			s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.items_unanswered, s.error`+some+` ORDER BY `+f.order()+` LIMIT $6 OFFSET $7`,
 		append(args, f.Limit, f.Offset),
-		[]any{&s.ID, &s.HostID, &s.Hostname, &s.Trigger, &s.Status, &s.StartedAt, &s.FinishedAt,
+		[]any{&s.ID, &s.HostID, &s.Hostname, &s.OsType, &s.OsVersion, &s.Trigger, &s.Status, &s.StartedAt, &s.FinishedAt,
 			&s.ItemsTotal, &s.ItemsSent, &s.CacheHits, &s.CvesFound, &s.ItemsUnanswered, &s.Error}, func() { out = append(out, s) })
 	return out, total, err
 }

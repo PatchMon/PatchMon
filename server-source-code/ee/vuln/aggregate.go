@@ -13,6 +13,8 @@ import (
 type hostRef struct {
 	ID       string `json:"id"`
 	Hostname string `json:"hostname"`
+	// ResultsFrom is the date of the host's results when its last scan left them as they were.
+	ResultsFrom *time.Time `json:"results_from,omitempty"`
 }
 
 type cveAgg struct {
@@ -31,6 +33,7 @@ type cveAgg struct {
 	Hosts          []hostRef  `json:"hosts"`
 	Packages       []string   `json:"packages"`
 	CanPatch       bool       `json:"can_patch"`
+	earlierMark
 }
 
 type packageAgg struct {
@@ -49,6 +52,7 @@ type packageAgg struct {
 	NoFix       int      `json:"no_fix"`
 	Unconfirmed int      `json:"unconfirmed"`
 	CanPatch    bool     `json:"can_patch"`
+	earlierMark
 }
 
 func packageKey(r *vulnGroup) string {
@@ -81,9 +85,10 @@ type action struct {
 	Packages []string     `json:"packages"`
 	CVEs     []string     `json:"cves"`
 	CanPatch bool         `json:"can_patch"`
-	exposed  bool
-	allCVEs  []string
-	cveInfo  map[string]*cveFacts
+	earlierMark
+	exposed bool
+	allCVEs []string
+	cveInfo map[string]*cveFacts
 }
 
 type actionGroup struct {

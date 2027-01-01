@@ -3,6 +3,7 @@ import {
 	AlertTriangle,
 	ChevronLeft,
 	ChevronRight,
+	History,
 	Search,
 	Siren,
 } from "lucide-react";
@@ -31,6 +32,18 @@ export const KevBadge = ({ kev }) =>
 		>
 			<Siren className="h-3 w-3" aria-hidden="true" />
 			KEV
+		</span>
+	) : null;
+
+export const OldResultMark = ({ text, warning = false }) =>
+	text ? (
+		<span
+			role="img"
+			aria-label={text}
+			title={text}
+			className={`inline-flex flex-shrink-0 align-middle ${warning ? "text-warning-600 dark:text-warning-400" : "text-secondary-500 dark:text-white/60"}`}
+		>
+			<History className="h-3.5 w-3.5" aria-hidden="true" />
 		</span>
 	) : null;
 

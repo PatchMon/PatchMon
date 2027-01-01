@@ -20,6 +20,7 @@ import {
 import {
 	EmptyState,
 	ErrorPanel,
+	OldResultMark,
 	RelativeTime,
 	RiskMeter,
 	SearchBox,
@@ -29,7 +30,13 @@ import {
 import { sortRows } from "./sortable";
 import { useListParams } from "./useListParams";
 import { limitReasonText, vulnAPI, vulnKeys } from "./vulnApi";
-import { cveLimitText } from "./vulnUtils";
+import {
+	cveLimitText,
+	incompleteLabel,
+	notCheckedText,
+	resultsFromText,
+	showsIncomplete,
+} from "./vulnUtils";
 
 const SORTS = {
 	hostname: (h) => h.hostname,
@@ -47,14 +54,28 @@ const SORTS = {
 };
 
 const known = (h, value) =>
-	h.not_checked || h.scanned === false ? null : value;
+	h.scanned === false || (h.not_checked && !value) ? null : value;
 
 const unscannedLabel = (h) => {
-	if (h.not_checked) return "Not checked yet";
+	if (h.not_checked) return notCheckedText(h);
 	return h.limit_reason === "host_limit"
 		? "Not scanned: host limit"
 		: "Not scanned";
 };
+
+const IncompleteMark = ({ host }) =>
+	showsIncomplete(host) ? (
+		<OldResultMark
+			warning
+			text={[
+				incompleteLabel(host),
+				resultsFromText(host),
+				"The last scan brought no complete result. Open the host to see why",
+			]
+				.filter(Boolean)
+				.join(". ")}
+		/>
+	) : null;
 
 export const ExposedBadge = ({ exposed }) =>
 	exposed ? (
@@ -278,7 +299,12 @@ const hostColumns = ({ onViewHostCves, workspacesOn }) => [
 		sort: "last_scan",
 		width: 116,
 		drop: 6,
-		cell: (h) => <ShortTime value={h.last_scan_at} />,
+		cell: (h) => (
+			<span className="inline-flex items-center gap-1.5">
+				<ShortTime value={h.last_scan_at} />
+				<IncompleteMark host={h} />
+			</span>
+		),
 	},
 ];
 
@@ -336,6 +362,11 @@ const HostMobileCard = ({ host: h, select, workspacesOn }) => (
 		<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 flex items-center justify-between gap-2 text-xs text-secondary-500 dark:text-white/70">
 			<span>
 				Scanned <RelativeTime value={h.last_scan_at} />
+				{showsIncomplete(h) && (
+					<span className="block text-warning-700 dark:text-warning-300">
+						{incompleteLabel(h)}
+					</span>
+				)}
 			</span>
 			{h.reboot_pending && (
 				<span className="text-warning-700 dark:text-warning-300">

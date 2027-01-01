@@ -50,8 +50,12 @@ import { useListParams } from "./useListParams";
 import {
 	formatCvss,
 	formatEpss,
+	incompleteLabel,
+	notCheckedText,
+	resultsFromText,
 	riskMeta,
 	severityRank,
+	showsIncomplete,
 	sortListening,
 } from "./vulnUtils";
 
@@ -519,7 +523,11 @@ const HostVulnBoard = ({
 	const [exposureOpen, setExposureOpen] = useState(false);
 	const host = view?.host || {};
 	const unknown = Boolean(host.not_checked);
-	const count = (value) => (Number(value) || 0).toLocaleString("en-GB");
+	const incomplete = showsIncomplete(host);
+	const count = (value) =>
+		unknown && !Number(value)
+			? "-"
+			: (Number(value) || 0).toLocaleString("en-GB");
 	const risk = Math.round(Number(host.risk) || 0);
 	const actionsPath = `/vulnerabilities?tab=actions&host_id=${encodeURIComponent(hostId)}`;
 
@@ -527,25 +535,25 @@ const HostVulnBoard = ({
 		<FillView query={BOARD_QUERY} min={500} className="flex flex-col gap-3">
 			<div className="flex flex-shrink-0 flex-col gap-2 lg:flex-row lg:items-center">
 				<div
-					className={`grid min-w-0 flex-1 grid-cols-2 gap-2 md:grid-cols-3 ${host.kev > 0 && !unknown ? "lg:grid-cols-6" : "lg:grid-cols-5"}`}
+					className={`grid min-w-0 flex-1 grid-cols-2 gap-2 md:grid-cols-3 ${host.kev > 0 ? "lg:grid-cols-6" : "lg:grid-cols-5"}`}
 				>
 					<StatPill
 						icon={Gauge}
 						iconClass={unknown ? undefined : riskMeta(risk).text}
 						label="Risk score"
 						short="Risk"
-						value={unknown ? "Not checked yet" : risk}
+						value={unknown ? notCheckedText(host) : risk}
 						valueClass={unknown ? undefined : riskMeta(risk).text}
 						suffix={unknown ? undefined : "of 100"}
 					/>
 					<StatPill
 						icon={ShieldAlert}
-						{...statTone(!unknown && host.critical > 0, "danger")}
+						{...statTone(host.critical > 0, "danger")}
 						label="Critical"
-						value={unknown ? "-" : count(host.critical)}
-						suffix={unknown ? undefined : `${count(host.high)} high`}
+						value={count(host.critical)}
+						suffix={`${count(host.high)} high`}
 					/>
-					{host.kev > 0 && !unknown && (
+					{host.kev > 0 && (
 						<StatPill
 							icon={Siren}
 							{...statTone(true, "danger")}
@@ -559,7 +567,7 @@ const HostVulnBoard = ({
 						iconClass="text-success-600"
 						label="Fix available"
 						short="Fixable"
-						value={unknown ? "-" : count(host.fixable)}
+						value={count(host.fixable)}
 					/>
 					<StatPill
 						icon={RotateCcw}
@@ -572,9 +580,17 @@ const HostVulnBoard = ({
 						icon={History}
 						label="Last scan"
 						short="Scan"
+						{...(incomplete ? statTone(true) : {})}
 						value={timeAgo(host.last_scan_at) ?? "Never"}
+						suffix={incomplete ? "Incomplete" : undefined}
 						title={
-							host.last_scan_at ? formatDate(host.last_scan_at) : undefined
+							[
+								host.last_scan_at && formatDate(host.last_scan_at),
+								incomplete && incompleteLabel(host),
+								incomplete && resultsFromText(host),
+							]
+								.filter(Boolean)
+								.join(". ") || undefined
 						}
 					/>
 				</div>

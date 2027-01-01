@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CheckCircle, ScanSearch } from "lucide-react";
+import { CheckCircle, RefreshCw, ScanSearch } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import LoadingBlock from "../../components/ui/LoadingBlock";
@@ -8,6 +8,7 @@ import { isProxmox } from "../../utils/proxmox";
 import { hostVulnCoverageSentence } from "../../utils/securityCoverage";
 import { clientVulnHost, hasFailedChecks } from "../msp/client/vulnScope";
 import { useClientMode } from "../msp/useClientMode";
+import { useInWorkspace } from "../msp/workspaces/useInWorkspace";
 import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
 import ActionPanel from "./ActionPanel";
 import { actionRows } from "./actionRows";
@@ -15,13 +16,47 @@ import CveDrawer from "./CveDrawer";
 import HostVulnBoard from "./HostVulnBoard";
 import { EmptyState, ErrorPanel } from "./shared";
 import { useVulnActions } from "./useVulnActions";
-import { useVulnScan } from "./useVulnScan";
-import { limitReasonText, vulnAPI, vulnKeys } from "./vulnApi";
-import { cveLimitText, noVersionText, severityRank } from "./vulnUtils";
+import { useHostScan, useVulnScan } from "./useVulnScan";
+import {
+	isLimitReason,
+	lastScanSummary,
+	scanBlockText,
+	vulnAPI,
+	vulnKeys,
+} from "./vulnApi";
+import {
+	cveLimitText,
+	listCutText,
+	missingSourcesText,
+	notCheckedText,
+	noVersionText,
+	resultsFromText,
+	severityRank,
+	unsupportedText,
+} from "./vulnUtils";
 
-const showsLastScan = (scan) =>
-	["partial", "failed"].includes(scan?.status) &&
-	(scan.reason !== "cve_limit" || Boolean(scan.error));
+const ScanProgress = ({ text }) => (
+	<span
+		role="status"
+		className="inline-flex items-center gap-2 text-primary-700 dark:text-primary-300"
+	>
+		<RefreshCw className="h-4 w-4 flex-shrink-0 animate-spin" />
+		{text}
+	</span>
+);
+
+const ScanBlockNote = ({ block, lastScan, workspacesOn }) => (
+	<span id="scan-block" className="text-warning-700 dark:text-warning-300">
+		{block.reason === "daily_limit" && lastScan ? `${lastScan} ` : ""}
+		{scanBlockText(block, workspacesOn)}
+		{isLimitReason(block.reason) && (
+			<>
+				{" "}
+				<LicenceLimitLink />
+			</>
+		)}
+	</span>
+);
 
 const isIncomplete = (view) =>
 	["partial", "failed"].includes(view?.last_scan?.status) ||
@@ -57,7 +92,7 @@ const NoCves = ({ view }) => {
 	const host = view?.host || {};
 	if (host.not_checked)
 		return (
-			<EmptyState icon={ScanSearch} title="Not checked yet">
+			<EmptyState icon={ScanSearch} title={notCheckedText(host)}>
 				PatchMon could not look up all software on this host, so it does not
 				know whether the host has CVEs.
 			</EmptyState>
@@ -87,6 +122,7 @@ const NoCves = ({ view }) => {
 const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const { canManageHosts, entitlements } = useAuth();
 	const workspacesOn = useWorkspacesOn();
+	const inWorkspace = useInWorkspace();
 	const canManage = canManageHosts();
 	const clientMode = useClientMode();
 	const canScan = canManage && entitlements?.modules?.pmvas !== "read_only";
@@ -110,6 +146,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	});
 
 	const scan = useVulnScan();
+	const { block, showsBlock, progress, problem, ...state } = useHostScan(
+		hostId,
+		data,
+		{ canScan, clientMode, provider: clientMode || inWorkspace },
+	);
 
 	const host = data?.host || {};
 	const name = host.hostname || hostName || hostId;
@@ -118,9 +159,29 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 
 	if (isLoading) return <LoadingBlock />;
 	const missing = error?.response?.status === 404;
-	if (error && !missing && vulns.length === 0) {
+	if (error && !missing && !data) {
 		return <ErrorPanel error={error} onRetry={refetch} />;
 	}
+
+	if (block?.reason === "unsupported_os") {
+		return (
+			<div className="card">
+				<EmptyState icon={ScanSearch} title={unsupportedText(host.os)}>
+					Only Linux and macOS hosts are scanned. Turning CVE scanning on for
+					this host has no effect.
+				</EmptyState>
+			</div>
+		);
+	}
+
+	const blockNote = showsBlock && (
+		<ScanBlockNote
+			block={block}
+			lastScan={lastScanSummary(state.lastScan)}
+			workspacesOn={workspacesOn}
+		/>
+	);
+	const describedBy = showsBlock ? "scan-block" : undefined;
 
 	if (missing || data?.host?.scanned === false) {
 		return (
@@ -131,8 +192,8 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				<EmptyState
 					icon={ScanSearch}
 					title={
-						host.not_checked
-							? "Not checked yet"
+						host.not_checked || problem
+							? notCheckedText(host)
 							: "This host has not been scanned yet"
 					}
 					action={
@@ -140,50 +201,42 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<button
 								type="button"
 								onClick={() => scan.run({ host_ids: [hostId] })}
-								disabled={scan.isPending}
+								disabled={scan.isPending || state.disabled}
+								aria-describedby={describedBy}
 								className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
 							>
 								<ScanSearch className="h-4 w-4" />
-								Scan this host now
+								{state.again ? "Scan again" : "Scan this host now"}
 							</button>
 						) : null
 					}
 				>
 					{host.cve_limit ? (
 						cveLimitText(host.cve_limit)
-					) : data?.host?.limit_reason ? (
-						<>
-							Not scanned.{" "}
-							{limitReasonText(
-								data.host.limit_reason,
-								data.host.limit_value,
-								workspacesOn,
-							)}{" "}
-							<LicenceLimitLink />
-						</>
-					) : clientMode ? (
+					) : progress ? (
+						<ScanProgress text={progress} />
+					) : problem ? (
+						problem
+					) : state.noCoverage ? (
+						state.noCoverage
+					) : showsBlock ? null : clientMode ? (
 						"Results show here after its first scan. Ask your provider if you expected one."
 					) : (
 						"The agent sends an inventory once a day. Results show here after the first scan."
 					)}
+					{blockNote && <span className="mt-2 block">{blockNote}</span>}
 				</EmptyState>
 			</div>
 		);
 	}
 
-	const limitNote = host.limit_reason
-		? limitReasonText(host.limit_reason, host.limit_value, workspacesOn)
-		: null;
+	const earlier = vulns.length > 0 && resultsFromText(host);
+	const lastScanNote = [state.lastScanText, earlier && `${earlier}.`]
+		.filter(Boolean)
+		.join(" ");
 	const notes = [
-		limitNote && {
-			key: "limit",
-			warning: true,
-			text: (
-				<span id="scan-block">
-					{limitNote} <LicenceLimitLink />
-				</span>
-			),
-		},
+		progress && { key: "progress", text: <ScanProgress text={progress} /> },
+		blockNote && { key: "block", warning: true, text: blockNote },
 		host.cve_limit && {
 			key: "cve-limit",
 			warning: true,
@@ -191,14 +244,15 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				resultsFrom: host.not_checked ? null : host.last_scan_at,
 			}),
 		},
-		showsLastScan(data?.last_scan) && {
-			key: "last-scan",
-			warning: true,
-			text: `${
-				data.last_scan.status === "partial"
-					? "The last scan is incomplete"
-					: "The last scan did not finish, so this list can be out of date"
-			}${data.last_scan.error ? `: ${data.last_scan.error}` : ""}.`,
+		lastScanNote && { key: "last-scan", warning: true, text: lastScanNote },
+		state.stoppedText && { key: "stopped", text: state.stoppedText },
+		missingSourcesText(state.lastScan) && {
+			key: "sources",
+			text: missingSourcesText(state.lastScan),
+		},
+		listCutText(state.lastScan) && {
+			key: "list-cut",
+			text: listCutText(state.lastScan),
 		},
 		failedChecks(data, clientMode) && {
 			key: "checks",
@@ -229,12 +283,15 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				scan={
 					canScan && {
 						run: () => scan.run({ host_ids: [hostId] }),
-						disabled: scan.isPending,
-						describedBy: limitNote ? "scan-block" : undefined,
-						label: "Scan now",
+						disabled: scan.isPending || state.disabled,
+						describedBy,
+						label: state.again ? "Scan again" : "Scan now",
 					}
 				}
-				onRefresh={refetch}
+				onRefresh={() => {
+					refetch();
+					state.resume();
+				}}
 				refreshing={isFetching}
 				cveId={cveId}
 				onOpenCve={setCveId}

@@ -311,18 +311,164 @@ export const cveLimitText = (limit, { resultsFrom } = {}) =>
 		.filter(Boolean)
 		.join(" ");
 
-export const scanErrorText = (scan) =>
+export const systemName = (os) =>
+	String(os || "")
+		.replace(/\s*GNU\/Linux/i, "")
+		.replace(/\s*\([^)]*\)/g, "")
+		.trim() || "this system";
+
+const packagesOf = (n, total) => {
+	const all = Number(total) || 0;
+	const count = (Number(n) || 0).toLocaleString("en-GB");
+	return all > 0
+		? `${count} of ${all.toLocaleString("en-GB")} packages`
+		: `${count} packages`;
+};
+
+const PROBLEM_TEXT = {
+	unreachable: () => ({
+		text: "PatchMon could not reach the CVE service.",
+		scan: "Scan again in a few minutes. If it keeps happening, whoever runs this PatchMon server should check that it can reach the CVE service.",
+	}),
+	no_data: (scan, system, provider) => ({
+		text: `The CVE service has no data for ${system}, so ${packagesOf(scan.items_no_data, scan.items_total)} on this host could not be checked.`,
+		scan: "Scanning again does not change that.",
+		next: `Ask ${provider ? "your provider" : "PatchMon support"} about ${system}.`,
+	}),
+	unrecognised: (scan) => ({
+		text: `The CVE service did not recognise ${packagesOf(scan.items_unrecognised, scan.items_total)} on this host, so their CVEs are not listed here.`,
+		scan: "Scanning again does not change that: check these packages with their vendor.",
+	}),
+	unanswered: (scan) => ({
+		text: `The CVE service gave no answer for ${packagesOf(scan.items_unanswered, scan.items_total)} on this host, so CVEs can be missing here.`,
+		scan: "Scan again.",
+	}),
+	licence: (_scan, _system, provider) => ({
+		text: "The CVE service did not accept the licence of this PatchMon server.",
+		scan: provider
+			? "Ask your provider to check it, then scan again."
+			: "Check it under Settings, Licence, then scan again.",
+	}),
+	no_access: (_scan, _system, provider) => ({
+		text: "This PatchMon server has no access to the CVE service. It needs an online licence with CVE scanning, or an API key for the CVE service.",
+		scan: provider
+			? "Ask your provider about it."
+			: "Set that up, then scan again.",
+	}),
+	interrupted: () => ({
+		text: "The scan was interrupted.",
+		scan: "Scan again.",
+	}),
+	error: () => ({
+		text: "PatchMon could not finish the scan.",
+		scan: "Scan again. If it keeps happening, the server log names the cause.",
+	}),
+};
+
+export const scanProblemText = (
+	scan,
+	{ os, provider = false, canScan = true } = {},
+) => {
+	const problem = PROBLEM_TEXT[scan?.reason]?.(scan, systemName(os), provider);
+	if (!problem) return null;
+	const other = provider
+		? "Ask your provider if it stays like this."
+		: "The host is scanned again with its agent's next inventory.";
+	const next = canScan ? [problem.scan, problem.next] : [problem.next ?? other];
+	return [problem.text, ...next].filter(Boolean).join(" ");
+};
+
+export const foundNothingKnown = (scan) =>
+	!Number(scan?.cves_found) &&
+	(scan?.status === "failed" ||
+		["no_data", "unanswered"].includes(scan?.reason) ||
+		2 * (Number(scan?.items_unanswered) || 0) >
+			(Number(scan?.items_total) || 0));
+
+export const listCutText = (scan) => {
+	const n = Number(scan?.items_cut) || 0;
+	if (n === 0) return null;
+	return `${n.toLocaleString("en-GB")} ${n === 1 ? "package has" : "packages have"} more CVEs than a scan lists. The newest ones of each are shown.`;
+};
+
+export const missingSourcesText = (scan) => {
+	const names = scan?.missing_sources ?? [];
+	return names.length === 0
+		? null
+		: `The CVE service does not have ${names.length === 1 ? "this source" : "these sources"}: ${new Intl.ListFormat("en-GB").format(names)}. CVEs that only ${names.length === 1 ? "it lists" : "they list"} can be missing.`;
+};
+
+// resultsFromText marks a host, or a row of a list, whose results come from an earlier scan.
+export const resultsFromText = (row) => {
+	if (!row?.results_from) return null;
+	const from = longDate(row.results_from);
+	const earlier = Number(row.hosts_from_earlier_scan) || 0;
+	const all =
+		row.host_count ?? (Array.isArray(row.hosts) ? row.hosts.length : row.hosts);
+	if (earlier > 0 && Number(all) > earlier)
+		return `On ${earlier.toLocaleString("en-GB")} of ${Number(all).toLocaleString("en-GB")} hosts from an earlier scan, the oldest of ${from}`;
+	return `From the scan of ${from}`;
+};
+
+export const notCheckedText = (host) =>
+	host?.not_checked_since
+		? `Not checked since ${longDate(host.not_checked_since)}`
+		: "Not checked yet";
+
+export const INCOMPLETE_LABEL = "Last scan incomplete";
+
+export const incompleteLabel = (host) =>
+	host?.not_checked_since ? notCheckedText(host) : INCOMPLETE_LABEL;
+
+export const showsIncomplete = (host) =>
+	Boolean(host?.last_scan_incomplete) &&
+	host.scanned !== false &&
+	!host.not_checked;
+
+export const unsupportedText = (os) => {
+	const name = ["Windows", "FreeBSD"].find((n) =>
+		String(os || "")
+			.toLowerCase()
+			.includes(n.toLowerCase()),
+	);
+	return `CVE scanning is not supported on ${name ?? "this system"}.`;
+};
+
+export const noCoverageText = (os) =>
+	`The CVE service has no data for ${systemName(os)}. A scan can show open ports and other findings, but not the CVEs of this system's packages.`;
+
+export const scanErrorText = (scan, options) =>
 	[
 		scan?.reason === "cve_limit"
 			? cveLimitText({
 					resets_at: scan.resets_at,
 					incomplete: scan.status === "partial",
 				})
-			: null,
+			: scanProblemText(scan, { os: scan?.os, ...options }),
 		scan?.error,
+		listCutText(scan),
+		missingSourcesText(scan),
 	]
 		.filter(Boolean)
 		.join(" ");
+
+export const lastScanText = (scan, options) => {
+	if (scan?.status === "failed") {
+		if (scan.reason === "cve_limit") return null;
+		return ["The last scan did not finish.", scanProblemText(scan, options)]
+			.filter(Boolean)
+			.join(" ");
+	}
+	if (scan?.status !== "partial") return null;
+	const problem = scanProblemText(scan, options);
+	const rest = scan.error
+		? `The last scan is incomplete: ${scan.error}.`
+		: null;
+	const kept = scan.results_kept ? "The earlier results stay." : null;
+	if (problem) return [problem, kept, rest].filter(Boolean).join(" ");
+	if (scan.reason === "cve_limit") return rest;
+	return rest ?? "The last scan is incomplete.";
+};
 
 export const noVersionText = (unversioned) => {
 	const count = Number(unversioned?.count) || 0;

@@ -1,12 +1,13 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, History, ScanSearch, Search } from "lucide-react";
-import { useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import FitTable, { useTableRows } from "../../components/ui/FitTable";
 import InfoTooltip from "../../components/ui/InfoTooltip";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useColumnChoice } from "../../hooks/useColumnChoice";
 import { formatDate } from "../../utils/api";
+import { useInWorkspace } from "../msp/workspaces/useInWorkspace";
 import {
 	ClearFilters,
 	ColumnsButton,
@@ -25,7 +26,13 @@ import {
 } from "./shared";
 import { useListParams } from "./useListParams";
 import { asItems, vulnAPI, vulnKeys } from "./vulnApi";
-import { isScanActive, pct, scanErrorText, scanStatusBadge } from "./vulnUtils";
+import {
+	foundNothingKnown,
+	isScanActive,
+	pct,
+	scanErrorText,
+	scanStatusBadge,
+} from "./vulnUtils";
 
 const ABOUT =
 	"Each scan sends only packages that were not matched in the last 24 hours. Cache hits are answered from the stored results.";
@@ -79,6 +86,9 @@ const STATUS_FILTERS = [
 ];
 const FILTERS = ["search", "status", "host_id", "group_id"];
 
+const cvesFound = (s) =>
+	foundNothingKnown(s) && !isScanActive(s) ? "-" : (s.cves_found ?? "-");
+
 const itemsText = (s) =>
 	[
 		(Number(s.items_sent) || 0).toLocaleString("en-GB"),
@@ -97,7 +107,7 @@ const StatusCell = ({ scan }) => {
 	return <span className={st.badge}>{st.label}</span>;
 };
 
-const COLUMNS = [
+const scanColumns = (noteOf) => [
 	{
 		id: "host",
 		label: "Host",
@@ -167,31 +177,31 @@ const COLUMNS = [
 		sort: "cves",
 		width: 108,
 		className: "tabular-nums",
-		cell: (s) => s.cves_found ?? "-",
+		cell: cvesFound,
 	},
 	{
 		id: "note",
 		label: "Note",
 		min: 130,
-		text: (s) => scanErrorText(s),
+		text: noteOf,
 		cell: (s) => (
 			<span className="text-xs text-warning-700 dark:text-warning-300">
-				{scanErrorText(s)}
+				{noteOf(s)}
 			</span>
 		),
 	},
 ];
 
-const ScanPanel = ({ scan, onClose }) => (
+const ScanPanel = ({ scan, note, onClose }) => (
 	<SidePanel
 		title={`Scan of ${scan.hostname || scan.host_id}`}
 		closeLabel="Close scan details"
 		onClose={onClose}
 		badges={<StatusCell scan={scan} />}
 	>
-		{scanErrorText(scan) && (
+		{note && (
 			<p className="text-sm text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere]">
-				{scanErrorText(scan)}
+				{note}
 			</p>
 		)}
 		<dl className="grid grid-cols-2 gap-3 text-sm">
@@ -199,7 +209,7 @@ const ScanPanel = ({ scan, onClose }) => (
 				["Started", scan.started_at ? formatDate(scan.started_at) : "-"],
 				["Duration", duration(scan) || "-"],
 				["Trigger", triggerLabel(scan.trigger)],
-				["CVEs found", scan.cves_found ?? "-"],
+				["CVEs found", cvesFound(scan)],
 				["Items looked up", itemsText(scan)],
 				["Cache hits", cacheText(scan)],
 			].map(([label, value]) => (
@@ -222,7 +232,7 @@ const ScanPanel = ({ scan, onClose }) => (
 	</SidePanel>
 );
 
-const ScanMobileCard = ({ scan: s, onOpen }) => (
+const ScanMobileCard = ({ scan: s, note, onOpen }) => (
 	<div className="space-y-2">
 		<div className="flex items-center justify-between gap-2">
 			<Link
@@ -241,11 +251,11 @@ const ScanMobileCard = ({ scan: s, onOpen }) => (
 			<RelativeTime value={s.started_at} fallback="-" />
 			{duration(s) ? `, took ${duration(s)}` : ""}
 			<span className="block text-xs">
-				{itemsText(s)} looked up, {s.cves_found ?? "-"} CVEs
+				{itemsText(s)} looked up, {cvesFound(s)} CVEs
 			</span>
-			{scanErrorText(s) && (
+			{note && (
 				<span className="block text-xs text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere]">
-					{scanErrorText(s)}
+					{note}
 				</span>
 			)}
 		</button>
@@ -257,7 +267,13 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 	const [search, setSearch] = useUrlSearch("search");
 	const areaRef = useRef(null);
 	const pageSize = useTableRows(areaRef);
-	const choice = useColumnChoice("vuln-scans", COLUMNS);
+	const provider = useInWorkspace();
+	const noteOf = useCallback(
+		(s) => scanErrorText(s, { provider, canScan: canManage }),
+		[provider, canManage],
+	);
+	const columns = useMemo(() => scanColumns(noteOf), [noteOf]);
+	const choice = useColumnChoice("vuln-scans", columns);
 	const query = {
 		search: params.get("search") || undefined,
 		status: params.get("status") || undefined,
@@ -377,12 +393,20 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 					onOpen={(s) => open(s.id)}
 					openKey={openRow?.id}
 					busy={isPlaceholderData}
-					renderCard={(s) => <ScanMobileCard scan={s} onOpen={open} />}
+					renderCard={(s) => (
+						<ScanMobileCard scan={s} note={noteOf(s)} onOpen={open} />
+					)}
 				>
 					{state}
 				</FitTable>
 			</div>
-			{openRow && <ScanPanel scan={openRow} onClose={() => open(null)} />}
+			{openRow && (
+				<ScanPanel
+					scan={openRow}
+					note={noteOf(openRow)}
+					onClose={() => open(null)}
+				/>
+			)}
 		</>
 	);
 };
