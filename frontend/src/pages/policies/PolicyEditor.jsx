@@ -30,6 +30,7 @@ import {
 	ApprovalSection,
 	IntegrationsSection,
 	RebootSection,
+	ReportingSection,
 	RunOptionsSection,
 	ScheduleSection,
 } from "../../components/policies/PolicySettingsSections";
@@ -607,7 +608,8 @@ const PolicyEditor = ({ id }) => {
 					<RunOptionsSection {...sectionProps} />
 					{!canManageHosts() && canWrite && (
 						<p className="text-sm text-warning-700 dark:text-warning-300">
-							Changing integrations needs the "Manage Hosts" permission.
+							Changing integrations or reporting needs the "Manage Hosts"
+							permission.
 						</p>
 					)}
 					<IntegrationsSection
@@ -617,6 +619,10 @@ const PolicyEditor = ({ id }) => {
 					<ApprovalSection
 						{...sectionProps}
 						canManageApprovalRules={canManageApprovalRules()}
+					/>
+					<ReportingSection
+						{...sectionProps}
+						disabled={!canWrite || !canManageHosts()}
 					/>
 					<section
 						id={`${PREFIX}coordination`}

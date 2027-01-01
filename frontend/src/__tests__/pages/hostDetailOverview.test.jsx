@@ -62,10 +62,11 @@ vi.mock("../../contexts/AuthContext", () => ({
 		canViewPackages: () => true,
 		canManageHosts: () => true,
 		canManagePatching: () => true,
-		canManagePolicies: () => false,
+		canManagePolicies: () => state.policies,
 		canManageCompliance: () => true,
 		canRebootHosts: () => true,
 		canUseRemoteAccess: () => state.terminal,
+		canManageSettings: () => true,
 		canViewReports: () => state.reports,
 	}),
 }));
@@ -94,6 +95,7 @@ vi.mock("../../utils/api", async (importOriginal) => {
 		userPreferencesAPI: { get: ok({}), update: ok({}) },
 		alertsAPI: {
 			getAlertConfigByType: ok({ data: {} }),
+			getHostDownEnabled: ok({ enabled: true }),
 			getAlerts: vi.fn(),
 		},
 		adminHostsAPI: {
@@ -135,7 +137,17 @@ vi.mock("../../utils/hostPolicy", async (importOriginal) => {
 	return {
 		...actual,
 		hostPolicyAPI: {
-			getEffective: () => Promise.resolve({}),
+			getEffective: () =>
+				Promise.resolve({
+					reporting: {
+						host_down_alerts: false,
+						host_down_threshold_seconds: null,
+					},
+					sources: {
+						"reporting.host_down_alerts": { kind: "host" },
+						"reporting.host_down_threshold_seconds": { kind: "alert_settings" },
+					},
+				}),
 			getDockerStatus: () => Promise.resolve({}),
 		},
 	};
@@ -201,6 +213,7 @@ beforeEach(() => {
 	localStorage.clear();
 	state.reports = true;
 	state.alertsEnabled = true;
+	state.policies = false;
 	state.terminal = false;
 	state.terminalMounts = 0;
 	vi.clearAllMocks();
@@ -303,8 +316,30 @@ describe("Host page tabs", () => {
 	it("shows the host-down setting under Policy, also from the old address", async () => {
 		await renderAt("/hosts/h1?tab=reporting");
 		expect(
-			await screen.findByText("Host Agent Down Alerts"),
+			(await screen.findAllByText("Host agent down alerts")).length,
+		).toBeGreaterThan(0);
+		expect(screen.getAllByText("Host override").length).toBeGreaterThan(0);
+	});
+
+	it("says who can change the policy values, with no button to change them", async () => {
+		await renderAt("/hosts/h1?tab=policy");
+		expect(
+			await screen.findByText(/ask someone with the "Manage Policies"/),
 		).toBeInTheDocument();
+		expect(
+			screen.getByRole("link", { name: /View in Policies/ }),
+		).toBeInTheDocument();
+		for (const name of ["Enabled", "Disabled", /Inherit/])
+			expect(screen.queryByRole("button", { name })).toBeNull();
+	});
+
+	it("links to the host's override for someone who can change it", async () => {
+		state.policies = true;
+		await renderAt("/hosts/h1?tab=policy");
+		expect(
+			await screen.findByRole("link", { name: /Edit in Policies/ }),
+		).toHaveAttribute("href", "/policies?tab=overrides&host=h1");
+		expect(screen.queryByText(/ask someone with/)).toBeNull();
 	});
 });
 
@@ -528,7 +563,9 @@ describe("Host page Overview", () => {
 		])
 			expect(await card(name)).toBeInTheDocument();
 		expect(screen.getByText("10.0.0.53")).toBeInTheDocument();
-		expect(screen.getByText("Host Agent Down Alerts")).toBeInTheDocument();
+		expect(
+			(await screen.findAllByText("Host agent down alerts")).length,
+		).toBeGreaterThan(0);
 		expect(
 			screen.queryByRole("navigation", { name: "Host sections" }),
 		).toBeNull();

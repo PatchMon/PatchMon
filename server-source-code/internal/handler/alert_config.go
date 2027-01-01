@@ -2,6 +2,7 @@ package handler
 
 import (
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 )
 
 // AlertConfigHandler handles alert config routes.
@@ -53,6 +55,17 @@ func (h *AlertConfigHandler) GetByType(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	alertConfigSuccessData(w, alertConfigToMap(&cfg.AlertConfig, cfg.AutoAssignUser))
+}
+
+// HostDownEnabled handles GET /alerts/config/host_down/enabled: whether that alert type is on, and nothing else of it.
+func (h *AlertConfigHandler) HostDownEnabled(w http.ResponseWriter, r *http.Request) {
+	cfg, err := h.alertConfig.GetByType(r.Context(), "host_down")
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		slog.Error("alert config: host_down not read", "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to load the alert setting")
+		return
+	}
+	JSON(w, http.StatusOK, map[string]bool{"enabled": err == nil && cfg.IsEnabled})
 }
 
 // Update handles PUT /alerts/config/:alertType.

@@ -19,6 +19,7 @@ import {
 	hasRejectedReport,
 	isReadOnlyHost,
 } from "../../utils/hostStatus";
+import { hostDownSeconds } from "../../utils/hostStatusSentence";
 import { failedToLoad } from "../../utils/loadErrors";
 import { fetchWsStatusBatches } from "../../utils/wsStatus";
 import FailedCard from "../FailedCard";
@@ -53,7 +54,11 @@ const needsAttention = (host, ws, downSeconds, intervalMinutes) => {
 	if (hasNeverReported(host)) return false;
 	if (ws && !ws.connected) {
 		const seconds = ws.disconnected_seconds_ago;
-		if (typeof seconds !== "number" || seconds > downSeconds) return true;
+		if (
+			typeof seconds !== "number" ||
+			seconds > hostDownSeconds(host, downSeconds)
+		)
+			return true;
 	}
 	return deriveReportingState(host, true, intervalMinutes) !== "reporting";
 };

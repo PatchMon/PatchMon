@@ -184,7 +184,14 @@ SELECT EXISTS (SELECT 1 FROM hosts WHERE id = @id)::BOOLEAN;
 -- name: HostGroupExists :one
 SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = @id)::BOOLEAN;
 
+-- hosts.host_down_alerts_enabled follows the override, for older API clients and an older server on the same database.
 -- name: UpsertHostPolicyOverride :exec
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = v.enabled, updated_at = NOW()
+    FROM (SELECT CASE jsonb_typeof(@settings::jsonb -> 'reporting' -> 'host_down_alerts') WHEN 'boolean'
+                 THEN (@settings::jsonb -> 'reporting' -> 'host_down_alerts')::BOOLEAN END AS enabled) v
+    WHERE h.id = @host_id AND h.host_down_alerts_enabled IS DISTINCT FROM v.enabled
+)
 INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
 VALUES (@host_id, @settings, false, CURRENT_TIMESTAMP)
 ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP;
@@ -196,6 +203,10 @@ WHERE n.host_id = @host_id AND n.kind = 'legacy_integrations' AND n.acknowledged
     SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb);
 
 -- name: DeleteHostPolicyOverride :execrows
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = NULL, updated_at = NOW()
+    WHERE h.id = @host_id AND h.host_down_alerts_enabled IS NOT NULL
+)
 DELETE FROM host_policy_overrides WHERE host_id = @host_id;
 
 -- name: ListAllHostIDs :many
@@ -285,6 +296,42 @@ LEFT JOIN LATERAL (
     LIMIT 1
 ) w ON true
 WHERE h.id = ANY(@host_ids::TEXT[]);
+
+-- Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListAssignedReporting :many
+SELECT pa.target_type, pa.target_id, p.id AS policy_id, (COALESCE(p.settings -> 'reporting', '{}'))::jsonb AS reporting
+FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+WHERE NOT p.is_default
+ORDER BY pa.target_type, pa.target_id, p.priority, p.created_at, p.id;
+
+-- Only hosts whose override or an assigned policy has a reporting section. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListPolicyReportingLayers :many
+WITH reporting_policies AS (
+    SELECT pa.target_type, pa.target_id FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default AND p.settings ? 'reporting'
+), cand AS (
+    SELECT host_id FROM host_policy_overrides WHERE settings ? 'reporting'
+    UNION
+    SELECT target_id FROM reporting_policies WHERE target_type = 'host'
+    UNION
+    SELECT m.host_id FROM reporting_policies r JOIN host_group_memberships m ON m.host_group_id = r.target_id WHERE r.target_type = 'group'
+)
+SELECT c.host_id::TEXT AS host_id, (COALESCE(o.settings -> 'reporting', '{}'))::jsonb AS override_reporting,
+       COALESCE(w.id, '')::TEXT AS policy_id, (COALESCE(w.settings -> 'reporting', '{}'))::jsonb AS policy_reporting
+FROM cand c
+LEFT JOIN host_policy_overrides o ON o.host_id = c.host_id
+LEFT JOIN LATERAL (
+    SELECT p.id, p.settings
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = c.host_id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = c.host_id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE sqlc.narg(host_ids)::TEXT[] IS NULL OR c.host_id = ANY(sqlc.narg(host_ids)::TEXT[]);
 
 -- Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 -- name: ListOverrideScheduleLayers :many

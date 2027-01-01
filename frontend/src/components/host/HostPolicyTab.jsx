@@ -30,6 +30,7 @@ import {
 	CONNECTED_AGENTS_NOTE,
 	pendingApplyState,
 } from "../../utils/pendingConfig";
+import HostDownOffNotice from "../policies/HostDownOffNotice";
 import { NotReadyReason } from "../policies/NotReadyList";
 import TableShell from "../ui/TableShell";
 
@@ -157,6 +158,20 @@ const HostPolicyTab = ({
 						What this host gets from its policies, and where each value comes
 						from. A setting the host's policy.yaml forbids always stays off.
 					</p>
+					{!canEditPolicies ? (
+						<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
+							To change these values, ask someone with the "Manage Policies"
+							permission. Integrations and host agent down alerts also need
+							"Manage Hosts".
+						</p>
+					) : (
+						!canManageHosts && (
+							<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
+								Changing integrations and host agent down alerts also needs the
+								"Manage Hosts" permission.
+							</p>
+						)
+					)}
 				</div>
 				<div className="flex items-center gap-2 flex-shrink-0">
 					{canManageHosts && (
@@ -330,6 +345,7 @@ const HostPolicyTab = ({
 							{section.title}
 						</h3>
 						<div className="flex flex-col gap-3">
+							{section.id === "reporting" && <HostDownOffNotice />}
 							<div className="md:hidden flex flex-col gap-3" data-glass-table>
 								{section.rows.map((row) => (
 									<div

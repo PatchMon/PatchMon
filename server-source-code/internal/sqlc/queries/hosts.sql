@@ -132,9 +132,6 @@ UPDATE hosts SET primary_interface = $1, updated_at = NOW() WHERE id = $2;
 -- name: UpdateHostAutoUpdate :exec
 UPDATE hosts SET auto_update = $1, updated_at = NOW() WHERE id = $2;
 
--- name: UpdateHostDownAlerts :exec
-UPDATE hosts SET host_down_alerts_enabled = $1, updated_at = NOW() WHERE id = $2;
-
 -- name: UpdateHostDockerEnabled :exec
 UPDATE hosts SET docker_enabled = $1, updated_at = NOW() WHERE id = $2;
 

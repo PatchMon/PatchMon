@@ -97,6 +97,8 @@ const manualStartText = (s) => {
 	}
 };
 
+const GLOBAL_ALERT_VALUE = "As in the global alert settings";
+
 export const POLICY_SECTIONS = [
 	{
 		id: "schedule",
@@ -270,6 +272,28 @@ export const POLICY_SECTIONS = [
 			},
 		],
 	},
+	{
+		id: "reporting",
+		title: "Reporting",
+		rows: [
+			{
+				key: "reporting.host_down_alerts",
+				label: "Host agent down alerts",
+				value: (e) =>
+					onOff(e.reporting?.host_down_alerts) ?? GLOBAL_ALERT_VALUE,
+				hidden: (e) => !e.reporting,
+			},
+			{
+				key: "reporting.host_down_threshold_seconds",
+				label: "Regular check: down after",
+				value: (e) =>
+					e.reporting?.host_down_threshold_seconds != null
+						? `${e.reporting.host_down_threshold_seconds} seconds`
+						: GLOBAL_ALERT_VALUE,
+				hidden: (e) => !e.reporting,
+			},
+		],
+	},
 ];
 
 export const winningPolicyText = (wp) => {
@@ -337,6 +361,8 @@ export const sourceBadge = (source) => {
 			return source.policy_id
 				? { label: "Default policy", className: "badge-secondary" }
 				: { label: "Built-in default", className: "badge-secondary" };
+		case "alert_settings":
+			return { label: "Global alert settings", className: "badge-secondary" };
 		default:
 			return { label: "Unknown", className: "badge-secondary" };
 	}

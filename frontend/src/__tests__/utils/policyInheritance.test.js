@@ -176,6 +176,7 @@ describe("navEntries", () => {
 			"Run options",
 			"Integrations",
 			"Approval",
+			"Reporting",
 			"Coordination",
 			"Assignments",
 			"Rollout rings",
@@ -197,6 +198,7 @@ describe("navEntries", () => {
 			"run-options",
 			"integrations",
 			"approval",
+			"reporting",
 		]);
 	});
 

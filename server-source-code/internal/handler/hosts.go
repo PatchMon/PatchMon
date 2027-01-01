@@ -107,14 +107,27 @@ func (h *HostsHandler) WithPolicies(p *store.PoliciesStore) *HostsHandler {
 // setIntegrationOverride applies edit to the integrations section of the host's policy override in one
 // policy write, whose check queues the pending config.
 func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, edit func(*policy.IntegrationsDoc)) error {
+	_, _, err := h.editOverride(r, hostID, func(s *policy.Settings) {
+		if s.Integrations == nil {
+			s.Integrations = &policy.IntegrationsDoc{}
+		}
+		edit(s.Integrations)
+	})
+	return err
+}
+
+// editOverride applies edit to the host's policy override in one policy write and returns the document before and
+// after, nil when there is none. An override left empty is removed.
+func (h *HostsHandler) editOverride(r *http.Request, hostID string, edit func(*policy.Settings)) (before, after []byte, err error) {
 	if h.policies == nil {
-		return errors.New("policies store not configured")
+		return nil, nil, errors.New("policies store not configured")
 	}
 	guard := h.policyGuard
 	if guard == nil {
 		guard = NewPolicyGuard(nil)
 	}
-	return h.policies.EditHostOverride(r.Context(), hostID, func(cur []byte) ([]byte, error) {
+	err = h.policies.EditHostOverride(r.Context(), hostID, func(cur []byte) ([]byte, error) {
+		before = cur
 		s := policy.Settings{Version: policy.SettingsVersion}
 		if cur != nil {
 			var err error
@@ -122,12 +135,15 @@ func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, ed
 				return nil, err
 			}
 		}
-		if s.Integrations == nil {
-			s.Integrations = &policy.IntegrationsDoc{}
+		edit(&s)
+		if s.Empty() {
+			return nil, nil
 		}
-		edit(s.Integrations)
-		return s.Marshal()
+		var err error
+		after, err = s.Marshal()
+		return after, err
 	}, guard.For(r, hostsOf(hostID)))
+	return before, after, err
 }
 
 // lockedBy is the policy.yaml key that forbids the integration on the host, or empty.
@@ -445,7 +461,7 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 
 	before := h.vulnFlips.Before(r.Context(), []string{hostID})
 	oldGroups := h.groupsOf(r, []string{hostID})
-	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.For(r, hostsOf(hostID))); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.ForGroups(r, hostsOf(hostID))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
@@ -618,7 +634,7 @@ func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// UpdateHostDownAlerts handles PATCH /hosts/:hostId/host-down-alerts.
+// UpdateHostDownAlerts handles PATCH /hosts/:hostId/host-down-alerts, which writes the host's policy override.
 func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
@@ -629,9 +645,35 @@ func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := h.hosts.UpdateHostDownAlerts(r.Context(), hostID, req.HostDownAlertsEnabled); err != nil {
+	before, after, err := h.editOverride(r, hostID, func(s *policy.Settings) {
+		if s.Reporting == nil {
+			s.Reporting = &policy.ReportingDoc{}
+		}
+		s.Reporting.HostDownAlerts = req.HostDownAlertsEnabled
+		if *s.Reporting == (policy.ReportingDoc{}) {
+			s.Reporting = nil
+		}
+	})
+	if errors.Is(err, store.ErrPolicyHostNotFound) {
+		Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	if err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
+		slog.Error("host down alerts: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to update host down alerts")
 		return
+	}
+	if before != nil || after != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		event := auditEventHostOverrideSet
+		if after == nil {
+			event = auditEventHostOverrideCleared
+		}
+		h.recordAudit(r.Context(), newAuditEntry(r, event, actor, "", true, map[string]any{"host_id": hostID,
+			"settings_before": settingsJSON(before), "settings_after": settingsJSON(after)}))
 	}
 	host, _ := h.hosts.GetByID(r.Context(), hostID)
 	statusMsg := "inherit from global settings"
@@ -1064,7 +1106,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	oldGroups := h.groupsOf(r, req.HostIds)
-	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.ForGroups(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
@@ -1126,7 +1168,7 @@ func (h *HostsHandler) BulkAddGroups(w http.ResponseWriter, r *http.Request) {
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	oldGroups := h.groupsOf(r, req.HostIds)
-	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.ForGroups(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}

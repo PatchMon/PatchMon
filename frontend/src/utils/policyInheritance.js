@@ -33,6 +33,7 @@ const UNITS = {
 	"schedule.stagger_seconds": "seconds",
 	"run_options.apt_lock_wait_seconds": "seconds",
 	"schedule.offset_days": "days",
+	"reporting.host_down_threshold_seconds": "seconds",
 };
 
 export const BUILT_IN_VALUES = {
@@ -111,6 +112,8 @@ const textAt = (doc, path) => {
 	return text;
 };
 
+const isReporting = (path) => path.startsWith("reporting.");
+
 const isIntegration = (path) => path.startsWith("integrations.");
 
 const ownOverride = (src) => src?.kind === "host" && !src?.policy_id;
@@ -119,6 +122,8 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 	const hint = (path) => {
 		if (mode === "default") {
 			if (isIntegration(path)) return "Not set leaves hosts as they are.";
+			if (isReporting(path))
+				return "Not set follows the global alert settings.";
 			const built = builtInText(path);
 			return built ? `Built-in: ${built}.` : null;
 		}
@@ -127,6 +132,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 			if (v) return `Inherits ${v} from the Default policy.`;
 			if (isIntegration(path))
 				return "Inherits nothing, so hosts are left as they are.";
+			if (isReporting(path)) return "Inherits the global alert settings.";
 			const built = builtInText(path);
 			return built
 				? `Inherits ${builtInPhrase(path, built)}.`
@@ -141,6 +147,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 		if (!v) {
 			if (isIntegration(path))
 				return "Inherits nothing, so the host is left as it is.";
+			if (isReporting(path)) return "Inherits the global alert settings.";
 			const built = builtInText(path);
 			return built
 				? `Inherits ${builtInPhrase(path, built)}.`
@@ -204,6 +211,7 @@ export const cardForErrorKey = (key) => {
 			run_options: "run-options",
 			integrations: "integrations",
 			approval: "approval",
+			reporting: "reporting",
 		}[section] ?? null
 	);
 };

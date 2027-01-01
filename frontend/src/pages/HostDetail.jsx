@@ -56,7 +56,6 @@ import HostActionsMenu from "../components/host/HostActionsMenu";
 import HostAgentCard from "../components/host/HostAgentCard";
 import HostAlertsCard from "../components/host/HostAlertsCard";
 import HostComplianceCard from "../components/host/HostComplianceCard";
-import HostDownAlertSetting from "../components/host/HostDownAlertSetting";
 import { HostIdentityBanners } from "../components/host/HostIdentity";
 import HostInfoCard from "../components/host/HostInfoCard";
 import HostIntegrationsCard from "../components/host/HostIntegrationsCard";
@@ -1186,35 +1185,6 @@ const HostDetail = () => {
 		return Number.isFinite(parsed) && parsed > 0 ? parsed : 60;
 	})();
 
-	// Mutation to update host down alerts setting
-	const toggleHostDownAlertsMutation = useMutation({
-		mutationFn: (enabled) =>
-			adminHostsAPI.toggleHostDownAlerts(hostId, enabled),
-		onSuccess: () => {
-			queryClient.invalidateQueries({ queryKey: ["host", hostId] });
-			setUpdateMessage({
-				text: "Host agent down alerts setting updated successfully",
-				jobId: "",
-			});
-			safeSetTimeout(() => {
-				if (isMountedRef.current) {
-					setUpdateMessage({ text: "", jobId: "" });
-				}
-			}, 3000);
-		},
-		onError: (error) => {
-			setUpdateMessage({
-				text: error.response?.data?.error || "Failed to update setting",
-				jobId: "",
-			});
-			safeSetTimeout(() => {
-				if (isMountedRef.current) {
-					setUpdateMessage({ text: "", jobId: "" });
-				}
-			}, 5000);
-		},
-	});
-
 	// Refetch integrations when WebSocket status changes (e.g., after agent restart)
 	useEffect(() => {
 		if (wsStatus?.connected && integrationsData?.data?.connected === false) {
@@ -1839,17 +1809,6 @@ const HostDetail = () => {
 	const rebootCard = (framed) => (
 		<HostRebootCard framed={framed} hostId={hostId} host={host} />
 	);
-	const hostDownAlertSetting = alertsOn ? (
-		<HostDownAlertSetting
-			host={host}
-			globalConfig={hostDownAlertConfig}
-			alertsEnabled={settings?.alerts_enabled}
-			canManage={mayManageHost}
-			saving={toggleHostDownAlertsMutation.isPending}
-			onChange={(enabled) => toggleHostDownAlertsMutation.mutate(enabled)}
-			message={updateMessage.text}
-		/>
-	) : null;
 	const mobileGuests = isHypervisor && (
 		<div ref={mobileGuestsRef} className="card p-4 scroll-mt-20">
 			<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
@@ -2458,8 +2417,6 @@ const HostDetail = () => {
 							</h3>
 							{renderPolicyPanel()}
 						</div>
-
-						{hostDownAlertSetting}
 					</div>
 				)}
 
@@ -2812,10 +2769,7 @@ const HostDetail = () => {
 						)}
 
 						{isDesktop && activeTab === "policy" && (
-							<div className="flex flex-col gap-4">
-								{renderPolicyPanel()}
-								{hostDownAlertSetting}
-							</div>
+							<div>{renderPolicyPanel()}</div>
 						)}
 
 						{/* Docker Tab */}
