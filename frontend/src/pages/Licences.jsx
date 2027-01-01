@@ -36,8 +36,8 @@ const SourceCode = () => {
 			</h2>
 			<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
 				The source code of PatchMon{release && ` ${release}`} is on GitHub, free
-				of charge. Its core is open source under the AGPLv3. The paid features
-				are under the PatchMon Enterprise Licence.
+				of charge. PatchMon is open source under the AGPLv3, with Enterprise
+				features under the PatchMon Enterprise Licence.
 			</p>
 			<a
 				href={release ? `${REPOSITORY}/tree/v${release}` : REPOSITORY}

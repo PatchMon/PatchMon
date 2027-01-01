@@ -41,7 +41,7 @@ This is the day-to-day usage guide for PatchMon administrators and operators wor
 
 ## Chapter 1: Welcome to PatchMon {#welcome-to-patchmon}
 
-[PatchMon](https://patchmon.net) is an open-source patch management and infrastructure monitoring platform that gives sysadmins and IT teams centralised visibility over patches, packages, compliance, and remote access across their entire server fleet.
+[PatchMon](https://patchmon.net) is an open source patch management and infrastructure monitoring platform, with Enterprise features under licence, that gives sysadmins and IT teams centralised visibility over patches, packages, compliance, and remote access across their entire server fleet.
 
 It covers Linux (**apt**, **dnf**, **yum**, **zypper**, **apk** and **pacman**), FreeBSD, Windows and macOS hosts, and requires no inbound ports on them for monitoring and patching.
 
@@ -192,7 +192,7 @@ Agents on your servers  ──HTTPS──▶  patchmon-server
 
 ### License
 
-PatchMon is licensed under [AGPLv3](https://github.com/PatchMon/PatchMon/blob/main/LICENSE).
+PatchMon is open source under the [AGPLv3](https://github.com/PatchMon/PatchMon/blob/main/LICENSE), with Enterprise features under the PatchMon Enterprise Licence.
 
 ---
 
@@ -6965,7 +6965,7 @@ A new instance ID appears in our reports and is counted as a new instance. We ha
 
 #### Can I see the code for this?
 
-Yes, PatchMon is open source. You can inspect the metrics collector in the [PatchMon repository](https://github.com/PatchMon/PatchMon).
+Yes. This part of PatchMon is open source. You can inspect the metrics collector in the [PatchMon repository](https://github.com/PatchMon/PatchMon).
 
 
 ---

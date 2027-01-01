@@ -423,4 +423,4 @@ pkg/models/                     Shared data models and API payloads
 
 ## License
 
-This project is licensed under AGPL v3 (AGPL-3.0). Copyright 9 Technology Group LTD. See the [LICENSE](LICENSE) file for details.
+The agent is open source under the AGPL v3, with Enterprise features under licence: code in `ee/`, and the other files listed in the main [LICENSE](https://github.com/PatchMon/PatchMon/blob/main/LICENSE) file, is under the PatchMon Enterprise Licence. Copyright PatchMon LTD and 9 Technology Group Ltd.

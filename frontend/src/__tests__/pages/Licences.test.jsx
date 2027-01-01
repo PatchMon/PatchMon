@@ -47,7 +47,7 @@ describe("Licences and source code", () => {
 		show();
 		expect(
 			await screen.findByText(
-				"The source code of PatchMon 2.2.0 is on GitHub, free of charge. Its core is open source under the AGPLv3. The paid features are under the PatchMon Enterprise Licence.",
+				"The source code of PatchMon 2.2.0 is on GitHub, free of charge. PatchMon is open source under the AGPLv3, with Enterprise features under the PatchMon Enterprise Licence.",
 			),
 		).toBeInTheDocument();
 		expect(sourceLink()).toHaveAttribute("href", `${REPOSITORY}/tree/v2.2.0`);
