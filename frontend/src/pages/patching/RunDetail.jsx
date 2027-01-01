@@ -870,7 +870,9 @@ const RunDetail = () => {
 					)}
 
 					{/* Error panel (§16.1) */}
-					{failure && <FailureCausePanel run={run} />}
+					{failure && failure.cause !== "cancelled" && (
+						<FailureCausePanel run={run} />
+					)}
 
 					{notice?.tone === "error" && !failure && (
 						<div className="bg-danger-50 border border-danger-200 rounded-md p-4 dark:bg-danger-900/30 dark:border-danger-700">

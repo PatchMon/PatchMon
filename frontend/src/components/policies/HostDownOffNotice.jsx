@@ -2,14 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle } from "lucide-react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
-import { alertsAPI, settingsAPI } from "../../utils/api";
+import { publicSettingsQuery } from "../../queries/pageQueries";
+import { alertsAPI } from "../../utils/api";
 
 const HostDownOffNotice = () => {
 	const { canManageSettings, canViewReports } = useAuth();
 	const mayOpen = canManageSettings() && canViewReports();
 	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
+		...publicSettingsQuery,
 		staleTime: 5 * 60 * 1000,
 	});
 	const { data: type } = useQuery({

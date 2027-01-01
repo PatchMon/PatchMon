@@ -109,33 +109,42 @@ func computeUpdateState(updatesCount, securityUpdatesCount int) string {
 	}
 }
 
+const maxHostGroupFilter = 100
+
+var errTooManyHostGroups = errors.New("too many host groups")
+
 // resolveHostGroupParam returns group IDs from comma-separated names or UUIDs.
-func (h *ApiHostsHandler) resolveHostGroupParam(ctx context.Context, hostgroup string) ([]string, []string) {
-	if hostgroup == "" {
-		return nil, nil
-	}
-	values := strings.Split(hostgroup, ",")
-	var ids []string
-	var filteredBy []string
-	for _, v := range values {
-		v = strings.TrimSpace(v)
-		if v == "" {
+func (h *ApiHostsHandler) resolveHostGroupParam(ctx context.Context, hostgroup string) (ids, filteredBy []string, err error) {
+	names := false
+	for v := range strings.SplitSeq(hostgroup, ",") {
+		if v = strings.TrimSpace(v); v == "" {
 			continue
 		}
-		filteredBy = append(filteredBy, v)
-		if isUUID(v) {
-			ids = append(ids, v)
-		} else {
-			groups, _ := h.hostGroups.List(ctx)
-			for _, g := range groups {
-				if g.Name == v {
-					ids = append(ids, g.ID)
-					break
-				}
+		if filteredBy = append(filteredBy, v); len(filteredBy) > maxHostGroupFilter {
+			return nil, nil, errTooManyHostGroups
+		}
+		names = names || !isUUID(v)
+	}
+	byName := map[string]string{}
+	if names {
+		groups, err := h.hostGroups.List(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, g := range groups {
+			if _, known := byName[g.Name]; !known {
+				byName[g.Name] = g.ID
 			}
 		}
 	}
-	return ids, filteredBy
+	for _, v := range filteredBy {
+		if isUUID(v) {
+			ids = append(ids, v)
+		} else if id := byName[v]; id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, filteredBy, nil
 }
 
 // ListHosts handles GET /api/v1/api/hosts.
@@ -156,7 +165,16 @@ func (h *ApiHostsHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	groupIDs, filteredBy := h.resolveHostGroupParam(ctx, hostgroup)
+	groupIDs, filteredBy, err := h.resolveHostGroupParam(ctx, hostgroup)
+	if errors.Is(err, errTooManyHostGroups) {
+		Error(w, http.StatusBadRequest, "hostgroup takes at most 100 names or IDs of host groups")
+		return
+	}
+	if err != nil {
+		slog.Error("scoped api: could not read the host groups", "error", err)
+		Error(w, http.StatusInternalServerError, "Failed to fetch hosts")
+		return
+	}
 	if allowed := apiscope.Groups(ctx); allowed != nil {
 		groupIDs = slices.DeleteFunc(groupIDs, func(id string) bool { return !slices.Contains(allowed, id) })
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
@@ -197,7 +198,11 @@ func (h *PatchingHandler) StopRun(w http.ResponseWriter, r *http.Request) {
 	// query has a status guard, so a zero-row result means another path
 	// (sweeper, agent disconnect handler, late agent message) already
 	// terminated this run since we read it above.
-	rows, err := h.patchRuns.Cancel(r.Context(), patchRunID, "Cancelled by user")
+	reason := "Cancelled by user"
+	if key := middleware.GetApiToken(r.Context()); key != nil {
+		reason = "Stopped by API credential " + strconv.Quote(key.TokenName)
+	}
+	rows, err := h.patchRuns.Cancel(r.Context(), patchRunID, reason)
 	if errors.Is(err, clientscope.ErrAccessChanged) {
 		writeRunRequestError(w, accessChanged())
 		return

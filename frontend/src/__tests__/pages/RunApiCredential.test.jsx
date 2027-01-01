@@ -91,7 +91,9 @@ describe.each([
 	it("names the credential that started the run", async () => {
 		show(entry, run({ api_credential_name: "Nightly job" }));
 		expect(
-			await screen.findAllByText("Started by API credential Nightly job"),
+			await screen.findAllByText(
+				"Started by API credential Nightly job of alice",
+			),
 		).toHaveLength(places);
 	});
 

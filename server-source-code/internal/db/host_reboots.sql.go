@@ -41,38 +41,22 @@ func (q *Queries) CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQ
 	return err
 }
 
-const cancelRebootOfClosedCredential = `-- name: CancelRebootOfClosedCredential :one
-WITH closed AS (
-    SELECT r.id, CASE WHEN t.id IS NULL THEN 'deleted' ELSE 'disabled' END AS what
-    FROM host_reboots r LEFT JOIN auto_enrollment_tokens t ON t.id = r.api_credential_id
-    WHERE r.id = $1 AND r.api_credential_id IS NOT NULL AND r.source = 'manual' AND r.status = 'queued' AND t.is_active IS NOT TRUE
-    FOR UPDATE OF r
-)
-UPDATE host_reboots r SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
-    error_message = 'The API key "' || COALESCE(r.api_credential_name, '') || '" was ' || closed.what || ' before this reboot, so the host was not rebooted'
-FROM closed
-WHERE r.id = closed.id
-RETURNING r.host_id, r.api_credential_id, r.api_credential_name, r.error_message
+const cancelWaitingRebootOfCredential = `-- name: CancelWaitingRebootOfCredential :execrows
+UPDATE host_reboots SET status = 'cancelled', error_message = $1::text, completed_at = NOW(), updated_at = NOW()
+WHERE id = $2 AND source = 'manual' AND status = 'queued'
 `
 
-type CancelRebootOfClosedCredentialRow struct {
-	HostID            string  `json:"host_id"`
-	ApiCredentialID   *string `json:"api_credential_id"`
-	ApiCredentialName *string `json:"api_credential_name"`
-	ErrorMessage      *string `json:"error_message"`
+type CancelWaitingRebootOfCredentialParams struct {
+	Reason string `json:"reason"`
+	ID     string `json:"id"`
 }
 
-// A reboot after a patch run follows that run.
-func (q *Queries) CancelRebootOfClosedCredential(ctx context.Context, id string) (CancelRebootOfClosedCredentialRow, error) {
-	row := q.db.QueryRow(ctx, cancelRebootOfClosedCredential, id)
-	var i CancelRebootOfClosedCredentialRow
-	err := row.Scan(
-		&i.HostID,
-		&i.ApiCredentialID,
-		&i.ApiCredentialName,
-		&i.ErrorMessage,
-	)
-	return i, err
+func (q *Queries) CancelWaitingRebootOfCredential(ctx context.Context, arg CancelWaitingRebootOfCredentialParams) (int64, error) {
+	result, err := q.db.Exec(ctx, cancelWaitingRebootOfCredential, arg.Reason, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const completeHostRebootsAfterBoot = `-- name: CompleteHostRebootsAfterBoot :many
@@ -271,6 +255,25 @@ func (q *Queries) GetQueuedHostRebootID(ctx context.Context, hostID string) (str
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getWaitingRebootOfCredential = `-- name: GetWaitingRebootOfCredential :one
+SELECT host_id, api_credential_id, api_credential_name FROM host_reboots
+WHERE id = $1 AND api_credential_id IS NOT NULL AND source = 'manual' AND status = 'queued'
+`
+
+type GetWaitingRebootOfCredentialRow struct {
+	HostID            string  `json:"host_id"`
+	ApiCredentialID   *string `json:"api_credential_id"`
+	ApiCredentialName *string `json:"api_credential_name"`
+}
+
+// A reboot after a patch run follows that run.
+func (q *Queries) GetWaitingRebootOfCredential(ctx context.Context, id string) (GetWaitingRebootOfCredentialRow, error) {
+	row := q.db.QueryRow(ctx, getWaitingRebootOfCredential, id)
+	var i GetWaitingRebootOfCredentialRow
+	err := row.Scan(&i.HostID, &i.ApiCredentialID, &i.ApiCredentialName)
+	return i, err
 }
 
 const hostHasActiveReboot = `-- name: HostHasActiveReboot :one

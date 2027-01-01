@@ -28,8 +28,31 @@ func (h *AutoEnrollmentHandler) WithAudit(a *store.AuditLogsStore) *AutoEnrollme
 	return h
 }
 
+const chooseHosts = "Say which hosts the credential reaches: send allowed_host_group_ids with at least one host group, or all_hosts: true"
+
+// groupChoiceProblem says what is wrong with the hosts that were chosen for an API credential. No choice is no problem here.
+func groupChoiceProblem(sent *[]string, allHosts bool) error {
+	switch {
+	case sent != nil && allHosts:
+		return &scopeError{"Send allowed_host_group_ids or all_hosts: true, not both"}
+	case sent != nil && len(*sent) == 0:
+		return &scopeError{chooseHosts}
+	}
+	return nil
+}
+
 // newGroupLimit checks the host groups of a new credential. nil means every host.
-func (h *AutoEnrollmentHandler) newGroupLimit(w http.ResponseWriter, r *http.Request, integrationType string, sent *[]string) ([]string, bool) {
+func (h *AutoEnrollmentHandler) newGroupLimit(w http.ResponseWriter, r *http.Request, integrationType string, sent *[]string, allHosts bool) ([]string, bool) {
+	if integrationType == store.IntegrationTypeAPI {
+		err := groupChoiceProblem(sent, allHosts)
+		if err == nil && sent == nil && !allHosts {
+			err = &scopeError{chooseHosts}
+		}
+		if err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return nil, false
+		}
+	}
 	unknown, ok := h.unknownGroups(w, r, sent)
 	if !ok || sent == nil || len(*sent) == 0 {
 		return nil, ok
@@ -68,7 +91,8 @@ func (h *AutoEnrollmentHandler) unknownGroups(w http.ResponseWriter, r *http.Req
 	return unknown, true
 }
 
-// changeGroupLimit sets the host groups of t. A deleted group that t has already may stay. An empty list means every host.
+// changeGroupLimit sets the host groups of t. A deleted group that t has already may stay. For a token
+// that is not an API credential an empty list changes nothing.
 func changeGroupLimit(t *db.AutoEnrollmentToken, sent []string, unknown map[string]bool) error {
 	before := t.AllowedHostGroupIds
 	var after []string

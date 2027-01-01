@@ -48,17 +48,17 @@ func insertAuditLog(ctx context.Context, q *db.Queries, e AuditEntry) error {
 		if err != nil {
 			return err
 		}
-		s := string(b)
+		s := string(sanitizeRawJSON(b))
 		details = &s
 	}
 	return q.InsertAuditLog(ctx, db.InsertAuditLogParams{
 		ID:           uuid.New().String(),
-		Event:        e.Event,
-		UserID:       nilIfEmpty(e.ActorUserID),
-		TargetUserID: nilIfEmpty(e.TargetUserID),
-		IpAddress:    nilIfEmpty(e.IPAddress),
-		UserAgent:    nilIfEmpty(e.UserAgent),
-		RequestID:    nilIfEmpty(e.RequestID),
+		Event:        sanitizeText(e.Event),
+		UserID:       nilIfEmpty(sanitizeText(e.ActorUserID)),
+		TargetUserID: nilIfEmpty(sanitizeText(e.TargetUserID)),
+		IpAddress:    nilIfEmpty(sanitizeText(e.IPAddress)),
+		UserAgent:    nilIfEmpty(sanitizeText(e.UserAgent)),
+		RequestID:    nilIfEmpty(sanitizeText(e.RequestID)),
 		Details:      details,
 		Success:      e.Success,
 	})

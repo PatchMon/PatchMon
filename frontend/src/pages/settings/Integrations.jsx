@@ -344,9 +344,9 @@ const Integrations = () => {
 			? Number.parseInt(form_data.max_hosts_per_day, 10)
 			: stored?.max_hosts_per_day || EMPTY_FORM.max_hosts_per_day,
 		scopes: form_data.scopes,
-		allowed_host_group_ids: form_data.limit_to_groups
-			? form_data.allowed_host_group_ids
-			: [],
+		...(form_data.limit_to_groups
+			? { allowed_host_group_ids: form_data.allowed_host_group_ids }
+			: { all_hosts: true }),
 	});
 
 	const create_token = async (e) => {
@@ -391,7 +391,7 @@ const Integrations = () => {
 			setNewToken({
 				...response.data.token,
 				allowed_ip_ranges: data.allowed_ip_ranges,
-				allowed_host_group_ids: data.allowed_host_group_ids,
+				allowed_host_group_ids: data.allowed_host_group_ids ?? [],
 			});
 			setShowCreateModal(false);
 			load_tokens();
@@ -527,7 +527,7 @@ const Integrations = () => {
 				edit_token?.metadata?.integration_type === "api" &&
 				widensLimit(
 					edit_token.allowed_host_group_ids,
-					scoped_payload(edit_token).allowed_host_group_ids,
+					scoped_payload(edit_token).allowed_host_group_ids ?? [],
 				)
 			) {
 				setFormData((prev) => ({ ...prev, limit_error: error_message }));

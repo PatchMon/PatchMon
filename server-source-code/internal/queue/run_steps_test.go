@@ -2976,3 +2976,21 @@ func TestTheHealthCheckDoesNotPutOffADelete(t *testing.T) {
 		})
 	}
 }
+
+func TestRunStepsSendNoPatchWithoutTheCredential(t *testing.T) {
+	l := newStepLab(t)
+	l.exec(`INSERT INTO users (id, username, email, role, is_active, updated_at) VALUES ('owner', 'owner', 'o@example.com', 'patcher', true, NOW())`)
+	l.exec(`INSERT INTO role_permissions (id, role, can_manage_patching, updated_at) VALUES ('patcher', 'patcher', true, NOW())`)
+	l.exec(`INSERT INTO auto_enrollment_tokens (id, token_name, token_key, token_secret, created_by_user_id, is_active, allowed_ip_ranges, metadata, scopes, updated_at)
+		VALUES ('key', 'nightly', 'k', 's', 'owner', true, '{}', '{"integration_type":"api"}', '{"patching":["run"]}', NOW())`)
+	id := l.run(l.guest.id, blockAction)
+	l.exec(`UPDATE patch_runs SET api_credential_id = 'key', api_credential_name = 'nightly' WHERE id = $1`, id)
+	job := l.toCreate()
+	l.exec(`UPDATE role_permissions SET can_manage_patching = false WHERE role = 'patcher'`)
+	l.created(job)
+	l.tick(time.Second)
+	l.noPatch()
+	if got := l.text(`SELECT status || ': ' || error_message FROM patch_runs WHERE id = $1`, id); got != `cancelled: The API key "nightly" has an owner whose role no longer has the permission Manage Patching, so this run did not start` {
+		t.Errorf("the run: %s", got)
+	}
+}

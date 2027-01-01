@@ -525,7 +525,7 @@ func (a *ApiRoutes) record(r *http.Request, token *db.AutoEnrollmentToken, e *Ap
 	requestID, _ := r.Context().Value(RequestIDKey).(string)
 	agent := r.UserAgent()
 	entry := store.AuditEntry{Event: AuditEventAPIWrite, ActorUserID: actor, IPAddress: clientIPFromRequest(r),
-		UserAgent: strings.ToValidUTF8(agent[:min(len(agent), 512)], ""), RequestID: requestID[:min(len(requestID), 64)], Success: status < 400, Metadata: meta}
+		UserAgent: strings.ToValidUTF8(agent[:min(len(agent), 512)], ""), RequestID: strings.ToValidUTF8(requestID[:min(len(requestID), 64)], ""), Success: status < 400, Metadata: meta}
 	if err := a.audit.Record(context.WithoutCancel(r.Context()), entry); err != nil {
 		slog.Error("scoped api: audit write failed", "credential_id", token.ID, "route", meta["route"], "error", err)
 	}
