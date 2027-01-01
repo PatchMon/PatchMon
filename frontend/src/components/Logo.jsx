@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useTheme } from "../contexts/ThemeContext";
-import { settingsAPI } from "../utils/api";
+import { publicSettingsQuery } from "../queries/pageQueries";
 import { resolveLogoPath } from "../utils/logoPaths";
 
 const Logo = ({
@@ -10,10 +10,7 @@ const Logo = ({
 }) => {
 	const { isDark } = useTheme();
 
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	// Helper function to encode logo path for URLs (handles spaces and special characters)
 	const encodeLogoPath = (path) => {

@@ -128,6 +128,8 @@ export function AppRoutes() {
 	} = useAuth();
 	const isAuth = isAuthenticated(); // Call the function to get boolean value
 	const { pathname } = useLocation();
+	// Pages draw their dates again once the organisation's time zone is known.
+	useSettings();
 	const clientMode = useClientMode();
 	const clientAccess = useClientAccess();
 

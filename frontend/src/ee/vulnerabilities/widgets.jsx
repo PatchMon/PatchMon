@@ -177,7 +177,7 @@ export const RiskTrend = ({ trend }) => {
 	const grid = chartGridColor(isDark, isGlass);
 
 	const data = useMemo(() => {
-		const labels = points.map((p) => formatDateOnly(p.date));
+		const labels = points.map((p) => formatDateOnly(p.date, "UTC"));
 		const datasets =
 			view === "score"
 				? [

@@ -6,13 +6,11 @@ import { useAuth } from "../../contexts/AuthContext";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useIsDesktop } from "../../hooks/useMediaQuery";
 import { useTick } from "../../hooks/useTick";
-import { userPreferencesQuery } from "../../queries/pageQueries";
 import {
-	alertsAPI,
-	dashboardAPI,
-	formatRelativeTime,
-	settingsAPI,
-} from "../../utils/api";
+	publicSettingsQuery,
+	userPreferencesQuery,
+} from "../../queries/pageQueries";
+import { alertsAPI, dashboardAPI, formatRelativeTime } from "../../utils/api";
 import {
 	deriveReportingState,
 	hasNeverReported,
@@ -275,10 +273,7 @@ const FavouriteHostsCard = () => {
 	const preferences = useQuery(userPreferencesQuery);
 	const hostsQuery = useQuery(favouriteHostsQuery(favourites));
 
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 	const { data: downConfig } = useQuery({
 		queryKey: ["alert-config", "host_down"],
 		queryFn: () =>
