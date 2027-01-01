@@ -61,6 +61,13 @@ export const signupURL = (
 	return `${portalBase}/customer-signup?${params.toString()}`;
 };
 
+export const clearSignup = () => {
+	try {
+		sessionStorage.removeItem(SIGNUP_STATE_KEY);
+		sessionStorage.removeItem(WIZARD_SIGNUP_KEY);
+	} catch {}
+};
+
 export const takeSignupFromWizard = () => {
 	try {
 		const from = sessionStorage.getItem(WIZARD_SIGNUP_KEY) === "1";

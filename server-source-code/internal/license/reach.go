@@ -3,6 +3,7 @@ package license
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,6 +25,7 @@ const (
 	ReachBadAddress ReachState = "bad_address"
 	ReachNoAnswer   ReachState = "no_answer"
 	ReachUntrusted  ReachState = "untrusted"
+	ReachClock      ReachState = "clock"
 	ReachFailing    ReachState = "failing"
 )
 
@@ -101,6 +103,10 @@ func (c *client) reach(ctx context.Context) (ReachState, error) {
 	req.Header.Set("User-Agent", "PatchMon/"+c.cfg.ProductVersion)
 	resp, err := c.http.Do(req)
 	if err != nil {
+		var invalid x509.CertificateInvalidError
+		if errors.As(err, &invalid) && invalid.Reason == x509.Expired {
+			return ReachClock, err
+		}
 		var cert *tls.CertificateVerificationError
 		if errors.As(err, &cert) {
 			return ReachUntrusted, err

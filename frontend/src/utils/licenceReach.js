@@ -59,12 +59,17 @@ export const reachText = (state, status) => {
 			no_answer: {
 				title: UNREACHABLE,
 				reason: `This server got no answer from ${address}. It may have no internet access, or a firewall may block the address.`,
-				todo: allow,
+				todo: `${allow} If the server reaches the internet through a proxy, set HTTPS_PROXY in its environment, or check that the proxy works.`,
 			},
 			untrusted: {
 				title: UNREACHABLE,
 				reason: `This server doesn't trust the certificate it gets for ${address}. A firewall or proxy may be inspecting the traffic.`,
 				todo: `Exclude ${address} from HTTPS inspection for this server.`,
+			},
+			clock: {
+				title: "This server can't connect securely to the licence service",
+				reason: `The certificate of ${address} isn't valid at this server's date and time. The server's clock may be wrong.`,
+				todo: "Check the date and time on this server and correct them if needed.",
 			},
 			failing: {
 				title: "The licence service isn't working right now",

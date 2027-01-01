@@ -15,6 +15,8 @@ import { licenseEntitlementsQuery } from "../queries/pageQueries";
 import { clearAccountLinkMarkers } from "../utils/accountLink";
 import { isCorsError } from "../utils/api";
 import { clearDiscordLinkStarted } from "../utils/discordLink";
+import { clearWaitingClaim } from "../utils/licenceClaimHandoff";
+import { clearSignup } from "../utils/licenceSignup";
 import {
 	ACCOUNT_LINK_QUERY_KEY,
 	LICENSE_QUERY_KEY,
@@ -577,6 +579,8 @@ export const AuthProvider = ({ children }) => {
 			setTenant({ modules: "*", host: "", slug: "", multi_context: false });
 			queryClient.removeQueries({ queryKey: LICENSE_QUERY_KEY });
 			clearAccountLinkMarkers();
+			clearWaitingClaim();
+			clearSignup();
 			clearPortalReauth();
 			clearDiscordLinkStarted();
 			localStorage.removeItem("token");

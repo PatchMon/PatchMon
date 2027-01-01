@@ -761,11 +761,18 @@ const ApplyLicenceDialog = ({
 		};
 	}, [onlineOff]);
 
+	const submits = useRef(0);
+	const startSubmit = () => {
+		submits.current += 1;
+		setReach(null);
+	};
+
 	const showProblem = async (error, message) => {
 		toast.error(message);
-		if (isUnreachableError(error)) {
-			setReach(await checkLicenceReach());
-		}
+		if (!isUnreachableError(error)) return;
+		const submit = submits.current;
+		const state = await checkLicenceReach();
+		if (submit === submits.current) setReach(state);
 	};
 
 	const activate = useMutation({
@@ -786,6 +793,7 @@ const ApplyLicenceDialog = ({
 		event.preventDefault();
 		const trimmed = key.trim();
 		if (!trimmed) return;
+		startSubmit();
 		activate.mutate(trimmed);
 	};
 
@@ -899,6 +907,7 @@ const ApplyLicenceDialog = ({
 									e.preventDefault();
 									const trimmed = claimCode.trim();
 									if (!trimmed || claim.busy) return;
+									startSubmit();
 									claim
 										.install({ code: trimmed, entered: true })
 										.then(({ result, error, message }) => {
@@ -1230,7 +1239,13 @@ const OwnLicence = () => {
 	});
 
 	const portal = usePortalSignup();
-	const returned = useReturnedClaim(status, user?.id, invalidate);
+	const finishReturn = ({ fromWizard }) => {
+		if (fromWizard) navigate("/", { replace: true });
+	};
+	const returned = useReturnedClaim(status, user?.id, {
+		onChanged: invalidate,
+		onInstalled: finishReturn,
+	});
 	const installReturned = returned.attempt;
 	const installOnCloud = returned.install;
 	const runByPlatform = account.cloud || status?.managed === true;
@@ -1250,21 +1265,21 @@ const OwnLicence = () => {
 		const stored = readSignupState();
 		clearSignupState();
 		const fromWizard = takeSignupFromWizard();
-		const afterInstall = () => {
-			if (fromWizard) navigate("/", { replace: true });
-		};
 		const claim = {
 			code: urlClaim.code,
 			trusted: Boolean(urlClaim.state) && urlClaim.state === stored,
+			fromWizard,
 		};
 		if (runByPlatform) {
 			installOnCloud(claim).then(({ result, message }) => {
 				if (result === "failed") toast.error(message);
-				if (result === "installed") afterInstall();
+				if (result === "installed" && fromWizard) {
+					navigate("/", { replace: true });
+				}
 			});
 			return;
 		}
-		installReturned(claim, { onInstalled: afterInstall });
+		installReturned(claim);
 	}, [
 		urlClaim,
 		canManageLicence,

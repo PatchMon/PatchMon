@@ -15,11 +15,16 @@ import SettingsLicence, {
 } from "../../pages/settings/SettingsLicence";
 import { licenseAPI } from "../../utils/api";
 import {
+	clearWaitingClaim,
 	keepWaitingClaim,
 	readWaitingClaim,
 } from "../../utils/licenceClaimHandoff";
 
-const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+const toast = vi.hoisted(() => ({
+	success: vi.fn(),
+	error: vi.fn(),
+	info: vi.fn(),
+}));
 const auth = vi.hoisted(() => ({
 	hasPermission: () => true,
 	tenant: null,
@@ -262,6 +267,9 @@ describe("leaving for the portal", () => {
 	});
 });
 
+const OFFLINE_STATES = ["off", "bad_address"];
+const UNREACHABLE = refusal("license_server_unreachable", 502);
+
 describe("coming back from the portal", () => {
 	beforeEach(() => sessionStorage.setItem(SIGNUP_STATE_KEY, STATE));
 
@@ -269,6 +277,11 @@ describe("coming back from the portal", () => {
 		"keeps the code and says why when the connection is %s",
 		async (state, reason) => {
 			reach(state);
+			licenseAPI.redeemClaim.mockRejectedValueOnce(
+				OFFLINE_STATES.includes(state)
+					? refusal("license_online_disabled", 409)
+					: refusal("license_server_unreachable", 502),
+			);
 			show(status(), RETURN);
 			expect(
 				await screen.findByText(
@@ -288,7 +301,7 @@ describe("coming back from the portal", () => {
 				/^\/settings\/licence$/,
 			);
 			expect(document.body).not.toHaveTextContent(CODE);
-			expect(licenseAPI.redeemClaim).not.toHaveBeenCalled();
+			expect(licenseAPI.redeemClaim).toHaveBeenCalledTimes(1);
 			expect(readWaitingClaim("u1")).toMatchObject({
 				code: CODE,
 				trusted: true,
@@ -297,8 +310,9 @@ describe("coming back from the portal", () => {
 			reach("reachable");
 			fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 			await waitFor(() =>
-				expect(licenseAPI.redeemClaim).toHaveBeenCalledWith(CODE, false),
+				expect(licenseAPI.redeemClaim).toHaveBeenCalledTimes(2),
 			);
+			expect(licenseAPI.redeemClaim).toHaveBeenLastCalledWith(CODE, false);
 			await waitFor(() =>
 				expect(screen.queryByRole("button", { name: "Try again" })).toBeNull(),
 			);
@@ -306,8 +320,128 @@ describe("coming back from the portal", () => {
 		},
 	);
 
+	it("installs without a check first, however slow the service is", async () => {
+		reach("no_answer");
+		show(status(), RETURN);
+		await waitFor(() =>
+			expect(toast.success).toHaveBeenCalledWith("Licence installed"),
+		);
+		expect(licenseAPI.getReach).not.toHaveBeenCalled();
+		expect(readWaitingClaim("u1")).toBeNull();
+	});
+
+	it("blames the clock, not the network, for a certificate out of date", async () => {
+		reach("clock");
+		licenseAPI.redeemClaim.mockRejectedValue(UNREACHABLE);
+		show(status(), RETURN);
+		expect(
+			await screen.findByText(/The server's clock may be wrong/),
+		).toBeInTheDocument();
+		expect(document.body).not.toHaveTextContent(/HTTPS inspection/);
+		expect(document.body).not.toHaveTextContent(/allow outbound/);
+	});
+
+	it.each([
+		["another licence", { licence_id: "lic_2", key_hint: "AAAA" }],
+		[
+			"the same licence with a new key",
+			{ licence_id: "lic_1", key_hint: "BBBB" },
+		],
+	])(
+		"drops the notice when the server turns out to hold %s",
+		async (_name, licence) => {
+			const before = {
+				licence_id: "lic_1",
+				key_hint: "AAAA",
+				plan: "community",
+			};
+			licenseAPI.redeemClaim.mockImplementation(() => {
+				licenseAPI.getStatus.mockResolvedValue({
+					data: status({
+						state: "active",
+						source: "online",
+						licence: { ...before, ...licence },
+					}),
+				});
+				return Promise.reject(UNREACHABLE);
+			});
+			show(
+				status({ state: "active", source: "online", licence: before }),
+				RETURN,
+			);
+			await waitFor(() => expect(licenseAPI.getReach).toHaveBeenCalled());
+			await waitFor(() => expect(readWaitingClaim("u1")).toBeNull());
+			expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+		},
+	);
+
+	it("replaces nothing on Try again when somebody installed a licence meanwhile", async () => {
+		reach("no_answer");
+		licenseAPI.redeemClaim.mockRejectedValue(UNREACHABLE);
+		show(status(), RETURN);
+		const again = await screen.findByRole("button", { name: "Try again" });
+		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalledTimes(2));
+		licenseAPI.getStatus.mockResolvedValue({
+			data: status({
+				state: "active",
+				source: "online",
+				licence: { licence_id: "lic_9", key_hint: "ZZZZ", plan: "pro" },
+			}),
+		});
+		fireEvent.click(again);
+		await waitFor(() =>
+			expect(toast.info).toHaveBeenCalledWith(
+				expect.stringMatching(/has changed meanwhile/),
+			),
+		);
+		expect(licenseAPI.redeemClaim).toHaveBeenCalledTimes(1);
+		expect(readWaitingClaim("u1")).toBeNull();
+	});
+
+	it("asks on Try again when it can't tell which licence is held", async () => {
+		reach("no_answer");
+		licenseAPI.redeemClaim.mockRejectedValue(UNREACHABLE);
+		licenseAPI.inspectClaim.mockResolvedValue({ data: { plan_key: "pro" } });
+		show(status(), RETURN);
+		const again = await screen.findByRole("button", { name: "Try again" });
+		await waitFor(() => expect(licenseAPI.getStatus).toHaveBeenCalledTimes(2));
+		licenseAPI.getStatus.mockRejectedValue(new Error("down"));
+		fireEvent.click(again);
+		expect(
+			await screen.findByRole("dialog", { name: /Install the licence/ }),
+		).toBeInTheDocument();
+		expect(licenseAPI.redeemClaim).toHaveBeenCalledTimes(1);
+	});
+
+	it("finishes the wizard when Try again installs the licence", async () => {
+		sessionStorage.setItem("patchmon.licence.signup_from_wizard", "1");
+		reach("no_answer");
+		licenseAPI.redeemClaim.mockRejectedValueOnce(UNREACHABLE);
+		show(status(), RETURN);
+		fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+		await waitFor(() =>
+			expect(screen.getByTestId("place")).toHaveTextContent(/^\/$/),
+		);
+	});
+
+	it("keeps no code when the person signs out during the install", async () => {
+		let fail;
+		licenseAPI.redeemClaim.mockReturnValue(
+			new Promise((_resolve, reject) => {
+				fail = reject;
+			}),
+		);
+		show(status(), RETURN);
+		await waitFor(() => expect(licenseAPI.redeemClaim).toHaveBeenCalled());
+		clearWaitingClaim();
+		await act(async () => fail(UNREACHABLE));
+		await waitFor(() => expect(licenseAPI.getReach).toHaveBeenCalled());
+		expect(readWaitingClaim("u1")).toBeNull();
+	});
+
 	it("shows the offline steps when this build can verify offline files", async () => {
 		reach("no_answer");
+		licenseAPI.redeemClaim.mockRejectedValue(UNREACHABLE);
 		show(status({ offline_files: true }), RETURN);
 		expect(
 			await screen.findByRole("button", { name: /Download licence request/ }),
@@ -364,6 +498,9 @@ describe("coming back from the portal", () => {
 	it("asks again before it installs a link this browser did not start", async () => {
 		sessionStorage.clear();
 		reach("off");
+		licenseAPI.inspectClaim.mockRejectedValueOnce(
+			refusal("license_online_disabled", 409),
+		);
 		show(status(), RETURN);
 		expect(
 			await screen.findByText(
@@ -421,7 +558,7 @@ describe("coming back from the portal", () => {
 });
 
 describe("a code that waits", () => {
-	const claim = { code: CODE, trusted: true, state: "no_answer" };
+	const claim = { code: CODE, trusted: true, state: "no_answer", held: " " };
 
 	it("is still there after a reload, without a new check", async () => {
 		keepWaitingClaim(claim, "u1");
@@ -493,6 +630,24 @@ describe("Apply licence", () => {
 		expect(
 			screen.getByText(/Offline licences aren't available yet/),
 		).toBeInTheDocument();
+	});
+
+	it("takes an old explanation away on the next submit", async () => {
+		reach("no_answer");
+		licenseAPI.activate.mockRejectedValueOnce(UNREACHABLE);
+		show();
+		await open("Licence key");
+		fireEvent.change(screen.getByLabelText("Licence key"), {
+			target: { value: "PMK1-ABCD" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Activate" }));
+		expect(await screen.findByText(/got no answer from/)).toBeInTheDocument();
+		licenseAPI.activate.mockRejectedValueOnce(
+			refusal("activation_refused", 422),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Activate" }));
+		await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
+		expect(screen.queryByText(/got no answer from/)).toBeNull();
 	});
 
 	it("keeps a pasted claim code and points to the Offline file tab", async () => {

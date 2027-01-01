@@ -2,6 +2,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthProvider, useAuth } from "../../contexts/AuthContext";
+import {
+	keepWaitingClaim,
+	readWaitingClaim,
+} from "../../utils/licenceClaimHandoff";
+import { SIGNUP_STATE_KEY, WIZARD_SIGNUP_KEY } from "../../utils/licenceSignup";
 import { openInPortal } from "../../utils/portalOpen";
 import { readDraft, writeDraft } from "../../utils/ticketDrafts";
 import { memoryStorage } from "../memoryStorage";
@@ -67,6 +72,25 @@ it("clears the markers for a return and the figures on sign-out", async () => {
 	expect(stored.getItem(PASSWORD_MARKER)).toBeNull();
 	expect(stored.getItem("theme")).toBe("dark");
 	expect(cached("u1")).toBeUndefined();
+});
+
+it("forgets a portal code and a signup on sign-out, but not when the session expires", async () => {
+	const claim = { code: "c".repeat(43), trusted: true };
+	const keep = () => {
+		keepWaitingClaim(claim, "u1");
+		sessionStorage.setItem(SIGNUP_STATE_KEY, "s1");
+		sessionStorage.setItem(WIZARD_SIGNUP_KEY, "1");
+	};
+	keep();
+	act(() => {
+		window.dispatchEvent(new CustomEvent("auth:session-expired"));
+	});
+	expect(readWaitingClaim("u1")?.code).toBe(claim.code);
+	expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBe("s1");
+	await act(() => auth.logout());
+	expect(readWaitingClaim("u1")).toBeNull();
+	expect(sessionStorage.getItem(SIGNUP_STATE_KEY)).toBeNull();
+	expect(sessionStorage.getItem(WIZARD_SIGNUP_KEY)).toBeNull();
 });
 
 it("clears the figures when the session expires, and keeps the marker so that the return can explain itself", () => {

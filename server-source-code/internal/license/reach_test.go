@@ -100,6 +100,28 @@ func TestClientReachWithoutAnAnswer(t *testing.T) {
 	}
 }
 
+func TestClientReachTellsAWrongClockFromAnUntrustedCertificate(t *testing.T) {
+	srv := httptest.NewTLSServer(answering(200, "application/json", `{"status":"ok"}`))
+	defer srv.Close()
+	valid := srv.Certificate()
+	for name, c := range map[string]struct {
+		now  time.Time
+		want ReachState
+	}{
+		"right clock": {valid.NotBefore.Add(time.Hour), ReachOK},
+		"clock ahead": {valid.NotAfter.Add(time.Hour), ReachClock},
+		"clock slow":  {valid.NotBefore.Add(-time.Hour), ReachClock},
+	} {
+		cl := newClient(Config{ServerURL: srv.URL, allowLocalHTTP: true})
+		cl.http = srv.Client()
+		cl.http.Transport.(*http.Transport).TLSClientConfig.Time = func() time.Time { return c.now }
+		cl.http.CloseIdleConnections()
+		if got, err := cl.reach(context.Background()); got != c.want || (err == nil) != (c.want == ReachOK) {
+			t.Errorf("%s: got %s %v, want %s", name, got, err, c.want)
+		}
+	}
+}
+
 func reachService(t *testing.T, cfg Config) (*Service, context.Context) {
 	t.Helper()
 	d := pgtest.OpenEmpty(t)
