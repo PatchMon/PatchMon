@@ -262,14 +262,9 @@ func (st *linuxState) collectPendingFixes(ctx context.Context, inv *Inventory) e
 		if !has("dnf") {
 			bin = "yum"
 		}
-		out, err := run(ctx, bin, "-q", "updateinfo", "list", "--updates", "--cves")
-		if err != nil && out == "" {
-			out, err = run(ctx, bin, "-q", "updateinfo", "list", "cves")
-			if err != nil && out == "" {
-				return err
-			}
-		}
-		inv.PendingFixCVEs = append(inv.PendingFixCVEs, ParseDnfUpdateinfoCVEs(out)...)
+		fixes, err := rpmPendingFixes(func(args ...string) (string, error) { return run(ctx, bin, args...) })
+		inv.PendingFixCVEs = append(inv.PendingFixCVEs, fixes...)
+		return err
 	}
 	return nil
 }

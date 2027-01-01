@@ -107,6 +107,24 @@ func (h *InstallHandler) WithPolicyScheduler(q PolicySchedulerQueue) *InstallHan
 	return h
 }
 
+// restateVulnerabilities queues the fix states of a scanned host's CVEs to follow its new package report.
+func (h *InstallHandler) restateVulnerabilities(r *http.Request, hostID string) {
+	if h.schedQueue == nil || h.db == nil || !queue.HasModuleTask(queue.TypeVulnRestate) {
+		return
+	}
+	scanned, err := h.db.DB(r.Context()).Queries.IsVulnHostScanned(r.Context(), hostID)
+	if err == nil && !scanned {
+		return
+	}
+	t, err := queue.NewVulnRestateTask(hostFromRequest(r), hostID)
+	if err == nil {
+		_, err = h.schedQueue.Enqueue(t)
+	}
+	if err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
+		slog.Warn("could not queue the CVE states after a package report", "host_id", hostID, "error", err)
+	}
+}
+
 const maxReportCollection = time.Hour
 
 func reportAge(receivedAt time.Time, payload *store.ReportPayload) time.Duration {
@@ -1226,6 +1244,10 @@ func (h *InstallHandler) ServeUpdate(w http.ResponseWriter, r *http.Request) {
 				slog.Warn("could not queue the policy check after a report", "host_id", host.ID, "error", err)
 			}
 		}
+	}
+
+	if sections.Packages {
+		h.restateVulnerabilities(r, host.ID)
 	}
 
 	fullReportHostnameHash := ""

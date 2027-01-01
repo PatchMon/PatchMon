@@ -1456,36 +1456,33 @@ The fleet overview is the **Dashboard → Vulnerabilities** tab. It fits in the 
 
 The **Vulnerabilities** page in the sidebar, next to Compliance, opens on its **Actions** tab: one line for each thing to do, in the recommended order, starting with what is known to be exploited.
 
-- **Find an action**: use the buttons above the table (**Patch now**, **Restart needed**, **Fix not in your repos**, **No fix yet**, **Ports and firewall**, **Software to check**), search for an action, host, package or CVE, or filter by severity, host or host group. Click a column name to sort and the funnel next to it to filter. The address keeps your filters, so you can share or bookmark it.
+- **Find an action**: use the buttons above the table (**Patch now**, **Restart needed**, **Fix not in your repos**, **Not known yet** if there are any, **No fix yet**, **Ports and firewall**, **Software to check**), search for an action, host, package or CVE, or filter by severity, host or host group. Click a column name to sort and the funnel next to it to filter. The address keeps your filters, so you can share or bookmark it.
 - **See the details**: click a line. A panel shows why it matters, the CVEs, the hosts with their installed version and their next patch window. The up and down arrow keys go through the list while the panel is open.
 - **Patch**: **Patch** opens the patch wizard for that line. Or tick several lines and choose **Patch selected**. Each host gets only the packages it needs, and with a filter by host or group only the hosts of that filter are patched. One run can install at most 100 chosen packages: for a host that needs more, PatchMon says so first and offers to install all of its pending updates instead. One run can take at most 500 hosts: with more, PatchMon asks you to choose a host group first. Patching needs the *Manage Patching* permission and keeps to your approval rules and patch windows.
 - **Reboot**: for installed updates that are not in use yet. It needs the *Reboot Hosts* permission.
 - **Columns** chooses which columns the table shows, in which order. Your browser remembers it.
 
-The **Fix** column uses the same words on every Vulnerabilities page:
-
-| Fix | Meaning |
-|---|---|
-| **Fix available** | The host's repositories offer the update, so you can patch it |
-| **Restart to apply** | The update is installed, but the old version is still running |
-| **Fix not in your repos** | A fixed version exists, but the host's repositories do not offer it |
-| **No fix yet** | Nobody has published a fixed version |
-| **Not known yet** | PatchMon cannot tell yet, or the distribution has not confirmed that the package is affected. Unconfirmed CVEs are not part of the totals |
+The **Fix** column uses the same words on every Vulnerabilities page; they are explained below the tabs.
 
 Five more tabs of the **Vulnerabilities** page show the details. Their tables work like the Actions table: sort, filter, choose columns, and click a line for a panel with the details.
 
 - **CVEs**: every open CVE once, with one line on what it is, its severity, CVSS and EPSS scores, packages, hosts and fix. Search by CVE ID, package, host or summary. Filter by severity, fix, host or group, or with **Exploit public**, **Known exploited** and **On an open port**. The panel shows the full details and the affected hosts. **All CVEs** on a host's own tab opens this list for that host.
 - **Packages**: the packages with known CVEs, with the worst severity, the number of CVEs and hosts, the fixed version and the fix. The panel shows the installed packages behind a name, its CVEs and its hosts. **Patch** opens the patch wizard for a package that has a fix, and **Patch selected** for the packages you tick. Both need **Manage Patching**.
-- **Exposure**: findings other than CVEs: **Ports** (exposed or risky listening ports), **Firewall** (hosts without an active firewall), **Firewall per host** (the state on each host), **Users** (stale or insecure accounts), **Websites** (website and certificate problems), **Blind spots** (running programs that belong to no package) and **Kernel** (hosts that do not run their newest installed kernel).
+- **Exposure**: findings other than CVEs: **Ports** (exposed or risky listening ports), **Firewall** (hosts without an active firewall), **Firewall per host** (the state on each host), **Users** (stale or insecure accounts), **Websites** (website and certificate problems), **Blind spots** (running programs that belong to no package, except the PatchMon agent builds your server offers) and **Kernel** (hosts that do not run their newest installed kernel).
 - **Hosts**: every host with its risk, CVEs, restart state, exposure and firewall. Filter with **Exposed**, **Restart needed** and **Not scanned**, or tick hosts and choose **Scan selected**.
 - **Scans**: every scan of the last 90 days, with its status, how long it took, what it looked up and a note if something was left out.
 
 Each CVE on a host has one status:
 
-- **Fix available**: the update is in this host's repositories, confirmed by the update's changelog or by a fixed version at or below the available one.
-- **Reboot to apply**: the fix is installed (usually a newer kernel) but not running yet.
-- **No fix yet**: a fix exists upstream but not in this host's repositories, or no fixed release exists.
-- **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals. The **Open CVEs** tile shows their number beside the count when there is room, and always in its tooltip, and the CVEs table lists them too, so its total is the sum of both.
+- **Fix available**: this host's repositories offer an update that fixes it, confirmed by a fixed version at or below the offered one or by the update's own changelog or advisory.
+- **Restart to apply**: the fix is installed (usually a newer kernel) but not running yet.
+- **Fix not in your repositories** (**Fix not in your repos** in the tables): a fixed version exists, but this host's repositories do not offer it. Refresh the package lists, or enable the security or ESM repository that has it. A package that the host holds (`apt-mark hold`), locks or excludes has this status too, until you release it. So do components of programs that no package manager owns, and macOS applications: PatchMon can't install those updates, so update the program itself. An application whose update Homebrew, the App Store or Software Update offers on that Mac has **Fix available**.
+- **Not known yet**: a fixed version exists, but PatchMon cannot tell yet whether this host is offered it, for example because the host has not sent a package report. Or the distribution lists the package as affected, but has not confirmed it or published a fix. Those CVEs are shown separately: they do not count towards the risk score or the CVE totals. The **Open CVEs** tile shows their number beside the count when there is room, and always in its tooltip, and the CVEs table lists them too, so its total is the sum of both.
+- **No fix yet**: nobody has published a fixed version.
+
+A CVE that affects several hosts or packages counts once, in the best of these states. The CVEs, Packages, Actions and Hosts tabs, a host's own tab and the Dashboard all use the same states. They follow each new package report from the host, for example after a patch run, without waiting for the next scan: a CVE whose fixed version is now installed disappears. New CVEs are found by the next scan.
+
+**The PatchMon agent itself.** PatchMon recognises its own agent by the SHA-256 of the agent builds your server offers, and does not report it as an unmanaged program. An agent that reports an older version than your server offers is no finding either: update it. If a program at the agent's path has the current version but another SHA-256, a finding says that it "is not a PatchMon agent build this server knows": check where it came from. CVEs in the components of an older agent lead to the action **Update the PatchMon agent**.
 
 An empty result never stands alone. Wherever a vulnerability page shows nothing to report (**No actions needed**, **No open CVEs**, **No vulnerable packages**, **Nothing to fix here**, and the **What to do next**, fixability and top packages panels on the Dashboard), it also says what was checked: how many of the enrolled hosts have been scanned (for example "Checked 38 of 40 hosts. 2 hosts have not been scanned yet, so nothing is known about them."), when the most recent scan finished, that only software matched against known CVE records is covered, and how many unconfirmed matches are left out of the count. A host's own **Vulnerabilities** tab says when that host was last scanned. Hosts that have not been scanned are listed on the **Hosts** tab of the Vulnerabilities page and can be scanned from there if their policy has CVE scanning on.
 

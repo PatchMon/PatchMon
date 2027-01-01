@@ -81,7 +81,8 @@ export const FINDING_KINDS = [
 		id: "unmanaged",
 		label: "Blind spots",
 		icon: EyeOff,
-		empty: "Every running binary belongs to a package.",
+		empty:
+			"Every running program belongs to a package or is a PatchMon agent this server knows.",
 	},
 	{
 		id: "kernel",

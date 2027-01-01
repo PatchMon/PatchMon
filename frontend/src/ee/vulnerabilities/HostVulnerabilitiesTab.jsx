@@ -322,6 +322,10 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				cveId={cveId}
 				onClose={() => setCveId(null)}
 				scope={scope}
+				noteOf={(a) =>
+					vulns.find((v) => v.cve_id === cveId && v.package === a.package)
+						?.fix_note ?? a.fix_note
+				}
 				canManage={canManage}
 				showAdvisory={!clientMode}
 				canPatch={todo.canPatch}

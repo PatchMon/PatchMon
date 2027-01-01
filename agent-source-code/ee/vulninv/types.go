@@ -47,6 +47,8 @@ type Package struct {
 	Arch          string `json:"arch,omitempty"`
 	PURL          string `json:"purl,omitempty"`
 	CPE           string `json:"cpe,omitempty"`
+	// Held is whether the host keeps the package at its version.
+	Held bool `json:"held,omitempty"`
 }
 
 // PendingFix lists the CVEs a pending package update says it fixes.

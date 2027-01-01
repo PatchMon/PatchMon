@@ -7,7 +7,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
-const scopedStatusSQL = `CASE v.rank WHEN 4 THEN 'fixable' WHEN 3 THEN 'reboot_required' WHEN 2 THEN 'no_fix' WHEN 1 THEN 'unconfirmed' ELSE '' END`
+const scopedStatusSQL = `CASE v.rank WHEN 6 THEN 'fixable' WHEN 5 THEN 'reboot_required' WHEN 4 THEN 'not_offered' WHEN 3 THEN 'unknown' WHEN 2 THEN 'no_fix' WHEN 1 THEN 'unconfirmed' ELSE '' END`
 
 // scopedCVERows is each CVE once, in its worst state on the credential's hosts, as v, and what is known about it as c.
 func scopedCVERows(q *store.APIQuery, only string) *store.APIQuery {
@@ -24,7 +24,7 @@ func scopedCVEs(ctx context.Context, p url.Values) *store.APIQuery {
 	q := scopedCVERows(store.NewAPIQuery(ctx, p), "")
 	return q.OneOf("severity", "COALESCE(c.severity, 'unknown') = %s", severityByRank...).OneOf("status", scopedStatusSQL+" = %s", statusByRank[1:]...).
 		Filter("search", "(v.cve_id ILIKE '%' || %s || '%' OR c.summary ILIKE '%' || %s || '%')").
-		Flag("known_exploited", "COALESCE(c.kev, FALSE)", "NOT COALESCE(c.kev, FALSE)").Flag("fixable", "v.rank = 4", "v.rank <> 4").
+		Flag("known_exploited", "COALESCE(c.kev, FALSE)", "NOT COALESCE(c.kev, FALSE)").Flag("fixable", "v.rank = 6", "v.rank <> 6").
 		Filter("host_id", "EXISTS (SELECT 1 FROM host_vulnerabilities own WHERE own.cve_id = v.cve_id AND own.host_id = %s AND "+q.Hosts("own.host_id")+")")
 }
 
@@ -97,8 +97,8 @@ func scopedSummary(ctx context.Context) *store.APIQuery {
 	return q.Select("cves.*, hosts.*", `(SELECT COUNT(*) FILTER (WHERE v.rank > 1) AS cves, COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'critical') AS critical, COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'high') AS high,
 			COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'medium') AS medium, COUNT(*) FILTER (WHERE v.rank > 1 AND c.severity = 'low') AS low,
 			COUNT(*) FILTER (WHERE v.rank > 1 AND COALESCE(c.severity, 'unknown') = 'unknown') AS unknown, COUNT(*) FILTER (WHERE v.rank > 1 AND c.kev) AS known_exploited,
-			COUNT(*) FILTER (WHERE v.rank > 1 AND v.exposed) AS exposed, COUNT(*) FILTER (WHERE v.rank = 4) AS fixable, COUNT(*) FILTER (WHERE v.rank = 2) AS no_fix,
-			COUNT(*) FILTER (WHERE v.rank = 3) AS reboot_required, COUNT(*) FILTER (WHERE v.rank = 1) AS unconfirmed
+			COUNT(*) FILTER (WHERE v.rank > 1 AND v.exposed) AS exposed, COUNT(*) FILTER (WHERE v.rank = 6) AS fixable, COUNT(*) FILTER (WHERE v.rank = 4) AS not_offered, COUNT(*) FILTER (WHERE v.rank = 3) AS fix_unknown, COUNT(*) FILTER (WHERE v.rank = 2) AS no_fix,
+			COUNT(*) FILTER (WHERE v.rank = 5) AS reboot_required, COUNT(*) FILTER (WHERE v.rank = 1) AS unconfirmed
 			FROM (SELECT cve_id, MAX(`+statusRankSQL+`) AS rank, bool_or(exposed) AS exposed FROM host_vulnerabilities WHERE `+q.Hosts("host_id")+` GROUP BY 1) v
 			LEFT JOIN vuln_cves c ON c.id = v.cve_id) cves,
 		(SELECT COUNT(*) AS hosts_total, COUNT(s.matched_at) AS hosts_scanned, COUNT(*) FILTER (WHERE s.matched_at IS NOT NULL AND (s.reboot_required OR s.reboot > 0)) AS hosts_reboot_pending, MAX(s.matched_at) AS last_scan_at

@@ -133,6 +133,17 @@ const COLUMNS = [
 		sort: "fix",
 		width: 166,
 		cell: (v) => <StatusBadge status={v.status} />,
+		after: (v) =>
+			v.fix_note && (
+				<span
+					role="img"
+					aria-label={v.fix_note}
+					title={v.fix_note}
+					className="ml-1.5 inline-flex align-middle text-secondary-500 dark:text-white/60"
+				>
+					<Info className="h-3.5 w-3.5" aria-hidden="true" />
+				</span>
+			),
 	},
 ];
 
@@ -168,6 +179,11 @@ const VulnMobileCard = ({ row, onOpen }) => (
 			{row.package} {row.installed_version}
 			{row.fixed_version ? ` → ${row.fixed_version}` : ""}
 		</span>
+		{row.fix_note && (
+			<span className="block text-xs text-secondary-600 dark:text-white/80">
+				{row.fix_note}
+			</span>
+		)}
 	</button>
 );
 

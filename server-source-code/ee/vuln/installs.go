@@ -22,6 +22,7 @@ type install struct {
 	Installed string  `json:"installed_version"`
 	Candidate *string `json:"candidate_version"`
 	Status    string  `json:"status"`
+	FixState  string  `json:"fix_state"`
 	CVEs      int     `json:"cves"`
 }
 
@@ -52,6 +53,7 @@ func (a *api) listInstalls(w http.ResponseWriter, r *http.Request) {
 		JOIN hosts h ON h.id = v.host_id ORDER BY h.friendly_name, v.host_id, v.name, v.package_name, v.source, v.installed_version`,
 		[]any{names}, []any{&i.HostID, &i.Hostname, &i.Name, &i.Package, &i.Source, &i.Installed, &i.Candidate, &rank, &i.CVEs}, func() {
 			i.Status = statusByRank[rank]
+			i.FixState = FixState(i.Status)
 			out = append(out, i)
 		})
 	if err != nil {

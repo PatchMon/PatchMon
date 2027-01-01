@@ -38,6 +38,12 @@ const KINDS = {
 		fix: "not_offered",
 		button: "See why",
 	},
+	mitigate_fix_unknown: {
+		type: "Wait",
+		view: "fix_unknown",
+		fix: "unknown",
+		button: "See why",
+	},
 	mitigate_no_fix: {
 		type: "Wait",
 		view: "no_fix",
@@ -57,6 +63,7 @@ export const ACTION_VIEWS = [
 	{ id: "patch", label: "Patch now" },
 	{ id: "restart", label: "Restart needed" },
 	{ id: "not_offered", label: "Fix not in your repos" },
+	{ id: "fix_unknown", label: "Not known yet", optional: true },
 	{ id: "no_fix", label: "No fix yet" },
 	{ id: "network", label: "Ports and firewall" },
 	{ id: "software", label: "Software to check" },
@@ -86,6 +93,8 @@ const shortTitle = (action, kind, name) => {
 			return "Update the PatchMon agent";
 		case "mitigate_not_offered":
 			return name ? `${name}: fix not in your repos` : action.title;
+		case "mitigate_fix_unknown":
+			return name ? `${name}: not known yet if a fix is offered` : action.title;
 		case "mitigate_no_fix":
 			return name ? `${name}: nobody has published a fix` : action.title;
 		case "enable_firewall":

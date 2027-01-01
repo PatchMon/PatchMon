@@ -9,7 +9,7 @@ export const MAX_RUN_HOSTS = 500;
 
 const keyOfInstall = (hostId, name) => JSON.stringify([hostId, name]);
 
-const isOffered = (i) => i.status === "fixable";
+const isOffered = (i) => i.status === "fixable" && i.can_patch !== false;
 
 const collect = () => {
 	const hosts = new Map();

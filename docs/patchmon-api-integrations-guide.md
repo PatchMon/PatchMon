@@ -6179,7 +6179,9 @@ For CVEs, `severity` is `critical`, `high`, `medium`, `low` or `unknown`. `statu
 |----------|---------|
 | `fixable` | A fix can be installed |
 | `reboot_required` | The fix is installed and needs a reboot |
-| `no_fix` | There is no fix the host can install yet |
+| `not_offered` | A fixed version exists, but the host's repositories do not offer it |
+| `unknown` | A fixed version exists, but it is not known yet whether the host is offered it |
+| `no_fix` | Nobody has published a fixed version |
 | `unconfirmed` | The distribution lists the package as affected but has not published a fix or a decision. Not counted in `cves` and the severity counts |
 
 ```bash

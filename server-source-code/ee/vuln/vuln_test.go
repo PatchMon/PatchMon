@@ -35,6 +35,9 @@ func TestRpmCompare(t *testing.T) {
 		{"5.14.0-427.13.1.el9_4", "5.14.0-427.el9", 1},
 		{"1.0~beta-1", "1.0-1", -1},
 		{"2.0a-1", "2.0-1", 1},
+		{"1.0^git1-1", "1.0-1", 1},
+		{"1.0^git1-1", "1.0.1-1", -1},
+		{"0:7.76.1-44.el9_9.1", "7.76.1-40.el9_8.7", 1},
 	}
 	for _, c := range cases {
 		if got := rpmCompare(c.a, c.b); got != c.want {
@@ -140,11 +143,11 @@ func TestClassify(t *testing.T) {
 	want := map[string]string{
 		"CVE-2026-1":     statusFixable,
 		"CVE-2026-0002":  statusFixable,
-		"CVE-2026-3":     statusNoFix,
+		"CVE-2026-3":     statusNotOffered,
 		"CVE-2026-4":     statusUnconfirmed,
 		"CVE-2026-10":    statusRebootRequired,
 		"CVE-2026-11":    statusUnconfirmed,
-		"CVE-2022-32149": statusFixable,
+		"CVE-2022-32149": statusNotOffered,
 	}
 	for k, v := range want {
 		if got[k] != v {

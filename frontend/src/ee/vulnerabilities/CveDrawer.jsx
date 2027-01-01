@@ -64,9 +64,19 @@ const fullReferences = (full, stored) => {
 	return [...new Set(refs)].slice(0, 20);
 };
 
+const FixNote = ({ text }) =>
+	text ? (
+		<span className="mt-1 block text-xs text-secondary-600 dark:text-white/80">
+			{text}
+		</span>
+	) : null;
+
 const fixableHosts = (affected) =>
-	new Set(affected.filter((a) => a.status === "fixable").map((a) => a.host_id))
-		.size;
+	new Set(
+		affected
+			.filter((a) => a.status === "fixable" && a.can_patch !== false)
+			.map((a) => a.host_id),
+	).size;
 
 const CveDrawer = ({
 	cveId,
@@ -77,6 +87,7 @@ const CveDrawer = ({
 	patching = false,
 	showAdvisory = true,
 	scope,
+	noteOf = (a) => a.fix_note,
 }) => {
 	const queryClient = useQueryClient();
 	const [wantFull, setWantFull] = useState(false);
@@ -281,6 +292,7 @@ const CveDrawer = ({
 													</td>
 													<td className={TD_CLASS}>
 														<StatusBadge status={a.status} />
+														<FixNote text={noteOf(a)} />
 													</td>
 												</tr>
 											))}
@@ -306,6 +318,7 @@ const CveDrawer = ({
 												{a.package} {a.installed_version}
 												{a.fixed_version ? ` → ${a.fixed_version}` : ""}
 											</p>
+											<FixNote text={noteOf(a)} />
 										</li>
 									))}
 								</ul>

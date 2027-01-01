@@ -112,3 +112,26 @@ func TestReportQueuesThePolicyCheck(t *testing.T) {
 		t.Errorf("payload %s %v", q.tasks[0].Payload(), err)
 	}
 }
+
+func TestReportQueuesTheCVEStatesOfAScannedHost(t *testing.T) {
+	queue.RegisterModuleTask(queue.ModuleTask{Type: queue.TypeVulnRestate, Queue: queue.QueueContextWork})
+	f := newPostPatchFixture(t)
+	q := &recordingQueue{}
+	f.install.WithPolicyScheduler(q).WithNotifier(nil, f.d)
+	scanned, other := insertBulkTestHost(t, f.d, "apt"), insertBulkTestHost(t, f.d, "apt")
+	if _, err := f.d.Exec(f.ctx, `INSERT INTO vuln_host_state (host_id) VALUES ($1)`, scanned); err != nil {
+		t.Fatal(err)
+	}
+	f.reportWith(scanned, false, 0, "")
+	f.reportWith(other, false, 0, "")
+	var got []string
+	for _, task := range q.tasks {
+		var p queue.VulnRestatePayload
+		if task.Type() == queue.TypeVulnRestate && json.Unmarshal(task.Payload(), &p) == nil {
+			got = append(got, p.HostID)
+		}
+	}
+	if len(got) != 1 || got[0] != scanned {
+		t.Errorf("queued for %v, want only %s", got, scanned)
+	}
+}

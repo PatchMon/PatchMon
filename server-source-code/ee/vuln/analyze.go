@@ -34,6 +34,8 @@ type plannedItem struct {
 	macOS     bool
 	exposed   bool
 	candidate string
+	// offered is the candidate in the versions that installed counts in, or "" when they cannot be compared.
+	offered   string
 	changelog changelogSet
 	owners    []owner
 }
@@ -86,6 +88,8 @@ type vulnRow struct {
 	Source    string
 	Status    string
 	Exposed   bool
+	// offered is plannedItem.offered, known only during a scan.
+	offered string
 }
 
 type finding struct {
@@ -106,8 +110,12 @@ type cveInfo struct {
 const (
 	statusFixable        = "fixable"
 	statusRebootRequired = "reboot_required"
-	statusNoFix          = "no_fix"
-	statusUnconfirmed    = "unconfirmed"
+	// statusNotOffered: a fixed version exists, but the host's repositories do not offer it.
+	statusNotOffered = "not_offered"
+	// statusUnknown: a fixed version exists, but nothing says what the host is offered.
+	statusUnknown     = "unknown"
+	statusNoFix       = "no_fix"
+	statusUnconfirmed = "unconfirmed"
 )
 
 var kernelABIPackage = regexp.MustCompile(`^linux-(image|image-unsigned|modules|modules-extra|headers|tools|cloud-tools|buildinfo)-\d`)
@@ -127,6 +135,10 @@ func purlFamily(purl string) string {
 		return "rpm"
 	case strings.HasPrefix(purl, "pkg:golang/"):
 		return "golang"
+	case strings.HasPrefix(purl, "pkg:apk/"):
+		return "apk"
+	case strings.HasPrefix(purl, "pkg:alpm/"):
+		return "alpm"
 	default:
 		return "deb"
 	}
@@ -244,9 +256,17 @@ func planItems(inv *Inventory) []plannedItem {
 	candidates := map[string]string{}
 	changelog := map[string]*idSet{}
 	kernelCandidate := ""
+	held := map[string]bool{}
+	for _, p := range inv.Packages {
+		if p.Held {
+			held[p.Name] = true
+		}
+	}
 	for _, p := range inv.PendingFixCVEs {
-		candidates[p.Package] = p.CandidateVersion
-		if debKernelMeta(p.Package) {
+		if !held[p.Package] {
+			candidates[p.Package] = p.CandidateVersion
+		}
+		if debKernelMeta(p.Package) && !held[p.Package] {
 			if v := metaKernelVersion(p.CandidateVersion); kernelCandidate == "" || dpkgCompare(v, kernelCandidate) > 0 {
 				kernelCandidate = v
 			}
@@ -259,6 +279,7 @@ func planItems(inv *Inventory) []plannedItem {
 			changelog[p.Package] = set
 		}
 	}
+	scheme := newVersionScheme(inv.Packages)
 	sourceOf := map[string]string{}
 	for _, p := range inv.Packages {
 		if p.Source != "" {
@@ -336,7 +357,7 @@ func planItems(inv *Inventory) []plannedItem {
 					role = rolePackage
 				}
 				add(plannedItem{key: p.CPE, kind: "cpe", role: role, pkg: p.Name, sourcePkg: p.Name, installed: p.Version, family: "generic",
-					macOS: macOS, exposed: exposedPkg[p.Name], candidate: candidates[p.Name]})
+					macOS: macOS, exposed: exposedPkg[p.Name], candidate: candidates[p.Name], offered: candidates[p.Name]})
 			}
 			continue
 		}
@@ -377,15 +398,16 @@ func planItems(inv *Inventory) []plannedItem {
 		if role == roleKernelRunning && fam == "deb" && cand == "" {
 			cand = kernelCandidate
 		}
-		key, installed := p.PURL, p.Version
+		key, installed, offered := p.PURL, p.Version, cand
 		if fam == "deb" && role == rolePackage && p.SourceVersion != "" && p.SourceVersion != p.Version {
 			if k := withPURLVersion(p.PURL, p.SourceVersion); k != "" {
 				key, installed = k, p.SourceVersion
+				offered = scheme.offer(p, cand, func(name string) string { return candidates[name] })
 			}
 		}
 		add(plannedItem{
 			key: key, kind: "purl", role: role, pkg: p.Name, sourcePkg: src, installed: installed,
-			family: fam, exposed: exposedPkg[p.Name], candidate: cand, changelog: itemChangelog(role, changelog[p.Name], bySource[src], kernelFixes),
+			family: fam, exposed: exposedPkg[p.Name], candidate: cand, offered: offered, changelog: itemChangelog(role, changelog[p.Name], bySource[src], kernelFixes),
 		})
 	}
 	for _, u := range inv.Unmanaged {
@@ -453,6 +475,14 @@ func debKernelMeta(name string) bool {
 		strings.HasPrefix(name, "linux-generic-") || strings.HasPrefix(name, "linux-virtual-")
 }
 
+// unsignedKernel turns the version of Debian's source of signed kernels (6.1.140+1) into that of its packages (6.1.140-1).
+func unsignedKernel(v string) string {
+	if strings.Contains(v, "-") {
+		return v
+	}
+	return strings.Replace(v, "+", "-", 1)
+}
+
 // metaKernelVersion turns an Ubuntu meta package version (6.8.0.149.149) into the kernel package form (6.8.0-149.149).
 func metaKernelVersion(v string) string {
 	if strings.Contains(v, "-") {
@@ -481,7 +511,7 @@ func pickFixed(family, installed string, fixed []string) string {
 
 func compareFamily(family string) string {
 	switch family {
-	case "rpm", "golang":
+	case "rpm", "golang", "apk", "alpm":
 		return family
 	}
 	return "deb"
@@ -586,27 +616,33 @@ func (c *classifier) add(items []plannedItem, hits map[string][]cachedHit) {
 			if !c.kept(h.ID) {
 				continue
 			}
-			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), trimV(h.Fixed))
-			status := statusNoFix
+			versions := trimV(h.Fixed)
+			if it.role == roleKernelRunning && it.family == "deb" {
+				for i := range versions {
+					versions[i] = unsignedKernel(versions[i])
+				}
+			}
+			fixed := pickFixed(fam, strings.TrimPrefix(it.installed, "v"), versions)
+			status := statusNotOffered
 			distro := it.kind == "purl" && (it.role == rolePackage || it.role == roleKernelRunning)
 			switch {
 			case it.role == roleKernelRunning && c.newestKernel != "" && fixed != "" && compareVersions(fam, c.newestKernel, fixed) >= 0:
 				status = statusRebootRequired
+			case fixed != "" && it.offered != "" && compareVersions(fam, it.offered, fixed) >= 0:
+				status = statusFixable
 			case it.candidate != "" && it.changelog.has(h.ID):
-				status = statusFixable
-			case fixed != "" && it.candidate != "" && compareVersions(fam, it.candidate, fixed) >= 0:
-				status = statusFixable
-			case fixed != "" && (it.role == roleUnmanaged || it.role == roleWebsite || it.role == roleApplication):
-				status = statusFixable
-			case distro && fixed == "":
+				fixed, status = it.offered, statusFixable
+			case fixed == "" && distro:
 				status = statusUnconfirmed
+			case fixed == "":
+				status = statusNoFix
 			}
 			for _, o := range owners {
 				k := h.ID + "\x00" + it.pkg
 				if it.role == roleUnmanaged {
 					k += "\x00" + o.path
 				}
-				c.row(k, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: o.path, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: o.exposed})
+				c.row(k, vulnRow{CVE: h.ID, Package: it.pkg, SourcePkg: o.path, Installed: it.installed, Fixed: fixed, Candidate: it.candidate, Source: source, Status: status, Exposed: o.exposed, offered: it.offered})
 			}
 		}
 		if it.candidate == "" {
@@ -615,7 +651,7 @@ func (c *classifier) add(items []plannedItem, hits map[string][]cachedHit) {
 		for _, set := range it.changelog.sets() {
 			for _, cve := range c.namedBy(set) {
 				if !matched[cve] {
-					c.row(cve+"\x00"+it.pkg, vulnRow{CVE: cve, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: it.candidate, Candidate: it.candidate, Source: source, Status: statusFixable, Exposed: it.exposed})
+					c.row(cve+"\x00"+it.pkg, vulnRow{CVE: cve, Package: it.pkg, SourcePkg: it.sourcePkg, Installed: it.installed, Fixed: it.offered, Candidate: it.candidate, Source: source, Status: statusFixable, Exposed: it.exposed, offered: it.offered})
 				}
 			}
 		}
@@ -692,6 +728,8 @@ func fleetRisk(scores []float64) float64 {
 func loginShell(shell string) bool {
 	return shell != "" && !strings.HasSuffix(shell, "/nologin") && !strings.HasSuffix(shell, "/false") && !strings.HasSuffix(shell, "/sync") && !strings.HasSuffix(shell, "/halt") && !strings.HasSuffix(shell, "/shutdown")
 }
+
+func unmanagedTitle(path string) string { return fmt.Sprintf("Unmanaged binary %s is running", path) }
 
 // buildFindings derives the non-CVE findings of one host.
 func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
@@ -820,7 +858,7 @@ func buildFindings(inv *Inventory, rows []vulnRow, now time.Time) []finding {
 		if n > 0 {
 			detail = fmt.Sprintf("No package owns this running binary and it is built with components that have %d known CVEs. Rebuild or update it.", n)
 		}
-		out = append(out, finding{Kind: "unmanaged", Ref: u.Path, Severity: sev, Title: fmt.Sprintf("Unmanaged binary %s is running", u.Path), Detail: detail,
+		out = append(out, finding{Kind: "unmanaged", Ref: u.Path, Severity: sev, Title: unmanagedTitle(u.Path), Detail: detail,
 			Data: map[string]any{"path": u.Path, "process": u.Process, "user": u.User, "kind": u.Kind, "version": u.Version, "cves": n, "sha256": u.SHA256}})
 	}
 

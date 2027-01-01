@@ -473,12 +473,9 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		return st, err
 	}
 	st.cves = countDistinct(rows)
-	for _, r := range rows {
-		if r.Source == "kernel" && r.Status == statusFixable {
-			ks.candidateCVEs++
-		}
-	}
-	findings, left := limitFindings(buildFindings(inv, rows, now))
+	builds := readAgentBuilds(ctx)
+	builds.mark(inv, rows)
+	findings, left := limitFindings(builds.review(inv, buildFindings(inv, rows, now)))
 	if left > 0 {
 		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d other findings, and the %d least severe are left out", maxHostFindings, left))
 	}
@@ -1063,7 +1060,6 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 		return false, false, err
 	}
 	fwOff := firewallOff(inv.Firewall)
-	risk := hostRisk(rows, info, fwOff)
 
 	tx, err := d.BeginLong(ctx)
 	if err != nil {
@@ -1084,6 +1080,17 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 		}
 		if good {
 			return false, true, nil
+		}
+	}
+	report, err := loadPackageReport(ctx, tx, hostID)
+	if err != nil {
+		return false, false, fmt.Errorf("load package report: %w", err)
+	}
+	rows = newOffers(inv, report).restate(rows)
+	risk := hostRisk(rows, info, fwOff)
+	for _, r := range rows {
+		if r.Source == "kernel" && r.Status == statusFixable {
+			ks.candidateCVEs++
 		}
 	}
 	seen := ts(now)
@@ -1117,40 +1124,7 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 		return false, false, err
 	}
 
-	counts := map[string]map[string]bool{}
-	bump := func(k, cve string) {
-		if counts[k] == nil {
-			counts[k] = map[string]bool{}
-		}
-		counts[k][cve] = true
-	}
-	exposed := false
-	for _, r := range rows {
-		if r.Status == statusUnconfirmed {
-			bump(statusUnconfirmed, r.CVE)
-			continue
-		}
-		ci := info[r.CVE]
-		sev := ci.Severity
-		if sev == "" {
-			sev = "unknown"
-		}
-		bump(sev, r.CVE)
-		bump("all", r.CVE)
-		if ci.KEV {
-			bump("kev", r.CVE)
-		}
-		bump(r.Status, r.CVE)
-		if r.Exposed {
-			exposed = true
-		}
-	}
-	for cve := range counts[statusUnconfirmed] {
-		if counts["all"][cve] {
-			delete(counts[statusUnconfirmed], cve)
-		}
-	}
-	n := func(k string) int32 { return int32(len(counts[k])) }
+	n := countStates(rows, info)
 	newest := newestKernel(inv.Kernel)
 	rebootRequired := inv.Kernel.RebootRequired || (newest != "" && inv.Kernel.Running != "" && newest != inv.Kernel.Running)
 	backend := inv.Firewall.Backend
@@ -1158,9 +1132,9 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 		backend = "none"
 	}
 	if err := q.UpsertVulnHostState(ctx, db.UpsertVulnHostStateParams{
-		HostID: hostID, Risk: float32(risk), Cves: n("all"), Critical: n("critical"), High: n("high"), Medium: n("medium"), Low: n("low"),
-		Kev: n("kev"), Fixable: n(statusFixable), NoFix: n(statusNoFix), Reboot: n(statusRebootRequired),
-		Exposed: exposed, FirewallBackend: backend, FirewallActive: !fwOff, RebootRequired: rebootRequired, Findings: int32(len(findings)), Unconfirmed: n(statusUnconfirmed),
+		HostID: hostID, Risk: float32(risk), Cves: n.all, Critical: n.severity["critical"], High: n.severity["high"], Medium: n.severity["medium"], Low: n.severity["low"],
+		Kev: n.kev, Fixable: n.status[statusFixable], NoFix: n.status[statusNoFix], Reboot: n.status[statusRebootRequired],
+		Exposed: n.exposed, FirewallBackend: backend, FirewallActive: !fwOff, RebootRequired: rebootRequired, Findings: int32(len(findings)), Unconfirmed: n.status[statusUnconfirmed],
 		KernelRunning: ks.running, KernelCandidate: ks.candidate, KernelCvesRunning: int32(ks.runningCVEs), KernelCvesCandidate: int32(ks.candidateCVEs),
 	}); err != nil {
 		return false, false, err
@@ -1168,7 +1142,7 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 	if empty {
 		return false, false, tx.Commit(ctx)
 	}
-	if err := q.UpsertVulnRiskHistory(ctx, db.UpsertVulnRiskHistoryParams{HostID: hostID, Risk: float32(risk), Critical: n("critical"), High: n("high")}); err != nil {
+	if err := q.UpsertVulnRiskHistory(ctx, db.UpsertVulnRiskHistoryParams{HostID: hostID, Risk: float32(risk), Critical: n.severity["critical"], High: n.severity["high"]}); err != nil {
 		return false, false, err
 	}
 	return false, false, tx.Commit(ctx)
