@@ -1582,7 +1582,7 @@ type Querier interface {
 	// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
 	TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error)
 	TouchCalendarFeed(ctx context.Context, arg TouchCalendarFeedParams) error
-	TouchMCPOAuthGrant(ctx context.Context, id string) error
+	TouchMCPOAuthGrant(ctx context.Context, id string) (int64, error)
 	// An empty progress report is the agent's heartbeat while the package manager is silent.
 	TouchPatchRunProgress(ctx context.Context, id string) error
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error

@@ -2,12 +2,14 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/patchfailure"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -41,6 +43,7 @@ type runText struct {
 	HostName    string  `json:"host_name"`
 	Hostname    *string `json:"hostname"`
 	RequestedBy string  `json:"requested_by,omitempty" jsonschema:"Left out for a run that a policy started"`
+	Credential  string  `json:"api_credential,omitempty" jsonschema:"The run was started with the API credential of this name, which belongs to requested_by; that person did not start it by hand"`
 	ApprovedBy  string  `json:"approved_by,omitempty"`
 	Evidence    *string `json:"failure_evidence,omitempty" jsonschema:"The line that shows the cause. Recognised URLs, addresses and credentials are removed"`
 }
@@ -56,6 +59,7 @@ type runFacts struct {
 	StartedAt      *time.Time `json:"started_at"`
 	CompletedAt    *time.Time `json:"completed_at"`
 	RebootRequired *bool      `json:"reboot_required"`
+	UsedDryRun     bool       `json:"used_without_approval,omitempty" jsonschema:"True: this validation was used for a patch run. Its status is approved, but nobody approved it"`
 	FailureCause   string     `json:"failure_cause,omitempty" jsonschema:"Likely cause, such as disk_full, package_manager_locked, network_unreachable, held_packages, repo_auth or unknown"`
 }
 
@@ -87,6 +91,7 @@ type runItem struct {
 type runOutput struct {
 	runFacts
 	ApprovedRunID  string     `json:"approved_run_id,omitempty" jsonschema:"The ID asked for, when approval started a new run"`
+	UsedRunID      string     `json:"used_validation_run_id,omitempty" jsonschema:"The ID asked for, when that validation was used for a patch run without an approval. This is that patch run"`
 	StartDeadline  *time.Time `json:"start_deadline,omitempty" jsonschema:"A run that has not started by then is not started"`
 	NextStep       string     `json:"next_step"`
 	Items          []runItem  `json:"items"`
@@ -151,8 +156,8 @@ func listPatchRuns(ctx context.Context, c *caller, _ access, in runsInput) (runs
 	for _, r := range list {
 		v := runView{
 			runFacts: runFacts{RunID: r.ID, HostID: r.HostID, Status: r.Status, Type: r.PatchType, DryRun: r.DryRun, CreatedAt: r.CreatedAt,
-				ScheduledAt: r.ScheduledAt, StartedAt: r.StartedAt, CompletedAt: r.CompletedAt, RebootRequired: r.RebootRequired},
-			Untrusted: runText{HostName: clean(r.HostName, capName), Hostname: cleanPtr(r.Hostname, capName), RequestedBy: clean(r.RequestedBy, capName), ApprovedBy: clean(r.ApprovedBy, capName)},
+				ScheduledAt: r.ScheduledAt, StartedAt: r.StartedAt, CompletedAt: r.CompletedAt, RebootRequired: r.RebootRequired, UsedDryRun: r.UsedWithoutApproval && r.Status == "approved"},
+			Untrusted: runText{HostName: clean(r.HostName, capName), Hostname: cleanPtr(r.Hostname, capName), RequestedBy: clean(r.RequestedBy, capName), Credential: clean(r.APICredential, capName), ApprovedBy: clean(r.ApprovedBy, capName)},
 		}
 		v.FailureCause, v.Untrusted.Evidence = runFailure(r.Status, r.FailureCause, r.FailureEvidence)
 		views = append(views, v)
@@ -211,6 +216,13 @@ func nextStep(status string, dryRun bool) string {
 	return "Ended. Nothing more happens with this run."
 }
 
+func usedWithoutApproval(run *db.GetPatchRunByIDRow) bool {
+	var snapshot struct {
+		Used bool `json:"used_without_approval"`
+	}
+	return run.DryRun && run.Status == "approved" && json.Unmarshal(run.PolicySnapshot, &snapshot) == nil && snapshot.Used
+}
+
 func getPatchRun(ctx context.Context, c *caller, _ access, in patchRunInput) (runOutput, error) {
 	var out runOutput
 	if _, err := uuid.Parse(in.RunID); err != nil {
@@ -224,6 +236,7 @@ func getPatchRun(ctx context.Context, c *caller, _ access, in patchRunInput) (ru
 	if err != nil || run == nil {
 		return out, errors.New("patch run not found; call list_patch_runs to find runs")
 	}
+	used := usedWithoutApproval(run)
 	if run.Status == "approved" {
 		execID, err := runs.ExecutionRunID(ctx, run.ID)
 		if err != nil {
@@ -234,8 +247,12 @@ func getPatchRun(ctx context.Context, c *caller, _ access, in patchRunInput) (ru
 			if err != nil || exec == nil {
 				return out, errors.New("unable to read patch run")
 			}
-			out.ApprovedRunID = run.ID
-			run = exec
+			if used {
+				out.UsedRunID = run.ID
+			} else {
+				out.ApprovedRunID = run.ID
+			}
+			run, used = exec, false
 		}
 	}
 	items, err := runs.ListFirstItems(ctx, run.ID, 101)
@@ -251,14 +268,17 @@ func getPatchRun(ctx context.Context, c *caller, _ access, in patchRunInput) (ru
 	kept, _ := fit(views, 100, 0, len(views))
 	out.Items, out.ItemsTruncated = kept, out.ItemsTruncated || len(kept) < len(views)
 	out.runFacts = runFacts{RunID: run.ID, HostID: run.HostID, Status: run.Status, Type: run.PatchType, DryRun: run.DryRun, CreatedAt: run.CreatedAt.Time,
-		ScheduledAt: utcTime(run.ScheduledAt), StartedAt: utcTime(run.StartedAt), CompletedAt: utcTime(run.CompletedAt), RebootRequired: run.RebootRequired}
+		ScheduledAt: utcTime(run.ScheduledAt), StartedAt: utcTime(run.StartedAt), CompletedAt: utcTime(run.CompletedAt), RebootRequired: run.RebootRequired, UsedDryRun: used}
 	requestedBy := text(run.TriggeredByUsername)
 	if requestedBy == "" {
 		requestedBy = text(run.RequestedByUsernameSnapshot)
 	}
-	out.Untrusted = runText{HostName: clean(text(run.HostFriendlyName), capName), Hostname: cleanPtr(run.HostHostname, capName), RequestedBy: clean(requestedBy, capName), ApprovedBy: clean(text(run.ApprovedByUsername), capName)}
+	out.Untrusted = runText{HostName: clean(text(run.HostFriendlyName), capName), Hostname: cleanPtr(run.HostHostname, capName), RequestedBy: clean(requestedBy, capName), Credential: clean(text(run.ApiCredentialName), capName), ApprovedBy: clean(text(run.ApprovedByUsername), capName)}
 	out.FailureCause, out.Untrusted.Evidence = runFailure(run.Status, run.FailureCause, run.FailureEvidence)
 	out.StartDeadline, out.NextStep, out.Notice = utcTime(run.DispatchDeadline), nextStep(run.Status, run.DryRun), untrustedNotice
+	if used {
+		out.NextStep = "This validation was used for a patch run. Nobody had to approve it. Call list_patch_runs for this host to find the run."
+	}
 	return out, nil
 }
 
@@ -275,7 +295,7 @@ type explainPolicy struct {
 }
 
 type explainNext struct {
-	Kind          string     `json:"kind" jsonschema:"window: in a maintenance window; available: when updates are found; run: a run already exists; approval: a run waits for a person; validation: a validation is under way; halted: a staged rollout has stopped; none: nothing is planned"`
+	Kind          string     `json:"kind" jsonschema:"window: in a maintenance window; available: when updates are found; run: a run already exists; reboot: a planned restart comes first; no start means it is due now; see window_next for patching; approval: a run waits for a person; validation: a validation is under way; halted: a staged rollout has stopped; none: nothing is planned"`
 	RunID         string     `json:"run_id,omitempty"`
 	Start         *time.Time `json:"start,omitempty"`
 	End           *time.Time `json:"end,omitempty"`

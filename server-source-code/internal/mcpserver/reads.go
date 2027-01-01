@@ -179,7 +179,7 @@ type hostFacts struct {
 	ID             string    `json:"id"`
 	LastReport     time.Time `json:"last_report" jsonschema:"For a host that never reported, when it was added"`
 	Status         string    `json:"status"`
-	ReportingState string    `json:"reporting_state" jsonschema:"reporting; overdue: one interval without a report; stale: two intervals without a report; pending: never reported"`
+	ReportingState string    `json:"reporting_state" jsonschema:"reporting; overdue: one interval without a report; stale: two intervals without a report; pending: never reported. The Hosts page in PatchMon also looks at the agent's connection, so it can show another label"`
 	Connected      *bool     `json:"connected,omitempty" jsonschema:"Whether the agent holds a live connection to PatchMon now"`
 	NeedsReboot    bool      `json:"needs_reboot"`
 	HasPackageData *bool     `json:"has_package_data,omitempty" jsonschema:"False: no packages were ever reported, so zero updates means unknown"`
@@ -200,7 +200,7 @@ type hostsInput struct {
 	NeedsReboot        *bool  `json:"needs_reboot,omitempty" jsonschema:"Only hosts that do (true) or do not (false) need a reboot"`
 	HasUpdates         *bool  `json:"has_updates,omitempty" jsonschema:"Only hosts with (true) or without (false) pending updates; false includes hosts that never reported packages. Needs packages:read"`
 	HasSecurityUpdates *bool  `json:"has_security_updates,omitempty" jsonschema:"Only hosts with (true) or without (false) pending security updates; false includes hosts that never reported packages. Needs packages:read"`
-	ReportingState     string `json:"reporting_state,omitempty" jsonschema:"Only hosts in this state: reporting, overdue (one interval without a report), stale (two or more) or pending (never reported)"`
+	ReportingState     string `json:"reporting_state,omitempty" jsonschema:"Only hosts in this state: reporting, overdue (one interval without a report), stale (two or more) or pending (never reported). Goes by the time since the last report alone; the Hosts page in PatchMon also looks at the agent's connection, so the two can show different labels"`
 	Connection         string `json:"connection,omitempty" jsonschema:"Only hosts whose agent is connected or offline now"`
 	Sort               string `json:"sort,omitempty" jsonschema:"name (default), security_updates or updates (most first, needs packages:read), or last_report (oldest first)"`
 	Limit              int    `json:"limit,omitempty" jsonschema:"Maximum results (1 to 100; default 50)"`
@@ -298,20 +298,20 @@ type attentionItem struct {
 
 type attentionSummary struct {
 	TotalHosts          *int `json:"total_hosts,omitempty"`
-	OfflineHosts        *int `json:"offline_hosts,omitempty" jsonschema:"Not connected, and no report for two or more intervals"`
+	OfflineHosts        *int `json:"offline_hosts,omitempty" jsonschema:"Not connected, and no report for two or more intervals. The dashboard in PatchMon also counts hosts with an open host-down alert, so its number can be higher"`
 	NotConnected        *int `json:"hosts_not_connected,omitempty" jsonschema:"Every host without a live agent connection now, also one that reported recently or never did; the same hosts as list_hosts with connection: offline"`
 	SecurityUpdates     *int `json:"security_updates,omitempty"`
 	HostsWithSecurity   *int `json:"hosts_with_security_updates,omitempty"`
 	HostsNeedingUpdates *int `json:"hosts_needing_updates,omitempty"`
 	HostsAwaitingData   *int `json:"hosts_awaiting_data,omitempty"`
 	HostsNeedingReboot  *int `json:"hosts_needing_reboot,omitempty"`
-	FailedRuns          *int `json:"failed_runs,omitempty"`
+	FailedRuns          *int `json:"failed_runs,omitempty" jsonschema:"Failed in the last 24 hours, without a later successful run on the host. list_patch_runs lists all failures"`
 	AwaitingApproval    *int `json:"awaiting_approval,omitempty"`
 }
 
 type attentionOutput struct {
 	Summary       attentionSummary `json:"summary" jsonschema:"Exact counts. Parts this connection cannot read are left out and named in not_included"`
-	Stale         int              `json:"stale_hosts" jsonschema:"Hosts without a report for two or more intervals: their data is old"`
+	Stale         int              `json:"stale_hosts" jsonschema:"Hosts without a report for two or more intervals, connected or not: their data is old. The Hosts page in PatchMon also looks at the agent's connection, so its Stale count can differ"`
 	NeverReported int              `json:"never_reported_hosts"`
 	Items         []attentionItem  `json:"items" jsonschema:"Most urgent first, one item for each host"`
 	Total         int              `json:"total" jsonschema:"Ranked items before limit"`
@@ -332,7 +332,7 @@ var hostTools = []tool{
 		description: "List host group IDs, names and member counts. Call it first when the user names a group: other tools take the group's ID." + hostDataNote,
 	}, nil, listHostGroups),
 	define(tool{name: "get_fleet_attention", title: "What needs attention", category: "hosts", class: classRead, scopes: []string{HostsRead}, permissions: []string{"can_view_dashboard"},
-		description: "Show what needs attention now, most urgent first: offline hosts (no report for two or more intervals), failed patch runs of the last 24 hours, runs waiting for approval, security updates and needed reboots, with exact counts. At most 10 hosts for each reason are ranked; use list_hosts and list_patch_runs for full lists. Hosts that lost their connection but reported recently are only counted, in hosts_not_connected; list_hosts with connection: offline lists them. Alerts are not included." + hostDataNote,
+		description: "Show what needs attention now, most urgent first: offline hosts (no report for two or more intervals), failed patch runs of the last 24 hours without a later successful run on the host, runs waiting for approval, security updates and needed reboots, with exact counts. At most 10 hosts for each reason are ranked; use list_hosts and list_patch_runs for full lists. Hosts that lost their connection but reported recently are only counted, in hosts_not_connected; list_hosts with connection: offline lists them. Alerts are not included." + hostDataNote,
 	}, nil, getFleetAttention),
 }
 

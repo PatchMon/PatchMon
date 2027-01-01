@@ -134,6 +134,10 @@ type MCPPatchRun struct {
 	FailureEvidence *string
 	RequestedBy     string
 	ApprovedBy      string
+	// APICredential is the name of the API credential the run was started with, or empty.
+	APICredential string
+	// UsedWithoutApproval marks a dry run whose status is approved because a patch run used it.
+	UsedWithoutApproval bool
 }
 
 // MCPUpdateSummary counts pending host-package updates.
@@ -349,7 +353,8 @@ func (s *MCPInventoryStore) PatchRuns(ctx context.Context, f MCPRunFilter) ([]MC
 	for _, r := range rows {
 		out = append(out, MCPPatchRun{ID: r.ID, HostID: r.HostID, HostName: r.FriendlyName, Hostname: r.Hostname, PatchType: r.PatchType, Status: r.Status, DryRun: r.DryRun,
 			CreatedAt: pgTime(r.CreatedAt), ScheduledAt: pgTimePtr(r.ScheduledAt), StartedAt: pgTimePtr(r.StartedAt), CompletedAt: pgTimePtr(r.CompletedAt),
-			RebootRequired: r.RebootRequired, FailureCause: r.FailureCause, FailureEvidence: r.FailureEvidence, RequestedBy: r.RequestedBy, ApprovedBy: r.ApprovedBy})
+			RebootRequired: r.RebootRequired, FailureCause: r.FailureCause, FailureEvidence: r.FailureEvidence, RequestedBy: r.RequestedBy, ApprovedBy: r.ApprovedBy,
+			APICredential: r.ApiCredential, UsedWithoutApproval: r.UsedWithoutApproval})
 	}
 	return out, nil
 }

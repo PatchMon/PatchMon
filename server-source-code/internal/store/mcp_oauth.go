@@ -209,9 +209,10 @@ func (m MCPOAuthQueries) SetAccessGrantExpiry(ctx context.Context, id string, ex
 	return m.q.SetMCPOAuthGrantAccessExpiry(ctx, db.SetMCPOAuthGrantAccessExpiryParams{ExpiresAt: tstz(expires), ID: id})
 }
 
-// TouchGrant records that a grant was used.
-func (m MCPOAuthQueries) TouchGrant(ctx context.Context, id string) error {
-	return m.q.TouchMCPOAuthGrant(ctx, id)
+// TouchGrant records that a grant was used, and reports false for one that is revoked, expired or gone.
+func (m MCPOAuthQueries) TouchGrant(ctx context.Context, id string) (bool, error) {
+	n, err := m.q.TouchMCPOAuthGrant(ctx, id)
+	return n > 0, err
 }
 
 // DeleteExpiredGrants deletes expired grants.

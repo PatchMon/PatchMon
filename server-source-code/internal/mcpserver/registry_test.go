@@ -303,6 +303,9 @@ func TestServerIntroducesItself(t *testing.T) {
 	if got := out.Result.Instructions; got != instructions || len(got) > 4096 {
 		t.Errorf("instructions: %d characters", len(got))
 	}
+	if !strings.Contains(instructions, "The Hosts page in PatchMon also looks at the connection") {
+		t.Error("the instructions do not say that the Hosts page can show other labels")
+	}
 	for _, tl := range registry {
 		if tl.name == "get_host" || tl.name == "list_host_packages" || tl.name == "list_host_repositories" || tl.name == "summarize_updates" {
 			continue
@@ -399,8 +402,38 @@ func TestRegistryFailsClosed(t *testing.T) {
 	}
 
 	f := newToolsFixture(t)
-	c := &caller{s: f.s, userID: f.user, clientID: "test", grantID: "none", granted: scopes, settings: ContextSettings{Enabled: true}}
+	c := &caller{s: f.s, userID: f.user, clientID: "test", granted: scopes}
+	if err := f.db.RawQueryRow(context.Background(), `SELECT id FROM mcp_oauth_grants WHERE user_id=$1 ORDER BY created_at DESC LIMIT 1`, f.user).Scan(&c.grantID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.check(context.Background(), writer); err != nil {
+		t.Errorf("check with the patching switch on: %v", err)
+	}
+	setSettings(t, f.db, true, false)
+	t.Cleanup(func() { setSettings(t, f.db, true, true) })
 	if _, err := c.check(context.Background(), writer); !errors.Is(err, errDenied) {
 		t.Errorf("check with the patching switch off: %v", err)
+	}
+}
+
+func TestGuideListsEveryToolScopeAsTheApprovalPageShowsIt(t *testing.T) {
+	const patching = "Preview selected updates, and read all patch runs, who requested and approved them, and the rules for patching each host"
+	if got := scopeLabel(PatchingRead); got != patching {
+		t.Errorf("patching:read: %q", got)
+	}
+	f := newFixture(t)
+	q := f.authorizeQuery()
+	q.Set("scope", HostsRead+" "+PatchingRead)
+	if page := f.browser("GET", "/oauth/authorize?"+q.Encode(), nil); page.Code != 200 || !strings.Contains(page.Body.String(), patching) {
+		t.Errorf("approval page: %d %s", page.Code, page.Body.String())
+	}
+	for _, file := range []string{"../../../docs/patchmon-api-integrations-guide.md", "../../../docs/patchmon-admin-guide.md"} {
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "| "+patching+" |") {
+			t.Errorf("%s does not have the label", file)
+		}
 	}
 }

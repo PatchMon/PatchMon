@@ -1150,7 +1150,8 @@ WITH page AS (
 )
 SELECT r.id, r.host_id, h.friendly_name, h.hostname, r.patch_type, r.status, r.dry_run, r.created_at, r.scheduled_at, r.started_at, r.completed_at,
     r.reboot_required, r.failure_cause, r.failure_evidence,
-    COALESCE(ru.username, r.requested_by_username_snapshot, '')::text AS requested_by, COALESCE(au.username, '')::text AS approved_by
+    COALESCE(ru.username, r.requested_by_username_snapshot, '')::text AS requested_by, COALESCE(au.username, '')::text AS approved_by,
+    COALESCE(r.api_credential_name, '')::text AS api_credential, (r.dry_run AND COALESCE(r.policy_snapshot ? 'used_without_approval', false))::boolean AS used_without_approval
 FROM page p
 JOIN patch_runs r ON r.id = p.id
 JOIN hosts h ON h.id = r.host_id
@@ -1171,22 +1172,24 @@ type ListMCPPatchRunsParams struct {
 }
 
 type ListMCPPatchRunsRow struct {
-	ID              string           `json:"id"`
-	HostID          string           `json:"host_id"`
-	FriendlyName    string           `json:"friendly_name"`
-	Hostname        *string          `json:"hostname"`
-	PatchType       string           `json:"patch_type"`
-	Status          string           `json:"status"`
-	DryRun          bool             `json:"dry_run"`
-	CreatedAt       pgtype.Timestamp `json:"created_at"`
-	ScheduledAt     pgtype.Timestamp `json:"scheduled_at"`
-	StartedAt       pgtype.Timestamp `json:"started_at"`
-	CompletedAt     pgtype.Timestamp `json:"completed_at"`
-	RebootRequired  *bool            `json:"reboot_required"`
-	FailureCause    *string          `json:"failure_cause"`
-	FailureEvidence *string          `json:"failure_evidence"`
-	RequestedBy     string           `json:"requested_by"`
-	ApprovedBy      string           `json:"approved_by"`
+	ID                  string           `json:"id"`
+	HostID              string           `json:"host_id"`
+	FriendlyName        string           `json:"friendly_name"`
+	Hostname            *string          `json:"hostname"`
+	PatchType           string           `json:"patch_type"`
+	Status              string           `json:"status"`
+	DryRun              bool             `json:"dry_run"`
+	CreatedAt           pgtype.Timestamp `json:"created_at"`
+	ScheduledAt         pgtype.Timestamp `json:"scheduled_at"`
+	StartedAt           pgtype.Timestamp `json:"started_at"`
+	CompletedAt         pgtype.Timestamp `json:"completed_at"`
+	RebootRequired      *bool            `json:"reboot_required"`
+	FailureCause        *string          `json:"failure_cause"`
+	FailureEvidence     *string          `json:"failure_evidence"`
+	RequestedBy         string           `json:"requested_by"`
+	ApprovedBy          string           `json:"approved_by"`
+	ApiCredential       string           `json:"api_credential"`
+	UsedWithoutApproval bool             `json:"used_without_approval"`
 }
 
 // No MCP query reads patch_runs.shell_output or error_message: both can hold raw output.
@@ -1225,6 +1228,8 @@ func (q *Queries) ListMCPPatchRuns(ctx context.Context, arg ListMCPPatchRunsPara
 			&i.FailureEvidence,
 			&i.RequestedBy,
 			&i.ApprovedBy,
+			&i.ApiCredential,
+			&i.UsedWithoutApproval,
 		); err != nil {
 			return nil, err
 		}
@@ -1377,13 +1382,16 @@ func (q *Queries) SetMCPOAuthGrantAccessExpiry(ctx context.Context, arg SetMCPOA
 	return err
 }
 
-const touchMCPOAuthGrant = `-- name: TouchMCPOAuthGrant :exec
-UPDATE mcp_oauth_grants SET last_used_at = now() WHERE id = $1
+const touchMCPOAuthGrant = `-- name: TouchMCPOAuthGrant :execrows
+UPDATE mcp_oauth_grants SET last_used_at = now() WHERE id = $1 AND revoked_at IS NULL AND expires_at > now()
 `
 
-func (q *Queries) TouchMCPOAuthGrant(ctx context.Context, id string) error {
-	_, err := q.db.Exec(ctx, touchMCPOAuthGrant, id)
-	return err
+func (q *Queries) TouchMCPOAuthGrant(ctx context.Context, id string) (int64, error) {
+	result, err := q.db.Exec(ctx, touchMCPOAuthGrant, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const upsertMCPOAuthMetadataClient = `-- name: UpsertMCPOAuthMetadataClient :one

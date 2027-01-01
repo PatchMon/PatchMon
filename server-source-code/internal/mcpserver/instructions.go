@@ -21,7 +21,7 @@ Use one filtered call for the fleet instead of one call for each host.
 
 Reading answers correctly
 - Data is from each agent's last report, not a live check. Say how old it is when it matters: results count hosts that are stale (no report for two reporting intervals) or have never reported. No pending updates on such a host does not mean that it is up to date.
-- connected is the agent's live connection. reporting_state is about its last report. They can differ.
+- connected is the agent's live connection. reporting_state and the stale counts go by the time since the last report alone. The Hosts page in PatchMon also looks at the connection, so the two can show different labels for one host: say which rule you used when the user compares them. The dashboard's offline count also includes hosts with an open host-down alert, which these tools leave out.
 - is_security_update is a yes or no flag from the package source. PatchMon has no severity here, so never call an update critical, and never say that a host is safe from a CVE because of a package version.
 - Lists return total, has_more and next_offset. Read further pages, or say that the answer is partial.
 - Times are UTC unless they carry another offset. Work out "last night" in the user's own time zone.

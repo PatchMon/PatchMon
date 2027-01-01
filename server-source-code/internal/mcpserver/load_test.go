@@ -285,3 +285,96 @@ func TestPanicsInTheToolListAreContainedToo(t *testing.T) {
 		t.Errorf("%d %s", w.Code, w.Body.String())
 	}
 }
+
+func (f *patchFixture) submitWhileWaiting(id string, change func()) *httptest.ResponseRecorder {
+	f.t.Helper()
+	all, _ := slotLimits(f.db.MaxConns())
+	var held []func()
+	for i := range all {
+		leave, err := f.s.slots.enter(context.Background(), f.db.MaxConns(), fmt.Sprint("other", i))
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		held = append(held, leave)
+	}
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() { done <- f.submit(id) }()
+	for start := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		f.s.slots.mu.Lock()
+		waiting := f.s.slots.contexts[""].held > all
+		f.s.slots.mu.Unlock()
+		if waiting {
+			break
+		}
+		if time.Since(start) > 5*time.Second {
+			f.t.Fatal("the submit does not wait")
+		}
+	}
+	change()
+	for _, leave := range held {
+		leave()
+	}
+	return <-done
+}
+
+func TestAWaitingSubmitFollowsWhatChangedMeanwhile(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*patchFixture)
+		runs   int
+	}{
+		{"nothing", func(*patchFixture) {}, 1},
+		{"patching switched off", func(f *patchFixture) { setSettings(f.t, f.db, true, false) }, 0},
+		{"MCP switched off", func(f *patchFixture) { setSettings(f.t, f.db, false, true) }, 0},
+		{"connection revoked", func(f *patchFixture) {
+			f.exec(`UPDATE mcp_oauth_grants SET revoked_at=now() WHERE user_id=$1`, f.user)
+		}, 0},
+		{"connection expired", func(f *patchFixture) {
+			f.exec(`UPDATE mcp_oauth_grants SET expires_at=now() WHERE user_id=$1`, f.user)
+		}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPatchFixture(t)
+			t.Cleanup(func() { setSettings(t, f.db, true, true) })
+			id := f.preview()
+			r := f.submitWhileWaiting(id, func() { tc.change(f) })
+			if tc.runs == 1 {
+				patchData(t, r)
+			} else if got := toolError(t, r); got != errDenied.Error() {
+				t.Errorf("answer: %q", got)
+			}
+			var runs int
+			var state string
+			var allowed bool
+			if err := f.db.RawQueryRow(context.Background(), `SELECT (SELECT count(*) FROM patch_runs WHERE host_id=$1), (SELECT state FROM mcp_patch_requests WHERE id=$2),
+				(SELECT allowed FROM mcp_oauth_activity WHERE user_id=$3 AND tool='submit_selected_updates' ORDER BY id DESC LIMIT 1)`, f.host, id, f.user).Scan(&runs, &state, &allowed); err != nil {
+				t.Fatal(err)
+			}
+			if runs != tc.runs || (state == "preview") != (tc.runs == 0) || allowed != (tc.runs == 1) {
+				t.Errorf("%d runs, preview %s, recorded as allowed %v", runs, state, allowed)
+			}
+		})
+	}
+}
+
+type deadlineExecutor struct {
+	PatchExecutor
+	left time.Duration
+}
+
+func (e *deadlineExecutor) PreviewSelectedPatch(ctx context.Context, hostID string, names []string) (map[string]interface{}, error) {
+	if at, ok := ctx.Deadline(); ok {
+		e.left = time.Until(at)
+	}
+	return e.PatchExecutor.PreviewSelectedPatch(ctx, hostID, names)
+}
+
+func TestAPreviewHasATimeLimit(t *testing.T) {
+	f := newPatchFixture(t)
+	e := &deadlineExecutor{PatchExecutor: f.patching}
+	f.s.SetPatchExecutor(e)
+	f.preview()
+	if e.left <= 0 || e.left > readTimeout {
+		t.Errorf("the preview may take %v", e.left)
+	}
+}

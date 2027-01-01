@@ -57,8 +57,8 @@ SELECT expires_at FROM mcp_oauth_grants WHERE id = $1;
 -- name: SetMCPOAuthGrantAccessExpiry :exec
 UPDATE mcp_oauth_grants SET expires_at = $1 WHERE id = $2 AND NOT (scopes ? 'offline_access');
 
--- name: TouchMCPOAuthGrant :exec
-UPDATE mcp_oauth_grants SET last_used_at = now() WHERE id = $1;
+-- name: TouchMCPOAuthGrant :execrows
+UPDATE mcp_oauth_grants SET last_used_at = now() WHERE id = $1 AND revoked_at IS NULL AND expires_at > now();
 
 -- name: DeleteExpiredMCPOAuthGrants :exec
 DELETE FROM mcp_oauth_grants WHERE expires_at < now();
@@ -276,7 +276,8 @@ WITH page AS (
 )
 SELECT r.id, r.host_id, h.friendly_name, h.hostname, r.patch_type, r.status, r.dry_run, r.created_at, r.scheduled_at, r.started_at, r.completed_at,
     r.reboot_required, r.failure_cause, r.failure_evidence,
-    COALESCE(ru.username, r.requested_by_username_snapshot, '')::text AS requested_by, COALESCE(au.username, '')::text AS approved_by
+    COALESCE(ru.username, r.requested_by_username_snapshot, '')::text AS requested_by, COALESCE(au.username, '')::text AS approved_by,
+    COALESCE(r.api_credential_name, '')::text AS api_credential, (r.dry_run AND COALESCE(r.policy_snapshot ? 'used_without_approval', false))::boolean AS used_without_approval
 FROM page p
 JOIN patch_runs r ON r.id = p.id
 JOIN hosts h ON h.id = r.host_id

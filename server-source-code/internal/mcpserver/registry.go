@@ -134,7 +134,7 @@ func define[In, Out any](t tool, enums map[string][]string, run func(context.Con
 				if err != nil {
 					return nil, zero, err
 				}
-				if t.class == classRead {
+				if t.class != classDestructive {
 					var cancel context.CancelFunc
 					ctx, cancel = context.WithTimeout(ctx, readTimeout)
 					defer cancel()
@@ -166,21 +166,27 @@ func inputSchema[In any](name string, enums map[string][]string) *jsonschema.Sch
 	return schema
 }
 
-// check reads the user's role again, decides, and records the call. A call that cannot be recorded is refused.
+// check reads the role, the settings and the grant again, because the call may have waited for its place, decides, and
+// records the call. A call that cannot be recorded is refused.
 func (c *caller) check(ctx context.Context, t tool) (access, error) {
 	a := access{granted: c.granted}
-	_, perms, err := userPermissions(ctx, store.NewMCPOAuthStore(c.s.db).Conn(ctx), c.userID)
+	oauth := store.NewMCPOAuthStore(c.s.db).Conn(ctx)
+	settings, settingsErr := c.s.contextSettings(ctx)
+	if settingsErr != nil {
+		return access{}, errors.New("unable to read the MCP settings")
+	}
+	live, usedErr := oauth.TouchGrant(ctx, c.grantID)
+	if usedErr != nil {
+		return access{}, errors.New("unable to record MCP access")
+	}
+	_, perms, err := userPermissions(ctx, oauth, c.userID)
 	if err == nil {
 		a.perms = perms
-		if len(missingScopes(c.granted, t.scopes)) > 0 || !t.permits(perms) || !t.available(c.s, c.settings) {
+		if !live || !settings.Enabled || len(missingScopes(c.granted, t.scopes)) > 0 || !t.permits(perms) || !t.available(c.s, settings) {
 			err = errDenied
 		}
 	}
-	oauth := store.NewMCPOAuthStore(c.s.db).Conn(ctx)
 	if auditErr := oauth.RecordActivity(ctx, c.userID, c.clientID, t.name, err == nil); auditErr != nil {
-		return access{}, errors.New("unable to record MCP access")
-	}
-	if usedErr := oauth.TouchGrant(ctx, c.grantID); usedErr != nil {
 		return access{}, errors.New("unable to record MCP access")
 	}
 	c.s.log.Info("MCP tool call", "user_id", c.userID, "client_id", c.clientID, "tool", t.name, "allowed", err == nil, "resource", c.resource)

@@ -17,7 +17,7 @@ var markPattern = regexp.MustCompile(`MARK_[a-z_]+\.[a-z_]+`)
 var returnedColumns = []string{
 	"hosts.friendly_name", "hosts.hostname", "hosts.os_type", "hosts.os_version", "hosts.architecture", "hosts.kernel_version", "hosts.agent_version",
 	"hosts.package_manager", "hosts.reboot_reason", "host_groups.name", "packages.name", "host_packages.current_version", "host_packages.available_version",
-	"repositories.name", "repositories.distribution", "repositories.repo_type", "patch_runs.failure_evidence", "patch_runs.requested_by_username_snapshot",
+	"repositories.name", "repositories.distribution", "repositories.repo_type", "patch_runs.failure_evidence", "patch_runs.requested_by_username_snapshot", "patch_runs.api_credential_name",
 	"patch_run_items.title", "patch_run_items.hresult", "users.username", "policies.name",
 }
 

@@ -99,7 +99,7 @@ var patchTools = []tool{
 		return c.s.submitPatch(ctx, in.PreviewID, c.userID, c.clientID, c.grantID)
 	}),
 	define(tool{name: "get_patch_run", title: "Get patch run", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
-		description: "Read one patch run: status, likely cause of a failure with one line of evidence, times, per-item outcomes and what happens next. Submission is not installation success. For a run that was approved, returns the run that approval started, with the original ID as approved_run_id. No shell output or credentials are returned." + hostDataNote,
+		description: "Read one patch run: status, likely cause of a failure with one line of evidence, times, per-item outcomes and what happens next. Submission is not installation success. For a run that was approved, returns the run that approval started, with the original ID as approved_run_id. For a validation that was used for a patch run without an approval, returns that patch run, with the original ID as used_validation_run_id. Names the API credential a run was started with; no shell output or secrets are returned." + hostDataNote,
 	}, nil, getPatchRun),
 	define(tool{name: "list_patch_runs", title: "List patch runs", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
 		description: "Find patch runs, newest first, by host, group, status and time, with the likely cause of each failure. Use it to answer what ran last night and why it failed. Validation runs (dry_run) install nothing. No shell output is returned." + hostDataNote,

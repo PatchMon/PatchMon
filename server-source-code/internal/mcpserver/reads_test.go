@@ -785,3 +785,82 @@ func TestTextCutBeforeCleaningLosesItsLastWord(t *testing.T) {
 		t.Errorf("one cut word is shown: %q", *got)
 	}
 }
+
+func TestExplainNamesAPlannedRestart(t *testing.T) {
+	if raw, err := os.ReadFile("testdata/tools_list.golden"); err != nil || !strings.Contains(string(raw), "reboot: a planned restart comes first; no start means it is due now; see window_next for patching") {
+		t.Errorf("the description does not explain the kind reboot: %v", err)
+	}
+	f := newToolsFixture(t)
+	now := time.Now().UTC().Truncate(time.Minute)
+	f.hostPolicy("window", fmt.Sprintf(`{"trigger":"recurring","recurrence":"daily","window_start":"%s","window_minutes":60,"timezone":"UTC"}`, now.Add(5*time.Hour).Format("15:04")))
+	f.exec(`INSERT INTO host_reboots(id,host_id,status,source,scheduled_at) VALUES($1,$2,'queued','manual',$3)`, uuid.NewString(), f.host, now.Add(2*time.Hour))
+	explain := func() (next, window map[string]any) {
+		t.Helper()
+		d := patchData(t, f.callWithArgs(f.token, "explain_host_patching", map[string]any{"host_id": f.host}))
+		next, _ = d["next"].(map[string]any)
+		window, _ = d["window_next"].(map[string]any)
+		return next, window
+	}
+	next, window := explain()
+	if next["kind"] != "reboot" || next["start"] != now.Add(2*time.Hour).Format(time.RFC3339) || window["start"] != now.Add(5*time.Hour).Format(time.RFC3339) {
+		t.Errorf("planned restart: %v, window %v", next, window)
+	}
+	f.exec(`UPDATE host_reboots SET scheduled_at=now() - interval '1 minute' WHERE host_id=$1`, f.host)
+	if next, window = explain(); next["kind"] != "reboot" || next["start"] != nil || window["start"] == nil {
+		t.Errorf("restart that is due: %v, window %v", next, window)
+	}
+}
+
+func TestRunsNameTheAPICredential(t *testing.T) {
+	f := newFleet(t)
+	f.host("a", "active", "1 minute", false)
+	with := f.run("a", "completed", "2026-01-11 01:00", `triggered_by_user_id=$2, api_credential_id='credential-id-marker', api_credential_name=$3`, f.user, "Ansible\u202e nightly")
+	without := f.run("a", "completed", "2026-01-11 02:00", `triggered_by_user_id=$2`, f.user)
+	list := f.callWithArgs(f.token, "list_patch_runs", map[string]any{"group_id": f.group})
+	seen := map[string]map[string]any{}
+	for _, r := range rows(patchData(t, list), "runs") {
+		seen[r["run_id"].(string)] = untrusted(r)
+	}
+	for id, want := range map[string]any{with: "Ansible nightly", without: nil} {
+		one := f.callWithArgs(f.token, "get_patch_run", map[string]any{"run_id": id})
+		for tool, u := range map[string]map[string]any{"list_patch_runs": seen[id], "get_patch_run": untrusted(patchData(t, one))} {
+			if u["api_credential"] != want || u["requested_by"] != f.user {
+				t.Errorf("%s: %v, want credential %v", tool, u, want)
+			}
+		}
+		if strings.Contains(one.Body.String()+list.Body.String(), "credential-id-marker") {
+			t.Error("the credential's ID is returned")
+		}
+	}
+}
+
+func TestAValidationUsedWithoutApprovalIsNotCalledApproved(t *testing.T) {
+	f := newFleet(t)
+	f.host("a", "active", "1 minute", false)
+	used := f.run("a", "approved", "2026-01-11 01:00", `dry_run=true, policy_snapshot='{"used_without_approval": true}'`)
+	approved := f.run("a", "approved", "2026-01-11 01:30", `dry_run=true, approved_by_user_id=$2`, f.user)
+	get := func(id string) map[string]any {
+		t.Helper()
+		return patchData(t, f.callWithArgs(f.token, "get_patch_run", map[string]any{"run_id": id}))
+	}
+	if d := get(used); d["used_without_approval"] != true || !strings.Contains(d["next_step"].(string), "used for a patch run") || strings.Contains(strings.ToLower(d["next_step"].(string)), "approved.") {
+		t.Errorf("used, no run yet: %v", d)
+	}
+	if d := get(approved); d["used_without_approval"] != nil || !strings.HasPrefix(d["next_step"].(string), "Approved.") {
+		t.Errorf("approved, no run yet: %v", d)
+	}
+	for _, id := range []string{used, approved} {
+		f.run("a", "completed", "2026-01-11 03:00", `validation_run_id=$2`, id)
+	}
+	if d := get(used); d["approved_run_id"] != nil || d["used_validation_run_id"] != used || d["run_id"] == used || d["status"] != "completed" {
+		t.Errorf("used for a run: %v", d)
+	}
+	if d := get(approved); d["approved_run_id"] != approved || d["used_validation_run_id"] != nil {
+		t.Errorf("approved run: %v", d)
+	}
+	for _, r := range rows(f.data("list_patch_runs", map[string]any{"group_id": f.group, "status": "approved"}), "runs") {
+		if want := any(true); (r["run_id"] == used) != (r["used_without_approval"] == want) {
+			t.Errorf("list: %v", r)
+		}
+	}
+}

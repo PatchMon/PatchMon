@@ -7041,7 +7041,7 @@ When an assistant asks for access, the approval page lists what it will be able 
 | Read host details and reporting status | `hosts:read` | `can_view_hosts` |
 | Read installed packages and pending updates | `packages:read` | `can_view_hosts` and `can_view_packages` |
 | Read repository names and configuration status | `repositories:read` | `can_view_hosts` and `can_view_packages` |
-| Preview selected updates, and read patch runs and how each host is patched | `patching:read` | `can_view_hosts` |
+| Preview selected updates, and read all patch runs, who requested and approved them, and the rules for patching each host | `patching:read` | `can_view_hosts` |
 | Install selected updates on hosts using your patching permissions (changes hosts) | `patching:write` | `can_view_hosts`, `can_view_packages` and `can_manage_patching`, and **Allow patching from AI assistants** switched on |
 | Stay connected for up to 30 days without signing in again | `offline_access` | Any user |
 
