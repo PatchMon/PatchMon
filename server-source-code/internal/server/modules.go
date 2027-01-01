@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
@@ -35,10 +36,19 @@ type ModuleDeps struct {
 	Users        *handler.UsersHandler
 }
 
-// ModuleRoutes mounts a module's routes: Agent under /api/v1 without user auth, User inside the session-authenticated group.
+// ModuleRoutes mounts a module's routes: Agent under /api/v1 without user auth, User inside the session-authenticated group,
+// API under /api/v1/api for scoped credentials.
 type ModuleRoutes struct {
 	Agent func(r chi.Router, d ModuleDeps)
 	User  func(r chi.Router, d ModuleDeps)
+	API   func(r APIRoutes, d ModuleDeps)
+	// APIModule is the licence module that every API route needs.
+	APIModule string
+}
+
+// APIRoutes adds routes under /api/v1/api. Each has one scope and says how it is kept to the credential's host groups.
+type APIRoutes interface {
+	Handle(method, pattern, resource, action string, limit apiscope.Limit, h http.HandlerFunc)
 }
 
 var moduleRoutes []ModuleRoutes

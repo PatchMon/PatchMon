@@ -328,11 +328,29 @@ const Patching = () => {
 		}
 	};
 
+	const header = (
+		<PageHeader
+			tabs={
+				!clientMode && (
+					<HeaderTabs
+						tabs={PATCHING_TABS}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Patching sections"
+					/>
+				)
+			}
+		/>
+	);
+
 	if (isLoading) {
 		return (
-			<div className="flex items-center justify-center h-64">
-				<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500"></div>
-			</div>
+			<>
+				{header}
+				<div className="flex items-center justify-center h-64">
+					<div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary-500"></div>
+				</div>
+			</>
 		);
 	}
 
@@ -340,18 +358,7 @@ const Patching = () => {
 
 	return (
 		<div className="space-y-6">
-			<PageHeader
-				tabs={
-					!clientMode && (
-						<HeaderTabs
-							tabs={PATCHING_TABS}
-							active={activeTab}
-							onChange={setActiveTab}
-							label="Patching sections"
-						/>
-					)
-				}
-			/>
+			{header}
 
 			<LoadError query={dashboardQuery} what="the patching figures" compact />
 

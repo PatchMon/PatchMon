@@ -59,6 +59,30 @@ func (q *Queries) DeleteHostGroupMembershipsExcept(ctx context.Context, arg Dele
 	return err
 }
 
+const existingHostGroupIDs = `-- name: ExistingHostGroupIDs :many
+SELECT id FROM host_groups WHERE id = ANY($1::TEXT[])
+`
+
+func (q *Queries) ExistingHostGroupIDs(ctx context.Context, ids []string) ([]string, error) {
+	rows, err := q.db.Query(ctx, existingHostGroupIDs, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getHostGroupByID = `-- name: GetHostGroupByID :one
 SELECT id, name, description, color, created_at, updated_at FROM host_groups WHERE id = $1
 `

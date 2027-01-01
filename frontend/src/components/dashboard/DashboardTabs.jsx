@@ -68,7 +68,7 @@ const DashboardTabs = () => {
 			{!editingOverview && <ConnectBanner />}
 			{ready && !editingOverview && stripTabs.length > 1 && (
 				<PageHeader
-					toolbar={
+					tabs={
 						<DashboardTabStrip
 							tabs={stripTabs}
 							active={activeTab}

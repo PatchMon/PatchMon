@@ -2363,3 +2363,12 @@ CREATE INDEX IF NOT EXISTS patch_run_steps_open ON patch_run_steps (patch_run_id
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS actions JSONB;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS phase TEXT CHECK (phase IN ('pre', 'patch', 'post'));
 
+
+-- Scoped API credentials: no foreign keys, so that a deleted group or credential stays on record.
+ALTER TABLE auto_enrollment_tokens ADD COLUMN IF NOT EXISTS allowed_host_group_ids TEXT[] CHECK (cardinality(allowed_host_group_ids) > 0);
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS api_credential_id TEXT;
+ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS api_credential_name TEXT;
+ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS api_credential_id TEXT;
+ALTER TABLE host_reboots ADD COLUMN IF NOT EXISTS api_credential_name TEXT;
+ALTER TABLE compliance_scans ADD COLUMN IF NOT EXISTS api_credential_id TEXT;
+ALTER TABLE compliance_scans ADD COLUMN IF NOT EXISTS api_credential_name TEXT;

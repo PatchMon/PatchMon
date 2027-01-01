@@ -24,9 +24,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import ErrorPanel from "../components/ErrorPanel";
 import CountUp from "../components/glass/CountUp";
-import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import LoadError from "../components/LoadError";
-import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderTabs,
+} from "../components/layout/PageHeader";
 import PatchWizard from "../components/PatchWizard";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
@@ -174,6 +176,11 @@ const PackageNotFound = () => (
 	</div>
 );
 
+const PACKAGE_TABS = [
+	{ id: "hosts", label: "Hosts", icon: Server },
+	{ id: "activity", label: "Activity", icon: History },
+];
+
 const PackageDetail = () => {
 	const { packageId } = useParams();
 	const decodedPackageId = packageId ?? "";
@@ -183,7 +190,6 @@ const PackageDetail = () => {
 	const { canManagePatching, canViewHosts } = useAuth();
 	const clientMode = useClientMode();
 	const [activeTab, setActiveTab] = useState("hosts");
-	const tabSegment = useGlassSegmented([activeTab]);
 	const [searchTerm, setSearchTerm] = useState("");
 	const [currentPage, setCurrentPage] = useState(1);
 	const [pageSize, setPageSize] = useState(25);
@@ -390,6 +396,14 @@ const PackageDetail = () => {
 		<div className="space-y-4 sm:space-y-6">
 			<PageHeader
 				title={pkg.name}
+				tabs={
+					<HeaderTabs
+						tabs={PACKAGE_TABS}
+						active={activeTab}
+						onChange={setActiveTab}
+						label="Package sections"
+					/>
+				}
 				actions={
 					<HeaderIconButton
 						icon={RefreshCw}
@@ -573,45 +587,7 @@ const PackageDetail = () => {
 				</div>
 			)}
 
-			{/* Hosts / Activity Tabs */}
 			<div className="card">
-				<div className="border-b border-secondary-200 dark:border-secondary-600">
-					<nav
-						ref={tabSegment.ref}
-						className="glass-segmented -mb-px flex"
-						data-variant="underline"
-						aria-label="Tabs"
-					>
-						{tabSegment.indicator}
-						<button
-							type="button"
-							onClick={() => setActiveTab("hosts")}
-							data-active={activeTab === "hosts"}
-							className={`flex items-center gap-2 py-4 px-6 border-b-2 font-medium text-sm transition-colors ${
-								activeTab === "hosts"
-									? "border-primary-500 text-primary-600 dark:text-primary-400"
-									: "border-transparent text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-primary-400"
-							}`}
-						>
-							<Server className="h-4 w-4" />
-							Hosts
-						</button>
-						<button
-							type="button"
-							onClick={() => setActiveTab("activity")}
-							data-active={activeTab === "activity"}
-							className={`flex items-center gap-2 py-4 px-6 border-b-2 font-medium text-sm transition-colors ${
-								activeTab === "activity"
-									? "border-primary-500 text-primary-600 dark:text-primary-400"
-									: "border-transparent text-secondary-500 hover:text-secondary-700 dark:text-white dark:hover:text-primary-400"
-							}`}
-						>
-							<History className="h-4 w-4" />
-							Activity
-						</button>
-					</nav>
-				</div>
-
 				{activeTab === "hosts" && (
 					<>
 						<div className="px-4 sm:px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex flex-col sm:flex-row sm:items-center gap-3">

@@ -1858,6 +1858,7 @@ const HostDetail = () => {
 		</div>
 	);
 	const showAlertsCard = alertsOn && canViewReports();
+	const notesFillRow = complianceOn !== showAlertsCard;
 
 	const overview = (
 		<div className="grid grid-cols-1 lg:grid-cols-6 gap-4 pb-4">
@@ -1892,7 +1893,7 @@ const HostDetail = () => {
 			</div>
 			<HostRunsCard
 				hostId={hostId}
-				className={complianceOn ? "lg:col-span-3" : "lg:col-span-6"}
+				className="lg:col-span-3"
 				actions={
 					isDesktop && canManagePatching() ? (
 						<HostPatchActions
@@ -1945,7 +1946,8 @@ const HostDetail = () => {
 				<HostAlertsCard hostId={hostId} className="lg:col-span-3" />
 			)}
 			<HostNotesCard
-				className={showAlertsCard ? "lg:col-span-3" : "lg:col-span-6"}
+				className={notesFillRow ? "lg:col-span-6" : "lg:col-span-3"}
+				low={notesFillRow}
 				notes={notes}
 				onChange={setNotes}
 				onSave={() => updateNotesMutation.mutate({ hostId: host.id, notes })}
@@ -1970,10 +1972,9 @@ const HostDetail = () => {
 		<div className="min-h-[calc(100vh-var(--app-main-inset))] flex flex-col">
 			<PageHeader
 				title={host.friendly_name}
-				toolbar={
+				tabs={
 					isDesktop ? (
 						<HeaderTabs
-							variant="underline"
 							tabs={hostTabs}
 							active={activeTab}
 							onChange={handleTabChange}

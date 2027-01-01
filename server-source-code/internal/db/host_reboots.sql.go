@@ -107,7 +107,7 @@ VALUES (
     $10, $11, CASE WHEN $3::text IN ('queued', 'sent', 'rebooting') THEN NULL ELSE NOW() END,
     NOW(), NOW()
 )
-RETURNING id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason, cancel_requested_at
+RETURNING id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason, cancel_requested_at, api_credential_id, api_credential_name
 `
 
 type CreateHostRebootParams struct {
@@ -158,6 +158,8 @@ func (q *Queries) CreateHostReboot(ctx context.Context, arg CreateHostRebootPara
 		&i.UpdatedAt,
 		&i.Reason,
 		&i.CancelRequestedAt,
+		&i.ApiCredentialID,
+		&i.ApiCredentialName,
 	)
 	return i, err
 }
@@ -189,7 +191,7 @@ func (q *Queries) EndHostReboot(ctx context.Context, arg EndHostRebootParams) (i
 }
 
 const getHostReboot = `-- name: GetHostReboot :one
-SELECT id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason, cancel_requested_at FROM host_reboots WHERE id = $1
+SELECT id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason, cancel_requested_at, api_credential_id, api_credential_name FROM host_reboots WHERE id = $1
 `
 
 func (q *Queries) GetHostReboot(ctx context.Context, id string) (HostReboot, error) {
@@ -214,6 +216,8 @@ func (q *Queries) GetHostReboot(ctx context.Context, id string) (HostReboot, err
 		&i.UpdatedAt,
 		&i.Reason,
 		&i.CancelRequestedAt,
+		&i.ApiCredentialID,
+		&i.ApiCredentialName,
 	)
 	return i, err
 }
@@ -265,7 +269,7 @@ func (q *Queries) HostRebootUnderWay(ctx context.Context, hostID string) (bool, 
 }
 
 const listHostReboots = `-- name: ListHostReboots :many
-SELECT r.id, r.host_id, r.status, r.source, r.patch_run_id, r.requested_by_user_id, r.delay_seconds, r.scheduled_at, r.sent_at, r.rebooting_at, r.completed_at, r.boot_time_before, r.boot_time_after, r.error_message, r.created_at, r.updated_at, r.reason, r.cancel_requested_at, u.username AS requested_by_username
+SELECT r.id, r.host_id, r.status, r.source, r.patch_run_id, r.requested_by_user_id, r.delay_seconds, r.scheduled_at, r.sent_at, r.rebooting_at, r.completed_at, r.boot_time_before, r.boot_time_after, r.error_message, r.created_at, r.updated_at, r.reason, r.cancel_requested_at, r.api_credential_id, r.api_credential_name, u.username AS requested_by_username
 FROM host_reboots r
 LEFT JOIN users u ON u.id = r.requested_by_user_id
 WHERE r.host_id = $1
@@ -297,6 +301,8 @@ type ListHostRebootsRow struct {
 	UpdatedAt           pgtype.Timestamp   `json:"updated_at"`
 	Reason              *string            `json:"reason"`
 	CancelRequestedAt   pgtype.Timestamptz `json:"cancel_requested_at"`
+	ApiCredentialID     *string            `json:"api_credential_id"`
+	ApiCredentialName   *string            `json:"api_credential_name"`
 	RequestedByUsername *string            `json:"requested_by_username"`
 }
 
@@ -328,6 +334,8 @@ func (q *Queries) ListHostReboots(ctx context.Context, arg ListHostRebootsParams
 			&i.UpdatedAt,
 			&i.Reason,
 			&i.CancelRequestedAt,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.RequestedByUsername,
 		); err != nil {
 			return nil, err

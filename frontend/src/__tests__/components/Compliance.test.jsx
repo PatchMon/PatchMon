@@ -323,13 +323,11 @@ describe("Compliance Dashboard", () => {
 
 			renderComponent();
 
-			await waitFor(() => {
-				expect(
-					screen.getByRole("navigation", { name: "Compliance sections" }),
-				).toBeInTheDocument();
-			});
+			expect(
+				screen.getByRole("navigation", { name: "Compliance sections" }),
+			).toBeInTheDocument();
 			// Total hosts card shows 0 when total_hosts + unscanned = 0
-			expect(screen.getAllByText("0").length).toBeGreaterThan(0);
+			expect((await screen.findAllByText("0")).length).toBeGreaterThan(0);
 		});
 
 		it("should display overview when worst_hosts is empty but summary has data", async () => {

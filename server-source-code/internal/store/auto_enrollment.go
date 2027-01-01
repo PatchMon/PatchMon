@@ -94,6 +94,8 @@ func (s *AutoEnrollmentStore) Edit(ctx context.Context, id string, change func(t
 			Scopes:             t.Scopes,
 			UpdatedAt:          pgtime.Now(),
 			ID:                 id,
+
+			AllowedHostGroupIds: t.AllowedHostGroupIds,
 		}))
 	}); err != nil {
 		return err
@@ -134,6 +136,8 @@ type TokenListItem struct {
 	Scopes             json.RawMessage `json:"scopes"`
 	HostGroups         *HostGroupBrief `json:"host_groups"`
 	Users              *UserBrief      `json:"users"`
+	// AllowedHostGroupIDs is empty for a credential that reaches every host. It keeps the IDs of deleted groups.
+	AllowedHostGroupIDs []string `json:"allowed_host_group_ids"`
 }
 
 type HostGroupBrief struct {
@@ -165,6 +169,7 @@ func RowToTokenListItem(r db.ListAutoEnrollmentTokensRow) TokenListItem {
 		Metadata:           nullableJSON(r.Metadata),
 		Scopes:             nullableJSON(r.Scopes),
 	}
+	item.AllowedHostGroupIDs = append([]string{}, r.AllowedHostGroupIds...)
 	if item.AllowedIPRanges == nil {
 		item.AllowedIPRanges = []string{}
 	}
@@ -202,6 +207,7 @@ func IDRowToTokenListItem(r db.GetAutoEnrollmentTokenByIDRow) TokenListItem {
 		Metadata:           nullableJSON(r.Metadata),
 		Scopes:             nullableJSON(r.Scopes),
 	}
+	item.AllowedHostGroupIDs = append([]string{}, r.AllowedHostGroupIds...)
 	if item.AllowedIPRanges == nil {
 		item.AllowedIPRanges = []string{}
 	}
