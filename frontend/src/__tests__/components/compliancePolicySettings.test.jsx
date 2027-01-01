@@ -229,6 +229,9 @@ describe("sending the scan interval again from the Policy tab", () => {
 		await show("scheduled");
 		expect(screen.queryByText(/does not have the policy's scan/)).toBeNull();
 		expect(screen.queryByText(/also applies/)).toBeNull();
+		expect(
+			screen.getAllByText(/next scan comes one interval later/)[0],
+		).toBeVisible();
 		pendingConfigAPI.resendScanInterval.mockResolvedValue({
 			...answer,
 			message: "What the server says",
