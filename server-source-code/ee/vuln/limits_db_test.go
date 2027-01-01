@@ -143,12 +143,15 @@ func (r *scanRig) start(host, scan string) *asynq.Task {
 	return task
 }
 
+// systemNote is on every scan with results, so the tests leave it out.
+var systemNote = regexp.MustCompile(systemMark + ` [^; ]*(; )?`)
+
 func (r *scanRig) state(scan string) (status, note string) {
 	r.t.Helper()
 	if err := r.d.RawQueryRow(r.t.Context(), `SELECT status, COALESCE(error, '') FROM vuln_scans WHERE id = $1`, scan).Scan(&status, &note); err != nil {
 		r.t.Fatal(err)
 	}
-	return status, note
+	return status, strings.TrimSuffix(systemNote.ReplaceAllString(note, ""), "; ")
 }
 
 func (r *scanRig) count(sql string) (n int) {

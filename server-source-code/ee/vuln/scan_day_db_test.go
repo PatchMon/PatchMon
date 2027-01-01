@@ -1,12 +1,14 @@
 package vuln
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +36,7 @@ type dayRig struct {
 	// gap is the answer about the systems the service covers.
 	gap     string
 	gapAsks atomic.Int32
+	os      OSInfo
 }
 
 func newDayRig(t *testing.T, perDay int) *dayRig {
@@ -86,9 +89,9 @@ func (r *dayRig) addHost(id string) {
 }
 
 func (r *dayRig) send(host string) map[string]any {
-	inv := &Inventory{Schema: 1}
+	inv := &Inventory{Schema: 1, OS: r.os}
 	for n := range 3 {
-		inv.Packages = append(inv.Packages, Package{Name: fmt.Sprint("p", n), Version: "1.0", PURL: fmt.Sprintf("pkg:deb/debian/p%d@1.0?distro=trixie", n)})
+		inv.Packages = append(inv.Packages, Package{Name: fmt.Sprint("p", n), Version: "1.0", PURL: fmt.Sprintf("pkg:%s/p%d@1.0?distro=%s", cmp.Or(r.os.Family, "deb/debian"), n, url.QueryEscape(cmp.Or(r.os.Codename, "trixie")))})
 	}
 	raw, _ := json.Marshal(inv)
 	req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(raw))).WithContext(hostctx.WithDB(r.t.Context(), r.d))
@@ -130,13 +133,17 @@ func (r *dayRig) read(path string) map[string]any {
 	mux.Get("/hosts", r.a.listHosts)
 	mux.Get("/scans", r.a.listScans)
 	mux.Get("/summary", r.a.summary)
+	mux.Get("/cves", r.a.listCVEs)
+	mux.Get("/cves/{id}", r.a.getCVE)
+	mux.Get("/packages", r.a.listPackages)
+	mux.Get("/actions", r.a.actions)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil).WithContext(hostctx.WithDB(r.t.Context(), r.d)))
 	var out map[string]any
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &out) != nil {
 		r.t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
 	}
-	for _, internal := range []string{"secret-internal-text", failedMark, noDataMark, unrecognisedMark, listCutMark} {
+	for _, internal := range []string{"secret-internal-text", failedMark, noDataMark, unrecognisedMark, listCutMark, gapMark, keptMark, droppedMark, systemMark} {
 		if strings.Contains(rec.Body.String(), internal) {
 			r.t.Errorf("%s shows %q: %s", path, internal, rec.Body)
 		}
@@ -522,10 +529,383 @@ func TestCVEsWithoutASeverityAreAskedForDaily(t *testing.T) {
 	}
 }
 
+func hitsOf(severity string) func(matchItem) map[string]any {
+	return func(matchItem) map[string]any {
+		return map[string]any{"status": "ok", "vulnerabilities": []any{map[string]any{"vuln_id": "CVE-2026-000001", "version_check": "range", "fixed_versions": []string{"2.0"},
+			"summary": map[string]any{"cvss": map[string]any{"score": 9.8, "severity": severity}}}}}
+	}
+}
+
+func noDataFor(matchItem) map[string]any { return map[string]any{"status": "unsupported_ecosystem"} }
+
+func TestAnEmptyScanKeepsTheEarlierResult(t *testing.T) {
+	mostly := func(it matchItem) map[string]any {
+		if strings.Contains(it.PURL, "/p0@") {
+			return map[string]any{"status": "ok", "vulnerabilities": []any{}}
+		}
+		return nil
+	}
+	for name, empty := range map[string]func(matchItem) map[string]any{"no data": noDataFor, "mostly unanswered": mostly} {
+		t.Run(name, func(t *testing.T) {
+			r := newDayRig(t, 5)
+			r.addHost("h")
+			r.answer = hitsOf("critical")
+			r.run("h")
+			r.exec(`UPDATE vuln_host_state SET matched_at = matched_at - INTERVAL '2 days'`)
+			r.exec(`UPDATE vuln_scans SET started_at = started_at - INTERVAL '2 days', finished_at = finished_at - INTERVAL '2 days'`)
+			r.exec(`UPDATE vuln_risk_history SET day = day - 2`)
+			before := r.page("h")
+			r.answer = empty
+			for range 2 {
+				r.exec(`DELETE FROM vuln_match_cache`)
+				_, after := r.run("h")
+				was, is := before["host"].(map[string]any), after["host"].(map[string]any)
+				for _, k := range []string{"risk", "critical", "cves", "last_scan_at", "scanned"} {
+					if is[k] != was[k] {
+						t.Errorf("%s: %v, was %v", k, is[k], was[k])
+					}
+				}
+				last := after["last_scan"].(map[string]any)
+				if is["critical"] != 1.0 || is["not_checked"] != false || is["last_scan_incomplete"] != true || last["results_kept"] != true || len(after["vulnerabilities"].([]any)) != len(before["vulnerabilities"].([]any)) {
+					t.Errorf("host %v, last %v", is, last)
+				}
+			}
+			sum := r.read("/summary")
+			totals, bars := sum["totals"].(map[string]any), sum["severity_by_host"].([]any)
+			list := r.read("/hosts")["items"].([]any)[0].(map[string]any)
+			if totals["hosts_scanned"] != 1.0 || totals["hosts_incomplete"] != 1.0 || list["last_scan_incomplete"] != true || bars[0].(map[string]any)["last_scan_incomplete"] != true {
+				t.Errorf("summary %v, bars %v, list %v", totals, bars, list)
+			}
+			if n := r.count(`SELECT count(*) FROM vuln_risk_history t JOIN vuln_risk_history o USING (host_id, risk, critical) WHERE t.day = CURRENT_DATE AND o.day = CURRENT_DATE - 2 AND t.critical = 1`); n != 1 {
+				t.Errorf("%d rows of today carry the last risk", n)
+			}
+			r.answer = nil
+			r.exec(`DELETE FROM vuln_match_cache`)
+			if _, page := r.run("h"); page["host"].(map[string]any)["cves"] != 0.0 || page["host"].(map[string]any)["last_scan_incomplete"] != false {
+				t.Errorf("a complete scan replaces it: %v", page["host"])
+			}
+		})
+	}
+}
+
+// aged moves everything about the host's scans into the past.
+func (r *dayRig) aged(days int) {
+	r.t.Helper()
+	r.exec(`UPDATE vuln_host_state SET matched_at = matched_at - make_interval(days => $1)`, days)
+	r.exec(`UPDATE vuln_scans SET started_at = started_at - make_interval(days => $1), finished_at = finished_at - make_interval(days => $1)`, days)
+	r.exec(`DELETE FROM vuln_match_cache`)
+}
+
+func (r *dayRig) noLongerChecked(since any) {
+	r.t.Helper()
+	page := r.page("h")
+	host, list, sum := page["host"].(map[string]any), r.read("/hosts")["items"].([]any)[0].(map[string]any), r.read("/summary")
+	for where, h := range map[string]map[string]any{"page": host, "list": list} {
+		if h["not_checked"] != true || h["not_checked_since"] != since || h["results_from"] != nil || h["cves"] != 0.0 || h["risk"] != 0.0 {
+			r.t.Errorf("%s: %v", where, h)
+		}
+	}
+	if totals := sum["totals"].(map[string]any); totals["hosts_scanned"] != 0.0 || totals["critical"] != 0.0 || len(page["vulnerabilities"].([]any)) != 0 {
+		r.t.Errorf("totals %v", totals)
+	}
+	for _, path := range []string{"/cves", "/packages"} {
+		if items := r.read(path)["items"].([]any); len(items) != 0 {
+			r.t.Errorf("%s: %v", path, items)
+		}
+	}
+}
+
+func TestEarlierResultsEnd(t *testing.T) {
+	debian, oracle := OSInfo{Codename: "trixie"}, OSInfo{Family: "rpm/oracle", Codename: "ol-9.5"}
+	for name, tc := range map[string]struct {
+		next OSInfo
+		days int
+		code int
+		stay bool
+	}{
+		"the same system":                 {debian, 6, 0, true},
+		"over 7 days old":                 {debian, 100, 0, true},
+		"another system":                  {oracle, 1, 0, false},
+		"another release":                 {OSInfo{Codename: "forky"}, 1, 0, false},
+		"failed, the same system":         {debian, 6, 502, true},
+		"failed, over 7 days old":         {debian, 100, 502, true},
+		"failed, another system":          {oracle, 1, 502, false},
+		"from a version without the name": {oracle, 1, -1, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newDayRig(t, 5)
+			r.addHost("h")
+			r.os, r.answer = debian, hitsOf("critical")
+			r.run("h")
+			r.aged(tc.days)
+			if tc.code < 0 {
+				r.exec(`UPDATE vuln_scans SET error = NULL`)
+			}
+			since := r.read("/scans")["items"].([]any)[0].(map[string]any)["finished_at"]
+			r.os, r.answer, r.code = tc.next, noDataFor, max(tc.code, 0)
+			for range 2 {
+				_, page := r.run("h")
+				if !tc.stay {
+					r.noLongerChecked(since)
+				} else if h := page["host"].(map[string]any); h["critical"] != 1.0 || h["results_from"] != h["last_scan_at"] || h["not_checked"] != false || (h["not_checked_since"] != nil) != (tc.days > 7) {
+					t.Errorf("%v", h)
+				} else if totals := r.read("/summary")["totals"].(map[string]any); totals["hosts_scanned"] != 1.0 || totals["critical"] != 1.0 || len(r.read("/cves")["items"].([]any)) != 1 {
+					t.Errorf("totals %v", totals)
+				} else if n := r.count(`SELECT critical FROM vuln_risk_history WHERE day = CURRENT_DATE`); n != 1 {
+					t.Errorf("trend: %d critical", n)
+				} else if tc.days > 7 && h["not_checked_since"] != since {
+					t.Errorf("not checked since %v, want %v", h["not_checked_since"], since)
+				}
+			}
+			r.os, r.answer, r.code = tc.next, hitsOf("critical"), 0
+			if _, page := r.run("h"); page["host"].(map[string]any)["critical"] != 1.0 || page["host"].(map[string]any)["not_checked"] != false || page["host"].(map[string]any)["results_from"] != nil {
+				t.Errorf("a complete scan: %v", page["host"])
+			}
+		})
+	}
+}
+
+func TestACompleteScanStaysWhateverItsAge(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.answer = hitsOf("critical")
+	r.run("h")
+	r.aged(30)
+	if err := settle(t.Context(), r.d, "h"); err != nil {
+		t.Fatal(err)
+	}
+	if h := r.page("h")["host"].(map[string]any); h["critical"] != 1.0 || h["not_checked"] != false || h["results_from"] != nil {
+		t.Errorf("%v", h)
+	}
+}
+
+func TestListsNameResultsOfAnEarlierScan(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.addHost("i")
+	r.answer = hitsOf("critical")
+	r.run("h")
+	r.run("i")
+	r.exec(`UPDATE host_vulnerabilities SET status = 'fixable', candidate_version = '2.0'`)
+	lists := func() map[string]map[string]any {
+		return map[string]map[string]any{"cves": r.read("/cves")["items"].([]any)[0].(map[string]any), "packages": r.read("/packages")["items"].([]any)[0].(map[string]any),
+			"actions": r.read("/actions")["items"].([]any)[0].(map[string]any)}
+	}
+	for where, row := range lists() {
+		if row["hosts_from_earlier_scan"] != 0.0 || row["results_from"] != nil {
+			t.Errorf("%s before: %v", where, row)
+		}
+	}
+	r.answer = noDataFor
+	r.exec(`DELETE FROM vuln_match_cache`)
+	_, page := r.run("h")
+	from := page["host"].(map[string]any)["results_from"]
+	if from == nil {
+		t.Fatalf("host %v", page["host"])
+	}
+	byHost := func(where string, hosts []any, id string) {
+		for _, x := range hosts {
+			h := x.(map[string]any)
+			want := any(nil)
+			if h[id] == "h" {
+				want = from
+			}
+			if h["results_from"] != want {
+				t.Errorf("%s: %v", where, h)
+			}
+		}
+	}
+	for where, row := range lists() {
+		if row["hosts_from_earlier_scan"] != 1.0 || row["results_from"] != from {
+			t.Errorf("%s: %v", where, row)
+		}
+		if hosts, ok := row["hosts"].([]any); ok {
+			byHost(where, hosts, "id")
+		}
+	}
+	byHost("cve", r.read("/cves/CVE-2026-000001")["affected"].([]any), "host_id")
+}
+
+func TestTheScanBehindTheResultsIsNotPruned(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.exec(`INSERT INTO vuln_scans (id, host_id, status, started_at, finished_at) VALUES ('older', 'h', 'completed', NOW() - INTERVAL '120 days', NOW() - INTERVAL '120 days'),
+		('source', 'h', 'completed', NOW() - INTERVAL '100 days', NOW() - INTERVAL '100 days'), ('failed', 'h', 'failed', NOW() - INTERVAL '95 days', NOW() - INTERVAL '95 days')`)
+	if err := r.d.Queries.PruneVulnScans(t.Context(), db.PruneVulnScansParams{Kept: keptMark, Dropped: droppedMark}); err != nil {
+		t.Fatal(err)
+	}
+	if n := r.count(`SELECT count(*) FILTER (WHERE id = 'source') * 10 + count(*) FROM vuln_scans`); n != 11 {
+		t.Errorf("left: %d", n)
+	}
+}
+
+func TestAHostWithOnlyEmptyScansIsNotCounted(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.answer = func(it matchItem) map[string]any {
+		if strings.Contains(it.PURL, "/p0@") {
+			return hitsOf("critical")(it)
+		}
+		return nil
+	}
+	for range 2 {
+		_, page := r.run("h")
+		if h := page["host"].(map[string]any); h["not_checked"] != true || h["critical"] != 1.0 || page["last_scan"].(map[string]any)["results_kept"] != false {
+			t.Errorf("%v", h)
+		}
+	}
+	sum := r.read("/summary")
+	if totals := sum["totals"].(map[string]any); totals["hosts_scanned"] != 0.0 || sum["risk"].(map[string]any)["score"] != 0.0 || r.count(`SELECT count(*) FROM vuln_risk_history`) != 0 {
+		t.Errorf("summary %v, risk %v", totals, sum["risk"])
+	}
+}
+
+func TestMissingSourcesAreNamedOnce(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.answer = func(matchItem) map[string]any {
+		return map[string]any{"status": "ok", "vulnerabilities": []any{}, "coverage_gap": []string{"debian-lts", "bad name; x"}}
+	}
+	for _, from := range []string{"the service", "the cache"} {
+		_, page := r.run("h")
+		last := page["last_scan"].(map[string]any)
+		if last["status"] != "completed" || last["reason"] != nil || fmt.Sprint(last["missing_sources"]) != "[debian-lts]" || last["items_unrecognised"] != 0.0 {
+			t.Errorf("from %s: %v", from, last)
+		}
+	}
+}
+
+func TestAMacWithoutItsSourceHasNoData(t *testing.T) {
+	r := newLimitRig(t)
+	r.gap = []string{"nvd"}
+	for _, scan := range []string{"s1", "s2"} {
+		r.report("h", &Inventory{OS: OSInfo{Family: "darwin"}, Packages: []Package{{Name: "Firefox", Version: "1", CPE: "cpe:2.3:a:mozilla:firefox:1:*:*:*:*:*:*:*"}}})
+		if err := r.m.ProcessTask(t.Context(), r.start("h", scan)); err != nil {
+			t.Fatal(err)
+		}
+		if status, note := r.state(scan); status != "partial" || note != noDataMark+" 1; "+gapMark+" nvd" {
+			t.Errorf("%s: %s, %q", scan, status, note)
+		}
+	}
+}
+
+func TestAFeedScanThatReplacesTheDaysScanAndFailsGivesItBack(t *testing.T) {
+	r := newDayRig(t, 1)
+	r.addHost("h")
+	r.send("h")
+	r.exec(`UPDATE vuln_scans SET status = 'superseded', finished_at = NOW()`)
+	r.exec(`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at) VALUES ('f', 'h', 'feed', 'matching', clock_timestamp())`)
+	r.refused("h", skipRunning)
+	r.exec(`UPDATE vuln_scans SET status = 'completed', finished_at = NOW() WHERE id = 'f'`)
+	r.refused("h", skipDailyLimit)
+	r.exec(`UPDATE vuln_scans SET status = 'failed', error = 'scan_failed unreachable' WHERE id = 'f'`)
+	r.refused("h", skipRetryWait)
+	r.waited()
+	if out := r.send("h"); out["scan_id"] == nil {
+		t.Errorf("not given back: %v", out)
+	}
+	day, err := scanDay(t.Context(), r.d.Queries, "h")
+	if err != nil || day.Returned != 1 {
+		t.Errorf("the next scan takes it away again: %+v %v", day, err)
+	}
+	r.exec(`UPDATE vuln_scans SET status = 'completed', finished_at = NOW() WHERE status = 'matching'`)
+	if day, err = scanDay(t.Context(), r.d.Queries, "h"); err != nil || day.Returned != 1 || day.Used != 2 {
+		t.Errorf("after a complete scan: %+v %v", day, err)
+	}
+	r.refused("h", skipDailyLimit)
+	r.exec(`UPDATE vuln_scans SET status = 'matching' WHERE started_at = (SELECT MAX(started_at) FROM vuln_scans)`)
+	r.refused("h", skipRunning)
+}
+
 func TestNamesFamily(t *testing.T) {
 	for os, want := range map[string]bool{"SUSE Linux Enterprise Server": true, "suse": true, "openSUSE Leap": false, "Susetta": false, "": false, "Oracle Linux Server": true} {
 		if got := namesFamily(os, []string{"suse", "oracle linux"}); got != want {
 			t.Errorf("%q: %v", os, got)
 		}
+	}
+}
+
+func TestSystemOf(t *testing.T) {
+	inv := func(path, distro string) *Inventory {
+		return &Inventory{Packages: []Package{{Name: "tool", CPE: "cpe:2.3:a:x:y:1"}, {Name: "a", PURL: "pkg:" + path + "/a@1?arch=amd64&distro=" + url.QueryEscape(distro)}}}
+	}
+	for _, tc := range []struct {
+		path, before, after string
+		same                bool
+	}{
+		{"deb/debian", "bookworm", "bookworm", true},
+		{"deb/debian", "debian-12.5", "debian-12.6", true},
+		{"deb/debian", "bookworm", "trixie", false},
+		{"deb/ubuntu", "jammy", "noble", false},
+		{"deb/ubuntu", "ubuntu-22.04.4", "ubuntu-22.04.5", true},
+		{"deb/ubuntu", "ubuntu-22.04", "ubuntu-24.04", false},
+		{"rpm/rocky", "rocky-9.5", "rocky-9.6", true},
+		{"rpm/rocky", "rocky-9.6", "rocky-10.0", false},
+		{"rpm/redhat", "rhel-9.5", "rhel-9.6", true},
+		{"rpm/redhat", "rhel-9.6", "rhel-10.0", false},
+		{"apk/alpine", "alpine-3.20.1", "alpine-3.20.2", true},
+		{"apk/alpine", "alpine-3.20.2", "alpine-3.21.0", false},
+		{"rpm/opensuse", "opensuse-leap-15.5", "opensuse-leap-15.6", false},
+		{"rpm/opensuse", "opensuse-tumbleweed-20261230", "opensuse-tumbleweed-20270101", true},
+		{"rpm/opensuse", "opensuse-leap-15.6", "opensuse-tumbleweed-20270101", false},
+		{"rpm/suse", "sles-15.5", "sles-15.6", false},
+		{"alpm/arch", "", "", true},
+	} {
+		if a, b := systemOf(inv(tc.path, tc.before)), systemOf(inv(tc.path, tc.after)); (a == b) != tc.same {
+			t.Errorf("%s: %q and %q", tc.path, a, b)
+		}
+	}
+	if a, b := systemOf(inv("rpm/rocky", "rocky-9.5")), systemOf(inv("rpm/almalinux", "almalinux-9.5")); a == b {
+		t.Errorf("two distributions: %q", a)
+	}
+	mac := func(v string) string { return systemOf(&Inventory{OS: OSInfo{ID: "macos", VersionID: v}}) }
+	if mac("15.1") != mac("15.2") || mac("15.2") == mac("26.0") {
+		t.Errorf("macOS: %q, %q, %q", mac("15.1"), mac("15.2"), mac("26.0"))
+	}
+}
+
+func TestAMinorUpdateKeepsEarlierResults(t *testing.T) {
+	for _, code := range []int{0, 502} {
+		r := newDayRig(t, 5)
+		r.addHost("h")
+		r.os, r.answer = OSInfo{Family: "rpm/rocky", Codename: "rocky-9.5"}, hitsOf("critical")
+		r.run("h")
+		r.os, r.answer, r.code = OSInfo{Family: "rpm/rocky", Codename: "rocky-9.6"}, noDataFor, code
+		r.exec(`DELETE FROM vuln_match_cache`)
+		if _, page := r.run("h"); page["host"].(map[string]any)["critical"] != 1.0 || page["host"].(map[string]any)["results_from"] == nil {
+			t.Errorf("%d: %v", code, page["host"])
+		}
+		r.os.Codename = "rocky-10.0"
+		if _, page := r.run("h"); page["host"].(map[string]any)["critical"] != 0.0 || page["host"].(map[string]any)["not_checked"] != true {
+			t.Errorf("%d, the next release: %v", code, page["host"])
+		}
+	}
+}
+
+func TestABrokenStoredInventoryDoesNotBlockTheHost(t *testing.T) {
+	for name, stored := range map[string]string{"not an inventory": `[]`, "a wrong type": `{"packages": "x"}`, "too deep": strings.Repeat(`{"os":`, 40) + "1" + strings.Repeat("}", 40)} {
+		t.Run(name, func(t *testing.T) {
+			r := newDayRig(t, 5)
+			r.addHost("h")
+			r.answer = hitsOf("critical")
+			r.run("h")
+			r.exec(`UPDATE vuln_scans SET error = NULL`)
+			r.exec(`UPDATE vuln_inventories SET inventory = $1::jsonb`, stored)
+			if _, err := storedSystem(t.Context(), r.d.Queries, "h"); !errors.Is(err, errInventoryUnreadable) {
+				t.Fatalf("the stored inventory is readable: %v", err)
+			}
+			if err := settle(t.Context(), r.d, "h"); err != nil {
+				t.Error(err)
+			}
+			r.answer = noDataFor
+			r.exec(`DELETE FROM vuln_match_cache`)
+			if _, page := r.run("h"); page["host"].(map[string]any)["critical"] != 1.0 || page["host"].(map[string]any)["results_from"] == nil {
+				t.Errorf("earlier results: %v", page["host"])
+			}
+			r.answer = nil
+			if _, page := r.run("h"); page["last_scan"].(map[string]any)["status"] != "completed" {
+				t.Errorf("the next scan: %v", page["last_scan"])
+			}
+		})
 	}
 }

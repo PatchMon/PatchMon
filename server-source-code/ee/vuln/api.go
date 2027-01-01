@@ -221,6 +221,13 @@ func (a *api) admitScan(r *http.Request, scanID string, inv db.UpsertVulnInvento
 	if _, err := q.IncrementVulnScanRequest(ctx, inv.HostID); err != nil {
 		return nil, err
 	}
+	if err := nameResultSystem(ctx, q, inv.HostID); errors.Is(err, errInventoryUnreadable) {
+		if a.d.Log != nil {
+			a.d.Log.Warn("vuln: the system of the earlier results is not known", "host_id", inv.HostID, "error", err)
+		}
+	} else if err != nil {
+		return nil, err
+	}
 	if err := q.UpsertVulnInventory(ctx, inv); err != nil {
 		return nil, err
 	}
@@ -437,7 +444,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
-	totals := map[string]int{"hosts_not_checked": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
+	totals := map[string]int{"hosts_not_checked": 0, "hosts_incomplete": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
 	fix := map[string]int{"fixable": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
 		if c.Status == statusUnconfirmed {
@@ -488,8 +495,11 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		totals["hosts_scanned"]++
+		if atLimit[s.HostID].lastIncomplete {
+			totals["hosts_incomplete"]++
+		}
 		scores = append(scores, float64(s.Risk))
-		byHost = append(byHost, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low, "unknown": max(0, s.Cves-s.Critical-s.High-s.Medium-s.Low), "kev": s.Kev, "risk": round1(s.Risk)})
+		byHost = append(byHost, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low, "unknown": max(0, s.Cves-s.Critical-s.High-s.Medium-s.Low), "kev": s.Kev, "risk": round1(s.Risk), "last_scan_incomplete": atLimit[s.HostID].lastIncomplete})
 		if s.LastScanAt.Valid && (last == nil || s.LastScanAt.Time.After(*last)) {
 			t := s.LastScanAt.Time
 			last = &t
@@ -547,6 +557,14 @@ func (a *api) actions(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load pending updates")
 		return
 	}
+	earlier, err := earlierResults(ctx, q)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	for i := range items {
+		items[i].noteAll(items[i].Hosts, earlier)
+	}
 	place.JSON(map[string]any{"items": items})
 }
 
@@ -599,6 +617,14 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	if err := fillCVEs(ctx, d, shown, f.Host); err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
+	}
+	earlier, err := earlierResults(ctx, a.q(r))
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	for _, c := range shown {
+		c.noteAll(c.Hosts, earlier)
 	}
 	place.JSON(map[string]any{"items": nonNil(shown), "total": total, "page": page, "page_size": size})
 }
@@ -664,11 +690,16 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load affected hosts")
 		return
 	}
+	earlier, err := earlierResults(ctx, q)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
 	aff := make([]map[string]any, 0, len(affected))
 	for _, x := range affected {
 		aff = append(aff, map[string]any{"host_id": x.HostID, "hostname": x.Hostname, "package": x.PackageName, "source_package": x.SourcePackage,
 			"installed_version": x.InstalledVersion, "fixed_version": x.FixedVersion, "candidate_version": x.CandidateVersion,
-			"status": x.Status, "exposed": x.Exposed, "source": x.Source})
+			"status": x.Status, "exposed": x.Exposed, "source": x.Source, "results_from": new(earlierMark).note(x.HostID, earlier)})
 	}
 	var full json.RawMessage
 	if c.FullDoc != nil && page == 1 {
@@ -746,6 +777,13 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 	}
 	defer place.Done()
 	packages, err := vulnPackages(r.Context(), a.d.DB.DB(r.Context()), nil)
+	var earlier map[string]time.Time
+	if err == nil {
+		earlier, err = earlierResults(r.Context(), a.q(r))
+	}
+	if err == nil {
+		err = markPackages(r.Context(), a.d.DB.DB(r.Context()), packages, earlier)
+	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return

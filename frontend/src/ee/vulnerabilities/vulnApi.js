@@ -252,18 +252,30 @@ export const scanBlockText = (block, workspacesOn = false) => {
 	return BLOCK_TEXT[block.reason] ?? `${skipReasonText(block.reason)}.`;
 };
 
-export const hostRefetchMs = (view, now = Date.now()) => {
-	if (view?.host?.scan_progress) return 5000;
-	const block = view?.host?.scan_block;
+const MAX_WAIT_MS = 60 * 60 * 1000;
+
+export const scanPollMs = (state, now = Date.now()) => {
+	if (state?.scan_progress) return 5000;
+	const block = state?.scan_block;
 	if (!block) return false;
 	if (block.next_scan_at) {
 		const wait = new Date(block.next_scan_at).getTime() - now;
-		return Number.isNaN(wait) ? false : Math.max(wait + 1000, 5000);
+		return Number.isNaN(wait)
+			? false
+			: Math.min(Math.max(wait + 1000, 5000), MAX_WAIT_MS);
 	}
 	if (block.reason === "scan_running") return 5000;
 	return ["offline", "agent_update_required"].includes(block.reason)
 		? 30000
 		: false;
+};
+
+// What a page waits for while it polls often, or null.
+export const scanWaitsFor = (state) => {
+	if (state?.scan_progress || state?.scan_block?.reason === "scan_running")
+		return "scan";
+	const reason = state?.scan_block?.reason;
+	return ["offline", "agent_update_required"].includes(reason) ? reason : null;
 };
 
 export const VULN_KEY = "vulnerabilities";
@@ -287,6 +299,19 @@ export const vulnKeys = {
 export const invalidateVulnData = (queryClient) =>
 	queryClient.invalidateQueries({
 		predicate: (q) => q.queryKey[0] === VULN_KEY && q.queryKey[1] !== "cve",
+	});
+
+export const invalidateVulnLists = (queryClient) =>
+	queryClient.invalidateQueries({
+		predicate: (q) =>
+			q.queryKey[0] === VULN_KEY && !["cve", "host"].includes(q.queryKey[1]),
+	});
+
+export const invalidateVulnResults = (queryClient) =>
+	queryClient.invalidateQueries({
+		predicate: (q) =>
+			q.queryKey[0] === VULN_KEY &&
+			!["cve", "host-scan"].includes(q.queryKey[1]),
 	});
 
 export const scanResultMessage = (res, body) => {

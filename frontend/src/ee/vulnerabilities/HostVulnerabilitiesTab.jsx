@@ -49,9 +49,8 @@ import {
 	THEAD_CLASS,
 	useDebouncedValue,
 } from "./shared";
-import { useVulnScan } from "./useVulnScan";
+import { useHostScan, useVulnScan } from "./useVulnScan";
 import {
-	hostRefetchMs,
 	isLimitReason,
 	lastScanSummary,
 	scanBlockText,
@@ -64,14 +63,16 @@ import {
 	cveLimitText,
 	formatCvss,
 	formatEpss,
-	lastScanText,
+	incompleteLabel,
 	listCutText,
-	noCoverageText,
+	missingSourcesText,
+	notCheckedText,
 	noVersionText,
+	resultsFromText,
 	SEVERITIES,
 	SEVERITY_META,
-	scanProblemText,
 	severityRank,
+	showsIncomplete,
 	sortActions,
 	unsupportedText,
 } from "./vulnUtils";
@@ -88,13 +89,6 @@ const Stat = ({ label, value, tone = "" }) => (
 );
 
 const VULN_PAGE = 50;
-
-const PROGRESS_TEXT = {
-	requested:
-		"The agent was asked to scan this host. The scan starts by itself, and the results appear here.",
-	running:
-		"A scan of this host is running. The results appear here when it ends.",
-};
 
 const ScanProgress = ({ text }) => (
 	<span
@@ -156,7 +150,6 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 		queryKey: vulnKeys.host(hostId),
 		queryFn: () => vulnAPI.getHost(hostId),
 		enabled: Boolean(hostId),
-		refetchInterval: (query) => hostRefetchMs(query.state.data),
 		select: clientMode ? clientVulnHost : undefined,
 	});
 	const actionsQ = useQuery({ ...vulnActionsQuery, enabled: !clientMode });
@@ -184,26 +177,23 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 			).slice(0, 5),
 		[actionsQ.data, hostId],
 	);
-	const blocked =
-		host.scan_block ??
-		(host.limit_reason
-			? { reason: host.limit_reason, limit: host.limit_value }
-			: null);
-	const showsBlock =
-		blocked &&
-		!(host.scan_progress && blocked.reason === "scan_running") &&
-		(canScan || isLimitReason(blocked.reason)) &&
-		!clientMode;
-	const problemOptions = {
-		os: host.os,
+	const {
+		block: blocked,
+		showsBlock,
+		progress,
+		problem,
+		...state
+	} = useHostScan(hostId, data, {
+		canScan,
+		clientMode,
 		provider: clientMode || inWorkspace,
+	});
+	const scanLabel = state.again ? "Scan again" : null;
+	const refresh = () => {
+		refetch();
+		state.resume();
 	};
-	const problem = scanProblemText(data?.last_scan, problemOptions);
-	const lastScan = lastScanText(data?.last_scan, problemOptions);
-	const progress = PROGRESS_TEXT[host.scan_progress];
-	const scanLabel =
-		problem && data?.last_scan?.reason !== "no_data" ? "Scan again" : null;
-	const known = (value) => (host.not_checked ? null : value);
+	const known = (value) => (host.not_checked && !value ? null : value);
 	const presetHost = { id: hostId, hostname: name, friendly_name: name };
 
 	if (isLoading) return <LoadingBlock />;
@@ -233,7 +223,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 					icon={ScanSearch}
 					title={
 						host.not_checked || problem
-							? "Not checked yet"
+							? notCheckedText(host)
 							: "This host has not been scanned yet"
 					}
 					action={
@@ -241,7 +231,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<button
 								type="button"
 								onClick={() => scan.run({ host_ids: [hostId] })}
-								disabled={scan.isPending || Boolean(blocked || progress)}
+								disabled={scan.isPending || state.disabled}
 								aria-describedby={showsBlock ? "scan-block" : undefined}
 								className="btn-primary inline-flex items-center gap-2 min-h-[44px] disabled:opacity-50"
 							>
@@ -257,8 +247,8 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						<ScanProgress text={progress} />
 					) : problem ? (
 						problem
-					) : host.no_coverage ? (
-						noCoverageText(host.os)
+					) : state.noCoverage ? (
+						state.noCoverage
 					) : showsBlock ? null : clientMode ? (
 						"Results show here after its first scan. Ask your provider if you expected one."
 					) : (
@@ -269,7 +259,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<ScanBlockNote
 								id="scan-block"
 								block={blocked}
-								lastScan={lastScanSummary(data?.last_scan)}
+								lastScan={lastScanSummary(state.lastScan)}
 								workspacesOn={workspacesOn}
 							/>
 						</span>
@@ -301,7 +291,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							</p>
 							{host.not_checked ? (
 								<span className="badge-secondary whitespace-nowrap">
-									Not checked yet
+									{notCheckedText(host)}
 								</span>
 							) : (
 								<RiskMeter score={host.risk} />
@@ -338,18 +328,23 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 						<FirewallBadge firewall={data?.firewall || host.firewall} />
 						<span className="text-xs text-secondary-500 dark:text-white/70">
 							Scanned <RelativeTime value={host.last_scan_at} />
+							{showsIncomplete(host) && (
+								<span className="badge-warning ml-2 whitespace-nowrap">
+									{incompleteLabel(host)}
+								</span>
+							)}
 						</span>
 						{showsBlock && (
 							<ScanBlockNote
 								id="scan-block"
 								block={blocked}
-								lastScan={lastScanSummary(data?.last_scan)}
+								lastScan={lastScanSummary(state.lastScan)}
 								workspacesOn={workspacesOn}
 							/>
 						)}
 						<button
 							type="button"
-							onClick={() => refetch()}
+							onClick={refresh}
 							disabled={isFetching}
 							aria-label="Refresh host vulnerabilities"
 							className="btn-outline p-0 h-[38px] w-[38px] min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 disabled:opacity-50"
@@ -362,7 +357,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							<button
 								type="button"
 								onClick={() => scan.run({ host_ids: [hostId] })}
-								disabled={scan.isPending || Boolean(blocked || progress)}
+								disabled={scan.isPending || state.disabled}
 								aria-describedby={showsBlock ? "scan-block" : undefined}
 								className="btn-outline flex items-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50"
 							>
@@ -441,21 +436,31 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 					</p>
 				)}
 				{progress && <ScanProgress text={progress} />}
-				{listCutText(data?.last_scan) && (
+				{state.stoppedText && (
 					<p className="text-sm text-secondary-600 dark:text-white/80">
-						{listCutText(data.last_scan)}
+						{state.stoppedText}
 					</p>
 				)}
-				{lastScan && (
+				{missingSourcesText(state.lastScan) && (
+					<p className="text-sm text-secondary-600 dark:text-white/80">
+						{missingSourcesText(state.lastScan)}
+					</p>
+				)}
+				{listCutText(state.lastScan) && (
+					<p className="text-sm text-secondary-600 dark:text-white/80">
+						{listCutText(state.lastScan)}
+					</p>
+				)}
+				{state.lastScanText && (
 					<p className="text-sm text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere]">
-						{lastScan}
-						{data.last_scan.status === "failed" &&
-							vulns.length > 0 &&
-							" The list below is from an earlier scan and can be out of date."}
+						{state.lastScanText}
+						{vulns.length > 0 &&
+							resultsFromText(host) &&
+							` ${resultsFromText(host)}.`}
 					</p>
 				)}
 				{vulns.length === 0 && host.not_checked ? (
-					<EmptyState icon={ScanSearch} title="Not checked yet">
+					<EmptyState icon={ScanSearch} title={notCheckedText(host)}>
 						PatchMon could not look up all software on this host, so it does not
 						know whether the host has CVEs.
 					</EmptyState>

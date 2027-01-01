@@ -1007,6 +1007,22 @@ describe("the monthly CVE limit", () => {
 		).toBeDisabled();
 	});
 
+	it("marks a host whose last scan was incomplete in the list", async () => {
+		vulnAPI.getHosts.mockResolvedValue([
+			{
+				host_id: "h1",
+				hostname: "web1",
+				scanned: true,
+				not_checked: false,
+				last_scan_incomplete: true,
+				risk: 33,
+				critical: 4,
+			},
+		]);
+		renderPage("/vulnerabilities?tab=hosts");
+		expect((await screen.findAllByText("Last scan incomplete")).length).toBe(2);
+	});
+
 	it("says that Windows is not supported", async () => {
 		showHost(
 			{

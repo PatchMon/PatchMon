@@ -94,6 +94,7 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		}
 	}()
 	if m.stopped(ctx, d.Queries, p) {
+		m.settle(ctx, d, p.HostID)
 		return nil
 	}
 	if !slots.enter(p.Host, time.Now()) {
@@ -158,9 +159,14 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		if stats.truncated > 0 {
 			notes = strings.TrimPrefix(fmt.Sprintf("%s; %s %d", notes, listCutMark, stats.truncated), "; ")
 		}
-		if notes != "" {
-			errMsg = &notes
+		if len(stats.gaps) > 0 {
+			notes = strings.TrimPrefix(fmt.Sprintf("%s; %s %s", notes, gapMark, gapNames(slices.Collect(maps.Keys(stats.gaps)))), "; ")
 		}
+		if stats.kept {
+			notes += "; " + keptMark
+		}
+		notes = strings.TrimPrefix(notes+"; "+systemMark+" "+stats.system, "; ")
+		errMsg = &notes
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
@@ -170,6 +176,7 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	}); ferr != nil {
 		m.log.Warn("vuln: finish scan", "scan_id", p.ScanID, "error", ferr)
 	}
+	m.settle(ctx, d, p.HostID)
 	m.log.Info("vuln scan matched", "host_id", p.HostID, "scan_id", p.ScanID, "status", status,
 		"items_total", stats.total, "items_sent", stats.sent, "cache_hits", stats.cacheHits, "cves", stats.cves, "unanswered", stats.unanswered, "error", err)
 	if err != nil && retryable(err) {
@@ -178,11 +185,18 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 	return nil
 }
 
+func (m *matcher) settle(ctx context.Context, d *database.DB, hostID string) {
+	if err := settle(ctx, d, hostID); err != nil {
+		m.log.Warn("vuln: the earlier results of a host were not settled", "host_id", hostID, "error", err)
+	}
+}
+
 // deferScan re-queues the scan with a delay instead of waiting inside a worker; the scan stays "matching".
 func (m *matcher) deferScan(ctx context.Context, d *database.DB, p matchPayload) error {
 	if p.Deferrals >= maxDeferrals {
 		msg := failedMark + " " + problemInterrupted
 		_ = d.Queries.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: p.ScanID, Status: "failed", Error: &msg})
+		m.settle(ctx, d, p.HostID)
 		return nil
 	}
 	_ = d.Queries.TouchVulnScan(ctx, p.ScanID)
@@ -261,6 +275,34 @@ type matchStats struct {
 	// refused holds the items the CVE service answered without looking them up, and whether it has no data for them.
 	refused              map[string]bool
 	noData, unrecognised int
+	gaps                 map[string]bool
+	// kept means that the earlier results of the host stayed.
+	kept   bool
+	system string
+}
+
+// empty reports whether the CVE service left the scan without a usable result.
+func (st *matchStats) empty() bool { return 2*st.unanswered > st.total || st.noData > 0 }
+
+// noteGaps collects the sources the CVE service lacks. A macOS item has no source but NVD, so without it the item has no data.
+func (st *matchStats) noteGaps(items []plannedItem, answers map[string]itemAnswer) {
+	for i := range items {
+		it := &items[i]
+		a := answers[it.key]
+		if a.gap == "" {
+			continue
+		}
+		if it.macOS && it.kind == "cpe" && a.hits == 0 {
+			delete(answers, it.key)
+			st.refuse(it.key, true)
+		}
+		for name := range strings.SplitSeq(a.gap, ",") {
+			if st.gaps == nil {
+				st.gaps = map[string]bool{}
+			}
+			st.gaps[name] = true
+		}
+	}
 }
 
 func (st *matchStats) refuse(key string, noData bool) {
@@ -348,7 +390,7 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 		}
 		defer slots.leaveLarge()
 	}
-	st.total = len(items)
+	st.total, st.system = len(items), systemOf(inv)
 	answers, err := m.answer(ctx, d, p.Host, items, now, &st)
 	if err != nil {
 		return st, err
@@ -369,11 +411,12 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	}
 	_ = q.PruneVulnMatchCache(ctx, ts(now.Add(-2*matchCacheTTL)))
 	_ = q.PruneVulnScanRequests(ctx)
-	_ = q.PruneVulnScans(ctx)
+	_ = q.PruneVulnScans(ctx, db.PruneVulnScansParams{Kept: keptMark, Dropped: droppedMark})
 	_ = q.PruneVulnRiskHistory(ctx)
 	_ = q.PruneOrphanVulnCves(ctx, ts(now.Add(-30*24*time.Hour)))
 	_ = q.PruneVulnLookupLog(ctx)
 
+	st.noteGaps(items, answers)
 	newestVersion := ""
 	var ks kernelState
 	for _, it := range items {
@@ -439,11 +482,10 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	if left > 0 {
 		st.cut = append(st.cut, fmt.Sprintf("the host has more than %d other findings, and the %d least severe are left out", maxHostFindings, left))
 	}
-	superseded, err := m.persist(ctx, d, p.HostID, p.ScanID, inv, rows, findings, ks, now)
+	st.superseded, st.kept, err = m.persist(ctx, d, p.HostID, p.ScanID, inv, rows, findings, ks, now, st.empty())
 	if err != nil {
 		return st, err
 	}
-	st.superseded = superseded
 	return st, nil
 }
 
@@ -737,30 +779,32 @@ func (m *matcher) enrichEach(ctx context.Context, q cveStore, cred credential, i
 	return nil
 }
 
-func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time) (map[string][]cachedHit, map[string]bool, error) {
+func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time) (hits map[string][]cachedHit, truncated map[string]bool, gaps map[string]string, err error) {
 	cached, err := q.GetVulnMatchCache(ctx, db.GetVulnMatchCacheParams{Keys: keys, FreshAfter: ts(now.Add(-matchCacheTTL))})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read match cache: %w", err)
+		return nil, nil, nil, fmt.Errorf("read match cache: %w", err)
 	}
-	hits := map[string][]cachedHit{}
-	truncated := map[string]bool{}
+	hits, truncated, gaps = map[string][]cachedHit{}, map[string]bool{}, map[string]string{}
 	var ids []string
 	for _, c := range cached {
 		var hs []cachedHit
 		if json.Unmarshal(c.Hits, &hs) == nil {
 			hits[c.ItemKey] = hs
 			truncated[c.ItemKey] = c.Truncated
+			if gap, ok := strings.CutPrefix(c.Status, gapStatus); ok {
+				gaps[c.ItemKey] = gap
+			}
 			for _, h := range hs {
 				ids = append(ids, h.ID)
 			}
 		}
 	}
 	if len(ids) == 0 {
-		return hits, truncated, nil
+		return hits, truncated, gaps, nil
 	}
 	fresh, err := q.ListFreshVulnCveIDs(ctx, db.ListFreshVulnCveIDsParams{Ids: uniq(ids), FreshAfter: ts(now.Add(-cveCacheTTL))})
 	if err != nil {
-		return nil, nil, fmt.Errorf("read cve cache: %w", err)
+		return nil, nil, nil, fmt.Errorf("read cve cache: %w", err)
 	}
 	have := map[string]bool{}
 	for _, id := range fresh {
@@ -775,7 +819,7 @@ func readCache(ctx context.Context, q *db.Queries, keys []string, now time.Time)
 			}
 		}
 	}
-	return hits, truncated, nil
+	return hits, truncated, gaps, nil
 }
 
 // fetchMissing sends the items the cache lacks to cveapi in batches and stores each batch as it arrives.
@@ -856,11 +900,15 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 		if !waiting[r.Ref] {
 			continue
 		}
-		if r.Status != "ok" || (kind == "cpe" && len(r.Vulnerabilities) == 0 && len(r.CoverageGap) > 0) {
+		if r.Status != "ok" {
 			if r.Status != "" {
-				st.refuse(r.Ref, r.Status == "ok" || r.Status == "unsupported_ecosystem")
+				st.refuse(r.Ref, r.Status == "unsupported_ecosystem")
 			}
 			continue
+		}
+		gap, status := gapNames(r.CoverageGap), r.Status
+		if gap != "" {
+			status = gapStatus + gap
 		}
 		delete(waiting, r.Ref)
 		hs := []cachedHit{}
@@ -885,12 +933,12 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 		if err != nil {
 			return err
 		}
-		answers[r.Ref] = itemAnswer{hits: len(hs), truncated: r.Truncated}
+		answers[r.Ref] = itemAnswer{hits: len(hs), truncated: r.Truncated, gap: gap}
 		counts = append(counts, int32(len(hs)))
 		truncs = append(truncs, r.Truncated)
 		keys = append(keys, r.Ref)
 		kinds = append(kinds, kind)
-		statuses = append(statuses, r.Status)
+		statuses = append(statuses, status)
 		blobs = append(blobs, b)
 	}
 	var stubIDs []string
@@ -1004,29 +1052,39 @@ type kernelState struct {
 	runningCVEs, candidateCVEs int
 }
 
-func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID string, inv *Inventory, rows []vulnRow, findings []finding, ks kernelState, now time.Time) (bool, error) {
+// persist stores the result of a scan. An empty one stores nothing when the host has a good result, and never counts in the risk history.
+func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID string, inv *Inventory, rows []vulnRow, findings []finding, ks kernelState, now time.Time, empty bool) (superseded, kept bool, err error) {
 	ids := make([]string, 0, len(rows))
 	for _, r := range rows {
 		ids = append(ids, r.CVE)
 	}
 	info, err := loadCVEInfo(ctx, d.Queries, uniq(ids))
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	fwOff := firewallOff(inv.Firewall)
 	risk := hostRisk(rows, info, fwOff)
 
 	tx, err := d.BeginLong(ctx)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := d.Queries.WithTx(tx)
 	if err := q.LockVulnHost(ctx, hostID); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if latest, err := q.GetLatestVulnScanID(ctx, hostID); err == nil && latest != scanID {
-		return true, nil
+		return true, false, nil
+	}
+	if empty {
+		good, err := q.HasGoodVulnResults(ctx, db.HasGoodVulnResultsParams{HostID: hostID, NoData: noDataMark, Kept: keptMark, Dropped: droppedMark, System: systemOf(inv)})
+		if err != nil {
+			return false, false, err
+		}
+		if good {
+			return false, true, nil
+		}
 	}
 	seen := ts(now)
 	for batch := range slices.Chunk(rows, rowBatch) {
@@ -1043,20 +1101,20 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 			p.Exposed = append(p.Exposed, r.Exposed)
 		}
 		if err := q.UpsertHostVulnerabilities(ctx, p); err != nil {
-			return false, fmt.Errorf("store host vulnerabilities: %w", err)
+			return false, false, fmt.Errorf("store host vulnerabilities: %w", err)
 		}
 	}
 	if err := q.DeleteStaleHostVulnerabilities(ctx, db.DeleteStaleHostVulnerabilitiesParams{HostID: hostID, SeenAt: seen}); err != nil {
-		return false, err
+		return false, false, err
 	}
 	for _, f := range findings {
 		data, _ := json.Marshal(f.Data)
 		if err := q.UpsertHostFinding(ctx, db.UpsertHostFindingParams{HostID: hostID, Kind: f.Kind, Ref: f.Ref, Severity: f.Severity, Title: f.Title, Detail: f.Detail, Data: data, SeenAt: seen}); err != nil {
-			return false, fmt.Errorf("store finding: %w", err)
+			return false, false, fmt.Errorf("store finding: %w", err)
 		}
 	}
 	if err := q.DeleteStaleHostFindings(ctx, db.DeleteStaleHostFindingsParams{HostID: hostID, SeenAt: seen}); err != nil {
-		return false, err
+		return false, false, err
 	}
 
 	counts := map[string]map[string]bool{}
@@ -1105,12 +1163,15 @@ func (m *matcher) persist(ctx context.Context, d *database.DB, hostID, scanID st
 		Exposed: exposed, FirewallBackend: backend, FirewallActive: !fwOff, RebootRequired: rebootRequired, Findings: int32(len(findings)), Unconfirmed: n(statusUnconfirmed),
 		KernelRunning: ks.running, KernelCandidate: ks.candidate, KernelCvesRunning: int32(ks.runningCVEs), KernelCvesCandidate: int32(ks.candidateCVEs),
 	}); err != nil {
-		return false, err
+		return false, false, err
+	}
+	if empty {
+		return false, false, tx.Commit(ctx)
 	}
 	if err := q.UpsertVulnRiskHistory(ctx, db.UpsertVulnRiskHistoryParams{HostID: hostID, Risk: float32(risk), Critical: n("critical"), High: n("high")}); err != nil {
-		return false, err
+		return false, false, err
 	}
-	return false, tx.Commit(ctx)
+	return false, false, tx.Commit(ctx)
 }
 
 func loadCVEInfo(ctx context.Context, q *db.Queries, ids []string) (map[string]cveInfo, error) {

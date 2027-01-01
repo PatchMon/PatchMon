@@ -32,7 +32,13 @@ import {
 } from "./shared";
 import { SortTh, useSortable } from "./sortable";
 import { limitReasonText, vulnAPI, vulnKeys } from "./vulnApi";
-import { cveLimitText } from "./vulnUtils";
+import {
+	cveLimitText,
+	incompleteLabel,
+	notCheckedText,
+	resultsFromText,
+	showsIncomplete,
+} from "./vulnUtils";
 
 const ACCESSORS = {
 	hostname: (h) => h.hostname,
@@ -47,14 +53,29 @@ const ACCESSORS = {
 };
 
 const known = (h, value) =>
-	h.not_checked || h.scanned === false ? null : value;
+	h.scanned === false || (h.not_checked && !value) ? null : value;
 
 const unscannedLabel = (h) => {
-	if (h.not_checked) return "Not checked yet";
+	if (h.not_checked) return notCheckedText(h);
 	return h.limit_reason === "host_limit"
 		? "Not scanned: host limit"
 		: "Not scanned";
 };
+
+const IncompleteBadge = ({ host }) =>
+	showsIncomplete(host) ? (
+		<span
+			className="badge-warning whitespace-nowrap"
+			title={[
+				resultsFromText(host),
+				"The last scan brought no complete result. Open the host to see why.",
+			]
+				.filter(Boolean)
+				.join(". ")}
+		>
+			{incompleteLabel(host)}
+		</span>
+	) : null;
 
 export const ExposedBadge = ({ exposed }) =>
 	exposed ? (
@@ -331,7 +352,8 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 											<td
 												className={`${TD_CLASS} whitespace-nowrap text-secondary-600 dark:text-white/80`}
 											>
-												<RelativeTime value={h.last_scan_at} />
+												<RelativeTime value={h.last_scan_at} />{" "}
+												<IncompleteBadge host={h} />
 											</td>
 										</tr>
 									);
@@ -419,7 +441,8 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 									</div>
 									<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 flex items-center justify-between text-xs text-secondary-500 dark:text-white/70">
 										<span>
-											Scanned <RelativeTime value={h.last_scan_at} />
+											Scanned <RelativeTime value={h.last_scan_at} />{" "}
+											<IncompleteBadge host={h} />
 										</span>
 										{h.reboot_pending && (
 											<span className="inline-flex items-center gap-1 text-orange-700 dark:text-orange-300">

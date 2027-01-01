@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +28,30 @@ const (
 	unrecognisedMark = "cve_unrecognised"
 	failedMark       = "scan_failed"
 	listCutMark      = "cve_list_cut"
+	gapMark          = "cve_source_gap"
+	keptMark         = "cve_results_kept"
+	droppedMark      = "cve_results_dropped"
+	// systemMark is followed by systemOf, and also written out in the queries.
+	systemMark = "cve_system"
+	// gapStatus starts the status of a cached answer whose sources are incomplete.
+	gapStatus    = "gap:"
+	maxGapNames  = 5
+	maxGapLength = 40
 )
+
+var gapName = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+
+func gapNames(names []string) string {
+	var out []string
+	for _, n := range names {
+		if len(n) <= maxGapLength && gapName.MatchString(n) {
+			out = append(out, n)
+		}
+	}
+	slices.Sort(out)
+	out = slices.Compact(out)
+	return strings.Join(out[:min(len(out), maxGapNames)], ",")
+}
 
 var oldListCut = regexp.MustCompile(`^(\d+) items had more than \d+ CVEs and list only the newest \d+$`)
 
@@ -112,6 +136,8 @@ func failureProblem(err error) string {
 type scanOutcome struct {
 	status       string
 	listsCut     int
+	gaps         []string
+	kept         bool
 	problem      string
 	resets       *time.Time
 	unrecognised int
@@ -120,7 +146,7 @@ type scanOutcome struct {
 }
 
 func (o scanOutcome) fields() map[string]any {
-	return map[string]any{"status": o.status, "items_cut": o.listsCut, "reason": optionalText(o.problem), "resets_at": o.resets, "error": o.rest, "items_no_data": o.noData, "items_unrecognised": o.unrecognised}
+	return map[string]any{"status": o.status, "items_cut": o.listsCut, "missing_sources": nonNil(o.gaps), "results_kept": o.kept, "reason": optionalText(o.problem), "resets_at": o.resets, "error": o.rest, "items_no_data": o.noData, "items_unrecognised": o.unrecognised}
 }
 
 // readOutcome reads what is stored about the end of a scan. Text of a failure can be internal, so it stays out.
@@ -128,6 +154,7 @@ func readOutcome(status string, note *string, total, unanswered int32) scanOutco
 	o := scanOutcome{status: status}
 	reached, resets, rest := readLimitNote(note)
 	var others []string
+	dropped := false
 	if rest != nil {
 		for _, n := range strings.Split(*rest, "; ") {
 			if old := oldListCut.FindStringSubmatch(n); old != nil {
@@ -140,6 +167,13 @@ func readOutcome(status string, note *string, total, unanswered int32) scanOutco
 				_, _ = fmt.Sscan(value, &o.noData)
 			case unrecognisedMark:
 				_, _ = fmt.Sscan(value, &o.unrecognised)
+			case gapMark:
+				o.gaps = strings.Split(value, ",")
+			case keptMark:
+				o.kept = true
+			case droppedMark:
+				dropped = true
+			case systemMark:
 			case listCutMark:
 				_, _ = fmt.Sscan(value, &o.listsCut)
 			case failedMark:
@@ -149,6 +183,7 @@ func readOutcome(status string, note *string, total, unanswered int32) scanOutco
 			}
 		}
 	}
+	o.kept = o.kept && !dropped
 	text := strings.Join(others, "; ")
 	switch {
 	case reached:

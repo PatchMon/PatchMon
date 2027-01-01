@@ -221,6 +221,8 @@ func shortVersions(in []string) []string {
 type itemAnswer struct {
 	hits      int
 	truncated bool
+	// gap names the sources that the CVE service lacks for the item, separated by commas.
+	gap string
 }
 
 func itemKeys(items []plannedItem) []string {
@@ -233,13 +235,13 @@ func itemKeys(items []plannedItem) []string {
 
 func readAnswers(ctx context.Context, q *db.Queries, items []plannedItem, now time.Time, answers map[string]itemAnswer) (missing []plannedItem, err error) {
 	for part := range slices.Chunk(items, readBatch) {
-		hits, truncated, err := readCache(ctx, q, itemKeys(part), now)
+		hits, truncated, gaps, err := readCache(ctx, q, itemKeys(part), now)
 		if err != nil {
 			return nil, err
 		}
 		for _, it := range part {
 			if hs, ok := hits[it.key]; ok {
-				answers[it.key] = itemAnswer{hits: len(hs), truncated: truncated[it.key]}
+				answers[it.key] = itemAnswer{hits: len(hs), truncated: truncated[it.key], gap: gaps[it.key]}
 			} else {
 				missing = append(missing, it)
 			}
@@ -500,8 +502,12 @@ type hostAtLimit struct {
 	resets     *time.Time
 	incomplete bool
 	hidden     bool
-	// reached is the monthly limit; unanswered is a last result without answers for most of the host.
-	reached, unanswered bool
+	// reached is the monthly limit; unanswered is a stored result without answers for most of the host.
+	reached, unanswered, lastIncomplete bool
+	// earlier is the date of results that the last scan left as they were, checked when a scan last brought good ones.
+	earlier, checked *time.Time
+	// stale means that the earlier results are over a week old.
+	stale bool
 }
 
 func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[string]hostAtLimit, error) {
@@ -518,25 +524,34 @@ func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (
 		_, resets, _ := readLimitNote(r.Error)
 		out[r.HostID] = hostAtLimit{resets: resets, incomplete: r.Status == "partial", hidden: client, reached: true}
 	}
-	unanswered, err := q.ListVulnHostsUnanswered(ctx, db.ListVulnHostsUnansweredParams{HostID: hostID, NoData: noDataMark})
+	flags, err := scanFlags(ctx, q, hostID)
 	if err != nil {
 		return nil, err
 	}
-	for _, id := range unanswered {
-		l := out[id]
-		l.unanswered = true
-		out[id] = l
+	for _, f := range flags {
+		l := out[f.HostID]
+		l.unanswered, l.checked, l.stale = f.Unanswered, tsPtr(f.CheckedAt), f.Stale
+		if f.Earlier {
+			l.earlier = tsPtr(f.MatchedAt)
+		}
+		l.lastIncomplete = readOutcome(f.Status, f.Error, f.ItemsTotal, f.ItemsUnanswered).status != "completed"
+		out[f.HostID] = l
 	}
 	return out, nil
 }
 
 func notChecked(s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) bool {
-	_, at := atLimit[s.HostID]
-	return at && s.Cves == 0 && s.Unconfirmed == 0
+	l := atLimit[s.HostID]
+	return l.unanswered || l.reached && s.Cves == 0 && s.Unconfirmed == 0
 }
 
 func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) map[string]any {
-	row["not_checked"], row["cve_limit"] = notChecked(s, atLimit), nil
+	unchecked := notChecked(s, atLimit)
+	row["not_checked"], row["not_checked_since"], row["cve_limit"] = unchecked, nil, nil
+	row["last_scan_incomplete"], row["results_from"] = atLimit[s.HostID].lastIncomplete, atLimit[s.HostID].earlier
+	if unchecked || atLimit[s.HostID].stale {
+		row["not_checked_since"] = atLimit[s.HostID].checked
+	}
 	if l, at := atLimit[s.HostID]; at && l.reached && !l.hidden {
 		row["cve_limit"] = map[string]any{"resets_at": l.resets, "incomplete": l.incomplete}
 	}

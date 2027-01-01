@@ -166,7 +166,7 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 									<td
 										className={`${TD_CLASS} text-xs text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere] max-w-xs`}
 									>
-										{scanErrorText(s, { provider })}
+										{scanErrorText(s, { provider, canScan: canManage })}
 									</td>
 								</tr>
 							);
@@ -197,9 +197,9 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 								<span>{cacheText(s)} cached</span>
 								<span>{cvesFound(s)} CVEs</span>
 							</div>
-							{scanErrorText(s, { provider }) && (
+							{scanErrorText(s, { provider, canScan: canManage }) && (
 								<p className="text-xs text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere]">
-									{scanErrorText(s, { provider })}
+									{scanErrorText(s, { provider, canScan: canManage })}
 								</p>
 							)}
 						</li>

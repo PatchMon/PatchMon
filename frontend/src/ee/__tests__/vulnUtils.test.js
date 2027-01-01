@@ -2,14 +2,15 @@ import { describe, expect, it } from "vitest";
 import { sortThreatRows } from "../vulnerabilities/ThreatMap";
 import {
 	asItems,
-	hostRefetchMs,
 	lastScanSummary,
 	limitReasonText,
 	normaliseCveDetail,
 	normaliseCveRow,
 	normaliseHostRow,
 	normaliseHostView,
+	scanPollMs,
 	scanResultMessage,
+	scanWaitsFor,
 	skipReasonText,
 } from "../vulnerabilities/vulnApi";
 import {
@@ -23,9 +24,12 @@ import {
 	formatCvss,
 	formatEpss,
 	heatIntensity,
+	incompleteLabel,
 	lastScanText,
 	listCutText,
+	notCheckedText,
 	planImpact,
+	resultsFromText,
 	riskTone,
 	sortActions,
 	sortListening,
@@ -92,6 +96,31 @@ describe("why a scan has no complete result", () => {
 		}
 	});
 
+	it("does not tell someone who cannot scan to scan again", () => {
+		for (const provider of [true, false]) {
+			for (const reason of [
+				"unreachable",
+				"no_data",
+				"unrecognised",
+				"unanswered",
+				"licence",
+				"no_access",
+				"interrupted",
+				"error",
+			]) {
+				expect(
+					lastScanText(scan(reason), { provider, canScan: false }),
+				).not.toMatch(/scan again|scanning again/i);
+			}
+		}
+	});
+
+	it("says that the earlier results stay", () => {
+		expect(lastScanText(scan("unanswered", { results_kept: true }))).toMatch(
+			/The earlier results stay\./,
+		);
+	});
+
 	it("says nothing about a complete scan or the monthly limit", () => {
 		expect(lastScanText({ status: "completed" })).toBeNull();
 		expect(lastScanText({ status: "failed", reason: "cve_limit" })).toBeNull();
@@ -99,11 +128,16 @@ describe("why a scan has no complete result", () => {
 
 	it("loads the host again when a scan becomes possible", () => {
 		const now = Date.parse("2026-12-31T12:00:00Z");
-		const at = (block) => hostRefetchMs({ host: { scan_block: block } }, now);
+		const at = (block) => scanPollMs({ scan_block: block }, now);
 		expect(
 			at({ reason: "retry_wait", next_scan_at: "2026-12-31T12:10:00Z" }),
 		).toBe(601000);
 		expect(at({ reason: "scan_running" })).toBe(5000);
+		expect(
+			at({ reason: "daily_limit", next_scan_at: "2027-01-01T00:00:00Z" }),
+		).toBe(3600000);
+		expect(scanWaitsFor({ scan_block: { reason: "daily_limit" } })).toBeNull();
+		expect(scanWaitsFor({ scan_progress: "running" })).toBe("scan");
 		expect(at({ reason: "policy_off" })).toBe(false);
 		expect(at(null)).toBe(false);
 	});
@@ -150,6 +184,32 @@ describe("what happened on a host", () => {
 			licenceLink: true,
 			resultsOf: "h1",
 		});
+	});
+
+	it("names the scan that results come from", () => {
+		const results_from = "2026-12-24T10:00:00Z";
+		expect(resultsFromText({ results_from })).toBe(
+			"From the scan of 24 December",
+		);
+		expect(
+			resultsFromText({
+				results_from,
+				hosts_from_earlier_scan: 2,
+				host_count: 2,
+			}),
+		).toBe("From the scan of 24 December");
+		expect(
+			resultsFromText({ results_from, hosts_from_earlier_scan: 2, hosts: 5 }),
+		).toBe("On 2 of 5 hosts from an earlier scan, the oldest of 24 December");
+		expect(resultsFromText({ results_from: null })).toBeNull();
+		expect(notCheckedText({ not_checked_since: results_from })).toBe(
+			"Not checked since 24 December",
+		);
+		expect(notCheckedText({})).toBe("Not checked yet");
+		expect(incompleteLabel({ not_checked_since: results_from })).toBe(
+			"Not checked since 24 December",
+		);
+		expect(incompleteLabel({})).toBe("Last scan incomplete");
 	});
 
 	it("calls a cut list what it is", () => {
