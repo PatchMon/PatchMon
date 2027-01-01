@@ -468,15 +468,6 @@ SELECT
 SELECT COUNT(*)::int, COUNT(*) FILTER (WHERE needs_update)::int, COUNT(*) FILTER (WHERE needs_update AND is_security_update)::int
 FROM host_packages WHERE host_id = $1;
 
--- name: GetHostPackagesWithPackages :many
-SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
-    hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name
-FROM host_packages hp
-JOIN packages p ON p.id = hp.package_id
-WHERE hp.host_id = $1
-ORDER BY hp.needs_update DESC;
-
 -- name: GetHostPackagesForScopedApi :many
 SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
     hp.needs_update, hp.is_security_update, hp.last_checked,

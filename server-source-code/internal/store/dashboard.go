@@ -726,7 +726,7 @@ func UpdateIntervalMinutes(ctx context.Context, s *DashboardStore) int {
 	return UpdateIntervalMinutesFromDB(ctx, s.db)
 }
 
-// GetHostDetail returns host detail with packages and history for dashboard (matches Node structure).
+// GetHostDetail returns host detail with package stats and history for dashboard.
 func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, historyLimit, historyOffset int) (map[string]interface{}, error) {
 	d := s.db.DB(ctx)
 	hostsStore := NewHostsStore(s.db)
@@ -796,9 +796,6 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 		"security_updates":  stats.Column3,
 	}
 
-	hostPackages, _ := s.getHostPackagesWithPackages(ctx, hostID)
-	res["host_packages"] = hostPackages
-
 	updateHistory, totalHistory := s.getUpdateHistory(ctx, hostID, historyLimit, historyOffset)
 	res["update_history"] = updateHistory
 	res["pagination"] = map[string]interface{}{
@@ -809,29 +806,6 @@ func (s *DashboardStore) GetHostDetail(ctx context.Context, hostID string, histo
 	}
 
 	return res, nil
-}
-
-func (s *DashboardStore) getHostPackagesWithPackages(ctx context.Context, hostID string) ([]map[string]interface{}, error) {
-	d := s.db.DB(ctx)
-	rows, err := d.Queries.GetHostPackagesWithPackages(ctx, hostID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]map[string]interface{}, len(rows))
-	for i, r := range rows {
-		lastChecked := ""
-		if r.LastChecked.Valid {
-			lastChecked = r.LastChecked.Time.Format("2006-01-02T15:04:05Z07:00")
-		}
-		out[i] = map[string]interface{}{
-			"id": r.ID, "host_id": r.HostID, "package_id": r.PackageID,
-			"current_version": r.CurrentVersion, "available_version": r.AvailableVersion,
-			"needs_update": r.NeedsUpdate, "is_security_update": r.IsSecurityUpdate,
-			"last_checked": lastChecked,
-			"packages":     map[string]interface{}{"name": r.PkgName},
-		}
-	}
-	return out, nil
 }
 
 func (s *DashboardStore) getUpdateHistory(ctx context.Context, hostID string, limit, offset int) ([]map[string]interface{}, int) {
