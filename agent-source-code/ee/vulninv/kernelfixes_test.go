@@ -13,13 +13,11 @@ import (
 
 // The files in testdata/changelogs are the changelogs that the packages of Ubuntu 22.04 and Debian 13 install, cut to their headers and CVEs.
 func installed(name string) func() []byte {
-	return func() []byte {
-		b, err := os.ReadFile("testdata/changelogs/" + name + ".gz")
-		if err != nil {
-			panic(err)
-		}
-		return b
+	b, err := os.ReadFile("testdata/changelogs/" + strings.ReplaceAll(name, "+", "_") + ".txt")
+	if err != nil {
+		panic(err)
 	}
+	return packed(string(b))
 }
 
 func packed(text string) func() []byte {
