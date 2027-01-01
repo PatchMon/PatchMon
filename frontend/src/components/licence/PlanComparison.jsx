@@ -4,6 +4,7 @@ import {
 	flagText,
 	formatLicenceDate,
 	isInactiveState,
+	offlineCveNeed,
 	visibleLimits,
 } from "../../utils/licenceDisplay";
 import { supportAccess } from "../../utils/supportAccess";
@@ -102,6 +103,8 @@ export const planUsage = (status) => {
 			over: Boolean(scans.over),
 		});
 	}
+	const need = offlineCveNeed(status);
+	if (need) cve.push({ text: need.short, over: false });
 	const notes = cve.length > 0 ? { cve } : {};
 	const pool = lookupsPool(status);
 	const plan = currentPlan(status);
@@ -121,7 +124,11 @@ const moduleState = (status, key) =>
 
 const supportCell = (status) =>
 	supportAccess(
-		{ plan: status.licence?.plan, trial: status.trial },
+		{
+			plan: status.licence?.plan,
+			trial: status.trial,
+			mode: status.licence?.mode,
+		},
 		status.support_tier,
 	).text ?? "Community support";
 
@@ -181,6 +188,8 @@ export const planCells = (status) => {
 		else if (pool.unlimited) cells.lookups = "No monthly limit";
 	}
 	cells.cve = cveCell(plan, limit("pmvas"), limit("pmvas_scans_day"));
+	if (status.licence?.mode === "offline")
+		cells.live = "Not with an offline licence";
 	if (absent("pmvas")) Object.assign(cells, NO_CVE);
 	if (absent("macos")) cells.macos = "Not included";
 	else if (moduleState(status, "macos") === "active") {

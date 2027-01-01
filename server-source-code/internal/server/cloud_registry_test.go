@@ -98,11 +98,17 @@ func TestRouterWithACloudRegistry(t *testing.T) {
 		rec := inOwn.do(http.MethodPost, "/api/v1/auth/login", "", `{"username":"admin","password":"`+mcpTestPassword+`"}`, headers)
 		tokens[d] = jsonField(t, rec, "token")
 		var body struct {
-			InstallID string `json:"install_id"`
+			Install struct {
+				InstallID string `json:"install_id"`
+			} `json:"install"`
+		}
+		rec = inOwn.do(http.MethodGet, "/api/v1/license/status", tokens[d], "", headers)
+		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.Install.InstallID != installID(d) {
+			t.Errorf("the licence must be read from the context's own database: %d %s", rec.Code, rec.Body)
 		}
 		rec = inOwn.do(http.MethodGet, "/api/v1/license/request-file", tokens[d], "", headers)
-		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil || body.InstallID != installID(d) {
-			t.Errorf("the licence must be read from the context's own database: %d %s", rec.Code, rec.Body)
+		if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), `"code":"license_upload_unavailable"`) {
+			t.Errorf("a request file on a server with several contexts: %d %s", rec.Code, rec.Body)
 		}
 	}
 	if rec := inDefault.do(http.MethodGet, "/api/v1/auth/profile", tokens[own], "", nil); rec.Code != http.StatusUnauthorized {

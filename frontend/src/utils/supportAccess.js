@@ -21,13 +21,23 @@ const cloudAccess = (plan, tier) => {
 		: UNLIMITED;
 };
 
-export const supportAccess = ({ cloud, plan, trial } = {}, tier = null) => {
+export const supportAccess = (
+	{ cloud, plan, trial, mode } = {},
+	tier = null,
+) => {
 	if (cloud) return cloudAccess(plan, tier);
 	if (!trial && plan !== "trial") {
 		if (tier === "priority") return PRIORITY;
 		if (plan === "msp") return UNLIMITED;
 		if (tier === "standard") {
 			return open("Standard Support, 6 tickets a year");
+		}
+		if (mode === "offline" && !tier && plan && plan !== COMMUNITY_PLAN) {
+			return {
+				open: false,
+				unknown: true,
+				text: "Your support plan is not named in an offline licence file",
+			};
 		}
 	}
 	return locked(tier === "community" ? "Community support" : null);

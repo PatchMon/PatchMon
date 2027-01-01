@@ -3,6 +3,8 @@ package license
 import (
 	"context"
 	"testing"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/license/licfmt"
 )
 
 func TestViewCarriesTheCloudFlagAndTheLicenceLabel(t *testing.T) {
@@ -54,5 +56,19 @@ func TestViewCarriesThePlanOfAUsableLicence(t *testing.T) {
 	}
 	if v = ssoService("", Verified{State: StateUnlicensed}).View(context.Background(), false); v.Plan != "" {
 		t.Fatalf("unlicensed plan %q", v.Plan)
+	}
+}
+
+func TestViewCarriesTheModeOfAUsableLicence(t *testing.T) {
+	registerEE(t)
+	for _, mode := range []string{licfmt.ModeOnline, licfmt.ModeOffline} {
+		p := payload([]string{"core"}, 30)
+		p.Mode = mode
+		if v := ssoService("", Verified{State: StateActive, Payload: p}).View(context.Background(), false); v.Mode != mode {
+			t.Errorf("mode %q, want %q", v.Mode, mode)
+		}
+		if v := ssoService("", Verified{State: StateInvalid, Payload: p}).View(context.Background(), false); v.Mode != "" {
+			t.Errorf("an unusable licence must not lend its mode: %q", v.Mode)
+		}
 	}
 }

@@ -42,6 +42,7 @@ type Verified struct {
 	Reason    string
 	Payload   *licfmt.Payload
 	Kid       string
+	Class     licfmt.Class
 	GraceEnds time.Time
 	Modules   []string
 	Limits    map[string]int
@@ -127,6 +128,7 @@ func fromResult(res *licfmt.Result, now time.Time) Verified {
 		State:     StateActive,
 		Payload:   p,
 		Kid:       res.Kid,
+		Class:     res.Class,
 		GraceEnds: res.GraceEnds,
 		Modules:   res.Modules,
 		Limits:    res.Limits,
@@ -167,6 +169,7 @@ func readOnlyFromExpired(in verifyInput, opts licfmt.Options) (Verified, bool) {
 		State:     StateReadOnly,
 		Payload:   res.Payload,
 		Kid:       res.Kid,
+		Class:     res.Class,
 		GraceEnds: res.GraceEnds,
 		Modules:   eeOnly(res.Modules),
 		Recompute: in.now.Add(time.Hour),

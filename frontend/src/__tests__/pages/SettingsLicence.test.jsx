@@ -1793,6 +1793,180 @@ describe("SettingsLicence actions", () => {
 		);
 	});
 
+	const offlineStatus = (days, over) => ({
+		...base,
+		state: "active",
+		source: "file",
+		licence: {
+			...licence,
+			mode: "offline",
+			expires: new Date(Date.now() + days * 86400000).toISOString(),
+			term_end: new Date(Date.now() + 400 * 86400000).toISOString(),
+		},
+		days_left: { term: 400, document: days, grace: null },
+		modules: [
+			{ key: "pmvas", label: "CVE scanning", ee: true, state: "active" },
+		],
+		...over,
+	});
+
+	it("warns from 30 days before an offline licence file ends", async () => {
+		renderPage(offlineStatus(30));
+		expect(
+			await screen.findByText(
+				/^Your offline licence file ends on .* To get a new one, choose Apply licence/,
+			),
+		).toBeInTheDocument();
+	});
+
+	it("does not warn earlier, or about an online licence", async () => {
+		const { unmount } = renderPage(offlineStatus(31));
+		await screen.findByText("Compare plans");
+		expect(screen.queryByText(/offline licence file ends/)).toBeNull();
+		unmount();
+		const online = offlineStatus(5);
+		renderPage({ ...online, licence: { ...online.licence, mode: "online" } });
+		await screen.findByText("Compare plans");
+		expect(screen.queryByText(/offline licence file ends/)).toBeNull();
+		expect(screen.queryByText(/CVE scanning also needs/)).toBeNull();
+	});
+
+	it("says to renew first when the file ends with the licence term", async () => {
+		const ending = offlineStatus(20);
+		renderPage({
+			...ending,
+			licence: { ...ending.licence, term_end: ending.licence.expires },
+		});
+		const notice = await screen.findByText(
+			/^Your offline licence file ends on .* renewed the licence yet, renew it first/,
+		);
+		expect(notice).toHaveTextContent("follow the steps there");
+		expect(notice).not.toHaveTextContent("It does not renew by itself");
+	});
+
+	it("asks for patience only while the short first file runs", async () => {
+		const short = offlineStatus(28);
+		const { unmount } = renderPage({
+			...short,
+			licence: { ...short.licence, not_before: new Date().toISOString() },
+		});
+		expect(
+			await screen.findByText(/^Your offline licence file ends on/),
+		).toHaveTextContent(
+			/does not renew by itself. If this is the first file after an order, wait for our email/,
+		);
+		unmount();
+		const long = renderPage(short);
+		expect(
+			await screen.findByText(/^Your offline licence file ends on/),
+		).not.toHaveTextContent("wait for our email");
+		long.unmount();
+		const ended = offlineStatus(-1, { state: "grace" });
+		renderPage({
+			...ended,
+			licence: {
+				...ended.licence,
+				not_before: new Date(Date.now() - 28 * 86400000).toISOString(),
+			},
+		});
+		expect(
+			await screen.findByText(/^Your offline licence file ended on/),
+		).not.toHaveTextContent("wait for our email");
+	});
+
+	it("goes by the server's grace state, not this browser's clock", async () => {
+		renderPage(offlineStatus(1, { state: "grace" }));
+		expect(
+			await screen.findByText(/^Your offline licence file ended on/),
+		).toBeInTheDocument();
+	});
+
+	it.each(["grace", "read_only"])(
+		"puts a term that is over in the past in state %s",
+		async (state) => {
+			const ended = offlineStatus(-3, { state });
+			renderPage({
+				...ended,
+				licence: { ...ended.licence, term_end: ended.licence.expires },
+			});
+			expect(
+				await screen.findByText(/^Your offline licence file ended on/),
+			).toHaveTextContent(
+				/The licence term in it ended on .* If you have not renewed the licence yet, renew it first/,
+			);
+		},
+	);
+
+	it("leaves replacing the file to the operator with PATCHMON_LICENSE_FILE", async () => {
+		renderPage(
+			offlineStatus(200, {
+				source: "env_file",
+				actions: { ...ALL_ACTIONS, upload: false },
+			}),
+		);
+		await openApply("Offline file");
+		expect(
+			screen.getByText(/Your server operator replaces the file/),
+		).toBeInTheDocument();
+		expect(
+			screen.queryByRole("button", { name: /Upload licence file/ }),
+		).toBeNull();
+	});
+
+	it("names CVEAPI_URL only for a server without internet once the key is set", async () => {
+		renderPage(offlineStatus(200, { cveapi_key_set: true }));
+		expect(
+			await screen.findByText(
+				/^If this server has no internet access, .* CVEAPI_URL/,
+			),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/needs an API key/)).toBeNull();
+	});
+
+	it("drops the CVE note once the key and the URL are set", async () => {
+		renderPage(
+			offlineStatus(200, { cveapi_key_set: true, cveapi_url_set: true }),
+		);
+		await screen.findByText("Compare plans");
+		expect(screen.queryByText(/CVEAPI_|for the CVE service/)).toBeNull();
+	});
+
+	it.each([
+		[1, /renewed the licence yet, renew it first/],
+		[30, /renewed the licence yet, renew it first/],
+		[31, /It does not renew by itself/],
+	])("with a term ending %i days after the file", async (gap, text) => {
+		const status = offlineStatus(20);
+		const end = Date.parse(status.licence.expires);
+		renderPage({
+			...status,
+			licence: {
+				...status.licence,
+				term_end: new Date(end + gap * 86400000).toISOString(),
+			},
+		});
+		expect(
+			await screen.findByText(/^Your offline licence file ends on/),
+		).toHaveTextContent(text);
+	});
+
+	it("says what CVE scanning and support need with an offline licence", async () => {
+		renderPage(offlineStatus(200));
+		expect(
+			await screen.findByText(/CVE scanning also needs an API key/),
+		).toBeInTheDocument();
+		expect(
+			screen.getAllByText(/Also needs an API key for the CVE service/).length,
+		).toBeGreaterThan(0);
+		expect(
+			screen.getAllByText("Not with an offline licence").length,
+		).toBeGreaterThan(0);
+		expect(
+			screen.getAllByText(/not named in an offline licence file/).length,
+		).toBeGreaterThan(0);
+		expect(screen.queryByText("Community support")).toBeNull();
+	});
+
 	it("uploads a licence file read in the browser", async () => {
 		licenseAPI.upload.mockResolvedValue({ data: base });
 		renderPage(base);

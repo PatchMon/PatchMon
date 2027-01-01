@@ -143,7 +143,12 @@ func newFakeLicenceServer(t *testing.T, priv ed25519.PrivateKey) *fakeLicenceSer
 		case "bad_signature":
 			key = ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 		}
-		tok, err := licfmt.Sign("off-unit", p, key)
+		kid := "on-unit"
+		p.Mode = licfmt.ModeOnline
+		if f.spoil.Load() == "offline" {
+			kid, p.Mode = "off-unit", licfmt.ModeOffline
+		}
+		tok, err := licfmt.Sign(kid, p, key)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

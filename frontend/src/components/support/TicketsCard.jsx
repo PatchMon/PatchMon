@@ -73,7 +73,12 @@ export const TicketsCard = ({ access, cover, plansLink, note, children }) => {
 	);
 };
 
-export const LockedCard = ({ text, children }) => (
+export const LockedCard = ({
+	text,
+	title = "Support tickets",
+	badge = "Locked",
+	children,
+}) => (
 	<div
 		data-testid="support-locked"
 		className="card border border-dashed border-secondary-300 p-4 sm:p-6 flex flex-col gap-4 dark:border-secondary-500"
@@ -81,9 +86,9 @@ export const LockedCard = ({ text, children }) => (
 		<div className="flex flex-wrap items-center gap-2">
 			<h2 className="flex items-center gap-2 text-lg font-medium text-secondary-500 dark:text-secondary-300">
 				<Lock className="h-5 w-5" aria-hidden="true" />
-				Support tickets
+				{title}
 			</h2>
-			<span className="badge-secondary">Locked</span>
+			<span className="badge-secondary">{badge}</span>
 		</div>
 		<p className="text-sm text-secondary-700 dark:text-secondary-200">{text}</p>
 		{children}

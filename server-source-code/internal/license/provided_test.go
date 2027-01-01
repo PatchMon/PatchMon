@@ -103,7 +103,8 @@ func TestJudgeProvided(t *testing.T) {
 		{"damaged document", online(""), Verified{State: StateInvalid, Reason: "bad_signature"}, ProvidedAsk},
 		{"damaged document, suspended", refused("suspended", ""), Verified{State: StateInvalid, Reason: "bad_signature"}, ProvidedOwnSuspended},
 		{"document of another server in a file", file, Verified{State: StateInvalid, Reason: "wrong_install"}, ProvidedAsk},
-		{"clock behind, nothing held", store.LicenseState{Source: SourceNone, ClockHighWaterAt: mark(49 * time.Hour)}, Verified{State: StateUnlicensed}, ProvidedClock},
+		{"clock behind, nothing held", store.LicenseState{Source: SourceNone, ClockHighWaterAt: mark(49 * time.Hour)}, Verified{State: StateUnlicensed}, ProvidedAsk},
+		{"clock behind, own", store.LicenseState{Source: SourceOnline, Token: "x", ClockHighWaterAt: mark(49 * time.Hour)}, doc(own, "pro"), ProvidedClock},
 		{"clock behind the last document", store.LicenseState{Source: SourceNone, HighWaterAt: mark(49 * time.Hour)}, Verified{State: StateUnlicensed}, ProvidedClock},
 		{"clock a little behind", store.LicenseState{Source: SourceNone, HighWaterAt: mark(47 * time.Hour)}, Verified{State: StateUnlicensed}, ProvidedAsk},
 	} {
@@ -255,6 +256,7 @@ func TestALicenceOfTheClientsOwnIsNeverReplaced(t *testing.T) {
 			x.ls.With(func() { l.Trial, l.Term = false, time.Now().Add(300*24*time.Hour) })
 		}, ProvidedOwn, true},
 		"clock behind": {func(x *providedFixture) {
+			x.own(licensetest.Licence{Plan: "pro"})
 			x.must(x.st.AdvanceClockHighWater(x.ctx, time.Now().UTC().Add(72*time.Hour)))
 		}, ProvidedClock, false},
 	} {
@@ -401,6 +403,7 @@ func TestADocumentThatOnlyThisServerCannotUseIsNotReleased(t *testing.T) {
 		cure  func(x *providedFixture)
 	}{
 		"clock 11 minutes slow": {func(x *providedFixture) { x.slow(11 * time.Minute) }, func(x *providedFixture) { x.svc.now = time.Now }},
+		"offline licence":       {func(x *providedFixture) { x.offline = true }, func(x *providedFixture) { x.offline = false }},
 		"no activation ID": {func(x *providedFixture) { x.ls.Change = func(a map[string]any) { delete(a, "activation_id") } },
 			func(x *providedFixture) { x.ls.Change = nil }},
 		"damaged document": {func(x *providedFixture) {
@@ -759,6 +762,21 @@ func TestProvidedLicenceOnASlowClock(t *testing.T) {
 			x.must(err)
 			x.inUse(l)
 		})
+	}
+}
+
+func TestAProvidedLicenceCorrectsAClockMarkInTheFuture(t *testing.T) {
+	x := newProvidedFixture(t)
+	x.must(x.st.AdvanceClockHighWater(x.ctx, time.Now().UTC().AddDate(10, 0, 0)))
+	if got := x.verdict(""); got != ProvidedAsk {
+		t.Fatalf("verdict %q, want %q", got, ProvidedAsk)
+	}
+	l := x.provided()
+	_, err := x.svc.RedeemProvidedClaim(x.ctx, x.claimFor(l, ""))
+	x.must(err)
+	x.inUse(l)
+	if mark := x.state().ClockHighWaterAt; mark == nil || time.Until(*mark) > 5*time.Minute {
+		t.Fatalf("clock mark %v is still in the future", mark)
 	}
 }
 

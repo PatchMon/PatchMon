@@ -65,6 +65,38 @@ describe("licenceNavStatus", () => {
 		expect(licenceNavStatus({ ...ending, online: { notices: [] } })).toBeNull();
 	});
 
+	it("counts down an offline file from 30 days before it ends", () => {
+		const offline = (document, over) => ({
+			...base,
+			licence: { mode: "offline" },
+			days_left: { term: 400, document },
+			...over,
+		});
+		expect(licenceNavStatus(offline(31))).toBeNull();
+		expect(licenceNavStatus(offline(30))).toEqual({
+			text: "Expires in 30 days",
+			severity: "warning",
+		});
+		expect(licenceNavStatus(offline(3)).severity).toBe("danger");
+		expect(
+			licenceNavStatus(offline(3, { licence: { mode: "online" } })),
+		).toBeNull();
+	});
+
+	it("counts down the grace period of an offline file, not of an online licence", () => {
+		const grace = (mode) => ({
+			...base,
+			state: "grace",
+			licence: { mode },
+			days_left: { term: 0, document: 0, grace: 12 },
+		});
+		expect(licenceNavStatus(grace("offline"))).toEqual({
+			text: "Grace: 12 days left",
+			severity: "danger",
+		});
+		expect(licenceNavStatus(grace("online"))).toBeNull();
+	});
+
 	it("marks an ended trial and a read-only licence as danger", () => {
 		expect(
 			licenceNavStatus({

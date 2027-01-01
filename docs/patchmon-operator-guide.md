@@ -3169,6 +3169,8 @@ The request file names this server's **install ID** and includes the PatchMon ve
 
 Licence dates are checked against this server's clock. A licence is accepted from 5 minutes before its start time, so a clock that is a little slow does not get in the way. When the clock is slower than that, activating a licence and **Refresh licence now** fail with a message that the server's clock is wrong: correct the clock, then try again. A claim code works only once, so after such a failure correct the clock, go back to the PatchMon portal and choose **Connect my server** again. Renewals in the background try again by themselves; the Licence page gives the reason once the licence has not renewed for more than 7 days.
 
+PatchMon also remembers the latest time it has seen. When the clock is more than 48 hours behind that, PRO modules turn read-only. If the clock is wrong, correct it. If it is right, because it ran too far ahead earlier, a newly issued licence sets this right: with an online licence, choose **Refresh licence now**.
+
 #### Supplying the licence file from the environment
 
 **Do not use this yet.** Offline licence files are not available, so the server ignores the file, and while the variable is set you cannot add a licence in **Settings → Licence**.

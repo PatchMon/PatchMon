@@ -90,6 +90,22 @@ describe("SettingsSupport", () => {
 		expectHelpLinks();
 	});
 
+	it("says how to reach us when an offline licence cannot name the support plan", async () => {
+		renderPage({ state: "active", plan: "pro", mode: "offline" }, null);
+		expect(
+			await screen.findByText(/does not say which support plan you have/),
+		).toBeInTheDocument();
+		expect(
+			screen.getByRole("link", { name: "support@patchmon.net" }),
+		).toHaveAttribute("href", "mailto:support@patchmon.net");
+		expect(
+			screen.getByRole("link", { name: /^Raise a request/ }),
+		).toHaveAttribute("href", `${GO}/raise-request`);
+		expect(screen.queryByText(/needs a support plan/)).toBeNull();
+		expect(screen.queryByText("Locked")).toBeNull();
+		expect(screen.queryByRole("link", { name: /^Add support/ })).toBeNull();
+	});
+
 	it("titles the page once, with the plan beside it", async () => {
 		renderPage(
 			{ state: "active", plan: "pro", edition: "pro", trial: true },

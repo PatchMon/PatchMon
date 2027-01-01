@@ -291,7 +291,7 @@ type providedWorld struct {
 func newProvidedWorld(t *testing.T) *providedWorld {
 	t.Helper()
 	_, priv := licenceKeys()
-	ls := licensetest.New(func(p *licfmt.Payload) (string, error) { return licfmt.Sign("off-unit", p, priv) })
+	ls := licensetest.New(func(p *licfmt.Payload) (string, error) { return licfmt.Sign("on-unit", p, priv) })
 	p := &providedWorld{t: t, ls: ls, portal: &fakePortal{ls: ls, rows: map[string]*portalRow{}, hosts: map[string]int{"home": 12}}}
 	lsHost, portalHost := "licences-"+uuid.NewString()[:8]+".example.test", "portal-"+uuid.NewString()[:8]+".example.test"
 	serveTLS(t, lsHost, ls, nil)

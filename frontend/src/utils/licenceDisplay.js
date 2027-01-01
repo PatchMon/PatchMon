@@ -191,6 +191,69 @@ export const noticeText = (status, notice) => {
 		: `Your licence term ends on ${formatLicenceDate(end)}. Paying the renewal in the portal extends it.`;
 };
 
+export const OFFLINE_WARNING_DAYS = 30;
+
+export const offlineDaysLeft = (status) => {
+	const left = status?.days_left?.document;
+	return status?.state === "active" &&
+		status.licence?.mode === "offline" &&
+		Number.isInteger(left) &&
+		left <= OFFLINE_WARNING_DAYS
+		? left
+		: null;
+};
+
+export const offlineEndingText = (status) => {
+	const end = Date.parse(status?.licence?.expires);
+	if (!(end > 0)) return null;
+	if (status.trial) {
+		return offlineDaysLeft(status) === null ? null : trialEndText(status, end);
+	}
+	const termEnd = termEndTime(status.licence);
+	const request =
+		"choose Apply licence, then Offline file, and follow the steps there.";
+	const ended =
+		status.licence.mode === "offline" &&
+		(status.state === "grace" ||
+			(status.state === "read_only" && end <= Date.now()));
+	const shortFile =
+		!ended &&
+		end - Date.parse(status.licence.not_before) <= OFFLINE_WARNING_DAYS * DAY_MS
+			? "If this is the first file after an order, wait for our email that you can request the file for the rest of your term. "
+			: "";
+	const ask =
+		termEnd !== null && termEnd - end <= OFFLINE_WARNING_DAYS * DAY_MS
+			? `The licence term in it ${termEnd > Date.now() ? "ends" : "ended"} on ${formatLicenceDate(termEnd)}. If you have not renewed the licence yet, renew it first. Then ask us for a new file: ${request} A file made before the renewal cannot run past that date.`
+			: `It does not renew by itself. ${shortFile}To get a new one, ${request}`;
+	if (ended) {
+		return `Your offline licence file ended on ${formatLicenceDate(end)}. ${ask}`;
+	}
+	return offlineDaysLeft(status) === null
+		? null
+		: `Your offline licence file ends on ${formatLicenceDate(end)}. ${ask}`;
+};
+
+export const offlineCveNeed = (status) => {
+	const scanning =
+		status?.licence?.mode === "offline" &&
+		isUsableState(status.state) &&
+		status.modules?.some((m) => m.key === "pmvas" && m.state === "active");
+	if (!scanning) return null;
+	if (!status.cveapi_key_set) {
+		return {
+			text: "With an offline licence, CVE scanning also needs an API key for the CVE service. Until your server operator sets CVEAPI_API_KEY, CVE scans fail and find nothing.",
+			short: "Also needs an API key for the CVE service",
+		};
+	}
+	if (!status.cveapi_url_set) {
+		return {
+			text: "If this server has no internet access, CVE scanning also needs CVEAPI_URL set to a CVE service it can reach.",
+			short: "Without internet access, also needs CVEAPI_URL set",
+		};
+	}
+	return null;
+};
+
 export const lapsedLicence = (status) => {
 	const plan = status?.licence?.plan;
 	if (
@@ -238,7 +301,7 @@ export const statusSummary = (status) => {
 
 const FLAG_TEXT = {
 	clock_rollback:
-		"This server's clock has gone backwards. PRO modules are read-only until the clock is correct.",
+		"This server's clock has gone backwards. PRO modules are read-only until the clock is correct. If it is correct now, a new or renewed licence turns them back on.",
 	bound_elsewhere: "This licence is now in use on another server.",
 	upgrade_required:
 		"This licence needs a newer version of PatchMon. Update PatchMon to use it.",
@@ -247,7 +310,7 @@ const FLAG_TEXT = {
 
 const REFUSED_FLAG_TEXT = {
 	clock_rollback:
-		"This server's clock has gone backwards. Correct it: PRO features may be off because of that too.",
+		"This server's clock has gone backwards. If it is wrong, correct it: PRO features may be off because of that too.",
 	bound_elsewhere: FLAG_TEXT.bound_elsewhere,
 	refresh_failing:
 		"Checks with the licence service are failing and this licence has not renewed for more than 7 days, so what this page says may be out of date.",
