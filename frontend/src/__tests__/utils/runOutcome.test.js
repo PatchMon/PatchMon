@@ -449,4 +449,18 @@ describe("retry and summary", () => {
 		expect(text).toContain("Run: https://pm.example/patching/runs/r1");
 		expect(text).not.toMatch(/—/);
 	});
+
+	it("says that a dry run was used when nobody approved it", () => {
+		const used = {
+			status: "approved",
+			dry_run: true,
+			used_without_approval: true,
+			hosts: { friendly_name: "web-1" },
+		};
+		expect(runOutcome(used).headline).toBe("Used for a patch run on web-1.");
+		expect(runSummaryText(used)).toContain("Status: Used for a patch run");
+		expect(runOutcome({ ...used, dry_run: false }).headline).toMatch(
+			/^Approved/,
+		);
+	});
 });

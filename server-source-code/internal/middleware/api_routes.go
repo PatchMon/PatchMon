@@ -89,14 +89,15 @@ type ApiRoute struct {
 
 // hostOf finds the host behind a path parameter, for a route with LimitHost.
 var hostOf = map[string]string{
-	"id":      `$1`,
-	"hostId":  `$1`,
-	"runId":   `(SELECT host_id FROM patch_runs WHERE id = $1)`,
-	"scanId":  `(SELECT host_id FROM compliance_scans WHERE id = $1)`,
-	"alertId": `(SELECT CASE WHEN jsonb_typeof(metadata -> 'host_id') = 'string' THEN metadata ->> 'host_id' END FROM alerts WHERE id = $1)`,
+	"id":       `$1`,
+	"hostId":   `$1`,
+	"runId":    `(SELECT host_id FROM patch_runs WHERE id = $1)`,
+	"scanId":   `(SELECT host_id FROM compliance_scans WHERE id = $1)`,
+	"rebootId": `(SELECT host_id FROM host_reboots WHERE id = $1)`,
+	"alertId":  `(SELECT CASE WHEN jsonb_typeof(metadata -> 'host_id') = 'string' THEN metadata ->> 'host_id' END FROM alerts WHERE id = $1)`,
 }
 
-var notFoundText = map[string]string{"runId": "Patch run not found", "scanId": "Scan not found", "alertId": "Alert not found"}
+var notFoundText = map[string]string{"runId": "Patch run not found", "scanId": "Scan not found", "rebootId": "Reboot not found", "alertId": "Alert not found"}
 
 // Handle adds a route. It panics on one whose scope or limit does not fit the list of scopes.
 func (a *ApiRoutes) Handle(method, pattern, resource, action string, limit apiscope.Limit, h http.HandlerFunc, cost ...Cost) {
@@ -115,7 +116,7 @@ func (a *ApiRoutes) Handle(method, pattern, resource, action string, limit apisc
 		panic("scoped api: " + method + " " + pattern + " has no available scope")
 	case limit == apiscope.LimitHost && route.param == "":
 		panic("scoped api: " + method + " " + pattern + " names no host")
-	case limit != apiscope.LimitHost && limit != apiscope.LimitFilter && limit != apiscope.LimitRefuse:
+	case limit != apiscope.LimitHost && limit != apiscope.LimitBody && limit != apiscope.LimitFilter && limit != apiscope.LimitRefuse:
 		panic("scoped api: " + method + " " + pattern + " has no limit")
 	case writes(method) != scope.Writes:
 		panic("scoped api: " + method + " " + pattern + " does not fit " + resource + ":" + action)
@@ -223,6 +224,12 @@ func (e *ApiRoute) serve(w http.ResponseWriter, r *http.Request, token *db.AutoE
 			return
 		}
 	}
+	if e.Limit == apiscope.LimitBody {
+		if refusal := a.unknownHosts(ctx, r); refusal != nil {
+			refusal.write(w)
+			return
+		}
+	}
 	work := e.next
 	if e.cost == CostHeavy || e.cost == CostHeavyLimited && limited {
 		work = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -301,7 +308,7 @@ const inGroupsSQL = `SELECT 1 FROM host_group_memberships WHERE host_group_id = 
 // groups that is under way, and it keeps no lock while the handler works. OwnCheck routes look again in their own transaction.
 func (a *ApiRoutes) outside(ctx context.Context, e *ApiRoute, id string) *apiRefusal {
 	switch e.Limit {
-	case apiscope.LimitFilter:
+	case apiscope.LimitFilter, apiscope.LimitBody:
 		return nil
 	case apiscope.LimitHost:
 	default:
@@ -327,6 +334,33 @@ func (a *ApiRoutes) outside(ctx context.Context, e *ApiRoute, id string) *apiRef
 			text = "Host not found"
 		}
 		return &apiRefusal{status: http.StatusNotFound, error: text}
+	}
+	return nil
+}
+
+// unknownHosts refuses a request when one of the hosts that its body names does not exist or is outside the credential's host groups.
+// It passes a body without a usable list, which the handler refuses. The store looks again when it writes for a host.
+func (a *ApiRoutes) unknownHosts(ctx context.Context, r *http.Request) *apiRefusal {
+	raw, err := jsonlimit.ReadAll(r)
+	if err != nil {
+		return &apiRefusal{status: http.StatusBadRequest, error: "The request body could not be read"}
+	}
+	r.Body = io.NopCloser(bytes.NewReader(raw))
+	var body struct {
+		HostIDs []string `json:"host_ids"`
+	}
+	if json.Unmarshal(raw, &body) != nil || len(body.HostIDs) == 0 {
+		return nil
+	}
+	slices.Sort(body.HostIDs)
+	ids, known := slices.Compact(body.HostIDs), 0
+	err = a.db.DB(ctx).RawQueryRow(ctx, `SELECT COUNT(*) FROM hosts h WHERE h.id = ANY($1::text[]) AND ($2::text[] IS NULL OR EXISTS (
+		SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = ANY($2::text[])))`, ids, apiscope.Groups(ctx)).Scan(&known)
+	if err != nil {
+		return &apiRefusal{status: http.StatusServiceUnavailable, err: err}
+	}
+	if known < len(ids) {
+		return &apiRefusal{status: http.StatusNotFound, error: "Host not found"}
 	}
 	return nil
 }
@@ -505,6 +539,10 @@ func paramNote(name string) string {
 		return "host_group_id"
 	case "alertId":
 		return "alert_id"
+	case "runId":
+		return "run_id"
+	case "rebootId":
+		return "reboot_id"
 	}
 	return name
 }

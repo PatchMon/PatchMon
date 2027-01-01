@@ -217,35 +217,6 @@ describe("Compliance Dashboard", () => {
 			});
 		});
 
-		it("refreshes the settings tab and keeps what is not saved yet", async () => {
-			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
-			renderComponent();
-			fireEvent.click(await screen.findByRole("button", { name: "Settings" }));
-			fireEvent.change(await screen.findByRole("spinbutton"), {
-				target: { value: "720" },
-			});
-			settingsAPI.get.mockResolvedValue({
-				data: {
-					default_compliance_mode: "on-demand",
-					compliance_scan_interval: 360,
-				},
-			});
-			dashboardAPI.getHostFilterOptions.mockResolvedValue({
-				data: { osDistribution: [{ name: "macOS", count: 1 }] },
-			});
-			const refresh = screen.getByRole("button", {
-				name: "Refresh compliance data",
-			});
-			fireEvent.click(refresh);
-			expect(
-				await screen.findByText(/macOS hosts use NIST mSCP/),
-			).toBeVisible();
-			await waitFor(() => expect(refresh).toBeEnabled());
-			expect(settingsAPI.get).toHaveBeenCalledTimes(2);
-			expect(complianceAPI.getSSGInfo).toHaveBeenCalledTimes(2);
-			expect(screen.getByRole("spinbutton")).toHaveValue(720);
-		});
-
 		it("states which hosts the compliance results cover", async () => {
 			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
 

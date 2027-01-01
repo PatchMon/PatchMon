@@ -811,12 +811,13 @@ GetHomepage is not sending the `Authorization` header correctly.
 - Re-encode the credentials; make sure you used `-n` with `echo` so no trailing newline ends up in the base64.
 - Confirm you're using `type: customapi`, as other widget types ignore arbitrary headers.
 
-#### Error: "Invalid API key"
+#### Error: "Invalid API key or secret" {#error-invalid-api-key}
 
-The key does not exist in PatchMon.
+The key does not exist in PatchMon, or the secret is wrong. Since 2.2.2 the answer does not say which. Before, it was `Invalid API key` or `Invalid API secret`.
 
 - Check **Settings → API integrations → GetHomepage** for the key.
-- Re-create the key if it's missing, update the GetHomepage config with the new credentials.
+- Encode the key and the secret again, see [Testing the endpoint directly](#testing-the-endpoint-directly).
+- If the key is missing or you no longer have the secret, create a new key and update the GetHomepage config with the new credentials.
 
 #### Error: "API key is disabled" / "API key has expired"
 
@@ -1220,7 +1221,7 @@ Look for 401 Unauthorized (wrong credentials) or 403 Forbidden (missing scope / 
 
 | Symptom | Likely cause | Fix |
 |---------|--------------|-----|
-| `401 Unauthorized` | Token key or secret wrong | Create a new credential in **Settings → API integrations → Scoped credentials** |
+| `401 Unauthorized` | Token key or secret wrong | Check both values. If you no longer have the secret, create a new credential in **Settings → API integrations → Scoped credentials** |
 | `403 Forbidden` with "IP address not allowed" | Allowlist on the credential blocks the controller | Edit the credential and add the controller's public IP, or remove the allowlist |
 | `403 Forbidden` with "This API key does not have permission to get host" | Credential lacks `host:get` | Edit the credential and tick **Read** under **Hosts** |
 | SSL cert error | Self-signed cert, or `verify_ssl: true` against an internal PKI | Install the CA chain on the controller, or temporarily set `verify_ssl: false` |
@@ -4021,6 +4022,7 @@ curl -s "https://patchmon.example.com/api/v1/auto-enrollment/script?type=proxmox
 - [Authentication](#integration-api-authentication)
 - [Available Scopes & Permissions](#available-scopes--permissions)
 - [How a Credential Behaves](#integration-api-credential-behaviour)
+  - [Before You Go Back to an Older Version](#integration-api-older-version)
 - [API Endpoints](#api-endpoints)
   - [List Hosts](#list-hosts)
   - [Get Host Statistics](#get-host-statistics)
@@ -4123,14 +4125,14 @@ You are the owner of each credential you create. Most permissions work only as l
 | **Permissions** | Yes | What the credential may do, listed by area. Tick at least one | **Hosts: Read** |
 | **Max Hosts Per Day** | With **Hosts: Create** | How many hosts the credential can create each day, from 1 to 1,000. The field appears when you tick **Create** under **Hosts** | `100` |
 | **Hosts it can reach** | Yes | **All hosts**, which includes hosts you add later, or **Only these host groups** | **All hosts** |
-| **Allowed IP Addresses** | No | Comma-separated IP addresses or CIDR ranges that can use the credential. Empty means any address | `192.168.1.100, 10.0.0.0/24` |
+| **Allowed IP Addresses** | No | Comma-separated IP addresses or CIDR ranges that can use the credential. Empty means any address. An entry that is not an address or a range is refused | `192.168.1.100, 10.0.0.0/24` |
 | **Expiration Date** | No | When the credential stops working, in your local time. Empty means never | `31/12/2027, 23:59` |
 
-**Permissions.** Each area, such as **Hosts** or **Compliance**, has its own actions. **Read** actions show data. **Write** actions change something or start a job. **Read everything** ticks every read action that you can give, and leaves the write actions as they are.
+**Permissions.** Each area, such as **Hosts** or **Compliance**, has its own actions. Actions marked **Write** change something or start a job. The others only read. **Read everything** ticks every action without the mark that you can give, and leaves the others as they are.
 
 An action is greyed out when you cannot give it, and the form says why:
 
-- **Your role needs ...**: you can give only what your own role may do.
+- **Your role needs the permission ...**: you can give only what your own role may do.
 - **Your licence does not include this module**: the area needs a licence module. This applies to **Vulnerabilities**.
 - **Not available in this version yet**: the action has no endpoint so far.
 
@@ -4139,7 +4141,7 @@ An action is greyed out when you cannot give it, and the form says why:
 You can change all of these later with **Edit**. The key, the secret and the owner stay the same.
 
 - An action that the credential already has stays, even if your role could not give it. An action you add must be one your role may give.
-- To let a credential reach more hosts, your role must cover every permission the credential has. Otherwise PatchMon answers `403` and saves nothing.
+- Some edits let a credential do more than before: enabling it, a later expiration date or none, more IP addresses, or more hosts. For these your role must cover every permission the credential has. Otherwise PatchMon answers `403` and saves nothing.
 
 ##### 3. Save Your Credentials
 
@@ -4198,10 +4200,10 @@ Most HTTP clients handle this automatically (for example, cURL's `-u` flag or Py
        │                  2. Validate credentials       │
        │                     a. Decode Base64           │
        │                     b. Find token by key       │
-       │                     c. Check is_active         │
-       │                     d. Check expiration        │
-       │                     e. Verify integration type │
-       │                     f. Verify secret (bcrypt)  │
+       │                     c. Verify secret (bcrypt)  │
+       │                     d. Check is_active         │
+       │                     e. Check expiration        │
+       │                     f. Verify integration type │
        │                     g. Check IP restrictions   │
        │                     h. Update last_used_at     │
        │                                                │
@@ -4226,20 +4228,19 @@ The server performs these checks sequentially. If any step fails, the request is
 
 1. **Authorization Header**: checks for `Authorization: Basic` header
 2. **Credential Format**: validates `key:secret` format after Base64 decoding
-3. **Token Existence**: looks up the token key in the database
-4. **Active Status**: verifies `is_active` flag is `true`
-5. **Expiration**: checks token has not expired (`expires_at`)
-6. **Integration Type**: confirms `metadata.integration_type` is `"api"`
-7. **Secret Verification**: compares provided secret against the bcrypt hash
+3. **Failed Sign-ins**: refuses the request with `429` after too many failed sign-ins, see [Failed sign-ins](#integration-api-failed-sign-ins)
+4. **Key and Secret**: looks up the token key in the database and compares the secret against the bcrypt hash. An unknown key and a wrong secret get the same answer
+5. **Active Status**: verifies `is_active` flag is `true`
+6. **Expiration**: checks token has not expired (`expires_at`)
+7. **Integration Type**: confirms `metadata.integration_type` is `"api"`
 8. **IP Restriction**: validates client IP against `allowed_ip_ranges` (if configured)
 9. **Last Used Update**: updates the `last_used_at` timestamp (occurs during authentication, before the handler runs)
 10. **Rate Limit**: counts the request against the credential's [rate limits](#integration-api-rate-limits)
-11. **Scope Validation**: verifies the credential has the required scope for the endpoint (handled by separate middleware)
-12. **Owner**: checks that the credential's owner may still do this, see [Owner check](#integration-api-owner-check) (not for `host:get` and `host:delete`)
-13. **Host Groups**: for a credential that is limited to host groups, checks the host in the path, see [Host group limit](#integration-api-host-group-limit)
-14. **Licence**: for vulnerability endpoints, checks that the licence includes the module
-
-Before all of these, an IP address with too many failed sign-ins is refused with `429`.
+11. **Valid Text**: refuses a request that is not valid text with `400`, see [Lists and pages](#integration-api-pages)
+12. **Scope Validation**: verifies the credential has the required scope for the endpoint (handled by separate middleware)
+13. **Owner**: checks that the credential's owner may still do this, see [Owner check](#integration-api-owner-check) (not for `host:get` and `host:delete`)
+14. **Host Groups**: for a credential that is limited to host groups, checks the host in the path, see [Host group limit](#integration-api-host-group-limit)
+15. **Licence**: for vulnerability endpoints, checks that the licence includes the module
 
 ---
 
@@ -4257,30 +4258,30 @@ This guide writes a scope as `resource:action`, for example `compliance:get`. Th
 
 #### All Scopes {#integration-api-all-scopes}
 
-The last column is what the owner's role needs. It is checked when you give the scope, and again on every request (except for `host:get` and `host:delete`, see [Owner check](#integration-api-owner-check)).
+The last column is what the owner's role needs, with the name on the **Roles** page. It is checked when you give the scope, and again on every request (except for `host:get` and `host:delete`, see [Owner check](#integration-api-owner-check)).
 
 | Scope | In the form | What it gives | Role permission |
 |-------|-------------|---------------|-----------------|
-| `host:get` | Hosts: Read | List hosts and read their details, packages, reports and notes | `can_view_hosts` and `can_view_packages` |
-| `host:create` | Hosts: Create | Add a host, with its groups, and receive its enrolment credentials once | `can_manage_hosts` |
-| `host:edit` | Hosts: Edit | Change a host's friendly name, notes and groups | `can_manage_hosts` |
-| `host:report` | Hosts: Request a report | Ask a host for a fresh report, and update its agent | `can_manage_hosts` |
-| `host:delete` | Hosts: Delete | Delete a host and its history | `can_manage_hosts` |
-| `host_group:get` | Host groups: Read | List host groups and the hosts in them | `can_view_hosts` |
-| `host_group:manage` | Host groups: Manage | Create, change and delete host groups. Not for a credential that is limited to host groups | `can_manage_hosts` |
-| `package:get` | Packages: Read | List packages and the hosts that have them | `can_view_packages` |
-| `repository:get` | Repositories: Read | List repositories and the hosts that use them | `can_view_hosts` |
-| `patching:get` | Patching: Read | List patch runs, read their output, and see when a run would start and what stands in its way | `can_view_hosts` |
-| `reboot:get` | Reboots: Read | Read the reboot history | `can_view_hosts` |
-| `compliance:get` | Compliance: Read | Read the summary, scans, results, rules and trends | `can_view_reports` |
-| `compliance:scan` | Compliance: Scan | Start and cancel compliance scans | `can_manage_compliance` |
-| `alert:get` | Alerts: Read | List alerts, and read their details, history and counts | `can_view_reports` |
-| `alert:manage` | Alerts: Manage | Assign, acknowledge and resolve alerts | `can_manage_alerts` |
-| `docker:get` | Docker: Read | List Docker hosts, containers, images, networks and volumes | `can_view_hosts` |
-| `docker:check` | Docker: Check images | Check for image updates | `can_manage_docker` |
-| `policy:get` | Host Policies: Read | Read policies, and the policy that applies to a host | `can_view_hosts` |
-| `vulnerability:get` | Vulnerabilities: Read | Read the summary, CVEs, affected packages and hosts, findings and scans. Needs the Vulnerabilities module | `can_view_hosts` |
-| `vulnerability:scan` | Vulnerabilities: Scan | Start a CVE scan. It counts towards the scan allowance. Needs the Vulnerabilities module | `can_manage_hosts` |
+| `host:get` | Hosts: Read | List hosts and read their details, packages, reports and notes | View Hosts (`can_view_hosts`) and View Packages (`can_view_packages`) |
+| `host:create` | Hosts: Create | Add a host, with its groups, and receive its enrolment credentials once | Manage Hosts (`can_manage_hosts`) |
+| `host:edit` | Hosts: Edit | Change a host's friendly name, notes and groups | Manage Hosts (`can_manage_hosts`) |
+| `host:report` | Hosts: Request a report | Ask a host for a fresh report, and update its agent | Manage Hosts (`can_manage_hosts`) |
+| `host:delete` | Hosts: Delete | Delete a host and its history | Manage Hosts (`can_manage_hosts`) |
+| `host_group:get` | Host groups: Read | List host groups and the hosts in them | View Hosts (`can_view_hosts`) |
+| `host_group:manage` | Host groups: Manage | Create, change and delete host groups. Not for a credential that is limited to host groups | Manage Hosts (`can_manage_hosts`) |
+| `package:get` | Packages: Read | List packages and the hosts that have them | View Packages (`can_view_packages`) |
+| `repository:get` | Repositories: Read | List repositories and the hosts that use them | View Hosts (`can_view_hosts`) |
+| `patching:get` | Patching: Read | List patch runs, read their output, and see when a run on a host would start and what stands in its way | View Hosts (`can_view_hosts`) |
+| `reboot:get` | Reboots: Read | Read the reboot history | View Hosts (`can_view_hosts`) |
+| `compliance:get` | Compliance: Read | Read the summary, scans, results, rules and trends | View Reports (`can_view_reports`) |
+| `compliance:scan` | Compliance: Scan | Start and cancel compliance scans | Manage Compliance (`can_manage_compliance`) |
+| `alert:get` | Alerts: Read | List alerts, and read their details, history and counts | View Reports (`can_view_reports`) |
+| `alert:manage` | Alerts: Manage | Assign, acknowledge and resolve alerts | Manage Alerts (`can_manage_alerts`) |
+| `docker:get` | Docker: Read | List Docker hosts, containers, images, networks and volumes | View Hosts (`can_view_hosts`) |
+| `docker:check` | Docker: Check images | Check for image updates | Manage Docker (`can_manage_docker`) |
+| `policy:get` | Host Policies: Read | Read policies, and the policy that applies to a host | View Hosts (`can_view_hosts`) |
+| `vulnerability:get` | Vulnerabilities: Read | Read the summary, CVEs, affected packages and hosts, findings and scans. Needs the Vulnerabilities module | View Hosts (`can_view_hosts`) |
+| `vulnerability:scan` | Vulnerabilities: Scan | Start a CVE scan. It counts towards the scan allowance. Needs the Vulnerabilities module | Manage Hosts (`can_manage_hosts`) |
 
 #### Host Resource
 
@@ -4324,7 +4325,7 @@ An answer never contains the enrolment credentials of a host, except once, when 
 #### Important Notes
 
 - Scopes are **explicit**: no inheritance or wildcards. Each action must be explicitly granted.
-- `get` does **not** automatically include `delete` or any other action. A write scope does not include `get` either.
+- `get` does **not** automatically include `delete` or any other action. A write scope does not include `get` either, and its answers show less without it, see [Answers of write requests](#integration-api-write-answers).
 - A credential without a working scope can do nothing: every request with it is refused with `403`.
 
 ---
@@ -4338,7 +4339,7 @@ The owner of a credential is the user who created it. On every request PatchMon 
 ```json
 {
   "error": "Access denied",
-  "message": "The owner of this API key no longer has the permission can_manage_compliance"
+  "message": "The owner of this API key no longer has the permission Manage Compliance"
 }
 ```
 
@@ -4355,6 +4356,9 @@ A credential with **Only these host groups** behaves as if the other hosts did n
 | A list, a count or a summary | Only what belongs to its hosts. Totals count only those hosts |
 | One host outside its groups, or a run, scan or alert of such a host | `404`, the same as for a host that does not exist |
 | Alerts that belong to no host | Left out |
+| Alerts about snapshots and storage of guests | Shown without the names, because their text names other hosts |
+| Names of host groups, in `host_groups` of a host and in its effective policy | Only the credential's own groups |
+| Docker images | Without `created_at` |
 | Host Policies | The default policy, and the policies assigned to its groups or hosts |
 | `POST /host_groups`, and `PATCH` or `DELETE /host_groups/:id` | `403` |
 | `POST /docker/image_checks`, which asks every Docker host | `403`. Use the check for one host |
@@ -4370,9 +4374,10 @@ If you delete a group, the credential does not reach more hosts. A credential wh
 | What | Limit |
 |------|-------|
 | `GET` requests of one credential | 3,000 a minute |
+| Large reads of one credential, all together (see below) | 60 a minute |
 | Other requests of one credential | 60 a minute |
-| Failed sign-ins (`401`) from one IP address | 60 in 5 minutes. After that, all requests with Basic Authentication from this address are refused until the 5 minutes are over |
 | `POST /docker/image_checks` | 6 a minute, together with the same button in the web interface |
+| `POST /hosts/:id/docker/image_check` | 6 a minute for all hosts together, with the same button in the web interface |
 
 Above a limit PatchMon answers `429` with a `Retry-After` header. Wait that many seconds before you try again.
 
@@ -4383,6 +4388,30 @@ Above a limit PatchMon answers `429` with a `Retry-After` header. Wait that many
 ```
 
 These limits are fixed. The `RATE_LIMIT_*` settings do not change them.
+
+**Large reads** go through the data of many hosts:
+
+- `GET /alerts`
+- `GET /compliance/summary`, `GET /compliance/rules` and `GET /compliance/rules/:id`
+- `GET /vulnerabilities/summary`, `GET /vulnerabilities/cves` and `GET /vulnerabilities/packages`
+- `GET /packages`, for a credential that is limited to host groups
+
+PatchMon keeps their answers for a short time, so an answer can be up to 45 seconds old. After a change through this API it works them out again. A change in the web interface, or a new report from a host, can take the 45 seconds to show.
+
+**Without Redis.** PatchMon counts requests in Redis. If it cannot reach Redis, reads go on without these limits. Requests that change something or start a job, including `DELETE /hosts/:id`, do nothing and are answered with `503` and a `Retry-After` header.
+
+#### Failed Sign-Ins {#integration-api-failed-sign-ins}
+
+An unknown key and a wrong secret get the same answer, `401` with `Invalid API key or secret`. PatchMon limits them:
+
+| What | Limit |
+|------|-------|
+| Failed sign-ins with one key from one address | 60 in 5 minutes |
+| Failed sign-ins from one address, with any key | 300 in 5 minutes |
+
+An address is one IPv4 address, or a /64 network for IPv6. Above a limit PatchMon answers `429` with a `Retry-After` header, **even if the secret is now right**. A credential that signed in from this address in the last 24 hours with the same secret is not held up. Requests with a disabled or expired credential count as failed too. Requests from an address that is not allowed (`403`) do not.
+
+If Redis cannot be reached, PatchMon keeps these counts in its own memory.
 
 #### Hosts per Day {#integration-api-hosts-per-day}
 
@@ -4401,9 +4430,9 @@ Every request that changes something or starts a job is written to the `audit_lo
 
 - Reads are not written to it. Neither are requests that fail to sign in, for example with a wrong secret.
 - Of the write requests above the rate limit, only the first in each minute is written.
-- A change to a credential's host group limit is written as `api_credential_host_groups_changed`, with the old and new groups.
+- Creating, changing and deleting a credential is written as `api_credential_created`, `api_credential_changed` and `api_credential_deleted`, with the old and new values of what changed. The secret is never written. The same events cover GetHomepage keys and auto-enrolment tokens, see `credential_type`.
 
-A compliance scan that a credential starts carries `api_credential_id` and `api_credential_name` in the API. The name stays when you delete the credential.
+A compliance scan that a credential starts carries `api_credential_id` and `api_credential_name` in the API. In PatchMon, the compliance pages and the host's page show **Started by API credential** with its name. The name stays when you delete the credential.
 
 #### Lists and Pages {#integration-api-pages}
 
@@ -4424,8 +4453,42 @@ The answer says how many rows and pages there are:
 
 - `search` finds a part of the text, in upper or lower case. Other filters need the exact value unless their description says otherwise.
 - Filters that are yes or no take `true` or `false`.
-- A value that a parameter does not accept is answered with `400` and, for example, `Invalid value for page`.
+- A value that a parameter does not accept is answered with `400` and, for example, `Invalid value for page`. A filter may have at most 200 characters.
+- Parameters that an endpoint does not know are ignored. `GET /hosts` also ignores values of `include` that it does not know, and the package reports and the agent queue of a host use their default for a `limit` they cannot use.
 - A body may have at most 64 KB. A larger one is answered with `413`.
+
+**On every endpoint** a request must be valid text. Since 2.2.2, a query with a broken `%` sequence, a plain `;`, bytes that are not UTF-8 or a null character is answered with `400` and `The query holds characters that are not valid text`. Before, PatchMon ignored parameters that it could not decode. The same applies to the path and the body. Encode special characters in values, for example `%25` for `%` and `%3B` for `;`. With cURL, use `-G --data-urlencode "search=50%"`.
+
+#### Answers of Write Requests {#integration-api-write-answers}
+
+A write scope alone does not show what is stored. Without the read scope of the same area, an answer holds only the ID and what you sent:
+
+| Request | Full answer needs | Without it |
+|---------|-------------------|------------|
+| Create or change a host | `host:get` | `id` and the fields you sent. A new host still comes with its `enrolment` |
+| Create or change a host group | `host_group:get` | `id` and the fields you sent |
+| Act on, assign or unassign an alert | `alert:get` | `id` and `last_action` or `assigned_to_user_id` |
+| Start a compliance scan | `host:get` | No `agent_connected` |
+| Check all hosts for image updates | `docker:get` | No `hosts_offline` |
+
+For example, `{"action": "acknowledged"}` with only `alert:manage`:
+
+```json
+{
+  "id": "ee0e8400-e29b-41d4-a716-446655440009",
+  "last_action": "acknowledged"
+}
+```
+
+#### Before You Go Back to an Older Version {#integration-api-older-version}
+
+Versions before 2.2.2 do not know the host group limit. A credential that is limited to host groups would reach **every host** there, with everything `host:get` and `host:delete` allow.
+
+1. Before you go back, write down which credentials have a host group limit: **Settings → API integrations → Scoped credentials** shows them as **Only host groups**.
+2. Click **Disable** on each of them, and stop the scripts that use them.
+3. If you restore a backup, look at the list again as soon as the older version runs. The backup brings each credential back as it was then, so one you switched off can be active again, without a limit. Disable it again before you start any script.
+
+See [Before you go back to an older version](https://patchmon.net/docs/patchmon-operator-guide#before-you-go-back-to-an-older-version) in the Operator Guide for the rest.
 
 ---
 
@@ -5232,7 +5295,7 @@ curl -X POST -u "patchmon_ae_abc123:your_secret_here" \
   https://patchmon.example.com/api/v1/api/hosts
 ```
 
-**Response (201 Created):**
+**Response (201 Created)**, if the credential also has `host:get`. Without it, `host` has only `id`, `friendly_name` and `host_group_ids`:
 
 ```json
 {
@@ -5298,7 +5361,9 @@ curl -X PATCH -u "patchmon_ae_abc123:your_secret_here" \
   https://patchmon.example.com/api/v1/api/hosts/HOST_UUID
 ```
 
-**Response (200 OK):** `host`, with the same fields as in [Create Host](#integration-api-create-host).
+**Response (200 OK):** `host`, with the same fields as in [Create Host](#integration-api-create-host). Without `host:get` it has only `id` and the fields you sent.
+
+Either every change is made or none.
 
 A group can bring a Host Policy that patches or reboots the host by itself. Check the policies of a group before a script adds hosts to it. PatchMon refuses a change of groups with `403` and a `code` if the owner's role may not cause what the policy does.
 
@@ -5370,7 +5435,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 }
 ```
 
-Creating or changing a group returns it as `host_group`. Deleting one returns `{"deleted": {"id": "..."}}`. A name that another group has is refused with `409`.
+Creating or changing a group returns it as `host_group`, in full if the credential also has `host_group:get`. Deleting one returns `{"deleted": {"id": "..."}}`. A name that another group has is refused with `409`.
 
 The hosts of a group have `host_id`, `friendly_name`, `hostname`, `ip`, `os_type`, `os_version`, `status` and `last_update`.
 
@@ -5413,7 +5478,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 
 The hosts of a package have `host_id`, `friendly_name`, `hostname`, `os_type`, `os_version`, `current_version`, `available_version`, `needs_update`, `is_security_update` and `last_checked`.
 
-For a credential that reaches all hosts, the three counts come from statistics that PatchMon refreshes periodically, so they can be a few minutes behind. For a credential that is limited to host groups they are counted at that moment.
+For a credential that reaches all hosts, the three counts come from statistics that PatchMon refreshes periodically, so they can be a few minutes behind. For a credential that is limited to host groups they are counted from its own hosts, and the list is a [large read](#integration-api-rate-limits).
 
 ---
 
@@ -5609,11 +5674,12 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 ```
 
 - The **summary** counts the latest completed scan of each profile on each host: `hosts_total`, `hosts_enabled`, `hosts_scanned`, `passed`, `failed`, `warnings`, `skipped`, `not_applicable`, `average_score`, `last_scan_at`, and the same per profile in `profiles`.
+- The summary and the rules are [large reads](#integration-api-rate-limits).
 - A **result** has `rule_id`, `rule_ref`, `title`, `severity`, `section`, `status`, `finding`, `actual`, `expected` and `remediation`.
 - **Rules** are those of the latest scans, with `hosts_passed`, `hosts_failed` and `hosts_warned`. One rule also has `description`, `rationale` and `remediation`.
 - To get the latest scans together with your hosts, use `GET /api/v1/api/hosts?include=compliance`.
 
-**Starting a scan** returns `202` with `host_id`, `job_id`, `agent_connected` and `message`. If the host is offline, the scan waits until its agent connects again. A scan started through the API never changes the host.
+**Starting a scan** returns `202` with `host_id`, `job_id` and `message`, and with `agent_connected` if the credential also has `host:get`. If the host is offline, the scan waits until its agent connects again. A scan started through the API never changes the host.
 
 | HTTP Code | Error | Description |
 |-----------|-------|-------------|
@@ -5646,7 +5712,7 @@ curl -X POST -u "patchmon_ae_abc123:your_secret_here" \
   https://patchmon.example.com/api/v1/api/alerts/ALERT_UUID/action
 ```
 
-**Response (200 OK):** the alert, with the same fields as in the list:
+**Response (200 OK):** the alert, with the same fields as in the list. Without `alert:get` only the [ID and the change](#integration-api-write-answers):
 
 ```json
 {
@@ -5673,6 +5739,8 @@ curl -X POST -u "patchmon_ae_abc123:your_secret_here" \
 |----------|--------------|
 | `resolved`, `done` | Closes the alert |
 | `acknowledged`, `investigating`, `escalated`, `silenced`, `unsilenced` | Records the step and keeps the alert active. A closed alert becomes active again |
+
+The list of alerts is a [large read](#integration-api-rate-limits), so a new alert can take up to 45 seconds to show in it. To watch for alerts, ask once a minute or use `GET /api/v1/api/alerts/counts`.
 
 There is no endpoint that lists users. You find the ID of a user in `assigned_to_user_id` of an alert that is assigned to them. A user who does not exist or is not active is refused with `400`.
 
@@ -5725,7 +5793,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 
 - One image also has `update_checks`, the result of the check on each host.
 - The options of a volume are not in the answer, because they can hold a password.
-- Checking **all** hosts returns `202` with `hosts_asked` and `hosts_offline`. Hosts that are offline are not asked.
+- Checking **all** hosts returns `202` with `hosts_asked`, and with `hosts_offline` if the credential also has `docker:get`. Hosts that are offline are not asked.
 - Checking **one** host returns `202` with `host_id` and `message`, or `409` if its agent is not connected.
 
 ---
@@ -5838,7 +5906,8 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 }
 ```
 
-- CVEs are listed worst first: known exploited ones, then by severity and CVSS score. A CVE has the status of the host where it is easiest to act on, in the order of the table above. `packages` holds up to 50 names.
+- CVEs are listed worst first: known exploited ones, then by severity and CVSS score. A CVE has the status of the host where it is easiest to act on, in the order of the table above. `packages` holds up to 50 names, and `summary` at most 2,000 characters here.
+- The summary, the list of CVEs and the list of packages are [large reads](#integration-api-rate-limits).
 - The **hosts of a CVE** have one row for each affected package: `host_id`, `friendly_name`, `hostname`, `package`, `installed_version`, `fixed_version`, `candidate_version`, `status`, `first_seen` and `last_seen`, among others.
 - The **hosts** list has `risk`, `cves`, `critical`, `high`, `medium`, `low`, `known_exploited`, `fixable`, `scanned`, `last_scan_at` and `reboot_pending`, among others. The highest risk comes first.
 - A host that has not been scanned has no CVEs in any list. Check `scanned` before you read an empty answer as good news.
@@ -5875,6 +5944,8 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 ```
 
 **429 Too Many Requests**: Above a [rate limit](#integration-api-rate-limits). Wait for the seconds in `Retry-After`.
+
+**503 Service Unavailable**: The server cannot reach its database, or cannot reach Redis for a request that changes something. Without Redis, nothing was changed. Wait for the seconds in `Retry-After`.
 
 **500 Internal Server Error**: Unexpected server error:
 ```json
@@ -6518,7 +6589,7 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 #### Monitoring & Auditing
 
 - Check "Last Used" timestamps regularly in the Integrations settings page
-- Look for `api_credential_write` in the `audit_logs` table to see what credentials changed, see [Audit log](#integration-api-audit-log)
+- Look for `api_credential_write` in the `audit_logs` table to see what credentials changed, and for `api_credential_changed` to see who changed a credential, see [Audit log](#integration-api-audit-log)
 - Investigate credentials that have not been used in 30+ days
 - Review all active credentials monthly
 - Remove credentials for decommissioned systems
@@ -6543,11 +6614,10 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 |---------------|-----------|-------|----------|
 | `Missing or invalid authorization header` | 401 | No `Authorization` header, or it doesn't start with `Basic ` | Use `-u key:secret` with cURL, or set `Authorization: Basic <base64>` header |
 | `Invalid credentials format` | 401 | Base64-decoded value doesn't contain a colon separator | Check format is `key:secret` and ensure no extra characters |
-| `Invalid API key` | 401 | Token key not found in the database | Verify the credential exists in Settings → API integrations → Scoped credentials |
+| `Invalid API key or secret` | 401 | The token key does not exist, or the secret is wrong. Before 2.2.2 these were two messages, `Invalid API key` and `Invalid API secret` | Verify the credential exists in Settings → API integrations → Scoped credentials, and check the secret. If you no longer have it, create a new credential (secrets cannot be retrieved) |
 | `API key is disabled` | 401 | Credential has been manually deactivated | Re-enable in Settings → API integrations → Scoped credentials, or create a new credential |
 | `API key has expired` | 401 | The expiration date has passed | Create a new credential to replace the expired one |
 | `Invalid API key type` | 401 | The credential's `integration_type` is not `"api"` | Create the credential under **Scoped credentials** |
-| `Invalid API secret` | 401 | Secret doesn't match the stored bcrypt hash | Create a new credential (secrets cannot be retrieved) |
 | `IP address not allowed` | 403 | Client IP is not in the credential's `allowed_ip_ranges` | Add your IP: `curl https://ifconfig.me` to find it |
 | `Access denied`, with the message `This API key does not have permission to {action} {resource}` | 403 | Credential is missing the required scope | Edit the credential and add the required permission |
 | `Access denied`, with the message `This API key does not have access to {resource}` | 403 | The resource is not included in the credential's scopes at all | Edit the credential's scopes to include the resource |
@@ -6557,13 +6627,14 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 | `Access denied`, with the message `This API key is limited to other host groups` | 403 | The request names a host group outside the credential's groups | Send only groups the credential reaches |
 | `module not available in your plan` | 402 | The licence does not include the Vulnerabilities module, or it is read-only | Check **Settings → Licence** |
 | `Invalid value for ...` | 400 | A query parameter has a value it does not accept | See the parameters of the endpoint |
+| `The query holds characters that are not valid text`, or the same for the path or the request body | 400 | A broken `%` sequence, a plain `;`, or bytes that are not UTF-8 | [Encode the values](#integration-api-pages) |
 | `Too many requests. Try again later.` | 429 | Above a [rate limit](#integration-api-rate-limits), or too many failed sign-ins from this address | Wait for the seconds in `Retry-After`. Check for a script that uses an old secret |
 | `Rate limit exceeded` | 429 | The credential has created its hosts for today | Wait until midnight UTC, or raise **Max Hosts Per Day** |
 | `Host not found` | 404 | The host UUID does not exist, or the credential is limited to host groups that do not hold the host | Verify the UUID from the list hosts endpoint |
 | `Invalid host ID format` | 400 | The host ID is not a valid UUID (DELETE endpoint) | Ensure the ID is a valid UUID format |
 | `Failed to delete host` | 500 | Unexpected error during host deletion | Check PatchMon server logs for details |
 | `Failed to fetch hosts` | 500 | Unexpected server error | Check PatchMon server logs for details |
-| `Temporarily unavailable, try again shortly` | 503 | The server cannot reach its database | Wait for the seconds in `Retry-After`, then try again; check the PatchMon server logs |
+| `Temporarily unavailable, try again shortly` | 503 | The server cannot reach its database, or cannot reach Redis and the request would change something | Wait for the seconds in `Retry-After`, then try again; check the PatchMon server logs |
 
 #### Debug Tips
 

@@ -907,6 +907,11 @@ func lockHost(ctx context.Context, q *db.Queries, hostID string, within []string
 	if _, err := q.LockHostRow(ctx, hostID); err != nil || within == nil {
 		return err
 	}
+	return lockWithin(ctx, q, hostID, within)
+}
+
+// lockWithin locks the memberships of within of a host that is locked already. It returns ErrOutsideHostGroups for a host in none.
+func lockWithin(ctx context.Context, q *db.Queries, hostID string, within []string) error {
 	in, err := q.LockHostGroupMembershipsWithin(ctx, db.LockHostGroupMembershipsWithinParams{HostID: hostID, GroupIds: within})
 	if err == nil && len(in) == 0 {
 		err = ErrOutsideHostGroups

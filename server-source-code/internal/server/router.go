@@ -600,7 +600,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			reads := handler.NewAPIReadsHandler(dbProvider)
 			mountAPIRoutes(api, apiHandlers{
 				hosts: apiHostsHandler.WithScopeCheck(api.Refused), reads: reads, workingHost: workingHost,
-				writes:   handler.NewAPIWritesHandler(reads, hostsHandler, hostGroupsHandler, complianceHandler, alertsHandler, dockerHandler, patchingHandler, usersStore, api.May),
+				writes:   handler.NewAPIWritesHandler(reads, hostsHandler, hostGroupsHandler, complianceHandler, alertsHandler, dockerHandler, patchingHandler, hostRebootsHandler, usersStore, api.May),
 				policies: policiesHandler,
 			})
 			for _, m := range moduleRoutes {

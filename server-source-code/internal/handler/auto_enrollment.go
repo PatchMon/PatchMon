@@ -29,6 +29,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -249,6 +250,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if writeNoRoom(w, err) {
 		return
 	}
+	if groupGone(err) {
+		Error(w, http.StatusBadRequest, "Host group not found")
+		return
+	}
 	if errors.Is(err, store.ErrTokenOwner) {
 		Error(w, http.StatusConflict, "A client user cannot own an active token")
 		return
@@ -421,6 +426,10 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if writeNoRoom(w, err) {
+		return
+	}
+	if groupGone(err) {
+		Error(w, http.StatusBadRequest, "Host group not found")
 		return
 	}
 	if errors.Is(err, store.ErrTokenOwner) {
@@ -1066,3 +1075,8 @@ func generateEnrollmentCredentials() (tokenKey, tokenSecret, hashedSecret string
 type scopeError struct{ msg string }
 
 func (e *scopeError) Error() string { return e.msg }
+
+func groupGone(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503" && strings.Contains(pgErr.ConstraintName, "host_group")
+}

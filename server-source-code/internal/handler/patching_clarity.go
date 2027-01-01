@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/alerts"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -400,74 +401,86 @@ func (h *PatchingHandler) notifyDeclined(r *http.Request, run *db.GetPatchRunByI
 // RetryRun handles POST /patching/runs/:id/retry: a new run with the failed run's parameters, requested by the caller.
 func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	out := h.retryRun(w, r, id)
+	if out == nil {
+		return
+	}
+	resp := triggerResponse(out, false)
+	h.addSnapshotWarning(r.Context(), resp, out.NotReady)
+	resp["retry_of"] = id
+	JSON(w, http.StatusOK, resp)
+}
+
+// retryRun creates the run that retries run id. It answers a refusal itself and then returns nil.
+func (h *PatchingHandler) retryRun(w http.ResponseWriter, r *http.Request, id string) *triggerOutcome {
 	if !isValidPatchUUID(id) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid run ID"})
-		return
+		return nil
 	}
 	src, err := h.patchRuns.GetByID(r.Context(), id)
 	if err != nil {
 		h.log.Error("patching: get run for retry error", "patch_run_id", id, "error", err)
 		JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load patch run"})
-		return
+		return nil
 	}
 	if src == nil {
 		JSON(w, http.StatusNotFound, map[string]string{"error": "Patch run not found"})
-		return
+		return nil
 	}
 	if src.DryRun {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "A dry run cannot be retried as a patch run; start a new dry run instead", "code": "use_retry_validation"})
-		return
+		return nil
 	}
 	if !store.IsRetryableRunStatus(src.Status) {
 		writeRunRequestError(w, notRetryable())
-		return
+		return nil
 	}
 	if src.RetriedAsRunID != nil {
 		writeRunRequestError(w, alreadyRetried(src.RetriedAsRunID))
-		return
+		return nil
 	}
 	if _, _, fromPolicy := policyRunTiming(src.PolicySnapshot); fromPolicy {
 		JSON(w, http.StatusConflict, map[string]string{
 			"error": "This run was started by a host policy or rollout, which starts its next run itself. Start a new run from the host if you need one now",
 			"code":  "policy_run",
 		})
-		return
+		return nil
 	}
 	var opts struct {
 		ScheduleOverride string `json:"schedule_override"`
 	}
 	if r.Body != nil && refusedBody(w, decodeJSON(r, &opts)) {
-		return
+		return nil
 	}
 	body, e := retryTriggerBody(src)
 	if e != nil {
 		writeRunRequestError(w, e)
-		return
+		return nil
 	}
 	body.ScheduleOverride = opts.ScheduleOverride
 	body.retryOf = &src.ID
 	if e := body.validate(); e != nil {
 		writeRunRequestError(w, e)
-		return
+		return nil
 	}
 	if e := h.rebootPolicyRefusal(r, body.RebootPolicy); e != nil {
 		writeRunRequestError(w, e)
-		return
+		return nil
 	}
 	host, ok := loadHost(w, r, h.hosts, src.HostID)
 	if !ok {
-		return
+		return nil
 	}
 	if store.IsWindowsOSType(host.OSType) && body.PatchType == "patch_package" {
 		left, err := h.stillPendingWindowsNames(r.Context(), host.ID, host.AgentVersion, body.PackageNames)
 		if err != nil {
 			h.log.Error("patching: resolve windows targets for retry error", "patch_run_id", id, "error", err)
 			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to resolve patch targets"})
-			return
+			return nil
 		}
 		if len(left) == 0 {
 			JSON(w, http.StatusConflict, map[string]string{"error": "Nothing is left to install: every update in this run is already installed", "code": "nothing_to_install"})
-			return
+			return nil
 		}
 		body.PackageNames, body.PackageName = left, ""
 	}
@@ -479,7 +492,7 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		writeRunRequestError(w, e)
-		return
+		return nil
 	}
 	if h.audit != nil {
 		meta := map[string]any{"source_run_id": id, "patch_run_id": out.PatchRunID, "host_id": src.HostID, "patch_type": src.PatchType}
@@ -487,10 +500,7 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 			h.log.Warn("patching: retry audit write failed", "patch_run_id", out.PatchRunID, "error", err)
 		}
 	}
-	resp := triggerResponse(out, false)
-	h.addSnapshotWarning(r.Context(), resp, out.NotReady)
-	resp["retry_of"] = id
-	JSON(w, http.StatusOK, resp)
+	return out
 }
 
 // stillPendingWindowsNames drops the updates a failed run already installed, which no longer resolve as pending.
@@ -516,6 +526,12 @@ func (h *PatchingHandler) stillPendingWindowsNames(ctx context.Context, hostID s
 }
 
 const alreadyRetriedCode = "already_retried"
+
+func dryRunNotUsable() *runRequestError {
+	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{
+		"error": "Only a dry run of this host that has passed and was not used yet can be used. Start a new dry run", "code": "dry_run_not_usable",
+	}}
+}
 
 func notRetryable() *runRequestError {
 	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{
@@ -594,7 +610,7 @@ func (h *PatchingHandler) Preflight(w http.ResponseWriter, r *http.Request) {
 
 	timing := h.manualRunTimingFrom(ctx, hostID, eff)
 	schedule := map[string]interface{}{"run_at": timing.startISO(), "delayed": time.Until(timing.runAt) > 0, "timing_error": timing.problemPtr(),
-		"policy_id": timing.policyID, "policy_name": timing.displayName(), "patch_delay_type": timing.schedule.PatchDelayType, "timing_source": timing.source}
+		"policy_id": timing.policyID, "policy_name": timing.displayName(), "patch_delay_type": timing.schedule.PatchDelayType, "timing_source": shownSource(timing.source, apiscope.Groups(ctx))}
 
 	rebootDefault := eff.Reboot.RebootPolicy
 	if rebootDefault == "" {

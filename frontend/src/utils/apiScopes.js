@@ -28,7 +28,15 @@ export const hasAnyScope = (scopes) =>
 
 export const canCreateHosts = (scopes) => hasScope(scopes, "host", "create");
 
+export const canStartRuns = (scopes) => hasScope(scopes, "patching", "run");
+
+export const canPatchOrReboot = (scopes) =>
+	canStartRuns(scopes) || hasScope(scopes, "reboot", "run");
+
 export const isReadAction = (action) => action.key === "get";
+
+export const isRefusedByLimit = (action) =>
+	action.works_with_group_limit === false;
 
 export const readCatalogue = (data) => {
 	if (!Array.isArray(data?.resources))

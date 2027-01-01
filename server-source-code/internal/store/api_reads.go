@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/url"
 	"strings"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 )
 
 // The reads of the scoped API. Each keeps its rows, counts and totals to the host groups of the credential in ctx.
@@ -152,6 +154,8 @@ const (
 	apiRunColumns = `pr.id, pr.host_id, ` + apiHostColumns + `, pr.patch_type,
 		COALESCE(pr.package_names, CASE WHEN pr.package_name IS NOT NULL THEN jsonb_build_array(pr.package_name) END) AS package_names,
 		pr.status, pr.dry_run, pr.reboot_policy, pr.reboot_required, pr.policy_name, pr.batch_id, pr.validation_run_id, pr.retried_as_run_id,
+		(SELECT x.id FROM patch_runs x WHERE pr.dry_run AND pr.status = 'approved' AND x.validation_run_id = pr.id ORDER BY x.created_at DESC, x.id DESC LIMIT 1) AS used_by_run_id,
+		COALESCE(pr.policy_snapshot ? 'used_without_approval', FALSE) AS used_without_approval,
 		left(pr.error_message, 1024) AS error_message, pr.failure_cause, pr.decline_reason, pr.scheduled_at, pr.started_at, pr.completed_at, pr.created_at, pr.updated_at,
 		split_part(COALESCE(u.username, pr.requested_by_username_snapshot), '@', 1) AS requested_by, split_part(au.username, '@', 1) AS approved_by,
 		pr.api_credential_id, pr.api_credential_name`
@@ -165,8 +169,11 @@ const (
 // APIPatchRuns lists patch runs.
 func APIPatchRuns(ctx context.Context, p url.Values) *APIQuery {
 	q := NewAPIQuery(ctx, p)
+	credential, _ := apiscope.CredentialOf(ctx)
+	own := q.Arg(credential) + "::text"
 	return q.Where(q.Hosts("pr.host_id")).Filter("host_id", "pr.host_id = %s").Filter("status", "pr.status = %s").
-		OneOf("patch_type", "pr.patch_type = %s", "patch_all", "patch_package").Flag("dry_run", "pr.dry_run", "NOT pr.dry_run").
+		OneOf("patch_type", "pr.patch_type = %s", "patch_all", "patch_package").Flag("dry_run", "pr.dry_run", "NOT pr.dry_run").Filter("batch_id", "pr.batch_id = %s").
+		Flag("started_by_this_credential", "pr.api_credential_id = "+own, "pr.api_credential_id IS DISTINCT FROM "+own).
 		Select(apiRunColumns, apiRunTables, "pr.created_at DESC, pr.id")
 }
 

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/config"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
@@ -240,7 +241,7 @@ type rebootRequest struct {
 }
 
 func rebootConflict(msg string) *runRequestError {
-	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": msg}}
+	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": msg, "code": "active_reboot"}}
 }
 
 // schedule records a reboot for host and queues its dispatch.
@@ -276,9 +277,10 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 			return nil, &runRequestError{Status: http.StatusInternalServerError, Body: map[string]interface{}{"error": "Failed to check the host's patch runs"}}
 		}
 		if hold != nil {
-			return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": hold.Message(), "held_by": runHoldToResponse(hold)}}
+			return nil, &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": hold.Message(), "code": activeRunCode, "held_by": runHoldToResponse(hold)}}
 		}
 	}
+	credentialID, credentialName := apiscope.CredentialOf(ctx)
 	row, err := h.reboots.Create(ctx, store.NewHostReboot{
 		HostID:         host.ID,
 		Source:         req.source,
@@ -288,7 +290,12 @@ func (h *HostRebootsHandler) schedule(ctx context.Context, host *models.Host, re
 		ScheduledAt:    req.scheduledAt,
 		BootTimeBefore: host.BootTime,
 		Reason:         req.reason,
+
+		APICredentialID: credentialID, APICredentialName: credentialName,
 	})
+	if errors.Is(err, store.ErrOutsideHostGroups) || errors.Is(err, store.ErrPatchRunHostNotFound) {
+		return nil, &runRequestError{Status: http.StatusNotFound, Body: map[string]interface{}{"error": "Host not found"}}
+	}
 	if errors.Is(err, store.ErrHostHasActiveReboot) {
 		return nil, rebootConflict(activeRebootMessage)
 	}
@@ -602,6 +609,7 @@ func (h *HostRebootsHandler) List(w http.ResponseWriter, r *http.Request) {
 			ScheduledAt: rows[i].ScheduledAt, SentAt: rows[i].SentAt, CompletedAt: rows[i].CompletedAt,
 			BootTimeBefore: rows[i].BootTimeBefore, BootTimeAfter: rows[i].BootTimeAfter, ErrorMessage: rows[i].ErrorMessage,
 			CreatedAt: rows[i].CreatedAt, UpdatedAt: rows[i].UpdatedAt, Reason: rows[i].Reason, CancelRequestedAt: rows[i].CancelRequestedAt,
+			ApiCredentialID: rows[i].ApiCredentialID, ApiCredentialName: rows[i].ApiCredentialName,
 		}
 		out[i] = rebootToResponse(&row)
 		out[i]["requested_by_username"] = rows[i].RequestedByUsername
@@ -904,6 +912,10 @@ func rebootToResponse(r *db.HostReboot) map[string]interface{} {
 		"boot_time_after":  pgtime.PtrTz(r.BootTimeAfter),
 		"error_message":    r.ErrorMessage,
 		"reason":           r.Reason,
+
+		"api_credential_id":   r.ApiCredentialID,
+		"api_credential_name": r.ApiCredentialName,
+
 		"cancel_requested": r.CancelRequestedAt.Valid && (r.Status == store.RebootStatusSent || r.Status == store.RebootStatusRebooting),
 		"created_at":       pgTimeToISOPtr(r.CreatedAt),
 		"updated_at":       pgTimeToISOPtr(r.UpdatedAt),

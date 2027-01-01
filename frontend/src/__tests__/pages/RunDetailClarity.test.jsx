@@ -275,4 +275,24 @@ describe("RunDetail clarity", () => {
 			),
 		).toBeInTheDocument();
 	});
+
+	it("links a dry run that was used without an approval to its patch run", async () => {
+		const used = {
+			...baseRun,
+			status: "approved",
+			dry_run: true,
+			used_by_run_id: NEW_RUN_ID,
+			used_without_approval: true,
+			completed_at: new Date().toISOString(),
+		};
+		getRunById.mockResolvedValue(used);
+		renderPage();
+		expect(
+			await screen.findByRole("link", { name: "View the patch run" }),
+		).toHaveAttribute("href", `/patching/runs/${NEW_RUN_ID}`);
+		expect(
+			screen.getByRole("heading", { name: "Used for a patch run on web-1." }),
+		).toBeInTheDocument();
+		expect(screen.queryByText("Approved")).toBeNull();
+	});
 });

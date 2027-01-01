@@ -2,6 +2,7 @@ import { AlertTriangle } from "lucide-react";
 import { useId } from "react";
 import {
 	canCreateHosts,
+	canStartRuns,
 	describeScopes,
 	hasAnyScope,
 	listInWords,
@@ -67,6 +68,7 @@ const ScopedCredentialFields = ({
 				catalogueQuery={catalogueQuery}
 				scopes={scopes}
 				storedScopes={storedScopes}
+				limited={limited}
 				onChange={(next) => onChange({ scopes: next })}
 				required={required}
 			/>
@@ -118,6 +120,8 @@ const ScopedCredentialFields = ({
 						<p className="min-w-0 [overflow-wrap:anywhere]">
 							<strong>This credential can {listInWords(risky)}.</strong>{" "}
 							{reachText(limited, resolveGroups(groupIds, groupsQuery))}
+							{canStartRuns(scopes) &&
+								" Do not share it with people who approve runs: they could start a run with it and approve that run themselves."}
 						</p>
 					</div>
 				)}

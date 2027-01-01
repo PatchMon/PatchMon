@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -50,9 +51,13 @@ func (e *policyPermissionError) Error() string { return e.msg }
 
 var (
 	errAutoPatchPermission = &policyPermissionError{code: "patching_permission_required",
-		msg: "Starting patch runs automatically needs the can_manage_patching permission"}
+		msg: `Starting or changing automatic patch runs needs the "Manage Patching" permission`}
 	errAutoRebootPermission = &policyPermissionError{code: "reboot_permission_required",
 		msg: "Patching that reboots hosts on its own needs the can_reboot_hosts permission"}
+	errAutoPatchScope = &policyPermissionError{code: "patching_permission_required",
+		msg: `Starting or changing automatic patch runs needs the scope patching:run on this API key`}
+	errAutoRebootScope = &policyPermissionError{code: "reboot_permission_required",
+		msg: `Patching that reboots hosts on its own needs the scope reboot:run on this API key`}
 	errIntegrationsPermission = &policyPermissionError{code: "integrations_permission_required",
 		msg: "Changing integration settings needs the can_manage_hosts permission"}
 	errReportingPermission = &policyPermissionError{code: "reporting_permission_required",
@@ -63,6 +68,8 @@ var errRebootSettingPermission = &policyPermissionError{code: "reboot_permission
 	msg: "Rebooting after patching needs the can_reboot_hosts permission"}
 
 const approvalRulesPermissionCode = "approval_rules_permission_required"
+
+const approvalRulesKeyMessage = "An API key cannot remove the second approver requirement (approval.approver_must_differ) from hosts"
 
 const approvalRulesPermissionMessage = "Removing the second approver requirement (approval.approver_must_differ) from hosts needs the can_manage_approval_rules permission"
 
@@ -97,6 +104,33 @@ func roleHasPermission(r *http.Request, perms *store.PermissionsStore, perm stri
 	return err == nil && p != nil && middleware.HasPermission(p, perm)
 }
 
+// may reports whether the caller may do what perm allows. A request with an API credential also needs the scope that stands for perm,
+// and can never loosen an approval rule.
+func (g *PolicyGuard) may(r *http.Request, perm string) bool {
+	if !roleHasPermission(r, g.perms, perm) {
+		return false
+	}
+	token := middleware.GetApiToken(r.Context())
+	if token == nil {
+		return true
+	}
+	scopes, err := apiscope.Parse(token.Scopes)
+	if err != nil {
+		return false
+	}
+	switch perm {
+	case "can_manage_patching":
+		return scopesCanPatch(scopes)
+	case "can_reboot_hosts":
+		return scopesCanReboot(scopes)
+	case "can_view_hosts":
+		return apiscope.Has(scopes, "host", "get")
+	case "can_manage_hosts":
+		return true
+	}
+	return false
+}
+
 // hostLister lists the hosts a write can change, read inside the write's transaction; nil means every host.
 type hostLister func(ctx context.Context, q *db.Queries) ([]string, error)
 
@@ -107,12 +141,13 @@ func (g *PolicyGuard) For(r *http.Request, hosts hostLister) store.PolicyWriteCh
 		return nil
 	}
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	return &automationCheck{hosts: hosts, actor: actor,
-		canPatch:     roleHasPermission(r, g.perms, "can_manage_patching"),
-		canReboot:    roleHasPermission(r, g.perms, "can_reboot_hosts"),
-		canHosts:     roleHasPermission(r, g.perms, "can_manage_hosts"),
-		canApprovals: roleHasPermission(r, g.perms, "can_manage_approval_rules"),
-		canViewHosts: roleHasPermission(r, g.perms, "can_view_hosts"),
+	return &automationCheck{hosts: hosts, actor: actor, withKey: middleware.GetApiToken(r.Context()) != nil,
+		ownerPatch: roleHasPermission(r, g.perms, "can_manage_patching"), ownerReboot: roleHasPermission(r, g.perms, "can_reboot_hosts"),
+		canPatch:     g.may(r, "can_manage_patching"),
+		canReboot:    g.may(r, "can_reboot_hosts"),
+		canHosts:     g.may(r, "can_manage_hosts"),
+		canApprovals: g.may(r, "can_manage_approval_rules"),
+		canViewHosts: g.may(r, "can_view_hosts"),
 		audit:        g.refusalAudit(r)}
 }
 
@@ -124,7 +159,11 @@ func (g *PolicyGuard) ForGroups(r *http.Request, hosts hostLister) store.PolicyW
 	}
 	c := g.For(r, hosts).(*automationCheck)
 	if g.audit != nil {
-		entry := newAuditEntry(r, auditEventGroupSettingsChanged, c.actor, "", true, map[string]any{"path": r.URL.Path})
+		meta := map[string]any{"path": r.URL.Path}
+		if key := middleware.GetApiToken(r.Context()); key != nil {
+			meta["credential_id"], meta["credential_name"] = key.ID, key.TokenName
+		}
+		entry := newAuditEntry(r, auditEventGroupSettingsChanged, c.actor, "", true, meta)
 		c.groupAudit = &entry
 	}
 	return c
@@ -258,21 +297,24 @@ func hostsOfPolicies(ids ...string) hostLister {
 }
 
 type automationCheck struct {
-	hosts          hostLister
-	actor          string
-	canPatch       bool
-	canReboot      bool
-	canHosts       bool
-	canApprovals   bool
-	canViewHosts   bool
-	audit          func(*policyPermissionError, map[string]any)
-	ids            []string
-	before         map[string]policy.Automation
-	approvalBefore map[string]bool
-	integBefore    map[string]policy.IntegrationSettings
-	reportBefore   policy.HostReporting
-	assignedBefore policy.AssignedSections
-	groupAudit     *store.AuditEntry
+	hosts   hostLister
+	actor   string
+	withKey bool
+	// ownerPatch and ownerReboot are what the role allows, so that a refusal names the scope only when the scope is what is missing.
+	ownerPatch, ownerReboot bool
+	canPatch                bool
+	canReboot               bool
+	canHosts                bool
+	canApprovals            bool
+	canViewHosts            bool
+	audit                   func(*policyPermissionError, map[string]any)
+	ids                     []string
+	before                  map[string]policy.Automation
+	approvalBefore          map[string]bool
+	integBefore             map[string]policy.IntegrationSettings
+	reportBefore            policy.HostReporting
+	assignedBefore          policy.AssignedSections
+	groupAudit              *store.AuditEntry
 }
 
 func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
@@ -306,10 +348,9 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 	return err
 }
 
-// After refuses when a host goes from manual to automatic runs without can_manage_patching, or ends up
-// with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts, or changes
-// a host's effective integrations or host-down alerts, or what an assignment says about either even for a
-// group without hosts, without can_manage_hosts. Otherwise it writes pending config for the
+// After refuses when a host ends up with automatic runs in a form it did not have before without can_manage_patching,
+// or, when those runs reboot, without can_reboot_hosts, or changes a host's effective integrations or host-down alerts,
+// or what an assignment says about either even for a group without hosts, without can_manage_hosts. Otherwise it writes pending config for the
 // hosts whose effective integrations changed.
 func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	after, approval, err := policy.AutomationAndApprovalFor(ctx, q, c.ids)
@@ -325,6 +366,9 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 		}
 		if len(loosened) > 0 {
 			e := approvalRulesRefusal(loosened, c.canViewHosts)
+			if c.withKey {
+				e.msg = approvalRulesKeyMessage
+			}
 			if c.audit != nil {
 				n := len(loosened)
 				e.record = func() { c.audit(e, map[string]any{"hosts": n}) }
@@ -334,11 +378,21 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	}
 	for id, a := range after {
 		b := c.before[id]
-		if a.Automatic() && !b.Automatic() && !c.canPatch {
-			return errAutoPatchPermission
+		if !a.Automatic() || a.Same(b) {
+			continue
 		}
-		if a.Automatic() && a.Reboots() && !a.Same(b) && !c.canReboot {
-			return errAutoRebootPermission
+		patch, reboot := errAutoPatchPermission, errAutoRebootPermission
+		if c.withKey && c.ownerPatch {
+			patch = errAutoPatchScope
+		}
+		if c.withKey && c.ownerReboot {
+			reboot = errAutoRebootScope
+		}
+		if !c.canPatch {
+			return patch
+		}
+		if a.Reboots() && !c.canReboot {
+			return reboot
 		}
 	}
 	integ, err := policy.IntegrationsFor(ctx, q, c.ids)

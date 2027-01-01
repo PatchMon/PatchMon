@@ -143,7 +143,11 @@ type Querier interface {
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelFleetCode(ctx context.Context, arg CancelFleetCodeParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
+	// A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
+	CancelPatchRunOfClosedCredential(ctx context.Context, id string) (CancelPatchRunOfClosedCredentialRow, error)
 	CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQueuedRebootsAskedForByParams) error
+	// A reboot after a patch run follows that run.
+	CancelRebootOfClosedCredential(ctx context.Context, id string) (CancelRebootOfClosedCredentialRow, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
 	CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error)
 	// A snapshot is only made of the guest that passed the proof.
@@ -843,6 +847,7 @@ type Querier interface {
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
 	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
 	GetWorkspace(ctx context.Context, id string) (MspWorkspace, error)
+	GiveBackDryRun(ctx context.Context, id string) error
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
 	GroupsInAfterRules(ctx context.Context, groupIds []string) (bool, error)
@@ -960,6 +965,7 @@ type Querier interface {
 	ListAlertHistoryByAlertID(ctx context.Context, arg ListAlertHistoryByAlertIDParams) ([]ListAlertHistoryByAlertIDRow, error)
 	ListAllCalendarFeeds(ctx context.Context) ([]ListAllCalendarFeedsRow, error)
 	ListAllHostIDs(ctx context.Context) ([]string, error)
+	ListApprovedDryRuns(ctx context.Context, ids []string) ([]ListApprovedDryRunsRow, error)
 	// Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
 	ListAssignedSections(ctx context.Context) ([]ListAssignedSectionsRow, error)
 	ListAttentionFailedRuns(ctx context.Context, arg ListAttentionFailedRunsParams) ([]ListAttentionFailedRunsRow, error)
@@ -1726,6 +1732,8 @@ type Querier interface {
 	UpsertVulnMatchCache(ctx context.Context, arg UpsertVulnMatchCacheParams) error
 	UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskHistoryParams) error
 	UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int64, error)
+	// A dry run that a host policy or rollout made belongs to that policy's own run.
+	UseValidatedDryRun(ctx context.Context, arg UseValidatedDryRunParams) (int64, error)
 	// Whether the server stopped hard while it ran this scan, or while it ran another one of the same inventory.
 	VulnScanStopped(ctx context.Context, arg VulnScanStoppedParams) (bool, error)
 	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.

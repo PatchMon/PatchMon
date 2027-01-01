@@ -67,11 +67,13 @@ import {
 } from "../../utils/runOutcome";
 import {
 	isPreparing,
+	isUsedDryRun,
 	RUN_REBOOT_LOOKUP_LIMIT,
 	restartNeedsLookup,
 	restartStillMoving,
 	restartVerdictPending,
 	runRebootFor,
+	USED_DRY_RUN,
 } from "../../utils/runPhases";
 import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
 
@@ -751,6 +753,17 @@ const RunDetail = () => {
 										{formatDate(run.scheduled_at)}
 									</SummaryRow>
 								)}
+
+							{isUsedDryRun(run) && run.used_by_run_id && (
+								<SummaryRow label={USED_DRY_RUN} icon={Shield}>
+									<Link
+										to={`/patching/runs/${run.used_by_run_id}`}
+										className="text-primary-600 dark:text-primary-400 hover:underline"
+									>
+										View the patch run
+									</Link>
+								</SummaryRow>
+							)}
 
 							{/* Link to related run (validation ↔ patch) */}
 							{run.validation_run_id && (

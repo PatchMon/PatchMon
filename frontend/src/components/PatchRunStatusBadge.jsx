@@ -1,3 +1,4 @@
+import { isUsedDryRun, USED_DRY_RUN } from "../utils/runPhases";
 import { QueuedStatusBadge } from "./QueuedStatusBadge";
 
 const STATUS_MAP = {
@@ -94,7 +95,7 @@ export function PatchRunStatusBadge({ run }) {
 		<span
 			className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${s.class}`}
 		>
-			{s.label}
+			{isUsedDryRun(run) ? USED_DRY_RUN : s.label}
 		</span>
 	);
 }

@@ -50,6 +50,7 @@ func mountAPIRoutes(api *middleware.ApiRoutes, h apiHandlers) {
 		host   = apiscope.LimitHost
 		filter = apiscope.LimitFilter
 		refuse = apiscope.LimitRefuse
+		body   = apiscope.LimitBody
 	)
 	get := func(pattern, resource string, limit apiscope.Limit, f http.HandlerFunc, cost ...middleware.Cost) {
 		api.Handle(http.MethodGet, pattern, resource, "get", limit, f, cost...)
@@ -94,6 +95,16 @@ func mountAPIRoutes(api *middleware.ApiRoutes, h apiHandlers) {
 	get("/hosts/{hostId}/patching/preview", "patching", host, h.writes.PatchPreview)
 	get("/hosts/{hostId}/patching/preflight", "patching", host, h.writes.PatchPreflight)
 	get("/reboots", "reboot", filter, h.reads.Reboots)
+	job := func(pattern, resource, action string, limit apiscope.Limit, f http.HandlerFunc) {
+		api.Handle(http.MethodPost, pattern, resource, action, limit, api.Once(f))
+	}
+	job("/hosts/{hostId}/patching/dry_run", "patching", "dry_run", host, h.writes.StartDryRun)
+	job("/hosts/{hostId}/patching/run", "patching", "run", host, h.writes.StartPatchRun)
+	job("/patching/runs", "patching", "run", body, h.writes.StartPatchRuns)
+	job("/patching/runs/{runId}/retry", "patching", "run", host, h.writes.RetryPatchRun)
+	job("/patching/runs/{runId}/stop", "patching", "stop", host, h.writes.StopPatchRun)
+	job("/hosts/{hostId}/reboot", "reboot", "run", host, behind(h.workingHost, h.writes.RebootHost))
+	job("/reboots/{rebootId}/cancel", "reboot", "run", host, h.writes.CancelReboot)
 
 	get("/compliance/summary", "compliance", filter, h.reads.ComplianceSummary, middleware.CostHeavy)
 	get("/compliance/scans", "compliance", filter, h.reads.ComplianceScans)

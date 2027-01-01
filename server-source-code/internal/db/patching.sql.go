@@ -24,6 +24,41 @@ func (q *Queries) ActivateScheduledPatchRun(ctx context.Context, id string) (int
 	return result.RowsAffected(), nil
 }
 
+const cancelPatchRunOfClosedCredential = `-- name: CancelPatchRunOfClosedCredential :one
+WITH closed AS (
+    SELECT r.id, CASE WHEN t.id IS NULL THEN 'deleted' ELSE 'disabled' END AS what
+    FROM patch_runs r LEFT JOIN auto_enrollment_tokens t ON t.id = r.api_credential_id
+    WHERE r.id = $1 AND r.api_credential_id IS NOT NULL AND r.approved_by_user_id IS NULL AND t.is_active IS NOT TRUE
+      AND (r.status IN ('queued', 'scheduled', 'pending_validation') OR (r.status = 'running' AND r.phase = 'pre'))
+    FOR UPDATE OF r
+)
+UPDATE patch_runs r SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
+    error_message = 'The API key "' || COALESCE(r.api_credential_name, '') || '" was ' || closed.what || ' before this run started, so the run did not start'
+FROM closed
+WHERE r.id = closed.id
+RETURNING r.host_id, r.api_credential_id, r.api_credential_name, r.error_message
+`
+
+type CancelPatchRunOfClosedCredentialRow struct {
+	HostID            string  `json:"host_id"`
+	ApiCredentialID   *string `json:"api_credential_id"`
+	ApiCredentialName *string `json:"api_credential_name"`
+	ErrorMessage      *string `json:"error_message"`
+}
+
+// A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
+func (q *Queries) CancelPatchRunOfClosedCredential(ctx context.Context, id string) (CancelPatchRunOfClosedCredentialRow, error) {
+	row := q.db.QueryRow(ctx, cancelPatchRunOfClosedCredential, id)
+	var i CancelPatchRunOfClosedCredentialRow
+	err := row.Scan(
+		&i.HostID,
+		&i.ApiCredentialID,
+		&i.ApiCredentialName,
+		&i.ErrorMessage,
+	)
+	return i, err
+}
+
 const cancelUnapprovedPolicyRun = `-- name: CancelUnapprovedPolicyRun :execrows
 UPDATE patch_runs SET status = 'cancelled', error_message = $1, completed_at = NOW(), updated_at = NOW()
 WHERE id = $2 AND status IN ('queued', 'scheduled') AND NOT dry_run
@@ -368,8 +403,8 @@ func (q *Queries) CreatePatchPolicyExclusion(ctx context.Context, arg CreatePatc
 }
 
 const createPatchRun = `-- name: CreatePatchRun :exec
-INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, actions, created_at, updated_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), $27, NOW(), NOW())
+INSERT INTO patch_runs (id, host_id, job_id, patch_type, package_name, package_names, status, shell_output, triggered_by_user_id, dry_run, scheduled_at, policy_id, policy_name, policy_snapshot, validation_run_id, approved_by_user_id, windows_include_updates, windows_include_apps, macos_scope, reboot_policy, batch_id, dispatch_deadline, run_options, package_versions, approval_required_by_policy, requested_by_user_id_snapshot, requested_by_username_snapshot, actions, api_credential_id, api_credential_name, created_at, updated_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, (SELECT username FROM users WHERE id = $26), $27, $28, $29, NOW(), NOW())
 `
 
 type CreatePatchRunParams struct {
@@ -400,6 +435,8 @@ type CreatePatchRunParams struct {
 	ApprovalRequiredByPolicy  *bool            `json:"approval_required_by_policy"`
 	RequestedByUserIDSnapshot *string          `json:"requested_by_user_id_snapshot"`
 	Actions                   []byte           `json:"actions"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 }
 
 // patch_runs
@@ -432,6 +469,8 @@ func (q *Queries) CreatePatchRun(ctx context.Context, arg CreatePatchRunParams) 
 		arg.ApprovalRequiredByPolicy,
 		arg.RequestedByUserIDSnapshot,
 		arg.Actions,
+		arg.ApiCredentialID,
+		arg.ApiCredentialName,
 	)
 	return err
 }
@@ -1109,6 +1148,16 @@ func (q *Queries) GetUnclassifiedFailedPatchRun(ctx context.Context, id string) 
 	return i, err
 }
 
+const giveBackDryRun = `-- name: GiveBackDryRun :exec
+UPDATE patch_runs SET status = 'validated', policy_snapshot = policy_snapshot - 'used_without_approval', updated_at = NOW()
+WHERE id = $1 AND dry_run AND status = 'approved' AND policy_snapshot ? 'used_without_approval'
+`
+
+func (q *Queries) GiveBackDryRun(ctx context.Context, id string) error {
+	_, err := q.db.Exec(ctx, giveBackDryRun, id)
+	return err
+}
+
 const hostHasActivePatchRun = `-- name: HostHasActivePatchRun :one
 SELECT EXISTS(SELECT 1 FROM patch_runs WHERE host_id = $1 AND status IN ('queued', 'pending_validation', 'running'))
 `
@@ -1142,7 +1191,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -1181,6 +1230,8 @@ type ListActivePatchRunsRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -1226,11 +1277,46 @@ func (q *Queries) ListActivePatchRuns(ctx context.Context) ([]ListActivePatchRun
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
 			&i.TriggeredByUsername,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listApprovedDryRuns = `-- name: ListApprovedDryRuns :many
+SELECT d.id, COALESCE(d.policy_snapshot ? 'used_without_approval', FALSE)::boolean AS without_approval,
+    COALESCE((SELECT r.id FROM patch_runs r WHERE r.validation_run_id = d.id ORDER BY r.created_at DESC, r.id DESC LIMIT 1), '')::text AS used_by_run_id
+FROM patch_runs d
+WHERE d.id = ANY($1::text[]) AND d.dry_run AND d.status = 'approved'
+`
+
+type ListApprovedDryRunsRow struct {
+	ID              string `json:"id"`
+	WithoutApproval bool   `json:"without_approval"`
+	UsedByRunID     string `json:"used_by_run_id"`
+}
+
+func (q *Queries) ListApprovedDryRuns(ctx context.Context, ids []string) ([]ListApprovedDryRunsRow, error) {
+	rows, err := q.db.Query(ctx, listApprovedDryRuns, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListApprovedDryRunsRow
+	for rows.Next() {
+		var i ListApprovedDryRunsRow
+		if err := rows.Scan(&i.ID, &i.WithoutApproval, &i.UsedByRunID); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1431,7 +1517,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -1487,6 +1573,8 @@ type ListPatchRunsRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -1543,6 +1631,8 @@ func (q *Queries) ListPatchRuns(ctx context.Context, arg ListPatchRunsParams) ([
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1654,7 +1744,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -1710,6 +1800,8 @@ type ListPatchRunsOrderByCompletedAtRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -1763,6 +1855,8 @@ func (q *Queries) ListPatchRunsOrderByCompletedAt(ctx context.Context, arg ListP
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1787,7 +1881,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -1843,6 +1937,8 @@ type ListPatchRunsOrderByCompletedAtAscRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -1896,6 +1992,8 @@ func (q *Queries) ListPatchRunsOrderByCompletedAtAsc(ctx context.Context, arg Li
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -1920,7 +2018,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -1976,6 +2074,8 @@ type ListPatchRunsOrderByCreatedAtAscRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -2029,6 +2129,8 @@ func (q *Queries) ListPatchRunsOrderByCreatedAtAsc(ctx context.Context, arg List
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -2053,7 +2155,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -2109,6 +2211,8 @@ type ListPatchRunsOrderByStartedAtRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -2162,6 +2266,8 @@ func (q *Queries) ListPatchRunsOrderByStartedAt(ctx context.Context, arg ListPat
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -2186,7 +2292,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -2242,6 +2348,8 @@ type ListPatchRunsOrderByStartedAtAscRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -2295,6 +2403,8 @@ func (q *Queries) ListPatchRunsOrderByStartedAtAsc(ctx context.Context, arg List
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -2319,7 +2429,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -2375,6 +2485,8 @@ type ListPatchRunsOrderByStatusRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -2428,6 +2540,8 @@ func (q *Queries) ListPatchRunsOrderByStatus(ctx context.Context, arg ListPatchR
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -2452,7 +2566,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.reboot_policy, pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username, du.username AS declined_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -2508,6 +2622,8 @@ type ListPatchRunsOrderByStatusDescRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -2561,6 +2677,8 @@ func (q *Queries) ListPatchRunsOrderByStatusDesc(ctx context.Context, arg ListPa
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -2585,7 +2703,7 @@ SELECT pr.id, pr.host_id, pr.job_id, pr.patch_type, pr.package_name, pr.package_
     (CASE WHEN jsonb_typeof(pr.packages_affected) = 'array' THEN jsonb_array_length(pr.packages_affected) ELSE 0 END)::int AS packages_affected_count,
     pr.validation_run_id, pr.created_at, pr.updated_at, pr.windows_include_updates, pr.windows_include_apps, pr.macos_scope, pr.dispatch_deadline,
     pr.approval_required_by_policy, pr.requested_by_user_id_snapshot, pr.failure_cause, pr.failure_evidence, pr.declined_at, pr.decline_reason,
-    pr.agent_end_pending,
+    pr.agent_end_pending, pr.api_credential_id, pr.api_credential_name,
     h.friendly_name AS host_friendly_name, h.hostname AS host_hostname, h.os_type AS host_os_type, u.username AS triggered_by_username
 FROM patch_runs pr
 LEFT JOIN hosts h ON pr.host_id = h.id
@@ -2634,6 +2752,8 @@ type ListRecentPatchRunsRow struct {
 	DeclinedAt                pgtype.Timestamp `json:"declined_at"`
 	DeclineReason             *string          `json:"decline_reason"`
 	AgentEndPending           bool             `json:"agent_end_pending"`
+	ApiCredentialID           *string          `json:"api_credential_id"`
+	ApiCredentialName         *string          `json:"api_credential_name"`
 	HostFriendlyName          *string          `json:"host_friendly_name"`
 	HostHostname              *string          `json:"host_hostname"`
 	HostOsType                *string          `json:"host_os_type"`
@@ -2679,6 +2799,8 @@ func (q *Queries) ListRecentPatchRuns(ctx context.Context, arg ListRecentPatchRu
 			&i.DeclinedAt,
 			&i.DeclineReason,
 			&i.AgentEndPending,
+			&i.ApiCredentialID,
+			&i.ApiCredentialName,
 			&i.HostFriendlyName,
 			&i.HostHostname,
 			&i.HostOsType,
@@ -3546,6 +3668,26 @@ func (q *Queries) UpdatePatchRunValidated(ctx context.Context, arg UpdatePatchRu
 		arg.ErrorMessage,
 		arg.ID,
 	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const useValidatedDryRun = `-- name: UseValidatedDryRun :execrows
+UPDATE patch_runs SET status = 'approved', policy_snapshot = COALESCE(policy_snapshot, '{}'::jsonb) || '{"used_without_approval": true}', updated_at = NOW()
+WHERE id = $1 AND host_id = $2 AND dry_run AND status = 'validated'
+  AND (policy_snapshot ->> 'source') IS DISTINCT FROM 'policy'
+`
+
+type UseValidatedDryRunParams struct {
+	ID     string `json:"id"`
+	HostID string `json:"host_id"`
+}
+
+// A dry run that a host policy or rollout made belongs to that policy's own run.
+func (q *Queries) UseValidatedDryRun(ctx context.Context, arg UseValidatedDryRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useValidatedDryRun, arg.ID, arg.HostID)
 	if err != nil {
 		return 0, err
 	}

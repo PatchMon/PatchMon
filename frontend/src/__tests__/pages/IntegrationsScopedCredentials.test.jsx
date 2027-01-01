@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import Integrations from "../../pages/settings/Integrations";
 import api from "../../utils/api";
 
@@ -26,9 +27,6 @@ vi.mock("../../contexts/SettingsContext", () => ({
 }));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 vi.mock("../../contexts/ToastContext", () => ({ useToast: () => toast }));
-vi.mock("../../contexts/ConfirmContext", () => ({
-	useConfirm: () => vi.fn(() => Promise.resolve(true)),
-}));
 const groups = vi.hoisted(() => ({ list: [] }));
 vi.mock("../../utils/api", () => ({
 	default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
@@ -134,7 +132,9 @@ const show = () =>
 			<MemoryRouter
 				initialEntries={["/settings/integrations?tab=scoped-credentials"]}
 			>
-				<Integrations />
+				<ConfirmProvider>
+					<Integrations />
+				</ConfirmProvider>
 			</MemoryRouter>
 		</QueryClientProvider>,
 	);
@@ -391,6 +391,38 @@ describe("host group limit", () => {
 		expect(screen.queryByRole("alert")).toBeNull();
 	});
 
+	it("warns at a ticked action that a limited credential is refused", async () => {
+		const WARNING =
+			"The server will refuse this while the credential is limited to host groups.";
+		scopesAnswer = () =>
+			Promise.resolve({
+				data: {
+					resources: [
+						resource("host", "Hosts", [
+							action("get", "Read"),
+							action("edit", "Edit", { works_with_group_limit: true }),
+						]),
+						resource("host_group", "Host groups", [
+							action("manage", "Manage", { works_with_group_limit: false }),
+						]),
+					],
+				},
+			});
+		await openCreate();
+		const manage = button("Host groups Manage Write");
+		press("Hosts Read");
+		press("Hosts Edit Write");
+		fireEvent.click(manage);
+		expect(screen.queryByText(WARNING)).toBeNull();
+		fireEvent.click(screen.getByRole("radio", { name: /only these/i }));
+		expect(screen.getAllByText(WARNING)).toHaveLength(1);
+		expect(manage).toHaveAccessibleDescription(
+			expect.stringContaining(WARNING),
+		);
+		fireEvent.click(manage);
+		expect(screen.queryByText(WARNING)).toBeNull();
+	});
+
 	it("does not warn when there was no limit", async () => {
 		await openEdit();
 		fireEvent.click(screen.getByRole("radio", { name: /only these/i }));
@@ -430,6 +462,77 @@ describe("host group limit", () => {
 			"false",
 		);
 		expect(screen.getByRole("radio", { name: "All hosts" })).toBeChecked();
+	});
+});
+
+describe("sharing with approvers", () => {
+	it("is warned about for starting runs only", async () => {
+		await openCreate();
+		press("Hosts Delete Write");
+		const warning = screen.getByText(/^This credential can/).parentElement;
+		expect(warning).not.toHaveTextContent("approve runs");
+		press("Patching Run Write");
+		expect(warning).toHaveTextContent(
+			"Do not share it with people who approve runs",
+		);
+	});
+});
+
+describe("disabling and deleting", () => {
+	const JOBS =
+		"Runs and reboots this credential started and that are still waiting will be cancelled. Runs a second person approved go on.";
+	const open = async (extra) => {
+		tokens = [token(extra)];
+		show();
+		await screen.findByRole("button", { name: "Edit" });
+	};
+	const inDialog = (name) =>
+		fireEvent.click(
+			within(screen.getByRole("dialog")).getByRole("button", { name }),
+		);
+
+	it.each([[{ patching: ["run"] }], [{ reboot: ["run"] }]])(
+		"asks before disabling %j",
+		async (scopes) => {
+			await open({ scopes });
+			press("Disable");
+			expect(await screen.findByText(JOBS)).toBeVisible();
+			expect(screen.queryByText("This action cannot be undone")).toBeNull();
+			inDialog("Cancel");
+			await waitFor(() => expect(screen.queryByText(JOBS)).toBeNull());
+			expect(api.patch).not.toHaveBeenCalled();
+			press("Disable");
+			await screen.findByText(JOBS);
+			inDialog("Disable credential");
+			expect(await sent(api.patch)).toEqual({ is_active: false });
+		},
+	);
+
+	it("does not ask when the credential cannot patch or reboot", async () => {
+		await open({ scopes: { patching: ["get", "dry_run", "stop"] } });
+		press("Disable");
+		expect(await sent(api.patch)).toEqual({ is_active: false });
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it("does not ask before enabling", async () => {
+		await open({ scopes: { patching: ["run"] }, is_active: false });
+		press("Enable");
+		expect(await sent(api.patch)).toEqual({ is_active: true });
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it.each([
+		[{ patching: ["run"] }, 1],
+		[{ host: ["get"] }, 0],
+	])("deleting %j mentions waiting jobs %i times", async (scopes, times) => {
+		api.delete.mockResolvedValue({ data: {} });
+		await open({ scopes });
+		press("Delete Ansible");
+		await screen.findByRole("dialog");
+		expect(screen.queryAllByText(JOBS)).toHaveLength(times);
+		inDialog("Delete token");
+		await waitFor(() => expect(api.delete).toHaveBeenCalledTimes(1));
 	});
 });
 

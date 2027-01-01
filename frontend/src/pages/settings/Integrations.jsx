@@ -38,6 +38,7 @@ import { hostGroupsQuery } from "../../queries/pageQueries";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
 import {
 	canCreateHosts,
+	canPatchOrReboot,
 	readCatalogue,
 	widensLimit,
 } from "../../utils/apiScopes";
@@ -200,6 +201,9 @@ const EMPTY_FORM = {
 	allowed_host_group_ids: [],
 	limit_error: "",
 };
+
+const WAITING_JOBS_WARNING =
+	"Runs and reboots this credential started and that are still waiting will be cancelled. Runs a second person approved go on.";
 
 const SaveProblem = ({ id, problem }) =>
 	problem ? (
@@ -405,10 +409,19 @@ const Integrations = () => {
 		}
 	};
 
+	const waiting_jobs_warning = (id) => {
+		const token = tokens.find((t) => t.id === id);
+		return token?.metadata?.integration_type === "api" &&
+			canPatchOrReboot(token.scopes)
+			? WAITING_JOBS_WARNING
+			: undefined;
+	};
+
 	const delete_token = async (id, name) => {
 		const confirmed = await confirm({
 			title: "Delete token",
 			message: `Are you sure you want to delete the token "${name}"?`,
+			warning: waiting_jobs_warning(id),
 			confirmLabel: "Delete token",
 		});
 		if (!confirmed) return;
@@ -432,6 +445,19 @@ const Integrations = () => {
 	);
 
 	const toggle_token_active = async (id, current_status) => {
+		const warning = current_status ? waiting_jobs_warning(id) : undefined;
+		if (warning) {
+			const name = tokens.find((t) => t.id === id).token_name;
+			const confirmed = await confirm({
+				title: "Disable credential",
+				subtitle: null,
+				message: `Are you sure you want to disable the credential "${name}"?`,
+				warning,
+				confirmLabel: "Disable credential",
+			});
+			if (!confirmed) return;
+		}
+
 		try {
 			await api.patch(`/auto-enrollment/tokens/${id}`, {
 				is_active: !current_status,

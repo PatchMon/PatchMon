@@ -1,9 +1,10 @@
-import { CheckSquare, RefreshCw, Square } from "lucide-react";
+import { AlertTriangle, CheckSquare, RefreshCw, Square } from "lucide-react";
 import { useId, useRef } from "react";
 import {
 	describeScopes,
 	hasScope,
 	isReadAction,
+	isRefusedByLimit,
 	refusalReason,
 	toggleScope,
 	withAllReads,
@@ -18,6 +19,7 @@ const ActionOption = ({
 	reason,
 	held,
 	showReason,
+	limited,
 	onToggle,
 }) => {
 	const id = useId();
@@ -77,13 +79,31 @@ const ActionOption = ({
 							This credential already has it. You can keep or remove it.
 						</span>
 					)}
+					{checked && limited && isRefusedByLimit(action) && (
+						<span className="mt-0.5 flex items-start gap-1 font-medium text-warning-700 dark:text-warning-300">
+							<AlertTriangle
+								aria-hidden="true"
+								className="mt-0.5 h-3 w-3 flex-shrink-0"
+							/>
+							<span className="min-w-0">
+								The server will refuse this while the credential is limited to
+								host groups.
+							</span>
+						</span>
+					)}
 				</span>
 			</span>
 		</button>
 	);
 };
 
-const ResourceScopes = ({ resource, scopes, storedScopes, onChange }) => {
+const ResourceScopes = ({
+	resource,
+	scopes,
+	storedScopes,
+	limited,
+	onChange,
+}) => {
 	const headingId = useId();
 	return (
 		<section aria-labelledby={headingId} className="py-3 first:pt-0 last:pb-0">
@@ -113,6 +133,7 @@ const ResourceScopes = ({ resource, scopes, storedScopes, onChange }) => {
 						held={hasScope(storedScopes, resource.key, action.key)}
 						reason={refusalReason(resource, action)}
 						showReason={resource.available}
+						limited={limited}
 						onToggle={() =>
 							onChange(toggleScope(scopes, resource.key, action.key))
 						}
@@ -127,6 +148,7 @@ const ApiScopePicker = ({
 	catalogueQuery,
 	scopes,
 	storedScopes,
+	limited,
 	onChange,
 	required = false,
 }) => {
@@ -190,6 +212,7 @@ const ApiScopePicker = ({
 								resource={resource}
 								scopes={scopes}
 								storedScopes={storedScopes}
+								limited={limited}
 								onChange={onChange}
 							/>
 						))}

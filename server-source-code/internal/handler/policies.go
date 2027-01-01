@@ -1146,15 +1146,19 @@ func shownPolicy(e *policy.Effective, allowed []string) *policy.Effective {
 	shown := *e
 	shown.Sources = make(map[string]policy.Source, len(e.Sources))
 	for field, src := range e.Sources {
-		if !slices.Contains(allowed, src.GroupID) {
-			src.GroupID, src.GroupName = "", ""
-		}
-		shown.Sources[field] = src
+		shown.Sources[field] = shownSource(src, allowed)
 	}
 	if !slices.Contains(allowed, shown.WinningPolicy.GroupID) {
 		shown.WinningPolicy.GroupID, shown.WinningPolicy.GroupName = "", ""
 	}
 	return &shown
+}
+
+func shownSource(src policy.Source, allowed []string) policy.Source {
+	if allowed != nil && !slices.Contains(allowed, src.GroupID) {
+		src.GroupID, src.GroupName = "", ""
+	}
+	return src
 }
 
 const upgradeNotesPerKind = 50
