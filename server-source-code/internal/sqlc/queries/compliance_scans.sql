@@ -129,7 +129,7 @@ RETURNING id, host_id, profile_id, started_at, completed_at, status,
           score, error_message, raw_output, created_at, updated_at;
 
 -- name: ListRunningComplianceScansOfHost :many
-SELECT cs.id, cp.type AS profile_type, cs.api_credential_id, cs.api_credential_name
+SELECT cs.id, cs.started_at, cp.type AS profile_type, cs.api_credential_id, cs.api_credential_name
 FROM compliance_scans cs JOIN compliance_profiles cp ON cp.id = cs.profile_id
 WHERE cs.host_id = $1 AND cs.status = 'running'
 ORDER BY cs.started_at, cs.id
@@ -137,6 +137,25 @@ FOR UPDATE OF cs;
 
 -- name: DeleteRunningComplianceScans :exec
 DELETE FROM compliance_scans WHERE id = ANY(@ids::TEXT[]) AND status = 'running';
+
+-- name: TryLockScansOfHost :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('compliance_scan:' || @host_id::TEXT, 0));
+
+-- name: HostHasRunningComplianceScan :one
+SELECT EXISTS (SELECT 1 FROM compliance_scans
+    WHERE host_id = @host_id AND (status = 'running' OR (completed_at IS NULL AND status != 'failed')));
+
+-- name: FailStalledComplianceScansOfHost :execrows
+UPDATE compliance_scans
+SET status = 'failed', completed_at = NOW(), error_message = @error_message
+WHERE host_id = @host_id AND (status = 'running' OR (completed_at IS NULL AND status != 'failed')) AND started_at < @before;
+
+-- name: DeleteRunningComplianceScansOfHost :exec
+DELETE FROM compliance_scans WHERE host_id = $1 AND status = 'running';
+
+-- name: HostHasGivenUpComplianceScan :one
+SELECT EXISTS (SELECT 1 FROM compliance_scans WHERE host_id = @host_id AND completed_at >= @since
+    AND (status = 'cancelled' OR (status = 'failed' AND error_message = @unanswered::TEXT)));
 
 -- name: ForgetCredentialOfRunningScans :exec
 UPDATE compliance_scans SET api_credential_id = NULL, api_credential_name = NULL

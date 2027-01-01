@@ -160,6 +160,7 @@ type TokenListItem struct {
 	Users              *UserBrief      `json:"users"`
 	// AllowedHostGroupIDs is empty for a credential that reaches every host. It keeps the IDs of deleted groups.
 	AllowedHostGroupIDs []string `json:"allowed_host_group_ids"`
+	AllHosts            bool     `json:"all_hosts"`
 }
 
 type HostGroupBrief struct {
@@ -192,6 +193,7 @@ func RowToTokenListItem(r db.ListAutoEnrollmentTokensRow) TokenListItem {
 		Scopes:             nullableJSON(r.Scopes),
 	}
 	item.AllowedHostGroupIDs = append([]string{}, r.AllowedHostGroupIds...)
+	item.AllHosts = len(r.AllowedHostGroupIds) == 0 && TokenIntegrationType(r.Metadata) == IntegrationTypeAPI
 	if item.AllowedIPRanges == nil {
 		item.AllowedIPRanges = []string{}
 	}
@@ -230,6 +232,7 @@ func IDRowToTokenListItem(r db.GetAutoEnrollmentTokenByIDRow) TokenListItem {
 		Scopes:             nullableJSON(r.Scopes),
 	}
 	item.AllowedHostGroupIDs = append([]string{}, r.AllowedHostGroupIds...)
+	item.AllHosts = len(r.AllowedHostGroupIds) == 0 && TokenIntegrationType(r.Metadata) == IntegrationTypeAPI
 	if item.AllowedIPRanges == nil {
 		item.AllowedIPRanges = []string{}
 	}

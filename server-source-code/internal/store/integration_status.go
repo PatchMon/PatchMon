@@ -218,14 +218,14 @@ func (s *IntegrationStatusStore) SetComplianceInstallCancel(ctx context.Context,
 	return rdb.Set(ctx, key, "1", 5*time.Minute).Err()
 }
 
-// SetComplianceScanCancel sets the cancel flag for a host's scan (used when user cancels).
-func (s *IntegrationStatusStore) SetComplianceScanCancel(ctx context.Context, hostID string) error {
+// SetComplianceScanCancel sets the cancel flag for a host's scan, with the text that says who cancelled it.
+func (s *IntegrationStatusStore) SetComplianceScanCancel(ctx context.Context, hostID, message string) error {
 	rdb := s.rdb.RDB(ctx)
 	if rdb == nil {
 		return nil
 	}
 	key := hostctx.TenantKey(ctx, complianceScanCancelPrefix+hostID)
-	return rdb.Set(ctx, key, "1", time.Duration(complianceScanCancelTTL)*time.Second).Err()
+	return rdb.Set(ctx, key, message, time.Duration(complianceScanCancelTTL)*time.Second).Err()
 }
 
 // ClearComplianceScanCancel clears the cancel flag (call when triggering a new scan).
@@ -245,6 +245,16 @@ func (s *IntegrationStatusStore) IsComplianceScanCancelled(ctx context.Context, 
 	}
 	_, err := rdb.Get(ctx, hostctx.TenantKey(ctx, complianceScanCancelPrefix+hostID)).Result()
 	return err != redis.Nil
+}
+
+// ComplianceScanCancelMessage returns the text of the cancel flag.
+func (s *IntegrationStatusStore) ComplianceScanCancelMessage(ctx context.Context, hostID string) string {
+	if rdb := s.rdb.RDB(ctx); rdb != nil {
+		if msg, err := rdb.Get(ctx, hostctx.TenantKey(ctx, complianceScanCancelPrefix+hostID)).Result(); err == nil && len(msg) > 1 {
+			return msg
+		}
+	}
+	return ScanCancelledMessage
 }
 
 // SetSSGUpgradeJob stores the SSG upgrade job ID for a host.

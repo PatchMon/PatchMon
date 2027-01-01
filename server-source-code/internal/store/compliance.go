@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -177,6 +178,87 @@ const (
 	scanScheduled = "scheduled"
 )
 
+const (
+	// StaleScanAfter is when the hourly clean-up ends a scan without an answer.
+	StaleScanAfter = 3 * time.Hour
+	// scanBlocksFor is how long a scan without an answer keeps another scan of the host from starting. An agent gives a scan 25 minutes.
+	scanBlocksFor = 45 * time.Minute
+	// givenUpScanMayAnswer is how long the results of a cancelled or unanswered scan can still arrive.
+	givenUpScanMayAnswer = 30 * time.Minute
+)
+
+// beganAfter reports whether the scans began after asked. It uses only how long they took by the agent's clock, which can be wrong.
+// An agent sends no end for an OpenSCAP scan that failed. Without any end they count as the scan that was asked for last.
+func beganAfter(scans []SubmittedScan, asked time.Time) bool {
+	var first, last time.Time
+	for _, s := range scans {
+		if s.StartedAt != nil && !s.StartedAt.IsZero() && (first.IsZero() || s.StartedAt.Before(first)) {
+			first = *s.StartedAt
+		}
+		if s.CompletedAt != nil && s.CompletedAt.After(last) {
+			last = *s.CompletedAt
+		}
+	}
+	if last.IsZero() {
+		return true
+	}
+	if first.IsZero() {
+		first = last
+	}
+	return !time.Now().Add(first.Sub(last)).Before(asked.Add(-time.Second))
+}
+
+const scanUnansweredMessage = "The agent sent no result within 45 minutes"
+
+// ErrScanRunning means a scan of the host is queued or running.
+var ErrScanRunning = errors.New("a scan is already queued or running on this host")
+
+// StartScan calls start while no other caller can start a scan of the host, or returns ErrScanRunning. queued looks in the queue first,
+// because a scan leaves the queue only after it is recorded as running. Neither may use the database: this holds a connection.
+func (s *ComplianceStore) StartScan(ctx context.Context, hostID string, queued func() (bool, error), start func() error) error {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if locked, err := q.TryLockScansOfHost(ctx, hostID); err != nil {
+		return err
+	} else if !locked {
+		return ErrScanRunning
+	}
+	if live, err := queued(); err != nil {
+		return err
+	} else if live {
+		return ErrScanRunning
+	}
+	msg := scanUnansweredMessage
+	stalled, err := q.FailStalledComplianceScansOfHost(ctx, db.FailStalledComplianceScansOfHostParams{
+		HostID: hostID, ErrorMessage: &msg, Before: pgtime.From(time.Now().Add(-scanBlocksFor)),
+	})
+	if err != nil {
+		return err
+	}
+	running, err := q.HostHasRunningComplianceScan(ctx, hostID)
+	if err != nil {
+		return err
+	}
+	startErr := ErrScanRunning
+	if !running {
+		startErr = start()
+	}
+	if stalled == 0 {
+		return startErr
+	}
+	if err := tx.Commit(context.WithoutCancel(ctx)); err != nil {
+		slog.Warn("compliance: could not end the scans without an answer", "host_id", hostID, "error", err)
+		return startErr
+	}
+	invalidateDashboardCache(ctx)
+	return startErr
+}
+
 // endedScan returns the running records that results of scanType end, and the credential that asked for that scan. An agent does not
 // say which request its results answer. So with more than one scan of the host running, the results end the oldest record of each
 // scanner and name no credential. unclear then says that the records left over cannot name one either.
@@ -241,7 +323,24 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, scanTyp
 	if err != nil {
 		return nil, fmt.Errorf("read the running scans: %w", err)
 	}
+	if len(running) > 0 && scanType != scanScheduled {
+		givenUp, err := q.HostHasGivenUpComplianceScan(ctx, db.HostHasGivenUpComplianceScanParams{HostID: hostID, Since: pgtime.From(time.Now().Add(-givenUpScanMayAnswer)), Unanswered: scanUnansweredMessage})
+		if err != nil {
+			return nil, fmt.Errorf("read the scans that were given up: %w", err)
+		}
+		if givenUp && !beganAfter(scans, running[0].StartedAt.Time) {
+			running = nil
+		}
+	}
 	ended, unclear, credentialID, credentialName := endedScan(running, scanType, scans)
+	if err := q.DeleteRunningComplianceScans(ctx, ended); err != nil {
+		return nil, err
+	}
+	if unclear {
+		if err := q.ForgetCredentialOfRunningScans(ctx, hostID); err != nil {
+			return nil, err
+		}
+	}
 
 	var processed []ProcessedScan
 	for _, scanData := range scans {
@@ -331,14 +430,6 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, scanTyp
 			if applicable > 0 {
 				sc := float64(stats["passed"]) / float64(applicable) * 100
 				score = &sc
-			}
-		}
-		if err := q.DeleteRunningComplianceScans(ctx, ended); err != nil {
-			return nil, err
-		}
-		if unclear {
-			if err := q.ForgetCredentialOfRunningScans(ctx, hostID); err != nil {
-				return nil, err
 			}
 		}
 		if err := q.DeletePreviousFinishedScansByHostAndProfile(ctx, db.DeletePreviousFinishedScansByHostAndProfileParams{
@@ -737,39 +828,47 @@ func (s *ComplianceStore) GetTrends(ctx context.Context, hostID string, days int
 	})
 }
 
-// CreateRunningScan creates a placeholder "running" scan record.
-func (s *ComplianceStore) CreateRunningScan(ctx context.Context, hostID, profileID string, credentialID, credentialName *string) error {
+// RecordRunningScans records a scan that an agent is about to get, one record per profile, and returns their IDs. Only one scan of a
+// host can be on its way, so records that are there already are from an earlier attempt to send this one.
+func (s *ComplianceStore) RecordRunningScans(ctx context.Context, hostID string, profileIDs []string, credentialID, credentialName *string) ([]string, error) {
 	d := s.db.DB(ctx)
-	_, err := d.Queries.CreateComplianceScan(ctx, db.CreateComplianceScanParams{
-		ID:            uuid.New().String(),
-		HostID:        hostID,
-		ProfileID:     profileID,
-		StartedAt:     pgtime.Now(),
-		CompletedAt:   pgtype.Timestamp{},
-		Status:        "running",
-		TotalRules:    0,
-		Passed:        0,
-		Failed:        0,
-		Warnings:      0,
-		Skipped:       0,
-		NotApplicable: 0,
-		Score:         nil,
-		ErrorMessage:  nil,
-		RawOutput:     nil,
-
-		ApiCredentialID:   credentialID,
-		ApiCredentialName: credentialName,
-	})
-	return err
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if err := q.DeleteRunningComplianceScansOfHost(ctx, hostID); err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(profileIDs))
+	for _, profileID := range profileIDs {
+		id := uuid.New().String()
+		if _, err := q.CreateComplianceScan(ctx, db.CreateComplianceScanParams{
+			ID: id, HostID: hostID, ProfileID: profileID, StartedAt: pgtime.Now(), Status: "running",
+			ApiCredentialID: credentialID, ApiCredentialName: credentialName,
+		}); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, tx.Commit(ctx)
 }
+
+// RemoveRunningScans removes the records of a scan that its agent did not get. Cancelled ones stay.
+func (s *ComplianceStore) RemoveRunningScans(ctx context.Context, ids []string) error {
+	return s.db.DB(ctx).Queries.DeleteRunningComplianceScans(ctx, ids)
+}
+
+// ScanTimedOutMessage is the error_message of a scan that had no answer for StaleScanAfter.
+const ScanTimedOutMessage = "Scan terminated automatically after running for more than 3 hours"
 
 // ScanCancelledMessage is the error_message recorded on scans the user cancels.
 const ScanCancelledMessage = "Scan cancelled by user"
 
 // CancelActiveScans moves every running scan for a host to the cancelled state.
-func (s *ComplianceStore) CancelActiveScans(ctx context.Context, hostID string) (int64, error) {
+func (s *ComplianceStore) CancelActiveScans(ctx context.Context, hostID, msg string) (int64, error) {
 	d := s.db.DB(ctx)
-	msg := ScanCancelledMessage
 	n, err := d.Queries.CancelActiveComplianceScansByHost(ctx, db.CancelActiveComplianceScansByHostParams{
 		HostID:       hostID,
 		ErrorMessage: &msg,

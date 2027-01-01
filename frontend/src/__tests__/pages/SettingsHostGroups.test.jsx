@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
+import { ToastProvider } from "../../contexts/ToastContext";
 import SettingsHostGroups from "../../pages/settings/SettingsHostGroups";
+import { hostGroupsAPI } from "../../utils/api";
 
 let listData = [];
 
@@ -22,9 +24,11 @@ const renderPage = (initialEntry = "/settings/host-groups") => {
 	});
 	return render(
 		<QueryClientProvider client={queryClient}>
-			<MemoryRouter initialEntries={[initialEntry]}>
-				<SettingsHostGroups />
-			</MemoryRouter>
+			<ToastProvider>
+				<MemoryRouter initialEntries={[initialEntry]}>
+					<SettingsHostGroups />
+				</MemoryRouter>
+			</ToastProvider>
 		</QueryClientProvider>,
 	);
 };
@@ -67,6 +71,41 @@ describe("SettingsHostGroups modals", () => {
 		expect(input).toHaveValue("stag");
 		expect(await screen.findAllByText("Staging")).not.toHaveLength(0);
 		expect(screen.queryAllByText("Production")).toHaveLength(0);
+		listData = [];
+	});
+
+	it("says why a group cannot be deleted", async () => {
+		listData = [
+			{ id: "1", name: "Web", color: "#3B82F6", _count: { hosts: 0 } },
+		];
+		hostGroupsAPI.delete.mockRejectedValue({
+			response: {
+				status: 403,
+				data: {
+					code: "patching_permission_required",
+					group_name: "Web",
+					group_deleted: true,
+				},
+			},
+		});
+		renderPage();
+		fireEvent.click(
+			(await screen.findAllByRole("button", { name: /Edit/ }))[0],
+		);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Delete Group" }),
+		);
+		const dialog = (
+			await screen.findByRole("heading", { name: "Delete Host Group" })
+		).closest(".fixed.inset-0");
+		fireEvent.click(
+			within(dialog).getByRole("button", { name: "Delete Group" }),
+		);
+		expect(
+			await screen.findByText(
+				/needs the "Manage Patching" permission\. New hosts from the enrolment tokens of the group "Web"/,
+			),
+		).toBeVisible();
 		listData = [];
 	});
 });

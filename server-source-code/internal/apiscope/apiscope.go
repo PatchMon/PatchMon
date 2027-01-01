@@ -67,7 +67,7 @@ var resources = []Resource{
 	}},
 	{Key: "host_group", Label: "Host groups", Description: "Host groups and their members", Actions: []Action{
 		{Key: "get", Label: "Read", Description: "List host groups and the hosts in them", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
-		{Key: "manage", Label: "Manage", Description: "Create, change and delete host groups. Not for a credential that is limited to host groups",
+		{Key: "manage", Label: "Manage", Description: "Create, change and delete host groups. A change can decide which Host Policy its hosts and later hosts get, with its alerts and integrations. Not for a credential that is limited to host groups",
 			Permissions: []string{"can_manage_hosts"}, Limit: LimitRefuse, Writes: true},
 	}},
 	{Key: "package", Label: "Packages", Description: "Packages across all hosts", Actions: []Action{

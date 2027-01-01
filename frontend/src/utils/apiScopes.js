@@ -76,10 +76,30 @@ export const withAllReads = (scopes, catalogue) =>
 		scopes ?? {},
 	);
 
+const inOrderOf = (known, key) => {
+	const at = known?.findIndex((entry) => entry.key === key) ?? -1;
+	return at < 0 ? Number.MAX_SAFE_INTEGER : at;
+};
+
+export const orderedScopes = (scopes, catalogue) =>
+	Object.entries(scopes ?? {})
+		.sort(([a], [b]) => inOrderOf(catalogue, a) - inOrderOf(catalogue, b))
+		.map(([key, held]) => {
+			const actions = catalogue?.find((r) => r.key === key)?.actions;
+			return [
+				key,
+				Array.isArray(held)
+					? [...held].sort(
+							(a, b) => inOrderOf(actions, a) - inOrderOf(actions, b),
+						)
+					: held,
+			];
+		});
+
 export const describeScopes = (scopes, catalogue) => {
 	const used = [];
 	const unused = [];
-	for (const [key, held] of Object.entries(scopes ?? {})) {
+	for (const [key, held] of orderedScopes(scopes, catalogue)) {
 		if (!Array.isArray(held)) continue;
 		const resource = catalogue?.find((r) => r.key === key);
 		const label = resource?.label ?? humaniseIdentifier(key);

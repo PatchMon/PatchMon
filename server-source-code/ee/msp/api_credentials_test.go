@@ -408,7 +408,7 @@ func TestTheWritesOfAScopedCredential(t *testing.T) {
 		t.Errorf("the queued scan: %+v %v", queued, err)
 	}
 	compliance := store.NewComplianceStore(w.d)
-	if err := compliance.CreateRunningScan(context.Background(), host, w.text(`SELECT profile_id FROM compliance_scans WHERE host_id = $1`, host), queued.APICredentialID, queued.APICredentialName); err != nil {
+	if _, err := compliance.RecordRunningScans(context.Background(), host, []string{w.text(`SELECT profile_id FROM compliance_scans WHERE host_id = $1`, host)}, queued.APICredentialID, queued.APICredentialName); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := compliance.SubmitScan(context.Background(), host, store.ScanOnDemand, true, true, []store.SubmittedScan{{ProfileName: "alphamark-profile", ProfileType: "openscap"}, {ProfileName: "second", ProfileType: "openscap"}}); err != nil {
