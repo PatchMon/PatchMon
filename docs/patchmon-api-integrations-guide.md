@@ -6016,7 +6016,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 | 402 | with the code `host_read_only` | The host is read-only because the licence's host limit is exceeded |
 | 409 | `A scan is already queued or running on this host. Cancel it to start another one at once.` | Wait for it, or cancel it |
 
-A host runs one scan at a time, whoever started it. Of several requests at the same moment, one wins. If a scan never ends, for example because its host was switched off, it stops blocking others 45 minutes after it started. Cancel it to start another one sooner.
+A host runs one scan at a time, whoever started it. Of several requests at the same moment, one wins. If the agent stops during a scan, the scan ends as `failed` when the agent connects again (agent 2.2.0 or later). If a scan never ends, for example because its host stays switched off, it stops blocking others 45 minutes after it started. Cancel it to start another one sooner.
 
 **Cancelling** returns `200` with `host_id`, `scans_cancelled` and `message`. The cancelled scan's `error_message` is then `Stopped by API credential "<name>"`.
 

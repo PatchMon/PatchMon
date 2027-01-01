@@ -338,10 +338,12 @@ type Querier interface {
 	CreatePatchPolicyExclusion(ctx context.Context, arg CreatePatchPolicyExclusionParams) error
 	// patch_runs
 	CreatePatchRun(ctx context.Context, arg CreatePatchRunParams) error
+	CreateRunningComplianceScan(ctx context.Context, arg CreateRunningComplianceScanParams) error
 	CreateScheduledReport(ctx context.Context, arg CreateScheduledReportParams) (ScheduledReport, error)
 	CreateSession(ctx context.Context, arg CreateSessionParams) error
 	CreateTrustedDevice(ctx context.Context, arg CreateTrustedDeviceParams) error
 	CreateUser(ctx context.Context, arg CreateUserParams) error
+	DatabaseClock(ctx context.Context) (pgtype.Timestamp, error)
 	DeactivateMCPOAuthGrantAccess(ctx context.Context, grantID string) error
 	DeactivateMCPOAuthRefresh(ctx context.Context, signature string) error
 	// The status guard is the concurrency control: an approval or a second decline racing this one updates no row.
@@ -453,6 +455,7 @@ type Querier interface {
 	DeleteStaleHostVulnerabilities(ctx context.Context, arg DeleteStaleHostVulnerabilitiesParams) error
 	DeleteStaleNetworks(ctx context.Context, arg DeleteStaleNetworksParams) error
 	DeleteStaleVolumes(ctx context.Context, arg DeleteStaleVolumesParams) error
+	DeleteUnsentComplianceScans(ctx context.Context, arg DeleteUnsentComplianceScansParams) error
 	DeleteUser(ctx context.Context, id string) error
 	DeleteVolume(ctx context.Context, id string) error
 	DeleteVulnLookup(ctx context.Context, id int64) error
@@ -975,6 +978,7 @@ type Querier interface {
 	KeepAccountLinkEnrolments(ctx context.Context, arg KeepAccountLinkEnrolmentsParams) error
 	// A job whose node is connected but busy with others keeps waiting.
 	KeepGuestJobsQueued(ctx context.Context, arg KeepGuestJobsQueuedParams) error
+	KeepSentComplianceScans(ctx context.Context, arg KeepSentComplianceScansParams) error
 	LicenseSeatLock(ctx context.Context) error
 	LinkUserDiscordIfUnlinked(ctx context.Context, arg LinkUserDiscordIfUnlinkedParams) (int64, error)
 	LinkUserOidcByEmail(ctx context.Context, arg LinkUserOidcByEmailParams) (int64, error)

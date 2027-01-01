@@ -401,10 +401,14 @@ func (h *RunScanHandler) runScan(ctx context.Context, p RunScanPayload, d *datab
 			h.log.Warn("run_scan: could not remove the record of a scan that was not sent", "host_id", p.HostID, "error", err)
 		}
 	}()
-	if err := sendJSONInTaskScope(h.registry, p.ApiID, p.Host, msg); err != nil {
+	sending := time.Now()
+	if err := sendConfirmedInTaskScope(ctx, h.registry, p.ApiID, p.Host, msg, taskSendTimeout); err != nil && !errors.Is(err, agentregistry.ErrNotConfirmed) {
 		return retryOrGiveUp("send to agent", "Failed to communicate with agent after maximum retry attempts", err)
 	}
 	sent = true
+	if err := h.compliance.KeepSentScans(context.WithoutCancel(ctx), scanIDs, sending); err != nil {
+		h.log.Warn("run_scan: could not keep the record of the scan", "host_id", p.HostID, "error", err)
+	}
 
 	if cancelled() {
 		h.log.Info("run_scan: cancelled after dispatch, recalling scan", "host_id", p.HostID)

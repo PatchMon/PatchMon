@@ -609,6 +609,7 @@ func runServiceLoop(stopCh <-chan struct{}) error {
 				complianceScanQueued[queued] = struct{}{}
 				complianceScanCancelMu.Unlock()
 				go func(msg wsMsg, ctx context.Context, cancel context.CancelFunc) {
+					defer requestedScans.Add(-1)
 					complianceScanCancelMu.Lock()
 					if complianceScanSource == "scheduled" && complianceScanCancel != nil {
 						complianceScanCancel()
@@ -1610,6 +1611,9 @@ var globalWsConnMu sync.RWMutex
 var globalWsWriteMu sync.Mutex
 
 var complianceScanRunning atomic.Bool
+
+// requestedScans counts the scans the server asked for, from their arrival until their results are uploaded or given up.
+var requestedScans atomic.Int32
 var complianceScanCancel context.CancelFunc
 
 type queuedComplianceScan struct{ cancel context.CancelFunc }
@@ -1836,13 +1840,15 @@ func applyAptDisableRetries(v *bool) {
 // on an attempted read, so an unbounded send disables the connection watchdog
 // for as long as the service loop is busy. The service loop runs check-ins and
 // reports inline, and proxy input frames fill the buffer in milliseconds.
-func dispatchWSMessage(out chan<- wsMsg, m wsMsg) {
+func dispatchWSMessage(out chan<- wsMsg, m wsMsg) bool {
 	timer := time.NewTimer(wsDispatchWait)
 	defer timer.Stop()
 	select {
 	case out <- m:
+		return true
 	case <-timer.C:
 		logger.WithField("type", logutil.Sanitize(m.kind)).Warn("Service loop busy; dropping WebSocket message")
+		return false
 	}
 }
 
@@ -1905,6 +1911,12 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 		caps = append(caps, capabilityGuestInventory, capabilityGuestJobs)
 	}
 	header.Set("X-Agent-Capabilities", strings.Join(caps, ","))
+
+	requestedScan := "none"
+	if requestedScans.Load() > 0 {
+		requestedScan = "running"
+	}
+	header.Set("X-Agent-Compliance-Scan", requestedScan)
 
 	skipSSLVerify := cfgManager.GetConfig().SkipSSLVerify || client.IsSkipSSLVerifyEnvSet()
 	if skipSSLVerify {
@@ -2178,7 +2190,8 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				"profile_id":         payload.ProfileID,
 				"enable_remediation": payload.EnableRemediation,
 			})).Info("compliance_scan received")
-			dispatchWSMessage(out, wsMsg{
+			requestedScans.Add(1)
+			if !dispatchWSMessage(out, wsMsg{
 				kind:                 "compliance_scan",
 				profileType:          profileType,
 				profileID:            payload.ProfileID,
@@ -2186,7 +2199,9 @@ func connectOnce(out chan<- wsMsg, backoff *time.Duration) (connected bool, err 
 				fetchRemoteResources: payload.FetchRemoteResources,
 				openscapEnabled:      payload.OpenSCAPEnabled,
 				dockerBenchEnabled:   payload.DockerBenchEnabled,
-			})
+			}) {
+				requestedScans.Add(-1)
+			}
 		case "compliance_scan_cancel":
 			logger.Info("compliance_scan_cancel received")
 			dispatchWSMessage(out, wsMsg{kind: "compliance_scan_cancel"})

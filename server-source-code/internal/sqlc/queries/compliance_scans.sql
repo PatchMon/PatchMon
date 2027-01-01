@@ -150,12 +150,27 @@ UPDATE compliance_scans
 SET status = 'failed', completed_at = NOW(), error_message = @error_message
 WHERE host_id = @host_id AND (status = 'running' OR (completed_at IS NULL AND status != 'failed')) AND started_at < @before;
 
+-- name: CreateRunningComplianceScan :exec
+INSERT INTO compliance_scans (id, host_id, profile_id, started_at, status, updated_at, api_credential_id, api_credential_name)
+VALUES ($1, $2, $3, clock_timestamp() AT TIME ZONE 'UTC', 'running', NOW(), $4, $5);
+
+-- name: DatabaseClock :one
+SELECT (clock_timestamp() AT TIME ZONE 'UTC')::TIMESTAMP;
+
+-- name: DeleteUnsentComplianceScans :exec
+DELETE FROM compliance_scans
+WHERE id = ANY(@ids::TEXT[]) AND (status = 'running' OR (status = 'failed' AND error_message = @lost::TEXT));
+
+-- name: KeepSentComplianceScans :exec
+UPDATE compliance_scans SET status = 'running', started_at = (statement_timestamp() - make_interval(secs => @sent_seconds_ago::FLOAT8)) AT TIME ZONE 'UTC', completed_at = NULL, error_message = NULL
+WHERE id = ANY(@ids::TEXT[]) AND (status = 'running' OR (status = 'failed' AND error_message = @lost::TEXT));
+
 -- name: DeleteRunningComplianceScansOfHost :exec
 DELETE FROM compliance_scans WHERE host_id = $1 AND status = 'running';
 
 -- name: HostHasGivenUpComplianceScan :one
 SELECT EXISTS (SELECT 1 FROM compliance_scans WHERE host_id = @host_id AND completed_at >= @since
-    AND (status = 'cancelled' OR (status = 'failed' AND error_message = @unanswered::TEXT)));
+    AND (status = 'cancelled' OR (status = 'failed' AND error_message = ANY(@messages::TEXT[]))));
 
 -- name: ForgetCredentialOfRunningScans :exec
 UPDATE compliance_scans SET api_credential_id = NULL, api_credential_name = NULL
