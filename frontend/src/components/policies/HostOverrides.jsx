@@ -10,6 +10,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
 import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
+import HostScanStatus from "../../ee/vulnerabilities/HostScanStatus";
+import { invalidateVulnData } from "../../ee/vulnerabilities/vulnApi";
 import { useReadinessNotice } from "../../hooks/useReadinessNotice";
 import { adminHostsAPI, formatDate } from "../../utils/api";
 import { isHostsNotReady } from "../../utils/hypervisorApi";
@@ -255,6 +257,7 @@ const OverrideEditor = ({ host }) => {
 		queryClient.invalidateQueries({ queryKey: ["host-integrations", host.id] });
 		queryClient.invalidateQueries({ queryKey: ["policies", "overrides"] });
 		queryClient.invalidateQueries({ queryKey: ["snapshot-readiness"] });
+		invalidateVulnData(queryClient);
 	};
 
 	const save = useMutation({
@@ -491,6 +494,14 @@ const OverrideEditor = ({ host }) => {
 					<IntegrationsSection
 						{...sectionProps}
 						disabled={!canWrite || !canManageHosts()}
+						scanStatus={
+							<HostScanStatus
+								hostId={host.id}
+								on={
+									effective.data?.integrations?.vuln_scanning_enabled === true
+								}
+							/>
+						}
 					/>
 					<ApprovalSection
 						{...sectionProps}

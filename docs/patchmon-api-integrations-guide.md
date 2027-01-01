@@ -813,7 +813,7 @@ GetHomepage is not sending the `Authorization` header correctly.
 
 #### Error: "Invalid API key or secret" {#error-invalid-api-key}
 
-The key does not exist in PatchMon, or the secret is wrong. Since 2.2.2 the answer does not say which. Before, it was `Invalid API key` or `Invalid API secret`.
+The key does not exist in PatchMon, or the secret is wrong. The answer does not say which.
 
 - Check **Settings → API integrations → GetHomepage** for the key.
 - Encode the key and the secret again, see [Testing the endpoint directly](#testing-the-endpoint-directly).
@@ -6014,7 +6014,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 |-----------|-------|-------------|
 | 400 | `Compliance scanning is disabled for this host` | Turn compliance on for the host first |
 | 402 | with the code `host_read_only` | The host is read-only because the licence's host limit is exceeded |
-| 409 | `A scan is already queued or running on this host` | Wait for it, or cancel it |
+| 409 | `A scan is already queued or running on this host. Cancel it to start another one at once.` | Wait for it, or cancel it |
 
 A host runs one scan at a time, whoever started it. Of several requests at the same moment, one wins. If a scan never ends, for example because its host was switched off, it stops blocking others 45 minutes after it started. Cancel it to start another one sooner.
 
@@ -6189,24 +6189,27 @@ When the module's licence has run out and the module is read-only, reads still w
 | Endpoint | Parameters |
 |----------|------------|
 | `GET /api/v1/api/vulnerabilities/summary` | None |
-| `GET /api/v1/api/vulnerabilities/cves` | `host_id`, `severity`, `status`, `search` (part of the CVE ID or summary), `known_exploited`, `fixable`, `page`, `limit` |
+| `GET /api/v1/api/vulnerabilities/cves` | `host_id`, `severity`, `fix_state`, `confirmed`, `search` (part of the CVE ID or summary), `known_exploited`, `fixable`, `page`, `limit` |
 | `GET /api/v1/api/vulnerabilities/cves/:id` | None. The ID is the CVE ID, such as `CVE-2026-0001` |
-| `GET /api/v1/api/vulnerabilities/cves/:id/hosts` | `status`, `page`, `limit` |
+| `GET /api/v1/api/vulnerabilities/cves/:id/hosts` | `fix_state`, `confirmed`, `page`, `limit` |
 | `GET /api/v1/api/vulnerabilities/packages` | `search` (part of the name), `page`, `limit` |
 | `GET /api/v1/api/vulnerabilities/hosts` | `host_id`, `scanned`, `page`, `limit` |
 | `GET /api/v1/api/vulnerabilities/findings` | `host_id`, `kind` (`port`, `firewall`, `user`, `website`, `unmanaged` or `kernel`), `severity`, `page`, `limit` |
 | `GET /api/v1/api/vulnerabilities/scans` | `host_id`, `status` (such as `completed`, `partial` or `failed`), `page`, `limit` |
-| `GET /api/v1/api/hosts/:id/vulnerabilities` | `severity`, `status`, `page`, `limit` |
+| `GET /api/v1/api/hosts/:id/vulnerabilities` | `severity`, `fix_state`, `confirmed`, `page`, `limit` |
 | `POST /api/v1/api/hosts/:id/vulnerabilities/scan` | None |
 
-For CVEs, `severity` is `critical`, `high`, `medium`, `low` or `unknown`. `status` is one of these:
+For CVEs, `severity` is `critical`, `high`, `medium`, `low` or `unknown`. `fix_state` is one of these:
 
-| `status` | Meaning |
-|----------|---------|
-| `fixable` | A fix can be installed |
-| `reboot_required` | The fix is installed and needs a reboot |
-| `no_fix` | There is no fix the host can install yet |
-| `unconfirmed` | The distribution lists the package as affected but has not published a fix or a decision. Not counted in `cves` and the severity counts |
+| `fix_state` | Meaning |
+|-------------|---------|
+| `available` | A fix can be installed |
+| `restart_required` | The fix is installed and needs a restart |
+| `not_in_repositories` | A fixed version exists, but the host's repositories do not offer it |
+| `none` | Nobody has published a fixed version |
+| `unknown` | It is not known yet whether the host is offered a fix, or the distribution has not decided about one |
+
+`confirmed` is `false` when the distribution lists the package as affected but has not published a fix or a decision. Such CVEs are not counted in `cves` and the severity counts; the summary, the hosts and the packages count them in `unconfirmed`.
 
 ```bash
 curl -u "patchmon_ae_abc123:your_secret_here" \
@@ -6226,7 +6229,8 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
       "known_exploited": true,
       "known_ransomware": false,
       "has_exploit": true,
-      "status": "fixable",
+      "fix_state": "available",
+      "confirmed": true,
       "exposed": true,
       "hosts_count": 6,
       "packages": ["openssl"],
@@ -6237,11 +6241,16 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 }
 ```
 
-- CVEs are listed worst first: known exploited ones, then by severity and CVSS score. A CVE has the status of the host where it is easiest to act on, in the order of the table above. `packages` holds up to 50 names, and `summary` at most 2,000 characters here.
+- CVEs are listed worst first: known exploited ones, then by severity and CVSS score. A CVE has the fix state of the host where it is easiest to act on: `available` first, then `restart_required`, `not_in_repositories`, `unknown` and `none`, and last the ones that are not confirmed. `packages` holds up to 50 names, and `summary` at most 2,000 characters here.
 - The summary, the list of CVEs and the list of packages are [large reads](#integration-api-rate-limits).
-- The **hosts of a CVE** have one row for each affected package: `host_id`, `friendly_name`, `hostname`, `package`, `installed_version`, `fixed_version`, `candidate_version`, `status`, `first_seen` and `last_seen`, among others.
-- The **hosts** list has `risk`, `cves`, `critical`, `high`, `medium`, `low`, `known_exploited`, `fixable`, `scanned`, `last_scan_at` and `reboot_pending`, among others. The highest risk comes first.
-- A host that has not been scanned has no CVEs in any list. Check `scanned` before you read an empty answer as good news.
+- The **hosts of a CVE** have one row for each affected package: `host_id`, `friendly_name`, `hostname`, `package`, `installed_version`, `fixed_version`, `candidate_version`, `fix_state`, `confirmed`, `first_seen` and `last_seen`, among others.
+- The **hosts** list has `risk`, `cves`, `critical`, `high`, `medium`, `low`, `known_exploited`, `fixable`, `scanned`, `not_checked`, `last_scan_incomplete`, `last_scan_at` and `reboot_pending`, among others. The highest risk comes first.
+- A host that has not been scanned has no CVEs in any list. Check `scanned` before you read an empty answer as good news. It is also `false`, with `not_checked` as `true`, when the CVE service could not check the host. `last_scan_incomplete` is `true` when the last scan left something out: the CVEs are then from an earlier scan, or some can be missing.
+- In the summary, `hosts_scanned` counts only hosts that were checked. `hosts_not_checked` and `hosts_incomplete` count the others and those whose last scan was incomplete.
+- `counts_incomplete` in the summary, the hosts and the packages is `true` when the counts are a lower limit, because the CVE service does not list every CVE of a package, or a scan could not check everything.
+- `cut_lists` in the hosts list names those packages: `listed` is how many CVEs PatchMon shows, `total` how many the service knows, or `0` when it did not say. A kernel can have thousands. The list names up to 50 packages, and it can be empty while `counts_incomplete` is `true`, for example after the package was updated. So use `counts_incomplete` to see whether the CVEs of a host are complete.
+- `not_checked_since` in the hosts list is the time of the last scan that brought good results, when the host could not be checked since or its results are more than a week old. Otherwise it is `null`, also for a host that never had a good scan: see `scanned` and `not_checked`.
+- `fixable` counts CVEs whose update the host can install now. One that only needs a restart is not in it.
 
 **Starting a scan** returns `202` with `host_id` and `message`. It counts towards the scan allowance of the licence, as **Scan now** does. If the scan cannot start, the answer is `409` with `error` and a `reason`:
 
@@ -6827,7 +6836,7 @@ print(f"{summary['hosts_scanned']} of {summary['hosts_total']} hosts scanned")
 
 for cve in pages("/vulnerabilities/cves", "cves", known_exploited="true", fixable="true"):
     print(f"\n{cve['id']}  {cve['severity']}  CVSS {cve['cvss']}")
-    for row in pages(f"/vulnerabilities/cves/{cve['id']}/hosts", "hosts", status="fixable"):
+    for row in pages(f"/vulnerabilities/cves/{cve['id']}/hosts", "hosts", fix_state="available"):
         print(f"  {row['friendly_name']}: {row['package']} {row['installed_version']}, update to {row['candidate_version']}")
 ```
 
@@ -6835,7 +6844,7 @@ for cve in pages("/vulnerabilities/cves", "cves", known_exploited="true", fixabl
 python3 cve_report.py
 ```
 
-The first line matters: hosts that were never scanned are missing from the report.
+The first line matters: hosts that were never scanned are missing from the report. When `counts_incomplete` in the summary is `true`, there are more CVEs than the report lists.
 
 ##### Patching a Host With a Dry Run First {#integration-api-example-patch}
 
@@ -7034,7 +7043,7 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 |---------------|-----------|-------|----------|
 | `Missing or invalid authorization header` | 401 | No `Authorization` header, or it doesn't start with `Basic ` | Use `-u key:secret` with cURL, or set `Authorization: Basic <base64>` header |
 | `Invalid credentials format` | 401 | Base64-decoded value doesn't contain a colon separator | Check format is `key:secret` and ensure no extra characters |
-| `Invalid API key or secret` | 401 | The token key does not exist, or the secret is wrong. Before 2.2.2 these were two messages, `Invalid API key` and `Invalid API secret` | Verify the credential exists in Settings → API integrations → Scoped credentials, and check the secret. If you no longer have it, create a new credential (secrets cannot be retrieved) |
+| `Invalid API key or secret` | 401 | The token key does not exist, or the secret is wrong. | Verify the credential exists in Settings → API integrations → Scoped credentials, and check the secret. If you no longer have it, create a new credential (secrets cannot be retrieved) |
 | `API key is disabled` | 401 | Credential has been manually deactivated | Re-enable in Settings → API integrations → Scoped credentials, or create a new credential |
 | `API key has expired` | 401 | The expiration date has passed | Create a new credential to replace the expired one |
 | `Invalid API key type` | 401 | The credential's `integration_type` is not `"api"` | Create the credential under **Scoped credentials** |

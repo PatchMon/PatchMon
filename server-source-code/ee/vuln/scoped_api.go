@@ -35,7 +35,12 @@ func (a *api) mountScoped(r server.APIRoutes) {
 func (a *api) answer() handler.APIAnswer { return handler.APIAnswer{DB: a.d.DB} }
 
 func (a *api) scopedSummary(w http.ResponseWriter, r *http.Request) {
-	a.answer().One(w, r, "", scopedSummary(r.Context()), nil)
+	marks, err := markHosts(r.Context(), a.q(r))
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	a.answer().One(w, r, "", scopedSummary(r.Context(), marks), nil)
 }
 
 func (a *api) scopedCVEs(w http.ResponseWriter, r *http.Request) {
@@ -63,11 +68,21 @@ func (a *api) scopedHostVulnerabilities(w http.ResponseWriter, r *http.Request) 
 }
 
 func (a *api) scopedPackages(w http.ResponseWriter, r *http.Request) {
-	a.answer().List(w, r, "packages", scopedPackages(r.Context(), r.URL.Query()))
+	marks, err := markHosts(r.Context(), a.q(r))
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	a.answer().List(w, r, "packages", scopedPackages(r.Context(), r.URL.Query(), marks))
 }
 
 func (a *api) scopedHosts(w http.ResponseWriter, r *http.Request) {
-	a.answer().List(w, r, "hosts", scopedHosts(r.Context(), r.URL.Query()))
+	marks, err := markHosts(r.Context(), a.q(r))
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	a.answer().List(w, r, "hosts", scopedHosts(r.Context(), r.URL.Query(), marks))
 }
 
 func (a *api) scopedFindings(w http.ResponseWriter, r *http.Request) {

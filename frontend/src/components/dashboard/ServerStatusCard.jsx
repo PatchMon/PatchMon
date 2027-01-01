@@ -50,7 +50,7 @@ const CHECKING = {
 	className: "text-secondary-600 dark:text-secondary-300",
 };
 
-const ServiceRow = ({ label, look = CHECKING, detail, to }) => {
+const ServiceRow = ({ label, look = CHECKING, detail, to, stretch }) => {
 	const Icon = look.icon;
 	const state = (
 		<>
@@ -59,7 +59,9 @@ const ServiceRow = ({ label, look = CHECKING, detail, to }) => {
 		</>
 	);
 	return (
-		<div className="flex flex-1 flex-col justify-center py-2.5">
+		<div
+			className={`py-2.5 ${stretch ? "flex flex-1 flex-col justify-center" : ""}`}
+		>
 			<div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
 				<dt className="text-sm text-secondary-900 dark:text-white">{label}</dt>
 				<dd className={`flex text-sm font-medium ${look.className}`}>
@@ -163,6 +165,7 @@ const ServerStatusCard = () => {
 		enabled: maySeeFigures,
 	});
 	const figures = maySeeFigures && status?.available ? status : null;
+	const stretch = figures !== null;
 	const databaseSize = formatBytes(figures?.database?.size_bytes);
 	const redisMemory = formatBytes(figures?.redis?.used_memory_bytes);
 	const canManageLicence = permissions?.can_manage_license === true;
@@ -177,9 +180,12 @@ const ServerStatusCard = () => {
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
 			<ChartCardHeader title="PatchMon" />
-			<dl className="flex flex-1 flex-col divide-y divide-secondary-200 dark:divide-secondary-600">
+			<dl
+				className={`${stretch ? "flex flex-1 flex-col " : ""}divide-y divide-secondary-200 dark:divide-secondary-600`}
+			>
 				{figures && (
 					<ServiceRow
+						stretch
 						label="PatchMon server"
 						look={updateLook(figures.update)}
 						to="/settings/server-version"
@@ -190,6 +196,7 @@ const ServerStatusCard = () => {
 					/>
 				)}
 				<ServiceRow
+					stretch={stretch}
 					label="Database"
 					look={STATES[health?.database]}
 					detail={joined(
@@ -198,6 +205,7 @@ const ServerStatusCard = () => {
 					)}
 				/>
 				<ServiceRow
+					stretch={stretch}
 					label="Redis"
 					look={STATES[health?.redis]}
 					detail={joined(

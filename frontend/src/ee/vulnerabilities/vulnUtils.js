@@ -1,3 +1,8 @@
+import { getGlobalTimezone } from "../../utils/api";
+import { FIX_STATES } from "./fixState";
+
+export const STATUS_META = FIX_STATES;
+
 export const SEVERITIES = ["critical", "high", "medium", "low"];
 
 export const SEVERITY_META = {
@@ -41,54 +46,11 @@ export const severityMeta = (severity) =>
 
 export const severityRank = (severity) => severityMeta(severity).rank;
 
-export const STATUS_META = {
-	fixable: { label: "Fix available", badge: "badge-success" },
-	reboot_required: { label: "Reboot to apply", badge: "badge-warning" },
-	no_fix: { label: "No fix yet", badge: "badge-danger" },
-	unconfirmed: { label: "Awaiting distro fix", badge: "badge-secondary" },
-	mitigated: { label: "Mitigated", badge: "badge-primary" },
-	resolved: { label: "Resolved", badge: "badge-secondary" },
-};
-
 export const statusMeta = (status) =>
 	STATUS_META[status] || {
 		label: status || "Unknown",
 		badge: "badge-secondary",
 	};
-
-export const ACTION_KINDS = [
-	"upgrade_package",
-	"update_application",
-	"reboot",
-	"mitigate_no_fix",
-	"close_port",
-	"enable_firewall",
-	"lock_user",
-	"renew_cert",
-	"investigate_unmanaged",
-];
-
-export const ACTION_KIND_LABELS = {
-	upgrade_package: "Upgrade packages",
-	update_application: "Update applications",
-	reboot: "Reboot",
-	mitigate_no_fix: "Mitigate (no fix)",
-	close_port: "Close ports",
-	enable_firewall: "Enable firewall",
-	lock_user: "Lock users",
-	renew_cert: "Renew certificates",
-	investigate_unmanaged: "Investigate software",
-};
-
-export const PRIORITY_META = {
-	1: { label: "Urgent", badge: "badge-danger" },
-	2: { label: "High", badge: "badge-warning" },
-	3: { label: "Medium", badge: "badge-primary" },
-	4: { label: "Low", badge: "badge-secondary" },
-};
-
-export const priorityMeta = (priority) =>
-	PRIORITY_META[priority] || PRIORITY_META[4];
 
 export const riskTone = (score) => {
 	const s = Number(score) || 0;
@@ -172,16 +134,13 @@ export const actionHosts = (action) =>
 		.map((h) =>
 			typeof h === "string"
 				? { id: h, hostname: h }
-				: { id: h?.id ?? h?.host_id, hostname: h?.hostname ?? h?.name },
+				: {
+						id: h?.id ?? h?.host_id,
+						hostname: h?.hostname ?? h?.name,
+						...(h?.results_from && { results_from: h.results_from }),
+					},
 		)
 		.filter((h) => h.id);
-
-export const actionPatchHosts = (action) =>
-	actionHosts(action).map((h) => ({
-		id: h.id,
-		hostname: h.hostname,
-		friendly_name: h.hostname,
-	}));
 
 export const canPatchAction = (action) =>
 	Boolean(action?.can_patch) &&
@@ -220,12 +179,6 @@ export const planImpact = (actions) => {
 		for (const h of actionHosts(a)) hostIds.add(h.id);
 	}
 	return { ...sum, hosts: hostIds.size };
-};
-
-export const countByKind = (actions) => {
-	const counts = {};
-	for (const a of actions || []) counts[a.kind] = (counts[a.kind] || 0) + 1;
-	return counts;
 };
 
 export const pct = (part, whole) => {
@@ -334,8 +287,21 @@ const longDate = (value, options) =>
 	new Date(value).toLocaleDateString("en-GB", {
 		day: "numeric",
 		month: "long",
+		timeZone: getGlobalTimezone() ?? undefined,
 		...options,
 	});
+
+// dateText names the year only when it is not the current one.
+const dateText = (value) => {
+	const yearOf = (d) =>
+		new Date(d).toLocaleDateString("en-GB", {
+			year: "numeric",
+			timeZone: getGlobalTimezone() ?? undefined,
+		});
+	return longDate(value, {
+		year: yearOf(value) === yearOf(Date.now()) ? undefined : "numeric",
+	});
+};
 
 const limitResetSentence = (resetsAt) =>
 	new Date(resetsAt ?? Number.NaN) > new Date()
@@ -345,9 +311,7 @@ const limitResetSentence = (resetsAt) =>
 const resultsFromSentence = (at) => {
 	const d = new Date(at ?? Number.NaN);
 	if (Number.isNaN(d.getTime())) return null;
-	const year =
-		d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
-	return `The results below are from ${longDate(d, { year })}.`;
+	return `The results below are from ${dateText(d)}.`;
 };
 
 export const cveLimitText = (limit, { resultsFrom } = {}) =>
@@ -361,18 +325,278 @@ export const cveLimitText = (limit, { resultsFrom } = {}) =>
 		.filter(Boolean)
 		.join(" ");
 
-export const scanErrorText = (scan) =>
+export const systemName = (os) =>
+	String(os || "")
+		.replace(/\s*GNU\/Linux/i, "")
+		.replace(/\s*\([^)]*\)/g, "")
+		.trim() || "this system";
+
+const packagesOf = (n, total) => {
+	const all = Number(total) || 0;
+	const count = (Number(n) || 0).toLocaleString("en-GB");
+	return all > 0
+		? `${count} of ${all.toLocaleString("en-GB")} packages`
+		: `${count} packages`;
+};
+
+const PROBLEM_TEXT = {
+	unreachable: () => ({
+		text: "PatchMon could not reach the CVE service.",
+		scan: "Scan again in a few minutes. If it keeps happening, whoever runs this PatchMon server should check that it can reach the CVE service.",
+	}),
+	no_data: (scan, system, provider) => ({
+		text: `The CVE service has no data for ${system}, so ${packagesOf(scan.items_no_data, scan.items_total)} on this host could not be checked.`,
+		scan: "Scanning again does not change that.",
+		next: `Ask ${provider ? "your provider" : "PatchMon support"} about ${system}.`,
+	}),
+	unrecognised: (scan) => ({
+		text: `The CVE service did not recognise ${packagesOf(scan.items_unrecognised, scan.items_total)} on this host, so their CVEs are not listed here.`,
+		scan: "Scanning again does not change that: check these packages with their vendor.",
+	}),
+	unanswered: (scan) => ({
+		text: `The CVE service gave no answer for ${packagesOf(scan.items_unanswered, scan.items_total)} on this host, so CVEs can be missing here.`,
+		scan: "Scan again.",
+	}),
+	licence: (_scan, _system, provider) => ({
+		text: "The CVE service did not accept the licence of this PatchMon server.",
+		scan: provider
+			? "Ask your provider to check it, then scan again."
+			: "Check it under Settings, Licence, then scan again.",
+	}),
+	no_access: (_scan, _system, provider) => ({
+		text: "This PatchMon server has no access to the CVE service. It needs an online licence with CVE scanning, or an API key for the CVE service.",
+		scan: provider
+			? "Ask your provider about it."
+			: "Set that up, then scan again.",
+	}),
+	interrupted: () => ({
+		text: "The scan was interrupted.",
+		scan: "Scan again.",
+	}),
+	error: () => ({
+		text: "PatchMon could not finish the scan.",
+		scan: "Scan again. If it keeps happening, the server log names the cause.",
+	}),
+};
+
+export const scanProblemText = (
+	scan,
+	{ os, provider = false, canScan = true } = {},
+) => {
+	const problem = PROBLEM_TEXT[scan?.reason]?.(scan, systemName(os), provider);
+	if (!problem) return null;
+	const other = provider
+		? "Ask your provider if it stays like this."
+		: "The host is scanned again with its agent's next inventory.";
+	const next = canScan ? [problem.scan, problem.next] : [problem.next ?? other];
+	return [problem.text, ...next].filter(Boolean).join(" ");
+};
+
+export const foundNothingKnown = (scan) =>
+	!Number(scan?.cves_found) &&
+	(scan?.status === "failed" ||
+		["no_data", "unanswered"].includes(scan?.reason) ||
+		2 * (Number(scan?.items_unanswered) || 0) >
+			(Number(scan?.items_total) || 0));
+
+const SHOWN_CUT_LISTS = 3;
+
+const limitText = (...causes) =>
+	`This is a lower limit: ${causes.filter(Boolean).join(", or ")}.`;
+
+const CUT = "the CVE service does not list every CVE of some packages";
+const PARTLY = "a scan could not check everything";
+
+export const LOWER_LIMIT_TEXT = limitText(
+	CUT,
+	"a package has another version since its last scan",
+	PARTLY,
+);
+
+// movedText says which packages nobody has asked the CVE service about in the version that the host has now.
+export const movedText = (host) => {
+	const moved = host?.cut_moved ?? [];
+	if (moved.length === 0) return null;
+	const names = moved.filter((m) => !m.kernel).map((m) => m.package);
+	const shown = names.slice(0, SHOWN_CUT_LISTS);
+	if (names.length > shown.length)
+		shown.push(
+			`${atLeast(names.length - shown.length)} more ${names.length - shown.length === 1 ? "package" : "packages"}`,
+		);
+	return [
+		moved.some((m) => m.kernel) &&
+			"The host runs another kernel since the last scan, so more CVEs can apply.",
+		names.length > 0 &&
+			`${new Intl.ListFormat("en-GB").format(shown)} ${names.length === 1 ? "has" : "have"} another version since the last scan, so more CVEs can apply.`,
+	]
+		.filter(Boolean)
+		.join(" ");
+};
+
+export const LISTED_SCORE_TEXT =
+	"The score counts only the listed CVEs, so the risk can be higher.";
+
+export const hostLimitText = (host) => {
+	if (!host?.counts_incomplete) return null;
+	const moved = host.cut_moved ?? [];
+	const cut = Number(host.items_cut) > moved.length;
+	const why =
+		(cut || host.results_incomplete || moved.length === 0) &&
+		limitText(
+			(cut || !host.results_incomplete) && CUT,
+			host.results_incomplete && PARTLY,
+		);
+	return [why, movedText(host)].filter(Boolean).join(" ");
+};
+
+const namedCuts = (host) => [
+	...(host.cut_lists ?? []),
+	...(host.cut_moved ?? []),
+];
+
+// packageMayLack is whether the CVEs of one package on a host can be more than are listed.
+export const packageMayLack = (host, name) =>
+	Boolean(host?.counts_incomplete) &&
+	(Boolean(host.results_incomplete) ||
+		Number(host.items_cut) > namedCuts(host).length ||
+		namedCuts(host).some((l) => l.package === name));
+
+// atLeast marks a count that leaves out CVEs the service did not name.
+export const atLeast = (n, incomplete) =>
+	`${(Number(n) || 0).toLocaleString("en-GB")}${incomplete ? "+" : ""}`;
+
+export const serviceTotalText = ({ package: name, listed, total }) => {
+	const shown = Number(listed) || 0;
+	const are = shown === 1 ? "is" : "are";
+	return Number(total) > 0
+		? `${name} has ${atLeast(total)} CVEs, ${atLeast(shown)} ${are} listed.`
+		: `${name} has more CVEs than the ${atLeast(shown)} that ${are} listed.`;
+};
+
+// nothingFoundText stands where there is nothing to do, but more CVEs can apply.
+export const nothingFoundText = (host) => {
+	const moved = host?.cut_moved ?? [];
+	if (moved.length === 0)
+		return "Nothing found so far, but more CVEs can apply.";
+	return `Nothing found so far. Scan again to check the new ${moved.every((m) => m.kernel) ? "kernel" : "version"}.`;
+};
+
+export const packageLimitText = (p) => {
+	if (!p?.counts_incomplete) return null;
+	if (Number(p.service_total) > 0)
+		return `The CVE service knows ${atLeast(p.service_total)} CVEs for ${p.name} and does not list them all. The counts are a lower limit.`;
+	if (p.version_changed)
+		return `${p.name} has another version on a host since its last scan, so more CVEs can apply. The counts are a lower limit.`;
+	return `The CVE service does not list all CVEs of ${p.name}. The counts are a lower limit.`;
+};
+
+export const listCutText = (scan) => {
+	const lists = scan?.cut_lists ?? [];
+	const n = Math.max(Number(scan?.items_cut) || 0, lists.length);
+	if (n === 0) return null;
+	const shown = lists.slice(0, SHOWN_CUT_LISTS);
+	const rest = n - shown.length;
+	const others =
+		rest > 0 &&
+		`${atLeast(rest)} ${shown.length > 0 ? "more " : ""}${rest === 1 ? "package has" : "packages have"} more CVEs than the CVE service lists.`;
+	return [
+		...shown.map(serviceTotalText),
+		others,
+		"The counts are a lower limit.",
+	]
+		.filter(Boolean)
+		.join(" ");
+};
+
+// cutListsNow counts what a host still lists of each cut list: a package report can close CVEs before the next scan.
+export const cutListsNow = (host, vulns) => ({
+	cut_lists: (host?.cut_lists ?? []).map((l) => ({
+		...l,
+		listed: new Set(
+			vulns.filter((v) => v.package === l.package).map((v) => v.cve_id),
+		).size,
+	})),
+	items_cut: (Number(host?.items_cut) || 0) - (host?.cut_moved?.length ?? 0),
+});
+
+export const missingSourcesText = (scan) => {
+	const names = scan?.missing_sources ?? [];
+	return names.length === 0
+		? null
+		: `The CVE service does not have ${names.length === 1 ? "this source" : "these sources"}: ${new Intl.ListFormat("en-GB").format(names)}. CVEs that only ${names.length === 1 ? "it lists" : "they list"} can be missing.`;
+};
+
+// resultsFromText marks a host, or a row of a list, whose results come from an earlier scan.
+export const resultsFromText = (row) => {
+	if (!row?.results_from) return null;
+	const from = dateText(row.results_from);
+	const earlier = Number(row.hosts_from_earlier_scan) || 0;
+	const all =
+		row.host_count ?? (Array.isArray(row.hosts) ? row.hosts.length : row.hosts);
+	if (earlier > 0 && Number(all) > earlier)
+		return `On ${earlier.toLocaleString("en-GB")} of ${Number(all).toLocaleString("en-GB")} hosts from an earlier scan, the oldest of ${from}`;
+	return `From the scan of ${from}`;
+};
+
+export const notCheckedText = (host) =>
+	host?.not_checked_since
+		? `Not checked since ${dateText(host.not_checked_since)}`
+		: "Not checked yet";
+
+export const INCOMPLETE_LABEL = "Last scan incomplete";
+
+export const incompleteLabel = (host) =>
+	host?.not_checked_since ? notCheckedText(host) : INCOMPLETE_LABEL;
+
+export const showsIncomplete = (host) =>
+	Boolean(host?.last_scan_incomplete) &&
+	host.scanned !== false &&
+	!host.not_checked;
+
+export const unsupportedText = (os) => {
+	const name = ["Windows", "FreeBSD"].find((n) =>
+		String(os || "")
+			.toLowerCase()
+			.includes(n.toLowerCase()),
+	);
+	return `CVE scanning is not supported on ${name ?? "this system"}.`;
+};
+
+export const noCoverageText = (os) =>
+	`The CVE service has no data for ${systemName(os)}. A scan can show open ports and other findings, but not the CVEs of this system's packages.`;
+
+export const scanErrorText = (scan, options) =>
 	[
 		scan?.reason === "cve_limit"
 			? cveLimitText({
 					resets_at: scan.resets_at,
 					incomplete: scan.status === "partial",
 				})
-			: null,
+			: scanProblemText(scan, { os: scan?.os, ...options }),
 		scan?.error,
+		listCutText(scan),
+		missingSourcesText(scan),
 	]
 		.filter(Boolean)
 		.join(" ");
+
+export const lastScanText = (scan, options) => {
+	if (scan?.status === "failed") {
+		if (scan.reason === "cve_limit") return null;
+		return ["The last scan did not finish.", scanProblemText(scan, options)]
+			.filter(Boolean)
+			.join(" ");
+	}
+	if (scan?.status !== "partial") return null;
+	const problem = scanProblemText(scan, options);
+	const rest = scan.error
+		? `The last scan is incomplete: ${scan.error}.`
+		: null;
+	const kept = scan.results_kept ? "The earlier results stay." : null;
+	if (problem) return [problem, kept, rest].filter(Boolean).join(" ");
+	if (scan.reason === "cve_limit") return rest;
+	return rest ?? "The last scan is incomplete.";
+};
 
 export const noVersionText = (unversioned) => {
 	const count = Number(unversioned?.count) || 0;

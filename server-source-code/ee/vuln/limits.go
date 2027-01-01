@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -221,6 +222,10 @@ func shortVersions(in []string) []string {
 type itemAnswer struct {
 	hits      int
 	truncated bool
+	// total is how many the service knows for it, which a cut list does not show.
+	total int
+	// gap names the sources that the CVE service lacks for the item, separated by commas.
+	gap string
 }
 
 func itemKeys(items []plannedItem) []string {
@@ -233,13 +238,13 @@ func itemKeys(items []plannedItem) []string {
 
 func readAnswers(ctx context.Context, q *db.Queries, items []plannedItem, now time.Time, answers map[string]itemAnswer) (missing []plannedItem, err error) {
 	for part := range slices.Chunk(items, readBatch) {
-		hits, truncated, err := readCache(ctx, q, itemKeys(part), now)
+		hits, truncated, gaps, err := readCache(ctx, q, itemKeys(part), now)
 		if err != nil {
 			return nil, err
 		}
 		for _, it := range part {
 			if hs, ok := hits[it.key]; ok {
-				answers[it.key] = itemAnswer{hits: len(hs), truncated: truncated[it.key]}
+				answers[it.key] = itemAnswer{hits: len(hs), truncated: truncated[it.key] > 0, total: truncated[it.key], gap: gaps[it.key]}
 			} else {
 				missing = append(missing, it)
 			}
@@ -476,58 +481,170 @@ func hostRows(ctx context.Context, q *db.Queries, items []plannedItem, answers m
 // lastScan is how the last scan of a host ended, or nil. Its error says what the host's page leaves out; a client login does not get it.
 func (a *api) lastScan(ctx context.Context, q *db.Queries, hostID string) map[string]any {
 	client := clientscope.IsClient(ctx)
-	if normal := clientscope.Normal(ctx); client && normal != nil {
-		q = normal.Queries
+	q, hosts, err := scansInReach(ctx, q, []string{hostID})
+	if err != nil || len(hosts) == 0 {
+		return nil
 	}
 	s, err := q.GetLastVulnScanResult(ctx, hostID)
 	if err != nil {
 		return nil
 	}
+	o := readOutcome(s.Status, s.Error, s.ItemsTotal, s.ItemsUnanswered)
 	if client {
-		s.Error = nil
+		o.rest, o.resets = nil, nil
+		switch o.problem {
+		case limitReason, problemLicence, problemNoAccess:
+			o.problem = ""
+		}
 	}
-	reached, resets, rest := readLimitNote(s.Error)
-	return map[string]any{"status": s.Status, "error": rest, "reason": scanReason(reached), "resets_at": resets, "finished_at": tsPtr(s.FinishedAt)}
-}
-
-func scanReason(limitReached bool) any {
-	if limitReached {
-		return limitReason
-	}
-	return nil
+	out := o.fields()
+	out["finished_at"], out["items_total"], out["items_unanswered"], out["cves_found"] = tsPtr(s.FinishedAt), s.ItemsTotal, s.ItemsUnanswered, s.CvesFound
+	return out
 }
 
 type hostAtLimit struct {
 	resets     *time.Time
 	incomplete bool
 	hidden     bool
+	// reached is the monthly limit; unanswered is a stored result without answers for most of the host; stored is that a scan stored one.
+	reached, unanswered, stored, lastIncomplete bool
+	// earlier is the date of results that the last scan left as they were, checked when a scan last brought good ones.
+	earlier, checked *time.Time
+	// cut says for which packages the results behind the counts list fewer CVEs than the service knows, cuts how many there are: cut names the largest.
+	cut []cutList
+	// moved are the lists of packages that the host has in another version since: nobody has asked about that one yet.
+	moved []cutList
+	cuts  int
+	// partly means that the scan behind the counts left something out itself.
+	partly bool
+	// stale means that the earlier results are over a week old.
+	stale bool
 }
 
-func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[string]hostAtLimit, error) {
-	client := clientscope.IsClient(ctx)
+// fewer is whether the counts of a host are a lower limit.
+func (l hostAtLimit) fewer() bool { return l.cuts > 0 || l.partly }
+
+// scansInReach returns what reads the scans of hosts, nil for every host, and which hosts it may read. Client logins do not see scans, so the
+// normal connection reads them: only for hosts that their own connection shows. Every read of scans for an answer starts here.
+func scansInReach(ctx context.Context, q *db.Queries, hosts []string) (*db.Queries, []string, error) {
+	client, groups := clientscope.IsClient(ctx), apiscope.Groups(ctx)
+	if !client && groups == nil {
+		return q, hosts, nil
+	}
+	ids, err := q.ListHostIDsInReach(ctx, db.ListHostIDsInReachParams{Groups: groups, HostIds: hosts})
+	if err != nil {
+		return nil, nil, err
+	}
 	if normal := clientscope.Normal(ctx); client && normal != nil {
 		q = normal.Queries
 	}
-	rows, err := q.ListVulnHostsAtCveLimit(ctx, db.ListVulnHostsAtCveLimitParams{Mark: limitMark, HostID: hostID})
+	return q, nonNil(ids), nil
+}
+
+// hostsAtLimit has the scan marks of hosts, nil for every host, as far as the request may see them.
+func hostsAtLimit(ctx context.Context, q *db.Queries, hosts []string) (map[string]hostAtLimit, error) {
+	client := clientscope.IsClient(ctx)
+	scans, ids, err := scansInReach(ctx, q, hosts)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := scans.ListVulnHostsAtCveLimit(ctx, db.ListVulnHostsAtCveLimitParams{Mark: limitMark, HostIds: ids})
 	if err != nil {
 		return nil, err
 	}
 	out := make(map[string]hostAtLimit, len(rows))
 	for _, r := range rows {
 		_, resets, _ := readLimitNote(r.Error)
-		out[r.HostID] = hostAtLimit{resets: resets, incomplete: r.Status == "partial", hidden: client}
+		out[r.HostID] = hostAtLimit{resets: resets, incomplete: r.Status == "partial", hidden: client, reached: true}
+	}
+	flags, err := scanFlags(ctx, q, hosts)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range flags {
+		l := out[f.HostID]
+		l.unanswered, l.stored, l.checked, l.stale = f.Unanswered, f.MatchedAt.Valid, tsPtr(f.CheckedAt), f.Stale
+		if f.Earlier {
+			l.earlier = tsPtr(f.MatchedAt)
+		}
+		if f.ResultStatus != "" {
+			result := readOutcome(f.ResultStatus, f.ResultError, 0, 0)
+			l.cut, l.moved = result.split()
+			l.cuts = len(l.cut) + len(l.moved) + max(0, result.listsCut-len(result.lists))
+			l.partly = result.status != "completed" || result.problem != "" || len(result.gaps) > 0
+		}
+		l.lastIncomplete = readOutcome(f.Status, f.Error, f.ItemsTotal, f.ItemsUnanswered).status != "completed"
+		out[f.HostID] = l
 	}
 	return out, nil
 }
 
-func notChecked(s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) bool {
-	_, at := atLimit[s.HostID]
-	return at && s.Cves == 0 && s.Unconfirmed == 0
+// notChecked is whether nothing is known about the CVEs of a host. No CVEs alone do not say that: they may be patched.
+func (l hostAtLimit) notChecked() bool {
+	return l.unanswered || l.reached && !l.stored
+}
+
+func (l hostAtLimit) uncheckedSince() *time.Time {
+	if l.notChecked() || l.stale {
+		return l.checked
+	}
+	return nil
+}
+
+// hostMarks are the hosts that are not checked, those whose last scan was incomplete, and those whose counts are a lower limit, with the packages
+// whose list the CVE service cut, as "host/package".
+type hostMarks struct {
+	unchecked, incomplete, fewer, cut []string
+	cutLists, since                   string
+}
+
+func markHosts(ctx context.Context, q *db.Queries) (hostMarks, error) {
+	atLimit, err := hostsAtLimit(ctx, q, nil)
+	m := hostMarks{unchecked: []string{}, incomplete: []string{}, fewer: []string{}, cut: []string{}}
+	cutLists, since := map[string][]cutList{}, map[string]time.Time{}
+	for id, l := range atLimit {
+		if l.notChecked() {
+			m.unchecked = append(m.unchecked, id)
+		}
+		if l.lastIncomplete {
+			m.incomplete = append(m.incomplete, id)
+		}
+		if l.fewer() {
+			m.fewer = append(m.fewer, id)
+		}
+		for c := range l.short() {
+			m.cut = append(m.cut, id+"/"+c.Package, id+"/"+c.key)
+		}
+		if len(l.cut) > 0 {
+			cutLists[id] = l.cut
+		}
+		if at := l.uncheckedSince(); at != nil {
+			since[id] = *at
+		}
+	}
+	if err != nil {
+		return m, err
+	}
+	lists, err := json.Marshal(cutLists)
+	if err != nil {
+		return m, err
+	}
+	times, err := json.Marshal(since)
+	m.cutLists, m.since = string(lists), string(times)
+	return m, err
 }
 
 func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) map[string]any {
-	row["not_checked"], row["cve_limit"] = notChecked(s, atLimit), nil
-	if l, at := atLimit[s.HostID]; at && !l.hidden {
+	unchecked := atLimit[s.HostID].notChecked()
+	row["not_checked"], row["not_checked_since"], row["cve_limit"] = unchecked, nil, nil
+	l := atLimit[s.HostID]
+	row["counts_incomplete"], row["cut_lists"], row["items_cut"], row["results_incomplete"] = l.fewer(), nonNil(l.cut), l.cuts, l.partly
+	row["cut_moved"] = movedPackages(l.moved)
+	row["last_scan_incomplete"], row["results_from"] = atLimit[s.HostID].lastIncomplete, atLimit[s.HostID].earlier
+	if at := l.uncheckedSince(); at != nil {
+		row["not_checked_since"] = at
+	}
+	if l, at := atLimit[s.HostID]; at && l.reached && !l.hidden {
 		row["cve_limit"] = map[string]any{"resets_at": l.resets, "incomplete": l.incomplete}
 	}
 	return row

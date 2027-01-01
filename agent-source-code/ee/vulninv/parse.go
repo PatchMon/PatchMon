@@ -138,10 +138,10 @@ func ParseDpkgQuery(out string) []Package {
 	var pkgs []Package
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) < 6 || !strings.HasPrefix(strings.TrimSpace(f[5]), "ii") {
+		if len(f) < 6 || len(strings.TrimSpace(f[5])) < 2 || strings.TrimSpace(f[5])[1] != 'i' {
 			continue
 		}
-		p := Package{Name: f[0], Version: f[1], Arch: f[2], Source: f[3], SourceVersion: f[4]}
+		p := Package{Name: f[0], Version: f[1], Arch: f[2], Source: f[3], SourceVersion: f[4], Held: strings.HasPrefix(strings.TrimSpace(f[5]), "h")}
 		if p.Source == "" {
 			p.Source = p.Name
 		}
@@ -238,43 +238,6 @@ func SplitNEVRA(nevra string) (name, evr string) {
 		return s, ""
 	}
 	return s[:v], s[v+1:]
-}
-
-// ParseDnfUpdateinfoCVEs parses `dnf updateinfo list --updates --cves` into pending fixes per package.
-func ParseDnfUpdateinfoCVEs(out string) []PendingFix {
-	byPkg := map[string]*PendingFix{}
-	var order []string
-	for _, line := range strings.Split(out, "\n") {
-		f := strings.Fields(line)
-		if len(f) < 3 || !cveRe.MatchString(f[0]) {
-			continue
-		}
-		name, evr := SplitNEVRA(f[len(f)-1])
-		pf := byPkg[name]
-		if pf == nil {
-			pf = &PendingFix{Package: name, CandidateVersion: evr, Source: "updateinfo"}
-			byPkg[name] = pf
-			order = append(order, name)
-		}
-		if !contains(pf.CVEs, f[0]) {
-			pf.CVEs = append(pf.CVEs, f[0])
-		}
-	}
-	res := make([]PendingFix, 0, len(order))
-	for _, n := range order {
-		sort.Strings(byPkg[n].CVEs)
-		res = append(res, *byPkg[n])
-	}
-	return res
-}
-
-func contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }
 
 // ShadowPasswordState derives locked|set|empty|none from a shadow password field without exposing it.

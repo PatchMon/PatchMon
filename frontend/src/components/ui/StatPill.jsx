@@ -48,6 +48,8 @@ const StatPill = ({
 	valueClass = "text-secondary-900 dark:text-white",
 	suffix,
 	keepSuffix = false,
+	tip,
+	name,
 	onClick,
 	to,
 	state,
@@ -101,15 +103,9 @@ const StatPill = ({
 		? { to, state }
 		: { type: onClick ? "button" : undefined };
 
-	return (
-		<Tag
-			ref={ref}
-			{...tagProps}
-			onClick={onClick}
-			title={title ?? description}
-			className={`card flex ${wrapSuffix ? "min-h-12 py-1.5" : "h-12"} w-full min-w-0 items-center gap-2 px-3 text-left ${interactive} ${className}`}
-			{...rest}
-		>
+	const boxClass = `card flex ${wrapSuffix ? "min-h-12 py-1.5" : "h-12"} w-full min-w-0 items-center gap-2 px-3 text-left ${interactive} ${className}`;
+	const content = (
+		<>
 			{Icon && <Icon className={`h-5 w-5 flex-shrink-0 ${iconClass}`} />}
 			<FitText
 				as="span"
@@ -125,6 +121,7 @@ const StatPill = ({
 					className={`text-base font-semibold tabular-nums ${valueClass}`}
 				>
 					{value}
+					{tip}
 				</span>
 				{suffix && (
 					<span
@@ -138,6 +135,35 @@ const StatPill = ({
 					</span>
 				)}
 			</span>
+		</>
+	);
+
+	// A button cannot hold the button of the tip, so the tile's own one lies under it.
+	if (tip && Tag !== "div") {
+		return (
+			<div ref={ref} className={`relative ${boxClass}`}>
+				<Tag
+					{...tagProps}
+					onClick={onClick}
+					title={title ?? description}
+					aria-label={name ?? description}
+					className="absolute inset-0 rounded-[inherit] focus:outline-none focus-visible:ring-2 focus-visible:ring-primary-500"
+					{...rest}
+				/>
+				{content}
+			</div>
+		);
+	}
+	return (
+		<Tag
+			ref={ref}
+			{...tagProps}
+			onClick={onClick}
+			title={title ?? description}
+			className={boxClass}
+			{...rest}
+		>
+			{content}
 		</Tag>
 	);
 };

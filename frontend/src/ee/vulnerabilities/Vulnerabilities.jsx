@@ -8,13 +8,14 @@ import {
 	RefreshCw,
 	Server,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../../components/layout/PageHeader";
 import ModuleGate from "../../components/ModuleGate";
+import FillView from "../../components/ui/FillView";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useAuth } from "../../contexts/AuthContext";
 import { useTabParam } from "../../hooks/useTabParam";
@@ -24,10 +25,11 @@ import CveDrawer from "./CveDrawer";
 import CvesTab from "./CvesTab";
 import ExposureTab from "./ExposureTab";
 import HostsTab from "./HostsTab";
+import { hostScopeOf } from "./listControls";
 import PackagesTab from "./PackagesTab";
-import PatchActionWizard from "./PatchActionWizard";
 import ScansTab from "./ScansTab";
 import { ErrorPanel } from "./shared";
+import { useVulnActions } from "./useVulnActions";
 import { useVulnScan } from "./useVulnScan";
 import VulnScanButton from "./VulnScanButton";
 import VulnSetupState, { vulnSetupNeeded } from "./VulnSetupState";
@@ -55,7 +57,7 @@ const VulnerabilitiesPage = () => {
 	const urlTab = sp.get("tab");
 	const activeTab = TAB_IDS.has(urlTab) ? urlTab : "actions";
 	useTabParam(activeTab);
-	const [patchTarget, setPatchTarget] = useState(null);
+	const todo = useVulnActions();
 
 	const summaryQ = useQuery(vulnSummaryQuery);
 	const actionsQ = useQuery(vulnActionsQuery);
@@ -87,6 +89,10 @@ const VulnerabilitiesPage = () => {
 	const openCve = (id) => setParam("cve", id);
 	const closeCve = () => setParam("cve", null);
 	const cveId = sp.get("cve");
+	const scope = hostScopeOf(sp.get("host_id"), sp.get("group_id"));
+	const patchCve = (id, options) => todo.patchCve(id, { scope, ...options });
+	const openCveId = useRef(cveId);
+	openCveId.current = cveId;
 
 	const scan = useVulnScan();
 	const runScan = scan.run;
@@ -146,16 +152,18 @@ const VulnerabilitiesPage = () => {
 				key={cveId || "none"}
 				cveId={cveId}
 				onClose={closeCve}
+				scope={scope}
 				canManage={canManage}
-				onPatch={(target) => {
-					closeCve();
-					setPatchTarget(target);
-				}}
+				canPatch={todo.canPatch}
+				patching={todo.patching}
+				onPatch={(id) =>
+					patchCve(id, {
+						isWanted: () => openCveId.current === id,
+						onReady: () => closeCve(),
+					})
+				}
 			/>
-			<PatchActionWizard
-				target={patchTarget}
-				onClose={() => setPatchTarget(null)}
-			/>
+			{todo.dialogs}
 		</>
 	);
 
@@ -168,7 +176,7 @@ const VulnerabilitiesPage = () => {
 		);
 	}
 
-	if (summaryQ.error && !summaryQ.data) {
+	if (summaryQ.error && !totals.hosts_total) {
 		return (
 			<>
 				{header}
@@ -185,7 +193,7 @@ const VulnerabilitiesPage = () => {
 		vulnSetupNeeded(totals, actionsQ.data).blocked && activeTab === "actions";
 
 	return (
-		<div className="flex flex-col gap-4 sm:gap-6">
+		<FillView className="flex flex-col gap-3">
 			{header}
 			{stats}
 
@@ -205,23 +213,28 @@ const VulnerabilitiesPage = () => {
 					isLoading={actionsQ.isLoading}
 					error={actionsQ.error}
 					refetch={actionsQ.refetch}
-					canManage={canManage}
-					onPatch={setPatchTarget}
+					todo={todo}
 					onViewCve={openCve}
-					kind={sp.get("kind") || "all"}
-					onKind={(k) => setParam("kind", k)}
+					onViewCves={(name, where) =>
+						goTo("cves", { package: name, ...where })
+					}
 				/>
 			)}
 
 			{activeTab === "cves" && (
-				<CvesTab onOpenCve={openCve} hostName={hostName} />
+				<CvesTab
+					onOpenCve={openCve}
+					hostName={hostName}
+					onPatchCve={todo.canPatch ? patchCve : undefined}
+					patching={todo.patching}
+				/>
 			)}
 
 			{activeTab === "packages" && (
 				<PackagesTab
-					canManage={canManage}
-					onPatch={setPatchTarget}
-					onViewCves={(name) => goTo("cves", { search: name })}
+					todo={todo}
+					onViewCve={openCve}
+					onViewCves={(name) => goTo("cves", { package: name })}
 				/>
 			)}
 
@@ -231,7 +244,10 @@ const VulnerabilitiesPage = () => {
 					onScan={runScan}
 					scanning={scan.isPending}
 					onViewHostCves={(h, severity) =>
-						goTo("cves", { host_id: h.host_id, severity })
+						goTo("cves", {
+							host_id: h.host_id,
+							...(severity === "kev" ? { kev: "1" } : { severity }),
+						})
 					}
 				/>
 			)}
@@ -239,7 +255,7 @@ const VulnerabilitiesPage = () => {
 			{activeTab === "exposure" && (
 				<ExposureTab
 					section={sp.get("section") || "port"}
-					onSection={(s) => setParam("section", s)}
+					onSection={(section) => goTo("exposure", { section })}
 				/>
 			)}
 
@@ -253,7 +269,7 @@ const VulnerabilitiesPage = () => {
 			)}
 
 			{overlays}
-		</div>
+		</FillView>
 	);
 };
 

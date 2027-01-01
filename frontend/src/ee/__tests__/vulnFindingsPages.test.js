@@ -41,3 +41,15 @@ it("reads every page of the affected rows of a CVE", async () => {
 		{ page: 2, page_size: 500 },
 	]);
 });
+
+it("asks for the installs of packages in groups of 40", async () => {
+	api.get.mockImplementation(async (_, { params }) => ({
+		data: { items: [{ package: params.name[0], status: "fixable" }] },
+	}));
+	const names = Array.from({ length: 95 }, (_, i) => `p${i}`);
+	const installs = await vulnAPI.getInstalls(names);
+	expect(api.get.mock.calls.map((c) => c[1].params.name.length)).toEqual([
+		40, 40, 15,
+	]);
+	expect(installs.map((i) => i.package)).toEqual(["p0", "p40", "p80"]);
+});

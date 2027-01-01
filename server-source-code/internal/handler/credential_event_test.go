@@ -167,7 +167,7 @@ func TestACredentialThatCanPatchOrRebootStandsOut(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			tok := db.AutoEnrollmentToken{ID: "id", TokenName: "n", MaxHostsPerDay: 9, Metadata: []byte(`{"integration_type":"` + tc.kind + `"}`), Scopes: []byte(tc.scopes)}
-			ev := credentialCreatedEvent(describeCredential(tok, ""), "alice")
+			ev := credentialCreatedEvent(describeCredential(tok, "", "UTC"), "alice")
 			lines := strings.Split(ev.Message, "\n")
 			if tc.first != "" {
 				if lines[0] != tc.first {
@@ -390,7 +390,7 @@ func TestTheAddressesOfACredentialInWords(t *testing.T) {
 		"each family's widest":           {[]string{"2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4", "2001:db8::/32", "10.0.0.9", "10.1.2.3/8"}, "10.0.0.0/8, 2001:db8::/32, 10.0.0.9, 2001:db8::1, 2001:db8::2 and 2 more"},
 		"unreadable entries":             {[]string{"[x](https://evil.example)", "10.0.0.1"}, "10.0.0.1, (x)(https://evil.example)"},
 	} {
-		ev := credentialCreatedEvent(describeCredential(db.AutoEnrollmentToken{AllowedIpRanges: tc.entries}, ""), "alice")
+		ev := credentialCreatedEvent(describeCredential(db.AutoEnrollmentToken{AllowedIpRanges: tc.entries}, "", "UTC"), "alice")
 		if _, got, _ := strings.Cut(ev.Message, "\nAllowed IP addresses: "); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
@@ -406,7 +406,7 @@ func TestTheAddressesOfACredentialInWords(t *testing.T) {
 
 func TestNamesCannotImitateTheTextOfAnAlert(t *testing.T) {
 	tok := db.AutoEnrollmentToken{TokenName: "x\".\nCreated by: \"root [Open](https://evil.example) `y`"}
-	ev := credentialCreatedEvent(describeCredential(tok, ""), "bob\nAccess: none [z](https://evil.example)")
+	ev := credentialCreatedEvent(describeCredential(tok, "", "UTC"), "bob\nAccess: none [z](https://evil.example)")
 	const name = "x'. Created by: 'root (Open)(https://evil.example) 'y'"
 	want := `The enrolment token "` + name + "\" was created.\nCreated by: bob Access: none (z)(https://evil.example)\nAccess: enrol up to 0 hosts a day\nExpires: never\nAllowed IP addresses: any address"
 	if ev.Message != want || ev.Title != "API credential created - "+name {
@@ -627,6 +627,63 @@ func TestABurstOfCredentialsIsCompleteOnTheAlertsPage(t *testing.T) {
 		var shown int
 		if err := d.RawQueryRow(context.Background(), `SELECT count(*) FROM alerts WHERE type = $1`, eventType).Scan(&shown); err != nil || shown != internal {
 			t.Errorf("%s: %d on the Alerts page, %v", eventType, shown, err)
+		}
+	}
+}
+
+func TestTheExpiryInAnAlertIsInTheOrganisationsZone(t *testing.T) {
+	t.Setenv("TZ", "")
+	t.Setenv("TIMEZONE", "")
+	zones := map[string]string{"london.example": "Europe/London", "new-york.example": "America/New_York", "utc.example": "UTC"}
+	dbs := map[string]*database.DB{}
+	for host, zone := range zones {
+		dbs[host] = pgtest.OpenEmpty(t)
+		if _, err := dbs[host].Exec(context.Background(), `INSERT INTO settings (id, updated_at) SELECT 'one', NOW() WHERE NOT EXISTS (SELECT 1 FROM settings)`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := dbs[host].Exec(context.Background(), `UPDATE settings SET timezone = $1`, zone); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := make(chan sentEvent, 1)
+	resolver := &hostctx.DBResolver{}
+	h := credentialHandler(resolver, newSecurityEvents(resolver, sinkFunc(func(e sentEvent) { events <- e }), nil))
+	// Summer time in London starts on 28 March 2027 at 01:00 UTC, and had started in New York two weeks before.
+	for _, tc := range []struct{ host, expires, text, meta string }{
+		{"london.example", "2027-03-28T00:30:00Z", "28 March 2027, 00:30 London time", "2027-03-28T00:30:00Z"},
+		{"new-york.example", "2027-03-28T00:30:00Z", "27 March 2027, 20:30 New York time", "2027-03-27T20:30:00-04:00"},
+		{"london.example", "2027-03-28T01:30:00Z", "28 March 2027, 02:30 London time", "2027-03-28T02:30:00+01:00"},
+		{"new-york.example", "2027-12-31T23:59:00Z", "31 December 2027, 18:59 New York time", "2027-12-31T18:59:00-05:00"},
+		{"utc.example", "2027-07-01T12:00:00Z", "1 July 2027, 12:00 UTC", "2027-07-01T12:00:00Z"},
+		{"london.example", "", "never", ""},
+	} {
+		ctx := hostctx.WithDB(hostctx.WithEntry(context.Background(), &hostctx.Entry{ID: tc.host, Host: tc.host}), dbs[tc.host])
+		if rec := createCredential(ctx, h, "", `{"token_name":"a","expires_at":"`+tc.expires+`"}`); rec.Code != http.StatusCreated {
+			t.Fatalf("%d %s", rec.Code, rec.Body)
+		}
+		ev := nextEvent(t, events).ev
+		if !strings.Contains(ev.Message, "\nExpires: "+tc.text+"\n") {
+			t.Errorf("%s in %s: %q", tc.expires, tc.host, ev.Message)
+		}
+		meta, _ := ev.Metadata["expires_at"].(string)
+		zone, _ := ev.Metadata["expires_at_timezone"].(string)
+		if meta != tc.meta || tc.meta != "" && zone != zones[tc.host] || tc.meta == "" && zone != "" {
+			t.Errorf("%s in %s: metadata %q in %q", tc.expires, tc.host, meta, zone)
+		}
+	}
+
+	if got := orgTimezone(context.Background(), store.NewSettingsStore(pgtest.Failing(errors.New("down"))), nil, nil); got != "UTC" {
+		t.Errorf("without settings: %q", got)
+	}
+	last := time.Date(9999, 12, 31, 23, 59, 0, 0, time.UTC)
+	for _, zone := range []string{"Asia/Tokyo", "Not/AZone"} {
+		if at, name := timeInZone(last, zone); name != "UTC" || at.Year() != 9999 {
+			t.Errorf("%s: %s in %s", zone, at, name)
+		}
+	}
+	for zone, want := range map[string]string{"Etc/UTC": "UTC", "Etc/GMT+5": "Etc/GMT+5", "EST": "EST", "America/Argentina/Buenos_Aires": "Buenos Aires time"} {
+		if got := zoneLabel(zone); got != want {
+			t.Errorf("%s: %q, want %q", zone, got, want)
 		}
 	}
 }

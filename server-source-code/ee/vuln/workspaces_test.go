@@ -83,8 +83,8 @@ func TestScannedHostsOfAllContextsShareTheLimit(t *testing.T) {
 		if code, out := send(tc.ctx, host(tc.ctx)); code != http.StatusAccepted || out["reason"] != skipHostLimit || out["limit"] != tc.limit {
 			t.Errorf("%s: a sixth host: %d %v", name, code, out)
 		}
-		if code, out := send(tc.ctx, first); code != http.StatusAccepted || out["reason"] != skipDailyLimit || out["limit"] != tc.limit && tc.limit == nil {
-			t.Errorf("%s: a second scan today: %d %v", name, code, out)
+		if code, out := send(tc.ctx, first); code != http.StatusAccepted || out["reason"] != skipRunning || out["limit"] != tc.limit && tc.limit == nil {
+			t.Errorf("%s: a second scan while the first runs: %d %v", name, code, out)
 		}
 		page := listed(tc.ctx)
 		if !strings.Contains(page, `"limit_reason":"host_limit"`) || strings.Contains(page, `"limit_value":5`) != (tc.limit != nil) {

@@ -526,7 +526,10 @@ describe("Compliance Dashboard", () => {
 			complianceAPI.triggerScan.mockRejectedValue({
 				response: {
 					status: 409,
-					data: { error: "A scan is already queued or running on this host" },
+					data: {
+						error:
+							"A scan is already queued or running on this host. Cancel it to start another one at once.",
+					},
 				},
 			});
 			renderComponent();
@@ -542,7 +545,7 @@ describe("Compliance Dashboard", () => {
 			).toBeInTheDocument();
 			expect(
 				screen.getByText(
-					"db-prod-01: A scan is already queued or running on this host",
+					"db-prod-01: A scan is already queued or running on this host. Cancel it to start another one at once.",
 				),
 			).toBeInTheDocument();
 			expect(screen.queryByText(/Scan failed for/)).toBeNull();

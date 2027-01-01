@@ -1,18 +1,19 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
 } from "../../components/layout/PageHeader";
 import ModuleGate from "../../components/ModuleGate";
+import FillView from "../../components/ui/FillView";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useAuth } from "../../contexts/AuthContext";
 import { vulnActionsQuery, vulnSummaryQuery } from "../../queries/pageQueries";
 import CveDrawer from "./CveDrawer";
-import OverviewTab from "./OverviewTab";
-import PatchActionWizard from "./PatchActionWizard";
+import OverviewTab, { BOARD_QUERY } from "./OverviewTab";
 import { ErrorPanel } from "./shared";
+import { useVulnActions } from "./useVulnActions";
 import { useVulnScan } from "./useVulnScan";
 import VulnScanButton from "./VulnScanButton";
 import VulnSetupState, { vulnSetupNeeded } from "./VulnSetupState";
@@ -27,7 +28,7 @@ const VulnerabilitiesOverviewContent = () => {
 	const readOnly = entitlements?.modules?.pmvas === "read_only";
 	const canScan = canManage && !readOnly;
 	const [sp, setSp] = useSearchParams();
-	const [patchTarget, setPatchTarget] = useState(null);
+	const todo = useVulnActions();
 
 	const summaryQ = useQuery(vulnSummaryQuery);
 	const actionsQ = useQuery(vulnActionsQuery);
@@ -55,6 +56,8 @@ const VulnerabilitiesOverviewContent = () => {
 			{ replace: true },
 		);
 	const cveId = sp.get("cve");
+	const openCveId = useRef(cveId);
+	openCveId.current = cveId;
 	const fetching = summaryQ.isFetching || actionsQ.isFetching;
 
 	const header = (
@@ -87,7 +90,7 @@ const VulnerabilitiesOverviewContent = () => {
 		);
 	}
 
-	if (summaryQ.error && !summaryQ.data) {
+	if (summaryQ.error && !(summaryQ.data?.totals?.cves > 0)) {
 		return (
 			<>
 				{header}
@@ -101,7 +104,7 @@ const VulnerabilitiesOverviewContent = () => {
 	}
 
 	return (
-		<div className="flex flex-col gap-4 sm:gap-6">
+		<FillView query={BOARD_QUERY} min={480} className="flex flex-col gap-3">
 			{header}
 			<VulnStats summary={summary} goTo={goTo} />
 			{vulnSetupNeeded(totals, actionsQ.data).blocked ? (
@@ -119,8 +122,7 @@ const VulnerabilitiesOverviewContent = () => {
 					actionsLoading={actionsQ.isLoading}
 					actionsError={actionsQ.error}
 					refetchActions={actionsQ.refetch}
-					canManage={canManage}
-					onPatch={setPatchTarget}
+					todo={todo}
 					goTo={(tab, params) =>
 						params?.cve ? setCve(params.cve) : goTo(tab, params)
 					}
@@ -131,16 +133,17 @@ const VulnerabilitiesOverviewContent = () => {
 				cveId={cveId}
 				onClose={() => setCve(null)}
 				canManage={canManage}
-				onPatch={(target) => {
-					setCve(null);
-					setPatchTarget(target);
-				}}
+				canPatch={todo.canPatch}
+				patching={todo.patching}
+				onPatch={(id) =>
+					todo.patchCve(id, {
+						isWanted: () => openCveId.current === id,
+						onReady: () => setCve(null),
+					})
+				}
 			/>
-			<PatchActionWizard
-				target={patchTarget}
-				onClose={() => setPatchTarget(null)}
-			/>
-		</div>
+			{todo.dialogs}
+		</FillView>
 	);
 };
 

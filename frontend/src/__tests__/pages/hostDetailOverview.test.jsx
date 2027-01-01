@@ -12,16 +12,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import HostDetail from "../../pages/HostDetail";
-import {
+import api, {
 	adminHostsAPI,
 	alertsAPI,
 	dashboardAPI,
 	formatDate,
+	hostGroupsAPI,
 	setGlobalTimezone,
 } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
+import { hostPolicyAPI } from "../../utils/hostPolicy";
 import { patchingAPI } from "../../utils/patchingApi";
 import { formatPlannedTime } from "../../utils/plannedTime";
+import { linkedTo, NODE } from "../fixtures/hypervisor/link";
 import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
 
 vi.setConfig({ testTimeout: 15000 });
@@ -507,6 +510,33 @@ describe("Host page Overview", () => {
 		},
 	);
 
+	it.each([
+		["activity", () => screen.findByPlaceholderText(/^Search errors/)],
+		["policy", () => screen.findByRole("heading", { name: "Policy" })],
+	])(
+		"opens the %s section first on a phone when a link asks for it",
+		async (tab, section) => {
+			setViewport(390);
+			const scroll = vi.fn();
+			Element.prototype.scrollIntoView = scroll;
+			try {
+				renderAt(`/hosts/h1?tab=${tab}`);
+				const shown = await section();
+				const info = await screen.findByText("Host information");
+				expect(
+					shown.compareDocumentPosition(info) &
+						Node.DOCUMENT_POSITION_FOLLOWING,
+				).toBeTruthy();
+				expect(scroll).toHaveBeenCalled();
+				expect(screen.getAllByRole("heading", { name: "Policy" })).toHaveLength(
+					1,
+				);
+			} finally {
+				delete Element.prototype.scrollIntoView;
+			}
+		},
+	);
+
 	it("shows the last compliance result", async () => {
 		await renderAt();
 		const compliance = await card("Compliance");
@@ -648,6 +678,141 @@ describe("Host page Overview", () => {
 		expect(
 			screen.queryByRole("navigation", { name: "Host sections" }),
 		).toBeNull();
+	});
+});
+
+describe("Host page height", () => {
+	const LONG = "verylongvalue";
+	const long = (text) => `${text} ${LONG} ${"and more ".repeat(12)}`.trim();
+	const AT = "2026-12-30T10:00:00Z";
+
+	afterEach(() => vi.restoreAllMocks());
+
+	it("keeps every long value on one line when everything comes together", async () => {
+		const groups = [1, 2, 3, 4, 5].map((n) => ({
+			id: `g${n}`,
+			name: long(`Group ${n}`),
+			color: "#3b82f6",
+		}));
+		vi.spyOn(hostGroupsAPI, "list").mockResolvedValue({ data: groups });
+		dashboardAPI.getHostDetail.mockResolvedValue({
+			data: {
+				...host,
+				friendly_name: long("Production database"),
+				hostname: `db.${LONG}.example.com`,
+				machine_id: `65e5736e-${LONG}`,
+				ip: `2001:${LONG}`,
+				os_type: "Proxmox VE",
+				os_version: long("9.1"),
+				host_group_memberships: groups.map((g) => ({ host_groups: g })),
+			},
+		});
+		const policy = { kind: "group", policy_id: "p1", policy_name: long("P") };
+		vi.spyOn(hostPolicyAPI, "getEffective").mockResolvedValue({
+			integrations: { docker_enabled: true, compliance_mode: "on_demand" },
+			sources: {
+				"integrations.docker_enabled": policy,
+				"integrations.compliance_mode": policy,
+			},
+		});
+		const started = {
+			api_credential_name: long("Nightly"),
+			api_credential_type: "api",
+		};
+		vi.spyOn(complianceAPI, "getLatestScan").mockResolvedValue({
+			data: { passed: 1, failed: 2, completed_at: AT, ...started },
+		});
+		vi.spyOn(complianceAPI, "getHostScans").mockResolvedValue({
+			data: {
+				scans: [{ status: "failed", error_message: long("oscap"), ...started }],
+			},
+		});
+		adminHostsAPI.getIntegrationSetupStatus.mockResolvedValue({
+			data: {
+				status: {
+					status: "ready",
+					scanner_info: {
+						content_file: `/usr/share/ssg-${LONG}-ds.xml`,
+						available_profiles: [
+							{ id: "x", type: "openscap", name: long("CIS Level 2") },
+						],
+					},
+				},
+			},
+		});
+		api.get.mockImplementation((url) =>
+			Promise.resolve({
+				data: url.endsWith("/hypervisor-link")
+					? linkedTo({ node: { ...NODE, name: long("pve1") } })
+					: { reboots: [], snapshots: [] },
+			}),
+		);
+		vi.spyOn(patchingAPI, "getNextActivity").mockResolvedValue({
+			kind: "window",
+			starts_at: "2099-01-03T02:00:00Z",
+			ends_at: "2099-01-03T04:00:00Z",
+			policy_name: long("Weekly"),
+		});
+		patchingAPI.getRuns.mockImplementation((params) =>
+			Promise.resolve({
+				runs: params.status
+					? []
+					: [1, 2, 3, 4].map((n) => ({
+							id: `r${n}`,
+							status: "failed",
+							patch_type: "patch_package",
+							package_names: [`lib${LONG}${n}`, "curl"],
+							created_at: AT,
+						})),
+				pagination: { total: params.status === "group:approval" ? 2 : 4 },
+			}),
+		);
+		alertsAPI.getAlerts.mockResolvedValue({
+			data: {
+				data: [1, 2, 3].map((n) => ({
+					id: `a${n}`,
+					title: long(`Alert ${n}`),
+					severity: "informational",
+					created_at: AT,
+				})),
+			},
+		});
+		vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(60);
+
+		await renderAt();
+		const compliance = await card("Compliance");
+		await within(compliance).findByText(/^Last scan did not complete/);
+		await within(compliance).findByText(/^CIS Level 2/);
+		await screen.findByTestId("host-next-activity");
+		const integrationsCard = await card("Enabled integrations");
+		await within(integrationsCard).findByText(/^pve1/);
+		await within(integrationsCard).findAllByText(/^P verylongvalue/);
+		const agent = await card("Agent information");
+		expect(await within(agent).findByText(/^\+\d$/)).toBeInTheDocument();
+		const alerts = await card("Recent alerts");
+		await within(alerts).findByText(/^Alert 1/);
+
+		expect(within(alerts).getAllByRole("listitem")).toHaveLength(2);
+		expect(
+			within(await card("Recent patch runs")).getAllByRole("listitem"),
+		).toHaveLength(3);
+
+		const values = [];
+		const walker = document.createTreeWalker(document.body, 4);
+		while (walker.nextNode()) {
+			const parent = walker.currentNode.parentElement;
+			if (
+				walker.currentNode.data.includes(LONG) &&
+				!parent.closest("h1, textarea")
+			)
+				values.push(parent);
+		}
+		expect(values.length).toBeGreaterThan(18);
+		expect(
+			values
+				.filter((el) => !el.closest(".truncate, .lg\\:truncate"))
+				.map((el) => el.textContent),
+		).toEqual([]);
 	});
 });
 

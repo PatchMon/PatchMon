@@ -12,18 +12,15 @@ func TestHostLimitReason(t *testing.T) {
 		name   string
 		l      scanLimits
 		s      db.ListVulnHostStatesRow
-		today  int
 		reason string
 	}{
-		{"no limits", scanLimits{}, db.ListVulnHostStatesRow{}, 5, ""},
-		{"new host past the host limit", full, db.ListVulnHostStatesRow{}, 0, skipHostLimit},
-		{"host holding a slot", full, db.ListVulnHostStatesRow{HasSlot: true, Scanned: true}, 0, ""},
-		{"room for another host", scanLimits{host: 3, hasHost: true, scanned: 2}, db.ListVulnHostStatesRow{}, 0, ""},
-		{"daily limit used", full, db.ListVulnHostStatesRow{HasSlot: true, Scanned: true}, 1, skipDailyLimit},
-		{"daily limit not used", full, db.ListVulnHostStatesRow{HasSlot: true, Scanned: true}, 0, ""},
+		{"no limits", scanLimits{}, db.ListVulnHostStatesRow{}, ""},
+		{"new host past the host limit", full, db.ListVulnHostStatesRow{}, skipHostLimit},
+		{"host holding a slot", full, db.ListVulnHostStatesRow{HasSlot: true, Scanned: true}, ""},
+		{"room for another host", scanLimits{host: 3, hasHost: true, scanned: 2}, db.ListVulnHostStatesRow{}, ""},
 	}
 	for _, c := range cases {
-		if got := c.l.hostLimitReason(c.s, c.today); got != c.reason {
+		if got := c.l.hostLimitReason(c.s); got != c.reason {
 			t.Errorf("%s: got %q, want %q", c.name, got, c.reason)
 		}
 	}
@@ -44,11 +41,11 @@ func TestLimitSkipIsNotAnError(t *testing.T) {
 
 func TestMissingLimitKeysAreUnlimited(t *testing.T) {
 	l := scanLimits{scanned: 1000}
-	if got := l.hostLimitReason(db.ListVulnHostStatesRow{}, 1000); got != "" {
+	if got := l.hostLimitReason(db.ListVulnHostStatesRow{}); got != "" {
 		t.Fatalf("no pmvas or pmvas_scans_day key: %q", got)
 	}
 	onlyHost := scanLimits{host: 25, hasHost: true, scanned: 3}
-	if got := onlyHost.hostLimitReason(db.ListVulnHostStatesRow{HasSlot: true, Scanned: true}, 50); got != "" {
+	if got := onlyHost.hostLimitReason(db.ListVulnHostStatesRow{HasSlot: true, Scanned: true}); got != "" {
 		t.Fatalf("pack without pmvas_scans_day limited the day: %q", got)
 	}
 }
@@ -58,11 +55,11 @@ func TestLimitValueFollowsTheReason(t *testing.T) {
 	if l.value(skipHostLimit) != 25 || l.value(skipDailyLimit) != 1 {
 		t.Fatalf("values %d %d", l.value(skipHostLimit), l.value(skipDailyLimit))
 	}
-	row := hostRow(db.ListVulnHostStatesRow{HostID: "h"}, skipHostLimit, 25)
+	row := hostRow(db.ListVulnHostStatesRow{HostID: "h"}, 0, skipHostLimit, 25)
 	if row["limit_reason"] != skipHostLimit || row["limit_value"] != 25 {
 		t.Fatalf("row %v", row)
 	}
-	row = hostRow(db.ListVulnHostStatesRow{HostID: "h"}, "", 25)
+	row = hostRow(db.ListVulnHostStatesRow{HostID: "h"}, 0, "", 25)
 	if row["limit_reason"] != nil || row["limit_value"] != nil {
 		t.Fatalf("row without a reason %v", row)
 	}
@@ -70,10 +67,10 @@ func TestLimitValueFollowsTheReason(t *testing.T) {
 
 func TestCountedMacNeverNeedsAPlace(t *testing.T) {
 	full := scanLimits{host: 25, hasHost: true, scanned: 25}
-	if got := full.hostLimitReason(db.ListVulnHostStatesRow{CountedMac: true}, 0); got != "" {
+	if got := full.hostLimitReason(db.ListVulnHostStatesRow{CountedMac: true}); got != "" {
 		t.Fatalf("a Mac already counted in the allowance was refused: %q", got)
 	}
-	if got := full.hostLimitReason(db.ListVulnHostStatesRow{}, 0); got != skipHostLimit {
+	if got := full.hostLimitReason(db.ListVulnHostStatesRow{}); got != skipHostLimit {
 		t.Fatalf("a Linux host past the combined allowance: %q", got)
 	}
 }

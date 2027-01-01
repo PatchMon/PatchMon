@@ -148,6 +148,8 @@ type Querier interface {
 	CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error)
 	CancelWaitingRebootOfCredential(ctx context.Context, arg CancelWaitingRebootOfCredentialParams) (int64, error)
 	CancelWaitingRunOfCredential(ctx context.Context, arg CancelWaitingRunOfCredentialParams) (int64, error)
+	// Keeps a host in today's trend with its last known risk.
+	CarryVulnRisk(ctx context.Context, hostID string) error
 	// A snapshot is only made of the guest that passed the proof.
 	ClaimGuestJob(ctx context.Context, arg ClaimGuestJobParams) (ClaimGuestJobRow, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
@@ -179,6 +181,7 @@ type Querier interface {
 	ClearUserOidcLinkAllowRelink(ctx context.Context, arg ClearUserOidcLinkAllowRelinkParams) (pgtype.Timestamp, error)
 	ClearUserOidcRelinkAllowance(ctx context.Context, id string) error
 	ClearUserPortalLinkAllowRelink(ctx context.Context, arg ClearUserPortalLinkAllowRelinkParams) (pgtype.Timestamp, error)
+	ClearVulnHostState(ctx context.Context, hostID string) error
 	CloseSnapshotsNobodyHolds(ctx context.Context, now pgtype.Timestamptz) ([]GuestSnapshot, error)
 	// Ends a run whose dispatch deadline has passed before it started; a run that has started is never touched.
 	CloseWindowForPatchRun(ctx context.Context, arg CloseWindowForPatchRunParams) (CloseWindowForPatchRunRow, error)
@@ -239,7 +242,7 @@ type Querier interface {
 	CountCoordinationDisruptions(ctx context.Context, arg CountCoordinationDisruptionsParams) (int32, error)
 	CountCoordinationRules(ctx context.Context) (int32, error)
 	// All rows of a CVE, its hosts, and how large the texts of one row get.
-	CountCveAffected(ctx context.Context, cveID string) (CountCveAffectedRow, error)
+	CountCveAffected(ctx context.Context, arg CountCveAffectedParams) (CountCveAffectedRow, error)
 	CountCveHosts(ctx context.Context) (int64, error)
 	CountDefaultPolicyGovernedHosts(ctx context.Context) (CountDefaultPolicyGovernedHostsRow, error)
 	CountDeprecatedHostsByPackageIDs(ctx context.Context, packageIds []string) ([]CountDeprecatedHostsByPackageIDsRow, error)
@@ -312,7 +315,6 @@ type Querier interface {
 	CountVolumesByHostID(ctx context.Context, hostID string) (int32, error)
 	CountVulnLookupsThisMonth(ctx context.Context) (int64, error)
 	CountVulnScannedHosts(ctx context.Context) (int64, error)
-	CountVulnScans(ctx context.Context, hostID *string) (int64, error)
 	// Counts pending Windows Updates for a host (for dashboard/stats).
 	CountWindowsUpdatesByHostID(ctx context.Context, hostID string) (CountWindowsUpdatesByHostIDRow, error)
 	CreateAlert(ctx context.Context, arg CreateAlertParams) (Alert, error)
@@ -457,7 +459,10 @@ type Querier interface {
 	DisableTfa(ctx context.Context, id string) error
 	DismissHostIdentityConflict(ctx context.Context, id string) (int64, error)
 	DoubtAccountLinkEnrolmentWaits(ctx context.Context, arg DoubtAccountLinkEnrolmentWaitsParams) error
+	DropCveFindings(ctx context.Context, hostID string) error
 	DropFleetLicenceRequest(ctx context.Context, arg DropFleetLicenceRequestParams) error
+	// All CVEs of a host but those of the kernel that runs.
+	DropHostVulnerabilities(ctx context.Context, arg DropHostVulnerabilitiesParams) error
 	// A failed proof ends the trust only when there is a reason to doubt the guest: it moved, or another guest matches the host.
 	DropTrustInDoubt(ctx context.Context, arg DropTrustInDoubtParams) (*string, error)
 	DropTrustOfGoneGuest(ctx context.Context, arg DropTrustOfGoneGuestParams) (int64, error)
@@ -729,6 +734,8 @@ type Querier interface {
 	GetLatestComplianceScanByHostAndType(ctx context.Context, arg GetLatestComplianceScanByHostAndTypeParams) (GetLatestComplianceScanByHostAndTypeRow, error)
 	GetLatestSystemStatistics(ctx context.Context) (GetLatestSystemStatisticsRow, error)
 	GetLatestVulnScanID(ctx context.Context, hostID string) (string, error)
+	// The system and release of results that only stayed because later scans brought none.
+	GetLeftoverVulnSystem(ctx context.Context, arg GetLeftoverVulnSystemParams) (string, error)
 	GetLicenseRevision(ctx context.Context) (int64, error)
 	GetLicenseState(ctx context.Context) (LicenseState, error)
 	GetLinkedNodeID(ctx context.Context, hostID string) (string, error)
@@ -857,7 +864,14 @@ type Querier interface {
 	GetVulnHostPageSize(ctx context.Context, hostID string) (GetVulnHostPageSizeRow, error)
 	GetVulnInventory(ctx context.Context, hostID string) (VulnInventory, error)
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
-	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
+	// Whether the CVE service answered the scan that the stored results of a host are from, the system and release of that scan, and its notes.
+	GetVulnResult(ctx context.Context, arg GetVulnResultParams) (GetVulnResultRow, error)
+	// The scans of a host today, and how many of them brought no result through no fault of the user. A scan of the change feed uses no
+	// allowance; one that replaces a scan of the day and brings no result either gives that scan back. turn is a scan of the day with the
+	// scans of the feed up to the next one.
+	GetVulnScanDay(ctx context.Context, arg GetVulnScanDayParams) (GetVulnScanDayRow, error)
+	// Whether a scan of the host runs, and whether its agent was asked for one in the last 5 minutes and has not sent it yet.
+	GetVulnScanProgress(ctx context.Context, arg GetVulnScanProgressParams) (GetVulnScanProgressRow, error)
 	// A reboot after a patch run follows that run.
 	GetWaitingRebootOfCredential(ctx context.Context, id string) (GetWaitingRebootOfCredentialRow, error)
 	// A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
@@ -1059,6 +1073,8 @@ type Querier interface {
 	// An OR join here falls back to a nested loop over every host; keep the IN (... UNION ALL ...) form.
 	ListHostIDsForPolicies(ctx context.Context, policyIds []string) ([]string, error)
 	ListHostIDsInGroup(ctx context.Context, hostGroupID string) ([]string, error)
+	// The hosts that the connection shows, kept to host groups and to some hosts.
+	ListHostIDsInReach(ctx context.Context, arg ListHostIDsInReachParams) ([]string, error)
 	// Windows Updates are verified from run results, so their inventory rows (pending or installed KBs) are left out.
 	ListHostInstalledVersions(ctx context.Context, hostID string) ([]ListHostInstalledVersionsRow, error)
 	ListHostIntegrationStates(ctx context.Context, hostIds []string) ([]ListHostIntegrationStatesRow, error)
@@ -1230,6 +1246,7 @@ type Querier interface {
 	ListTrustedDevicesForUser(ctx context.Context, userID string) ([]UserTrustedDevice, error)
 	ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perKind int32) ([]ListUnacknowledgedPolicyUpgradeNotesRow, error)
 	ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit int32) ([]ListUnclassifiedFailedPatchRunsRow, error)
+	ListUnscoredVulnCveIDs(ctx context.Context, arg ListUnscoredVulnCveIDsParams) ([]string, error)
 	ListUnsettledSnapshots(ctx context.Context, now pgtype.Timestamptz) ([]ListUnsettledSnapshotsRow, error)
 	ListUpcomingRunsForHost(ctx context.Context, hostID string) ([]ListUpcomingRunsForHostRow, error)
 	ListUpdateHistoryByDateRange(ctx context.Context, arg ListUpdateHistoryByDateRangeParams) ([]ListUpdateHistoryByDateRangeRow, error)
@@ -1240,6 +1257,9 @@ type Querier interface {
 	ListVulnCveHostSample(ctx context.Context, arg ListVulnCveHostSampleParams) ([]ListVulnCveHostSampleRow, error)
 	ListVulnCveIDsAfter(ctx context.Context, arg ListVulnCveIDsAfterParams) ([]string, error)
 	ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVulnCveInfoRow, error)
+	// How the last scan of a host ended, and what its stored results are: unanswered when no scan of its system brought good ones, earlier
+	// when the last scan left them as they were, and stale when that goes on for 7 days. checked_at is when a scan last brought good results.
+	ListVulnHostScanFlags(ctx context.Context, arg ListVulnHostScanFlagsParams) ([]ListVulnHostScanFlagsRow, error)
 	ListVulnHostStates(ctx context.Context, hostID *string) ([]ListVulnHostStatesRow, error)
 	ListVulnHostsAtCveLimit(ctx context.Context, arg ListVulnHostsAtCveLimitParams) ([]ListVulnHostsAtCveLimitRow, error)
 	ListVulnHostsForCves(ctx context.Context, ids []string) ([]string, error)
@@ -1297,6 +1317,7 @@ type Querier interface {
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error
+	LockVulnScanDay(ctx context.Context, hostID string) error
 	MCPHostExists(ctx context.Context, id string) (bool, error)
 	MarkFleetHomeJoined(ctx context.Context, arg MarkFleetHomeJoinedParams) (int64, error)
 	MarkGuestProved(ctx context.Context, arg MarkGuestProvedParams) error
@@ -1343,12 +1364,14 @@ type Querier interface {
 	// only one of them updates a row here, and the loser must be told so rather
 	// than going on to create a second patch run and enqueue a second task.
 	MarkValidationApproved(ctx context.Context, arg MarkValidationApprovedParams) (int64, error)
+	MarkVulnResultsDropped(ctx context.Context, arg MarkVulnResultsDroppedParams) error
 	MarkVulnScanningTurnedOn(ctx context.Context, hostIds []string) error
 	MaxRolloutRing(ctx context.Context, rolloutID string) (int32, error)
 	MoveAccountLinkCluster(ctx context.Context, arg MoveAccountLinkClusterParams) (int64, error)
 	MoveRolloutHostToApprovedRun(ctx context.Context, runID *string) error
 	MoveSnapshotToNode(ctx context.Context, arg MoveSnapshotToNodeParams) (int64, error)
 	MoveWorkspace(ctx context.Context, arg MoveWorkspaceParams) (MspWorkspace, error)
+	NameVulnResultSystem(ctx context.Context, arg NameVulnResultSystemParams) error
 	NextPolicyPriority(ctx context.Context) (int32, error)
 	// An ended row keeps the error it ended with: a notice that fails later is not why the join failed.
 	NoteFleetHomeFailure(ctx context.Context, arg NoteFleetHomeFailureParams) error
@@ -1375,7 +1398,8 @@ type Querier interface {
 	PruneVulnMatchCache(ctx context.Context, before pgtype.Timestamptz) error
 	PruneVulnRiskHistory(ctx context.Context) error
 	PruneVulnScanRequests(ctx context.Context) error
-	PruneVulnScans(ctx context.Context) error
+	// The scan that the stored results of a host come from stays, because it says when and for which system.
+	PruneVulnScans(ctx context.Context, arg PruneVulnScansParams) error
 	RecheckScanInterval(ctx context.Context, hostID string) error
 	RecordAccountLinkServerError(ctx context.Context, arg RecordAccountLinkServerErrorParams) error
 	RecordAccountLinkServerOK(ctx context.Context, arg RecordAccountLinkServerOKParams) error
@@ -1766,6 +1790,8 @@ type Querier interface {
 	UseFleetCode(ctx context.Context, arg UseFleetCodeParams) (int64, error)
 	// A dry run that a host policy or rollout made belongs to that policy's own run.
 	UseValidatedDryRun(ctx context.Context, arg UseValidatedDryRunParams) (int64, error)
+	// Whether the last scan with results is from a version that did not note the system.
+	VulnResultLacksSystem(ctx context.Context, hostID string) (bool, error)
 	// Whether the server stopped hard while it ran this scan, or while it ran another one of the same inventory.
 	VulnScanStopped(ctx context.Context, arg VulnScanStoppedParams) (bool, error)
 	// A value that is not a JSON boolean (including null) counts as absent; the tables' CHECK keeps others out.

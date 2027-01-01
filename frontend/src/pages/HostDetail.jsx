@@ -92,6 +92,7 @@ import { MACOS_PATCH_ALL_TITLE } from "../ee/macos/macosAgent";
 import HostVulnerabilitiesTab from "../ee/vulnerabilities/HostVulnerabilitiesTab";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { usePhoneSection } from "../hooks/usePhoneSection";
 import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useTick } from "../hooks/useTick";
 import {
@@ -432,6 +433,12 @@ const HostDetail = () => {
 	const isHypervisor =
 		Boolean(nodeSummary?.reported_at) ||
 		(failedUnknown(nodeSummaryState) && Boolean(listedNode));
+	const phoneSectionRef = useRef(null);
+	const phoneSection =
+		!isDesktop && host && ["activity", "policy"].includes(activeTab)
+			? activeTab
+			: null;
+	usePhoneSection(phoneSection, phoneSectionRef);
 	const mobileGuestsRef = useRef(null);
 	const openGuestsOnMobile =
 		!isDesktop && isHypervisor && activeTab === "guests" && Boolean(host);
@@ -1046,6 +1053,9 @@ const HostDetail = () => {
 		safeSetTimeout,
 	]);
 
+	const showsVulnBoard =
+		isDesktop && activeTab === "vulnerabilities" && hasModule("pmvas");
+
 	// Poll install job status while job is active or waiting
 	const showsInstallState =
 		!isDesktop || activeTab === "overview" || activeTab === "compliance";
@@ -1274,8 +1284,12 @@ const HostDetail = () => {
 			});
 		},
 		onError: (error) => {
+			const errorMsg = error.response?.data?.error || "Failed to start scan";
 			setComplianceScanFeedback({
-				text: error.response?.data?.error || "Failed to start scan",
+				text:
+					error.response?.status === 409
+						? `${errorMsg} You can cancel it on Security Compliance.`
+						: errorMsg,
 				isError: true,
 			});
 			safeSetTimeout(() => {
@@ -1812,6 +1826,14 @@ const HostDetail = () => {
 			<GuestsTab hostId={hostId} host={host} platform={hypervisorPlatform} />
 		</div>
 	);
+	const mobilePolicy = (
+		<div ref={mobileIntegrationsRef} className="scroll-mt-20">
+			<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+				Policy
+			</h3>
+			{renderPolicyPanel()}
+		</div>
+	);
 	const showAlertsCard = alertsOn && canViewReports();
 	const notesFillRow = complianceOn !== showAlertsCard;
 
@@ -2069,57 +2091,59 @@ const HostDetail = () => {
 
 			<ReadOnlyHostBanner host={host} />
 
-			<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
-				<StatPill
-					icon={Package}
-					iconClass="text-primary-600"
-					label="Total Installed"
-					short="Installed"
-					value={<CountUp value={host.stats.total_packages} />}
-					onClick={() => navigate(`/packages?host=${hostId}`)}
-					title="View all packages for this host"
-				/>
-				<StatPill
-					icon={Clock}
-					iconClass="text-warning-600"
-					label="Outdated Packages"
-					short="Outdated"
-					value={<CountUp value={host.stats.outdated_packages} />}
-					onClick={() => navigate(`/packages?host=${hostId}&filter=outdated`)}
-					title="View outdated packages for this host"
-				/>
-				<StatPill
-					icon={Shield}
-					iconClass="text-danger-600"
-					label="Security Updates"
-					short="Security"
-					value={<CountUp value={host.stats.security_updates} />}
-					onClick={() => navigate(`/packages?host=${hostId}&filter=security`)}
-					title="View security packages for this host"
-				/>
-				<StatPill
-					icon={Database}
-					iconClass="text-blue-600"
-					label="Repos"
-					value={
-						<CountUp
-							value={
-								isLoadingRepos
-									? "..."
-									: failedToLoad(reposQuery)
-										? "-"
-										: repositories?.length || 0
-							}
-						/>
-					}
-					onClick={() => navigate(`/repositories?host=${hostId}`)}
-					title="View repositories for this host"
-				/>
-			</div>
+			{!showsVulnBoard && (
+				<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
+					<StatPill
+						icon={Package}
+						iconClass="text-primary-600"
+						label="Total Installed"
+						short="Installed"
+						value={<CountUp value={host.stats.total_packages} />}
+						onClick={() => navigate(`/packages?host=${hostId}`)}
+						title="View all packages for this host"
+					/>
+					<StatPill
+						icon={Clock}
+						iconClass="text-warning-600"
+						label="Outdated Packages"
+						short="Outdated"
+						value={<CountUp value={host.stats.outdated_packages} />}
+						onClick={() => navigate(`/packages?host=${hostId}&filter=outdated`)}
+						title="View outdated packages for this host"
+					/>
+					<StatPill
+						icon={Shield}
+						iconClass="text-danger-600"
+						label="Security Updates"
+						short="Security"
+						value={<CountUp value={host.stats.security_updates} />}
+						onClick={() => navigate(`/packages?host=${hostId}&filter=security`)}
+						title="View security packages for this host"
+					/>
+					<StatPill
+						icon={Database}
+						iconClass="text-blue-600"
+						label="Repos"
+						value={
+							<CountUp
+								value={
+									isLoadingRepos
+										? "..."
+										: failedToLoad(reposQuery)
+											? "-"
+											: repositories?.length || 0
+								}
+							/>
+						}
+						onClick={() => navigate(`/repositories?host=${hostId}`)}
+						title="View repositories for this host"
+					/>
+				</div>
+			)}
 
 			{/* Main Content - Full Width */}
 			<div
-				className={`flex-1 ${activeTab === "overview" ? "" : "md:overflow-hidden"}`}
+				className={`flex-1 ${activeTab === "overview" || showsVulnBoard ? "" : "md:overflow-hidden"}`}
 			>
 				{/* Mobile View - All sections as cards stacked vertically */}
 				{!isDesktop && (
@@ -2133,6 +2157,15 @@ const HostDetail = () => {
 								canViewPackages={canViewPackages()}
 								onPatchSuccess={handlePatchWizardSuccess}
 							/>
+						)}
+						{phoneSection && (
+							<div ref={phoneSectionRef} className="scroll-mt-28">
+								{phoneSection === "policy" ? (
+									mobilePolicy
+								) : (
+									<AgentActivityTab hostId={hostId} canReboot={canReboot} />
+								)}
+							</div>
 						)}
 						{openGuestsOnMobile && mobileGuests}
 						{overview}
@@ -2407,12 +2440,7 @@ const HostDetail = () => {
 						{rebootCard(true)}
 
 						{/* Integrations Card */}
-						<div ref={mobileIntegrationsRef} className="scroll-mt-20">
-							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-								Policy
-							</h3>
-							{renderPolicyPanel()}
-						</div>
+						{phoneSection !== "policy" && mobilePolicy}
 					</div>
 				)}
 
@@ -2420,10 +2448,12 @@ const HostDetail = () => {
 				{isDesktop && activeTab === "overview" && overview}
 				<div
 					className={
-						activeTab === "overview" ? "hidden" : "hidden md:block card"
+						activeTab === "overview"
+							? "hidden"
+							: `hidden md:block ${showsVulnBoard ? "" : "card"}`
 					}
 				>
-					<div className="p-4">
+					<div className={showsVulnBoard ? "" : "p-4"}>
 						{isDesktop && activeTab === "guests" && (
 							<GuestsTab
 								hostId={hostId}
@@ -2748,7 +2778,7 @@ const HostDetail = () => {
 							))}
 
 						{/* Agent Activity (merged Package Reports + Agent Queue) */}
-						{activeTab === "activity" && (
+						{isDesktop && activeTab === "activity" && (
 							<AgentActivityTab hostId={hostId} canReboot={canReboot} />
 						)}
 

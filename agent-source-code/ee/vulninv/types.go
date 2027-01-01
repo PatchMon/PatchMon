@@ -36,6 +36,16 @@ type Kernel struct {
 	Running        string   `json:"running"`
 	Installed      []string `json:"installed"`
 	RebootRequired bool     `json:"reboot_required"`
+	// RunningVersion is the package version of the running kernel, as the kernel itself names it on Debian and Ubuntu.
+	RunningVersion string `json:"running_version,omitempty"`
+	// Fixes are the versions between the running and the newest installed kernel, with the CVEs its changelog names.
+	Fixes []KernelFix `json:"fixes,omitempty"`
+}
+
+// KernelFix is one version of a kernel and the CVEs it fixes.
+type KernelFix struct {
+	Version string   `json:"version"`
+	CVEs    []string `json:"cves"`
 }
 
 // Package is one installed package or application; a macOS application or Homebrew formula carries a CPE instead of a purl.
@@ -47,6 +57,8 @@ type Package struct {
 	Arch          string `json:"arch,omitempty"`
 	PURL          string `json:"purl,omitempty"`
 	CPE           string `json:"cpe,omitempty"`
+	// Held is whether the host keeps the package at its version.
+	Held bool `json:"held,omitempty"`
 }
 
 // PendingFix lists the CVEs a pending package update says it fixes.

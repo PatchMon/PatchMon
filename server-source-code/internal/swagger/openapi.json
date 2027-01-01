@@ -5478,6 +5478,9 @@
 										"exposed": { "type": "integer" },
 										"fixable": { "type": "integer" },
 										"high": { "type": "integer" },
+										"counts_incomplete": { "type": "boolean" },
+										"hosts_incomplete": { "type": "integer" },
+										"hosts_not_checked": { "type": "integer" },
 										"hosts_reboot_pending": { "type": "integer" },
 										"hosts_scanned": { "type": "integer" },
 										"hosts_total": { "type": "integer" },
@@ -5489,6 +5492,8 @@
 										},
 										"low": { "type": "integer" },
 										"medium": { "type": "integer" },
+										"not_offered": { "type": "integer" },
+										"fix_unknown": { "type": "integer" },
 										"no_fix": { "type": "integer" },
 										"reboot_required": { "type": "integer" },
 										"unconfirmed": { "type": "integer" },
@@ -5527,10 +5532,16 @@
 						"schema": { "type": "string" }
 					},
 					{
-						"name": "status",
+						"name": "fix_state",
 						"in": "query",
-						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"description": "available, restart_required, not_in_repositories, none or unknown",
 						"schema": { "type": "string" }
+					},
+					{
+						"name": "confirmed",
+						"in": "query",
+						"description": "false for CVEs whose package the distribution lists as affected without a fix or a decision",
+						"schema": { "type": "boolean" }
 					},
 					{
 						"name": "search",
@@ -5600,7 +5611,8 @@
 													},
 													"remote": { "type": "boolean" },
 													"severity": { "type": "string" },
-													"status": { "type": "string" },
+													"confirmed": { "type": "boolean" },
+													"fix_state": { "type": "string" },
 													"summary": { "type": "string", "nullable": true }
 												}
 											}
@@ -5663,7 +5675,8 @@
 										},
 										"remote": { "type": "boolean" },
 										"severity": { "type": "string" },
-										"status": { "type": "string" },
+										"confirmed": { "type": "boolean" },
+										"fix_state": { "type": "string" },
 										"summary": { "type": "string", "nullable": true }
 									}
 								}
@@ -5694,10 +5707,16 @@
 						"schema": { "type": "string" }
 					},
 					{
-						"name": "status",
+						"name": "fix_state",
 						"in": "query",
-						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"description": "available, restart_required, not_in_repositories, none or unknown",
 						"schema": { "type": "string" }
+					},
+					{
+						"name": "confirmed",
+						"in": "query",
+						"description": "false for CVEs whose package the distribution lists as affected without a fix or a decision",
+						"schema": { "type": "boolean" }
 					},
 					{
 						"name": "page",
@@ -5755,7 +5774,8 @@
 														"type": "string",
 														"nullable": true
 													},
-													"status": { "type": "string" }
+													"confirmed": { "type": "boolean" },
+													"fix_state": { "type": "string" }
 												}
 											}
 										},
@@ -5818,6 +5838,7 @@
 													"cves": { "type": "integer" },
 													"fixable": { "type": "integer" },
 													"high": { "type": "integer" },
+													"counts_incomplete": { "type": "boolean" },
 													"hosts_count": { "type": "integer" },
 													"known_exploited": { "type": "integer" },
 													"low": { "type": "integer" },
@@ -5909,6 +5930,25 @@
 													"os_version": { "type": "string" },
 													"reboot_pending": { "type": "boolean" },
 													"risk": { "type": "number" },
+													"counts_incomplete": { "type": "boolean" },
+													"cut_lists": {
+														"type": "array",
+														"items": {
+															"type": "object",
+															"properties": {
+																"package": { "type": "string" },
+																"listed": { "type": "integer" },
+																"total": { "type": "integer" }
+															}
+														}
+													},
+													"not_checked_since": {
+														"type": "string",
+														"format": "date-time",
+														"nullable": true
+													},
+													"last_scan_incomplete": { "type": "boolean" },
+													"not_checked": { "type": "boolean" },
 													"scanned": { "type": "boolean" },
 													"unconfirmed": { "type": "integer" }
 												}
@@ -6115,10 +6155,16 @@
 						"schema": { "type": "string" }
 					},
 					{
-						"name": "status",
+						"name": "fix_state",
 						"in": "query",
-						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"description": "available, restart_required, not_in_repositories, none or unknown",
 						"schema": { "type": "string" }
+					},
+					{
+						"name": "confirmed",
+						"in": "query",
+						"description": "false for CVEs whose package the distribution lists as affected without a fix or a decision",
+						"schema": { "type": "boolean" }
 					},
 					{
 						"name": "page",
@@ -6179,7 +6225,8 @@
 														"type": "string",
 														"nullable": true
 													},
-													"status": { "type": "string" },
+													"confirmed": { "type": "boolean" },
+													"fix_state": { "type": "string" },
 													"summary": { "type": "string", "nullable": true }
 												}
 											}

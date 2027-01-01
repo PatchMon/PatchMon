@@ -3,6 +3,7 @@ package vuln
 import (
 	"cmp"
 	"context"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -36,14 +37,34 @@ const (
 const (
 	// packageKeySQL is packageKey for a row of host_vulnerabilities.
 	packageKeySQL   = `CASE WHEN source IN ('package', 'kernel') AND source_package <> '' THEN source_package ELSE package_name END`
-	statusRankSQL   = `CASE status WHEN 'fixable' THEN 4 WHEN 'reboot_required' THEN 3 WHEN 'no_fix' THEN 2 WHEN 'unconfirmed' THEN 1 ELSE 0 END`
 	severityRankSQL = `CASE c.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END`
 )
 
 var (
-	statusByRank   = []string{"", statusUnconfirmed, statusNoFix, statusRebootRequired, statusFixable}
+	statusByRank   = []string{"", statusUnconfirmed, statusNoFix, statusUnknown, statusNotOffered, statusRebootRequired, statusFixable}
 	severityByRank = []string{"unknown", "low", "medium", "high", "critical"}
+
+	// statusRankSQL is the place of a status in statusByRank, and rankStatusSQL the status of v.rank.
+	statusRankSQL, rankStatusSQL = func() (string, string) {
+		rank, status := "CASE status", "CASE v.rank"
+		for i, s := range statusByRank[1:] {
+			rank += fmt.Sprintf(" WHEN '%s' THEN %d", s, i+1)
+			status += fmt.Sprintf(" WHEN %d THEN '%s'", i+1, s)
+		}
+		return rank + " ELSE 0 END", status + " ELSE '' END"
+	}()
 )
+
+func atRank(column, status string) string {
+	return fmt.Sprintf("%s = %d", column, slices.Index(statusByRank, status))
+}
+
+// packageCVEsSQL has each CVE of each package once, in the best of its states.
+func packageCVEsSQL(where string) string {
+	return `SELECT ` + packageKeySQL + ` AS name, cve_id, bool_or(status <> 'unconfirmed') AS confirmed, MAX(` + statusRankSQL + `) AS status_rank,
+			bool_or(status = 'fixable' AND source IN ('package', 'kernel')) AS patchable
+			FROM host_vulnerabilities WHERE ` + where + ` GROUP BY 1, 2`
+}
 
 // cveFacts is what an action needs to know about a CVE.
 type cveFacts struct {
@@ -111,14 +132,15 @@ func vulnPackages(ctx context.Context, d *database.DB, limit *int) ([]*packageAg
 	err := eachRow(ctx, d, `SELECT v.name, COUNT(*) FILTER (WHERE confirmed)::int AS cves,
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'critical')::int AS critical, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'high')::int,
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'medium')::int, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'low')::int,
-			COUNT(*) FILTER (WHERE confirmed AND c.kev)::int AS kev, COUNT(*) FILTER (WHERE fixable)::int, COUNT(*) FILTER (WHERE no_fix AND NOT fixable)::int,
-			COUNT(*) FILTER (WHERE NOT confirmed)::int, COALESCE(MAX(`+severityRankSQL+`) FILTER (WHERE confirmed), 0)
-		FROM (SELECT `+packageKeySQL+` AS name, cve_id, bool_or(status <> 'unconfirmed') AS confirmed, bool_or(status IN ('fixable', 'reboot_required')) AS fixable,
-			bool_or(status = 'no_fix') AS no_fix FROM host_vulnerabilities GROUP BY 1, 2) v
+			COUNT(*) FILTER (WHERE confirmed AND c.kev)::int AS kev, COUNT(*) FILTER (WHERE `+atRank("status_rank", statusFixable)+`)::int,
+			COUNT(*) FILTER (WHERE `+atRank("status_rank", statusRebootRequired)+`)::int, COUNT(*) FILTER (WHERE `+atRank("status_rank", statusNotOffered)+`)::int,
+			COUNT(*) FILTER (WHERE `+atRank("status_rank", statusUnknown)+`)::int, COUNT(*) FILTER (WHERE `+atRank("status_rank", statusNoFix)+`)::int, COUNT(*) FILTER (WHERE NOT confirmed)::int, COALESCE(MAX(`+severityRankSQL+`) FILTER (WHERE confirmed), 0),
+			bool_or(patchable)
+		FROM (`+packageCVEsSQL("TRUE")+`) v
 		LEFT JOIN vuln_cves c ON c.id = v.cve_id GROUP BY 1 ORDER BY kev DESC, critical DESC, cves DESC, v.name COLLATE "C" LIMIT $1`,
-		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.NoFix, &p.Unconfirmed, &rank}, func() {
+		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.Reboot, &p.NotOffered, &p.FixUnknown, &p.NoFix, &p.Unconfirmed, &rank, &p.CanPatch}, func() {
 			row := p
-			row.MaxSeverity, row.Binaries = severityByRank[rank], []string{}
+			row.MaxSeverity, row.Binaries, row.FixState = severityByRank[rank], []string{}, FixState(row.bestStatus())
 			out, by[row.Name] = append(out, &row), &row
 		})
 	if err != nil {
@@ -143,9 +165,10 @@ func vulnPackages(ctx context.Context, d *database.DB, limit *int) ([]*packageAg
 	}
 	var g vulnGroup
 	var fixed *string
-	err = eachRow(ctx, d, `SELECT DISTINCT `+packageKeySQL+`, package_name COLLATE "C", CASE WHEN source = 'unmanaged' THEN source ELSE '' END,
-		CASE WHEN status <> 'unconfirmed' AND fixed_version <> '' THEN fixed_version END FROM host_vulnerabilities`+some+` ORDER BY 2`,
-		[]any{names}, []any{&name, &text, &g.Source, &fixed}, func() {
+	var offered bool
+	err = eachRow(ctx, d, `SELECT DISTINCT `+packageKeySQL+`, package_name COLLATE "C", CASE WHEN source IN ('unmanaged', 'agent', 'agent_update') THEN source ELSE '' END,
+		CASE WHEN status <> 'unconfirmed' AND fixed_version <> '' THEN fixed_version WHEN status = 'fixable' THEN candidate_version END, status = 'fixable' FROM host_vulnerabilities`+some+` ORDER BY 2`,
+		[]any{names}, []any{&name, &text, &g.Source, &fixed, &offered}, func() {
 			p := by[name]
 			if p == nil {
 				return
@@ -156,12 +179,19 @@ func vulnPackages(ctx context.Context, d *database.DB, limit *int) ([]*packageAg
 			if fixed == nil {
 				return
 			}
-			if p.FixVersion != nil {
-				if c := compareVersions(rowFamily(&g), *fixed, *p.FixVersion); c < 0 || c == 0 && *fixed >= *p.FixVersion {
-					return
+			newer := func(than *string) bool {
+				if than == nil {
+					return true
 				}
+				c := compareVersions(rowFamily(&g), *fixed, *than)
+				return c > 0 || c == 0 && *fixed < *than
 			}
-			p.FixVersion = fixed
+			if newer(p.FixVersion) {
+				p.FixVersion = fixed
+			}
+			if offered && newer(p.OfferedFix) {
+				p.OfferedFix = fixed
+			}
 		})
 	return out, err
 }
@@ -180,7 +210,39 @@ type cveFilter struct {
 	Severity, Status string
 	Fixable, KEV     string
 	Search           string
+	Group            *string
+	Package          string
+	IDs              []string
+	Exploit, Exposed string
+	Sort, Order      string
 	Limit, Offset    int
+}
+
+const cveOrder = `kev DESC, severity_rank DESC, COALESCE(cvss, 0) DESC, cve_id COLLATE "C" DESC`
+
+// cveSorts are the columns a list of CVEs can be sorted by, and what each needs from host_vulnerabilities.
+var cveSorts = map[string]struct{ by, needs string }{
+	"cve":       {`cve_id COLLATE "C"`, ""},
+	"severity":  {"severity_rank", ""},
+	"cvss":      {"cvss", ""},
+	"epss":      {"epss", ""},
+	"published": {"published", ""},
+	"fix":       {"rank", ""},
+	"package":   {`sort_key`, `MIN(package_name COLLATE "C")`},
+	"hosts":     {"sort_key", "COUNT(DISTINCT host_id)"},
+}
+
+// sorting returns the order of the list, which always ends in the id so that pages do not overlap, and the value it sorts by.
+func (f cveFilter) sorting() (order, needs string) {
+	s, ok := cveSorts[f.Sort]
+	if !ok {
+		return cveOrder, "NULL::int"
+	}
+	dir := "DESC"
+	if f.Order == "asc" {
+		dir = "ASC"
+	}
+	return s.by + " " + dir + " NULLS LAST, " + cveOrder, cmp.Or(s.needs, "NULL::int")
 }
 
 // findCVEs reads one page of CVEs, the worst first, without their hosts and packages, and how many there are in all.
@@ -190,32 +252,65 @@ func findCVEs(ctx context.Context, d *database.DB, f cveFilter) (out []*cveAgg, 
 	var c cveAgg
 	var sev *string
 	var kev, exploit *bool
+	order, needs := f.sorting()
 	err = eachRow(ctx, d, `WITH m AS MATERIALIZED (
 			SELECT v.cve_id, v.rank, COALESCE(c.severity, 'unknown') AS severity, `+severityRankSQL+` AS severity_rank, COALESCE(c.kev, FALSE) AS kev,
-				COALESCE(c.has_exploit, FALSE) AS has_exploit, c.cvss, c.epss, c.epss_percentile, c.published
-			FROM (SELECT cve_id, MAX(`+statusRankSQL+`) AS rank,
+				COALESCE(c.has_exploit, FALSE) AS has_exploit, c.cvss, c.epss, c.epss_percentile, c.published, v.sort_key
+			FROM (SELECT cve_id, MAX(`+statusRankSQL+`) AS rank, bool_or(exposed) AS exposed, `+needs+` AS sort_key,
 					bool_or($1::text <> '' AND (position($1 IN lower(package_name)) > 0 OR host_id IN (SELECT id FROM hosts WHERE position($1 IN lower(friendly_name)) > 0))) AS found
-				FROM host_vulnerabilities WHERE $2::text IS NULL OR host_id = $2 GROUP BY 1) v
+				FROM host_vulnerabilities WHERE ($2::text IS NULL OR host_id = $2)
+					AND ($10::text IS NULL OR host_id IN (SELECT host_id FROM host_group_memberships WHERE host_group_id = $10))
+					AND ($11::text = '' OR `+packageKeySQL+` = $11) AND ($12::text[] IS NULL OR cve_id = ANY($12)) GROUP BY 1) v
 			LEFT JOIN vuln_cves c ON c.id = v.cve_id
 			WHERE ($1 = '' OR v.found OR position($1 IN lower(v.cve_id)) > 0 OR position($1 IN lower(c.summary)) > 0)
 				AND ($3::text = '' OR COALESCE(c.severity, 'unknown') = ANY(string_to_array($3, ',')))
 				AND ($4::text = '' OR v.rank = ANY($5::int[]))
-				AND ($6::text = '' OR (v.rank = 4) = ($6 = 'true'))
-				AND ($7::text <> 'true' OR c.kev))
-		SELECT t.n, p.* FROM (SELECT COUNT(*)::int AS n FROM m) t LEFT JOIN
-			(SELECT * FROM m ORDER BY kev DESC, severity_rank DESC, COALESCE(cvss, 0) DESC, cve_id COLLATE "C" DESC LIMIT $8 OFFSET $9) p ON TRUE
-		ORDER BY p.kev DESC, p.severity_rank DESC, COALESCE(p.cvss, 0) DESC, p.cve_id COLLATE "C" DESC`,
-		[]any{f.Search, f.Host, f.Severity, f.Status, statusRanks(f.Status), f.Fixable, f.KEV, f.Limit, f.Offset},
+				AND ($6::text = '' OR (`+atRank("v.rank", statusFixable)+`) = ($6 = 'true'))
+				AND ($7::text <> 'true' OR c.kev) AND ($13::text <> 'true' OR c.has_exploit) AND ($14::text <> 'true' OR v.exposed))
+		SELECT t.n, p.cve_id, p.rank, p.severity, p.severity_rank, p.kev, p.has_exploit, p.cvss, p.epss, p.epss_percentile, p.published FROM (SELECT COUNT(*)::int AS n FROM m) t LEFT JOIN
+			(SELECT * FROM m ORDER BY `+order+` LIMIT $8 OFFSET $9) p ON TRUE ORDER BY `+order,
+		[]any{f.Search, f.Host, f.Severity, f.Status, statusRanks(f.Status), f.Fixable, f.KEV, f.Limit, f.Offset, f.Group, f.Package, f.IDs, f.Exploit, f.Exposed},
 		[]any{&total, &id, &rank, &sev, new(*int), &kev, &exploit, &c.CVSS, &c.EPSS, &c.EPSSPercentile, &c.Published}, func() {
 			if id == nil {
 				return
 			}
 			row := c
 			row.ID, row.Status, row.Severity, row.KEV, row.HasExploit = *id, statusByRank[*rank], *sev, *kev, *exploit
+			row.FixState = FixState(row.Status)
 			row.Hosts, row.Packages = []hostRef{}, []string{}
 			out = append(out, &row)
 		})
 	return out, total, err
+}
+
+// unknownFixes counts, for each host or only for hostID, the CVEs whose best state is statusUnknown.
+func unknownFixes(ctx context.Context, d *database.DB, hostID *string) (map[string]int32, error) {
+	out := map[string]int32{}
+	var id string
+	var n int32
+	err := eachRow(ctx, d, `SELECT host_id, COUNT(*)::int FROM (SELECT host_id, MAX(`+statusRankSQL+`) AS rank FROM host_vulnerabilities
+			WHERE host_id IN (SELECT host_id FROM host_vulnerabilities WHERE status = 'unknown' AND ($1::text IS NULL OR host_id = $1)) GROUP BY host_id, cve_id) v
+		WHERE `+atRank("rank", statusUnknown)+` GROUP BY 1`, []any{hostID}, []any{&id, &n}, func() { out[id] = n })
+	return out, err
+}
+
+type heldPackage struct{ host, name string }
+
+// heldPackages are the packages of affected that their host holds at its version.
+func heldPackages(ctx context.Context, d *database.DB, affected []db.ListCveAffectedRow) (map[heldPackage]bool, error) {
+	hosts, names, out := []string{}, []string{}, map[heldPackage]bool{}
+	for _, x := range affected {
+		if x.Status == statusNotOffered {
+			hosts, names = append(hosts, x.HostID), append(names, x.PackageName)
+		}
+	}
+	if len(hosts) == 0 {
+		return out, nil
+	}
+	var p heldPackage
+	err := eachRow(ctx, d, `SELECT i.host_id, p->>'name' FROM vuln_inventories i, jsonb_path_query(i.inventory, 'lax $.packages[*] ? (@.held == true)') p
+		WHERE i.host_id = ANY($1::text[]) AND p->>'name' = ANY($2::text[])`, []any{uniq(hosts), uniq(names)}, []any{&p.host, &p.name}, func() { out[p] = true })
+	return out, err
 }
 
 func statusRanks(list string) []int {
@@ -240,7 +335,7 @@ func (a *api) placeForCVEs(w http.ResponseWriter, r *http.Request, ids []string,
 }
 
 // fillCVEs adds the hosts, the packages, the fixed version and the summary of the CVEs that are shown.
-func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID *string) error {
+func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID, group *string) error {
 	names, err := hostNames(ctx, d)
 	if err != nil {
 		return err
@@ -249,17 +344,20 @@ func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID *stri
 	for _, c := range shown {
 		by[c.ID] = c
 	}
-	const of = ` FROM host_vulnerabilities WHERE cve_id = ANY($1::text[]) AND ($2::text IS NULL OR host_id = $2)`
+	const of = ` FROM host_vulnerabilities WHERE cve_id = ANY($1::text[]) AND ($2::text IS NULL OR host_id = $2)
+		AND ($3::text IS NULL OR host_id IN (SELECT host_id FROM host_group_memberships WHERE host_group_id = $3))`
 	var cve, text string
-	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, host_id`+of, []any{ids, hostID}, []any{&cve, &text}, func() {
+	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, host_id`+of, []any{ids, hostID, group}, []any{&cve, &text}, func() {
 		if h, ok := names[text]; ok {
 			by[cve].Hosts = append(by[cve].Hosts, *h)
 		}
 	}); err != nil {
 		return err
 	}
-	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, package_name`+of, []any{ids, hostID}, []any{&cve, &text}, func() {
+	var patch bool
+	if err := eachRow(ctx, d, `SELECT cve_id, package_name, bool_or(status = 'fixable' AND source IN ('package', 'kernel'))`+of+` GROUP BY 1, 2`, []any{ids, hostID, group}, []any{&cve, &text, &patch}, func() {
 		by[cve].Packages = append(by[cve].Packages, text)
+		by[cve].CanPatch = by[cve].CanPatch || patch
 	}); err != nil {
 		return err
 	}
@@ -271,7 +369,7 @@ func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID *stri
 		c.HostCount = len(c.Hosts)
 	}
 	if err := eachRow(ctx, d, `SELECT DISTINCT ON (cve_id) cve_id, fixed_version`+of+` AND fixed_version <> '' ORDER BY cve_id, package_name, source_package, fixed_version`,
-		[]any{ids, hostID}, []any{&cve, &text}, func() {
+		[]any{ids, hostID, group}, []any{&cve, &text}, func() {
 			v := text
 			by[cve].FixedIn = &v
 		}); err != nil {
@@ -325,8 +423,8 @@ func (a *api) placeForActions(w http.ResponseWriter, r *http.Request) *handler.R
 	return handler.PlaceToRead(w, r, hostStateSize*hosts+actionSize*groups+actionCVESize*cves+hostRefSize*refs+findingSize*findings+textCopies*(text+findingText), err)
 }
 
-// sumActions adds up the vulnerabilities of all hosts by what to do about them.
-func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
+// sumActions adds up the vulnerabilities of hosts, or of every host for nil, by what to do about them.
+func (a *api) sumActions(ctx context.Context, hosts []string) (*actionSum, error) {
 	d, sum := a.d.DB.DB(ctx), newActionSum()
 	facts, known := map[string]*cveFacts{}, map[cveFacts]*cveFacts{}
 	var id string
@@ -343,8 +441,8 @@ func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
 	}
 	var g vulnGroup
 	if err := eachRow(ctx, d, `SELECT cve_id, package_name, source_package, fixed_version, candidate_version, source, status, bool_or(exposed) FROM host_vulnerabilities
-		GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2, 3, 4, 5, 6, 7`,
-		nil, []any{&g.CveID, &g.PackageName, &g.SourcePackage, &g.FixedVersion, &g.CandidateVersion, &g.Source, &g.Status, &g.Exposed}, func() {
+		WHERE $1::text[] IS NULL OR host_id = ANY($1) GROUP BY 1, 2, 3, 4, 5, 6, 7 ORDER BY 1, 2, 3, 4, 5, 6, 7`,
+		[]any{hosts}, []any{&g.CveID, &g.PackageName, &g.SourcePackage, &g.FixedVersion, &g.CandidateVersion, &g.Source, &g.Status, &g.Exposed}, func() {
 			if g.cve = facts[g.CveID]; g.cve == nil {
 				g.cve = unknownCVE
 			}
@@ -360,9 +458,10 @@ func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
 	var serious bool
 	// Only what actionSum.group looks at.
 	err = eachRow(ctx, d, `SELECT DISTINCT hv.host_id, hv.source, hv.status,
-		CASE WHEN hv.source_package <> '' AND hv.source IN ('package', 'kernel') OR hv.source IN ('unmanaged', 'website') THEN '' ELSE hv.package_name END,
-		hv.source_package, CASE WHEN hv.source = 'kernel' THEN hv.candidate_version END, hv.status = 'no_fix' AND COALESCE(c.severity, '') IN ('critical', 'high') FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id`,
-		nil, []any{&id, &g.Source, &g.Status, &g.PackageName, &g.SourcePackage, &g.CandidateVersion, &serious}, func() {
+		CASE WHEN hv.source_package <> '' AND hv.source IN ('package', 'kernel') OR hv.source IN ('unmanaged', 'agent_update', 'website') THEN '' ELSE hv.package_name END,
+		hv.source_package, CASE WHEN hv.source = 'kernel' THEN hv.candidate_version END, hv.status IN ('no_fix', 'not_offered', 'unknown') AND COALESCE(c.severity, '') IN ('critical', 'high') FROM host_vulnerabilities hv LEFT JOIN vuln_cves c ON c.id = hv.cve_id
+		WHERE $1::text[] IS NULL OR hv.host_id = ANY($1)`,
+		[]any{hosts}, []any{&id, &g.Source, &g.Status, &g.PackageName, &g.SourcePackage, &g.CandidateVersion, &serious}, func() {
 			if g.cve = low; serious {
 				g.cve = high
 			}
@@ -374,12 +473,13 @@ func (a *api) sumActions(ctx context.Context) (*actionSum, error) {
 }
 
 // actionFindings reads the findings in the order of ListFindings, without their data.
-func actionFindings(ctx context.Context, d *database.DB) ([]db.ListFindingsRow, error) {
+func actionFindings(ctx context.Context, d *database.DB, hosts []string) ([]db.ListFindingsRow, error) {
 	var out []db.ListFindingsRow
 	var f db.ListFindingsRow
 	err := eachRow(ctx, d, `SELECT f.host_id, h.friendly_name, f.kind, f.ref, f.severity, f.title, f.detail FROM host_security_findings f JOIN hosts h ON h.id = f.host_id
+		WHERE $1::text[] IS NULL OR f.host_id = ANY($1)
 		ORDER BY CASE f.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, h.friendly_name, f.kind, f.ref, f.host_id`,
-		nil, []any{&f.HostID, &f.Hostname, &f.Kind, &f.Ref, &f.Severity, &f.Title, &f.Detail}, func() { out = append(out, f) })
+		[]any{hosts}, []any{&f.HostID, &f.Hostname, &f.Kind, &f.Ref, &f.Severity, &f.Title, &f.Detail}, func() { out = append(out, f) })
 	return out, err
 }
 
@@ -407,9 +507,11 @@ func setKernelPackages(ctx context.Context, d *database.DB, items []action) erro
 	}
 	var host, name, candidate string
 	found := 0
-	err := eachRow(ctx, d, `SELECT DISTINCT i.host_id, p->>'package', COALESCE(p->>'candidate_version', '') FROM vuln_inventories i,
+	err := eachRow(ctx, d, `SELECT i.host_id, p->>'package', COALESCE(p->>'candidate_version', '') FROM vuln_inventories i,
 			jsonb_path_query(i.inventory, 'lax $.pending_fix_cves[*] ? (@.package starts with "linux-")') p
-		WHERE i.host_id = ANY($1::text[])`, []any{sortedKeys(ids)}, []any{&host, &name, &candidate}, func() {
+		WHERE i.host_id = ANY($1::text[])
+		UNION SELECT hp.host_id, p.name, COALESCE(hp.available_version, '') FROM host_packages hp JOIN packages p ON p.id = hp.package_id
+		WHERE hp.host_id = ANY($1::text[]) AND hp.needs_update AND (p.name LIKE 'linux-%' OR p.name IN ('kernel', 'kernel-core', 'kernel-default'))`, []any{sortedKeys(ids)}, []any{&host, &name, &candidate}, func() {
 		if kernelABIPackage.MatchString(name) || debKernelUserland[name] || found >= maxKernelPackages {
 			return
 		}

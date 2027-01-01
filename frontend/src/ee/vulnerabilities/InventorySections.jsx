@@ -9,6 +9,7 @@ import {
 	THEAD_CLASS,
 } from "./shared";
 import {
+	atLeast,
 	certLabel,
 	certTone,
 	daysUntil,
@@ -98,7 +99,9 @@ const Listening = ({ rows }) => {
 							<td className={TD_CLASS}>
 								<span className={`${b.cls} whitespace-nowrap`}>{b.label}</span>
 							</td>
-							<td className={`${TD_CLASS} tabular-nums`}>{r.cves || 0}</td>
+							<td className={`${TD_CLASS} tabular-nums`}>
+								{atLeast(r.cves, r.cves_incomplete)}
+							</td>
 						</tr>
 					);
 				})}
@@ -362,7 +365,8 @@ const Unmanaged = ({ rows }) => (
 	<>
 		<p className="text-sm text-secondary-600 dark:text-white/80">
 			Running software that no package manager owns, so patching cannot update
-			it. Identified items are still checked against known CVEs.
+			it. Identified items are still checked against known CVEs. PatchMon agents
+			this server knows are not listed.
 		</p>
 		<Table headers={["Path", "Process", "Kind", "Identified as", "CVEs"]}>
 			{rows.map((r) => (
