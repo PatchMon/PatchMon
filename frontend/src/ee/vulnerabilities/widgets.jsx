@@ -40,7 +40,7 @@ export const FIXABILITY_SLICES = [
 	{ keys: ["fixable"], state: "fixable" },
 	{ keys: ["reboot"], state: "reboot_required" },
 	{ keys: ["not_offered"], state: "not_offered" },
-	{ keys: ["no_fix", "unconfirmed"], state: "no_fix" },
+	{ keys: ["no_fix"], state: "no_fix" },
 	{ keys: ["fix_unknown"], state: "unknown", optional: true },
 	{ keys: ["mitigated"], state: "mitigated", optional: true },
 ].map((s) => ({

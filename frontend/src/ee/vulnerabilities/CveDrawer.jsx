@@ -15,6 +15,7 @@ import { Link } from "react-router-dom";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import TableShell from "../../components/ui/TableShell";
 import { formatDateOnly } from "../../utils/api";
+import { UNCONFIRMED_TEXT } from "./fixState";
 import SidePanel from "./SidePanel";
 import {
 	ErrorPanel,
@@ -191,7 +192,10 @@ const CveDrawer = ({
 							Fixed in
 						</p>
 						<p className="mt-0.5 text-sm font-mono text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
-							{fixedIn || "No fix yet"}
+							{fixedIn ||
+								(affected.some((a) => a.status === "unknown")
+									? "Not known yet"
+									: "No fix yet")}
 						</p>
 					</div>
 
@@ -206,6 +210,12 @@ const CveDrawer = ({
 								{showAdvisory && " Load the full advisory below to read it."}
 							</p>
 						)
+					)}
+
+					{affected.some((a) => a.unconfirmed) && (
+						<p className="text-sm text-secondary-600 dark:text-white/80">
+							{UNCONFIRMED_TEXT}
+						</p>
 					)}
 
 					{canPatch && onPatch && patchHosts > 0 && (

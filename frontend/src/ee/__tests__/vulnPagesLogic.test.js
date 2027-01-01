@@ -229,18 +229,20 @@ describe("the fix state", () => {
 	it.each([
 		[{ fix_state: "available" }, "Fix available"],
 		[{ fix_state: "not_in_repositories" }, "Fix not in your repos"],
-		[{ fix_state: "none", status: "unconfirmed" }, "No fix yet"],
+		[{ fix_state: "none", status: "no_fix" }, "No fix yet"],
+		[{ fix_state: "none", status: "unconfirmed" }, "Not known yet"],
+		[{ fix_state: "unknown", status: "unconfirmed" }, "Not known yet"],
 		[{ fix_state: "restart_required" }, "Restart to apply"],
 		[{ fix_state: "unknown" }, "Not known yet"],
-		[{ status: "unconfirmed" }, "No fix yet"],
+		[{ status: "unconfirmed" }, "Not known yet"],
 		[{ status: "fixable" }, "Fix available"],
 	])("%j reads %s", (row, label) =>
 		expect(fixLabel(withFixState(row).status)).toBe(label),
 	);
 
-	it("asks the server for everything that reads No fix yet", () => {
-		expect(statusQuery(["no_fix", "fixable"])).toBe(
-			"no_fix,unconfirmed,fixable",
+	it("asks the server for everything that reads Not known yet", () => {
+		expect(statusQuery(["no_fix", "unknown"])).toBe(
+			"no_fix,unknown,unconfirmed",
 		);
 		expect(statusQuery([])).toBeUndefined();
 	});
@@ -252,7 +254,9 @@ describe("the fix state", () => {
 		[{ fixable: 0, not_offered: 1, fix_version: "2" }, "not_offered"],
 		[{ fix_unknown: 1, no_fix: 1 }, "unknown"],
 		[{ fixable: 0, no_fix: 1, fix_version: "2" }, "no_fix"],
-		[{ unconfirmed: 1 }, "no_fix"],
+		[{ unconfirmed: 1 }, "unknown"],
+		[{ unconfirmed: 1, fix_state: "none" }, "unknown"],
+		[{ unconfirmed: 1, no_fix: 1, fix_state: "none" }, "no_fix"],
 	])("of a package: %j is %s", (p, state) =>
 		expect(packageFixState(p)).toBe(state),
 	);

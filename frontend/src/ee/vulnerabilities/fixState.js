@@ -50,22 +50,39 @@ const FROM_SERVER = {
 	not_in_repositories: "not_offered",
 	none: "no_fix",
 	unknown: "unknown",
-	unconfirmed: "no_fix",
+	unconfirmed: "unknown",
 };
 
-export const fixStateOf = (row) =>
-	FROM_SERVER[row?.fix_state] ?? FROM_SERVER[row?.status] ?? row?.status;
+const isUnconfirmed = (row) => row?.status === "unconfirmed";
 
-export const withFixState = (row) => ({ ...row, status: fixStateOf(row) });
+export const UNCONFIRMED_TEXT =
+	"The distribution lists this package as affected, but has not confirmed it or published a fix. These CVEs are not part of the totals or the risk score.";
+
+export const fixStateOf = (row) =>
+	isUnconfirmed(row)
+		? "unknown"
+		: (FROM_SERVER[row?.fix_state] ?? FROM_SERVER[row?.status] ?? row?.status);
+
+export const withFixState = (row) => ({
+	...row,
+	status: fixStateOf(row),
+	...(isUnconfirmed(row) && { unconfirmed: true }),
+});
 
 export const statusQuery = (states) =>
 	states
-		.flatMap((s) => (s === "no_fix" ? ["no_fix", "unconfirmed"] : [s]))
+		.flatMap((s) => (s === "unknown" ? ["unknown", "unconfirmed"] : [s]))
 		.join(",") || undefined;
 
+const COUNTS = ["fixable", "reboot", "not_offered", "fix_unknown", "no_fix"];
+
+export const onlyUnconfirmed = (p) =>
+	Number(p?.unconfirmed) > 0 && !COUNTS.some((key) => Number(p?.[key]) > 0);
+
 export const packageFixState = (p) => {
-	if (p?.fix_state) return fixStateOf(p);
 	const has = (key) => Number(p?.[key]) > 0;
+	if (onlyUnconfirmed(p)) return "unknown";
+	if (p?.fix_state) return fixStateOf(p);
 	if (has("fixable")) return "fixable";
 	if (has("reboot")) return "reboot_required";
 	if (has("not_offered")) return "not_offered";

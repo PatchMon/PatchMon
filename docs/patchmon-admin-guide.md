@@ -1426,6 +1426,7 @@ The **Fix** column uses the same words on every Vulnerabilities page:
 | **Restart to apply** | The update is installed, but the old version is still running |
 | **Fix not in your repos** | A fixed version exists, but the host's repositories do not offer it |
 | **No fix yet** | Nobody has published a fixed version |
+| **Not known yet** | PatchMon cannot tell yet, or the distribution has not confirmed that the package is affected. Unconfirmed CVEs are not part of the totals |
 
 Five more tabs of the **Vulnerabilities** page show the details. Their tables work like the Actions table: sort, filter, choose columns, and click a line for a panel with the details.
 

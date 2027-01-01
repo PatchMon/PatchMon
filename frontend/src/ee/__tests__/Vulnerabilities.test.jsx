@@ -617,7 +617,7 @@ describe("Vulnerabilities page", () => {
 				severity: "critical",
 				kev: "true",
 				host_id: "h-web",
-				status: "no_fix,unconfirmed",
+				status: "no_fix",
 				sort: "cvss",
 				order: "asc",
 				page: 1,
@@ -679,6 +679,46 @@ describe("Vulnerabilities page", () => {
 				expect.objectContaining({ status: "reboot_required" }),
 			),
 		);
+	});
+
+	it("keeps unconfirmed CVEs out of the ring, so that it adds up to Open CVEs", async () => {
+		vulnAPI.getSummary.mockResolvedValue({
+			...summaryFixture,
+			totals: { ...summaryFixture.totals, cves: 100, unconfirmed: 210 },
+			fixability: {
+				fixable: 60,
+				reboot: 5,
+				not_offered: 15,
+				no_fix: 12,
+				fix_unknown: 8,
+				unconfirmed: 210,
+			},
+		});
+		renderOverview();
+		const slices = await screen.findAllByRole("button", {
+			name: /view these cves$/i,
+		});
+		const values = slices.map((b) => Number(/: (\d+)\./.exec(b.ariaLabel)[1]));
+		expect(values).toEqual([60, 5, 15, 12, 8]);
+		expect(values.reduce((a, b) => a + b)).toBe(100);
+		expect(screen.getByText("+210 unconfirmed")).toBeInTheDocument();
+	});
+
+	it("explains a CVE that the distribution has not confirmed", async () => {
+		const real = await vi.importActual("../vulnerabilities/vulnApi");
+		vulnAPI.getCve.mockResolvedValue(
+			real.normaliseCveDetail({
+				cve: { id: "CVE-2026-0001", severity: "high" },
+				affected: [{ host_id: "h1", package: "x", status: "unconfirmed" }],
+				total: 1,
+			}),
+		);
+		renderPage("/vulnerabilities?tab=cves&cve=CVE-2026-0001");
+		const dialog = await screen.findByRole("dialog");
+		expect(
+			await within(dialog).findByText(/has not confirmed it/),
+		).toBeInTheDocument();
+		expect(within(dialog).queryByText("No fix yet")).toBeNull();
 	});
 
 	it("shows an error, not an all-clear, when the action plan fails", async () => {

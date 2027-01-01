@@ -1,7 +1,7 @@
 import { Wrench } from "lucide-react";
 import { useMemo } from "react";
 import LoadingBlock from "../../components/ui/LoadingBlock";
-import { FIX_TEXT } from "./fixState";
+import { FIX_TEXT, onlyUnconfirmed, UNCONFIRMED_TEXT } from "./fixState";
 import { PanelCves, PanelHosts, PanelTitle, useInstalls } from "./panelParts";
 import SidePanel from "./SidePanel";
 import { ErrorPanel, KevBadge, SeverityBadge, StatusBadge } from "./shared";
@@ -50,8 +50,15 @@ const PackagePanel = ({
 						.{" "}
 					</>
 				)}
-				{FIX_TEXT[pkg.fix]}
+				{onlyUnconfirmed(pkg) ? UNCONFIRMED_TEXT : FIX_TEXT[pkg.fix]}
 			</p>
+			{pkg.unconfirmed > 0 && !onlyUnconfirmed(pkg) && (
+				<p className="text-sm text-secondary-500 dark:text-white/70">
+					{pkg.unconfirmed.toLocaleString("en-GB")}{" "}
+					{pkg.unconfirmed === 1 ? "more CVE is" : "more CVEs are"} not
+					confirmed by the distribution yet, and not counted.
+				</p>
+			)}
 			{canPatch && (
 				<button
 					type="button"
