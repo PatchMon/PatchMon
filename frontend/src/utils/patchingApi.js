@@ -323,6 +323,8 @@ export const patchingAPI = {
 		api
 			.post(`/patching/runs/${id}/decline`, { reason })
 			.then((res) => res.data),
+	getNextActivity: (hostId) =>
+		api.get(`/hosts/${hostId}/next-activity`).then((res) => res.data),
 	getPreflight: (host_id) =>
 		api
 			.get("/patching/preflight", { params: { host_id } })

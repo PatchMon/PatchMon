@@ -61,6 +61,7 @@ import { HostIdentityBanners } from "../components/host/HostIdentity";
 import HostInfoCard from "../components/host/HostInfoCard";
 import HostIntegrationsCard from "../components/host/HostIntegrationsCard";
 import HostNetworkSection from "../components/host/HostNetworkSection";
+import HostNextActivity from "../components/host/HostNextActivity";
 import HostNotesCard from "../components/host/HostNotesCard";
 import HostPolicyTab from "../components/host/HostPolicyTab";
 import HostRebootCard from "../components/host/HostRebootCard";
@@ -2052,13 +2053,16 @@ const HostDetail = () => {
 					hostId={hostId}
 					hostName={host.friendly_name || host.hostname}
 				/>
-				<HostStatusSentence
-					hostId={hostId}
-					host={hostForPills}
-					wsStatus={connection}
-					hostDownThresholdSeconds={hostDownThresholdSeconds}
-					updateIntervalMinutes={updateIntervalMinutes}
-				/>
+				<div className="basis-full flex flex-wrap items-center gap-x-4 md:gap-y-1">
+					<HostStatusSentence
+						hostId={hostId}
+						host={hostForPills}
+						wsStatus={connection}
+						hostDownThresholdSeconds={hostDownThresholdSeconds}
+						updateIntervalMinutes={updateIntervalMinutes}
+					/>
+					<HostNextActivity hostId={hostId} onOpenPolicy={openPolicy} />
+				</div>
 				<HostStatusPills
 					host={hostForPills}
 					wsStatus={connection}

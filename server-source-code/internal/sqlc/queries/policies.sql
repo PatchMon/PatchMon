@@ -321,6 +321,13 @@ WHERE c.policy_id = @policy_id AND c.fire_at = @fire_at
   AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
        OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id));
 
+-- name: PolicyWindowState :one
+-- Whether the window of fire_at has fired, and whether the host has had its turn in it. Keep covered in step with ListPolicyFireCoveredHosts.
+SELECT EXISTS (SELECT 1 FROM policy_fires f WHERE f.policy_id = @policy_id AND f.fire_at = @fire_at)::BOOLEAN AS fired,
+       EXISTS (SELECT 1 FROM policy_fire_hosts c WHERE c.policy_id = @policy_id AND c.fire_at = @fire_at AND c.host_id = @host_id
+               AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
+                    OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id)))::BOOLEAN AS covered;
+
 -- name: ClaimPolicyFireHost :execrows
 INSERT INTO policy_fire_hosts AS c (policy_id, fire_at, host_id, patch_run_id, claimed_at)
 VALUES (@policy_id, @fire_at, @host_id, @patch_run_id, LOCALTIMESTAMP)

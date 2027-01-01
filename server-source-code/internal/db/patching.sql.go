@@ -2714,6 +2714,44 @@ func (q *Queries) ListUnclassifiedFailedPatchRuns(ctx context.Context, rowLimit 
 	return items, nil
 }
 
+const listUpcomingRunsForHost = `-- name: ListUpcomingRunsForHost :many
+SELECT id, status, scheduled_at, dispatch_deadline FROM patch_runs
+WHERE host_id = $1 AND status IN ('pending_approval', 'validated', 'pending_validation', 'queued', 'scheduled')
+ORDER BY scheduled_at NULLS FIRST, created_at, id LIMIT 100
+`
+
+type ListUpcomingRunsForHostRow struct {
+	ID               string           `json:"id"`
+	Status           string           `json:"status"`
+	ScheduledAt      pgtype.Timestamp `json:"scheduled_at"`
+	DispatchDeadline pgtype.Timestamp `json:"dispatch_deadline"`
+}
+
+func (q *Queries) ListUpcomingRunsForHost(ctx context.Context, hostID string) ([]ListUpcomingRunsForHostRow, error) {
+	rows, err := q.db.Query(ctx, listUpcomingRunsForHost, hostID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUpcomingRunsForHostRow
+	for rows.Next() {
+		var i ListUpcomingRunsForHostRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Status,
+			&i.ScheduledAt,
+			&i.DispatchDeadline,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lockDeletablePatchRun = `-- name: LockDeletablePatchRun :one
 SELECT id FROM patch_runs
 WHERE id = $1 AND status IN ('queued', 'pending_validation', 'pending_approval', 'validated', 'approved', 'scheduled')
