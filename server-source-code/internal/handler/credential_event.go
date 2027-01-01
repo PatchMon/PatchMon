@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 	if access == "" {
 		access = fmt.Sprintf("enrol up to %d hosts a day", t.MaxHostsPerDay)
 	}
-	addresses := widestFirst(t.AllowedIpRanges)
+	addresses := addressWords(t.AllowedIpRanges)
 	f.meta = map[string]interface{}{
 		"credential_id":      f.id,
 		"credential_name":    f.name,
@@ -107,7 +108,7 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 		"access":             access,
 		"can_start_patching": f.canPatch,
 		"can_reboot_hosts":   f.canReboot,
-		"allowed_ip_ranges":  addresses[:min(len(addresses), maxEventListItems)],
+		"allowed_ip_ranges":  append([]string{}, addresses[:min(len(addresses), maxEventListItems)]...),
 		"allowed_ip_count":   len(t.AllowedIpRanges),
 	}
 	f.lines = append(f.lines, "Access: "+access)
@@ -167,30 +168,81 @@ func scopeSummary(scopes map[string][]string) string {
 	return strings.Join(out, "; ")
 }
 
-// widestFirst sorts the entries of an IP allow list by how much of IPv4 or IPv6 they cover, so that a short list shows the widest.
-func widestFirst(entries []string) []string {
-	type entry struct {
-		text   string
-		narrow float64
-	}
-	list := make([]entry, 0, len(entries))
+// addressWords puts an IP allow list into words: a family that is allowed completely first, then the ranges of both families in
+// turn, each family's widest first, so that neither hides the other in a short list.
+func addressWords(entries []string) []string {
+	var v4, v6 []netip.Prefix
+	var out, unknown []string
 	for _, text := range entries {
-		e := entry{truncateForLog(notifications.SafeName(text), maxEventIPRangeLength), 2}
-		if network, ok := middleware.AddressRange(text); ok {
-			ones, bits := network.Mask.Size()
-			e.narrow = float64(ones) / float64(bits)
-			if ones == 0 {
-				e.text += " (any address)"
+		network, ok := middleware.AddressRange(text)
+		if !ok {
+			unknown = append(unknown, truncateForLog(notifications.SafeName(text), maxEventIPRangeLength))
+			continue
+		}
+		ones, _ := network.Mask.Size()
+		addr, _ := netip.AddrFromSlice(network.IP)
+		if prefix := netip.PrefixFrom(addr, ones); addr.Is4() {
+			v4 = append(v4, prefix)
+		} else {
+			v6 = append(v6, prefix)
+		}
+	}
+	if coversAll(v4) {
+		out, v4 = append(out, "any IPv4 address"), nil
+	}
+	if coversAll(v6) {
+		out, v6 = append(out, "any IPv6 address"), nil
+	}
+	v4, v6 = widestFirst(v4), widestFirst(v6)
+	for i := range max(len(v4), len(v6)) {
+		for _, family := range [][]netip.Prefix{v4, v6} {
+			switch {
+			case i >= len(family):
+			case family[i].IsSingleIP():
+				out = append(out, family[i].Addr().String())
+			default:
+				out = append(out, family[i].String())
 			}
 		}
-		list = append(list, e)
 	}
-	slices.SortStableFunc(list, func(a, b entry) int { return cmp.Compare(a.narrow, b.narrow) })
-	out := make([]string, len(list))
-	for i, e := range list {
-		out[i] = e.text
+	return append(out, unknown...)
+}
+
+func widestFirst(ranges []netip.Prefix) []netip.Prefix {
+	slices.SortFunc(ranges, func(a, b netip.Prefix) int { return cmp.Or(a.Bits()-b.Bits(), a.Addr().Compare(b.Addr())) })
+	return slices.Compact(ranges)
+}
+
+// coversAll reports whether ranges, all of one family, leave out no address.
+func coversAll(ranges []netip.Prefix) bool {
+	if len(ranges) == 0 {
+		return false
 	}
-	return out
+	sorted := slices.SortedFunc(slices.Values(ranges), func(a, b netip.Prefix) int { return a.Addr().Compare(b.Addr()) })
+	next := netip.IPv6Unspecified()
+	if sorted[0].Addr().Is4() {
+		next = netip.IPv4Unspecified()
+	}
+	for _, r := range sorted {
+		if r.Addr().Compare(next) > 0 {
+			return false
+		}
+		if last := lastAddress(r); last.Compare(next) >= 0 {
+			if next = last.Next(); !next.IsValid() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func lastAddress(r netip.Prefix) netip.Addr {
+	b := r.Addr().AsSlice()
+	for bit := r.Bits(); bit < len(b)*8; bit++ {
+		b[bit/8] |= 1 << (7 - bit%8)
+	}
+	last, _ := netip.AddrFromSlice(b)
+	return last
 }
 
 func shortList(items []string) string {

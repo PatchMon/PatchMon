@@ -25,7 +25,7 @@ func (s *Server) clientAdded(ctx context.Context, c Client, source, actorID stri
 }
 
 func clientAddedEvent(c Client, source, actorID, actor string) notifications.Event {
-	name, id, by := clean(notifications.SafeName(c.Name), capName), clean(c.ID, capValue), notifications.SafeName(actor)
+	name, id, by := notifications.SafeName(clean(notifications.SafeName(c.Name), capName)), clean(c.ID, capValue), notifications.SafeName(actor)
 	msg := `The MCP client "` + name + "\" was registered.\nRegistered by: " + by
 	if source == SourceMetadataDocument {
 		msg = `The MCP client "` + name + "\" was added from its metadata document.\n" +

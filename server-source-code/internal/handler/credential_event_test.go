@@ -9,8 +9,10 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -346,21 +348,53 @@ func TestARuleForAllEventsSendsTheNewAlertsOutside(t *testing.T) {
 	}
 }
 
-func TestTheWidestAddressesOfACredentialAreShown(t *testing.T) {
-	for _, tc := range []struct {
+func backwards(list []string) []string {
+	slices.Reverse(list)
+	return list
+}
+
+func TestTheAddressesOfACredentialInWords(t *testing.T) {
+	split := func(bits, skip int) (parts []string) {
+		for i := range 1 << bits {
+			if i != skip {
+				parts = append(parts, fmt.Sprintf("%d.%d.0.0/%d", i>>(bits-8), (i<<(16-bits))&255, bits))
+			}
+		}
+		return parts
+	}
+	six := func(bits int) (parts []string) {
+		for i := range 1 << bits {
+			parts = append(parts, fmt.Sprintf("%x::/%d", i<<(16-bits), bits))
+		}
+		return parts
+	}
+	quarters := []string{"0.0.0.0/2", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/2"}
+	ula := []string{"fc00::/7", "fc00::/7", "fd00::/7", "fc00::1/7", "fc00::/7"}
+	for name, tc := range map[string]struct {
 		entries []string
-		message string
-		shown   []string
+		want    string
 	}{
-		{nil, "any address", []string{}},
-		{[]string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "0.0.0.0/0"}, "0.0.0.0/0 (any address), 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4 and 1 more",
-			[]string{"0.0.0.0/0 (any address)", "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}},
-		{[]string{"2001:db8::1", "10.0.0.0/8", "2001:db8::/32", "::ffff:0:0/96", "::/0"}, "::ffff:0:0/96 (any address), ::/0 (any address), 10.0.0.0/8, 2001:db8::/32, 2001:db8::1",
-			[]string{"::ffff:0:0/96 (any address)", "::/0 (any address)", "10.0.0.0/8", "2001:db8::/32", "2001:db8::1"}},
+		"empty":                          {nil, "any address"},
+		"all of IPv4 last":               {[]string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "0.0.0.0/0"}, "any IPv4 address"},
+		"all of IPv6":                    {[]string{"10.0.0.1", "::/0", "2001:db8::1"}, "any IPv6 address, 10.0.0.1"},
+		"both":                           {[]string{"::/0", "10.0.0.1", "0.0.0.0/0"}, "any IPv4 address, any IPv6 address"},
+		"IPv4 written as IPv6":           {[]string{"::ffff:0:0/96"}, "any IPv4 address"},
+		"IPv4 in quarters behind IPv6":   {append(slices.Clone(ula), quarters...), "any IPv4 address, fc00::/7"},
+		"three quarters behind IPv6":     {append(slices.Clone(ula), quarters[1:]...), "64.0.0.0/2, fc00::/7, 128.0.0.0/2, 192.0.0.0/2"},
+		"IPv4 in 4096 parts, backwards":  {backwards(split(12, -1)), "any IPv4 address"},
+		"IPv4 with one of 256 parts out": {split(8, 77), "0.0.0.0/8, 1.0.0.0/8, 2.0.0.0/8, 3.0.0.0/8, 4.0.0.0/8 and 250 more"},
+		"IPv6 in 1024 parts":             {six(10), "any IPv6 address"},
+		"overlapping halves":             {[]string{"0.0.0.0/1", "10.0.0.0/8", "127.255.255.255", "128.0.0.0/1"}, "any IPv4 address"},
+		"each family's widest":           {[]string{"2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4", "2001:db8::/32", "10.0.0.9", "10.1.2.3/8"}, "10.0.0.0/8, 2001:db8::/32, 10.0.0.9, 2001:db8::1, 2001:db8::2 and 2 more"},
+		"unreadable entries":             {[]string{"[x](https://evil.example)", "10.0.0.1"}, "10.0.0.1, (x)(https://evil.example)"},
 	} {
 		ev := credentialCreatedEvent(describeCredential(db.AutoEnrollmentToken{AllowedIpRanges: tc.entries}, ""), "alice")
-		if !strings.HasSuffix(ev.Message, "\nAllowed IP addresses: "+tc.message) || !slices.Equal(ev.Metadata["allowed_ip_ranges"].([]string), tc.shown) {
-			t.Errorf("%v: %q %v", tc.entries, ev.Message, ev.Metadata["allowed_ip_ranges"])
+		if _, got, _ := strings.Cut(ev.Message, "\nAllowed IP addresses: "); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+		shown := ev.Metadata["allowed_ip_ranges"].([]string)
+		if first, _, _ := strings.Cut(tc.want, ","); len(tc.entries) > 0 && shown[0] != first || len(shown) > 5 {
+			t.Errorf("%s: metadata %v", name, shown)
 		}
 	}
 }
@@ -400,6 +434,51 @@ func TestAnEventIsRaisedWithinTheRequestWhenTooManyArePending(t *testing.T) {
 	}
 	close(hang.release)
 	nextEvent(t, hang.events)
+}
+
+type countingSink struct {
+	entered atomic.Int32
+	release chan struct{}
+}
+
+func (s *countingSink) EmitEventChecked(context.Context, *database.DB, string, notifications.Event) bool {
+	s.entered.Add(1)
+	<-s.release
+	return true
+}
+
+func TestAHangingNotificationHoldsALimitedNumberOfGoroutines(t *testing.T) {
+	var logged logBuffer
+	sink := &countingSink{release: make(chan struct{})}
+	s := newSecurityEvents(pgtest.OpenEmpty(t), sink, slog.New(slog.NewTextHandler(&logged, nil)))
+	if s.waiting.perHost != 16 || s.waiting.total != 256 {
+		t.Errorf("the default is %d per context and %d in all", s.waiting.perHost, s.waiting.total)
+	}
+	s.pending, s.waiting, s.fullWait = newEventSlots(2, 2), newEventSlots(3, 3), 200*time.Millisecond
+	before := runtime.NumGoroutine()
+	for range 4 {
+		parallel(10, func() {
+			s.Raise(context.Background(), "", func(context.Context, string) notifications.Event {
+				return notifications.Event{Type: "api_credential_created", ReferenceID: "ref"}
+			})
+		})
+	}
+	if n := sink.entered.Load(); n != 5 {
+		t.Errorf("%d events are being sent, want 5", n)
+	}
+	// The database pool may have started a few goroutines of its own.
+	if n := runtime.NumGoroutine() - before; n > 15 {
+		t.Errorf("%d more goroutines", n)
+	}
+	if n := strings.Count(logged.String(), `msg="security event dropped: too many pending" event_type=api_credential_created reference_id=ref host=`); n != 35 {
+		t.Errorf("%d dropped events in the log, want 35", n)
+	}
+	close(sink.release)
+	for end := time.Now().Add(5 * time.Second); s.pending.pending("")+s.waiting.pending("") > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the slots were not given back")
+		}
+	}
 }
 
 func TestABurstOfCredentialsIsCompleteOnTheAlertsPage(t *testing.T) {

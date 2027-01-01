@@ -21,6 +21,8 @@ type SecurityEvents struct {
 	sink    eventSink
 	log     *slog.Logger
 	pending *eventSlots
+	// waiting holds the events that a request waits for because pending is full.
+	waiting *eventSlots
 	// fullWait is how long a request at most waits for its event when too many are pending.
 	fullWait time.Duration
 }
@@ -30,12 +32,12 @@ func NewSecurityEvents(db database.DBProvider, notify *notifications.Emitter, lo
 }
 
 func newSecurityEvents(db database.DBProvider, sink eventSink, log *slog.Logger) *SecurityEvents {
-	return &SecurityEvents{db: db, sink: sink, log: log, pending: newEventSlots(64, 1024), fullWait: 5 * time.Second}
+	return &SecurityEvents{db: db, sink: sink, log: log, pending: newEventSlots(64, 1024), waiting: newEventSlots(16, 256), fullWait: 5 * time.Second}
 }
 
 // Raise sends the event in the background, after the caller's write has committed. build runs there too, with the name of the
 // user with actorID, and the event's severity is replaced by the one set in Alert Lifecycle. When too many events are pending,
-// the caller waits for this one for a short time instead of losing it.
+// the caller waits for this one for a short time. It is dropped only when too many callers wait already.
 func (s *SecurityEvents) Raise(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event) {
 	if s == nil || s.db == nil || s.sink == nil {
 		return
@@ -66,8 +68,16 @@ func (s *SecurityEvents) Raise(ctx context.Context, actorID string, build func(c
 		}()
 		return
 	}
+	if !s.waiting.acquire(host) {
+		// With a cancelled context build looks nothing up, and its event still has the type and reference.
+		gone, cancel := context.WithCancel(ctx)
+		cancel()
+		s.warn("security event dropped: too many pending", build(gone, ""), host)
+		return
+	}
 	done := make(chan struct{})
 	go func() {
+		defer s.waiting.release(host)
 		defer close(done)
 		send(s.fullWait)
 	}()
