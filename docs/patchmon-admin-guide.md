@@ -1693,7 +1693,7 @@ Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so th
 
 #### Default columns
 
-By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Last patched, Last patch status, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept, and a column added by an update appears in it: **Last patched** and **Last patch status** come straight after **Last update**. **Reset to Default** in **Columns** switches to this layout.
+By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Last patched, Last patch status, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept, and a column added by an update appears in it: **Last patched** and **Last patch status** come straight after **Reboot**. **Reset to Default** in **Columns** switches to this layout.
 
 #### Last patched and Last patch status
 
@@ -3611,7 +3611,7 @@ Deep-link filters are also supported via URL parameters:
 - `/patching?tab=runs&status=pending_approval&type=patch_all`: combined filter
 - `/patching?tab=runs&status=failed,timed_out,agent_disconnected`: several statuses at once (the server accepts a comma-separated `status` list)
 
-These are the same URLs the Patching dashboard cards link to when you click the **Total runs / Active / Completed / Failed** tiles at the top of the page.
+These are the same URLs the Patching dashboard cards link to when you click the **Runs / Active / Completed / Failed** tiles at the top of the page.
 
 ---
 

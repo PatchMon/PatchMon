@@ -144,21 +144,24 @@ afterEach(() => {
 });
 
 describe("Hosts patch columns", () => {
-	it("shows both columns after Last update by default", async () => {
+	it("shows both columns after Reboot by default", async () => {
 		const { container } = renderHosts();
 		await screen.findAllByText("alpha");
 		const texts = headerTexts(container);
-		expect(texts.slice(texts.indexOf("Last update"))).toEqual([
-			"Last update",
+		expect(texts.slice(texts.indexOf("Reboot"))).toEqual([
+			"Reboot",
 			"Last patched",
 			"Last patch status",
+			"Group",
+			"OS",
+			"Last update",
 			"Agent",
 			"Integrations",
 			"Actions",
 		]);
 	});
 
-	it("adds them after Last update in a saved layout and keeps the rest of it", async () => {
+	it("adds them after Reboot in a saved layout and keeps the rest of it", async () => {
 		const saved = [
 			"select",
 			"host",
@@ -195,8 +198,6 @@ describe("Hosts patch columns", () => {
 			"Name",
 			"Notes",
 			"Last update",
-			"Last patched",
-			"Last patch status",
 			"OS",
 			"Uptime",
 			"WebSocket",
@@ -204,6 +205,8 @@ describe("Hosts patch columns", () => {
 			"Updates",
 			"Security",
 			"Reboot",
+			"Last patched",
+			"Last patch status",
 			"Hostname",
 			"Agent",
 			"Config version",

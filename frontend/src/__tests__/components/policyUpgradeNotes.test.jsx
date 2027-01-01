@@ -167,6 +167,8 @@ describe("upgrade notes", () => {
 		expect(
 			await screen.findByRole("link", { name: "host--25" }),
 		).toBeInTheDocument();
+		await new Promise((resolve) => setTimeout(resolve, 600));
+		expect(screen.getByRole("link", { name: "host--25" })).toBeInTheDocument();
 		await user.type(
 			screen.getByRole("searchbox", { name: "Search these hosts" }),
 			"db",

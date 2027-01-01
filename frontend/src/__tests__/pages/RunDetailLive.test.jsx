@@ -236,6 +236,40 @@ describe("RunDetail live to completed", () => {
 		);
 	});
 
+	it("does not name the policy's delay for a run that was started at once", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			status: "completed",
+			policy_name: "Weekly",
+			policy_snapshot: {
+				patch_delay_type: "delayed",
+				delay_minutes: 6,
+				started_at_once: true,
+			},
+			shell_output: "Done",
+		});
+		renderPage();
+		expect(await screen.findByText(/^Started immediately/)).toBeVisible();
+		expect(screen.queryByText(/Delayed by/)).toBeNull();
+	});
+
+	it("says that a dry run starts immediately under a policy with a delay", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			dry_run: true,
+			status: "validated",
+			validation_run_id: null,
+			policy_name: "Weekly",
+			policy_snapshot: { patch_delay_type: "delayed", delay_minutes: 6 },
+			shell_output: "Done",
+		});
+		renderPage();
+		expect(
+			await screen.findByText("A dry run starts immediately"),
+		).toBeVisible();
+		expect(screen.queryByText(/Delayed by/)).toBeNull();
+	});
+
 	it("opens no live view for a run that was stopped and has ended", async () => {
 		getRunById.mockResolvedValue({
 			...baseRun,

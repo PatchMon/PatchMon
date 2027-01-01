@@ -70,12 +70,14 @@ const GroupHosts = ({ kind, group }) => {
 	const [search, setSearch] = useState("");
 	const [offset, setOffset] = useState(0);
 	useEffect(() => {
+		const next = text.trim();
+		if (next === search) return undefined;
 		const timer = setTimeout(() => {
-			setSearch(text.trim());
+			setSearch(next);
 			setOffset(0);
 		}, 400);
 		return () => clearTimeout(timer);
-	}, [text]);
+	}, [text, search]);
 	const params = {
 		kind,
 		group: group.key,
