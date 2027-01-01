@@ -505,6 +505,11 @@ This also works in containers. Where a container does not let a service set up i
 
 On a host where `systemctl` is installed but systemd is not running, as in some containers, the agent stays down after its update from 2.1.8 to 2.2.0. [Start it once by hand](#agent-down-without-running-systemd).
 
+Two kinds of very old agents need your help. The host's page shows the version of its agent:
+
+- **Agent 1.3.6** updates itself, but its service then stays stopped and the host goes offline. Run `sudo systemctl start patchmon-agent` on the host.
+- **Agents older than 1.3.0** are shell scripts and cannot update themselves, although **Update Now** says that the update was queued. Run the install command from the host's page on the host.
+
 ##### Docker Monitoring After the Upgrade {#docker-monitoring-after-2-2-0}
 
 **Docker monitoring stops on these hosts until you allow it.** The host's Docker status then says that `policy.yaml` blocks it. The **Docker** page lists the hosts this affects, once they run the new agent. To allow it, run this on each host whose containers you want to see:
