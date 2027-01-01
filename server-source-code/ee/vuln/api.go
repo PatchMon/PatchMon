@@ -427,7 +427,8 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	top := []map[string]any{}
 	for _, p := range packages {
-		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion})
+		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion,
+			"fixable": p.Fixable, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed})
 	}
 	var cveLimit any
 	if limited {
@@ -496,9 +497,16 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	page, size := pageParams(r, 50)
 	qs := r.URL.Query()
 	f := cveFilter{Severity: strings.ToLower(qs.Get("severity")), Status: strings.ToLower(strings.ReplaceAll(qs.Get("status"), " ", "")),
-		Search: strings.ToLower(strings.TrimSpace(qs.Get("search"))), Limit: size, Offset: (page - 1) * size, KEV: qs.Get("kev")}
+		Search: strings.ToLower(strings.TrimSpace(qs.Get("search"))), Limit: size, Offset: (page - 1) * size, KEV: qs.Get("kev"),
+		Package: qs.Get("package"), Exploit: qs.Get("exploit"), Exposed: qs.Get("exposed"), Sort: qs.Get("sort"), Order: qs.Get("order")}
 	if id := qs.Get("host_id"); id != "" {
 		f.Host = &id
+	}
+	if id := qs.Get("group_id"); id != "" {
+		f.Group = &id
+	}
+	if ids := qs.Get("ids"); ids != "" {
+		f.IDs = strings.Split(ids, ",")
 	}
 	if v := qs.Get("fixable"); v == "true" || v == "false" {
 		f.Fixable = v
@@ -507,8 +515,8 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	var total int
 	var err error
 	// Postgres has no text with a zero byte, so nothing matches it.
-	if strings.Contains(f.Search+f.Severity+f.Status+qs.Get("host_id"), "\x00") {
-		f.Host = nil
+	if strings.Contains(f.Search+f.Severity+f.Status+f.Package+qs.Get("host_id")+qs.Get("group_id")+qs.Get("ids"), "\x00") {
+		f.Host, f.Group = nil, nil
 	} else {
 		shown, total, err = findCVEs(ctx, d, f)
 	}
@@ -521,7 +529,7 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer place.Done()
-	if err := fillCVEs(ctx, d, shown, f.Host); err != nil {
+	if err := fillCVEs(ctx, d, shown, f.Host, f.Group); err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
 	}

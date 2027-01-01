@@ -78,6 +78,7 @@ func Register(lic *license.Service) {
 				r.With(view).Get("/cves", a.listCVEs)
 				r.With(view).Get("/cves/{id}", a.getCVE)
 				r.With(view).Get("/packages", a.listPackages)
+				r.With(view).Get("/installs", a.listInstalls)
 				r.With(view).Get("/hosts", a.listHosts)
 				r.With(view).Get("/hosts/{hostId}", a.getHost)
 				r.With(view).Get("/findings", a.listFindings)

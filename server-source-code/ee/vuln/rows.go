@@ -180,7 +180,39 @@ type cveFilter struct {
 	Severity, Status string
 	Fixable, KEV     string
 	Search           string
+	Group            *string
+	Package          string
+	IDs              []string
+	Exploit, Exposed string
+	Sort, Order      string
 	Limit, Offset    int
+}
+
+const cveOrder = `kev DESC, severity_rank DESC, COALESCE(cvss, 0) DESC, cve_id COLLATE "C" DESC`
+
+// cveSorts are the columns a list of CVEs can be sorted by, and what each needs from host_vulnerabilities.
+var cveSorts = map[string]struct{ by, needs string }{
+	"cve":       {`cve_id COLLATE "C"`, ""},
+	"severity":  {"severity_rank", ""},
+	"cvss":      {"cvss", ""},
+	"epss":      {"epss", ""},
+	"published": {"published", ""},
+	"fix":       {"rank", ""},
+	"package":   {`sort_key`, `MIN(package_name COLLATE "C")`},
+	"hosts":     {"sort_key", "COUNT(DISTINCT host_id)"},
+}
+
+// sorting returns the order of the list, which always ends in the id so that pages do not overlap, and the value it sorts by.
+func (f cveFilter) sorting() (order, needs string) {
+	s, ok := cveSorts[f.Sort]
+	if !ok {
+		return cveOrder, "NULL::int"
+	}
+	dir := "DESC"
+	if f.Order == "asc" {
+		dir = "ASC"
+	}
+	return s.by + " " + dir + " NULLS LAST, " + cveOrder, cmp.Or(s.needs, "NULL::int")
 }
 
 // findCVEs reads one page of CVEs, the worst first, without their hosts and packages, and how many there are in all.
@@ -190,22 +222,24 @@ func findCVEs(ctx context.Context, d *database.DB, f cveFilter) (out []*cveAgg, 
 	var c cveAgg
 	var sev *string
 	var kev, exploit *bool
+	order, needs := f.sorting()
 	err = eachRow(ctx, d, `WITH m AS MATERIALIZED (
 			SELECT v.cve_id, v.rank, COALESCE(c.severity, 'unknown') AS severity, `+severityRankSQL+` AS severity_rank, COALESCE(c.kev, FALSE) AS kev,
-				COALESCE(c.has_exploit, FALSE) AS has_exploit, c.cvss, c.epss, c.epss_percentile, c.published
-			FROM (SELECT cve_id, MAX(`+statusRankSQL+`) AS rank,
+				COALESCE(c.has_exploit, FALSE) AS has_exploit, c.cvss, c.epss, c.epss_percentile, c.published, v.sort_key
+			FROM (SELECT cve_id, MAX(`+statusRankSQL+`) AS rank, bool_or(exposed) AS exposed, `+needs+` AS sort_key,
 					bool_or($1::text <> '' AND (position($1 IN lower(package_name)) > 0 OR host_id IN (SELECT id FROM hosts WHERE position($1 IN lower(friendly_name)) > 0))) AS found
-				FROM host_vulnerabilities WHERE $2::text IS NULL OR host_id = $2 GROUP BY 1) v
+				FROM host_vulnerabilities WHERE ($2::text IS NULL OR host_id = $2)
+					AND ($10::text IS NULL OR host_id IN (SELECT host_id FROM host_group_memberships WHERE host_group_id = $10))
+					AND ($11::text = '' OR `+packageKeySQL+` = $11) AND ($12::text[] IS NULL OR cve_id = ANY($12)) GROUP BY 1) v
 			LEFT JOIN vuln_cves c ON c.id = v.cve_id
 			WHERE ($1 = '' OR v.found OR position($1 IN lower(v.cve_id)) > 0 OR position($1 IN lower(c.summary)) > 0)
 				AND ($3::text = '' OR COALESCE(c.severity, 'unknown') = ANY(string_to_array($3, ',')))
 				AND ($4::text = '' OR v.rank = ANY($5::int[]))
 				AND ($6::text = '' OR (v.rank = 4) = ($6 = 'true'))
-				AND ($7::text <> 'true' OR c.kev))
-		SELECT t.n, p.* FROM (SELECT COUNT(*)::int AS n FROM m) t LEFT JOIN
-			(SELECT * FROM m ORDER BY kev DESC, severity_rank DESC, COALESCE(cvss, 0) DESC, cve_id COLLATE "C" DESC LIMIT $8 OFFSET $9) p ON TRUE
-		ORDER BY p.kev DESC, p.severity_rank DESC, COALESCE(p.cvss, 0) DESC, p.cve_id COLLATE "C" DESC`,
-		[]any{f.Search, f.Host, f.Severity, f.Status, statusRanks(f.Status), f.Fixable, f.KEV, f.Limit, f.Offset},
+				AND ($7::text <> 'true' OR c.kev) AND ($13::text <> 'true' OR c.has_exploit) AND ($14::text <> 'true' OR v.exposed))
+		SELECT t.n, p.cve_id, p.rank, p.severity, p.severity_rank, p.kev, p.has_exploit, p.cvss, p.epss, p.epss_percentile, p.published FROM (SELECT COUNT(*)::int AS n FROM m) t LEFT JOIN
+			(SELECT * FROM m ORDER BY `+order+` LIMIT $8 OFFSET $9) p ON TRUE ORDER BY `+order,
+		[]any{f.Search, f.Host, f.Severity, f.Status, statusRanks(f.Status), f.Fixable, f.KEV, f.Limit, f.Offset, f.Group, f.Package, f.IDs, f.Exploit, f.Exposed},
 		[]any{&total, &id, &rank, &sev, new(*int), &kev, &exploit, &c.CVSS, &c.EPSS, &c.EPSSPercentile, &c.Published}, func() {
 			if id == nil {
 				return
@@ -240,7 +274,7 @@ func (a *api) placeForCVEs(w http.ResponseWriter, r *http.Request, ids []string,
 }
 
 // fillCVEs adds the hosts, the packages, the fixed version and the summary of the CVEs that are shown.
-func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID *string) error {
+func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID, group *string) error {
 	names, err := hostNames(ctx, d)
 	if err != nil {
 		return err
@@ -249,16 +283,17 @@ func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID *stri
 	for _, c := range shown {
 		by[c.ID] = c
 	}
-	const of = ` FROM host_vulnerabilities WHERE cve_id = ANY($1::text[]) AND ($2::text IS NULL OR host_id = $2)`
+	const of = ` FROM host_vulnerabilities WHERE cve_id = ANY($1::text[]) AND ($2::text IS NULL OR host_id = $2)
+		AND ($3::text IS NULL OR host_id IN (SELECT host_id FROM host_group_memberships WHERE host_group_id = $3))`
 	var cve, text string
-	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, host_id`+of, []any{ids, hostID}, []any{&cve, &text}, func() {
+	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, host_id`+of, []any{ids, hostID, group}, []any{&cve, &text}, func() {
 		if h, ok := names[text]; ok {
 			by[cve].Hosts = append(by[cve].Hosts, *h)
 		}
 	}); err != nil {
 		return err
 	}
-	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, package_name`+of, []any{ids, hostID}, []any{&cve, &text}, func() {
+	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, package_name`+of, []any{ids, hostID, group}, []any{&cve, &text}, func() {
 		by[cve].Packages = append(by[cve].Packages, text)
 	}); err != nil {
 		return err
@@ -271,7 +306,7 @@ func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID *stri
 		c.HostCount = len(c.Hosts)
 	}
 	if err := eachRow(ctx, d, `SELECT DISTINCT ON (cve_id) cve_id, fixed_version`+of+` AND fixed_version <> '' ORDER BY cve_id, package_name, source_package, fixed_version`,
-		[]any{ids, hostID}, []any{&cve, &text}, func() {
+		[]any{ids, hostID, group}, []any{&cve, &text}, func() {
 			v := text
 			by[cve].FixedIn = &v
 		}); err != nil {
