@@ -9,7 +9,12 @@ import {
 } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { formatDate, setGlobalTimezone } from "../../utils/api";
+import {
+	dashboardAPI,
+	formatDate,
+	hostGroupsAPI,
+	setGlobalTimezone,
+} from "../../utils/api";
 import HostVulnerabilitiesTab from "../vulnerabilities/HostVulnerabilitiesTab";
 import { RelativeTime, ShortTime } from "../vulnerabilities/shared";
 import Vulnerabilities from "../vulnerabilities/Vulnerabilities";
@@ -386,6 +391,83 @@ describe("Vulnerabilities page", () => {
 			packageNames: ["openssl-libs"],
 			presetHosts: [{ id: "h-db" }],
 		});
+	});
+
+	it("says before the wizard opens that one run cannot take this many hosts, and narrows by group", async () => {
+		const hosts = Array.from({ length: 812 }, (_, i) => `h${i}`);
+		const members = { big: hosts.slice(0, 501), small: hosts.slice(810) };
+		vi.spyOn(hostGroupsAPI, "list").mockResolvedValue({
+			data: [
+				{ id: "big", name: "Big" },
+				{ id: "small", name: "Small" },
+			],
+		});
+		vi.spyOn(hostGroupsAPI, "getHosts").mockImplementation(async (id) => ({
+			data: members[id].map((h) => ({ id: h })),
+		}));
+		vulnAPI.getActions.mockResolvedValue([
+			{
+				...actionsFixture[1],
+				hosts: hosts.map((id) => ({ id, hostname: id })),
+			},
+		]);
+		vulnAPI.getInstalls.mockResolvedValue(
+			hosts.map((h) => install(h, "openssl")),
+		);
+		renderPage();
+		fireEvent.click(
+			(
+				await screen.findAllByRole("button", {
+					name: "Patch: Update openssl on 812 hosts",
+				})
+			)[0],
+		);
+		const dialog = await screen.findByRole("dialog", {
+			name: "This needs 812 hosts; one run takes 500",
+		});
+		expect(screen.queryByTestId("patch-wizard")).toBeNull();
+		await within(dialog).findByRole("option", { name: "Big" });
+		const choose = (value) =>
+			fireEvent.change(within(dialog).getByLabelText("Host group"), {
+				target: { value },
+			});
+		expect(
+			within(dialog).getByRole("button", { name: "Patch" }),
+		).toBeDisabled();
+		choose("big");
+		await within(dialog).findByText(/501 of these hosts.*still too many/);
+		expect(
+			within(dialog).getByRole("button", { name: "Patch" }),
+		).toBeDisabled();
+		const pages = [hosts.slice(501, 600), hosts.slice(600, 612)];
+		const getHosts = vi
+			.spyOn(dashboardAPI, "getHosts")
+			.mockImplementation(async ({ offset }) => ({
+				data: {
+					items: pages[offset === 0 ? 0 : 1].map((id) => ({ id })),
+					total: 111,
+				},
+			}));
+		choose("ungrouped");
+		await within(dialog).findByText(/111 hosts in no group/);
+		expect(getHosts.mock.calls.map(([p]) => [p.group, p.offset])).toEqual([
+			["ungrouped", 0],
+			["ungrouped", 99],
+		]);
+		expect(
+			within(dialog).getByRole("button", { name: "Patch 111 hosts" }),
+		).toBeEnabled();
+		choose("small");
+		await within(dialog).findByText(/2 hosts in this group/);
+		fireEvent.click(
+			within(dialog).getByRole("button", { name: "Patch 2 hosts" }),
+		);
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual([
+			"h810",
+			"h811",
+		]);
+		vi.restoreAllMocks();
 	});
 
 	it.each([

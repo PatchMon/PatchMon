@@ -5,6 +5,7 @@ import { actionRows } from "./actionRows";
 import { invalidateVulnData, vulnAPI } from "./vulnApi";
 
 export const MAX_RUN_PACKAGES = 100;
+export const MAX_RUN_HOSTS = 500;
 
 const keyOfInstall = (hostId, name) => JSON.stringify([hostId, name]);
 
@@ -39,6 +40,23 @@ const collect = () => {
 					.map((e) => ({ ...preset(e), packages: e.names.size })),
 			};
 		},
+	};
+};
+
+export const narrowTarget = (target, ids) => {
+	const presetHosts = target.presetHosts.filter((h) => ids.has(h.id));
+	if (target.patchAll) return { ...target, presetHosts };
+	const packagesByHost = Object.fromEntries(
+		presetHosts.map((h) => [
+			h.id,
+			target.packagesByHost?.[h.id] ?? target.packageNames,
+		]),
+	);
+	return {
+		...target,
+		presetHosts,
+		packageNames: [...new Set(Object.values(packagesByHost).flat())].sort(),
+		packagesByHost: presetHosts.length > 1 ? packagesByHost : undefined,
 	};
 };
 

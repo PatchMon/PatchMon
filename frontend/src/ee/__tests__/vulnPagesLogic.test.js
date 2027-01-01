@@ -13,6 +13,7 @@ import {
 import {
 	buildInstallTarget,
 	buildPatchTarget,
+	narrowTarget,
 } from "../vulnerabilities/patchTarget";
 import { applyListChanges } from "../vulnerabilities/useListParams";
 
@@ -201,6 +202,25 @@ describe("what goes to the patch wizard", () => {
 		expect(target.presetHosts.map((h) => h.id)).toEqual(["b"]);
 		expect(target.packageNames).toHaveLength(100);
 		expect(target.tooMany).toMatchObject([{ id: "a", packages: 101 }]);
+	});
+
+	it("narrows a patch to a group without changing what each host gets", () => {
+		const target = buildInstallTarget(
+			[
+				install("a", "x", "x1"),
+				install("b", "y", "y1"),
+				install("c", "x", "x1"),
+			],
+			[],
+		);
+		expect(narrowTarget(target, new Set(["a", "b", "z"]))).toMatchObject({
+			presetHosts: [{ id: "a" }, { id: "b" }],
+			packageNames: ["x1", "y1"],
+			packagesByHost: { a: ["x1"], b: ["y1"] },
+		});
+		const one = narrowTarget(target, new Set(["b"]));
+		expect(one.packageNames).toEqual(["y1"]);
+		expect(one.packagesByHost).toBeUndefined();
 	});
 
 	it("leaves the quick review possible for one host", () => {

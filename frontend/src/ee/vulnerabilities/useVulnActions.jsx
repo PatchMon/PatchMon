@@ -3,8 +3,9 @@ import RebootHostsModal from "../../components/reboot/RebootHostsModal";
 import { useAuth } from "../../contexts/AuthContext";
 import { useClientMode } from "../msp/useClientMode";
 import PatchActionWizard from "./PatchActionWizard";
+import PatchHostsDialog from "./PatchHostsDialog";
 import PatchLimitDialog from "./PatchLimitDialog";
-import { usePatchTargets } from "./patchTarget";
+import { MAX_RUN_HOSTS, usePatchTargets } from "./patchTarget";
 
 export const useVulnActions = () => {
 	const auth = useAuth();
@@ -31,6 +32,12 @@ export const useVulnActions = () => {
 			<>
 				{target?.tooMany?.length > 0 ? (
 					<PatchLimitDialog
+						target={target}
+						onClose={() => setTarget(null)}
+						onPatch={setTarget}
+					/>
+				) : target?.presetHosts.length > MAX_RUN_HOSTS ? (
+					<PatchHostsDialog
 						target={target}
 						onClose={() => setTarget(null)}
 						onPatch={setTarget}
