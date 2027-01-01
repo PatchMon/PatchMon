@@ -3,6 +3,7 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -384,5 +385,75 @@ func TestATokenIsCheckedAgainstThePoliciesOfTheMomentItIsSaved(t *testing.T) {
 	wantReportingRefusal(t, "create", code, body)
 	if n := f.count(`SELECT count(*) FROM auto_enrollment_tokens`); n != 0 {
 		t.Errorf("%d tokens were saved", n)
+	}
+}
+
+func TestATokenCannotLeaveAStricterPolicyBehind(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.roles()
+	f.exec(`INSERT INTO role_permissions (id, role, can_manage_settings, can_manage_hosts, can_manage_patching, updated_at) VALUES ('r3', 'may-patch', true, true, true, NOW())`)
+	hosts := store.NewHostsStore(f.d)
+	h := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(f.d), store.NewHostGroupsStore(f.d), hosts, store.NewSettingsStore(f.d), &fakePresence{seen: map[string]bool{}}, slog.New(slog.DiscardHandler), &config.Config{}).
+		WithPolicyGuard(NewPolicyGuard(store.NewPermissionsStore(f.d)).WithAudit(store.NewAuditLogsStore(f.d)))
+	e := &enrolFixture{t: t, d: f.d, hosts: hosts, h: h}
+	id, _, _ := e.token(100, 0)
+	f.group("strict")
+	f.group("plain")
+	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('strict', 'strict', 10, '{}')`)
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('strict', 'group', 'strict')`)
+	const (
+		automatic = `{"version":1,"schedule":{"trigger":"on_available"}}`
+		rebooting = `{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}`
+		manual    = `{"version":1,"schedule":{"trigger":"manual"}}`
+		noReboot  = `{"version":1,"reboot":{"reboot_policy":"never"}}`
+		patching  = "patching_permission_required"
+		reboot    = "reboot_permission_required"
+	)
+	for _, tc := range []struct{ name, def, group, to, role, refused string }{
+		{"manual to none, Default patches by itself", automatic, manual, "", "settings-only", patching},
+		{"manual to a plain group, Default patches by itself", automatic, manual, "plain", "settings-only", patching},
+		{"manual to none, and Default reboots", rebooting, manual, "", "may-patch", reboot},
+		{"no reboots to none, Default reboots", rebooting, noReboot, "", "may-patch", reboot},
+		{"no reboots to a plain group, Default reboots", rebooting, noReboot, "plain", "may-patch", reboot},
+		{"four-eyes to none", manual, strictSettings, "", "may-patch", approvalRulesPermissionCode},
+		{"four-eyes to a plain group", manual, strictSettings, "plain", "may-patch", approvalRulesPermissionCode},
+		{"automatic to none, Default the same", automatic, automatic, "", "settings-only", ""},
+		{"automatic to none, Default manual", manual, automatic, "", "settings-only", ""},
+		{"rebooting to none, Default the same", rebooting, rebooting, "", "settings-only", ""},
+		{"four-eyes to none, Default has it too", strictSettings, strictSettings, "", "settings-only", ""},
+		{"manual to none with the permission", automatic, manual, "", "may-patch", ""},
+	} {
+		for _, active := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, active %v", tc.name, active), func(t *testing.T) {
+				f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE is_default`, tc.def)
+				f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE id = 'strict'`, tc.group)
+				f.exec(`UPDATE auto_enrollment_tokens SET default_host_group_id = 'strict', is_active = $2 WHERE id = $1`, id, active)
+				f.as(tc.role)
+				rec := f.do(h.Update, http.MethodPatch, "/", `{"default_host_group_id":"`+tc.to+`"}`, "tokenId", id)
+				group := f.text(`SELECT COALESCE(default_host_group_id, '') FROM auto_enrollment_tokens WHERE id = $1`, id)
+				if tc.refused == "" {
+					if rec.Code != http.StatusOK || group != tc.to {
+						t.Errorf("%d %s", rec.Code, rec.Body.String())
+					}
+					return
+				}
+				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), tc.refused) || group != "strict" {
+					t.Errorf("%d %s, want %s; the token is in %q", rec.Code, rec.Body.String(), tc.refused, group)
+				}
+				f.as("superadmin")
+				if rec := f.do(h.Update, http.MethodPatch, "/", `{"default_host_group_id":"`+tc.to+`"}`, "tokenId", id); rec.Code != http.StatusOK {
+					t.Errorf("with every permission: %d %s", rec.Code, rec.Body.String())
+				}
+			})
+		}
+	}
+
+	f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE is_default`, rebooting)
+	f.as("settings-only")
+	if rec := f.do(h.Create, http.MethodPost, "/", `{"token_name":"no group"}`); rec.Code != http.StatusCreated {
+		t.Errorf("a new token without a group: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(h.Create, http.MethodPost, "/", `{"token_name":"plain","default_host_group_id":"plain"}`); rec.Code != http.StatusForbidden {
+		t.Errorf("a new token for a group that patches by itself, as before: %d", rec.Code)
 	}
 }

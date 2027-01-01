@@ -182,28 +182,38 @@ func (c *TokenCheck) Moves(ctx context.Context, q *db.Queries, from, to string) 
 			return errReportingPermission
 		}
 	}
-	if to == "" {
-		return nil
-	}
-	a, err := policy.GroupMemberAutomation(ctx, q, to)
+	was, wasFourEyes, err := policy.GroupMember(ctx, q, from)
 	if err != nil {
 		return err
 	}
-	if a.Automatic() && !c.canPatch {
+	now, fourEyes, err := policy.GroupMember(ctx, q, to)
+	if err != nil {
+		return err
+	}
+	// A named group is also checked on its own, so that it does not matter what the token gave before.
+	named := to != ""
+	if now.Automatic() && !c.canPatch && (named || !was.Automatic()) {
 		return errAutoPatchPermission
 	}
-	if a.Automatic() && a.Reboots() && !c.canReboot {
+	if now.Automatic() && now.Reboots() && !c.canReboot && (named || !now.Same(was)) {
 		return errAutoRebootPermission
 	}
 	if c.canApprovals {
 		return nil
 	}
-	loosens, err := policy.GroupMemberLoosensApproval(ctx, q, to)
-	if err != nil || !loosens {
-		return err
+	loosens := wasFourEyes && !fourEyes
+	if named && !loosens {
+		if loosens, err = policy.GroupMemberLoosensApproval(ctx, q, to); err != nil {
+			return err
+		}
+	}
+	if !loosens {
+		return nil
 	}
 	e := approvalRulesRefusal(nil, false)
-	e.record = func() { c.audit(e, map[string]any{"group_id": to, "reason": "enrolment token default group"}) }
+	e.record = func() {
+		c.audit(e, map[string]any{"group_id": to, "from_group_id": from, "reason": "enrolment token default group"})
+	}
 	return e
 }
 

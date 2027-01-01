@@ -145,11 +145,10 @@ func AutomationAndApprovalFor(ctx context.Context, q *db.Queries, hostIDs []stri
 	return out, approval, nil
 }
 
-// GroupMemberAutomation is the automation a new host gets when it joins only groupID, as an enrolment
-// token's default group does.
-func GroupMemberAutomation(ctx context.Context, q *db.Queries, groupID string) (Automation, error) {
-	a, _, err := groupMember(ctx, q, groupID)
-	return a, err
+// GroupMember is the automation a new host gets when it joins only groupID, as with an enrolment token's default group,
+// and whether its runs need a second approver. An empty groupID is no group, which gives the default policy's.
+func GroupMember(ctx context.Context, q *db.Queries, groupID string) (a Automation, secondApprover bool, err error) {
+	return groupMember(ctx, q, groupID)
 }
 
 // GroupMemberLoosensApproval reports whether a new host that joins only groupID loses the default policy's
