@@ -127,23 +127,23 @@ type findOutput struct {
 }
 
 var packageTools = []tool{
-	define(tool{name: "list_host_packages", title: "List installed packages", category: "packages", scopes: []string{HostsRead, PackagesRead},
+	define(tool{name: "list_host_packages", title: "List installed packages", category: "packages", class: classRead, scopes: []string{HostsRead, PackagesRead},
 		description: "List all packages installed on one host, by name, with their versions. Use list_host_updates for pending updates only, and find_package to look for a package on all hosts. Data is from the last agent report; no scan is started." + hostDataNote,
 	}, nil, func(ctx context.Context, c *caller, _ access, in packagesInput) (packagesOutput, error) {
 		return hostPackages(ctx, c, in.HostID, store.MCPPackageFilter{Limit: in.Limit, Offset: in.Offset})
 	}),
-	define(tool{name: "list_host_updates", title: "List pending updates", category: "packages", scopes: []string{HostsRead, PackagesRead},
+	define(tool{name: "list_host_updates", title: "List pending updates", category: "packages", class: classRead, scopes: []string{HostsRead, PackagesRead},
 		description: "List the pending updates of one host, security updates first. The security flag comes from the package source and is not a severity. Data is from the last agent report; no scan or installation is started." + hostDataNote,
 	}, nil, func(ctx context.Context, c *caller, _ access, in updatesInput) (packagesOutput, error) {
 		return hostPackages(ctx, c, in.HostID, store.MCPPackageFilter{UpdatesOnly: true, SecurityOnly: in.SecurityOnly, Search: in.Search, Limit: in.Limit, Offset: in.Offset})
 	}),
-	define(tool{name: "summarize_updates", title: "Summarise updates", category: "packages", scopes: []string{HostsRead, PackagesRead},
+	define(tool{name: "summarize_updates", title: "Summarise updates", category: "packages", class: classRead, scopes: []string{HostsRead, PackagesRead},
 		description: "Count pending updates across the fleet or in one host group, and how many hosts have old or no data. Counts are host-package pairs, not different packages. No scan is started.",
 	}, nil, summarizeUpdates),
-	define(tool{name: "find_package", title: "Find a package", category: "packages", scopes: []string{HostsRead, PackagesRead},
+	define(tool{name: "find_package", title: "Find a package", category: "packages", class: classRead, scopes: []string{HostsRead, PackagesRead},
 		description: "Find the hosts that have a package, with the installed and available version on each. PatchMon compares versions with what the package source offers; this does not say whether a version is vulnerable to a CVE. Data is from the last agent reports." + hostDataNote,
 	}, map[string][]string{"match": {"exact", "contains"}}, findPackage),
-	define(tool{name: "list_host_repositories", title: "List repositories", category: "packages", scopes: []string{HostsRead, RepositoriesRead},
+	define(tool{name: "list_host_repositories", title: "List repositories", category: "packages", class: classRead, scopes: []string{HostsRead, RepositoriesRead},
 		description: "List reported repository names, distribution, type, enabled and security status for a host. URLs and free-text descriptions are omitted because they can contain credentials." + hostDataNote,
 	}, nil, listHostRepositories),
 }

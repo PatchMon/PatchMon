@@ -135,9 +135,11 @@ WHERE ($2::text = '' OR h.friendly_name ILIKE '%' || $2::text || '%' OR h.hostna
         WHEN h.last_update < $9::timestamp THEN 'overdue'
         ELSE 'reporting' END)
   AND ($10::boolean IS NULL
-        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = $10::boolean)
+        OR ($10::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update))
+        OR (NOT $10::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update)))
   AND ($11::boolean IS NULL
-        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = $11::boolean)
+        OR ($11::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update))
+        OR (NOT $11::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update)))
 `
 
 type CountMCPHostsParams struct {
@@ -958,9 +960,11 @@ WITH counts AS (
             WHEN h.last_update < $11::timestamp THEN 'overdue'
             ELSE 'reporting' END)
       AND ($12::boolean IS NULL
-            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = $12::boolean)
+        OR ($12::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update))
+        OR (NOT $12::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update)))
       AND ($13::boolean IS NULL
-            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = $13::boolean)
+        OR ($13::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update))
+        OR (NOT $13::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update)))
     ORDER BY position LIMIT $15 OFFSET $14
 )
 SELECT p.id, p.friendly_name, p.hostname, p.os_type, p.os_version, p.last_update, p.status, p.needs_reboot,

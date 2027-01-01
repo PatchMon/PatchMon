@@ -101,7 +101,7 @@ type AttentionParams struct {
 	// OmitPackages and OmitRuns leave out package counts and patch runs of the included hosts.
 	OmitPackages bool
 	OmitRuns     bool
-	// GroupID limits everything to one host group; empty means all hosts.
+	// GroupID limits hosts and runs, but not alerts, to one host group; empty means all hosts.
 	GroupID    string
 	CanApprove bool
 	MustDiffer func(ctx context.Context, hostID string) bool
@@ -183,14 +183,14 @@ func (s *AttentionStore) read(ctx context.Context, p AttentionParams) (*Attentio
 	truncated := false
 
 	if p.IncludeAlerts {
-		counts, err := q.CountUnacknowledgedAlerts(ctx, p.GroupID)
+		counts, err := q.CountUnacknowledgedAlerts(ctx)
 		if err != nil {
 			return nil, f, nil, err
 		}
 		out.Summary.UnacknowledgedAlerts = intPtr(int(counts.Unacknowledged))
 		out.Summary.UnacknowledgedCritical = intPtr(int(counts.Critical))
 		out.Summary.UnacknowledgedError = intPtr(int(counts.Error))
-		if f.alerts, err = q.ListAttentionUnacknowledgedAlerts(ctx, db.ListAttentionUnacknowledgedAlertsParams{GroupID: p.GroupID, RowLimit: attentionAlertRowLimit + 1}); err != nil {
+		if f.alerts, err = q.ListAttentionUnacknowledgedAlerts(ctx, attentionAlertRowLimit+1); err != nil {
 			return nil, f, nil, err
 		}
 		f.alerts = capRows(f.alerts, attentionAlertRowLimit, &truncated)

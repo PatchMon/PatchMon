@@ -21,22 +21,35 @@ type rpcCall struct {
 	} `json:"params"`
 }
 
-func toolCalls(body []byte) []string {
+const maxBatchCalls = 10
+
+func parseCalls(body []byte) []rpcCall {
 	body = bytes.TrimSpace(body)
 	var calls []rpcCall
 	if len(body) > 0 && body[0] == '[' {
 		if json.Unmarshal(body, &calls) != nil {
 			return nil
 		}
-	} else {
-		var one rpcCall
-		if json.Unmarshal(body, &one) != nil {
-			return nil
-		}
-		calls = []rpcCall{one}
+		return calls
 	}
+	var one rpcCall
+	if json.Unmarshal(body, &one) != nil {
+		return nil
+	}
+	return []rpcCall{one}
+}
+
+func batchSize(body []byte) int {
+	var batch []json.RawMessage
+	if json.Unmarshal(body, &batch) != nil {
+		return 0
+	}
+	return len(batch)
+}
+
+func toolCalls(body []byte) []string {
 	var names []string
-	for _, c := range calls {
+	for _, c := range parseCalls(body) {
 		if c.Method == "tools/call" {
 			names = append(names, c.Params.Name)
 		}
@@ -116,6 +129,10 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 	}
 	body, ok := readCall(w, r)
 	if !ok {
+		return
+	}
+	if batchSize(body) > maxBatchCalls {
+		refuseCall(w, body, "The request holds too many calls: send at most 10 calls in one request")
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))

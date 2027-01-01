@@ -42,7 +42,7 @@ type runText struct {
 	Hostname    *string `json:"hostname"`
 	RequestedBy string  `json:"requested_by,omitempty" jsonschema:"Left out for a run that a policy started"`
 	ApprovedBy  string  `json:"approved_by,omitempty"`
-	Evidence    *string `json:"failure_evidence,omitempty" jsonschema:"The line that shows the cause. URLs, IP addresses and credentials are removed"`
+	Evidence    *string `json:"failure_evidence,omitempty" jsonschema:"The line that shows the cause. Recognised URLs, addresses and credentials are removed"`
 }
 
 type runFacts struct {
@@ -309,7 +309,7 @@ type explainOutput struct {
 	NextWindow          *windowView     `json:"window_next,omitempty"`
 	SecondPersonApprove bool            `json:"second_person_must_approve" jsonschema:"True: a run that a person or an assistant asks for waits until another person approves it"`
 	RebootPolicy        string          `json:"reboot_policy,omitempty" jsonschema:"What the policy's own runs do after patching: never, if_required or always. Runs from an assistant never reboot"`
-	AssistantRunStarts  *time.Time      `json:"assistant_run_would_start,omitempty" jsonschema:"When a run submitted now would start under the policy, if nothing blocks it"`
+	AssistantRunStarts  *time.Time      `json:"assistant_run_would_start,omitempty" jsonschema:"When a run submitted now would start under the policy, if nothing blocks it. Left out when another person must approve it first"`
 	CanPatchNow         bool            `json:"can_submit_now" jsonschema:"False when blockers is not empty. The user's role and the patching switch are not part of this"`
 	Blockers            []explainReason `json:"blockers"`
 	Warnings            []explainReason `json:"warnings"`
@@ -324,6 +324,7 @@ var explainMessages = map[string]string{
 	"unsupported_package_manager": "This host's package manager does not support selected updates, so an assistant cannot patch it.",
 	"agent_too_old":               "The host's agent is too old to patch Windows. Update the agent first.",
 	"active_run":                  "Another patch run is in progress on this host.",
+	"other_run_active":            "Another patch run is in progress on this host. A run submitted now is accepted, but waits for its approval or its start time.",
 	"outside_maintenance_window":  "The host may only be patched in its maintenance window, which is closed. See window_next.",
 	"starts_after_window":         "The policy delays runs that are started by hand, so a run submitted now would start after the window ends.",
 	"start_time_not_set":          "The policy delays runs that are started by hand but does not say when they start. A person has to correct the policy.",

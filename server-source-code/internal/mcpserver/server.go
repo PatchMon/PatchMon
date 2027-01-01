@@ -28,6 +28,7 @@ type Server struct {
 	patching  PatchExecutor
 	events    EventRaiser
 	sources   sources
+	slots     callSlots
 	config    Config
 	db        database.DBProvider
 	log       *slog.Logger
@@ -44,7 +45,7 @@ func New(c Config, db database.DBProvider, log *slog.Logger) (*Server, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &Server{config: c, db: db, log: log, cimd: &cimdDialer{}}, nil
+	return &Server{config: c, db: db, log: log, slots: callSlots{wait: slotWait, limits: slotLimits}, cimd: &cimdDialer{}}, nil
 }
 func (s *Server) issuer(ctx context.Context) string {
 	if entry := hostctx.EntryFromContext(ctx); entry != nil {

@@ -7295,7 +7295,7 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 | `list_hosts` | Find hosts across the fleet. Filters: `search` (host name or hostname), `os`, `group_id`, `needs_reboot`, `has_updates`, `has_security_updates`, `reporting_state` (`reporting`, `overdue`, `stale`, `pending`) and `connection` (`connected`, `offline`). `sort` by `name`, `security_updates`, `updates` or `last_report`. `os` is an exact match, so `Debian GNU/Linux` does not include Proxmox hosts, which report `Proxmox VE`, `Proxmox Backup Server` or `Proxmox Mail Gateway`. Update counts, and the filters and sorting that use them, also need `packages:read` | `hosts:read` |
 | `get_host` | One host: reporting state, live connection, groups, reboot reason, kernel, agent version, package manager and read-only state. Update counts also need `packages:read`, and the patch run in progress `patching:read` | `hosts:read` |
 | `list_host_groups` | Host group IDs, names and member counts | `hosts:read` |
-| `get_fleet_attention` | What needs attention now, most urgent first, with exact counts: offline hosts, failed runs of the last 24 hours, runs waiting for approval, security updates, needed reboots and open alerts. Optional `group_id`. Needs the role permission `can_view_dashboard` as well, as the dashboard does. Alerts also need `can_view_reports`; their text is not returned. Update counts need `packages:read`, and patch runs `patching:read`. Parts left out are named in `not_included` | `hosts:read` |
+| `get_fleet_attention` | What needs attention now, most urgent first, with exact counts: offline hosts, failed runs of the last 24 hours, runs waiting for approval, security updates and needed reboots. Optional `group_id`. Needs the role permission `can_view_dashboard` as well, as the dashboard does. Alerts are not included, because no permission for assistants covers them yet. Update counts need `packages:read`, and patch runs `patching:read`. Parts left out are named in `not_included` | `hosts:read` |
 | `list_host_packages` | All packages installed on a host | `hosts:read`, `packages:read` |
 | `list_host_updates` | A host's pending updates, security updates first. Optional `security_only` and `search` | `hosts:read`, `packages:read` |
 | `summarize_updates` | Counts of pending and security updates across the fleet or one host group | `hosts:read`, `packages:read` |
@@ -7303,7 +7303,7 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 | `list_host_repositories` | A host's repositories: name, distribution, type, enabled and security status. URLs and descriptions are left out because they can contain credentials | `hosts:read`, `repositories:read` |
 | `list_patch_runs` | Patch runs, newest first, with the likely cause of each failure and the log line that shows it. Optional `host_id`, `group_id`, `status`, `since`, `until` and `dry_run` | `hosts:read`, `patching:read` |
 | `get_patch_run` | One patch run: status, times, likely cause of a failure, per-item results and what happens next, without shell output | `hosts:read`, `patching:read` |
-| `explain_host_patching` | How a host is patched: the host policy that applies, what PatchMon does next, the maintenance window now and next, approval and reboot rules, and everything that would refuse an update now | `hosts:read`, `patching:read` |
+| `explain_host_patching` | How a host is patched: the host policy that applies, what PatchMon does next, the maintenance window now and next, approval and reboot rules, and everything that would refuse an update now. Another active run is a warning, not a refusal, when a new run would wait for approval or for its start time | `hosts:read`, `patching:read` |
 | `preview_selected_updates` | Prepare a preview for 1 to 100 named updates on one host. Contacts no host | `hosts:read`, `packages:read`, `patching:read` |
 | `submit_selected_updates` | Install the updates in a preview | `hosts:read`, `packages:read`, `patching:read`, `patching:write` |
 
@@ -7326,9 +7326,11 @@ An assistant is only shown the tools that the user's role allows. `submit_select
 
 **Times.** `since` and `until` in `list_patch_runs` take a time with an offset, such as `2027-01-31T18:00:00+01:00`, or a date, which means 00:00 UTC. They are compared with when the run started; for a run that never started, with when it ended or was created.
 
-**Never returned:** agent credentials, API identifiers, IP addresses, host notes, repository URLs and shell output. URLs, IP addresses and credentials are also removed from the log line that shows why a run failed.
+**Never returned:** agent credentials, API identifiers, IP addresses, host notes, repository URLs and shell output. Recognised URLs, addresses and credentials are also removed from the log line that shows why a run failed and from the reboot reason. This works by pattern, so an unusual form can remain. A version number that looks like an IP address is removed too. Names are shown as they are: a host or group named after an address still shows that name.
 
-Every tool call that reaches the permission check is recorded, allowed or denied, in the **Activity** tab of the AI assistants page, without its arguments or results. Calls refused before that check are not recorded, such as a call answered with a request for more access (see [Asking for More Access](#mcp-step-up)) or one whose arguments do not have the form the tool expects.
+**Many calls at once.** One request can hold at most 10 calls. PatchMon also limits how many calls from one user, and from all users of an instance, run at the same time, so that assistants do not slow PatchMon down for everyone else. A call that gets no place within 8 seconds answers that PatchMon is busy. It did nothing, and the assistant can try again.
+
+Every tool call that reaches the permission check is recorded, allowed or denied, in the **Activity** tab of the AI assistants page, without its arguments or results. Calls refused before that check are not recorded, such as a call answered with a request for more access (see [Asking for More Access](#mcp-step-up)), one that PatchMon was too busy to run, or one whose arguments do not have the form the tool expects.
 
 ### Installing Updates Through an Assistant {#mcp-installing-updates}
 

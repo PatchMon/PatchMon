@@ -38,20 +38,16 @@ var scopePermissions = map[string][]string{
 	PatchingWrite:    {"can_view_hosts", "can_view_packages", "can_manage_patching"},
 }
 
+var rolePermissions = map[string]func(db.RolePermission) bool{
+	"can_view_dashboard":  func(p db.RolePermission) bool { return p.CanViewDashboard },
+	"can_view_hosts":      func(p db.RolePermission) bool { return p.CanViewHosts },
+	"can_view_packages":   func(p db.RolePermission) bool { return p.CanViewPackages },
+	"can_manage_patching": func(p db.RolePermission) bool { return p.CanManagePatching },
+}
+
 func hasPermission(p db.RolePermission, name string) bool {
-	switch name {
-	case "can_view_dashboard":
-		return p.CanViewDashboard
-	case "can_view_hosts":
-		return p.CanViewHosts
-	case "can_view_packages":
-		return p.CanViewPackages
-	case "can_view_reports":
-		return p.CanViewReports
-	case "can_manage_patching":
-		return p.CanManagePatching
-	}
-	return false
+	granted, known := rolePermissions[name]
+	return known && granted(p)
 }
 
 func authorize(ctx context.Context, db database.DBProvider, userID string, granted []string, required ...string) (*models.User, error) {

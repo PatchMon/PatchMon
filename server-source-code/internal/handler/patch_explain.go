@@ -104,13 +104,17 @@ func (x *PatchExplainer) addBlockers(ctx context.Context, out *models.HostPatchi
 	if err != nil {
 		return err
 	}
-	if run != nil {
-		out.Blockers = append(out.Blockers, models.HostPatchBlocker{Code: "active_run", RunID: run.ID})
-	}
 	timing := h.manualRunTimingFrom(ctx, host.ID, eff)
+	queuedAtOnce := !out.SecondPerson && time.Until(timing.runAt) < time.Millisecond
+	switch {
+	case run != nil && queuedAtOnce:
+		out.Blockers = append(out.Blockers, models.HostPatchBlocker{Code: "active_run", RunID: run.ID})
+	case run != nil:
+		out.Warnings = append(out.Warnings, models.HostPatchBlocker{Code: "other_run_active", RunID: run.ID})
+	}
 	if timing.err != nil {
 		block("start_time_not_set", timing.missing())
-	} else {
+	} else if !out.SecondPerson {
 		start := timing.runAt
 		out.AssistantRunStarts = &start
 	}

@@ -93,18 +93,18 @@ var patchTools = []tool{
 		description: "Prepare a ten-minute preview for explicit updates on one host. Does not contact or modify the host. Review host, selected packages and policy with the user before submitting. Recorded versions are informational; the package manager may resolve newer versions and dependencies at execution." + hostDataNote,
 	}, nil, previewUpdates),
 	define(tool{name: "submit_selected_updates", title: "Install previewed updates", category: "patching", class: classDestructive, scopes: []string{HostsRead, PackagesRead, PatchingRead, PatchingWrite},
-		offered:     func(s *Server, settings ContextSettings) bool { return s.patching != nil && settings.PatchingWrite },
+		offered:     patchingAvailable,
 		description: "Install the selected updates from a reviewed preview using PatchMon's existing job queue and scheduling policy. Refused outside the host policy's maintenance window. Changes the host. Only call after the user authorises that preview. Reuse the same preview_id on retries; never generate a fresh preview to work around an uncertain submission. Does not reboot." + hostDataNote,
 	}, nil, func(ctx context.Context, c *caller, _ access, in patchSubmitInput) (*submitOutput, error) {
 		return c.s.submitPatch(ctx, in.PreviewID, c.userID, c.clientID, c.grantID)
 	}),
-	define(tool{name: "get_patch_run", title: "Get patch run", category: "patching", scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
+	define(tool{name: "get_patch_run", title: "Get patch run", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
 		description: "Read one patch run: status, likely cause of a failure with one line of evidence, times, per-item outcomes and what happens next. Submission is not installation success. For a run that was approved, returns the run that approval started, with the original ID as approved_run_id. No shell output or credentials are returned." + hostDataNote,
 	}, nil, getPatchRun),
-	define(tool{name: "list_patch_runs", title: "List patch runs", category: "patching", scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
+	define(tool{name: "list_patch_runs", title: "List patch runs", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
 		description: "Find patch runs, newest first, by host, group, status and time, with the likely cause of each failure. Use it to answer what ran last night and why it failed. Validation runs (dry_run) install nothing. No shell output is returned." + hostDataNote,
 	}, map[string][]string{"status": runStatuses}, listPatchRuns),
-	define(tool{name: "explain_host_patching", title: "Explain a host's patching", category: "patching", scopes: []string{HostsRead, PatchingRead}, offered: func(s *Server, _ ContextSettings) bool { return s.sources.explainer != nil },
+	define(tool{name: "explain_host_patching", title: "Explain a host's patching", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: func(s *Server, _ ContextSettings) bool { return s.sources.explainer != nil },
 		description: "Explain when and how one host is patched: the host policy that applies, what PatchMon does next by itself, the maintenance window now and next, approval and reboot rules, and everything that would refuse an update right now. Changes nothing and does not contact the host." + hostDataNote,
 	}, nil, explainHostPatching),
 }

@@ -17,7 +17,7 @@ import (
 type toolClass int
 
 const (
-	classRead toolClass = iota
+	classRead toolClass = iota + 1
 	classPrepare
 	classDestructive
 )
@@ -68,6 +68,26 @@ func findTool(name string) (tool, bool) {
 	return registry[i], true
 }
 
+func (t tool) validate() error {
+	if t.class < classRead || t.class > classDestructive {
+		return errors.New("no class")
+	}
+	if len(t.scopes) == 0 {
+		return errors.New("no scopes")
+	}
+	for _, scope := range t.scopes {
+		if _, known := scopePermissions[scope]; !known {
+			return errors.New("unknown scope " + scope)
+		}
+	}
+	for _, name := range t.permissions {
+		if _, known := rolePermissions[name]; !known {
+			return errors.New("unknown permission " + name)
+		}
+	}
+	return nil
+}
+
 func (t tool) permits(p db.RolePermission) bool {
 	for _, scope := range t.scopes {
 		if !rolePermits(p, scope) {
@@ -79,10 +99,13 @@ func (t tool) permits(p db.RolePermission) bool {
 			return false
 		}
 	}
-	return true
+	return len(t.scopes) > 0
 }
 
 func (t tool) available(s *Server, settings ContextSettings) bool {
+	if slices.Contains(t.scopes, PatchingWrite) && !settings.PatchingWrite {
+		return false
+	}
 	return t.offered == nil || t.offered(s, settings)
 }
 
@@ -94,11 +117,19 @@ func (t tool) annotations() *mcp.ToolAnnotations {
 }
 
 func define[In, Out any](t tool, enums map[string][]string, run func(context.Context, *caller, access, In) (Out, error)) tool {
+	if err := t.validate(); err != nil {
+		panic("MCP tool " + t.name + ": " + err.Error())
+	}
 	input := inputSchema[In](t.name, enums)
 	t.register = func(server *mcp.Server, c *caller) {
 		mcp.AddTool(server, &mcp.Tool{Name: t.name, Title: t.title, Description: t.description, Annotations: t.annotations(), InputSchema: input},
 			func(ctx context.Context, _ *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 				var zero Out
+				leave, err := c.s.slots.enter(ctx, c.s.db.DB(ctx).MaxConns(), c.userID)
+				if err != nil {
+					return nil, zero, err
+				}
+				defer leave()
 				a, err := c.check(ctx, t)
 				if err != nil {
 					return nil, zero, err

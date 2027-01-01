@@ -278,7 +278,7 @@ type attentionReasonText struct {
 }
 
 type attentionReason struct {
-	Code      string               `json:"code" jsonschema:"offline, host_down_alert, failed_run, approval_yours, approval_waiting, security_updates, reboot_needed, critical_alert or error_alert"`
+	Code      string               `json:"code" jsonschema:"offline, failed_run, approval_yours, approval_waiting, security_updates or reboot_needed"`
 	Count     *int                 `json:"count,omitempty"`
 	At        *time.Time           `json:"at,omitempty"`
 	Status    string               `json:"status,omitempty"`
@@ -291,36 +291,47 @@ type attentionItem struct {
 	Severity  string            `json:"severity" jsonschema:"How PatchMon ranks the item, not the severity of a vulnerability"`
 	HostID    string            `json:"host_id,omitempty"`
 	RunID     string            `json:"run_id,omitempty"`
-	AlertID   string            `json:"alert_id,omitempty"`
 	At        *time.Time        `json:"at,omitempty"`
 	Reasons   []attentionReason `json:"reasons"`
 	Untrusted *nameOnly         `json:"untrusted,omitempty"`
 }
 
+type attentionSummary struct {
+	TotalHosts          *int `json:"total_hosts,omitempty"`
+	OfflineHosts        *int `json:"offline_hosts,omitempty"`
+	SecurityUpdates     *int `json:"security_updates,omitempty"`
+	HostsWithSecurity   *int `json:"hosts_with_security_updates,omitempty"`
+	HostsNeedingUpdates *int `json:"hosts_needing_updates,omitempty"`
+	HostsAwaitingData   *int `json:"hosts_awaiting_data,omitempty"`
+	HostsNeedingReboot  *int `json:"hosts_needing_reboot,omitempty"`
+	FailedRuns          *int `json:"failed_runs,omitempty"`
+	AwaitingApproval    *int `json:"awaiting_approval,omitempty"`
+}
+
 type attentionOutput struct {
-	Summary       store.AttentionSummary `json:"summary" jsonschema:"Exact counts. Parts this connection cannot read are left out and named in not_included"`
-	Stale         int                    `json:"stale_hosts" jsonschema:"Hosts without a report for two or more intervals: their data is old"`
-	NeverReported int                    `json:"never_reported_hosts"`
-	Items         []attentionItem        `json:"items" jsonschema:"Most urgent first, one item for each host"`
-	Total         int                    `json:"total" jsonschema:"Ranked items before limit"`
-	HasMore       bool                   `json:"has_more" jsonschema:"True: more needs attention than is listed. Use list_hosts or list_patch_runs for full lists"`
-	NotIncluded   []string               `json:"not_included"`
-	GeneratedAt   time.Time              `json:"generated_at"`
-	Notice        string                 `json:"untrusted_notice"`
+	Summary       attentionSummary `json:"summary" jsonschema:"Exact counts. Parts this connection cannot read are left out and named in not_included"`
+	Stale         int              `json:"stale_hosts" jsonschema:"Hosts without a report for two or more intervals: their data is old"`
+	NeverReported int              `json:"never_reported_hosts"`
+	Items         []attentionItem  `json:"items" jsonschema:"Most urgent first, one item for each host"`
+	Total         int              `json:"total" jsonschema:"Ranked items before limit"`
+	HasMore       bool             `json:"has_more" jsonschema:"True: more needs attention than is listed. Use list_hosts or list_patch_runs for full lists"`
+	NotIncluded   []string         `json:"not_included"`
+	GeneratedAt   time.Time        `json:"generated_at"`
+	Notice        string           `json:"untrusted_notice"`
 }
 
 var hostTools = []tool{
-	define(tool{name: "list_hosts", title: "List hosts", category: "hosts", scopes: []string{HostsRead},
+	define(tool{name: "list_hosts", title: "List hosts", category: "hosts", class: classRead, scopes: []string{HostsRead},
 		description: "Find hosts across the fleet, with filters for group, OS, pending updates, reboot, reporting state and agent connection. Use it to answer which hosts need something. Package counts are included when the connection may read packages. Inventory is from the last agent report, not a live check." + hostDataNote,
 	}, map[string][]string{"reporting_state": reportStates, "connection": {"connected", "offline"}, "sort": {"name", "security_updates", "updates", "last_report"}}, readHosts),
-	define(tool{name: "get_host", title: "Get host", category: "hosts", scopes: []string{HostsRead},
+	define(tool{name: "get_host", title: "Get host", category: "hosts", class: classRead, scopes: []string{HostsRead},
 		description: "Read one host's details: reporting state, groups, reboot reason, kernel, agent version, package manager, update counts, read-only state and the patch run in progress. IP addresses and notes are left out." + hostDataNote,
 	}, nil, getHost),
-	define(tool{name: "list_host_groups", title: "List host groups", category: "hosts", scopes: []string{HostsRead},
+	define(tool{name: "list_host_groups", title: "List host groups", category: "hosts", class: classRead, scopes: []string{HostsRead},
 		description: "List host group IDs, names and member counts. Call it first when the user names a group: other tools take the group's ID." + hostDataNote,
 	}, nil, listHostGroups),
-	define(tool{name: "get_fleet_attention", title: "What needs attention", category: "hosts", scopes: []string{HostsRead}, permissions: []string{"can_view_dashboard"},
-		description: "Show what needs attention now, most urgent first: offline hosts, failed patch runs of the last 24 hours, runs waiting for approval, security updates, needed reboots and open alerts, with exact counts. At most 10 hosts for each reason are ranked; use list_hosts and list_patch_runs for full lists. Alerts are counted but their text is not returned." + hostDataNote,
+	define(tool{name: "get_fleet_attention", title: "What needs attention", category: "hosts", class: classRead, scopes: []string{HostsRead}, permissions: []string{"can_view_dashboard"},
+		description: "Show what needs attention now, most urgent first: offline hosts, failed patch runs of the last 24 hours, runs waiting for approval, security updates and needed reboots, with exact counts. At most 10 hosts for each reason are ranked; use list_hosts and list_patch_runs for full lists. Alerts are not included." + hostDataNote,
 	}, nil, getFleetAttention),
 }
 
@@ -480,11 +491,13 @@ func listHostGroups(ctx context.Context, c *caller, _ access, in groupsInput) (g
 	return out, nil
 }
 
+const alertsNotIncluded = "alerts: no permission for assistants covers them yet; the user can open Alerts in PatchMon"
+
 const failedRunPeriod = 24 * time.Hour
 
 func getFleetAttention(ctx context.Context, c *caller, a access, in attentionInput) (attentionOutput, error) {
 	const failure = "unable to work out what needs attention"
-	out := attentionOutput{Items: []attentionItem{}, NotIncluded: []string{}, Notice: untrustedNotice}
+	out := attentionOutput{Items: []attentionItem{}, NotIncluded: []string{alertsNotIncluded}, Notice: untrustedNotice}
 	limit, err := page(in.Limit, 0)
 	if err != nil {
 		return out, err
@@ -492,23 +505,13 @@ func getFleetAttention(ctx context.Context, c *caller, a access, in attentionInp
 	if err := c.s.knownGroup(ctx, in.GroupID, failure); err != nil {
 		return out, err
 	}
-	settings, err := store.NewSettingsStore(c.s.db).GetFirst(ctx)
-	if err != nil || settings == nil {
-		return out, errors.New(failure)
-	}
 	clock := c.s.clock(ctx)
 	connected, _ := c.s.connectedIDs(ctx)
 	p := store.AttentionParams{
 		Now: clock.now, StaleBefore: clock.stale, FailedSince: clock.now.Add(-failedRunPeriod), ConnectedAPIIDs: connected, ViewerID: c.userID,
-		IncludeHosts: true, IncludeAlerts: a.perms.CanViewReports && settings.AlertsEnabled,
+		IncludeHosts: true,
 		OmitPackages: !a.seesPackages(), OmitRuns: !a.has(PatchingRead), GroupID: in.GroupID, CanApprove: a.perms.CanManagePatching, Cap: limit,
 		MustDiffer: c.s.approverMustDiffer,
-	}
-	switch {
-	case !a.perms.CanViewReports:
-		out.NotIncluded = append(out.NotIncluded, "alerts: the user's role lacks can_view_reports")
-	case !settings.AlertsEnabled:
-		out.NotIncluded = append(out.NotIncluded, "alerts: switched off in PatchMon")
 	}
 	if p.OmitPackages {
 		out.NotIncluded = append(out.NotIncluded, "pending updates: this needs the packages:read scope and a role with can_view_packages")
@@ -524,7 +527,10 @@ func getFleetAttention(ctx context.Context, c *caller, a access, in attentionInp
 	if err != nil {
 		return out, errors.New(failure)
 	}
-	out.Summary, out.Stale, out.NeverReported, out.GeneratedAt = found.Summary, totals.Stale, totals.NeverReported, found.GeneratedAt
+	sum := found.Summary
+	out.Summary = attentionSummary{TotalHosts: sum.TotalHosts, OfflineHosts: sum.OfflineHosts, SecurityUpdates: sum.SecurityUpdates, HostsWithSecurity: sum.HostsWithSecurity,
+		HostsNeedingUpdates: sum.HostsNeedingUpdates, HostsAwaitingData: sum.HostsAwaitingData, HostsNeedingReboot: sum.HostsNeedingReboot, FailedRuns: sum.FailedRuns, AwaitingApproval: sum.AwaitingApproval}
+	out.Stale, out.NeverReported, out.GeneratedAt = totals.Stale, totals.NeverReported, found.GeneratedAt
 	views := make([]attentionItem, 0, len(found.Items))
 	for _, it := range found.Items {
 		views = append(views, attentionView(it))
@@ -547,11 +553,7 @@ func (s *Server) approverMustDiffer(ctx context.Context, hostID string) bool {
 }
 
 func attentionView(it store.AttentionItem) attentionItem {
-	v := attentionItem{Kind: it.Kind, Severity: it.Severity, HostID: it.HostID, RunID: it.RunID, AlertID: it.AlertID, At: it.At, Reasons: make([]attentionReason, 0, len(it.Reasons))}
-	// An alert's title is free text that no scope covers yet.
-	if it.Kind != store.AttentionKindAlert {
-		v.Untrusted = &nameOnly{clean(it.Title, capName)}
-	}
+	v := attentionItem{Kind: it.Kind, Severity: it.Severity, HostID: it.HostID, RunID: it.RunID, At: it.At, Reasons: make([]attentionReason, 0, len(it.Reasons)), Untrusted: &nameOnly{clean(it.Title, capName)}}
 	for _, r := range it.Reasons {
 		reason := attentionReason{Code: r.Code, Count: r.Count, At: r.At, Status: r.Status, DryRun: r.DryRun}
 		if r.By != "" || r.Detail != "" {

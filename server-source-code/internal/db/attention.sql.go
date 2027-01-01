@@ -142,7 +142,6 @@ WHERE a.is_active = true
         AND ah.user_id IS NOT NULL
         AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
   )
-  AND ($1::text = '' OR (a.metadata ->> 'host_id') IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = $1::text))
 `
 
 type CountUnacknowledgedAlertsRow struct {
@@ -151,8 +150,8 @@ type CountUnacknowledgedAlertsRow struct {
 	Error          int32 `json:"error"`
 }
 
-func (q *Queries) CountUnacknowledgedAlerts(ctx context.Context, groupID string) (CountUnacknowledgedAlertsRow, error) {
-	row := q.db.QueryRow(ctx, countUnacknowledgedAlerts, groupID)
+func (q *Queries) CountUnacknowledgedAlerts(ctx context.Context) (CountUnacknowledgedAlertsRow, error) {
+	row := q.db.QueryRow(ctx, countUnacknowledgedAlerts)
 	var i CountUnacknowledgedAlertsRow
 	err := row.Scan(&i.Unacknowledged, &i.Critical, &i.Error)
 	return i, err
@@ -469,15 +468,9 @@ WHERE a.is_active = true
         AND ah.user_id IS NOT NULL
         AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
   )
-  AND ($1::text = '' OR (a.metadata ->> 'host_id') IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = $1::text))
 ORDER BY CASE LOWER(a.severity) WHEN 'critical' THEN 2 ELSE 1 END DESC, a.created_at DESC, a.id
-LIMIT $2
+LIMIT $1
 `
-
-type ListAttentionUnacknowledgedAlertsParams struct {
-	GroupID  string `json:"group_id"`
-	RowLimit int32  `json:"row_limit"`
-}
 
 type ListAttentionUnacknowledgedAlertsRow struct {
 	ID        string           `json:"id"`
@@ -488,8 +481,8 @@ type ListAttentionUnacknowledgedAlertsRow struct {
 	HostID    string           `json:"host_id"`
 }
 
-func (q *Queries) ListAttentionUnacknowledgedAlerts(ctx context.Context, arg ListAttentionUnacknowledgedAlertsParams) ([]ListAttentionUnacknowledgedAlertsRow, error) {
-	rows, err := q.db.Query(ctx, listAttentionUnacknowledgedAlerts, arg.GroupID, arg.RowLimit)
+func (q *Queries) ListAttentionUnacknowledgedAlerts(ctx context.Context, rowLimit int32) ([]ListAttentionUnacknowledgedAlertsRow, error) {
+	rows, err := q.db.Query(ctx, listAttentionUnacknowledgedAlerts, rowLimit)
 	if err != nil {
 		return nil, err
 	}

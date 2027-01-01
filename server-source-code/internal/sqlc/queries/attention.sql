@@ -150,8 +150,7 @@ WHERE a.is_active = true
       WHERE ah.alert_id = a.id
         AND ah.user_id IS NOT NULL
         AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
-  )
-  AND (sqlc.arg('group_id')::text = '' OR (a.metadata ->> 'host_id') IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text));
+  );
 
 -- name: ListAttentionUnacknowledgedAlerts :many
 SELECT a.id, a.type, LOWER(a.severity)::text AS severity, a.title, a.created_at,
@@ -166,6 +165,5 @@ WHERE a.is_active = true
         AND ah.user_id IS NOT NULL
         AND LOWER(ah.action) IN ('acknowledged', 'investigating', 'escalated', 'silenced', 'done', 'resolved')
   )
-  AND (sqlc.arg('group_id')::text = '' OR (a.metadata ->> 'host_id') IN (SELECT g.host_id FROM host_group_memberships g WHERE g.host_group_id = sqlc.arg('group_id')::text))
 ORDER BY CASE LOWER(a.severity) WHEN 'critical' THEN 2 ELSE 1 END DESC, a.created_at DESC, a.id
 LIMIT sqlc.arg('row_limit');

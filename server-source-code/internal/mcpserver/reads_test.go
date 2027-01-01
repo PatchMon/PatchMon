@@ -433,17 +433,21 @@ func TestFleetAttention(t *testing.T) {
 	pending := uuid.NewString()
 	f.exec(`INSERT INTO patch_runs(id,host_id,job_id,patch_type,status,created_at,updated_at,triggered_by_user_id) VALUES($1,$2,$1,'patch_all','pending_approval',now(),now(),$3)`, pending, f.ids["offline"], f.user)
 	alert := uuid.NewString()
+	f.exec(`INSERT INTO alerts(id,type,severity,title,message,metadata,updated_at) VALUES(gen_random_uuid()::text,'host_down','critical','alert-title-marker','x',jsonb_build_object('host_id',$1::text),now())`, f.ids["offline"])
 	f.exec(`INSERT INTO alerts(id,type,severity,title,message,metadata,updated_at) VALUES($1,'server_update','critical','alert-title-marker','alert-message-marker',jsonb_build_object('host_id',$2::text),now())`, alert, f.ids["secure"])
 
 	r := f.callWithArgs(f.token, "get_fleet_attention", map[string]any{"group_id": f.group})
 	d := patchData(t, r)
 	sum := d["summary"].(map[string]any)
-	for k, want := range map[string]float64{"total_hosts": 2, "offline_hosts": 1, "hosts_with_security_updates": 1, "security_updates": 1, "hosts_needing_reboot": 1, "failed_runs": 1, "awaiting_approval": 1, "unacknowledged_critical_alerts": 1, "unacknowledged_alerts": 1} {
+	if b := strings.ToLower(r.Body.String()); strings.Contains(b, "unacknowledged") || strings.Contains(b, "critical_alert") || strings.Contains(b, "host_down_alert") || strings.Contains(b, alert) {
+		t.Errorf("alert data is returned: %s", b)
+	}
+	for k, want := range map[string]float64{"total_hosts": 2, "offline_hosts": 1, "hosts_with_security_updates": 1, "security_updates": 1, "hosts_needing_reboot": 1, "failed_runs": 1, "awaiting_approval": 1} {
 		if sum[k] != want {
 			t.Errorf("%s = %v, want %v", k, sum[k], want)
 		}
 	}
-	if d["stale_hosts"] != 1.0 || d["total"] != 3.0 || d["has_more"] != false || len(d["not_included"].([]any)) != 0 {
+	if d["stale_hosts"] != 1.0 || d["total"] != 2.0 || d["has_more"] != false || len(d["not_included"].([]any)) != 1 || !strings.Contains(fmt.Sprint(d["not_included"]), "alerts") {
 		t.Errorf("%v", d)
 	}
 	reasons := map[string]string{}
@@ -453,19 +457,14 @@ func TestFleetAttention(t *testing.T) {
 			reasons[key] += r.(map[string]any)["code"].(string) + " "
 		}
 	}
-	if reasons["offline"] != "offline approval_yours " || reasons["secure"] != "failed_run security_updates reboot_needed " || reasons["<nil>"] != "critical_alert " {
+	if reasons["offline"] != "offline approval_yours " || reasons["secure"] != "failed_run security_updates reboot_needed " || len(reasons) != 2 {
 		t.Errorf("reasons: %v", reasons)
 	}
 	if strings.Contains(r.Body.String(), "alert-title-marker") || strings.Contains(r.Body.String(), "alert-message-marker") || strings.Contains(r.Body.String(), f.ids["outside"]) {
 		t.Errorf("text or hosts that do not belong here: %s", r.Body.String())
 	}
-	if d := f.data("get_fleet_attention", map[string]any{"group_id": f.group, "limit": 1}); len(rows(d, "items")) != 1 || d["has_more"] != true || d["total"] != 3.0 {
+	if d := f.data("get_fleet_attention", map[string]any{"group_id": f.group, "limit": 1}); len(rows(d, "items")) != 1 || d["has_more"] != true || d["total"] != 2.0 {
 		t.Errorf("limit: %v", d)
-	}
-	f.setRole("can_view_dashboard", "can_view_hosts", "can_view_packages")
-	d = f.data("get_fleet_attention", map[string]any{"group_id": f.group})
-	if _, found := d["summary"].(map[string]any)["unacknowledged_alerts"]; found || !strings.Contains(fmt.Sprint(d["not_included"]), "can_view_reports") || d["total"] != 2.0 {
-		t.Errorf("without can_view_reports: %v", d)
 	}
 }
 
@@ -611,23 +610,101 @@ func TestFullPageStaysReadable(t *testing.T) {
 	}
 }
 
+func TestExplainAgreesWithSubmitWhenAnotherRunIsActive(t *testing.T) {
+	for _, tc := range []struct {
+		name, settings string
+		accepted       bool
+		startShown     bool
+	}{
+		{"queued at once", `{"version":1}`, false, true},
+		{"second approver", `{"version":1,"approval":{"approver_must_differ":true}}`, true, false},
+		{"manual delay", `{"version":1,"schedule":{"patch_delay_type":"delayed","delay_minutes":30}}`, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newToolsFixture(t)
+			policyID, run := uuid.NewString(), uuid.NewString()
+			f.exec(`INSERT INTO policies (id, name, settings) VALUES ($1, 'active run test', $2::jsonb)`, policyID, tc.settings)
+			f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ($1, 'host', $2)`, policyID, f.host)
+			f.exec(`INSERT INTO patch_runs(id,host_id,job_id,patch_type,status,created_at,updated_at) VALUES($1,$2,$1,'patch_all','running',now(),now())`, run, f.host)
+			d := patchData(t, f.callWithArgs(f.token, "explain_host_patching", map[string]any{"host_id": f.host}))
+			r := f.submit(f.preview())
+			if accepted := strings.Contains(r.Body.String(), `"submission_state"`); accepted != tc.accepted || d["can_submit_now"] != accepted {
+				t.Errorf("explain says %v, submit accepted = %v: %s", d["can_submit_now"], accepted, r.Body.String())
+			}
+			key := "blockers"
+			if tc.accepted {
+				key = "warnings"
+			}
+			list := rows(d, key)
+			if len(list) != 1 || list[0]["run_id"] != run || list[0]["message"] == "" {
+				t.Errorf("%s: %v", key, d)
+			}
+			if _, shown := d["assistant_run_would_start"]; shown != tc.startShown {
+				t.Errorf("assistant_run_would_start: %v", d["assistant_run_would_start"])
+			}
+		})
+	}
+}
+
 func TestCleanLine(t *testing.T) {
+	const url, ip, secret = "[URL removed]", "[IP address removed]", "[secret removed]"
 	for in, want := range map[string]string{
-		"E: Failed to fetch https://u:p@repo.example/a?t=1 404": "E: Failed to fetch [URL removed] 404",
-		"ht\x07tp://repo.example/a":                             "[URL removed]",
-		"connect to 10.0.0.1:3142 (10.0.0.1)":                   "connect to [IP address removed] ([IP address removed])",
-		"route to fe80::1%eth0 and [2001:db8::1]:443.":          "route to [IP address removed] and [IP address removed]",
-		"node-10.20.30.40.internal is down":                     "node-[IP address removed].internal is down",
-		"password=hunter2 token: 'a b' apikey=\"x\"":            "password=[secret removed] token: [secret removed] apikey=[secret removed]",
-		"Authorization: Bearer abcdefgh1234":                    "Authorization: Bearer [secret removed]",
-		"std::string at 12:34:56 in Perl::Module":               "std::string at 12:34:56 in Perl::Module",
-		"openssl 3.0.2-0ubuntu1.18 needs 24 MB":                 "openssl 3.0.2-0ubuntu1.18 needs 24 MB",
+		"E: Failed to fetch https://u:p@repo.example/a?t=1 404":   "E: Failed to fetch " + url + " 404",
+		"ht\x07tp://repo.example/a":                               url,
+		`get http:\/\/repo.example\/a b`:                          "get " + url + " b",
+		"connect to 10.0.0.1:3142 (10.0.0.1)":                     "connect to " + ip + " (" + ip + ")",
+		"route to fe80::1%eth0 and [2001:db8::1]:443.":            "route to " + ip + " and " + ip + ".",
+		"node-10.20.30.40.internal is down":                       "node-" + ip + ".internal is down",
+		"host_10.0.0.5 eth10.0.0.5x":                              "host_" + ip + " eth" + ip + "x",
+		"range 10.0.0.1-10.0.0.9 and 10.1.0.0/16":                 "range " + ip + "-" + ip + " and " + ip + "/16",
+		"range fe80::1-fe80::9 via_fe80::7x":                      "range " + ip + "-" + ip + " via_" + ip + "x",
+		"full 2001:db8:0:0:0:0:0:1 end":                           "full " + ip + " end",
+		"mapped ::ffff:10.0.0.1 end":                              "mapped " + ip + " end",
+		"wide １０．０．０．５ end":                                       "wide " + ip + " end",
+		"name ip-10-0-0-5.ec2.internal":                           "name ip-" + ip + ".ec2.internal",
+		"hex 0x0a000005 end":                                      "hex " + ip + " end",
+		"password=hunter2 token: 'a b' apikey=\"x\"":              "password=" + secret + " token: " + secret + " apikey=" + secret,
+		"password:\thunter2":                                      "password: " + secret,
+		"password\t=\thunter2 x":                                  "password = " + secret + " x",
+		"pwd=a pass: b db_pass=c credential=d credentials: e":     "pwd=" + secret + " pass: " + secret + " db_pass=" + secret + " credential=" + secret + " credentials: " + secret,
+		"private_key=a secret_id=b AWS_SECRET_ACCESS_KEY=c":       "private_key=" + secret + " secret_id=" + secret + " AWS_SECRET_ACCESS_KEY=" + secret,
+		"run --password x --api-key 'a b' -pass y now":            "run --password " + secret + " --api-key " + secret + " -pass " + secret + " now",
+		"curl -u me:pw file":                                      "curl -u " + secret + " file",
+		"clone deploy:p@ss@repo.example/x failed":                 "clone " + secret + "@repo.example/x failed",
+		`{\"password\":\"hunter 2\",\"a\":1}`:                     `{"password":` + secret + `,"a":1}`,
+		`{"password":"hunter 2","a":1}`:                           `{"password":` + secret + `,"a":1}`,
+		`{\\\"token\\\":\\\"two words\\\"}`:                       `{"token":` + secret + `}`,
+		"password=\"never closed":                                 "password=" + secret,
+		"Authorization: Bearer abcdefgh1234":                      "Authorization: " + secret,
+		"Authorization: Digest username=\"a\", response=\"b\"":    "Authorization: " + secret,
+		"authorization=ApiKey abc def":                            "authorization=" + secret,
+		"sent Bearer abcdefgh1234 twice":                          "sent Bearer " + secret + " twice",
+		"found ghp_abcdefghij1234567890 and glpat-abcdefghij12":   "found " + secret + " and " + secret,
+		"key AKIAIOSFODNN7EXAMPLE xoxb-1234-abcdef end":           "key " + secret + " " + secret + " end",
+		"jwt eyJhbGciOi.eyJzdWIi.c2lnbmF0 end":                    "jwt " + secret + " end",
+		"zero\u200bwidth pass\u200bword=x":                        "zerowidth password=" + secret,
+		"std::string at 12:34:56 in Perl::Module":                 "std::string at 12:34:56 in Perl::Module",
+		"openssl 3.0.2-0ubuntu1.18 needs 24 MB":                   "openssl 3.0.2-0ubuntu1.18 needs 24 MB",
+		"error 0x80070005 and 0x80240017":                         "error 0x80070005 and 0x80240017",
+		"kernel 6.8.0-31 of 2026-01-11 passed: 3 of 3":            "kernel 6.8.0-31 of 2026-01-11 passed: 3 of 3",
+		"basic authentication failed, NO_PUBKEY 871920D1991BC93C": "basic authentication failed, NO_PUBKEY 871920D1991BC93C",
 	} {
 		if got := cleanLine(in, 500); got != want {
-			t.Errorf("%q: %q, want %q", in, got, want)
+			t.Errorf("%q:\n got %q\nwant %q", in, got, want)
 		}
 	}
 	if got := cleanLine(strings.Repeat("x", 50), 10); got != strings.Repeat("x", 10)+"…[truncated]" {
 		t.Errorf("limit: %q", got)
+	}
+}
+
+func TestCleanLineIsQuickOnLongLines(t *testing.T) {
+	for _, part := range []string{"a", "1.", "a:", "::", "1-", "pass", "password=", "\\", `"`, "a:b@", "http:/", "0x0a", "Authorization ", "--a-", "fe80:"} {
+		line := strings.Repeat(part, 400000/len(part))
+		start := time.Now()
+		cleanLine(line, 400)
+		if took := time.Since(start); took > 4*time.Second {
+			t.Errorf("400 KB of %q took %v", part, took)
+		}
 	}
 }

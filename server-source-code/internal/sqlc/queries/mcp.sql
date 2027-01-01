@@ -141,9 +141,11 @@ WITH counts AS (
             WHEN h.last_update < @overdue_before::timestamp THEN 'overdue'
             ELSE 'reporting' END)
       AND (sqlc.narg('has_updates')::boolean IS NULL
-            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = sqlc.narg('has_updates')::boolean)
+        OR (sqlc.narg('has_updates')::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update))
+        OR (NOT sqlc.narg('has_updates')::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update)))
       AND (sqlc.narg('has_security_updates')::boolean IS NULL
-            OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = sqlc.narg('has_security_updates')::boolean)
+        OR (sqlc.narg('has_security_updates')::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update))
+        OR (NOT sqlc.narg('has_security_updates')::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update)))
     ORDER BY position LIMIT @lim OFFSET @off
 )
 SELECT p.id, p.friendly_name, p.hostname, p.os_type, p.os_version, p.last_update, p.status, p.needs_reboot,
@@ -173,9 +175,11 @@ WHERE (@search::text = '' OR h.friendly_name ILIKE '%' || @search::text || '%' O
         WHEN h.last_update < @overdue_before::timestamp THEN 'overdue'
         ELSE 'reporting' END)
   AND (sqlc.narg('has_updates')::boolean IS NULL
-        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update)) = sqlc.narg('has_updates')::boolean)
+        OR (sqlc.narg('has_updates')::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update))
+        OR (NOT sqlc.narg('has_updates')::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update)))
   AND (sqlc.narg('has_security_updates')::boolean IS NULL
-        OR (h.id IN (SELECT u.host_id FROM host_packages u WHERE u.needs_update AND u.is_security_update)) = sqlc.narg('has_security_updates')::boolean);
+        OR (sqlc.narg('has_security_updates')::boolean AND EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update))
+        OR (NOT sqlc.narg('has_security_updates')::boolean AND NOT EXISTS (SELECT 1 FROM host_packages u WHERE u.host_id = h.id AND u.needs_update AND u.is_security_update)));
 
 -- name: ListMCPGroupsOfHosts :many
 SELECT t.host_id, t.id, t.name, t.total FROM (

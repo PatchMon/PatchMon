@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http/httptest"
 	"os"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/handler"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
@@ -372,4 +374,33 @@ func TestParallelRequestsShareTheRegistrySafely(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestRegistryFailsClosed(t *testing.T) {
+	mustPanic := func(name string, bad tool) {
+		t.Helper()
+		defer func() {
+			if recover() == nil {
+				t.Errorf("%s was accepted", name)
+			}
+		}()
+		define(bad, nil, func(context.Context, *caller, access, hostInput) (hostOutput, error) { return hostOutput{}, nil })
+	}
+	mustPanic("no scopes", tool{name: "x", class: classRead})
+	mustPanic("no class", tool{name: "x", scopes: []string{HostsRead}})
+	mustPanic("unknown scope", tool{name: "x", class: classRead, scopes: []string{"hosts:all"}})
+	mustPanic("unknown permission", tool{name: "x", class: classRead, scopes: []string{HostsRead}, permissions: []string{"can_view_everything"}})
+	if (tool{}).permits(db.RolePermission{CanViewHosts: true, CanViewPackages: true, CanManagePatching: true, CanViewDashboard: true}) {
+		t.Error("a tool without scopes is permitted")
+	}
+	writer := tool{name: "x", class: classDestructive, scopes: []string{HostsRead, PatchingWrite}}
+	if writer.available(&Server{}, ContextSettings{Enabled: true}) || !writer.available(&Server{}, ContextSettings{Enabled: true, PatchingWrite: true}) {
+		t.Error("the patching switch does not decide whether a patching:write tool is available")
+	}
+
+	f := newToolsFixture(t)
+	c := &caller{s: f.s, userID: f.user, clientID: "test", grantID: "none", granted: scopes, settings: ContextSettings{Enabled: true}}
+	if _, err := c.check(context.Background(), writer); !errors.Is(err, errDenied) {
+		t.Errorf("check with the patching switch off: %v", err)
+	}
 }
