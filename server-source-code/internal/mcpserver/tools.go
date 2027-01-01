@@ -197,6 +197,7 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.purge(r.Context())
 	server := mcp.NewServer(&mcp.Implementation{Name: "patchmon", Version: "0.1.0"}, nil)
+	server.AddReceivingMiddleware(s.containPanics(caller{userID: userID, clientID: ar.GetClient().GetID()}))
 	check := func(ctx context.Context, tool string) error {
 		required, ok := toolScopes[tool]
 		err := errDenied
