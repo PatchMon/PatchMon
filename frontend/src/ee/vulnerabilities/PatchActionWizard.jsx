@@ -50,6 +50,7 @@ const PatchActionWizard = ({ target, onClose }) => {
 			mode="trigger"
 			patchType="patch_package"
 			packageNames={packageNames}
+			packagesByHost={target.packagesByHost}
 			{...(presetHosts.length > 0
 				? { lockHosts: true, presetHosts, lockPackages: true }
 				: {})}

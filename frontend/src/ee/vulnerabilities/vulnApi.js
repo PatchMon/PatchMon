@@ -114,6 +114,13 @@ export const vulnAPI = {
 			if (data.affected.length === 0 || all.length >= total) return all;
 		}
 	},
+	getInstalls: (names) =>
+		api
+			.get(`${BASE}/installs`, {
+				params: names?.length ? { name: names } : undefined,
+				paramsSerializer: { indexes: null },
+			})
+			.then((res) => asItems(res.data)),
 	getPackages: () =>
 		api.get(`${BASE}/packages`).then((res) => asItems(res.data)),
 	getHosts: () =>
@@ -193,6 +200,7 @@ export const vulnKeys = {
 	cves: (params) => [VULN_KEY, "cves", params],
 	cve: (id, full) => [VULN_KEY, "cve", id, full ? "full" : "stored"],
 	cveMore: (id) => [VULN_KEY, "cve", id, "more"],
+	installs: (names) => [VULN_KEY, "installs", names],
 	packages: [VULN_KEY, "packages"],
 	hosts: [VULN_KEY, "hosts"],
 	host: (hostId) => [VULN_KEY, "host", hostId],

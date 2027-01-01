@@ -153,7 +153,7 @@ const CvesTab = ({ onOpenCve, hostName }) => {
 							.filter(([k]) => k !== "resolved")
 							.map(([k, m]) => (
 								<option key={k} value={k}>
-									{m.label}
+									{m.short ?? m.label}
 								</option>
 							))}
 					</select>

@@ -53,7 +53,7 @@ const VulnStats = ({ summary, goTo }) => {
 			<StatPill
 				icon={Wrench}
 				iconClass="text-success-600"
-				label="Fixable now"
+				label="Fix available"
 				short="Fixable"
 				value={<CountUp value={totals.fixable ?? 0} />}
 				suffix={totals.no_fix ? `${totals.no_fix} no fix` : undefined}
@@ -63,7 +63,7 @@ const VulnStats = ({ summary, goTo }) => {
 				icon={Server}
 				iconClass="text-secondary-600"
 				label="Hosts scanned"
-				short="Scanned"
+				short="Hosts"
 				value={
 					<CountUp
 						value={`${totals.hosts_scanned ?? 0}/${totals.hosts_total ?? 0}`}

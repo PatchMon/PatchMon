@@ -1,0 +1,209 @@
+import { describe, expect, it } from "vitest";
+import { fillHeight } from "../../components/ui/FillView";
+import { fitColumns, pageNumbers } from "../../components/ui/FitTable";
+import { mergeColumns } from "../../hooks/useColumnChoice";
+import { rowsThatFit } from "../../hooks/useFitRows";
+import { actionRows, onHosts, viewOfKind } from "../vulnerabilities/actionRows";
+import { packageFixState } from "../vulnerabilities/fixState";
+import { buildPatchTarget } from "../vulnerabilities/patchTarget";
+import { applyListChanges } from "../vulnerabilities/useListParams";
+
+const action = (id, rest = {}) => ({
+	id,
+	kind: "upgrade_package",
+	priority: 1,
+	title: id,
+	impact: { cves: 3, critical: 1 },
+	hosts: [
+		{ id: "a", hostname: "alpha" },
+		{ id: "b", hostname: "beta" },
+	],
+	packages: ["x"],
+	cves: ["CVE-1"],
+	can_patch: true,
+	...rest,
+});
+const install = (host_id, name, pkg, rest = {}) => ({
+	host_id,
+	name,
+	package: pkg,
+	source: "package",
+	status: "fixable",
+	...rest,
+});
+
+describe("fitting the window", () => {
+	it("shows whole rows only", () => {
+		expect(rowsThatFit({ height: 520, head: 30, row: 40 })).toBe(12);
+		expect(rowsThatFit({ height: 549, head: 30, row: 40 })).toBe(12);
+		expect(rowsThatFit({ height: 60, head: 30, row: 40, min: 3 })).toBe(3);
+		expect(rowsThatFit({ height: 900, row: 40, max: 7 })).toBe(7);
+		expect(rowsThatFit({ height: 0, row: 40 })).toBeNull();
+	});
+
+	it("ends above the bottom edge but stays usable", () => {
+		expect(fillHeight({ viewport: 840, top: 140, bottom: 24, min: 360 })).toBe(
+			676,
+		);
+		expect(fillHeight({ viewport: 400, top: 140, bottom: 24, min: 360 })).toBe(
+			360,
+		);
+	});
+
+	it("leaves out the least important columns first", () => {
+		const columns = [
+			{ id: "a", width: 100 },
+			{ id: "b", width: 100, drop: 2 },
+			{ id: "c", width: 100, drop: 1 },
+		];
+		const ids = (room) => fitColumns(columns, room).map((c) => c.id);
+		expect(ids(300)).toEqual(["a", "b", "c"]);
+		expect(ids(250)).toEqual(["a", "b"]);
+		expect(ids(50)).toEqual(["a"]);
+		expect(ids(0)).toEqual(["a", "b", "c"]);
+	});
+
+	it("names the pages around the current one", () => {
+		expect(pageNumbers(1, 4)).toEqual([1, 2, 3, 4]);
+		expect(pageNumbers(1, 9)).toEqual([1, 2, 3, 4, "after", 9]);
+		expect(pageNumbers(5, 9)).toEqual([1, "before", 4, 5, 6, "after", 9]);
+		expect(pageNumbers(9, 9)).toEqual([1, "before", 6, 7, 8, 9]);
+	});
+});
+
+describe("saved columns", () => {
+	it("keeps the saved order, forgets old columns and adds new ones", () => {
+		const columns = [{ id: "a" }, { id: "b" }, { id: "c", hidden: true }];
+		const shown = mergeColumns(columns, [
+			{ id: "b", visible: false },
+			{ id: "gone", visible: true },
+			{ id: "a", visible: true },
+		]);
+		expect(shown.map((c) => [c.id, c.visible])).toEqual([
+			["b", false],
+			["a", true],
+			["c", false],
+		]);
+	});
+});
+
+describe("action rows", () => {
+	it("names actions in one line and says how they can be fixed", () => {
+		const rows = actionRows([
+			action("upgrade_kernel:6.8.0-9"),
+			action("upgrade_package:curl"),
+			action("mitigate_no_fix:openssh", {
+				kind: "mitigate_no_fix",
+				title:
+					"Mitigate 5 CVEs in openssh (fix not offered by the host's repositories)",
+				can_patch: false,
+			}),
+			action("mitigate_no_fix:rpcbind", {
+				kind: "mitigate_no_fix",
+				title: "Mitigate 1 CVE in rpcbind (no fix available)",
+				can_patch: false,
+			}),
+			action("close_port:tcp/111:x", {
+				kind: "close_port",
+				title: "Port 111 (rpcbind) is open to the network",
+				can_patch: false,
+			}),
+			action("something", { kind: "new_kind" }),
+		]);
+		expect(rows.map((r) => [r.title, r.view, r.fix])).toEqual([
+			["Update kernel, then restart", "patch", "fixable"],
+			["Update curl", "patch", "fixable"],
+			["openssh: fix not in your repos", "not_offered", "not_offered"],
+			["rpcbind: nobody has published a fix", "no_fix", "no_fix"],
+			["Close port 111 (rpcbind)", "network", null],
+			["something", "other", null],
+		]);
+		expect(rows[4].cves).toBeNull();
+	});
+
+	it("narrows rows to the chosen hosts", () => {
+		const rows = actionRows([
+			action("upgrade_package:x"),
+			action("upgrade_package:y", { hosts: [{ id: "b", hostname: "beta" }] }),
+		]);
+		const kept = onHosts(rows, new Set(["a"]));
+		expect(kept.map((r) => [r.name, r.hosts.map((h) => h.id)])).toEqual([
+			["x", ["a"]],
+		]);
+	});
+
+	it("understands the filters of older links", () => {
+		expect(viewOfKind("upgrade_package")).toBe("patch");
+		expect(viewOfKind("close_port")).toBe("network");
+		expect(viewOfKind("restart")).toBe("restart");
+		expect(viewOfKind("")).toBe("all");
+	});
+});
+
+describe("what goes to the patch wizard", () => {
+	const rows = actionRows([
+		action("upgrade_package:openssl", {
+			packages: ["libssl3", "openssl-libs"],
+		}),
+		action("upgrade_package:curl", { packages: ["curl"] }),
+		action("upgrade_kernel:6", {
+			hosts: [{ id: "b", hostname: "beta" }],
+			packages: ["linux-generic"],
+		}),
+	]);
+
+	it("gives each host only its own packages that have a fix", () => {
+		const target = buildPatchTarget(rows, [
+			install("a", "openssl", "libssl3"),
+			install("b", "openssl", "openssl-libs"),
+			install("b", "curl", "curl", { status: "no_fix" }),
+			install("a", "other", "other"),
+			install("z", "openssl", "libssl3"),
+		]);
+		expect(target.packagesByHost).toEqual({
+			a: ["libssl3"],
+			b: ["linux-generic", "openssl-libs"],
+		});
+		expect(target.packageNames).toEqual([
+			"libssl3",
+			"linux-generic",
+			"openssl-libs",
+		]);
+		expect(target.presetHosts.map((h) => h.id)).toEqual(["a", "b"]);
+	});
+
+	it("offers nothing when the fixes are gone", () => {
+		expect(buildPatchTarget([rows[1]], []).presetHosts).toEqual([]);
+	});
+
+	it("leaves the quick review possible for one host", () => {
+		const target = buildPatchTarget([rows[2]]);
+		expect(target.packagesByHost).toBeUndefined();
+		expect(target.packageNames).toEqual(["linux-generic"]);
+	});
+});
+
+describe("list addresses", () => {
+	it("returns to the first page when a filter changes", () => {
+		const next = applyListChanges("tab=cves&page=4&severity=high", {
+			severity: ["low", "high"],
+			kev: null,
+		});
+		expect(next.toString()).toBe("tab=cves&severity=low%2Chigh");
+		expect(
+			applyListChanges("page=4&q=a", { action: "x" }, true).get("page"),
+		).toBe("4");
+	});
+});
+
+describe("the fix state of a package", () => {
+	it.each([
+		[{ fixable: 2, no_fix: 1 }, "fixable"],
+		[{ fixable: 0, not_offered: 1 }, "not_offered"],
+		[{ fixable: 0, no_fix: 1, fix_version: "2" }, "not_offered"],
+		[{ fixable: 0, no_fix: 1 }, "no_fix"],
+		[{ fixable: 0, unconfirmed: 1 }, "unconfirmed"],
+		[{ fix_version: "2" }, "fixable"],
+		[{ fix_version: null }, "no_fix"],
+	])("%j is %s", (p, state) => expect(packageFixState(p)).toBe(state));
+});

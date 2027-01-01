@@ -75,7 +75,7 @@ export const summaryFixture = {
 
 export const actionsFixture = [
 	{
-		id: "a-kernel",
+		id: "reboot",
 		kind: "reboot",
 		priority: 2,
 		title: "Reboot db-01 to load the patched kernel",
@@ -87,7 +87,7 @@ export const actionsFixture = [
 		can_patch: false,
 	},
 	{
-		id: "a-openssl",
+		id: "upgrade_package:openssl",
 		kind: "upgrade_package",
 		priority: 1,
 		title: "Upgrade openssl on 3 hosts",
@@ -103,7 +103,7 @@ export const actionsFixture = [
 		can_patch: true,
 	},
 	{
-		id: "a-fw",
+		id: "enable_firewall:inactive",
 		kind: "enable_firewall",
 		priority: 3,
 		title: "Turn on the firewall on web-01",

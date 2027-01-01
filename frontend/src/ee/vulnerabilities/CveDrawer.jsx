@@ -89,6 +89,7 @@ const CveDrawer = ({
 	cveId,
 	onClose,
 	canManage,
+	canPatch = canManage,
 	onPatch,
 	showAdvisory = true,
 }) => {
@@ -271,7 +272,7 @@ const CveDrawer = ({
 									)
 								)}
 
-								{canManage && onPatch && patchHosts > 0 && (
+								{canPatch && onPatch && patchHosts > 0 && (
 									<button
 										type="button"
 										onClick={() =>

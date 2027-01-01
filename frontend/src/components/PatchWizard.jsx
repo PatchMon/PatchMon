@@ -206,12 +206,15 @@ const sessionKeyFor = ({
 	lockPackages,
 	presetHosts,
 	validationRunIds,
+	packagesByHost,
 }) =>
 	`${mode}|${patchType}|${lockHosts ? "LH" : ""}|${
 		lockPackages ? "LP" : ""
 	}|H:${(presetHosts || []).map((h) => h?.id || "").join(",")}|R:${(
 		validationRunIds || []
-	).join(",")}|P:${(packageNames || []).join("\n")}`;
+	).join(",")}|P:${(packageNames || []).join("\n")}${
+		packagesByHost ? `|B:${JSON.stringify(packagesByHost)}` : ""
+	}`;
 
 /**
  * Unified patch wizard. Every place in the app that initiates patching funnels
@@ -266,6 +269,8 @@ const sessionKeyFor = ({
  *   packagesByRun      { [runId]: string[] } - optional, approve-mode bulk.
  *                      When provided, the Submit step renders the per-run
  *                      list from this map instead of the global packageNames.
+ *   packagesByHost     { [hostId]: string[] } - optional, trigger mode with
+ *                      lockHosts: what each host gets, out of packageNames.
  *   patchTypeByRun     { [runId]: "patch_all" | "patch_package" } - optional,
  *                      approve-mode bulk. Drives the per-run render in the
  *                      Submit step; patch_all rows show a summary instead of
@@ -296,6 +301,7 @@ function PatchWizardSteps({
 	restrictHostIds,
 	initialStep = 0,
 	packagesByRun,
+	packagesByHost,
 	patchTypeByRun,
 	windowsScopeByRun,
 	macosScopeByRun,
@@ -353,6 +359,7 @@ function PatchWizardSteps({
 		lockPackages,
 		presetHosts,
 		validationRunIds,
+		packagesByHost,
 	});
 
 	// Build the list of enabled steps from props. We use string IDs so the
@@ -954,11 +961,13 @@ function PatchWizardSteps({
 		(target) => {
 			const runPkgs = target?.runId ? packagesByRun?.[target.runId] : undefined;
 			if (runPkgs !== undefined) return runPkgs;
+			const hostPkgs = packagesByHost?.[target?.hostId];
+			if (hostPkgs) return hostPkgs;
 			const discovered = discoveredPackagesByHost?.[target?.hostId];
 			if (discovered) return discovered;
 			return selectedPkgs;
 		},
-		[packagesByRun, discoveredPackagesByHost, selectedPkgs],
+		[packagesByRun, packagesByHost, discoveredPackagesByHost, selectedPkgs],
 	);
 
 	const selectionKey = useCallback(

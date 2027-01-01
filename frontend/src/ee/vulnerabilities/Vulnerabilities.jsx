@@ -8,13 +8,14 @@ import {
 	RefreshCw,
 	Server,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../../components/layout/PageHeader";
 import ModuleGate from "../../components/ModuleGate";
+import FillView from "../../components/ui/FillView";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import { useAuth } from "../../contexts/AuthContext";
 import { useTabParam } from "../../hooks/useTabParam";
@@ -25,9 +26,9 @@ import CvesTab from "./CvesTab";
 import ExposureTab from "./ExposureTab";
 import HostsTab from "./HostsTab";
 import PackagesTab from "./PackagesTab";
-import PatchActionWizard from "./PatchActionWizard";
 import ScansTab from "./ScansTab";
 import { ErrorPanel } from "./shared";
+import { useVulnActions } from "./useVulnActions";
 import { useVulnScan } from "./useVulnScan";
 import VulnScanButton from "./VulnScanButton";
 import VulnSetupState, { vulnSetupNeeded } from "./VulnSetupState";
@@ -55,7 +56,7 @@ const VulnerabilitiesPage = () => {
 	const urlTab = sp.get("tab");
 	const activeTab = TAB_IDS.has(urlTab) ? urlTab : "actions";
 	useTabParam(activeTab);
-	const [patchTarget, setPatchTarget] = useState(null);
+	const todo = useVulnActions();
 
 	const summaryQ = useQuery(vulnSummaryQuery);
 	const actionsQ = useQuery(vulnActionsQuery);
@@ -147,15 +148,13 @@ const VulnerabilitiesPage = () => {
 				cveId={cveId}
 				onClose={closeCve}
 				canManage={canManage}
+				canPatch={todo.canPatch}
 				onPatch={(target) => {
 					closeCve();
-					setPatchTarget(target);
+					todo.patchTarget(target);
 				}}
 			/>
-			<PatchActionWizard
-				target={patchTarget}
-				onClose={() => setPatchTarget(null)}
-			/>
+			{todo.dialogs}
 		</>
 	);
 
@@ -185,7 +184,7 @@ const VulnerabilitiesPage = () => {
 		vulnSetupNeeded(totals, actionsQ.data).blocked && activeTab === "actions";
 
 	return (
-		<div className="flex flex-col gap-4 sm:gap-6">
+		<FillView className="flex flex-col gap-3">
 			{header}
 			{stats}
 
@@ -205,11 +204,9 @@ const VulnerabilitiesPage = () => {
 					isLoading={actionsQ.isLoading}
 					error={actionsQ.error}
 					refetch={actionsQ.refetch}
-					canManage={canManage}
-					onPatch={setPatchTarget}
+					todo={todo}
 					onViewCve={openCve}
-					kind={sp.get("kind") || "all"}
-					onKind={(k) => setParam("kind", k)}
+					onViewCves={(name) => goTo("cves", { package: name })}
 				/>
 			)}
 
@@ -219,9 +216,9 @@ const VulnerabilitiesPage = () => {
 
 			{activeTab === "packages" && (
 				<PackagesTab
-					canManage={canManage}
-					onPatch={setPatchTarget}
-					onViewCves={(name) => goTo("cves", { search: name })}
+					canManage={todo.canPatch}
+					onPatch={todo.patchTarget}
+					onViewCves={(name) => goTo("cves", { package: name })}
 				/>
 			)}
 
@@ -253,7 +250,7 @@ const VulnerabilitiesPage = () => {
 			)}
 
 			{overlays}
-		</div>
+		</FillView>
 	);
 };
 

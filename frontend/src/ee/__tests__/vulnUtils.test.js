@@ -43,7 +43,11 @@ describe("licence limit messages", () => {
 describe("vulnerability helpers", () => {
 	it("ranks actions by priority, then KEV, critical and reach", () => {
 		const ranked = sortActions(actionsFixture).map((a) => a.id);
-		expect(ranked).toEqual(["a-openssl", "a-kernel", "a-fw"]);
+		expect(ranked).toEqual([
+			"upgrade_package:openssl",
+			"reboot",
+			"enable_firewall:inactive",
+		]);
 		const tie = sortActions([
 			{ id: "a", priority: 1, impact: { kev: 0, critical: 5, cves: 9 } },
 			{ id: "b", priority: 1, impact: { kev: 1, critical: 0, cves: 1 } },

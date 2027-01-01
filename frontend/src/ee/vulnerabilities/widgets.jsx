@@ -9,10 +9,10 @@ import {
 	PointElement,
 	Tooltip,
 } from "chart.js";
-import { useMemo, useState } from "react";
+import { Wrench } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
 import { Doughnut, Line } from "react-chartjs-2";
 import { decorateLineDatasets } from "../../components/charts/chartGradients";
-import FitChart from "../../components/charts/FitChart";
 import {
 	chartGridColor,
 	getDoughnutOptions,
@@ -20,7 +20,9 @@ import {
 import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import { ChartCardHeader } from "../../components/ui/CardLinkIcon";
 import { useTheme } from "../../contexts/ThemeContext";
-import { formatDateOnly } from "../../utils/api";
+import { useFitRows } from "../../hooks/useFitRows";
+import { FIX_STATES, fixLabel, packageFixState } from "./fixState";
+import { StatusBadge } from "./shared";
 import { severityMeta } from "./vulnUtils";
 
 ChartJS.register(
@@ -35,33 +37,38 @@ ChartJS.register(
 );
 
 export const FIXABILITY_SLICES = [
-	{ key: "fixable", label: "Fix available", hex: "#10B981", filter: "fixable" },
-	{
-		key: "reboot",
-		label: "Reboot to apply",
-		hex: "#f97316",
-		filter: "reboot_required",
-	},
-	{ key: "no_fix", label: "No fix yet", hex: "#EF4444", filter: "no_fix" },
-	{
-		key: "unconfirmed",
-		label: "Awaiting distro fix",
-		hex: "#94A3B8",
-		filter: "unconfirmed",
-	},
-	{ key: "mitigated", label: "Mitigated", hex: "#3B82F6", filter: "mitigated" },
-];
+	{ key: "fixable", state: "fixable" },
+	{ key: "reboot", state: "reboot_required" },
+	{ key: "not_offered", state: "not_offered" },
+	{ key: "no_fix", state: "no_fix" },
+	{ key: "unconfirmed", state: "unconfirmed", optional: true },
+	{ key: "mitigated", state: "mitigated", optional: true },
+].map((s) => ({
+	...s,
+	label: fixLabel(s.state),
+	hex: FIX_STATES[s.state].hex,
+}));
 
-export const FixabilityDoughnut = ({ fixability, onSlice, coverage }) => {
+export const FixabilityDoughnut = ({
+	fixability,
+	onSlice,
+	onPatchAll,
+	patching,
+	coverage,
+	className = "",
+}) => {
 	const { isDark } = useTheme();
-	const values = FIXABILITY_SLICES.map((s) => Number(fixability?.[s.key]) || 0);
-	const total = values.reduce((a, b) => a + b, 0);
+	const slices = FIXABILITY_SLICES.map((s) => ({
+		...s,
+		value: Number(fixability?.[s.key]) || 0,
+	})).filter((s) => !s.optional || s.value > 0);
+	const total = slices.reduce((n, s) => n + s.value, 0);
 	const data = {
-		labels: FIXABILITY_SLICES.map((s) => s.label),
+		labels: slices.map((s) => s.label),
 		datasets: [
 			{
-				data: values,
-				backgroundColor: FIXABILITY_SLICES.map((s) => s.hex),
+				data: slices.map((s) => s.value),
+				backgroundColor: slices.map((s) => s.hex),
 				borderWidth: 0,
 			},
 		],
@@ -69,12 +76,11 @@ export const FixabilityDoughnut = ({ fixability, onSlice, coverage }) => {
 	const base = getDoughnutOptions(isDark, false);
 	const options = {
 		...base,
-		layout: { padding: 4 },
+		cutout: "72%",
+		layout: { padding: 2 },
 		plugins: { ...base.plugins, legend: { display: false } },
 		onClick: (_e, elements) => {
-			if (elements.length > 0 && onSlice) {
-				onSlice(FIXABILITY_SLICES[elements[0].index].filter);
-			}
+			if (elements.length > 0) onSlice?.(slices[elements[0].index].state);
 		},
 		onHover: (event, elements) => {
 			if (event.native?.target) {
@@ -85,12 +91,12 @@ export const FixabilityDoughnut = ({ fixability, onSlice, coverage }) => {
 	};
 	const unconfirmed = Number(fixability?.unconfirmed) || 0;
 	const confirmed = total - unconfirmed;
-	const fixablePct = confirmed
-		? Math.round(((values[0] + values[1]) / confirmed) * 100)
-		: 0;
+	const fixableNow =
+		(Number(fixability?.fixable) || 0) + (Number(fixability?.reboot) || 0);
+	const fixablePct = confirmed ? Math.round((fixableNow / confirmed) * 100) : 0;
 
 	return (
-		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
+		<div className={`card p-4 w-full min-h-0 flex flex-col ${className}`}>
 			<ChartCardHeader
 				title="Can it be fixed?"
 				link={
@@ -101,54 +107,63 @@ export const FixabilityDoughnut = ({ fixability, onSlice, coverage }) => {
 			/>
 			{total > 0 ? (
 				<>
-					<p className="text-sm text-secondary-600 dark:text-white/80 mb-2 flex-shrink-0">
-						<span className="font-semibold text-success-600 dark:text-success-400">
-							{fixablePct}%
-						</span>{" "}
-						of confirmed CVEs can be fixed today by patching or rebooting.
-						{unconfirmed > 0 &&
-							` ${unconfirmed.toLocaleString("en-GB")} more are awaiting a fix from the distribution.`}
-					</p>
-					<div className="flex flex-1 flex-col sm:flex-row lg:flex-col 2xl:flex-row items-center gap-4 min-h-0">
-						<div className="relative w-40 h-40 flex-shrink-0">
+					<div className="-mt-2 flex min-h-0 flex-1 items-center gap-4">
+						<div
+							className="relative aspect-square h-28 sm:h-full max-h-40 min-h-[6rem] flex-shrink-0"
+							title={`${fixablePct}% of confirmed CVEs can be fixed today by patching or restarting.`}
+						>
 							<div className="absolute inset-0">
-								<FitChart
-									chart={Doughnut}
-									data={data}
-									options={options}
-									className="w-full h-full"
-								/>
+								<Doughnut data={data} options={options} />
 							</div>
+							<span className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+								<span className="text-lg font-semibold tabular-nums text-secondary-900 dark:text-white">
+									{fixablePct}%
+								</span>
+								<span className="text-xs text-secondary-500 dark:text-white/70">
+									fixable
+								</span>
+							</span>
 						</div>
-						<ul className="w-full space-y-1">
-							{FIXABILITY_SLICES.map((sl, i) => (
+						<ul className="min-w-0 flex-1">
+							{slices.map((sl) => (
 								<li key={sl.key}>
 									<button
 										type="button"
-										onClick={() => onSlice?.(sl.filter)}
-										disabled={!onSlice || values[i] === 0}
-										className="w-full flex items-center justify-between gap-3 rounded-md px-2 py-1.5 text-left min-h-[44px] sm:min-h-[32px] text-sm text-secondary-700 dark:text-white/90 enabled:hover:bg-secondary-100 dark:enabled:hover:bg-white/10 disabled:opacity-60"
-										aria-label={`${sl.label}: ${values[i]}. View these CVEs`}
+										onClick={() => onSlice?.(sl.state)}
+										disabled={!onSlice || sl.value === 0}
+										className="w-full flex items-center justify-between gap-2 rounded-md px-1.5 text-left min-h-[44px] sm:min-h-[22px] text-sm leading-5 text-secondary-700 dark:text-white/90 enabled:hover:bg-secondary-100 dark:enabled:hover:bg-white/10 disabled:opacity-60"
+										aria-label={`${sl.label}: ${sl.value}. View these CVEs`}
 									>
-										<span className="flex items-center gap-2">
+										<span className="flex min-w-0 items-center gap-2">
 											<span
 												aria-hidden="true"
-												className="h-2.5 w-2.5 rounded-full"
+												className="h-2.5 w-2.5 flex-shrink-0 rounded-full"
 												style={{ backgroundColor: sl.hex }}
 											/>
-											{sl.label}
+											<span className="truncate">{sl.label}</span>
 										</span>
 										<span className="tabular-nums font-semibold text-secondary-900 dark:text-white">
-											{values[i].toLocaleString("en-GB")}
+											{sl.value.toLocaleString("en-GB")}
 										</span>
 									</button>
 								</li>
 							))}
 						</ul>
 					</div>
+					{onPatchAll && (
+						<button
+							type="button"
+							onClick={onPatchAll}
+							disabled={patching}
+							className="btn-primary mt-3 gap-2 w-full flex-shrink-0 py-0 min-h-[44px] sm:min-h-0 sm:h-8 disabled:opacity-50 disabled:cursor-not-allowed"
+						>
+							<Wrench className="h-4 w-4" />
+							Patch everything with a fix
+						</button>
+					)}
 				</>
 			) : (
-				<div className="flex flex-1 flex-col items-center justify-center gap-1 py-10 text-center text-sm text-secondary-500 dark:text-white">
+				<div className="flex flex-1 flex-col items-center justify-center gap-1 py-4 text-center text-sm text-secondary-500 dark:text-white">
 					<span>No vulnerabilities found</span>
 					{coverage && (
 						<span data-testid="coverage-note" className="text-xs">
@@ -161,14 +176,20 @@ export const FixabilityDoughnut = ({ fixability, onSlice, coverage }) => {
 	);
 };
 
+const dayLabel = (date) =>
+	new Date(date).toLocaleDateString("en-GB", {
+		day: "numeric",
+		month: "short",
+	});
+
 const pillBase =
-	"text-xs font-medium px-2.5 py-1 min-h-[32px] rounded-full transition-colors";
+	"text-xs font-medium px-2.5 py-1 min-h-[44px] sm:min-h-[26px] rounded-full transition-colors";
 const pillActive =
 	"bg-primary-100 text-primary-700 dark:bg-primary-900/30 dark:text-primary-300";
 const pillInactive =
 	"bg-secondary-100 text-secondary-600 dark:bg-secondary-800 dark:text-secondary-300 hover:bg-secondary-200 dark:hover:bg-secondary-700";
 
-export const RiskTrend = ({ trend }) => {
+export const RiskTrend = ({ trend, onViewAll, className = "" }) => {
 	const { isDark, isGlass } = useTheme();
 	const [view, setView] = useState("score");
 	const seg = useGlassSegmented([view]);
@@ -177,7 +198,7 @@ export const RiskTrend = ({ trend }) => {
 	const grid = chartGridColor(isDark, isGlass);
 
 	const data = useMemo(() => {
-		const labels = points.map((p) => formatDateOnly(p.date));
+		const labels = points.map((p) => dayLabel(p.date));
 		const datasets =
 			view === "score"
 				? [
@@ -236,7 +257,15 @@ export const RiskTrend = ({ trend }) => {
 			},
 		},
 		scales: {
-			x: { ticks: { color: text, font: { size: 11 } }, grid: { color: grid } },
+			x: {
+				ticks: {
+					color: text,
+					font: { size: 11 },
+					maxRotation: 0,
+					autoSkipPadding: 16,
+				},
+				grid: { color: grid },
+			},
 			y: {
 				beginAtZero: true,
 				...(view === "score" ? { max: 100 } : {}),
@@ -247,8 +276,15 @@ export const RiskTrend = ({ trend }) => {
 	};
 
 	return (
-		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<ChartCardHeader title="Risk trend">
+		<div className={`card p-4 w-full min-h-0 flex flex-col ${className}`}>
+			<ChartCardHeader
+				title={<span className="whitespace-nowrap">Risk trend</span>}
+				link={
+					onViewAll
+						? { onClick: onViewAll, label: "View all hosts" }
+						: undefined
+				}
+			>
 				<div
 					ref={seg.ref}
 					className="flex gap-1 glass-segmented"
@@ -269,12 +305,12 @@ export const RiskTrend = ({ trend }) => {
 						aria-pressed={view === "severity"}
 						className={`${pillBase} ${view === "severity" ? pillActive : pillInactive}`}
 					>
-						Critical and high
+						Critical, high
 					</button>
 				</div>
 			</ChartCardHeader>
 			{points.length > 1 ? (
-				<div className="relative flex-1 min-h-[12rem]">
+				<div className="-mt-2 relative flex-1 min-h-[12rem] lg:min-h-0">
 					<div className="absolute inset-0">
 						<Line data={data} options={options} />
 					</div>
@@ -290,11 +326,28 @@ export const RiskTrend = ({ trend }) => {
 	);
 };
 
-export const TopPackages = ({ packages, onPackage, onViewAll, coverage }) => {
-	const rows = (packages || []).slice(0, 8);
-	const max = Math.max(1, ...rows.map((p) => Number(p.cves) || 0));
+const PACKAGE_ROWS = 8;
+const PACKAGE_ROW = 30;
+
+export const TopPackages = ({
+	packages,
+	onPackage,
+	onViewAll,
+	coverage,
+	className = "",
+}) => {
+	const areaRef = useRef(null);
+	const fit = useFitRows(areaRef, {
+		row: PACKAGE_ROW,
+		rowSelector: "li",
+		max: PACKAGE_ROWS,
+		fallback: PACKAGE_ROWS,
+		phone: 5,
+		query: "(min-width: 1024px)",
+	});
+	const rows = (packages || []).slice(0, fit ?? 1);
 	return (
-		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
+		<div className={`card p-4 w-full min-h-0 flex flex-col ${className}`}>
 			<ChartCardHeader
 				title="Top vulnerable packages"
 				link={
@@ -303,71 +356,52 @@ export const TopPackages = ({ packages, onPackage, onViewAll, coverage }) => {
 						: undefined
 				}
 			/>
-			{rows.length === 0 ? (
-				<div className="flex flex-1 flex-col items-center justify-center gap-1 py-10 text-center text-sm text-secondary-500 dark:text-white">
-					<span>No vulnerable packages</span>
-					{coverage && (
-						<span data-testid="coverage-note" className="text-xs">
-							{coverage}
-						</span>
-					)}
-				</div>
-			) : (
-				<ul className="space-y-2 max-h-80 overflow-y-auto pr-1">
-					{rows.map((p) => {
-						const sev = severityMeta(p.max_severity);
-						const width = Math.max(6, Math.round(((p.cves || 0) / max) * 100));
-						return (
-							<li key={p.name}>
+			<div ref={areaRef} className="-mt-2 min-h-0 flex-1 lg:overflow-hidden">
+				{rows.length === 0 ? (
+					<div className="flex h-full flex-col items-center justify-center gap-1 py-4 text-center text-sm text-secondary-500 dark:text-white">
+						<span>No vulnerable packages</span>
+						{coverage && (
+							<span data-testid="coverage-note" className="text-xs">
+								{coverage}
+							</span>
+						)}
+					</div>
+				) : (
+					<ul>
+						{rows.map((p) => (
+							<li key={p.name} className="lg:h-[30px]">
 								<button
 									type="button"
 									onClick={() => onPackage?.(p)}
-									className="relative w-full overflow-hidden rounded-md bg-secondary-100 dark:bg-white/5 text-left min-h-[44px] sm:min-h-[40px] hover:ring-2 hover:ring-primary-500 transition-shadow"
 									aria-label={`${p.name}: ${p.cves} CVEs on ${p.hosts} hosts`}
+									className="flex h-full min-h-[44px] w-full items-center gap-2 rounded-md px-1.5 text-left text-sm lg:min-h-0 hover:bg-secondary-100 dark:hover:bg-white/10"
 								>
 									<span
 										aria-hidden="true"
-										className="absolute inset-y-0 left-0 rounded-md"
+										className="h-2.5 w-2.5 flex-shrink-0 rounded-full"
 										style={{
-											width: `${width}%`,
-											backgroundColor: sev.hex,
-											opacity: 0.22,
+											backgroundColor: severityMeta(p.max_severity).hex,
 										}}
 									/>
 									<span
-										aria-hidden="true"
-										className="absolute inset-y-0 left-0 w-1 rounded-l-md"
-										style={{ backgroundColor: sev.hex }}
-									/>
-									<span className="relative flex items-center justify-between gap-3 px-3 py-2">
-										<span className="min-w-0 font-mono text-sm text-secondary-900 dark:text-white [overflow-wrap:anywhere]">
-											{p.name}
-										</span>
-										<span className="flex flex-shrink-0 items-center gap-2 text-xs text-secondary-700 dark:text-white/80">
-											<span className="tabular-nums font-semibold text-secondary-900 dark:text-white">
-												{p.cves}
-											</span>
-											CVEs
-											<span className="hidden sm:inline">
-												· {p.hosts} {p.hosts === 1 ? "host" : "hosts"}
-											</span>
-											{p.fix_version ? (
-												<span className="badge-success hidden md:inline-flex">
-													Fix ready
-												</span>
-											) : (
-												<span className="badge-danger hidden md:inline-flex">
-													No fix
-												</span>
-											)}
-										</span>
+										className="min-w-0 flex-1 truncate font-mono text-secondary-900 dark:text-white"
+										title={p.name}
+									>
+										{p.name}
+									</span>
+									<span className="flex-shrink-0 whitespace-nowrap tabular-nums text-secondary-700 dark:text-white/80">
+										{(p.cves || 0).toLocaleString("en-GB")}{" "}
+										{p.cves === 1 ? "CVE" : "CVEs"}
+									</span>
+									<span className="flex flex-shrink-0 justify-end">
+										<StatusBadge status={packageFixState(p)} />
 									</span>
 								</button>
 							</li>
-						);
-					})}
-				</ul>
-			)}
+						))}
+					</ul>
+				)}
+			</div>
 		</div>
 	);
 };

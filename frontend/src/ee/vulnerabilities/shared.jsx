@@ -14,7 +14,7 @@ export const SeverityBadge = ({ severity, className = "" }) => {
 	const meta = severityMeta(severity);
 	return (
 		<span
-			className={`inline-flex w-fit items-center px-2 py-0.5 rounded text-xs font-medium ${meta.badge} ${className}`}
+			className={`inline-flex w-fit items-center align-middle px-2 py-0.5 rounded text-xs font-medium ${meta.badge} ${className}`}
 		>
 			{meta.label}
 		</span>
@@ -44,7 +44,14 @@ export const ExploitBadge = ({ exploit }) =>
 
 export const StatusBadge = ({ status }) => {
 	const meta = statusMeta(status);
-	return <span className={`${meta.badge} w-fit`}>{meta.label}</span>;
+	return (
+		<span
+			className={`${meta.badge} w-fit align-middle whitespace-nowrap`}
+			title={meta.short ? meta.label : undefined}
+		>
+			{meta.short ?? meta.label}
+		</span>
+	);
 };
 
 export const RiskMeter = ({ score, compact = false }) => {
@@ -181,7 +188,13 @@ export const useUrlSearch = (key = "q") => {
 	return [value, setValue, urlValue];
 };
 
-export const SearchBox = ({ value, onChange, placeholder, label }) => (
+export const SearchBox = ({
+	value,
+	onChange,
+	placeholder,
+	label,
+	compact = false,
+}) => (
 	<div className="relative flex-1 min-w-0">
 		<Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white pointer-events-none" />
 		<input
@@ -190,7 +203,7 @@ export const SearchBox = ({ value, onChange, placeholder, label }) => (
 			onChange={(e) => onChange(e.target.value)}
 			placeholder={placeholder}
 			aria-label={label || placeholder}
-			className="pl-10 pr-4 py-2 w-full min-h-[44px] sm:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+			className={`pl-10 pr-4 w-full min-h-[44px] sm:min-h-0 ${compact ? "sm:h-9 py-0 text-sm" : "py-2"} border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400`}
 		/>
 	</div>
 );

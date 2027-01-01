@@ -32,6 +32,8 @@ const toast = vi.hoisted(() => ({
 }));
 const auth = vi.hoisted(() => ({
 	manage: true,
+	patch: true,
+	reboot: true,
 	module: true,
 }));
 const patchWizard = vi.hoisted(() => ({ props: null }));
@@ -40,6 +42,8 @@ vi.mock("../../contexts/ToastContext", () => ({ useToast: () => toast }));
 vi.mock("../../contexts/AuthContext", () => ({
 	useAuth: () => ({
 		canManageHosts: () => auth.manage,
+		canManagePatching: () => auth.patch,
+		canRebootHosts: () => auth.reboot,
 		hasModule: () => auth.module,
 		hasPermission: () => true,
 		canManageLicense: () => true,
@@ -72,6 +76,7 @@ vi.mock("../vulnerabilities/vulnApi", async (importOriginal) => {
 			getActions: vi.fn(),
 			getCves: vi.fn(),
 			getCve: vi.fn(),
+			getInstalls: vi.fn(() => Promise.resolve([])),
 			getAllAffected: vi.fn(),
 			getServerNames: vi.fn(),
 			getPackages: vi.fn(() => Promise.resolve([])),
@@ -113,10 +118,22 @@ const renderOverview = () => {
 	);
 };
 
+const install = (host_id, pkg, status = "fixable") => ({
+	host_id,
+	name: "openssl",
+	package: pkg,
+	source: "package",
+	status,
+	installed_version: "1",
+	candidate_version: "2",
+});
+
 describe("Vulnerabilities page", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		auth.manage = true;
+		auth.patch = true;
+		auth.reboot = true;
 		auth.module = true;
 		patchWizard.props = null;
 		vulnAPI.getSummary.mockResolvedValue(summaryFixture);
@@ -137,31 +154,42 @@ describe("Vulnerabilities page", () => {
 		const next = await screen.findByRole("region", {
 			name: /what to do next/i,
 		});
-		await within(next).findByText("Upgrade openssl on 3 hosts");
+		await within(next).findByText("Update openssl");
 		const items = within(next).getAllByRole("listitem");
-		expect(items[0]).toHaveTextContent("Upgrade openssl on 3 hosts");
-		expect(items[1]).toHaveTextContent("Reboot db-01");
-		expect(next).toHaveTextContent("fix 26 CVEs");
-		expect(next).toHaveTextContent("2 known exploited");
-		expect(screen.getByText("Threat map")).toBeInTheDocument();
+		expect(items[0]).toHaveTextContent("Update openssl 14 CVEs, 3 hosts");
+		expect(items[1]).toHaveTextContent(
+			"Restart to use installed updates 12 CVEs, db-01",
+		);
+		expect(screen.getByText("Threat map: hosts by risk")).toBeInTheDocument();
 		expect(screen.getByText("Can it be fixed?")).toBeInTheDocument();
 		expect(screen.getByText("Top vulnerable packages")).toBeInTheDocument();
 	});
 
 	it("hands a patchable action to the existing patch wizard, locked to its hosts", async () => {
+		vulnAPI.getInstalls.mockResolvedValue([
+			install("h-web", "libssl3"),
+			install("h-db", "openssl-libs"),
+			install("h-ci", "libssl3"),
+			install("h-ci", "openssl", "not_offered"),
+		]);
 		renderPage();
-		const button = await screen.findByRole("button", {
-			name: /patch 3 hosts: upgrade openssl/i,
+		const [button] = await screen.findAllByRole("button", {
+			name: "Patch: Update openssl on 3 hosts",
 		});
 		expect(
-			screen.queryByRole("button", { name: /patch 1 host: reboot/i }),
+			screen.queryByRole("button", { name: /^patch: restart/i }),
 		).not.toBeInTheDocument();
 		fireEvent.click(button);
 		await screen.findByTestId("patch-wizard");
 		expect(patchWizard.props).toMatchObject({
 			mode: "trigger",
 			patchType: "patch_package",
-			packageNames: ["openssl"],
+			packageNames: ["libssl3", "openssl-libs"],
+			packagesByHost: {
+				"h-web": ["libssl3"],
+				"h-db": ["openssl-libs"],
+				"h-ci": ["libssl3"],
+			},
 			lockHosts: true,
 			lockPackages: true,
 		});
@@ -172,30 +200,91 @@ describe("Vulnerabilities page", () => {
 		]);
 	});
 
-	it("hides patch buttons from users who cannot manage hosts", async () => {
+	it("offers patching, selection and reboots only to users who may do them", async () => {
 		auth.manage = false;
+		auth.patch = false;
+		auth.reboot = false;
 		renderPage();
-		await screen.findByText("Upgrade openssl on 3 hosts");
+		await screen.findAllByText("Update openssl");
+		for (const name of [/^patch(:| selected)/i, /^select/i, /^reboot/i])
+			expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
 		expect(
-			screen.queryByRole("button", { name: /patch 3 hosts/i }),
-		).not.toBeInTheDocument();
+			screen.getAllByRole("button", {
+				name: "Details: Update openssl on 3 hosts",
+			}).length,
+		).toBeGreaterThan(0);
 		expect(
 			screen.queryByRole("button", { name: /scan all hosts now/i }),
 		).not.toBeInTheDocument();
 	});
 
+	it("patches the chosen actions in one go", async () => {
+		const upgrade = (id, hosts, packages) => ({
+			...actionsFixture[1],
+			id: `upgrade_package:${id}`,
+			hosts: hosts.map((h) => ({ id: h, hostname: h })),
+			packages,
+		});
+		vulnAPI.getActions.mockResolvedValue([
+			upgrade("openssl", ["h1", "h2"], ["openssl"]),
+			upgrade("curl", ["h2"], ["curl"]),
+			upgrade("rsync", ["h3"], ["rsync"]),
+		]);
+		vulnAPI.getInstalls.mockResolvedValue([
+			install("h1", "openssl"),
+			install("h2", "openssl"),
+			{ ...install("h2", "curl"), name: "curl" },
+			{ ...install("h1", "curl"), name: "curl" },
+		]);
+		renderPage();
+		const table = await screen.findByRole("table", { name: "Actions" });
+		const patch = screen.getByRole("button", { name: "Patch selected (0)" });
+		expect(patch).toBeDisabled();
+		for (const name of ["Select Update openssl", "Select Update curl"])
+			fireEvent.click(within(table).getByRole("button", { name }));
+		fireEvent.click(screen.getByRole("button", { name: "Patch selected (2)" }));
+		await screen.findByTestId("patch-wizard");
+		expect(vulnAPI.getInstalls).toHaveBeenCalledWith(["openssl", "curl"]);
+		expect(patchWizard.props.packagesByHost).toEqual({
+			h1: ["openssl"],
+			h2: ["curl", "openssl"],
+		});
+	});
+
+	it("opens an action from the address and steps through the list with the arrow keys", async () => {
+		renderPage("/vulnerabilities?tab=actions&action=upgrade_package:openssl");
+		const dialog = await screen.findByRole("dialog", {
+			name: "Update openssl",
+		});
+		expect(
+			within(dialog).getByText(/Fixes a known exploited remote code/),
+		).toBeInTheDocument();
+		fireEvent.keyDown(dialog, { key: "ArrowDown" });
+		expect(
+			await screen.findByRole("dialog", {
+				name: "Restart to use installed updates",
+			}),
+		).toBeInTheDocument();
+		fireEvent.keyDown(document.body, { key: "ArrowUp" });
+		expect(
+			await screen.findByRole("dialog", { name: "Update openssl" }),
+		).toBeInTheDocument();
+	});
+
 	it("filters the action plan by kind", async () => {
 		renderPage("/vulnerabilities?tab=actions");
-		await screen.findByText("Turn on the firewall on web-01");
-		fireEvent.click(screen.getByRole("button", { name: /^Reboot\s*1$/ }));
+		await screen.findAllByText("Turn on the firewall");
+		fireEvent.click(
+			screen.getByRole("button", { name: /^Restart needed\s*1$/ }),
+		);
 		await waitFor(() =>
 			expect(
-				screen.queryByText("Turn on the firewall on web-01"),
+				screen.queryByText("Turn on the firewall"),
 			).not.toBeInTheDocument(),
 		);
 		expect(
-			screen.getByText("Reboot db-01 to load the patched kernel"),
-		).toBeInTheDocument();
+			screen.getAllByText("Restart to use installed updates").length,
+		).toBeGreaterThan(0);
 	});
 
 	it("loads the full advisory only when asked", async () => {
@@ -351,7 +440,7 @@ describe("Vulnerabilities page", () => {
 	it("filters CVEs by fix status from the donut legend", async () => {
 		renderOverview();
 		fireEvent.click(
-			await screen.findByRole("button", { name: /reboot to apply: 12/i }),
+			await screen.findByRole("button", { name: /restart to apply: 12/i }),
 		);
 		await waitFor(() =>
 			expect(vulnAPI.getCves).toHaveBeenCalledWith(

@@ -1399,7 +1399,24 @@ The Default policy's value reaches every host, unless the host's own policy or o
 
 If you upgraded from a version without Host Policies, hosts that had already been scanned keep CVE scanning on: the upgrade gave each of them a host override with **CVE scanning** set to **On**. Changing the Default policy does not turn it off on those hosts; change their overrides instead.
 
-The fleet overview (risk score, what to do next, threat map, fixability and top packages) is the **Dashboard → Vulnerabilities** tab. The **Vulnerabilities** page in the sidebar, next to Compliance, opens on its **Actions** tab, which lists the recommended order of work: which package upgrades, reboots and settings changes close the most CVEs, starting with known exploited and exposed ones. Upgrade actions on installable packages can be sent straight to patching.
+The fleet overview is the **Dashboard → Vulnerabilities** tab. It fits in the window: the risk trend, **Can it be fixed?** and the top vulnerable packages on top, the threat map with your hosts by risk and **What to do next** below. Larger windows show more hosts, and the arrow in the corner of a card opens the full list. **Patch everything with a fix** opens the patch wizard with every host and package that has an update to install. Nothing starts until you finish the wizard.
+
+The **Vulnerabilities** page in the sidebar, next to Compliance, opens on its **Actions** tab: one line for each thing to do, in the recommended order, starting with what is known to be exploited.
+
+- **Find an action**: use the buttons above the table (**Patch now**, **Restart needed**, **Fix not in your repos**, **No fix yet**, **Ports and firewall**, **Software to check**), search for an action, host, package or CVE, or filter by severity, host or host group. Click a column name to sort and the funnel next to it to filter. The address keeps your filters, so you can share or bookmark it.
+- **See the details**: click a line. A panel shows why it matters, the CVEs, the hosts with their installed version and their next patch window. The up and down arrow keys go through the list while the panel is open.
+- **Patch**: **Patch** opens the patch wizard for that line. Or tick several lines and choose **Patch selected**. Each host gets only the packages it needs. Patching needs the *Manage Patching* permission and keeps to your approval rules and patch windows.
+- **Reboot**: for installed updates that are not in use yet. It needs the *Reboot Hosts* permission.
+- **Columns** chooses which columns the table shows, in which order. Your browser remembers it.
+
+The **Fix** column uses the same words on every Vulnerabilities page:
+
+| Fix | Meaning |
+|---|---|
+| **Fix available** | The host's repositories offer the update, so you can patch it |
+| **Restart to apply** | The update is installed, but the old version is still running |
+| **Fix not in your repos** | A fixed version exists, but the host's repositories do not offer it |
+| **No fix yet** | Nobody has published a fixed version |
 
 Three more tabs of the **Vulnerabilities** page show the details:
 

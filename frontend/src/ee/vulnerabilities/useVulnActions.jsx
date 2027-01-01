@@ -1,0 +1,39 @@
+import { useState } from "react";
+import RebootHostsModal from "../../components/reboot/RebootHostsModal";
+import { useAuth } from "../../contexts/AuthContext";
+import { useClientMode } from "../msp/useClientMode";
+import PatchActionWizard from "./PatchActionWizard";
+import { usePatchRows } from "./patchTarget";
+
+export const useVulnActions = () => {
+	const auth = useAuth();
+	const clientMode = useClientMode();
+	const [target, setTarget] = useState(null);
+	const [rebootHosts, setRebootHosts] = useState([]);
+	const { patch, isPending } = usePatchRows(setTarget);
+	const canPatch = !clientMode && Boolean(auth.canManagePatching?.());
+	const canReboot = !clientMode && Boolean(auth.canRebootHosts?.());
+
+	return {
+		canPatch,
+		canReboot,
+		patch,
+		patchTarget: setTarget,
+		patching: isPending,
+		reboot: (row) =>
+			setRebootHosts(
+				row.hosts.map((h) => ({ id: h.id, friendly_name: h.hostname })),
+			),
+		dialogs: (
+			<>
+				<PatchActionWizard target={target} onClose={() => setTarget(null)} />
+				<RebootHostsModal
+					isOpen={rebootHosts.length > 0}
+					onClose={() => setRebootHosts([])}
+					hosts={rebootHosts}
+					canReboot={canReboot}
+				/>
+			</>
+		),
+	};
+};

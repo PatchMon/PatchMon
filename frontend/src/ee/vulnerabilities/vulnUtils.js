@@ -1,3 +1,7 @@
+import { FIX_STATES } from "./fixState";
+
+export const STATUS_META = FIX_STATES;
+
 export const SEVERITIES = ["critical", "high", "medium", "low"];
 
 export const SEVERITY_META = {
@@ -40,15 +44,6 @@ export const severityMeta = (severity) =>
 	SEVERITY_META[String(severity || "").toLowerCase()] || SEVERITY_META.unknown;
 
 export const severityRank = (severity) => severityMeta(severity).rank;
-
-export const STATUS_META = {
-	fixable: { label: "Fix available", badge: "badge-success" },
-	reboot_required: { label: "Reboot to apply", badge: "badge-warning" },
-	no_fix: { label: "No fix yet", badge: "badge-danger" },
-	unconfirmed: { label: "Awaiting distro fix", badge: "badge-secondary" },
-	mitigated: { label: "Mitigated", badge: "badge-primary" },
-	resolved: { label: "Resolved", badge: "badge-secondary" },
-};
 
 export const statusMeta = (status) =>
 	STATUS_META[status] || {
