@@ -3,7 +3,8 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../../utils/api", () => ({
+vi.mock("../../utils/api", async (importOriginal) => ({
+	...(await importOriginal()),
 	default: { get: vi.fn(), post: vi.fn() },
 }));
 

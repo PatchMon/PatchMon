@@ -72,6 +72,10 @@ const { useDashboardTabs } = await import(
 );
 const { RiskTrend } = await import("../ee/vulnerabilities/widgets");
 const { default: Logo } = await import("../components/Logo");
+const { getUpdateStatusMeta } = await import("../utils/docker");
+const { latestRebootNotice, rebootHoldText } = await import(
+	"../utils/rebootApi"
+);
 const { SettingsProvider, useSettings } = await import(
 	"../contexts/SettingsContext"
 );
@@ -141,6 +145,34 @@ describe("the organisation's time zone", () => {
 		await waitFor(() => expect(settingsAPI.getPublic).toHaveBeenCalled());
 		await waitFor(() => expect(getGlobalTimezone()).toBe(ZONE));
 		expect(formatDate(AT)).toBe(inZone(ZONE));
+	});
+
+	it("is used for reboots and for when an image was checked", () => {
+		setGlobalTimezone(ZONE);
+		const time = inZone(ZONE);
+		expect(rebootHoldText({ until: AT, status: "timed_out" })).toContain(
+			`until ${time} at`,
+		);
+		expect(
+			latestRebootNotice({ status: "queued", scheduled_at: AT }, 0).message,
+		).toBe(`A reboot is scheduled for ${time}.`);
+		expect(getUpdateStatusMeta("up_to_date", { checkedAt: AT }).tooltip).toBe(
+			`Checked ${time}`,
+		);
+	});
+
+	it("is not passed over by a date in the browser's format", () => {
+		const sources = import.meta.glob("../**/*.{js,jsx}", {
+			query: "?raw",
+			import: "default",
+			eager: true,
+		});
+		const files = Object.keys(sources).filter(
+			(file) =>
+				!file.includes("test") &&
+				/new Date\([^()]*\)\s*\.toLocaleString\(\)/.test(sources[file]),
+		);
+		expect(files).toEqual([]);
 	});
 
 	it("has one query that loads it", () => {
