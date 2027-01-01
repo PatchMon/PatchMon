@@ -1418,11 +1418,11 @@ The **Fix** column uses the same words on every Vulnerabilities page:
 | **Fix not in your repos** | A fixed version exists, but the host's repositories do not offer it |
 | **No fix yet** | Nobody has published a fixed version |
 
-Three more tabs of the **Vulnerabilities** page show the details:
+Three more tabs of the **Vulnerabilities** page show the details. Their tables work like the Actions table: sort, filter, choose columns, and click a line for a panel with the details.
 
-- **CVEs**: every open CVE once, with its severity, CVSS and EPSS scores, fix status, packages and hosts. Search by CVE ID, package or summary, and filter by severity, by fix status or with **Known exploited only**. Click a CVE for its details and the affected hosts. **Open in Vulnerabilities** on a host's own tab opens this list for that host.
-- **Packages**: the packages with known CVEs, with the worst severity, the number of CVEs and hosts, and the fixed version. Click a name to see its CVEs. **Patch** opens the patch wizard for a package that has a fix; it needs **Manage hosts** to show and **Manage Patching** to start the run.
-- **Exposure**: findings other than CVEs, in six sections: **Ports** (exposed or risky listening ports), **Firewall** (hosts without an active firewall, and the state on each host), **Users** (stale or insecure accounts), **Websites** (website and certificate problems), **Blind spots** (running programs that belong to no package) and **Kernel** (hosts that do not run their newest installed kernel).
+- **CVEs**: every open CVE once, with one line on what it is, its severity, CVSS and EPSS scores, packages, hosts and fix. Search by CVE ID, package, host or summary. Filter by severity, fix, host or group, or with **Exploit public**, **Known exploited** and **On an open port**. The panel shows the full details and the affected hosts. **All CVEs** on a host's own tab opens this list for that host.
+- **Packages**: the packages with known CVEs, with the worst severity, the number of CVEs and hosts, the fixed version and the fix. The panel shows the installed packages behind a name, its CVEs and its hosts. **Patch** opens the patch wizard for a package that has a fix, and **Patch selected** for the packages you tick. Both need **Manage Patching**.
+- **Exposure**: findings other than CVEs: **Ports** (exposed or risky listening ports), **Firewall** (hosts without an active firewall), **Firewall per host** (the state on each host), **Users** (stale or insecure accounts), **Websites** (website and certificate problems), **Blind spots** (running programs that belong to no package) and **Kernel** (hosts that do not run their newest installed kernel).
 
 Each CVE on a host has one status:
 

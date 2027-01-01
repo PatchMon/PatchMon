@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RefreshCw } from "lucide-react";
+import { useRef } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
@@ -55,6 +56,8 @@ const VulnerabilitiesOverviewContent = () => {
 			{ replace: true },
 		);
 	const cveId = sp.get("cve");
+	const openCveId = useRef(cveId);
+	openCveId.current = cveId;
 	const fetching = summaryQ.isFetching || actionsQ.isFetching;
 
 	const header = (
@@ -131,10 +134,13 @@ const VulnerabilitiesOverviewContent = () => {
 				onClose={() => setCve(null)}
 				canManage={canManage}
 				canPatch={todo.canPatch}
-				onPatch={(target) => {
-					setCve(null);
-					todo.patchTarget(target);
-				}}
+				patching={todo.patching}
+				onPatch={(id) =>
+					todo.patchCve(id, {
+						isWanted: () => openCveId.current === id,
+						onReady: () => setCve(null),
+					})
+				}
 			/>
 			{todo.dialogs}
 		</FillView>

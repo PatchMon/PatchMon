@@ -6,6 +6,7 @@ import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../../../components/layout/PageHeader";
+import FillView from "../../../components/ui/FillView";
 import { useTabParam } from "../../../hooks/useTabParam";
 import { vulnSummaryQuery } from "../../../queries/pageQueries";
 import { invalidateVulnData } from "../../vulnerabilities/vulnApi";
@@ -104,7 +105,7 @@ const ClientVulnerabilities = () => {
 	}
 
 	return (
-		<div className="flex flex-col gap-4 sm:gap-6">
+		<FillView className="flex flex-col gap-3">
 			{header}
 			<VulnStats summary={summaryQ.data} goTo={goTo} />
 			{activeTab === "cves" && (
@@ -114,7 +115,7 @@ const ClientVulnerabilities = () => {
 				/>
 			)}
 			{activeTab === "packages" && (
-				<PackagesTab onViewCves={(name) => goTo("cves", { search: name })} />
+				<PackagesTab onViewCves={(name) => goTo("cves", { package: name })} />
 			)}
 			{activeTab === "hosts" && (
 				<HostsTab
@@ -131,7 +132,7 @@ const ClientVulnerabilities = () => {
 					kinds={CLIENT_KINDS}
 					allNames={false}
 					section={params.get("section") || "port"}
-					onSection={(section) => setParam("section", section)}
+					onSection={(section) => goTo("exposure", { section })}
 				/>
 			)}
 			<CveDrawer
@@ -140,7 +141,7 @@ const ClientVulnerabilities = () => {
 				onClose={() => setParam("cve", null)}
 				showAdvisory={false}
 			/>
-		</div>
+		</FillView>
 	);
 };
 

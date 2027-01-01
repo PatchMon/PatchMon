@@ -3,22 +3,24 @@ import RebootHostsModal from "../../components/reboot/RebootHostsModal";
 import { useAuth } from "../../contexts/AuthContext";
 import { useClientMode } from "../msp/useClientMode";
 import PatchActionWizard from "./PatchActionWizard";
-import { usePatchRows } from "./patchTarget";
+import { usePatchTargets } from "./patchTarget";
 
 export const useVulnActions = () => {
 	const auth = useAuth();
 	const clientMode = useClientMode();
 	const [target, setTarget] = useState(null);
 	const [rebootHosts, setRebootHosts] = useState([]);
-	const { patch, isPending } = usePatchRows(setTarget);
+	const { patchRows, patchPackages, patchCve, isPending } =
+		usePatchTargets(setTarget);
 	const canPatch = !clientMode && Boolean(auth.canManagePatching?.());
 	const canReboot = !clientMode && Boolean(auth.canRebootHosts?.());
 
 	return {
 		canPatch,
 		canReboot,
-		patch,
-		patchTarget: setTarget,
+		patch: patchRows,
+		patchPackages,
+		patchCve,
 		patching: isPending,
 		reboot: (row) =>
 			setRebootHosts(

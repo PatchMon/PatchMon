@@ -293,8 +293,10 @@ func fillCVEs(ctx context.Context, d *database.DB, shown []*cveAgg, hostID, grou
 	}); err != nil {
 		return err
 	}
-	if err := eachRow(ctx, d, `SELECT DISTINCT cve_id, package_name`+of, []any{ids, hostID, group}, []any{&cve, &text}, func() {
+	var patch bool
+	if err := eachRow(ctx, d, `SELECT cve_id, package_name, bool_or(status = 'fixable' AND source IN ('package', 'kernel'))`+of+` GROUP BY 1, 2`, []any{ids, hostID, group}, []any{&cve, &text, &patch}, func() {
 		by[cve].Packages = append(by[cve].Packages, text)
+		by[cve].CanPatch = by[cve].CanPatch || patch
 	}); err != nil {
 		return err
 	}

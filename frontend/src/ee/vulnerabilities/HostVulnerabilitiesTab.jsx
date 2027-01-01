@@ -7,7 +7,7 @@ import {
 	ScanSearch,
 	Search,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import LicenceLimitLink from "../../components/licence/LicenceLimitLink";
 import LoadingBlock from "../../components/ui/LoadingBlock";
@@ -24,11 +24,11 @@ import {
 import { useClientMode } from "../msp/useClientMode";
 import { useWorkspacesOn } from "../msp/workspaces/useWorkspacesOn";
 import ActionCard from "./ActionCard";
+import { actionRow, onHosts } from "./actionRows";
 import CveDrawer from "./CveDrawer";
 import { FindingsList } from "./ExposureTab";
 import { FirewallBadge } from "./HostsTab";
 import { INVENTORY_SECTIONS, InventorySection } from "./InventorySections";
-import PatchActionWizard from "./PatchActionWizard";
 import {
 	EmptyState,
 	ErrorPanel,
@@ -48,11 +48,11 @@ import {
 	THEAD_CLASS,
 	useDebouncedValue,
 } from "./shared";
+import { useVulnActions } from "./useVulnActions";
 import { useVulnScan } from "./useVulnScan";
 import { limitReasonText, vulnAPI, vulnKeys } from "./vulnApi";
 import {
 	actionHosts,
-	actionPackageNames,
 	cveLimitText,
 	formatCvss,
 	formatEpss,
@@ -106,7 +106,9 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 	const clientMode = useClientMode();
 	const canScan = canManage && entitlements?.modules?.pmvas !== "read_only";
 	const [cveId, setCveId] = useState(null);
-	const [patchTarget, setPatchTarget] = useState(null);
+	const openCveId = useRef(cveId);
+	openCveId.current = cveId;
+	const todo = useVulnActions();
 	const [search, setSearch] = useState("");
 	const [severity, setSeverity] = useState("all");
 	const [limit, setLimit] = useState(VULN_PAGE);
@@ -328,12 +330,11 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 										impact: { ...a.impact, hosts: 1 },
 									}}
 									rank={i + 1}
-									canManage={canManage}
+									canManage={todo.canPatch}
 									onPatch={(act) =>
-										setPatchTarget({
-											packageNames: actionPackageNames(act),
-											presetHosts: [presetHost],
-										})
+										todo.patch([
+											onHosts([actionRow(act, 1)], new Set([hostId]))[0],
+										])
 									}
 									onViewCves={setCveId}
 								/>
@@ -582,15 +583,17 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				onClose={() => setCveId(null)}
 				canManage={canManage}
 				showAdvisory={!clientMode}
-				onPatch={(target) => {
-					setCveId(null);
-					setPatchTarget({ ...target, presetHosts: [presetHost] });
-				}}
+				canPatch={todo.canPatch}
+				patching={todo.patching}
+				onPatch={(id) =>
+					todo.patchCve(id, {
+						hostId,
+						isWanted: () => openCveId.current === id,
+						onReady: () => setCveId(null),
+					})
+				}
 			/>
-			<PatchActionWizard
-				target={patchTarget}
-				onClose={() => setPatchTarget(null)}
-			/>
+			{todo.dialogs}
 		</div>
 	);
 };

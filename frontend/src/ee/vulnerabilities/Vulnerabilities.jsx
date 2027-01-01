@@ -8,7 +8,7 @@ import {
 	RefreshCw,
 	Server,
 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import { useSearchParams } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
@@ -88,6 +88,8 @@ const VulnerabilitiesPage = () => {
 	const openCve = (id) => setParam("cve", id);
 	const closeCve = () => setParam("cve", null);
 	const cveId = sp.get("cve");
+	const openCveId = useRef(cveId);
+	openCveId.current = cveId;
 
 	const scan = useVulnScan();
 	const runScan = scan.run;
@@ -149,10 +151,13 @@ const VulnerabilitiesPage = () => {
 				onClose={closeCve}
 				canManage={canManage}
 				canPatch={todo.canPatch}
-				onPatch={(target) => {
-					closeCve();
-					todo.patchTarget(target);
-				}}
+				patching={todo.patching}
+				onPatch={(id) =>
+					todo.patchCve(id, {
+						isWanted: () => openCveId.current === id,
+						onReady: () => closeCve(),
+					})
+				}
 			/>
 			{todo.dialogs}
 		</>
@@ -211,13 +216,18 @@ const VulnerabilitiesPage = () => {
 			)}
 
 			{activeTab === "cves" && (
-				<CvesTab onOpenCve={openCve} hostName={hostName} />
+				<CvesTab
+					onOpenCve={openCve}
+					hostName={hostName}
+					onPatchCve={todo.canPatch ? todo.patchCve : undefined}
+					patching={todo.patching}
+				/>
 			)}
 
 			{activeTab === "packages" && (
 				<PackagesTab
-					canManage={todo.canPatch}
-					onPatch={todo.patchTarget}
+					todo={todo}
+					onViewCve={openCve}
 					onViewCves={(name) => goTo("cves", { package: name })}
 				/>
 			)}
@@ -236,7 +246,7 @@ const VulnerabilitiesPage = () => {
 			{activeTab === "exposure" && (
 				<ExposureTab
 					section={sp.get("section") || "port"}
-					onSection={(s) => setParam("section", s)}
+					onSection={(section) => goTo("exposure", { section })}
 				/>
 			)}
 

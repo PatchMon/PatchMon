@@ -218,6 +218,45 @@ describe("Vulnerabilities page", () => {
 		).not.toBeInTheDocument();
 	});
 
+	it("opens a package with its hosts and patches the chosen packages", async () => {
+		const pkg = (name, rest) => ({
+			name,
+			binaries: [name],
+			cves: 3,
+			critical: 1,
+			high: 0,
+			hosts: 2,
+			max_severity: "critical",
+			fixable: 3,
+			fix_version: "2",
+			...rest,
+		});
+		vulnAPI.getPackages.mockResolvedValue([
+			pkg("openssl"),
+			pkg("rpcbind", { fixable: 0, no_fix: 1, fix_version: null }),
+		]);
+		vulnAPI.getInstalls.mockResolvedValue([
+			{ ...install("h1", "libssl3"), hostname: "alpha" },
+			{ ...install("h2", "libssl3", "not_offered"), hostname: "beta" },
+		]);
+		renderPage("/vulnerabilities?tab=packages");
+		const table = await screen.findByRole("table", { name: "Packages" });
+		expect(
+			within(table).queryByRole("button", { name: "Select rpcbind" }),
+		).not.toBeInTheDocument();
+		fireEvent.click(within(table).getByRole("button", { name: "openssl" }));
+		const dialog = await screen.findByRole("dialog", { name: "openssl" });
+		expect(await within(dialog).findByText("beta")).toBeInTheDocument();
+		fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
+		fireEvent.click(
+			within(table).getByRole("button", { name: "Select openssl" }),
+		);
+		fireEvent.click(screen.getByRole("button", { name: "Patch selected (1)" }));
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual(["h1"]);
+		expect(patchWizard.props.packageNames).toEqual(["libssl3"]);
+	});
+
 	it("patches the chosen actions in one go", async () => {
 		const upgrade = (id, hosts, packages) => ({
 			...actionsFixture[1],
@@ -378,7 +417,7 @@ describe("Vulnerabilities page", () => {
 
 	it("passes CVE filters from the URL to the API", async () => {
 		renderPage(
-			"/vulnerabilities?tab=cves&severity=critical&kev=1&host_id=h-web&status=no_fix",
+			"/vulnerabilities?tab=cves&severity=critical&kev=1&host_id=h-web&status=no_fix&sort=cvss&order=asc",
 		);
 		await screen.findAllByText("CVE-2026-0001");
 		expect(vulnAPI.getCves).toHaveBeenCalledWith(
@@ -387,7 +426,8 @@ describe("Vulnerabilities page", () => {
 				kev: "true",
 				host_id: "h-web",
 				status: "no_fix",
-				fixable: "false",
+				sort: "cvss",
+				order: "asc",
 				page: 1,
 			}),
 		);
@@ -425,10 +465,10 @@ describe("Vulnerabilities page", () => {
 	it("clears the search box and URL with Clear all", async () => {
 		renderPage("/vulnerabilities?tab=cves&search=openssl&severity=high");
 		const box = await screen.findByRole("searchbox", {
-			name: /search cve id/i,
+			name: /search cve, package/i,
 		});
 		expect(box).toHaveValue("openssl");
-		fireEvent.click(screen.getByRole("button", { name: "Clear all" }));
+		fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
 		await waitFor(() => expect(box).toHaveValue(""));
 		await new Promise((r) => setTimeout(r, 600));
 		expect(box).toHaveValue("");

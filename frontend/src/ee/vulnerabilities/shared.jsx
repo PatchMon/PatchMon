@@ -32,6 +32,16 @@ export const KevBadge = ({ kev }) =>
 		</span>
 	) : null;
 
+export const KevMark = () => (
+	<span
+		className="inline-flex text-red-700 dark:text-red-300"
+		title="Known to be exploited (CISA catalogue)"
+	>
+		<Siren className="h-4 w-4" aria-hidden="true" />
+		<span className="sr-only">Known exploited</span>
+	</span>
+);
+
 export const ExploitBadge = ({ exploit }) =>
 	exploit ? (
 		<span

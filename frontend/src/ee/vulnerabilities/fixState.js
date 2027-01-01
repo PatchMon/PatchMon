@@ -21,6 +21,18 @@ export const FIX_STATES = {
 	resolved: { label: "Resolved", badge: "badge-secondary" },
 };
 
+export const FIX_TEXT = {
+	fixable: "The repositories of these hosts offer the update.",
+	reboot_required:
+		"The update is installed, but the old version is still running. Restart the host to use it.",
+	not_offered:
+		"A fixed version exists, but the repositories of these hosts do not offer it. Refresh the package lists, or turn on the repository that has it. Until then, limit who can reach the program.",
+	no_fix:
+		"Nobody has published a fixed version yet. Until then, limit who can reach the program, turn off the affected feature, or remove the package if you do not need it.",
+	unconfirmed:
+		"The distribution has not said yet whether it is affected or when it fixes this.",
+};
+
 export const fixLabel = (state) =>
 	FIX_STATES[state]?.short ?? FIX_STATES[state]?.label ?? null;
 

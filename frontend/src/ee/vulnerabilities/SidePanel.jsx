@@ -60,7 +60,14 @@ export const usePanelSteps = ({
 	}, [openKey]);
 };
 
-const SidePanel = ({ title, badges, closeLabel, onClose, children }) => {
+const SidePanel = ({
+	title,
+	badges,
+	closeLabel,
+	onClose,
+	wide = false,
+	children,
+}) => {
 	const titleId = useId();
 	const isGlass = Boolean(useThemeOptional()?.isGlass);
 	const panelRef = useRef(null);
@@ -91,7 +98,7 @@ const SidePanel = ({ title, badges, closeLabel, onClose, children }) => {
 							? { backgroundColor: "var(--glass-surface-solid)" }
 							: undefined
 					}
-					className={`relative z-10 h-full w-full sm:max-w-[30rem] shadow-xl flex flex-col ${isGlass ? "" : "bg-white dark:bg-secondary-800"}`}
+					className={`relative z-10 h-full w-full shadow-xl flex flex-col ${wide ? "sm:max-w-xl" : "sm:max-w-[30rem]"} ${isGlass ? "" : "bg-white dark:bg-secondary-800"}`}
 				>
 					<div className="px-4 sm:px-6 py-4 border-b border-secondary-200 dark:border-secondary-600 flex items-start justify-between gap-3 flex-shrink-0">
 						<div className="min-w-0">

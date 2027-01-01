@@ -1,5 +1,4 @@
-const BUTTON =
-	"px-2.5 py-0 h-7 min-h-[44px] sm:min-h-[28px] text-xs whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed";
+import { ROW_BUTTON } from "./listControls";
 
 const ActionButton = ({ row, actions, onOpen }) => {
 	const on = `${row.title} on ${row.hosts.length} ${row.hosts.length === 1 ? "host" : "hosts"}`;
@@ -10,7 +9,7 @@ const ActionButton = ({ row, actions, onOpen }) => {
 				onClick={() => actions.patch([row])}
 				disabled={actions.patching}
 				aria-label={`Patch: ${on}`}
-				className={`btn-primary ${BUTTON}`}
+				className={`btn-primary ${ROW_BUTTON}`}
 			>
 				Patch
 			</button>
@@ -22,7 +21,7 @@ const ActionButton = ({ row, actions, onOpen }) => {
 				type="button"
 				onClick={() => actions.reboot(row)}
 				aria-label={`Reboot: ${on}`}
-				className={`btn-outline ${BUTTON}`}
+				className={`btn-outline ${ROW_BUTTON}`}
 			>
 				Reboot
 			</button>
@@ -35,7 +34,7 @@ const ActionButton = ({ row, actions, onOpen }) => {
 			onClick={() => onOpen(row)}
 			aria-haspopup="dialog"
 			aria-label={`${label}: ${on}`}
-			className={`btn-outline ${BUTTON}`}
+			className={`btn-outline ${ROW_BUTTON}`}
 		>
 			{label}
 		</button>

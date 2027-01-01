@@ -161,7 +161,7 @@ const SelectButton = ({ checked, onToggle, label, className = "" }) => (
 );
 
 const HeaderCell = ({ column, sort, onSort }) => {
-	const state = sort?.field === column.sort ? sort.order : null;
+	const state = sort && sort.field === column.sort ? sort.order : null;
 	const label = column.sort ? (
 		<button
 			type="button"
@@ -213,6 +213,7 @@ const FitTable = ({
 	onSort,
 	selection,
 	rowAction,
+	actionWidth = ACTION_WIDTH,
 	onOpen,
 	openKey,
 	renderCard,
@@ -239,7 +240,7 @@ const FitTable = ({
 		: [];
 	const allSelected =
 		selectable.length > 0 && selectable.every((k) => selection.keys.has(k));
-	const sides = (selection ? SELECT_WIDTH : 0) + (rowAction ? ACTION_WIDTH : 0);
+	const sides = (selection ? SELECT_WIDTH : 0) + (rowAction ? actionWidth : 0);
 	const width = useAreaWidth(areaRef);
 	const columns = dropsColumns ? fitColumns(wanted, width - sides) : wanted;
 	const minWidth = sides + widthOf(columns);
@@ -269,7 +270,7 @@ const FitTable = ({
 											style={c.width ? { width: c.width } : undefined}
 										/>
 									))}
-									{rowAction && <col style={{ width: ACTION_WIDTH }} />}
+									{rowAction && <col style={{ width: actionWidth }} />}
 								</colgroup>
 								<thead className="bg-secondary-50 dark:bg-secondary-700">
 									<tr>
@@ -336,7 +337,19 @@ const FitTable = ({
 															className="truncate"
 															title={c.text?.(row) || undefined}
 														>
-															{c.cell(row)}
+															{c.opens && onOpen ? (
+																<button
+																	type="button"
+																	onClick={() => onOpen(row)}
+																	aria-haspopup="dialog"
+																	className="max-w-full truncate align-middle text-left hover:underline rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+																>
+																	{c.cell(row)}
+																</button>
+															) : (
+																c.cell(row)
+															)}
+															{c.after?.(row)}
 														</div>
 													</td>
 												))}

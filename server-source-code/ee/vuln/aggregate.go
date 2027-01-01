@@ -30,6 +30,7 @@ type cveAgg struct {
 	HostCount      int        `json:"host_count"`
 	Hosts          []hostRef  `json:"hosts"`
 	Packages       []string   `json:"packages"`
+	CanPatch       bool       `json:"can_patch"`
 }
 
 type packageAgg struct {

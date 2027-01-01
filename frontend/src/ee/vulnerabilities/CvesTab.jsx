@@ -1,60 +1,66 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { Bug, Search, X } from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { Bug, ScanSearch, Search, X } from "lucide-react";
+import { useRef } from "react";
+import FitTable, { useTableRows } from "../../components/ui/FitTable";
 import LoadingBlock from "../../components/ui/LoadingBlock";
-import TableShell from "../../components/ui/TableShell";
+import { useColumnChoice } from "../../hooks/useColumnChoice";
+import { useClientMode } from "../msp/useClientMode";
+import { FIX_FILTER_STATES, fixLabel } from "./fixState";
+import {
+	ClearFilters,
+	ColumnsButton,
+	FilterToggle,
+	FixSelect,
+	HostScopeSelect,
+	listFilter,
+	ROW_BUTTON,
+	SeveritySelect,
+	severityFilter,
+} from "./listControls";
+import { usePanelSteps } from "./SidePanel";
 import {
 	EmptyState,
 	ErrorPanel,
-	ExploitBadge,
 	KevBadge,
-	Pager,
-	ROW_CLASS,
-	SELECT_CLASS,
+	KevMark,
 	SearchBox,
 	SeverityBadge,
 	StatusBadge,
-	TABLE_CLASS,
-	TBODY_CLASS,
-	TD_CLASS,
-	TH_CLASS,
-	THEAD_CLASS,
 	useUrlSearch,
 } from "./shared";
+import { useListParams } from "./useListParams";
 import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
 import { asItems, vulnAPI, vulnKeys } from "./vulnApi";
-import {
-	firstSentence,
-	formatCvss,
-	formatEpss,
-	SEVERITIES,
-	SEVERITY_META,
-	STATUS_META,
-} from "./vulnUtils";
+import { firstSentence, formatCvss, formatEpss } from "./vulnUtils";
 
-const PAGE_SIZE = 50;
-
-export const FILTER_PARAMS = [
+const FILTERS = [
 	"search",
 	"severity",
 	"status",
 	"kev",
+	"exploit",
+	"exposed",
 	"host_id",
-	"page",
+	"group_id",
+	"package",
 ];
+const ASCENDING = ["cve", "package"];
 
-export const cveQueryParams = (sp) => {
-	const status = sp.get("status") || undefined;
+export const cveQueryParams = (params) => {
+	const flag = (key) => (params.get(key) === "1" ? "true" : undefined);
 	return {
-		search: sp.get("search") || undefined,
-		severity: sp.get("severity") || undefined,
-		status,
-		fixable:
-			status === "fixable" ? "true" : status === "no_fix" ? "false" : undefined,
-		kev: sp.get("kev") === "1" ? "true" : undefined,
-		host_id: sp.get("host_id") || undefined,
-		page: Number(sp.get("page")) || 1,
-		page_size: PAGE_SIZE,
+		search: params.get("search") || undefined,
+		severity: params.get("severity") || undefined,
+		status: params.get("status") || undefined,
+		kev: flag("kev"),
+		exploit: flag("exploit"),
+		exposed: flag("exposed"),
+		host_id: params.get("host_id") || undefined,
+		group_id: params.get("group_id") || undefined,
+		package: params.get("package") || undefined,
+		sort: params.sort?.field,
+		order: params.sort?.order,
+		page: params.page,
 	};
 };
 
@@ -62,265 +68,362 @@ const hostLabel = (row) => {
 	const hosts = row.hosts || [];
 	const n = row.hosts_count ?? hosts.length;
 	if (n === 1 && hosts[0]?.hostname) return hosts[0].hostname;
-	return `${n} ${n === 1 ? "host" : "hosts"}`;
+	return `${n.toLocaleString("en-GB")} ${n === 1 ? "host" : "hosts"}`;
 };
+
+const packageNames = (row) =>
+	(row.packages || []).map((p) => (typeof p === "string" ? p : p?.name));
 
 const packagesLabel = (row) => {
-	const pk = (row.packages || []).map((p) =>
-		typeof p === "string" ? p : p?.name,
-	);
-	if (pk.length <= 2) return pk.join(", ");
-	return `${pk.slice(0, 2).join(", ")} +${pk.length - 2}`;
+	const names = packageNames(row);
+	if (names.length <= 2) return names.join(", ");
+	return `${names.slice(0, 2).join(", ")} +${names.length - 2}`;
 };
 
-const CvesTab = ({ onOpenCve, hostName }) => {
-	const [sp, setSp] = useSearchParams();
+const publishedText = (row) => {
+	const d = new Date(row.published ?? Number.NaN);
+	return Number.isNaN(d.getTime())
+		? "-"
+		: d.toLocaleDateString("en-GB", {
+				day: "numeric",
+				month: "short",
+				year: "numeric",
+			});
+};
+
+const COLUMNS = [
+	{
+		id: "cve",
+		label: "CVE",
+		sort: "cve",
+		width: 150,
+		text: (r) => r.id,
+		opens: true,
+		cell: (r) => <span className="font-mono">{r.id}</span>,
+		after: (r) =>
+			r.kev && (
+				<span className="ml-1.5 align-middle">
+					<KevMark />
+				</span>
+			),
+	},
+	{
+		id: "summary",
+		label: "What it is",
+		min: 160,
+		text: (r) => firstSentence(r.summary),
+		cell: (r) => (
+			<span className="text-secondary-600 dark:text-white/80">
+				{r.summary ? firstSentence(r.summary) : "No summary yet"}
+			</span>
+		),
+	},
+	{
+		id: "severity",
+		label: "Severity",
+		sort: "severity",
+		width: 118,
+		cell: (r) => <SeverityBadge severity={r.severity} />,
+	},
+	{
+		id: "cvss",
+		label: "CVSS",
+		sort: "cvss",
+		width: 72,
+		className: "tabular-nums",
+		cell: (r) => formatCvss(r.cvss),
+	},
+	{
+		id: "epss",
+		label: "EPSS",
+		title: "How likely it is to be exploited in the next 30 days",
+		sort: "epss",
+		width: 70,
+		drop: 1,
+		className: "tabular-nums",
+		cell: (r) => formatEpss(r.epss),
+	},
+	{
+		id: "exploit",
+		label: "Exploit",
+		width: 84,
+		hidden: true,
+		cell: (r) => (r.has_exploit ? "Public" : "-"),
+	},
+	{
+		id: "published",
+		label: "Published",
+		sort: "published",
+		width: 112,
+		hidden: true,
+		cell: publishedText,
+	},
+	{
+		id: "packages",
+		label: "Packages",
+		sort: "package",
+		width: 130,
+		drop: 2,
+		className: "font-mono text-xs",
+		text: (r) => packageNames(r).join(", "),
+		cell: packagesLabel,
+	},
+	{
+		id: "hosts",
+		label: "Hosts",
+		sort: "hosts",
+		width: 124,
+		drop: 3,
+		text: (r) => (r.hosts || []).map((h) => h.hostname).join(", "),
+		cell: hostLabel,
+	},
+	{
+		id: "fix",
+		label: "Fix",
+		sort: "fix",
+		width: 162,
+		cell: (r) => <StatusBadge status={r.status} />,
+	},
+];
+
+const FilterChip = ({ label, onClear, clearLabel }) => (
+	<span className="badge-primary gap-1 max-w-full">
+		<span className="truncate">{label}</span>
+		<button
+			type="button"
+			onClick={onClear}
+			aria-label={clearLabel}
+			className="ml-1 rounded hover:bg-primary-200 dark:hover:bg-primary-800"
+		>
+			<X className="h-3 w-3" />
+		</button>
+	</span>
+);
+
+const CveMobileCard = ({ row, action, onOpen }) => (
+	<>
+		<button
+			type="button"
+			onClick={() => onOpen(row.id)}
+			className="w-full text-left"
+		>
+			<span className="flex items-center justify-between gap-2">
+				<span className="font-mono text-base font-semibold text-primary-700 dark:text-primary-300">
+					{row.id}
+				</span>
+				<SeverityBadge severity={row.severity} />
+			</span>
+			<span className="mt-2 flex flex-wrap gap-2">
+				<KevBadge kev={row.kev} />
+				<StatusBadge status={row.status} />
+			</span>
+			{row.summary && (
+				<span className="mt-2 block text-sm text-secondary-600 dark:text-white/80">
+					{firstSentence(row.summary)}
+				</span>
+			)}
+		</button>
+		<div className="mt-3 pt-3 border-t border-secondary-200 dark:border-secondary-600 flex items-center justify-between gap-3">
+			<span className="min-w-0 text-xs text-secondary-600 dark:text-white/80 [overflow-wrap:anywhere]">
+				CVSS {formatCvss(row.cvss)}, EPSS {formatEpss(row.epss)}
+				<br />
+				<span className="font-mono">{packagesLabel(row)}</span>,{" "}
+				{hostLabel(row)}
+			</span>
+			{action}
+		</div>
+	</>
+);
+
+const CvesTab = ({ onOpenCve, hostName, onPatchCve, patching }) => {
+	const params = useListParams({ ascending: ASCENDING });
+	const clientMode = useClientMode();
 	const coverage = useVulnCoverage();
 	const nothingChecked = useNothingChecked();
 	const [search, setSearch] = useUrlSearch("search");
-	const params = cveQueryParams(sp);
+	const areaRef = useRef(null);
+	const pageSize = useTableRows(areaRef);
+	const choice = useColumnChoice("vuln-cves", COLUMNS);
+	const query = { ...cveQueryParams(params), page_size: pageSize };
 
-	const setParam = (key, value) =>
-		setSp(
-			(prev) => {
-				const next = new URLSearchParams(prev);
-				if (
-					value === undefined ||
-					value === null ||
-					value === "" ||
-					value === "all"
-				) {
-					next.delete(key);
-				} else {
-					next.set(key, String(value));
-				}
-				if (key !== "page") next.delete("page");
-				return next;
-			},
-			{ replace: true },
-		);
-
-	const { data, isLoading, error, refetch, isFetching } = useQuery({
-		queryKey: vulnKeys.cves(params),
-		queryFn: () => vulnAPI.getCves(params),
+	const { data, error, refetch, isFetching } = useQuery({
+		queryKey: vulnKeys.cves(query),
+		queryFn: () => vulnAPI.getCves(query),
 		placeholderData: keepPreviousData,
+		enabled: Boolean(pageSize),
 	});
-	const rows = asItems(data);
+	const rows = asItems(data).slice(0, pageSize || undefined);
 	const total = data?.total ?? rows.length;
-	const filtersActive = FILTER_PARAMS.some((k) => k !== "page" && sp.get(k));
+	const filtersActive = FILTERS.some((k) => params.get(k));
 
-	const clearAll = () =>
-		setSp(
-			(prev) => {
-				const next = new URLSearchParams(prev);
-				for (const k of FILTER_PARAMS) next.delete(k);
-				return next;
-			},
-			{ replace: true },
+	usePanelSteps({
+		openKey: params.get("cve"),
+		keys: rows.map((r) => r.id),
+		page: params.page,
+		pages: Math.max(1, Math.ceil(total / (pageSize || 1))),
+		onPage: params.setPage,
+		onOpen: onOpenCve,
+	});
+
+	const filters = {
+		severity: severityFilter(params, [
+			"critical",
+			"high",
+			"medium",
+			"low",
+			"unknown",
+		]),
+		fix: listFilter(params, "status", FIX_FILTER_STATES, fixLabel),
+	};
+	const columns = choice.visible.map((c) =>
+		filters[c.id] ? { ...c, filter: filters[c.id] } : c,
+	);
+
+	let state = null;
+	if (error && !data) state = <ErrorPanel error={error} onRetry={refetch} />;
+	else if (!data) state = <LoadingBlock />;
+	else if (total === 0)
+		state = filtersActive ? (
+			<EmptyState icon={Search} title="No CVEs match your filters">
+				Try adjusting your search terms or filters.
+			</EmptyState>
+		) : (
+			<EmptyState
+				icon={nothingChecked ? ScanSearch : Bug}
+				title={nothingChecked ? "Not checked yet" : "No open CVEs"}
+				note={coverage}
+			>
+				{nothingChecked
+					? null
+					: "No installed package matches a known vulnerability."}
+			</EmptyState>
 		);
+
+	const toggle = (key) =>
+		params.set({ [key]: params.get(key) === "1" ? null : "1" });
+	const host = params.get("host_id");
+	const packageName = params.get("package");
 
 	return (
-		<div className="card p-4 sm:p-6 flex flex-col gap-4">
-			<div className="flex flex-col lg:flex-row gap-3">
-				<SearchBox
-					value={search}
-					onChange={setSearch}
-					placeholder="Search CVE ID, package or summary"
-				/>
-				<div className="grid grid-cols-2 sm:flex gap-2">
-					<select
-						className={SELECT_CLASS}
-						value={sp.get("severity") || "all"}
-						onChange={(e) => setParam("severity", e.target.value)}
-						aria-label="Severity"
-					>
-						<option value="all">All severities</option>
-						{SEVERITIES.map((s) => (
-							<option key={s} value={s}>
-								{SEVERITY_META[s].label}
-							</option>
-						))}
-						<option value="unknown">Unknown</option>
-					</select>
-					<select
-						className={SELECT_CLASS}
-						value={sp.get("status") || "all"}
-						onChange={(e) => setParam("status", e.target.value)}
-						aria-label="Fix status"
-					>
-						<option value="all">Any fix status</option>
-						{Object.entries(STATUS_META)
-							.filter(([k]) => k !== "resolved")
-							.map(([k, m]) => (
-								<option key={k} value={k}>
-									{m.short ?? m.label}
-								</option>
-							))}
-					</select>
-					<button
-						type="button"
-						onClick={() => setParam("kev", sp.get("kev") === "1" ? null : "1")}
-						aria-pressed={sp.get("kev") === "1"}
-						className={`btn-outline min-h-[44px] sm:min-h-0 whitespace-nowrap col-span-2 sm:col-span-1 ${
-							sp.get("kev") === "1"
-								? "ring-2 ring-primary-500 bg-primary-50 dark:bg-primary-900/20"
-								: ""
-						}`}
-					>
-						Known exploited only
-					</button>
+		<>
+			<div className="card flex-shrink-0 px-3 py-2.5 flex flex-col gap-2.5">
+				<div className="flex flex-col sm:flex-row sm:flex-wrap gap-2 sm:items-center">
+					<div className="flex sm:min-w-[11rem] flex-1">
+						<SearchBox
+							value={search}
+							onChange={setSearch}
+							placeholder="Search CVE, package or host"
+							compact
+						/>
+					</div>
+					<div className="grid grid-cols-2 gap-2 sm:contents">
+						<SeveritySelect params={params} unknown />
+						<FixSelect params={params} />
+						{!clientMode && (
+							<HostScopeSelect
+								params={params}
+								all="All hosts"
+								className="sm:max-w-[10rem]"
+							/>
+						)}
+						<FilterToggle
+							on={params.get("exploit") === "1"}
+							onClick={() => toggle("exploit")}
+						>
+							Exploit public
+						</FilterToggle>
+						<FilterToggle
+							on={params.get("kev") === "1"}
+							onClick={() => toggle("kev")}
+						>
+							Known exploited
+						</FilterToggle>
+						<FilterToggle
+							on={params.get("exposed") === "1"}
+							onClick={() => toggle("exposed")}
+						>
+							On an open port
+						</FilterToggle>
+						<ColumnsButton choice={choice} iconOnly />
+					</div>
 				</div>
+				{filtersActive && (
+					<div className="flex flex-wrap items-center gap-2 text-sm">
+						{host && (
+							<FilterChip
+								label={`Host: ${hostName || host}`}
+								onClear={() => params.set({ host_id: null })}
+								clearLabel="Clear host filter"
+							/>
+						)}
+						{packageName && (
+							<FilterChip
+								label={`Package: ${packageName}`}
+								onClear={() => params.set({ package: null })}
+								clearLabel="Clear package filter"
+							/>
+						)}
+						<ClearFilters
+							show
+							onClear={() => {
+								setSearch("");
+								params.set(Object.fromEntries(FILTERS.map((k) => [k, null])));
+							}}
+						/>
+					</div>
+				)}
 			</div>
-
-			{(sp.get("host_id") || filtersActive) && (
-				<div className="flex flex-wrap items-center gap-2 text-sm">
-					{sp.get("host_id") && (
-						<span className="badge-primary gap-1">
-							Host: {hostName || sp.get("host_id")}
+			<div className="card min-h-0 flex-1 px-3 pt-3 pb-2 flex flex-col">
+				<FitTable
+					areaRef={areaRef}
+					pageSize={pageSize}
+					label="CVEs"
+					columns={columns}
+					dropsColumns={choice.isDefault}
+					rows={rows}
+					rowLabel={(r) => r.id}
+					total={total}
+					page={params.page}
+					onPage={params.setPage}
+					one="CVE"
+					many="CVEs"
+					sort={params.sort}
+					onSort={params.onSort}
+					onOpen={(r) => onOpenCve(r.id)}
+					openKey={params.get("cve")}
+					busy={isFetching}
+					actionWidth={84}
+					rowAction={(r) =>
+						onPatchCve && r.can_patch ? (
 							<button
 								type="button"
-								onClick={() => setParam("host_id", null)}
-								aria-label="Clear host filter"
-								className="ml-1 rounded hover:bg-primary-200 dark:hover:bg-primary-800"
+								onClick={() => onPatchCve(r.id)}
+								disabled={patching}
+								aria-label={`Patch ${r.id}`}
+								className={`btn-primary ${ROW_BUTTON}`}
 							>
-								<X className="h-3 w-3" />
+								Patch
 							</button>
-						</span>
+						) : (
+							<button
+								type="button"
+								onClick={() => onOpenCve(r.id)}
+								aria-haspopup="dialog"
+								aria-label={`Details of ${r.id}`}
+								className={`btn-outline ${ROW_BUTTON}`}
+							>
+								Details
+							</button>
+						)
+					}
+					renderCard={(r, { action }) => (
+						<CveMobileCard row={r} action={action} onOpen={onOpenCve} />
 					)}
-					{filtersActive && (
-						<button
-							type="button"
-							onClick={clearAll}
-							className="text-primary-600 dark:text-primary-400 hover:underline min-h-[44px] sm:min-h-0"
-						>
-							Clear all
-						</button>
-					)}
-				</div>
-			)}
-
-			{isLoading ? (
-				<LoadingBlock />
-			) : error && !data ? (
-				<ErrorPanel error={error} onRetry={refetch} />
-			) : rows.length === 0 ? (
-				filtersActive ? (
-					<EmptyState icon={Search} title="No CVEs match your filters">
-						Try adjusting your search terms or filters.
-					</EmptyState>
-				) : (
-					<EmptyState
-						icon={Bug}
-						title={nothingChecked ? "Not checked yet" : "No open CVEs"}
-						note={coverage}
-					>
-						{nothingChecked
-							? null
-							: "No installed package matches a known vulnerability."}
-					</EmptyState>
-				)
-			) : (
-				<div aria-busy={isFetching || undefined}>
-					<TableShell className="hidden md:block">
-						<table className={TABLE_CLASS}>
-							<thead className={THEAD_CLASS}>
-								<tr>
-									<th className={TH_CLASS}>CVE and summary</th>
-									<th className={TH_CLASS}>Severity</th>
-									<th className={TH_CLASS}>CVSS</th>
-									<th className={TH_CLASS}>EPSS</th>
-									<th className={TH_CLASS}>Fix status</th>
-									<th className={TH_CLASS}>Packages</th>
-									<th className={TH_CLASS}>Hosts</th>
-								</tr>
-							</thead>
-							<tbody className={TBODY_CLASS}>
-								{rows.map((r) => (
-									<tr key={r.id} className={ROW_CLASS}>
-										<td className={`${TD_CLASS} min-w-[20rem] max-w-xl`}>
-											<div className="flex flex-wrap items-center gap-2">
-												<button
-													type="button"
-													onClick={() => onOpenCve(r.id)}
-													className="font-mono text-primary-700 dark:text-primary-300 hover:underline whitespace-nowrap"
-												>
-													{r.id}
-												</button>
-												<KevBadge kev={r.kev} />
-												<ExploitBadge exploit={r.has_exploit} />
-											</div>
-											{r.summary && (
-												<p className="mt-1 text-xs text-secondary-600 dark:text-white/70">
-													{firstSentence(r.summary)}
-												</p>
-											)}
-										</td>
-										<td className={TD_CLASS}>
-											<SeverityBadge severity={r.severity} />
-										</td>
-										<td className={`${TD_CLASS} tabular-nums`}>
-											{formatCvss(r.cvss)}
-										</td>
-										<td className={`${TD_CLASS} tabular-nums`}>
-											{formatEpss(r.epss)}
-										</td>
-										<td className={`${TD_CLASS} whitespace-nowrap`}>
-											<StatusBadge status={r.status} />
-										</td>
-										<td className={`${TD_CLASS} font-mono text-xs`}>
-											{packagesLabel(r)}
-										</td>
-										<td className={`${TD_CLASS} whitespace-nowrap`}>
-											{hostLabel(r)}
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
-					</TableShell>
-					<ul className="md:hidden space-y-3" data-glass-table>
-						{rows.map((r) => (
-							<li key={r.id}>
-								<button
-									type="button"
-									onClick={() => onOpenCve(r.id)}
-									className="card w-full text-left p-4 space-y-2"
-								>
-									<div className="flex items-center justify-between gap-2">
-										<span className="font-mono text-base font-semibold text-primary-700 dark:text-primary-300">
-											{r.id}
-										</span>
-										<SeverityBadge severity={r.severity} />
-									</div>
-									<div className="flex flex-wrap gap-2">
-										<KevBadge kev={r.kev} />
-										<ExploitBadge exploit={r.has_exploit} />
-										<StatusBadge status={r.status} />
-									</div>
-									{r.summary && (
-										<p className="text-sm text-secondary-600 dark:text-white/80">
-											{firstSentence(r.summary)}
-										</p>
-									)}
-									<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 grid grid-cols-2 gap-1 text-xs text-secondary-600 dark:text-white/80">
-										<span>CVSS {formatCvss(r.cvss)}</span>
-										<span>EPSS {formatEpss(r.epss)}</span>
-										<span className="font-mono">{packagesLabel(r)}</span>
-										<span>{hostLabel(r)}</span>
-									</div>
-								</button>
-							</li>
-						))}
-					</ul>
-					<Pager
-						page={params.page}
-						pageSize={PAGE_SIZE}
-						total={total}
-						onPage={(p) => setParam("page", p)}
-					/>
-				</div>
-			)}
-		</div>
+				>
+					{state}
+				</FitTable>
+			</div>
+		</>
 	);
 };
 

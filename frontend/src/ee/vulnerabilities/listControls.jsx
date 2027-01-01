@@ -34,13 +34,20 @@ export const listFilter = (params, key, options, labelFor) => ({
 	onClear: () => params.set({ [key]: null }),
 });
 
-export const ListSelect = ({ label, values, all, options, onChange }) => {
+export const ListSelect = ({
+	label,
+	values,
+	all,
+	options,
+	onChange,
+	className = "",
+}) => {
 	const listed =
 		values.length === 1 && options.some((o) => o.value === values[0]);
 	const value = values.length === 0 ? "all" : listed ? values[0] : SEVERAL;
 	return (
 		<select
-			className={`${SELECT_CLASS} sm:h-9 sm:py-0`}
+			className={`${SELECT_CLASS} sm:h-9 sm:py-0 ${className}`}
 			value={value}
 			onChange={(e) =>
 				onChange(e.target.value === "all" ? null : e.target.value)
@@ -78,6 +85,7 @@ export const SeveritySelect = ({ params, unknown = false }) => (
 export const FixSelect = ({ params, param = "status" }) => (
 	<ListSelect
 		label="Fix"
+		className="sm:max-w-[9.5rem]"
 		all="Any fix status"
 		values={params.list(param)}
 		options={FIX_FILTER_STATES.map((value) => ({
@@ -90,7 +98,11 @@ export const FixSelect = ({ params, param = "status" }) => (
 
 const nameOf = (h) => h.friendly_name || h.hostname || h.id;
 
-export const HostScopeSelect = ({ params }) => {
+export const HostScopeSelect = ({
+	params,
+	all = "All hosts and groups",
+	className = "sm:max-w-[13rem]",
+}) => {
 	const { data: groups = [] } = useQuery(hostGroupsQuery);
 	const { data: hosts = [] } = useQuery(hostNamesQuery);
 	const group = params.get("group_id");
@@ -102,7 +114,7 @@ export const HostScopeSelect = ({ params }) => {
 		hosts.some((h) => h.id === host);
 	return (
 		<select
-			className={`${SELECT_CLASS} sm:h-9 sm:py-0 sm:max-w-[13rem]`}
+			className={`${SELECT_CLASS} sm:h-9 sm:py-0 ${className}`}
 			value={value}
 			onChange={(e) => {
 				const [kind, id] = [e.target.value[0], e.target.value.slice(2)];
@@ -113,7 +125,7 @@ export const HostScopeSelect = ({ params }) => {
 			}}
 			aria-label="Hosts and groups"
 		>
-			<option value="all">All hosts and groups</option>
+			<option value="all">{all}</option>
 			{!known && (
 				<option value={value}>
 					{group ? "Selected group" : "Selected host"}
@@ -166,7 +178,33 @@ export const useHostScope = (params) => {
 	return { ids, isLoading: false };
 };
 
-export const ColumnsButton = ({ choice }) => {
+export const ROW_BUTTON =
+	"px-2.5 py-0 h-7 min-h-[44px] sm:min-h-[28px] text-xs whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed";
+
+export const toggleKeys = (setChosen) => (keys, on) =>
+	setChosen((prev) => {
+		const next = new Set(prev);
+		for (const k of keys) {
+			if (on) next.add(k);
+			else next.delete(k);
+		}
+		return next;
+	});
+
+export const FilterToggle = ({ on, onClick, children }) => (
+	<button
+		type="button"
+		onClick={onClick}
+		aria-pressed={on}
+		className={`btn-outline px-2.5 py-0 min-h-[44px] sm:min-h-0 sm:h-9 text-sm whitespace-nowrap ${
+			on ? "ring-2 ring-primary-500 bg-primary-50 dark:bg-primary-900/20" : ""
+		}`}
+	>
+		{children}
+	</button>
+);
+
+export const ColumnsButton = ({ choice, iconOnly = false }) => {
 	const [open, setOpen] = useState(false);
 	return (
 		<>
@@ -177,7 +215,7 @@ export const ColumnsButton = ({ choice }) => {
 				className="btn-outline hidden md:inline-flex gap-2 px-2.5 h-9 text-sm"
 			>
 				<Columns className="h-4 w-4 flex-shrink-0" />
-				<span className="hidden xl:inline">Columns</span>
+				{!iconOnly && <span className="hidden xl:inline">Columns</span>}
 			</button>
 			{open && (
 				<ColumnSettingsModal

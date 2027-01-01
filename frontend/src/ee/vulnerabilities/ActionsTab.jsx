@@ -24,6 +24,7 @@ import {
 	listFilter,
 	SeveritySelect,
 	severityFilter,
+	toggleKeys,
 	useHostScope,
 } from "./listControls";
 import { usePanelSteps } from "./SidePanel";
@@ -68,6 +69,7 @@ const COLUMNS = [
 		sort: "action",
 		min: 200,
 		text: (r) => r.title,
+		opens: true,
 		cell: (r) => <span className="font-medium">{r.title}</span>,
 	},
 	{
@@ -247,15 +249,7 @@ const ActionsTab = ({
 		? {
 				keys: chosen,
 				can: (r) => r.canPatch,
-				set: (keys, on) =>
-					setChosen((prev) => {
-						const next = new Set(prev);
-						for (const k of keys) {
-							if (on) next.add(k);
-							else next.delete(k);
-						}
-						return next;
-					}),
+				set: toggleKeys(setChosen),
 			}
 		: undefined;
 

@@ -5,7 +5,10 @@ import { mergeColumns } from "../../hooks/useColumnChoice";
 import { rowsThatFit } from "../../hooks/useFitRows";
 import { actionRows, onHosts, viewOfKind } from "../vulnerabilities/actionRows";
 import { packageFixState } from "../vulnerabilities/fixState";
-import { buildPatchTarget } from "../vulnerabilities/patchTarget";
+import {
+	buildInstallTarget,
+	buildPatchTarget,
+} from "../vulnerabilities/patchTarget";
 import { applyListChanges } from "../vulnerabilities/useListParams";
 
 const action = (id, rest = {}) => ({
@@ -174,6 +177,23 @@ describe("what goes to the patch wizard", () => {
 
 	it("offers nothing when the fixes are gone", () => {
 		expect(buildPatchTarget([rows[1]], []).presetHosts).toEqual([]);
+	});
+
+	it("patches a CVE or a package only where a fix is offered, the kernel through its own packages", () => {
+		const installs = [
+			install("a", "openssl", "libssl3"),
+			install("b", "openssl", "libssl3", { status: "not_offered" }),
+			install("a", "tool", "tool", { source: "application" }),
+			install("b", "linux", "linux-image-6", { source: "kernel" }),
+			install("c", "linux", "linux-image-6", { source: "kernel" }),
+		];
+		expect(buildInstallTarget(installs, [rows[2]]).packagesByHost).toEqual({
+			a: ["libssl3"],
+			b: ["linux-generic"],
+		});
+		const one = buildInstallTarget(installs, [rows[2]], "b");
+		expect(one.presetHosts.map((h) => h.id)).toEqual(["b"]);
+		expect(one.packageNames).toEqual(["linux-generic"]);
 	});
 
 	it("leaves the quick review possible for one host", () => {
