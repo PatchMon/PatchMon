@@ -83,6 +83,15 @@ describe.each(["policy", "override"])(
 	},
 );
 
+it("asks for a number when the delay is set here", () => {
+	setup({ patch_delay_type: "delayed" });
+	expect(
+		screen.getByText(
+			"Enter a number. It is not inherited when the delay is set here.",
+		),
+	).toBeInTheDocument();
+});
+
 it("pads a stored time so the field can show it", () => {
 	setup({ patch_delay_type: "fixed_time", fixed_time_utc: "2:00" });
 	expect(screen.getByLabelText("Manual runs start at")).toHaveValue("02:00");

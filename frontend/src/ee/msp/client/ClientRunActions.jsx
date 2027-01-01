@@ -12,6 +12,7 @@ import RemovedPackagesNotice from "../../../components/patching/RemovedPackagesN
 import { useAuth } from "../../../contexts/AuthContext";
 import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
+import { offerImmediate } from "../../../utils/offerImmediate";
 import { patchingAPI } from "../../../utils/patchingApi";
 import { runHostName } from "../../../utils/runOutcome";
 import FleetNotice from "../fleet/FleetNotice";
@@ -98,9 +99,11 @@ const ReviewCard = ({ run, approve, onDecline }) => {
 	);
 };
 
-const retryRun = async (id) => {
+const retryRun = async (id, opts) => {
 	try {
-		return await patchingAPI.retryRun(id);
+		return await (opts
+			? patchingAPI.retryRun(id, opts)
+			: patchingAPI.retryRun(id));
 	} catch (error) {
 		const data = error.response?.data;
 		if (data?.code === "already_retried" && data.patch_run_id) return data;
@@ -119,18 +122,24 @@ const ClientRunActions = ({ run }) => {
 	};
 	const can = runActions(run, accessLost);
 	const open = (text) => (result) => {
+		if (!result) return;
 		if (result.code) toast.info("This run was already retried");
 		else toast.success(text);
 		if (result.patch_run_id) navigate(`/patching/runs/${result.patch_run_id}`);
 	};
 
 	const approve = useClientAction({
-		run: () => patchingAPI.approveRun(run.id),
+		run: () =>
+			offerImmediate(confirm, (opts) =>
+				opts
+					? patchingAPI.approveRun(run.id, opts)
+					: patchingAPI.approveRun(run.id),
+			),
 		onDone: open("Approved"),
 		onRefused,
 	});
 	const retry = useClientAction({
-		run: () => retryRun(run.id),
+		run: () => offerImmediate(confirm, (opts) => retryRun(run.id, opts)),
 		onDone: open("Patch requested"),
 		onRefused,
 	});

@@ -2753,7 +2753,7 @@ function PatchWizardSteps({
 												<div className="flex-1 min-w-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
 														<Shield className="h-3 w-3" />
-														Patch policy
+														Host policy
 													</p>
 													{/* The server honours only default and immediate; any other policy ID would silently no-op. */}
 													<select
@@ -2764,7 +2764,7 @@ function PatchWizardSteps({
 																[target.id]: e.target.value,
 															}))
 														}
-														aria-label={`Patch policy for ${hostLabel}`}
+														aria-label={`Host policy for ${hostLabel}`}
 														className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
 													>
 														<option value="default">
@@ -3397,7 +3397,7 @@ function PatchWizardSteps({
 												<div className="flex-1 min-w-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
 														<Shield className="h-3 w-3" />
-														Patch policy
+														Host policy
 													</p>
 													<p className="text-sm text-secondary-800 dark:text-secondary-200">
 														{override === "immediate"

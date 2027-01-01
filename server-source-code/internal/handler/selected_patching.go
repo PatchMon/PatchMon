@@ -116,9 +116,6 @@ func (h *PatchingHandler) selectedRun(ctx context.Context, hostID string, names 
 }
 
 func (h *PatchingHandler) selectedPlan(ctx context.Context, rv runReview, names []string) (map[string]interface{}, *runRequestError) {
-	if rv.scheduleErr != nil {
-		return nil, badRunRequest("Invalid scheduling policy; ask an operator to correct it")
-	}
 	updates, err := h.patchRuns.SelectedUpdates(ctx, rv.host.ID, names)
 	if err != nil {
 		return nil, badRunRequest("Unable to read selected update inventory")

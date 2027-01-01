@@ -83,14 +83,14 @@ describe("effectiveRows", () => {
 				.flatMap((s) => s.rows)
 				.find((r) => r.key === "schedule.patch_delay_type").value;
 		expect(text({ patch_delay_type: "immediate" })).toBe("Immediately");
-		expect(text({ patch_delay_type: "delayed", delay_minutes: 45 })).toBe(
-			"45 min after someone starts them",
-		);
-		expect(text({ patch_delay_type: "delayed" })).toBe(
+		expect(
+			text({ patch_delay_type: "delayed", manual_delay_minutes: 45 }),
+		).toBe("45 min after someone starts them");
+		expect(text({ patch_delay_type: "delayed", delay_minutes: 30 })).toBe(
 			"After a delay, but no number of minutes is set",
 		);
 		expect(
-			text({ patch_delay_type: "fixed_time", fixed_time_utc: "02:00" }),
+			text({ patch_delay_type: "fixed_time", manual_fixed_time: "02:00" }),
 		).toBe("At 02:00 (organisation time zone)");
 	});
 

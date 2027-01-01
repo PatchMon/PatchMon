@@ -81,4 +81,63 @@ describe("upgrade notes", () => {
 		await user.click(screen.getByRole("button", { name: "Acknowledge" }));
 		expect(acknowledge).toHaveBeenCalledWith("patch_exclusion");
 	});
+
+	it("shows the old and the new start of manual runs", async () => {
+		const user = userEvent.setup();
+		const note = (id, kind, over) => ({
+			id,
+			host_id: id,
+			friendly_name: id,
+			policy_name: "",
+			kind,
+			old_start: { start: "delayed", minutes: 1440 },
+			new_start: { start: "refused" },
+			...over,
+		});
+		upgradeNotes.mockResolvedValue({
+			notes: [
+				note("a", "start_changed", {
+					policy_name: "Nightly",
+					old_start: { start: "fixed_time", time: "02:00" },
+					new_start: {
+						start: "fixed_time",
+						time: "02:00",
+						timezone: "Asia/Tokyo",
+					},
+				}),
+				note("b", "start_changed", {
+					policy_name: "Web",
+					outcome: "ambiguous",
+					new_start: { start: "immediate" },
+				}),
+				note("c", "delay_missing"),
+			],
+			counts: { start_changed: 2, delay_missing: 1 },
+		});
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<MemoryRouter>
+					<UpgradeNotes canWrite />
+				</MemoryRouter>
+			</QueryClientProvider>,
+		);
+		expect(
+			await screen.findByText(
+				"Manual patch runs start at another time on 2 hosts",
+			),
+		).toBeInTheDocument();
+		expect(
+			screen.getByText(
+				"Manual patch runs are refused on 1 host until a start time is set",
+			),
+		).toBeInTheDocument();
+		for (const b of screen.getAllByRole("button", { name: "Show hosts" }))
+			await user.click(b);
+		for (const text of [
+			"Before: at 02:00 (organisation time zone). Now: at 02:00 (Asia/Tokyo), set in Nightly.",
+			"Before: it depended on which of its groups came first. Now: immediately, set in Web.",
+			"Before: 1 day after someone starts them. Now: refused, because its host override sets no start time.",
+		])
+			expect(screen.getByText(text)).toBeInTheDocument();
+	});
 });

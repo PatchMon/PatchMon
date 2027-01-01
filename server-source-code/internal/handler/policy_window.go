@@ -99,9 +99,11 @@ func (h *PoliciesHandler) refuseIncompleteSchedule(w http.ResponseWriter, r *htt
 		writeWindowIncomplete(w, errs, whereOnPolicy)
 		return true
 	}
-	if errs := policy.CheckManualStart(&s, def); len(errs) > 0 {
-		writeValidation(w, prefixSettings(errs))
-		return true
+	if policy.TouchesManualStart(&s) {
+		if errs := policy.CheckManualStart(&s, def); len(errs) > 0 {
+			writeValidation(w, prefixSettings(errs))
+			return true
+		}
 	}
 	return false
 }

@@ -458,7 +458,7 @@ func TestMCPPatchMaintenanceWindow(t *testing.T) {
 	g.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, g.host)
 
 	window, two := *schedule.Load(), int32(120)
-	window.PatchDelayType, window.DelayMinutes = "delayed", &two
+	window.PatchDelayType, window.ManualDelayMinutes = "delayed", &two
 	schedule.Store(&window)
 	late := g.submit(g.preview())
 	if b := late.Body.String(); !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "a delay of 120 minutes") || !strings.Contains(b, "Policy that sets the window: Night shift") || !strings.Contains(b, "can_manage_policies") || strings.Contains(b, "run_id") {
@@ -481,5 +481,14 @@ func TestMCPPatchMaintenanceWindow(t *testing.T) {
 			t.Fatalf("%s: deadline %v err %v", trigger, dl, err)
 		}
 		g.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, g.host)
+	}
+}
+
+func TestMCPPatchNamesThePolicyWithoutAStartTime(t *testing.T) {
+	f := newPatchFixture(t)
+	f.hostPolicy("Lost delay", `{"patch_delay_type":"delayed"}`)
+	b := f.callWithArgs(f.token, "preview_selected_updates", map[string]any{"host_id": f.host, "package_names": []string{f.names}}).Body.String()
+	if !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "Lost delay") || !strings.Contains(b, "no number of minutes") || !strings.Contains(b, "can_manage_policies") || strings.Contains(b, "run immediately") {
+		t.Fatalf("refusal: %s", b)
 	}
 }

@@ -317,8 +317,13 @@ export const patchingAPI = {
 		api.post(`/patching/runs/${id}/retry-validation`).then((res) => res.data),
 	stopRun: (id) =>
 		api.post(`/patching/runs/${id}/stop`).then((res) => res.data),
-	retryRun: (id) =>
-		api.post(`/patching/runs/${id}/retry`).then((res) => res.data),
+	retryRun: (id, opts) =>
+		(opts?.schedule_override
+			? api.post(`/patching/runs/${id}/retry`, {
+					schedule_override: opts.schedule_override,
+				})
+			: api.post(`/patching/runs/${id}/retry`)
+		).then((res) => res.data),
 	declineRun: (id, reason) =>
 		api
 			.post(`/patching/runs/${id}/decline`, { reason })

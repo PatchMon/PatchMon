@@ -433,11 +433,18 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	var opts struct {
+		ScheduleOverride string `json:"schedule_override"`
+	}
+	if r.Body != nil && refusedBody(w, decodeJSON(r, &opts)) {
+		return
+	}
 	body, e := retryTriggerBody(src)
 	if e != nil {
 		writeRunRequestError(w, e)
 		return
 	}
+	body.ScheduleOverride = opts.ScheduleOverride
 	body.retryOf = &src.ID
 	if e := body.validate(); e != nil {
 		writeRunRequestError(w, e)

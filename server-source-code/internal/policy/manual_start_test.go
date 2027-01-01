@@ -16,7 +16,7 @@ func TestManualStart(t *testing.T) {
 		return at
 	}
 	fixed := func(at string, tz *string) ScheduleSettings {
-		return ScheduleSettings{PatchDelayType: "fixed_time", FixedTimeUTC: &at, Timezone: tz}
+		return ScheduleSettings{PatchDelayType: "fixed_time", ManualFixedTime: &at, Timezone: tz}
 	}
 	const now = "2026-07-01T12:00:00Z"
 	cases := []struct {
@@ -28,11 +28,11 @@ func TestManualStart(t *testing.T) {
 		wantError bool
 	}{
 		{"nothing set", ScheduleSettings{}, now, "Europe/London", now, "", false},
-		{"immediate ignores the other fields", ScheduleSettings{PatchDelayType: "immediate", DelayMinutes: mins(60), FixedTimeUTC: ptr("02:00")}, now, "", now, "", false},
-		{"delayed", ScheduleSettings{PatchDelayType: "delayed", DelayMinutes: mins(90)}, now, "", "2026-07-01T13:30:00Z", "", false},
-		{"delayed over a clock change is real time", ScheduleSettings{PatchDelayType: "delayed", DelayMinutes: mins(120)}, "2026-03-29T00:30:00Z", "Europe/London", "2026-03-29T02:30:00Z", "", false},
+		{"immediate ignores the other fields", ScheduleSettings{PatchDelayType: "immediate", ManualDelayMinutes: mins(60), ManualFixedTime: ptr("02:00")}, now, "", now, "", false},
+		{"delayed", ScheduleSettings{PatchDelayType: "delayed", ManualDelayMinutes: mins(90)}, now, "", "2026-07-01T13:30:00Z", "", false},
+		{"delayed over a clock change is real time", ScheduleSettings{PatchDelayType: "delayed", ManualDelayMinutes: mins(120)}, "2026-03-29T00:30:00Z", "Europe/London", "2026-03-29T02:30:00Z", "", false},
 		{"delayed without minutes", ScheduleSettings{PatchDelayType: "delayed"}, now, "", now, "", true},
-		{"a delay of nothing", ScheduleSettings{PatchDelayType: "delayed", DelayMinutes: mins(0)}, now, "", now, "", false},
+		{"a delay of nothing", ScheduleSettings{PatchDelayType: "delayed", ManualDelayMinutes: mins(0)}, now, "", now, "", false},
 		{"fixed time without a time", ScheduleSettings{PatchDelayType: "fixed_time"}, now, "", now, "UTC", true},
 		{"fixed time in the organisation's zone", fixed("02:00", nil), now, "Europe/London", "2026-07-02T01:00:00Z", "Europe/London", false},
 		{"the policy's zone wins", fixed("02:00", ptr("Asia/Tokyo")), now, "Europe/London", "2026-07-01T17:00:00Z", "Asia/Tokyo", false},
@@ -43,7 +43,7 @@ func TestManualStart(t *testing.T) {
 		{"across the autumn change", fixed("09:00", nil), "2026-10-24T10:00:00Z", "Europe/London", "2026-10-25T09:00:00Z", "Europe/London", false},
 		{"unreadable time", fixed("7pm", nil), now, "UTC", now, "UTC", true},
 		{"a recurring window does not hold it", ScheduleSettings{Trigger: "recurring", Recurrence: ptr("daily"), WindowStart: ptr("02:00"), PatchDelayType: "immediate"}, now, "", now, "", false},
-		{"an on-available delay does not hold it", ScheduleSettings{Trigger: "on_available_delay", DelayMinutes: mins(60), PatchDelayType: "immediate"}, now, "", now, "", false},
+		{"an on-available delay does not hold it", ScheduleSettings{Trigger: "on_available_delay", ManualDelayMinutes: mins(60), PatchDelayType: "immediate"}, now, "", now, "", false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -71,7 +71,8 @@ func TestCheckManualStart(t *testing.T) {
 		{"nothing set", []*Settings{doc(`{}`), nil}, ""},
 		{"delay with its number", []*Settings{doc(`{"patch_delay_type":"delayed","delay_minutes":0}`)}, ""},
 		{"delay without a number", []*Settings{doc(`{"patch_delay_type":"delayed"}`), doc(`{}`)}, "schedule.delay_minutes"},
-		{"number from the layer below", []*Settings{doc(`{"patch_delay_type":"delayed"}`), doc(`{"delay_minutes":30}`)}, ""},
+		{"a number from the layer below does not count", []*Settings{doc(`{"patch_delay_type":"delayed"}`), doc(`{"patch_delay_type":"delayed","delay_minutes":30}`)}, "schedule.delay_minutes"},
+		{"own number for the type below", []*Settings{doc(`{"delay_minutes":30}`), doc(`{"patch_delay_type":"delayed"}`)}, ""},
 		{"type from the layer below", []*Settings{doc(`{}`), doc(`{"patch_delay_type":"delayed"}`)}, "schedule.delay_minutes"},
 		{"own type over a broken layer", []*Settings{doc(`{"patch_delay_type":"immediate"}`), doc(`{"patch_delay_type":"delayed"}`)}, ""},
 		{"fixed time without a time", []*Settings{doc(`{"patch_delay_type":"fixed_time"}`)}, "schedule.fixed_time_utc"},

@@ -1950,7 +1950,6 @@ type runReview struct {
 	opts             *store.CreateRunOpts
 	policyID         *string
 	policySnapshot   []byte
-	scheduleErr      error
 	approvalRequired bool
 	policyRunAt      time.Time
 }
@@ -2097,7 +2096,6 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	var runAt time.Time
 	var policyID, policyNamePtr *string
 	var policySnapshot []byte
-	var scheduleErr error
 	if origin.fixed != nil {
 		runAt = time.Now().Add(origin.fixed.delay)
 		policyNamePtr, policySnapshot = &origin.fixed.policyName, origin.fixed.snapshot
@@ -2107,10 +2105,13 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 			h.log.Error("patching: could not read the host policy's timing", "host_id", host.ID, "error", err)
 			return nil, serverRunError(policyLoadFailed)
 		}
+		if timing.err != nil && origin.review != nil {
+			return nil, badRunRequest(timing.assistantProblem())
+		}
 		if e := timing.refusal(); e != nil && !body.DryRun && !body.PendingApproval && body.ScheduleOverride != "immediate" {
 			return nil, e
 		}
-		runAt, scheduleErr = timing.runAt, timing.err
+		runAt = timing.runAt
 		policyID, policyNamePtr, policySnapshot = timing.idPtr(), timing.namePtr(), timing.snapshot()
 	}
 	policyRunAt := runAt
@@ -2153,7 +2154,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 	}
 	createOpts.Actions = plan.actions
 	if origin.review != nil {
-		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, scheduleErr: scheduleErr, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
+		if e := origin.review(runReview{host: host, body: body, pkgNames: pkgNames, opts: createOpts, policyID: policyID, policySnapshot: policySnapshot, approvalRequired: fourEyes != "", policyRunAt: policyRunAt}); e != nil {
 			return nil, e
 		}
 	}

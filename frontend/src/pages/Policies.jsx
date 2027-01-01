@@ -41,6 +41,7 @@ import {
 } from "../utils/policiesApi";
 import {
 	emptySettings,
+	formatMinutes,
 	moveItem,
 	reorderIds,
 	sortPolicies,
@@ -62,15 +63,42 @@ const EXCLUSION_OUTCOMES = {
 		"Not changed, because that policy does not apply to it now. It would be patched if that changes.",
 };
 
+const startWords = (start) => {
+	switch (start?.start) {
+		case "delayed":
+			return `${formatMinutes(start.minutes)} after someone starts them`;
+		case "fixed_time":
+			return `at ${start.time} (${start.timezone || "organisation time zone"})`;
+		default:
+			return "immediately";
+	}
+};
+
+const startChange = (note) => {
+	const before =
+		note.outcome === "ambiguous"
+			? "it depended on which of its groups came first"
+			: startWords(note.old_start);
+	const where = note.policy_name || "its host override";
+	const now =
+		note.new_start?.start === "refused"
+			? `refused, because ${where} sets no start time`
+			: `${startWords(note.new_start)}, set in ${where}`;
+	return `Before: ${before}. Now: ${now}.`;
+};
+
 const NOTE_KINDS = {
+	start_changed: {
+		title: (n) =>
+			`Manual patch runs start at another time on ${n} ${n === 1 ? "host" : "hosts"}`,
+		body: "When a run that a person or an AI assistant starts begins is now set in Host Policies, no longer in the old patch policies. On these hosts that gives another start time than before. Check the new time, and change Manual patch runs start in the policy or host override if it is not what you want.",
+		detail: startChange,
+	},
 	delay_missing: {
 		title: (n) =>
-			`${n} ${n === 1 ? "host has" : "hosts have"} no number of minutes for the delay of manual patch runs`,
-		body: "The host override or policy says that manual patch runs start after a delay, but no longer says how long. PatchMon did not put the number back where it was not certain, or where it would also have delayed automatic runs. While no number is set, starting a run is refused unless you choose Run immediately. Set the delay in the override or policy, or choose Immediately there.",
-		detail: (note) =>
-			note.policy_name
-				? `Not set in its policy, ${note.policy_name}`
-				: "Not set in its host override",
+			`Manual patch runs are refused on ${n} ${n === 1 ? "host" : "hosts"} until a start time is set`,
+		body: "The host override or policy delays runs that people start, but does not say how long. PatchMon did not put the number back where it was not certain, or where it would also have delayed automatic runs. Set the delay in the override or policy, or choose Immediately there. Until then a run starts only with Run immediately.",
+		detail: startChange,
 	},
 	patch_exclusion: {
 		title: (n) =>

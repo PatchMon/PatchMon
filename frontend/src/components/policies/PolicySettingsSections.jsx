@@ -123,6 +123,11 @@ export const ScheduleSection = (props) => {
 	const triggerDelay = scope.trigger === "on_available_delay";
 	const manualDelay = scope.manualStart === "delayed";
 	const manualFixed = scope.manualStart === "fixed_time";
+	const ownNumber = {
+		placeholder: undefined,
+		inheritHint:
+			"Enter a number. It is not inherited when the delay is set here.",
+	};
 	const manualHelp = [
 		"For runs that a person or an AI assistant starts. The trigger does not change them.",
 		manualDelay &&
@@ -172,6 +177,7 @@ export const ScheduleSection = (props) => {
 						suffix="minutes"
 						disabled={disabled}
 						{...numberBind("delay_minutes")}
+						{...(sc.patch_delay_type === "delayed" ? ownNumber : {})}
 					/>
 				)}
 				<SegmentedField
@@ -196,6 +202,7 @@ export const ScheduleSection = (props) => {
 						suffix="minutes"
 						disabled={disabled}
 						{...numberBind("delay_minutes")}
+						{...(sc.patch_delay_type === "delayed" ? ownNumber : {})}
 					/>
 				)}
 				{manualFixed && (
@@ -203,6 +210,12 @@ export const ScheduleSection = (props) => {
 						label="Manual runs start at"
 						disabled={disabled}
 						{...bind("fixed_time_utc")}
+						{...(sc.patch_delay_type === "fixed_time"
+							? {
+									inheritHint:
+										"Enter a time. It is not inherited when the fixed time is set here.",
+								}
+							: {})}
 						value={padTime(sc.fixed_time_utc)}
 					/>
 				)}

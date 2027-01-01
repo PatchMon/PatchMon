@@ -1411,9 +1411,9 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 }
 
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.created_at, x.host_friendly_name
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.old_start, x.new_start, x.created_at, x.host_friendly_name
 FROM (
-    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.created_at, h.friendly_name AS host_friendly_name,
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.old_start, n.new_start, n.created_at, h.friendly_name AS host_friendly_name,
            row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
     FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
     WHERE n.acknowledged_at IS NULL
@@ -1432,6 +1432,8 @@ type ListUnacknowledgedPolicyUpgradeNotesRow struct {
 	LegacyTimingKept bool             `json:"legacy_timing_kept"`
 	Kind             string           `json:"kind"`
 	Outcome          *string          `json:"outcome"`
+	OldStart         []byte           `json:"old_start"`
+	NewStart         []byte           `json:"new_start"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	HostFriendlyName string           `json:"host_friendly_name"`
 }
@@ -1453,6 +1455,8 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perK
 			&i.LegacyTimingKept,
 			&i.Kind,
 			&i.Outcome,
+			&i.OldStart,
+			&i.NewStart,
 			&i.CreatedAt,
 			&i.HostFriendlyName,
 		); err != nil {

@@ -1965,7 +1965,7 @@ describe("PatchWizard host policy on the Timing step", () => {
 	it("names the host policy that applies and links to Host Policies", async () => {
 		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
 		const select = await screen.findByRole("combobox", {
-			name: "Patch policy for alpha",
+			name: "Host policy for alpha",
 		});
 		await waitFor(() =>
 			expect(select).toHaveDisplayValue("Use host policy (Weekly window)"),
@@ -2004,7 +2004,7 @@ describe("PatchWizard host policy on the Timing step", () => {
 		).toBeInTheDocument();
 		expect(screen.queryByText(/also patches on its own/)).toBeNull();
 		fireEvent.change(
-			screen.getByRole("combobox", { name: "Patch policy for alpha" }),
+			screen.getByRole("combobox", { name: "Host policy for alpha" }),
 			{
 				target: { value: "immediate" },
 			},

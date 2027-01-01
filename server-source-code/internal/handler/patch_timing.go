@@ -98,7 +98,8 @@ func (t *runTiming) refusal() *runRequestError {
 	return &runRequestError{Status: http.StatusConflict, Body: map[string]interface{}{"error": t.problem(), "code": manualStartUnset}}
 }
 
-func (t *runTiming) problem() string {
+// missing names the policy and what it leaves out.
+func (t *runTiming) missing() string {
 	missing := "a fixed time for manual patch runs that cannot be read"
 	switch {
 	case errors.Is(t.err, policy.ErrManualDelayMissing):
@@ -110,7 +111,17 @@ func (t *runTiming) problem() string {
 	if t.source.PolicyID == "" {
 		where = "The host's own policy override sets "
 	}
-	return where + missing + ". Set it in Host Policies, or choose to run immediately"
+	return where + missing
+}
+
+// problem says what is missing and what a person starting a run can do.
+func (t *runTiming) problem() string {
+	return t.missing() + ". Set it in Host Policies, or choose to run immediately"
+}
+
+// assistantProblem is problem for an AI assistant, which can do neither.
+func (t *runTiming) assistantProblem() string {
+	return "No run was created. " + t.missing() + ". A user whose role has the can_manage_policies permission can set it in Host Policies"
 }
 
 // startISO is the start time for the API, nil when the policy leaves it incomplete.
@@ -148,9 +159,9 @@ func (t *runTiming) snapshot() []byte {
 	}
 	switch t.schedule.PatchDelayType {
 	case "delayed":
-		m["delay_minutes"] = t.schedule.DelayMinutes
+		m["delay_minutes"] = t.schedule.ManualDelayMinutes
 	case "fixed_time":
-		m["fixed_time_utc"], m["timezone"], m["schedule_timezone"] = t.schedule.FixedTimeUTC, t.schedule.Timezone, t.zone
+		m["fixed_time_utc"], m["timezone"], m["schedule_timezone"] = t.schedule.ManualFixedTime, t.schedule.Timezone, t.zone
 	}
 	b, _ := json.Marshal(m)
 	return b

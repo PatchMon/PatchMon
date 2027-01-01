@@ -42,6 +42,9 @@ vi.mock("../../contexts/AuthContext", () => ({
 	}),
 }));
 
+const confirm = vi.fn();
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => confirm }));
+
 const { default: RunDetail } = await import("../../pages/patching/RunDetail");
 
 const renderPage = () => {
@@ -120,6 +123,35 @@ describe("RunDetail clarity", () => {
 		expect(
 			screen.getByText("apt-get exited with status 100", { exact: false }),
 		).toBeInTheDocument();
+	});
+
+	it("offers to run immediately when the policy sets no start time", async () => {
+		const refusal = {
+			response: {
+				data: {
+					code: "manual_start_unset",
+					error: "The host policy Lost sets a delay, but no number of minutes",
+				},
+			},
+		};
+		getRunById.mockResolvedValue({ ...baseRun, status: "failed" });
+		retryRun
+			.mockRejectedValueOnce(refusal)
+			.mockResolvedValue({ patch_run_id: NEW_RUN_ID, queued: true });
+		confirm.mockResolvedValue(true);
+		renderPage();
+		fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+		await waitFor(() =>
+			expect(retryRun).toHaveBeenLastCalledWith(RUN_ID, {
+				schedule_override: "immediate",
+			}),
+		);
+		expect(confirm).toHaveBeenCalledWith(
+			expect.objectContaining({
+				confirmLabel: "Run immediately",
+				message: "The host policy Lost sets a delay, but no number of minutes.",
+			}),
+		);
 	});
 
 	it("retries a failed run and copies a summary", async () => {

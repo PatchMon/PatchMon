@@ -85,12 +85,12 @@ const windowText = (s) => {
 const manualStartText = (s) => {
 	switch (s.patch_delay_type) {
 		case "delayed":
-			return s.delay_minutes != null
-				? `${s.delay_minutes} min after someone starts them`
+			return s.manual_delay_minutes != null
+				? `${s.manual_delay_minutes} min after someone starts them`
 				: "After a delay, but no number of minutes is set";
 		case "fixed_time":
-			return s.fixed_time_utc
-				? `At ${s.fixed_time_utc} (${s.timezone || "organisation time zone"})`
+			return s.manual_fixed_time
+				? `At ${s.manual_fixed_time} (${s.timezone || "organisation time zone"})`
 				: "At a fixed time, but no time is set";
 		default:
 			return "Immediately";

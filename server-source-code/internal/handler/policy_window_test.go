@@ -395,4 +395,14 @@ func TestAManualStartNeedsItsDelayOrTime(t *testing.T) {
 	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":{"patch_delay_type":"delayed"}}}`, "hostId", host); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "settings.schedule.delay_minutes") {
 		t.Errorf("override: %d %s", rec.Code, rec.Body.String())
 	}
+	f.exec(`UPDATE policies SET settings = '{"version":1,"schedule":{"patch_delay_type":"delayed"}}' WHERE is_default`)
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"docker_enabled":true}}}`, "hostId", host); rec.Code != http.StatusOK {
+		t.Errorf("an override of Docker only, over a policy without its number: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":{"delay_minutes":5}}}`, "hostId", host); rec.Code != http.StatusOK {
+		t.Errorf("an override with the number its policy lacks: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.Create, http.MethodPost, "/policies", `{"name":"N","settings":{"version":1,"integrations":{"docker_enabled":true}}}`); rec.Code != http.StatusCreated {
+		t.Errorf("a policy that leaves the timing alone: %d %s", rec.Code, rec.Body.String())
+	}
 }

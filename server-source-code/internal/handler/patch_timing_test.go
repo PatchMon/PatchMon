@@ -290,6 +290,39 @@ func TestADelayWithoutItsNumberStartsNothingUnlessToldTo(t *testing.T) {
 	if code, out := asAlice.call(f.h.Trigger, http.MethodPost, "/patching/trigger", nil, `{"host_id":"`+h+`","patch_type":"patch_all","schedule_override":"immediate"}`); code != http.StatusOK {
 		t.Errorf("immediate trigger: %d %v", code, out)
 	}
+
+	failed := clarityRun(t, d, h, "patch_all", "failed", &alice, false, nil)
+	clarityExec(t, d, `UPDATE patch_runs SET status = 'cancelled' WHERE host_id = $1 AND id <> $2`, h, failed)
+	retry := func(body string) (int, map[string]any) {
+		return asAlice.call(f.h.RetryRun, http.MethodPost, "/patching/runs/"+failed+"/retry", map[string]string{"id": failed}, body)
+	}
+	code, out = retry("")
+	refused("retry", code, out)
+	if code, out := retry(`{"schedule_override":"immediate"}`); code != http.StatusOK {
+		t.Errorf("immediate retry: %d %v", code, out)
+	}
+}
+
+func TestADelayDoesNotTakeItsNumberFromBelow(t *testing.T) {
+	alice := uuid.NewString()
+	d := fourEyesDB(t, false, alice)
+	f := newFourEyesFixture(t, d)
+	asAlice := clarityCaller{t: t, d: d, role: "superadmin", user: alice}
+	clarityExec(t, d, `UPDATE policies SET settings = jsonb_set(settings, '{schedule,delay_minutes}', '30') WHERE is_default`)
+	policyHost, overrideHost, ownNumber := insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt"), insertBulkTestHost(t, d, "apt")
+	timingAssign(t, d, timingPolicy(t, d, "No number", 500, `{"patch_delay_type":"delayed"}`), "host", policyHost)
+	complete := timingPolicy(t, d, "Complete", 500, `{"patch_delay_type":"delayed","delay_minutes":30}`)
+	timingAssign(t, d, complete, "host", overrideHost)
+	timingAssign(t, d, complete, "host", ownNumber)
+	clarityExec(t, d, `INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"version":1,"schedule":{"patch_delay_type":"delayed"}}'), ($2, '{"version":1,"schedule":{"delay_minutes":90}}')`, overrideHost, ownNumber)
+	for _, h := range []string{policyHost, overrideHost} {
+		if code, out := asAlice.call(f.h.Trigger, http.MethodPost, "/patching/trigger", nil, `{"host_id":"`+h+`","patch_type":"patch_all"}`); code != http.StatusConflict || out["code"] != manualStartUnset {
+			t.Errorf("trigger: %d %v", code, out)
+		}
+	}
+	if _, out := asAlice.call(f.h.PreviewRun, http.MethodGet, "/patching/preview-run?host_id="+ownNumber, nil, ""); fmt.Sprint(out["run_at_iso"]) < time.Now().UTC().Add(89*time.Minute).Format(time.RFC3339) {
+		t.Errorf("the host's own number over its policy's delay: %v", out)
+	}
 }
 
 func TestPreviewOfARunToApproveUsesWhatTheApprovalWillUse(t *testing.T) {

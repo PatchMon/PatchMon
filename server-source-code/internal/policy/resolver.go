@@ -55,6 +55,10 @@ type ScheduleSettings struct {
 	Nth                 *Nth   `json:"nth"`
 	Weekday             *int32 `json:"weekday"`
 	OffsetDays          *int32 `json:"offset_days"`
+	// ManualDelayMinutes and ManualFixedTime are the number or time of PatchDelayType. They never come from a layer
+	// below the one that sets the type, unlike DelayMinutes, which the on_available_delay trigger uses.
+	ManualDelayMinutes *int32  `json:"manual_delay_minutes"`
+	ManualFixedTime    *string `json:"manual_fixed_time"`
 }
 
 // ApprovalSettings is who may approve a run that waits for approval.
@@ -349,6 +353,11 @@ func combine(layers []*layer, builtin Source, perms []byte) *Effective {
 	val(f, "schedule.approval", &e.Schedule.Approval, "auto", func(s *Settings) *string { return s.schedule().Approval })
 	val(f, "schedule.patch_delay_type", &e.Schedule.PatchDelayType, "immediate", func(s *Settings) *string { return s.schedule().PatchDelayType })
 	opt(f, "schedule.fixed_time_utc", &e.Schedule.FixedTimeUTC, func(s *Settings) *string { return s.schedule().FixedTimeUTC })
+	docs := make([]*Settings, len(layers))
+	for i, l := range layers {
+		docs[i] = l.s
+	}
+	_, e.Schedule.ManualDelayMinutes, e.Schedule.ManualFixedTime = manualFields(docs)
 	val(f, "schedule.max_concurrent", &e.Schedule.MaxConcurrent, DefaultMaxConcurrent, func(s *Settings) *int32 { return s.schedule().MaxConcurrent })
 	val(f, "schedule.stagger_seconds", &e.Schedule.StaggerSeconds, 0, func(s *Settings) *int32 { return s.schedule().StaggerSeconds })
 	val(f, "schedule.allow_major_os_upgrade", &e.Schedule.AllowMajorOSUpgrade, false, func(s *Settings) *bool { return s.schedule().AllowMajorOSUpgrade })
