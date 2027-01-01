@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import PageHeader, { HeaderTabs } from "../../components/layout/PageHeader";
 import BrandingTab from "../../components/settings/BrandingTab";
-import OpenScapContentCard from "../../components/settings/OpenScapContentCard";
 import ProtocolUrlTab from "../../components/settings/ProtocolUrlTab";
 import VersionUpdateTab from "../../components/settings/VersionUpdateTab";
 import { useSettings } from "../../contexts/SettingsContext";
@@ -80,12 +79,7 @@ const SettingsServerConfig = () => {
 			case "branding":
 				return <BrandingTab />;
 			case "version":
-				return (
-					<div className="space-y-6">
-						<VersionUpdateTab />
-						<OpenScapContentCard />
-					</div>
-				);
+				return <VersionUpdateTab />;
 			default:
 				return <BrandingTab />;
 		}

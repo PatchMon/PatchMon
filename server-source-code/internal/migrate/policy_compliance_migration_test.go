@@ -49,12 +49,18 @@ func (r *complianceRig) host(id string, enabled, onDemand bool) {
 
 const defaultCompliance = `SELECT COALESCE(settings -> 'integrations' ->> 'compliance_mode', 'unset') || ' ' || COALESCE(settings -> 'integrations' ->> 'compliance_scan_interval_minutes', 'unset') FROM policies WHERE is_default`
 
+const oldCompliance = `SELECT default_compliance_mode || ' ' || compliance_scan_interval FROM settings`
+
 func TestTheDefaultPolicyTakesOverTheComplianceSettings(t *testing.T) {
 	for mode, want := range map[string]string{"disabled": "off", "on-demand": "on_demand", "enabled": "scheduled", "": "on_demand", "other": "on_demand"} {
 		t.Run("mode "+mode, func(t *testing.T) {
 			r := newComplianceRig(t)
 			r.exec(`UPDATE settings SET default_compliance_mode = $1, compliance_scan_interval = 360`, mode)
 			migrateTo(t, pmmigrate.Open, r.url, withCompliancePolicy)
+			old := map[string]string{"off": "disabled", "on_demand": "on-demand", "scheduled": "enabled"}[want]
+			if got := r.text(oldCompliance); got != old+" 360" {
+				t.Errorf("the old settings say %s, want %s 360", got, old)
+			}
 			if got := r.text(defaultCompliance); got != want+" 360" {
 				t.Errorf("Default has %s, want %s 360", got, want)
 			}
@@ -72,6 +78,9 @@ func TestTheDefaultPolicyTakesOverTheComplianceSettings(t *testing.T) {
 		migrateTo(t, pmmigrate.Open, r.url, withCompliancePolicy)
 		if got := r.text(defaultCompliance); got != "off 360" {
 			t.Errorf("Default has %s", got)
+		}
+		if got := r.text(oldCompliance); got != "disabled 360" {
+			t.Errorf("the old settings say %s, not what Default has", got)
 		}
 		if got := r.text(`SELECT count(*)::text FROM host_policy_overrides`); got != "0" {
 			t.Errorf("%s overrides were made although Default already decided", got)

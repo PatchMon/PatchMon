@@ -3,32 +3,31 @@ package handler
 import (
 	"context"
 	"errors"
-	"hash/fnv"
 	"log/slog"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/queue"
-	"github.com/hibiken/asynq"
 )
 
-// An agent's next scan comes one interval after it is told, so many agents are told over a window, which keeps their
-// scans apart. A few are told at once.
+const scanIntervalLimit = 10 * time.Second
+
+// An interval sent this shortly before a connection ended may not have been read, so the agent is told once more. A new
+// connection looks further back, because a server that stops cannot note how its connections ended.
 const (
-	scanIntervalsAtOnce    = 10
-	scanIntervalPerAgent   = 6 * time.Second
-	scanIntervalMaxWindow  = time.Hour
-	scanIntervalMaxSending = 10 * time.Second
+	scanIntervalUnreadAtEnd   = 2 * time.Minute
+	scanIntervalUnreadAtStart = 5 * time.Minute
 )
 
-// ScanIntervals tells agents that scan on a schedule the interval their policies give them, when it differs from the
-// one they were last told.
+// ScanIntervals has agents that scan on a schedule told the interval their policies give them, in the background and
+// when it differs from the one they were last told.
 type ScanIntervals struct {
 	db       database.DBProvider
 	registry *agentregistry.Registry
-	queue    VulnScanEnqueuer
+	queue    queue.TaskEnqueuer
 }
 
 // NewScanIntervals creates the sender; a nil registry sends nothing.
@@ -36,119 +35,110 @@ func NewScanIntervals(d database.DBProvider, r *agentregistry.Registry) *ScanInt
 	return &ScanIntervals{db: d, registry: r}
 }
 
-// WithQueue spreads what is sent to many agents; without a queue everything is sent at once.
-func (s *ScanIntervals) WithQueue(q VulnScanEnqueuer) *ScanIntervals {
+// WithQueue sets where the background passes go. Without one nothing is sent but by Apply.
+func (s *ScanIntervals) WithQueue(q queue.TaskEnqueuer) *ScanIntervals {
 	s.queue = q
 	return s
 }
 
-func spreadDelay(apiID string, window time.Duration) time.Duration {
-	h := fnv.New64a()
-	_, _ = h.Write([]byte("scan-interval:" + apiID))
-	return time.Duration(h.Sum64() % uint64(window))
+// Changed queues a pass over the request's context after a change of policies, assignments, overrides or groups.
+func (s *ScanIntervals) Changed(ctx context.Context) {
+	s.enqueue(context.WithoutCancel(ctx), time.Now())
 }
 
-// Send tells every connected agent of the request's context whose interval has changed.
-func (s *ScanIntervals) Send(ctx context.Context) {
-	if s == nil || s.registry == nil {
-		return
-	}
+// Connected queues a pass for an agent that needs telling, once it has finished its startup work.
+func (s *ScanIntervals) Connected(ctx context.Context, apiID string) {
 	ctx, d, cancel := s.detached(ctx)
 	defer cancel()
 	if d == nil {
 		return
 	}
-	rows, err := queue.ScanIntervalsToSend(ctx, d, nil)
-	if err != nil {
-		slog.Warn("compliance: scan intervals not read; agents keep theirs", "error", err)
-		return
-	}
-	connected := rows[:0]
-	for _, h := range rows {
-		if s.registry.IsConnected(h.ApiID) {
-			connected = append(connected, h)
-		}
-	}
-	scope := hostctx.TenantHostKey(ctx)
-	if s.queue == nil || len(connected) <= scanIntervalsAtOnce {
-		if _, err := queue.SendScanIntervals(ctx, d, s.registry, scope, connected); err != nil {
-			slog.Warn("compliance: sent scan intervals not recorded", "error", err)
-		}
-		return
-	}
-	window := min(time.Duration(len(connected))*scanIntervalPerAgent, scanIntervalMaxWindow)
-	for _, h := range connected {
-		if err := s.enqueue(ctx, h.ApiID, scope, spreadDelay(h.ApiID, window)); err != nil {
-			slog.Warn("compliance: scan intervals not queued; the agents get them when they next connect", "error", err)
-			return
-		}
+	s.forgetUnread(ctx, d, apiID, scanIntervalUnreadAtStart)
+	if rows, err := queue.ScanIntervalsToSend(ctx, d, &apiID); err == nil && len(rows) > 0 {
+		s.enqueue(ctx, time.Now().Add(reconnectNudgeBaseDelay))
 	}
 }
 
-// Reconnected tells one agent after it connects, if it needs telling. All agents reconnect together after a server
-// restart, so each waits its own time.
-func (s *ScanIntervals) Reconnected(ctx context.Context, apiID string) {
-	if s == nil || s.registry == nil {
-		return
+// Disconnected notes that the agent may not have read what was just sent.
+func (s *ScanIntervals) Disconnected(ctx context.Context, apiID string) {
+	ctx, d, cancel := s.detached(ctx)
+	defer cancel()
+	if d != nil {
+		s.forgetUnread(ctx, d, apiID, scanIntervalUnreadAtEnd)
 	}
+}
+
+// Reinstalled holds the host's interval back until its agent starts with its new config, and then has it told.
+func (s *ScanIntervals) Reinstalled(ctx context.Context, hostID string) {
+	s.note(ctx, hostID, (*db.Queries).RecheckScanInterval)
+}
+
+// Started is called when an agent process starts.
+func (s *ScanIntervals) Started(ctx context.Context, hostID string) {
+	s.note(ctx, hostID, (*db.Queries).ScanIntervalAgentStarted)
+}
+
+func (s *ScanIntervals) note(ctx context.Context, hostID string, write func(*db.Queries, context.Context, string) error) {
 	ctx, d, cancel := s.detached(ctx)
 	defer cancel()
 	if d == nil {
 		return
 	}
-	rows, err := queue.ScanIntervalsToSend(ctx, d, &apiID)
-	if err != nil || len(rows) == 0 {
-		return
-	}
-	scope := hostctx.TenantHostKey(ctx)
-	if s.queue != nil {
-		if err := s.enqueue(ctx, apiID, scope, reconnectNudgeBaseDelay+spreadDelay(apiID, agentUpdateJitterWindow)); err == nil {
-			return
-		}
-	}
-	if _, err := queue.SendScanIntervals(ctx, d, s.registry, scope, rows); err != nil {
-		slog.Warn("compliance: sent scan interval not recorded", "error", err)
+	if err := write(d.Queries, ctx, hostID); err != nil {
+		slog.Warn("compliance: the record of the agent's scan interval was not updated", "host_id", hostID, "error", err)
 	}
 }
 
 // Apply tells one host's agent now, also when it was only assumed to have the interval. It returns applySent,
-// applyQueued when the agent is told as it next connects, or applyNothing.
+// applyQueued when the agent is told later, applyFailed, or applyNothing.
 func (s *ScanIntervals) Apply(ctx context.Context, hostID, apiID string) (string, error) {
-	if s == nil || s.registry == nil {
-		return applyNothing, nil
-	}
 	ctx, d, cancel := s.detached(ctx)
 	defer cancel()
 	if d == nil {
 		return applyNothing, nil
 	}
 	if err := d.Queries.ForgetUntoldScanInterval(ctx, hostID); err != nil {
-		return applyNothing, err
+		return applyFailed, err
 	}
 	rows, err := queue.ScanIntervalsToSend(ctx, d, &apiID)
-	if err != nil || len(rows) == 0 {
-		return applyNothing, err
+	if err != nil {
+		return applyFailed, err
 	}
-	n, err := queue.SendScanIntervals(ctx, d, s.registry, hostctx.TenantHostKey(ctx), rows)
-	if err != nil || n > 0 {
-		return applySent, err
+	if len(rows) == 0 {
+		return applyNothing, nil
+	}
+	sent, err := queue.SendScanIntervals(ctx, d, s.registry, hostctx.TenantHostKey(ctx), rows)
+	switch {
+	case err != nil || sent.Failed > 0:
+		return applyFailed, err
+	case sent.Told > 0:
+		return applySent, nil
 	}
 	return applyQueued, nil
 }
 
+func (s *ScanIntervals) forgetUnread(ctx context.Context, d *database.DB, apiID string, within time.Duration) {
+	err := errors.Join(d.Queries.StopScanIntervalSend(ctx, apiID),
+		d.Queries.ForgetUnreadScanInterval(ctx, db.ForgetUnreadScanIntervalParams{ApiID: apiID, Seconds: within.Seconds()}))
+	if err != nil {
+		slog.Warn("compliance: the record of the agent's scan interval was not updated", "error", err)
+	}
+}
+
 func (s *ScanIntervals) detached(ctx context.Context) (context.Context, *database.DB, context.CancelFunc) {
+	if s == nil || s.registry == nil {
+		return ctx, nil, func() {}
+	}
 	d := s.db.DB(ctx)
-	ctx, cancel := context.WithTimeout(hostctx.WithDB(context.WithoutCancel(ctx), d), scanIntervalMaxSending)
+	ctx, cancel := context.WithTimeout(hostctx.WithDB(context.WithoutCancel(ctx), d), scanIntervalLimit)
 	return ctx, d, cancel
 }
 
-func (s *ScanIntervals) enqueue(ctx context.Context, apiID, scope string, delay time.Duration) error {
-	task, err := queue.NewScanIntervalTask(apiID, scope, delay)
-	if err != nil {
-		return err
+func (s *ScanIntervals) enqueue(ctx context.Context, at time.Time) {
+	if s == nil || s.queue == nil {
+		return
 	}
-	if _, err := s.queue.EnqueueContext(ctx, task); err != nil && !errors.Is(err, asynq.ErrDuplicateTask) {
-		return err
+	if err := queue.EnqueueScanIntervals(ctx, s.queue, hostctx.TenantHostKey(ctx), at); err != nil {
+		slog.Warn("compliance: scan intervals not queued; agents keep theirs until the next change or connect", "error", err)
 	}
-	return nil
 }

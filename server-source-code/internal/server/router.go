@@ -290,7 +290,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	dashboardPrefsHandler := handler.NewDashboardPreferencesHandler(dashboardPrefsStore)
 	dockerHandler := handler.NewDockerHandler(dockerStore, registry)
 	reportStore := store.NewReportStore(dbProvider)
-	integrationsHandler := handler.NewIntegrationsHandler(hostsStore, store.NewDockerStore(dbProvider), integrationStatusStore, dbProvider, notifyEmit, reportStore, store.NewJobHistoryStore(dbProvider)).WithScannerAutoInstall(queueClient, queueInspector)
+	integrationsHandler := handler.NewIntegrationsHandler(hostsStore, store.NewDockerStore(dbProvider), integrationStatusStore, dbProvider, notifyEmit, reportStore, store.NewJobHistoryStore(dbProvider)).WithScannerAutoInstall(queueClient, queueInspector).WithScanIntervals(scanIntervals)
 	complianceStore := store.NewComplianceStore(dbProvider)
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
@@ -312,7 +312,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	if queueInspector != nil {
 		hostRebootsHandler.WithTaskInspector(queueInspector)
 	}
-	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin).WithNotifier(notifyEmit, dbProvider)
+	installHandler := handler.NewInstallHandler(hostsStore, settingsStore, bootstrapStore, reportStore, log).WithLicense(lic).WithReboots(hostRebootsHandler).WithAudit(store.NewAuditLogsStore(dbProvider)).WithVulnScanFlips(vulnFlips).WithCheckinHook(hostsHandler.DeliverOnCheckin).WithNotifier(notifyEmit, dbProvider).WithScanIntervals(scanIntervals)
 	hypervisorsStore := store.NewHypervisorsStore(dbProvider)
 	hypervisorMatcher := handler.NewHypervisorMatcher(hypervisorsStore, queueClient, redisResolver)
 	installHandler.WithHypervisorLinks(hypervisorsStore, hypervisorMatcher)
@@ -356,8 +356,8 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	var agentWsHandler *handler.AgentWSHandler
 	agentOpts := []handler.AgentWSHandlerOption{
 		handler.WithCurrentContext(poolCache.Current),
-		handler.WithOnAgentDisconnect(handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log)),
-		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, scanIntervals.Reconnected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
+		handler.WithOnAgentDisconnect(handler.ChainOnAgentDisconnect(scanIntervals.Disconnected, handler.NewAgentDisconnectHandler(dbProvider, hostsStore, patchRunsStore, registry, notifyEmit, log))),
+		handler.WithOnAgentConnect(handler.ChainOnAgentConnect(handler.NewAgentConnectHandler(dbProvider, queueClient, queueInspector, integrationStatusStore, notifyEmit, log), vulnFlips.Reconnected, scanIntervals.Connected, hostsHandler.DeliverOnReconnect, hostRebootsHandler.DeliverOnReconnect)),
 	}
 	if sshTicketStore != nil {
 		sshTerminalWSHandler = handler.NewSshTerminalWSHandler(
@@ -893,6 +893,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/policies/readiness", policiesHandler.Readiness)
 			r.With(managePolicies).Post("/policies/reorder", policiesHandler.Reorder)
 			r.With(viewPolicies).Get("/policies/upgrade-notes", policiesHandler.ListUpgradeNotes)
+			r.With(viewPolicies).Get("/policies/new-host", policiesHandler.NewHost)
 			r.With(managePolicies).Post("/policies/upgrade-notes/acknowledge", policiesHandler.AcknowledgeUpgradeNotes)
 			r.With(viewPolicies).Get("/policies/{policyId}", policiesHandler.Get)
 			r.With(managePolicies).Put("/policies/{policyId}", policiesHandler.Update)

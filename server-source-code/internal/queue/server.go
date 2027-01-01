@@ -144,7 +144,7 @@ func Mux(opts MuxOpts) *asynq.ServeMux {
 	mux.Handle(TypePendingApply, wrap(TypePendingApply, NewPendingApplyHandler(db, opts.PoolCache, opts.RDB, opts.RedisCache, opts.PendingApply, log)))
 	mux.Handle(TypeRefreshIntegrationStatus, wrap(TypeRefreshIntegrationStatus, NewRefreshIntegrationStatusHandler(registry, db, opts.PoolCache, log)))
 	mux.Handle(TypeDockerInventoryRefresh, wrap(TypeDockerInventoryRefresh, NewDockerInventoryRefreshHandler(registry, db, opts.PoolCache, log)))
-	mux.Handle(TypeScanInterval, wrap(TypeScanInterval, NewScanIntervalHandler(registry, db, opts.PoolCache)))
+	mux.Handle(TypeScanIntervals, wrap(TypeScanIntervals, NewScanIntervalsHandler(registry, db, opts.PoolCache, schedQueue)))
 	mux.Handle(TypeUpdateAgent, wrap(TypeUpdateAgent, NewUpdateAgentHandler(registry, db, opts.PoolCache, log)))
 	var tasks *asynq.Inspector
 	if opts.RDB != nil {

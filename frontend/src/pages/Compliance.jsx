@@ -18,6 +18,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import ComplianceCoverageNote from "../components/compliance/ComplianceCoverageNote";
 import ComplianceStats from "../components/compliance/ComplianceStats";
+import OpenScapContentLine from "../components/compliance/OpenScapContentLine";
 import ScanHistoryTab from "../components/compliance/ScanHistoryTab";
 import ScanResultsTab from "../components/compliance/ScanResultsTab";
 import LoadError from "../components/LoadError";
@@ -704,6 +705,7 @@ const Compliance = () => {
 			/>
 
 			{/* ==================== HOSTS TAB ==================== */}
+			{activeTab === "hosts" && <OpenScapContentLine />}
 			{activeTab === "hosts" && (
 				<div className="card p-4 md:p-6">
 					{tableFilter === "never-scanned" && (

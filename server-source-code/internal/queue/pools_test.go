@@ -42,7 +42,7 @@ var jobQueues = map[string][]string{
 	TypePendingApply:      {QueueContextWork},
 	TypeCoordinationLoops: {QueueContextWork},
 	TypePolicyVulnScan:    {QueueContextWork},
-	TypeScanInterval:      {QueueContextWork},
+	TypeScanIntervals:     {QueueContextWork},
 	TypeHypervisorMatch:   {QueueContextWork},
 
 	TypeRunScan:                           {QueueCompliance},

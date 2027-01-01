@@ -389,7 +389,13 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := policy.SettleNewHost(r.Context(), h.db.DB(r.Context()), host.ID, start); err != nil {
+	override, err := policy.SettleNewHost(r.Context(), h.db.DB(r.Context()), host.ID, start)
+	if err == nil && override != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventHostOverrideSet, actor, "", true, map[string]any{"host_id": host.ID,
+			"settings_before": settingsJSON(nil), "settings_after": settingsJSON(override)}))
+	}
+	if err != nil {
 		slog.Warn("create host: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	if len(req.HostGroupIds) > 0 {
@@ -1873,7 +1879,12 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 	outcome, installQueued, busy, err := h.applyPending(r.Context(), host, applyOpts{})
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
 	if outcome != applyNothing || interval != applyNothing {
-		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed, map[string]any{"host_id": host.ID, "outcome": outcome, "compliance_scan_interval": interval}))
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed && interval != applyFailed,
+			map[string]any{"host_id": host.ID, "outcome": outcome, "compliance_scan_interval": interval}))
+	}
+	if outcome == applyNothing && interval == applyFailed {
+		Error(w, http.StatusServiceUnavailable, "The compliance scan interval could not be sent to the agent")
+		return
 	}
 	if outcome == applyNothing && interval != applyNothing {
 		message := "The compliance scan interval was sent to the agent"

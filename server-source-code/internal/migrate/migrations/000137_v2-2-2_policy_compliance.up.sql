@@ -1,6 +1,12 @@
 -- The interval the agent has. Without a time it is what the old settings said, which the agent may never have been told.
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS compliance_interval_sent INTEGER;
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS compliance_interval_sent_at TIMESTAMPTZ;
+-- Set while the agent is about to start again with a config that may not have the interval.
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS compliance_interval_recheck_at TIMESTAMPTZ;
+-- Set from before a message goes out until it is known to have gone.
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS compliance_interval_sending_at TIMESTAMPTZ;
+-- The interval that was sent a second time because the first message may have been lost. It is not sent a third time.
+ALTER TABLE hosts ADD COLUMN IF NOT EXISTS compliance_interval_resent INTEGER;
 
 CREATE TEMP TABLE policy_compliance_new ON COMMIT DROP AS
 SELECT CASE s.default_compliance_mode WHEN 'disabled' THEN 'off' WHEN 'enabled' THEN 'scheduled' ELSE 'on_demand' END AS mode,
@@ -41,3 +47,8 @@ UPDATE policies p SET settings = p.settings || jsonb_build_object('integrations'
     jsonb_build_object('compliance_mode', n.mode, 'compliance_scan_interval_minutes', n.minutes)
     || jsonb_strip_nulls(CASE jsonb_typeof(p.settings -> 'integrations') WHEN 'object' THEN p.settings -> 'integrations' ELSE '{}'::jsonb END))
 FROM policy_compliance_new n WHERE p.is_default;
+
+UPDATE settings s SET
+    default_compliance_mode = CASE p.settings -> 'integrations' ->> 'compliance_mode' WHEN 'off' THEN 'disabled' WHEN 'scheduled' THEN 'enabled' ELSE 'on-demand' END,
+    compliance_scan_interval = COALESCE((p.settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER, 1440)
+FROM policies p WHERE p.is_default;

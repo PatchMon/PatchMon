@@ -78,18 +78,6 @@ func (h *AutoEnrollmentHandler) WithPolicyGuard(g *PolicyGuard) *AutoEnrollmentH
 	return h
 }
 
-func (h *AutoEnrollmentHandler) groupRefused(w http.ResponseWriter, r *http.Request, groupID string) bool {
-	err := h.guard.GroupRefusal(r, groupID)
-	if err == nil {
-		return false
-	}
-	if !writePolicyPermissionError(w, err) {
-		h.log.Error("auto-enrollment: could not check the default group's policy", "error", err)
-		Error(w, http.StatusInternalServerError, "Failed to check the host group's policy")
-	}
-	return true
-}
-
 func NewAutoEnrollmentHandler(tokens *store.AutoEnrollmentStore, hostGroups *store.HostGroupsStore, hosts *store.HostsStore, settings *store.SettingsStore, presence agentPresence, log *slog.Logger, cfg *config.Config) *AutoEnrollmentHandler {
 	return &AutoEnrollmentHandler{tokens: tokens, hostGroups: hostGroups, hosts: hosts, settings: settings, presence: presence, log: log, cfg: cfg}
 }
@@ -158,9 +146,6 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if req.DefaultHostGroupID != nil && *req.DefaultHostGroupID != "" {
 		if _, err := h.hostGroups.GetByID(r.Context(), *req.DefaultHostGroupID); err != nil {
 			Error(w, http.StatusBadRequest, "Host group not found")
-			return
-		}
-		if h.groupRefused(w, r, *req.DefaultHostGroupID) {
 			return
 		}
 	}
@@ -232,6 +217,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	now := pgtime.Now()
 	id := uuid.New().String()
 
+	guard := h.guard.ForToken(r)
 	err = h.tokens.Create(r.Context(), db.CreateAutoEnrollmentTokenParams{
 		ID:                 id,
 		TokenName:          req.TokenName,
@@ -246,7 +232,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Metadata:           metadataBytes,
 		Scopes:             scopesBytes,
 		UpdatedAt:          now,
-	})
+	}, func(q *db.Queries) error { return guard.Moves(r.Context(), q, "", strDeref(hostGroupID)) })
+	if writePolicyPermissionError(w, err) {
+		return
+	}
 	if writeNoRoom(w, err) {
 		return
 	}
@@ -345,9 +334,6 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			Error(w, http.StatusBadRequest, "Host group not found")
 			return
 		}
-		if h.groupRefused(w, r, *req.DefaultHostGroupID) {
-			return
-		}
 	}
 	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
 	var may func(action string) bool
@@ -355,6 +341,7 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		may = h.mayGiveHostAction(r)
 	}
 
+	guard := h.guard.ForToken(r)
 	err := h.tokens.Edit(r.Context(), tokenID, func(t *db.AutoEnrollmentToken) error {
 		if newScopes {
 			if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
@@ -393,7 +380,12 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			t.DefaultHostGroupID = strOrNil(*req.DefaultHostGroupID)
 		}
 		return nil
+	}, func(q *db.Queries, before, after db.AutoEnrollmentToken) error {
+		return guard.Edit(r.Context(), q, before, after, time.Now().UTC())
 	})
+	if writePolicyPermissionError(w, err) {
+		return
+	}
 	if writeNoRoom(w, err) {
 		return
 	}
@@ -829,7 +821,7 @@ func (h *AutoEnrollmentHandler) createEnrolledHost(ctx context.Context, w http.R
 	if len(groups) > 0 {
 		h.loopNotes.Note(ctx, "", groups)
 	}
-	if err := policy.SettleNewHost(ctx, hostctx.DBFromContext(ctx), host.ID, policy.NewHostCompliance{Mode: "on_demand"}); err != nil && h.log != nil {
+	if _, err := policy.SettleNewHost(ctx, hostctx.DBFromContext(ctx), host.ID, policy.NewHostCompliance{Mode: "on_demand"}); err != nil && h.log != nil {
 		h.log.Warn("auto-enrollment: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	return host, apiKey, true

@@ -880,12 +880,18 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	scans, msg := takeComplianceDefaults(req)
+	stored, err := h.settings.GetFirst(r.Context())
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update settings")
+		return
+	}
+	scans, msg := takeComplianceDefaults(req, stored)
 	if msg != "" {
 		Error(w, http.StatusBadRequest, msg)
 		return
 	}
-	if !scans.Empty() && h.compliancePolicyRefused(w, r, scans) {
+	if !scans.Empty() && !roleHasPermission(r, h.permissions, "can_manage_hosts") {
+		writePolicyPermissionError(w, errIntegrationsPermission)
 		return
 	}
 

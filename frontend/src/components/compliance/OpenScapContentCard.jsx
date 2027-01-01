@@ -17,15 +17,17 @@ const SUPPORTED_PROFILES = [
 	{ os: "OpenSUSE", profiles: "CIS Level 1 Server, CIS Level 2 Server" },
 ];
 
+export const serverContentQuery = {
+	queryKey: ["server-ssg-info"],
+	queryFn: () => complianceAPI.getSSGInfo(),
+	staleTime: 30 * 60 * 1000,
+};
+
 const OpenScapContentCard = () => {
 	const hasMacHosts = useHasMacHosts();
 	const hasWindowsHosts = useHasWindowsHosts();
 	const [showProfiles, setShowProfiles] = useState(false);
-	const { data: serverSSGInfo } = useQuery({
-		queryKey: ["server-ssg-info"],
-		queryFn: () => complianceAPI.getSSGInfo(),
-		staleTime: 30 * 60 * 1000,
-	});
+	const { data: serverSSGInfo } = useQuery(serverContentQuery);
 	const ssgFileCount = serverSSGInfo?.files?.length ?? 0;
 
 	return (

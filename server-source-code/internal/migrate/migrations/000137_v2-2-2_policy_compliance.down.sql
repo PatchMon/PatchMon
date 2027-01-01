@@ -6,3 +6,6 @@ WHERE settings -> 'integrations' ? 'compliance_scan_interval_minutes';
 
 ALTER TABLE hosts DROP COLUMN IF EXISTS compliance_interval_sent;
 ALTER TABLE hosts DROP COLUMN IF EXISTS compliance_interval_sent_at;
+ALTER TABLE hosts DROP COLUMN IF EXISTS compliance_interval_recheck_at;
+ALTER TABLE hosts DROP COLUMN IF EXISTS compliance_interval_sending_at;
+ALTER TABLE hosts DROP COLUMN IF EXISTS compliance_interval_resent;

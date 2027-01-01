@@ -19,6 +19,15 @@ import (
 // drop, when the caller's ctx, the WS request context, is already cancelled.
 const agentDisconnectDBTimeout = 5 * time.Second
 
+// ChainOnAgentDisconnect runs each callback in turn.
+func ChainOnAgentDisconnect(fns ...OnAgentDisconnect) OnAgentDisconnect {
+	return func(ctx context.Context, apiID string) {
+		for _, f := range fns {
+			f(ctx, apiID)
+		}
+	}
+}
+
 // NewAgentDisconnectHandler returns an OnAgentDisconnect callback that:
 //   - creates host_down alerts via alerts.OnDisconnect (immediate alerting in
 //     the Reporting module without waiting for the host status monitor),

@@ -166,7 +166,7 @@ func (v *VulnScanFlips) Before(ctx context.Context, hostIDs []string) map[string
 // request so a client that disconnects after the commit does not lose them.
 func (v *VulnScanFlips) After(r *http.Request, before map[string]bool) {
 	if v != nil {
-		v.scans.Send(r.Context())
+		v.scans.Changed(r.Context())
 	}
 	if !v.active() || before == nil {
 		return
@@ -1089,10 +1089,8 @@ func (h *PoliciesHandler) EffectivePolicy(w http.ResponseWriter, r *http.Request
 	}{e, h.scanIntervalState(r.Context(), chi.URLParam(r, "hostId"), e)})
 }
 
-// scanIntervalState is what the server knows about the interval the host's agent uses, for a host that scans on a
-// schedule. Agents do not report theirs.
+// scanIntervalState says that the host's agent is yet to be told a new interval. It is left out otherwise.
 type scanIntervalState struct {
-	// State is "sent", "waiting" for a change the agent gets shortly or when it connects, or "unknown" when the server never told it.
 	State string `json:"state"`
 	// AgentMinutes is what the agent was last told, when it was.
 	AgentMinutes *int32 `json:"agent_minutes"`
@@ -1104,24 +1102,33 @@ func (h *PoliciesHandler) scanIntervalState(ctx context.Context, hostID string, 
 		slog.Warn("policies: the agent's scan interval was not read", "host_id", hostID, "error", err)
 		return nil
 	}
-	if !row.Scheduled {
-		return nil
-	}
 	want := int32(policy.DefaultScanIntervalMinutes)
 	if m := e.Integrations.ComplianceScanIntervalMinutes; m != nil {
 		want = *m
 	}
-	s := &scanIntervalState{State: "sent"}
+	if !row.Scheduled || (row.Minutes != nil && *row.Minutes == want) {
+		return nil
+	}
+	s := &scanIntervalState{State: "waiting"}
 	if row.Told {
 		s.AgentMinutes = row.Minutes
 	}
-	switch {
-	case row.Minutes == nil || *row.Minutes != want:
-		s.State = "waiting"
-	case !row.Told:
-		s.State = "unknown"
-	}
 	return s
+}
+
+// NewHost handles GET /policies/new-host?group_ids=a,b: the compliance mode a host added to these groups starts with.
+func (h *PoliciesHandler) NewHost(w http.ResponseWriter, r *http.Request) {
+	ids := strings.FieldsFunc(r.URL.Query().Get("group_ids"), func(c rune) bool { return c == ',' })
+	if len(ids) > 1000 {
+		writeValidation(w, []policy.FieldError{{Field: "group_ids", Message: "must list at most 1000 groups"}})
+		return
+	}
+	mode, fromGroup, err := policy.NewHostMode(r.Context(), h.store.Queries(r.Context()), ids)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"compliance_mode": mode, "from_group_policy": fromGroup})
 }
 
 const upgradeNotesPerKind = 50

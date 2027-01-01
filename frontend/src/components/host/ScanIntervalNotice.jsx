@@ -20,26 +20,20 @@ const ScanIntervalNotice = ({ hostId, state, minutes, canManageHosts }) => {
 				queryKey: effectivePolicyQueryKey(hostId),
 			}),
 	});
-	if (!state || state.state === "sent") return null;
 	const wanted = formatMinutes(minutes ?? 1440);
-	const waiting = state.state === "waiting";
 	return (
 		<div className="rounded-lg border p-3 flex gap-2 border-secondary-200 dark:border-secondary-600 bg-secondary-50 dark:bg-secondary-700 text-secondary-800 dark:text-secondary-100">
 			<Clock className="h-4 w-4 mt-0.5 flex-shrink-0" aria-hidden="true" />
 			<div className="min-w-0 text-sm">
 				<p className="font-medium">
-					{waiting
-						? "The agent does not have the policy's scan interval yet"
-						: "The agent may use another scan interval than the policy's"}
+					The agent does not have the policy's scan interval yet
 				</p>
 				<p className="mt-1 text-xs">
-					{waiting
-						? `It is told ${wanted} within the hour, or after it next connects.${
-								state.agent_minutes
-									? ` Until then it scans every ${formatMinutes(state.agent_minutes)}.`
-									: ""
-							}`
-						: `The policy says ${wanted}, but PatchMon has no record of telling this agent. It keeps the interval in its own config.yml until the policy's interval changes, or until you send it.`}
+					{`It is told ${wanted} within the hour, or soon after it next connects.${
+						state.agent_minutes
+							? ` Until then it scans every ${formatMinutes(state.agent_minutes)}.`
+							: ""
+					}`}
 				</p>
 				{canManageHosts && (
 					<>

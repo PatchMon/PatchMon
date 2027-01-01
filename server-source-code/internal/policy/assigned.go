@@ -60,14 +60,15 @@ func (a AssignedSections) Member(groupID string) GuardedSettings {
 	return a.rest
 }
 
-// GroupChangesIntegrations reports whether a host that joins only groupID gets other integrations than the default policy's.
-func (a AssignedSections) GroupChangesIntegrations(groupID string) bool {
-	return !sameIntegrations(a.Member(groupID).Integrations, a.rest.Integrations)
+// IntegrationsDiffer reports whether a host that joins only the one group gets other integrations than one that joins
+// only the other. An empty group is none, which gives the default policy's.
+func (a AssignedSections) IntegrationsDiffer(group, other string) bool {
+	return !sameIntegrations(a.Member(group).Integrations, a.Member(other).Integrations)
 }
 
-// GroupChangesReporting is GroupChangesIntegrations for the reporting section.
-func (a AssignedSections) GroupChangesReporting(groupID string) bool {
-	return !sameReporting(a.Member(groupID).Reporting, a.rest.Reporting)
+// ReportingDiffers is IntegrationsDiffer for the reporting section.
+func (a AssignedSections) ReportingDiffers(group, other string) bool {
+	return !sameReporting(a.Member(group).Reporting, a.Member(other).Reporting)
 }
 
 // AssignedSectionsNow reads the assignments through q, so a caller inside a transaction sees its own changes.

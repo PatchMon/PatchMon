@@ -25,10 +25,10 @@ vi.mock("../../utils/pendingConfig", async (importOriginal) => ({
 	pendingConfigAPI: { applyHost: vi.fn() },
 }));
 
+import OpenScapContentLine from "../../components/compliance/OpenScapContentLine";
 import SettingsTabRedirect from "../../components/compliance/SettingsTabRedirect";
 import ScanIntervalNotice from "../../components/host/ScanIntervalNotice";
 import { IntegrationsSection } from "../../components/policies/PolicySettingsSections";
-import OpenScapContentCard from "../../components/settings/OpenScapContentCard";
 import { ToastProvider } from "../../contexts/ToastContext";
 import { complianceAPI } from "../../utils/complianceApi";
 import { effectiveRows } from "../../utils/hostPolicy";
@@ -116,19 +116,40 @@ describe("the old settings tab", () => {
 	});
 });
 
-describe("the OpenSCAP content card", () => {
-	it("shows the version and the number of files", async () => {
+describe("the OpenSCAP content of the server", () => {
+	const show = () =>
+		render(
+			<QueryClientProvider client={new QueryClient()}>
+				<OpenScapContentLine />
+			</QueryClientProvider>,
+		);
+
+	it("is one line that opens the details in a dialog", async () => {
 		complianceAPI.getSSGInfo.mockResolvedValue({
 			version: "0.1.81",
 			files: ["ssg-debian13-ds.xml", "ssg-rhel9-ds.xml"],
 		});
-		render(
-			<QueryClientProvider client={new QueryClient()}>
-				<OpenScapContentCard />
-			</QueryClientProvider>,
-		);
+		show();
+		const line = await screen.findByRole("button", {
+			name: "OpenSCAP content: SSG 0.1.81",
+		});
+		expect(screen.queryByRole("dialog")).toBeNull();
+		await userEvent.click(line);
 		expect(
-			await screen.findByText("Bundled on server: SSG 0.1.81 · 2 files"),
+			screen.getByRole("dialog", { name: "OpenSCAP content on this server" }),
+		).toHaveTextContent("Bundled on server: SSG 0.1.81 · 2 files");
+		await userEvent.click(screen.getByRole("button", { name: "Close" }));
+		expect(screen.queryByRole("dialog")).toBeNull();
+	});
+
+	it.each([
+		[{ version: "", files: ["a.xml"] }, "version unknown"],
+		[{ version: "", files: [] }, "none on the server"],
+	])("says what is wrong with it", async (info, text) => {
+		complianceAPI.getSSGInfo.mockResolvedValue(info);
+		show();
+		expect(
+			await screen.findByRole("button", { name: `OpenSCAP content: ${text}` }),
 		).toBeVisible();
 	});
 });
@@ -149,15 +170,11 @@ describe("what the Policy tab says about the agent's interval", () => {
 			</QueryClientProvider>,
 		);
 
-	it("says nothing once the agent was told", () => {
-		show({ state: "sent", agent_minutes: 360 });
-		expect(screen.queryByText(/scan interval/)).toBeNull();
-	});
-
-	it("does not claim an interval nobody told the agent, and can send it", async () => {
+	it("can send a waiting change at once", async () => {
 		pendingConfigAPI.applyHost.mockResolvedValue({ message: "It was sent" });
-		show({ state: "unknown", agent_minutes: null });
-		expect(screen.getByText(/no record of telling this agent/)).toBeVisible();
+		show({ state: "waiting", agent_minutes: null });
+		expect(screen.getByText(/does not have the policy's scan/)).toBeVisible();
+		expect(screen.queryByText(/Until then/)).toBeNull();
 		await userEvent.click(screen.getByRole("button", { name: "Send now" }));
 		await waitFor(() =>
 			expect(pendingConfigAPI.applyHost).toHaveBeenCalledWith("h1"),

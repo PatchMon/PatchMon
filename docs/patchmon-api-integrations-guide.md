@@ -5465,11 +5465,11 @@ If issues persist:
 `default_compliance_mode` (`disabled`, `on-demand` or `enabled`) and `compliance_scan_interval` (60 to 10080 minutes) moved into host policies (see **Host Policies** in the admin guide). `PATCH /api/v1/settings` still accepts both and writes them to the **Default** policy. What is different from before:
 
 - **It reaches existing hosts.** Before, a new default mode applied only to hosts that enrolled later. Now it also applies to every existing host that takes its compliance mode from the Default policy, once you **Apply** the pending changes. Hosts with a mode in their own override, or from another policy, are not affected.
-- **It needs `can_manage_hosts`** as well as `can_manage_settings` when a value changes. Without it the whole request is refused with 403 `integrations_permission_required`, and nothing is saved. Sending the stored values back is allowed.
+- **It needs `can_manage_hosts`** as well as `can_manage_settings` when a value changes. Without it the whole request is refused with 403 `integrations_permission_required`, and nothing is saved. A field counts as changed only when it differs from what `GET` returns, so sending the whole settings object back changes nothing.
 - **An unknown mode is refused** with 400. An interval outside the limits is ignored, as before.
 - **It is audited** as `policy_updated`, naming the Default policy, with its settings before and after.
 
-`GET /api/v1/settings` returns the values of the Default policy. New integrations should use `PUT /api/v1/policies/{id}` with `integrations.compliance_mode` (`off`, `on_demand`, `scheduled`) and `integrations.compliance_scan_interval_minutes`.
+`GET /api/v1/settings` returns the values of the Default policy, or `on-demand` and 1440 where it sets none. New integrations should use `PUT /api/v1/policies/{id}` with `integrations.compliance_mode` (`off`, `on_demand`, `scheduled`) and `integrations.compliance_scan_interval_minutes`.
 
 ---
 

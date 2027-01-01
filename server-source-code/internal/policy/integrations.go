@@ -3,10 +3,12 @@ package policy
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"sort"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/jackc/pgx/v5"
 )
 
 // IntegrationsFor returns the effective integrations of the hosts (every host when hostIDs is nil), host
@@ -151,6 +153,28 @@ func LocksDiffer(a, b []byte) bool {
 // SameIntegrations reports whether two effective integration settings are identical.
 func SameIntegrations(a, b IntegrationSettings) bool { return sameIntegrations(a, b) }
 
+// NewHostMode returns the compliance mode the policies give a host that joins only groupIDs, nil when none sets one, and
+// whether it comes from a policy of those groups.
+func NewHostMode(ctx context.Context, q *db.Queries, groupIDs []string) (mode *string, fromGroup bool, err error) {
+	l := HostLayers{}
+	if l.Default, l.DefaultSrc, err = DefaultLayer(ctx, q); err != nil {
+		return nil, false, err
+	}
+	row, err := q.GetGroupsWinningPolicySettings(ctx, groupIDs)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, false, err
+	}
+	if err == nil {
+		s, err := Parse(row.Settings)
+		if err != nil {
+			return nil, false, err
+		}
+		l.Assigned, l.AssignedSrc = &s, Source{Kind: SourceGroup, PolicyID: row.ID, PolicyName: row.Name}
+	}
+	e := Combine(l)
+	return e.Integrations.ComplianceMode, e.Sources["integrations.compliance_mode"].Kind == SourceGroup && e.Integrations.ComplianceMode != nil, nil
+}
+
 // NewHostCompliance is what a new host starts with where no policy sets a compliance mode.
 type NewHostCompliance struct {
 	// Mode is the starting mode. When Chosen, a person asked for it, so it also wins over the default policy's.
@@ -159,43 +183,43 @@ type NewHostCompliance struct {
 }
 
 // SettleNewHost gives a host that was just created its compliance mode, which its agent reads when it first
-// connects, and queues the rest of its policy's integrations as pending config.
-func SettleNewHost(ctx context.Context, d *database.DB, hostID string, start NewHostCompliance) error {
+// connects, and queues the rest of its policy's integrations as pending config. It returns the override it stored, if any.
+func SettleNewHost(ctx context.Context, d *database.DB, hostID string, start NewHostCompliance) (override []byte, err error) {
 	if d == nil {
-		return nil
+		return nil, nil
 	}
 	tx, err := d.Begin(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	q := d.Queries.WithTx(tx)
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtext('policies_write'))"); err != nil {
-		return err
+		return nil, err
 	}
 	rows, err := q.ListPolicyScheduleLayers(ctx, []string{hostID})
 	if err != nil || len(rows) == 0 {
-		return err
+		return nil, err
 	}
 	def, defSrc, err := DefaultLayer(ctx, q)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	e, _, _, err := FromScheduleLayers(rows[0], def, defSrc)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	mode, fromPolicy := start.Mode, e.Integrations.ComplianceMode
 	if fromPolicy != nil {
 		mode = *fromPolicy
 		if start.Chosen && mode != start.Mode && e.Sources["integrations.compliance_mode"].Kind == SourceDefault {
 			mode = start.Mode
-			raw, err := Settings{Integrations: &IntegrationsDoc{ComplianceMode: &mode}}.Marshal()
+			override, err = Settings{Integrations: &IntegrationsDoc{ComplianceMode: &mode}}.Marshal()
 			if err != nil {
-				return err
+				return nil, err
 			}
-			if err := q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: raw}); err != nil {
-				return err
+			if err := q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: override}); err != nil {
+				return nil, err
 			}
 			e.Integrations.ComplianceMode = &mode
 		}
@@ -205,15 +229,15 @@ func SettleNewHost(ctx context.Context, d *database.DB, hostID string, start New
 		onDemand = fromPolicy == nil || *fromPolicy != "scheduled"
 	}
 	if err := q.UpdateHostComplianceMode(ctx, db.UpdateHostComplianceModeParams{ID: hostID, ComplianceEnabled: enabled, ComplianceOnDemandOnly: onDemand}); err != nil {
-		return err
+		return nil, err
 	}
 	if err := q.DeletePendingConfig(ctx, hostID); err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := SyncPendingConfig(ctx, q, nil, map[string]IntegrationSettings{hostID: e.Integrations}); err != nil {
-		return err
+		return nil, err
 	}
-	return tx.Commit(ctx)
+	return override, tx.Commit(ctx)
 }
 
 func isOn(b *bool) bool { return b != nil && *b }

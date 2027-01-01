@@ -142,6 +142,24 @@ func (q *Queries) ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicy
 	return holder, err
 }
 
+const confirmScanIntervals = `-- name: ConfirmScanIntervals :exec
+UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW(), compliance_interval_sending_at = NULL,
+    compliance_interval_resent = CASE WHEN h.compliance_interval_resent = t.minutes THEN t.minutes END
+FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::INTEGER[]) AS minutes) t
+WHERE h.id = t.id AND h.compliance_interval_sending_at IS NOT NULL
+`
+
+type ConfirmScanIntervalsParams struct {
+	HostIds []string `json:"host_ids"`
+	Minutes []int32  `json:"minutes"`
+}
+
+// A host whose agent started or whose connection ended since it was taken is left as not told.
+func (q *Queries) ConfirmScanIntervals(ctx context.Context, arg ConfirmScanIntervalsParams) error {
+	_, err := q.db.Exec(ctx, confirmScanIntervals, arg.HostIds, arg.Minutes)
+	return err
+}
+
 const countDefaultPolicyGovernedHosts = `-- name: CountDefaultPolicyGovernedHosts :one
 WITH governed AS (
     SELECT h.id, h.friendly_name FROM hosts h
@@ -376,6 +394,24 @@ func (q *Queries) EnsurePolicyPatchBatch(ctx context.Context, arg EnsurePolicyPa
 	return err
 }
 
+const forgetUnreadScanInterval = `-- name: ForgetUnreadScanInterval :exec
+UPDATE hosts SET compliance_interval_resent = compliance_interval_sent, compliance_interval_sent = NULL, compliance_interval_sent_at = NULL
+WHERE api_id = $1 AND compliance_interval_sent_at > NOW() - make_interval(secs => $2::FLOAT8)
+  AND compliance_interval_resent IS DISTINCT FROM compliance_interval_sent
+`
+
+type ForgetUnreadScanIntervalParams struct {
+	ApiID   string  `json:"api_id"`
+	Seconds float64 `json:"seconds"`
+}
+
+// A message sent shortly before a connection ended may never have been read. The same interval is sent a second time
+// only once, or an agent that keeps reconnecting would restart its scan timer each time and never scan.
+func (q *Queries) ForgetUnreadScanInterval(ctx context.Context, arg ForgetUnreadScanIntervalParams) error {
+	_, err := q.db.Exec(ctx, forgetUnreadScanInterval, arg.ApiID, arg.Seconds)
+	return err
+}
+
 const forgetUntoldScanInterval = `-- name: ForgetUntoldScanInterval :exec
 UPDATE hosts SET compliance_interval_sent = NULL WHERE id = $1 AND compliance_interval_sent_at IS NULL
 `
@@ -475,6 +511,29 @@ type GetGroupWinningPolicySettingsRow struct {
 func (q *Queries) GetGroupWinningPolicySettings(ctx context.Context, hostGroupID string) (GetGroupWinningPolicySettingsRow, error) {
 	row := q.db.QueryRow(ctx, getGroupWinningPolicySettings, hostGroupID)
 	var i GetGroupWinningPolicySettingsRow
+	err := row.Scan(&i.ID, &i.Name, &i.Settings)
+	return i, err
+}
+
+const getGroupsWinningPolicySettings = `-- name: GetGroupsWinningPolicySettings :one
+SELECT p.id, p.name, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND pa.target_id = ANY($1::TEXT[]) AND NOT p.is_default
+ORDER BY p.priority, p.created_at, p.id
+LIMIT 1
+`
+
+type GetGroupsWinningPolicySettingsRow struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Settings []byte `json:"settings"`
+}
+
+// The policy a host in only these groups would get; keep the ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) GetGroupsWinningPolicySettings(ctx context.Context, hostGroupIds []string) (GetGroupsWinningPolicySettingsRow, error) {
+	row := q.db.QueryRow(ctx, getGroupsWinningPolicySettings, hostGroupIds)
+	var i GetGroupsWinningPolicySettingsRow
 	err := row.Scan(&i.ID, &i.Name, &i.Settings)
 	return i, err
 }
@@ -1568,6 +1627,7 @@ FROM (
         LIMIT 1
     ) w ON EXISTS (SELECT 1 FROM policies s WHERE NOT s.is_default AND s.settings -> 'integrations' ? 'compliance_scan_interval_minutes')
     WHERE h.compliance_enabled AND NOT h.compliance_on_demand_only
+      AND (h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour')
       AND ($2::TEXT IS NULL OR h.api_id = $2::TEXT)
 ) x
 WHERE x.compliance_interval_sent IS DISTINCT FROM x.minutes
@@ -1727,19 +1787,13 @@ func (q *Queries) LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTrig
 	return host_id, err
 }
 
-const markScanIntervalsSent = `-- name: MarkScanIntervalsSent :exec
-UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW()
-FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::INTEGER[]) AS minutes) t
-WHERE h.id = t.id
+const lockPolicyWrites = `-- name: LockPolicyWrites :exec
+SELECT pg_advisory_xact_lock(hashtext('policies_write'))
 `
 
-type MarkScanIntervalsSentParams struct {
-	HostIds []string `json:"host_ids"`
-	Minutes []int32  `json:"minutes"`
-}
-
-func (q *Queries) MarkScanIntervalsSent(ctx context.Context, arg MarkScanIntervalsSentParams) error {
-	_, err := q.db.Exec(ctx, markScanIntervalsSent, arg.HostIds, arg.Minutes)
+// Taken after the enrolment token list's lock and before any token row.
+func (q *Queries) LockPolicyWrites(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockPolicyWrites)
 	return err
 }
 
@@ -1779,6 +1833,15 @@ func (q *Queries) PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOt
 	var column_1 bool
 	err := row.Scan(&column_1)
 	return column_1, err
+}
+
+const recheckScanInterval = `-- name: RecheckScanInterval :exec
+UPDATE hosts SET compliance_interval_recheck_at = NOW() WHERE id = $1
+`
+
+func (q *Queries) RecheckScanInterval(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, recheckScanInterval, hostID)
+	return err
 }
 
 const refusePolicyFireHost = `-- name: RefusePolicyFireHost :exec
@@ -1877,6 +1940,15 @@ func (q *Queries) ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePo
 	return err
 }
 
+const releaseScanIntervals = `-- name: ReleaseScanIntervals :exec
+UPDATE hosts SET compliance_interval_sending_at = NULL WHERE id = ANY($1::TEXT[])
+`
+
+func (q *Queries) ReleaseScanIntervals(ctx context.Context, hostIds []string) error {
+	_, err := q.db.Exec(ctx, releaseScanIntervals, hostIds)
+	return err
+}
+
 const restorePolicyHostTrigger = `-- name: RestorePolicyHostTrigger :exec
 UPDATE policy_host_triggers
 SET policy_id = $1, fingerprint = $2, attempts = $3, attempted_at = $4, patch_run_id = NULL, refusal = NULL
@@ -1904,6 +1976,17 @@ func (q *Queries) RestorePolicyHostTrigger(ctx context.Context, arg RestorePolic
 	return err
 }
 
+const scanIntervalAgentStarted = `-- name: ScanIntervalAgentStarted :exec
+UPDATE hosts SET compliance_interval_sent = NULL, compliance_interval_sent_at = NULL, compliance_interval_recheck_at = NULL,
+    compliance_interval_sending_at = NULL, compliance_interval_resent = NULL
+WHERE id = $1 AND compliance_interval_recheck_at IS NOT NULL
+`
+
+func (q *Queries) ScanIntervalAgentStarted(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, scanIntervalAgentStarted, hostID)
+	return err
+}
+
 const setPolicyPriority = `-- name: SetPolicyPriority :execrows
 UPDATE policies SET priority = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND NOT is_default
 `
@@ -1921,12 +2004,55 @@ func (q *Queries) SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityPa
 	return result.RowsAffected(), nil
 }
 
+const stopScanIntervalSend = `-- name: StopScanIntervalSend :exec
+UPDATE hosts SET compliance_interval_sending_at = NULL WHERE api_id = $1 AND compliance_interval_sending_at IS NOT NULL
+`
+
+func (q *Queries) StopScanIntervalSend(ctx context.Context, apiID string) error {
+	_, err := q.db.Exec(ctx, stopScanIntervalSend, apiID)
+	return err
+}
+
+const takeScanIntervals = `-- name: TakeScanIntervals :many
+UPDATE hosts h SET compliance_interval_sending_at = NOW()
+FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::INTEGER[]) AS minutes) t
+WHERE h.id = t.id AND h.compliance_interval_sent IS DISTINCT FROM t.minutes
+  AND (h.compliance_interval_sending_at IS NULL OR h.compliance_interval_sending_at < NOW() - INTERVAL '1 minute')
+RETURNING h.id
+`
+
+type TakeScanIntervalsParams struct {
+	HostIds []string `json:"host_ids"`
+	Minutes []int32  `json:"minutes"`
+}
+
+// Taken before the messages go out, so that two senders never both tell an agent. A server that stops while it sends
+// leaves the mark, and after a minute the agent is told again. Returns the hosts this sender took.
+func (q *Queries) TakeScanIntervals(ctx context.Context, arg TakeScanIntervalsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, takeScanIntervals, arg.HostIds, arg.Minutes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updatePolicy = `-- name: UpdatePolicy :exec
 WITH follows AS (
     UPDATE settings SET
-        default_compliance_mode = COALESCE(CASE $4::jsonb -> 'integrations' ->> 'compliance_mode'
-            WHEN 'off' THEN 'disabled' WHEN 'on_demand' THEN 'on-demand' WHEN 'scheduled' THEN 'enabled' END, default_compliance_mode),
-        compliance_scan_interval = COALESCE(($4::jsonb -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER, compliance_scan_interval)
+        default_compliance_mode = CASE $4::jsonb -> 'integrations' ->> 'compliance_mode' WHEN 'off' THEN 'disabled' WHEN 'scheduled' THEN 'enabled' ELSE 'on-demand' END,
+        compliance_scan_interval = COALESCE(($4::jsonb -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER, 1440)
     WHERE EXISTS (SELECT 1 FROM policies d WHERE d.id = $5 AND d.is_default)
 )
 UPDATE policies SET name = $1, description = $2, priority = $3, settings = $4,

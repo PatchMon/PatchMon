@@ -3,9 +3,11 @@ package handler
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
@@ -16,7 +18,7 @@ func (h *SettingsHandler) WithPolicies(p *store.PoliciesStore, perms *store.Perm
 	return h
 }
 
-// complianceDefaults are the old fields a request holds, as the default policy stores them.
+// complianceDefaults are the old fields a request changes, as the default policy stores them.
 type complianceDefaults struct {
 	mode    *string
 	minutes *int32
@@ -24,16 +26,17 @@ type complianceDefaults struct {
 
 func (c complianceDefaults) Empty() bool { return c.mode == nil && c.minutes == nil }
 
-// takeComplianceDefaults reads the old fields. As before, an interval out of range is left out without an error.
-func takeComplianceDefaults(req map[string]interface{}) (c complianceDefaults, refusal string) {
-	if v, ok := getReqString(req, "default_compliance_mode", "defaultComplianceMode"); ok {
+// takeComplianceDefaults reads the old fields that differ from stored, which is what GET /settings returned: a client
+// that sends everything back changes nothing. As before, an interval out of range is left out without an error.
+func takeComplianceDefaults(req map[string]interface{}, stored *models.Settings) (c complianceDefaults, refusal string) {
+	if v, ok := getReqString(req, "default_compliance_mode", "defaultComplianceMode"); ok && v != stored.DefaultComplianceMode {
 		mode, known := map[string]string{"disabled": "off", "on-demand": "on_demand", "enabled": "scheduled"}[v]
 		if !known {
 			return c, "default_compliance_mode must be disabled, on-demand or enabled"
 		}
 		c.mode = &mode
 	}
-	if v, ok := getReqFloat64(req, "compliance_scan_interval", "complianceScanInterval"); ok && v >= policy.MinScanIntervalMinutes && v <= policy.MaxScanIntervalMinutes {
+	if v, ok := getReqFloat64(req, "compliance_scan_interval", "complianceScanInterval"); ok && v >= policy.MinScanIntervalMinutes && v <= policy.MaxScanIntervalMinutes && int(v) != stored.ComplianceScanInterval {
 		minutes := int32(v)
 		c.minutes = &minutes
 	}
@@ -62,23 +65,6 @@ func (c complianceDefaults) apply(raw []byte) ([]byte, error) {
 	return s.Marshal()
 }
 
-// compliancePolicyRefused answers 403 before anything is saved when the caller may not change the default policy's integrations.
-func (h *SettingsHandler) compliancePolicyRefused(w http.ResponseWriter, r *http.Request, c complianceDefaults) bool {
-	if h.policies == nil || roleHasPermission(r, h.permissions, "can_manage_hosts") {
-		return false
-	}
-	def, err := h.policies.DefaultPolicy(r.Context())
-	if err == nil && def != nil {
-		p, err := h.policies.PolicySettings(r.Context(), def.ID)
-		if err == nil && p != nil {
-			if next, err := c.apply(p.Settings); err == nil && next == nil {
-				return false
-			}
-		}
-	}
-	return writePolicyPermissionError(w, errIntegrationsPermission)
-}
-
 func (h *SettingsHandler) writeComplianceDefaults(r *http.Request, c complianceDefaults) error {
 	if h.policies == nil {
 		return errors.New("policies store not configured")
@@ -103,8 +89,11 @@ func (h *SettingsHandler) writeComplianceDefaults(r *http.Request, c complianceD
 	h.flips.After(r, nil)
 	if h.audit != nil {
 		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-		_ = h.audit.Record(context.WithoutCancel(r.Context()), newAuditEntry(r, auditEventPolicyUpdated, actor, "", true, map[string]any{"policy_id": def.ID, "name": def.Name, "path": r.URL.Path,
+		err := h.audit.Record(context.WithoutCancel(r.Context()), newAuditEntry(r, auditEventPolicyUpdated, actor, "", true, map[string]any{"policy_id": def.ID, "name": def.Name, "path": r.URL.Path,
 			"settings_before": settingsJSON(before), "settings_after": settingsJSON(after)}))
+		if err != nil {
+			slog.Warn("settings: audit write failed", "event", auditEventPolicyUpdated, "error", err)
+		}
 	}
 	return nil
 }
