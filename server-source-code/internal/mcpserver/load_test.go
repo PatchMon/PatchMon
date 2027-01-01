@@ -1,10 +1,14 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -15,11 +19,19 @@ import (
 )
 
 func (f *fixture) batch(token, tool string, size int) *httptest.ResponseRecorder {
+	return f.batchBody(token, batchOf(tool, size))
+}
+
+func batchOf(tool string, size int) string {
 	calls := make([]string, size)
 	for i := range calls {
 		calls[i] = fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"%s","arguments":{}}}`, i+1, tool)
 	}
-	req := httptest.NewRequest("POST", "/mcp", strings.NewReader("["+strings.Join(calls, ",")+"]"))
+	return "[" + strings.Join(calls, ",") + "]"
+}
+
+func (f *fixture) batchBody(token, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
 	for k, v := range map[string]string{"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json, text/event-stream", "MCP-Protocol-Version": "2025-03-26"} {
 		req.Header.Set(k, v)
 	}
@@ -54,6 +66,19 @@ func TestBatchesAreLimited(t *testing.T) {
 	r := f.batch(f.token, "list_hosts", 11)
 	if r.Code != 413 || !strings.Contains(r.Body.String(), "at most 10 calls") || f.activityRows() != 0 {
 		t.Errorf("11 calls: %d %s, %d recorded", r.Code, r.Body.String(), f.activityRows())
+	}
+	for name, tail := range map[string]string{"text": " x", "NUL": "\x00", "second array": "[]", "cut off": ""} {
+		body := batchOf("list_hosts", 11) + tail
+		if name == "cut off" {
+			body = body[:len(body)-1]
+		}
+		r := f.batchBody(f.token, body)
+		if r.Code != 400 || !strings.Contains(r.Body.String(), "not valid JSON") || f.activityRows() != 0 {
+			t.Errorf("11 calls and %s: %d %.200s, %d recorded", name, r.Code, r.Body.String(), f.activityRows())
+		}
+	}
+	if r := f.batchBody(f.tokenFor(HostsRead), batchOf("find_package", 1)+" x"); r.Code != 400 {
+		t.Errorf("a body with trailing text passed the scope check: %d %.200s", r.Code, r.Body.String())
 	}
 	r = f.batch(f.token, "list_hosts", 10)
 	var answers []struct {
@@ -130,23 +155,115 @@ func TestSlotsUnderLoad(t *testing.T) {
 	s := &callSlots{wait: 5 * time.Second, limits: slotLimits}
 	var now, most atomic.Int32
 	var wg sync.WaitGroup
-	for i := range 200 {
+	for i := range 40 {
 		wg.Go(func() {
-			leave, err := s.enter(context.Background(), 10, fmt.Sprint(i%4))
-			if err != nil {
-				t.Error(err)
-				return
+			for range 5 {
+				leave, err := s.enter(context.Background(), 10, fmt.Sprint(i%4))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				n := now.Add(1)
+				for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+				}
+				time.Sleep(time.Millisecond)
+				now.Add(-1)
+				leave()
 			}
-			n := now.Add(1)
-			for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
-			}
-			time.Sleep(time.Millisecond)
-			now.Add(-1)
-			leave()
 		})
 	}
 	wg.Wait()
 	if most.Load() > 5 || len(s.contexts) != 0 {
 		t.Errorf("%d at once, %d contexts left", most.Load(), len(s.contexts))
+	}
+}
+
+func TestTheQueueForAPlaceIsShort(t *testing.T) {
+	queue := func(t *testing.T, users, each int) (refusedAtOnce int) {
+		s := &callSlots{wait: 600 * time.Millisecond, limits: func(int) (int, int) { return 3, 2 }}
+		var refused atomic.Int32
+		var wg sync.WaitGroup
+		release := make(chan struct{})
+		for u := range users {
+			for range each {
+				wg.Go(func() {
+					start := time.Now()
+					leave, err := s.enter(context.Background(), 5, fmt.Sprint(u))
+					if err != nil {
+						if !errors.Is(err, errBusy) {
+							t.Error(err)
+						}
+						if time.Since(start) < 300*time.Millisecond {
+							refused.Add(1)
+						}
+						return
+					}
+					<-release
+					leave()
+				})
+			}
+		}
+		time.Sleep(800 * time.Millisecond)
+		close(release)
+		wg.Wait()
+		if len(s.contexts) != 0 {
+			t.Errorf("%d contexts are still remembered", len(s.contexts))
+		}
+		return int(refused.Load())
+	}
+	if n := queue(t, 1, 100); n != 100-maxUserQueue-2 {
+		t.Errorf("one user: %d of 100 calls refused at once", n)
+	}
+	if n := queue(t, 10, 15); n != 150-maxContextQueue-3 {
+		t.Errorf("ten users: %d of 150 calls refused at once", n)
+	}
+}
+
+func TestAPanicInAToolStaysInItsCall(t *testing.T) {
+	f := newToolsFixture(t)
+	var log bytes.Buffer
+	f.s.log = slog.New(slog.NewTextHandler(&log, nil))
+	original := registry
+	t.Cleanup(func() { registry = original })
+	registry = append(slices.Clone(original), define(tool{name: "broken_tool", title: "Broken", class: classRead, scopes: []string{HostsRead}}, nil,
+		func(_ context.Context, _ *caller, _ access, in hostInput) (hostOutput, error) {
+			panic("input was " + in.HostID)
+		}))
+	got := toolError(t, f.callWithArgs(f.token, "broken_tool", map[string]any{"host_id": "private-input"}))
+	if got != errInternal.Error() {
+		t.Errorf("answer: %q", got)
+	}
+	for _, want := range []string{"tool=broken_tool", "user_id=" + f.user, "client_id=test", "load_test.go"} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("the log lacks %s: %s", want, log.String())
+		}
+	}
+	if strings.Contains(log.String(), "private-input") {
+		t.Errorf("the log holds the input: %s", log.String())
+	}
+	if n := len(f.s.slots.contexts); n != 0 {
+		t.Error("the place was not given back")
+	}
+	patchData(t, f.callWithArgs(f.token, "list_hosts", map[string]any{"limit": 1}))
+
+	id := f.preview()
+	f.s.SetPatchExecutor(retryBeforeResult{f.patching, func() { panic("before the run") }, func() {}})
+	if got := toolError(t, f.submit(id)); !strings.Contains(got, "outcome") || !strings.Contains(got, "unknown") || !strings.Contains(got, "same preview_id") {
+		t.Errorf("submit: %q", got)
+	}
+	f.s.SetPatchExecutor(f.patching)
+	if d := patchData(t, f.submit(id)); d["submission_state"] != "submitting" || d["replayed"] != true {
+		t.Errorf("retry: %v", d)
+	}
+	second := f.preview()
+	f.s.SetPatchExecutor(retryBeforeResult{f.patching, func() {}, func() { panic("after the run") }})
+	toolError(t, f.submit(second))
+	f.s.SetPatchExecutor(f.patching)
+	if d := patchData(t, f.submit(second)); d["submission_state"] != "submitted" || d["replayed"] != true {
+		t.Errorf("retry after the run was created: %v", d)
+	}
+	var runs int
+	if err := f.db.RawQueryRow(context.Background(), `SELECT count(*) FROM patch_runs WHERE host_id=$1`, f.host).Scan(&runs); err != nil || runs != 1 {
+		t.Errorf("runs = %d, %v", runs, err)
 	}
 }

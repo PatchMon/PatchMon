@@ -324,7 +324,7 @@ var explainMessages = map[string]string{
 	"unsupported_package_manager": "This host's package manager does not support selected updates, so an assistant cannot patch it.",
 	"agent_too_old":               "The host's agent is too old to patch Windows. Update the agent first.",
 	"active_run":                  "Another patch run is in progress on this host.",
-	"other_run_active":            "Another patch run is in progress on this host. A run submitted now is accepted, but waits for its approval or its start time.",
+	"other_run_active":            "Another patch run is in progress on this host. This does not stop a new run, which would wait for its approval or its start time.",
 	"outside_maintenance_window":  "The host may only be patched in its maintenance window, which is closed. See window_next.",
 	"starts_after_window":         "The policy delays runs that are started by hand, so a run submitted now would start after the window ends.",
 	"start_time_not_set":          "The policy delays runs that are started by hand but does not say when they start. A person has to correct the policy.",

@@ -44,7 +44,11 @@ func readCall(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 
 // refuseCall answers with a JSON-RPC error. Clients show its text only when it carries the ID of the call.
 func refuseCall(w http.ResponseWriter, body []byte, text string) {
-	writeJSON(w, http.StatusRequestEntityTooLarge, map[string]any{
+	refuseCallWith(w, http.StatusRequestEntityTooLarge, body, text)
+}
+
+func refuseCallWith(w http.ResponseWriter, status int, body []byte, text string) {
+	writeJSON(w, status, map[string]any{
 		"jsonrpc": "2.0", "id": callID(body), "error": map[string]any{"code": jsonrpc.CodeInvalidRequest, "message": text},
 	})
 }

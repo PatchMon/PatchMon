@@ -278,7 +278,7 @@ type attentionReasonText struct {
 }
 
 type attentionReason struct {
-	Code      string               `json:"code" jsonschema:"offline, failed_run, approval_yours, approval_waiting, security_updates or reboot_needed"`
+	Code      string               `json:"code" jsonschema:"offline (not connected, and no report for two or more intervals), failed_run, approval_yours, approval_waiting, security_updates or reboot_needed"`
 	Count     *int                 `json:"count,omitempty"`
 	At        *time.Time           `json:"at,omitempty"`
 	Status    string               `json:"status,omitempty"`
@@ -298,7 +298,8 @@ type attentionItem struct {
 
 type attentionSummary struct {
 	TotalHosts          *int `json:"total_hosts,omitempty"`
-	OfflineHosts        *int `json:"offline_hosts,omitempty"`
+	OfflineHosts        *int `json:"offline_hosts,omitempty" jsonschema:"Not connected, and no report for two or more intervals"`
+	NotConnected        *int `json:"hosts_not_connected,omitempty" jsonschema:"Every host without a live agent connection now, also one that reported recently or never did; the same hosts as list_hosts with connection: offline"`
 	SecurityUpdates     *int `json:"security_updates,omitempty"`
 	HostsWithSecurity   *int `json:"hosts_with_security_updates,omitempty"`
 	HostsNeedingUpdates *int `json:"hosts_needing_updates,omitempty"`
@@ -331,7 +332,7 @@ var hostTools = []tool{
 		description: "List host group IDs, names and member counts. Call it first when the user names a group: other tools take the group's ID." + hostDataNote,
 	}, nil, listHostGroups),
 	define(tool{name: "get_fleet_attention", title: "What needs attention", category: "hosts", class: classRead, scopes: []string{HostsRead}, permissions: []string{"can_view_dashboard"},
-		description: "Show what needs attention now, most urgent first: offline hosts, failed patch runs of the last 24 hours, runs waiting for approval, security updates and needed reboots, with exact counts. At most 10 hosts for each reason are ranked; use list_hosts and list_patch_runs for full lists. Alerts are not included." + hostDataNote,
+		description: "Show what needs attention now, most urgent first: offline hosts (no report for two or more intervals), failed patch runs of the last 24 hours, runs waiting for approval, security updates and needed reboots, with exact counts. At most 10 hosts for each reason are ranked; use list_hosts and list_patch_runs for full lists. Hosts that lost their connection but reported recently are only counted, in hosts_not_connected; list_hosts with connection: offline lists them. Alerts are not included." + hostDataNote,
 	}, nil, getFleetAttention),
 }
 
@@ -506,12 +507,15 @@ func getFleetAttention(ctx context.Context, c *caller, a access, in attentionInp
 		return out, err
 	}
 	clock := c.s.clock(ctx)
-	connected, _ := c.s.connectedIDs(ctx)
+	connected, live := c.s.connectedIDs(ctx)
 	p := store.AttentionParams{
 		Now: clock.now, StaleBefore: clock.stale, FailedSince: clock.now.Add(-failedRunPeriod), ConnectedAPIIDs: connected, ViewerID: c.userID,
 		IncludeHosts: true,
 		OmitPackages: !a.seesPackages(), OmitRuns: !a.has(PatchingRead), GroupID: in.GroupID, CanApprove: a.perms.CanManagePatching, Cap: limit,
 		MustDiffer: c.s.approverMustDiffer,
+	}
+	if !live {
+		out.NotIncluded = append(out.NotIncluded, "connections: this server cannot tell which agents are connected")
 	}
 	if p.OmitPackages {
 		out.NotIncluded = append(out.NotIncluded, "pending updates: this needs the packages:read scope and a role with can_view_packages")
@@ -530,6 +534,13 @@ func getFleetAttention(ctx context.Context, c *caller, a access, in attentionInp
 	sum := found.Summary
 	out.Summary = attentionSummary{TotalHosts: sum.TotalHosts, OfflineHosts: sum.OfflineHosts, SecurityUpdates: sum.SecurityUpdates, HostsWithSecurity: sum.HostsWithSecurity,
 		HostsNeedingUpdates: sum.HostsNeedingUpdates, HostsAwaitingData: sum.HostsAwaitingData, HostsNeedingReboot: sum.HostsNeedingReboot, FailedRuns: sum.FailedRuns, AwaitingApproval: sum.AwaitingApproval}
+	if live {
+		apart, err := c.s.inventory().HostTotals(ctx, store.MCPHostFilter{GroupID: in.GroupID, Connected: boolPtr(false), ConnectedAPIIDs: connected, StaleBefore: clock.stale, OverdueBefore: clock.overdue})
+		if err != nil {
+			return out, errors.New(failure)
+		}
+		out.Summary.NotConnected = &apart.Total
+	}
 	out.Stale, out.NeverReported, out.GeneratedAt = totals.Stale, totals.NeverReported, found.GeneratedAt
 	views := make([]attentionItem, 0, len(found.Items))
 	for _, it := range found.Items {

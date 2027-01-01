@@ -14,6 +14,8 @@ import (
 const (
 	slotWait        = 8 * time.Second
 	maxContextCalls = 10
+	maxUserQueue    = 20
+	maxContextQueue = 50
 )
 
 var errBusy = errors.New("PatchMon is busy with other assistant calls. This call did nothing; wait a few seconds and try again, with fewer calls at the same time")
@@ -27,14 +29,14 @@ type callSlots struct {
 }
 
 type contextSlots struct {
-	waiting int
-	all     *semaphore.Weighted
-	users   map[string]*userSlots
+	held  int
+	all   *semaphore.Weighted
+	users map[string]*userSlots
 }
 
 type userSlots struct {
-	waiting int
-	own     *semaphore.Weighted
+	held int
+	own  *semaphore.Weighted
 }
 
 // slotLimits leaves half of a context's connections, and at least two if it has them, to everything else.
@@ -59,19 +61,23 @@ func (s *callSlots) enter(ctx context.Context, connections int, userID string) (
 	u := c.users[userID]
 	if u == nil {
 		u = &userSlots{own: semaphore.NewWeighted(int64(perUser))}
-		c.users[userID] = u
 	}
-	c.waiting++
-	u.waiting++
+	if c.held >= all+maxContextQueue || u.held >= perUser+maxUserQueue {
+		s.mu.Unlock()
+		return nil, errBusy
+	}
+	c.users[userID] = u
+	c.held++
+	u.held++
 	s.mu.Unlock()
 
 	forget := func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if u.waiting--; u.waiting == 0 {
+		if u.held--; u.held == 0 {
 			delete(c.users, userID)
 		}
-		if c.waiting--; c.waiting == 0 {
+		if c.held--; c.held == 0 {
 			delete(s.contexts, key)
 		}
 	}

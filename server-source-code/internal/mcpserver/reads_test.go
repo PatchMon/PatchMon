@@ -447,6 +447,20 @@ func TestFleetAttention(t *testing.T) {
 			t.Errorf("%s = %v, want %v", k, sum[k], want)
 		}
 	}
+	if sum["hosts_not_connected"] != 2.0 {
+		t.Errorf("hosts_not_connected = %v: %v", sum["hosts_not_connected"], sum)
+	}
+	f.s.SetConnectedAgents(fixedAgents{"": {"api-" + f.ids["offline"]}})
+	again := f.data("get_fleet_attention", map[string]any{"group_id": f.group})["summary"].(map[string]any)
+	listed := f.data("list_hosts", map[string]any{"group_id": f.group, "connection": "offline"})
+	if again["hosts_not_connected"] != 1.0 || listed["total"] != 1.0 || names(rows(listed, "hosts"), "name") != "secure" || again["offline_hosts"] != 0.0 {
+		t.Errorf("one recently reported host without a connection: %v, listed %v", again, listed["total"])
+	}
+	f.s.sources.agents = nil
+	if blind := f.data("get_fleet_attention", map[string]any{"group_id": f.group}); blind["summary"].(map[string]any)["hosts_not_connected"] != nil || !strings.Contains(fmt.Sprint(blind["not_included"]), "connections") {
+		t.Errorf("without connection data: %v", blind)
+	}
+	f.s.SetConnectedAgents(fixedAgents{})
 	if d["stale_hosts"] != 1.0 || d["total"] != 2.0 || d["has_more"] != false || len(d["not_included"].([]any)) != 1 || !strings.Contains(fmt.Sprint(d["not_included"]), "alerts") {
 		t.Errorf("%v", d)
 	}
@@ -683,6 +697,12 @@ func TestCleanLine(t *testing.T) {
 		"key AKIAIOSFODNN7EXAMPLE xoxb-1234-abcdef end":           "key " + secret + " " + secret + " end",
 		"jwt eyJhbGciOi.eyJzdWIi.c2lnbmF0 end":                    "jwt " + secret + " end",
 		"zero\u200bwidth pass\u200bword=x":                        "zerowidth password=" + secret,
+		"half-width 10｡0｡0｡5 and 10。0。0。6":                        "half-width " + ip + " and " + ip,
+		"Cookie: a=b; c=d":                                        "Cookie: " + secret,
+		"set-cookie=sid=1; Path=/":                                "set-cookie=" + secret,
+		"session=abc session_id=def PHPSESSID=ghi":                "session=" + secret + " session_id=" + secret + " PHPSESSID=" + secret,
+		"auth=abc sig=def signature: ghi --cookie jkl":            "auth=" + secret + " sig=" + secret + " signature: " + secret + " --cookie " + secret,
+		"author: Bob, design: new, obsession: none":               "author: Bob, design: new, obsession: none",
 		"std::string at 12:34:56 in Perl::Module":                 "std::string at 12:34:56 in Perl::Module",
 		"openssl 3.0.2-0ubuntu1.18 needs 24 MB":                   "openssl 3.0.2-0ubuntu1.18 needs 24 MB",
 		"error 0x80070005 and 0x80240017":                         "error 0x80070005 and 0x80240017",
@@ -706,5 +726,25 @@ func TestCleanLineIsQuickOnLongLines(t *testing.T) {
 		if took := time.Since(start); took > 4*time.Second {
 			t.Errorf("400 KB of %q took %v", part, took)
 		}
+	}
+}
+
+func TestCleanLineCutsLongInputBetweenValues(t *testing.T) {
+	const cut = "…[truncated]"
+	pad := strings.Repeat("https://h/x ", maxLineInput/12)
+	for name, in := range map[string]string{
+		"credentials before a host": pad[:len(pad)-10] + " deploy:hunter2hunter2@repo.example end",
+		"address":                   pad[:len(pad)-5] + " 10.20.30.40 end",
+		"one long value":            "deploy:hunter2" + strings.Repeat("x", 2*maxLineInput) + "@repo.example",
+	} {
+		for shift := range 40 {
+			got := cleanLine(strings.Repeat("z", shift)+" "+in, 1<<20)
+			if strings.Contains(got, "hunter") || strings.Contains(got, "deploy") || strings.Contains(got, "10.2") || !strings.HasSuffix(got, cut) {
+				t.Fatalf("%s, shifted by %d: …%s", name, shift, got[max(0, len(got)-80):])
+			}
+		}
+	}
+	if got := cleanLine("token=\""+strings.Repeat("word ", maxLineInput)+"\"", 400); got != "token=[secret removed]"+cut {
+		t.Errorf("a cut quoted value: %q", got)
 	}
 }

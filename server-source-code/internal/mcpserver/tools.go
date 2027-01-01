@@ -131,6 +131,11 @@ func (s *Server) MCP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The SDK ignores what follows the first value, so the checks below must not see a body it would read differently.
+	if len(body) > 0 && !json.Valid(body) {
+		refuseCallWith(w, http.StatusBadRequest, body, "The request is not valid JSON")
+		return
+	}
 	if batchSize(body) > maxBatchCalls {
 		refuseCall(w, body, "The request holds too many calls: send at most 10 calls in one request")
 		return

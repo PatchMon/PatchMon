@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"time"
 
@@ -204,8 +206,14 @@ func (c *caller) newToolServer(perms db.RolePermission) *mcp.Server {
 		}
 	}
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			result, err := next(ctx, method, req)
+		return func(ctx context.Context, method string, req mcp.Request) (result mcp.Result, err error) {
+			// The SDK runs calls in goroutines of its own, where a panic would stop the process for every context.
+			defer func() {
+				if p := recover(); p != nil {
+					result, err = c.afterPanic(method, req, p)
+				}
+			}()
+			result, err = next(ctx, method, req)
 			if list, ok := result.(*mcp.ListToolsResult); ok && err == nil {
 				list.Tools = slices.DeleteFunc(slices.Clone(list.Tools), func(listed *mcp.Tool) bool {
 					t, known := findTool(listed.Name)
@@ -216,4 +224,34 @@ func (c *caller) newToolServer(perms db.RolePermission) *mcp.Server {
 		}
 	})
 	return server
+}
+
+var (
+	errInternal       = errors.New("PatchMon could not finish this call because of an internal error. An administrator can find it in the server log")
+	errInternalSubmit = errors.New("PatchMon hit an internal error, so the outcome of this submission is unknown. Call submit_selected_updates again with the same preview_id: that is safe and never starts a second job")
+)
+
+// afterPanic logs no input: a panic value can hold some, so only the text of runtime errors is kept.
+func (c *caller) afterPanic(method string, req mcp.Request, p any) (mcp.Result, error) {
+	what := fmt.Sprintf("%T", p)
+	if re, ok := p.(runtime.Error); ok {
+		what = re.Error()
+	}
+	name := ""
+	if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil {
+		if t, known := findTool(call.Params.Name); known {
+			name = t.name
+		}
+	}
+	c.s.log.Error("MCP call panicked", "method", method, "tool", name, "user_id", c.userID, "client_id", c.clientID, "panic", what, "stack", string(debug.Stack()))
+	if method != "tools/call" {
+		return nil, errInternal
+	}
+	answer := errInternal
+	if t, known := findTool(name); known && slices.Contains(t.scopes, PatchingWrite) {
+		answer = errInternalSubmit
+	}
+	result := &mcp.CallToolResult{}
+	result.SetError(answer)
+	return result, nil
 }

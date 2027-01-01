@@ -40,11 +40,12 @@ func clean(s string, limit int) string {
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + "…[truncated]"
+	return s[:cut] + truncated
 }
 
 const (
-	strongKey  = `(?:passw(?:or)?d|passphrase|pwd|token|secret|credentials?|(?:private|api|access|secret|signing|encryption)[_-]?key)`
+	strongKey  = `(?:passw(?:or)?d|passphrase|pwd|token|secret|credentials?|sess(?:ion)?[_-]?id|(?:private|api|access|secret|signing|encryption)[_-]?key)`
+	weakKey    = `(?:pass|o?auth|sig|signature|session|cookie)`
 	keySuffix  = `(?:[_-][a-z0-9_-]+|s|[0-9]+)?`
 	quotedText = `"[^"]*(?:"|$)|'[^']*(?:'|$)`
 )
@@ -54,17 +55,21 @@ var (
 	escapedRune   = regexp.MustCompile(`\\+u00([2-7][0-9a-fA-F])`)
 	anyURL        = regexp.MustCompile(`(?i)[a-z][a-z0-9+.-]*:/{2,}[^\s"'<>]*`)
 	knownToken    = regexp.MustCompile(`\b(?:gh[opusr]_|github_pat_|glpat-|xox[abeoprs]-|sk-|[rs]k_(?:live|test)_|npm_|pypi-|dop_v1_|hvs\.|patchmon_[a-z]+_|ory_[a-z]+_)[A-Za-z0-9_.-]{4,}|\b(?:AKIA|ASIA)[A-Z0-9]{12,}|\bAIza[A-Za-z0-9_-]{20,}|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*)?`)
-	authorization = regexp.MustCompile(`(?i)(authorization["']?\s*[:=]\s*).+`)
+	authorization = regexp.MustCompile(`(?i)((?:authorization|cookie)["']?\s*[:=]\s*).+`)
 	authScheme    = regexp.MustCompile(`(?i)\b(bearer|basic|negotiate|ntlm)(\s+)([a-z0-9+/=._~-]{8,})`)
-	secretFlag    = regexp.MustCompile(`(?i)(^|\s)(--?(?:[a-z0-9-]*` + strongKey + `|(?:[a-z0-9-]*-)?pass)` + keySuffix + `\s+)(` + quotedText + `|\S+)`)
+	secretFlag    = regexp.MustCompile(`(?i)(^|\s)(--?(?:[a-z0-9-]*` + strongKey + `|(?:[a-z0-9-]*-)?` + weakKey + `)` + keySuffix + `\s+)(` + quotedText + `|\S+)`)
 	userFlag      = regexp.MustCompile(`(?i)(^|\s)(-u|--user|--proxy-user)([ =])[^\s:]+:\S+`)
-	secretPair    = regexp.MustCompile(`(?i)([a-z0-9_.-]*` + strongKey + keySuffix + `|\b(?:[a-z0-9_.-]*[_.-])?pass` + keySuffix + `)(["']?\s*(?:=>|[=:])\s*)(` + quotedText + `|[^\s"']\S*)`)
+	secretPair    = regexp.MustCompile(`(?i)([a-z0-9_.-]*` + strongKey + keySuffix + `|\b(?:[a-z0-9_.-]*[_.-])?` + weakKey + keySuffix + `)(["']?\s*(?:=>|[=:])\s*)(` + quotedText + `|[^\s"']\S*)`)
 	userAtHost    = regexp.MustCompile(`[^\s"'<>@:/=,;()]+:[^\s"'<>]+(@[A-Za-z0-9\[])`)
 	colonAddress  = regexp.MustCompile(`(?i)\[?[0-9a-f]*(?::[0-9a-f]*){2,}(?:(?:\.[0-9]{1,3}){3})?(?:%[a-z0-9_.-]+)?(?:\](?::[0-9]+)?)?`)
 	hexAddress    = regexp.MustCompile(`(?i)0x[0-9a-f]{8}\b`)
 	dottedNumbers = regexp.MustCompile(`[0-9]+(?:\.[0-9]+){3,}(?::[0-9]+)?`)
 	dashedNumbers = regexp.MustCompile(`(?i)([a-z][_-]?)([0-9]+(?:[_-][0-9]+){3,})`)
 )
+
+const truncated = "…[truncated]"
+
+const maxLineInput = 4096
 
 const (
 	urlMark     = "\uE000"
@@ -79,12 +84,15 @@ func cleanLine(s string, limit int) string {
 		if unicode.IsSpace(r) || unicode.In(r, unicode.Zl, unicode.Zp) {
 			return ' '
 		}
-		if r == '\u3002' {
-			return '.'
-		}
 		return r
 	}, strings.ToValidUTF8(s, "\uFFFD"))
+	cut := len(s) > maxLineInput
+	if cut {
+		// Only a space is a safe place: half a credential or address would no longer be recognised.
+		s = s[:max(strings.LastIndexByte(s[:maxLineInput], ' '), 0)]
+	}
 	s = norm.NFKC.String(clean(s, len(s)+1))
+	s = strings.ReplaceAll(s, "\u3002", ".")
 	s = escapedQuote.ReplaceAllString(s, "$1")
 	s = escapedRune.ReplaceAllStringFunc(s, func(m string) string {
 		b, err := hex.DecodeString(m[len(m)-2:])
@@ -128,7 +136,11 @@ func cleanLine(s string, limit int) string {
 		}
 		return m
 	})
-	return clean(removedText.Replace(s), limit)
+	s = clean(removedText.Replace(s), limit)
+	if cut && !strings.HasSuffix(s, truncated) {
+		s += truncated
+	}
+	return s
 }
 
 func removeColonAddresses(s string) string {
