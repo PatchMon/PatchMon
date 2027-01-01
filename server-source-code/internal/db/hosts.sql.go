@@ -1220,6 +1220,25 @@ func (q *Queries) ListHostsPaginated(ctx context.Context, arg ListHostsPaginated
 	return items, nil
 }
 
+const lockHostRow = `-- name: LockHostRow :one
+SELECT id FROM hosts WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) LockHostRow(ctx context.Context, id string) (string, error) {
+	row := q.db.QueryRow(ctx, lockHostRow, id)
+	err := row.Scan(&id)
+	return id, err
+}
+
+const lockPolicyWrites = `-- name: LockPolicyWrites :exec
+SELECT pg_advisory_xact_lock(hashtext('policies_write'))
+`
+
+func (q *Queries) LockPolicyWrites(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, lockPolicyWrites)
+	return err
+}
+
 const markHostReportRejected = `-- name: MarkHostReportRejected :one
 WITH prev AS (
     SELECT p.id, p.report_rejected_at FROM hosts p WHERE p.id = $4::text FOR UPDATE

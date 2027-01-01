@@ -53,6 +53,11 @@ func (s *HostGroupsStore) GetByID(ctx context.Context, id string) (*models.HostG
 	return &out, nil
 }
 
+// Existing returns which of ids are host groups.
+func (s *HostGroupsStore) Existing(ctx context.Context, ids []string) ([]string, error) {
+	return s.db.DB(ctx).Queries.ExistingHostGroupIDs(ctx, ids)
+}
+
 // Create creates a new host group.
 func (s *HostGroupsStore) Create(ctx context.Context, g *models.HostGroup) error {
 	d := s.db.DB(ctx)

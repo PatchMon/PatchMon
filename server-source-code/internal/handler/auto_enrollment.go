@@ -8,9 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -58,6 +56,8 @@ type AutoEnrollmentHandler struct {
 	guard      *PolicyGuard
 	loopNotes  *CoordinationLoopNotifier
 	perms      *store.PermissionsStore
+	modules    ModuleReason
+	audit      *store.AuditLogsStore
 }
 
 // WithPermissions lets a token carry only the host scopes its creator's role covers.
@@ -137,6 +137,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt          *string         `json:"expires_at"`
 		Metadata           json.RawMessage `json:"metadata" max:"16384"`
 		Scopes             json.RawMessage `json:"scopes" max:"16384"`
+		// AllowedHostGroupIDs is nil when the field is missing or null.
+		AllowedHostGroupIDs *[]string `json:"allowed_host_group_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -183,16 +185,21 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// Validate scopes for API tokens
 	var scopesBytes []byte
 	if integrationType == "api" && len(req.Scopes) > 0 && string(req.Scopes) != "null" {
-		scopes, err := readScopes(nil, req.Scopes)
+		scopes, err := readScopes(nil, req.Scopes, h.scopeModules(r))
 		if err != nil {
 			Error(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		if refused := scopeRefusal(h.mayGiveHostAction(r), nil, scopes); refused != "" {
+		if refused := scopeRefusal(h.scopeGiver(r), nil, scopes); refused != "" {
 			Error(w, http.StatusForbidden, refused)
 			return
 		}
 		scopesBytes, _ = json.Marshal(scopes)
+	}
+
+	limit, ok := h.newGroupLimit(w, r, integrationType, req.AllowedHostGroupIDs)
+	if !ok {
+		return
 	}
 
 	tokenKey, tokenSecret, hashedSecret, err := generateEnrollmentCredentials()
@@ -213,9 +220,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		maxHostsPerDay = *req.MaxHostsPerDay
 	}
 
-	allowedIPRanges := req.AllowedIPRanges
-	if allowedIPRanges == nil {
-		allowedIPRanges = []string{}
+	allowedIPRanges, err := addressList(req.AllowedIPRanges)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	var hostGroupID *string
@@ -246,6 +254,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Metadata:           metadataBytes,
 		Scopes:             scopesBytes,
 		UpdatedAt:          now,
+
+		AllowedHostGroupIds: limit,
 	})
 	if writeNoRoom(w, err) {
 		return
@@ -265,6 +275,9 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, msg)
 		return
 	}
+
+	h.auditCredential(r, auditEventCredentialCreated, db.AutoEnrollmentToken{}, db.AutoEnrollmentToken{ID: id, TokenName: req.TokenName, IsActive: true, AllowedIpRanges: allowedIPRanges,
+		MaxHostsPerDay: maxHostsPerDay, DefaultHostGroupID: hostGroupID, ExpiresAt: expiresAt, Metadata: metadataBytes, Scopes: scopesBytes, AllowedHostGroupIds: limit})
 
 	// Fetch back with joins so we have host_groups and users in response
 	row, err := h.tokens.GetByID(r.Context(), id)
@@ -286,6 +299,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 			"created_by":         item.Users,
 			"expires_at":         item.ExpiresAt,
 			"scopes":             item.Scopes,
+
+			"allowed_host_group_ids": item.AllowedHostGroupIDs,
 		},
 		"warning": "Save the token_secret now - it cannot be retrieved later!",
 	})
@@ -319,6 +334,8 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		ExpiresAt          *string         `json:"expires_at"`
 		DefaultHostGroupID *string         `json:"default_host_group_id"`
 		Scopes             json.RawMessage `json:"scopes" max:"16384"`
+		// AllowedHostGroupIDs is nil when the field is missing or null.
+		AllowedHostGroupIDs *[]string `json:"allowed_host_group_ids" max:"65536"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		Error(w, http.StatusBadRequest, "Invalid request body")
@@ -349,20 +366,31 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
-	var may func(action string) bool
-	if newScopes {
-		may = h.mayGiveHostAction(r)
+	if req.AllowedIPRanges != nil {
+		ranges, err := addressList(*req.AllowedIPRanges)
+		if err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.AllowedIPRanges = &ranges
 	}
+	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
+	may, modules := h.scopeGiver(r), h.scopeModules(r)
+	unknownGroups, ok := h.unknownGroups(w, r, req.AllowedHostGroupIDs)
+	if !ok {
+		return
+	}
+	var before, after db.AutoEnrollmentToken
 
 	err := h.tokens.Edit(r.Context(), tokenID, func(t *db.AutoEnrollmentToken) error {
+		before = *t
 		if newScopes {
 			if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
 				return invalidSetting{&scopeError{"Scopes can only be updated for API integration tokens"}}
 			}
 			var stored map[string][]string
 			_ = json.Unmarshal(t.Scopes, &stored)
-			scopes, err := readScopes(stored, req.Scopes)
+			scopes, err := readScopes(stored, req.Scopes, modules)
 			if err != nil {
 				return invalidSetting{err}
 			}
@@ -370,6 +398,11 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 				return settingsRefusal(refused)
 			}
 			t.Scopes, _ = json.Marshal(scopes)
+		}
+		if req.AllowedHostGroupIDs != nil {
+			if err := changeGroupLimit(t, *req.AllowedHostGroupIDs, unknownGroups); err != nil {
+				return err
+			}
 		}
 		if req.TokenName != nil {
 			t.TokenName = *req.TokenName
@@ -392,7 +425,8 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if req.DefaultHostGroupID != nil {
 			t.DefaultHostGroupID = strOrNil(*req.DefaultHostGroupID)
 		}
-		return nil
+		after = *t
+		return widerRefusal(before, after, may)
 	})
 	if writeNoRoom(w, err) {
 		return
@@ -409,6 +443,8 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeSettingsEditError(w, err, "Failed to update token")
 		return
 	}
+
+	h.auditCredential(r, auditEventCredentialChanged, before, after)
 
 	row, err := h.tokens.GetByID(r.Context(), tokenID)
 	if err != nil {
@@ -437,6 +473,7 @@ func (h *AutoEnrollmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to delete token")
 		return
 	}
+	h.auditCredential(r, auditEventCredentialDeleted, existing, db.AutoEnrollmentToken{})
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Auto-enrollment token deleted successfully",
@@ -885,42 +922,7 @@ func clientIPFromRequest(r *http.Request) string {
 }
 
 func ipAllowed(clientIP string, allowedRanges []string) bool {
-	if clientIP == "" {
-		return false
-	}
-	client := net.ParseIP(clientIP)
-	if client == nil {
-		return false
-	}
-	clientV4 := client.To4()
-	if clientV4 == nil {
-		clientV4 = client
-	}
-	for _, rng := range allowedRanges {
-		rng = strings.TrimSpace(rng)
-		if rng == "" {
-			continue
-		}
-		if _, network, err := net.ParseCIDR(rng); err == nil {
-			if network.Contains(client) {
-				return true
-			}
-			continue
-		}
-		if allowed := net.ParseIP(rng); allowed != nil {
-			allowedV4 := allowed.To4()
-			if allowedV4 == nil {
-				allowedV4 = allowed
-			}
-			if clientV4 != nil && allowedV4 != nil && clientV4.Equal(allowedV4) {
-				return true
-			}
-			if client.Equal(allowed) {
-				return true
-			}
-		}
-	}
-	return false
+	return middleware.IPAllowed(clientIP, allowedRanges)
 }
 
 // ServeScript handles GET /auto-enrollment/script?type=direct-host|proxmox-lxc&token_key=...&token_secret=...
@@ -1083,69 +1085,6 @@ func generateEnrollmentCredentials() (tokenKey, tokenSecret, hashedSecret string
 		return "", "", "", err
 	}
 	return tokenKey, tokenSecret, string(hash), nil
-}
-
-var hostActions = []string{"get", "put", "patch", "update", "delete"}
-
-func hasAction(scopes map[string][]string, resource, action string) bool {
-	return slices.ContainsFunc(scopes[resource], func(a string) bool { return strings.TrimSpace(a) == action })
-}
-
-// readScopes trims the actions, and refuses a name that is not known and that the token does not have yet.
-func readScopes(stored map[string][]string, raw json.RawMessage) (map[string][]string, error) {
-	var sent map[string]interface{}
-	if err := json.Unmarshal(raw, &sent); err != nil {
-		return nil, &scopeError{"Scopes must be an object"}
-	}
-	scopes := make(map[string][]string, len(sent))
-	for resource, actions := range sent {
-		arr, ok := actions.([]interface{})
-		if !ok {
-			return nil, &scopeError{"Scopes for resource \"" + resource + "\" must be an array of actions"}
-		}
-		if _, had := stored[resource]; resource != "host" && !had {
-			return nil, &scopeError{"Unknown scope \"" + resource + "\". The only scope is host"}
-		}
-		scopes[resource] = []string{}
-		for _, a := range arr {
-			action, ok := a.(string)
-			if !ok {
-				return nil, &scopeError{"All actions in scopes must be strings"}
-			}
-			action = strings.TrimSpace(action)
-			if (resource != "host" || !slices.Contains(hostActions, action)) && !hasAction(stored, resource, action) {
-				return nil, &scopeError{"Unknown action \"" + action + "\" for " + resource + ". Use " + strings.Join(hostActions, ", ")}
-			}
-			scopes[resource] = append(scopes[resource], action)
-		}
-	}
-	return scopes, nil
-}
-
-// mayGiveHostAction reads the caller's permissions now, so that nothing else is read while a token is locked.
-func (h *AutoEnrollmentHandler) mayGiveHostAction(r *http.Request) func(action string) bool {
-	reads := roleHasPermission(r, h.perms, "can_view_hosts") && roleHasPermission(r, h.perms, "can_view_packages")
-	manages := roleHasPermission(r, h.perms, "can_manage_hosts")
-	return func(action string) bool {
-		if action == "get" {
-			return reads
-		}
-		return manages
-	}
-}
-
-// scopeRefusal says why the caller may not give a token a host action that before does not have, or "".
-func scopeRefusal(may func(action string) bool, before, after map[string][]string) string {
-	for _, action := range after["host"] {
-		if hasAction(before, "host", action) || may(action) {
-			continue
-		}
-		if action == "get" {
-			return "To give a token host:get, your role needs can_view_hosts and can_view_packages"
-		}
-		return "To give a token host:" + action + ", your role needs can_manage_hosts"
-	}
-	return ""
 }
 
 type scopeError struct{ msg string }

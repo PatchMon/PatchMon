@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"log/slog"
 	"net/http"
 	"reflect"
@@ -1078,7 +1079,26 @@ func (h *PoliciesHandler) EffectivePolicy(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusInternalServerError, "Could not resolve the host's policy")
 		return
 	}
-	JSON(w, http.StatusOK, e)
+	JSON(w, http.StatusOK, shownPolicy(e, apiscope.Groups(r.Context())))
+}
+
+// shownPolicy leaves out which group a setting comes from when a limited credential does not reach that group.
+func shownPolicy(e *policy.Effective, allowed []string) *policy.Effective {
+	if allowed == nil {
+		return e
+	}
+	shown := *e
+	shown.Sources = make(map[string]policy.Source, len(e.Sources))
+	for field, src := range e.Sources {
+		if !slices.Contains(allowed, src.GroupID) {
+			src.GroupID, src.GroupName = "", ""
+		}
+		shown.Sources[field] = src
+	}
+	if !slices.Contains(allowed, shown.WinningPolicy.GroupID) {
+		shown.WinningPolicy.GroupID, shown.WinningPolicy.GroupName = "", ""
+	}
+	return &shown
 }
 
 const upgradeNotesPerKind = 50

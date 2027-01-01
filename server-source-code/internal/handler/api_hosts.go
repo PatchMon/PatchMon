@@ -3,11 +3,15 @@ package handler
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
@@ -16,6 +20,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -26,6 +31,34 @@ type ApiHostsHandler struct {
 	db         database.DBProvider
 	dashboard  *store.DashboardStore
 	inspector  *asynq.Inspector
+	refused    func(w http.ResponseWriter, r *http.Request, resource, action string) bool
+}
+
+// WithScopeCheck gives the handler the check for the scope that include=compliance needs. It answers a request that lacks it.
+func (h *ApiHostsHandler) WithScopeCheck(refused func(w http.ResponseWriter, r *http.Request, resource, action string) bool) *ApiHostsHandler {
+	h.refused = refused
+	return h
+}
+
+// shownGroups leaves out the groups that a limited credential does not reach.
+func shownGroups(ctx context.Context, groups []models.HostGroup) []models.HostGroup {
+	allowed := apiscope.Groups(ctx)
+	if allowed == nil {
+		return groups
+	}
+	return slices.DeleteFunc(slices.Clone(groups), func(g models.HostGroup) bool { return !slices.Contains(allowed, g.ID) })
+}
+
+// hostCompliance is the latest scan of each profile, by host.
+func (h *ApiHostsHandler) hostCompliance(r *http.Request, ids []string) (map[string][]map[string]any, error) {
+	rows, err := APIAnswer{h.db}.Rows(r, store.APIHostCompliance(r.Context(), ids))
+	out := map[string][]map[string]any{}
+	for _, row := range rows {
+		id, _ := row["host_id"].(string)
+		delete(row, "host_id")
+		out[id] = append(out[id], row)
+	}
+	return out, err
 }
 
 // NewApiHostsHandler creates a new scoped API hosts handler.
@@ -110,24 +143,30 @@ func (h *ApiHostsHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	hostgroup := r.URL.Query().Get("hostgroup")
 	include := r.URL.Query().Get("include")
-	includeStats := false
-	if include != "" {
-		for _, s := range strings.Split(include, ",") {
-			if strings.TrimSpace(strings.ToLower(s)) == "stats" {
-				includeStats = true
-				break
-			}
+	includeStats, includeCompliance := false, false
+	for _, s := range strings.Split(include, ",") {
+		switch strings.TrimSpace(strings.ToLower(s)) {
+		case "stats":
+			includeStats = true
+		case "compliance":
+			includeCompliance = true
 		}
+	}
+	if includeCompliance && (h.refused == nil || h.refused(w, r, "compliance", "get")) {
+		return
 	}
 
 	groupIDs, filteredBy := h.resolveHostGroupParam(ctx, hostgroup)
+	if allowed := apiscope.Groups(ctx); allowed != nil {
+		groupIDs = slices.DeleteFunc(groupIDs, func(id string) bool { return !slices.Contains(allowed, id) })
+	}
 	if len(filteredBy) > 0 && len(groupIDs) == 0 {
 		// hostgroup was provided but no valid groups found (Node parity)
 		resp := map[string]interface{}{"hosts": []interface{}{}, "total": 0, "filtered_by_groups": filteredBy}
 		JSON(w, http.StatusOK, resp)
 		return
 	}
-	hosts, groupsMap, statsMap, err := h.hosts.ListForScopedApi(ctx, groupIDs, includeStats)
+	hosts, groupsMap, statsMap, err := h.hosts.ListForScopedApi(ctx, groupIDs, apiscope.Groups(ctx), includeStats)
 	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to fetch hosts")
 		return
@@ -144,9 +183,22 @@ func (h *ApiHostsHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 	overdueCutoff := now.Add(-time.Duration(updateIntervalMinutes) * time.Minute)
 	staleCutoff := store.StaleCutoff(now, updateIntervalMinutes)
 
+	var compliance map[string][]map[string]any
+	if includeCompliance {
+		ids := make([]string, len(hosts))
+		for i := range hosts {
+			ids[i] = hosts[i].ID
+		}
+		if compliance, err = h.hostCompliance(r, ids); err != nil {
+			slog.Error("scoped api: could not read the compliance of the hosts", "error", err)
+			Error(w, http.StatusInternalServerError, "Failed to fetch hosts")
+			return
+		}
+	}
+
 	out := make([]map[string]interface{}, len(hosts))
 	for i, host := range hosts {
-		groups := groupsMap[host.ID]
+		groups := shownGroups(ctx, groupsMap[host.ID])
 		if groups == nil {
 			groups = []models.HostGroup{}
 		}
@@ -187,6 +239,13 @@ func (h *ApiHostsHandler) ListHosts(w http.ResponseWriter, r *http.Request) {
 			// byte-identical for back-compat.
 			item["reporting_state"] = computeReportingState(host.LastUpdate, overdueCutoff, staleCutoff)
 			item["update_state"] = computeUpdateState(st.Outdated, st.Security)
+		}
+		if includeCompliance {
+			scans := compliance[host.ID]
+			if scans == nil {
+				scans = []map[string]any{}
+			}
+			item["compliance"] = map[string]any{"enabled": host.ComplianceEnabled, "latest_scans": scans}
 		}
 		out[i] = item
 	}
@@ -242,6 +301,7 @@ func (h *ApiHostsHandler) GetHostInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	groups, _ := h.hosts.GetHostGroups(ctx, id)
+	groups = shownGroups(ctx, groups)
 	hg := make([]map[string]string, len(groups))
 	for i, g := range groups {
 		hg[i] = map[string]string{"id": g.ID, "name": g.Name}
@@ -652,7 +712,12 @@ func (h *ApiHostsHandler) DeleteHost(w http.ResponseWriter, r *http.Request) {
 	if host.Hostname != nil {
 		hostname = *host.Hostname
 	}
-	if err := h.hosts.Delete(ctx, id); err != nil {
+	err = h.hosts.DeleteWithin(ctx, id, apiscope.Groups(ctx))
+	if errors.Is(err, store.ErrOutsideHostGroups) || errors.Is(err, pgx.ErrNoRows) {
+		Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	if err != nil {
 		Error(w, http.StatusInternalServerError, "Failed to delete host")
 		return
 	}

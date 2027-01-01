@@ -12,6 +12,9 @@ ORDER BY hg.name;
 -- name: GetHostGroupByID :one
 SELECT * FROM host_groups WHERE id = $1;
 
+-- name: ExistingHostGroupIDs :many
+SELECT id FROM host_groups WHERE id = ANY(@ids::TEXT[]);
+
 -- name: CreateHostGroup :exec
 INSERT INTO host_groups (id, name, description, color, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6);
 
@@ -24,8 +27,12 @@ DELETE FROM host_groups WHERE id = $1;
 -- name: GetHostIDsByGroup :many
 SELECT host_id FROM host_group_memberships WHERE host_group_id = $1;
 
--- name: GetHostIDsByGroupIDs :many
-SELECT DISTINCT host_id FROM host_group_memberships WHERE host_group_id = ANY($1::text[]);
+-- name: GetHostIDsInGroups :many
+-- Hosts in one of the groups, and in one of within unless it is null.
+SELECT DISTINCT m.host_id FROM host_group_memberships m
+WHERE m.host_group_id = ANY(@group_ids::TEXT[])
+  AND (sqlc.narg('within')::TEXT[] IS NULL OR EXISTS (
+      SELECT 1 FROM host_group_memberships w WHERE w.host_id = m.host_id AND w.host_group_id = ANY(sqlc.narg('within')::TEXT[])));
 
 -- name: GetHostGroupsForHosts :many
 SELECT hgm.host_id, hg.id, left(hg.name, 255)::text AS name, COALESCE(left(hg.description, 2000), '')::text AS description, hg.color, hg.created_at, hg.updated_at
@@ -36,6 +43,12 @@ ORDER BY hgm.host_id, hg.name;
 
 -- name: DeleteHostGroupMembershipsExcept :exec
 DELETE FROM host_group_memberships WHERE host_id = @host_id AND NOT (host_group_id = ANY(@keep_group_ids::TEXT[]));
+
+-- name: DeleteHostGroupMembershipsWithin :exec
+DELETE FROM host_group_memberships WHERE host_id = @host_id AND host_group_id = ANY(@within_group_ids::TEXT[]) AND NOT (host_group_id = ANY(@keep_group_ids::TEXT[]));
+
+-- name: LockHostGroupMembershipsWithin :many
+SELECT id FROM host_group_memberships WHERE host_id = @host_id AND host_group_id = ANY(@group_ids::TEXT[]) ORDER BY id FOR UPDATE;
 
 -- name: InsertHostGroupMembership :exec
 -- ON CONFLICT: a group the host is already in, or the same id passed twice, is left as it is.
