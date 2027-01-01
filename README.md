@@ -19,7 +19,7 @@ It is built for Linux first: Ubuntu, Debian, Red Hat, Rocky, AlmaLinux, SUSE, Al
 
 Patch management is open source and free to self-host, with no host limit. Enterprise features, such as CVE scanning, the macOS agent and MSP Mode, are available under licence.
 
-![PatchMon Overview page with favourite hosts, update counts and the hosts that need attention](docs/images/readme/overview.png)
+![PatchMon Overview with favourite hosts, update counts, package trends and operating systems](docs/images/readme/overview.png)
 
 ## What's new in 2.2
 
@@ -85,15 +85,15 @@ Everything here is in the free Community edition, except CVE scanning and the ma
 
 Put a policy on a group of hosts and PatchMon patches them in their window. You can install everything or only security updates, and choose whether hosts reboot afterwards.
 
-![Host Policies page with maintenance windows, approvals and rollout rings](docs/images/readme/host-policies.png)
+![A Host Policy that installs security updates in a window two days after Patch Tuesday](docs/images/readme/host-policies.png)
 
 Patching by hand works too. Pick the packages, [see what a dry run would change](https://patchmon.net/docs/patchmon-admin-guide#running-a-patch), then approve it and watch the output live. The history shows how each run went, and a failed one tells you what went wrong.
 
-![A patch run with its status and the live output from the host](docs/images/readme/patch-run.png)
+![A finished patch run with its steps and the output from the host](docs/images/readme/patch-run.png)
 
 The [calendar](https://patchmon.net/docs/patchmon-admin-guide#calendar) shows patch windows, runs, reboots and reports, and you can subscribe to it from Google, Outlook or Apple Calendar.
 
-![Calendar with upcoming patch windows, patch runs and reboots](docs/images/readme/calendar.png)
+![Calendar with policy windows, patch runs, reboots and reports for the month](docs/images/readme/calendar.png)
 
 On [Proxmox](https://patchmon.net/docs/patchmon-admin-guide#proxmox-patching), PatchMon runs the full upgrade that Proxmox recommends and links guests to their node. Once you allow it on the node, it can also [take a snapshot](https://patchmon.net/docs/patchmon-admin-guide#snapshot-before-patching) before it patches a guest.
 
@@ -101,11 +101,11 @@ On [Proxmox](https://patchmon.net/docs/patchmon-admin-guide#proxmox-patching), P
 
 [Compliance scans](https://patchmon.net/docs/patchmon-admin-guide#compliance-overview) check Linux hosts against CIS Benchmarks with OpenSCAP, container hosts with Docker Bench, and Windows Server against Microsoft's Azure security baseline. You see the result of every rule, and can fix many failed OpenSCAP rules from PatchMon.
 
-![Compliance page with scores and scan results across the fleet](docs/images/readme/compliance.png)
+![Compliance page with the latest scan result for each host](docs/images/readme/compliance.png)
 
 CVE scanning for Linux and macOS hosts shows which vulnerabilities affect you and what to do first. Each CVE says whether a fix is available, missing from your repositories or waiting for a restart. It is off until you turn it on in Host Policies.
 
-![Vulnerabilities page with the recommended actions in order](docs/images/readme/vulnerabilities.png)
+![Vulnerabilities page with the actions to take, most serious first](docs/images/readme/vulnerabilities.png)
 
 ### Connect your tools
 
