@@ -130,13 +130,7 @@ it("shows the days of the risk trend as the server counted them", () => {
 	setGlobalTimezone("America/New_York");
 	const days = ["2027-01-03", "2027-01-04"];
 	show(<RiskTrend trend={days.map((date) => ({ date, score: 10 }))} />);
-	const format = new Intl.DateTimeFormat(undefined, {
-		timeZone: "UTC",
-		dateStyle: "short",
-	});
-	expect(
-		screen.getByText(days.map((d) => format.format(new Date(d))).join(" ")),
-	).toBeVisible();
+	expect(screen.getByText("3 Jan 4 Jan")).toBeVisible();
 });
 
 describe("the organisation's time zone", () => {

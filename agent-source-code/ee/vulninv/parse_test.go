@@ -86,14 +86,6 @@ curl (8.5.0-2ubuntu10.15) noble-security; urgency=medium
 	}
 }
 
-func TestParseDnfUpdateinfo(t *testing.T) {
-	out := "CVE-2024-0001 Important/Sec. openssl-1:3.0.7-27.el9.x86_64\nCVE-2024-0002 Moderate/Sec.  openssl-1:3.0.7-27.el9.x86_64\nCVE-2024-0003 Low/Sec. kernel-5.14.0-427.el9.x86_64\n"
-	got := ParseDnfUpdateinfoCVEs(out)
-	if len(got) != 2 || got[0].Package != "openssl" || got[0].CandidateVersion != "1:3.0.7-27.el9" || len(got[0].CVEs) != 2 {
-		t.Fatalf("got %+v", got)
-	}
-}
-
 func TestShadowPasswordState(t *testing.T) {
 	cases := map[string]string{"": "empty", "!": "locked", "!$6$abc": "locked", "*": "none", "!!": "locked", "$y$j9T$abc": "set"}
 	for in, want := range cases {

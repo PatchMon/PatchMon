@@ -53,7 +53,13 @@ export const summaryFixture = {
 			risk: 22,
 		},
 	],
-	fixability: { fixable: 138, no_fix: 52, reboot: 12, mitigated: 0 },
+	fixability: {
+		fixable: 138,
+		not_offered: 7,
+		no_fix: 52,
+		reboot: 12,
+		mitigated: 0,
+	},
 	top_packages: [
 		{
 			name: "openssl",
@@ -61,6 +67,8 @@ export const summaryFixture = {
 			hosts: 3,
 			max_severity: "critical",
 			fix_version: "3.0.13-0ubuntu3.5",
+			offered_fix_version: "3.0.13-0ubuntu3.5",
+			fixable: 14,
 		},
 		{
 			name: "libxml2",
@@ -68,6 +76,7 @@ export const summaryFixture = {
 			hosts: 2,
 			max_severity: "high",
 			fix_version: null,
+			no_fix: 9,
 		},
 	],
 	last_scan_at: "2026-11-11T03:00:00Z",
@@ -75,7 +84,7 @@ export const summaryFixture = {
 
 export const actionsFixture = [
 	{
-		id: "a-kernel",
+		id: "reboot",
 		kind: "reboot",
 		priority: 2,
 		title: "Reboot db-01 to load the patched kernel",
@@ -87,7 +96,7 @@ export const actionsFixture = [
 		can_patch: false,
 	},
 	{
-		id: "a-openssl",
+		id: "upgrade_package:openssl",
 		kind: "upgrade_package",
 		priority: 1,
 		title: "Upgrade openssl on 3 hosts",
@@ -103,7 +112,7 @@ export const actionsFixture = [
 		can_patch: true,
 	},
 	{
-		id: "a-fw",
+		id: "enable_firewall:inactive",
 		kind: "enable_firewall",
 		priority: 3,
 		title: "Turn on the firewall on web-01",

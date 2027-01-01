@@ -1053,6 +1053,9 @@ const HostDetail = () => {
 		safeSetTimeout,
 	]);
 
+	const showsVulnBoard =
+		isDesktop && activeTab === "vulnerabilities" && hasModule("pmvas");
+
 	// Poll install job status while job is active or waiting
 	const showsInstallState =
 		!isDesktop || activeTab === "overview" || activeTab === "compliance";
@@ -2084,57 +2087,59 @@ const HostDetail = () => {
 
 			<ReadOnlyHostBanner host={host} />
 
-			<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
-				<StatPill
-					icon={Package}
-					iconClass="text-primary-600"
-					label="Total Installed"
-					short="Installed"
-					value={<CountUp value={host.stats.total_packages} />}
-					onClick={() => navigate(`/packages?host=${hostId}`)}
-					title="View all packages for this host"
-				/>
-				<StatPill
-					icon={Clock}
-					iconClass="text-warning-600"
-					label="Outdated Packages"
-					short="Outdated"
-					value={<CountUp value={host.stats.outdated_packages} />}
-					onClick={() => navigate(`/packages?host=${hostId}&filter=outdated`)}
-					title="View outdated packages for this host"
-				/>
-				<StatPill
-					icon={Shield}
-					iconClass="text-danger-600"
-					label="Security Updates"
-					short="Security"
-					value={<CountUp value={host.stats.security_updates} />}
-					onClick={() => navigate(`/packages?host=${hostId}&filter=security`)}
-					title="View security packages for this host"
-				/>
-				<StatPill
-					icon={Database}
-					iconClass="text-blue-600"
-					label="Repos"
-					value={
-						<CountUp
-							value={
-								isLoadingRepos
-									? "..."
-									: failedToLoad(reposQuery)
-										? "-"
-										: repositories?.length || 0
-							}
-						/>
-					}
-					onClick={() => navigate(`/repositories?host=${hostId}`)}
-					title="View repositories for this host"
-				/>
-			</div>
+			{!showsVulnBoard && (
+				<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
+					<StatPill
+						icon={Package}
+						iconClass="text-primary-600"
+						label="Total Installed"
+						short="Installed"
+						value={<CountUp value={host.stats.total_packages} />}
+						onClick={() => navigate(`/packages?host=${hostId}`)}
+						title="View all packages for this host"
+					/>
+					<StatPill
+						icon={Clock}
+						iconClass="text-warning-600"
+						label="Outdated Packages"
+						short="Outdated"
+						value={<CountUp value={host.stats.outdated_packages} />}
+						onClick={() => navigate(`/packages?host=${hostId}&filter=outdated`)}
+						title="View outdated packages for this host"
+					/>
+					<StatPill
+						icon={Shield}
+						iconClass="text-danger-600"
+						label="Security Updates"
+						short="Security"
+						value={<CountUp value={host.stats.security_updates} />}
+						onClick={() => navigate(`/packages?host=${hostId}&filter=security`)}
+						title="View security packages for this host"
+					/>
+					<StatPill
+						icon={Database}
+						iconClass="text-blue-600"
+						label="Repos"
+						value={
+							<CountUp
+								value={
+									isLoadingRepos
+										? "..."
+										: failedToLoad(reposQuery)
+											? "-"
+											: repositories?.length || 0
+								}
+							/>
+						}
+						onClick={() => navigate(`/repositories?host=${hostId}`)}
+						title="View repositories for this host"
+					/>
+				</div>
+			)}
 
 			{/* Main Content - Full Width */}
 			<div
-				className={`flex-1 ${activeTab === "overview" ? "" : "md:overflow-hidden"}`}
+				className={`flex-1 ${activeTab === "overview" || showsVulnBoard ? "" : "md:overflow-hidden"}`}
 			>
 				{/* Mobile View - All sections as cards stacked vertically */}
 				{!isDesktop && (
@@ -2439,10 +2444,12 @@ const HostDetail = () => {
 				{isDesktop && activeTab === "overview" && overview}
 				<div
 					className={
-						activeTab === "overview" ? "hidden" : "hidden md:block card"
+						activeTab === "overview"
+							? "hidden"
+							: `hidden md:block ${showsVulnBoard ? "" : "card"}`
 					}
 				>
-					<div className="p-4">
+					<div className={showsVulnBoard ? "" : "p-4"}>
 						{isDesktop && activeTab === "guests" && (
 							<GuestsTab
 								hostId={hostId}

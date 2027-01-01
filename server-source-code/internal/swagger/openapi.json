@@ -5478,6 +5478,9 @@
 										"exposed": { "type": "integer" },
 										"fixable": { "type": "integer" },
 										"high": { "type": "integer" },
+										"counts_incomplete": { "type": "boolean" },
+										"hosts_incomplete": { "type": "integer" },
+										"hosts_not_checked": { "type": "integer" },
 										"hosts_reboot_pending": { "type": "integer" },
 										"hosts_scanned": { "type": "integer" },
 										"hosts_total": { "type": "integer" },
@@ -5489,6 +5492,8 @@
 										},
 										"low": { "type": "integer" },
 										"medium": { "type": "integer" },
+										"not_offered": { "type": "integer" },
+										"fix_unknown": { "type": "integer" },
 										"no_fix": { "type": "integer" },
 										"reboot_required": { "type": "integer" },
 										"unconfirmed": { "type": "integer" },
@@ -5529,7 +5534,7 @@
 					{
 						"name": "status",
 						"in": "query",
-						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"description": "fixable, reboot_required, not_offered, unknown, no_fix or unconfirmed",
 						"schema": { "type": "string" }
 					},
 					{
@@ -5696,7 +5701,7 @@
 					{
 						"name": "status",
 						"in": "query",
-						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"description": "fixable, reboot_required, not_offered, unknown, no_fix or unconfirmed",
 						"schema": { "type": "string" }
 					},
 					{
@@ -5818,6 +5823,7 @@
 													"cves": { "type": "integer" },
 													"fixable": { "type": "integer" },
 													"high": { "type": "integer" },
+													"counts_incomplete": { "type": "boolean" },
 													"hosts_count": { "type": "integer" },
 													"known_exploited": { "type": "integer" },
 													"low": { "type": "integer" },
@@ -5909,6 +5915,9 @@
 													"os_version": { "type": "string" },
 													"reboot_pending": { "type": "boolean" },
 													"risk": { "type": "number" },
+													"counts_incomplete": { "type": "boolean" },
+													"last_scan_incomplete": { "type": "boolean" },
+													"not_checked": { "type": "boolean" },
 													"scanned": { "type": "boolean" },
 													"unconfirmed": { "type": "integer" }
 												}
@@ -6117,7 +6126,7 @@
 					{
 						"name": "status",
 						"in": "query",
-						"description": "fixable, reboot_required, no_fix or unconfirmed",
+						"description": "fixable, reboot_required, not_offered, unknown, no_fix or unconfirmed",
 						"schema": { "type": "string" }
 					},
 					{

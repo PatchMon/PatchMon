@@ -3,18 +3,27 @@ import {
 	AlertTriangle,
 	ChevronLeft,
 	ChevronRight,
+	History,
 	Search,
 	Siren,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { riskMeta, severityMeta, statusMeta } from "./vulnUtils";
+import InfoTooltip from "../../components/ui/InfoTooltip";
+import { formatDate } from "../../utils/api";
+import { timeAgo } from "../../utils/securityCoverage";
+import {
+	resultsFromText,
+	riskMeta,
+	severityMeta,
+	statusMeta,
+} from "./vulnUtils";
 
 export const SeverityBadge = ({ severity, className = "" }) => {
 	const meta = severityMeta(severity);
 	return (
 		<span
-			className={`inline-flex w-fit items-center px-2 py-0.5 rounded text-xs font-medium ${meta.badge} ${className}`}
+			className={`inline-flex w-fit items-center align-middle px-2 py-0.5 rounded text-xs font-medium ${meta.badge} ${className}`}
 		>
 			{meta.label}
 		</span>
@@ -32,6 +41,48 @@ export const KevBadge = ({ kev }) =>
 		</span>
 	) : null;
 
+export const OldResultMark = ({ text, warning = false }) =>
+	text ? (
+		<span
+			role="img"
+			aria-label={text}
+			title={text}
+			className={`inline-flex flex-shrink-0 align-middle ${warning ? "text-warning-600 dark:text-warning-400" : "text-secondary-500 dark:text-white/60"}`}
+		>
+			<History className="h-3.5 w-3.5" aria-hidden="true" />
+		</span>
+	) : null;
+
+export const EarlierMark = ({ row }) => {
+	const text = resultsFromText(row);
+	return text ? (
+		<span className="ml-1.5 inline-flex flex-shrink-0 align-middle">
+			<OldResultMark text={text} />
+		</span>
+	) : null;
+};
+
+export const EarlierText = ({ row, className = "" }) => {
+	const text = resultsFromText(row);
+	return text ? (
+		<span
+			className={`block text-xs text-secondary-500 dark:text-white/70 ${className}`}
+		>
+			{text}
+		</span>
+	) : null;
+};
+
+export const KevMark = () => (
+	<span
+		className="inline-flex text-red-700 dark:text-red-300"
+		title="Known to be exploited (CISA catalogue)"
+	>
+		<Siren className="h-4 w-4" aria-hidden="true" />
+		<span className="sr-only">Known exploited</span>
+	</span>
+);
+
 export const ExploitBadge = ({ exploit }) =>
 	exploit ? (
 		<span
@@ -44,8 +95,19 @@ export const ExploitBadge = ({ exploit }) =>
 
 export const StatusBadge = ({ status }) => {
 	const meta = statusMeta(status);
-	return <span className={`${meta.badge} w-fit`}>{meta.label}</span>;
+	return (
+		<span
+			className={`${meta.badge} w-fit align-middle whitespace-nowrap`}
+			title={meta.short ? meta.label : undefined}
+		>
+			{meta.short ?? meta.label}
+		</span>
+	);
 };
+
+export const FixNoteTip = ({ text }) => (
+	<InfoTooltip content={text} label={text} side="left" className="ml-1" />
+);
 
 export const RiskMeter = ({ score, compact = false }) => {
 	const value = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));
@@ -78,8 +140,19 @@ export const RelativeTime = ({ value, fallback = "Never" }) => {
 	const d = new Date(value);
 	if (Number.isNaN(d.getTime())) return <span>{fallback}</span>;
 	return (
-		<time dateTime={d.toISOString()} title={d.toLocaleString("en-GB")}>
+		<time dateTime={d.toISOString()} title={formatDate(d)}>
 			{formatDistanceToNow(d, { addSuffix: true })}
+		</time>
+	);
+};
+
+export const ShortTime = ({ value, fallback = "Never" }) => {
+	const ago = value ? timeAgo(value) : null;
+	if (!ago) return <span>{fallback}</span>;
+	const d = new Date(value);
+	return (
+		<time dateTime={d.toISOString()} title={formatDate(d)}>
+			{ago}
 		</time>
 	);
 };
@@ -149,7 +222,7 @@ export const useDebouncedValue = (value, delay = 400) => {
 	return debounced;
 };
 
-export const useUrlSearch = (key = "q") => {
+export const useUrlSearch = (key = "q", pageKey = "page") => {
 	const [sp, setSp] = useSearchParams();
 	const urlValue = sp.get(key) || "";
 	const [value, setValue] = useState(urlValue);
@@ -166,12 +239,12 @@ export const useUrlSearch = (key = "q") => {
 				const next = new URLSearchParams(prev);
 				if (debounced) next.set(key, debounced);
 				else next.delete(key);
-				next.delete("page");
+				next.delete(pageKey);
 				return next;
 			},
 			{ replace: true },
 		);
-	}, [debounced, key]);
+	}, [debounced, key, pageKey]);
 
 	useEffect(() => {
 		pushed.current = urlValue;
@@ -181,7 +254,13 @@ export const useUrlSearch = (key = "q") => {
 	return [value, setValue, urlValue];
 };
 
-export const SearchBox = ({ value, onChange, placeholder, label }) => (
+export const SearchBox = ({
+	value,
+	onChange,
+	placeholder,
+	label,
+	compact = false,
+}) => (
 	<div className="relative flex-1 min-w-0">
 		<Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-secondary-400 dark:text-white pointer-events-none" />
 		<input
@@ -190,7 +269,7 @@ export const SearchBox = ({ value, onChange, placeholder, label }) => (
 			onChange={(e) => onChange(e.target.value)}
 			placeholder={placeholder}
 			aria-label={label || placeholder}
-			className="pl-10 pr-4 py-2 w-full min-h-[44px] sm:min-h-0 border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400"
+			className={`pl-10 pr-4 w-full min-h-[44px] sm:min-h-0 ${compact ? "sm:h-9 py-0 text-sm" : "py-2"} border border-secondary-300 dark:border-secondary-600 rounded-lg focus:ring-2 focus:ring-primary-500 focus:border-primary-500 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white placeholder-secondary-500 dark:placeholder-secondary-400`}
 		/>
 	</div>
 );

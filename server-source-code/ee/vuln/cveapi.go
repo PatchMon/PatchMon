@@ -39,6 +39,7 @@ type cveapiClient struct {
 	http      *http.Client
 	respLimit int
 	usage     func(ctx context.Context, h http.Header)
+	coverage  coverageCache
 }
 
 // ServiceURL is the address of the CVE service this server uses.
@@ -106,6 +107,8 @@ type matchResult struct {
 	Vulnerabilities []matchHit `json:"vulnerabilities"`
 	Total           int        `json:"total_vulnerabilities"`
 	Truncated       bool       `json:"truncated"`
+	// CoverageGap names the sources that the CVE service lacks for the item.
+	CoverageGap []string `json:"coverage_gap"`
 }
 
 type matchResponse struct {

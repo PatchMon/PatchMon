@@ -567,20 +567,34 @@ func TestAClientLoginDoesNotLearnOfTheCVELimit(t *testing.T) {
 	r := newRig(t, rigOptions{modules: allModules})
 	seedAll(r)
 	o := r.alpha
-	r.exec(`UPDATE vuln_host_state SET cves = 0, unconfirmed = 0, matched_at = NOW() - INTERVAL '1 hour'`)
 	for _, id := range o.hosts {
 		r.insert("vuln_scans", map[string]any{"id": "s-" + id, "host_id": id, "trigger": "agent", "status": "failed", "started_at": time.Now(), "finished_at": time.Now(), "error": "cve_limit_reached 2027-02-01T00:00:00Z"})
 	}
-	for who, client := range map[string]bool{o.userName: true, staff + "-admin": false} {
-		token := r.login(who)
-		for _, path := range []string{"/hosts", "/hosts/" + o.hosts[0], "/summary"} {
-			rec := r.do(token, http.MethodGet, "/api/v1/vulnerabilities"+path, "")
-			body := rec.Body.String()
-			told := strings.Contains(body, "2027-02-01") || strings.Contains(body, `"reason":"cve_limit"`) || strings.Contains(body, `"cve_limit":{`)
-			unchecked := strings.Contains(body, `"not_checked":true`) || (path == "/summary" && !strings.Contains(body, `"hosts_not_checked":0`))
-			if rec.Code != http.StatusOK || told == client || !unchecked {
-				t.Errorf("%s %s: %d, told %v, not checked %v: %s", who, path, rec.Code, told, unchecked, body)
+	for _, stored := range []bool{true, false} {
+		r.exec(`UPDATE vuln_host_state SET cves = 0, unconfirmed = 0, matched_at = CASE WHEN $1 THEN NOW() - INTERVAL '1 hour' END`, stored)
+		for who, client := range map[string]bool{o.userName: true, staff + "-admin": false} {
+			token := r.login(who)
+			for _, path := range []string{"/hosts", "/hosts/" + o.hosts[0], "/summary"} {
+				rec := r.do(token, http.MethodGet, "/api/v1/vulnerabilities"+path, "")
+				body := rec.Body.String()
+				told := strings.Contains(body, "2027-02-01") || strings.Contains(body, `"reason":"cve_limit"`) || strings.Contains(body, `"cve_limit":{`)
+				unchecked := strings.Contains(body, `"not_checked":true`) || (path == "/summary" && !strings.Contains(body, `"hosts_not_checked":0`))
+				wantTold := !client && (path != "/summary" || !stored)
+				if rec.Code != http.StatusOK || told != wantTold || unchecked == stored {
+					t.Errorf("%s %s, stored results %v: %d, told %v, not checked %v: %s", who, path, stored, rec.Code, told, unchecked, body)
+				}
+				if stored && path != "/summary" && !strings.Contains(body, `"last_scan_incomplete":true`) {
+					t.Errorf("%s %s does not say that the last scan is incomplete: %s", who, path, body)
+				}
 			}
+		}
+	}
+	r.exec(`UPDATE vuln_scans SET status = 'partial', items_total = 10, items_unanswered = 8, error = 'cve_no_data 8'`)
+	token := r.login(o.userName)
+	for _, path := range []string{"/hosts", "/hosts/" + o.hosts[0]} {
+		body := r.do(token, http.MethodGet, "/api/v1/vulnerabilities"+path, "").Body.String()
+		if !strings.Contains(body, `"not_checked":true`) || strings.Contains(body, "scan_block") || (path != "/hosts" && !strings.Contains(body, `"reason":"no_data"`)) {
+			t.Errorf("%s without data for the system: %s", path, body)
 		}
 	}
 }

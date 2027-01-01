@@ -30,6 +30,8 @@ func vulnPages(t *testing.T, seed ...string) http.Handler {
 	r.Get("/actions", a.actions)
 	r.Get("/cves", a.listCVEs)
 	r.Get("/packages", a.listPackages)
+	r.Get("/installs", a.listInstalls)
+	r.Get("/scans", a.listScans)
 	r.Get("/hosts/{hostId}", a.getHost)
 	r.Get("/cves/{id}", a.getCVE)
 	r.Get("/findings", a.listFindings)

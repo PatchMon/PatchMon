@@ -195,6 +195,10 @@ describe("planCells", () => {
 			lookups: [
 				{ text: "120,000 of 100,000 used", over: true },
 				{ text: "Over by 20,000", over: true },
+				{
+					text: "Counts full CVE records you open, not scans",
+					over: false,
+				},
 			],
 		});
 		const reset = planUsage(
@@ -204,7 +208,7 @@ describe("planCells", () => {
 				[{ ...lookups, used: 42, reset_at: "2026-12-01T00:00:00Z" }],
 			),
 		).lookups;
-		expect(reset).toHaveLength(1);
+		expect(reset).toHaveLength(2);
 		expect(reset[0].over).toBe(false);
 		expect(reset[0].text).toMatch(/^42 of 100,000 used, resets \S/);
 		expect(planUsage(status("pro", [], [{ ...lookups, used: null }]))).toEqual({

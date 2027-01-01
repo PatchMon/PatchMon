@@ -60,6 +60,18 @@ func Register(lic *license.Service) {
 			return &policyScanWorker{o: o, lic: lic}
 		},
 	})
+	queue.RegisterModuleTask(queue.ModuleTask{
+		Type:    queue.TypeVulnRestate,
+		Queue:   queue.QueueContextWork,
+		Handler: func(o queue.MuxOpts) asynq.Handler { return &restateWorker{o: o} },
+	})
+	queue.RegisterModuleTask(queue.ModuleTask{
+		Type:    taskRestateSweep,
+		Queue:   queue.QueueContextWork,
+		Cron:    "*/2 * * * *",
+		Unique:  90 * time.Second,
+		Handler: func(o queue.MuxOpts) asynq.Handler { return &restateSweeper{o: o} },
+	})
 	server.RegisterModuleRoutes(server.ModuleRoutes{
 		Agent: func(r chi.Router, d server.ModuleDeps) {
 			a := &api{d: d, cve: client}
@@ -78,8 +90,10 @@ func Register(lic *license.Service) {
 				r.With(view).Get("/cves", a.listCVEs)
 				r.With(view).Get("/cves/{id}", a.getCVE)
 				r.With(view).Get("/packages", a.listPackages)
+				r.With(view).Get("/installs", a.listInstalls)
 				r.With(view).Get("/hosts", a.listHosts)
 				r.With(view).Get("/hosts/{hostId}", a.getHost)
+				r.With(view).Get("/hosts/{hostId}/scan", a.hostScan)
 				r.With(view).Get("/findings", a.listFindings)
 				r.With(view).Get("/findings/server-names", a.listServerNames)
 				r.With(view).Get("/scans", a.listScans)

@@ -54,6 +54,18 @@ func (q *Queries) ApplyVulnCveChange(ctx context.Context, arg ApplyVulnCveChange
 	return err
 }
 
+const carryVulnRisk = `-- name: CarryVulnRisk :exec
+INSERT INTO vuln_risk_history (day, host_id, risk, critical, high)
+SELECT CURRENT_DATE, st.host_id, st.risk, st.critical, st.high FROM vuln_host_state st WHERE st.host_id = $1 AND st.matched_at IS NOT NULL
+ON CONFLICT (day, host_id) DO NOTHING
+`
+
+// Keeps a host in today's trend with its last known risk.
+func (q *Queries) CarryVulnRisk(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, carryVulnRisk, hostID)
+	return err
+}
+
 const claimVulnHostSlot = `-- name: ClaimVulnHostSlot :one
 WITH ins AS (
     INSERT INTO vuln_host_state (host_id, last_scan_at)
@@ -96,14 +108,32 @@ func (q *Queries) ClaimVulnHostSlot(ctx context.Context, arg ClaimVulnHostSlotPa
 	return count, err
 }
 
+const clearVulnHostState = `-- name: ClearVulnHostState :exec
+UPDATE vuln_host_state st SET risk = 0, cves = 0, critical = 0, high = 0, medium = 0, low = 0, kev = 0, fixable = 0, no_fix = 0, reboot = 0, exposed = FALSE,
+    unconfirmed = 0, kernel_cves_running = 0, kernel_cves_candidate = 0,
+    findings = (SELECT COUNT(*) FROM host_security_findings f WHERE f.host_id = st.host_id)
+WHERE st.host_id = $1
+`
+
+func (q *Queries) ClearVulnHostState(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, clearVulnHostState, hostID)
+	return err
+}
+
 const countCveAffected = `-- name: CountCveAffected :one
-SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv.host_id) FILTER (WHERE hv.status = 'fixable') AS fixable_hosts,
+SELECT COUNT(*) AS total, COUNT(DISTINCT hv.host_id) AS hosts, COUNT(DISTINCT hv.host_id) FILTER (WHERE hv.status = 'fixable' AND hv.source IN ('package', 'kernel')) AS fixable_hosts,
        COALESCE(MAX(octet_length(h.friendly_name) + octet_length(hv.package_name) + octet_length(hv.source_package) + octet_length(hv.installed_version)
            + COALESCE(octet_length(hv.fixed_version), 0) + COALESCE(octet_length(hv.candidate_version), 0)), 0)::bigint AS row_bytes
 FROM host_vulnerabilities hv
 JOIN hosts h ON h.id = hv.host_id
 WHERE hv.cve_id = $1
+  AND ($2::text[] IS NULL OR hv.host_id = ANY($2::text[]))
 `
+
+type CountCveAffectedParams struct {
+	CveID   string   `json:"cve_id"`
+	HostIds []string `json:"host_ids"`
+}
 
 type CountCveAffectedRow struct {
 	Total        int64 `json:"total"`
@@ -113,8 +143,8 @@ type CountCveAffectedRow struct {
 }
 
 // All rows of a CVE, its hosts, and how large the texts of one row get.
-func (q *Queries) CountCveAffected(ctx context.Context, cveID string) (CountCveAffectedRow, error) {
-	row := q.db.QueryRow(ctx, countCveAffected, cveID)
+func (q *Queries) CountCveAffected(ctx context.Context, arg CountCveAffectedParams) (CountCveAffectedRow, error) {
+	row := q.db.QueryRow(ctx, countCveAffected, arg.CveID, arg.HostIds)
 	var i CountCveAffectedRow
 	err := row.Scan(
 		&i.Total,
@@ -182,18 +212,6 @@ func (q *Queries) CountVulnScannedHosts(ctx context.Context) (int64, error) {
 	return count, err
 }
 
-const countVulnScans = `-- name: CountVulnScans :one
-SELECT COUNT(*) FROM vuln_scans
-WHERE ($1::text IS NULL OR host_id = $1::text)
-`
-
-func (q *Queries) CountVulnScans(ctx context.Context, hostID *string) (int64, error) {
-	row := q.db.QueryRow(ctx, countVulnScans, hostID)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const deleteHostVulnerabilitiesForCves = `-- name: DeleteHostVulnerabilitiesForCves :exec
 DELETE FROM host_vulnerabilities WHERE cve_id = ANY($1::text[])
 `
@@ -237,6 +255,32 @@ DELETE FROM vuln_lookup_log WHERE id = $1
 
 func (q *Queries) DeleteVulnLookup(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteVulnLookup, id)
+	return err
+}
+
+const dropCveFindings = `-- name: DropCveFindings :exec
+DELETE FROM host_security_findings WHERE host_id = $1 AND kind = 'unmanaged' AND jsonb_path_exists(data, '$.cves ? (@ > 0)')
+`
+
+func (q *Queries) DropCveFindings(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, dropCveFindings, hostID)
+	return err
+}
+
+const dropHostVulnerabilities = `-- name: DropHostVulnerabilities :exec
+DELETE FROM host_vulnerabilities WHERE host_id = $1
+  AND NOT (source = 'kernel' AND $2::text <> '' AND (package_name = ANY($3::text[]) OR installed_version <> '' AND starts_with($2::text, installed_version)))
+`
+
+type DropHostVulnerabilitiesParams struct {
+	HostID  string   `json:"host_id"`
+	Running string   `json:"running"`
+	Images  []string `json:"images"`
+}
+
+// All CVEs of a host but those of the kernel that runs.
+func (q *Queries) DropHostVulnerabilities(ctx context.Context, arg DropHostVulnerabilitiesParams) error {
+	_, err := q.db.Exec(ctx, dropHostVulnerabilities, arg.HostID, arg.Running, arg.Images)
 	return err
 }
 
@@ -347,19 +391,29 @@ func (q *Queries) GetFindingsPageSize(ctx context.Context, arg GetFindingsPageSi
 }
 
 const getLastVulnScanResult = `-- name: GetLastVulnScanResult :one
-SELECT status, error, finished_at FROM vuln_scans WHERE host_id = $1 AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1
+SELECT status, error, finished_at, items_total, items_unanswered, cves_found FROM vuln_scans WHERE host_id = $1 AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1
 `
 
 type GetLastVulnScanResultRow struct {
-	Status     string             `json:"status"`
-	Error      *string            `json:"error"`
-	FinishedAt pgtype.Timestamptz `json:"finished_at"`
+	Status          string             `json:"status"`
+	Error           *string            `json:"error"`
+	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
+	ItemsTotal      int32              `json:"items_total"`
+	ItemsUnanswered int32              `json:"items_unanswered"`
+	CvesFound       int32              `json:"cves_found"`
 }
 
 func (q *Queries) GetLastVulnScanResult(ctx context.Context, hostID string) (GetLastVulnScanResultRow, error) {
 	row := q.db.QueryRow(ctx, getLastVulnScanResult, hostID)
 	var i GetLastVulnScanResultRow
-	err := row.Scan(&i.Status, &i.Error, &i.FinishedAt)
+	err := row.Scan(
+		&i.Status,
+		&i.Error,
+		&i.FinishedAt,
+		&i.ItemsTotal,
+		&i.ItemsUnanswered,
+		&i.CvesFound,
+	)
 	return i, err
 }
 
@@ -372,6 +426,47 @@ func (q *Queries) GetLatestVulnScanID(ctx context.Context, hostID string) (strin
 	var id string
 	err := row.Scan(&id)
 	return id, err
+}
+
+const getLeftoverVulnSystem = `-- name: GetLeftoverVulnSystem :one
+SELECT COALESCE(src.system, '')::text AS system FROM vuln_host_state st
+CROSS JOIN LATERAL (
+    SELECT s.status, s.error FROM vuln_scans s
+    WHERE s.host_id = st.host_id AND s.status IN ('completed', 'partial', 'failed')
+    ORDER BY s.started_at DESC, s.id DESC
+    LIMIT 1
+) l
+CROSS JOIN LATERAL (
+    SELECT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)) AS bad, substring(s.error from 'cve_system ([^; ]*)') AS system FROM vuln_scans s
+    WHERE s.host_id = st.host_id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $3::text) = 0 OR strpos(COALESCE(s.error, ''), $1::text) > 0)
+    ORDER BY s.started_at DESC, s.id DESC
+    LIMIT 1
+) src
+WHERE st.matched_at IS NOT NULL
+  AND st.host_id = $4
+  AND (l.status = 'failed' OR strpos(COALESCE(l.error, ''), $3::text) > 0)
+  AND NOT src.bad
+  AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = st.host_id AND s.status = 'matching')
+`
+
+type GetLeftoverVulnSystemParams struct {
+	Dropped string `json:"dropped"`
+	NoData  string `json:"no_data"`
+	Kept    string `json:"kept"`
+	HostID  string `json:"host_id"`
+}
+
+// The system and release of results that only stayed because later scans brought none.
+func (q *Queries) GetLeftoverVulnSystem(ctx context.Context, arg GetLeftoverVulnSystemParams) (string, error) {
+	row := q.db.QueryRow(ctx, getLeftoverVulnSystem,
+		arg.Dropped,
+		arg.NoData,
+		arg.Kept,
+		arg.HostID,
+	)
+	var system string
+	err := row.Scan(&system)
+	return system, err
 }
 
 const getVulnCve = `-- name: GetVulnCve :one
@@ -561,15 +656,142 @@ func (q *Queries) GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCachePa
 	return items, nil
 }
 
-const getVulnScanRequestCount = `-- name: GetVulnScanRequestCount :one
-SELECT COALESCE((SELECT count FROM vuln_scan_requests WHERE host_id = $1 AND day = CURRENT_DATE), 0)::int
+const getVulnResult = `-- name: GetVulnResult :one
+SELECT s.id, s.status, s.error, (NOT (strpos(COALESCE(s.error, ''), $1::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $2::text) > 0)))::bool AS good,
+       COALESCE(substring(s.error from 'cve_system ([^; ]*)'), '')::text AS system
+FROM vuln_scans s JOIN vuln_host_state st ON st.host_id = s.host_id AND st.matched_at IS NOT NULL
+WHERE s.host_id = $3 AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $4::text) = 0 OR strpos(COALESCE(s.error, ''), $1::text) > 0)
+ORDER BY s.started_at DESC, s.id DESC
+LIMIT 1
 `
 
-func (q *Queries) GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error) {
-	row := q.db.QueryRow(ctx, getVulnScanRequestCount, hostID)
-	var column_1 int32
-	err := row.Scan(&column_1)
-	return column_1, err
+type GetVulnResultParams struct {
+	Dropped string `json:"dropped"`
+	NoData  string `json:"no_data"`
+	HostID  string `json:"host_id"`
+	Kept    string `json:"kept"`
+}
+
+type GetVulnResultRow struct {
+	ID     string  `json:"id"`
+	Status string  `json:"status"`
+	Error  *string `json:"error"`
+	Good   bool    `json:"good"`
+	System string  `json:"system"`
+}
+
+// Whether the CVE service answered the scan that the stored results of a host are from, the system and release of that scan, and its notes.
+func (q *Queries) GetVulnResult(ctx context.Context, arg GetVulnResultParams) (GetVulnResultRow, error) {
+	row := q.db.QueryRow(ctx, getVulnResult,
+		arg.Dropped,
+		arg.NoData,
+		arg.HostID,
+		arg.Kept,
+	)
+	var i GetVulnResultRow
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.Error,
+		&i.Good,
+		&i.System,
+	)
+	return i, err
+}
+
+const getVulnScanDay = `-- name: GetVulnScanDay :one
+WITH today AS (
+    SELECT s.id, s.status, s.trigger, s.started_at, COALESCE(s.finished_at, s.touched_at, s.started_at) AS ended,
+           COUNT(*) FILTER (WHERE s.trigger <> 'feed') OVER (ORDER BY s.started_at, s.id) AS turn,
+           (CASE s.status
+               WHEN 'failed' THEN NOT starts_with(COALESCE(s.error, ''), $2::text)
+               WHEN 'partial' THEN NOT starts_with(COALESCE(s.error, ''), $2::text)
+                   AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $3::text) > 0)
+               WHEN 'matching' THEN COALESCE(s.touched_at, s.started_at) < $4::timestamptz
+               ELSE FALSE
+           END) AS empty
+    FROM vuln_scans s
+    WHERE s.host_id = $1 AND s.started_at >= CURRENT_DATE
+), judged AS (
+    SELECT t.status, t.empty, t.trigger <> 'feed' AND (t.empty OR t.status = 'superseded' AND f.scans > 0 AND f.useful = 0) AS lost, GREATEST(t.ended, f.ended) AS ended
+    FROM today t
+    CROSS JOIN LATERAL (
+        SELECT COUNT(*) AS scans, COUNT(*) FILTER (WHERE n.status <> 'superseded' AND NOT n.empty) AS useful, MAX(n.ended) AS ended
+        FROM today n WHERE n.turn = t.turn AND n.trigger = 'feed'
+    ) f
+)
+SELECT COALESCE((SELECT r.count FROM vuln_scan_requests r WHERE r.host_id = $1 AND r.day = CURRENT_DATE), 0)::int AS used,
+       COUNT(*) FILTER (WHERE j.lost)::int AS returned,
+       COALESCE(MAX(j.ended) FILTER (WHERE j.lost), '-infinity')::timestamptz AS returned_at,
+       COALESCE(BOOL_OR(j.status = 'matching' AND NOT j.empty), FALSE)::bool AS running,
+       NOW()::timestamptz AS checked_at,
+       (CURRENT_DATE + 1)::timestamptz AS next_day
+FROM judged j
+`
+
+type GetVulnScanDayParams struct {
+	HostID      string             `json:"host_id"`
+	LimitMark   string             `json:"limit_mark"`
+	NoData      string             `json:"no_data"`
+	StaleBefore pgtype.Timestamptz `json:"stale_before"`
+}
+
+type GetVulnScanDayRow struct {
+	Used       int32              `json:"used"`
+	Returned   int32              `json:"returned"`
+	ReturnedAt pgtype.Timestamptz `json:"returned_at"`
+	Running    bool               `json:"running"`
+	CheckedAt  pgtype.Timestamptz `json:"checked_at"`
+	NextDay    pgtype.Timestamptz `json:"next_day"`
+}
+
+// The scans of a host today, and how many of them brought no result through no fault of the user. A scan of the change feed uses no
+// allowance; one that replaces a scan of the day and brings no result either gives that scan back. turn is a scan of the day with the
+// scans of the feed up to the next one.
+func (q *Queries) GetVulnScanDay(ctx context.Context, arg GetVulnScanDayParams) (GetVulnScanDayRow, error) {
+	row := q.db.QueryRow(ctx, getVulnScanDay,
+		arg.HostID,
+		arg.LimitMark,
+		arg.NoData,
+		arg.StaleBefore,
+	)
+	var i GetVulnScanDayRow
+	err := row.Scan(
+		&i.Used,
+		&i.Returned,
+		&i.ReturnedAt,
+		&i.Running,
+		&i.CheckedAt,
+		&i.NextDay,
+	)
+	return i, err
+}
+
+const getVulnScanProgress = `-- name: GetVulnScanProgress :one
+SELECT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = h.id AND s.status = 'matching' AND COALESCE(s.touched_at, s.started_at) >= $1)::bool AS running,
+       COALESCE(a.at > NOW() - INTERVAL '5 minutes' AND NOT EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = h.id AND s.trigger <> 'feed' AND s.started_at >= a.at), FALSE)::bool AS requested
+FROM hosts h
+LEFT JOIN vuln_manual_requests m ON m.host_id = h.id
+CROSS JOIN LATERAL (SELECT GREATEST(h.vuln_scan_enabled_at, m.requested_at) AS at) a
+WHERE h.id = $2
+`
+
+type GetVulnScanProgressParams struct {
+	StaleBefore pgtype.Timestamptz `json:"stale_before"`
+	HostID      string             `json:"host_id"`
+}
+
+type GetVulnScanProgressRow struct {
+	Running   bool `json:"running"`
+	Requested bool `json:"requested"`
+}
+
+// Whether a scan of the host runs, and whether its agent was asked for one in the last 5 minutes and has not sent it yet.
+func (q *Queries) GetVulnScanProgress(ctx context.Context, arg GetVulnScanProgressParams) (GetVulnScanProgressRow, error) {
+	row := q.db.QueryRow(ctx, getVulnScanProgress, arg.StaleBefore, arg.HostID)
+	var i GetVulnScanProgressRow
+	err := row.Scan(&i.Running, &i.Requested)
+	return i, err
 }
 
 const incrementVulnScanRequest = `-- name: IncrementVulnScanRequest :one
@@ -599,7 +821,7 @@ func (q *Queries) InsertVulnLookup(ctx context.Context, cveID string) (int64, er
 
 const insertVulnScan = `-- name: InsertVulnScan :exec
 INSERT INTO vuln_scans (id, host_id, trigger, status, started_at)
-VALUES ($1, $2, $3, $4, NOW())
+VALUES ($1, $2, $3, $4, clock_timestamp())
 `
 
 type InsertVulnScanParams struct {
@@ -646,14 +868,16 @@ SELECT hv.host_id, h.friendly_name AS hostname, hv.package_name, hv.source_packa
 FROM host_vulnerabilities hv
 JOIN hosts h ON h.id = hv.host_id
 WHERE hv.cve_id = $1
+  AND ($2::text[] IS NULL OR hv.host_id = ANY($2::text[]))
 ORDER BY h.friendly_name, hv.package_name, hv.host_id, hv.source_package
-LIMIT $3 OFFSET $2
+LIMIT $4 OFFSET $3
 `
 
 type ListCveAffectedParams struct {
-	CveID string `json:"cve_id"`
-	Off   int32  `json:"off"`
-	Lim   int32  `json:"lim"`
+	CveID   string   `json:"cve_id"`
+	HostIds []string `json:"host_ids"`
+	Off     int32    `json:"off"`
+	Lim     int32    `json:"lim"`
 }
 
 type ListCveAffectedRow struct {
@@ -670,7 +894,12 @@ type ListCveAffectedRow struct {
 }
 
 func (q *Queries) ListCveAffected(ctx context.Context, arg ListCveAffectedParams) ([]ListCveAffectedRow, error) {
-	rows, err := q.db.Query(ctx, listCveAffected, arg.CveID, arg.Off, arg.Lim)
+	rows, err := q.db.Query(ctx, listCveAffected,
+		arg.CveID,
+		arg.HostIds,
+		arg.Off,
+		arg.Lim,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -701,16 +930,19 @@ func (q *Queries) ListCveAffected(ctx context.Context, arg ListCveAffectedParams
 }
 
 const listCveFixedVersions = `-- name: ListCveFixedVersions :many
-SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities WHERE cve_id = $1 AND fixed_version <> '' ORDER BY 1 LIMIT $2
+SELECT DISTINCT fixed_version::text AS fixed_version FROM host_vulnerabilities hv WHERE cve_id = $1 AND fixed_version <> ''
+  AND ($2::text[] IS NULL OR hv.host_id = ANY($2::text[]))
+ORDER BY 1 LIMIT $3
 `
 
 type ListCveFixedVersionsParams struct {
-	CveID string `json:"cve_id"`
-	Lim   int32  `json:"lim"`
+	CveID   string   `json:"cve_id"`
+	HostIds []string `json:"host_ids"`
+	Lim     int32    `json:"lim"`
 }
 
 func (q *Queries) ListCveFixedVersions(ctx context.Context, arg ListCveFixedVersionsParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, listCveFixedVersions, arg.CveID, arg.Lim)
+	rows, err := q.db.Query(ctx, listCveFixedVersions, arg.CveID, arg.HostIds, arg.Lim)
 	if err != nil {
 		return nil, err
 	}
@@ -961,6 +1193,38 @@ func (q *Queries) ListHostCveSummaries(ctx context.Context, hostID string) ([]Li
 	return items, nil
 }
 
+const listHostIDsInReach = `-- name: ListHostIDsInReach :many
+SELECT h.id FROM hosts h
+WHERE ($1::text[] IS NULL OR h.id IN (SELECT m.host_id FROM host_group_memberships m WHERE m.host_group_id = ANY($1::text[])))
+  AND ($2::text[] IS NULL OR h.id = ANY($2::text[]))
+`
+
+type ListHostIDsInReachParams struct {
+	Groups  []string `json:"groups"`
+	HostIds []string `json:"host_ids"`
+}
+
+// The hosts that the connection shows, kept to host groups and to some hosts.
+func (q *Queries) ListHostIDsInReach(ctx context.Context, arg ListHostIDsInReachParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listHostIDsInReach, arg.Groups, arg.HostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHostVulnerabilities = `-- name: ListHostVulnerabilities :many
 SELECT hv.cve_id, hv.package_name, hv.source_package, hv.installed_version, hv.fixed_version, hv.candidate_version,
        hv.source, hv.status, hv.exposed,
@@ -1095,6 +1359,35 @@ func (q *Queries) ListRejectedVulnCveIDs(ctx context.Context, ids []string) ([]s
 	return items, nil
 }
 
+const listUnscoredVulnCveIDs = `-- name: ListUnscoredVulnCveIDs :many
+SELECT id FROM vuln_cves WHERE id = ANY($1::text[]) AND severity = 'unknown' AND doc <> '{}'::jsonb AND fetched_at <= $2
+`
+
+type ListUnscoredVulnCveIDsParams struct {
+	Ids    []string           `json:"ids"`
+	Before pgtype.Timestamptz `json:"before"`
+}
+
+func (q *Queries) ListUnscoredVulnCveIDs(ctx context.Context, arg ListUnscoredVulnCveIDsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, listUnscoredVulnCveIDs, arg.Ids, arg.Before)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listVulnCveHostSample = `-- name: ListVulnCveHostSample :many
 SELECT s.cve_id, s.host_id, s.hostname, s.total::int AS total
 FROM (
@@ -1199,6 +1492,102 @@ func (q *Queries) ListVulnCveInfo(ctx context.Context, ids []string) ([]ListVuln
 			&i.Severity,
 			&i.Epss,
 			&i.Kev,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listVulnHostScanFlags = `-- name: ListVulnHostScanFlags :many
+SELECT x.host_id, x.status, x.error, x.items_total, x.items_unanswered, x.unanswered, x.matched_at, x.checked_at, x.result_status, x.result_error,
+       x.left_over AS earlier, (x.left_over AND NOT starts_with(COALESCE(x.error, ''), $1::text) AND x.matched_at < NOW() - INTERVAL '7 days')::bool AS stale
+FROM (
+    SELECT h.id AS host_id, l.status, l.error, l.items_total, l.items_unanswered, st.matched_at, good.finished_at AS checked_at,
+           COALESCE(src.bad, FALSE)::bool AS unanswered, COALESCE(src.status, '')::text AS result_status, src.error AS result_error,
+           (st.matched_at IS NOT NULL AND NOT COALESCE(src.bad, FALSE) AND (l.status = 'failed' OR strpos(COALESCE(l.error, ''), $2::text) > 0))::bool AS left_over
+    FROM hosts h
+    CROSS JOIN LATERAL (
+        SELECT s.status, s.error, s.items_total, s.items_unanswered FROM vuln_scans s
+        WHERE s.host_id = h.id AND s.status IN ('completed', 'partial', 'failed')
+        ORDER BY s.started_at DESC, s.id DESC
+        LIMIT 1
+    ) l
+    LEFT JOIN vuln_host_state st ON st.host_id = h.id
+    LEFT JOIN LATERAL (
+        SELECT (strpos(COALESCE(s.error, ''), $3::text) > 0 OR s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $4::text) > 0)) AS bad, s.status, s.error FROM vuln_scans s
+        WHERE s.host_id = h.id AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $2::text) = 0 OR strpos(COALESCE(s.error, ''), $3::text) > 0)
+        ORDER BY s.started_at DESC, s.id DESC
+        LIMIT 1
+    ) src ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT s.finished_at FROM vuln_scans s
+        WHERE s.host_id = h.id AND s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $2::text) = 0
+          AND NOT (s.status = 'partial' AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), $4::text) > 0))
+        ORDER BY s.started_at DESC, s.id DESC
+        LIMIT 1
+    ) good ON TRUE
+    WHERE $5::text[] IS NULL OR h.id = ANY($5::text[])
+) x
+`
+
+type ListVulnHostScanFlagsParams struct {
+	LimitMark string   `json:"limit_mark"`
+	Kept      string   `json:"kept"`
+	Dropped   string   `json:"dropped"`
+	NoData    string   `json:"no_data"`
+	HostIds   []string `json:"host_ids"`
+}
+
+type ListVulnHostScanFlagsRow struct {
+	HostID          string             `json:"host_id"`
+	Status          string             `json:"status"`
+	Error           *string            `json:"error"`
+	ItemsTotal      int32              `json:"items_total"`
+	ItemsUnanswered int32              `json:"items_unanswered"`
+	Unanswered      bool               `json:"unanswered"`
+	MatchedAt       pgtype.Timestamptz `json:"matched_at"`
+	CheckedAt       pgtype.Timestamptz `json:"checked_at"`
+	ResultStatus    string             `json:"result_status"`
+	ResultError     *string            `json:"result_error"`
+	Earlier         bool               `json:"earlier"`
+	Stale           bool               `json:"stale"`
+}
+
+// How the last scan of a host ended, and what its stored results are: unanswered when no scan of its system brought good ones, earlier
+// when the last scan left them as they were, and stale when that goes on for 7 days. checked_at is when a scan last brought good results.
+func (q *Queries) ListVulnHostScanFlags(ctx context.Context, arg ListVulnHostScanFlagsParams) ([]ListVulnHostScanFlagsRow, error) {
+	rows, err := q.db.Query(ctx, listVulnHostScanFlags,
+		arg.LimitMark,
+		arg.Kept,
+		arg.Dropped,
+		arg.NoData,
+		arg.HostIds,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListVulnHostScanFlagsRow
+	for rows.Next() {
+		var i ListVulnHostScanFlagsRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.Status,
+			&i.Error,
+			&i.ItemsTotal,
+			&i.ItemsUnanswered,
+			&i.Unanswered,
+			&i.MatchedAt,
+			&i.CheckedAt,
+			&i.ResultStatus,
+			&i.ResultError,
+			&i.Earlier,
+			&i.Stale,
 		); err != nil {
 			return nil, err
 		}
@@ -1338,12 +1727,12 @@ CROSS JOIN LATERAL (
     ORDER BY s.started_at DESC, s.id DESC
     LIMIT 1
 ) l
-WHERE $2::text IS NULL OR h.id = $2::text
+WHERE $2::text[] IS NULL OR h.id = ANY($2::text[])
 `
 
 type ListVulnHostsAtCveLimitParams struct {
-	Mark   string  `json:"mark"`
-	HostID *string `json:"host_id"`
+	Mark    string   `json:"mark"`
+	HostIds []string `json:"host_ids"`
 }
 
 type ListVulnHostsAtCveLimitRow struct {
@@ -1353,7 +1742,7 @@ type ListVulnHostsAtCveLimitRow struct {
 }
 
 func (q *Queries) ListVulnHostsAtCveLimit(ctx context.Context, arg ListVulnHostsAtCveLimitParams) ([]ListVulnHostsAtCveLimitRow, error) {
-	rows, err := q.db.Query(ctx, listVulnHostsAtCveLimit, arg.Mark, arg.HostID)
+	rows, err := q.db.Query(ctx, listVulnHostsAtCveLimit, arg.Mark, arg.HostIds)
 	if err != nil {
 		return nil, err
 	}
@@ -1467,7 +1856,7 @@ func (q *Queries) ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]L
 }
 
 const listVulnScans = `-- name: ListVulnScans :many
-SELECT s.id, s.host_id, h.friendly_name AS hostname, s.trigger, s.status, s.started_at, s.finished_at,
+SELECT s.id, s.host_id, h.friendly_name AS hostname, h.os_type, h.os_version, s.trigger, s.status, s.started_at, s.finished_at,
        s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.items_unanswered, s.error
 FROM vuln_scans s
 JOIN hosts h ON h.id = s.host_id
@@ -1486,6 +1875,8 @@ type ListVulnScansRow struct {
 	ID              string             `json:"id"`
 	HostID          string             `json:"host_id"`
 	Hostname        string             `json:"hostname"`
+	OsType          string             `json:"os_type"`
+	OsVersion       string             `json:"os_version"`
 	Trigger         string             `json:"trigger"`
 	Status          string             `json:"status"`
 	StartedAt       pgtype.Timestamptz `json:"started_at"`
@@ -1511,6 +1902,8 @@ func (q *Queries) ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([
 			&i.ID,
 			&i.HostID,
 			&i.Hostname,
+			&i.OsType,
+			&i.OsVersion,
 			&i.Trigger,
 			&i.Status,
 			&i.StartedAt,
@@ -1556,6 +1949,47 @@ SELECT pg_advisory_xact_lock(7243150917204554)
 
 func (q *Queries) LockVulnLookups(ctx context.Context) error {
 	_, err := q.db.Exec(ctx, lockVulnLookups)
+	return err
+}
+
+const lockVulnScanDay = `-- name: LockVulnScanDay :exec
+INSERT INTO vuln_scan_requests (host_id, day, count)
+VALUES ($1, CURRENT_DATE, 0)
+ON CONFLICT (host_id, day) DO UPDATE SET count = vuln_scan_requests.count
+`
+
+func (q *Queries) LockVulnScanDay(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, lockVulnScanDay, hostID)
+	return err
+}
+
+const markVulnResultsDropped = `-- name: MarkVulnResultsDropped :exec
+UPDATE vuln_scans SET error = concat_ws('; ', NULLIF(error, ''), $1::text)
+WHERE id = (SELECT s.id FROM vuln_scans s WHERE s.host_id = $2 AND s.status IN ('completed', 'partial', 'failed') ORDER BY s.started_at DESC, s.id DESC LIMIT 1)
+`
+
+type MarkVulnResultsDroppedParams struct {
+	Dropped string `json:"dropped"`
+	HostID  string `json:"host_id"`
+}
+
+func (q *Queries) MarkVulnResultsDropped(ctx context.Context, arg MarkVulnResultsDroppedParams) error {
+	_, err := q.db.Exec(ctx, markVulnResultsDropped, arg.Dropped, arg.HostID)
+	return err
+}
+
+const nameVulnResultSystem = `-- name: NameVulnResultSystem :exec
+UPDATE vuln_scans SET error = concat_ws('; ', NULLIF(error, ''), 'cve_system ' || $1::text)
+WHERE id = (SELECT s.id FROM vuln_scans s WHERE s.host_id = $2 AND s.status IN ('completed', 'partial') ORDER BY s.started_at DESC, s.id DESC LIMIT 1)
+`
+
+type NameVulnResultSystemParams struct {
+	System string `json:"system"`
+	HostID string `json:"host_id"`
+}
+
+func (q *Queries) NameVulnResultSystem(ctx context.Context, arg NameVulnResultSystemParams) error {
+	_, err := q.db.Exec(ctx, nameVulnResultSystem, arg.System, arg.HostID)
 	return err
 }
 
@@ -1607,11 +2041,19 @@ func (q *Queries) PruneVulnScanRequests(ctx context.Context) error {
 }
 
 const pruneVulnScans = `-- name: PruneVulnScans :exec
-DELETE FROM vuln_scans WHERE started_at < NOW() - INTERVAL '90 days'
+DELETE FROM vuln_scans o WHERE o.started_at < NOW() - INTERVAL '90 days'
+  AND (NOT (o.status IN ('completed', 'partial') AND strpos(COALESCE(o.error, ''), $1::text) = 0 OR strpos(COALESCE(o.error, ''), $2::text) > 0)
+      OR EXISTS (SELECT 1 FROM vuln_scans s WHERE s.host_id = o.host_id AND (s.started_at, s.id) > (o.started_at, o.id) AND (s.status IN ('completed', 'partial') AND strpos(COALESCE(s.error, ''), $1::text) = 0 OR strpos(COALESCE(s.error, ''), $2::text) > 0)))
 `
 
-func (q *Queries) PruneVulnScans(ctx context.Context) error {
-	_, err := q.db.Exec(ctx, pruneVulnScans)
+type PruneVulnScansParams struct {
+	Kept    string `json:"kept"`
+	Dropped string `json:"dropped"`
+}
+
+// The scan that the stored results of a host come from stays, because it says when and for which system.
+func (q *Queries) PruneVulnScans(ctx context.Context, arg PruneVulnScansParams) error {
+	_, err := q.db.Exec(ctx, pruneVulnScans, arg.Kept, arg.Dropped)
 	return err
 }
 
@@ -1741,7 +2183,7 @@ func (q *Queries) TakeVulnManualRequest(ctx context.Context, hostID string) (boo
 const touchVulnCveStubs = `-- name: TouchVulnCveStubs :exec
 INSERT INTO vuln_cves (id, doc, fetched_at)
 SELECT unnest($1::text[]), '{}'::jsonb, NOW()
-ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb
+ON CONFLICT (id) DO UPDATE SET fetched_at = NOW() WHERE vuln_cves.doc = '{}'::jsonb OR vuln_cves.severity = 'unknown'
 `
 
 func (q *Queries) TouchVulnCveStubs(ctx context.Context, ids []string) error {
@@ -2097,10 +2539,23 @@ func (q *Queries) UpsertVulnRiskHistory(ctx context.Context, arg UpsertVulnRiskH
 	return err
 }
 
+const vulnResultLacksSystem = `-- name: VulnResultLacksSystem :one
+SELECT COALESCE((SELECT strpos(COALESCE(s.error, ''), 'cve_system ') = 0 FROM vuln_scans s
+    WHERE s.host_id = $1 AND s.status IN ('completed', 'partial') ORDER BY s.started_at DESC, s.id DESC LIMIT 1), FALSE)::bool
+`
+
+// Whether the last scan with results is from a version that did not note the system.
+func (q *Queries) VulnResultLacksSystem(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, vulnResultLacksSystem, hostID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const vulnScanStopped = `-- name: VulnScanStopped :one
 SELECT (EXISTS (SELECT 1 FROM vuln_scans s WHERE s.id = $1 AND s.running_since IS NOT NULL)
     OR EXISTS (SELECT 1 FROM vuln_scans s JOIN vuln_inventories i ON i.host_id = s.host_id
-        WHERE s.host_id = $2 AND s.id <> $1 AND s.error = $3::text AND s.started_at >= i.received_at))::bool
+        WHERE s.host_id = $2 AND s.id <> $1 AND starts_with(s.error, $3::text) AND s.started_at >= i.received_at))::bool
 `
 
 type VulnScanStoppedParams struct {

@@ -32,6 +32,7 @@ type limitRig struct {
 	status, times int
 	searches      atomic.Int32
 	unanswered    string
+	gap           []string
 }
 
 func newLimitRig(t *testing.T) *limitRig {
@@ -71,7 +72,7 @@ func newLimitRig(t *testing.T) *limitRig {
 				list = append(list, map[string]any{"vuln_id": fmt.Sprintf("CVE-2026-%06d", n), "version_check": "range", "fixed_versions": []string{"2.0"},
 					"summary": map[string]any{"cvss": map[string]any{"score": 7.5, "severity": "high"}}})
 			}
-			results = append(results, map[string]any{"ref": it.Ref, "status": "ok", "vulnerabilities": list})
+			results = append(results, map[string]any{"ref": it.Ref, "status": "ok", "vulnerabilities": list, "coverage_gap": r.gap})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
 	}))
@@ -174,11 +175,11 @@ func TestOldResultsStayAtTheCVELimit(t *testing.T) {
 			if err := r.scan("h", "s2", "b"); err != nil {
 				t.Fatal(err)
 			}
-			r.shows("h", true, hits == 0, atLimit(nil, false), hits)
+			r.shows("h", true, false, atLimit(nil, false), hits)
 
 			r.match = "invalid_request"
 			_ = r.scan("h", "s3", "c")
-			r.shows("h", true, hits == 0, atLimit(nil, false), hits)
+			r.shows("h", true, false, atLimit(nil, false), hits)
 
 			r.match = codeLookupsExhausted
 			if err := r.scan("h", "s4", "a"); err != nil {
@@ -205,7 +206,7 @@ func TestARefusedScanThatEndsAfterANewerOneChangesNothing(t *testing.T) {
 	insert("old", "failed", -60, 60, &note)
 	r.shows("h", true, false, nil, 0)
 	insert("new", "failed", 30, 90, &note)
-	r.shows("h", true, true, atLimit(nil, false), 0)
+	r.shows("h", true, false, atLimit(nil, false), 0)
 }
 
 func TestAScanThatSkipsTheDetailsIsPartial(t *testing.T) {
@@ -262,7 +263,7 @@ func TestOnlyTheChangelogLookupAtTheCVELimit(t *testing.T) {
 			if status, note := r.state("s1"); status != "partial" || note != limitMark+" "+limitReset || r.calls.Load() != 2 || time.Since(begin) > 4*time.Second {
 				t.Errorf("%s, %q, %d calls in %v", status, note, r.calls.Load(), time.Since(begin))
 			}
-			r.shows("h", true, hits == 0, atLimit(limitReset, true), hits)
+			r.shows("h", true, false, atLimit(limitReset, true), hits)
 		})
 	}
 }

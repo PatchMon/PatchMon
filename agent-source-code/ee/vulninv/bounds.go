@@ -22,6 +22,7 @@ const (
 	maxFirewallRules    = 20000
 	maxCollectorErrors  = 200
 	maxKernelsInstalled = 100
+	maxKernelFixes      = 500
 	maxShortField       = 512
 	maxLongField        = 1024
 )
@@ -94,6 +95,15 @@ func (inv *Inventory) Bound() {
 	inv.Kernel.Installed = capSlice(inv.Kernel.Installed, maxKernelsInstalled, "kernels", &notes)
 	for i := range inv.Kernel.Installed {
 		sh(&inv.Kernel.Installed[i])
+	}
+	sh(&inv.Kernel.RunningVersion)
+	inv.Kernel.Fixes = capSlice(inv.Kernel.Fixes, maxKernelFixes, "kernel fixes", &notes)
+	room := maxCVEsPerFix
+	for i := range inv.Kernel.Fixes {
+		f := &inv.Kernel.Fixes[i]
+		sh(&f.Version)
+		f.CVEs = capSlice(f.CVEs, room, "kernel CVEs", &notes)
+		room -= len(f.CVEs)
 	}
 	inv.Packages = capSlice(inv.Packages, maxPackages, "packages", &notes)
 	for i := range inv.Packages {

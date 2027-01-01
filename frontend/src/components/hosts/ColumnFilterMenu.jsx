@@ -30,6 +30,7 @@ const PANEL_HEIGHT = 380;
 const SEARCH_DEBOUNCE_MS = 400;
 const MAX_SELECTED = 50;
 const MAX_TEXT = 200;
+const SHORT_LIST = 12;
 
 export const BLANK_LABEL = "(Blanks)";
 
@@ -97,11 +98,22 @@ const ListBody = ({
 		const { [config.param]: _own, ...rest } = facetParams || {};
 		return rest;
 	}, [facetParams, config.param]);
-	const { data, isFetching, isError } = useQuery({
+	const facet = useQuery({
 		...hostFacetQuery(config.facet, otherFilters, debouncedSearch),
-		enabled: open,
+		enabled: open && !config.options,
 		placeholderData: keepPreviousData,
 	});
+	const { isFetching, isError } = facet;
+	const data = config.options
+		? {
+				values: config.options.filter((o) =>
+					config
+						.labelFor(o.value)
+						.toLowerCase()
+						.includes(search.trim().toLowerCase()),
+				),
+			}
+		: facet.data;
 
 	const selected = config.selected || [];
 	const selectedSet = new Set(selected);
@@ -129,19 +141,21 @@ const ListBody = ({
 
 	return (
 		<>
-			<div className="relative">
-				<Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-secondary-400" />
-				<input
-					ref={searchInputRef}
-					type="search"
-					value={search}
-					onChange={(e) => setSearch(e.target.value)}
-					maxLength={100}
-					placeholder="Search values"
-					aria-label={`Search ${label} values`}
-					className="input pl-8 min-h-[44px] sm:min-h-0"
-				/>
-			</div>
+			{!(config.options?.length <= SHORT_LIST) && (
+				<div className="relative">
+					<Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-secondary-400" />
+					<input
+						ref={searchInputRef}
+						type="search"
+						value={search}
+						onChange={(e) => setSearch(e.target.value)}
+						maxLength={100}
+						placeholder="Search values"
+						aria-label={`Search ${label} values`}
+						className="input pl-8 min-h-[44px] sm:min-h-0"
+					/>
+				</div>
+			)}
 			<fieldset
 				aria-label={`${label} values`}
 				className="min-h-0 min-w-0 flex-1 overflow-y-auto -mx-1 px-1"
