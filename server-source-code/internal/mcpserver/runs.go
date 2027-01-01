@@ -166,7 +166,8 @@ func runFailure(status string, cause, evidence *string) (string, *string) {
 	if cause == nil || !patchfailure.Applies(status) {
 		return "", nil
 	}
-	return clean(*cause, capOS), cleanLinePtr(evidence, capEvidence)
+	line := wholeWords(text(evidence), patchfailure.MaxEvidenceRunes)
+	return clean(*cause, capOS), cleanLinePtr(&line, capEvidence)
 }
 
 func utcTime(t pgtype.Timestamp) *time.Time {

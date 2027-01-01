@@ -26,7 +26,8 @@ const (
 	Unknown              = "unknown"
 )
 
-const maxEvidenceRunes = 300
+// MaxEvidenceRunes is where a line of evidence is cut, also in the middle of a word.
+const MaxEvidenceRunes = 300
 
 type rule struct {
 	cause   string
@@ -195,8 +196,8 @@ func firstLine(s string) string {
 
 func evidenceLine(line string) string {
 	t := strings.TrimSpace(strings.TrimRight(line, "\r"))
-	if r := []rune(t); len(r) > maxEvidenceRunes {
-		t = string(r[:maxEvidenceRunes])
+	if r := []rune(t); len(r) > MaxEvidenceRunes {
+		t = string(r[:MaxEvidenceRunes])
 	}
 	return t
 }

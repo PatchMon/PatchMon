@@ -1,12 +1,11 @@
 package mcpserver
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -15,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 )
 
 func (f *fixture) batch(token, tool string, size int) *httptest.ResponseRecorder {
@@ -221,8 +223,8 @@ func TestTheQueueForAPlaceIsShort(t *testing.T) {
 
 func TestAPanicInAToolStaysInItsCall(t *testing.T) {
 	f := newToolsFixture(t)
-	var log bytes.Buffer
-	f.s.log = slog.New(slog.NewTextHandler(&log, nil))
+	f.noFailedTools()
+	logs := f.captureLog()
 	original := registry
 	t.Cleanup(func() { registry = original })
 	registry = append(slices.Clone(original), define(tool{name: "broken_tool", title: "Broken", class: classRead, scopes: []string{HostsRead}}, nil,
@@ -230,16 +232,12 @@ func TestAPanicInAToolStaysInItsCall(t *testing.T) {
 			panic("input was " + in.HostID)
 		}))
 	got := toolError(t, f.callWithArgs(f.token, "broken_tool", map[string]any{"host_id": "private-input"}))
-	if got != errInternal.Error() {
+	if got != toolFailedText {
 		t.Errorf("answer: %q", got)
 	}
-	for _, want := range []string{"tool=broken_tool", "user_id=" + f.user, "client_id=test", "load_test.go"} {
-		if !strings.Contains(log.String(), want) {
-			t.Errorf("the log lacks %s: %s", want, log.String())
-		}
-	}
-	if strings.Contains(log.String(), "private-input") {
-		t.Errorf("the log holds the input: %s", log.String())
+	e := logs.lines(t, "MCP tool panicked")
+	if len(e) != 1 || e[0]["tool"] != "broken_tool" || !strings.Contains(e[0]["stack"].(string), "load_test.go") || strings.Contains(logs.b.String(), "private-input") {
+		t.Errorf("log: %v", e)
 	}
 	if n := len(f.s.slots.contexts); n != 0 {
 		t.Error("the place was not given back")
@@ -248,7 +246,7 @@ func TestAPanicInAToolStaysInItsCall(t *testing.T) {
 
 	id := f.preview()
 	f.s.SetPatchExecutor(retryBeforeResult{f.patching, func() { panic("before the run") }, func() {}})
-	if got := toolError(t, f.submit(id)); !strings.Contains(got, "outcome") || !strings.Contains(got, "unknown") || !strings.Contains(got, "same preview_id") {
+	if got := toolError(t, f.submit(id)); got != submitFailedText {
 		t.Errorf("submit: %q", got)
 	}
 	f.s.SetPatchExecutor(f.patching)
@@ -265,5 +263,25 @@ func TestAPanicInAToolStaysInItsCall(t *testing.T) {
 	var runs int
 	if err := f.db.RawQueryRow(context.Background(), `SELECT count(*) FROM patch_runs WHERE host_id=$1`, f.host).Scan(&runs); err != nil || runs != 1 {
 		t.Errorf("runs = %d, %v", runs, err)
+	}
+}
+
+func TestPanicsInTheToolListAreContainedToo(t *testing.T) {
+	f := newToolsFixture(t)
+	original := registry
+	t.Cleanup(func() { registry = original })
+	c := &caller{s: f.s, userID: f.user, clientID: "test", granted: scopes, settings: ContextSettings{Enabled: true}}
+	server := c.newToolServer(db.RolePermission{CanViewHosts: true})
+	registry = []tool{{name: "list_hosts", scopes: []string{HostsRead}, permissions: []string{"can_view_hosts"}}}
+	rolePermissions["can_view_hosts"] = func(db.RolePermission) bool { panic("in the filter") }
+	defer func() { rolePermissions["can_view_hosts"] = func(p db.RolePermission) bool { return p.CanViewHosts } }()
+	h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), methodFailedText) {
+		t.Errorf("%d %s", w.Code, w.Body.String())
 	}
 }

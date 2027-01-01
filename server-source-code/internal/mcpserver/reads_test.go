@@ -13,6 +13,8 @@ import (
 	"github.com/google/uuid"
 
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/patchfailure"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 )
 
 type fleet struct {
@@ -746,5 +748,40 @@ func TestCleanLineCutsLongInputBetweenValues(t *testing.T) {
 	}
 	if got := cleanLine("token=\""+strings.Repeat("word ", maxLineInput)+"\"", 400); got != "token=[secret removed]"+cut {
 		t.Errorf("a cut quoted value: %q", got)
+	}
+}
+
+func TestTextCutBeforeCleaningLosesItsLastWord(t *testing.T) {
+	for name, tc := range map[string]struct{ value, piece string }{
+		"password":      {"deploy:hunter2hunter2@repo.example", "hunter"},
+		"password pair": {"password=hunter2hunter2", "hunter"},
+		"IPv4":          {"10.20.30.40", "10."},
+		"IPv6":          {"2001:db8:0:0:0:0:0:17", "2001"},
+	} {
+		for visible := 1; visible <= len(tc.value); visible++ {
+			line := func(limit int) string {
+				text := strings.Repeat("é", limit-visible-1) + " " + tc.value + " tail"
+				return string([]rune(text)[:limit])
+			}
+			evidence := line(patchfailure.MaxEvidenceRunes)
+			cause := "unknown"
+			_, got := runFailure("failed", &cause, &evidence)
+			if got == nil || strings.Contains(*got, tc.piece) || !strings.HasPrefix(*got, "é") {
+				t.Fatalf("evidence with %d characters of the %s: %v", visible, name, got)
+			}
+			detail := line(store.AttentionDetailRunes)
+			item := attentionView(store.AttentionItem{Kind: store.AttentionKindHost, Reasons: []store.AttentionReason{{Code: store.ReasonRebootNeeded, Detail: detail}}})
+			if d := item.Reasons[0].Untrusted.Detail; strings.Contains(d, tc.piece) || !strings.HasPrefix(d, "é") {
+				t.Fatalf("reboot reason with %d characters of the %s: %q", visible, name, d)
+			}
+		}
+	}
+	short, cause := "No space left on device", "disk_full"
+	if _, got := runFailure("failed", &cause, &short); got == nil || *got != short {
+		t.Errorf("a short line changed: %v", got)
+	}
+	endless := strings.Repeat("x", patchfailure.MaxEvidenceRunes)
+	if _, got := runFailure("failed", &cause, &endless); got != nil {
+		t.Errorf("one cut word is shown: %q", *got)
 	}
 }

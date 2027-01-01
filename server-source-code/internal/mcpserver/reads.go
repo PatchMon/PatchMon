@@ -567,8 +567,9 @@ func attentionView(it store.AttentionItem) attentionItem {
 	v := attentionItem{Kind: it.Kind, Severity: it.Severity, HostID: it.HostID, RunID: it.RunID, At: it.At, Reasons: make([]attentionReason, 0, len(it.Reasons)), Untrusted: &nameOnly{clean(it.Title, capName)}}
 	for _, r := range it.Reasons {
 		reason := attentionReason{Code: r.Code, Count: r.Count, At: r.At, Status: r.Status, DryRun: r.DryRun}
-		if r.By != "" || r.Detail != "" {
-			reason.Untrusted = &attentionReasonText{Detail: cleanLine(r.Detail, capValue), RequestedBy: clean(r.By, capName)}
+		detail := wholeWords(r.Detail, store.AttentionDetailRunes)
+		if r.By != "" || detail != "" {
+			reason.Untrusted = &attentionReasonText{Detail: cleanLine(detail, capValue), RequestedBy: clean(r.By, capName)}
 		}
 		v.Reasons = append(v.Reasons, reason)
 	}

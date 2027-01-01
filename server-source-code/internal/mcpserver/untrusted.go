@@ -205,6 +205,14 @@ func holdsIPv4(parts []string) bool {
 	return false
 }
 
+// wholeWords drops the last word of a text that was cut at limit characters: part of a secret or address is not recognised.
+func wholeWords(s string, limit int) string {
+	if utf8.RuneCountInString(s) < limit {
+		return s
+	}
+	return s[:max(strings.LastIndexFunc(s, unicode.IsSpace), 0)]
+}
+
 func cleanLinePtr(s *string, limit int) *string {
 	if s == nil || *s == "" {
 		return nil

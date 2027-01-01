@@ -37,6 +37,9 @@ const (
 	attentionRequestTimeout   = 5 * time.Second
 )
 
+// AttentionDetailRunes is where the detail of a reason is cut, also in the middle of a word.
+const AttentionDetailRunes = 120
+
 // AttentionReason is one fact that puts an item on the list.
 type AttentionReason struct {
 	Code   string     `json:"code"`
@@ -359,7 +362,7 @@ func rankAttention(f attentionFacts) []AttentionItem {
 	for _, h := range f.reboot {
 		reason := AttentionReason{Code: ReasonRebootNeeded}
 		if h.RebootReason != nil {
-			reason.Detail = truncateRunes(*h.RebootReason, 120)
+			reason.Detail = truncateRunes(*h.RebootReason, AttentionDetailRunes)
 		}
 		items = append(items, AttentionItem{
 			ID: "host-" + h.ID, Kind: AttentionKindHost, Severity: "warning", Rank: 40,
