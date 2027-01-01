@@ -3149,8 +3149,8 @@ These variables are read from the environment only. They are not shown or editab
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
 | `PATCHMON_LICENSE_SERVER_URL` | `https://license.verify.patchmon.cloud` | No | Base URL of the PatchMon licence service, used for online activation, renewal, release and trials. It must be an `https://` URL; any other value turns online licensing off, and the Licence page then says that the address can't be used. |
-| `PATCHMON_LICENSE_ONLINE` | _(on)_ | No | Set to `off` (any other value leaves it on) to stop the server contacting the licence service. Online activation, renewal and trials are then unavailable. Offline licence files are not available yet, so leave this on if you use a licence. |
-| `PATCHMON_LICENSE_FILE` | _(none)_ | No | Leave this unset for now: offline licence files are not available yet. Path to a licence file inside the container. The server loads it at startup and checks it every 15 minutes, loading it again when the file's modification time changes. The file must be at most 16 KiB. While this is set, the licence cannot be changed from **Settings → Licence**. A file that does not hold a licence this server accepts is ignored with a warning in the server log. |
+| `PATCHMON_LICENSE_ONLINE` | _(on)_ | No | Set to `off` (any other value leaves it on) to stop the server contacting the licence service. Online activation, renewal and trials are then unavailable. An offline licence file keeps working. |
+| `PATCHMON_LICENSE_FILE` | _(none)_ | No | Path to an offline licence file (`.pmlic`) inside the container. The server loads it at startup and checks it every 15 minutes, loading it again when the file's modification time changes. The file must be at most 16 KiB. While this is set, the licence cannot be changed from **Settings → Licence**. A file that does not hold a licence this server accepts is ignored with a warning in the server log. |
 | `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include, or when a PatchMon Cloud plan does not include connecting your own identity provider. The read-only hosts banner links to it when set. |
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL` | _(off)_ | No | Set to `on` (any other value leaves it off) to delete hosts that have stayed read-only for the removal period. This deletes the host and all its data and cannot be undone. Each removal is logged at warning level and written to the audit log as `license.read_only_host_removed`. |
 | `PATCHMON_LICENSE_READ_ONLY_REMOVAL_DAYS` | `30` | No | Days a host stays read-only before it is removed, 1 to 3650. Used only while removal is on. |
@@ -3168,19 +3168,19 @@ Removal runs with the licence check every 15 minutes. Each online licence renewa
 #### Online or offline
 
 - **Online.** In **Settings → Licence**, click **Apply licence**, enter your licence key (`PMK1-...`) on the **Licence key** tab and click **Activate**. The server needs outbound HTTPS to the licence service (`license.verify.patchmon.cloud`, port 443, unless you changed `PATCHMON_LICENSE_SERVER_URL`), and renews the licence in the background. If the server can't reach it, PatchMon says so before it sends you to the portal; see *Getting a licence from the portal* in the Admin Guide, under *Licence*. Removing the licence from the page releases it so you can activate the same key on another server.
-- **Offline.** Offline licence files are not available yet: this version ships no offline signing key, so **Upload licence file** refuses every offline licence file. Use an online licence for now. The **Offline file** tab in the same dialog says so, and will show the steps once a version ships that key. An offline file will cover the licence only: CVE scanning also needs outbound HTTPS to the CVE service (`api.cve.ms`, port 443, unless you changed `CVEAPI_URL`) and an API key.
+- **Offline.** In **Settings → Licence → Apply licence → Offline file**, click **Download licence request**, upload that file in the PatchMon portal or send it to us, and upload the signed licence file (`.pmlic`) you get back. The server checks the file itself and never contacts the licence service to renew it. The file lasts up to 12 months; to renew, send a new request and upload the new file, before or after the old one ends. The steps are in the Admin Guide, *Licence*, *Offline licence files*. Set `PATCHMON_LICENSE_ONLINE=off` as well if the server must never try to reach the licence service. An offline file covers the licence only: CVE scanning also needs outbound HTTPS to the CVE service (`api.cve.ms`, port 443, unless you changed `CVEAPI_URL`) and an API key.
 
-The request file names this server's **install ID** and includes the PatchMon version and usage counts (hosts active in the last 30 days, total hosts, active users, active hosts per platform, and macOS agents). The install ID is created once, when the database is first migrated to 2.2.0, and cannot be changed. Once offline licences are available, each will be issued for that install ID and refused by any other server, so a restored backup of the same database will keep its licence while a fresh database will need a new licence file. The install fingerprint sent with each activation and renewal also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint while the install ID stays the same.
+A licence is either online or offline. Moving a licence to offline files ends its online activation, and its licence key stops working; moving it back to online gives it a new key.
+
+The request file names this server's **install ID** and includes the PatchMon version and usage counts (hosts active in the last 30 days, total hosts, active users, active hosts per platform, and macOS agents). The install ID is created once, when the database is first migrated to 2.2.0, and cannot be changed. An offline licence file is issued for that install ID and refused by any other server, so a restored backup of the same database keeps its licence, while a fresh database needs a new licence file. The install fingerprint sent with each activation and renewal also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint while the install ID stays the same.
 
 Licence dates are checked against this server's clock. A licence is accepted from 5 minutes before its start time, so a clock that is a little slow does not get in the way. When the clock is slower than that, activating a licence and **Refresh licence now** fail with a message that the server's clock is wrong: correct the clock, then try again. A claim code works only once, so after such a failure correct the clock, go back to the PatchMon portal and choose **Connect my server** again. Renewals in the background try again by themselves; the Licence page gives the reason once the licence has not renewed for more than 7 days.
 
-PatchMon also remembers the latest time it has seen. When the clock is more than 48 hours behind that, PRO modules turn read-only. If the clock is wrong, correct it. If it is right, because it ran too far ahead earlier, a newly issued licence sets this right: with an online licence, choose **Refresh licence now**.
+PatchMon also remembers the latest time it has seen. When the clock is more than 48 hours behind that, PRO modules turn read-only. If the clock is wrong, correct it. If it is right, because it ran too far ahead earlier, a newly issued licence sets this right: with an online licence, choose **Refresh licence now**; with an offline licence, send us a new licence request and install the new file.
 
 #### Supplying the licence file from the environment
 
-**Do not use this yet.** Offline licence files are not available, so the server ignores the file, and while the variable is set you cannot add a licence in **Settings → Licence**.
-
-Once offline licences are available, you can manage the licence as configuration instead of through the UI. Mount the licence file into the container and point `PATCHMON_LICENSE_FILE` at it:
+You can manage the licence as configuration instead of through the UI. Mount the licence file into the container and point `PATCHMON_LICENSE_FILE` at it:
 
 ```yaml
 services:
@@ -3191,7 +3191,7 @@ services:
       - ./licence.pmlic:/run/patchmon/licence.pmlic:ro
 ```
 
-To replace the licence, replace the file; the server picks it up within 15 minutes.
+The file must be an offline licence. To replace the licence, replace the file; the server picks it up within 15 minutes. If the new file has expired or this server does not accept it, the server keeps the licence it has and writes the reason to its log: check there when **Settings → Licence** still shows the old end date.
 
 #### Joining your IT provider's fleet {#fleet-join-code}
 
