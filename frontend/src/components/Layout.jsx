@@ -222,7 +222,6 @@ const Layout = ({ children }) => {
 	const [searchOpen, setSearchOpen] = useState(false);
 	const [titleOverride, setTitleOverride] = useState(null);
 	const [headerStatsEl, setHeaderStatsEl] = useState(null);
-	const [headerTabsEl, setHeaderTabsEl] = useState(null);
 	const [subheaderEl, setSubheaderEl] = useState(null);
 	const [headerActionsEl, setHeaderActionsEl] = useState(null);
 	const [headerToolbarEl, setHeaderToolbarEl] = useState(null);
@@ -704,12 +703,11 @@ const Layout = ({ children }) => {
 	const pageHeaderSlots = useMemo(
 		() => ({
 			statsEl: headerStatsEl,
-			tabsEl: headerTabsEl,
 			toolbarEl: headerToolbarEl,
 			actionsEl: headerActionsEl,
 			setTitle: setTitleOverride,
 		}),
-		[headerStatsEl, headerTabsEl, headerToolbarEl, headerActionsEl],
+		[headerStatsEl, headerToolbarEl, headerActionsEl],
 	);
 
 	const searchShortcut = isMacPlatform() ? "⌘K" : "Ctrl+K";
@@ -2141,12 +2139,12 @@ const Layout = ({ children }) => {
 								{pageHasHeading ? (
 									<p
 										aria-hidden="true"
-										className="min-w-0 flex-1 truncate text-base font-semibold text-secondary-900 dark:text-white md:flex-none lg:hidden"
+										className="min-w-0 flex-1 truncate text-base font-semibold text-secondary-900 dark:text-white md:max-w-[12rem] md:flex-none lg:hidden"
 									>
 										{pageTitle}
 									</p>
 								) : (
-									<h1 className="min-w-0 flex-1 truncate text-base font-semibold text-secondary-900 dark:text-white md:flex-none lg:sr-only">
+									<h1 className="min-w-0 flex-1 truncate text-base font-semibold text-secondary-900 dark:text-white md:max-w-[12rem] md:flex-none lg:sr-only">
 										{pageTitle}
 									</h1>
 								)}
@@ -2157,7 +2155,7 @@ const Layout = ({ children }) => {
 								<div className="ml-auto flex h-14 flex-shrink-0 items-center gap-2">
 									<div
 										ref={setHeaderActionsEl}
-										className="flex items-center empty:hidden"
+										className="flex items-center gap-2 empty:hidden"
 									/>
 								</div>
 							</div>
@@ -2170,10 +2168,6 @@ const Layout = ({ children }) => {
 							<div className="px-4 sm:px-6 lg:px-8">
 								<div ref={setSubheaderEl} className="flow-root">
 									<div ref={setHeaderStatsEl} className="mb-4 empty:hidden" />
-									<div
-										ref={setHeaderTabsEl}
-										className="mb-4 flex min-w-0 items-center empty:hidden"
-									/>
 								</div>
 								<LicenceBanner />
 								<ReadOnlyHostsBanner />

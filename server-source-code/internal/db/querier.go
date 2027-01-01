@@ -494,7 +494,7 @@ type Querier interface {
 	GetAlertActionByName(ctx context.Context, name string) (AlertAction, error)
 	GetAlertByID(ctx context.Context, id string) (GetAlertByIDRow, error)
 	GetAlertConfigByType(ctx context.Context, alertType string) (GetAlertConfigByTypeRow, error)
-	GetAlertStatsBySeverity(ctx context.Context) ([]GetAlertStatsBySeverityRow, error)
+	GetAlertStatsBySeverity(ctx context.Context, hostID string) ([]GetAlertStatsBySeverityRow, error)
 	GetAlertsForCleanup(ctx context.Context, arg GetAlertsForCleanupParams) ([]GetAlertsForCleanupRow, error)
 	GetAlertsToAutoResolve(ctx context.Context, arg GetAlertsToAutoResolveParams) ([]GetAlertsToAutoResolveRow, error)
 	GetApprovedExecutionRunID(ctx context.Context, validationRunID *string) (string, error)

@@ -969,7 +969,7 @@ export const alertsAPI = {
 		const url = `/alerts${queryString ? `?${queryString}` : ""}`;
 		return api.get(url);
 	},
-	getAlertStats: () => api.get("/alerts/stats"),
+	getAlertStats: (params) => api.get("/alerts/stats", { params }),
 	getAlertOverview: () =>
 		api.get("/alerts/overview", {
 			params: { tz: Intl.DateTimeFormat().resolvedOptions().timeZone },

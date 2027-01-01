@@ -6,11 +6,13 @@ import {
 	Code,
 	Download,
 	ExternalLink,
+	RefreshCw,
 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { formatDate, settingsAPI, versionAPI } from "../../utils/api";
 import { failedToLoad } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
+import PageHeader, { HeaderActionButton } from "../layout/PageHeader";
 import Toggle from "../ui/Toggle";
 
 const VersionUpdateTab = () => {
@@ -107,6 +109,18 @@ const VersionUpdateTab = () => {
 
 	return (
 		<div className="space-y-6">
+			<PageHeader
+				actions={
+					<HeaderActionButton
+						icon={RefreshCw}
+						label={versionInfo.checking ? "Checking..." : "Check for Updates"}
+						onClick={checkForUpdates}
+						disabled={versionInfo.checking}
+						spinning={versionInfo.checking}
+						primary
+					/>
+				}
+			/>
 			<div className="bg-secondary-50 dark:bg-secondary-700 rounded-lg p-6">
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white mb-4">
 					Version Information
@@ -253,18 +267,6 @@ const VersionUpdateTab = () => {
 						</p>
 					</div>
 				)}
-
-				<div className="flex items-center justify-start mt-6">
-					<button
-						type="button"
-						onClick={checkForUpdates}
-						disabled={versionInfo.checking}
-						className="btn-primary flex items-center gap-2"
-					>
-						<Download className="h-4 w-4" />
-						{versionInfo.checking ? "Checking..." : "Check for Updates"}
-					</button>
-				</div>
 
 				{versionInfo.error && (
 					<div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700 rounded-lg p-4 mt-4">

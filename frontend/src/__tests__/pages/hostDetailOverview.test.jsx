@@ -20,7 +20,12 @@ import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
 vi.setConfig({ testTimeout: 15000 });
 
 const { state } = vi.hoisted(() => ({
-	state: { reports: true, terminal: false, terminalMounts: 0 },
+	state: {
+		reports: true,
+		alertsEnabled: true,
+		terminal: false,
+		terminalMounts: 0,
+	},
 }));
 
 vi.mock("../../components/SshTerminal", async () => {
@@ -81,7 +86,12 @@ vi.mock("../../utils/api", async (importOriginal) => {
 		},
 		hostGroupsAPI: { list: ok([]) },
 		repositoryAPI: { getByHost: ok([]) },
-		settingsAPI: { getPublic: ok({}), get: ok({}), update: ok({}) },
+		settingsAPI: {
+			getPublic: () =>
+				Promise.resolve({ data: { alerts_enabled: state.alertsEnabled } }),
+			get: ok({}),
+			update: ok({}),
+		},
 		userPreferencesAPI: { get: ok({}), update: ok({}) },
 		alertsAPI: {
 			getAlertConfigByType: ok({ data: {} }),
@@ -203,6 +213,7 @@ beforeEach(() => {
 	localStorage.clear();
 	state.reports = true;
 	state.policies = false;
+	state.alertsEnabled = true;
 	state.terminal = false;
 	state.terminalMounts = 0;
 	vi.clearAllMocks();
@@ -358,6 +369,11 @@ describe("Host page Overview", () => {
 		expect(
 			await within(alerts).findByRole("link", { name: "alpha went offline" }),
 		).toHaveAttribute("href", "/reporting?tab=alerts&alert=a1");
+		expect(
+			within(alerts).getByRole("link", {
+				name: "View all alerts of this host",
+			}),
+		).toHaveAttribute("href", "/reporting?tab=alerts&host=h1");
 		expect(alertsAPI.getAlerts).toHaveBeenCalledWith(
 			expect.objectContaining({ host_id: "h1" }),
 		);
@@ -378,6 +394,68 @@ describe("Host page Overview", () => {
 		await within(enabled).findByText("Docker");
 		expect(screen.queryByRole("region", { name: "Compliance" })).toBeNull();
 	});
+
+	it.each([
+		[
+			"everything on",
+			{},
+			["Recent patch runs", "Compliance", "Recent alerts", "Notes"],
+			false,
+		],
+		[
+			"compliance off",
+			{ compliance: false },
+			["Recent patch runs", "Recent alerts", "Notes"],
+			true,
+		],
+		[
+			"alerts off",
+			{ alertsEnabled: false },
+			["Recent patch runs", "Compliance", "Notes"],
+			true,
+		],
+		[
+			"no permission for alerts",
+			{ reports: false },
+			["Recent patch runs", "Compliance", "Notes"],
+			true,
+		],
+		[
+			"compliance and alerts off",
+			{ compliance: false, alertsEnabled: false },
+			["Recent patch runs", "Notes"],
+			false,
+		],
+		[
+			"compliance off, no permission for alerts",
+			{ compliance: false, reports: false },
+			["Recent patch runs", "Notes"],
+			false,
+		],
+	])(
+		"fills the rows two by two: %s",
+		async (_name, setup, names, notesFillRow) => {
+			const { compliance = true, ...flags } = setup;
+			integrations(compliance);
+			Object.assign(state, flags);
+			await renderAt();
+			const enabled = await card("Enabled integrations");
+			await within(enabled).findByText("Docker");
+			const all = ["Recent patch runs", "Compliance", "Recent alerts", "Notes"];
+			await waitFor(() =>
+				expect(
+					screen
+						.getAllByRole("region")
+						.map((r) => r.getAttribute("aria-label"))
+						.filter((n) => all.includes(n)),
+				).toEqual(names),
+			);
+			for (const name of names)
+				expect(screen.getByRole("region", { name })).toHaveClass(
+					name === "Notes" && notesFillRow ? "lg:col-span-6" : "lg:col-span-3",
+				);
+		},
+	);
 
 	it("shows the last compliance result", async () => {
 		await renderAt();

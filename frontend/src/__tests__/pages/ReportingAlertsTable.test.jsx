@@ -5,7 +5,7 @@ import {
 } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("../../contexts/AuthContext", () => ({
@@ -45,7 +45,11 @@ vi.mock("../../utils/api", async (importOriginal) => {
 				pagination: { total: 1, pages: 1, page: 1, limit: 50 },
 			}),
 			getAlertTypes: ok({ data: ["host_down"] }),
-			getAlertStats: ok({ data: {} }),
+			getAlertStats: vi.fn((params) =>
+				Promise.resolve({
+					data: { data: { warning: params?.host_id === "h1" ? 2 : 40 } },
+				}),
+			),
 			getAvailableActions: ok({
 				data: [
 					{ name: "acknowledged", display_name: "Acknowledge" },
@@ -55,6 +59,10 @@ vi.mock("../../utils/api", async (importOriginal) => {
 				],
 			}),
 			getAlertHistory: ok({ data: [] }),
+		},
+		dashboardAPI: {
+			...actual.dashboardAPI,
+			getHostOptions: ok([{ id: "h1", friendly_name: "web-01" }]),
 		},
 		adminUsersAPI: {
 			listForAssignment: ok({ data: [{ id: "u1", username: "admin" }] }),
@@ -67,20 +75,24 @@ import {
 	TypeBadge,
 } from "../../components/alerting/alertBadges";
 import Reporting from "../../pages/Reporting";
+import { alertsAPI } from "../../utils/api";
 import {
 	prefetchRoute,
 	registerPrefetchClient,
 } from "../../utils/routePrefetch";
 
-const renderPage = () =>
+const Address = () => <span data-testid="address">{useLocation().search}</span>;
+
+const renderPage = (entry = "/reporting?tab=alerts") =>
 	render(
 		<QueryClientProvider
 			client={
 				new QueryClient({ defaultOptions: { queries: { retry: false } } })
 			}
 		>
-			<MemoryRouter initialEntries={["/reporting?tab=alerts"]}>
+			<MemoryRouter initialEntries={[entry]}>
 				<Reporting />
+				<Address />
 			</MemoryRouter>
 		</QueryClientProvider>,
 	);
@@ -149,6 +161,7 @@ describe("Alerts page prefetch", () => {
 		"/reporting",
 		"/reporting?tab=alerts",
 		"/reporting?tab=alerts&view=urgent&severity=critical&assignment=unassigned",
+		"/reporting?tab=alerts&host=h1",
 	])("warms the query the page then reads for %s", async (url) => {
 		const client = new QueryClient({
 			defaultOptions: { queries: { retry: false } },
@@ -158,8 +171,8 @@ describe("Alerts page prefetch", () => {
 		prefetchRoute(url);
 		const warmed = spy.mock.calls
 			.map(([options]) => options.queryKey)
-			.filter((key) => key[0] === "alerts");
-		expect(warmed).toHaveLength(1);
+			.filter((key) => key[0] === "alerts" || key[0] === "alert-stats");
+		expect(warmed).toHaveLength(2);
 
 		render(
 			<QueryClientProvider client={client}>
@@ -171,9 +184,13 @@ describe("Alerts page prefetch", () => {
 		await screen.findByRole("table");
 		const used = client
 			.getQueryCache()
-			.findAll({ queryKey: ["alerts", "page"] })
+			.findAll({
+				predicate: (q) =>
+					(q.queryKey[0] === "alerts" && q.queryKey[1] === "page") ||
+					q.queryKey[0] === "alert-stats",
+			})
 			.map((q) => q.queryHash);
-		expect(used).toEqual([hashKey(warmed[0])]);
+		expect(used.sort()).toEqual(warmed.map(hashKey).sort());
 	});
 
 	it("leaves the other Reporting tabs alone", () => {
@@ -182,6 +199,65 @@ describe("Alerts page prefetch", () => {
 		registerPrefetchClient(client);
 		prefetchRoute("/reporting?tab=log");
 		expect(spy).not.toHaveBeenCalled();
+	});
+});
+
+describe("Host filter from the address", () => {
+	const lastRequest = () => alertsAPI.getAlerts.mock.calls.at(-1)[0];
+
+	it("shows the alerts of that host until the filter is removed, and keeps the other filters", async () => {
+		const user = userEvent.setup();
+		renderPage("/reporting?tab=alerts&host=h1");
+		const chip = await screen.findByRole("button", {
+			name: "Remove the host filter: web-01",
+		});
+		expect(lastRequest()).toMatchObject({ host_id: "h1" });
+		const total = screen.getByRole("button", { name: /Total Active/ });
+		await waitFor(() => expect(total).toHaveTextContent("2"));
+		await user.selectOptions(
+			screen.getByDisplayValue("All Severities"),
+			"warning",
+		);
+		await waitFor(() =>
+			expect(lastRequest()).toMatchObject({
+				host_id: "h1",
+				severity: "warning",
+			}),
+		);
+		await user.click(chip);
+		await waitFor(() => expect(lastRequest()).not.toHaveProperty("host_id"));
+		expect(lastRequest()).toMatchObject({ severity: "warning" });
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: /Total Active/ }),
+			).toHaveTextContent("40"),
+		);
+		expect(screen.getByTestId("address")).toHaveTextContent(/^\?tab=alerts$/);
+		expect(screen.getByPlaceholderText("Search alerts...")).toHaveFocus();
+		expect(screen.queryByText(/^Host:/)).toBeNull();
+	});
+
+	it("counts all hosts on the other tabs, where the filter is not shown", async () => {
+		const user = userEvent.setup();
+		renderPage("/reporting?tab=alerts&host=h1");
+		const total = await screen.findByRole("button", { name: /Total Active/ });
+		await waitFor(() => expect(total).toHaveTextContent("2"));
+		await user.click(screen.getByRole("button", { name: "Alert Lifecycle" }));
+		await waitFor(() => expect(total).toHaveTextContent("40"));
+		await user.click(total);
+		await waitFor(() =>
+			expect(screen.getByTestId("address")).toHaveTextContent(/^\?tab=alerts$/),
+		);
+		await waitFor(() => expect(lastRequest()).not.toHaveProperty("host_id"));
+		expect(lastRequest()).toMatchObject({ status: "open" });
+		expect(total).toHaveTextContent("40");
+	});
+
+	it("has no host filter without a host in the address", async () => {
+		renderPage();
+		await screen.findByRole("table");
+		expect(lastRequest()).not.toHaveProperty("host_id");
+		expect(screen.queryByText(/^Host:/)).toBeNull();
 	});
 });
 

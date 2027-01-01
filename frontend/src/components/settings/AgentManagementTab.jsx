@@ -16,6 +16,7 @@ import {
 	getGlobalTimezone,
 } from "../../utils/api";
 import { blobErrorMessage, saveBlobResponse } from "../../utils/saveBlob";
+import PageHeader, { HeaderActionButton } from "../layout/PageHeader";
 
 const AgentManagementTab = () => {
 	const inWorkspace = useInWorkspace();
@@ -199,6 +200,21 @@ const AgentManagementTab = () => {
 
 	return (
 		<div className="space-y-6">
+			<PageHeader
+				actions={
+					<HeaderActionButton
+						icon={RefreshCw}
+						label={
+							checkUpdatesMutation.isPending
+								? "Checking..."
+								: "Check for Updates"
+						}
+						onClick={() => checkUpdatesMutation.mutate()}
+						disabled={checkUpdatesMutation.isPending}
+						spinning={checkUpdatesMutation.isPending}
+					/>
+				}
+			/>
 			{/* Toast Notifications */}
 			<div className="fixed top-20 right-4 z-[100] space-y-2 max-w-md">
 				{toasts.map((toast) => (
@@ -313,19 +329,6 @@ const AgentManagementTab = () => {
 							</p>
 						</div>
 					</div>
-					<button
-						type="button"
-						onClick={() => checkUpdatesMutation.mutate()}
-						disabled={checkUpdatesMutation.isPending}
-						className="btn-outline px-3 md:px-4 w-full sm:w-auto flex-shrink-0 disabled:opacity-50 disabled:cursor-not-allowed"
-					>
-						<RefreshCw
-							className={`h-4 w-4 mr-2 ${checkUpdatesMutation.isPending ? "animate-spin" : ""}`}
-						/>
-						{checkUpdatesMutation.isPending
-							? "Checking..."
-							: "Check for Updates"}
-					</button>
 				</div>
 			</div>
 

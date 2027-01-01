@@ -516,7 +516,7 @@ const Policies = () => {
 							permission.
 						</p>
 					)}
-					<CoordinationRules />
+					<CoordinationRules inHeader />
 				</>
 			)}
 			{activeTab === "overrides" && <HostOverrides />}

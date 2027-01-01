@@ -413,7 +413,7 @@ const CalendarHeader = ({ onRefresh, isRefreshing, onSubscribe }) => {
 	const { stripTabs } = useDashboardStripTabs();
 	return (
 		<PageHeader
-			toolbar={
+			tabs={
 				stripTabs.length > 0 ? (
 					<DashboardTabStrip tabs={stripTabs} active={CALENDAR_TAB_ID} />
 				) : undefined

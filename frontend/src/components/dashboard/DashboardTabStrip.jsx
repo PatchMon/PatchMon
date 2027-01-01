@@ -37,7 +37,6 @@ const DashboardTabStrip = ({ tabs, active, onSelect }) => {
 		});
 	return (
 		<HeaderTabs
-			variant="underline"
 			tabs={tabs}
 			active={active}
 			onChange={select}
