@@ -87,4 +87,4 @@ export const ONLY_WAY =
 	"Offline licences aren't available yet, so connecting this server to the licence service is the only way to install a licence.";
 
 export const OFFLINE_FREE =
-	"Offline files may not be available for the free licence.";
+	"Offline files come with a paid licence, not with the free one.";

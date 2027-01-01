@@ -14,7 +14,10 @@ var productionKeys = []licfmt.Key{
 
 // offlineKeys verify offline licence files: none, or the active and the standby key. sign-release.sh reads these lines, each in the form
 // {Kid: "off-2026a", Class: licfmt.ClassOffline, PublicKey: mustKey("<public key>")},
-var offlineKeys = []licfmt.Key{}
+var offlineKeys = []licfmt.Key{
+	{Kid: "off-2026a", Class: licfmt.ClassOffline, PublicKey: mustKey("Psja29wjpO71r4MgCQCUFCrZ9VRbkBNn5wdr3gGcL/E=")},
+	{Kid: "off-2026s", Class: licfmt.ClassOffline, PublicKey: mustKey("HJTd4GCcYEQ0PoOFO8V5wri1HcWo/dow9+C6Z3ZM3h8=")},
+}
 
 func mustKey(b64 string) ed25519.PublicKey {
 	k, err := base64.StdEncoding.DecodeString(b64)

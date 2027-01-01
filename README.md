@@ -1,48 +1,29 @@
 <div align="center">
 
-# PatchMon
+# PatchMon: Open Source Linux Patch Management Platform
 
-### Enterprise-grade Linux patch & server management platform
+### Patch your whole server fleet on your schedule, including Windows and FreeBSD, with a licensed agent for macOS
 
-[![Website](https://img.shields.io/badge/Website-patchmon.net-blue?style=for-the-badge)](https://patchmon.net)
-[![Cloud](https://img.shields.io/badge/Cloud-patchmon.net%2Fcloud-purple?style=for-the-badge)](https://patchmon.net/cloud)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Server-blue?style=for-the-badge&logo=discord)](https://patchmon.net/discord)
-[![GitHub](https://img.shields.io/badge/GitHub-Repository-black?style=for-the-badge&logo=github)](https://github.com/PatchMon/PatchMon)
-[![Feedback](https://img.shields.io/badge/Feedback-Request%20a%20Feature-008080?style=for-the-badge)](https://feedback.patchmon.net)
-[![Roadmap](https://img.shields.io/badge/Roadmap-View%20Progress-green?style=for-the-badge)](https://feedback.patchmon.net/roadmap)
-[![Documentation](https://img.shields.io/badge/Docs-patchmon.net%2Fdocs-blue?style=for-the-badge)](https://patchmon.net/docs/)
+[![Latest release](https://img.shields.io/github/v/release/PatchMon/PatchMon?style=flat-square&color=blue)](https://github.com/PatchMon/PatchMon/releases)
+[![Licence: AGPL v3](https://img.shields.io/badge/Licence-AGPL%20v3-orange?style=flat-square)](#licence)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?style=flat-square&logo=discord&logoColor=white)](https://patchmon.net/discord)
+[![AI-DECLARATION: pair](https://img.shields.io/badge/AI--DECLARATION-pair-ffedd5?style=flat-square&labelColor=333333)](AI-DECLARATION.md)
 
-[![Latest Release](https://img.shields.io/github/v/release/PatchMon/PatchMon?style=for-the-badge&color=blue)](https://github.com/PatchMon/PatchMon/releases)
-[![Stars](https://img.shields.io/github/stars/PatchMon/PatchMon?style=for-the-badge&color=yellow)](https://github.com/PatchMon/PatchMon/stargazers)
-[![License](https://img.shields.io/badge/License-AGPL%20v3-orange?style=for-the-badge)](LICENSE)
-[![AI-DECLARATION: pair](https://img.shields.io/badge/AI--DECLARATION-pair-ffedd5?style=for-the-badge&labelColor=333333)](AI-DECLARATION.md)
+[Website](https://patchmon.net) · [Documentation](https://patchmon.net/docs) · [Cloud](https://patchmon.net/cloud) · [Roadmap](https://feedback.patchmon.net/roadmap) · [Discord](https://patchmon.net/discord)
 
 </div>
 
----
+PatchMon is an open source [patch management platform for Linux servers](https://patchmon.net/linux-patch-management). It shows you what every server needs, then patches it when you say so. Install a small agent on each host and you get one place to see updates, plan maintenance windows, approve runs and check compliance.
 
-## What is PatchMon?
+It is built for Linux first: Ubuntu, Debian, Red Hat, Rocky, AlmaLinux, SUSE, Alpine, Arch and more. Windows, macOS and FreeBSD hosts sit in the same view. Agents connect out to your server, so monitoring and patching need no inbound ports on your hosts.
 
-PatchMon is an enterprise-grade platform that gives operations teams a single pane of glass to monitor, patch and secure their Linux fleet, with FreeBSD and Windows agent support.
+Patch management is open source and free to self-host, with no host limit. Enterprise features, such as CVE scanning, the macOS agent and MSP Mode, are available under licence.
 
-A lightweight agent communicates outbound-only to the PatchMon server on your schedule - no inbound ports required on monitored hosts - delivering real-time visibility into package health, compliance posture and system status across environments of any scale.
+![A tour of PatchMon: Overview, Host Policies, calendar, a patch run, compliance and vulnerabilities](docs/images/readme/tour.gif)
 
-![Dashboard Screenshot](https://raw.githubusercontent.com/PatchMon/PatchMon/main/dashboard.png)
+## Quick start
 
----
-
-## Why PatchMon?
-
-- **Outbound-only agents** - no inbound firewall changes, no SSH or WinRM exposure, no VPN required.
-- **Single binary, bundled UI** - one Go binary with the React frontend embedded. One container, no Node runtime at deploy time.
-- **Open source, with a managed cloud** - AGPL v3 licensed, free to self-host. Production hosting available at [patchmon.net/cloud](https://patchmon.net/cloud).
-- **Multi-OS by design** - Linux (apt, dnf, yum, apk, pacman), FreeBSD (pkg) and Windows, handled by the same agent and control plane.
-
----
-
-## Quick Start
-
-Docker is the fastest way to try PatchMon:
+You need Docker Engine 24 or later with Compose v2.
 
 ```bash
 mkdir patchmon && cd patchmon
@@ -50,246 +31,134 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/PatchMon/PatchMon/refs/h
 docker compose up -d
 ```
 
-Open `http://localhost:3000`, create an admin user, add a host in the UI and copy the generated install command onto the target server.
+The script downloads the compose file, generates your secrets and asks for the address you will use. Open that address (`http://localhost:3000` by default) and create your admin account.
 
-Full deployment options (Docker manual, Proxmox LXC, PatchMon Cloud) are in the [Deployment](#deployment-options) section.
+Plan for 2 vCPU, 2 GB of RAM and 15 GB of disk. Beyond a local test, put PatchMon behind a reverse proxy with TLS and WebSocket support.
 
----
+The [Docker install guide](https://patchmon.net/docs/patchmon-operator-guide#installing-patchmon-server-on-docker) covers manual setup and updates. Before you upgrade, read the [release notes](https://github.com/PatchMon/PatchMon/releases) and back up your database.
 
-## Features at a Glance
+### Add your first host
 
-### Patch Management
+1. Go to **Inventory → Hosts** and click **Add Host**.
+2. Choose the operating system and give the host a name.
+3. Run the command PatchMon shows you on that host, as root or an administrator.
 
-The core of PatchMon - orchestrate updates across your fleet with validation, approval and live visibility.
+The host appears with its packages and pending updates after its first report. For many hosts at once, use [auto-enrolment](https://patchmon.net/docs/patchmon-api-integrations-guide#auto-enrolment-api-docs), including for [Proxmox LXC containers](https://patchmon.net/docs/patchmon-api-integrations-guide#proxmox-lxc-auto-enrollment-guide).
 
-| Capability | What It Does |
-|---|---|
-| **Dry-Run Validation** | Preview the exact package transaction on a host before anything touches production. Every run captures the full plan so you know what would change. |
-| **Approve & Execute** | One-click approval turns a validated dry-run into a real patch run, with a per-host audit trail of who approved what and when. |
-| **Scheduled Patching** | Patch policies decide when updates apply - immediate, maintenance window or delayed rollout. Approve now, execute later. |
-| **Live Patch Streaming** | Watch patch execution in real time from the browser. Agent stdout/stderr is streamed over WebSocket, with the ability to stop a run mid-flight. |
-| **Selective Patching** | Target specific packages, security-only updates or a full upgrade. Works across apt, dnf, yum, apk, pacman and FreeBSD pkg. |
-| **Patch History & Audit** | Full searchable history of every run - exit code, duration, packages touched, approver and host. |
+Agents are available for:
 
-![Patching Screenshot](https://raw.githubusercontent.com/PatchMon/PatchMon/main/patching.png)
+- **Linux:** amd64, arm64, arm and 386, with apt, dnf, yum, zypper, apk or pacman
+- **FreeBSD:** amd64, arm64, arm and 386
+- **Windows:** amd64 and arm64
+- **macOS 13 or later:** Apple silicon; Intel builds are untested. [Needs a licence](#editions)
 
-### Visibility & Inventory
+### Other ways to run it
 
-| Capability | What It Does |
-|---|---|
-| **Personalised Dashboard** | Per-user, drag-and-reorder overview cards showing fleet health, outdated packages, host status and patching activity at a glance. |
-| **Host Inventory** | Browse every enrolled server with OS, uptime, kernel, last check-in and group membership. |
-| **Package Inventory** | View every installed package across your fleet, filter to outdated or vulnerable ones, and see exactly which hosts need attention. |
-| **Repository Tracking** | Every APT / YUM / DNF / APK / pacman repository configured on each host, in one place. |
-| **Docker Monitoring** | Automatic discovery of containers, images, volumes and networks with real-time status pushed over WebSocket. |
+- **[PatchMon Cloud](https://patchmon.net/cloud):** we host it, update it and back it up every day. You can start with a free account. AI assistant access and MSP Mode are not on Cloud yet.
+- **Proxmox LXC:** use the [community script](https://community-scripts.org/scripts/patchmon).
+- **Kubernetes:** follow the [Kubernetes guide](https://patchmon.net/docs/patchmon-operator-guide#installing-patchmon-on-kubernetes-helm).
 
-### Security & Compliance
+## What you can do
 
-| Capability | What It Does |
-|---|---|
-| **Compliance Scanning** | Run OpenSCAP CIS Benchmarks and Docker Bench for Security. Track compliance scores over time with rule-level results and remediation guidance. |
-| **Alerting** | Host-down, pending server updates and agent-update alerts. Filter by severity, type and status; assign to team members. |
-| **Outbound-Only Agent** | No inbound ports on monitored hosts. Agent initiates all traffic, with IP allow-lists for enrolment tokens and rate limiting on every endpoint. |
-| **RBAC** | Multi-user accounts with fully customisable roles and granular permissions - every team member sees only what they need. |
-| **OIDC Single Sign-On** | Authenticate with Authentik, Keycloak, Okta or any OIDC provider. Supports auto user provisioning, group-to-role mapping and SSO-only enforcement. |
+Everything here is in the free Community edition, except CVE scanning, the macOS agent and MSP Mode. See [Editions](#editions).
 
-![Reporting & Alerts Screenshot](https://raw.githubusercontent.com/PatchMon/PatchMon/main/reporting.png)
+### Patch on your terms
 
-![Notification Routing Screenshot](https://raw.githubusercontent.com/PatchMon/PatchMon/main/notifications.png)
+Put a [Host Policy](https://patchmon.net/docs/patchmon-admin-guide#host-policies) on a group of hosts and they patch themselves in their maintenance window. You can install everything or only security updates, ask for approval first, and choose whether hosts reboot afterwards. Rollout rings update your test hosts first, and the rest once they pass.
 
-### Access & Operations
+![A Host Policy that installs security updates in a window two days after Patch Tuesday](docs/images/readme/host-policies.png)
 
-| Capability | What It Does |
-|---|---|
-| **Web SSH Terminal** | Browser-based SSH to any host directly from the UI. Direct or proxy mode (route through the agent, no SSH port exposure). |
-| **AI Terminal Assistant** | Built-in AI chat panel inside the SSH terminal for command suggestions, error diagnosis and context-aware help. Works with OpenRouter, Anthropic, OpenAI or Google Gemini. |
-| **Branding & Theming** | Upload custom logos and favicon, choose colour themes and toggle light / dark mode per user. |
+[Patching](https://patchmon.net/features/patch-management) by hand works too. Pick the packages, [see what a dry run would change](https://patchmon.net/docs/patchmon-admin-guide#running-a-patch), then approve it and watch the output live. The history shows how each run went, and a failed one tells you what went wrong.
 
-![AI Terminal Assistant Screenshot](https://raw.githubusercontent.com/PatchMon/PatchMon/main/ai-remote-ssh.png)
+![A finished patch run with its steps and the output from the host](docs/images/readme/patch-run.png)
 
-### Platform
+The [calendar](https://patchmon.net/docs/patchmon-admin-guide#calendar) shows patch windows, runs, reboots and reports, and you can subscribe to it from Google, Outlook or Apple Calendar.
 
-| Capability | What It Does |
-|---|---|
-| **Integrations** | 33+ integrations including Proxmox LXC auto-enrolment, getHomepage, Ansible and more. |
-| **REST API** | Full `/api/v1` with JWT authentication and interactive Swagger / OpenAPI docs at `/api-docs`. |
+![Calendar with policy windows, patch runs, reboots and reports for the month](docs/images/readme/calendar.png)
 
----
+On [Proxmox](https://patchmon.net/integrations/proxmox), PatchMon runs the full upgrade that Proxmox recommends and links guests to their node. Once you allow it on the node, it can also [take a snapshot](https://patchmon.net/docs/patchmon-admin-guide#snapshot-before-patching) before it patches a guest.
 
-## Deployment Options
+### Know where you stand
 
-### PatchMon Cloud
+[Compliance scans](https://patchmon.net/features/compliance) check Linux hosts against CIS Benchmarks with OpenSCAP, container hosts with Docker Bench, and Windows Server against Microsoft's Azure security baseline. You see the result of every rule, and can fix many failed OpenSCAP rules from PatchMon.
 
-> **14-day trial** at **[patchmon.net/pricing](https://patchmon.net/pricing)**
+![Compliance page with the latest scan result for each host](docs/images/readme/compliance.png)
 
-Fully managed PatchMon hosting with zero infrastructure overhead. We handle provisioning, updates, backups and scaling so you can focus on your fleet instead of the tooling behind it.
+CVE scanning for Linux and macOS hosts shows which vulnerabilities affect you and what to do first. Each CVE says whether a fix is available, missing from your repositories or waiting for a restart. It is off until you turn it on in Host Policies.
 
-### Self-Hosted - Docker (Officially supported)
+![Vulnerabilities page with the actions to take, most serious first](docs/images/readme/vulnerabilities.png)
 
-Docker is the preferred and supported self-hosted deployment. We use hardened images for security.
+### Connect your tools
 
-**Automated setup** from an empty directory. The setup script downloads `docker-compose.yml` and `env.example`, generates all required secrets, and walks you through URL and `CORS_ORIGIN` configuration interactively:
+- **[API credentials](https://patchmon.net/integrations/rest-api):** let scripts read your data and start dry runs, patch runs and reboots, only on the host groups you choose. Host Policies and second approvers still apply.
+- **[AI assistants (MCP)](https://patchmon.net/docs/patchmon-admin-guide#ai-assistant-access-mcp):** connect Claude and others, and ask what needs attention or why a run failed. They act with your permissions, and access is off until you turn it on.
+- **[Alerts](https://patchmon.net/features/alerting):** send them by email, ntfy or webhook, including Slack and Discord.
+- **[More integrations](https://patchmon.net/integrations):** [Ansible](https://patchmon.net/integrations/ansible) inventory and a [gethomepage](https://patchmon.net/integrations/gethomepage) card.
 
-```bash
-mkdir patchmon && cd patchmon
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/PatchMon/PatchMon/refs/heads/main/docker/setup-env.sh)"
-docker compose up -d
-```
+### And the daily work
 
-Access the application at the URL you configured (default: `http://localhost:3000`).
+- Package, repository and [Docker](https://patchmon.net/features/docker-monitoring) inventory
+- An [SSH terminal](https://patchmon.net/features/remote-access) in the browser, with an optional [AI assistant](https://patchmon.net/integrations/claude) that uses your own API key
+- [Single sign-on](https://patchmon.net/features/rbac-security), custom roles and two-factor authentication
+- Your own logo, and light and dark themes
 
-**Manual Docker setup:** see [Installing PatchMon Server on Docker](https://patchmon.net/docs/patchmon-operator-guide#installing-patchmon-server-on-docker).
+### Look after your clients
 
-### Self-Hosted - Proxmox LXC
+If you are an IT provider, [MSP Mode](https://patchmon.net/msp) is made for you. Give each client logins that show only their own hosts, and use the Fleet page to keep an eye on clients who run their own PatchMon server. It runs on your own PatchMon server and has its own licence: [contact us](https://patchmon.net/contact) to get started.
 
-One-command LXC deployment via the [Proxmox VE Helper-Scripts](https://community-scripts.github.io/ProxmoxVE/scripts?id=patchmon) community script:
+## Editions
 
-```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/community-scripts/ProxmoxVE/main/ct/patchmon.sh)"
-```
+- **Community:** patching, Host Policies, compliance and everything else that is not listed below, on as many hosts as you like.
+- **Community Registered:** also free. Register your server to unlock CVE scanning and the macOS agent on up to 25 hosts.
+- **PRO:** a licence for CVE scanning and the macOS agent on more hosts.
+- **[MSP Mode](https://patchmon.net/msp):** client logins and a fleet view for IT providers, with its own licence.
 
-### Enrolling Hosts
+[Compare editions](https://patchmon.net/pricing), including what each Cloud plan covers.
 
-Once the server is running:
+## How it works
 
-1. Log in to the UI and add a host under **Hosts**.
-2. PatchMon generates a one-line install command with a per-host API key.
-3. Paste the command on the target server (requires root/sudo) and the agent enrols itself.
-
-Supported agent platforms: Linux (amd64, 386, arm64, arm), FreeBSD (amd64, 386, arm64, arm), Windows (amd64, 386, arm64), macOS 13+ (arm64 tested, amd64 untested).
-
-### Minimum Server Specs
-
-| Resource | Requirement |
-|----------|-------------|
-| CPU | 2 vCPU |
-| RAM | 2 GB |
-| Disk | 15 GB |
-
----
-
-## Architecture
-
-| Component | Technology |
-|-----------|-----------|
-| Backend | Go, sqlc, chi router |
-| Frontend | React + Vite, embedded in the `patchmon-server` binary |
-| Database | PostgreSQL 17 |
-| Queue | Redis 7 (Asynq) |
-| Agent | Go binary - Linux, FreeBSD, Windows, macOS |
+The server is a single Go binary with the React web interface built in. It stores its data in PostgreSQL 17 and runs background jobs through Redis 7. The agent is a Go binary too.
 
 ```mermaid
 flowchart LR
-    A[Browser / Admin UI] -- HTTPS --> B[Your Reverse Proxy]
-    B -- HTTP --> C[Backend - Go Binary]
-    C -- TCP --> D[(PostgreSQL)]
-    C -- TCP --> R[(Asynq + Redis)]
-    E[Agents on your servers] -- HTTPS + WSS --> C
+    A[Your browser] -- HTTPS --> B[Reverse proxy]
+    E[Agents on your hosts] -- HTTPS and WSS --> B
+    B -- HTTP --> C[PatchMon server]
+    C --> D[(PostgreSQL)]
+    C --> R[(Redis)]
 ```
 
-Agents initiate all communication. HTTPS carries reports and config; WSS (WebSocket over TLS) carries real-time events such as live patch streaming and Docker status.
-Ensure that **Websockets** is supported by your proxy when passing the traffic to PatchMon container :3000 or whichever port you decide to use.
+Agents always connect out to the server, never the other way round. Reports go over HTTPS, and a WebSocket carries live events such as patch output.
 
----
+On Linux hosts that use systemd or OpenRC, the agent [runs without root](https://patchmon.net/docs/patchmon-operator-guide#agent-privilege-separation). It has its own user, and a small helper does the jobs that need root, within limits you set on the host. Agents install a new agent version only if it carries a valid PatchMon signature.
 
 ## Documentation
 
-Full documentation at **[patchmon.net/docs](https://patchmon.net/docs)**.
-
-| Topic | Link |
-|-------|------|
-| Installing on Docker | [Docker install guide](https://patchmon.net/docs/patchmon-operator-guide#installing-patchmon-server-on-docker) |
-| Environment variables | [Env vars reference](https://patchmon.net/docs/patchmon-operator-guide#patchmon-environment-variables-reference) |
-| AI assistants (MCP) | [Connecting AI assistants](https://patchmon.net/docs/patchmon-api-integrations-guide#connecting-ai-assistants-mcp) |
-| Integration API | [Integration API docs](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-documentation) |
-| Proxmox LXC auto-enrolment | [Proxmox guide](https://patchmon.net/docs/patchmon-api-integrations-guide#proxmox-lxc-auto-enrollment-guide) |
-| getHomepage dashboard card | [getHomepage integration](https://patchmon.net/docs/patchmon-api-integrations-guide#gethomepage-dashboard-card) |
-| Metrics collection | [Metrics info](https://patchmon.net/docs/patchmon-admin-guide#metrics-and-telemetry) |
-
----
+- [Admin Guide](https://patchmon.net/docs/patchmon-admin-guide): using PatchMon day to day
+- [Operator Guide](https://patchmon.net/docs/patchmon-operator-guide): installing, upgrading and [environment variables](https://patchmon.net/docs/patchmon-operator-guide#patchmon-environment-variables-reference)
+- [API and Integrations Guide](https://patchmon.net/docs/patchmon-api-integrations-guide): the API, auto-enrolment and integrations
+- [Metrics and telemetry](https://patchmon.net/docs/patchmon-admin-guide#metrics-and-telemetry): what PatchMon sends us, and how to turn it off
 
 ## Support
 
-### Community
-
-- **Discord:** [https://patchmon.net/discord](https://patchmon.net/discord) - development and general chat
-- **GitHub Discussions:** [Ask a question](https://github.com/PatchMon/PatchMon/discussions) - how-tos and "is this possible"
-- **Feedback portal:** [feedback.patchmon.net](https://feedback.patchmon.net) - request features, vote and follow progress
-- **Help centre:** [How we work](https://feedback.patchmon.net/hc) - where bugs, ideas, questions and pull requests each go
-- **Email:** support@patchmon.net
-
-### Professional & Enterprise
-
-- **PatchMon PRO:** [https://patchmon.net/pro](https://patchmon.net/pro)
-
----
+- **Questions:** [Discord](https://patchmon.net/discord) or [GitHub Discussions](https://github.com/PatchMon/PatchMon/discussions)
+- **Bugs:** [GitHub Issues](https://github.com/PatchMon/PatchMon/issues)
+- **Ideas:** the [feedback portal](https://feedback.patchmon.net), where you can vote and follow the [roadmap](https://feedback.patchmon.net/roadmap)
+- **Security reports:** privately, as described in [SECURITY.md](SECURITY.md)
+- **Paid support:** see the [support plans](https://patchmon.net/support) or write to support@patchmon.net
 
 ## Contributing
 
-We welcome contributions from the community. See **[CONTRIBUTING.md](CONTRIBUTING.md)** for the full guide: code style, commit conventions, running tests, documentation workflow and the PR process.
+Bug fixes, documentation and ideas are all welcome. Start with [CONTRIBUTING.md](CONTRIBUTING.md). If you want to build a feature, please get it accepted on the [feedback portal](https://feedback.patchmon.net) first, so your work doesn't go to waste.
 
-Quick summary:
+We use AI in our own work and say so in our [AI Declaration](AI-DECLARATION.md). You can use it in yours, as long as you [disclose it](CONTRIBUTING.md#ai-assisted-contributions).
 
-- Follow existing patterns and the Biome / golangci-lint configurations.
-- Use conventional commit messages (`feat:`, `fix:`, `docs:`, etc.).
-- Add tests for new features and ensure the full suite passes.
-- Update documentation alongside code changes.
+If PatchMon saves you time, a star helps others find it, and you can [buy us a coffee](https://buymeacoffee.com/iby___).
 
-Good first issues are labelled in the [issue tracker](https://github.com/PatchMon/PatchMon/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+## Licence
 
-Not sure where something goes? Bugs belong in [GitHub Issues](https://github.com/PatchMon/PatchMon/issues), feature ideas in the [feedback portal](https://feedback.patchmon.net), and questions in [Discussions](https://github.com/PatchMon/PatchMon/discussions). The [help centre](https://feedback.patchmon.net/hc) explains each in more detail.
+PatchMon is an open source patch management platform with Enterprise features under licence. Patch management for Linux, Windows and FreeBSD, and everything else not listed as Enterprise Code, is open source under the [GNU AGPL v3](LICENSE).
 
-If you plan to build a feature, please get the request accepted on the feedback portal first. AI-assisted contributions are welcome but **disclosure is required** - see [AI-Assisted Contributions](CONTRIBUTING.md#ai-assisted-contributions) and our [AI Declaration](AI-DECLARATION.md).
+Code in directories named `ee`, and the other files that [LICENSE](LICENSE) lists as Enterprise Code, is under the [PatchMon Enterprise Licence](LICENSE-ENTERPRISE). You can read that code here, but it is not open source, and using its features needs a PatchMon licence.
 
----
-
-## Roadmap
-
-Track upcoming features and vote on what gets built next at **[feedback.patchmon.net/roadmap](https://feedback.patchmon.net/roadmap)**.
-
-Requests we have accepted appear on the roadmap and move through Planned, In Progress and Completed as they ship. Voting is open to everyone and you are notified when something you voted for is released. See [How a feature request gets built](https://feedback.patchmon.net/hc/how-we-work/how-a-feature-request-gets-built) for the full process.
-
----
-
-## PatchMon PRO - Enterprise & Vendor Support
-
-PatchMon is trusted by teams managing production infrastructure worldwide. We offer global vendor support and enterprise solutions tailored to your organisation's requirements.
-
-| Offering | Details |
-|----------|---------|
-| **PatchMon Cloud** | Fully managed hosting - we handle infrastructure, updates, backups and scaling for you. |
-| **Global Vendor Support** | Dedicated technical support available worldwide with SLA-backed response times. |
-| **Custom Integrations** | Bespoke API endpoints, third-party connectors and tailored dashboards built to your specification. |
-| **On-Premises / Air-Gapped** | Deploy in your own data centre or isolated environment with full support. |
-| **White-Label Solutions** | Brand PatchMon as your own with custom logos, domains and theming, plus multi-context deployment options. |
-| **Training & Onboarding** | Comprehensive team training and onboarding programmes for your organisation. |
-| **Consulting** | Architecture review, deployment planning and migration assistance from the team that builds PatchMon. |
-
-*Contact us at **support@patchmon.net** for enterprise and vendor support enquiries.*
-
----
-
-## License
-
-AGPL v3 - see [LICENSE](LICENSE) for details.
- 
----
-
-<div align="center">
-
-**Made with ❤️ by the PatchMon Team**
-
-This project represents hundreds of hours of development work. If PatchMon has saved you time or helped secure your infrastructure, a coffee would genuinely mean the world.
-
-[![Buy Me A Coffee](https://img.shields.io/badge/Buy%20Me%20A%20Coffee-support%20the%20project-orange?style=for-the-badge&logo=buy-me-a-coffee)](https://buymeacoffee.com/iby___)
-
-> **⭐ If you find PatchMon useful, please star this repo - it helps others discover the project!**
-
-[![Website](https://img.shields.io/badge/Website-patchmon.net-blue?style=for-the-badge)](https://patchmon.net)
-[![Cloud](https://img.shields.io/badge/Cloud-patchmon.net%2Fcloud-purple?style=for-the-badge)](https://patchmon.net/cloud)
-[![Discord](https://img.shields.io/badge/Discord-Join%20Server-blue?style=for-the-badge&logo=discord)](https://patchmon.net/discord)
-[![GitHub](https://img.shields.io/badge/GitHub-Repository-black?style=for-the-badge&logo=github)](https://github.com/PatchMon/PatchMon)
-[![Feedback](https://img.shields.io/badge/Feedback-Request%20a%20Feature-008080?style=for-the-badge)](https://feedback.patchmon.net)
-[![Documentation](https://img.shields.io/badge/Docs-patchmon.net%2Fdocs-blue?style=for-the-badge)](https://patchmon.net/docs/)
-
-</div>
+Copyright PatchMon LTD and 9 Technology Group Ltd. PatchMon is provided by 9 Technology Group Ltd under licence from PatchMon LTD.

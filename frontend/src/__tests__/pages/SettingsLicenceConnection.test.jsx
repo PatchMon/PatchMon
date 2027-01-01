@@ -200,7 +200,7 @@ describe("leaving for the portal", () => {
 		const dialog = await screen.findByRole("dialog");
 		expect(dialog).toHaveTextContent(/ask for an offline licence file/);
 		expect(dialog).toHaveTextContent(
-			/may not be available for the free licence/,
+			/come with a paid licence, not with the free one/,
 		);
 		expect(dialog).toHaveTextContent(
 			/still needs this server to reach cve\.example\.test/,
