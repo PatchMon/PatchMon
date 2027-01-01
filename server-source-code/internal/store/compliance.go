@@ -189,7 +189,7 @@ const (
 
 // beganAfter reports whether the scans began after asked. It uses only how long they took by the agent's clock, which can be wrong.
 // An agent sends no end for an OpenSCAP scan that failed. Without any end they count as the scan that was asked for last.
-func beganAfter(scans []SubmittedScan, asked time.Time) bool {
+func beganAfter(scans []SubmittedScan, asked, now time.Time) bool {
 	var first, last time.Time
 	for _, s := range scans {
 		if s.StartedAt != nil && !s.StartedAt.IsZero() && (first.IsZero() || s.StartedAt.Before(first)) {
@@ -205,10 +205,13 @@ func beganAfter(scans []SubmittedScan, asked time.Time) bool {
 	if first.IsZero() {
 		first = last
 	}
-	return !time.Now().Add(first.Sub(last)).Before(asked.Add(-time.Second))
+	return !now.Add(first.Sub(last)).Before(asked.Add(-time.Second))
 }
 
-const scanUnansweredMessage = "The agent sent no result within 45 minutes"
+const (
+	scanUnansweredMessage = "The agent sent no result within 45 minutes"
+	scanLostMessage       = "The agent stopped during the scan"
+)
 
 // ErrScanRunning means a scan of the host is queued or running.
 var ErrScanRunning = errors.New("a scan is already queued or running on this host")
@@ -324,11 +327,15 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, scanTyp
 		return nil, fmt.Errorf("read the running scans: %w", err)
 	}
 	if len(running) > 0 && scanType != scanScheduled {
-		givenUp, err := q.HostHasGivenUpComplianceScan(ctx, db.HostHasGivenUpComplianceScanParams{HostID: hostID, Since: pgtime.From(time.Now().Add(-givenUpScanMayAnswer)), Unanswered: scanUnansweredMessage})
+		now, err := q.DatabaseClock(ctx)
+		if err != nil {
+			return nil, err
+		}
+		givenUp, err := q.HostHasGivenUpComplianceScan(ctx, db.HostHasGivenUpComplianceScanParams{HostID: hostID, Since: pgtime.From(now.Time.Add(-givenUpScanMayAnswer)), Messages: []string{scanUnansweredMessage, scanLostMessage}})
 		if err != nil {
 			return nil, fmt.Errorf("read the scans that were given up: %w", err)
 		}
-		if givenUp && !beganAfter(scans, running[0].StartedAt.Time) {
+		if givenUp && !beganAfter(scans, running[0].StartedAt.Time, now.Time) {
 			running = nil
 		}
 	}
@@ -844,8 +851,8 @@ func (s *ComplianceStore) RecordRunningScans(ctx context.Context, hostID string,
 	ids := make([]string, 0, len(profileIDs))
 	for _, profileID := range profileIDs {
 		id := uuid.New().String()
-		if _, err := q.CreateComplianceScan(ctx, db.CreateComplianceScanParams{
-			ID: id, HostID: hostID, ProfileID: profileID, StartedAt: pgtime.Now(), Status: "running",
+		if err := q.CreateRunningComplianceScan(ctx, db.CreateRunningComplianceScanParams{
+			ID: id, HostID: hostID, ProfileID: profileID,
 			ApiCredentialID: credentialID, ApiCredentialName: credentialName,
 		}); err != nil {
 			return nil, err
@@ -855,9 +862,34 @@ func (s *ComplianceStore) RecordRunningScans(ctx context.Context, hostID string,
 	return ids, tx.Commit(ctx)
 }
 
-// RemoveRunningScans removes the records of a scan that its agent did not get. Cancelled ones stay.
+// RemoveRunningScans removes the records of a scan that its agent did not get, also when EndLostScans ended them. Cancelled ones stay.
 func (s *ComplianceStore) RemoveRunningScans(ctx context.Context, ids []string) error {
-	return s.db.DB(ctx).Queries.DeleteRunningComplianceScans(ctx, ids)
+	return s.db.DB(ctx).Queries.DeleteUnsentComplianceScans(ctx, db.DeleteUnsentComplianceScansParams{Ids: ids, Lost: scanLostMessage})
+}
+
+// EndLostScans ends the scans of a host that began before its agent connected and said that it runs none. Servers' clocks differ, so
+// connected only says how long ago that was by this server's own clock.
+func (s *ComplianceStore) EndLostScans(ctx context.Context, hostID string, connected time.Time) error {
+	q := s.db.DB(ctx).Queries
+	now, err := q.DatabaseClock(ctx)
+	if err != nil {
+		return err
+	}
+	msg := scanLostMessage
+	n, err := q.FailStalledComplianceScansOfHost(ctx, db.FailStalledComplianceScansOfHostParams{
+		HostID: hostID, ErrorMessage: &msg, Before: pgtime.From(now.Time.Add(-time.Since(connected))),
+	})
+	if n > 0 {
+		invalidateDashboardCache(ctx)
+	}
+	return err
+}
+
+// KeepSentScans keeps the records of a scan that its agent has now. The agent may have connected after they were made, and then
+// EndLostScans takes, or took, the scan for one from before the connection. sending is when the send began by this server's own clock:
+// the send can wait for an answer while the agent scans already.
+func (s *ComplianceStore) KeepSentScans(ctx context.Context, ids []string, sending time.Time) error {
+	return s.db.DB(ctx).Queries.KeepSentComplianceScans(ctx, db.KeepSentComplianceScansParams{Ids: ids, Lost: scanLostMessage, SentSecondsAgo: time.Since(sending).Seconds()})
 }
 
 // ScanTimedOutMessage is the error_message of a scan that had no answer for StaleScanAfter.

@@ -199,7 +199,7 @@ func SendScanIntervals(ctx context.Context, d *database.DB, reg *agentregistry.R
 	for _, id := range taken {
 		g.Go(func() error {
 			h := byID[id]
-			err := sendConfirmedInTaskScope(ctx, reg, h.ApiID, contextHost, map[string]any{"type": "settings_update", "compliance_scan_interval": h.Minutes})
+			err := sendConfirmedInTaskScope(ctx, reg, h.ApiID, contextHost, map[string]any{"type": "settings_update", "compliance_scan_interval": h.Minutes}, scanIntervalSendTimeout)
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
@@ -228,7 +228,7 @@ func SendScanIntervals(ctx context.Context, d *database.DB, reg *agentregistry.R
 	return out, nil
 }
 
-func sendConfirmedInTaskScope(ctx context.Context, reg *agentregistry.Registry, apiID, contextHost string, v any) error {
+func sendConfirmedInTaskScope(ctx context.Context, reg *agentregistry.Registry, apiID, contextHost string, v any, timeout time.Duration) error {
 	scope, enforce, ok := taskAgentScope(reg, apiID, contextHost)
 	if !ok {
 		return agentregistry.ErrNotConnected
@@ -236,5 +236,5 @@ func sendConfirmedInTaskScope(ctx context.Context, reg *agentregistry.Registry, 
 	if !enforce {
 		scope = reg.Get(apiID).Scope
 	}
-	return reg.SendJSONConfirmed(ctx, apiID, scope, v, scanIntervalSendTimeout)
+	return reg.SendJSONConfirmed(ctx, apiID, scope, v, timeout)
 }

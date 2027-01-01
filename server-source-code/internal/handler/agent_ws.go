@@ -34,6 +34,7 @@ type AgentWSHandler struct {
 	onDisconnect      OnAgentDisconnect
 	onConnect         OnAgentConnect
 	current           func(context.Context) bool
+	scans             *store.ComplianceStore
 	upgrader          websocket.Upgrader
 }
 
@@ -58,6 +59,13 @@ func WithOnAgentConnect(f OnAgentConnect) AgentWSHandlerOption {
 func WithCurrentContext(f func(context.Context) bool) AgentWSHandlerOption {
 	return func(h *AgentWSHandler) {
 		h.current = f
+	}
+}
+
+// WithLostScans ends the running scans of a host whose agent connects and says that it runs none.
+func WithLostScans(scans *store.ComplianceStore) AgentWSHandlerOption {
+	return func(h *AgentWSHandler) {
+		h.scans = scans
 	}
 }
 
@@ -90,6 +98,7 @@ const (
 
 // ServeWS handles GET /api/v1/agents/ws - upgrades to WebSocket with API key auth.
 func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
+	arrived := time.Now()
 	apiID := r.Header.Get("X-API-ID")
 	apiKey := r.Header.Get("X-API-KEY")
 	if apiID == "" || apiKey == "" {
@@ -127,6 +136,11 @@ func (h *AgentWSHandler) ServeWS(w http.ResponseWriter, r *http.Request) {
 			h.registry.UnregisterConn(apiID, conn)
 			_ = conn.Close()
 			return
+		}
+	}
+	if h.scans != nil && r.Header.Get("X-Agent-Compliance-Scan") == "none" {
+		if err := h.scans.EndLostScans(connCtx, host.ID, arrived); err != nil {
+			slog.Warn("agent ws: could not end the scans that the agent lost", "host_id", host.ID, "error", err)
 		}
 	}
 	if h.onConnect != nil {

@@ -166,6 +166,41 @@ func (q *Queries) CreateComplianceScan(ctx context.Context, arg CreateCompliance
 	return i, err
 }
 
+const createRunningComplianceScan = `-- name: CreateRunningComplianceScan :exec
+INSERT INTO compliance_scans (id, host_id, profile_id, started_at, status, updated_at, api_credential_id, api_credential_name)
+VALUES ($1, $2, $3, clock_timestamp() AT TIME ZONE 'UTC', 'running', NOW(), $4, $5)
+`
+
+type CreateRunningComplianceScanParams struct {
+	ID                string  `json:"id"`
+	HostID            string  `json:"host_id"`
+	ProfileID         string  `json:"profile_id"`
+	ApiCredentialID   *string `json:"api_credential_id"`
+	ApiCredentialName *string `json:"api_credential_name"`
+}
+
+func (q *Queries) CreateRunningComplianceScan(ctx context.Context, arg CreateRunningComplianceScanParams) error {
+	_, err := q.db.Exec(ctx, createRunningComplianceScan,
+		arg.ID,
+		arg.HostID,
+		arg.ProfileID,
+		arg.ApiCredentialID,
+		arg.ApiCredentialName,
+	)
+	return err
+}
+
+const databaseClock = `-- name: DatabaseClock :one
+SELECT (clock_timestamp() AT TIME ZONE 'UTC')::TIMESTAMP
+`
+
+func (q *Queries) DatabaseClock(ctx context.Context) (pgtype.Timestamp, error) {
+	row := q.db.QueryRow(ctx, databaseClock)
+	var column_1 pgtype.Timestamp
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const deleteComplianceQueuedScan = `-- name: DeleteComplianceQueuedScan :exec
 DELETE FROM compliance_queued_scans WHERE host_id = $1
 `
@@ -219,6 +254,21 @@ DELETE FROM compliance_scans WHERE host_id = $1 AND status = 'running'
 
 func (q *Queries) DeleteRunningComplianceScansOfHost(ctx context.Context, hostID string) error {
 	_, err := q.db.Exec(ctx, deleteRunningComplianceScansOfHost, hostID)
+	return err
+}
+
+const deleteUnsentComplianceScans = `-- name: DeleteUnsentComplianceScans :exec
+DELETE FROM compliance_scans
+WHERE id = ANY($1::TEXT[]) AND (status = 'running' OR (status = 'failed' AND error_message = $2::TEXT))
+`
+
+type DeleteUnsentComplianceScansParams struct {
+	Ids  []string `json:"ids"`
+	Lost string   `json:"lost"`
+}
+
+func (q *Queries) DeleteUnsentComplianceScans(ctx context.Context, arg DeleteUnsentComplianceScansParams) error {
+	_, err := q.db.Exec(ctx, deleteUnsentComplianceScans, arg.Ids, arg.Lost)
 	return err
 }
 
@@ -786,17 +836,17 @@ func (q *Queries) GetRemediationProfileNameByHost(ctx context.Context, arg GetRe
 
 const hostHasGivenUpComplianceScan = `-- name: HostHasGivenUpComplianceScan :one
 SELECT EXISTS (SELECT 1 FROM compliance_scans WHERE host_id = $1 AND completed_at >= $2
-    AND (status = 'cancelled' OR (status = 'failed' AND error_message = $3::TEXT)))
+    AND (status = 'cancelled' OR (status = 'failed' AND error_message = ANY($3::TEXT[]))))
 `
 
 type HostHasGivenUpComplianceScanParams struct {
-	HostID     string           `json:"host_id"`
-	Since      pgtype.Timestamp `json:"since"`
-	Unanswered string           `json:"unanswered"`
+	HostID   string           `json:"host_id"`
+	Since    pgtype.Timestamp `json:"since"`
+	Messages []string         `json:"messages"`
 }
 
 func (q *Queries) HostHasGivenUpComplianceScan(ctx context.Context, arg HostHasGivenUpComplianceScanParams) (bool, error) {
-	row := q.db.QueryRow(ctx, hostHasGivenUpComplianceScan, arg.HostID, arg.Since, arg.Unanswered)
+	row := q.db.QueryRow(ctx, hostHasGivenUpComplianceScan, arg.HostID, arg.Since, arg.Messages)
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
@@ -828,6 +878,22 @@ type InsertComplianceQueuedScanIfAbsentParams struct {
 
 func (q *Queries) InsertComplianceQueuedScanIfAbsent(ctx context.Context, arg InsertComplianceQueuedScanIfAbsentParams) error {
 	_, err := q.db.Exec(ctx, insertComplianceQueuedScanIfAbsent, arg.HostID, arg.ProfileType, arg.QueuedAt)
+	return err
+}
+
+const keepSentComplianceScans = `-- name: KeepSentComplianceScans :exec
+UPDATE compliance_scans SET status = 'running', started_at = (statement_timestamp() - make_interval(secs => $1::FLOAT8)) AT TIME ZONE 'UTC', completed_at = NULL, error_message = NULL
+WHERE id = ANY($2::TEXT[]) AND (status = 'running' OR (status = 'failed' AND error_message = $3::TEXT))
+`
+
+type KeepSentComplianceScansParams struct {
+	SentSecondsAgo float64  `json:"sent_seconds_ago"`
+	Ids            []string `json:"ids"`
+	Lost           string   `json:"lost"`
+}
+
+func (q *Queries) KeepSentComplianceScans(ctx context.Context, arg KeepSentComplianceScansParams) error {
+	_, err := q.db.Exec(ctx, keepSentComplianceScans, arg.SentSecondsAgo, arg.Ids, arg.Lost)
 	return err
 }
 

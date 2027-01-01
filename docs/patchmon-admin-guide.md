@@ -4563,7 +4563,9 @@ Scheduled scans are started by the agent itself, at the scan interval. They do n
 
 The agent gives each scan run 25 minutes. A run that takes longer is stopped and recorded as **Failed**.
 
-If an agent never reports back, the scan stays **Running** on the server. An hourly job marks scans running for more than 3 hours as **Failed** with "Scan terminated automatically after running for more than 3 hours". `GET /api/v1/compliance/scans/stalled` lists them; the web UI has no view for it.
+If an agent stops during a scan, for example because its host restarted or ran out of memory, the scan is lost. When the agent connects again, the server marks the scan as **Failed** with "The agent stopped during the scan", and you can start another one at once. A scan that goes on while only the connection is lost is not affected. This needs an agent and a server of version 2.2.0 or later.
+
+Otherwise, if an agent never reports back, the scan stays **Running** on the server. An hourly job marks scans running for more than 3 hours as **Failed** with "Scan terminated automatically after running for more than 3 hours". `GET /api/v1/compliance/scans/stalled` lists them; the web UI has no view for it.
 
 ---
 
@@ -4800,11 +4802,13 @@ The **Hosts** tab of the Compliance page always shows the server's own SSG versi
 
 ### Handling Stuck Scans
 
-If an agent never reports back, the scan stays **Running** on the server. An hourly job marks scans running for more than 3 hours as **Failed** with "Scan terminated automatically after running for more than 3 hours". `GET /api/v1/compliance/scans/stalled` lists them; the web UI has no view for it.
+If an agent stops during a scan, for example because its host restarted or ran out of memory, the scan is lost. When the agent connects again, the server marks the scan as **Failed** with "The agent stopped during the scan", and you can start another one at once. A scan that goes on while only the connection is lost is not affected. This needs an agent and a server of version 2.2.0 or later.
+
+Otherwise, if an agent never reports back, the scan stays **Running** on the server. An hourly job marks scans running for more than 3 hours as **Failed** with "Scan terminated automatically after running for more than 3 hours". `GET /api/v1/compliance/scans/stalled` lists them; the web UI has no view for it.
 
 #### Why a scan might legitimately stall
 
-- The agent crashed mid-scan. There was no opportunity to submit a terminal result.
+- The agent crashed mid-scan and has not connected again, or it is older than 2.2.0.
 - The agent lost network connectivity mid-scan. Results were generated but not submitted before the 3 hours had passed.
 
 #### What the operator should do
