@@ -25,6 +25,7 @@ func (h *PatchingHandler) PreviewSelectedPatch(ctx context.Context, hostID strin
 		if e != nil {
 			return e
 		}
+		h.addSnapshotWarning(ctx, p, rv.notReady)
 		plan = p
 		return errPreviewOnly
 	})
@@ -40,8 +41,9 @@ func (h *PatchingHandler) PreviewSelectedPatch(ctx context.Context, hostID strin
 }
 
 // SubmitSelectedPatch creates the run through createRun, refusing when the host no longer matches snapshot.
-// Callers must authorise the user and persist a single-use claim before calling.
-func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string, names []string, runID string, snapshot json.RawMessage) (map[string]interface{}, error) {
+// Callers must authorise the user and persist a single-use claim before calling. beforeCreate stores what is known
+// about the run just before it is created, and its error stops the run.
+func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string, names []string, runID string, snapshot json.RawMessage, beforeCreate func(map[string]interface{}) error) (map[string]interface{}, error) {
 	if !isValidPatchUUID(runID) || len(snapshot) == 0 {
 		return nil, errors.New("invalid patch submission")
 	}
@@ -70,6 +72,11 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 		if deadline != nil && rv.policyRunAt.After(*deadline) {
 			return badRunRequest(w.lateRefusal(rv.policyRunAt, rv.policySnapshot))
 		}
+		known := map[string]interface{}{}
+		h.addSnapshotWarning(ctx, known, rv.notReady)
+		if err := beforeCreate(known); err != nil {
+			return serverRunError("Unable to record the submission")
+		}
 		return nil
 	})
 	if e != nil {
@@ -84,6 +91,7 @@ func (h *PatchingHandler) SubmitSelectedPatch(ctx context.Context, hostID string
 		"pending_approval":   out.PendingApproval,
 		"maintenance_window": w.view(),
 	}
+	h.addSnapshotWarning(ctx, result, out.NotReady)
 	switch {
 	case out.FourEyes != "":
 		result["four_eyes"] = out.FourEyes
@@ -153,7 +161,7 @@ func sameSnapshot(plan map[string]interface{}, snapshot json.RawMessage) bool {
 	if json.Unmarshal(current, &a) != nil || json.Unmarshal(snapshot, &b) != nil {
 		return false
 	}
-	for _, k := range []string{"last_report", "maintenance_window"} {
+	for _, k := range []string{"last_report", "maintenance_window", "snapshot_warnings"} {
 		delete(a, k)
 		delete(b, k)
 	}

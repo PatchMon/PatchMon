@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -72,7 +73,16 @@ func (s *MCPPatchRequestsStore) State(ctx context.Context, id string, o MCPPatch
 	return MCPPatchRequestState{State: r.State, RunID: r.RunID, Result: r.Result, UpdatedAt: r.UpdatedAt.Time}, err
 }
 
-// Finish records the outcome of a submitting intent.
+// RecordBeforeRun stores what is known about a submitting intent before its run exists.
+func (s *MCPPatchRequestsStore) RecordBeforeRun(ctx context.Context, id string, known []byte) error {
+	n, err := s.db.DB(ctx).Queries.RecordMCPPatchRequestBeforeRun(ctx, db.RecordMCPPatchRequestBeforeRunParams{ID: id, Result: known})
+	if err == nil && n == 0 {
+		return errors.New("the request is no longer being submitted")
+	}
+	return err
+}
+
+// Finish records the outcome of a submitting intent. The submit's own outcome replaces one that a retry worked out from the run.
 func (s *MCPPatchRequestsStore) Finish(ctx context.Context, id, state string, result []byte) error {
 	return s.db.DB(ctx).Queries.FinishMCPPatchRequest(ctx, db.FinishMCPPatchRequestParams{ID: id, State: state, Result: result})
 }

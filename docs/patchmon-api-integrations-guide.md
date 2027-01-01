@@ -5634,15 +5634,15 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 | `list_host_packages` | A host's installed packages | `hosts:read`, `packages:read` |
 | `list_host_updates` | A host's packages with pending updates, with security flags | `hosts:read`, `packages:read` |
 | `summarize_updates` | Counts of pending and security updates across the fleet or one host group | `hosts:read`, `packages:read` |
-| `list_host_groups` | Host group names and member counts | `hosts:read` |
+| `list_host_groups` | Host group IDs, names and member counts | `hosts:read` |
 | `list_host_repositories` | A host's repositories: name, distribution, type, enabled and security status. URLs and descriptions are left out because they can contain credentials | `hosts:read`, `repositories:read` |
 | `preview_selected_updates` | Prepare a preview for 1 to 100 named updates on one host. Contacts no host | `hosts:read`, `packages:read`, `patching:read` |
 | `submit_selected_updates` | Install the updates in a preview | `hosts:read`, `packages:read`, `patching:read`, `patching:write` |
 | `get_patch_run` | A patch run's status and per-item results, without shell output | `hosts:read`, `patching:read` |
 
-`submit_selected_updates` is only offered while **Allow patching from AI assistants** is on. List tools return 50 results by default and at most 100, with `limit` and `offset` for paging. All inventory comes from the agents' last reports: no tool starts a scan.
+`submit_selected_updates` is only offered while **Allow patching from AI assistants** is on. List tools return 50 results by default and at most 100, with `limit` and `offset` for paging. `group_id` takes a host group's ID, not its name: with an ID that no group has, `list_hosts` and `summarize_updates` return an error that points to `list_host_groups`. A group without hosts gives an empty list or zeros. All inventory comes from the agents' last reports: no tool starts a scan.
 
-Agent credentials, API identifiers and host notes are never returned. Every tool call is recorded, allowed or denied, in the **Activity** tab of the AI assistants page, without its arguments or results.
+Agent credentials, API identifiers and host notes are never returned. Every tool call that reaches the permission check is recorded, allowed or denied, in the **Activity** tab of the AI assistants page, without its arguments or results. Calls refused before that check are not recorded, such as a call answered with a request for more access (see [Asking for More Access](#mcp-step-up)) or one whose arguments do not have the form the tool expects.
 
 ### Installing Updates Through an Assistant {#mcp-installing-updates}
 
@@ -5659,6 +5659,7 @@ Things to know:
 - **Arch Linux (pacman) hosts** do not support selected-package updates, so they cannot be patched this way.
 - **Approval in the assistant is the assistant's job.** PatchMon enforces the user's approval of the connection and their role permissions. It cannot see whether the assistant asked the user before submitting, so keep your client's tool-approval settings on for `submit_selected_updates`.
 - **Maintenance windows apply.** If the host's policy has a recurring schedule, the assistant can only patch while one of its windows is open. Outside the window `submit_selected_updates` creates no run and replies with the policy name and the next window's start and end in the policy's time zone; a user whose role has `can_manage_policies` can change the window in **Host Policies**. A run submitted inside the window must start before the window ends, or it is marked timed out, including one waiting for approval. A submit is also refused, with no run, when the delay in the host's policy would start the run after the window ends, or when PatchMon cannot work out the window from the policy. The submit reply repeats `maintenance_window`. Hosts whose policy is manual or on-available (`restricted: false`) behave as before.
+- **Snapshots before patching.** If the host's policy asks for a snapshot before patching but lets the run continue without one, and the host is not ready for a snapshot, the preview and the submit reply include `snapshot_warnings` with the reason, and a note that the updates may be installed without a snapshot. The host is checked again at submit, so the warning can appear, change or go away after the preview. If the policy does not allow patching without the snapshot, both calls are refused.
 - **Four-eyes approval applies.** If the host's policy requires a different user to approve runs (`approval.approver_must_differ`, see **Host Policies** in the admin guide), the run waits for approval instead of being queued. The result says `awaiting_approval: true`, and `get_patch_run` shows `pending_approval` until another user approves it in PatchMon. After approval, `get_patch_run` with the same ID returns the run the approval started, with the original ID as `approved_run_id`. The assistant cannot approve runs, and the user who connected it cannot approve their own.
 - **Who did it.** Each request is shown under **Patch requests** on the AI assistants page with the user, client, host, packages and run status, and the run itself appears in patch history as usual.
 

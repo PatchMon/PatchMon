@@ -135,7 +135,9 @@ func (q *Queries) DeleteOldMCPPatchRequests(ctx context.Context) error {
 }
 
 const finishMCPPatchRequest = `-- name: FinishMCPPatchRequest :exec
-UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now() WHERE id = $1 AND state = 'submitting'
+UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now()
+WHERE id = $1 AND (state = 'submitting'
+    OR (state = 'submitted' AND result->>'resolved_from' IS NOT NULL AND ($3::jsonb)->>'resolved_from' IS NULL))
 `
 
 type FinishMCPPatchRequestParams struct {
@@ -781,6 +783,23 @@ func (q *Queries) MCPHostExists(ctx context.Context, id string) (bool, error) {
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const recordMCPPatchRequestBeforeRun = `-- name: RecordMCPPatchRequestBeforeRun :execrows
+UPDATE mcp_patch_requests SET result = $2 WHERE id = $1 AND state = 'submitting'
+`
+
+type RecordMCPPatchRequestBeforeRunParams struct {
+	ID     string `json:"id"`
+	Result []byte `json:"result"`
+}
+
+func (q *Queries) RecordMCPPatchRequestBeforeRun(ctx context.Context, arg RecordMCPPatchRequestBeforeRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordMCPPatchRequestBeforeRun, arg.ID, arg.Result)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const revokeMCPOAuthGrant = `-- name: RevokeMCPOAuthGrant :exec
