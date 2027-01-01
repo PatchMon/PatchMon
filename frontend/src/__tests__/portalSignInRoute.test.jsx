@@ -16,6 +16,10 @@ vi.mock("../contexts/AuthContext", () => ({
 		hasPermission: () => false,
 	}),
 }));
+vi.mock("../contexts/SettingsContext", () => ({
+	SettingsProvider: ({ children }) => children,
+	useSettings: () => ({ settings: {} }),
+}));
 vi.mock("../hooks/useSessionHeartbeat", () => ({
 	useSessionHeartbeat: () => {},
 }));

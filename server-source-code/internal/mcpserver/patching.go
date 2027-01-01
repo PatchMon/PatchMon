@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
@@ -14,7 +15,7 @@ import (
 
 type PatchExecutor interface {
 	PreviewSelectedPatch(context.Context, string, []string) (map[string]interface{}, error)
-	SubmitSelectedPatch(context.Context, string, []string, string, json.RawMessage) (map[string]interface{}, error)
+	SubmitSelectedPatch(context.Context, string, []string, string, json.RawMessage, func(map[string]interface{}) error) (map[string]interface{}, error)
 }
 
 func (s *Server) SetPatchExecutor(executor PatchExecutor) { s.patching = executor }
@@ -39,6 +40,13 @@ const (
 var trustedPreviewKeys = map[string]bool{"host_id": true, "last_report": true, "needs_reboot": true, "policy_id": true, "approval_required": true}
 
 const awaitingApprovalNote = "The host's policy needs a second person to approve this run. It will not start until another PatchMon user approves it in PatchMon; you cannot approve it."
+
+const noSnapshotNote = "This host was not ready for the snapshot its policy asks for before patching, so the updates may be installed without one. The reason is in snapshot_warnings."
+
+func mayLackSnapshot(result any) bool {
+	m, _ := result.(map[string]interface{})
+	return m["snapshot_warnings"] != nil
+}
 
 func awaitingApproval(result any) bool {
 	m, _ := result.(map[string]interface{})
@@ -97,6 +105,9 @@ func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, s
 		note := "Uses the effective scheduling policy. No reboot is requested. Package managers may install dependencies; preview versions are not pinned."
 		if required, _ := snapshot["approval_required"].(bool); required {
 			note += " " + awaitingApprovalNote
+		}
+		if mayLackSnapshot(snapshot) {
+			note += " " + noSnapshotNote + " Tell the user before submitting."
 		}
 		if w, _ := snapshot["maintenance_window"].(map[string]interface{}); w["restricted"] == true {
 			if w["open"] == true {
@@ -176,10 +187,17 @@ func failedSubmission(result []byte) error {
 	return errors.New("patch submission failed and no job was created. Review the host and create a new preview if you still want to install these updates. Detail (" + untrustedNotice + "): " + string(detail))
 }
 
-func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchRequestsStore, id string, prior store.MCPPatchRequestState) (any, error) {
+func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchRequestsStore, id string, owner store.MCPPatchRequestOwner, prior store.MCPPatchRequestState) (any, error) {
 	if prior.State == "submitting" {
 		run, err := store.NewPatchRunsStore(s.db).GetByID(ctx, prior.RunID)
+		if err == nil && run != nil {
+			// The submit stores what it knows before it creates the run, so only a read made after finding the run has it.
+			if prior, err = requests.State(ctx, id, owner); err != nil {
+				return nil, errors.New("unable to read the submission; retry this same preview ID")
+			}
+		}
 		switch {
+		case prior.State != "submitting":
 		case err == nil && run != nil && run.Status == "cancelled":
 			raw, _ := json.Marshal(map[string]any{"error": "the patch run was cancelled before it started"})
 			if err := requests.Finish(ctx, id, "failed", raw); err != nil {
@@ -187,7 +205,12 @@ func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchR
 			}
 			return nil, failedSubmission(raw)
 		case err == nil && run != nil:
-			raw, _ := json.Marshal(map[string]any{"run_id": prior.RunID, "resolved_from": "patch_runs", "pending_approval": run.Status == "pending_approval"})
+			resolved := map[string]any{"run_id": prior.RunID, "resolved_from": "patch_runs", "pending_approval": run.Status == "pending_approval"}
+			var known map[string]any
+			if _ = json.Unmarshal(prior.Result, &known); mayLackSnapshot(known) {
+				resolved["snapshot_warnings"] = known["snapshot_warnings"]
+			}
+			raw, _ := json.Marshal(resolved)
 			if err := requests.Finish(ctx, id, "submitted", raw); err != nil {
 				return nil, errors.New("unable to record submission outcome; inspect the run ID with get_patch_run")
 			}
@@ -214,6 +237,9 @@ func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchR
 		out["awaiting_approval"] = true
 		out["note"] = out["note"].(string) + " " + awaitingApprovalNote
 	}
+	if mayLackSnapshot(result) {
+		out["note"] = out["note"].(string) + " " + noSnapshotNote
+	}
 	return withNotice(out), nil
 }
 
@@ -233,7 +259,7 @@ func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID 
 		if prior.State == "preview" {
 			return nil, errors.New("preview expired or unavailable; create a new preview")
 		}
-		return s.replaySubmission(ctx, requests, id, prior)
+		return s.replaySubmission(ctx, requests, id, owner, prior)
 	}
 	hostID, runID := claim.HostID, claim.RunID
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
@@ -244,7 +270,13 @@ func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID 
 		_ = requests.Finish(dctx, id, "failed", raw)
 		return nil, failedSubmission(raw)
 	}
-	result, submitErr := s.patching.SubmitSelectedPatch(context.WithValue(dctx, middleware.UserIDKey, userID), hostID, names, runID, claim.Snapshot)
+	result, submitErr := s.patching.SubmitSelectedPatch(context.WithValue(dctx, middleware.UserIDKey, userID), hostID, names, runID, claim.Snapshot, func(known map[string]interface{}) error {
+		raw, err := json.Marshal(known)
+		if err != nil {
+			return err
+		}
+		return requests.RecordBeforeRun(dctx, id, raw)
+	})
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer rcancel()
 	state := "submitted"
@@ -263,9 +295,16 @@ func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID 
 		return nil, failedSubmission(raw)
 	}
 	out := map[string]any{"preview_id": id, "run_id": runID, "submission_state": state, "untrusted": map[string]any{"result": cleanValue(result)}, "replayed": false}
+	var notes []string
 	if awaitingApproval(result) {
 		out["awaiting_approval"] = true
-		out["note"] = awaitingApprovalNote
+		notes = append(notes, awaitingApprovalNote)
+	}
+	if mayLackSnapshot(result) {
+		notes = append(notes, noSnapshotNote)
+	}
+	if len(notes) > 0 {
+		out["note"] = strings.Join(notes, " ")
 	}
 	return withNotice(out), nil
 }

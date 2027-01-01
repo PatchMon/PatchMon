@@ -192,11 +192,11 @@ func TestEnrolmentIntoAGroupThatDropsFourEyesIsRefused(t *testing.T) {
 	ctx := hostctx.WithDB(context.Background(), f.d)
 	guard := NewPolicyGuard(store.NewPermissionsStore(f.d))
 	req := httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(ctx, middleware.UserRoleKey, "pol_admin"))
-	if err := guard.GroupRefusal(req, "lax-g"); err == nil || !strings.Contains(err.Error(), "can_manage_approval_rules") {
+	if err := guard.ForToken(req).Moves(ctx, f.d.Queries, "", "lax-g"); err == nil || !strings.Contains(err.Error(), "can_manage_approval_rules") {
 		t.Fatalf("a token pointing at lax-g needs the permission: %v", err)
 	}
 	req = httptest.NewRequest(http.MethodPost, "/", nil).WithContext(context.WithValue(ctx, middleware.UserRoleKey, "superadmin"))
-	if err := guard.GroupRefusal(req, "lax-g"); err != nil {
+	if err := guard.ForToken(req).Moves(ctx, f.d.Queries, "", "lax-g"); err != nil {
 		t.Fatalf("superadmin: %v", err)
 	}
 }
@@ -258,8 +258,11 @@ func TestAnEmptyGroupLoosenedBeforeEnrolmentStillRefusesIt(t *testing.T) {
 	f := newApprovalFixture(t, true)
 	f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('g', 'g', NOW());
 		INSERT INTO policies (id, name, priority, settings) VALUES ('s', 's', 10, '` + strictSettings + `'); INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('s', 'group', 'g')`)
-	if code, body := f.do("pol_admin", f.ph.Update, http.MethodPut, `{"name":"s","settings":`+laxSettings+`}`, "policyId", "s"); code != http.StatusOK {
-		t.Fatalf("an empty group's policy may be loosened, no host loses anything: %d %s", code, body)
+	if code, body := f.do("pol_admin", f.ph.Update, http.MethodPut, `{"name":"s","settings":`+laxSettings+`}`, "policyId", "s"); code != http.StatusForbidden || !strings.Contains(body, approvalRulesPermissionCode) {
+		t.Fatalf("hosts that join the empty group later would lose four-eyes: %d %s", code, body)
+	}
+	if code, body := f.do("superadmin", f.ph.Update, http.MethodPut, `{"name":"s","settings":`+laxSettings+`}`, "policyId", "s"); code != http.StatusOK {
+		t.Fatalf("with the permission: %d %s", code, body)
 	}
 	hosts := store.NewHostsStore(f.d)
 	h := NewAutoEnrollmentHandler(store.NewAutoEnrollmentStore(f.d), store.NewHostGroupsStore(f.d), hosts, store.NewSettingsStore(f.d), &fakePresence{seen: map[string]bool{}}, slog.Default(), &config.Config{})

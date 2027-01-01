@@ -109,6 +109,9 @@ type Status struct {
 	Refused      *RefusedRenewal `json:"refused_renewal"`
 	ProvidedBy   *string         `json:"provided_by"`
 	Actions      map[string]any  `json:"actions"`
+	// OfflineFiles is whether this build can verify offline licence files. It stays false where the platform runs the licence.
+	OfflineFiles bool            `json:"offline_files"`
+	Services     *StatusServices `json:"services"`
 }
 
 func daysUntil(t, now time.Time) *int {
@@ -285,6 +288,10 @@ func (s *Service) Status(ctx context.Context) (*Status, error) {
 	var notices []Notice
 	if len(st.ServerNotices) > 0 && json.Unmarshal(st.ServerNotices, &notices) == nil {
 		online["notices"] = notices
+	}
+	if !s.platformRuns() {
+		out.Services = s.cfg.services()
+		out.OfflineFiles = offlineFiles(s.keyring)
 	}
 	out.Online = online
 	pending := trialPending(st, now)

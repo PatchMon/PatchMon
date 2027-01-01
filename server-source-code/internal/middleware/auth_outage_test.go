@@ -69,7 +69,7 @@ func TestPermissionLookupFailureIsUnavailable(t *testing.T) {
 
 func TestAPICredentialLookupFailureIsUnavailable(t *testing.T) {
 	serve := func(lookupErr error) *httptest.ResponseRecorder {
-		mw := ApiAuth(store.NewAutoEnrollmentStore(pgtest.Failing(lookupErr)), nil)
+		mw := ApiAuth(store.NewAutoEnrollmentStore(pgtest.Failing(lookupErr)), nil, nil)
 		req := httptest.NewRequest(http.MethodGet, "/api/v1/api/hosts", nil)
 		req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte("key:secret")))
 		rec := httptest.NewRecorder()

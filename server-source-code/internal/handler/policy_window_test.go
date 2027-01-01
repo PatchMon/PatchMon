@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/models"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/google/uuid"
 )
 
 const defaultPolicyBody = `"name":"Default","description":"Applies to every host that no other policy covers."`
@@ -365,5 +367,42 @@ func TestAPolicyAssignedThroughAGroupCannotBreakAHostOverridesWindow(t *testing.
 	r := readRefusal(t, rec.Body.Bytes())
 	if rec.Code != http.StatusBadRequest || r.Code != codeWindowIncomplete || !strings.HasPrefix(r.Error, `Host "h1-name" uses`) || !slices.Equal(fieldNames(r), []string{"settings.schedule.window_start"}) {
 		t.Errorf("%d %+v", rec.Code, r)
+	}
+}
+
+func TestAManualStartNeedsItsDelayOrTime(t *testing.T) {
+	f := newPoliciesFixture(t)
+	create := func(schedule string) *httptest.ResponseRecorder {
+		return f.do(f.h.Create, http.MethodPost, "/policies", `{"name":"M","settings":{"version":1,"schedule":`+schedule+`}}`)
+	}
+	for schedule, field := range map[string]string{
+		`{"patch_delay_type":"delayed"}`:    "settings.schedule.delay_minutes",
+		`{"patch_delay_type":"fixed_time"}`: "settings.schedule.fixed_time_utc",
+	} {
+		rec := create(schedule)
+		if r := readRefusal(t, rec.Body.Bytes()); rec.Code != http.StatusBadRequest || !slices.Equal(fieldNames(r), []string{field}) {
+			t.Errorf("%s: %d %s", schedule, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := create(`{"patch_delay_type":"delayed","delay_minutes":30}`); rec.Code != http.StatusCreated {
+		t.Errorf("a delay with its number: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.Update, http.MethodPut, "/", `{`+defaultPolicyBody+`,"settings":{"version":1,"schedule":{"patch_delay_type":"delayed"}}}`, "policyId", "policy-default"); rec.Code != http.StatusBadRequest {
+		t.Errorf("the Default policy: %d %s", rec.Code, rec.Body.String())
+	}
+	host := uuid.NewString()
+	f.exec(`INSERT INTO hosts (id, friendly_name, os_type, os_version, api_id, api_key, updated_at) VALUES ($1, 'm', 'linux', '1', $1, $1, NOW())`, host)
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":{"patch_delay_type":"delayed"}}}`, "hostId", host); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "settings.schedule.delay_minutes") {
+		t.Errorf("override: %d %s", rec.Code, rec.Body.String())
+	}
+	f.exec(`UPDATE policies SET settings = '{"version":1,"schedule":{"patch_delay_type":"delayed"}}' WHERE is_default`)
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"integrations":{"docker_enabled":true}}}`, "hostId", host); rec.Code != http.StatusOK {
+		t.Errorf("an override of Docker only, over a policy without its number: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.PutOverride, http.MethodPut, "/", `{"settings":{"version":1,"schedule":{"delay_minutes":5}}}`, "hostId", host); rec.Code != http.StatusOK {
+		t.Errorf("an override with the number its policy lacks: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := f.do(f.h.Create, http.MethodPost, "/policies", `{"name":"N","settings":{"version":1,"integrations":{"docker_enabled":true}}}`); rec.Code != http.StatusCreated {
+		t.Errorf("a policy that leaves the timing alone: %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -318,6 +318,19 @@ docker compose up -d
 
 Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes before upgrading.
 
+#### Before you go back to an older version {#before-you-go-back-to-an-older-version}
+
+Going back needs the backup you made before the upgrade. For versions before 2.2.0, follow [Going Back to Your Old Version](#going-back-from-2-2-0).
+
+**API credentials with a host group limit.** Versions before 2.2.2 do not know this limit. Such a credential would reach **every host** there: its script could read all hosts and, with **Delete** under **Hosts**, delete any of them. Switch these credentials off first:
+
+1. Open **Settings → API integrations → Scoped credentials** and write down every credential that shows **Only host groups**.
+2. Click **Disable** on each of them, and stop the scripts that use them.
+3. Go back to the older version.
+4. Look at the list again before you start any script. A restored backup brings each credential back as it was when you made the backup. One that existed then can be active again, without its limit. Disable it again.
+
+Switch them on again only after you have upgraded to 2.2.2 or later and have checked their host groups.
+
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
 PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 9 while your current version is still running. Agents with auto-update on follow by themselves within about 10 minutes of the server, so prepare the hosts first too. Steps that do not apply to you take a minute to rule out:
@@ -357,6 +370,8 @@ This must print `complete`. If it prints nothing, the file is empty or cut off, 
 **Do not run the backup command above again.** You need the backup you made before the upgrade. One made with 2.2.0 does not work with an older version.
 
 Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack.
+
+**If you limited API credentials to host groups,** switch them off first and check them again afterwards: see [Before you go back to an older version](#before-you-go-back-to-an-older-version).
 
 **If you have a PatchMon PRO licence, remove it before you go back,** while 2.2.0 is still running: **Remove licence** under **Settings → Licence** (see [Licence](https://patchmon.net/docs/patchmon-admin-guide#licence) in the admin guide). This releases the licence, and works only while the licence service can be reached. After you upgrade again, enter your licence key. If you don't have it, if PatchMon says the licence is in use on another server, or if 2.2.0 no longer starts, contact us at support@patchmon.net.
 
@@ -728,6 +743,21 @@ The upgrade also copies each host's current Docker, compliance mode, OpenSCAP an
 Patch policies are copied into Host Policies, which have no exclusions. Where the policy a host was excluded from now applies to it through a group, the upgrade to 2.2.0 sets the host's trigger to **Manual** in its own override, so no policy patches it on its own. This also happens on an install that already has Host Policies. Three kinds of excluded host are not changed: a host that a rollout ring of the policy names, a host whose override already has a schedule of its own, and a host to which that policy does not apply now, because another policy comes first or the host is not in its group. Such a host is patched if a policy with an automatic trigger applies to it, now or later. The same banner lists every excluded host with what the upgrade did, so check it before you give a policy an automatic trigger.
 
 Names longer than 255 characters are shortened to 255. This applies to the names of hosts, notification destinations and scheduled reports, and to the first and last names of users.
+
+#### Upgrading to 2.2.2: when manual patch runs start {#upgrading-to-2-2-2-manual-runs}
+
+Until 2.2.1 the old, read-only patch policies still set when a run that a person or an AI assistant starts begins, even after you changed the copy in Host Policies. From 2.2.2 the host policy decides: **Manual patch runs start** in the **Schedule** section of the policy or host override. Automatic runs do not change.
+
+Most hosts start as before. During the upgrade PatchMon compares the old and the new start of every host. Where they differ, the **Host Policies** page lists the host in a banner with both starts. Hosts with the same change are grouped; open a group to page through its hosts or search them, or click **Download CSV** for the whole list. Check this list before you start the next patch runs:
+
+- **Manual patch runs start at another time.** The usual reasons:
+  - The host policy has its own time zone. A fixed time is now in that zone, before it was in the organisation time zone.
+  - The trigger of the policy is **When updates are available, after a delay**. Its number of minutes is now also the delay of manual runs.
+  - The host was moved to a host policy that sets no manual timing. Its runs now start immediately.
+  - The host is in several groups whose old patch policies differed. Which one applied was not defined.
+- **Manual patch runs are refused until a start time is set.** The policy editor in 2.1.55 to 2.2.1 dropped the number of minutes of a delay when a policy was saved. The upgrade puts the number back from the old patch policy, except where it is not certain or where it would also delay automatic runs. Where it is missing, a run starts only with **Run immediately** until you enter the number. If one host of the policy has the trigger **When updates are available, after a delay** in its own override, the upgrade writes the delay its automatic runs have now into that override, so that they stay the same. That host then keeps its own delay: a later change to the Default policy no longer reaches it.
+
+To change a start time, open the policy or the host override, set **Manual patch runs start** and save. Then click **Acknowledge** in the banner. The button names how many hosts it covers and clears the list for all of them.
 
 #### Upgrading to 2.2.0: in-browser RDP removed {#upgrading-to-2-2-0-rdp-removed}
 
@@ -2456,7 +2486,7 @@ The step shows the same plans as the Licence page under **Choose a plan**, as ca
 | **Register free** | Community Registered: unlocks CVE scanning and the macOS agent on 25 hosts for free. Patching stays free on unlimited hosts. Opens the PatchMon client portal, the same as **Register free** on the Licence page. |
 | **See prices** | PRO: prices, buying and PRO trials, in the client portal. PatchMon itself shows no prices. |
 
-When you come back from the portal and the licence installs, PatchMon takes you to the dashboard. If the licence can't be read when this step opens, the wizard goes straight to the dashboard.
+If this server can't reach the licence service, PatchMon says so before **Register free** or **See prices** opens the portal, and tells you which address to allow for the licence and which for CVE scanning. When you come back from the portal and the licence installs, PatchMon takes you to the dashboard. If it can't be installed, you stay on the Licence page, which says why and offers **Try again**. If the licence can't be read when this step opens, the wizard goes straight to the dashboard.
 
 The first-time wizard is complete. The next time you open PatchMon, you'll see the normal login page.
 
@@ -2754,6 +2784,8 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord, turning off two-factor authentication and generating new backup codes (default: 15 minutes). |
 | `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
+Credentials of the Integration API have fixed limits for each credential, which these variables do not change: 3,000 `GET` requests a minute, of which 60 large ones, and 60 other requests a minute. Failed sign-ins are limited to 60 in 5 minutes for one key from one address, and to 300 from one address. Without Redis, requests of these credentials that change something are answered with `503`, and reads go on. See [Rate Limits](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-rate-limits) in the API & Integrations Guide.
+
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
 **Quick reference: window conversions**
@@ -2965,7 +2997,7 @@ Settings for SCAP Security Guide content used by the compliance scanning feature
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `SSG_CONTENT_DIR` | `./ssg-content` | No | Path to the directory holding SCAP Security Guide datastream files (`ssg-*-ds.xml`), which agents download from. The official image already contains this content at `/app/ssg-content` and sets this variable for you, so leave it alone unless you are deliberately supplying your own content. If you do supply your own, put the `ssg-*-ds.xml` datastreams in the directory and the server works out which SCAP Security Guide release they belong to by reading them, so no separate version file is needed. This relies on the datastreams declaring a release in the form `0.1.81`, which official ComplianceAsCode releases do. If you build your own content, or use a vendor build whose release is labelled some other way, add a `.ssg-version` file to the directory containing just that version string. Compliance Settings tells you if the release could not be determined, and until it is resolved, hosts cannot update their content. Hosts fetch content by release: the server sends content only to hosts that report an older release than its own, and a host skips the download when it already has that release, so replacing a datastream in this directory without changing the release does not reach hosts that already synced that release. **Do not mount an empty volume at this path.** Doing so hides the bundled content and leaves every host in your fleet unable to update its compliance content. |
+| `SSG_CONTENT_DIR` | `./ssg-content` | No | Path to the directory holding SCAP Security Guide datastream files (`ssg-*-ds.xml`), which agents download from. The official image already contains this content at `/app/ssg-content` and sets this variable for you, so leave it alone unless you are deliberately supplying your own content. If you do supply your own, put the `ssg-*-ds.xml` datastreams in the directory and the server works out which SCAP Security Guide release they belong to by reading them, so no separate version file is needed. This relies on the datastreams declaring a release in the form `0.1.81`, which official ComplianceAsCode releases do. If you build your own content, or use a vendor build whose release is labelled some other way, add a `.ssg-version` file to the directory containing just that version string. The **OpenSCAP content** line on the Compliance page tells you if the release could not be determined, and until it is resolved, hosts cannot update their content. Hosts fetch content by release: the server sends content only to hosts that report an older release than its own, and a host skips the download when it already has that release, so replacing a datastream in this directory without changing the release does not reach hosts that already synced that release. **Do not mount an empty volume at this path.** Doing so hides the bundled content and leaves every host in your fleet unable to update its compliance content. |
 
 ---
 
@@ -3112,7 +3144,7 @@ These variables are read from the environment only. They are not shown or editab
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `PATCHMON_LICENSE_SERVER_URL` | `https://license.verify.patchmon.cloud` | No | Base URL of the PatchMon licence service, used for online activation, renewal, release and trials. It must be an `https://` URL; any other value turns online licensing off. |
+| `PATCHMON_LICENSE_SERVER_URL` | `https://license.verify.patchmon.cloud` | No | Base URL of the PatchMon licence service, used for online activation, renewal, release and trials. It must be an `https://` URL; any other value turns online licensing off, and the Licence page then says that the address can't be used. |
 | `PATCHMON_LICENSE_ONLINE` | _(on)_ | No | Set to `off` (any other value leaves it on) to stop the server contacting the licence service. Online activation, renewal and trials are then unavailable. Offline licence files are not available yet, so leave this on if you use a licence. |
 | `PATCHMON_LICENSE_FILE` | _(none)_ | No | Leave this unset for now: offline licence files are not available yet. Path to a licence file inside the container. The server loads it at startup and checks it every 15 minutes, loading it again when the file's modification time changes. The file must be at most 16 KiB. While this is set, the licence cannot be changed from **Settings → Licence**. A file that does not hold a licence this server accepts is ignored with a warning in the server log. |
 | `PATCHMON_LICENSE_UPGRADE_URL` | _(none)_ | No | Link returned as `upgrade_url` in the HTTP 402 response when a request needs a module the licence does not include, or when a PatchMon Cloud plan does not include connecting your own identity provider. The read-only hosts banner links to it when set. |
@@ -3131,8 +3163,8 @@ Removal runs with the licence check every 15 minutes. Each online licence renewa
 
 #### Online or offline
 
-- **Online.** In **Settings → Licence**, click **Apply licence**, enter your licence key (`PMK1-...`) on the **Licence key** tab and click **Activate**. The server needs outbound HTTPS to the licence service, and renews the licence in the background. Removing the licence from the page releases it so you can activate the same key on another server.
-- **Offline.** Offline licence files are not available yet: this version ships no offline signing key, so **Upload licence file** refuses every offline licence file. Use an online licence key for now. The **Offline file** tab in the same dialog already lets you download the licence request file.
+- **Online.** In **Settings → Licence**, click **Apply licence**, enter your licence key (`PMK1-...`) on the **Licence key** tab and click **Activate**. The server needs outbound HTTPS to the licence service (`license.verify.patchmon.cloud`, port 443, unless you changed `PATCHMON_LICENSE_SERVER_URL`), and renews the licence in the background. If the server can't reach it, PatchMon says so before it sends you to the portal; see *Getting a licence from the portal* in the Admin Guide, under *Licence*. Removing the licence from the page releases it so you can activate the same key on another server.
+- **Offline.** Offline licence files are not available yet: this version ships no offline signing key, so **Upload licence file** refuses every offline licence file. Use an online licence for now. The **Offline file** tab in the same dialog says so, and will show the steps once a version ships that key. An offline file will cover the licence only: CVE scanning also needs outbound HTTPS to the CVE service (`api.cve.ms`, port 443, unless you changed `CVEAPI_URL`) and an API key.
 
 The request file names this server's **install ID** and includes the PatchMon version and usage counts (hosts active in the last 30 days, total hosts, active users, active hosts per platform, and macOS agents). The install ID is created once, when the database is first migrated to 2.2.0, and cannot be changed. Once offline licences are available, each will be issued for that install ID and refused by any other server, so a restored backup of the same database will keep its licence while a fresh database will need a new licence file. The install fingerprint sent with each activation and renewal also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint while the install ID stays the same.
 
@@ -3269,7 +3301,7 @@ The CVE scanning module (`pmvas`) sends each host's package and software invento
 
 CVE live updates are coming soon: our CVE service does not offer them yet, and the Licence page shows **Coming soon** until it answers this server. With a licence that includes them, the server also polls `CVEAPI_URL` for changes to the CVEs it has seen: every 15 minutes plus up to 5 minutes of random delay, never more than once a minute, following the service's `Retry-After`. It stops polling when the service says the licence has no live updates, until the licence changes, and backs off for a day when the service has no change feed. Live updates use the licence document, so they need an online licence and an `https://` `CVEAPI_URL`; an API key does not enable them. There is nothing to configure.
 
-The server needs outbound HTTPS to `CVEAPI_URL`. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
+The server needs outbound HTTPS to `CVEAPI_URL` (by default `api.cve.ms`, port 443). This is a second address, next to the licence service. Agents send their inventory to the PatchMon server only, never to the CVE service. The inventory contains package names and versions, running unmanaged programs, listening ports, firewall state, local account names with derived states (for example "empty password" or "never logged in") and web server virtual hosts with certificate expiry dates. It never contains password hashes, keys or file contents.
 
 ### 19. AI Assistant Access (MCP)
 
@@ -3284,7 +3316,7 @@ These variables are read from the environment only. They are not shown or editab
 | `MCP_ENABLED` | _(off)_ | No | Set to `true` (exactly) to serve the MCP and OAuth endpoints. With any other value the MCP routes are not registered at all, and those paths are answered by the web app as normal. Turning this on does not let anyone connect yet: an administrator must also switch access on in **Settings → AI assistants (MCP)**. |
 | `MCP_ISSUER_URL` | _(none)_ | When `MCP_ENABLED=true` | The public origin users reach PatchMon on, for example `https://patchmon.example.com`. It must be `https://`, with no path and no trailing slash. `http://` is accepted only for `localhost`, `127.0.0.1` and `::1`, for local testing. It must match the address in the browser exactly, because the consent page checks the `Origin` of its form against it. |
 | `MCP_SECRET` | _(none)_ | When `MCP_ENABLED=true` | Secret used to sign MCP access and refresh tokens. At least 32 bytes. Use a new random value, separate from `JWT_SECRET`, for example `openssl rand -hex 32`. Changing it invalidates every MCP token, so every connected assistant must be approved again. |
-| `MCP_CLIENTS` | `[]` | No | JSON array of clients you register in the environment, for clients that cannot identify themselves with a client metadata document. Each entry needs `client_id`, `client_name` and at least one `redirect_uris` value. IDs must be unique and must not start with `https://`. Redirect URIs must be `https://`, or `http://` on a loopback address, with no query string, fragment or credentials. Clients can also be registered in the web UI, so most installs leave this unset. |
+| `MCP_CLIENTS` | `[]` | No | JSON array of clients you register in the environment, for clients that cannot identify themselves with a client metadata document. Each entry needs `client_id`, `client_name` and at least one `redirect_uris` value. IDs must be unique and must not start with `https://`. Redirect URIs must be `https://`, or `http://` on a loopback address, with no query string, fragment or credentials. Clients set here do not raise the **MCP client added** alert. Clients can also be registered in the web UI, so most installs leave this unset. |
 | `MCP_CIMD_TRUSTED_PREFIXES` | `https://claude.ai/oauth/claude-code-client-metadata,https://claude.ai/oauth/mcp-oauth-client-metadata` | No | Comma-separated `https://` client metadata document URLs that PatchMon trusts, so a client identified by one registers itself the first time it connects. An entry ending in `/` is a prefix and covers every URL that starts with it; any other entry must equal the client ID exactly. The default trusts only Claude's two client documents, so another URL such as `https://claude.ai/oauth/anything-else` is not fetched. Each entry needs a lower-case host name with no port, user name, query or fragment. Prefix matching is plain text, so `https://claude.ai/oauth/` would not cover `https://evil.claude.ai/` or `https://claude.ai/other/`. Set it to an empty value (`MCP_CIMD_TRUSTED_PREFIXES=`) to accept no metadata documents; then only clients registered in the environment or the web UI can connect. |
 | `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` | `600000` | No | Time window for the rate limit on `/oauth/authorize`, `/oauth/token` and `/oauth/revoke` (default: 10 minutes). The `/.well-known/oauth-*` discovery documents use the general API limit (`RATE_LIMIT_*`) instead. This bucket is separate from the login limit (`AUTH_RATE_LIMIT_*`), so AI assistant sign-ins and token refreshes do not use up users' login allowance. |
 | `MCP_OAUTH_RATE_LIMIT_MAX` | `3000` | No | Maximum requests per client IP address per window on those endpoints, counted for the three endpoints together, per instance. Users who reach PatchMon from one address (for example behind a shared NAT or proxy) share one allowance, so raise it if many of them connect assistants. `0` turns the limit off. If Redis is unavailable these endpoints answer 503 rather than run unlimited. |
@@ -3324,7 +3356,9 @@ None of these are WebSockets. Pass the `Authorization` and `Origin` headers thro
 - **The URL answers 404 or 410:** new connections for that client are refused until the document is back. Existing connections are not revoked.
 - **Any other failure** (a 403, a redirect, an HTML page, a JSON response that is not this client's document because its `client_id` is different or missing, a 5xx, a timeout or a network error): PatchMon keeps using the cached copy, for at most 7 days past its expiry. After that, new connections for that client are refused until a fetch succeeds; existing connections are kept.
 
-A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs outbound HTTPS to the hosts in your prefixes. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
+When a document cannot be fetched, the server log has `MCP client metadata fetch failed` with the full error, and the audit log records **Client metadata could not be fetched** with the kind of failure (for example `DNS lookup failed`). Each of these audit entries, this one, **Client metadata rejected** and, when there was no connection to revoke, **Client metadata became invalid**, is written at most once a day per client and 20 times a day in total for one instance; the server log has every failure. The browser page, the web UI and the audit log never hold the full error.
+
+A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs direct outbound HTTPS (port 443) to the hosts in your prefixes; it does not use an outbound proxy for this. Without it, for example on a server with no internet access, register each client in the web UI or in `MCP_CLIENTS` instead: PatchMon fetches nothing for a registered client. The web UI form fills in the values for common applications and then shows the command or settings users need. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
 
 ---
 
@@ -6513,7 +6547,7 @@ sudo patchmon-agent report
 
 #### Agent's WS Pill is Red in PatchMon
 
-The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold (default 30 seconds). Note: this pill alone does **not** mean the host is offline . Check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
+The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold: the one in the host's policy or, where no policy sets it, the global one (default 30 seconds). Note: this pill alone does **not** mean the host is offline . Check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
 
 ```bash
 # Check if the service is running
@@ -7890,7 +7924,7 @@ printf '%s' 'patchmon_a1b2c3d4e5f60718' | sha256sum | cut -c1-12
 
 #### Health Endpoint
 
-The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down.
+The health endpoint at `/health` is **public and unauthenticated** and reports the status of both the Postgres connection and the Redis connection. A `503 Service Unavailable` from `/health` means at least one dependency is down. Redis counts as down when it does not answer within 5 seconds, whatever `REDIS_COMMAND_TIMEOUT_MS` says.
 
 The request's host name must be `localhost`, `127.0.0.1` or listed in `CORS_ORIGIN`. A check by any other IP address gets 403 `host_mismatch`. Give the monitor the URL your users open, or let it send `Host: localhost`. In a Kubernetes `httpGet` probe, set the `Host` header to `localhost`, or use a `tcpSocket` probe.
 
@@ -8740,7 +8774,7 @@ sudo patchmon-agent report      # force an immediate report
 
 ### Host WS Pill is Red
 
-The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (default 30 seconds, configurable in **Reporting → Alert Lifecycle**). The host may still be alive. Check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
+The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (set in the **Reporting** section of the host's policy or, where no policy sets it, in **Reporting → Alert Lifecycle**; default 30 seconds). The host may still be alive. Check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
 
 **Quick checks:**
 
@@ -9303,7 +9337,7 @@ You need both to see the whole picture, because neither one is complete on its o
 
 The npm tree does not appear in the image scan. The web interface is bundled by Vite and then compiled directly into the Go binary, so by the time it reaches the image there is no npm metadata left for a scanner to find. Scanning the source tree is the only way to enumerate those dependencies.
 
-One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. A release image carries the ComplianceAsCode release pinned for that PatchMon release; development builds fetch whichever is the latest at build time. To see the version a running image has, open **Security Compliance → Settings → OpenSCAP Content**, which shows it as **SSG *x.y.z***.
+One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. A release image carries the ComplianceAsCode release pinned for that PatchMon release; development builds fetch whichever is the latest at build time. To see the version a running image has, open **Compliance** and look at **OpenSCAP content** on the **Hosts** tab, which shows it as **SSG *x.y.z***.
 
 ### Verifying an image you have already pulled
 

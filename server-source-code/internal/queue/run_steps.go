@@ -979,6 +979,9 @@ func (h *RunStepsHandler) startPatch(ctx context.Context, d *database.DB, contex
 	if refused, err := h.patch.clientRefused(ctx, r.ID); err != nil || refused {
 		return refused, err
 	}
+	if cancelled, err := h.patch.credentialGone(ctx, r.ID); err != nil || cancelled {
+		return cancelled, err
+	}
 	ready := r.now
 	for _, kind := range []string{store.StepGuestCheck, store.StepGuestSnapshot} {
 		if s := r.steps[kind]; s.FinishedAt.Valid {

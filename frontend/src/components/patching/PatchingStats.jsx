@@ -22,11 +22,10 @@ const PatchingStats = ({
 			<StatPill
 				icon={ListChecks}
 				iconClass="text-primary-600"
-				label="Total runs"
-				short="Runs"
+				label="Runs"
 				value={<CountUp value={failed ? "-" : (summary.total_runs ?? 0)} />}
 				onClick={() => navigate("/patching?tab=runs")}
-				title="View all runs"
+				title="Runs without dry runs. View all runs"
 			/>
 			<StatPill
 				icon={Clock}

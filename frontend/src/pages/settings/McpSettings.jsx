@@ -14,6 +14,7 @@ import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
 } from "../../components/layout/PageHeader";
+import ClientSetupModal from "../../components/mcp/ClientSetupModal";
 import McpActivity from "../../components/mcp/McpActivity";
 import McpClients from "../../components/mcp/McpClients";
 import McpOverview from "../../components/mcp/McpOverview";
@@ -27,6 +28,7 @@ import {
 	mcpStatusQuery,
 } from "../../queries/pageQueries";
 import { failedToLoad } from "../../utils/loadErrors";
+import { guessApp } from "../../utils/mcpClientSetup";
 
 const TABS = [
 	{ id: "overview", label: "Overview", icon: SlidersHorizontal },
@@ -63,6 +65,7 @@ const McpSettings = () => {
 		tabFrom(searchParams.get("tab")),
 	);
 	const [registering, setRegistering] = useState(false);
+	const [setup, setSetup] = useState(null);
 	useTabParam(activeTab);
 
 	const status = useQuery(mcpStatusQuery);
@@ -137,7 +140,12 @@ const McpSettings = () => {
 	} else if (!configured) {
 		body = <NotConfigured />;
 	} else if (activeTab === "clients") {
-		body = <McpClients onRegister={() => setRegistering(true)} />;
+		body = (
+			<McpClients
+				onRegister={() => setRegistering(true)}
+				onSetup={(client) => setSetup({ client, appId: guessApp(client) })}
+			/>
+		);
 	} else if (activeTab === "activity") {
 		body = <McpActivity />;
 	} else {
@@ -149,7 +157,21 @@ const McpSettings = () => {
 			{header}
 			{body}
 			{registering && (
-				<RegisterClientModal onClose={() => setRegistering(false)} />
+				<RegisterClientModal
+					onClose={() => setRegistering(false)}
+					onRegistered={(client, appId) => {
+						setRegistering(false);
+						setSetup({ client, appId });
+					}}
+				/>
+			)}
+			{setup && (
+				<ClientSetupModal
+					client={setup.client}
+					initialApp={setup.appId}
+					mcpUrl={status.data.mcp_url}
+					onClose={() => setSetup(null)}
+				/>
 			)}
 		</>
 	);

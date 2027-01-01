@@ -636,6 +636,10 @@ func TestOneAPIIDInThreeContexts(t *testing.T) {
 				t.Errorf("the agent of %q got %d commands while %q holds the ID", addressOf(v), got-before[v], addressOf(last))
 			}
 		}
+		eventually(t, "the queue let go of the jobs", func() bool {
+			info, err := p.inspector.GetQueueInfo(queue.QueueAgentCommands)
+			return err == nil && info.Size == 0
+		})
 	}
 }
 

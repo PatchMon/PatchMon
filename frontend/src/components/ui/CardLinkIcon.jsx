@@ -40,8 +40,10 @@ const CardLinkIcon = ({
 	);
 };
 
-export const ChartCardHeader = ({ title, children, link }) => (
-	<div className="flex items-start justify-between gap-2 mb-4 flex-shrink-0">
+export const ChartCardHeader = ({ title, children, link, compact = false }) => (
+	<div
+		className={`flex items-start justify-between gap-2 flex-shrink-0 ${compact ? "mb-2" : "mb-4"}`}
+	>
 		<h3 className="min-w-0 text-lg font-medium text-secondary-900 dark:text-white">
 			{title}
 		</h3>

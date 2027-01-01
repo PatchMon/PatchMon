@@ -4,7 +4,9 @@ import { inheritanceFor } from "../../utils/policyInheritance";
 import {
 	APPROVAL_OPTIONS,
 	COMPLIANCE_MODE_OPTIONS,
+	MANUAL_START_OPTIONS,
 	NTH_OPTIONS,
+	padTime,
 	REBOOT_OPTIONS,
 	RECURRENCE_OPTIONS,
 	SCOPE_OPTIONS,
@@ -13,6 +15,7 @@ import {
 	toggleWeekday,
 	WEEKDAYS,
 } from "../../utils/policySettings";
+import HostDownOffNotice from "./HostDownOffNotice";
 import {
 	FieldError,
 	NumberField,
@@ -31,6 +34,7 @@ export const CARD_IDS = {
 	runOptions: "run-options",
 	integrations: "integrations",
 	approval: "approval",
+	reporting: "reporting",
 };
 
 const fallbackInherit = (mode) => inheritanceFor({ mode });
@@ -118,6 +122,25 @@ export const ScheduleSection = (props) => {
 		override: mode === "override",
 	});
 	const showWindow = scope.trigger === "recurring";
+	const triggerDelay = scope.trigger === "on_available_delay";
+	const manualDelay = sc.patch_delay_type === "delayed";
+	const manualFixed = sc.patch_delay_type === "fixed_time";
+	const ownNumber = {
+		placeholder: undefined,
+		inheritHint:
+			"Enter a number. It is not inherited when the delay is set here.",
+	};
+	const manualHelp = [
+		"For runs that a person or an AI assistant starts. The trigger does not change them.",
+		manualDelay &&
+			triggerDelay &&
+			"They use the same delay as the trigger, set above.",
+		manualFixed &&
+			showWindow &&
+			"The time is in the time zone of the recurring window below.",
+	]
+		.filter(Boolean)
+		.join(" ");
 	const dayLabel = mode === "override" ? inh.label : null;
 	const recurrence = bind("recurrence");
 	const onRecurrence = (v) => {
@@ -133,7 +156,7 @@ export const ScheduleSection = (props) => {
 			<SectionCard
 				id={cardId(idPrefix, "schedule")}
 				title="Schedule"
-				description={`When PatchMon patches ${who} on its own, and what it installs.`}
+				description={`When PatchMon patches ${who} on its own, what it installs, and when runs that people start begin.`}
 			>
 				<SegmentedField
 					wide
@@ -143,14 +166,20 @@ export const ScheduleSection = (props) => {
 					{...bind("trigger")}
 					help="Anything other than manual needs the Manage Patching permission."
 				/>
-				{scope.trigger === "on_available_delay" && (
+				{triggerDelay && (
 					<NumberField
-						label="Delay"
+						label={manualDelay ? "Delay, automatic and manual runs" : "Delay"}
+						help={
+							manualDelay
+								? "One number for both: changing it also changes when manual patch runs start."
+								: undefined
+						}
 						min={0}
 						max={525600}
 						suffix="minutes"
 						disabled={disabled}
 						{...numberBind("delay_minutes")}
+						{...(manualDelay ? ownNumber : {})}
 					/>
 				)}
 				<SegmentedField
@@ -159,6 +188,41 @@ export const ScheduleSection = (props) => {
 					disabled={disabled}
 					{...bind("scope")}
 				/>
+				<SegmentedField
+					wide
+					label="Manual patch runs start"
+					options={MANUAL_START_OPTIONS}
+					disabled={disabled}
+					{...bind("patch_delay_type")}
+					help={manualHelp}
+				/>
+				{manualDelay && !triggerDelay && (
+					<NumberField
+						label="Delay of manual runs"
+						min={0}
+						max={525600}
+						suffix="minutes"
+						disabled={disabled}
+						{...numberBind("delay_minutes")}
+						{...ownNumber}
+					/>
+				)}
+				{manualFixed && (
+					<TimeField
+						label="Manual runs start at"
+						disabled={disabled}
+						{...bind("fixed_time_utc")}
+						inheritHint="Enter a time. It is not inherited when the fixed time is set here."
+						value={padTime(sc.fixed_time_utc)}
+					/>
+				)}
+				{manualFixed && !showWindow && (
+					<TimezoneField
+						label="Time zone"
+						disabled={disabled}
+						{...bind("timezone")}
+					/>
+				)}
 			</SectionCard>
 
 			{showWindow && (
@@ -347,7 +411,7 @@ export const RunOptionsSection = (props) => {
 
 export const IntegrationsSection = (props) => {
 	const { disabled, idPrefix, mode } = props;
-	const { bind } = bindSection("integrations", props);
+	const { bind, numberBind } = bindSection("integrations", props);
 	return (
 		<SectionCard
 			id={cardId(idPrefix, "integrations")}
@@ -365,6 +429,15 @@ export const IntegrationsSection = (props) => {
 				disabled={disabled}
 				{...bind("compliance_mode")}
 			/>
+			<NumberField
+				label="Compliance scan interval"
+				min={60}
+				max={10080}
+				suffix="minutes"
+				disabled={disabled}
+				help="For hosts whose compliance scanning is Scheduled: 60 minutes to 7 days, 1440 is a day. Agents get a change without Apply: a few at once, many over up to an hour, so that they do not all scan together."
+				{...numberBind("compliance_scan_interval_minutes")}
+			/>
 			<TriStateField
 				label="OpenSCAP"
 				disabled={disabled}
@@ -379,6 +452,36 @@ export const IntegrationsSection = (props) => {
 				label="CVE scanning"
 				disabled={disabled}
 				{...bind("vuln_scanning_enabled")}
+			/>
+		</SectionCard>
+	);
+};
+
+export const ReportingSection = (props) => {
+	const { disabled, idPrefix, mode } = props;
+	const { bind, numberBind } = bindSection("reporting", props);
+	const who = mode === "override" ? "this host" : "this policy's hosts";
+	return (
+		<SectionCard
+			id={cardId(idPrefix, "reporting")}
+			title="Reporting"
+			description={`Whether PatchMon raises an alert when the agent of ${who} goes down. Severity and delivery stay in Reporting, under Alert Lifecycle and Event Rules.`}
+		>
+			<HostDownOffNotice />
+			<TriStateField
+				label="Host agent down alerts"
+				disabled={disabled}
+				{...bind("host_down_alerts")}
+				help="On has no effect while alerts, or the Host agent down alert type, are turned off for the whole server."
+			/>
+			<NumberField
+				label="Regular check: down after"
+				min={1}
+				max={86400}
+				suffix="seconds"
+				disabled={disabled}
+				help="Covers the regular check and the WS pill only. A dropped connection raises the alert at once, whatever is set here; to ignore short ones, set Alert delay in Alert Lifecycle."
+				{...numberBind("host_down_threshold_seconds")}
 			/>
 		</SectionCard>
 	);

@@ -1,4 +1,5 @@
 import api from "./api";
+import { formatPlannedTime } from "./plannedTime";
 import { isWindowsOs } from "./windowsPatching";
 
 export const REBOOT_PERMISSION = "can_reboot_hosts";
@@ -202,7 +203,7 @@ export const rebootHoldText = (held) => {
 	if (!Number.isFinite(until)) {
 		return "The reboot waits for a patch run on this host to finish.";
 	}
-	return `The reboot waits because a patch run ${HELD_RUN_END[held.status] || "ended"} and the agent has not reported its end, so packages may still be changing. It waits until ${new Date(until).toLocaleString()} at the latest. To reboot sooner, restart the host yourself, or complete another patch run on it.`;
+	return `The reboot waits because a patch run ${HELD_RUN_END[held.status] || "ended"} and the agent has not reported its end, so packages may still be changing. It waits until ${formatPlannedTime(until)} at the latest. To reboot sooner, restart the host yourself, or complete another patch run on it.`;
 };
 
 export const latestRebootNotice = (reboot, now = Date.now()) => {
@@ -213,7 +214,7 @@ export const latestRebootNotice = (reboot, now = Date.now()) => {
 			return {
 				kind: "active",
 				label: "Reboot scheduled",
-				message: `A reboot is scheduled for ${new Date(scheduled).toLocaleString()}.`,
+				message: `A reboot is scheduled for ${formatPlannedTime(scheduled)}.`,
 			};
 		}
 		return {

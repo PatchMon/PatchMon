@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -420,7 +421,7 @@ func TestMetadataFetchBudgetPerContextAndProcess(t *testing.T) {
 			t.Fatalf("context a fetch %d refused: %v", i+1, err)
 		}
 	}
-	if err := fetch("a.example"); !isTransient(err) || !strings.Contains(err.Error(), errBudgetExceeded) {
+	if err := fetch("a.example"); !isTransient(err) || !errors.Is(err, errFetchBudget) {
 		t.Fatalf("context a over its sub-budget: %v", err)
 	}
 	for _, host := range []string{"b.example", "c.example"} {
@@ -430,7 +431,7 @@ func TestMetadataFetchBudgetPerContextAndProcess(t *testing.T) {
 			}
 		}
 	}
-	if err := fetch("d.example"); !isTransient(err) || !strings.Contains(err.Error(), errBudgetExceeded) {
+	if err := fetch("d.example"); !isTransient(err) || !errors.Is(err, errFetchBudget) {
 		t.Fatalf("process budget not enforced: %v", err)
 	}
 	if n := h.hits.Load(); n != cimdFetchBudget {

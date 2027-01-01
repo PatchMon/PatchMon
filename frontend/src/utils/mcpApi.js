@@ -71,9 +71,28 @@ const AUDIT_LABELS = {
 	user_connections_revoked: "User's connections revoked",
 	client_metadata_invalid: "Client metadata became invalid",
 	client_metadata_rejected: "Client metadata rejected",
+	client_metadata_unreachable: "Client metadata could not be fetched",
 };
 
 export const describeAuditEvent = (event) => AUDIT_LABELS[event] ?? event;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export const recentUnreachableClient = (audit, now = Date.now()) => {
+	const approvedSince = new Set();
+	for (const row of audit ?? []) {
+		if (now - new Date(row.at).getTime() > DAY_MS) return null;
+		if (row.event === "client_created") return null;
+		if (row.event === "grant_created") approvedSince.add(row.client_id);
+		if (
+			row.event === "client_metadata_unreachable" &&
+			!approvedSince.has(row.client_id)
+		) {
+			return row;
+		}
+	}
+	return null;
+};
 
 const SOURCE_LABELS = {
 	environment: "Environment",

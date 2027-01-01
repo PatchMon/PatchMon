@@ -52,7 +52,9 @@ describe("RunsNeedYou", () => {
 		);
 		expect(onShowGroup.mock.calls[0][0].id).toBe("approval");
 		fireEvent.click(
-			screen.getByRole("button", { name: "1 run failed in the last 24 hours" }),
+			screen.getByRole("button", {
+				name: "1 run or dry run failed in the last 24 hours",
+			}),
 		);
 		expect(onShowGroup.mock.calls[1][0].id).toBe("failed");
 		expect(getRunsNeedingYou).toHaveBeenCalledTimes(1);

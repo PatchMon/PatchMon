@@ -578,6 +578,9 @@ describe("client pages", () => {
 		await settle();
 		expect(screen.queryByText("Full advisory")).toBeNull();
 		expectOnlyOpenThings(server);
+		expect(
+			screen.getByText(/^Next: patching, not before Sunday 4 January 2099/),
+		).not.toHaveTextContent("policy");
 	});
 
 	it.each(["notes", "terminal", "activity", "policy", "compliance"])(

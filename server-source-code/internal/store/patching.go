@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -650,6 +651,8 @@ func NewPatchRunsStore(db database.DBProvider) *PatchRunsStore {
 
 // CreateRunOpts holds optional fields for CreateRun.
 type CreateRunOpts struct {
+	// ValidationRunID is the dry run or the request that led to this run. CreateRun uses up a passed dry run with it, and
+	// returns ErrDryRunNotUsable for any other run.
 	ValidationRunID  *string
 	ApprovedByUserID *string
 	// InitialStatus overrides the default status derivation. When empty the
@@ -685,7 +688,12 @@ type CreateRunOpts struct {
 	RetryOf *string
 	// Actions are the actions of the host's policy when the run was created.
 	Actions []byte
+	// APICredentialID and APICredentialName are the API credential the run was asked for with.
+	APICredentialID, APICredentialName *string
 }
+
+// ErrDryRunNotUsable means the run that was named is not a passed dry run of the host, or was used already.
+var ErrDryRunNotUsable = errors.New("not a dry run that can be used")
 
 // ErrRunAlreadyRetried means the run was already retried by another request.
 var ErrRunAlreadyRetried = errors.New("patch run already retried")
@@ -900,7 +908,8 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 	}
 	d := s.db.DB(ctx)
 	params.PolicySnapshot = clientSnapshot(ctx, params.PolicySnapshot)
-	if !clientscope.IsClient(ctx) && (opts == nil || (len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil && opts.Audit == nil)) {
+	within := apiscope.Groups(ctx)
+	if within == nil && !clientscope.IsClient(ctx) && (opts == nil || (opts.ValidationRunID == nil && len(opts.Items) == 0 && opts.PolicyClaim == nil && opts.ApprovalRecheck == nil && opts.RetryOf == nil && opts.Audit == nil)) {
 		if err := d.Queries.CreatePatchRun(ctx, params); err != nil {
 			return params.ID, mapActiveRunConflict(err)
 		}
@@ -918,10 +927,18 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		return params.ID, err
 	}
 	if err := lockRunHost(ctx, q, hostID); err != nil {
-		if errors.Is(err, ErrPatchRunHostNotFound) && opts.RetryOf != nil {
+		if errors.Is(err, ErrPatchRunHostNotFound) && opts != nil && opts.RetryOf != nil {
 			return params.ID, ErrRetrySourceNotFound
 		}
 		return params.ID, err
+	}
+	if within != nil {
+		if err := lockWithin(ctx, q, hostID, within); err != nil {
+			return params.ID, err
+		}
+	}
+	if opts == nil {
+		opts = &CreateRunOpts{}
 	}
 	if opts.PolicyClaim != nil {
 		if err := lockPolicyClaim(ctx, q, opts.PolicyClaim, hostID, params.ID); err != nil {
@@ -932,6 +949,15 @@ func (s *PatchRunsStore) CreateRun(ctx context.Context, id, hostID, jobID, patch
 		// Taken before the insert so a second retry waits here, not on the one-active-run index.
 		if err := retrySourceError(q.LockPatchRunForRetry(ctx, *opts.RetryOf)); err != nil {
 			return params.ID, err
+		}
+	}
+	if opts.ValidationRunID != nil {
+		n, err := q.UseValidatedDryRun(ctx, db.UseValidatedDryRunParams{ID: *opts.ValidationRunID, HostID: hostID})
+		if err != nil {
+			return params.ID, err
+		}
+		if n == 0 {
+			return params.ID, ErrDryRunNotUsable
 		}
 	}
 	if err := q.CreatePatchRun(ctx, params); err != nil {
@@ -1048,8 +1074,10 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 	var packageVersions []byte
 	var approvalRequired *bool
 	var actions []byte
+	var credentialID, credentialName *string
 	requester := triggeredByUserID
 	if opts != nil {
+		credentialID, credentialName = opts.APICredentialID, opts.APICredentialName
 		actions = opts.Actions
 		approvalRequired = opts.ApprovalRequired
 		if opts.Requester != nil {
@@ -1096,6 +1124,8 @@ func newCreatePatchRunParams(id, hostID, jobID, patchType string, packageName *s
 		ApprovalRequiredByPolicy:  approvalRequired,
 		RequestedByUserIDSnapshot: requester,
 		Actions:                   actions,
+		ApiCredentialID:           credentialID,
+		ApiCredentialName:         credentialName,
 	}, nil
 }
 
@@ -1687,6 +1717,35 @@ func withRunClient(snapshot []byte, clientID string) []byte {
 	return out
 }
 
+// CancelOrphanedDryRunUse cancels a run that was never queued and, in the same transaction, gives back the dry run it used up.
+func (s *PatchRunsStore) CancelOrphanedDryRunUse(ctx context.Context, hostID, runID, dryRunID, errorMessage string) error {
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if err := lockRunHost(ctx, q, hostID); err != nil {
+		return err
+	}
+	n, err := q.MarkPatchRunCancelledByUser(ctx, db.MarkPatchRunCancelledByUserParams{ID: runID, ErrorMessage: nonEmpty(errorMessage)})
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		if err := q.GiveBackDryRun(ctx, dryRunID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+// ApprovedDryRuns returns those of ids that are dry runs with the status approved, with the run that came of each.
+func (s *PatchRunsStore) ApprovedDryRuns(ctx context.Context, ids []string) ([]db.ListApprovedDryRunsRow, error) {
+	return s.db.DB(ctx).Queries.ListApprovedDryRuns(ctx, ids)
+}
+
 // CancelOrphanedRetry cancels a retry whose task never reached the queue and frees the run it retried,
 // so that run can be retried again. Returns the number of runs cancelled.
 func (s *PatchRunsStore) CancelOrphanedRetry(ctx context.Context, hostID, runID, sourceID, errorMessage string) (int64, error) {
@@ -2114,7 +2173,7 @@ func ParseHHMM(s string) (h, m, sec int, err error) {
 	return hh, mm, ss, nil
 }
 
-// nextFixedWallClockUTC returns the next absolute time at which the wall-clock
+// NextFixedWallClockUTC returns the next absolute time at which the wall-clock
 // time hhmm (HH:MM or HH:MM:SS) elapses in loc, on or after now. The result is
 // returned as a UTC instant. Errors on malformed input.
 //
@@ -2127,7 +2186,7 @@ func ParseHHMM(s string) (h, m, sec int, err error) {
 //     wall-clock instants.
 //
 // Both behaviors are documented in the admin guide.
-func nextFixedWallClockUTC(now time.Time, hhmm string, loc *time.Location) (time.Time, error) {
+func NextFixedWallClockUTC(now time.Time, hhmm string, loc *time.Location) (time.Time, error) {
 	h, m, s, err := ParseHHMM(hhmm)
 	if err != nil {
 		return time.Time{}, err
@@ -2166,7 +2225,7 @@ func (s *PatchPoliciesStore) ComputeRunAtWithMeta(policy *db.PatchPolicy, orgTim
 	}
 	if policy.PatchDelayType == "fixed_time" && policy.FixedTimeUtc != nil && *policy.FixedTimeUtc != "" {
 		loc, source, tzName := resolveScheduleLocation(orgTimezone)
-		runAt, err := nextFixedWallClockUTC(now, *policy.FixedTimeUtc, loc)
+		runAt, err := NextFixedWallClockUTC(now, *policy.FixedTimeUtc, loc)
 		if err != nil {
 			return now, ScheduleMeta{Timezone: tzName, Source: source, Err: err}
 		}

@@ -13,7 +13,11 @@ import {
 } from "lucide-react";
 import { memo } from "react";
 import { Link } from "react-router-dom";
-import { formatLiveUptime, formatRelativeTime } from "../../utils/api";
+import {
+	formatDate,
+	formatLiveUptime,
+	formatRelativeTime,
+} from "../../utils/api";
 import {
 	hasConfigVersionMismatch,
 	hasHostIdMismatch,
@@ -27,6 +31,7 @@ import {
 	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
 } from "../../utils/hostStatus";
+import { hostDownSeconds } from "../../utils/hostStatusSentence";
 import {
 	idLabel,
 	KIND_LABELS,
@@ -43,6 +48,10 @@ import HypervisorLogo from "../host/HypervisorLogo";
 import InlineEdit from "../InlineEdit";
 import InlineMultiGroupEdit from "../InlineMultiGroupEdit";
 import InlineToggle from "../InlineToggle";
+import {
+	PatchRunStatusBadge,
+	patchRunStatusLabel,
+} from "../PatchRunStatusBadge";
 import Tooltip from "../ui/Tooltip";
 import { FavouriteStarButton } from "./FavouriteStar";
 
@@ -79,6 +88,8 @@ export const COLUMN_SORT_KEYS = {
 	updates: "updates",
 	security_updates: "security_updates",
 	last_update: "last_update",
+	last_patched: "last_patched",
+	last_patch_status: "last_patch_status",
 };
 
 export const COLUMN_TITLES = {
@@ -94,6 +105,8 @@ export const COLUMN_TITLES = {
 	security_updates: "Security updates",
 	ssg_version: "SCAP Security Guide content version",
 	last_update: "Last report received",
+	last_patched: "Last completed patch run",
+	last_patch_status: "Status of the newest patch run",
 	hypervisor: "Hypervisor this host runs on",
 	guest_id: "ID of this host on its hypervisor",
 };
@@ -118,6 +131,16 @@ const HypervisorValue = ({ hypervisor }) => {
 		</span>
 	);
 };
+
+const LastPatchStatus = ({ host, className = "" }) => (
+	<Link
+		to={`/patching/runs/${encodeURIComponent(host.last_patch_run.id)}`}
+		aria-label={`Last patch run of ${host.friendly_name || "this host"}: ${patchRunStatusLabel(host.last_patch_run)}`}
+		className={`inline-flex items-center rounded hover:brightness-95 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-1 ${className}`}
+	>
+		<PatchRunStatusBadge run={host.last_patch_run} />
+	</Link>
+);
 
 const NotLinked = () => (
 	<span className="text-secondary-500 dark:text-secondary-300">Not linked</span>
@@ -253,7 +276,7 @@ const renderHostCell = (column, host, p) => {
 		tickNow,
 		globalAutoUpdate,
 		hostGroups,
-		hostDownThresholdSeconds,
+		hostDownThresholdSeconds: globalHostDownSeconds,
 		updateIntervalMinutes,
 		onSelect,
 		onRename,
@@ -405,6 +428,10 @@ const renderHostCell = (column, host, p) => {
 				);
 			}
 			const seconds = wsStatus.disconnected_seconds_ago;
+			const hostDownThresholdSeconds = hostDownSeconds(
+				host,
+				globalHostDownSeconds,
+			);
 			const withinGrace =
 				typeof seconds === "number" && seconds <= hostDownThresholdSeconds;
 			const protocol = wsStatus.secure ? "WSS" : "WS";
@@ -628,6 +655,18 @@ const renderHostCell = (column, host, p) => {
 				<div className="text-sm text-secondary-500 dark:text-white">
 					{formatRelativeTime(host.last_update)}
 				</div>
+			);
+		case "last_patched":
+			return (
+				<div className="w-24 whitespace-normal text-sm text-secondary-500 dark:text-white">
+					{host.last_patched_at ? formatDate(host.last_patched_at) : "Never"}
+				</div>
+			);
+		case "last_patch_status":
+			return host.last_patch_run ? (
+				<LastPatchStatus host={host} />
+			) : (
+				<span className="text-xs text-secondary-400 dark:text-white">-</span>
 			);
 		case "ssg_version":
 			return (
@@ -891,6 +930,25 @@ const HostMobileCardImpl = ({
 					</div>
 				)}
 			</div>
+
+			{(has("last_patched") ||
+				(has("last_patch_status") && host.last_patch_run)) && (
+				<div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
+					{has("last_patched") && (
+						<span className="text-secondary-700 dark:text-white">
+							<span className="text-secondary-500 dark:text-white">
+								Last patched:
+							</span>{" "}
+							{host.last_patched_at
+								? formatDate(host.last_patched_at)
+								: "Never"}
+						</span>
+					)}
+					{has("last_patch_status") && host.last_patch_run && (
+						<LastPatchStatus host={host} className="min-h-[44px]" />
+					)}
+				</div>
+			)}
 
 			<div className="flex items-center gap-4 pt-2 border-t border-secondary-200 dark:border-secondary-600">
 				{has("updates") && (

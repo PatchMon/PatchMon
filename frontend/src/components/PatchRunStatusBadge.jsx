@@ -1,3 +1,4 @@
+import { isUsedDryRun, USED_DRY_RUN } from "../utils/runPhases";
 import { QueuedStatusBadge } from "./QueuedStatusBadge";
 
 const STATUS_MAP = {
@@ -65,6 +66,11 @@ const STATUS_MAP = {
 	},
 };
 
+const statusKey = (run) => (run?.stopping ? "stopping" : (run?.status ?? ""));
+
+export const patchRunStatusLabel = (run) =>
+	STATUS_MAP[statusKey(run)]?.label ?? statusKey(run);
+
 /**
  * Status badge for patch runs. For queued or scheduled runs with scheduled_at, shows a countdown timer.
  */
@@ -81,7 +87,7 @@ export function PatchRunStatusBadge({ run }) {
 		);
 	}
 
-	const s = STATUS_MAP[run?.stopping ? "stopping" : status] || {
+	const s = STATUS_MAP[statusKey(run)] || {
 		class: "bg-secondary-100 text-secondary-800",
 		label: status,
 	};
@@ -89,7 +95,7 @@ export function PatchRunStatusBadge({ run }) {
 		<span
 			className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-medium ${s.class}`}
 		>
-			{s.label}
+			{isUsedDryRun(run) ? USED_DRY_RUN : s.label}
 		</span>
 	);
 }

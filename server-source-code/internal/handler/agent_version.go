@@ -66,8 +66,7 @@ func (h *AgentVersionHandler) getLatestVersionFromDNS(ctx context.Context) (stri
 		return "", err
 	}
 	v = strings.TrimSpace(strings.Trim(v, "\"'"))
-	// Validate semver format (x.y.z)
-	if !util.HasVersionPrefix(v) {
+	if !util.ValidConfigVersion(v) {
 		return "", fmt.Errorf("invalid version format: %s", v)
 	}
 	return v, nil

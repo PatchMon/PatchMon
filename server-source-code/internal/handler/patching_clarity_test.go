@@ -359,6 +359,14 @@ func TestFailedAgentReportStoresCause(t *testing.T) {
 		t.Fatalf("GetRun returns the stored cause: %v", got["failure"])
 	}
 
+	clarityExec(t, f.d, `UPDATE patch_runs SET failure_cause = 'unknown', failure_evidence = NULL, shell_output = 'E: Unable to locate package nosuch' WHERE id = $1`, runID)
+	page := clarityCaller{t: t, d: f.d, role: "superadmin"}
+	_, list := page.call(f.h.ListRuns, http.MethodGet, "/patching/runs?status=failed", nil, "")
+	listed := list["runs"].([]any)[0].(map[string]any)["failure"].(map[string]any)
+	if shown := page.getRun(f.h, runID)["failure"].(map[string]any); shown["cause"] != "unknown" || listed["cause"] != "unknown" {
+		t.Fatalf("the page and the list show the stored cause: %v, %v", shown, listed)
+	}
+
 	old := f.runningRun(newAgentHost(t, f.d), "never")
 	clarityExec(t, f.d, `UPDATE patch_runs SET status = 'timed_out', error_message = $2 WHERE id = $1`, old, store.WindowClosedMessage)
 	if fl, _ := (clarityCaller{t: t, d: f.d, role: "superadmin"}).getRun(f.h, old)["failure"].(map[string]any); fl["cause"] != "window_closed" {
@@ -367,6 +375,15 @@ func TestFailedAgentReportStoresCause(t *testing.T) {
 	admin := clarityCaller{t: t, d: f.d, role: "superadmin"}
 	if fl := admin.getRun(f.h, f.runningRun(newAgentHost(t, f.d), "never"))["failure"]; fl != nil {
 		t.Fatalf("a running run has no failure: %v", fl)
+	}
+}
+
+func TestRunFailedTextOfADryRun(t *testing.T) {
+	if got := runFailedText("web-01", true); got != "The preview for web-01 failed. Nothing was installed." {
+		t.Error(got)
+	}
+	if got := runFailedText("web-01", false); got != "Patch run failed on host web-01." {
+		t.Error(got)
 	}
 }
 

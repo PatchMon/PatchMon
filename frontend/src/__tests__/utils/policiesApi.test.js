@@ -117,6 +117,16 @@ describe("error helpers", () => {
 			refusalMessage(err(403, { code: "approval_rules_permission_required" })),
 		).toContain("Manage Approval Rules");
 		expect(
+			refusalMessage(
+				err(403, {
+					code: "patching_permission_required",
+					group_name: "Web",
+				}),
+			),
+		).toBe(
+			'Starting or changing automatic patch runs needs the "Manage Patching" permission. Hosts that join the group "Web" later would be affected.',
+		);
+		expect(
 			refusalMessage(err(503, { code: "coordination_check_busy" })),
 		).toMatch(/Try again/);
 	});

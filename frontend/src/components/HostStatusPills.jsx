@@ -16,6 +16,7 @@ import {
 	READ_ONLY_LABEL,
 	REPORT_REJECTED_LABEL,
 } from "../utils/hostStatus";
+import { hostDownSeconds } from "../utils/hostStatusSentence";
 import { withRebootHint } from "../utils/rebootApi";
 import Tooltip from "./ui/Tooltip";
 
@@ -34,7 +35,7 @@ import Tooltip from "./ui/Tooltip";
  * Props:
  *   host                       — host record from the API
  *   wsStatus                   — { connected, secure, disconnected_seconds_ago } | undefined
- *   hostDownThresholdSeconds   — number, defaults to 30
+ *   hostDownThresholdSeconds   — number, defaults to 30; a threshold from the host's policy wins
  *   compact                    — boolean
  */
 const PILL_BASE =
@@ -120,9 +121,8 @@ const HostStatusPills = ({
 }) => {
 	if (!host) return null;
 
-	const threshold = Number.isFinite(hostDownThresholdSeconds)
-		? hostDownThresholdSeconds
-		: 30;
+	const seconds = hostDownSeconds(host, hostDownThresholdSeconds);
+	const threshold = Number.isFinite(seconds) ? seconds : 30;
 
 	const lastUpdateRel = host.last_update
 		? formatRelativeTime(host.last_update)

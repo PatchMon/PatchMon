@@ -2,6 +2,8 @@ import { Play } from "lucide-react";
 import { formatDate } from "../../utils/api";
 import { loadState } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
+import RunApiCredential from "../patching/RunApiCredential";
+import Tooltip from "../ui/Tooltip";
 import { scanModeText } from "./HostIntegrationsCard";
 import OverviewCard, { Field } from "./OverviewCard";
 
@@ -30,7 +32,7 @@ const HostComplianceCard = ({
 						onClick={scan.run}
 						disabled={scan.disabled}
 						title={scan.title}
-						className="btn-outline gap-2 text-sm min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
+						className="btn-outline gap-2 text-sm md:py-1 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						<Play className="h-4 w-4" />
 						{scan.pending ? "Starting…" : "Run scan"}
@@ -44,9 +46,10 @@ const HostComplianceCard = ({
 			{lastScan?.status === "failed" && (
 				<p className="mb-3 text-sm text-warning-700 dark:text-warning-300">
 					Last scan did not complete: {lastScan.error_message || "Scan failed"}
+					<RunApiCredential run={lastScan} />
 				</p>
 			)}
-			<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+			<div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-3">
 				<Field label="Scanner">
 					<span
 						className={`px-2 py-0.5 rounded text-xs font-medium ${scanner.className}`}
@@ -64,15 +67,21 @@ const HostComplianceCard = ({
 				</Field>
 				<Field label="Last scan">
 					{latest?.completed_at ? formatDate(latest.completed_at) : "-"}
+					{latest && <RunApiCredential run={latest} />}
 				</Field>
 				{profileName && (
-					<Field label="Profile for the next manual scan">{profileName}</Field>
+					<Field label="Profile for next scan">{profileName}</Field>
 				)}
 				{scannerInfo?.content_file && (
 					<Field label="Content file in use">
-						<span className="font-mono break-all">
-							{scannerInfo.content_file}
-						</span>
+						<Tooltip content={scannerInfo.content_file} className="break-all">
+							<button
+								type="button"
+								className="cursor-default text-left font-mono break-all rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
+							>
+								{scannerInfo.content_file.split("/").pop()}
+							</button>
+						</Tooltip>
 					</Field>
 				)}
 			</div>

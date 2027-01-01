@@ -47,10 +47,11 @@ type clientPools struct {
 }
 
 type clientPool struct {
-	db     *database.DB
-	turns  turns
-	usable atomic.Bool
-	hooks  testHooks
+	db      *database.DB
+	turns   turns
+	reports chan struct{}
+	usable  atomic.Bool
+	hooks   testHooks
 }
 
 type testHooks struct {
@@ -83,7 +84,7 @@ func (ps *clientPools) open(normal *database.DB) (*clientPool, error) {
 	if p := ps.byDB[normal]; p != nil {
 		return p, nil
 	}
-	p := &clientPool{hooks: ps.hooks}
+	p := &clientPool{hooks: ps.hooks, reports: make(chan struct{}, reportsRunning)}
 	d, err := normal.Derive(context.Background(), p.configure, func() { ps.forget(normal) })
 	if err != nil {
 		return nil, err

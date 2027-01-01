@@ -19,14 +19,20 @@ const SettingsVersion = 1
 
 // Limits enforced by Validate.
 const (
-	MaxDelayMinutes       = 525600
-	MaxWindowMinutes      = 1440
-	MaxRebootWaitMinutes  = 1440
-	MaxAptLockWaitSeconds = 3600
-	DefaultMaxConcurrent  = 5
-	MaxMaxConcurrent      = 50
-	MaxStaggerSeconds     = 3600
-	MaxOffsetDays         = 27
+	MaxDelayMinutes        = 525600
+	MaxWindowMinutes       = 1440
+	MaxRebootWaitMinutes   = 1440
+	MaxAptLockWaitSeconds  = 3600
+	DefaultMaxConcurrent   = 5
+	MaxMaxConcurrent       = 50
+	MaxStaggerSeconds      = 3600
+	MaxOffsetDays          = 27
+	MinScanIntervalMinutes = 60
+	MaxScanIntervalMinutes = 10080
+	// DefaultScanIntervalMinutes is what an agent uses until it is told otherwise.
+	DefaultScanIntervalMinutes = 1440
+	// MaxHostDownThresholdSeconds is one day.
+	MaxHostDownThresholdSeconds = 86400
 
 	maxTimeOfDay = len("HH:MM:SS")
 	maxTimezone  = 64
@@ -43,6 +49,7 @@ type Settings struct {
 	RunOptions   *RunOptionsDoc   `json:"run_options,omitempty"`
 	Integrations *IntegrationsDoc `json:"integrations,omitempty"`
 	Approval     *ApprovalDoc     `json:"approval,omitempty"`
+	Reporting    *ReportingDoc    `json:"reporting,omitempty"`
 	// Actions run around a patch run. In a host override an empty list means none and a missing key inherits.
 	Actions *[]ActionDoc `json:"actions,omitempty"`
 }
@@ -54,6 +61,12 @@ type ActionDoc = hypervisor.Action
 type ApprovalDoc struct {
 	// ApproverMustDiffer refuses an approval by the user who requested the run.
 	ApproverMustDiffer *bool `json:"approver_must_differ,omitempty"`
+}
+
+// ReportingDoc is the reporting section of a settings document. An unset field follows the global alert settings.
+type ReportingDoc struct {
+	HostDownAlerts           *bool  `json:"host_down_alerts,omitempty"`
+	HostDownThresholdSeconds *int32 `json:"host_down_threshold_seconds,omitempty"`
 }
 
 // NthLast is the Nth value for the last occurrence of a weekday in its month.
@@ -240,11 +253,13 @@ type RunOptionsDoc struct {
 
 // IntegrationsDoc is the integrations section of a settings document.
 type IntegrationsDoc struct {
-	DockerEnabled       *bool   `json:"docker_enabled,omitempty"`
-	ComplianceMode      *string `json:"compliance_mode,omitempty"`
-	OpenSCAPEnabled     *bool   `json:"openscap_enabled,omitempty"`
-	DockerBenchEnabled  *bool   `json:"docker_bench_enabled,omitempty"`
-	VulnScanningEnabled *bool   `json:"vuln_scanning_enabled,omitempty"`
+	DockerEnabled  *bool   `json:"docker_enabled,omitempty"`
+	ComplianceMode *string `json:"compliance_mode,omitempty"`
+	// ComplianceScanIntervalMinutes is how often a host in scheduled mode scans.
+	ComplianceScanIntervalMinutes *int32 `json:"compliance_scan_interval_minutes,omitempty"`
+	OpenSCAPEnabled               *bool  `json:"openscap_enabled,omitempty"`
+	DockerBenchEnabled            *bool  `json:"docker_bench_enabled,omitempty"`
+	VulnScanningEnabled           *bool  `json:"vuln_scanning_enabled,omitempty"`
 }
 
 // FieldError is one invalid field, keyed by its path in the document (e.g. "schedule.trigger").
@@ -343,6 +358,12 @@ func (s Settings) Marshal() ([]byte, error) {
 	return json.Marshal(s)
 }
 
+// Empty reports whether the document sets nothing.
+func (s Settings) Empty() bool {
+	s.Version = 0
+	return s == Settings{}
+}
+
 func (s *Settings) upgrade() {
 	if s.Version == 0 {
 		s.Version = 1
@@ -427,6 +448,10 @@ func (s Settings) Validate() []FieldError {
 	}
 	if i := s.Integrations; i != nil {
 		oneOf("integrations.compliance_mode", i.ComplianceMode, "off", "on_demand", "scheduled")
+		between("integrations.compliance_scan_interval_minutes", i.ComplianceScanIntervalMinutes, MinScanIntervalMinutes, MaxScanIntervalMinutes)
+	}
+	if r := s.Reporting; r != nil {
+		between("reporting.host_down_threshold_seconds", r.HostDownThresholdSeconds, 1, MaxHostDownThresholdSeconds)
 	}
 	return errs
 }
@@ -478,6 +503,13 @@ func (s *Settings) approval() *ApprovalDoc {
 		return &ApprovalDoc{}
 	}
 	return s.Approval
+}
+
+func (s *Settings) reporting() *ReportingDoc {
+	if s == nil || s.Reporting == nil {
+		return &ReportingDoc{}
+	}
+	return s.Reporting
 }
 
 func (s *Settings) integrations() *IntegrationsDoc {

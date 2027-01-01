@@ -135,7 +135,9 @@ func (q *Queries) DeleteOldMCPPatchRequests(ctx context.Context) error {
 }
 
 const finishMCPPatchRequest = `-- name: FinishMCPPatchRequest :exec
-UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now() WHERE id = $1 AND state = 'submitting'
+UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now()
+WHERE id = $1 AND (state = 'submitting'
+    OR (state = 'submitted' AND result->>'resolved_from' IS NOT NULL AND ($3::jsonb)->>'resolved_from' IS NULL))
 `
 
 type FinishMCPPatchRequestParams struct {
@@ -783,6 +785,23 @@ func (q *Queries) MCPHostExists(ctx context.Context, id string) (bool, error) {
 	return exists, err
 }
 
+const recordMCPPatchRequestBeforeRun = `-- name: RecordMCPPatchRequestBeforeRun :execrows
+UPDATE mcp_patch_requests SET result = $2 WHERE id = $1 AND state = 'submitting'
+`
+
+type RecordMCPPatchRequestBeforeRunParams struct {
+	ID     string `json:"id"`
+	Result []byte `json:"result"`
+}
+
+func (q *Queries) RecordMCPPatchRequestBeforeRun(ctx context.Context, arg RecordMCPPatchRequestBeforeRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordMCPPatchRequestBeforeRun, arg.ID, arg.Result)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const revokeMCPOAuthGrant = `-- name: RevokeMCPOAuthGrant :exec
 UPDATE mcp_oauth_grants SET revoked_at = now() WHERE id = $1
 `
@@ -838,7 +857,7 @@ VALUES ($1, $2, $3, 'metadata_document', now(), $4)
 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, redirect_uris = EXCLUDED.redirect_uris,
   metadata_fetched_at = EXCLUDED.metadata_fetched_at, metadata_expires_at = EXCLUDED.metadata_expires_at
 WHERE mcp_oauth_clients.source = 'metadata_document'
-RETURNING enabled
+RETURNING enabled, (xmax = 0)::boolean AS added
 `
 
 type UpsertMCPOAuthMetadataClientParams struct {
@@ -848,14 +867,19 @@ type UpsertMCPOAuthMetadataClientParams struct {
 	MetadataExpiresAt pgtype.Timestamptz `json:"metadata_expires_at"`
 }
 
-func (q *Queries) UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (bool, error) {
+type UpsertMCPOAuthMetadataClientRow struct {
+	Enabled bool `json:"enabled"`
+	Added   bool `json:"added"`
+}
+
+func (q *Queries) UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (UpsertMCPOAuthMetadataClientRow, error) {
 	row := q.db.QueryRow(ctx, upsertMCPOAuthMetadataClient,
 		arg.ID,
 		arg.Name,
 		arg.RedirectUris,
 		arg.MetadataExpiresAt,
 	)
-	var enabled bool
-	err := row.Scan(&enabled)
-	return enabled, err
+	var i UpsertMCPOAuthMetadataClientRow
+	err := row.Scan(&i.Enabled, &i.Added)
+	return i, err
 }

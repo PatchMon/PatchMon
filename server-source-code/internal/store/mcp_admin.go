@@ -85,14 +85,15 @@ type MCPConnection struct {
 }
 
 const (
-	MCPEventClientCreated          = "client_created"
-	MCPEventClientDisabled         = "client_disabled"
-	MCPEventClientEnabled          = "client_enabled"
-	MCPEventSettingsChanged        = "settings_changed"
-	MCPEventUserConnectionsRevoked = "user_connections_revoked"
-	MCPEventGrantRevoked           = "grant_revoked"
-	MCPEventClientMetadataInvalid  = "client_metadata_invalid"
-	MCPEventClientMetadataRejected = "client_metadata_rejected"
+	MCPEventClientCreated             = "client_created"
+	MCPEventClientDisabled            = "client_disabled"
+	MCPEventClientEnabled             = "client_enabled"
+	MCPEventSettingsChanged           = "settings_changed"
+	MCPEventUserConnectionsRevoked    = "user_connections_revoked"
+	MCPEventGrantRevoked              = "grant_revoked"
+	MCPEventClientMetadataInvalid     = "client_metadata_invalid"
+	MCPEventClientMetadataRejected    = "client_metadata_rejected"
+	MCPEventClientMetadataUnreachable = "client_metadata_unreachable"
 )
 
 func optString(s string) *string {
@@ -314,14 +315,17 @@ func (s *MCPAdminStore) RevokeConnection(ctx context.Context, id, userID, actorI
 	return revoked && err == nil, err
 }
 
+const maxDailyClientAudits = 20
+
+// AuditClientOncePerDay writes one row per event and client a day, and maxDailyClientAudits rows per event a day.
 func (s *MCPAdminStore) AuditClientOncePerDay(ctx context.Context, e MCPAuditEntry) (bool, error) {
 	written := false
 	err := s.inTx(ctx, func(q *db.Queries) error {
-		if err := q.LockMCPOAuthAuditKey(ctx, e.Event+":"+e.ClientID); err != nil {
+		if err := q.LockMCPOAuthAuditKey(ctx, e.Event); err != nil {
 			return err
 		}
-		recent, err := q.RecentMCPOAuthAuditExists(ctx, db.RecentMCPOAuthAuditExistsParams{Event: e.Event, ClientID: optString(e.ClientID)})
-		if err != nil || recent {
+		recent, err := q.CountRecentMCPOAuthAudit(ctx, db.CountRecentMCPOAuthAuditParams{Event: e.Event, ClientID: e.ClientID})
+		if err != nil || recent.ForClient > 0 || recent.Total >= maxDailyClientAudits {
 			return err
 		}
 		written = true

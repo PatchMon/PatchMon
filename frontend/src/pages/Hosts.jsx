@@ -84,6 +84,7 @@ import {
 	HOSTS_CHUNK_SIZE,
 	hostCountsQuery,
 	hostFilterOptionsQuery,
+	publicSettingsQuery,
 } from "../queries/pageQueries";
 import {
 	adminHostsAPI,
@@ -396,6 +397,20 @@ const Hosts = () => {
 					order: 5,
 				},
 				{ id: "needs_reboot", label: "Reboot", visible: true, order: 6 },
+				{
+					id: "last_patched",
+					label: "Last patched",
+					visible: true,
+					order: 6,
+					after: "needs_reboot",
+				},
+				{
+					id: "last_patch_status",
+					label: "Last patch status",
+					visible: true,
+					order: 6,
+					after: "needs_reboot",
+				},
 				{ id: "group", label: "Group", visible: true, order: 7 },
 				{ id: "os", label: "OS", visible: true, order: 8 },
 				{ id: "last_update", label: "Last update", visible: true, order: 9 },
@@ -482,7 +497,10 @@ const Hosts = () => {
 						: defaultCol.order;
 				return { ...defaultCol, visible: savedCol.visible, order };
 			}
-			return defaultCol;
+			const anchor = saved_config.find((col) => col.id === defaultCol.after);
+			return typeof anchor?.order === "number"
+				? { ...defaultCol, order: anchor.order }
+				: defaultCol;
 		});
 		const sorted = merged
 			.slice()
@@ -543,6 +561,7 @@ const Hosts = () => {
 		Object.assign(params, columnFilters);
 		params.sort = HOSTS_SORT_FIELDS[sortField] || "last_update";
 		params.order = sortDirection;
+		params.lastPatch = "true";
 		return params;
 	}, [
 		columnFilters,
@@ -669,33 +688,7 @@ const Hosts = () => {
 	});
 	const { data: hostGroups } = groupsQuery;
 
-	// Fetch global settings to check if auto-update master toggle is enabled
-	// Fetch settings to check global auto-update status
-	// Try public endpoint first (works for all users), fallback to full settings if user has permissions
-	const { data: settings } = useQuery({
-		queryKey: ["settings", "public"],
-		queryFn: async () => {
-			try {
-				// Try public endpoint first (available to all authenticated users)
-				return await settingsAPI.getPublic().then((res) => res.data);
-			} catch (error) {
-				// If public endpoint fails, try full settings (requires can_manage_settings)
-				if (
-					!clientMode &&
-					(error.response?.status === 403 || error.response?.status === 401)
-				) {
-					try {
-						return await settingsAPI.get().then((res) => res.data);
-					} catch (_e) {
-						// If both fail, return minimal default
-						return { auto_update: false };
-					}
-				}
-				// For other errors, return minimal default
-				return { auto_update: false };
-			}
-		},
-	});
+	const { data: settings } = useQuery(publicSettingsQuery);
 
 	const { data: hostFilterOptions } = useQuery(hostFilterOptionsQuery);
 
@@ -1207,6 +1200,14 @@ const Hosts = () => {
 					aValue = new Date(a.last_update);
 					bValue = new Date(b.last_update);
 					break;
+				case "last_patched":
+					aValue = a.last_patched_at || "";
+					bValue = b.last_patched_at || "";
+					break;
+				case "last_patch_status":
+					aValue = a.last_patch_run?.status || "";
+					bValue = b.last_patch_run?.status || "";
+					break;
 				case "ssg_version":
 					aValue = a.ssg_version || "";
 					bValue = b.ssg_version || "";
@@ -1447,7 +1448,12 @@ const Hosts = () => {
 	);
 
 	const facetParams = useMemo(() => {
-		const { sort: _sort, order: _order, ...rest } = hostsFilterParams;
+		const {
+			sort: _sort,
+			order: _order,
+			lastPatch: _lastPatch,
+			...rest
+		} = hostsFilterParams;
 		return rest;
 	}, [hostsFilterParams]);
 

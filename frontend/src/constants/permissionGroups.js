@@ -140,7 +140,8 @@ export const PERMISSION_GROUPS = [
 			{
 				key: "can_manage_patching",
 				label: "Manage Patching",
-				description: "Trigger patches, approve runs, manage patch policies",
+				description:
+					"Trigger patches, approve runs, set automatic patching in host policies",
 				icon: Wrench,
 			},
 			{

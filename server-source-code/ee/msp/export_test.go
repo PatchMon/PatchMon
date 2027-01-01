@@ -107,3 +107,5 @@ func EnsureRole(ctx context.Context, d *database.DB) (LoginState, error) { retur
 func GetLoginState(ctx context.Context, d *database.DB) (LoginState, error) {
 	return loginState(ctx, d)
 }
+
+func ClientDBRole() string { return clientDBRole }

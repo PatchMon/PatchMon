@@ -148,23 +148,24 @@ type AuditLog struct {
 }
 
 type AutoEnrollmentToken struct {
-	ID                 string           `json:"id"`
-	TokenName          string           `json:"token_name"`
-	TokenKey           string           `json:"token_key"`
-	TokenSecret        string           `json:"token_secret"`
-	CreatedByUserID    *string          `json:"created_by_user_id"`
-	IsActive           bool             `json:"is_active"`
-	AllowedIpRanges    []string         `json:"allowed_ip_ranges"`
-	MaxHostsPerDay     int32            `json:"max_hosts_per_day"`
-	HostsCreatedToday  int32            `json:"hosts_created_today"`
-	LastResetDate      pgtype.Date      `json:"last_reset_date"`
-	DefaultHostGroupID *string          `json:"default_host_group_id"`
-	CreatedAt          pgtype.Timestamp `json:"created_at"`
-	UpdatedAt          pgtype.Timestamp `json:"updated_at"`
-	LastUsedAt         pgtype.Timestamp `json:"last_used_at"`
-	ExpiresAt          pgtype.Timestamp `json:"expires_at"`
-	Metadata           []byte           `json:"metadata"`
-	Scopes             []byte           `json:"scopes"`
+	ID                  string           `json:"id"`
+	TokenName           string           `json:"token_name"`
+	TokenKey            string           `json:"token_key"`
+	TokenSecret         string           `json:"token_secret"`
+	CreatedByUserID     *string          `json:"created_by_user_id"`
+	IsActive            bool             `json:"is_active"`
+	AllowedIpRanges     []string         `json:"allowed_ip_ranges"`
+	MaxHostsPerDay      int32            `json:"max_hosts_per_day"`
+	HostsCreatedToday   int32            `json:"hosts_created_today"`
+	LastResetDate       pgtype.Date      `json:"last_reset_date"`
+	DefaultHostGroupID  *string          `json:"default_host_group_id"`
+	CreatedAt           pgtype.Timestamp `json:"created_at"`
+	UpdatedAt           pgtype.Timestamp `json:"updated_at"`
+	LastUsedAt          pgtype.Timestamp `json:"last_used_at"`
+	ExpiresAt           pgtype.Timestamp `json:"expires_at"`
+	Metadata            []byte           `json:"metadata"`
+	Scopes              []byte           `json:"scopes"`
+	AllowedHostGroupIds []string         `json:"allowed_host_group_ids"`
 }
 
 type CalendarBuildState struct {
@@ -272,23 +273,25 @@ type ComplianceRule struct {
 }
 
 type ComplianceScan struct {
-	ID            string           `json:"id"`
-	HostID        string           `json:"host_id"`
-	ProfileID     string           `json:"profile_id"`
-	StartedAt     pgtype.Timestamp `json:"started_at"`
-	CompletedAt   pgtype.Timestamp `json:"completed_at"`
-	Status        string           `json:"status"`
-	TotalRules    int32            `json:"total_rules"`
-	Passed        int32            `json:"passed"`
-	Failed        int32            `json:"failed"`
-	Warnings      int32            `json:"warnings"`
-	Skipped       int32            `json:"skipped"`
-	NotApplicable int32            `json:"not_applicable"`
-	Score         *float64         `json:"score"`
-	ErrorMessage  *string          `json:"error_message"`
-	RawOutput     *string          `json:"raw_output"`
-	CreatedAt     pgtype.Timestamp `json:"created_at"`
-	UpdatedAt     pgtype.Timestamp `json:"updated_at"`
+	ID                string           `json:"id"`
+	HostID            string           `json:"host_id"`
+	ProfileID         string           `json:"profile_id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	CompletedAt       pgtype.Timestamp `json:"completed_at"`
+	Status            string           `json:"status"`
+	TotalRules        int32            `json:"total_rules"`
+	Passed            int32            `json:"passed"`
+	Failed            int32            `json:"failed"`
+	Warnings          int32            `json:"warnings"`
+	Skipped           int32            `json:"skipped"`
+	NotApplicable     int32            `json:"not_applicable"`
+	Score             *float64         `json:"score"`
+	ErrorMessage      *string          `json:"error_message"`
+	RawOutput         *string          `json:"raw_output"`
+	CreatedAt         pgtype.Timestamp `json:"created_at"`
+	UpdatedAt         pgtype.Timestamp `json:"updated_at"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
 }
 
 type CoordinationRule struct {
@@ -537,6 +540,11 @@ type Host struct {
 	ComplianceScannerStatus      []byte             `json:"compliance_scanner_status"`
 	ComplianceScannerUpdatedAt   pgtype.Timestamp   `json:"compliance_scanner_updated_at"`
 	ComplianceDefaultProfileID   *string            `json:"compliance_default_profile_id"`
+	ComplianceIntervalSent       *int32             `json:"compliance_interval_sent"`
+	ComplianceIntervalSentAt     pgtype.Timestamptz `json:"compliance_interval_sent_at"`
+	ComplianceIntervalRecheckAt  pgtype.Timestamptz `json:"compliance_interval_recheck_at"`
+	ComplianceIntervalSendingAt  pgtype.Timestamptz `json:"compliance_interval_sending_at"`
+	ComplianceIntervalResent     *int32             `json:"compliance_interval_resent"`
 	HostDownAlertsEnabled        *bool              `json:"host_down_alerts_enabled"`
 	ExpectedPlatform             *string            `json:"expected_platform"`
 	PackageManager               *string            `json:"package_manager"`
@@ -677,6 +685,8 @@ type HostReboot struct {
 	UpdatedAt         pgtype.Timestamp   `json:"updated_at"`
 	Reason            *string            `json:"reason"`
 	CancelRequestedAt pgtype.Timestamptz `json:"cancel_requested_at"`
+	ApiCredentialID   *string            `json:"api_credential_id"`
+	ApiCredentialName *string            `json:"api_credential_name"`
 }
 
 type HostRepository struct {
@@ -1242,6 +1252,8 @@ type PatchRun struct {
 	AgentEndPending             bool             `json:"agent_end_pending"`
 	Actions                     []byte           `json:"actions"`
 	Phase                       *string          `json:"phase"`
+	ApiCredentialID             *string          `json:"api_credential_id"`
+	ApiCredentialName           *string          `json:"api_credential_name"`
 }
 
 type PatchRunItem struct {
@@ -1345,6 +1357,8 @@ type PolicyUpgradeNote struct {
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	AcknowledgedAt   pgtype.Timestamp `json:"acknowledged_at"`
 	Outcome          *string          `json:"outcome"`
+	OldStart         []byte           `json:"old_start"`
+	NewStart         []byte           `json:"new_start"`
 }
 
 type ReleaseNotesAcceptance struct {

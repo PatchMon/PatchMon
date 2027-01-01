@@ -76,7 +76,7 @@ describe("Dashboard tab strip position", () => {
 				</MemoryRouter>
 			</QueryClientProvider>,
 		);
-		const stats = await screen.findByRole("button", { name: /total runs/i });
+		const stats = await screen.findByRole("button", { name: /^runs/i });
 		const strip = screen.getByRole("navigation", {
 			name: "Dashboard sections",
 		});

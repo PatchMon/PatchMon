@@ -47,27 +47,35 @@ const (
 )
 
 type cimdError struct {
-	kind cimdKind
-	err  error
+	kind   cimdKind
+	err    error
+	public string
 }
 
 func (e *cimdError) Error() string { return e.err.Error() }
 func (e *cimdError) Unwrap() error { return e.err }
 
-func transient(err error) error { return &cimdError{kind: cimdTransient, err: err} }
+func transient(err error) error {
+	return &cimdError{kind: cimdTransient, err: err, public: networkFailure(err)}
+}
 
-func transientf(format string, a ...any) error { return transient(fmt.Errorf(format, a...)) }
+func classified(kind cimdKind, format string, a ...any) error {
+	err := fmt.Errorf(format, a...)
+	return &cimdError{kind: kind, err: err, public: err.Error()}
+}
+
+func transientf(format string, a ...any) error { return classified(cimdTransient, format, a...) }
 
 func gone(format string, a ...any) error {
-	return &cimdError{kind: cimdGone, err: fmt.Errorf(format, a...)}
+	return classified(cimdGone, format, a...)
 }
 
 func rejected(format string, a ...any) error {
-	return &cimdError{kind: cimdRejected, err: fmt.Errorf(format, a...)}
+	return classified(cimdRejected, format, a...)
 }
 
 func invalid(format string, a ...any) error {
-	return &cimdError{kind: cimdInvalid, err: fmt.Errorf(format, a...)}
+	return classified(cimdInvalid, format, a...)
 }
 
 func cimdErrorKind(err error) cimdKind {
@@ -83,6 +91,29 @@ func isTransient(err error) bool { return err != nil && cimdErrorKind(err) == ci
 func isInvalid(err error) bool { return err != nil && cimdErrorKind(err) == cimdInvalid }
 
 func isRejected(err error) bool { return err != nil && cimdErrorKind(err) == cimdRejected }
+
+// networkFailure names a failure without the addresses and host names its error text holds.
+func networkFailure(err error) string {
+	var dnsErr *net.DNSError
+	var netErr net.Error
+	var certErr *tls.CertificateVerificationError
+	switch {
+	case errors.As(err, &dnsErr):
+		return "DNS lookup failed"
+	case errors.As(err, &certErr):
+		return "TLS certificate not accepted"
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "connection timed out"
+	}
+	return "connection failed"
+}
+
+func publicFailure(err error) string {
+	if e := (*cimdError)(nil); errors.As(err, &e) {
+		return e.public
+	}
+	return networkFailure(err)
+}
 
 type cimdDialer struct {
 	lookup func(ctx context.Context, host string) ([]netip.Addr, error)

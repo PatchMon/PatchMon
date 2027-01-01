@@ -246,10 +246,6 @@ export const adminHostsAPI = {
 		api.post("/hosts/bulk/groups/add", { hostIds, groupIds }),
 	toggleAutoUpdate: (hostId, autoUpdate) =>
 		api.patch(`/hosts/${hostId}/auto-update`, { auto_update: autoUpdate }),
-	toggleHostDownAlerts: (hostId, enabled) =>
-		api.patch(`/hosts/${hostId}/host-down-alerts`, {
-			host_down_alerts_enabled: enabled,
-		}),
 	forceAgentUpdate: (hostId) => api.post(`/hosts/${hostId}/force-agent-update`),
 	refreshIntegrationStatus: (hostId) =>
 		api.post(`/hosts/${hostId}/refresh-integration-status`),
@@ -455,6 +451,7 @@ export const licenseAPI = {
 	getEntitlements: () => api.get("/license/entitlements"),
 	getStatus: () => api.get("/license/status"),
 	getSupport: () => api.get("/license/support"),
+	getReach: () => api.get("/license/reach", { timeout: 10000 }),
 	activate: (licenceKey) =>
 		api.post(
 			"/license/activate",
@@ -621,7 +618,7 @@ export const formatError = (error) => {
 
 /**
  * Module-level timezone used by all date formatting helpers.
- * Set once via setGlobalTimezone() when settings load.
+ * Set by publicSettingsQuery, the only query that may load the public settings.
  */
 let _globalTimezone = null;
 
@@ -686,6 +683,10 @@ export const versionAPI = {
 	getCurrent: () => api.get("/version/current"),
 	checkUpdates: () => api.get("/version/check-updates"),
 	testSshKey: (data) => api.post("/version/test-ssh-key", data),
+};
+
+export const serverStatusAPI = {
+	get: () => api.get("/server/status"),
 };
 
 // Agent Version API (Settings > Agent Version)
@@ -989,6 +990,7 @@ export const alertsAPI = {
 	resolveAlert: (id) => api.put(`/alerts/${id}/resolve`),
 	getAlertConfig: () => api.get("/alerts/config"),
 	getAlertConfigByType: (alertType) => api.get(`/alerts/config/${alertType}`),
+	getHostDownEnabled: () => api.get("/alerts/config/host_down/enabled"),
 	updateAlertConfig: (alertType, config) =>
 		api.put(`/alerts/config/${alertType}`, config),
 	bulkUpdateAlertConfig: (configs) =>

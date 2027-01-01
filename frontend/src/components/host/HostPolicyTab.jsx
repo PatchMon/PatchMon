@@ -30,8 +30,13 @@ import {
 	CONNECTED_AGENTS_NOTE,
 	pendingApplyState,
 } from "../../utils/pendingConfig";
+import HostDownOffNotice from "../policies/HostDownOffNotice";
 import { NotReadyReason } from "../policies/NotReadyList";
 import TableShell from "../ui/TableShell";
+import ScanIntervalNotice from "./ScanIntervalNotice";
+import SendScanIntervalLink from "./SendScanIntervalLink";
+
+const SCAN_INTERVAL_ROW = "integrations.compliance_scan_interval_minutes";
 
 const SourceBadge = ({ source }) => {
 	const b = sourceBadge(source);
@@ -130,6 +135,15 @@ const HostPolicyTab = ({
 	const docker = dockerAccessState(dockerStatus);
 	const sections = effective ? effectiveRows(effective, osType) : [];
 	const locks = effective ? hostLockRows(effective) : [];
+	const sendAgain = (row) =>
+		canManageHosts &&
+		row.key === SCAN_INTERVAL_ROW &&
+		!effective.compliance_scan_interval_state ? (
+			<SendScanIntervalLink
+				hostId={hostId}
+				otherChanges={pending.pending && !pending.queued}
+			/>
+		) : null;
 
 	return (
 		<div className="flex flex-col gap-4">
@@ -157,6 +171,20 @@ const HostPolicyTab = ({
 						What this host gets from its policies, and where each value comes
 						from. A setting the host's policy.yaml forbids always stays off.
 					</p>
+					{!canEditPolicies ? (
+						<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
+							To change these values, ask someone with the "Manage Policies"
+							permission. Integrations and host agent down alerts also need
+							"Manage Hosts".
+						</p>
+					) : (
+						!canManageHosts && (
+							<p className="mt-1 text-sm text-secondary-600 dark:text-secondary-300">
+								Changing integrations and host agent down alerts also needs the
+								"Manage Hosts" permission.
+							</p>
+						)
+					)}
 				</div>
 				<div className="flex items-center gap-2 flex-shrink-0">
 					{canManageHosts && (
@@ -330,6 +358,18 @@ const HostPolicyTab = ({
 							{section.title}
 						</h3>
 						<div className="flex flex-col gap-3">
+							{section.id === "reporting" && <HostDownOffNotice />}
+							{section.id === "integrations" &&
+								effective.compliance_scan_interval_state && (
+									<ScanIntervalNotice
+										hostId={hostId}
+										state={effective.compliance_scan_interval_state}
+										minutes={
+											effective.integrations?.compliance_scan_interval_minutes
+										}
+										canManageHosts={canManageHosts}
+									/>
+								)}
 							<div className="md:hidden flex flex-col gap-3" data-glass-table>
 								{section.rows.map((row) => (
 									<div
@@ -341,6 +381,7 @@ const HostPolicyTab = ({
 										</p>
 										<div className="text-sm text-secondary-700 dark:text-secondary-200">
 											<ValueText row={row} />
+											{sendAgain(row)}
 										</div>
 										<SourceBadge source={row.source} />
 										<LockNote row={row} />
@@ -373,6 +414,7 @@ const HostPolicyTab = ({
 												</td>
 												<td className="px-3 sm:px-4 py-2 text-sm text-secondary-900 dark:text-white">
 													<ValueText row={row} />
+													{sendAgain(row)}
 													<LockNote row={row} />
 												</td>
 												<td className="px-3 sm:px-4 py-2 text-sm whitespace-nowrap">

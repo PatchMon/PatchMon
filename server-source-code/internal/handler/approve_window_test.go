@@ -49,14 +49,8 @@ func TestApproveRefusesARunThePatchDelayWouldStartAfterItsWindow(t *testing.T) {
 	d := fourEyesDB(t, false, alice, bob)
 	f := newFourEyesFixture(t, d)
 	host := insertBulkTestHost(t, d, "apt")
-	delayed := uuid.NewString()
 	ctx := context.Background()
-	if _, err := d.Exec(ctx, `INSERT INTO patch_policies (id, name, patch_delay_type, delay_minutes, updated_at) VALUES ($1, 'Two hours later', 'delayed', 120, now())`, delayed); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Exec(ctx, `INSERT INTO patch_policy_assignments (id, patch_policy_id, target_type, target_id, updated_at) VALUES ($1, $2, 'host', $3, now())`, uuid.NewString(), delayed, host); err != nil {
-		t.Fatal(err)
-	}
+	timingAssign(t, d, timingPolicy(t, d, "Two hours later", 500, `{"patch_delay_type":"delayed","delay_minutes":120}`), "host", host)
 	run := pendingRunWithDeadline(t, d, host, alice, time.Now().Add(30*time.Minute), nil)
 	before := countRuns(t, d, host)
 	code, body := approveWith(f.h, d, run, bob, `{}`)
@@ -98,8 +92,11 @@ func TestLateRefusalNamesAFixedTimeInItsZone(t *testing.T) {
 		t.Skip(err)
 	}
 	w := &selectedWindow{policyName: "Night shift", loc: loc, end: time.Date(2026, 7, 1, 2, 0, 0, 0, time.UTC)}
-	msg := w.lateRefusal(time.Date(2026, 7, 1, 3, 0, 0, 0, time.UTC), []byte(`{"name":"Early","patch_delay_type":"fixed_time","fixed_time_utc":"04:00","schedule_timezone":"Europe/London"}`))
-	if !strings.Contains(msg, "a fixed time of 04:00 (Europe/London)") || strings.Contains(msg, "UTC") || !strings.Contains(msg, "Patch policy: Early") {
+	msg := w.lateRefusal(time.Date(2026, 7, 1, 3, 0, 0, 0, time.UTC), []byte(`{"name":"Early","patch_delay_type":"fixed_time","fixed_time_utc":"04:00","schedule_timezone":"Europe/London","timing_source":{"kind":"group","policy_id":"p1","policy_name":"Early"}}`))
+	if !strings.Contains(msg, "a fixed time of 04:00 (Europe/London)") || strings.Contains(msg, "UTC") || !strings.Contains(msg, "Policy that sets it: Early") || !strings.Contains(msg, "window: Night shift") {
 		t.Fatalf("message: %s", msg)
+	}
+	if msg = w.lateRefusal(time.Now(), []byte(`{"name":"Early","patch_delay_type":"delayed","delay_minutes":90,"timing_source":{"kind":"host"}}`)); !strings.Contains(msg, "a delay of 90 minutes") || !strings.Contains(msg, "set on the host itself") || strings.Contains(msg, "Early") {
+		t.Fatalf("message for a host's own setting: %s", msg)
 	}
 }

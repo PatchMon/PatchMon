@@ -176,7 +176,7 @@ func (h *HostGroupsHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		before = h.vulnFlips.Before(r.Context(), members)
 	}
 	ruled := h.loopNotes.Touches(r.Context(), []string{id}, nil)
-	if err := h.hostGroups.DeleteChecked(r.Context(), id, h.guard.For(r, hostsInGroup(id))); err != nil {
+	if err := h.hostGroups.DeleteChecked(r.Context(), id, h.guard.ForGroupDelete(r, id)); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}

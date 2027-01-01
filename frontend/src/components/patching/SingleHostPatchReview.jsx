@@ -9,7 +9,6 @@ import {
 } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { formatDate } from "../../utils/api";
 import {
 	snapshotRefusalText,
 	snapshotWarningText,
@@ -29,8 +28,12 @@ import {
 	reviewUnsupportedOs,
 	scheduleDelayed,
 	submitLabel,
+	timingProblem,
+	waitsForApproval,
 } from "../../utils/patchReview";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import { isProxmoxVE, PROXMOX_VE_REBOOT_WARNING } from "../../utils/proxmox";
+import { TIMING_REFRESH_MS } from "../../utils/startTiming";
 import ModalPortal from "../ui/ModalPortal";
 import { useDialogFocus } from "../ui/useDialogFocus";
 import { PatchAnywayRow } from "./FailedDryRunNotice";
@@ -119,6 +122,7 @@ const SingleHostPatchReview = ({
 		queryKey: ["patching-preflight", host.id],
 		queryFn: () => patchingAPI.getPreflight(host.id),
 		staleTime: 10 * 1000,
+		refetchInterval: result || submitting ? false : TIMING_REFRESH_MS,
 	});
 
 	const preflightOs = preflight?.os_type;
@@ -132,12 +136,17 @@ const SingleHostPatchReview = ({
 	const restart = locked
 		? "never"
 		: (restartChoice ?? defaultRestart(preflight));
-	const delayed = scheduleDelayed(preflight);
+	const noStartTime = Boolean(timingProblem(preflight));
+	const delayed = scheduleDelayed(preflight) || noStartTime;
+	const needsNow =
+		noStartTime &&
+		when !== "now" &&
+		!waitsForApproval({ preflight, askApproval, restart });
 	const selfApproves = Boolean(preflight) && onlyApprover(preflight, restart);
 	const waitForApproval = askApproval && !selfApproves;
 	const passedDryRun = draft?.passedDryRun;
 	const notPassed = draft?.notPassed;
-	const formatTime = (iso) => formatDate(iso);
+	const formatTime = (iso) => formatPlannedTime(iso);
 	const sentences = preflight
 		? reviewSentences({
 				hostName,
@@ -371,9 +380,12 @@ const SingleHostPatchReview = ({
 												name="patch-when"
 												value="window"
 												checked={when === "window"}
+												disabled={noStartTime}
 												onChange={setWhen}
 											>
-												{`In its patch window (${formatTime(preflight.schedule.run_at)})`}
+												{noStartTime
+													? "At the time set for this host (none is set)"
+													: `At the time set for this host (${formatTime(preflight.schedule.run_at)})`}
 											</RadioRow>
 											<RadioRow
 												name="patch-when"
@@ -381,7 +393,7 @@ const SingleHostPatchReview = ({
 												checked={when === "now"}
 												onChange={setWhen}
 											>
-												Now
+												{noStartTime ? "Run immediately" : "Now"}
 											</RadioRow>
 										</Section>
 									)}
@@ -523,7 +535,10 @@ const SingleHostPatchReview = ({
 										type="button"
 										onClick={submit}
 										disabled={
-											!preflight || submitting || (notPassed && !patchAnyway)
+											!preflight ||
+											submitting ||
+											needsNow ||
+											(notPassed && !patchAnyway)
 										}
 										className="btn-primary inline-flex items-center justify-center gap-1.5 min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
 									>

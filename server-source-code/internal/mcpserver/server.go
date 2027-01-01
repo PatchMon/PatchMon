@@ -14,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
@@ -25,6 +26,7 @@ const maxCredentialLength = 512
 
 type Server struct {
 	patching  PatchExecutor
+	events    EventRaiser
 	config    Config
 	db        database.DBProvider
 	log       *slog.Logger
@@ -64,6 +66,10 @@ func (s *Server) storage(r *http.Request) *storage {
 func (s *Server) fetchingStorage(r *http.Request) *storage {
 	st := s.storage(r)
 	st.fetch = s.cachedClientMetadata
+	st.added = func(ctx context.Context, c Client) {
+		actor, _ := ctx.Value(middleware.UserIDKey).(string)
+		s.clientAdded(ctx, c, SourceMetadataDocument, actor)
+	}
 	return st
 }
 func (s *Server) provider(st *storage) fosite.OAuth2Provider {
@@ -158,33 +164,33 @@ func credentialTooLong(form url.Values) bool {
 }
 func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	if !formEncoded(r) {
-		fail(w, 400, "invalid_request")
+		failOAuth(w, 400, "invalid_request", "The request is incomplete or not valid.")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16384)
 	if err := r.ParseForm(); err != nil {
-		fail(w, 400, "invalid_request")
+		failOAuth(w, 400, "invalid_request", "The request is incomplete or not valid.")
 		return
 	}
 	for _, values := range r.PostForm {
 		if len(values) != 1 {
-			fail(w, 400, "invalid_request")
+			failOAuth(w, 400, "invalid_request", "The request is incomplete or not valid.")
 			return
 		}
 	}
 	if len(r.URL.Query()) != 0 || credentialTooLong(r.PostForm) {
-		fail(w, 400, "invalid_request")
+		failOAuth(w, 400, "invalid_request", "The request is incomplete or not valid.")
 		return
 	}
 	if hasClientAssertion(r, r.PostForm) {
-		fail(w, 400, "invalid_client")
+		failOAuth(w, 400, "invalid_client", "Only public clients are supported. Client assertions are not accepted.")
 		return
 	}
 	st := s.storage(r)
 	p := s.provider(st)
 	st.requestClient = r.PostForm.Get("client_id")
 	if st.requestClient == "" || r.Header.Get("Authorization") != "" {
-		fail(w, 400, "invalid_client")
+		failOAuth(w, 400, "invalid_client", "Send client_id in the form body, without an Authorization header.")
 		return
 	}
 	grantType := r.PostForm.Get("grant_type")
@@ -193,12 +199,12 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 		resourceOK = true
 	}
 	if (grantType != "authorization_code" && grantType != "refresh_token") || !resourceOK {
-		fail(w, 400, "invalid_request")
+		failOAuth(w, 400, "invalid_request", "The request is incomplete or not valid.")
 		return
 	}
 	tx, err := st.begin(r.Context())
 	if err != nil {
-		fail(w, 500, "server_error")
+		failOAuth(w, 500, "server_error", problemServer.Description)
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
@@ -206,7 +212,7 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if st.revoked {
 			if err := tx.Commit(r.Context()); err != nil {
-				fail(w, 500, "server_error")
+				failOAuth(w, 500, "server_error", problemServer.Description)
 				return
 			}
 			s.auditGrant(r.Context(), st.revokedGrant, "grant_replay_revoked", grantType+" reuse")
@@ -226,7 +232,7 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	if ar.GetGrantedScopes().Has(OfflineAccess) {
 		expires, err := tx.GrantExpiry(r.Context(), ar.GetID())
 		if err != nil {
-			fail(w, 500, "server_error")
+			failOAuth(w, 500, "server_error", problemServer.Description)
 			return
 		}
 		ar.GetSession().SetExpiresAt(fosite.RefreshToken, expires)
@@ -241,11 +247,11 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 	}
 	response.SetExpiresIn(time.Until(ar.GetSession().GetExpiresAt(fosite.AccessToken)))
 	if err = tx.SetAccessGrantExpiry(r.Context(), ar.GetID(), ar.GetSession().GetExpiresAt(fosite.AccessToken)); err != nil {
-		fail(w, 500, "server_error")
+		failOAuth(w, 500, "server_error", problemServer.Description)
 		return
 	}
 	if err = tx.Commit(r.Context()); err != nil {
-		fail(w, 500, "server_error")
+		failOAuth(w, 500, "server_error", problemServer.Description)
 		return
 	}
 	userID, clientID := ar.GetSession().GetSubject(), ar.GetClient().GetID()
@@ -257,16 +263,16 @@ func (s *Server) Token(w http.ResponseWriter, r *http.Request) {
 }
 func (s *Server) Revoke(w http.ResponseWriter, r *http.Request) {
 	if !formEncoded(r) {
-		fail(w, 400, "invalid_request")
+		failOAuth(w, 400, "invalid_request", "The request is incomplete or not valid.")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 16384)
 	if err := r.ParseForm(); err != nil || credentialTooLong(r.PostForm) {
-		fail(w, 400, "invalid_request")
+		failOAuth(w, 400, "invalid_request", "The request is incomplete or not valid.")
 		return
 	}
 	if hasClientAssertion(r, r.PostForm) {
-		fail(w, 400, "invalid_client")
+		failOAuth(w, 400, "invalid_client", "Only public clients are supported. Client assertions are not accepted.")
 		return
 	}
 	st := s.storage(r)

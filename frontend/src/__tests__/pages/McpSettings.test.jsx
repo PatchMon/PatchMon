@@ -13,6 +13,8 @@ import McpSettings from "../../pages/settings/McpSettings";
 
 const mocks = vi.hoisted(() => ({
 	confirm: vi.fn(),
+	settings: {},
+	tenant: null,
 	toast: { success: vi.fn(), error: vi.fn() },
 	api: {
 		getStatus: vi.fn(),
@@ -35,10 +37,10 @@ vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false, isDark: false, reduceMotion: false }),
 }));
 vi.mock("../../contexts/SettingsContext", () => ({
-	useSettings: () => ({ settings: {} }),
+	useSettings: () => ({ settings: mocks.settings }),
 }));
 vi.mock("../../contexts/AuthContext", () => ({
-	useAuth: () => ({ canManageLicense: () => true }),
+	useAuth: () => ({ canManageLicense: () => true, tenant: mocks.tenant }),
 }));
 vi.mock("../../utils/mcpApi", async () => {
 	const actual = await vi.importActual("../../utils/mcpApi");
@@ -81,6 +83,8 @@ const renderPage = (tab) => {
 
 describe("McpSettings", () => {
 	beforeEach(() => {
+		mocks.settings = {};
+		mocks.tenant = null;
 		for (const fn of Object.values(mocks.api)) fn.mockReset();
 		mocks.confirm.mockReset();
 		mocks.toast.success.mockReset();
@@ -89,7 +93,44 @@ describe("McpSettings", () => {
 		mocks.api.getSettings.mockResolvedValue({
 			data: { enabled: true, patching_write_enabled: false, licensed: true },
 		});
+		mocks.api.getActivity.mockResolvedValue({ data: { audit: [] } });
 	});
+
+	it.each([
+		["whoever runs the server", {}, null, "let the server reach that address"],
+		["a hosted instance", { admin_mode: true }, null, "contact support"],
+		["a workspace", {}, { workspace: true }, "ask your provider"],
+	])(
+		"says when a client's metadata could not be fetched, for %s",
+		async (_name, settings, tenant, advice) => {
+			mocks.settings = settings;
+			mocks.tenant = tenant;
+			mocks.api.getActivity.mockResolvedValue({
+				data: {
+					audit: [
+						{
+							at: new Date().toISOString(),
+							client_id: "https://claude.ai/oauth/client",
+							event: "client_metadata_unreachable",
+							detail: "DNS lookup failed",
+						},
+					],
+				},
+			});
+			renderPage();
+			expect(
+				await screen.findByText(
+					"PatchMon could not check an application that tried to connect",
+				),
+			).toBeInTheDocument();
+			expect(
+				screen.getByText(/https:\/\/claude\.ai\/oauth\/client/),
+			).toHaveTextContent(
+				new RegExp(`DNS lookup failed.*Clients tab.*${advice}`),
+			);
+			expect(screen.queryByRole("link")).toBeNull();
+		},
+	);
 
 	it("explains how to set it up when the server has no MCP config", async () => {
 		mocks.api.getStatus.mockRejectedValue({ response: { status: 404 } });
@@ -114,7 +155,15 @@ describe("McpSettings", () => {
 			),
 		).toBeInTheDocument();
 		expect(
+			screen.getByText(/If this server cannot reach claude\.ai/),
+		).toBeInTheDocument();
+		expect(
 			screen.queryByText("Your licence does not include AI assistant access"),
+		).toBeNull();
+		expect(
+			screen.queryByText(
+				"PatchMon could not check an application that tried to connect",
+			),
 		).toBeNull();
 	});
 
@@ -252,12 +301,22 @@ describe("McpSettings", () => {
 
 		it("validates and registers a client", async () => {
 			mocks.api.createClient.mockResolvedValue({
-				data: { id: "new", name: "New client" },
+				data: {
+					id: "new",
+					name: "New client",
+					redirect_uris: ["https://new.example/cb", "http://127.0.0.1:3000/cb"],
+					enabled: true,
+					source: "database",
+				},
 			});
 			renderPage("clients");
 			await screen.findByRole("table", { name: "AI assistant clients" });
 			fireEvent.click(screen.getByRole("button", { name: "Register client" }));
 			const dialog = screen.getByRole("dialog", { name: "Register client" });
+			fireEvent.change(within(dialog).getByLabelText("Application"), {
+				target: { value: "other" },
+			});
+			expect(within(dialog).getByLabelText(/Client ID/)).toHaveValue("");
 
 			fireEvent.change(within(dialog).getByLabelText(/Client ID/), {
 				target: { value: "new" },
@@ -266,7 +325,7 @@ describe("McpSettings", () => {
 				target: { value: "New client" },
 			});
 			fireEvent.change(within(dialog).getByLabelText(/Redirect URIs/), {
-				target: { value: "not a url" },
+				target: { value: "not-a-url" },
 			});
 			const submit = within(dialog).getByRole("button", {
 				name: "Register client",
@@ -294,6 +353,128 @@ describe("McpSettings", () => {
 				expect(
 					screen.queryByRole("dialog", { name: "Register client" }),
 				).toBeNull(),
+			);
+			const setup = screen.getByRole("dialog", { name: "Connect New client" });
+			expect(within(setup).getByText(STATUS.mcp_url)).toBeInTheDocument();
+			expect(within(setup).getByText("new")).toBeInTheDocument();
+		});
+
+		it("shows the Claude Code command after saving and again from the row", async () => {
+			const saved = {
+				id: "claude-code",
+				name: "Claude Code",
+				redirect_uris: ["http://localhost:8080/callback"],
+				enabled: true,
+				source: "database",
+				created_at: "2026-11-01T00:00:00Z",
+			};
+			const command =
+				"claude mcp add --transport http --client-id claude-code --callback-port 8080 patchmon https://pm.example/mcp";
+			mocks.api.createClient.mockResolvedValue({ data: saved });
+			renderPage("clients");
+			await screen.findByRole("table", { name: "AI assistant clients" });
+			mocks.api.listClients.mockResolvedValue({
+				data: [
+					saved,
+					{
+						...saved,
+						id: "https://claude.ai/oauth/x",
+						name: "Doc client",
+						source: "metadata_document",
+					},
+				],
+			});
+			fireEvent.click(screen.getByRole("button", { name: "Register client" }));
+			await act(async () => {
+				fireEvent.click(
+					within(
+						screen.getByRole("dialog", { name: "Register client" }),
+					).getByRole("button", { name: "Register client" }),
+				);
+			});
+			expect(mocks.api.createClient).toHaveBeenCalledWith({
+				id: "claude-code",
+				name: "Claude Code",
+				redirect_uris: ["http://localhost:8080/callback"],
+			});
+			const name = "Connect Claude Code";
+			const setup = await screen.findByRole("dialog", { name });
+			const add = within(setup).getByText(command);
+			const remove = within(setup).getByText("claude mcp remove patchmon");
+			expect(
+				remove.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING,
+			).toBeTruthy();
+			expect(
+				within(setup).getByRole("button", { name: "Copy Claude Code command" }),
+			).toBeInTheDocument();
+			fireEvent.keyDown(document.activeElement, { key: "Escape" });
+			expect(screen.queryByRole("dialog", { name })).toBeNull();
+
+			fireEvent.click(
+				await within(table()).findByRole("button", {
+					name: "Set-up steps for Claude Code",
+				}),
+			);
+			const again = screen.getByRole("dialog", { name });
+			expect(within(again).getByText(command)).toBeInTheDocument();
+			expect(
+				within(table()).queryByRole("button", {
+					name: "Set-up steps for Doc client",
+				}),
+			).toBeNull();
+
+			fireEvent.change(within(again).getByLabelText("Show steps for"), {
+				target: { value: "claude" },
+			});
+			expect(
+				within(again).getByText(/cannot use this client's redirect URIs/),
+			).toBeInTheDocument();
+		});
+
+		it("opens an unrecognised client on Other and says what is untested", async () => {
+			mocks.api.listClients.mockResolvedValue({
+				data: [
+					{
+						id: "inhouse-bot",
+						name: "Bot",
+						redirect_uris: [
+							"http://localhost:3000/callback",
+							"http://127.0.0.1:19876/callback",
+						],
+						enabled: true,
+						source: "database",
+					},
+				],
+			});
+			renderPage("clients");
+			await screen.findByRole("table", { name: "AI assistant clients" });
+			fireEvent.click(
+				within(table()).getByRole("button", { name: "Set-up steps for Bot" }),
+			);
+			const dialog = screen.getByRole("dialog", { name: "Connect Bot" });
+			const choice = within(dialog).getByLabelText("Show steps for");
+			expect(choice).toHaveValue("other");
+			fireEvent.change(choice, { target: { value: "opencode" } });
+			expect(
+				within(dialog).getByText(/have not been tested with PatchMon/),
+			).toBeInTheDocument();
+		});
+
+		it("shows the server's own refusal", async () => {
+			mocks.api.createClient.mockRejectedValue({
+				response: { status: 400, data: { error: "Refused by the server" } },
+			});
+			renderPage("clients");
+			await screen.findByRole("table", { name: "AI assistant clients" });
+			fireEvent.click(screen.getByRole("button", { name: "Register client" }));
+			const dialog = screen.getByRole("dialog", { name: "Register client" });
+			await act(async () => {
+				fireEvent.click(
+					within(dialog).getByRole("button", { name: "Register client" }),
+				);
+			});
+			expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+				"Refused by the server",
 			);
 		});
 

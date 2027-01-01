@@ -21,6 +21,7 @@ import {
 } from "../../utils/complianceProfiles";
 import { failedToLoad } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
+import RunApiCredential from "../patching/RunApiCredential";
 import TableShell from "../ui/TableShell";
 
 const STATUS_CONFIG = {
@@ -377,6 +378,10 @@ const ScanHistoryTab = ({ scanned_hosts }) => {
 															addSuffix: true,
 														})
 													: " -"}
+												<RunApiCredential
+													run={scan}
+													className="max-w-[16rem]"
+												/>
 											</td>
 										</tr>
 									);

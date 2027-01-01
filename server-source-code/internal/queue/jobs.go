@@ -84,6 +84,8 @@ type RunScanPayload struct {
 	EnableRemediation    bool      `json:"enable_remediation"`
 	FetchRemoteResources bool      `json:"fetch_remote_resources"`
 	QueuedAt             time.Time `json:"queued_at,omitempty"`
+	APICredentialID      *string   `json:"api_credential_id,omitempty"`
+	APICredentialName    *string   `json:"api_credential_name,omitempty"`
 }
 
 // RunScanTaskID is the fixed task ID that deduplicates a host's scans.
@@ -947,6 +949,18 @@ func (h *RunPatchHandler) clientRefused(ctx context.Context, runID string) (bool
 	return true, nil
 }
 
+// credentialGone cancels a run that its API credential may not start any more, and reports whether it did.
+func (h *RunPatchHandler) credentialGone(ctx context.Context, runID string) (bool, error) {
+	cancelled, err := h.patchRuns.CancelWithoutCredential(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("check the run's API credential: %w", err)
+	}
+	if cancelled {
+		h.log.Info("run_patch: the run's API credential may not start it any more", "patch_run_id", runID)
+	}
+	return cancelled, nil
+}
+
 // WithGuard checks every run against the licence before it is activated or sent.
 func (h *RunPatchHandler) WithGuard(g PatchGuardFunc) *RunPatchHandler {
 	h.guard = g
@@ -1019,6 +1033,10 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 
 	if refused, err := h.clientRefused(ctx, p.PatchRunID); err != nil || refused {
+		return err
+	}
+
+	if cancelled, err := h.credentialGone(ctx, p.PatchRunID); err != nil || cancelled {
 		return err
 	}
 

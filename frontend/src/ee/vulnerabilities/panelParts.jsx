@@ -3,8 +3,8 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import TableShell from "../../components/ui/TableShell";
-import { formatDate } from "../../utils/api";
 import { patchingAPI } from "../../utils/patchingApi";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import { ErrorPanel, KevBadge, SeverityBadge } from "./shared";
 import { vulnAPI, vulnKeys } from "./vulnApi";
 import { formatCvss } from "./vulnUtils";
@@ -135,7 +135,7 @@ export const windowText = (preview) => {
 	if (!preview) return "-";
 	if (preview.patch_delay_type === "immediate" || !preview.run_at_iso)
 		return "None planned";
-	return formatDate(preview.run_at_iso);
+	return formatPlannedTime(preview.run_at_iso);
 };
 
 const installedText = (list) => {

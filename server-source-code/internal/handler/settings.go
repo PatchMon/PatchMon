@@ -35,9 +35,12 @@ type SettingsHandler struct {
 	cfg       *config.Config
 	resolved  *config.ResolvedConfig
 	// Per-context caches derived from the settings row, dropped on write.
-	evictors  []hostctx.HostEvictor
-	audit     *store.AuditLogsStore
-	lookupTXT func(string) (string, error)
+	evictors    []hostctx.HostEvictor
+	audit       *store.AuditLogsStore
+	policies    *store.PoliciesStore
+	permissions *store.PermissionsStore
+	flips       *VulnScanFlips
+	lookupTXT   func(string) (string, error)
 }
 
 // WithAudit records every environment setting change in the audit log.
@@ -187,6 +190,7 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 		if hostctx.KindOf(ctx) == hostctx.KindWorkspace {
 			lookup = func(string) (string, error) { return currentVersion, nil }
 		}
+		checked := false
 		latestVersion, err := lookup(serverVersionDNS)
 		if err != nil {
 			// Fall back to cached data from settings
@@ -197,13 +201,15 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 			}
 		} else {
 			latestVersion = strings.TrimSpace(strings.Trim(latestVersion, "\"'"))
-			if !util.HasVersionPrefix(latestVersion) {
+			if !util.ValidConfigVersion(latestVersion) {
 				latestVersion = ""
 				if s.LatestVersion != nil {
 					latestVersion = *s.LatestVersion
 				} else {
 					latestVersion = currentVersion
 				}
+			} else {
+				checked = true
 			}
 		}
 
@@ -224,7 +230,8 @@ func (h *SettingsHandler) VersionCheckUpdates(currentVersion string) http.Handle
 				"publishedAt": nil,
 				"htmlUrl":     "https://github.com/PatchMon/PatchMon/releases/tag/v" + latestVersion,
 			}
-
+		}
+		if checked {
 			// Persist to settings so /version/current shows fresh data (like Node versionUpdateCheck job)
 			now := time.Now()
 			s.LastUpdateCheck = &now
@@ -877,6 +884,21 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	stored, err := h.settings.GetFirst(r.Context())
+	if err != nil {
+		writeSettingsEditError(w, err, "Failed to update settings")
+		return
+	}
+	scans, msg := takeComplianceDefaults(req, stored)
+	if msg != "" {
+		Error(w, http.StatusBadRequest, msg)
+		return
+	}
+	if !scans.Empty() && !roleHasPermission(r, h.permissions, "can_manage_hosts") {
+		writePolicyPermissionError(w, errIntegrationsPermission)
+		return
+	}
+
 	var before models.Settings
 	s, err := h.settings.Edit(r.Context(), func(perms *store.PermissionsStore, s *models.Settings) error {
 		before = *s
@@ -896,17 +918,28 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 		writeSettingsEditError(w, err, "Failed to update settings")
 		return
 	}
+	if !scans.Empty() {
+		if err := h.writeComplianceDefaults(r, scans); err != nil {
+			if writePolicyPermissionError(w, err) {
+				return
+			}
+			slog.Error("settings: compliance defaults not written to the default policy", "error", err)
+			Error(w, http.StatusInternalServerError, "The other settings were saved, but the compliance settings were not")
+			return
+		}
+		if stored, err := h.settings.GetFirst(r.Context()); err == nil {
+			s = stored
+		}
+	}
 	h.invalidateContextCaches(r.Context())
 
 	intervalChanged := s.UpdateInterval != before.UpdateInterval && s.UpdateInterval > 0
-	complianceIntervalChanged := s.ComplianceScanInterval != before.ComplianceScanInterval && s.ComplianceScanInterval > 0
 	cacheRefreshChanged := s.PackageCacheRefreshMode != before.PackageCacheRefreshMode || s.PackageCacheRefreshMaxAge != before.PackageCacheRefreshMaxAge
 	aptDisableRetriesChanged := s.AptDisableRetries != before.AptDisableRetries
-	if h.registry != nil && (intervalChanged || complianceIntervalChanged || cacheRefreshChanged || aptDisableRetriesChanged) {
+	if h.registry != nil && (intervalChanged || cacheRefreshChanged || aptDisableRetriesChanged) {
 		msg := map[string]interface{}{
 			"type":                          "settings_update",
 			"update_interval":               s.UpdateInterval,
-			"compliance_scan_interval":      s.ComplianceScanInterval,
 			"package_cache_refresh_mode":    s.PackageCacheRefreshMode,
 			"package_cache_refresh_max_age": s.PackageCacheRefreshMaxAge,
 			"apt_disable_retries":           s.AptDisableRetries,
@@ -924,7 +957,7 @@ func (h *SettingsHandler) Update(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if pushed > 0 {
-			slog.Info("pushed settings_update to connected agents", "interval", s.UpdateInterval, "compliance_scan_interval", s.ComplianceScanInterval, "count", pushed)
+			slog.Info("pushed settings_update to connected agents", "interval", s.UpdateInterval, "count", pushed)
 		}
 	}
 
@@ -1122,15 +1155,6 @@ func applySettingsUpdate(s *models.Settings, req map[string]interface{}, enc *ut
 	}
 	if v, ok := getReqBool(req, "auto_update", "autoUpdate"); ok {
 		s.AutoUpdate = v
-	}
-	if v, ok := getReqString(req, "default_compliance_mode", "defaultComplianceMode"); ok {
-		s.DefaultComplianceMode = v
-	}
-	if v, ok := getReqFloat64(req, "compliance_scan_interval", "complianceScanInterval"); ok {
-		val := int(v)
-		if val >= 60 && val <= 10080 {
-			s.ComplianceScanInterval = val
-		}
 	}
 	if v, ok := getReqString(req, "package_cache_refresh_mode", "packageCacheRefreshMode"); ok {
 		if v == "always" || v == "if_stale" || v == "never" {
