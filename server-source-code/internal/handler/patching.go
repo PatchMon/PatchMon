@@ -314,17 +314,21 @@ func NewPatchingHandler(
 // back to env+config so a transient DB hiccup never silently parks a fixed-time
 // policy in the wrong zone.
 func (h *PatchingHandler) resolveOrgTimezone(ctx context.Context) string {
-	if h.settings == nil {
-		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
+	return orgTimezone(ctx, h.settings, h.cfg, h.log)
+}
+
+func orgTimezone(ctx context.Context, settings *store.SettingsStore, cfg *config.Config, log *slog.Logger) string {
+	if settings == nil {
+		return config.ResolveTimezone(nil, ContextConfig(ctx, cfg))
 	}
-	s, err := h.settings.GetFirst(ctx)
+	s, err := settings.GetFirst(ctx)
 	if err != nil || s == nil {
-		if err != nil {
-			h.log.Warn("patching: resolve org timezone settings load failed", "error", err)
+		if err != nil && log != nil {
+			log.Warn("resolve org timezone settings load failed", "error", err)
 		}
-		return config.ResolveTimezone(nil, ContextConfig(ctx, h.cfg))
+		return config.ResolveTimezone(nil, ContextConfig(ctx, cfg))
 	}
-	return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, h.cfg))
+	return config.ResolveTimezone(s.Timezone, ContextConfig(ctx, cfg))
 }
 
 func isValidPatchUUID(s string) bool {

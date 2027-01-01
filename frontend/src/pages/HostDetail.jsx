@@ -92,6 +92,7 @@ import { MACOS_PATCH_ALL_TITLE } from "../ee/macos/macosAgent";
 import HostVulnerabilitiesTab from "../ee/vulnerabilities/HostVulnerabilitiesTab";
 import { useHostDetailTab } from "../hooks/useHostDetailTab";
 import { usePageRefresh } from "../hooks/usePageRefresh";
+import { usePhoneSection } from "../hooks/usePhoneSection";
 import { useReadinessNotice } from "../hooks/useReadinessNotice";
 import { useTick } from "../hooks/useTick";
 import {
@@ -432,6 +433,12 @@ const HostDetail = () => {
 	const isHypervisor =
 		Boolean(nodeSummary?.reported_at) ||
 		(failedUnknown(nodeSummaryState) && Boolean(listedNode));
+	const phoneSectionRef = useRef(null);
+	const phoneSection =
+		!isDesktop && host && ["activity", "policy"].includes(activeTab)
+			? activeTab
+			: null;
+	usePhoneSection(phoneSection, phoneSectionRef);
 	const mobileGuestsRef = useRef(null);
 	const openGuestsOnMobile =
 		!isDesktop && isHypervisor && activeTab === "guests" && Boolean(host);
@@ -1815,6 +1822,14 @@ const HostDetail = () => {
 			<GuestsTab hostId={hostId} host={host} platform={hypervisorPlatform} />
 		</div>
 	);
+	const mobilePolicy = (
+		<div ref={mobileIntegrationsRef} className="scroll-mt-20">
+			<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
+				Policy
+			</h3>
+			{renderPolicyPanel()}
+		</div>
+	);
 	const showAlertsCard = alertsOn && canViewReports();
 	const notesFillRow = complianceOn !== showAlertsCard;
 
@@ -2139,6 +2154,15 @@ const HostDetail = () => {
 								onPatchSuccess={handlePatchWizardSuccess}
 							/>
 						)}
+						{phoneSection && (
+							<div ref={phoneSectionRef} className="scroll-mt-28">
+								{phoneSection === "policy" ? (
+									mobilePolicy
+								) : (
+									<AgentActivityTab hostId={hostId} canReboot={canReboot} />
+								)}
+							</div>
+						)}
 						{openGuestsOnMobile && mobileGuests}
 						{overview}
 
@@ -2412,12 +2436,7 @@ const HostDetail = () => {
 						{rebootCard(true)}
 
 						{/* Integrations Card */}
-						<div ref={mobileIntegrationsRef} className="scroll-mt-20">
-							<h3 className="text-lg font-semibold text-secondary-900 dark:text-white mb-4">
-								Policy
-							</h3>
-							{renderPolicyPanel()}
-						</div>
+						{phoneSection !== "policy" && mobilePolicy}
 					</div>
 				)}
 
@@ -2755,7 +2774,7 @@ const HostDetail = () => {
 							))}
 
 						{/* Agent Activity (merged Package Reports + Agent Queue) */}
-						{activeTab === "activity" && (
+						{isDesktop && activeTab === "activity" && (
 							<AgentActivityTab hostId={hostId} canReboot={canReboot} />
 						)}
 

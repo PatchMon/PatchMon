@@ -1,12 +1,17 @@
 import { Play } from "lucide-react";
 import { loadState } from "../../utils/loadErrors";
 import { formatPlannedTime } from "../../utils/plannedTime";
+import { startedByCredential } from "../../utils/runOutcome";
 import LoadError from "../LoadError";
-import RunApiCredential from "../patching/RunApiCredential";
 import CutText, { ONE_LINE } from "../ui/CutText";
 import Tooltip from "../ui/Tooltip";
 import { scanModeText } from "./HostIntegrationsCard";
 import OverviewCard, { Field } from "./OverviewCard";
+
+const withStarter = (text, run) =>
+	run?.api_credential_name
+		? `${text.replace(/\.$/, "")}. ${startedByCredential(run)}`
+		: text;
 
 const HostComplianceCard = ({
 	latestQuery,
@@ -46,8 +51,13 @@ const HostComplianceCard = ({
 			)}
 			{lastScan?.status === "failed" && (
 				<p className="mb-3 text-sm text-warning-700 dark:text-warning-300">
-					Last scan did not complete: {lastScan.error_message || "Scan failed"}
-					<RunApiCredential run={lastScan} />
+					<CutText
+						text={withStarter(
+							`Last scan did not complete: ${lastScan.error_message || "Scan failed"}`,
+							lastScan,
+						)}
+						className={ONE_LINE}
+					/>
 				</p>
 			)}
 			<div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-x-4 gap-y-3 lg:gap-y-2">
@@ -67,8 +77,15 @@ const HostComplianceCard = ({
 							: "-"}
 				</Field>
 				<Field label="Last scan">
-					{latest?.completed_at ? formatPlannedTime(latest.completed_at) : "-"}
-					{latest && <RunApiCredential run={latest} />}
+					<CutText
+						text={withStarter(
+							latest?.completed_at
+								? formatPlannedTime(latest.completed_at)
+								: "-",
+							latest,
+						)}
+						className={ONE_LINE}
+					/>
 				</Field>
 				{profileName && (
 					<Field label="Profile for next scan">

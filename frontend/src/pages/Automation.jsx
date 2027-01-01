@@ -17,8 +17,9 @@ import InfoTooltip from "../components/ui/InfoTooltip";
 import StatPill from "../components/ui/StatPill";
 import TableShell from "../components/ui/TableShell";
 import { useToast } from "../contexts/ToastContext";
-import api, { getGlobalTimezone } from "../utils/api";
+import api, { formatDate } from "../utils/api";
 import { failedToLoad } from "../utils/loadErrors";
+import { zoneWhereItDiffers } from "../utils/plannedTime";
 
 const Automation = () => {
 	const toast = useToast();
@@ -38,6 +39,7 @@ const Automation = () => {
 
 	const { data: overview, isLoading: overviewLoading } = overviewQuery;
 	const noFigures = failedToLoad(overviewQuery);
+	const zone = zoneWhereItDiffers(Date.now());
 
 	// Fetch queue statistics
 	useQuery({
@@ -148,255 +150,17 @@ const Automation = () => {
 		}
 	};
 
-	const getNextRunTime = (schedule, _lastRun) => {
-		if (schedule === "Manual only") return "Manual trigger only";
-		if (schedule.includes("Agent-driven")) return "Agent-driven (automatic)";
-		if (schedule === "Daily at midnight") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(0, 0, 0, 0);
-			return tomorrow.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Daily at 12:30 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(0, 30, 0, 0);
-			return tomorrow.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Daily at 1 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(1, 0, 0, 0);
-			return tomorrow.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Daily at 2 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(2, 0, 0, 0);
-			return tomorrow.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Daily at 3 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(3, 0, 0, 0);
-			return tomorrow.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Daily at 4 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(4, 0, 0, 0);
-			return tomorrow.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Daily at 5 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(5, 0, 0, 0);
-			return tomorrow.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Every hour") {
-			const now = new Date();
-			const nextHour = new Date(now);
-			nextHour.setHours(nextHour.getHours() + 1, 0, 0, 0);
-			return nextHour.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Every 30 minutes") {
-			const now = new Date();
-			const nextRun = new Date(now);
-			// Round up to the next 30-minute mark
-			const minutes = now.getMinutes();
-			if (minutes < 30) {
-				nextRun.setMinutes(30, 0, 0);
-			} else {
-				nextRun.setHours(nextRun.getHours() + 1, 0, 0, 0);
-			}
-			return nextRun.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		if (schedule === "Every 5 minutes") {
-			const now = new Date();
-			const nextRun = new Date(now);
-			// Round up to the next 5-minute mark
-			const minutes = now.getMinutes();
-			const nextFive = Math.ceil((minutes + 1) / 5) * 5;
-			if (nextFive >= 60) {
-				nextRun.setHours(nextRun.getHours() + 1, nextFive - 60, 0, 0);
-			} else {
-				nextRun.setMinutes(nextFive, 0, 0);
-			}
-			return nextRun.toLocaleString([], {
-				hour12: true,
-				hour: "numeric",
-				minute: "2-digit",
-				day: "numeric",
-				month: "numeric",
-				year: "numeric",
-				timeZone: getGlobalTimezone() || undefined,
-			});
-		}
-		return "Unknown";
-	};
+	const lastRunText = (automation) =>
+		automation.lastRunTimestamp && automation.status !== "Running"
+			? formatDate(automation.lastRunTimestamp)
+			: automation.lastRun;
 
-	const getNextRunTimestamp = (schedule) => {
-		if (schedule === "Manual only") return Number.MAX_SAFE_INTEGER; // Manual tasks go to bottom
-		if (schedule.includes("Agent-driven")) return Number.MAX_SAFE_INTEGER - 1; // Agent-driven tasks near bottom but above manual
-		if (schedule === "Daily at midnight") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(0, 0, 0, 0);
-			return tomorrow.getTime();
-		}
-		if (schedule === "Daily at 12:30 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(0, 30, 0, 0);
-			return tomorrow.getTime();
-		}
-		if (schedule === "Daily at 1 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(1, 0, 0, 0);
-			return tomorrow.getTime();
-		}
-		if (schedule === "Daily at 2 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(2, 0, 0, 0);
-			return tomorrow.getTime();
-		}
-		if (schedule === "Daily at 3 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(3, 0, 0, 0);
-			return tomorrow.getTime();
-		}
-		if (schedule === "Daily at 4 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(4, 0, 0, 0);
-			return tomorrow.getTime();
-		}
-		if (schedule === "Daily at 5 AM") {
-			const now = new Date();
-			const tomorrow = new Date(now);
-			tomorrow.setDate(tomorrow.getDate() + 1);
-			tomorrow.setHours(5, 0, 0, 0);
-			return tomorrow.getTime();
-		}
-		if (schedule === "Every hour") {
-			const now = new Date();
-			const nextHour = new Date(now);
-			nextHour.setHours(nextHour.getHours() + 1, 0, 0, 0);
-			return nextHour.getTime();
-		}
-		if (schedule === "Every 30 minutes") {
-			const now = new Date();
-			const nextRun = new Date(now);
-			// Round up to the next 30-minute mark
-			const minutes = now.getMinutes();
-			if (minutes < 30) {
-				nextRun.setMinutes(30, 0, 0);
-			} else {
-				nextRun.setHours(nextRun.getHours() + 1, 0, 0, 0);
-			}
-			return nextRun.getTime();
-		}
-		if (schedule === "Every 5 minutes") {
-			const now = new Date();
-			const nextRun = new Date(now);
-			const minutes = now.getMinutes();
-			const nextFive = Math.ceil((minutes + 1) / 5) * 5;
-			if (nextFive >= 60) {
-				nextRun.setHours(nextRun.getHours() + 1, nextFive - 60, 0, 0);
-			} else {
-				nextRun.setMinutes(nextFive, 0, 0);
-			}
-			return nextRun.getTime();
-		}
-		return Number.MAX_SAFE_INTEGER; // Unknown schedules go to bottom
+	const nextRunText = (automation) => {
+		if (automation.schedule.includes("Agent-driven"))
+			return "Agent-driven (automatic)";
+		return automation.nextRunTimestamp
+			? formatDate(automation.nextRunTimestamp)
+			: "Unknown";
 	};
 
 	const triggerManualJob = async (jobType, data = {}) => {
@@ -502,8 +266,8 @@ const Automation = () => {
 						bValue = b.lastRunTimestamp || 0;
 						break;
 					case "nextRunTimestamp":
-						aValue = getNextRunTimestamp(a.schedule);
-						bValue = getNextRunTimestamp(b.schedule);
+						aValue = a.nextRunTimestamp || Number.MAX_SAFE_INTEGER;
+						bValue = b.nextRunTimestamp || Number.MAX_SAFE_INTEGER;
 						break;
 					case "status":
 						aValue = a.status.toLowerCase();
@@ -601,6 +365,11 @@ const Automation = () => {
 					<LoadError query={overviewQuery} what="the scheduled tasks" />
 				) : (
 					<>
+						{zone && (
+							<p className="mb-3 text-xs text-secondary-600 dark:text-secondary-300">
+								Times are in {zone}.
+							</p>
+						)}
 						{/* Mobile Card Layout */}
 						<div className="md:hidden space-y-3">
 							{sortedAutomations.map((automation) => (
@@ -656,7 +425,7 @@ const Automation = () => {
 												Last Run:
 											</span>
 											<span className="text-secondary-900 dark:text-white text-right">
-												{automation.lastRun}
+												{lastRunText(automation)}
 											</span>
 										</div>
 										<div className="flex items-center justify-between gap-3 text-sm">
@@ -664,10 +433,7 @@ const Automation = () => {
 												Next Run:
 											</span>
 											<span className="text-secondary-900 dark:text-white text-right">
-												{getNextRunTime(
-													automation.schedule,
-													automation.lastRun,
-												)}
+												{nextRunText(automation)}
 											</span>
 										</div>
 									</div>
@@ -748,13 +514,10 @@ const Automation = () => {
 												{automation.schedule}
 											</td>
 											<td className="px-3 2xl:px-4 py-2 xl:whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-												{automation.lastRun}
+												{lastRunText(automation)}
 											</td>
 											<td className="px-3 2xl:px-4 py-2 xl:whitespace-nowrap text-sm text-secondary-900 dark:text-white">
-												{getNextRunTime(
-													automation.schedule,
-													automation.lastRun,
-												)}
+												{nextRunText(automation)}
 											</td>
 											<td className="px-3 2xl:px-4 py-2 whitespace-nowrap">
 												{getStatusBadge(automation.status)}

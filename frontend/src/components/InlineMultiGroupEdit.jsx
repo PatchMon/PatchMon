@@ -16,6 +16,7 @@ import {
 	resolveVisiblePills,
 } from "../utils/groupPills";
 import { anchorVertically, clampHorizontally } from "../utils/popoverPosition";
+import GroupPills from "./GroupPills";
 import Tooltip from "./ui/Tooltip";
 
 // Roughly one option row, used only to decide whether the list would rather
@@ -57,6 +58,7 @@ const InlineMultiGroupEdit = ({
 	className = "",
 	disabled = false,
 	compactWhenCrowded = false,
+	oneLine = false,
 }) => {
 	const options = loadedOptions ?? NO_OPTIONS;
 	const [isEditing, setIsEditing] = useState(false);
@@ -357,6 +359,8 @@ const InlineMultiGroupEdit = ({
 						? "Ungrouped"
 						: groupCount(value.length)}
 				</span>
+			) : oneLine ? (
+				<GroupPills groups={displayGroups} />
 			) : compactEnabled ? (
 				<div
 					ref={areaRef}

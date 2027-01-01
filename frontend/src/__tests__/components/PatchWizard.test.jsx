@@ -1622,6 +1622,24 @@ describe("PatchWizard validation lifecycle", () => {
 			expect(patchingAPI.trigger).toHaveBeenCalledTimes(1);
 		});
 
+		it("leaves the validation run waiting where the policy needs a second person", async () => {
+			getEffective.mockResolvedValue({
+				approval: { approver_must_differ: true },
+			});
+			try {
+				await validateAndSubmit(cleanResult);
+				await waitFor(() =>
+					expect(
+						screen.getByText("Waiting for approval by another user"),
+					).toBeInTheDocument(),
+				);
+				expect(patchingAPI.approveRun).not.toHaveBeenCalled();
+				expect(patchingAPI.trigger).toHaveBeenCalledTimes(1);
+			} finally {
+				getEffective.mockReset();
+			}
+		});
+
 		it("triggers afresh when a validated selection changed", async () => {
 			await validateAndSubmit(cleanResult, { deselect: true });
 			await waitFor(() => expect(patchingAPI.trigger).toHaveBeenCalledTimes(2));
@@ -1634,6 +1652,22 @@ describe("PatchWizard validation lifecycle", () => {
 				["pkg-a"],
 			]);
 			expect(opts.dry_run).toBeUndefined();
+		});
+
+		it("says an offline host waits where the policy needs a second person", async () => {
+			getEffective.mockResolvedValue({
+				approval: { approver_must_differ: true },
+			});
+			try {
+				await validateAndSubmit(offlineResult);
+				expect(
+					screen.getByText(/once approved and back online/),
+				).toBeInTheDocument();
+				expect(screen.queryByText(/will patch without validation/)).toBeNull();
+				expect(patchingAPI.approveRun).not.toHaveBeenCalled();
+			} finally {
+				getEffective.mockReset();
+			}
 		});
 
 		it("says an offline host will patch without validation", async () => {
@@ -2098,4 +2132,91 @@ describe("PatchWizard host policy on the Timing step", () => {
 			await screen.findByText("Host policy: Weekly window"),
 		).toBeInTheDocument();
 	});
+});
+
+describe("PatchWizard approval and timing", () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			patch_delay_type: "immediate",
+		});
+		const answer = { patch_run_id: "r", run_at: null };
+		patchingAPI.trigger.mockResolvedValue(answer);
+		patchingAPI.triggerBulk.mockImplementation(async (hostIds) => ({
+			created: hostIds.map((host_id) => ({ host_id, ...answer })),
+			skipped: [],
+		}));
+	});
+	afterEach(() => getEffective.mockReset());
+
+	const cases = [];
+	for (const count of [1, 3])
+		for (const decision of ["approve_now", "submit"])
+			for (const timing of ["default", "immediate"])
+				for (const held of count === 1 ? [0, 1] : [0, 1, 3])
+					cases.push({ count, decision, timing, held });
+
+	it.each(cases)(
+		"$count host(s), $decision, $timing timing, $held with a second approver",
+		async ({ count, decision, timing, held }) => {
+			const presetHosts = HOSTS.slice(0, count);
+			getEffective.mockImplementation(async (id) => ({
+				approval: {
+					approver_must_differ:
+						presetHosts.findIndex((h) => h.id === id) < held,
+				},
+			}));
+			renderWizard(presetHosts, { initialStep: 0 });
+			if (timing === "immediate") {
+				const choices = screen
+					.getAllByRole("combobox")
+					.filter((s) => s.querySelector('option[value="immediate"]'));
+				expect(choices).toHaveLength(count);
+				for (const choice of choices)
+					fireEvent.change(choice, { target: { value: "immediate" } });
+			}
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			if (decision === "submit")
+				await clickAndSettle(
+					screen.getByRole("button", { name: /^Submit for approval/ }),
+				);
+			const step = () => screen.getByRole("dialog").textContent;
+			if (decision === "submit") {
+				await waitFor(() =>
+					expect(step().includes("no one else can approve")).toBe(held < count),
+				);
+				expect(step()).not.toContain("another person's");
+			} else if (held === 0) {
+				await act(() => Promise.resolve());
+				expect(step()).not.toMatch(
+					/another person|waits? for approval\. (?!Review)/,
+				);
+				expect(step()).not.toContain("this creates");
+			} else {
+				await waitFor(() => expect(step()).toContain("another person's"));
+			}
+			await clickAndSettle(screen.getByRole("button", { name: /Next/ }));
+			const waiting = decision === "submit" ? count : held;
+			await waitFor(() =>
+				expect(screen.queryAllByText("After it is approved")).toHaveLength(
+					waiting,
+				),
+			);
+			await clickAndSettle(
+				screen.getByRole("button", {
+					name: /^(Queue & patch|Submit for approval|Submit \d+ hosts)/,
+				}),
+			);
+			const sent = JSON.stringify([
+				...patchingAPI.trigger.mock.calls,
+				...patchingAPI.triggerBulk.mock.calls,
+			]);
+			expect(sent.includes('"pending_approval":true')).toBe(
+				decision === "submit",
+			);
+			expect(sent.includes('"schedule_override":"immediate"')).toBe(
+				decision === "approve_now" && timing === "immediate",
+			);
+		},
+	);
 });

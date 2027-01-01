@@ -685,8 +685,8 @@ const Integrations = () => {
 												key={token.id}
 												className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
 											>
-												<div className="flex justify-between items-start">
-													<div className="flex-1">
+												<div className="flex flex-col sm:flex-row justify-between items-start gap-3">
+													<div className="flex-1 min-w-0 w-full">
 														<div className="flex items-center gap-2 flex-wrap">
 															<h4 className="font-medium text-secondary-900 dark:text-white">
 																{token.token_name}
@@ -713,7 +713,7 @@ const Integrations = () => {
 														</div>
 														<div className="mt-2 space-y-1 text-sm text-secondary-600 dark:text-white">
 															<div className="flex items-center gap-2">
-																<span className="font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
+																<span className="min-w-0 break-all font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
 																	{token.token_key}
 																</span>
 																<button
@@ -799,7 +799,7 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() => open_edit_modal(token)}
-															className="px-3 py-1 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
+															className="px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
 														>
 															Edit
 														</button>
@@ -808,7 +808,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -821,7 +821,8 @@ const Integrations = () => {
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-red-600 hover:text-red-800 dark:text-red-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>
@@ -908,8 +909,8 @@ const Integrations = () => {
 												key={token.id}
 												className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
 											>
-												<div className="flex justify-between items-start">
-													<div className="flex-1">
+												<div className="flex flex-col sm:flex-row justify-between items-start gap-3">
+													<div className="flex-1 min-w-0 w-full">
 														<div className="flex items-center gap-2 flex-wrap">
 															<h4 className="font-medium text-secondary-900 dark:text-white">
 																{token.token_name}
@@ -929,7 +930,7 @@ const Integrations = () => {
 														</div>
 														<div className="mt-2 space-y-1 text-sm text-secondary-600 dark:text-white">
 															<div className="flex items-center gap-2">
-																<span className="font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
+																<span className="min-w-0 break-all font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
 																	{token.token_key}
 																</span>
 																<button
@@ -1000,7 +1001,7 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() => open_edit_modal(token)}
-															className="px-3 py-1 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
+															className="px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
 														>
 															Edit
 														</button>
@@ -1009,7 +1010,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -1045,7 +1046,8 @@ const Integrations = () => {
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-red-600 hover:text-red-800 dark:text-red-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>
@@ -1412,7 +1414,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -1425,7 +1427,8 @@ const Integrations = () => {
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-red-600 hover:text-red-800 dark:text-red-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>

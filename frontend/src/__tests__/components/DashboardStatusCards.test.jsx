@@ -216,6 +216,20 @@ describe("ServerStatusCard", () => {
 		expect(block("Redis").textContent).toMatch(/^Redis(Healthy|Checking)$/);
 	});
 
+	it.each([
+		["fill the card with all figures", true],
+		["stay at the top without them", false],
+	])("lets the rows %s", async (_name, can_manage_settings) => {
+		answer(200, HEALTHY);
+		auth.permissions = { can_manage_settings };
+		show(<ServerStatusCard />);
+		if (can_manage_settings) await screen.findByText("PatchMon server");
+		await waitFor(() => expect(row("Redis")).toHaveTextContent("Healthy"));
+		expect(block("Redis").classList.contains("flex-1")).toBe(
+			can_manage_settings,
+		);
+	});
+
 	it("does not ask for the figures without that permission", async () => {
 		answer(200, HEALTHY);
 		show(<ServerStatusCard />);
