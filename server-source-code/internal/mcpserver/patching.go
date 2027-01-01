@@ -15,7 +15,7 @@ import (
 
 type PatchExecutor interface {
 	PreviewSelectedPatch(context.Context, string, []string) (map[string]interface{}, error)
-	SubmitSelectedPatch(context.Context, string, []string, string, json.RawMessage) (map[string]interface{}, error)
+	SubmitSelectedPatch(context.Context, string, []string, string, json.RawMessage, func(map[string]interface{}) error) (map[string]interface{}, error)
 }
 
 func (s *Server) SetPatchExecutor(executor PatchExecutor) { s.patching = executor }
@@ -187,10 +187,17 @@ func failedSubmission(result []byte) error {
 	return errors.New("patch submission failed and no job was created. Review the host and create a new preview if you still want to install these updates. Detail (" + untrustedNotice + "): " + string(detail))
 }
 
-func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchRequestsStore, id string, prior store.MCPPatchRequestState) (any, error) {
+func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchRequestsStore, id string, owner store.MCPPatchRequestOwner, prior store.MCPPatchRequestState) (any, error) {
 	if prior.State == "submitting" {
 		run, err := store.NewPatchRunsStore(s.db).GetByID(ctx, prior.RunID)
+		if err == nil && run != nil {
+			// The submit stores what it knows before it creates the run, so only a read made after finding the run has it.
+			if prior, err = requests.State(ctx, id, owner); err != nil {
+				return nil, errors.New("unable to read the submission; retry this same preview ID")
+			}
+		}
 		switch {
+		case prior.State != "submitting":
 		case err == nil && run != nil && run.Status == "cancelled":
 			raw, _ := json.Marshal(map[string]any{"error": "the patch run was cancelled before it started"})
 			if err := requests.Finish(ctx, id, "failed", raw); err != nil {
@@ -199,9 +206,9 @@ func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchR
 			return nil, failedSubmission(raw)
 		case err == nil && run != nil:
 			resolved := map[string]any{"run_id": prior.RunID, "resolved_from": "patch_runs", "pending_approval": run.Status == "pending_approval"}
-			var preview map[string]any
-			if _ = json.Unmarshal(prior.Snapshot, &preview); mayLackSnapshot(preview) {
-				resolved["snapshot_warnings"] = preview["snapshot_warnings"]
+			var known map[string]any
+			if _ = json.Unmarshal(prior.Result, &known); mayLackSnapshot(known) {
+				resolved["snapshot_warnings"] = known["snapshot_warnings"]
 			}
 			raw, _ := json.Marshal(resolved)
 			if err := requests.Finish(ctx, id, "submitted", raw); err != nil {
@@ -252,7 +259,7 @@ func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID 
 		if prior.State == "preview" {
 			return nil, errors.New("preview expired or unavailable; create a new preview")
 		}
-		return s.replaySubmission(ctx, requests, id, prior)
+		return s.replaySubmission(ctx, requests, id, owner, prior)
 	}
 	hostID, runID := claim.HostID, claim.RunID
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), dispatchTimeout)
@@ -263,7 +270,13 @@ func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID 
 		_ = requests.Finish(dctx, id, "failed", raw)
 		return nil, failedSubmission(raw)
 	}
-	result, submitErr := s.patching.SubmitSelectedPatch(context.WithValue(dctx, middleware.UserIDKey, userID), hostID, names, runID, claim.Snapshot)
+	result, submitErr := s.patching.SubmitSelectedPatch(context.WithValue(dctx, middleware.UserIDKey, userID), hostID, names, runID, claim.Snapshot, func(known map[string]interface{}) error {
+		raw, err := json.Marshal(known)
+		if err != nil {
+			return err
+		}
+		return requests.RecordBeforeRun(dctx, id, raw)
+	})
 	rctx, rcancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
 	defer rcancel()
 	state := "submitted"

@@ -135,7 +135,9 @@ func (q *Queries) DeleteOldMCPPatchRequests(ctx context.Context) error {
 }
 
 const finishMCPPatchRequest = `-- name: FinishMCPPatchRequest :exec
-UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now() WHERE id = $1 AND state = 'submitting'
+UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now()
+WHERE id = $1 AND (state = 'submitting'
+    OR (state = 'submitted' AND result->>'resolved_from' IS NOT NULL AND ($3::jsonb)->>'resolved_from' IS NULL))
 `
 
 type FinishMCPPatchRequestParams struct {
@@ -285,7 +287,7 @@ func (q *Queries) GetMCPOAuthSessionForUpdate(ctx context.Context, arg GetMCPOAu
 }
 
 const getMCPPatchRequestState = `-- name: GetMCPPatchRequestState :one
-SELECT state, run_id, snapshot, result, updated_at FROM mcp_patch_requests WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4
+SELECT state, run_id, result, updated_at FROM mcp_patch_requests WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4
 `
 
 type GetMCPPatchRequestStateParams struct {
@@ -298,7 +300,6 @@ type GetMCPPatchRequestStateParams struct {
 type GetMCPPatchRequestStateRow struct {
 	State     string             `json:"state"`
 	RunID     string             `json:"run_id"`
-	Snapshot  []byte             `json:"snapshot"`
 	Result    []byte             `json:"result"`
 	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
@@ -314,7 +315,6 @@ func (q *Queries) GetMCPPatchRequestState(ctx context.Context, arg GetMCPPatchRe
 	err := row.Scan(
 		&i.State,
 		&i.RunID,
-		&i.Snapshot,
 		&i.Result,
 		&i.UpdatedAt,
 	)
@@ -783,6 +783,23 @@ func (q *Queries) MCPHostExists(ctx context.Context, id string) (bool, error) {
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const recordMCPPatchRequestBeforeRun = `-- name: RecordMCPPatchRequestBeforeRun :execrows
+UPDATE mcp_patch_requests SET result = $2 WHERE id = $1 AND state = 'submitting'
+`
+
+type RecordMCPPatchRequestBeforeRunParams struct {
+	ID     string `json:"id"`
+	Result []byte `json:"result"`
+}
+
+func (q *Queries) RecordMCPPatchRequestBeforeRun(ctx context.Context, arg RecordMCPPatchRequestBeforeRunParams) (int64, error) {
+	result, err := q.db.Exec(ctx, recordMCPPatchRequestBeforeRun, arg.ID, arg.Result)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const revokeMCPOAuthGrant = `-- name: RevokeMCPOAuthGrant :exec

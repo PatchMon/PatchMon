@@ -5607,7 +5607,7 @@ An assistant asks for some of these OAuth scopes. Each one also needs role permi
 | `list_host_packages` | A host's installed packages | `hosts:read`, `packages:read` |
 | `list_host_updates` | A host's packages with pending updates, with security flags | `hosts:read`, `packages:read` |
 | `summarize_updates` | Counts of pending and security updates across the fleet or one host group | `hosts:read`, `packages:read` |
-| `list_host_groups` | Host group names and member counts | `hosts:read` |
+| `list_host_groups` | Host group IDs, names and member counts | `hosts:read` |
 | `list_host_repositories` | A host's repositories: name, distribution, type, enabled and security status. URLs and descriptions are left out because they can contain credentials | `hosts:read`, `repositories:read` |
 | `preview_selected_updates` | Prepare a preview for 1 to 100 named updates on one host. Contacts no host | `hosts:read`, `packages:read`, `patching:read` |
 | `submit_selected_updates` | Install the updates in a preview | `hosts:read`, `packages:read`, `patching:read`, `patching:write` |

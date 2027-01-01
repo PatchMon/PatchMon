@@ -539,7 +539,11 @@ func TestMCPPatchSaysWhenThereMayBeNoSnapshot(t *testing.T) {
 	checkWarning("a rule added after the preview", out["untrusted"].(map[string]any)["result"])
 	cancelRuns()
 
-	preview := previewData()
+	r := f.callWithArgs(f.token, "preview_selected_updates", map[string]any{"host_id": f.host, "package_names": []string{f.names}})
+	if strings.Contains(r.Body.String(), "10.20.30.40") || strings.Contains(r.Body.String(), "must-not-leak") {
+		t.Errorf("preview: %s", r.Body.String())
+	}
+	preview := patchData(t, r)
 	id := preview["preview_id"].(string)
 	checkWarning("preview", preview["preview"].(map[string]any)["untrusted"])
 	if !hasNote(preview["execution_note"]) {
@@ -549,10 +553,7 @@ func TestMCPPatchSaysWhenThereMayBeNoSnapshot(t *testing.T) {
 	if err := f.db.RawQueryRow(ctx, `SELECT count(*) FROM patch_runs WHERE host_id=$1 AND status <> 'cancelled'`, f.host).Scan(&runs); err != nil || runs != 0 {
 		t.Fatalf("preview created a run: %d %v", runs, err)
 	}
-	for _, step := range []string{"submit", "replay", "replay after a lost result"} {
-		if step == "replay after a lost result" {
-			f.exec(`UPDATE mcp_patch_requests SET state='submitting', result=NULL WHERE id=$1`, id)
-		}
+	for _, step := range []string{"submit", "replay"} {
 		r := f.submit(id)
 		out := patchData(t, r)
 		checkWarning(step, out["untrusted"].(map[string]any)["result"])
@@ -583,4 +584,87 @@ func scheduleOf(trigger string) *atomic.Pointer[policy.ScheduleSettings] {
 	p := &atomic.Pointer[policy.ScheduleSettings]{}
 	p.Store(&policy.ScheduleSettings{Trigger: trigger})
 	return p
+}
+
+// retryBeforeResult retries a submit after its run is created and before its result is stored.
+type retryBeforeResult struct {
+	PatchExecutor
+	before, retry func()
+}
+
+func (e retryBeforeResult) SubmitSelectedPatch(ctx context.Context, hostID string, names []string, runID string, snapshot json.RawMessage, beforeCreate func(map[string]interface{}) error) (map[string]interface{}, error) {
+	e.before()
+	out, err := e.PatchExecutor.SubmitSelectedPatch(ctx, hostID, names, runID, snapshot, beforeCreate)
+	e.retry()
+	return out, err
+}
+
+func TestMCPPatchRetryCarriesTheSubmitsSnapshotWarning(t *testing.T) {
+	const setRule = `INSERT INTO host_policy_overrides (host_id, settings) VALUES ($1, '{"version":1,"actions":[{"phase":"pre","kind":"guest_snapshot","on_failure":"continue","keep_days":3}]}'::jsonb)`
+	const dropRule = `DELETE FROM host_policy_overrides WHERE host_id=$1`
+	for _, tc := range []struct {
+		name           string
+		atPreview      bool
+		atSubmit       bool
+		beforePreview  string
+		beforeSubmit   string
+		loseTheOutcome bool
+	}{
+		{"warning only at submit, outcome never stored", false, true, "", setRule, true},
+		{"warning only at submit, retry before the outcome", false, true, "", setRule, false},
+		{"warning only at preview, outcome never stored", true, false, setRule, dropRule, true},
+		{"warning only at preview, retry before the outcome", true, false, setRule, dropRule, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newPatchFixture(t)
+			f.patching.WithReadiness(handler.NewGuestReadiness(f.db, agentregistry.New()))
+			if tc.beforePreview != "" {
+				f.exec(tc.beforePreview, f.host)
+			}
+			preview := patchData(t, f.callWithArgs(f.token, "preview_selected_updates", map[string]any{"host_id": f.host, "package_names": []string{f.names}}))
+			if got := strings.Contains(preview["execution_note"].(string), noSnapshotNote); got != tc.atPreview {
+				t.Fatalf("warning at preview: %v", got)
+			}
+			id := preview["preview_id"].(string)
+			check := func(what string, r *httptest.ResponseRecorder) map[string]any {
+				t.Helper()
+				out := patchData(t, r)
+				note, _ := out["note"].(string)
+				result, _ := out["untrusted"].(map[string]any)["result"].(map[string]any)
+				if _, found := result["snapshot_warnings"]; found != tc.atSubmit || strings.Contains(note, noSnapshotNote) != tc.atSubmit {
+					t.Errorf("%s: want warning %v: %v", what, tc.atSubmit, out)
+				}
+				return result
+			}
+			f.s.SetPatchExecutor(retryBeforeResult{f.patching, func() { f.exec(tc.beforeSubmit, f.host) }, func() {
+				check("retry", f.submit(id))
+				if tc.loseTheOutcome {
+					f.exec(`UPDATE mcp_patch_requests SET id=$2 WHERE id=$1`, id, "away-"+id)
+				}
+			}})
+			r := f.submit(id)
+			if tc.loseTheOutcome {
+				f.exec(`UPDATE mcp_patch_requests SET id=$2 WHERE id=$1`, "away-"+id, id)
+				check("later replay", f.submit(id))
+				return
+			}
+			check("submit", r)
+			if result := check("later replay", f.submit(id)); result["resolved_from"] != nil || result["patch_run_id"] == nil {
+				t.Errorf("the submit's own result was not kept: %v", result)
+			}
+		})
+	}
+}
+
+func TestMCPPatchCreatesNoRunItCannotRecord(t *testing.T) {
+	f := newPatchFixture(t)
+	id := f.preview()
+	f.s.SetPatchExecutor(retryBeforeResult{f.patching, func() { f.exec(`UPDATE mcp_patch_requests SET state='failed' WHERE id=$1`, id) }, func() {}})
+	if b := f.submit(id).Body.String(); !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "Unable to record the submission") {
+		t.Errorf("submit: %s", b)
+	}
+	var runs int
+	if err := f.db.RawQueryRow(context.Background(), `SELECT count(*) FROM patch_runs WHERE host_id=$1`, f.host).Scan(&runs); err != nil || runs != 0 {
+		t.Errorf("runs = %d, %v", runs, err)
+	}
 }

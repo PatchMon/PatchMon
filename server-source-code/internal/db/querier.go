@@ -1304,6 +1304,7 @@ type Querier interface {
 	RecordAccountLinkServerError(ctx context.Context, arg RecordAccountLinkServerErrorParams) error
 	RecordAccountLinkServerOK(ctx context.Context, arg RecordAccountLinkServerOKParams) error
 	RecordHostSeat(ctx context.Context, arg RecordHostSeatParams) error
+	RecordMCPPatchRequestBeforeRun(ctx context.Context, arg RecordMCPPatchRequestBeforeRunParams) (int64, error)
 	RecordRefreshFailure(ctx context.Context, arg RecordRefreshFailureParams) (int64, error)
 	RecordSettingsMetricsSent(ctx context.Context, arg RecordSettingsMetricsSentParams) error
 	RecordSettingsVersionCheck(ctx context.Context, arg RecordSettingsVersionCheckParams) error

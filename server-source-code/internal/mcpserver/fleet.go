@@ -53,7 +53,7 @@ func (s *Server) addInventoryTools(server *mcp.Server, check func(context.Contex
 		}
 		return nil, map[string]any{"hosts_with_updates": sum.Hosts, "pending_updates": sum.Updates, "security_updates": sum.Security, "newest_package_check": sum.Newest, "group_id": in.GroupID}, nil
 	})
-	mcp.AddTool(server, &mcp.Tool{Name: "list_host_groups", Description: "List host group names and member counts with pagination." + hostDataNote, Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
+	mcp.AddTool(server, &mcp.Tool{Name: "list_host_groups", Description: "List host group IDs, names and member counts with pagination." + hostDataNote, Annotations: annotations}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct {
 		Limit  int `json:"limit,omitempty"`
 		Offset int `json:"offset,omitempty"`
 	}) (*mcp.CallToolResult, any, error) {
