@@ -461,6 +461,7 @@ type Querier interface {
 	// Keep the limit in step with GetHoldingPatchRun.
 	ExpirePatchRunAgentEnds(ctx context.Context) (int64, error)
 	ExpirePatchRunPendingReboots(ctx context.Context) ([]ExpirePatchRunPendingRebootsRow, error)
+	ExportPolicyUpgradeNotes(ctx context.Context, arg ExportPolicyUpgradeNotesParams) ([]ExportPolicyUpgradeNotesRow, error)
 	ExtendSnapshot(ctx context.Context, arg ExtendSnapshotParams) (int64, error)
 	FailStaleVulnScans(ctx context.Context, arg FailStaleVulnScansParams) error
 	FailUnansweredJobHistory(ctx context.Context, arg FailUnansweredJobHistoryParams) (int64, error)
@@ -1124,6 +1125,8 @@ type Querier interface {
 	ListPolicyRings(ctx context.Context, policyID string) ([]ListPolicyRingsRow, error)
 	// Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 	ListPolicyScheduleLayers(ctx context.Context, hostIds []string) ([]ListPolicyScheduleLayersRow, error)
+	ListPolicyUpgradeNoteGroups(ctx context.Context, arg ListPolicyUpgradeNoteGroupsParams) ([]ListPolicyUpgradeNoteGroupsRow, error)
+	ListPolicyUpgradeNoteHosts(ctx context.Context, arg ListPolicyUpgradeNoteHostsParams) ([]ListPolicyUpgradeNoteHostsRow, error)
 	ListPoolUsage(ctx context.Context) ([]LicensePoolUsage, error)
 	ListProgressingRollouts(ctx context.Context) ([]ListProgressingRolloutsRow, error)
 	ListQueuedGuestJobs(ctx context.Context, now pgtype.Timestamptz) ([]ListQueuedGuestJobsRow, error)

@@ -493,7 +493,7 @@ Usage telemetry, on by default. PatchMon sends a small heartbeat (server version
 
 Shows which edition this server runs, the licence status, its limits and usage, and which modules are on. From here you add, renew or remove a PatchMon PRO licence.
 
-**What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and patch policies, compliance scanning, Docker, the SSH terminal and AI assist, AI assistant access (MCP), alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
+**What Community includes.** Without a licence PatchMon runs as **Community**: monitoring, patching and host policies, compliance scanning, Docker, the SSH terminal and AI assist, AI assistant access (MCP), alerts and notifications, custom roles, branding, SSO, reports, the API and integrations. Community has no host limit.
 
 **PRO modules.** The **macOS agent** and **CVE scanning** come only from a licence that includes them. On a new install, CVE scanning also stays off until you turn it on in **Host Policies**; the steps are under *Vulnerabilities (PatchMon PRO)* in [Host Detail Page](#host-detail-page). Without an active macOS module, PatchMon does not enrol Macs, serve the macOS agent or installer package, issue macOS enrolment codes or configuration profiles, or start patch runs on Macs. Those requests are refused with HTTP 402. Auto-enrolment refuses a Mac straight away, because the agent and the enrolment script report the operating system when they enrol. A host added any other way is refused when its first report shows it is a Mac; it stays in the host list as pending until you delete it. PatchMon does not start patch runs, including queued and scheduled ones, on a host whose last report or check-in the licence refused.
 
@@ -2052,7 +2052,7 @@ Patching in 2.0 is a first-class module rather than a side-feature. Runs are per
 
 ### Availability
 
-Patching and patch policies are part of every edition, including Community. Patching Macs needs a PatchMon PRO licence with the macOS module; without it, a patch run on a Mac is refused with HTTP 402. See [Licence](#licence).
+Patching and host policies are part of every edition, including Community. Patching Macs needs a PatchMon PRO licence with the macOS module; without it, a patch run on a Mac is refused with HTTP 402. See [Licence](#licence).
 
 ---
 
@@ -2092,7 +2092,7 @@ Each run has:
 - A **dry-run flag**: if `dry_run=true`, the agent reports what *would* change without actually installing anything. On Linux and FreeBSD this only applies to `patch_package`; `patch_all` cannot be dry-run there because the agent's bulk upgrade path does not support `--dry-run` faithfully. Windows and macOS hosts support a dry run for both types.
 - A **status** that moves through the run lifecycle (see below).
 - A persisted **shell output** that captures every line of stdout/stderr produced by the package manager. Live subscribers get it streamed over WebSocket; everyone else gets the full blob on completion.
-- Optional **policy metadata**: the effective patch policy is snapshotted onto the run at trigger time, so you can see in run detail "which policy was in effect when this was queued".
+- Optional **policy metadata**: the effective host policy is snapshotted onto the run at trigger time, so you can see in run detail "which policy was in effect when this was queued".
 
 #### Run statuses
 
@@ -2116,7 +2116,7 @@ The server moves a run through these statuses, visible as badges in the Runs & H
 
 #### 2. When a Run Starts
 
-Automatic patching and maintenance windows are set in [Host Policies](#host-policies). A run you start yourself starts at once, unless the host still has a **legacy patch policy** from before Host Policies. Those are read-only, listed under **Patching > Legacy patch policies**, and they still set the start time of runs you start on their hosts. Changing the copy in Host Policies does not change that. To start such a run at once, choose **Now** in the review, or **Override: Run immediately** in the wizard.
+Automatic patching and maintenance windows are set in [Host Policies](#host-policies). A run you start yourself starts at once, unless the host's policy sets a delay or a fixed time for runs people start: see [When a run you start begins](#manual-run-timing). To start such a run at once, choose **Now** in the review, or **Override: Run immediately** in the wizard.
 
 #### 3. Dry-Run / Validation
 
@@ -2137,7 +2137,7 @@ When the dry-run completes the run transitions to `validated` and shows you the 
 1. The validation run is marked `approved` (terminal) and preserved with its output for audit.
 2. A **new** patch run is created with `dry_run=false`, linked to the validation via `validation_run_id`.
 3. The new run is enqueued against the effective policy (so "Approve & Patch" at 14:00 on a host with a `03:00` fixed-time policy produces a `scheduled` run, not an immediate one).
-4. You can start the run at once by picking **Override: Run immediately** in the approve wizard, which bypasses the delay of a legacy patch policy.
+4. You can start the run at once by picking **Override: Run immediately** in the approve wizard, which bypasses the delay of the host's policy.
 
 ---
 
@@ -2573,7 +2573,7 @@ You can also enter the Patching UI from:
 The end-to-end flow for a single `patch_all` run is:
 
 1. You click **Patch all** on a Host Detail page. A Linux or FreeBSD host opens a [single review screen](#single-host-patch-review); a Windows host or a Mac opens the **Patch Wizard**.
-2. You check when the run starts (a host with a legacy patch policy may delay it) and click the button that starts it.
+2. You check when the run starts (the host's policy may delay it) and click the button that starts it.
 3. The browser calls `POST /patching/trigger` with `patch_type=patch_all`. Because `patch_all` cannot be dry-run on Linux and FreeBSD, the run starts in `pending_approval` if you ticked "Submit for approval", or goes straight to `queued` otherwise.
 4. The server inserts a `patch_runs` row, snapshots the effective policy onto it, and enqueues a `run_patch` task on the `patching` asynq queue. If the policy introduces a delay, asynq schedules the task for the future and the run status shows `scheduled`.
 5. When the task dequeues, the server sends a `run_patch` WebSocket message to the agent connected for that host.
@@ -2628,7 +2628,7 @@ The wizard has a fixed six-step sequence, but it auto-skips steps that have no d
 | 1 | **Hosts** | You entered from Packages (fleet rollout) and need to pick which hosts to patch. Hidden when the host is pre-locked. |
 | 2 | **Packages** | You entered with a multi-package list and want to trim it. Hidden for `patch_all` or single-package runs. |
 | 3 | **Validate** | `patch_package`, plus `patch_all` on Windows and macOS hosts. Hidden for `patch_all` on Linux and FreeBSD (cannot dry-run) and for Approve flows (validation already exists). |
-| 4 | **Timing** | Always shown. Shows each host's policy and when the run starts, and lets you choose **Override: Run immediately** in the **Patch policy** list. Also where you choose **Reboot after patching** and, with more than one host, how many hosts patch at once and the gap between them. |
+| 4 | **Timing** | Always shown. Shows each host's policy and when the run starts, and lets you choose **Override: Run immediately** in the **Host policy** list. Also where you choose **Reboot after patching** and, with more than one host, how many hosts patch at once and the gap between them. |
 | 5 | **Approval** | Every new run. Choose **Approve now** or **Submit for approval**. Hidden in Approve mode. |
 | 6 | **Submit** | Always shown. Final per-host summary and the fire button. |
 
@@ -2644,11 +2644,11 @@ This is the simplest case: update every out-of-date package on one host.
 
 On a Linux or FreeBSD host, **Patch all updates**, **Patch security updates** and any other patch of one host open a single review screen instead of the stepped wizard. It opens with sentences that say exactly what will happen, for example:
 
-> 49 updates will be installed on web-01. 15 are security updates. Starts Tue 8 Dec 02:00 in this host's patch window. The host reboots afterwards if the updates need it.
+> 49 updates will be installed on web-01. 15 are security updates. Starts Tue 8 Dec 02:00, a time set by host policy Nightly. The host reboots afterwards if the updates need it.
 
 Below them are the choices that apply:
 
-- **When**: shown only when the host's patch policy would delay the run. Choose **In its patch window** (with the date) or **Now**.
+- **When**: shown only when the host's policy would delay the run. Choose **At the time set for this host** (with the date) or **Now**. If the policy sets a delay without a number of minutes, the review says so and only **Run immediately** can be chosen.
 - **Reboot**: **Do not reboot**, **Reboot if the updates need it** or **Always reboot**. It starts on the host's effective policy setting (marked "this host's policy"). If your role lacks `can_reboot_hosts`, or the host's `policy.yaml` does not allow reboots, it is fixed to **Do not reboot** and says why.
 - **Approval**: **Run without approval** or **Wait for approval before it runs**. When the host's policy needs a second person (four-eyes), this choice is replaced by "Someone else must approve this before it runs." When no one else could approve the run (see [Asking for approval when no one else can approve](#only-approver)), it is replaced by "No one else can approve this run, so it starts without waiting for approval."
 
@@ -2660,8 +2660,8 @@ The review reads everything it needs from one call, `GET /api/v1/patching/prefli
 
 1. Open **Hosts** → *select your host* → **Patching** tab.
 2. Click **Patch all updates** (or **Patch all** in the header), then **Use the step-by-step wizard**. The wizard opens at the **Timing** step (Hosts, Packages and Validate are skipped for `patch_all`).
-3. Review the Timing step. For each host it names the host policy that applies (for example **Use host policy (Weekly window)**) and shows **Scheduled at**, when the run will actually start. A run you start here does not wait for the host policy's own schedule: if the policy patches on its own (a recurring window or on-available trigger), the step says so, for example "Weekly window also patches on its own (Weekly on Sun at 02:00). A run you start here does not wait for that schedule; it starts at the time shown unless a coordination rule holds it." A coordination rule on the host can still hold the run when it is due. If a patch policy from before Host Policies is still assigned to the host, its delay or fixed time sets the start time and the step says "Start time set by patch policy <name>". The **Host Policies** link opens the Host Policies list in a new tab, so you can assign the host another policy there without losing the wizard. With **Override: Run immediately** chosen, the notes about the policy schedule and the patch policy start time are hidden.
-4. If you need to bypass the delay, choose **Override: Run immediately** in the **Patch policy** list. This sets `schedule_override=immediate` on the trigger call and fires the run as soon as the worker dequeues it.
+3. Review the Timing step. For each host it names the host policy that applies (for example **Use host policy (Weekly window)**) and shows **Scheduled at**, when the run will actually start. A run you start here does not wait for the host policy's own schedule: if the policy patches on its own (a recurring window or on-available trigger), the step says so, for example "Weekly window also patches on its own (Weekly on Sun at 02:00). A run you start here does not wait for that schedule; it starts at the time shown unless a coordination rule holds it." A coordination rule on the host can still hold the run when it is due. The time shown already includes the delay or fixed time the host's policy sets for runs people start, if it sets one, and the step says "Start time set by host policy <name>", or "Start time set on this host" when it comes from the host's override. If the policy sets a delay without a number of minutes, the step shows **No start time set** with the reason and a **Run immediately** button. The **Host Policies** link opens the Host Policies list in a new tab, so you can assign the host another policy there without losing the wizard. With **Override: Run immediately** chosen, the notes about the policy schedule and the patch policy start time are hidden.
+4. If you need to bypass the delay, choose **Override: Run immediately** in the **Host policy** list. This sets `schedule_override=immediate` on the trigger call and fires the run as soon as the worker dequeues it.
 5. Click **Next**, choose **Approve now** on **Approval**, then click **Next** to reach **Submit**.
 6. On **Submit**, read the per-host summary (host name, patch type, effective run time) and click **Queue & patch 1 host**.
 
@@ -2869,7 +2869,7 @@ Once a run is fired and not delayed, the UI redirects you into `/patching/runs/{
 
 - A header with the host name, status badge, **Awaiting inventory report** pill (post-patch), and the primary action buttons for the current state (Approve & Patch, Retry Validation, Skip & Patch, Decline, Stop Run). Approve buttons are only shown when you can approve the run.
 - A full-width **outcome** card under the header. It states the result as a sentence, such as "49 updates installed on web-01." or "web-01 went offline during the patch.", with one line of consequence underneath ("web-01 needs a reboot to finish."), and the next actions: **Retry** (failed, timed out, disconnected or stopped runs), **View host** and **Copy summary**. Below them are the run's numbered steps. See [Outcome and next actions](#run-outcome) and [Run progress steps](#run-progress-steps).
-- A left-side **Run summary** card: host, type, initiated by, approved by, started / completed timestamps, link to the validation run if any, patch policy in effect, and packages affected. A package name links to its Package Detail page while the package is in the inventory. Names that are no longer in it, such as a Windows update once it is installed, show as plain text.
+- A left-side **Run summary** card: host, type, initiated by, approved by, started / completed timestamps, link to the validation run if any, host policy in effect, and packages affected. A package name links to its Package Detail page while the package is in the inventory. Names that are no longer in it, such as a Windows update once it is installed, show as plain text.
 - A right-side **Shell output** terminal for the live log stream.
 
 #### Outcome and next actions {#run-outcome}
@@ -2881,7 +2881,7 @@ The outcome sentence is worked out from the run:
 - A timed-out run says whether it stopped reporting mid-run (some updates may be installed) or never started.
 - A stopped run says whether anything was installed before it stopped; a declined run says who declined it and the reason.
 
-**Retry** (needs `can_manage_patching`) starts a new run with the same host, packages, Windows or macOS scope and reboot setting, as if you had started it now: you become its requester, so on a four-eyes host it waits for someone else to approve it, the host's patch policy timing applies, and it is refused while another run is active on the host. The page then opens the new run. The API is `POST /api/v1/patching/runs/{id}/retry`; it answers 409 `not_retryable` for a run that did not fail, including one the host reports as finished while the retry is being made, and 400 `use_retry_validation` for a dry run (use **Retry Validation**). A run can be retried once: the run records its retry (`retried_as_run_id`), the page then shows **View retry** instead of **Retry**, and a second retry, including one sent at the same moment, answers 409 `already_retried` with the existing run's `patch_run_id`. If the retry is deleted before it starts, or the server could not queue it (the retry answers 500 and the new run is cancelled), the run can be retried again. A Windows retry installs only the updates the failed run did not already install, and answers 409 `nothing_to_install` when none are left. A run that a host policy or rollout started cannot be retried (409 `policy_run`): the policy or rollout starts its next run itself, so start a new run from the host if you need one now. Each retry is audited as `patch_run_retried` with the source run.
+**Retry** (needs `can_manage_patching`) starts a new run with the same host, packages, Windows or macOS scope and reboot setting, as if you had started it now: you become its requester, so on a four-eyes host it waits for someone else to approve it, the host policy's [timing for runs people start](#manual-run-timing) applies, and it is refused while another run is active on the host. The page then opens the new run. The API is `POST /api/v1/patching/runs/{id}/retry`; it answers 409 `not_retryable` for a run that did not fail, including one the host reports as finished while the retry is being made, and 400 `use_retry_validation` for a dry run (use **Retry Validation**). A run can be retried once: the run records its retry (`retried_as_run_id`), the page then shows **View retry** instead of **Retry**, and a second retry, including one sent at the same moment, answers 409 `already_retried` with the existing run's `patch_run_id`. If the retry is deleted before it starts, or the server could not queue it (the retry answers 500 and the new run is cancelled), the run can be retried again. A Windows retry installs only the updates the failed run did not already install, and answers 409 `nothing_to_install` when none are left. A run that a host policy or rollout started cannot be retried (409 `policy_run`): the policy or rollout starts its next run itself, so start a new run from the host if you need one now. Each retry is audited as `patch_run_retried` with the source run.
 
 **Copy summary** puts a few plain lines on the clipboard for a ticket or a chat message: the outcome, its detail, then the host, status, what was patched, who asked and approved, start and finish times, the reboot setting, the likely cause and next step for a failure, and a link to the run.
 
@@ -3062,8 +3062,8 @@ PatchMon allows one queued, validating or running patch run per host at a time, 
 
 PatchMon has two kinds of policy with similar names:
 
-- **Host Policies** decide when PatchMon patches a host on its own, whether it reboots afterwards, and which integrations are on. Use these. See [Host Policies](#host-policies).
-- **Legacy patch policies** date from before Host Policies. They only delay runs that a person or an AI assistant starts. You can no longer create, edit, assign or delete them. A new installation has none.
+- **Host Policies** decide when PatchMon patches a host on its own, when a run that you start begins, whether the host reboots afterwards, and which integrations are on. Use these. See [Host Policies](#host-policies).
+- **Legacy patch policies** date from before Host Policies. The upgrade copied them into Host Policies, with their delays, and they no longer decide anything. You can still read them, but not create, edit, assign or delete them. A new installation has none.
 
 ---
 
@@ -3071,23 +3071,31 @@ PatchMon has two kinds of policy with similar names:
 
 PatchMon no longer shows them in the web interface; the old address `/patching?tab=policies` opens **Host Policies**. For one release the API still returns them: `GET /api/v1/patching/policies` lists them, and `GET /api/v1/patching/policies/{id}` adds the assignments and exclusions of one. Reading them needs `can_view_hosts`. Every write to `/api/v1/patching/policies` answers 410 with the code `legacy_patch_policies_read_only`.
 
-They still apply after the upgrade. When someone starts a run on a host that a legacy policy covers, the policy sets the start time:
+They have no effect on runs. Their copies in Host Policies do, so to change when a run starts, change the host policy.
 
-| Delay type | When the run starts |
-|---|---|
-| Immediate | At once |
-| Delayed | The set number of minutes after it is started, or after it is approved if it waits for approval |
-| Fixed time | At the next `HH:MM` in the organisation time zone |
+### When a run you start begins {#manual-run-timing}
 
-Dry runs are never delayed. A host with no legacy policy starts at once.
+A run that a person or an AI assistant starts, one host or many, follows the host policy that applies to the host. Set it in the **Schedule** section of the policy, or of a host's override, under **Manual patch runs start**:
 
-**Starting sooner.** Choose **Override: Run immediately** in the wizard's **Timing** step, or **Now** in the single-host review. In the API, send `"schedule_override": "immediate"` to `POST /patching/trigger` or `POST /patching/runs/{id}/approve`. Anyone with `can_manage_patching` can do this. It does not skip four-eyes approval or a coordination rule.
+| Choice | In the API (`patch_delay_type`) | When the run starts |
+|---|---|---|
+| **Immediately** | `immediate`, or not set | At once |
+| **After a delay** | `delayed` | `delay_minutes` after it is started, or after it is approved if it waits for approval |
+| **At a fixed time** | `fixed_time` | At the next `fixed_time_utc` (`HH:MM` or `HH:MM:SS`). Despite its name it is not UTC: it is the time in the policy's `timezone`, or in the organisation time zone if the policy sets none |
 
-**Host Policies do not delay runs you start.** A host policy's trigger, window and delay apply only to runs PatchMon starts itself.
+Dry runs are never delayed. A host whose policy sets no timing takes it from the Default policy, which starts runs at once unless you change it.
+
+**One delay for both kinds of run.** A policy has one number of minutes. If its trigger is **After a delay** and manual runs also start after a delay, both use it, and the editor shows one field, **Delay, automatic and manual runs**. A fixed time uses the same time zone as the recurring window.
+
+**A delay without a number starts nothing.** A policy or override that sets a delay needs its own number of minutes, and one that sets a fixed time needs its own time: saving without it is refused. The number or time always comes from the place that makes the choice: an override that says **After a delay** does not take the number of its policy, and a number that an override sets only for its own trigger does not change manual runs. If the number is still missing, for example after an upgrade, starting, approving or retrying a run is refused with 409 and the code `manual_start_unset`. Set the number, or choose **Run immediately**.
+
+**Starting sooner.** Choose **Override: Run immediately** in the wizard's **Timing** step, or **Now** in the single-host review. In the API, send `"schedule_override": "immediate"` to `POST /patching/trigger`, `POST /patching/runs/{id}/approve` or `POST /patching/runs/{id}/retry`. Anyone with `can_manage_patching` can do this. It does not skip four-eyes approval or a coordination rule.
+
+**The automatic schedule does not hold runs you start.** A host policy's trigger and maintenance window apply only to runs PatchMon starts itself. The one exception is an AI assistant, which can patch a host with a recurring schedule only while its window is open.
 
 #### Effective Policy Resolution
 
-A legacy policy assigned to the host comes first, then one assigned to a group the host is in, unless the policy excludes the host. If several of its groups have different legacy policies, which one applies is not defined.
+Each setting comes from the first of these that sets it: the host's own override, the policy assigned to the host, the policy with the lowest priority number among its groups (the oldest wins a tie), then the Default policy. A host that the upgrade would have given another start time than before keeps its old timing in its own override.
 
 #### Organisation time zone
 
@@ -3098,11 +3106,11 @@ The time zone comes from the first of these that is set:
 3. The **TIMEZONE** row on **Settings > Environment**.
 4. `UTC`.
 
-A legacy fixed time that falls in a clock change can start an hour early or late on that day. Host Policies handle clock changes (see **Schedules** below).
+A fixed time for runs people start that falls in a clock change can start an hour early or late on that day. Automatic schedules handle clock changes (see **Schedules** below).
 
 #### The policy snapshot
 
-Each run records the name and timing of the policy it was created under (`policy_snapshot`), shown on the Run Detail page. Later policy changes do not alter it. A run that waits for approval uses the legacy policy that applies when it is approved.
+Each run records the name and timing of the policy it was created under (`policy_snapshot`), shown on the Run Detail page. Later policy changes do not alter it. A run that waits for approval uses the host policy that applies when it is approved.
 
 #### Deleting a run that has not started
 
@@ -3121,7 +3129,7 @@ You can delete a run in `queued`, `pending_validation`, `pending_approval`, `val
 
 ### Host Policies {#host-policies}
 
-Host Policies are part of every edition, including Community, and are replacing the patch policies above. A host policy holds a patch schedule, reboot behaviour, package manager options and integration settings (Docker, compliance and CVE scanning) in one place. You manage them on the **Host Policies** page in the sidebar (`/policies`), which has three tabs: **Policies** (create, edit, order and assign policies, with their rings and Apply), **Coordination** (rules that limit how many hosts patch or reboot at once) and **Host overrides** (per-host settings). The API described below does the same for automation. The patch policies above stay readable for one release but can no longer be edited. When you upgrade, every patch policy is copied into a host policy with the same name, timing and assignments, and the **Manual** trigger, so it starts nothing by itself until you change it. Host policies have no exclusions. A host that was excluded from the policy its group gives it gets the **Manual** trigger in its own override, so that it stays unpatched when you change the policy's trigger, and an upgrade note names it. To let such a host follow its policy, set the trigger in its override to **Inherit**; to give it another policy, assign that policy to the host itself first. The upgrade changes nothing on a host that a rollout ring of the policy names, on a host whose override already has a schedule of its own, or on a host to which the policy does not apply at that moment, because another policy comes first or the host is not in its group; the note names these hosts too and says why. The last kind follows the policy as soon as it does apply. An exclusion of a host that was assigned to the policy itself never had an effect and is not carried over. The upgrade also gives every existing host an override that keeps its Docker, compliance mode, OpenSCAP and Docker Bench settings exactly as they were, so nothing changes on a host until someone changes it. Because an override comes first, a policy's integration settings do not reach those hosts while the override sets them: to let a host follow its policy, remove those settings from its override, or remove the override, in **Host Policies > Host overrides** (the host's **Policy** tab shows them with the **Host override** badge). Upgrade notes are listed in a banner on the **Policies** tab until someone with `can_manage_policies` acknowledges them: one note per host that was in several groups with different patch policies (kind `multi_group`), naming the policy it now follows, one per host that was excluded from a patch policy (kind `patch_exclusion`, with `outcome` `set_to_manual`, `ring`, `own_schedule` or `not_applied`), and one per host whose upgrade copy still sets integration settings (kind `legacy_integrations`, for hosts whose override is still the unedited upgrade copy). A `legacy_integrations` note is acknowledged automatically when the host's override is removed or saved without integration settings, so it does not come back if integration settings are added to the override later.
+Host Policies are part of every edition, including Community, and are replacing the patch policies above. A host policy holds a patch schedule, reboot behaviour, package manager options and integration settings (Docker, compliance and CVE scanning) in one place. You manage them on the **Host Policies** page in the sidebar (`/policies`), which has three tabs: **Policies** (create, edit, order and assign policies, with their rings and Apply), **Coordination** (rules that limit how many hosts patch or reboot at once) and **Host overrides** (per-host settings). The API described below does the same for automation. The patch policies above stay readable for one release but can no longer be edited. When you upgrade, every patch policy is copied into a host policy with the same name, timing and assignments, and the **Manual** trigger, so it starts nothing by itself until you change it. Host policies have no exclusions. A host that was excluded from the policy its group gives it gets the **Manual** trigger in its own override, so that it stays unpatched when you change the policy's trigger, and an upgrade note names it. To let such a host follow its policy, set the trigger in its override to **Inherit**; to give it another policy, assign that policy to the host itself first. The upgrade changes nothing on a host that a rollout ring of the policy names, on a host whose override already has a schedule of its own, or on a host to which the policy does not apply at that moment, because another policy comes first or the host is not in its group; the note names these hosts too and says why. The last kind follows the policy as soon as it does apply. An exclusion of a host that was assigned to the policy itself never had an effect and is not carried over. The upgrade also gives every existing host an override that keeps its Docker, compliance mode, OpenSCAP and Docker Bench settings exactly as they were, so nothing changes on a host until someone changes it. Because an override comes first, a policy's integration settings do not reach those hosts while the override sets them: to let a host follow its policy, remove those settings from its override, or remove the override, in **Host Policies > Host overrides** (the host's **Policy** tab shows them with the **Host override** badge). Upgrade notes are listed in a banner on the **Policies** tab until someone with `can_manage_policies` acknowledges them: one note per host that was in several groups with different patch policies (kind `multi_group`), naming the policy it now follows, one per host that was excluded from a patch policy (kind `patch_exclusion`, with `outcome` `set_to_manual`, `ring`, `own_schedule` or `not_applied`), one per host whose upgrade copy still sets integration settings (kind `legacy_integrations`, for hosts whose override is still the unedited upgrade copy), one per host whose manual runs start at another time than before 2.2.2 (kind `start_changed`), and one per host whose manual runs are refused because its override or policy sets a delay without a number (kind `delay_missing`). The last two carry the old and the new start (`old_start`, `new_start`). See *What changes in 2.2.2* in the operator guide. A `legacy_integrations` note is acknowledged automatically when the host's override is removed or saved without integration settings, so it does not come back if integration settings are added to the override later.
 
 **The policy editor.** Opening a policy shows all of it on one page, with a section list on the left (a strip along the top on small screens): **Schedule**, **Snapshot** (see [Snapshot before Patching](#snapshot-before-patching)), **Reboots**, **Run options**, **Integrations**, **Approval**, **Coordination**, **Assignments**, **Rollout rings** and **Rollouts**. A policy you have just created opens at the top, with its name and **Schedule**; assign it to groups or hosts in **Assignments** once its settings are right. Each choice is a row of buttons showing every option; **Inherit** takes the value from the Default policy (on the Default policy the button is **Not set**, which uses the built-in value), and the line under the buttons says what that value is. Change the name or description with the pencil next to them, then **Save** the policy. **Assignments** are not part of **Save**: adding or removing a group or host applies at once. Removing one asks first. Adding one to a policy that patches on its own (any trigger but **Manual**, including one inherited from the Default policy) also asks first, naming the policy, its schedule (with the time zone its window opens in: the policy's own, or "organisation time zone" and its name when the policy does not set one), what it installs and how many hosts the group holds; a policy with the **Manual** trigger is assigned straight away. The Default policy's name and description cannot be changed. A host override in **Host Policies > Host overrides** uses the same layout, where **Inherit** takes the value from the host's policy.
 
@@ -3159,9 +3167,10 @@ Policy changes in one organisation are applied one at a time, so two changes mad
 | `GET /hosts/{id}/effective-policy` | The host's resolved policy, with where each value came from, the policy that applies (`winning_policy`: its `id`, `name` and `via`, which is `host`, `group` or `default`, even when it sets nothing), and what its `policy.yaml` allows |
 | `GET /policies/{id}/hosts?limit=50&offset=0` | The hosts the policy actually governs after priorities and host assignments are resolved (for the Default policy, every host no other policy wins), each with its `reason` (`host assignment`, `group <name>` or `default policy`), plus `total`, `pending_hosts` and `pending_requested`. `GET /policies/{id}` carries the same counts as `host_count`, `pending_hosts` (hosts with unapplied changes) and `pending_requested` (of those, the ones an Apply already covers) |
 | `GET /policy-overrides?limit=50&offset=0` | The hosts that have an override, with when it changed and which sections it sets, plus `total` |
-| `GET /policies/upgrade-notes`, `POST /policies/upgrade-notes/acknowledge` | Upgrade notes (`kind` `multi_group`, `patch_exclusion` or `legacy_integrations`): at most the first 50 of each kind in `notes`, with the number open per kind in `counts`; and marking them as seen (`{"ids": [...]}`, up to 10 000, or every open note of one kind with `{"kind": "legacy_integrations"}`) |
+| `GET /policies/upgrade-notes`, `POST /policies/upgrade-notes/acknowledge` | Upgrade notes (`kind` `multi_group`, `patch_exclusion`, `legacy_integrations`, `delay_missing` or `start_changed`): at most the first 50 of each kind in `notes`, with the number open per kind in `counts`; and marking them as seen (`{"ids": [...]}`, up to 10 000, or every open note of one kind with `{"kind": "legacy_integrations"}`) |
+| `GET /policies/upgrade-notes/groups?kind=`, `GET /policies/upgrade-notes/hosts?kind=&group=`, `GET /policies/upgrade-notes.csv?kind=` | All open notes of one kind: one row per change with its number of `hosts` and a `key`; the hosts of one `key`, with `search`; and every host as CSV. The first two take `limit` (at most 100) and `offset` |
 
-`settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "recurring", "recurrence": "weekly", "weekdays": [0], "window_start": "02:00", "window_minutes": 120}, "integrations": {"docker_enabled": true}}`. The keys `patch_delay_type` and `fixed_time_utc` come from upgraded patch policies: they are accepted but have no effect. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Its name and description are fixed too: a `PUT` that changes either returns 400 with `default_policy_fixed_fields` (sending the stored values is fine), while its settings stay editable. Deleting a host or a host group removes its assignments automatically.
+`settings` is a JSON object such as `{"version": 1, "schedule": {"trigger": "recurring", "recurrence": "weekly", "weekdays": [0], "window_start": "02:00", "window_minutes": 120}, "integrations": {"docker_enabled": true}}`. The keys `patch_delay_type` and `fixed_time_utc` set [when a run you start begins](#manual-run-timing) and have no effect on automatic runs. A key you leave out is inherited. An unknown key or an invalid value is refused with status 400 and a `fields` list naming each problem. The Default policy cannot be deleted, assigned, reordered or made non-default; trying returns 409. Its name and description are fixed too: a `PUT` that changes either returns 400 with `default_policy_fixed_fields` (sending the stored values is fine), while its settings stay editable. Deleting a host or a host group removes its assignments automatically.
 
 **Schedules.** A policy's `schedule.trigger` decides when PatchMon patches its hosts on its own:
 
@@ -3615,7 +3624,7 @@ When you cannot approve a run, its Approve and Skip & Patch buttons are replaced
 
 **View** always opens the Run Detail page at `/patching/runs/{id}`.
 
-**Approve** and **Skip & Patch** both route through the **Patch Wizard** in approve mode, even for a single row. There you can still pick **Override: Run immediately** for each host. On the Run Detail page the same buttons approve the run at once, with the timing of the host's legacy patch policy, if it has one, and no further step.
+**Approve** and **Skip & Patch** both route through the **Patch Wizard** in approve mode, even for a single row. There you can still pick **Override: Run immediately** for each host. On the Run Detail page the same buttons approve the run at once, with the timing the host's policy sets for runs people start, and no further step.
 
 **Retry** re-queues the dry-run task without opening the wizard. Use this after bringing an offline host back online. Only available for `patch_package` runs, and for `patch_all` runs on Windows and macOS hosts; on Linux and FreeBSD `patch_all` cannot be re-validated because it cannot be dry-run.
 
@@ -3639,7 +3648,7 @@ You cannot mix a delete selection and an approve selection for the same row. The
 Click **View** on any row, or navigate directly to `/patching/runs/{id}`, to open the Run Detail page. The layout is:
 
 - **Header**: at the top of the page, a back arrow (to **Patching → Runs**) and the run name ("Run on *host*"), with the run type, status badge and post-patch pill underneath. The primary action buttons for the current state (Approve & Patch, Retry Validation, Skip & Patch, Stop Run) are in the top header.
-- **Run summary** sidebar (left, on desktop): host, type, initiated by, approved by, started / completed / scheduled-for, link to the linked validation run (when applicable), patch policy in effect, and the full list of packages affected.
+- **Run summary** sidebar (left, on desktop): host, type, initiated by, approved by, started / completed / scheduled-for, link to the linked validation run (when applicable), host policy in effect, and the full list of packages affected.
 - **Primary content** (right): state banners for non-terminal statuses (`pending_validation`, `pending_approval`, `validated`), an error panel when `error_message` is set, and the **Shell output** terminal.
 
 #### State banners
@@ -6822,7 +6831,7 @@ The **Access** section has two switches. Both are off until you turn them on.
 | Switch | What it does |
 |---|---|
 | **Allow AI assistants** | Lets users connect assistants. While it is off, assistants cannot connect or use existing connections. Connections are kept, and work again when you switch it back on. |
-| **Allow patching from AI assistants** | Lets connected assistants install selected updates, but only for users whose role already has `can_manage_patching`. Runs they start follow the host's policy like runs started in the web UI, including [four-eyes approval](#host-policies): on such a host the run waits for another user to approve it. Unlike the web UI, an assistant can only patch a host whose policy has a recurring schedule while one of its windows is open: outside the window no run is created, and the assistant is told when the next window is and that a user with `can_manage_policies` can change it in Host Policies. A run it starts in a window must start before the window closes, or it is marked timed out; a submit whose patch policy delay would start it after the window, or whose window cannot be worked out, is refused. Hosts whose policy is manual or on-available have no window for this purpose. While the switch is off, assistants can only read, the install tool is not offered to them, and new approvals do not include the permission to install. |
+| **Allow patching from AI assistants** | Lets connected assistants install selected updates, but only for users whose role already has `can_manage_patching`. Runs they start follow the host's policy like runs started in the web UI, including [four-eyes approval](#host-policies): on such a host the run waits for another user to approve it. Unlike the web UI, an assistant can only patch a host whose policy has a recurring schedule while one of its windows is open: outside the window no run is created, and the assistant is told when the next window is and that a user with `can_manage_policies` can change it in Host Policies. A run it starts in a window must start before the window closes, or it is marked timed out; a submit whose policy delay would start it after the window, or whose window cannot be worked out, is refused. Hosts whose policy is manual or on-available have no window for this purpose. While the switch is off, assistants can only read, the install tool is not offered to them, and new approvals do not include the permission to install. |
 
 The badge beside **Access** shows **On** or **Off**.
 

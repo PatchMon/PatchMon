@@ -61,7 +61,7 @@ func newPatchFixture(t *testing.T) *patchFixture {
 		}
 	}
 	ph := handler.NewPatchingHandler(store.NewPatchRunsStore(f.db), store.NewPatchPoliciesStore(f.db), store.NewPatchPolicyAssignmentsStore(f.db), store.NewPatchPolicyExclusionsStore(f.db), hosts, store.NewSettingsStore(f.db), &config.Config{}, client, inspector, nil, nil).
-		WithPermissions(store.NewPermissionsStore(f.db)).WithAudit(store.NewAuditLogsStore(f.db))
+		WithPermissions(store.NewPermissionsStore(f.db)).WithAudit(store.NewAuditLogsStore(f.db)).WithPolicies(policy.NewResolver(store.NewPoliciesStore(f.db)))
 	f.s.SetPatchExecutor(ph)
 	q := f.authorizeQuery()
 	q.Set("scope", HostsRead+" "+PackagesRead+" "+PatchingRead+" "+PatchingWrite)
@@ -92,6 +92,13 @@ func (f *patchFixture) exec(sql string, args ...any) {
 	if _, err := f.db.Exec(context.Background(), sql, args...); err != nil {
 		f.t.Fatal(err)
 	}
+}
+
+func (f *patchFixture) hostPolicy(name, schedule string) {
+	f.t.Helper()
+	id := uuid.NewString()
+	f.exec(`INSERT INTO policies (id, name, settings) VALUES ($1, $2, jsonb_build_object('version', 1, 'schedule', $3::jsonb))`, id, name, schedule)
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ($1, 'host', $2)`, id, f.host)
 }
 
 func TestMCPPatchSubmissionAndConcurrentReplay(t *testing.T) {
@@ -153,14 +160,7 @@ func TestMCPPatchPreviewBoundaries(t *testing.T) {
 			case "inventory changed":
 				f.exec(`UPDATE host_packages SET available_version='3' WHERE host_id=$1`, f.host)
 			case "policy changed":
-				policy, err := store.NewPatchPoliciesStore(f.db).Create(context.Background(), "MCP policy", "", "immediate", nil, nil, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				_, err = store.NewPatchPolicyAssignmentsStore(f.db).Create(context.Background(), policy, "host", f.host)
-				if err != nil {
-					t.Fatal(err)
-				}
+				f.hostPolicy("MCP policy", `{"patch_delay_type":"immediate"}`)
 			case "license revoked":
 				f.exec(`UPDATE hosts SET license_refused_platform='linux' WHERE id=$1`, f.host)
 			case "permission revoked":
@@ -215,14 +215,7 @@ func TestMCPPatchWindowsTargetsAndScheduling(t *testing.T) {
 				identifier = "Fixture.Application"
 				f.exec(`UPDATE host_packages SET winget_id=$2 WHERE host_id=$1`, f.host, identifier)
 			}
-			delay := int32(30)
-			policy, err := store.NewPatchPoliciesStore(f.db).Create(context.Background(), "Delayed selected updates", "", "delayed", &delay, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := store.NewPatchPolicyAssignmentsStore(f.db).Create(context.Background(), policy, "host", f.host); err != nil {
-				t.Fatal(err)
-			}
+			f.hostPolicy("Delayed selected updates", `{"patch_delay_type":"delayed","delay_minutes":30}`)
 			id := f.preview()
 			data := patchData(t, f.submit(id))
 			if data["submission_state"] != "submitted" {
@@ -464,18 +457,17 @@ func TestMCPPatchMaintenanceWindow(t *testing.T) {
 	}
 	g.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, g.host)
 
-	delayed := uuid.NewString()
-	g.exec(`INSERT INTO patch_policies (id, name, patch_delay_type, delay_minutes, updated_at) VALUES ($1, 'Two hours later', 'delayed', 120, now())`, delayed)
-	g.exec(`INSERT INTO patch_policy_assignments (id, patch_policy_id, target_type, target_id, updated_at) VALUES ($1, $2, 'host', $3, now())`, uuid.NewString(), delayed, g.host)
+	window, two := *schedule.Load(), int32(120)
+	window.PatchDelayType, window.ManualDelayMinutes = "delayed", &two
+	schedule.Store(&window)
 	late := g.submit(g.preview())
-	if b := late.Body.String(); !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "a delay of 120 minutes") || !strings.Contains(b, "Patch policy: Two hours later") || !strings.Contains(b, "read-only") || !strings.Contains(b, "can_manage_policies") || strings.Contains(b, "run_id") {
+	if b := late.Body.String(); !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "a delay of 120 minutes") || !strings.Contains(b, "Policy that sets the window: Night shift") || !strings.Contains(b, "can_manage_policies") || strings.Contains(b, "run_id") {
 		t.Fatalf("a run delayed past the window: %s", b)
 	}
 	var open int
 	if err := g.db.RawQueryRow(ctx, `SELECT count(*) FROM patch_runs WHERE host_id=$1 AND status <> 'cancelled'`, g.host).Scan(&open); err != nil || open != 0 {
 		t.Fatalf("runs after a late refusal: %d %v", open, err)
 	}
-	g.exec(`DELETE FROM patch_policies WHERE id=$1`, delayed)
 
 	for _, trigger := range []string{"manual", "on_available", "on_available_delay"} {
 		schedule.Store(&policy.ScheduleSettings{Trigger: trigger})
@@ -489,5 +481,14 @@ func TestMCPPatchMaintenanceWindow(t *testing.T) {
 			t.Fatalf("%s: deadline %v err %v", trigger, dl, err)
 		}
 		g.exec(`UPDATE patch_runs SET status='cancelled' WHERE host_id=$1`, g.host)
+	}
+}
+
+func TestMCPPatchNamesThePolicyWithoutAStartTime(t *testing.T) {
+	f := newPatchFixture(t)
+	f.hostPolicy("Lost delay", `{"patch_delay_type":"delayed"}`)
+	b := f.callWithArgs(f.token, "preview_selected_updates", map[string]any{"host_id": f.host, "package_names": []string{f.names}}).Body.String()
+	if !strings.Contains(b, `"isError":true`) || !strings.Contains(b, "Lost delay") || !strings.Contains(b, "no number of minutes") || !strings.Contains(b, "can_manage_policies") || strings.Contains(b, "run immediately") {
+		t.Fatalf("refusal: %s", b)
 	}
 }

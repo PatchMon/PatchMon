@@ -9,6 +9,8 @@ const HOST_ID = "a91135ca-f016-4852-b0b3-6b5a4bf5fa0d";
 const getRunById = vi.fn();
 const listForHost = vi.fn();
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
+
 vi.mock("../../utils/patchingApi", () => ({
 	patchingAPI: {
 		getRunById: (...args) => getRunById(...args),

@@ -116,12 +116,6 @@ func (h *PatchingHandler) selectedRun(ctx context.Context, hostID string, names 
 }
 
 func (h *PatchingHandler) selectedPlan(ctx context.Context, rv runReview, names []string) (map[string]interface{}, *runRequestError) {
-	if rv.policyErr != nil {
-		return nil, badRunRequest("Unable to resolve scheduling policy")
-	}
-	if rv.scheduleErr != nil {
-		return nil, badRunRequest("Invalid scheduling policy; ask an operator to correct it")
-	}
 	updates, err := h.patchRuns.SelectedUpdates(ctx, rv.host.ID, names)
 	if err != nil {
 		return nil, badRunRequest("Unable to read selected update inventory")
@@ -239,15 +233,15 @@ func (w *selectedWindow) refusal() string {
 	return "No run was created: this host only allows patching during its policy's maintenance window. " + when + ". A user whose role has the can_manage_policies permission can change the window in Host Policies. Policy: " + w.policyName
 }
 
-func (w *selectedWindow) lateRefusal(runAt time.Time, patchPolicy []byte) string {
+func (w *selectedWindow) lateRefusal(runAt time.Time, timing []byte) string {
 	var p struct {
-		Name         string  `json:"name"`
-		DelayType    string  `json:"patch_delay_type"`
-		DelayMinutes *int32  `json:"delay_minutes"`
-		FixedTimeUTC *string `json:"fixed_time_utc"`
-		ScheduleTZ   string  `json:"schedule_timezone"`
+		DelayType    string        `json:"patch_delay_type"`
+		DelayMinutes *int32        `json:"delay_minutes"`
+		FixedTimeUTC *string       `json:"fixed_time_utc"`
+		ScheduleTZ   string        `json:"schedule_timezone"`
+		Source       policy.Source `json:"timing_source"`
 	}
-	_ = json.Unmarshal(patchPolicy, &p)
+	_ = json.Unmarshal(timing, &p)
 	delay := p.DelayType
 	switch {
 	case p.DelayType == "delayed" && p.DelayMinutes != nil:
@@ -258,5 +252,9 @@ func (w *selectedWindow) lateRefusal(runAt time.Time, patchPolicy []byte) string
 			delay += " (" + p.ScheduleTZ + ")"
 		}
 	}
-	return "No run was created: the host's patch policy sets " + delay + ", which would start the run at " + runAt.In(w.loc).Format(time.RFC3339) + ", after the host policy's maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). Patch policies are read-only, so the delay cannot be changed there; a user whose role has the can_manage_policies permission can lengthen the window in Host Policies. Patch policy: " + p.Name + ". Host policy: " + w.policyName
+	setBy := "Policy that sets it: " + p.Source.PolicyName
+	if p.Source.PolicyID == "" {
+		setBy = "It is set on the host itself"
+	}
+	return "No run was created: the host's policy sets " + delay + " for runs that are started by hand or by an assistant, which would start the run at " + runAt.In(w.loc).Format(time.RFC3339) + ", after the maintenance window ends at " + w.end.In(w.loc).Format(time.RFC3339) + " (" + w.loc.String() + "). A user whose role has the can_manage_policies permission can change the policy. " + setBy + ". Policy that sets the window: " + w.policyName
 }

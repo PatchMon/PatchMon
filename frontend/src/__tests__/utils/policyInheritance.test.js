@@ -53,6 +53,50 @@ describe("inheritance hints name the inherited value", () => {
 		);
 	});
 
+	it("names the number that an inherited manual start brings", () => {
+		const schedule = { patch_delay_type: "delayed", delay_minutes: 45 };
+		expect(
+			inheritanceFor({
+				mode: "policy",
+				defaultSettings: { schedule },
+			}).hint("schedule.patch_delay_type"),
+		).toBe("Inherits After a delay (45 min) from the Default policy.");
+		expect(
+			inheritanceFor({
+				mode: "override",
+				effective: {
+					schedule: {
+						patch_delay_type: "fixed_time",
+						manual_fixed_time: "02:00",
+					},
+					sources: {
+						"schedule.patch_delay_type": {
+							kind: "group",
+							policy_id: "p",
+							policy_name: "Nightly",
+						},
+					},
+				},
+			}).hint("schedule.patch_delay_type"),
+		).toBe("Inherits At a fixed time (02:00) from Nightly.");
+	});
+
+	it("says when a manual start has nothing to inherit", () => {
+		const inh = inheritanceFor({ mode: "policy", defaultSettings: {} });
+		expect(inh.hint("schedule.patch_delay_type")).toBe(
+			"Inherits the built-in Immediately.",
+		);
+		expect(inh.hint("schedule.delay_minutes")).toBe(
+			"Set a number: there is none to inherit.",
+		);
+		expect(inh.hint("schedule.fixed_time_utc")).toBe(
+			"Set a time: there is none to inherit.",
+		);
+		expect(inh.hint("schedule.timezone")).toBe(
+			"Inherits the organisation time zone.",
+		);
+	});
+
 	it("uses the effective policy and its source for an override", () => {
 		const effective = {
 			schedule: { scope: "security", trigger: "manual" },

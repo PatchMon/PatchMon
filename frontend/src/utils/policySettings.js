@@ -7,6 +7,12 @@ export const TRIGGER_OPTIONS = [
 	{ value: "recurring", label: "Recurring window" },
 ];
 
+export const MANUAL_START_OPTIONS = [
+	{ value: "immediate", label: "Immediately" },
+	{ value: "delayed", label: "After a delay" },
+	{ value: "fixed_time", label: "At a fixed time" },
+];
+
 export const RECURRENCE_OPTIONS = [
 	{ value: "daily", label: "Daily" },
 	{ value: "weekly", label: "Weekly" },
@@ -120,6 +126,7 @@ export const cleanSchedule = (schedule, options = {}) => {
 	if (!schedule) return schedule;
 	const sc = { ...schedule };
 	const { trigger, recurrence, dayRecurrence } = scheduleScope(sc, options);
+	const manualStart = sc.patch_delay_type;
 	if (dayRecurrence !== "monthly_nth_weekday") {
 		delete sc.nth;
 		delete sc.weekday;
@@ -127,7 +134,9 @@ export const cleanSchedule = (schedule, options = {}) => {
 	if (dayRecurrence !== "patch_tuesday") delete sc.offset_days;
 	if (recurrence !== "weekly") delete sc.weekdays;
 	if (recurrence !== "monthly") delete sc.monthday;
-	if (trigger !== "on_available_delay") delete sc.delay_minutes;
+	if (trigger !== "on_available_delay" && manualStart !== "delayed")
+		delete sc.delay_minutes;
+	if (manualStart !== "fixed_time") delete sc.fixed_time_utc;
 	if (Array.isArray(sc.weekdays) && sc.weekdays.length === 0) {
 		delete sc.weekdays;
 	}
@@ -302,6 +311,14 @@ export const formatMinutes = (mins) => {
 	}
 	return `${Math.floor(m / 60)}h ${pad(m % 60)}m`;
 };
+
+export const padTime = (time) =>
+	typeof time === "string"
+		? time
+				.split(":")
+				.map((part) => part.padStart(2, "0"))
+				.join(":")
+		: time;
 
 export const toggleWeekday = (weekdays, day) => {
 	const set = new Set(weekdays || []);

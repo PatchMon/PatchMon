@@ -97,6 +97,12 @@ func TestPoliciesRoutesNeedTheirPermissions(t *testing.T) {
 	}{
 		{viewer, http.MethodGet, "/api/v1/policies", "", http.StatusOK},
 		{viewer, http.MethodGet, "/api/v1/policies/upgrade-notes", "", http.StatusOK},
+		{viewer, http.MethodGet, "/api/v1/policies/upgrade-notes/groups?kind=start_changed", "", http.StatusOK},
+		{viewer, http.MethodGet, "/api/v1/policies/upgrade-notes/hosts?kind=start_changed&group=x", "", http.StatusOK},
+		{viewer, http.MethodGet, "/api/v1/policies/upgrade-notes.csv?kind=start_changed", "", http.StatusOK},
+		{blind, http.MethodGet, "/api/v1/policies/upgrade-notes/groups?kind=start_changed", "", http.StatusForbidden},
+		{blind, http.MethodGet, "/api/v1/policies/upgrade-notes/hosts?kind=start_changed&group=x", "", http.StatusForbidden},
+		{blind, http.MethodGet, "/api/v1/policies/upgrade-notes.csv?kind=start_changed", "", http.StatusForbidden},
 		{viewer, http.MethodPost, "/api/v1/policies", create, http.StatusForbidden},
 		{viewer, http.MethodPost, "/api/v1/policies/reorder", `{"policy_ids":[]}`, http.StatusForbidden},
 		{viewer, http.MethodPut, "/api/v1/policies/policy-default", create, http.StatusForbidden},

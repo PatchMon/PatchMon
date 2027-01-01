@@ -4,7 +4,9 @@ import { inheritanceFor } from "../../utils/policyInheritance";
 import {
 	APPROVAL_OPTIONS,
 	COMPLIANCE_MODE_OPTIONS,
+	MANUAL_START_OPTIONS,
 	NTH_OPTIONS,
+	padTime,
 	REBOOT_OPTIONS,
 	RECURRENCE_OPTIONS,
 	SCOPE_OPTIONS,
@@ -118,6 +120,25 @@ export const ScheduleSection = (props) => {
 		override: mode === "override",
 	});
 	const showWindow = scope.trigger === "recurring";
+	const triggerDelay = scope.trigger === "on_available_delay";
+	const manualDelay = sc.patch_delay_type === "delayed";
+	const manualFixed = sc.patch_delay_type === "fixed_time";
+	const ownNumber = {
+		placeholder: undefined,
+		inheritHint:
+			"Enter a number. It is not inherited when the delay is set here.",
+	};
+	const manualHelp = [
+		"For runs that a person or an AI assistant starts. The trigger does not change them.",
+		manualDelay &&
+			triggerDelay &&
+			"They use the same delay as the trigger, set above.",
+		manualFixed &&
+			showWindow &&
+			"The time is in the time zone of the recurring window below.",
+	]
+		.filter(Boolean)
+		.join(" ");
 	const dayLabel = mode === "override" ? inh.label : null;
 	const recurrence = bind("recurrence");
 	const onRecurrence = (v) => {
@@ -133,7 +154,7 @@ export const ScheduleSection = (props) => {
 			<SectionCard
 				id={cardId(idPrefix, "schedule")}
 				title="Schedule"
-				description={`When PatchMon patches ${who} on its own, and what it installs.`}
+				description={`When PatchMon patches ${who} on its own, what it installs, and when runs that people start begin.`}
 			>
 				<SegmentedField
 					wide
@@ -143,14 +164,20 @@ export const ScheduleSection = (props) => {
 					{...bind("trigger")}
 					help="Anything other than manual needs the Manage Patching permission."
 				/>
-				{scope.trigger === "on_available_delay" && (
+				{triggerDelay && (
 					<NumberField
-						label="Delay"
+						label={manualDelay ? "Delay, automatic and manual runs" : "Delay"}
+						help={
+							manualDelay
+								? "One number for both: changing it also changes when manual patch runs start."
+								: undefined
+						}
 						min={0}
 						max={525600}
 						suffix="minutes"
 						disabled={disabled}
 						{...numberBind("delay_minutes")}
+						{...(manualDelay ? ownNumber : {})}
 					/>
 				)}
 				<SegmentedField
@@ -159,6 +186,41 @@ export const ScheduleSection = (props) => {
 					disabled={disabled}
 					{...bind("scope")}
 				/>
+				<SegmentedField
+					wide
+					label="Manual patch runs start"
+					options={MANUAL_START_OPTIONS}
+					disabled={disabled}
+					{...bind("patch_delay_type")}
+					help={manualHelp}
+				/>
+				{manualDelay && !triggerDelay && (
+					<NumberField
+						label="Delay of manual runs"
+						min={0}
+						max={525600}
+						suffix="minutes"
+						disabled={disabled}
+						{...numberBind("delay_minutes")}
+						{...ownNumber}
+					/>
+				)}
+				{manualFixed && (
+					<TimeField
+						label="Manual runs start at"
+						disabled={disabled}
+						{...bind("fixed_time_utc")}
+						inheritHint="Enter a time. It is not inherited when the fixed time is set here."
+						value={padTime(sc.fixed_time_utc)}
+					/>
+				)}
+				{manualFixed && !showWindow && (
+					<TimezoneField
+						label="Time zone"
+						disabled={disabled}
+						{...bind("timezone")}
+					/>
+				)}
 			</SectionCard>
 
 			{showWindow && (

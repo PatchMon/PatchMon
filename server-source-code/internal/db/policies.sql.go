@@ -372,6 +372,60 @@ func (q *Queries) EnsurePolicyPatchBatch(ctx context.Context, arg EnsurePolicyPa
 	return err
 }
 
+const exportPolicyUpgradeNotes = `-- name: ExportPolicyUpgradeNotes :many
+SELECT n.host_id, h.friendly_name, n.policy_name, n.legacy_timing_kept, n.outcome, n.old_start, n.new_start
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL AND n.kind = $1::TEXT AND n.host_id > $2::TEXT
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY n.host_id
+LIMIT $3::INTEGER
+`
+
+type ExportPolicyUpgradeNotesParams struct {
+	Kind  string `json:"kind"`
+	After string `json:"after"`
+	Lim   int32  `json:"lim"`
+}
+
+type ExportPolicyUpgradeNotesRow struct {
+	HostID           string  `json:"host_id"`
+	FriendlyName     string  `json:"friendly_name"`
+	PolicyName       string  `json:"policy_name"`
+	LegacyTimingKept bool    `json:"legacy_timing_kept"`
+	Outcome          *string `json:"outcome"`
+	OldStart         []byte  `json:"old_start"`
+	NewStart         []byte  `json:"new_start"`
+}
+
+func (q *Queries) ExportPolicyUpgradeNotes(ctx context.Context, arg ExportPolicyUpgradeNotesParams) ([]ExportPolicyUpgradeNotesRow, error) {
+	rows, err := q.db.Query(ctx, exportPolicyUpgradeNotes, arg.Kind, arg.After, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExportPolicyUpgradeNotesRow
+	for rows.Next() {
+		var i ExportPolicyUpgradeNotesRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.FriendlyName,
+			&i.PolicyName,
+			&i.LegacyTimingKept,
+			&i.Outcome,
+			&i.OldStart,
+			&i.NewStart,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getAssignedPolicyForHost = `-- name: GetAssignedPolicyForHost :one
 SELECT p.id, p.name, pa.target_type,
        COALESCE(g.id, '')::TEXT AS group_id,
@@ -1410,10 +1464,128 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 	return items, nil
 }
 
+const listPolicyUpgradeNoteGroups = `-- name: ListPolicyUpgradeNoteGroups :many
+SELECT md5(jsonb_build_array(n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept)::TEXT)::TEXT AS group_key, n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept,
+       count(*)::INTEGER AS hosts, (count(*) OVER ())::INTEGER AS total
+FROM policy_upgrade_notes n
+WHERE n.acknowledged_at IS NULL AND n.kind = $1::TEXT
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+GROUP BY n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept
+ORDER BY hosts DESC, n.policy_name, group_key
+LIMIT $3::INTEGER OFFSET $2::INTEGER
+`
+
+type ListPolicyUpgradeNoteGroupsParams struct {
+	Kind string `json:"kind"`
+	Off  int32  `json:"off"`
+	Lim  int32  `json:"lim"`
+}
+
+type ListPolicyUpgradeNoteGroupsRow struct {
+	GroupKey         string  `json:"group_key"`
+	Outcome          *string `json:"outcome"`
+	OldStart         []byte  `json:"old_start"`
+	NewStart         []byte  `json:"new_start"`
+	PolicyID         *string `json:"policy_id"`
+	PolicyName       string  `json:"policy_name"`
+	LegacyTimingKept bool    `json:"legacy_timing_kept"`
+	Hosts            int32   `json:"hosts"`
+	Total            int32   `json:"total"`
+}
+
+func (q *Queries) ListPolicyUpgradeNoteGroups(ctx context.Context, arg ListPolicyUpgradeNoteGroupsParams) ([]ListPolicyUpgradeNoteGroupsRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyUpgradeNoteGroups, arg.Kind, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyUpgradeNoteGroupsRow
+	for rows.Next() {
+		var i ListPolicyUpgradeNoteGroupsRow
+		if err := rows.Scan(
+			&i.GroupKey,
+			&i.Outcome,
+			&i.OldStart,
+			&i.NewStart,
+			&i.PolicyID,
+			&i.PolicyName,
+			&i.LegacyTimingKept,
+			&i.Hosts,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPolicyUpgradeNoteHosts = `-- name: ListPolicyUpgradeNoteHosts :many
+SELECT n.id, n.host_id, h.friendly_name, (count(*) OVER ())::INTEGER AS total
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL AND n.kind = $1::TEXT
+  AND md5(jsonb_build_array(n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept)::TEXT) = $2::TEXT
+  AND ($3::TEXT = '' OR h.friendly_name ILIKE '%' || $3 || '%' OR h.hostname ILIKE '%' || $3 || '%')
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY lower(h.friendly_name), n.host_id
+LIMIT $5::INTEGER OFFSET $4::INTEGER
+`
+
+type ListPolicyUpgradeNoteHostsParams struct {
+	Kind     string `json:"kind"`
+	GroupKey string `json:"group_key"`
+	Search   string `json:"search"`
+	Off      int32  `json:"off"`
+	Lim      int32  `json:"lim"`
+}
+
+type ListPolicyUpgradeNoteHostsRow struct {
+	ID           string `json:"id"`
+	HostID       string `json:"host_id"`
+	FriendlyName string `json:"friendly_name"`
+	Total        int32  `json:"total"`
+}
+
+func (q *Queries) ListPolicyUpgradeNoteHosts(ctx context.Context, arg ListPolicyUpgradeNoteHostsParams) ([]ListPolicyUpgradeNoteHostsRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyUpgradeNoteHosts,
+		arg.Kind,
+		arg.GroupKey,
+		arg.Search,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyUpgradeNoteHostsRow
+	for rows.Next() {
+		var i ListPolicyUpgradeNoteHostsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.HostID,
+			&i.FriendlyName,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.created_at, x.host_friendly_name
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.old_start, x.new_start, x.created_at, x.host_friendly_name
 FROM (
-    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.created_at, h.friendly_name AS host_friendly_name,
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.old_start, n.new_start, n.created_at, h.friendly_name AS host_friendly_name,
            row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
     FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
     WHERE n.acknowledged_at IS NULL
@@ -1432,6 +1604,8 @@ type ListUnacknowledgedPolicyUpgradeNotesRow struct {
 	LegacyTimingKept bool             `json:"legacy_timing_kept"`
 	Kind             string           `json:"kind"`
 	Outcome          *string          `json:"outcome"`
+	OldStart         []byte           `json:"old_start"`
+	NewStart         []byte           `json:"new_start"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	HostFriendlyName string           `json:"host_friendly_name"`
 }
@@ -1453,6 +1627,8 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perK
 			&i.LegacyTimingKept,
 			&i.Kind,
 			&i.Outcome,
+			&i.OldStart,
+			&i.NewStart,
 			&i.CreatedAt,
 			&i.HostFriendlyName,
 		); err != nil {

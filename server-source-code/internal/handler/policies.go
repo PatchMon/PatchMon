@@ -613,7 +613,7 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, errs)
 		return
 	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, false) {
+	if h.refuseIncompleteSchedule(w, r, in.Settings, false) {
 		return
 	}
 	if h.settingsRefusal(w, r, nil, in.Settings) {
@@ -663,7 +663,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Policy change failed")
 		return
 	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, cur.IsDefault) {
+	if h.refuseIncompleteSchedule(w, r, in.Settings, cur.IsDefault) {
 		return
 	}
 	if h.settingsRefusal(w, r, &stored, in.Settings) {
@@ -930,6 +930,12 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 			writeValidation(w, errs)
 			return
 		}
+		if policy.TouchesManualStart(&s) {
+			if errs := policy.CheckManualStart(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
+				writeValidation(w, prefixSettings(errs))
+				return
+			}
+		}
 		if policy.TouchesWindow(&s) {
 			if errs := policy.CheckWindow(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
 				writeWindowIncomplete(w, errs, whereOnHost)
@@ -1045,9 +1051,17 @@ func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Reques
 	out := make([]map[string]any, 0, len(notes))
 	for _, n := range notes {
 		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "friendly_name": n.HostFriendlyName, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
-			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "outcome": n.Outcome, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
+			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "outcome": n.Outcome,
+			"old_start": rawOrNil(n.OldStart), "new_start": rawOrNil(n.NewStart), "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
 	}
 	JSON(w, http.StatusOK, map[string]any{"notes": out, "counts": counts, "per_kind_limit": upgradeNotesPerKind})
+}
+
+func rawOrNil(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return json.RawMessage(b)
 }
 
 // AcknowledgeUpgradeNotes handles POST /policies/upgrade-notes/acknowledge with {"ids": [...]} or {"kind": "..."}.
@@ -1066,8 +1080,7 @@ func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http
 		writeValidation(w, []policy.FieldError{{Field: "kind", Message: "send either ids or kind, not both"}})
 		return
 	case b.Kind != "":
-		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" && b.Kind != "patch_exclusion" {
-			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group, legacy_integrations or patch_exclusion"}})
+		if refusedNoteKind(w, b.Kind) {
 			return
 		}
 		n, err = h.store.AcknowledgeUpgradeNotesOfKind(r.Context(), b.Kind)

@@ -3,6 +3,7 @@ import {
 	actionsSummary,
 	COMPLIANCE_MODE_OPTIONS,
 	formatMinutes,
+	MANUAL_START_OPTIONS,
 	NTH_OPTIONS,
 	REBOOT_OPTIONS,
 	RECURRENCE_OPTIONS,
@@ -15,6 +16,7 @@ const ON_OFF = { true: "On", false: "Off" };
 
 const FORMATS = {
 	"schedule.trigger": TRIGGER_OPTIONS,
+	"schedule.patch_delay_type": MANUAL_START_OPTIONS,
 	"schedule.recurrence": RECURRENCE_OPTIONS,
 	"schedule.scope": SCOPE_OPTIONS,
 	"schedule.approval": APPROVAL_OPTIONS,
@@ -35,6 +37,7 @@ const UNITS = {
 
 export const BUILT_IN_VALUES = {
 	"schedule.trigger": "manual",
+	"schedule.patch_delay_type": "immediate",
 	"schedule.scope": "all",
 	"schedule.approval": "auto",
 	"schedule.max_concurrent": 5,
@@ -51,6 +54,11 @@ const BUILT_IN_TEXT = {
 	"run_options.apt_lock_wait_seconds": "agent default",
 	"reboot.wait_minutes": "2 hours",
 	"schedule.timezone": "the organisation time zone",
+};
+
+const NOTHING_TO_INHERIT = {
+	"schedule.delay_minutes": "Set a number: there is none to inherit.",
+	"schedule.fixed_time_utc": "Set a time: there is none to inherit.",
 };
 
 const dayName = (d) => WEEKDAYS.find((w) => w.value === d)?.short ?? String(d);
@@ -77,7 +85,9 @@ export const formatValue = (path, value) => {
 const builtInPhrase = (path, built) =>
 	path === "run_options.apt_lock_wait_seconds"
 		? "the agent default"
-		: `the built-in ${built}`;
+		: path === "schedule.timezone"
+			? built
+			: `the built-in ${built}`;
 
 const builtInText = (path) => {
 	if (BUILT_IN_TEXT[path]) return BUILT_IN_TEXT[path];
@@ -87,6 +97,18 @@ const builtInText = (path) => {
 const valueAt = (doc, path) => {
 	const [section, key] = path.split(".");
 	return doc?.[section]?.[key];
+};
+
+const textAt = (doc, path) => {
+	const text = formatValue(path, valueAt(doc, path));
+	if (path !== "schedule.patch_delay_type" || !text) return text;
+	const sc = doc.schedule;
+	const minutes = sc.manual_delay_minutes ?? sc.delay_minutes;
+	const time = sc.manual_fixed_time ?? sc.fixed_time_utc;
+	if (sc.patch_delay_type === "delayed" && minutes != null)
+		return `${text} (${formatMinutes(minutes)})`;
+	if (sc.patch_delay_type === "fixed_time" && time) return `${text} (${time})`;
+	return text;
 };
 
 const isIntegration = (path) => path.startsWith("integrations.");
@@ -101,19 +123,19 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 			return built ? `Built-in: ${built}.` : null;
 		}
 		if (mode === "policy") {
-			const v = formatValue(path, valueAt(defaultSettings, path));
+			const v = textAt(defaultSettings, path);
 			if (v) return `Inherits ${v} from the Default policy.`;
 			if (isIntegration(path))
 				return "Inherits nothing, so hosts are left as they are.";
 			const built = builtInText(path);
 			return built
 				? `Inherits ${builtInPhrase(path, built)}.`
-				: "Inherits from the Default policy.";
+				: (NOTHING_TO_INHERIT[path] ?? "Inherits from the Default policy.");
 		}
 		const src = effective?.sources?.[path];
 		if (!effective || ownOverride(src))
 			return "Inherits from the host's policy.";
-		const v = formatValue(path, valueAt(effective, path));
+		const v = textAt(effective, path);
 		if (src?.kind === "host_lock")
 			return `${v ?? "Off"}: blocked by policy.yaml on the host.`;
 		if (!v) {
@@ -122,7 +144,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 			const built = builtInText(path);
 			return built
 				? `Inherits ${builtInPhrase(path, built)}.`
-				: "Inherits from the host's policy.";
+				: (NOTHING_TO_INHERIT[path] ?? "Inherits from the host's policy.");
 		}
 		if (src?.policy_name) {
 			const from =

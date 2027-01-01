@@ -1345,6 +1345,8 @@ type PolicyUpgradeNote struct {
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	AcknowledgedAt   pgtype.Timestamp `json:"acknowledged_at"`
 	Outcome          *string          `json:"outcome"`
+	OldStart         []byte           `json:"old_start"`
+	NewStart         []byte           `json:"new_start"`
 }
 
 type ReleaseNotesAcceptance struct {

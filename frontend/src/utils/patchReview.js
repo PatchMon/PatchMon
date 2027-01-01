@@ -1,6 +1,7 @@
 import { isMacOSHost } from "./hostPlatform";
 import { FOUR_EYES_APPROVAL_REQUIRED } from "./patchingApi";
 import { isProxmox, PROXMOX_PARTIAL_UPGRADE } from "./proxmox";
+import { hasTimingError, startSetBy } from "./startTiming";
 import { hostOsType, isWindowsOs } from "./windowsPatching";
 
 const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -67,6 +68,9 @@ export const defaultRestart = (preflight) => {
 export const scheduleDelayed = (preflight) =>
 	Boolean(preflight?.schedule?.delayed);
 
+export const timingProblem = (preflight) =>
+	hasTimingError(preflight?.schedule) ? preflight.schedule.timing_error : null;
+
 export const othersCanApprove = (preflight, restart) => {
 	const approval = preflight?.approval;
 	const others =
@@ -82,7 +86,7 @@ export const onlyApprover = (preflight, restart) =>
 export const ONLY_APPROVER_NOTE =
 	"No one else can approve this run, so it starts without waiting for approval.";
 
-const waitsForApproval = ({ preflight, askApproval, restart }) =>
+export const waitsForApproval = ({ preflight, askApproval, restart }) =>
 	Boolean(preflight?.approval?.required) ||
 	(Boolean(askApproval) && othersCanApprove(preflight, restart));
 
@@ -122,9 +126,12 @@ export const reviewSentences = ({
 				? "Someone else must approve this before it runs."
 				: "It waits for approval before it runs.",
 		);
+	} else if (timingProblem(preflight) && when !== "now") {
+		lines.push(`No start time is set. ${timingProblem(preflight)}.`);
 	} else if (scheduleDelayed(preflight) && when !== "now") {
+		const setBy = startSetBy(preflight.schedule);
 		lines.push(
-			`Starts ${formatTime(preflight.schedule.run_at)} in this host's patch window.`,
+			`Starts ${formatTime(preflight.schedule.run_at)}${setBy ? `, a time set ${setBy}` : ""}.`,
 		);
 	} else if (preflight?.agent_connected === false) {
 		lines.push(

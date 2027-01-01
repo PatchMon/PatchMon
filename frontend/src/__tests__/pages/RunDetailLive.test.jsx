@@ -55,6 +55,8 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 	packagesAPI: { getAll: (...args) => getAllPackages(...args) },
 }));
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
+
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
 }));
