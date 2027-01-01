@@ -143,12 +143,15 @@ func (r *scanRig) start(host, scan string) *asynq.Task {
 	return task
 }
 
+// systemNote is on every scan with results, so the tests leave it out.
+var systemNote = regexp.MustCompile(systemMark + ` [^; ]*(; )?`)
+
 func (r *scanRig) state(scan string) (status, note string) {
 	r.t.Helper()
 	if err := r.d.RawQueryRow(r.t.Context(), `SELECT status, COALESCE(error, '') FROM vuln_scans WHERE id = $1`, scan).Scan(&status, &note); err != nil {
 		r.t.Fatal(err)
 	}
-	return status, note
+	return status, strings.TrimSuffix(systemNote.ReplaceAllString(note, ""), "; ")
 }
 
 func (r *scanRig) count(sql string) (n int) {
@@ -429,7 +432,7 @@ func TestAnswersOfTheCVEServiceHaveALimit(t *testing.T) {
 	answers := map[string]itemAnswer{}
 	asked := []matchItem{{Ref: "a"}}
 	results := []matchResult{{Ref: "a", Status: "ok", Vulnerabilities: hits}, {Ref: "a", Status: "ok"}, {Ref: "not asked", Status: "ok", Vulnerabilities: hits}}
-	if err := r.m.storeResults(t.Context(), r.d.Queries, "/v1/match/packages", asked, results, answers); err != nil {
+	if err := r.m.storeResults(t.Context(), r.d.Queries, "/v1/match/packages", asked, results, answers, &matchStats{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(answers) != 1 || answers["a"] != (itemAnswer{hits: maxVulnsPerItem, truncated: true}) {
@@ -515,7 +518,7 @@ func TestASlowScanGoesBackToTheQueue(t *testing.T) {
 	if err := r.m.ProcessTask(context.Background(), asynq.NewTask(taskMatch, payload)); err != nil {
 		t.Errorf("after its last turn: %v", err)
 	}
-	if status, note := r.state("s"); status != "failed" || note != errScanTooSlow.Error() {
+	if status, note := r.state("s"); status != "failed" || note != failedMark+" "+problemInterrupted {
 		t.Errorf("%s, %s", status, note)
 	}
 }

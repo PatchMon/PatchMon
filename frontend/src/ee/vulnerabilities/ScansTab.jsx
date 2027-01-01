@@ -3,6 +3,7 @@ import { History, ScanSearch } from "lucide-react";
 import { Link } from "react-router-dom";
 import LoadingBlock from "../../components/ui/LoadingBlock";
 import TableShell from "../../components/ui/TableShell";
+import { useInWorkspace } from "../msp/workspaces/useInWorkspace";
 import {
 	EmptyState,
 	ErrorPanel,
@@ -14,7 +15,13 @@ import {
 	THEAD_CLASS,
 } from "./shared";
 import { vulnAPI, vulnKeys } from "./vulnApi";
-import { isScanActive, pct, scanErrorText, scanStatusBadge } from "./vulnUtils";
+import {
+	foundNothingKnown,
+	isScanActive,
+	pct,
+	scanErrorText,
+	scanStatusBadge,
+} from "./vulnUtils";
 
 const duration = (s) => {
 	if (!s.started_at || !s.finished_at) return null;
@@ -56,7 +63,11 @@ const ScanNowButton = ({ onScan, scanning }) => (
 	</button>
 );
 
+const cvesFound = (s) =>
+	foundNothingKnown(s) && !isScanActive(s) ? "-" : (s.cves_found ?? "-");
+
 const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
+	const provider = useInWorkspace();
 	const { data, isLoading, error, refetch } = useQuery({
 		queryKey: vulnKeys.scans,
 		queryFn: vulnAPI.getScans,
@@ -109,7 +120,7 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 							<th className={TH_CLASS}>Items looked up</th>
 							<th className={TH_CLASS}>Cache hits</th>
 							<th className={TH_CLASS}>CVEs found</th>
-							<th className={TH_CLASS}>Error</th>
+							<th className={TH_CLASS}>Note</th>
 						</tr>
 					</thead>
 					<tbody className={TBODY_CLASS}>
@@ -151,13 +162,11 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 										) : null}
 									</td>
 									<td className={`${TD_CLASS} tabular-nums`}>{cacheText(s)}</td>
-									<td className={`${TD_CLASS} tabular-nums`}>
-										{s.cves_found ?? "-"}
-									</td>
+									<td className={`${TD_CLASS} tabular-nums`}>{cvesFound(s)}</td>
 									<td
-										className={`${TD_CLASS} text-xs text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere] max-w-xs`}
+										className={`${TD_CLASS} text-xs text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere] max-w-xs`}
 									>
-										{scanErrorText(s)}
+										{scanErrorText(s, { provider, canScan: canManage })}
 									</td>
 								</tr>
 							);
@@ -186,11 +195,11 @@ const ScansTab = ({ canManage, readOnly, onScan, scanning }) => {
 							<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 grid grid-cols-3 gap-2 text-xs text-secondary-600 dark:text-white/80">
 								<span>{Number(s.items_sent) || 0} looked up</span>
 								<span>{cacheText(s)} cached</span>
-								<span>{s.cves_found ?? "-"} CVEs</span>
+								<span>{cvesFound(s)} CVEs</span>
 							</div>
-							{scanErrorText(s) && (
-								<p className="text-xs text-danger-700 dark:text-danger-300 [overflow-wrap:anywhere]">
-									{scanErrorText(s)}
+							{scanErrorText(s, { provider, canScan: canManage }) && (
+								<p className="text-xs text-warning-700 dark:text-warning-300 [overflow-wrap:anywhere]">
+									{scanErrorText(s, { provider, canScan: canManage })}
 								</p>
 							)}
 						</li>

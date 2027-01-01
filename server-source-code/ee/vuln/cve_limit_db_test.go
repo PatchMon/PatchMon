@@ -32,6 +32,7 @@ type limitRig struct {
 	status, times int
 	searches      atomic.Int32
 	unanswered    string
+	gap           []string
 }
 
 func newLimitRig(t *testing.T) *limitRig {
@@ -71,7 +72,7 @@ func newLimitRig(t *testing.T) *limitRig {
 				list = append(list, map[string]any{"vuln_id": fmt.Sprintf("CVE-2026-%06d", n), "version_check": "range", "fixed_versions": []string{"2.0"},
 					"summary": map[string]any{"cvss": map[string]any{"score": 7.5, "severity": "high"}}})
 			}
-			results = append(results, map[string]any{"ref": it.Ref, "status": "ok", "vulnerabilities": list})
+			results = append(results, map[string]any{"ref": it.Ref, "status": "ok", "vulnerabilities": list, "coverage_gap": r.gap})
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"results": results})
 	}))

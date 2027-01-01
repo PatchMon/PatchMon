@@ -583,4 +583,12 @@ func TestAClientLoginDoesNotLearnOfTheCVELimit(t *testing.T) {
 			}
 		}
 	}
+	r.exec(`UPDATE vuln_scans SET status = 'partial', items_total = 10, items_unanswered = 8, error = 'cve_no_data 8'`)
+	token := r.login(o.userName)
+	for _, path := range []string{"/hosts", "/hosts/" + o.hosts[0]} {
+		body := r.do(token, http.MethodGet, "/api/v1/vulnerabilities"+path, "").Body.String()
+		if !strings.Contains(body, `"not_checked":true`) || strings.Contains(body, "scan_block") || (path != "/hosts" && !strings.Contains(body, `"reason":"no_data"`)) {
+			t.Errorf("%s without data for the system: %s", path, body)
+		}
+	}
 }

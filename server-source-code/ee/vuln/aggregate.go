@@ -13,6 +13,8 @@ import (
 type hostRef struct {
 	ID       string `json:"id"`
 	Hostname string `json:"hostname"`
+	// ResultsFrom is the date of the host's results when its last scan left them as they were.
+	ResultsFrom *time.Time `json:"results_from,omitempty"`
 }
 
 type cveAgg struct {
@@ -31,6 +33,7 @@ type cveAgg struct {
 	HostCount      int        `json:"host_count"`
 	Hosts          []hostRef  `json:"hosts"`
 	Packages       []string   `json:"packages"`
+	earlierMark
 }
 
 type packageAgg struct {
@@ -55,6 +58,7 @@ type packageAgg struct {
 	Unconfirmed int     `json:"unconfirmed"`
 	FixState    string  `json:"fix_state"`
 	CanPatch    bool    `json:"can_patch"`
+	earlierMark
 }
 
 // bestStatus is the best state that a CVE of the package has.
@@ -104,9 +108,10 @@ type action struct {
 	Packages []string     `json:"packages"`
 	CVEs     []string     `json:"cves"`
 	CanPatch bool         `json:"can_patch"`
-	exposed  bool
-	allCVEs  []string
-	cveInfo  map[string]*cveFacts
+	earlierMark
+	exposed bool
+	allCVEs []string
+	cveInfo map[string]*cveFacts
 }
 
 type actionGroup struct {

@@ -79,9 +79,14 @@ const VulnStats = ({ summary, goTo }) => {
 					/>
 				}
 				suffix={
-					totals.hosts_not_checked
-						? `${totals.hosts_not_checked.toLocaleString("en-GB")} not checked`
-						: undefined
+					[
+						totals.hosts_not_checked &&
+							`${totals.hosts_not_checked.toLocaleString("en-GB")} not checked`,
+						totals.hosts_incomplete &&
+							`${totals.hosts_incomplete.toLocaleString("en-GB")} incomplete`,
+					]
+						.filter(Boolean)
+						.join(", ") || undefined
 				}
 				onClick={() => goTo("scans")}
 			/>

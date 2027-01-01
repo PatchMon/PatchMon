@@ -152,8 +152,10 @@ func startPolicyScans(agents scanAgents, dbp database.DBProvider, lic scanLicenc
 				continue
 			}
 			if hasDayLimit {
-				if n, err := q.GetVulnScanRequestCount(ctx, s.HostID); err == nil && int(n) >= dayLimit {
-					continue
+				if day, err := scanDay(ctx, q, s.HostID); err == nil {
+					if reason, _ := dayBlock(day, dayLimit); reason != "" {
+						continue
+					}
 				}
 			}
 			info := agents.Get(s.ApiID)

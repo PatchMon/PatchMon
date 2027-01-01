@@ -45,6 +45,28 @@ const VulnSetupState = ({ totals = {}, cveLimit, canScan, readOnly, scan }) => {
 			</div>
 		);
 	}
+	if (totals.hosts_not_checked > 0) {
+		return (
+			<div className="card">
+				<EmptyState
+					icon={ScanSearch}
+					title="No host is checked yet"
+					action={
+						<Link
+							to="/vulnerabilities?tab=scans"
+							className="btn-primary inline-flex items-center gap-2 min-h-[44px]"
+						>
+							<ScanSearch className="h-4 w-4" />
+							See the scans
+						</Link>
+					}
+				>
+					The CVE service could not check your hosts, so it is not known whether
+					they have CVEs. The scans say why.
+				</EmptyState>
+			</div>
+		);
+	}
 	return (
 		<div className="card">
 			<EmptyState

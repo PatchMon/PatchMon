@@ -120,7 +120,6 @@ var clientViews = []clientView{
 	{name: "vuln_cves", where: `EXISTS (SELECT 1 FROM public.host_vulnerabilities hv WHERE hv.cve_id = t.id AND ` + on(ownHost, "hv.host_id") + `)`,
 		show: `id severity cvss cvss_vector epss epss_percentile kev kev_ransomware has_exploit remote published summary doc full_doc`},
 	{name: "vuln_risk_history", where: on(ownHost, "t.host_id"), show: "day host_id risk critical high"},
-	{name: "vuln_scan_requests", where: on(ownHost, "t.host_id"), show: "host_id day count"},
 	{name: "vuln_inventories", where: on(ownHost, "t.host_id"), show: "host_id collected_at received_at agent_version",
 		computed: map[string]string{
 			// Accounts, firewall rule text, process owners and error text can name the provider's staff.

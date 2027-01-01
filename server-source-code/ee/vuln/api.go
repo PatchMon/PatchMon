@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -157,30 +158,21 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	count, err := q.IncrementVulnScanRequest(ctx, host.ID)
-	if err != nil {
-		handler.Error(w, http.StatusInternalServerError, "Failed to record scan")
-		return
-	}
-	if lim, ok := a.limit(r, "pmvas_scans_day"); ok && int(count) > lim && a.overLimitBlocks(r, "pmvas_scans_day", lim) {
-		handler.JSON(w, http.StatusAccepted, limitSkip(skipDailyLimit, shownLimit(ctx, lim)))
-		return
-	}
 	collected, err := time.Parse(time.RFC3339, inv.CollectedAt)
 	if err != nil {
 		collected = time.Now().UTC()
 	}
-	if err := q.UpsertVulnInventory(ctx, db.UpsertVulnInventoryParams{HostID: host.ID, CollectedAt: ts(collected), AgentVersion: truncate(inv.AgentVersion, 64), Inventory: raw}); err != nil {
-		handler.Error(w, http.StatusInternalServerError, "Failed to store inventory")
+	scanID := uuid.NewString()
+	refused, err := a.admitScan(r, scanID, db.UpsertVulnInventoryParams{HostID: host.ID, CollectedAt: ts(collected), AgentVersion: truncate(inv.AgentVersion, 64), Inventory: raw})
+	if err != nil {
+		if a.d.Log != nil {
+			a.d.Log.Warn("vuln: scan not recorded", "host_id", host.ID, "error", err)
+		}
+		handler.Error(w, http.StatusInternalServerError, "Failed to record scan")
 		return
 	}
-	scanID := uuid.NewString()
-	trigger := "agent"
-	if manual, err := q.TakeVulnManualRequest(ctx, host.ID); err == nil && manual {
-		trigger = "manual"
-	}
-	if err := q.InsertVulnScan(ctx, db.InsertVulnScanParams{ID: scanID, HostID: host.ID, Trigger: trigger, Status: "matching"}); err != nil {
-		handler.Error(w, http.StatusInternalServerError, "Failed to record scan")
+	if refused != nil {
+		handler.JSON(w, http.StatusAccepted, refused)
 		return
 	}
 	task, err := newMatchTask(matchPayload{HostID: host.ID, ScanID: scanID, Host: hostctx.TenantHostKey(ctx)})
@@ -188,17 +180,76 @@ func (a *api) ingest(w http.ResponseWriter, r *http.Request) {
 		_, err = a.d.Queue.EnqueueContext(ctx, task)
 	}
 	if err != nil {
-		msg := "Failed to queue matching"
-		_ = q.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: scanID, Status: "failed", Error: &msg})
-		handler.Error(w, http.StatusServiceUnavailable, msg)
+		note := failedMark + " " + problemError
+		_ = q.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: scanID, Status: "failed", Error: &note})
+		handler.Error(w, http.StatusServiceUnavailable, "Failed to queue matching")
 		return
 	}
 	handler.JSON(w, http.StatusAccepted, map[string]any{"scan_id": scanID})
 }
 
+// admitScan stores the inventory and starts its scan, or returns the answer for a host that may not scan now. The row of the day is locked
+// first, so that uploads at the same time cannot share one scan of the allowance.
+func (a *api) admitScan(r *http.Request, scanID string, inv db.UpsertVulnInventoryParams) (refused map[string]any, err error) {
+	ctx := r.Context()
+	d := a.d.DB.DB(ctx)
+	lim, limited := a.limit(r, "pmvas_scans_day")
+	blocks := a.refusesOverLimit(r)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if err := q.LockVulnScanDay(ctx, inv.HostID); err != nil {
+		return nil, err
+	}
+	if limited {
+		day, err := scanDay(ctx, q, inv.HostID)
+		if err != nil {
+			return nil, err
+		}
+		if reason, at := dayBlock(day, lim); reason != "" {
+			if blocks {
+				refused = limitSkip(reason, shownLimit(ctx, lim))
+				refused["next_scan_at"] = at
+				return refused, nil
+			}
+			a.warnOverLimit("pmvas_scans_day", lim)
+		}
+	}
+	if _, err := q.IncrementVulnScanRequest(ctx, inv.HostID); err != nil {
+		return nil, err
+	}
+	if err := nameResultSystem(ctx, q, inv.HostID); errors.Is(err, errInventoryUnreadable) {
+		if a.d.Log != nil {
+			a.d.Log.Warn("vuln: the system of the earlier results is not known", "host_id", inv.HostID, "error", err)
+		}
+	} else if err != nil {
+		return nil, err
+	}
+	if err := q.UpsertVulnInventory(ctx, inv); err != nil {
+		return nil, err
+	}
+	manual, err := q.TakeVulnManualRequest(ctx, inv.HostID)
+	if err != nil {
+		return nil, err
+	}
+	trigger := "agent"
+	if manual {
+		trigger = "manual"
+	}
+	if err := q.InsertVulnScan(ctx, db.InsertVulnScanParams{ID: scanID, HostID: inv.HostID, Trigger: trigger, Status: "matching"}); err != nil {
+		return nil, err
+	}
+	return nil, tx.Commit(ctx)
+}
+
 const (
 	skipHostLimit  = "host_limit"
 	skipDailyLimit = "daily_limit"
+	skipRetryWait  = "retry_wait"
+	skipRunning    = "scan_running"
 )
 
 func optionalText(v string) any {
@@ -246,18 +297,41 @@ func (l scanLimits) value(reason string) any {
 		return nil
 	case reason == skipDailyLimit:
 		return l.day
+	case reason == skipHostLimit:
+		return l.host
 	}
-	return l.host
+	return nil
 }
 
-func (l scanLimits) hostLimitReason(s db.ListVulnHostStatesRow, scansToday int) string {
+func (l scanLimits) hostLimitReason(s db.ListVulnHostStatesRow) string {
 	if l.hasHost && !s.HasSlot && !s.Scanned && !s.CountedMac && l.scanned >= int64(l.host) {
 		return skipHostLimit
 	}
-	if l.hasDay && scansToday >= l.day {
-		return skipDailyLimit
-	}
 	return ""
+}
+
+// scanBlock is why a scan of the host cannot start now, or "", and when it can if that is known.
+func (a *api) scanBlock(ctx context.Context, q *db.Queries, s db.ListVulnHostStatesRow, l scanLimits, policyReason string) (string, *time.Time) {
+	if unsupportedOS(s.OsType) {
+		return "unsupported_os", nil
+	}
+	if policyReason != "" {
+		return policyReason, nil
+	}
+	if reason := l.hostLimitReason(s); reason != "" {
+		return reason, nil
+	}
+	if l.hasDay {
+		if day, err := scanDay(ctx, q, s.HostID); err == nil {
+			if reason, at := dayBlock(day, l.day); reason != "" {
+				return reason, at
+			}
+		}
+	}
+	if a.d.Registry == nil {
+		return "offline", nil
+	}
+	return agentSkipReason(a.d.Registry.Get(s.ApiID), hostctx.TenantHostKey(ctx)), nil
 }
 
 // claimHostSlot reports whether the host holds or has just taken one of the licence's pmvas host slots.
@@ -300,14 +374,22 @@ func (discardWriter) Header() http.Header         { return http.Header{} }
 func (discardWriter) Write(b []byte) (int, error) { return len(b), nil }
 func (discardWriter) WriteHeader(int)             {}
 
+func (a *api) refusesOverLimit(r *http.Request) bool {
+	return a.d.License == nil || a.d.License.Entitlements(r.Context()).OverLimit == licfmt.OverLimitBlock
+}
+
 func (a *api) overLimitBlocks(r *http.Request, key string, lim int) bool {
-	if a.d.License == nil || a.d.License.Entitlements(r.Context()).OverLimit == licfmt.OverLimitBlock {
+	if a.refusesOverLimit(r) {
 		return true
 	}
+	a.warnOverLimit(key, lim)
+	return false
+}
+
+func (a *api) warnOverLimit(key string, lim int) {
 	if a.d.Log != nil {
 		a.d.Log.Warn("licence limit exceeded; allowing because the licence is in warn mode", "limit_key", key, "limit", lim)
 	}
-	return false
 }
 
 func truncate(s string, n int) string {
@@ -362,7 +444,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
-	totals := map[string]int{"hosts_not_checked": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "not_offered": 0, "fix_unknown": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
+	totals := map[string]int{"hosts_not_checked": 0, "hosts_incomplete": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "not_offered": 0, "fix_unknown": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
 	fix := map[string]int{"fixable": 0, "not_offered": 0, "fix_unknown": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
 		if c.Status == statusUnconfirmed {
@@ -405,7 +487,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		unknown := notChecked(s, atLimit)
 		if unknown {
 			totals["hosts_not_checked"]++
-			if l := atLimit[s.HostID]; !l.hidden {
+			if l := atLimit[s.HostID]; l.reached && !l.hidden {
 				limited = true
 				if l.resets != nil && (resets == nil || l.resets.After(*resets)) {
 					resets = l.resets
@@ -419,8 +501,11 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		totals["hosts_scanned"]++
+		if atLimit[s.HostID].lastIncomplete {
+			totals["hosts_incomplete"]++
+		}
 		scores = append(scores, float64(s.Risk))
-		byHost = append(byHost, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low, "unknown": max(0, s.Cves-s.Critical-s.High-s.Medium-s.Low), "kev": s.Kev, "risk": round1(s.Risk)})
+		byHost = append(byHost, map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low, "unknown": max(0, s.Cves-s.Critical-s.High-s.Medium-s.Low), "kev": s.Kev, "risk": round1(s.Risk), "last_scan_incomplete": atLimit[s.HostID].lastIncomplete})
 		if s.LastScanAt.Valid && (last == nil || s.LastScanAt.Time.After(*last)) {
 			t := s.LastScanAt.Time
 			last = &t
@@ -479,6 +564,14 @@ func (a *api) actions(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load pending updates")
 		return
 	}
+	earlier, err := earlierResults(ctx, q)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	for i := range items {
+		items[i].noteAll(items[i].Hosts, earlier)
+	}
 	place.JSON(map[string]any{"items": items})
 }
 
@@ -531,6 +624,14 @@ func (a *api) listCVEs(w http.ResponseWriter, r *http.Request) {
 	if err := fillCVEs(ctx, d, shown, f.Host); err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
+	}
+	earlier, err := earlierResults(ctx, a.q(r))
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
+	for _, c := range shown {
+		c.noteAll(c.Hosts, earlier)
 	}
 	place.JSON(map[string]any{"items": nonNil(shown), "total": total, "page": page, "page_size": size})
 }
@@ -596,11 +697,16 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load affected hosts")
 		return
 	}
+	earlier, err := earlierResults(ctx, q)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
+		return
+	}
 	aff := make([]map[string]any, 0, len(affected))
 	for _, x := range affected {
 		aff = append(aff, map[string]any{"host_id": x.HostID, "hostname": x.Hostname, "package": x.PackageName, "source_package": x.SourcePackage,
 			"installed_version": x.InstalledVersion, "fixed_version": x.FixedVersion, "candidate_version": x.CandidateVersion,
-			"status": x.Status, "fix_state": FixState(x.Status), "fix_note": fixNote(x.Source, x.Status, false), "can_patch": canPatch(x.Source, x.Status), "exposed": x.Exposed, "source": x.Source})
+			"status": x.Status, "fix_state": FixState(x.Status), "fix_note": fixNote(x.Source, x.Status, false), "can_patch": canPatch(x.Source, x.Status), "exposed": x.Exposed, "source": x.Source, "results_from": new(earlierMark).note(x.HostID, earlier)})
 	}
 	var full json.RawMessage
 	if c.FullDoc != nil && page == 1 {
@@ -678,6 +784,13 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 	}
 	defer place.Done()
 	packages, err := vulnPackages(r.Context(), a.d.DB.DB(r.Context()), nil)
+	var earlier map[string]time.Time
+	if err == nil {
+		earlier, err = earlierResults(r.Context(), a.q(r))
+	}
+	if err == nil {
+		err = markPackages(r.Context(), a.d.DB.DB(r.Context()), packages, earlier)
+	}
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
 		return
@@ -725,7 +838,7 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 	limits := a.scanLimits(r, q)
 	out := make([]map[string]any, 0, len(states))
 	for _, s := range states {
-		reason := limits.hostLimitReason(s, 0)
+		reason := limits.hostLimitReason(s)
 		out = append(out, addLimit(hostRow(s, unknown[s.HostID], reason, limits.value(reason)), s, atLimit))
 	}
 	place.JSON(map[string]any{"items": out})
@@ -760,14 +873,16 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 	for _, s := range states {
 		if s.HostID == hostID {
 			limits := a.scanLimits(r, q)
-			today := 0
-			if limits.hasDay {
-				if n, err := q.GetVulnScanRequestCount(ctx, hostID); err == nil {
-					today = int(n)
-				}
+			if clientscope.IsClient(ctx) {
+				row = addLimit(hostRow(s, unknown[s.HostID], "", nil), s, atLimit)
+				break
 			}
-			reason := limits.hostLimitReason(s, today)
-			row = addLimit(hostRow(s, unknown[s.HostID], reason, limits.value(reason)), s, atLimit)
+			state, shown := a.scanState(r, q, s, limits), ""
+			if block, ok := state["scan_block"].(map[string]any); ok && (block["reason"] == skipHostLimit || block["reason"] == skipDailyLimit) {
+				shown, _ = block["reason"].(string)
+			}
+			row = addLimit(hostRow(s, unknown[s.HostID], shown, limits.value(shown)), s, atLimit)
+			maps.Copy(row, state)
 			break
 		}
 	}
@@ -938,10 +1053,11 @@ func (a *api) listScans(w http.ResponseWriter, r *http.Request) {
 	total, _ := q.CountVulnScans(ctx, hostID)
 	out := make([]map[string]any, 0, len(rows))
 	for _, s := range rows {
-		reached, resets, rest := readLimitNote(s.Error)
-		out = append(out, map[string]any{"reason": scanReason(reached), "resets_at": resets, "id": s.ID, "host_id": s.HostID, "hostname": s.Hostname, "trigger": s.Trigger, "status": s.Status,
+		row := readOutcome(s.Status, s.Error, s.ItemsTotal, s.ItemsUnanswered).fields()
+		maps.Copy(row, map[string]any{"os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "id": s.ID, "host_id": s.HostID, "hostname": s.Hostname, "trigger": s.Trigger,
 			"started_at": tsPtr(s.StartedAt), "finished_at": tsPtr(s.FinishedAt), "items_total": s.ItemsTotal, "items_sent": s.ItemsSent, "items_unanswered": s.ItemsUnanswered,
-			"cache_hits": s.CacheHits, "cves_found": s.CvesFound, "error": rest})
+			"cache_hits": s.CacheHits, "cves_found": s.CvesFound})
+		out = append(out, row)
 	}
 	handler.JSON(w, http.StatusOK, map[string]any{"items": out, "total": total, "page": page, "page_size": size})
 }
@@ -1022,12 +1138,17 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 		want[id] = true
 	}
 	limits := a.scanLimits(r, q)
-	hostLimit, hasHostLimit, dayLimit, hasDayLimit, scanned := limits.host, limits.hasHost, limits.day, limits.hasDay, limits.scanned
 	queued, skipped := []map[string]any{}, []map[string]any{}
-	skip := func(s db.ListVulnHostStatesRow, reason string) {
+	skip := func(s db.ListVulnHostStatesRow, reason string, at *time.Time) {
 		entry := map[string]any{"host_id": s.HostID, "hostname": s.Hostname, "reason": reason}
 		if reason == skipHostLimit || reason == skipDailyLimit {
 			entry["limit"] = limits.value(reason)
+		}
+		if at != nil {
+			entry["next_scan_at"] = at
+		}
+		if len(req.HostIDs) == 1 && (reason == skipDailyLimit || reason == skipRetryWait) {
+			entry["last_scan"] = a.lastScan(ctx, q, s.HostID)
 		}
 		skipped = append(skipped, entry)
 	}
@@ -1043,39 +1164,17 @@ func (a *api) triggerScan(w http.ResponseWriter, r *http.Request) {
 	}
 	policySkip := scanGateReasons(ctx, a.d.VulnScanGate, ids)
 	for _, s := range selected {
-		if unsupportedOS(s.OsType) {
-			skip(s, "unsupported_os")
-			continue
-		}
-		if reason := policySkip[s.HostID]; reason != "" {
-			skip(s, reason)
-			continue
-		}
-		if hasHostLimit && !s.HasSlot && !s.CountedMac && scanned >= int64(hostLimit) {
-			skip(s, skipHostLimit)
-			continue
-		}
-		if hasDayLimit {
-			if n, err := q.GetVulnScanRequestCount(ctx, s.HostID); err == nil && int(n) >= dayLimit {
-				skip(s, skipDailyLimit)
-				continue
-			}
-		}
-		if a.d.Registry == nil || !a.d.Registry.IsConnected(s.ApiID) {
-			skip(s, "offline")
-			continue
-		}
-		if reason := agentSkipReason(a.d.Registry.Get(s.ApiID), hostctx.TenantHostKey(ctx)); reason != "" {
-			skip(s, reason)
+		if reason, at := a.scanBlock(ctx, q, s, limits, policySkip[s.HostID]); reason != "" {
+			skip(s, reason, at)
 			continue
 		}
 		_ = q.SetVulnManualRequest(ctx, s.HostID)
 		if err := a.d.Registry.SendJSONScoped(s.ApiID, hostctx.TenantHostKey(ctx), map[string]any{"type": "vuln_scan"}); err != nil {
-			skip(s, "offline")
+			skip(s, "offline", nil)
 			continue
 		}
 		if !s.Scanned && !s.HasSlot && !s.CountedMac {
-			scanned++
+			limits.scanned++
 		}
 		queued = append(queued, map[string]any{"host_id": s.HostID, "hostname": s.Hostname})
 	}
