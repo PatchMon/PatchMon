@@ -150,12 +150,12 @@ describe("the organisation's time zone", () => {
 	it("is used for reboots and for when an image was checked", () => {
 		setGlobalTimezone(ZONE);
 		const time = inZone(ZONE);
-		expect(rebootHoldText({ until: AT, status: "timed_out" })).toContain(
-			`until ${time} at`,
+		expect(rebootHoldText({ until: AT, status: "timed_out" })).toMatch(
+			/Kiritimati time \(.+ your time\) at the latest/,
 		);
 		expect(
 			latestRebootNotice({ status: "queued", scheduled_at: AT }, 0).message,
-		).toBe(`A reboot is scheduled for ${time}.`);
+		).toMatch(/Kiritimati time \(.+ your time\)\.$/);
 		expect(getUpdateStatusMeta("up_to_date", { checkedAt: AT }).tooltip).toBe(
 			`Checked ${time}`,
 		);

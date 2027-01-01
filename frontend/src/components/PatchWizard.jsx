@@ -41,7 +41,7 @@ import {
 	MACOS_SCOPE_OPTIONS,
 	macosPatchAllSummary,
 } from "../ee/macos/macosPatching";
-import { formatDate, packagesAPI } from "../utils/api";
+import { packagesAPI } from "../utils/api";
 import { isMacOSHost } from "../utils/hostPlatform";
 import {
 	effectivePolicyQueryKey,
@@ -64,6 +64,7 @@ import {
 	LIVE_OUTPUT_LIMIT,
 	tailOutput,
 } from "../utils/patchRun";
+import { formatPlannedTime } from "../utils/plannedTime";
 import { scheduleSummary } from "../utils/policySettings";
 import {
 	isProxmox,
@@ -2747,7 +2748,7 @@ function PatchWizardSteps({
 								const override = policyOverrides[target.id] || "default";
 								const scheduledAt = startText(preview, {
 									immediate: override === "immediate",
-									formatTime: formatDate,
+									formatTime: formatPlannedTime,
 								});
 								const problem =
 									override !== "immediate" ? preview?.timing_error : null;
@@ -3187,7 +3188,7 @@ function PatchWizardSteps({
 								const scheduledAt = startText(preview, {
 									immediate: override === "immediate",
 									needsApproval,
-									formatTime: formatDate,
+									formatTime: formatPlannedTime,
 								});
 								const problem =
 									override !== "immediate" && !needsApproval

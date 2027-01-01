@@ -58,6 +58,7 @@ import {
 	splitOverwrittenLines,
 	TERMINAL_STATUSES,
 } from "../../utils/patchRun";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import { rebootAPI } from "../../utils/rebootApi";
 import {
 	canRetryRun,
@@ -753,7 +754,7 @@ const RunDetail = () => {
 							{(run.status === "queued" || run.status === "scheduled") &&
 								run.scheduled_at && (
 									<SummaryRow label="Scheduled for">
-										{formatDate(run.scheduled_at)}
+										{formatPlannedTime(run.scheduled_at)}
 									</SummaryRow>
 								)}
 

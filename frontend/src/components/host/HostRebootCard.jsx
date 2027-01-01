@@ -10,6 +10,7 @@ import {
 	rebootNeed,
 } from "../../utils/hostRebootCard";
 import { failedToLoad } from "../../utils/loadErrors";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import { rebootAPI } from "../../utils/rebootApi";
 import { latestRebootQueryKey } from "../reboot/LatestRebootStatus";
 
@@ -96,7 +97,7 @@ const HostRebootCard = ({ hostId, host, framed = false }) => {
 										title={formatDate(last.at)}
 									>
 										{last.upcoming
-											? formatDate(last.at)
+											? formatPlannedTime(last.at)
 											: formatRelativeTime(last.at)}
 									</span>
 								)}

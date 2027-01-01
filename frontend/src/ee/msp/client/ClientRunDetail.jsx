@@ -15,6 +15,7 @@ import { useAuth } from "../../../contexts/AuthContext";
 import { usePageRefresh } from "../../../hooks/usePageRefresh";
 import { formatDate } from "../../../utils/api";
 import { patchingAPI } from "../../../utils/patchingApi";
+import { formatPlannedTime } from "../../../utils/plannedTime";
 import { runHostName, runOutcome } from "../../../utils/runOutcome";
 import { LoadingBlock } from "../vulnParts";
 import ClientRunActions from "./ClientRunActions";
@@ -155,7 +156,9 @@ const ClientRunDetail = () => {
 						</Row>
 						{run.scheduled_at &&
 							["queued", "scheduled"].includes(run.status) && (
-								<Row label="Scheduled for">{formatDate(run.scheduled_at)}</Row>
+								<Row label="Scheduled for">
+									{formatPlannedTime(run.scheduled_at)}
+								</Row>
 							)}
 						<Row label="Started">
 							{formatDate(run.started_at || run.created_at)}
