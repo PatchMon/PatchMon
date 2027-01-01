@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ConfirmProvider } from "../../contexts/ConfirmContext";
 import { ToastProvider } from "../../contexts/ToastContext";
 import Patching from "../../pages/Patching";
+import { dashboardAPI } from "../../utils/api";
 import { patchingAPI } from "../../utils/patchingApi";
 
 vi.mock("../../contexts/ThemeContext", () => ({
@@ -84,6 +85,25 @@ describe("Patching page", () => {
 			await screen.findByRole("heading", { name: "Runs & History" }),
 		).toBeVisible();
 		expect(screen.queryByRole("navigation")).toBeNull();
+	});
+
+	it("refreshes the figures, the runs and the hosts to filter on", async () => {
+		vi.clearAllMocks();
+		renderAt("/patching");
+		await screen.findByRole("option", { name: "alpha" });
+		const calls = [
+			patchingAPI.getDashboard,
+			patchingAPI.getRuns,
+			patchingAPI.getRunsNeedingYou,
+			dashboardAPI.getHostOptions,
+		];
+		for (const call of calls) expect(call).toHaveBeenCalledTimes(1);
+		fireEvent.click(
+			screen.getByRole("button", { name: "Refresh patching data" }),
+		);
+		await waitFor(() => {
+			for (const call of calls) expect(call).toHaveBeenCalledTimes(2);
+		});
 	});
 
 	it("sends the address of the old patch policies to Host Policies", async () => {
