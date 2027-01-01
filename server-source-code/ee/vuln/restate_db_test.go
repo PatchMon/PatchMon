@@ -185,15 +185,18 @@ func TestStoredFixStatesCorrectThemselves(t *testing.T) {
 
 func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 	r := seedRocky(t)
-	r.restate("db", "web")
+	r.host("new", &Inventory{Packages: []Package{{Name: "zlib", Version: "1.2-1", PURL: "pkg:rpm/rocky/zlib@1.2-1"}}})
+	r.cve("CVE-2026-600", "high")
+	r.row("new", "CVE-2026-600", "zlib", "zlib", "1.2-1", "1.2-2", "package", "no_fix")
+	r.restate("db", "web", "new")
 	all := r.cves("")
 	want := countStatus(all)
-	if !maps.Equal(want, map[string]int{statusFixable: 8, statusNotOffered: 4, statusNoFix: 4, statusUnconfirmed: 4}) {
+	if !maps.Equal(want, map[string]int{statusFixable: 8, statusNotOffered: 4, statusNoFix: 4, statusUnconfirmed: 4, statusUnknown: 1}) {
 		t.Fatalf("CVEs %v", want)
 	}
 	same := func(view string, got map[string]int, want map[string]int) {
 		t.Helper()
-		for _, s := range []string{statusFixable, statusRebootRequired, statusNotOffered, statusNoFix, statusUnconfirmed} {
+		for _, s := range []string{statusFixable, statusRebootRequired, statusNotOffered, statusUnknown, statusNoFix, statusUnconfirmed} {
 			if got[s] != want[s] {
 				t.Errorf("%s has %d %s, the CVE list %d", view, got[s], s, want[s])
 			}
@@ -213,11 +216,11 @@ func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 		Fixability map[string]int
 	}
 	getJSON(t, r.pages, "/summary", &summary)
-	same("the dashboard", map[string]int{statusFixable: summary.Totals["fixable"], statusRebootRequired: summary.Fixability["reboot"], statusNotOffered: summary.Totals["not_offered"],
+	same("the dashboard", map[string]int{statusFixable: summary.Totals["fixable"], statusRebootRequired: summary.Fixability["reboot"], statusNotOffered: summary.Totals["not_offered"], statusUnknown: summary.Totals["fix_unknown"],
 		statusNoFix: summary.Totals["no_fix"], statusUnconfirmed: summary.Totals["unconfirmed"]}, want)
-	same("the fixability chart", map[string]int{statusFixable: summary.Fixability["fixable"], statusRebootRequired: summary.Fixability["reboot"], statusNotOffered: summary.Fixability["not_offered"],
+	same("the fixability chart", map[string]int{statusFixable: summary.Fixability["fixable"], statusRebootRequired: summary.Fixability["reboot"], statusNotOffered: summary.Fixability["not_offered"], statusUnknown: summary.Fixability["fix_unknown"],
 		statusNoFix: summary.Fixability["no_fix"], statusUnconfirmed: summary.Fixability["unconfirmed"]}, want)
-	if open := want[statusFixable] + want[statusNotOffered] + want[statusNoFix]; summary.Totals["cves"] != open {
+	if open := want[statusFixable] + want[statusNotOffered] + want[statusUnknown] + want[statusNoFix]; summary.Totals["cves"] != open {
 		t.Errorf("%d open CVEs, want %d", summary.Totals["cves"], open)
 	}
 
@@ -228,13 +231,14 @@ func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 		Fixable     int
 		Reboot      int
 		NotOffered  int     `json:"not_offered"`
+		FixUnknown  int     `json:"fix_unknown"`
 		NoFix       int     `json:"no_fix"`
 		Unconfirmed int     `json:"unconfirmed"`
 		Fix         *string `json:"fix_version"`
 		Offered     *string `json:"offered_fix_version"`
 	}
 	states := func(c counts) map[string]int {
-		return map[string]int{statusFixable: c.Fixable, statusRebootRequired: c.Reboot, statusNotOffered: c.NotOffered, statusNoFix: c.NoFix, statusUnconfirmed: c.Unconfirmed}
+		return map[string]int{statusFixable: c.Fixable, statusRebootRequired: c.Reboot, statusNotOffered: c.NotOffered, statusUnknown: c.FixUnknown, statusNoFix: c.NoFix, statusUnconfirmed: c.Unconfirmed}
 	}
 	var packages struct{ Items []counts }
 	getJSON(t, r.pages, "/packages", &packages)
@@ -246,7 +250,7 @@ func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 		if (p.Offered != nil) != (p.Fixable > 0) {
 			t.Errorf("package %s has %d fixable CVEs and offers %v", p.Name, p.Fixable, p.Offered)
 		}
-		if p.CVEs != p.Fixable+p.Reboot+p.NotOffered+p.NoFix {
+		if p.CVEs != p.Fixable+p.Reboot+p.NotOffered+p.FixUnknown+p.NoFix {
 			t.Errorf("package %s: %+v does not add up", p.Name, p)
 		}
 	}
@@ -254,7 +258,7 @@ func TestEveryViewCountsTheSameFixStates(t *testing.T) {
 
 	var hosts struct{ Items []counts }
 	getJSON(t, r.pages, "/hosts", &hosts)
-	if len(hosts.Items) != 2 {
+	if len(hosts.Items) != 3 {
 		t.Fatalf("%d hosts", len(hosts.Items))
 	}
 	for _, h := range hosts.Items {

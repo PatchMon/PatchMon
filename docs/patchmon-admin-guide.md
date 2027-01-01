@@ -1410,8 +1410,9 @@ Three more tabs of the **Vulnerabilities** page show the details:
 Each CVE on a host has one status:
 
 - **Fix available**: this host's repositories offer an update that fixes it, confirmed by a fixed version at or below the offered one or by the update's own changelog or advisory.
-- **Reboot to apply**: the fix is installed (usually a newer kernel) but not running yet.
+- **Restart to apply**: the fix is installed (usually a newer kernel) but not running yet.
 - **Fix not in your repositories**: a fixed version exists, but this host's repositories do not offer it. Refresh the package lists, or enable the security or ESM repository that has it. Components of programs that no package manager owns, and macOS applications that update themselves, have this status too.
+- **Not known yet**: a fixed version exists, but PatchMon cannot tell yet whether this host is offered it, for example because the host has not sent a package report.
 - **No fix yet**: nobody has published a fixed version.
 - **Awaiting distro fix**: the distribution lists the package as affected but has not published a fix or a decision. These are shown separately and do not count towards the risk score or the CVE totals. The **Open CVEs** tile shows their number beside the count when there is room, and always in its tooltip, and the CVEs table lists them too, so its total is the sum of both.
 

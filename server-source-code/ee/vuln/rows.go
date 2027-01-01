@@ -36,12 +36,12 @@ const (
 const (
 	// packageKeySQL is packageKey for a row of host_vulnerabilities.
 	packageKeySQL   = `CASE WHEN source IN ('package', 'kernel') AND source_package <> '' THEN source_package ELSE package_name END`
-	statusRankSQL   = `CASE status WHEN 'fixable' THEN 5 WHEN 'reboot_required' THEN 4 WHEN 'not_offered' THEN 3 WHEN 'no_fix' THEN 2 WHEN 'unconfirmed' THEN 1 ELSE 0 END`
+	statusRankSQL   = `CASE status WHEN 'fixable' THEN 6 WHEN 'reboot_required' THEN 5 WHEN 'not_offered' THEN 4 WHEN 'unknown' THEN 3 WHEN 'no_fix' THEN 2 WHEN 'unconfirmed' THEN 1 ELSE 0 END`
 	severityRankSQL = `CASE c.severity WHEN 'critical' THEN 4 WHEN 'high' THEN 3 WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END`
 )
 
 var (
-	statusByRank   = []string{"", statusUnconfirmed, statusNoFix, statusNotOffered, statusRebootRequired, statusFixable}
+	statusByRank   = []string{"", statusUnconfirmed, statusNoFix, statusUnknown, statusNotOffered, statusRebootRequired, statusFixable}
 	severityByRank = []string{"unknown", "low", "medium", "high", "critical"}
 )
 
@@ -111,14 +111,14 @@ func vulnPackages(ctx context.Context, d *database.DB, limit *int) ([]*packageAg
 	err := eachRow(ctx, d, `SELECT v.name, COUNT(*) FILTER (WHERE confirmed)::int AS cves,
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'critical')::int AS critical, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'high')::int,
 			COUNT(*) FILTER (WHERE confirmed AND c.severity = 'medium')::int, COUNT(*) FILTER (WHERE confirmed AND c.severity = 'low')::int,
-			COUNT(*) FILTER (WHERE confirmed AND c.kev)::int AS kev, COUNT(*) FILTER (WHERE status_rank = 5)::int, COUNT(*) FILTER (WHERE status_rank = 4)::int,
+			COUNT(*) FILTER (WHERE confirmed AND c.kev)::int AS kev, COUNT(*) FILTER (WHERE status_rank = 6)::int, COUNT(*) FILTER (WHERE status_rank = 5)::int, COUNT(*) FILTER (WHERE status_rank = 4)::int,
 			COUNT(*) FILTER (WHERE status_rank = 3)::int, COUNT(*) FILTER (WHERE status_rank = 2)::int, COUNT(*) FILTER (WHERE NOT confirmed)::int, COALESCE(MAX(`+severityRankSQL+`) FILTER (WHERE confirmed), 0)
 		FROM (SELECT `+packageKeySQL+` AS name, cve_id, bool_or(status <> 'unconfirmed') AS confirmed, MAX(`+statusRankSQL+`) AS status_rank
 			FROM host_vulnerabilities GROUP BY 1, 2) v
 		LEFT JOIN vuln_cves c ON c.id = v.cve_id GROUP BY 1 ORDER BY kev DESC, critical DESC, cves DESC, v.name COLLATE "C" LIMIT $1`,
-		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.Reboot, &p.NotOffered, &p.NoFix, &p.Unconfirmed, &rank}, func() {
+		[]any{limit}, []any{&p.Name, &p.CVEs, &p.Critical, &p.High, &p.Medium, &p.Low, &p.KEV, &p.Fixable, &p.Reboot, &p.NotOffered, &p.FixUnknown, &p.NoFix, &p.Unconfirmed, &rank}, func() {
 			row := p
-			row.MaxSeverity, row.Binaries = severityByRank[rank], []string{}
+			row.MaxSeverity, row.Binaries, row.FixState = severityByRank[rank], []string{}, FixState(row.bestStatus())
 			out, by[row.Name] = append(out, &row), &row
 		})
 	if err != nil {
@@ -208,7 +208,7 @@ func findCVEs(ctx context.Context, d *database.DB, f cveFilter) (out []*cveAgg, 
 			WHERE ($1 = '' OR v.found OR position($1 IN lower(v.cve_id)) > 0 OR position($1 IN lower(c.summary)) > 0)
 				AND ($3::text = '' OR COALESCE(c.severity, 'unknown') = ANY(string_to_array($3, ',')))
 				AND ($4::text = '' OR v.rank = ANY($5::int[]))
-				AND ($6::text = '' OR (v.rank = 5) = ($6 = 'true'))
+				AND ($6::text = '' OR (v.rank = 6) = ($6 = 'true'))
 				AND ($7::text <> 'true' OR c.kev))
 		SELECT t.n, p.* FROM (SELECT COUNT(*)::int AS n FROM m) t LEFT JOIN
 			(SELECT * FROM m ORDER BY kev DESC, severity_rank DESC, COALESCE(cvss, 0) DESC, cve_id COLLATE "C" DESC LIMIT $8 OFFSET $9) p ON TRUE
@@ -220,10 +220,22 @@ func findCVEs(ctx context.Context, d *database.DB, f cveFilter) (out []*cveAgg, 
 			}
 			row := c
 			row.ID, row.Status, row.Severity, row.KEV, row.HasExploit = *id, statusByRank[*rank], *sev, *kev, *exploit
+			row.FixState = FixState(row.Status)
 			row.Hosts, row.Packages = []hostRef{}, []string{}
 			out = append(out, &row)
 		})
 	return out, total, err
+}
+
+// unknownFixes counts, for each host or only for hostID, the CVEs whose best state is statusUnknown.
+func unknownFixes(ctx context.Context, d *database.DB, hostID *string) (map[string]int32, error) {
+	out := map[string]int32{}
+	var id string
+	var n int32
+	err := eachRow(ctx, d, `SELECT host_id, COUNT(*)::int FROM (SELECT host_id, MAX(`+statusRankSQL+`) AS rank FROM host_vulnerabilities
+			WHERE host_id IN (SELECT host_id FROM host_vulnerabilities WHERE status = 'unknown' AND ($1::text IS NULL OR host_id = $1)) GROUP BY host_id, cve_id) v
+		WHERE rank = 3 GROUP BY 1`, []any{hostID}, []any{&id, &n}, func() { out[id] = n })
+	return out, err
 }
 
 func statusRanks(list string) []int {

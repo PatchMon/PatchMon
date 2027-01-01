@@ -43,11 +43,12 @@ export const severityRank = (severity) => severityMeta(severity).rank;
 
 export const STATUS_META = {
 	fixable: { label: "Fix available", badge: "badge-success" },
-	reboot_required: { label: "Reboot to apply", badge: "badge-warning" },
+	reboot_required: { label: "Restart to apply", badge: "badge-warning" },
 	not_offered: {
 		label: "Fix not in your repositories",
 		badge: "badge-warning",
 	},
+	unknown: { label: "Not known yet", badge: "badge-secondary" },
 	no_fix: { label: "No fix yet", badge: "badge-danger" },
 	unconfirmed: { label: "Awaiting distro fix", badge: "badge-secondary" },
 	mitigated: { label: "Mitigated", badge: "badge-primary" },
@@ -64,6 +65,7 @@ const PACKAGE_COUNTS = {
 	fixable: "fixable",
 	reboot_required: "reboot",
 	not_offered: "not_offered",
+	unknown: "fix_unknown",
 	no_fix: "no_fix",
 	unconfirmed: "unconfirmed",
 };
@@ -76,6 +78,7 @@ export const packageFixStates = (pkg) => {
 		},
 		{ status: "reboot_required" },
 		{ status: "not_offered", fixedIn: pkg?.fix_version },
+		{ status: "unknown" },
 		{ status: "no_fix" },
 		{ status: "unconfirmed" },
 	].filter(({ status }) => Number(pkg?.[PACKAGE_COUNTS[status]]) > 0);

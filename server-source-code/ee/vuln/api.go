@@ -362,8 +362,8 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
-	totals := map[string]int{"hosts_not_checked": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "not_offered": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
-	fix := map[string]int{"fixable": 0, "not_offered": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
+	totals := map[string]int{"hosts_not_checked": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "not_offered": 0, "fix_unknown": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
+	fix := map[string]int{"fixable": 0, "not_offered": 0, "fix_unknown": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
 		if c.Status == statusUnconfirmed {
 			totals["unconfirmed"] += c.N
@@ -389,6 +389,9 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		case statusNotOffered:
 			totals["not_offered"] += c.N
 			fix["not_offered"] += c.N
+		case statusUnknown:
+			totals["fix_unknown"] += c.N
+			fix["fix_unknown"] += c.N
 		case statusNoFix:
 			totals["no_fix"] += c.N
 			fix["no_fix"] += c.N
@@ -431,7 +434,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	top := []map[string]any{}
 	for _, p := range packages {
 		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion,
-			"offered_fix_version": p.OfferedFix, "fixable": p.Fixable, "reboot": p.Reboot, "not_offered": p.NotOffered, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed})
+			"offered_fix_version": p.OfferedFix, "fixable": p.Fixable, "reboot": p.Reboot, "not_offered": p.NotOffered, "fix_unknown": p.FixUnknown, "fix_state": p.FixState, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed})
 	}
 	var cveLimit any
 	if limited {
@@ -597,7 +600,7 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 	for _, x := range affected {
 		aff = append(aff, map[string]any{"host_id": x.HostID, "hostname": x.Hostname, "package": x.PackageName, "source_package": x.SourcePackage,
 			"installed_version": x.InstalledVersion, "fixed_version": x.FixedVersion, "candidate_version": x.CandidateVersion,
-			"status": x.Status, "exposed": x.Exposed, "source": x.Source})
+			"status": x.Status, "fix_state": FixState(x.Status), "exposed": x.Exposed, "source": x.Source})
 	}
 	var full json.RawMessage
 	if c.FullDoc != nil && page == 1 {
@@ -682,7 +685,7 @@ func (a *api) listPackages(w http.ResponseWriter, r *http.Request) {
 	place.JSON(map[string]any{"items": packages})
 }
 
-func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue any) map[string]any {
+func hostRow(s db.ListVulnHostStatesRow, unknown int32, limitReason string, limitValue any) map[string]any {
 	var value any
 	if limitReason != "" {
 		value = limitValue
@@ -691,7 +694,7 @@ func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue any) map
 		"limit_reason": optionalText(limitReason), "limit_value": value,
 		"host_id": s.HostID, "hostname": s.Hostname, "os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "scanned": s.Scanned,
 		"risk": round1(s.Risk), "cves": s.Cves, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low,
-		"kev": s.Kev, "fixable": s.Fixable, "reboot": s.Reboot, "not_offered": notOffered(s), "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
+		"kev": s.Kev, "fixable": s.Fixable, "reboot": s.Reboot, "not_offered": notOffered(s, unknown), "fix_unknown": unknown, "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
 		"exposed": s.Exposed, "firewall": map[string]any{"backend": s.FirewallBackend, "active": s.FirewallActive},
 		"findings": s.Findings, "unconfirmed": s.Unconfirmed, "last_scan_at": tsPtr(s.LastScanAt),
 	}
@@ -714,11 +717,16 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
+	unknown, err := unknownFixes(r.Context(), a.d.DB.DB(r.Context()), nil)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
+		return
+	}
 	limits := a.scanLimits(r, q)
 	out := make([]map[string]any, 0, len(states))
 	for _, s := range states {
 		reason := limits.hostLimitReason(s, 0)
-		out = append(out, addLimit(hostRow(s, reason, limits.value(reason)), s, atLimit))
+		out = append(out, addLimit(hostRow(s, unknown[s.HostID], reason, limits.value(reason)), s, atLimit))
 	}
 	place.JSON(map[string]any{"items": out})
 }
@@ -743,6 +751,11 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
+	unknown, err := unknownFixes(ctx, a.d.DB.DB(ctx), &hostID)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load vulnerabilities")
+		return
+	}
 	var row map[string]any
 	for _, s := range states {
 		if s.HostID == hostID {
@@ -754,7 +767,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			reason := limits.hostLimitReason(s, today)
-			row = addLimit(hostRow(s, reason, limits.value(reason)), s, atLimit)
+			row = addLimit(hostRow(s, unknown[s.HostID], reason, limits.value(reason)), s, atLimit)
 			break
 		}
 	}
@@ -789,7 +802,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		for _, v := range vulns {
 			list = append(list, map[string]any{"cve_id": v.CveID, "severity": v.Severity, "cvss": v.Cvss, "epss": v.Epss, "kev": v.Kev,
 				"package": v.PackageName, "source_package": v.SourcePackage, "installed_version": v.InstalledVersion, "fixed_version": v.FixedVersion,
-				"candidate_version": v.CandidateVersion, "status": v.Status, "exposed": v.Exposed, "source": v.Source, "summary": summaries[v.CveID]})
+				"candidate_version": v.CandidateVersion, "status": v.Status, "fix_state": FixState(v.Status), "exposed": v.Exposed, "source": v.Source, "summary": summaries[v.CveID]})
 		}
 		resp["vulnerabilities"] = list
 	}

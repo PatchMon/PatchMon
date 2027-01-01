@@ -53,9 +53,9 @@ func countStates(rows []vulnRow, info map[string]cveInfo) stateCounts {
 	return n
 }
 
-// notOffered is what remains of a host's CVEs, each of which is counted in one state.
-func notOffered(s db.ListVulnHostStatesRow) int32 {
-	return max(0, s.Cves-s.Fixable-s.Reboot-s.NoFix)
+// notOffered is what remains of a host's CVEs, each of which is counted in one state. unknown is from unknownFixes.
+func notOffered(s db.ListVulnHostStatesRow, unknown int32) int32 {
+	return max(0, s.Cves-s.Fixable-s.Reboot-s.NoFix-unknown)
 }
 
 type rowKey struct{ cve, pkg, source string }

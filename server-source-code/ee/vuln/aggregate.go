@@ -26,6 +26,7 @@ type cveAgg struct {
 	Published      *time.Time `json:"published"`
 	Summary        *string    `json:"summary"`
 	Status         string     `json:"status"`
+	FixState       string     `json:"fix_state"`
 	FixedIn        *string    `json:"fixed_in"`
 	HostCount      int        `json:"host_count"`
 	Hosts          []hostRef  `json:"hosts"`
@@ -49,8 +50,25 @@ type packageAgg struct {
 	Fixable     int     `json:"fixable"`
 	Reboot      int     `json:"reboot"`
 	NotOffered  int     `json:"not_offered"`
+	FixUnknown  int     `json:"fix_unknown"`
 	NoFix       int     `json:"no_fix"`
 	Unconfirmed int     `json:"unconfirmed"`
+	FixState    string  `json:"fix_state"`
+}
+
+// bestStatus is the best state that a CVE of the package has.
+func (p *packageAgg) bestStatus() string {
+	switch {
+	case p.Fixable > 0:
+		return statusFixable
+	case p.Reboot > 0:
+		return statusRebootRequired
+	case p.NotOffered > 0:
+		return statusNotOffered
+	case p.FixUnknown > 0:
+		return statusUnknown
+	}
+	return statusNoFix
 }
 
 func packageKey(r *vulnGroup) string {

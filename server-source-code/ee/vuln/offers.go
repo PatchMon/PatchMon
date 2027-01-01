@@ -85,12 +85,14 @@ type offers struct {
 	packages map[string]Package
 	several  map[string]bool
 	rebooted bool
+	// listed is whether the inventory names any update, so that no update for a package means something.
+	listed bool
 	// kernel is the newest kernel that Debian or Ubuntu has installed, kernelOffer the one its update brings.
 	kernel, kernelOffer string
 }
 
 func newOffers(inv *Inventory, report *packageReport) *offers {
-	o := &offers{report: report, scheme: newVersionScheme(inv.Packages), packages: make(map[string]Package, len(inv.Packages)), several: map[string]bool{},
+	o := &offers{report: report, scheme: newVersionScheme(inv.Packages), packages: make(map[string]Package, len(inv.Packages)), several: map[string]bool{}, listed: len(inv.PendingFixCVEs) > 0,
 		rebooted: report.newer && report.running != "" && inv.Kernel.Running != "" && report.running != inv.Kernel.Running}
 	for _, p := range inv.Packages {
 		if first, ok := o.packages[p.Name]; ok {
@@ -146,14 +148,11 @@ func (o *offers) apply(r *vulnRow) bool {
 	if r.Source == "kernel" {
 		return o.applyKernel(r, fam, reached)
 	}
+	before, wasFixable := r.Candidate, r.Status == statusFixable
 	rep, reported := o.report.packages[r.Package]
-	if !reported {
-		r.decide(fam, o.scheme.comparable(p, r.Candidate, func(string) string { return "" }))
-		return true
-	}
 	current := o.scheme.comparable(p, rep.current, func(name string) string { return o.report.packages[name].current })
 	// An update of an rpm kernel package leaves the old version installed beside it.
-	if o.report.newer || fam == "rpm" && o.several[r.Package] {
+	if reported && (o.report.newer || fam == "rpm" && o.several[r.Package]) {
 		if reached(current, r.Fixed) || r.Status == statusFixable && reached(rep.current, r.Candidate) {
 			return false
 		}
@@ -161,8 +160,7 @@ func (o *offers) apply(r *vulnRow) bool {
 	if o.report.newer && current != "" {
 		r.Installed = current
 	}
-	before, wasFixable := r.Candidate, r.Status == statusFixable
-	if o.report.newer || reached(rep.available, r.Candidate) || r.Candidate == "" && !reached(p.Version, rep.available) {
+	if reported && o.report.newer || reached(rep.available, r.Candidate) || r.Candidate == "" && !reached(p.Version, rep.available) {
 		r.Candidate = rep.available
 	}
 	offered := o.scheme.comparable(p, r.Candidate, func(name string) string { return o.report.packages[name].available })
@@ -170,8 +168,12 @@ func (o *offers) apply(r *vulnRow) bool {
 		offered = r.offered
 	}
 	r.decide(fam, offered)
-	if r.Status == statusNotOffered && wasFixable && reached(r.Candidate, before) {
+	switch {
+	case r.Status != statusNotOffered:
+	case wasFixable && reached(r.Candidate, before):
 		r.Status = statusFixable
+	case r.Candidate != "" && offered == "", r.Candidate == "" && !reported && !o.listed:
+		r.Status = statusUnknown
 	}
 	return true
 }
@@ -203,6 +205,9 @@ func (o *offers) applyKernel(r *vulnRow, fam string, reached func(v, want string
 		return true
 	}
 	r.decide(fam, r.Candidate)
+	if r.Status == statusNotOffered && r.Candidate == "" && !o.listed && len(o.report.packages) == 0 {
+		r.Status = statusUnknown
+	}
 	return true
 }
 

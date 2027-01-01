@@ -43,6 +43,7 @@ describe("the fix of a package", () => {
 			}),
 			pkg("openssh", { not_offered: 3, fix_version: "9.9p1-17.el9" }),
 			pkg("stdlib", { no_fix: 3 }),
+			pkg("zlib", { fix_unknown: 3, fix_version: "1.2-2" }),
 			pkg("gawk", { unconfirmed: 3 }),
 			pkg("kernel", { reboot: 3, fix_version: "5.14.0-741.el9" }),
 			pkg("glibc", {
@@ -56,8 +57,9 @@ describe("the fix of a package", () => {
 			["curl", ["7.76.1-40.el9_8.7"], true],
 			["openssh", ["Fix not in your repositories"], false],
 			["stdlib", ["No fix yet"], false],
+			["zlib", ["Not known yet"], false],
 			["gawk", ["Awaiting distro fix"], false],
-			["kernel", ["Reboot to apply"], false],
+			["kernel", ["Restart to apply"], false],
 			["glibc", ["2.34-231.el9", "Fix not in your repositories"], true],
 		]) {
 			for (const text of texts) {

@@ -58,7 +58,7 @@ func TestRestateFollowsThePackageReport(t *testing.T) {
 		{"deb rebuild", []Package{deb("libfoo1", "1.2-3+b1", "foo", "1.2-3")}, vulnRow{Package: "libfoo1", Fixed: "1.2-4", Status: statusNoFix},
 			report{"libfoo1": {"1.2-3+b1", "1.2-4+b2"}}, false, "", statusFixable, "1.2-4+b2"},
 		{"deb with versions of its own", []Package{deb("dmsetup", "2:1.02.185-2", "lvm2", "2.03.16-2")}, vulnRow{Package: "dmsetup", Fixed: "2.03.16-3", Status: statusNoFix},
-			report{"dmsetup": {"2:1.02.185-2", "2:1.02.185-3"}}, false, "", statusNotOffered, "2:1.02.185-3"},
+			report{"dmsetup": {"2:1.02.185-2", "2:1.02.185-3"}}, false, "", statusUnknown, "2:1.02.185-3"},
 		{"deb beside a package with the source's version", []Package{deb("dmsetup", "2:1.02.185-2", "lvm2", "2.03.16-2"), deb("lvm2", "2.03.16-2", "lvm2", "2.03.16-2")},
 			vulnRow{Package: "dmsetup", Fixed: "2.03.16-3", Status: statusNoFix},
 			report{"dmsetup": {"2:1.02.185-2", "2:1.02.185-3"}, "lvm2": {"2.03.16-2", "2.03.16-3"}}, false, "", statusFixable, "2:1.02.185-3"},
@@ -68,6 +68,9 @@ func TestRestateFollowsThePackageReport(t *testing.T) {
 			report{"curl": {"8.9.0-1", "8.10.0-1"}}, false, "", statusFixable, "8.10.0-1"},
 		{"zypper", []Package{{Name: "curl", Version: "8.6.0-150600.2.1", PURL: "pkg:rpm/opensuse/curl@8.6.0-150600.2.1"}}, vulnRow{Package: "curl", Fixed: "0:8.6.0-150600.4.3.1", Status: statusNoFix},
 			report{"curl": {"8.6.0-150600.2.1", "8.6.0-150600.4.21.1"}}, false, "", statusFixable, "8.6.0-150600.4.21.1"},
+		{"no report and no inventory of updates", []Package{rocky("curl", "7.76.1-40.el9")}, vulnRow{Package: "curl", Fixed: "0:7.76.1-44.el9", Status: statusNoFix}, nil, false, "", statusUnknown, ""},
+		{"no report, offered in the inventory", []Package{rocky("curl", "7.76.1-40.el9")}, vulnRow{Package: "curl", Fixed: "0:7.76.1-44.el9", Candidate: "7.76.1-44.el9", Status: statusNotOffered}, nil, false, "", statusFixable, "7.76.1-44.el9"},
+		{"kernel, no report", []Package{rocky("kernel-core", "5.14.0-687.el9")}, vulnRow{Package: "kernel-core", Source: "kernel", Fixed: "0:5.14.0-741.el9", Status: statusNoFix}, nil, false, "", statusUnknown, ""},
 		{"a component of a program", nil, vulnRow{Package: "stdlib", Source: "unmanaged", SourcePkg: "/opt/app", Fixed: "1.25.1", Status: statusFixable}, nil, false, "", statusNotOffered, ""},
 	}
 	for _, c := range cases {

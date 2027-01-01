@@ -58,11 +58,11 @@ func TestLimitValueFollowsTheReason(t *testing.T) {
 	if l.value(skipHostLimit) != 25 || l.value(skipDailyLimit) != 1 {
 		t.Fatalf("values %d %d", l.value(skipHostLimit), l.value(skipDailyLimit))
 	}
-	row := hostRow(db.ListVulnHostStatesRow{HostID: "h"}, skipHostLimit, 25)
+	row := hostRow(db.ListVulnHostStatesRow{HostID: "h"}, 0, skipHostLimit, 25)
 	if row["limit_reason"] != skipHostLimit || row["limit_value"] != 25 {
 		t.Fatalf("row %v", row)
 	}
-	row = hostRow(db.ListVulnHostStatesRow{HostID: "h"}, "", 25)
+	row = hostRow(db.ListVulnHostStatesRow{HostID: "h"}, 0, "", 25)
 	if row["limit_reason"] != nil || row["limit_value"] != nil {
 		t.Fatalf("row without a reason %v", row)
 	}

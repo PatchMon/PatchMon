@@ -111,7 +111,9 @@ const (
 	statusFixable        = "fixable"
 	statusRebootRequired = "reboot_required"
 	// statusNotOffered: a fixed version exists, but the host's repositories do not offer it.
-	statusNotOffered  = "not_offered"
+	statusNotOffered = "not_offered"
+	// statusUnknown: a fixed version exists, but nothing says what the host is offered.
+	statusUnknown     = "unknown"
 	statusNoFix       = "no_fix"
 	statusUnconfirmed = "unconfirmed"
 )
