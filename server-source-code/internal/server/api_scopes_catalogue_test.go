@@ -33,6 +33,7 @@ func TestTheScopeCatalogueShowsWhatTheCallerCanGive(t *testing.T) {
 			Actions                         []struct {
 				Key, Label, Description, Reason string
 				Available, Grantable            bool
+				WorksWithGroupLimit             bool `json:"works_with_group_limit"`
 			}
 		}
 	}
@@ -51,6 +52,9 @@ func TestTheScopeCatalogueShowsWhatTheCallerCanGive(t *testing.T) {
 				t.Errorf("%s: %+v", res.Key, a)
 			}
 			got[res.Key+":"+a.Key] = a.Reason
+			if a.WorksWithGroupLimit == (res.Key == "host_group" && a.Key == "manage") {
+				t.Errorf("%s:%s works with a group limit: %v", res.Key, a.Key, a.WorksWithGroupLimit)
+			}
 		}
 	}
 	n := 0
@@ -61,9 +65,9 @@ func TestTheScopeCatalogueShowsWhatTheCallerCanGive(t *testing.T) {
 		t.Errorf("%d actions, want %d", len(got), n)
 	}
 	for scope, reason := range map[string]string{
-		"host:get":       "Your role needs can_view_hosts and can_view_packages",
+		"host:get":       "Your role needs the permission View Hosts and View Packages",
 		"host_group:get": "",
-		"alert:manage":   "Your role needs can_manage_alerts",
+		"alert:manage":   "Your role needs the permission Manage Alerts",
 		"patching:get":   "",
 		"patching:run":   "Not available in this version yet",
 		"reboot:run":     "Not available in this version yet",
@@ -102,7 +106,8 @@ func TestTheHostGroupLimitOfACredential(t *testing.T) {
 	r.exec(`DELETE FROM host_groups WHERE id = $1`, a)
 	only := func(ids ...string) string { return "{" + strings.Join(ids, ",") + "}" }
 	changes := func() string {
-		return r.value(`SELECT COUNT(*)::text FROM audit_logs WHERE event = 'api_credential_host_groups_changed' AND user_id IS NOT NULL AND details::jsonb ?& '{old,new,credential_id,credential_name}'`)
+		return r.value(`SELECT COUNT(*)::text FROM audit_logs WHERE event IN ('api_credential_created', 'api_credential_changed') AND user_id IS NOT NULL AND jsonb_typeof(details::jsonb -> 'changes' -> 'allowed_host_group_ids' -> 'new') = 'array'
+			OR event = 'api_credential_changed' AND details::jsonb -> 'changes' -> 'allowed_host_group_ids' ->> 'new' = 'all hosts'`)
 	}
 	if n := changes(); n != "1" {
 		t.Errorf("%s audit entries after the create, want 1", n)
@@ -131,5 +136,33 @@ func TestTheHostGroupLimitOfACredential(t *testing.T) {
 		if rec.Code != c.code || got != c.want || changes() != c.audited {
 			t.Errorf("%s: %d %s, limit %s, %s audit entries", c.name, rec.Code, rec.Body, got, changes())
 		}
+	}
+}
+
+func TestTheRateLimitOfACredentialBelongsToItsContext(t *testing.T) {
+	r := newSignInRig(t, signInRigOptions{link: "off", contexts: true})
+	_, boss := r.signedIn(account{name: "boss", role: "superadmin"})
+	tok, code, body := boss.issueToken("api", nil)
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	if code, body := r.useToken("api", tok, ""); code != http.StatusOK {
+		t.Fatalf("use: %d %s", code, body)
+	}
+	tok.secret = "wrong"
+	if code, _ := r.useToken("api", tok, ""); code != http.StatusUnauthorized {
+		t.Fatalf("wrong secret: %d", code)
+	}
+	found := 0
+	for _, key := range r.mr.Keys() {
+		if strings.Contains(key, "ratelimit:api-") {
+			found++
+			if !strings.Contains(key, pathsHost) {
+				t.Errorf("%s does not name the context", key)
+			}
+		}
+	}
+	if found != 4 {
+		t.Errorf("%d rate limit keys, want one for reads and three for sign-ins", found)
 	}
 }

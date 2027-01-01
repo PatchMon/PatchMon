@@ -1,6 +1,7 @@
 package server
 
 import (
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"log/slog"
 	"net/http"
 
@@ -48,7 +49,7 @@ type ModuleRoutes struct {
 
 // APIRoutes adds routes under /api/v1/api. Each has one scope and says how it is kept to the credential's host groups.
 type APIRoutes interface {
-	Handle(method, pattern, resource, action string, limit apiscope.Limit, h http.HandlerFunc)
+	Handle(method, pattern, resource, action string, limit apiscope.Limit, h http.HandlerFunc, cost ...middleware.Cost)
 }
 
 var moduleRoutes []ModuleRoutes

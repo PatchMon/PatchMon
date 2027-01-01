@@ -376,6 +376,7 @@ type Querier interface {
 	DeleteHost(ctx context.Context, id string) error
 	DeleteHostGroup(ctx context.Context, id string) error
 	DeleteHostGroupMembershipsExcept(ctx context.Context, arg DeleteHostGroupMembershipsExceptParams) error
+	DeleteHostGroupMembershipsWithin(ctx context.Context, arg DeleteHostGroupMembershipsWithinParams) error
 	DeleteHostPackagesByHostID(ctx context.Context, hostID string) error
 	DeleteHostPackagesExceptWindowsUpdates(ctx context.Context, hostID string) error
 	DeleteHostPolicyOverride(ctx context.Context, hostID string) (int64, error)
@@ -428,7 +429,7 @@ type Querier interface {
 	DeleteRepositoriesByIDs(ctx context.Context, dollar_1 []string) error
 	DeleteRepository(ctx context.Context, id string) error
 	DeleteRolePermissions(ctx context.Context, role string) error
-	DeleteRunningComplianceScansByHost(ctx context.Context, hostID string) error
+	DeleteRunningComplianceScans(ctx context.Context, ids []string) error
 	DeleteScheduledReport(ctx context.Context, id string) error
 	DeleteStaleContainers(ctx context.Context, arg DeleteStaleContainersParams) error
 	DeleteStaleDockerHostImages(ctx context.Context, arg DeleteStaleDockerHostImagesParams) error
@@ -481,6 +482,7 @@ type Querier interface {
 	FinishWorkspaceStep(ctx context.Context, arg FinishWorkspaceStepParams) (MspWorkspace, error)
 	FleetReleaseDone(ctx context.Context, homeID string) error
 	FleetSyncDue(ctx context.Context, arg FleetSyncDueParams) (bool, error)
+	ForgetCredentialOfRunningScans(ctx context.Context, hostID string) error
 	ForgetFleetClusterMove(ctx context.Context, id string) error
 	ForgetFleetHomeToken(ctx context.Context, id string) error
 	GetAcceptedVersionsByUserID(ctx context.Context, userID string) ([]string, error)
@@ -605,8 +607,9 @@ type Querier interface {
 	GetHostGroupsForHosts(ctx context.Context, dollar_1 []string) ([]GetHostGroupsForHostsRow, error)
 	GetHostIDByMachineIDAndName(ctx context.Context, arg GetHostIDByMachineIDAndNameParams) (string, error)
 	GetHostIDsByGroup(ctx context.Context, hostGroupID string) ([]string, error)
-	GetHostIDsByGroupIDs(ctx context.Context, dollar_1 []string) ([]string, error)
 	GetHostIDsForImage(ctx context.Context, imageID string) ([]string, error)
+	// Hosts in one of the groups, and in one of within unless it is null.
+	GetHostIDsInGroups(ctx context.Context, arg GetHostIDsInGroupsParams) ([]string, error)
 	GetHostPackageStats(ctx context.Context, hostID string) (GetHostPackageStatsRow, error)
 	GetHostPackageStatsByHostIDs(ctx context.Context, dollar_1 []string) ([]GetHostPackageStatsByHostIDsRow, error)
 	GetHostPackagesForScopedApi(ctx context.Context, hostID string) ([]GetHostPackagesForScopedApiRow, error)
@@ -1147,6 +1150,7 @@ type Querier interface {
 	ListRolloutsForPolicy(ctx context.Context, arg ListRolloutsForPolicyParams) ([]ListRolloutsForPolicyRow, error)
 	ListRunConfirmedSoftwareUpdates(ctx context.Context, patchRunID string) ([]ListRunConfirmedSoftwareUpdatesRow, error)
 	ListRunInstalledWUA(ctx context.Context, patchRunID string) ([]ListRunInstalledWUARow, error)
+	ListRunningComplianceScansOfHost(ctx context.Context, hostID string) ([]ListRunningComplianceScansOfHostRow, error)
 	ListRunsWithOpenSteps(ctx context.Context) ([]string, error)
 	ListScheduledReports(ctx context.Context) ([]ScheduledReport, error)
 	ListScheduledReportsDue(ctx context.Context, nextRunAt pgtype.Timestamp) ([]ScheduledReport, error)
@@ -1205,6 +1209,8 @@ type Querier interface {
 	LockHostForPatchRunWrite(ctx context.Context, id string) (string, error)
 	LockHostForPolicy(ctx context.Context, id string) (bool, error)
 	LockHostGroupForPolicy(ctx context.Context, id string) (bool, error)
+	LockHostGroupMembershipsWithin(ctx context.Context, arg LockHostGroupMembershipsWithinParams) ([]string, error)
+	LockHostRow(ctx context.Context, id string) (string, error)
 	LockHypervisor(ctx context.Context, hostID string) (Hypervisor, error)
 	LockHypervisorMatching(ctx context.Context) error
 	LockMCPConsentSession(ctx context.Context, arg LockMCPConsentSessionParams) (string, error)
@@ -1218,6 +1224,7 @@ type Querier interface {
 	// Held FOR UPDATE while the run is inserted; patch_runs_one_per_policy_fire is what finally rules out a second run.
 	LockPolicyFireClaim(ctx context.Context, arg LockPolicyFireClaimParams) (string, error)
 	LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error)
+	LockPolicyWrites(ctx context.Context) error
 	LockRolloutHostClaim(ctx context.Context, arg LockRolloutHostClaimParams) (string, error)
 	LockUnsentRunJobs(ctx context.Context, patchRunID *string) ([]GuestJob, error)
 	LockUserForRevocation(ctx context.Context, userID string) error

@@ -11,11 +11,13 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -344,6 +346,7 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	host.ComplianceEnabled = complianceEnabled
 	host.ComplianceOnDemandOnly = complianceOnDemandOnly
 	host.ExpectedPlatform = req.ExpectedPlatform
+	host.EnrolmentTokenID, _ = apiscope.CredentialOf(r.Context())
 	if host.ID == "" {
 		host.ID = uuid.New().String()
 	}
@@ -353,6 +356,16 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := h.hosts.CreateWithGroups(r.Context(), host, req.HostGroupIds, check); err != nil {
 		if writePolicyPermissionError(w, err) {
+			return
+		}
+		if errors.Is(err, store.ErrEnrolmentDailyLimit) {
+			now := time.Now().UTC()
+			w.Header().Set("Retry-After", strconv.Itoa(int(now.Truncate(24*time.Hour).Add(24*time.Hour).Sub(now).Seconds())+1))
+			writeEnrolmentDailyLimit(w)
+			return
+		}
+		if errors.Is(err, store.ErrEnrolmentTokenUnusable) {
+			Error(w, http.StatusUnauthorized, "API key is disabled")
 			return
 		}
 		var pgErr *pgconn.PgError
@@ -414,6 +427,21 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// editHost makes all changes of e or none, and then does what follows from a change of the groups.
+func (h *HostsHandler) editHost(r *http.Request, hostID string, e store.HostEdit) error {
+	if e.GroupIDs == nil {
+		return h.hosts.EditHost(r.Context(), hostID, e, nil)
+	}
+	before := h.vulnFlips.Before(r.Context(), []string{hostID})
+	groups := h.groupsOf(r, []string{hostID})
+	if err := h.hosts.EditHost(r.Context(), hostID, e, h.policyGuard.For(r, hostsOf(hostID))); err != nil {
+		return err
+	}
+	h.vulnFlips.After(r, before)
+	h.noteLoops(r, append(groups, *e.GroupIDs...))
+	return nil
+}
+
 // UpdateGroups handles PUT /hosts/:hostId/groups.
 func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
@@ -443,17 +471,13 @@ func (h *HostsHandler) UpdateGroups(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	before := h.vulnFlips.Before(r.Context(), []string{hostID})
-	oldGroups := h.groupsOf(r, []string{hostID})
-	if err := h.hosts.SetHostGroupsChecked(r.Context(), []string{hostID}, groupIds, h.policyGuard.For(r, hostsOf(hostID))); err != nil {
+	if err := h.editHost(r, hostID, store.HostEdit{GroupIDs: &groupIds}); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
 		Error(w, http.StatusInternalServerError, "Failed to update host groups")
 		return
 	}
-	h.vulnFlips.After(r, before)
-	h.noteLoops(r, append(oldGroups, groupIds...))
 
 	host, _ = h.hosts.GetByID(r.Context(), hostID)
 	groups, _ := h.hosts.GetHostGroups(r.Context(), hostID)

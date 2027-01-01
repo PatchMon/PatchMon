@@ -168,7 +168,7 @@ func TestReadingAllHostsTakesLittleMemory(t *testing.T) {
 		},
 		"list": func() (int, error) { h, err := hosts.List(ctx); return len(h), err },
 		"scoped API": func() (int, error) {
-			h, _, _, err := hosts.ListForScopedApi(ctx, nil, true)
+			h, _, _, err := hosts.ListForScopedApi(ctx, nil, nil, true)
 			return len(h), err
 		},
 		"recent hosts": func() (int, error) { h, err := dashboard.GetRecentCollection(ctx, 100); return len(h), err },

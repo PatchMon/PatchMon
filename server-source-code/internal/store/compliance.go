@@ -171,9 +171,55 @@ type ProcessedScan struct {
 	ResultsStored int
 }
 
+// What an agent says about a scan that it sends: it was asked for, or it ran by the agent's own schedule.
+const (
+	ScanOnDemand  = "on-demand"
+	scanScheduled = "scheduled"
+)
+
+// endedScan returns the running records that results of scanType end, and the credential that asked for that scan. An agent does not
+// say which request its results answer. So with more than one scan of the host running, the results end the oldest record of each
+// scanner and name no credential. unclear then says that the records left over cannot name one either.
+func endedScan(running []db.ListRunningComplianceScansOfHostRow, scanType string, scans []SubmittedScan) (ids []string, unclear bool, credentialID, credentialName *string) {
+	ids = []string{}
+	if scanType == scanScheduled || len(running) == 0 {
+		return ids, false, nil, nil
+	}
+	scanners, askers := map[string]bool{}, map[string]bool{}
+	several := false
+	for _, r := range running {
+		several = several || scanners[r.ProfileType]
+		scanners[r.ProfileType], askers[deref(r.ApiCredentialID)] = true, true
+	}
+	if !several && len(askers) == 1 {
+		for _, r := range running {
+			ids = append(ids, r.ID)
+		}
+		if scanType == ScanOnDemand {
+			credentialID, credentialName = running[0].ApiCredentialID, running[0].ApiCredentialName
+		}
+		return ids, false, credentialID, credentialName
+	}
+	sent := map[string]bool{}
+	for _, s := range scans {
+		scanner := s.ProfileType
+		if scanner == "" {
+			scanner = BenchmarkOpenSCAP
+		}
+		sent[scanner] = true
+	}
+	for _, r := range running {
+		if sent[r.ProfileType] {
+			ids = append(ids, r.ID)
+			delete(sent, r.ProfileType)
+		}
+	}
+	return ids, true, nil, nil
+}
+
 // SubmitScan processes and stores scan results from an agent.
 // All DB writes are wrapped in a transaction to prevent partial/orphaned data.
-func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, openscapEnabled, dockerBenchEnabled bool, scans []SubmittedScan) ([]ProcessedScan, error) {
+func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, scanType string, openscapEnabled, dockerBenchEnabled bool, scans []SubmittedScan) ([]ProcessedScan, error) {
 	// Strip NUL before anything touches a query parameter. The handler has
 	// already run the canonical compliance-hash check by this point, so
 	// cleaning here cannot cause a hash mismatch.
@@ -190,6 +236,12 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 		_ = tx.Rollback(rollbackCtx)
 	}()
 	q := d.Queries.WithTx(tx)
+
+	running, err := q.ListRunningComplianceScansOfHost(ctx, hostID)
+	if err != nil {
+		return nil, fmt.Errorf("read the running scans: %w", err)
+	}
+	ended, unclear, credentialID, credentialName := endedScan(running, scanType, scans)
 
 	var processed []ProcessedScan
 	for _, scanData := range scans {
@@ -281,9 +333,13 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 				score = &sc
 			}
 		}
-		// Delete running placeholders
-		if err := q.DeleteRunningComplianceScansByHost(ctx, hostID); err != nil {
+		if err := q.DeleteRunningComplianceScans(ctx, ended); err != nil {
 			return nil, err
+		}
+		if unclear {
+			if err := q.ForgetCredentialOfRunningScans(ctx, hostID); err != nil {
+				return nil, err
+			}
 		}
 		if err := q.DeletePreviousFinishedScansByHostAndProfile(ctx, db.DeletePreviousFinishedScansByHostAndProfileParams{
 			HostID:    hostID,
@@ -320,6 +376,9 @@ func (s *ComplianceStore) SubmitScan(ctx context.Context, hostID string, opensca
 			Score:         score,
 			ErrorMessage:  complianceStrPtr(scanData.Error),
 			RawOutput:     nil,
+
+			ApiCredentialID:   credentialID,
+			ApiCredentialName: credentialName,
 		})
 		if err != nil {
 			return nil, err
@@ -465,6 +524,7 @@ func (s *ComplianceStore) GetLatestScan(ctx context.Context, hostID string, prof
 			Warnings: row.Warnings, Skipped: row.Skipped, NotApplicable: row.NotApplicable,
 			Score: row.Score, ErrorMessage: row.ErrorMessage, RawOutput: row.RawOutput,
 			CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+			ApiCredentialID: row.ApiCredentialID, ApiCredentialName: row.ApiCredentialName,
 			ProfileName: row.ProfileName, ProfileType: row.ProfileType,
 		}, nil
 	}
@@ -603,6 +663,8 @@ type LatestScanByTypeSummary struct {
 	CompletedAt       *time.Time
 	SeverityBreakdown []SeverityCount
 	SectionBreakdown  []SectionCount
+	APICredentialID   *string
+	APICredentialName *string
 }
 
 type SeverityCount struct {
@@ -639,6 +701,9 @@ func (s *ComplianceStore) GetLatestScansByType(ctx context.Context, hostID strin
 			Warnings:    int(sc.Warnings),
 			Skipped:     int(sc.Skipped),
 			CompletedAt: completedAt,
+
+			APICredentialID:   sc.ApiCredentialID,
+			APICredentialName: sc.ApiCredentialName,
 		}
 		if IsOSBenchmarkProfileType(sc.ProfileType) {
 			sevRows, _ := d.Queries.GetComplianceResultSeverityBreakdown(ctx, sc.ID)
@@ -673,7 +738,7 @@ func (s *ComplianceStore) GetTrends(ctx context.Context, hostID string, days int
 }
 
 // CreateRunningScan creates a placeholder "running" scan record.
-func (s *ComplianceStore) CreateRunningScan(ctx context.Context, hostID, profileID string) error {
+func (s *ComplianceStore) CreateRunningScan(ctx context.Context, hostID, profileID string, credentialID, credentialName *string) error {
 	d := s.db.DB(ctx)
 	_, err := d.Queries.CreateComplianceScan(ctx, db.CreateComplianceScanParams{
 		ID:            uuid.New().String(),
@@ -691,6 +756,9 @@ func (s *ComplianceStore) CreateRunningScan(ctx context.Context, hostID, profile
 		Score:         nil,
 		ErrorMessage:  nil,
 		RawOutput:     nil,
+
+		ApiCredentialID:   credentialID,
+		ApiCredentialName: credentialName,
 	})
 	return err
 }

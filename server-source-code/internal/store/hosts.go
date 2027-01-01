@@ -891,6 +891,103 @@ func (s *HostsStore) SetHostGroupsChecked(ctx context.Context, hostIDs, groupIDs
 	})
 }
 
+// ErrOutsideHostGroups means a host is in none of the host groups that a credential is limited to.
+var ErrOutsideHostGroups = errors.New("the host is outside the credential's host groups")
+
+// HostEdit is what an edit changes. Nil fields stay as they are.
+type HostEdit struct {
+	FriendlyName *string
+	SetNotes     bool
+	Notes        *string
+	GroupIDs     *[]string
+	// Within limits the edit to a host in one of these groups, and to its memberships of them. Nil means no limit.
+	Within []string
+}
+
+// lockHost locks a host and then its memberships of within, in the order in which deleting a host takes them. With within it first
+// takes the policies_write lock, as every change of memberships does. It returns
+// pgx.ErrNoRows for a host that is gone, and ErrOutsideHostGroups for one in none of the groups.
+func lockHost(ctx context.Context, q *db.Queries, hostID string, within []string) error {
+	if within != nil {
+		if err := q.LockPolicyWrites(ctx); err != nil {
+			return err
+		}
+	}
+	if _, err := q.LockHostRow(ctx, hostID); err != nil || within == nil {
+		return err
+	}
+	in, err := q.LockHostGroupMembershipsWithin(ctx, db.LockHostGroupMembershipsWithinParams{HostID: hostID, GroupIds: within})
+	if err == nil && len(in) == 0 {
+		err = ErrOutsideHostGroups
+	}
+	return err
+}
+
+// EditHost makes all changes of e or none, with the policy write check run before and after a change of the groups.
+func (s *HostsStore) EditHost(ctx context.Context, hostID string, e HostEdit, check PolicyWriteCheck) error {
+	if e.GroupIDs == nil {
+		check = nil
+	}
+	return policyWrite(ctx, s.db.DB(ctx), check, func(_ pgx.Tx, q *db.Queries) error {
+		if err := lockHost(ctx, q, hostID, e.Within); err != nil {
+			return err
+		}
+		if e.GroupIDs != nil {
+			var err error
+			if e.Within != nil {
+				err = q.DeleteHostGroupMembershipsWithin(ctx, db.DeleteHostGroupMembershipsWithinParams{HostID: hostID, WithinGroupIds: e.Within, KeepGroupIds: emptyIfNil(*e.GroupIDs)})
+			} else {
+				err = q.DeleteHostGroupMembershipsExcept(ctx, db.DeleteHostGroupMembershipsExceptParams{HostID: hostID, KeepGroupIds: emptyIfNil(*e.GroupIDs)})
+			}
+			if err != nil {
+				return err
+			}
+			for _, gid := range *e.GroupIDs {
+				if err := q.InsertHostGroupMembership(ctx, db.InsertHostGroupMembershipParams{ID: uuid.New().String(), HostID: hostID, HostGroupID: gid}); err != nil {
+					return err
+				}
+			}
+		}
+		if e.FriendlyName != nil {
+			if err := q.UpdateHostFriendlyName(ctx, db.UpdateHostFriendlyNameParams{FriendlyName: *e.FriendlyName, ID: hostID}); err != nil {
+				return err
+			}
+		}
+		if e.SetNotes {
+			return q.UpdateHostNotes(ctx, db.UpdateHostNotesParams{Notes: e.Notes, ID: hostID})
+		}
+		return nil
+	})
+}
+
+// DeleteWithin deletes a host that is in one of the groups of within, or any host when it is nil.
+func (s *HostsStore) DeleteWithin(ctx context.Context, id string, within []string) error {
+	if within == nil {
+		return s.Delete(ctx, id)
+	}
+	d := s.db.DB(ctx)
+	tx, err := d.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	q := d.Queries.WithTx(tx)
+	if err := lockHost(ctx, q, id, within); err != nil {
+		return err
+	}
+	if err := q.DeleteHost(ctx, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	matchAfterHostDelete(ctx, d)
+	if s.seats != nil {
+		s.seats.HostsChanged(ctx)
+	}
+	return nil
+}
+
 // AddHostGroupsChecked adds every host to the groups in one transaction and keeps its other
 // memberships, with the policy write check run before and after.
 func (s *HostsStore) AddHostGroupsChecked(ctx context.Context, hostIDs, groupIDs []string, check PolicyWriteCheck) error {
@@ -914,11 +1011,14 @@ type HostPackageStats struct {
 }
 
 // ListForScopedApi returns hosts optionally filtered by group IDs, with host groups and optional package stats.
-// If groupIDs is empty, all hosts are returned. If includeStats is true, statsMap is populated per host ID.
-func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, includeStats bool) (hosts []models.Host, groupsMap map[string][]models.HostGroup, statsMap map[string]HostPackageStats, err error) {
+// If groupIDs is empty, all hosts are returned. Unless it is nil, within keeps the hosts to those in one of its groups. If includeStats is true, statsMap is populated per host ID.
+func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs, within []string, includeStats bool) (hosts []models.Host, groupsMap map[string][]models.HostGroup, statsMap map[string]HostPackageStats, err error) {
 	d := s.db.DB(ctx)
 	var hostIDs []string
 	if len(groupIDs) == 0 {
+		groupIDs = within
+	}
+	if within == nil && len(groupIDs) == 0 {
 		all, err := s.List(ctx)
 		if err != nil {
 			return nil, nil, nil, err
@@ -928,7 +1028,7 @@ func (s *HostsStore) ListForScopedApi(ctx context.Context, groupIDs []string, in
 			hostIDs = append(hostIDs, h.ID)
 		}
 	} else {
-		hostIDs, err = d.Queries.GetHostIDsByGroupIDs(ctx, groupIDs)
+		hostIDs, err = d.Queries.GetHostIDsInGroups(ctx, db.GetHostIDsInGroupsParams{GroupIds: groupIDs, Within: within})
 		if err != nil {
 			return nil, nil, nil, err
 		}

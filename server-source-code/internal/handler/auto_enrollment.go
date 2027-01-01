@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -221,9 +220,10 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		maxHostsPerDay = *req.MaxHostsPerDay
 	}
 
-	allowedIPRanges := req.AllowedIPRanges
-	if allowedIPRanges == nil {
-		allowedIPRanges = []string{}
+	allowedIPRanges, err := addressList(req.AllowedIPRanges)
+	if err != nil {
+		Error(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	var hostGroupID *string
@@ -276,7 +276,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.auditGroupLimit(r, id, req.TokenName, nil, limit)
+	h.auditCredential(r, auditEventCredentialCreated, db.AutoEnrollmentToken{}, db.AutoEnrollmentToken{ID: id, TokenName: req.TokenName, IsActive: true, AllowedIpRanges: allowedIPRanges,
+		MaxHostsPerDay: maxHostsPerDay, DefaultHostGroupID: hostGroupID, ExpiresAt: expiresAt, Metadata: metadataBytes, Scopes: scopesBytes, AllowedHostGroupIds: limit})
 
 	// Fetch back with joins so we have host_groups and users in response
 	row, err := h.tokens.GetByID(r.Context(), id)
@@ -365,16 +366,24 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.AllowedIPRanges != nil {
+		ranges, err := addressList(*req.AllowedIPRanges)
+		if err != nil {
+			Error(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		req.AllowedIPRanges = &ranges
+	}
 	newScopes := len(req.Scopes) > 0 && string(req.Scopes) != "null"
 	may, modules := h.scopeGiver(r), h.scopeModules(r)
 	unknownGroups, ok := h.unknownGroups(w, r, req.AllowedHostGroupIDs)
 	if !ok {
 		return
 	}
-	var limitBefore, limitAfter []string
-	tokenName := ""
+	var before, after db.AutoEnrollmentToken
 
 	err := h.tokens.Edit(r.Context(), tokenID, func(t *db.AutoEnrollmentToken) error {
+		before = *t
 		if newScopes {
 			if store.TokenIntegrationType(t.Metadata) != store.IntegrationTypeAPI {
 				return invalidSetting{&scopeError{"Scopes can only be updated for API integration tokens"}}
@@ -390,17 +399,14 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 			}
 			t.Scopes, _ = json.Marshal(scopes)
 		}
-		limitBefore = t.AllowedHostGroupIds
 		if req.AllowedHostGroupIDs != nil {
-			if err := changeGroupLimit(t, *req.AllowedHostGroupIDs, unknownGroups, may); err != nil {
+			if err := changeGroupLimit(t, *req.AllowedHostGroupIDs, unknownGroups); err != nil {
 				return err
 			}
 		}
-		limitAfter = t.AllowedHostGroupIds
 		if req.TokenName != nil {
 			t.TokenName = *req.TokenName
 		}
-		tokenName = t.TokenName
 		if req.IsActive != nil {
 			t.IsActive = *req.IsActive
 		}
@@ -419,7 +425,8 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		if req.DefaultHostGroupID != nil {
 			t.DefaultHostGroupID = strOrNil(*req.DefaultHostGroupID)
 		}
-		return nil
+		after = *t
+		return widerRefusal(before, after, may)
 	})
 	if writeNoRoom(w, err) {
 		return
@@ -437,7 +444,7 @@ func (h *AutoEnrollmentHandler) Update(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.auditGroupLimit(r, tokenID, tokenName, limitBefore, limitAfter)
+	h.auditCredential(r, auditEventCredentialChanged, before, after)
 
 	row, err := h.tokens.GetByID(r.Context(), tokenID)
 	if err != nil {
@@ -466,6 +473,7 @@ func (h *AutoEnrollmentHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusInternalServerError, "Failed to delete token")
 		return
 	}
+	h.auditCredential(r, auditEventCredentialDeleted, existing, db.AutoEnrollmentToken{})
 
 	JSON(w, http.StatusOK, map[string]interface{}{
 		"message": "Auto-enrollment token deleted successfully",
@@ -914,42 +922,7 @@ func clientIPFromRequest(r *http.Request) string {
 }
 
 func ipAllowed(clientIP string, allowedRanges []string) bool {
-	if clientIP == "" {
-		return false
-	}
-	client := net.ParseIP(clientIP)
-	if client == nil {
-		return false
-	}
-	clientV4 := client.To4()
-	if clientV4 == nil {
-		clientV4 = client
-	}
-	for _, rng := range allowedRanges {
-		rng = strings.TrimSpace(rng)
-		if rng == "" {
-			continue
-		}
-		if _, network, err := net.ParseCIDR(rng); err == nil {
-			if network.Contains(client) {
-				return true
-			}
-			continue
-		}
-		if allowed := net.ParseIP(rng); allowed != nil {
-			allowedV4 := allowed.To4()
-			if allowedV4 == nil {
-				allowedV4 = allowed
-			}
-			if clientV4 != nil && allowedV4 != nil && clientV4.Equal(allowedV4) {
-				return true
-			}
-			if client.Equal(allowed) {
-				return true
-			}
-		}
-	}
-	return false
+	return middleware.IPAllowed(clientIP, allowedRanges)
 }
 
 // ServeScript handles GET /auto-enrollment/script?type=direct-host|proxmox-lxc&token_key=...&token_secret=...

@@ -585,19 +585,27 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 
 		// Scoped API (Basic Auth with auto_enrollment_tokens, integration_type "api")
 		r.Route("/api", func(r chi.Router) {
-			r.Use(middleware.ApiAuth(autoEnrollmentStore, log))
+			r.Use(middleware.ApiAuth(autoEnrollmentStore, redisResolver, log))
 			r.Use(calendarRebuild.AfterWrite)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts", apiHostsHandler.ListHosts)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/stats", apiHostsHandler.GetHostStats)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/info", apiHostsHandler.GetHostInfo)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/network", apiHostsHandler.GetHostNetwork)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/system", apiHostsHandler.GetHostSystem)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/packages", apiHostsHandler.GetHostPackages)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/package_reports", apiHostsHandler.GetHostPackageReports)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/agent_queue", apiHostsHandler.GetHostAgentQueue)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/notes", apiHostsHandler.GetHostNotes)
-			r.With(middleware.RequireApiScope("host", "get")).Get("/hosts/{id}/integrations", apiHostsHandler.GetHostIntegrations)
-			r.With(middleware.RequireApiScope("host", "delete")).Delete("/hosts/{id}", apiHostsHandler.DeleteHost)
+			r.Use(jsonlimit.Answer)
+			r.Use(small)
+			api := middleware.NewApiRoutes(r, dbProvider, redisResolver, usersStore, permissionsStore, auditLogsStore, clientscope.Installed())
+			reads := handler.NewAPIReadsHandler(dbProvider)
+			mountAPIRoutes(api, apiHandlers{
+				hosts: apiHostsHandler.WithScopeCheck(api.Refused), reads: reads, workingHost: workingHost,
+				writes:   handler.NewAPIWritesHandler(reads, hostsHandler, hostGroupsHandler, complianceHandler, alertsHandler, dockerHandler, patchingHandler, usersStore, api.May),
+				policies: policiesHandler,
+			})
+			for _, m := range moduleRoutes {
+				if m.API == nil {
+					continue
+				}
+				gated := api
+				if lic != nil {
+					gated = api.Behind(lic.RequireModule(m.APIModule))
+				}
+				m.API(gated, modDeps)
+			}
 		})
 
 		// GetHomepage widget API (Basic Auth with auto_enrollment_tokens, integration_type "gethomepage")
