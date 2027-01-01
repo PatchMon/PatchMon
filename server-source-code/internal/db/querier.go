@@ -656,6 +656,8 @@ type Querier interface {
 	GetHostWindowsUpdatesReadSize(ctx context.Context, hostID string) (GetHostWindowsUpdatesReadSizeRow, error)
 	GetHostsByIDs(ctx context.Context, dollar_1 []string) ([]Host, error)
 	GetHostsForPackageTrends(ctx context.Context) ([]GetHostsForPackageTrendsRow, error)
+	// Hosts without a real run are left out.
+	GetHostsLastPatch(ctx context.Context, hostIds []string) ([]GetHostsLastPatchRow, error)
 	// Paginated host list for the Hosts UI. Filtering and ordering happen
 	// over the full matching set, then LIMIT/OFFSET selects the current page.
 	// That keeps header sorting correct across all hosts, not just the page

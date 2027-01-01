@@ -1,3 +1,4 @@
+import { patchRunStatusLabel } from "../components/PatchRunStatusBadge";
 import { formatLiveUptime } from "./api";
 import {
 	deriveReportingState,
@@ -64,6 +65,9 @@ const EXPORT_COLUMNS = {
 	hypervisor: (h) => h.hypervisor?.node_name,
 	guest_id: (h) => h.hypervisor?.external_id,
 	last_update: (h) => h.last_update,
+	last_patched: (h) => h.last_patched_at,
+	last_patch_status: (h) =>
+		h.last_patch_run ? patchRunStatusLabel(h.last_patch_run) : "",
 };
 
 export const exportableColumns = (columns) =>

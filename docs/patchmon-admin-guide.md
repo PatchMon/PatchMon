@@ -1635,7 +1635,7 @@ Most column headers on the Hosts table have a small funnel next to the column na
 
 Filters on different columns combine (a host must match all of them), and the counts in each list already take your other filters into account. A filled funnel marks a column with an active filter, and each one also appears as a chip above the table, for example `OS: Ubuntu, Debian`. Click **Clear** in the funnel, the chip, or **Clear all** to remove it.
 
-Column filters are not available on a phone, where the table is shown as cards; their chips still appear and can be removed there. Uptime, Updates, Security and Last update have no column filter yet: use the dashboard cards or the **Needs Updates** stat for those.
+Column filters are not available on a phone, where the table is shown as cards; their chips still appear and can be removed there. Uptime, Updates, Security, Last update, Last patched and Last patch status have no column filter yet: use the dashboard cards or the **Needs Updates** stat for those.
 
 #### Exporting the host list
 
@@ -1644,13 +1644,20 @@ Click **Export** in the header to download the hosts as a CSV file named `patchm
 - includes every host matching your current search and filters, across all pages, not just the rows on screen,
 - keeps your current sort order,
 - contains the columns you have made visible, in the same order (the selection checkbox and actions column are left out),
-- writes counts as numbers, groups and integrations as a `;` separated list, and Last update as an ISO 8601 timestamp.
+- writes counts as numbers, groups and integrations as a `;` separated list, and Last update and Last patched as ISO 8601 timestamps.
 
 Cells that start with `=`, `+`, `-` or `@` are prefixed with an apostrophe so that a spreadsheet application does not run them as formulas. The file is UTF-8 with a byte order mark so that Excel shows non-English characters correctly.
 
 #### Default columns
 
-By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept. **Reset to Default** in **Columns** switches to this layout.
+By default the Hosts table shows, in this order: Name, WebSocket, Reporting, Updates, Security, Reboot, Group, OS, Last update, Last patched, Last patch status, Agent, Integrations and Actions, so the status and update columns fit on a laptop screen. Hostname, IP address, OS version, Config version, Auto-update, Uptime, SSG version, Notes, Hypervisor and VMID are hidden; turn any of them on with **Columns**. If you have already arranged the columns yourself, your layout is kept, and a column added by an update appears in it: **Last patched** and **Last patch status** come straight after **Last update**. **Reset to Default** in **Columns** switches to this layout.
+
+#### Last patched and Last patch status
+
+- **Last patched** is the date and time the host's most recent successful patch run completed. A host with no completed run shows **Never**.
+- **Last patch status** is the status of the host's newest patch run, whatever its outcome, so it can read **Failed** or **Scheduled** while **Last patched** still shows an earlier success. Click it to open that run. A host with no patch run shows a dash.
+
+Dry runs count for neither column. Both can be sorted; hosts without a value always come last. On a phone both appear on the host's card.
 
 #### Scrolling the table
 
