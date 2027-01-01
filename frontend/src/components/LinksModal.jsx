@@ -6,6 +6,7 @@ import ModalPortal from "./ui/ModalPortal";
 import { useDialogFocus } from "./ui/useDialogFocus";
 
 const RESOURCE_IDS = [
+	"portal",
 	"docs",
 	"roadmap",
 	"github_issues",
@@ -36,6 +37,7 @@ const LINK_ICON_COLOURS = {
 	trust: "text-teal-600 dark:text-teal-400",
 	status: "text-emerald-600 dark:text-emerald-400",
 	email: "text-sky-600 dark:text-sky-400",
+	portal: "text-cyan-600 dark:text-cyan-400",
 	billing: "text-indigo-600 dark:text-indigo-400",
 };
 
