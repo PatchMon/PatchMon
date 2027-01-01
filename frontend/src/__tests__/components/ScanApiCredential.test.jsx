@@ -96,8 +96,9 @@ describe.each([
 		});
 		show(page(answer));
 		expect(await screen.findByText(ready)).toBeVisible();
-		if (times) expect(await screen.findByText(NAMED)).toBeVisible();
-		expect(screen.queryAllByText(NAMED)).toHaveLength(times);
+		if (times)
+			expect(await screen.findByText(NAMED, { exact: false })).toBeVisible();
+		expect(screen.queryAllByText(NAMED, { exact: false })).toHaveLength(times);
 	});
 });
 
@@ -108,8 +109,7 @@ it("names the credential of a failed last scan, not of the latest result", () =>
 			scan({ id: "s2", status: "failed", api_credential_name: "Nightly job" }),
 		),
 	);
-	expect(screen.getAllByText(NAMED)).toHaveLength(1);
-	expect(screen.getByText(NAMED).parentElement).toHaveTextContent(
+	expect(screen.getByText(NAMED, { exact: false })).toHaveTextContent(
 		"Last scan did not complete",
 	);
 });

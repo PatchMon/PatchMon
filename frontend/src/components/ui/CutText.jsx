@@ -4,6 +4,8 @@ import Tooltip from "./Tooltip";
 // className cuts the text. A cut text becomes a button, so that focus or a tap shows all of it.
 export const ONE_LINE = "[overflow-wrap:anywhere] lg:block lg:truncate";
 
+const LONG_TEXT = 200;
+
 const CutText = ({ text, className = "" }) => {
 	const ref = useRef(null);
 	const [cut, setCut] = useState(false);
@@ -31,7 +33,17 @@ const CutText = ({ text, className = "" }) => {
 		</span>
 	);
 	return cut ? (
-		<Tooltip content={text} className="[overflow-wrap:anywhere]">
+		<Tooltip
+			content={
+				text.length > LONG_TEXT ? (
+					<span className="block max-w-[40rem]">{text}</span>
+				) : (
+					text
+				)
+			}
+			variant={text.length > LONG_TEXT ? "large" : "explainer"}
+			className="[overflow-wrap:anywhere]"
+		>
 			<button
 				type="button"
 				className="min-w-0 max-w-full cursor-default rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"

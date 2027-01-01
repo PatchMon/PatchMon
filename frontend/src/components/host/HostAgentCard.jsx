@@ -33,6 +33,7 @@ const HostAgentCard = ({
 					options={hostGroups}
 					placeholder="Select groups..."
 					disabled={!canManage}
+					oneLine
 					className="w-full"
 				/>
 			</Field>

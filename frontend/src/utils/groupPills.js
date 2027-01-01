@@ -98,3 +98,15 @@ export const naturalRowWidth = (row) => {
 	}
 	return total + PILL_GAP * Math.max(0, row.children.length - 1);
 };
+
+// The first pill always shows; it is cut when it does not fit.
+export const fullPillsThatFit = (widths, width, countWidth) => {
+	const all = { shown: widths.length, cut: false };
+	if (width <= 0) return all;
+	const row = (n) =>
+		widths.slice(0, n).reduce((sum, w) => sum + w, 0) + PILL_GAP * (n - 1);
+	if (row(widths.length) <= width + FIT_EPSILON) return all;
+	let shown = Math.max(1, widths.length - 1);
+	while (shown > 1 && row(shown) + PILL_GAP + countWidth > width) shown--;
+	return { shown, cut: true };
+};

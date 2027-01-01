@@ -4,6 +4,7 @@ import { hostStatusSentence } from "../../utils/hostStatusSentence";
 import { patchingAPI } from "../../utils/patchingApi";
 import { rebootAPI } from "../../utils/rebootApi";
 import { latestRebootQueryKey } from "../reboot/LatestRebootStatus";
+import CutText, { ONE_LINE } from "../ui/CutText";
 
 export const runningPatchRunQueryKey = (hostId) => [
 	"patching-runs",
@@ -49,10 +50,10 @@ const HostStatusSentence = ({
 	if (!sentence) return null;
 	return (
 		<p
-			className="text-sm font-medium text-secondary-800 dark:text-white"
+			className="min-w-0 max-w-full text-sm font-medium text-secondary-800 dark:text-white"
 			data-testid="host-status-sentence"
 		>
-			{sentence}
+			<CutText text={sentence} className={ONE_LINE} />
 		</p>
 	);
 };
