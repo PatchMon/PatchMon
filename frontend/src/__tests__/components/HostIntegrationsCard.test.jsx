@@ -113,21 +113,48 @@ beforeEach(() => {
 	);
 });
 
+const tooltip = async (text) => {
+	fireEvent.focus(screen.getByRole("button", { name: text }));
+	return (await screen.findByRole("tooltip")).textContent;
+};
+
 describe("where a setting comes from", () => {
-	it("names the policy, the default policy or the host", async () => {
+	it("names the policy, the default policy or the host, and explains it on focus", async () => {
 		show();
-		await screen.findByText("From policy Production");
-		expect(row("Compliance")).toHaveTextContent(
-			"On demand only, set on this host",
+		await screen.findByText("Production");
+		expect(row("Docker").textContent).toBe("DockerProductionOn");
+		expect(row("Compliance").textContent).toBe(
+			"ComplianceThis host, on demand, OpenSCAPOn",
 		);
-		expect(row("Vulnerabilities")).toHaveTextContent("From the default policy");
+		expect(row("Vulnerabilities").textContent).toBe("VulnerabilitiesDefaultOn");
+		expect(await tooltip("Production")).toBe("From policy Production");
 	});
 
-	it("says nothing when no policy sets it or the policy is not applied yet", async () => {
+	it("explains the scanners on the Compliance row", async () => {
 		show();
-		await screen.findByText("From policy Production");
-		expect(row("OpenSCAP").textContent).toBe("OpenSCAPOn");
-		expect(row("Docker Bench").textContent).toBe("Docker BenchOff");
+		await screen.findByText("Production");
+		expect(await tooltip(/^This host/)).toBe(
+			"Set on this host. On demand only. OpenSCAP is on. Docker Bench is off",
+		);
+		expect(screen.queryByText("OpenSCAP")).toBeNull();
+		expect(screen.queryByText("Docker Bench")).toBeNull();
+	});
+
+	it("gives a scanner its own row when it is not as usual, without a source that is not applied yet", async () => {
+		show({
+			query: {
+				data: {
+					data: {
+						...integrations.data,
+						compliance_openscap_enabled: false,
+						compliance_docker_bench_enabled: true,
+					},
+				},
+			},
+		});
+		await screen.findByText("Production");
+		expect(row("OpenSCAP").textContent).toBe("OpenSCAPOff");
+		expect(row("Docker Bench").textContent).toBe("Docker BenchThis hostOn");
 	});
 });
 
@@ -146,9 +173,7 @@ describe("Vulnerabilities", () => {
 		policy.integrations.vuln_scanning_enabled = false;
 		policy.sources[VULN] = { kind: "host_lock" };
 		show();
-		expect(
-			await screen.findByText("Blocked by policy.yaml on the host"),
-		).toBeVisible();
+		expect(await screen.findByText("Blocked on the host")).toBeVisible();
 	});
 
 	it("is locked without a licence", () => {
@@ -226,7 +251,7 @@ describe("Runs on", () => {
 
 	it("is not there without any hypervisor", async () => {
 		show();
-		await screen.findByText("From policy Production");
+		await screen.findByText("Production");
 		await waitFor(() =>
 			expect(dashboardAPI.getHostFilterOptions).toHaveBeenCalled(),
 		);
@@ -239,20 +264,16 @@ describe("Runs on", () => {
 		});
 		show();
 		await waitFor(async () =>
-			expect(await runsOn()).toHaveTextContent(
-				"Choose the guest that is this host",
-			),
+			expect(await runsOn()).toHaveTextContent("Choose its guest"),
 		);
 	});
 
 	it("leads from a node to its guests", async () => {
 		const onOpenGuests = vi.fn();
 		show({ isHypervisor: true, onOpenGuests });
-		fireEvent.click(
-			screen.getByRole("button", { name: /guests on this node/ }),
-		);
+		fireEvent.click(screen.getByRole("button", { name: /See its guests/ }));
 		expect(onOpenGuests).toHaveBeenCalledTimes(1);
-		await screen.findByText("From policy Production");
+		await screen.findByText("Production");
 		expect(screen.queryByText("Runs on")).toBeNull();
 	});
 });

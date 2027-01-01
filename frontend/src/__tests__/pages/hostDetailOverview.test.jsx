@@ -431,6 +431,16 @@ describe("Host page Overview", () => {
 		expect(within(compliance).getByText("On demand only")).toBeInTheDocument();
 	});
 
+	it("keeps the notes low until somebody opens them", async () => {
+		await renderAt();
+		const box = within(await card("Notes")).getByRole("textbox");
+		expect(box).toHaveClass("lg:min-h-[3.75rem]");
+		fireEvent.focus(box);
+		expect(box).not.toHaveClass("lg:min-h-[3.75rem]");
+		fireEvent.blur(box);
+		expect(box).not.toHaveClass("lg:min-h-[3.75rem]");
+	});
+
 	it("saves the notes", async () => {
 		await renderAt();
 		const notes = within(await card("Notes"));

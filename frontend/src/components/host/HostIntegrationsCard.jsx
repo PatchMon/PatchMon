@@ -7,68 +7,84 @@ import { hostIsFreeBSD, hostIsWindows } from "../../utils/hostPlatform";
 import { effectivePolicyQueryKey, hostPolicyAPI } from "../../utils/hostPolicy";
 import { failedToLoad } from "../../utils/loadErrors";
 import LoadError from "../LoadError";
+import Tooltip from "../ui/Tooltip";
 import HypervisorRow from "./HypervisorRow";
 import OverviewCard from "./OverviewCard";
 
 const ON = { label: "On", badge: "badge-success" };
 const OFF = { label: "Off", badge: "badge-secondary" };
 
-const joined = (parts) => {
-	const [first, ...rest] = parts.filter(Boolean);
-	return first
-		? [first, ...rest.map((p) => p[0].toLowerCase() + p.slice(1))].join(", ")
-		: null;
+const ROW =
+	"flex items-center justify-between gap-3 min-h-[44px] lg:min-h-[1.75rem] py-1";
+const LABEL =
+	"flex-shrink-0 text-sm font-medium text-secondary-900 dark:text-white";
+const DETAIL = "text-xs text-secondary-600 dark:text-secondary-300";
+
+const Row = ({ label, state, short, full }) => {
+	const text = (short ?? []).filter(Boolean).join(", ");
+	return (
+		<li className={ROW}>
+			<span className="flex min-w-0 items-baseline gap-2">
+				<span className={LABEL}>{label}</span>
+				{text && (
+					<Tooltip
+						content={(full ?? short).filter(Boolean).join(". ")}
+						className="[overflow-wrap:anywhere]"
+					>
+						<button
+							type="button"
+							className={`min-w-0 cursor-default truncate rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 ${DETAIL}`}
+						>
+							{text}
+						</button>
+					</Tooltip>
+				)}
+			</span>
+			{state && (
+				<span
+					className={`${state.badge} flex-shrink-0 gap-1 whitespace-nowrap`}
+				>
+					{state.locked && <Lock className="h-3 w-3" aria-hidden="true" />}
+					{state.label}
+				</span>
+			)}
+		</li>
+	);
 };
-
-const Detail = ({ text }) =>
-	text ? (
-		<span className="block text-xs text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
-			{text}
-		</span>
-	) : null;
-
-const Row = ({ label, state, details = [] }) => (
-	<li className="flex items-center justify-between gap-3 py-2.5">
-		<span className="min-w-0">
-			<span className="block text-sm font-medium text-secondary-900 dark:text-white">
-				{label}
-			</span>
-			<Detail text={joined(details)} />
-		</span>
-		{state && (
-			<span className={`${state.badge} flex-shrink-0 gap-1 whitespace-nowrap`}>
-				{state.locked && <Lock className="h-3 w-3" aria-hidden="true" />}
-				{state.label}
-			</span>
-		)}
-	</li>
-);
 
 export const scanModeText = (mode) =>
 	mode === "on-demand" ? "On demand only" : "Scheduled scans";
 
-const sourceText = (source) => {
+const policySource = (source) => {
 	switch (source?.kind) {
 		case "host_lock":
-			return "Blocked by policy.yaml on the host";
-		case "host":
-			if (!source.policy_id) return "Set on this host";
-			break;
+			return {
+				short: "Blocked on the host",
+				full: "Blocked by policy.yaml on the host",
+			};
 		case "default":
-			return source.policy_id ? "From the default policy" : null;
+			return source.policy_id
+				? { short: "Default", full: "From the default policy" }
+				: null;
+		case "host":
 		case "group":
-			break;
+			if (!source.policy_id)
+				return { short: "This host", full: "Set on this host" };
+			return source.policy_name
+				? {
+						short: source.policy_name,
+						full: `From policy ${source.policy_name}`,
+					}
+				: { short: "Policy", full: "From its policy" };
 		default:
 			return null;
 	}
-	if (source.policy_name) return `From policy ${source.policy_name}`;
-	return source.policy_id ? "From its policy" : null;
 };
 
 // The switch and the policy differ while a change is on its way to the agent.
 const sourceWhenApplied = (effective, key, wanted, on) =>
 	(wanted ?? null) !== null && wanted === on
-		? sourceText(effective.sources?.[key])
+		? policySource(effective.sources?.[key])
 		: null;
 
 const lastScanText = (view) => {
@@ -110,18 +126,20 @@ const VulnerabilitiesRow = ({ hostId, host, policyQuery }) => {
 		return (
 			<Row
 				label={label}
-				details={[policyQuery.isError && "Could not load the host's policy"]}
+				short={[policyQuery.isError && "Could not load the policy"]}
 			/>
 		);
 	const on = effective.integrations?.vuln_scanning_enabled === true;
+	const source = policySource(
+		effective.sources?.["integrations.vuln_scanning_enabled"],
+	);
+	const scan = on && lastScanText(view);
 	return (
 		<Row
 			label={label}
 			state={on ? ON : OFF}
-			details={[
-				on && lastScanText(view),
-				sourceText(effective.sources?.["integrations.vuln_scanning_enabled"]),
-			]}
+			short={[source?.short, scan]}
+			full={[source?.full, scan]}
 		/>
 	);
 };
@@ -131,13 +149,11 @@ const GuestsRow = ({ onOpenGuests }) => (
 		<button
 			type="button"
 			onClick={onOpenGuests}
-			className="group flex w-full items-center justify-between gap-3 py-2.5 text-left rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
+			className={`group w-full text-left rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 ${ROW}`}
 		>
-			<span className="min-w-0">
-				<span className="block text-sm font-medium text-secondary-900 dark:text-white group-hover:underline">
-					Hypervisor
-				</span>
-				<Detail text="See the guests on this node" />
+			<span className="flex min-w-0 items-baseline gap-2">
+				<span className={`${LABEL} group-hover:underline`}>Hypervisor</span>
+				<span className={`truncate ${DETAIL}`}>See its guests</span>
 			</span>
 			<ChevronRight
 				className="h-4 w-4 flex-shrink-0 text-secondary-500 dark:text-secondary-300"
@@ -176,6 +192,13 @@ const HostIntegrationsCard = ({
 	const bench = Boolean(data?.compliance_docker_bench_enabled);
 	const from = (key, on) =>
 		sourceWhenApplied(effective, `integrations.${key}`, wanted[key], on);
+	const dockerFrom = from("docker_enabled", docker);
+	const complianceFrom = from(
+		"compliance_mode",
+		COMPLIANCE_MODES[data?.compliance_mode],
+	);
+	const openscapFrom = from("openscap_enabled", openscap);
+	const benchFrom = from("docker_bench_enabled", bench);
 	return (
 		<OverviewCard
 			title="Enabled integrations"
@@ -188,29 +211,42 @@ const HostIntegrationsCard = ({
 						<Row
 							label="Docker"
 							state={docker ? ON : OFF}
-							details={[from("docker_enabled", docker)]}
+							short={[dockerFrom?.short]}
+							full={[dockerFrom?.full]}
 						/>
 						<Row
 							label="Compliance"
 							state={compliance ? ON : OFF}
-							details={[
+							short={[
+								complianceFrom?.short,
+								compliance &&
+									(data.compliance_mode === "on-demand"
+										? "on demand"
+										: "scheduled"),
+								compliance && openscap && "OpenSCAP",
+							]}
+							full={[
+								complianceFrom?.full,
 								compliance && scanModeText(data.compliance_mode),
-								from("compliance_mode", COMPLIANCE_MODES[data.compliance_mode]),
+								compliance && openscap && "OpenSCAP is on",
+								compliance && !bench && "Docker Bench is off",
 							]}
 						/>
-						{compliance && (
-							<>
-								<Row
-									label="OpenSCAP"
-									state={openscap ? ON : OFF}
-									details={[from("openscap_enabled", openscap)]}
-								/>
-								<Row
-									label="Docker Bench"
-									state={bench ? ON : OFF}
-									details={[from("docker_bench_enabled", bench)]}
-								/>
-							</>
+						{compliance && !openscap && (
+							<Row
+								label="OpenSCAP"
+								state={OFF}
+								short={[openscapFrom?.short]}
+								full={[openscapFrom?.full]}
+							/>
+						)}
+						{compliance && bench && (
+							<Row
+								label="Docker Bench"
+								state={ON}
+								short={[benchFrom?.short]}
+								full={[benchFrom?.full]}
+							/>
 						)}
 					</>
 				)}

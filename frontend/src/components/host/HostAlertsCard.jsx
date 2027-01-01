@@ -7,11 +7,13 @@ import { SeverityBadge, StatusBadge } from "../alerting/alertBadges";
 import LoadError from "../LoadError";
 import OverviewCard from "./OverviewCard";
 
-const HostAlertsCard = ({ hostId, className }) => {
+const SHOWN = 3;
+
+const HostAlertsCard = ({ hostId, className, shown = SHOWN }) => {
 	const query = useQuery(
-		alertsPageQuery({ host_id: hostId, page: 1, limit: 5 }),
+		alertsPageQuery({ host_id: hostId, page: 1, limit: SHOWN }),
 	);
-	const alerts = query.data?.data ?? [];
+	const alerts = (query.data?.data ?? []).slice(0, shown);
 	return (
 		<OverviewCard
 			title="Recent alerts"
@@ -35,11 +37,12 @@ const HostAlertsCard = ({ hostId, className }) => {
 					{alerts.map((alert) => (
 						<li
 							key={alert.id}
-							className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+							className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm"
 						>
 							<Link
 								to={`/reporting?tab=alerts&alert=${encodeURIComponent(alert.id)}`}
-								className="inline-flex items-center min-h-[44px] md:min-h-0 min-w-0 flex-1 basis-40 break-words font-medium text-primary-600 dark:text-primary-400 hover:underline"
+								title={alert.title}
+								className="flex items-center min-h-[44px] md:min-h-0 min-w-0 flex-1 basis-40 break-words lg:block lg:truncate font-medium text-primary-600 dark:text-primary-400 hover:underline"
 							>
 								{alert.title}
 							</Link>

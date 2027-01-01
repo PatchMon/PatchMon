@@ -76,7 +76,7 @@ const HypervisorRow = ({ hostId, host, isHypervisor }) => {
 		(isLoading
 			? "Loading"
 			: link && canManageHosts()
-				? "Choose the guest that is this host"
+				? "Choose its guest"
 				: null);
 
 	return (
@@ -85,14 +85,14 @@ const HypervisorRow = ({ hostId, host, isHypervisor }) => {
 				type="button"
 				onClick={() => setOpen(true)}
 				aria-haspopup="dialog"
-				className="group flex w-full items-center justify-between gap-3 py-2.5 text-left rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
+				className="group flex min-h-[44px] w-full items-center justify-between gap-3 py-1 lg:min-h-[1.75rem] text-left rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500"
 			>
-				<span className="min-w-0">
-					<span className="block text-sm font-medium text-secondary-900 dark:text-white group-hover:underline">
+				<span className="flex min-w-0 items-baseline gap-2">
+					<span className="flex-shrink-0 text-sm font-medium text-secondary-900 dark:text-white group-hover:underline">
 						Runs on
 					</span>
 					{detail && (
-						<bdi className="block text-xs text-secondary-600 dark:text-secondary-300 [overflow-wrap:anywhere]">
+						<bdi className="truncate text-xs text-secondary-600 dark:text-secondary-300">
 							{detail}
 						</bdi>
 					)}

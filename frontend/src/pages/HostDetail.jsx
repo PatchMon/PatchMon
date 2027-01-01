@@ -1952,11 +1952,14 @@ const HostDetail = () => {
 				/>
 			)}
 			{showAlertsCard && (
-				<HostAlertsCard hostId={hostId} className="lg:col-span-3" />
+				<HostAlertsCard
+					hostId={hostId}
+					className="lg:col-span-3"
+					shown={complianceOn ? 2 : 3}
+				/>
 			)}
 			<HostNotesCard
 				className={notesFillRow ? "lg:col-span-6" : "lg:col-span-3"}
-				low={notesFillRow}
 				notes={notes}
 				onChange={setNotes}
 				onSave={() => updateNotesMutation.mutate({ hostId: host.id, notes })}
@@ -2110,7 +2113,7 @@ const HostDetail = () => {
 
 			<ReadOnlyHostBanner host={host} />
 
-			<div className={`motion-stagger mb-6 ${statPillGridClass(4)}`}>
+			<div className={`motion-stagger mb-4 ${statPillGridClass(4)}`}>
 				<StatPill
 					icon={Package}
 					iconClass="text-primary-600"

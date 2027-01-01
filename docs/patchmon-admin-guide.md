@@ -1200,11 +1200,11 @@ Each tab below is described as what you see and what you can do.
 
 The host at a glance, in cards:
 
-- **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. **Enabled integrations** shows Docker, compliance and **Vulnerabilities** (CVE scanning) with **On** or **Off**, and where each value comes from: a policy, the default policy, this host's own override, or the host's `policy.yaml`. **Vulnerabilities** says **Locked** without a licence for it and **Not supported** on Windows and FreeBSD. **Runs on** names the hypervisor and guest of this host; click it to open [Linked hypervisor](#linked-hypervisor). On a Proxmox VE node, **Hypervisor** opens its **Guests** tab. The arrow opens the host's policy.
-- **Recent patch runs**: the last five runs, each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
+- **Host information**, **Agent information** and **Enabled integrations**. The fields are described below. **Enabled integrations** shows Docker, compliance and **Vulnerabilities** (CVE scanning) with **On** or **Off**, and in small text where each value comes from: the name of a policy, **Default** (the default policy), **This host** (its own override) or **Blocked on the host** (its `policy.yaml`). Point at the text, or move to it with Tab, for the details. OpenSCAP and Docker Bench are named on the **Compliance** row, and have a row of their own when OpenSCAP is off or Docker Bench is on. **Vulnerabilities** says **Locked** without a licence for it and **Not supported** on Windows and FreeBSD. **Runs on** names the hypervisor and guest of this host; click it to open [Linked hypervisor](#linked-hypervisor). On a Proxmox VE node, **Hypervisor** opens its **Guests** tab. The arrow opens the host's policy.
+- **Recent patch runs**: the last runs (up to four), each with a link to its details, and a line that says how many runs are waiting for approval. **Patch security updates** starts a run with only the security updates. The arrow opens **Patching** filtered to this host.
 - **Compliance**, when compliance is on for the host: scanner status, last result, content file in use, and whether scans are scheduled. **Run scan** uses the profile named on the card; choose another one on the **Compliance** tab.
-- **Recent alerts**: the last five alerts about this host. Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**. The arrow opens the alerts of this host in **Reporting**.
-- **Notes**: see [Notes](#notes).
+- **Recent alerts**: the newest alerts about this host (up to three). Needs `can_view_reports`, and is hidden when alerts are turned off in **Settings**. The arrow opens the alerts of this host in **Reporting**.
+- **Notes**: click the box to make it larger. See [Notes](#notes).
 
 The fields include:
 

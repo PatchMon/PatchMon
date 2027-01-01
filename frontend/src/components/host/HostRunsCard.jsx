@@ -9,7 +9,7 @@ import { CompactPackageSummary } from "../PackageListDisplay";
 import { PatchRunStatusBadge } from "../PatchRunStatusBadge";
 import OverviewCard from "./OverviewCard";
 
-const SHOWN = 5;
+const SHOWN = 4;
 const APPROVAL = "group:approval";
 
 export const hostRunsPath = (hostId, status) => {
@@ -30,8 +30,11 @@ const HostRunsCard = ({ hostId, actions, className }) => {
 			patchingAPI.getRuns({ host_id: hostId, status: APPROVAL, limit: 1 }),
 		staleTime: 15 * 1000,
 	});
-	const runs = recent.data?.runs ?? [];
 	const waitingCount = waiting.data?.pagination?.total ?? 0;
+	const runs = (recent.data?.runs ?? []).slice(
+		0,
+		waitingCount > 0 ? SHOWN - 1 : SHOWN,
+	);
 
 	return (
 		<OverviewCard
@@ -43,7 +46,7 @@ const HostRunsCard = ({ hostId, actions, className }) => {
 			{waitingCount > 0 && (
 				<Link
 					to={hostRunsPath(hostId, APPROVAL)}
-					className="mb-3 inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 text-sm font-medium text-warning-700 dark:text-warning-300 hover:underline"
+					className="mb-1 inline-flex items-center gap-1.5 min-h-[44px] md:min-h-0 text-sm font-medium text-warning-700 dark:text-warning-300 hover:underline"
 				>
 					<Clock className="h-4 w-4" aria-hidden="true" />
 					{waitingCount === 1
@@ -67,9 +70,9 @@ const HostRunsCard = ({ hostId, actions, className }) => {
 						return (
 							<li
 								key={run.id}
-								className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
+								className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1.5 text-sm"
 							>
-								<span className="min-w-0 flex-1 basis-40 text-secondary-900 dark:text-white">
+								<span className="min-w-0 flex-1 basis-40 lg:basis-24 text-secondary-900 dark:text-white">
 									<CompactPackageSummary run={run} />
 								</span>
 								<PatchRunStatusBadge run={run} />
