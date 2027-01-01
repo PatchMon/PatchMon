@@ -213,6 +213,35 @@ func (q *Queries) DeleteRunningComplianceScans(ctx context.Context, ids []string
 	return err
 }
 
+const deleteRunningComplianceScansOfHost = `-- name: DeleteRunningComplianceScansOfHost :exec
+DELETE FROM compliance_scans WHERE host_id = $1 AND status = 'running'
+`
+
+func (q *Queries) DeleteRunningComplianceScansOfHost(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, deleteRunningComplianceScansOfHost, hostID)
+	return err
+}
+
+const failStalledComplianceScansOfHost = `-- name: FailStalledComplianceScansOfHost :execrows
+UPDATE compliance_scans
+SET status = 'failed', completed_at = NOW(), error_message = $1
+WHERE host_id = $2 AND (status = 'running' OR (completed_at IS NULL AND status != 'failed')) AND started_at < $3
+`
+
+type FailStalledComplianceScansOfHostParams struct {
+	ErrorMessage *string          `json:"error_message"`
+	HostID       string           `json:"host_id"`
+	Before       pgtype.Timestamp `json:"before"`
+}
+
+func (q *Queries) FailStalledComplianceScansOfHost(ctx context.Context, arg FailStalledComplianceScansOfHostParams) (int64, error) {
+	result, err := q.db.Exec(ctx, failStalledComplianceScansOfHost, arg.ErrorMessage, arg.HostID, arg.Before)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const forgetCredentialOfRunningScans = `-- name: ForgetCredentialOfRunningScans :exec
 UPDATE compliance_scans SET api_credential_id = NULL, api_credential_name = NULL
 WHERE host_id = $1 AND status = 'running' AND api_credential_id IS NOT NULL
@@ -755,6 +784,36 @@ func (q *Queries) GetRemediationProfileNameByHost(ctx context.Context, arg GetRe
 	return name, err
 }
 
+const hostHasGivenUpComplianceScan = `-- name: HostHasGivenUpComplianceScan :one
+SELECT EXISTS (SELECT 1 FROM compliance_scans WHERE host_id = $1 AND completed_at >= $2
+    AND (status = 'cancelled' OR (status = 'failed' AND error_message = $3::TEXT)))
+`
+
+type HostHasGivenUpComplianceScanParams struct {
+	HostID     string           `json:"host_id"`
+	Since      pgtype.Timestamp `json:"since"`
+	Unanswered string           `json:"unanswered"`
+}
+
+func (q *Queries) HostHasGivenUpComplianceScan(ctx context.Context, arg HostHasGivenUpComplianceScanParams) (bool, error) {
+	row := q.db.QueryRow(ctx, hostHasGivenUpComplianceScan, arg.HostID, arg.Since, arg.Unanswered)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const hostHasRunningComplianceScan = `-- name: HostHasRunningComplianceScan :one
+SELECT EXISTS (SELECT 1 FROM compliance_scans
+    WHERE host_id = $1 AND (status = 'running' OR (completed_at IS NULL AND status != 'failed')))
+`
+
+func (q *Queries) HostHasRunningComplianceScan(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, hostHasRunningComplianceScan, hostID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertComplianceQueuedScanIfAbsent = `-- name: InsertComplianceQueuedScanIfAbsent :exec
 INSERT INTO compliance_queued_scans (host_id, profile_type, queued_at)
 VALUES ($1, $2, $3)
@@ -1052,7 +1111,7 @@ func (q *Queries) ListComplianceScansHistory(ctx context.Context, arg ListCompli
 }
 
 const listRunningComplianceScansOfHost = `-- name: ListRunningComplianceScansOfHost :many
-SELECT cs.id, cp.type AS profile_type, cs.api_credential_id, cs.api_credential_name
+SELECT cs.id, cs.started_at, cp.type AS profile_type, cs.api_credential_id, cs.api_credential_name
 FROM compliance_scans cs JOIN compliance_profiles cp ON cp.id = cs.profile_id
 WHERE cs.host_id = $1 AND cs.status = 'running'
 ORDER BY cs.started_at, cs.id
@@ -1060,10 +1119,11 @@ FOR UPDATE OF cs
 `
 
 type ListRunningComplianceScansOfHostRow struct {
-	ID                string  `json:"id"`
-	ProfileType       string  `json:"profile_type"`
-	ApiCredentialID   *string `json:"api_credential_id"`
-	ApiCredentialName *string `json:"api_credential_name"`
+	ID                string           `json:"id"`
+	StartedAt         pgtype.Timestamp `json:"started_at"`
+	ProfileType       string           `json:"profile_type"`
+	ApiCredentialID   *string          `json:"api_credential_id"`
+	ApiCredentialName *string          `json:"api_credential_name"`
 }
 
 func (q *Queries) ListRunningComplianceScansOfHost(ctx context.Context, hostID string) ([]ListRunningComplianceScansOfHostRow, error) {
@@ -1077,6 +1137,7 @@ func (q *Queries) ListRunningComplianceScansOfHost(ctx context.Context, hostID s
 		var i ListRunningComplianceScansOfHostRow
 		if err := rows.Scan(
 			&i.ID,
+			&i.StartedAt,
 			&i.ProfileType,
 			&i.ApiCredentialID,
 			&i.ApiCredentialName,
@@ -1185,6 +1246,17 @@ func (q *Queries) ListStalledComplianceScansWithDetails(ctx context.Context, sta
 		return nil, err
 	}
 	return items, nil
+}
+
+const tryLockScansOfHost = `-- name: TryLockScansOfHost :one
+SELECT pg_try_advisory_xact_lock(hashtextextended('compliance_scan:' || $1::TEXT, 0))
+`
+
+func (q *Queries) TryLockScansOfHost(ctx context.Context, hostID string) (bool, error) {
+	row := q.db.QueryRow(ctx, tryLockScansOfHost, hostID)
+	var pg_try_advisory_xact_lock bool
+	err := row.Scan(&pg_try_advisory_xact_lock)
+	return pg_try_advisory_xact_lock, err
 }
 
 const updateStalledComplianceScans = `-- name: UpdateStalledComplianceScans :exec

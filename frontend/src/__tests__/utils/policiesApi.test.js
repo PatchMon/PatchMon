@@ -124,7 +124,18 @@ describe("error helpers", () => {
 				}),
 			),
 		).toBe(
-			'Starting or changing automatic patch runs needs the "Manage Patching" permission. Hosts that join the group "Web" later would be affected.',
+			'Starting patch runs automatically, or changing how a host with automatic runs is patched, needs the "Manage Patching" permission. Hosts that join the group "Web" later would be affected.',
+		);
+		expect(
+			refusalMessage(
+				err(403, {
+					code: "reporting_permission_required",
+					group_name: "Web",
+					group_deleted: true,
+				}),
+			),
+		).toBe(
+			'Changing host agent down alerts needs the "Manage Hosts" permission. New hosts from the enrolment tokens of the group "Web" would be affected.',
 		);
 		expect(
 			refusalMessage(err(503, { code: "coordination_check_busy" })),

@@ -844,7 +844,7 @@ func (h *ComplianceHandler) GetScanHistory(w http.ResponseWriter, r *http.Reques
 
 // GetStalledScans returns scans running over 3 hours.
 func (h *ComplianceHandler) GetStalledScans(w http.ResponseWriter, r *http.Request) {
-	threshold := time.Now().Add(-3 * time.Hour)
+	threshold := time.Now().Add(-store.StaleScanAfter)
 	scans, err := h.complianceStore.ListStalledScans(r.Context(), threshold)
 	if err != nil {
 		slog.Error("compliance stalled scans failed", "error", err)
@@ -1153,11 +1153,8 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if h.integrationStatus != nil {
-		_ = h.integrationStatus.ClearComplianceScanCancel(r.Context(), hostID)
-	}
 	credentialID, credentialName := apiscope.CredentialOf(r.Context())
-	task, err := queue.NewRunScanTask(queue.RunScanPayload{
+	info, err := h.startScan(r.Context(), queue.RunScanPayload{
 		HostID:               hostID,
 		ApiID:                host.ApiID,
 		Host:                 hostFromRequest(r),
@@ -1168,22 +1165,47 @@ func (h *ComplianceHandler) TriggerScan(w http.ResponseWriter, r *http.Request) 
 		APICredentialID:      credentialID,
 		APICredentialName:    credentialName,
 	})
-	if err != nil {
-		Error(w, http.StatusInternalServerError, "Failed to create scan task")
-		return
-	}
-	info, err := h.enqueueScan(task, hostID)
-	if errors.Is(err, asynq.ErrTaskIDConflict) {
-		h.recordQueuedScan(r.Context(), hostID, profileType, true)
-		Error(w, http.StatusConflict, "A scan is already queued or running on this host")
+	if errors.Is(err, store.ErrScanRunning) {
+		Error(w, http.StatusConflict, scanRunningMessage)
 		return
 	}
 	if err != nil {
+		slog.Error("compliance scan: could not start", "error", err, "host_id", hostID)
 		Error(w, http.StatusInternalServerError, "Failed to enqueue scan")
 		return
 	}
-	h.recordQueuedScan(r.Context(), hostID, profileType, false)
 	JSON(w, http.StatusOK, scanTriggerResponse(info.ID, hostID, agentConnectedHere(r.Context(), h.registry, host.ApiID)))
+}
+
+const scanRunningMessage = "A scan is already queued or running on this host"
+
+// startScan queues a scan of a host that has none. A refused one leaves a cancel that is under way alone.
+func (h *ComplianceHandler) startScan(ctx context.Context, p queue.RunScanPayload) (*asynq.TaskInfo, error) {
+	task, err := queue.NewRunScanTask(p)
+	if err != nil {
+		return nil, err
+	}
+	var info *asynq.TaskInfo
+	err = h.complianceStore.StartScan(ctx, p.HostID, func() (bool, error) {
+		live, _, err := h.ownRunScanTask(ctx, p.HostID)
+		if err != nil && !runScanTaskAbsent(err) {
+			return false, err
+		}
+		return err == nil && queue.RunScanLive(live), nil
+	}, func() error {
+		if h.integrationStatus != nil {
+			_ = h.integrationStatus.ClearComplianceScanCancel(ctx, p.HostID)
+		}
+		info, err = h.enqueueScan(task, p.HostID)
+		if errors.Is(err, asynq.ErrTaskIDConflict) {
+			return store.ErrScanRunning
+		}
+		return err
+	})
+	if err == nil || errors.Is(err, store.ErrScanRunning) {
+		h.recordQueuedScan(ctx, p.HostID, p.ProfileType, err != nil)
+	}
+	return info, err
 }
 
 func scanTriggerResponse(jobID, hostID string, agentConnected bool) map[string]interface{} {
@@ -1219,59 +1241,43 @@ func (h *ComplianceHandler) TriggerBulkScan(w http.ResponseWriter, r *http.Reque
 		hostByID[hosts[i].ID] = &hosts[i]
 	}
 	enqueued := 0
-	skipped := 0
 	skipErrors := make([]map[string]string, 0)
+	skip := func(hostID, reason string) {
+		skipErrors = append(skipErrors, map[string]string{"hostId": hostID, "error": reason})
+	}
 	for _, hostID := range eachOnce(req.HostIDs) {
 		host := hostByID[hostID]
 		if host == nil {
-			skipped++
+			skip(hostID, "Host not found")
 			continue
 		}
 		if !host.ComplianceEnabled {
-			skipped++
-			skipErrors = append(skipErrors, map[string]string{
-				"hostId": hostID,
-				"error":  "Compliance scanning is disabled for this host",
-			})
+			skip(hostID, "Compliance scanning is disabled for this host")
 			continue
 		}
 		if err := queue.ValidateComplianceScanReadiness([]byte(host.ComplianceScannerStatus), "all", nil, host.ComplianceOpenscapEnabled, host.ComplianceDockerBenchEnabled, store.OSBenchmark(host.PackageManager, host.OSType)); err != nil {
-			skipped++
-			skipErrors = append(skipErrors, map[string]string{
-				"hostId": hostID,
-				"error":  err.Error(),
-			})
+			skip(hostID, err.Error())
 			continue
-		}
-		if h.integrationStatus != nil {
-			_ = h.integrationStatus.ClearComplianceScanCancel(r.Context(), hostID)
 		}
 		if h.queueClient == nil {
-			skipped++
+			skip(hostID, "Queue service unavailable")
 			continue
 		}
-		task, err := queue.NewRunScanTask(queue.RunScanPayload{
-			HostID: hostID, ApiID: host.ApiID, Host: hostFromRequest(r), ProfileType: "all",
-		})
-		if err != nil {
-			skipped++
+		if _, err := h.startScan(r.Context(), queue.RunScanPayload{HostID: hostID, ApiID: host.ApiID, Host: hostFromRequest(r), ProfileType: "all"}); errors.Is(err, store.ErrScanRunning) {
+			skip(hostID, scanRunningMessage)
+			continue
+		} else if err != nil {
+			slog.Error("compliance bulk scan: could not start", "error", err, "host_id", hostID)
+			skip(hostID, "The scan could not be queued")
 			continue
 		}
-		if _, err := h.enqueueScan(task, hostID); err != nil {
-			if errors.Is(err, asynq.ErrTaskIDConflict) {
-				h.recordQueuedScan(r.Context(), hostID, "all", true)
-			}
-			skipped++
-			continue
-		}
-		h.recordQueuedScan(r.Context(), hostID, "all", false)
 		enqueued++
 	}
 	resp := map[string]interface{}{
 		"success":  true,
 		"message":  "Bulk scan triggered",
 		"enqueued": enqueued,
-		"skipped":  skipped,
+		"skipped":  len(skipErrors),
 	}
 	if len(skipErrors) > 0 {
 		resp["errors"] = skipErrors
@@ -1292,6 +1298,10 @@ func (h *ComplianceHandler) CancelScan(w http.ResponseWriter, r *http.Request) {
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	message := store.ScanCancelledMessage
+	if _, name := apiscope.CredentialOf(r.Context()); name != nil {
+		message = `Stopped by API credential "` + truncateUTF8(*name, 255) + `"`
+	}
 	info, _, taskErr := h.ownRunScanTask(r.Context(), hostID)
 	if taskErr == nil {
 		taskErr = h.queueInspector.DeleteTask(queue.QueueCompliance, info.ID)
@@ -1305,13 +1315,13 @@ func (h *ComplianceHandler) CancelScan(w http.ResponseWriter, r *http.Request) {
 	}
 	// Set cancel flag so worker won't re-queue if it runs before DeleteTask propagates
 	if h.integrationStatus != nil {
-		_ = h.integrationStatus.SetComplianceScanCancel(r.Context(), hostID)
+		_ = h.integrationStatus.SetComplianceScanCancel(r.Context(), hostID, message)
 	}
 	sendErr := agentregistry.ErrNotConnected
 	if agentConnectedHere(r.Context(), h.registry, host.ApiID) {
 		sendErr = h.registry.SendJSONScoped(host.ApiID, hostctx.TenantHostKey(r.Context()), map[string]interface{}{"type": "compliance_scan_cancel"})
 	}
-	cancelled, err := h.complianceStore.CancelActiveScans(r.Context(), hostID)
+	cancelled, err := h.complianceStore.CancelActiveScans(r.Context(), hostID, message)
 	if err != nil {
 		slog.Error("compliance cancel: failed to mark scans cancelled", "error", err, "host_id", hostID)
 		Error(w, http.StatusInternalServerError, "Failed to cancel scan")

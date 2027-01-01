@@ -1007,7 +1007,20 @@ The plugin authenticates as an **integration API** credential (one of the scoped
 
 ### Configuration
 
-Create an inventory file, e.g. `patchmon_inventory.yml`:
+#### Enable the plugin
+
+Ansible must be told to use the plugin. Without this, every command below ends with `specifies unknown plugin 'patchmon.dynamic_inventory'`. Add to the `ansible.cfg` in the directory you run Ansible from:
+
+```ini
+[inventory]
+enable_plugins = patchmon.dynamic_inventory.dynamic_inventory, host_list, script, auto, yaml, ini, toml
+```
+
+The setting replaces Ansible's own list, so the names after the first keep your other inventories working.
+
+#### Create the inventory file
+
+Create an inventory file, e.g. `patchmon_inventory.yml`. The name must end with `.yml` or `.yaml`:
 
 ```yaml
 ---
@@ -1028,37 +1041,47 @@ verify_ssl: true
 | `api_secret` | yes | (required) | The **Token Secret** from the PatchMon API credential |
 | `verify_ssl` | no | `true` | Whether to verify the PatchMon server's TLS certificate. Only disable on internal dev setups with self-signed certs |
 
-#### Using environment variables and Ansible Vault
+#### Keeping the secret out of the file
 
-Hard-coding the secret into `patchmon_inventory.yml` is not recommended. Use Ansible's environment-variable lookup or Ansible Vault instead:
+The plugin takes the values from the file as they are. It does not resolve Jinja, so `"{{ lookup('env', 'PATCHMON_API_KEY') }}"` is sent to PatchMon as that text, and the answer is `401`. Use one of these instead.
 
-```yaml
+**Ansible Vault, the whole file:**
+
+```bash
+ansible-vault encrypt patchmon_inventory.yml
+ansible-inventory -i patchmon_inventory.yml --list --ask-vault-pass
+```
+
+**Ansible Vault, only the secret:** run this. Give `api_secret` as the variable name and the Token Secret as the string, and put the block that starts with `api_secret: !vault` in the file in place of the `api_secret` line:
+
+```bash
+ansible-vault encrypt_string --ask-vault-pass --prompt
+```
+
+Every Ansible command that uses the inventory then needs `--ask-vault-pass` or `--vault-password-file`.
+
+**Environment variables, for example in a CI job:** let the shell write the file just before Ansible runs, readable only by you, and delete it afterwards:
+
+```bash
+(umask 077; cat > patchmon_inventory.yml <<EOF
 ---
 plugin: patchmon.dynamic_inventory
 api_url: https://patchmon.example.com/api/v1/api/hosts
-api_key: "{{ lookup('env', 'PATCHMON_API_KEY') }}"
-api_secret: "{{ lookup('env', 'PATCHMON_API_SECRET') }}"
+api_key: "$PATCHMON_API_KEY"
+api_secret: "$PATCHMON_API_SECRET"
 verify_ssl: true
-```
-
-Then:
-
-```bash
-export PATCHMON_API_KEY=your_token_key
-export PATCHMON_API_SECRET=your_token_secret
+EOF
+)
 ansible-inventory -i patchmon_inventory.yml --list
 ```
 
 #### Making it the default inventory
 
-Add to your `ansible.cfg`:
+Add to the same `ansible.cfg`:
 
 ```ini
 [defaults]
 inventory = patchmon_inventory.yml
-
-[inventory]
-enable_plugins = patchmon.dynamic_inventory.dynamic_inventory
 ```
 
 Every `ansible` / `ansible-playbook` / `ansible-inventory` invocation from this directory will now use PatchMon as its source of truth.
@@ -2986,8 +3009,8 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 | `expires_at` | string | No | `null` | When the token expires, in RFC 3339, for example `2027-12-31T23:59:59Z`. `2027-12-31T23:59`, without a time zone, is read as UTC. Any other format is refused with `400` |
 | `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`). `integration_type` defaults to `proxmox-lxc`. Tokens of type `api` and `gethomepage` authenticate those integrations only and cannot enrol hosts |
 | `scopes` | object | No | `null` | Permission scopes (only for API integration type tokens) |
-| `allowed_host_group_ids` | string[] | For type `api`, unless `all_hosts` is `true` | None | The IDs of the host groups that an API credential reaches, 1 to 500. An empty list is refused with `400` |
-| `all_hosts` | boolean | For type `api`, unless `allowed_host_group_ids` is sent | `false` | `true` lets an API credential reach every host, also hosts you add later. Send one of the two fields, not both. Tokens of other types ignore it |
+| `allowed_host_group_ids` | string[] | For type `api`, unless `all_hosts` is `true` | None | The IDs of the host groups that an API credential reaches, 1 to 500. An empty list without `all_hosts: true` is refused with `400` |
+| `all_hosts` | boolean | For type `api`, unless `allowed_host_group_ids` is sent | `false` | `true` lets an API credential reach every host, also hosts you add later. Send one of the two fields, not both. An empty list next to it is fine, so you can send back what you read. The answer and the token list show both fields. Tokens of other types ignore it |
 
 **Example Request:**
 ```json
@@ -3104,8 +3127,8 @@ All fields are optional. Only include fields you want to change.
 | `default_host_group_id` | string | Updated host group (set to empty string to clear) |
 | `expires_at` | string | Updated expiry, in the same formats as when you create a token (set to empty string for no expiry) |
 | `scopes` | object | Updated scopes (API integration type tokens only) |
-| `allowed_host_group_ids` | string[] | The new host groups of an API credential, at least one. Left out or `null`, the hosts it reaches stay as they are. An empty list is refused with `400` |
-| `all_hosts` | boolean | `true` takes the host group limit off an API credential. Not together with `allowed_host_group_ids`. `false` or left out changes nothing |
+| `allowed_host_group_ids` | string[] | The new host groups of an API credential, at least one. Left out or `null`, the hosts it reaches stay as they are. An empty list without `all_hosts: true` is refused with `400` |
+| `all_hosts` | boolean | `true` takes the host group limit off an API credential. Not together with host groups in `allowed_host_group_ids`. `false` or left out changes nothing |
 
 **Example Request:**
 ```json
@@ -4136,7 +4159,7 @@ You are the owner of each credential you create. Most permissions work only as l
 | **Token Name** | Yes | A name you will recognise later. The audit log and the scans the credential starts show it | `Ansible Inventory` |
 | **Permissions** | Yes | What the credential may do, listed by area. Tick at least one | **Hosts: Read** |
 | **Max Hosts Per Day** | With **Hosts: Create** | How many hosts the credential can create each day, from 1 to 1,000. The field appears when you tick **Create** under **Hosts** | `100` |
-| **Hosts it can reach** | Yes | **All hosts**, which includes hosts you add later, or **Only these host groups** | **All hosts** |
+| **Hosts it can reach** | Yes | **All hosts**, which includes hosts you add later, or **Only these host groups** | None: choose one |
 | **Allowed IP Addresses** | No | Comma-separated IP addresses or CIDR ranges that can use the credential. Empty means any address. An entry that is not an address or a range is refused | `192.168.1.100, 10.0.0.0/24` |
 | **Expiration Date** | No | When the credential stops working, in your local time. Empty means never | `31/12/2027, 23:59` |
 
@@ -4281,7 +4304,7 @@ The last column is what the owner's role needs, with the name on the **Roles** p
 | `host:report` | Hosts: Request a report | Ask a host for a fresh report, and update its agent | Manage Hosts (`can_manage_hosts`) |
 | `host:delete` | Hosts: Delete | Delete a host and its history | Manage Hosts (`can_manage_hosts`) |
 | `host_group:get` | Host groups: Read | List host groups and the hosts in them | View Hosts (`can_view_hosts`) |
-| `host_group:manage` | Host groups: Manage | Create, change and delete host groups. Not for a credential that is limited to host groups | Manage Hosts (`can_manage_hosts`) |
+| `host_group:manage` | Host groups: Manage | Create, change and delete host groups. A change can decide which Host Policy its hosts and later hosts get, with its alerts and integrations. Not for a credential that is limited to host groups | Manage Hosts (`can_manage_hosts`) |
 | `package:get` | Packages: Read | List packages and the hosts that have them | View Packages (`can_view_packages`) |
 | `repository:get` | Repositories: Read | List repositories and the hosts that use them | View Hosts (`can_view_hosts`) |
 | `patching:get` | Patching: Read | List patch runs, read their output, and see when a run on a host would start and what stands in its way | View Hosts (`can_view_hosts`) |
@@ -5409,7 +5432,7 @@ The groups of a host decide which Host Policy applies to it. A change of groups 
 
 ```json
 {
-  "error": "Starting or changing automatic patch runs needs the scope patching:run on this API key",
+  "error": "Starting patch runs automatically, or changing how a host with automatic runs is patched, needs the scope patching:run on this API key",
   "code": "patching_permission_required"
 }
 ```
@@ -5985,7 +6008,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 - **Rules** are those of the latest scans, with `hosts_passed`, `hosts_failed` and `hosts_warned`. One rule also has `description`, `rationale` and `remediation`.
 - To get the latest scans together with your hosts, use `GET /api/v1/api/hosts?include=compliance`.
 
-**Starting a scan** returns `202` with `host_id`, `job_id` and `message`, and with `agent_connected` if the credential also has `host:get`. If the host is offline, the scan waits until its agent connects again. A scan started through the API never changes the host.
+**Starting a scan** returns `202` with `host_id`, `job_id` and `message`, and with `agent_connected` if the credential also has `host:get`. If the host is offline, the scan waits about 30 minutes for its agent to connect, then it is dropped. A scan started through the API never changes the host.
 
 | HTTP Code | Error | Description |
 |-----------|-------|-------------|
@@ -5993,7 +6016,9 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 | 402 | with the code `host_read_only` | The host is read-only because the licence's host limit is exceeded |
 | 409 | `A scan is already queued or running on this host` | Wait for it, or cancel it |
 
-**Cancelling** returns `200` with `host_id`, `scans_cancelled` and `message`.
+A host runs one scan at a time, whoever started it. Of several requests at the same moment, one wins. If a scan never ends, for example because its host was switched off, it stops blocking others 45 minutes after it started. Cancel it to start another one sooner.
+
+**Cancelling** returns `200` with `host_id`, `scans_cancelled` and `message`. The cancelled scan's `error_message` is then `Stopped by API credential "<name>"`.
 
 ---
 
@@ -6100,7 +6125,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 - One image also has `update_checks`, the result of the check on each host.
 - The options of a volume are not in the answer, because they can hold a password.
 - Checking **all** hosts returns `202` with `hosts_asked`, and with `hosts_offline` if the credential also has `docker:get`. Hosts that are offline are not asked.
-- Checking **one** host returns `202` with `host_id` and `message`, or `409` if its agent is not connected.
+- Checking **one** host returns `202` with `host_id` and `message`, `409` if its agent is not connected, or `400` if the Docker integration is turned off for the host.
 
 ---
 

@@ -26,12 +26,15 @@ export const scopedCredentialProblem = ({
 	if (!catalogueQuery.data) return "The permissions are still loading.";
 	if (requireScope && !hasAnyScope(scopes))
 		return "Choose at least one permission.";
+	if (limited === null)
+		return "Choose which hosts it can reach: all hosts, or only some host groups.";
 	if (limited && groupIds.length === 0)
 		return "Choose at least one host group, or All hosts.";
 	return null;
 };
 
 const reachText = (limited, groups) => {
+	if (limited === null) return "";
 	if (!limited) return "It reaches all hosts.";
 	if (groups.length === 0) return "No host group is chosen yet.";
 	if (reachesNoHost(groups))
