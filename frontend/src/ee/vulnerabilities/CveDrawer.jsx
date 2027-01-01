@@ -18,20 +18,24 @@ import { formatDateOnly } from "../../utils/api";
 import { UNCONFIRMED_TEXT } from "./fixState";
 import SidePanel from "./SidePanel";
 import {
+	EarlierText,
 	ErrorPanel,
 	ExploitBadge,
+	FixNoteTip,
 	KevBadge,
 	RelativeTime,
 	SeverityBadge,
 	StatusBadge,
 	TABLE_CLASS,
 	TBODY_CLASS,
-	TD_CLASS,
-	TH_CLASS,
 	THEAD_CLASS,
 } from "./shared";
 import { vulnAPI, vulnKeys } from "./vulnApi";
 import { formatCvss, formatEpss, nvdUrl } from "./vulnUtils";
+
+const TH =
+	"px-2 py-2 text-left text-xs font-medium text-secondary-500 dark:text-white whitespace-nowrap";
+const TD = "px-2 py-2 text-sm text-secondary-900 dark:text-white";
 
 const epssTop = (p) => {
 	const top = Math.max(0, (1 - Number(p)) * 100);
@@ -87,7 +91,6 @@ const CveDrawer = ({
 	patching = false,
 	showAdvisory = true,
 	scope,
-	noteOf = (a) => a.fix_note,
 }) => {
 	const queryClient = useQueryClient();
 	const [wantFull, setWantFull] = useState(false);
@@ -261,11 +264,10 @@ const CveDrawer = ({
 									<table className={TABLE_CLASS}>
 										<thead className={THEAD_CLASS}>
 											<tr>
-												<th className={TH_CLASS}>Host</th>
-												<th className={TH_CLASS}>Package</th>
-												<th className={TH_CLASS}>Installed</th>
-												<th className={TH_CLASS}>Fixed</th>
-												<th className={TH_CLASS}>Status</th>
+												<th className={TH}>Host</th>
+												<th className={TH}>Package</th>
+												<th className={TH}>Installed, fixed in</th>
+												<th className={TH}>Status</th>
 											</tr>
 										</thead>
 										<tbody className={TBODY_CLASS}>
@@ -273,26 +275,31 @@ const CveDrawer = ({
 												<tr
 													key={`${a.host_id}-${a.package}-${a.source || ""}-${a.installed_version || ""}`}
 												>
-													<td className={`${TD_CLASS} font-mono`}>
+													<td
+														className={`${TD} font-mono [overflow-wrap:anywhere]`}
+													>
 														<Link
 															to={`/hosts/${a.host_id}?tab=vulnerabilities`}
 															className="hover:underline text-primary-700 dark:text-primary-300"
 														>
 															{a.hostname || a.host_id}
 														</Link>
+														<EarlierText row={a} className="font-sans" />
 													</td>
-													<td className={`${TD_CLASS} font-mono`}>
-														{a.package}
+													<td className={`${TD} font-mono`}>{a.package}</td>
+													<td className={`${TD} font-mono text-xs`}>
+														<span className="block">
+															{a.installed_version || "-"}
+														</span>
+														<span className="block">
+															{a.fixed_version || "-"}
+														</span>
 													</td>
-													<td className={`${TD_CLASS} font-mono text-xs`}>
-														{a.installed_version || "-"}
-													</td>
-													<td className={`${TD_CLASS} font-mono text-xs`}>
-														{a.fixed_version || "-"}
-													</td>
-													<td className={TD_CLASS}>
-														<StatusBadge status={a.status} />
-														<FixNote text={noteOf(a)} />
+													<td className={TD}>
+														<span className="inline-flex items-center">
+															<StatusBadge status={a.status} />
+															<FixNoteTip text={a.fix_note} />
+														</span>
 													</td>
 												</tr>
 											))}
@@ -318,7 +325,8 @@ const CveDrawer = ({
 												{a.package} {a.installed_version}
 												{a.fixed_version ? ` → ${a.fixed_version}` : ""}
 											</p>
-											<FixNote text={noteOf(a)} />
+											<EarlierText row={a} />
+											<FixNote text={a.fix_note} />
 										</li>
 									))}
 								</ul>

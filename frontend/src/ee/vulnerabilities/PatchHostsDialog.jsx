@@ -107,7 +107,12 @@ const PatchHostsDialog = ({ target, onClose, onPatch }) => {
 				</button>
 				<button
 					type="button"
-					onClick={() => onPatch(narrowed)}
+					onClick={() =>
+						onPatch({
+							...narrowed,
+							leftOut: target.presetHosts.length - n,
+						})
+					}
 					disabled={n === 0 || n > MAX_RUN_HOSTS}
 					className="btn-primary gap-2 min-h-[44px] sm:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 				>

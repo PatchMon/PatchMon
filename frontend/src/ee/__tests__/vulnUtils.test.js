@@ -189,7 +189,7 @@ describe("what happened on a host", () => {
 	it("names the scan that results come from", () => {
 		const results_from = "2026-12-24T10:00:00Z";
 		expect(resultsFromText({ results_from })).toBe(
-			"From the scan of 24 December",
+			"From the scan of 24 December 2026",
 		);
 		expect(
 			resultsFromText({
@@ -197,17 +197,23 @@ describe("what happened on a host", () => {
 				hosts_from_earlier_scan: 2,
 				host_count: 2,
 			}),
-		).toBe("From the scan of 24 December");
+		).toBe("From the scan of 24 December 2026");
 		expect(
 			resultsFromText({ results_from, hosts_from_earlier_scan: 2, hosts: 5 }),
-		).toBe("On 2 of 5 hosts from an earlier scan, the oldest of 24 December");
+		).toBe(
+			"On 2 of 5 hosts from an earlier scan, the oldest of 24 December 2026",
+		);
 		expect(resultsFromText({ results_from: null })).toBeNull();
+		const year = new Date().getFullYear();
+		expect(resultsFromText({ results_from: `${year}-02-03T12:00:00Z` })).toBe(
+			"From the scan of 3 February",
+		);
 		expect(notCheckedText({ not_checked_since: results_from })).toBe(
-			"Not checked since 24 December",
+			"Not checked since 24 December 2026",
 		);
 		expect(notCheckedText({})).toBe("Not checked yet");
 		expect(incompleteLabel({ not_checked_since: results_from })).toBe(
-			"Not checked since 24 December",
+			"Not checked since 24 December 2026",
 		);
 		expect(incompleteLabel({})).toBe("Last scan incomplete");
 	});

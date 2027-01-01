@@ -52,7 +52,7 @@ export const useVulnActions = () => {
 				) : (
 					<PatchActionWizard
 						target={target}
-						onClose={() => setTarget(null)}
+						onClose={() => setTarget((now) => (now?.asNext ? now : null))}
 						onNext={(next) => setTarget({ ...next, asNext: true })}
 					/>
 				)}

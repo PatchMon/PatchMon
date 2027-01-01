@@ -20,6 +20,8 @@ import {
 } from "./listControls";
 import { usePanelSteps } from "./SidePanel";
 import {
+	EarlierMark,
+	EarlierText,
 	EmptyState,
 	ErrorPanel,
 	KevBadge,
@@ -89,16 +91,20 @@ const COLUMNS = [
 		id: "cve",
 		label: "CVE",
 		sort: "cve",
-		width: 160,
+		width: 178,
 		text: (r) => r.id,
 		opens: true,
 		cell: (r) => <span className="font-mono">{r.id}</span>,
-		after: (r) =>
-			r.kev && (
-				<span className="ml-1.5 align-middle">
-					<KevMark />
-				</span>
-			),
+		after: (r) => (
+			<>
+				{r.kev && (
+					<span className="ml-1.5 inline-flex flex-shrink-0">
+						<KevMark />
+					</span>
+				)}
+				<EarlierMark row={r} />
+			</>
+		),
 	},
 	{
 		id: "summary",
@@ -222,6 +228,7 @@ const CveMobileCard = ({ row, action, onOpen }) => (
 				<br />
 				<span className="font-mono">{packagesLabel(row)}</span>,{" "}
 				{hostLabel(row)}
+				<EarlierText row={row} />
 			</span>
 			{action}
 		</div>

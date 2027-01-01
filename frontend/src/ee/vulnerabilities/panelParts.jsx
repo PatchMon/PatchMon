@@ -5,7 +5,7 @@ import LoadingBlock from "../../components/ui/LoadingBlock";
 import TableShell from "../../components/ui/TableShell";
 import { patchingAPI } from "../../utils/patchingApi";
 import { formatPlannedTime } from "../../utils/plannedTime";
-import { ErrorPanel, KevBadge, SeverityBadge } from "./shared";
+import { EarlierText, ErrorPanel, KevBadge, SeverityBadge } from "./shared";
 import { vulnAPI, vulnKeys } from "./vulnApi";
 import { formatCvss } from "./vulnUtils";
 
@@ -181,6 +181,7 @@ export const PanelHosts = ({ hosts, installs, showWindow }) => {
 							>
 								{h.hostname || h.id}
 							</Link>
+							<EarlierText row={h} />
 						</td>
 						{installs && (
 							<td

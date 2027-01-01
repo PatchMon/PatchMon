@@ -4,7 +4,13 @@ import LoadingBlock from "../../components/ui/LoadingBlock";
 import { FIX_TEXT, onlyUnconfirmed, UNCONFIRMED_TEXT } from "./fixState";
 import { PanelCves, PanelHosts, PanelTitle, useInstalls } from "./panelParts";
 import SidePanel from "./SidePanel";
-import { ErrorPanel, KevBadge, SeverityBadge, StatusBadge } from "./shared";
+import {
+	EarlierText,
+	ErrorPanel,
+	KevBadge,
+	SeverityBadge,
+	StatusBadge,
+} from "./shared";
 
 const PackagePanel = ({
 	pkg,
@@ -52,6 +58,7 @@ const PackagePanel = ({
 				)}
 				{onlyUnconfirmed(pkg) ? UNCONFIRMED_TEXT : FIX_TEXT[pkg.fix]}
 			</p>
+			<EarlierText row={pkg} />
 			{pkg.unconfirmed > 0 && !onlyUnconfirmed(pkg) && (
 				<p className="text-sm text-secondary-500 dark:text-white/70">
 					{pkg.unconfirmed.toLocaleString("en-GB")}{" "}

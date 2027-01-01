@@ -2,7 +2,13 @@ import { ArrowUpRight, Power, Wrench } from "lucide-react";
 import { Link } from "react-router-dom";
 import { PanelCves, PanelHosts, PanelTitle, useInstalls } from "./panelParts";
 import SidePanel from "./SidePanel";
-import { ErrorPanel, KevBadge, SeverityBadge, StatusBadge } from "./shared";
+import {
+	EarlierText,
+	ErrorPanel,
+	KevBadge,
+	SeverityBadge,
+	StatusBadge,
+} from "./shared";
 
 const HOW = {
 	update_agent: [
@@ -80,6 +86,7 @@ const ActionPanel = ({
 			<p className="text-sm text-secondary-700 dark:text-white/90 [overflow-wrap:anywhere]">
 				{offerText(row, installs.data) ?? row.action.why}
 			</p>
+			<EarlierText row={row.action} />
 
 			<div className="flex flex-wrap gap-2 empty:hidden">
 				{row.canPatch && canPatch && (

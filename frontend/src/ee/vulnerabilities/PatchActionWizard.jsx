@@ -18,8 +18,17 @@ const PatchActionWizard = ({ target, onClose, onNext }) => {
 		invalidateVulnData(queryClient);
 		const runs = info?.runs || [];
 		const { next } = target;
-		const goOn = next && !info?.deferred;
-		if (goOn) onNext(next);
+		const goOn = Boolean(next);
+		if (goOn) {
+			const done = new Set(runs.map((r) => r.hostId));
+			onNext({
+				...next,
+				leftOut: target.leftOut,
+				notDone: info?.deferred
+					? target.presetHosts.filter((h) => !done.has(h.id))
+					: [],
+			});
+		}
 		if (mode === "approval") {
 			toast.success(
 				runs.length === 1

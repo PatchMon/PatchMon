@@ -9,9 +9,15 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import InfoTooltip from "../../components/ui/InfoTooltip";
 import { formatDate } from "../../utils/api";
 import { timeAgo } from "../../utils/securityCoverage";
-import { riskMeta, severityMeta, statusMeta } from "./vulnUtils";
+import {
+	resultsFromText,
+	riskMeta,
+	severityMeta,
+	statusMeta,
+} from "./vulnUtils";
 
 export const SeverityBadge = ({ severity, className = "" }) => {
 	const meta = severityMeta(severity);
@@ -47,6 +53,26 @@ export const OldResultMark = ({ text, warning = false }) =>
 		</span>
 	) : null;
 
+export const EarlierMark = ({ row }) => {
+	const text = resultsFromText(row);
+	return text ? (
+		<span className="ml-1.5 inline-flex flex-shrink-0 align-middle">
+			<OldResultMark text={text} />
+		</span>
+	) : null;
+};
+
+export const EarlierText = ({ row, className = "" }) => {
+	const text = resultsFromText(row);
+	return text ? (
+		<span
+			className={`block text-xs text-secondary-500 dark:text-white/70 ${className}`}
+		>
+			{text}
+		</span>
+	) : null;
+};
+
 export const KevMark = () => (
 	<span
 		className="inline-flex text-red-700 dark:text-red-300"
@@ -78,6 +104,10 @@ export const StatusBadge = ({ status }) => {
 		</span>
 	);
 };
+
+export const FixNoteTip = ({ text }) => (
+	<InfoTooltip content={text} label={text} side="left" className="ml-1" />
+);
 
 export const RiskMeter = ({ score, compact = false }) => {
 	const value = Math.max(0, Math.min(100, Math.round(Number(score) || 0)));

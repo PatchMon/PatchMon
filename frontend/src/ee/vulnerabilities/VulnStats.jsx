@@ -1,4 +1,12 @@
-import { Bug, Gauge, Server, ShieldAlert, Siren, Wrench } from "lucide-react";
+import {
+	Bug,
+	Gauge,
+	History,
+	Server,
+	ShieldAlert,
+	Siren,
+	Wrench,
+} from "lucide-react";
 import CountUp from "../../components/glass/CountUp";
 import PageStats from "../../components/layout/PageStats";
 import StatPill from "../../components/ui/StatPill";
@@ -69,8 +77,12 @@ const VulnStats = ({ summary, goTo }) => {
 				onClick={() => goTo("cves", { status: "fixable" })}
 			/>
 			<StatPill
-				icon={Server}
-				iconClass="text-secondary-600"
+				icon={totals.hosts_incomplete ? History : Server}
+				iconClass={
+					totals.hosts_incomplete
+						? "text-warning-600 dark:text-warning-400"
+						: "text-secondary-600"
+				}
 				label="Hosts scanned"
 				short="Hosts"
 				value={

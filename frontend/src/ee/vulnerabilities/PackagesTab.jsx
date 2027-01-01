@@ -18,6 +18,8 @@ import {
 import PackagePanel from "./PackagePanel";
 import { usePanelSteps } from "./SidePanel";
 import {
+	EarlierMark,
+	EarlierText,
 	EmptyState,
 	ErrorPanel,
 	KevBadge,
@@ -57,6 +59,7 @@ const COLUMNS = [
 		text: (p) => p.name,
 		opens: true,
 		cell: (p) => <span className="font-mono">{p.name}</span>,
+		after: (p) => <EarlierMark row={p} />,
 	},
 	{
 		id: "binaries",
@@ -153,6 +156,7 @@ const PackageMobileCard = ({ row, select, action, onOpen }) => (
 				{shownVersion(row) && (
 					<span className="block font-mono text-xs">{shownVersion(row)}</span>
 				)}
+				<EarlierText row={row} />
 			</span>
 			{action}
 		</div>

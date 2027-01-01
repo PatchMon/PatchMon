@@ -348,22 +348,24 @@ const FitTable = ({
 														key={c.id}
 														className={`${CELL} h-10 ${c.className ?? ""}`}
 													>
-														<div
-															className="truncate"
-															title={c.text?.(row) || undefined}
-														>
-															{c.opens && onOpen ? (
-																<button
-																	type="button"
-																	onClick={() => onOpen(row)}
-																	aria-haspopup="dialog"
-																	className="max-w-full truncate align-middle text-left hover:underline rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
-																>
-																	{c.cell(row)}
-																</button>
-															) : (
-																c.cell(row)
-															)}
+														<div className="flex items-center">
+															<div
+																className="min-w-0 truncate"
+																title={c.text?.(row) || undefined}
+															>
+																{c.opens && onOpen ? (
+																	<button
+																		type="button"
+																		onClick={() => onOpen(row)}
+																		aria-haspopup="dialog"
+																		className="max-w-full truncate align-middle text-left hover:underline rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary-500"
+																	>
+																		{c.cell(row)}
+																	</button>
+																) : (
+																	c.cell(row)
+																)}
+															</div>
 															{c.after?.(row)}
 														</div>
 													</td>

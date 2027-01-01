@@ -1,0 +1,155 @@
+package vuln
+
+import (
+	"cmp"
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/PatchMon/PatchMon/server-source-code/internal/server"
+)
+
+// answers reads one field set per row of a list, by the row's key.
+func answers(t *testing.T, r *fixRig, path, list, key string, fields map[string]string) map[string]map[string]any {
+	t.Helper()
+	var out map[string]any
+	getJSON(t, r.pages, path, &out)
+	rows, ok := out[list].([]any)
+	if !ok {
+		t.Fatalf("%s has no %s: %v", path, list, out)
+	}
+	by := map[string]map[string]any{}
+	for _, row := range rows {
+		m, got := row.(map[string]any), map[string]any{}
+		for name, field := range fields {
+			v, has := m[field]
+			if !has {
+				t.Fatalf("%s has no %s", path, field)
+			}
+			got[name] = v
+		}
+		by[m[key].(string)] = got
+	}
+	return by
+}
+
+func sameRows(t *testing.T, what string, page, api map[string]map[string]any) {
+	t.Helper()
+	if len(page) == 0 || len(page) != len(api) {
+		t.Fatalf("%s: the page has %d, the API %d", what, len(page), len(api))
+	}
+	for id, want := range page {
+		if !maps.Equal(api[id], want) {
+			t.Errorf("%s %s: the API says %v, the page %v", what, id, api[id], want)
+		}
+	}
+}
+
+func TestPagesAndTheCredentialAPISayTheSame(t *testing.T) {
+	r := newFixRig(t)
+	a, api := &api{d: server.ModuleDeps{DB: r.d}}, chi.NewRouter()
+	api.Mount("/", r.pages)
+	api.Get("/scans", a.listScans)
+	api.Get("/api/hosts", a.scopedHosts)
+	api.Get("/api/packages", a.scopedPackages)
+	api.Get("/api/scans", a.scopedScans)
+	api.Get("/api/cves/{cveId}/hosts", a.scopedCVEHosts)
+	r.pages = api
+
+	scan := func(host, age, status string, unanswered int, note string) {
+		r.exec(`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, finished_at, items_total, items_unanswered, error)
+			VALUES ($1 || $2, $1, 'agent', $3, NOW() - $2::interval, NOW() - $2::interval, 10, $4, NULLIF($5, ''))`, host, age, status, unanswered, note)
+	}
+	seed := func(host, status, pkg string, held bool) {
+		r.host(host, &Inventory{Packages: []Package{{Name: pkg, Version: "1", PURL: "pkg:rpm/rocky/" + pkg + "@1", Held: held}}})
+		r.exec(`UPDATE vuln_host_state SET cves = 0, no_fix = 0, matched_at = NOW() - INTERVAL '1 hour' WHERE host_id = $1`, host)
+		if status == "" {
+			return
+		}
+		cve := "CVE-2026-" + strings.ToUpper(host)
+		r.cve(cve, "critical")
+		r.row(host, cve, pkg, pkg, "1", "2", "package", status)
+		r.exec(`UPDATE vuln_host_state SET cves = 1, critical = 1, risk = 9.5, fixable = $2::int, reboot = $3::int WHERE host_id = $1`,
+			host, map[bool]int{true: 1}[status == statusFixable], map[bool]int{true: 1}[status == statusRebootRequired])
+	}
+	seed("fixed", statusFixable, "curl", false)
+	scan("fixed", "1 hour", "completed", 0, "")
+	seed("restart", statusRebootRequired, "glibc", false)
+	scan("restart", "1 hour", "completed", 0, "")
+	seed("held", statusNotOffered, "openssh", true)
+	scan("held", "1 hour", "completed", 0, "")
+	seed("unchecked", "", "zlib", false)
+	scan("unchecked", "1 hour", "partial", 10, noDataMark+" 10")
+	seed("cut", statusNoFix, "linux", false)
+	scan("cut", "1 hour", "partial", 0, listCutMark+" 1")
+	seed("limit", "", "gawk", false)
+	scan("limit", "1 hour", "completed", 0, "")
+	scan("limit", "1 minute", "failed", 0, limitMark)
+
+	counts := map[string]string{"cves": "cves", "critical": "critical", "fixable": "fixable", "unconfirmed": "unconfirmed"}
+	with := func(more map[string]string) map[string]string {
+		out := maps.Clone(counts)
+		maps.Copy(out, more)
+		return out
+	}
+	state := with(map[string]string{"scanned": "scanned", "not_checked": "not_checked", "incomplete": "last_scan_incomplete", "risk": "risk", "no_fix": "no_fix", "reboot": "reboot_pending"})
+	page, answer := answers(t, r, "/hosts", "items", "host_id", state), answers(t, r, "/api/hosts", "hosts", "host_id", state)
+	for _, h := range page {
+		h["scanned"] = h["scanned"] == true && h["not_checked"] == false
+	}
+	sameRows(t, "host", page, answer)
+	for host, want := range map[string][3]bool{"fixed": {true, false, false}, "unchecked": {false, true, true}, "cut": {true, false, false}, "limit": {true, false, true}} {
+		h := page[host]
+		if got := [3]bool{h["scanned"].(bool), h["not_checked"].(bool), h["incomplete"].(bool)}; got != want {
+			t.Errorf("%s: scanned, not checked, incomplete %v, want %v", host, got, want)
+		}
+	}
+	for filter, n := range map[string]int{"true": 5, "false": 1} {
+		if got := answers(t, r, "/api/hosts?scanned="+filter, "hosts", "host_id", nil); len(got) != n {
+			t.Errorf("scanned=%s lists %v", filter, got)
+		}
+	}
+
+	packages := answers(t, r, "/packages", "items", "name", counts)
+	sameRows(t, "package", packages, answers(t, r, "/api/packages", "packages", "name", counts))
+	if packages["curl"]["fixable"] != 1.0 || packages["glibc"]["fixable"] != 0.0 {
+		t.Errorf("fixable: %v", packages)
+	}
+	sameRows(t, "CVE", answers(t, r, "/cves", "items", "id", map[string]string{"status": "status"}), answers(t, r, "/api/cves", "cves", "id", map[string]string{"status": "status"}))
+
+	status := map[string]string{"status": "status"}
+	scans := answers(t, r, "/scans", "items", "id", status)
+	sameRows(t, "scan", scans, answers(t, r, "/api/scans", "scans", "id", status))
+	for s := range map[string]bool{"completed": true, "partial": true, "failed": true} {
+		sameRows(t, s+" scan", answers(t, r, "/scans?status="+s, "items", "id", status), answers(t, r, "/api/scans?status="+s, "scans", "id", status))
+	}
+
+	var pages struct {
+		Totals     map[string]any
+		Fixability map[string]any
+		Last       any `json:"last_scan_at"`
+	}
+	var all map[string]any
+	getJSON(t, r.pages, "/summary", &pages)
+	getJSON(t, r.pages, "/api/summary", &all)
+	pages.Totals["reboot_required"] = pages.Fixability["reboot"]
+	for name, onPage := range map[string]string{"cves": "", "critical": "", "fixable": "", "not_offered": "", "fix_unknown": "", "no_fix": "", "reboot_required": "", "unconfirmed": "", "hosts_total": "", "hosts_scanned": "", "hosts_not_checked": "", "hosts_incomplete": "", "hosts_reboot_pending": "reboot_pending"} {
+		want := pages.Totals[cmp.Or(onPage, name)]
+		if all[name] != want || want == nil {
+			t.Errorf("%s: the API says %v, the page %v", name, all[name], want)
+		}
+	}
+	if pages.Totals["hosts_scanned"] != 5.0 || pages.Totals["hosts_not_checked"] != 1.0 {
+		t.Errorf("totals %v", pages.Totals)
+	}
+
+	for host, note := range map[string]any{"held": "Held on this host.", "fixed": nil} {
+		var cve struct{ Affected []map[string]any }
+		getJSON(t, r.pages, "/cves/CVE-2026-"+strings.ToUpper(host), &cve)
+		if len(cve.Affected) != 1 || cve.Affected[0]["fix_note"] != note {
+			t.Errorf("the panel says %v about %s, want %v", cve.Affected, host, note)
+		}
+	}
+}

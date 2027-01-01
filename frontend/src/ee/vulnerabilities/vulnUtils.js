@@ -134,7 +134,11 @@ export const actionHosts = (action) =>
 		.map((h) =>
 			typeof h === "string"
 				? { id: h, hostname: h }
-				: { id: h?.id ?? h?.host_id, hostname: h?.hostname ?? h?.name },
+				: {
+						id: h?.id ?? h?.host_id,
+						hostname: h?.hostname ?? h?.name,
+						...(h?.results_from && { results_from: h.results_from }),
+					},
 		)
 		.filter((h) => h.id);
 
@@ -287,6 +291,18 @@ const longDate = (value, options) =>
 		...options,
 	});
 
+// dateText names the year only when it is not the current one.
+const dateText = (value) => {
+	const yearOf = (d) =>
+		new Date(d).toLocaleDateString("en-GB", {
+			year: "numeric",
+			timeZone: getGlobalTimezone() ?? undefined,
+		});
+	return longDate(value, {
+		year: yearOf(value) === yearOf(Date.now()) ? undefined : "numeric",
+	});
+};
+
 const limitResetSentence = (resetsAt) =>
 	new Date(resetsAt ?? Number.NaN) > new Date()
 		? `New results start again on ${longDate(resetsAt, { year: "numeric", timeZone: "UTC" })}.`
@@ -295,9 +311,7 @@ const limitResetSentence = (resetsAt) =>
 const resultsFromSentence = (at) => {
 	const d = new Date(at ?? Number.NaN);
 	if (Number.isNaN(d.getTime())) return null;
-	const year =
-		d.getFullYear() === new Date().getFullYear() ? undefined : "numeric";
-	return `The results below are from ${longDate(d, { year })}.`;
+	return `The results below are from ${dateText(d)}.`;
 };
 
 export const cveLimitText = (limit, { resultsFrom } = {}) =>
@@ -401,7 +415,7 @@ export const missingSourcesText = (scan) => {
 // resultsFromText marks a host, or a row of a list, whose results come from an earlier scan.
 export const resultsFromText = (row) => {
 	if (!row?.results_from) return null;
-	const from = longDate(row.results_from);
+	const from = dateText(row.results_from);
 	const earlier = Number(row.hosts_from_earlier_scan) || 0;
 	const all =
 		row.host_count ?? (Array.isArray(row.hosts) ? row.hosts.length : row.hosts);
@@ -412,7 +426,7 @@ export const resultsFromText = (row) => {
 
 export const notCheckedText = (host) =>
 	host?.not_checked_since
-		? `Not checked since ${longDate(host.not_checked_since)}`
+		? `Not checked since ${dateText(host.not_checked_since)}`
 		: "Not checked yet";
 
 export const INCOMPLETE_LABEL = "Last scan incomplete";

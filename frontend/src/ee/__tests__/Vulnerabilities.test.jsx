@@ -96,6 +96,12 @@ vi.mock("../vulnerabilities/vulnApi", async (importOriginal) => {
 	};
 });
 
+const endWizard = (info) =>
+	act(() => {
+		patchWizard.props.onSuccess("patch", info);
+		patchWizard.props.onClose();
+	});
+
 const renderPage = (url = "/vulnerabilities") => {
 	const client = new QueryClient({
 		defaultOptions: { queries: { retry: false } },
@@ -348,6 +354,93 @@ describe("Vulnerabilities page", () => {
 		});
 	});
 
+	it("names the hosts that are left when part of the first run failed", async () => {
+		vulnAPI.getInstalls.mockResolvedValue([
+			...["h-web", "h-ci"].flatMap((h) =>
+				Array.from({ length: 143 }, (_, i) => install(h, `p${i}`)),
+			),
+			install("h-db", "openssl-libs"),
+		]);
+		renderPage();
+		fireEvent.click(
+			(
+				await screen.findAllByRole("button", {
+					name: "Patch: Update openssl on 3 hosts",
+				})
+			)[0],
+		);
+		fireEvent.click(
+			await screen.findByRole("button", {
+				name: "Patch all updates on 2 hosts",
+			}),
+		);
+		await screen.findByTestId("patch-wizard");
+		endWizard({ runs: [{ hostId: "h-web", runId: "r1" }], deferred: true });
+		const next = await screen.findByRole("dialog", {
+			name: "Still to do: 1 host",
+		});
+		expect(next).toHaveTextContent("No run was made for 1 host: ci-runner.");
+		expect(within(next).getByRole("listitem")).toHaveTextContent("db-01");
+	});
+
+	it("still counts the hosts outside the chosen group after the first run", async () => {
+		const hosts = Array.from({ length: 812 }, (_, i) => `h${i}`);
+		vi.spyOn(hostGroupsAPI, "list").mockResolvedValue({
+			data: [{ id: "big", name: "Big" }],
+		});
+		vi.spyOn(hostGroupsAPI, "getHosts").mockResolvedValue({
+			data: hosts.slice(0, 400).map((id) => ({ id })),
+		});
+		vulnAPI.getActions.mockResolvedValue([
+			{
+				...actionsFixture[1],
+				hosts: hosts.map((id) => ({ id, hostname: id })),
+			},
+		]);
+		vulnAPI.getInstalls.mockResolvedValue([
+			...Array.from({ length: 143 }, (_, i) => install("h0", `p${i}`)),
+			...hosts.slice(1).map((h) => install(h, "openssl")),
+		]);
+		renderPage();
+		fireEvent.click(
+			(
+				await screen.findAllByRole("button", {
+					name: "Patch: Update openssl on 812 hosts",
+				})
+			)[0],
+		);
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Patch the other 811 hosts" }),
+		);
+		const groups = await screen.findByRole("dialog", {
+			name: "This needs 811 hosts; one run takes 500",
+		});
+		await within(groups).findByRole("option", { name: "Big" });
+		fireEvent.change(within(groups).getByLabelText("Host group"), {
+			target: { value: "big" },
+		});
+		fireEvent.click(
+			await screen.findByRole("button", { name: "Patch 399 hosts" }),
+		);
+		await screen.findByTestId("patch-wizard");
+		endWizard({ runs: [{ hostId: "h1", runId: "r1" }], deferred: false });
+		const next = await screen.findByRole("dialog", {
+			name: "Still to do: 413 hosts",
+		});
+		expect(next).toHaveTextContent(
+			"1 host needs more packages than one run can install.",
+		);
+		expect(next).toHaveTextContent(
+			"412 hosts outside the group you chose are not patched now.",
+		);
+		fireEvent.click(
+			within(next).getByRole("button", { name: "Patch all updates on 1 host" }),
+		);
+		await screen.findByTestId("patch-wizard");
+		expect(patchWizard.props.presetHosts.map((h) => h.id)).toEqual(["h0"]);
+		vi.restoreAllMocks();
+	});
+
 	it("says before the wizard opens that a host needs more than one run can hold", async () => {
 		vulnAPI.getInstalls.mockResolvedValue([
 			...Array.from({ length: 143 }, (_, i) => install("h-web", `p${i}`)),
@@ -379,7 +472,7 @@ describe("Vulnerabilities page", () => {
 			lockHosts: true,
 			presetHosts: [{ id: "h-web" }],
 		});
-		act(() => patchWizard.props.onSuccess("patch", { runs: [] }));
+		endWizard({ runs: [{ hostId: "h-web", runId: "r1" }], deferred: false });
 		const next = await screen.findByRole("dialog", {
 			name: "Still to do: 1 host",
 		});

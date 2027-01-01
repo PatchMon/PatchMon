@@ -238,3 +238,45 @@ func TestOnlyPackagesThatAPackageManagerUpdatesCanBePatched(t *testing.T) {
 		t.Errorf("%d packages, want 3", len(out.Items))
 	}
 }
+
+func TestScansAreFilteredByTheStatusTheyShow(t *testing.T) {
+	const scan = `INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, items_total, items_unanswered, error) VALUES ('`
+	notes := map[string]string{
+		"cut":      "10, 5, 'cve_list_cut 3'",
+		"old cut":  "10, 0, '3 items had more than 200 CVEs and list only the newest 200; cve_system debian:13'",
+		"gap":      "10, 0, 'cve_source_gap nvd,osv; cve_list_cut 1; cve_results_kept'",
+		"no cut":   "10, 0, 'cve_list_cut 0'",
+		"silent":   "10, 6, 'cve_list_cut 3'",
+		"no data":  "10, 0, 'cve_no_data 4; cve_list_cut 3'",
+		"unknown":  "10, 0, 'cve_list_cut 3; cve_unrecognised 2'",
+		"limit":    "10, 0, '" + limitMark + "; cve_list_cut 3'",
+		"text":     "10, 0, 'cve_list_cut 3; something else'",
+		"no notes": "10, 0, NULL",
+	}
+	seed := []string{seedVulnHosts}
+	for id, n := range notes {
+		seed = append(seed, scan+id+`', 'a', 'agent', 'partial', NOW(), `+n+`)`)
+	}
+	pages := vulnPages(t, seed...)
+	shown := func(query string) map[string]string {
+		var out struct{ Items []struct{ ID, Status string } }
+		getJSON(t, pages, "/scans?page_size=100"+query, &out)
+		by := map[string]string{}
+		for _, s := range out.Items {
+			by[s.ID] = s.Status
+		}
+		return by
+	}
+	all, completed := shown(""), shown("&status=completed")
+	if len(all) != len(notes) || len(completed) != 3 {
+		t.Errorf("%d scans, %v completed", len(all), completed)
+	}
+	for id, status := range all {
+		if _, listed := completed[id]; listed != (status == "completed") {
+			t.Errorf("%s shows %s, listed as completed: %v", id, status, listed)
+		}
+	}
+	if n := len(shown("&status=partial")); n != len(notes)-3 {
+		t.Errorf("%d partial scans", n)
+	}
+}

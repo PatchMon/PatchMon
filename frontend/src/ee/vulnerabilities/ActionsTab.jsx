@@ -30,6 +30,8 @@ import {
 import { usePanelSteps } from "./SidePanel";
 import {
 	Chip,
+	EarlierMark,
+	EarlierText,
 	EmptyState,
 	ErrorPanel,
 	KevBadge,
@@ -90,6 +92,7 @@ const COLUMNS = [
 		text: (r) => r.title,
 		opens: true,
 		cell: (r) => <span className="font-medium">{r.title}</span>,
+		after: (r) => <EarlierMark row={r.action} />,
 	},
 	{
 		id: "type",
@@ -171,6 +174,7 @@ const ActionMobileCard = ({ row, select, action, onOpen }) => (
 						: `${number(row.cves)} ${row.cves === 1 ? "CVE" : "CVEs"}`,
 					hostsLabel(row.hosts),
 				].join(", ")}
+				<EarlierText row={row.action} />
 			</span>
 			{action}
 		</div>

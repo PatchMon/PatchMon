@@ -133,6 +133,13 @@ func restateHost(ctx context.Context, d *database.DB, hostID string) error {
 		n.status[statusRebootRequired], n.status[statusUnconfirmed], n.exposed, len(findings), reboot).Scan(&checked); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return fmt.Errorf("store host state: %w", err)
 	}
+	if checked {
+		atLimit, err := hostsAtLimit(ctx, q, &hostID)
+		if err != nil {
+			return fmt.Errorf("load scan flags: %w", err)
+		}
+		checked = !atLimit[hostID].notChecked()
+	}
 	if !checked {
 		return tx.Commit(ctx)
 	}

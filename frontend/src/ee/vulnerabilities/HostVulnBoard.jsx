@@ -38,7 +38,9 @@ import { BOARD_QUERY, WhatToDoNext } from "./OverviewTab";
 import { PanelTitle } from "./panelParts";
 import SidePanel, { usePanelSteps } from "./SidePanel";
 import {
+	EarlierMark,
 	EmptyState,
+	FixNoteTip,
 	KevMark,
 	SearchBox,
 	SeverityBadge,
@@ -71,7 +73,7 @@ const COLUMNS = [
 		cell: (v) => <span className="font-mono">{v.cve_id}</span>,
 		after: (v) =>
 			v.kev && (
-				<span className="ml-1.5 align-middle">
+				<span className="ml-1.5 inline-flex flex-shrink-0">
 					<KevMark />
 				</span>
 			),
@@ -131,19 +133,9 @@ const COLUMNS = [
 		id: "fix",
 		label: "Fix",
 		sort: "fix",
-		width: 166,
+		width: 194,
 		cell: (v) => <StatusBadge status={v.status} />,
-		after: (v) =>
-			v.fix_note && (
-				<span
-					role="img"
-					aria-label={v.fix_note}
-					title={v.fix_note}
-					className="ml-1.5 inline-flex align-middle text-secondary-500 dark:text-white/60"
-				>
-					<Info className="h-3.5 w-3.5" aria-hidden="true" />
-				</span>
-			),
+		after: (v) => <FixNoteTip text={v.fix_note} />,
 	},
 ];
 
@@ -187,7 +179,7 @@ const VulnMobileCard = ({ row, onOpen }) => (
 	</button>
 );
 
-const HostCves = ({ hostId, vulns, title, cveId, onOpenCve, empty }) => {
+const HostCves = ({ hostId, host, vulns, title, cveId, onOpenCve, empty }) => {
 	const params = useListParams({
 		ascending: ["cve", "package"],
 		prefix: PREFIX,
@@ -197,7 +189,7 @@ const HostCves = ({ hostId, vulns, title, cveId, onOpenCve, empty }) => {
 		`${PREFIX}page`,
 	);
 	const areaRef = useRef(null);
-	const pageSize = useTableRows(areaRef, { fallback: 10 });
+	const pageSize = useTableRows(areaRef, { min: 1, fallback: 10 });
 	const choice = useColumnChoice("vuln-host-cves", COLUMNS);
 	const q = urlSearch.toLowerCase();
 	const severity = params.get("severity");
@@ -243,6 +235,7 @@ const HostCves = ({ hostId, vulns, title, cveId, onOpenCve, empty }) => {
 			<div className="mb-2 flex flex-shrink-0 flex-wrap items-center justify-between gap-2">
 				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
 					{title}
+					{vulns.length > 0 && <EarlierMark row={host} />}
 				</h3>
 				{vulns.length > 0 && (
 					<div className="flex flex-wrap items-center gap-2 max-sm:w-full">
@@ -668,6 +661,7 @@ const HostVulnBoard = ({
 			</div>
 			<HostCves
 				hostId={hostId}
+				host={host}
 				vulns={vulns}
 				title={
 					unknown && vulns.length === 0

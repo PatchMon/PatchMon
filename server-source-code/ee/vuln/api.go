@@ -439,7 +439,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	atLimit, err := a.hostsAtLimit(ctx, q, nil)
+	atLimit, err := hostsAtLimit(ctx, q, nil)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
@@ -484,7 +484,7 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	var last, resets *time.Time
 	limited := false
 	for _, s := range states {
-		unknown := notChecked(s, atLimit)
+		unknown := atLimit[s.HostID].notChecked()
 		if unknown {
 			totals["hosts_not_checked"]++
 			if l := atLimit[s.HostID]; l.reached && !l.hidden {
@@ -717,11 +717,16 @@ func (a *api) getCVE(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
+	held, err := heldPackages(ctx, a.d.DB.DB(ctx), affected)
+	if err != nil {
+		handler.Error(w, http.StatusInternalServerError, "Failed to load affected hosts")
+		return
+	}
 	aff := make([]map[string]any, 0, len(affected))
 	for _, x := range affected {
 		aff = append(aff, map[string]any{"host_id": x.HostID, "hostname": x.Hostname, "package": x.PackageName, "source_package": x.SourcePackage,
 			"installed_version": x.InstalledVersion, "fixed_version": x.FixedVersion, "candidate_version": x.CandidateVersion,
-			"status": x.Status, "fix_state": FixState(x.Status), "fix_note": fixNote(x.Source, x.Status, false), "can_patch": canPatch(x.Source, x.Status), "exposed": x.Exposed, "source": x.Source, "results_from": new(earlierMark).note(x.HostID, earlier)})
+			"status": x.Status, "fix_state": FixState(x.Status), "fix_note": fixNote(x.Source, x.Status, held[heldPackage{x.HostID, x.PackageName}]), "can_patch": canPatch(x.Source, x.Status), "exposed": x.Exposed, "source": x.Source, "results_from": new(earlierMark).note(x.HostID, earlier)})
 	}
 	var full json.RawMessage
 	if c.FullDoc != nil && page == 1 {
@@ -840,7 +845,7 @@ func (a *api) listHosts(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	atLimit, err := a.hostsAtLimit(r.Context(), q, nil)
+	atLimit, err := hostsAtLimit(r.Context(), q, nil)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
@@ -874,7 +879,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load hosts")
 		return
 	}
-	atLimit, err := a.hostsAtLimit(ctx, q, &hostID)
+	atLimit, err := hostsAtLimit(ctx, q, &hostID)
 	if err != nil {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return

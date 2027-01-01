@@ -588,6 +588,81 @@ func TestAnEmptyScanKeepsTheEarlierResult(t *testing.T) {
 	}
 }
 
+func (r *dayRig) restate(host string) {
+	r.t.Helper()
+	if err := restateHost(r.t.Context(), r.d, host); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestAPackageReportChangesKeptResults(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.answer = hitsOf("critical")
+	r.run("h")
+	r.aged(2)
+	r.exec(`DELETE FROM vuln_risk_history`)
+	r.answer = noDataFor
+	_, before := r.run("h")
+	pages := &fixRig{t: t, d: r.d}
+	pages.report("h", "1 hour", [3]string{"p0", "2.0", ""}, [3]string{"p1", "1.0", ""}, [3]string{"p2", "1.0", ""})
+	r.restate("h")
+	after := r.page("h")
+	left := map[any]bool{}
+	for _, v := range after["vulnerabilities"].([]any) {
+		left[v.(map[string]any)["package"]] = true
+	}
+	if len(before["vulnerabilities"].([]any)) != 3 || len(left) != 2 || left["p0"] {
+		t.Errorf("left %v of %v", left, before["vulnerabilities"])
+	}
+	was, is := before["host"].(map[string]any), after["host"].(map[string]any)
+	if was["results_from"] == nil || is["results_from"] != was["results_from"] || is["last_scan_at"] != was["last_scan_at"] {
+		t.Errorf("the results are from %v and %v, were from %v and %v", is["results_from"], is["last_scan_at"], was["results_from"], was["last_scan_at"])
+	}
+	if n := r.count(`SELECT count(*) FROM vuln_risk_history t JOIN vuln_host_state s USING (host_id, risk, critical) WHERE t.day = CURRENT_DATE AND t.risk > 0`); n != 1 {
+		t.Errorf("%d rows of today have the risk of what is left", n)
+	}
+}
+
+func TestAHostThatWasNotCheckedGetsNoTrendRowFromAPackageReport(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.answer = noDataFor
+	if _, page := r.run("h"); page["host"].(map[string]any)["not_checked"] != true {
+		t.Fatalf("checked: %v", page["host"])
+	}
+	pages := &fixRig{t: t, d: r.d}
+	pages.report("h", "1 hour", [3]string{"p0", "2.0", ""})
+	r.restate("h")
+	if n := r.count(`SELECT count(*) FROM vuln_risk_history`); n != 0 {
+		t.Errorf("%d rows in the trend", n)
+	}
+}
+
+func TestAPatchedHostAtTheMonthlyLimitStaysChecked(t *testing.T) {
+	r := newDayRig(t, 5)
+	r.addHost("h")
+	r.answer = hitsOf("critical")
+	r.run("h")
+	r.exec(`UPDATE vuln_scans SET started_at = started_at - INTERVAL '1 hour', finished_at = finished_at - INTERVAL '1 hour'`)
+	r.exec(`UPDATE vuln_host_state SET matched_at = matched_at - INTERVAL '1 hour'`)
+	r.exec(`INSERT INTO vuln_scans (id, host_id, trigger, status, started_at, finished_at, items_total, error) VALUES ('limit', 'h', 'agent', 'failed', NOW(), NOW(), 3, $1)`, limitMark)
+	pages := &fixRig{t: t, d: r.d}
+	pages.report("h", "1 hour", [3]string{"p0", "2.0", ""}, [3]string{"p1", "2.0", ""}, [3]string{"p2", "2.0", ""})
+	r.restate("h")
+	page, sum := r.page("h"), r.read("/summary")
+	host, totals := page["host"].(map[string]any), sum["totals"].(map[string]any)
+	if host["not_checked"] != false || host["cves"] != 0.0 || host["cve_limit"] == nil || host["results_from"] == nil {
+		t.Errorf("host: %v", host)
+	}
+	if totals["hosts_scanned"] != 1.0 || totals["hosts_not_checked"] != 0.0 || totals["critical"] != 0.0 {
+		t.Errorf("totals: %v", totals)
+	}
+	if n := r.count(`SELECT count(*) FROM vuln_risk_history WHERE day = CURRENT_DATE AND critical = 0 AND risk = (SELECT risk FROM vuln_host_state)`); n != 1 {
+		t.Errorf("%d rows of today have the risk after the patch run", n)
+	}
+}
+
 // aged moves everything about the host's scans into the past.
 func (r *dayRig) aged(days int) {
 	r.t.Helper()

@@ -502,15 +502,15 @@ type hostAtLimit struct {
 	resets     *time.Time
 	incomplete bool
 	hidden     bool
-	// reached is the monthly limit; unanswered is a stored result without answers for most of the host.
-	reached, unanswered, lastIncomplete bool
+	// reached is the monthly limit; unanswered is a stored result without answers for most of the host; stored is that a scan stored one.
+	reached, unanswered, stored, lastIncomplete bool
 	// earlier is the date of results that the last scan left as they were, checked when a scan last brought good ones.
 	earlier, checked *time.Time
 	// stale means that the earlier results are over a week old.
 	stale bool
 }
 
-func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[string]hostAtLimit, error) {
+func hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[string]hostAtLimit, error) {
 	client := clientscope.IsClient(ctx)
 	if normal := clientscope.Normal(ctx); client && normal != nil {
 		q = normal.Queries
@@ -530,7 +530,7 @@ func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (
 	}
 	for _, f := range flags {
 		l := out[f.HostID]
-		l.unanswered, l.checked, l.stale = f.Unanswered, tsPtr(f.CheckedAt), f.Stale
+		l.unanswered, l.stored, l.checked, l.stale = f.Unanswered, f.MatchedAt.Valid, tsPtr(f.CheckedAt), f.Stale
 		if f.Earlier {
 			l.earlier = tsPtr(f.MatchedAt)
 		}
@@ -540,13 +540,28 @@ func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (
 	return out, nil
 }
 
-func notChecked(s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) bool {
-	l := atLimit[s.HostID]
-	return l.unanswered || l.reached && s.Cves == 0 && s.Unconfirmed == 0
+// notChecked is whether nothing is known about the CVEs of a host. No CVEs alone do not say that: they may be patched.
+func (l hostAtLimit) notChecked() bool {
+	return l.unanswered || l.reached && !l.stored
+}
+
+// scanHosts lists the hosts that are not checked, and those whose last scan was incomplete.
+func scanHosts(ctx context.Context, q *db.Queries) (unchecked, incomplete []string, err error) {
+	atLimit, err := hostsAtLimit(ctx, q, nil)
+	unchecked, incomplete = []string{}, []string{}
+	for id, l := range atLimit {
+		if l.notChecked() {
+			unchecked = append(unchecked, id)
+		}
+		if l.lastIncomplete {
+			incomplete = append(incomplete, id)
+		}
+	}
+	return unchecked, incomplete, err
 }
 
 func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) map[string]any {
-	unchecked := notChecked(s, atLimit)
+	unchecked := atLimit[s.HostID].notChecked()
 	row["not_checked"], row["not_checked_since"], row["cve_limit"] = unchecked, nil, nil
 	row["last_scan_incomplete"], row["results_from"] = atLimit[s.HostID].lastIncomplete, atLimit[s.HostID].earlier
 	if unchecked || atLimit[s.HostID].stale {

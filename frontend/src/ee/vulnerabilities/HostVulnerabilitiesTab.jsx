@@ -159,7 +159,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 
 	if (isLoading) return <LoadingBlock />;
 	const missing = error?.response?.status === 404;
-	if (error && !missing && !data) {
+	if (error && !missing && vulns.length === 0) {
 		return <ErrorPanel error={error} onRetry={refetch} />;
 	}
 
@@ -322,10 +322,6 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 				cveId={cveId}
 				onClose={() => setCveId(null)}
 				scope={scope}
-				noteOf={(a) =>
-					vulns.find((v) => v.cve_id === cveId && v.package === a.package)
-						?.fix_note ?? a.fix_note
-				}
 				canManage={canManage}
 				showAdvisory={!clientMode}
 				canPatch={todo.canPatch}
