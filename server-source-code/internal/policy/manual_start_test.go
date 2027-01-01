@@ -72,7 +72,7 @@ func TestCheckManualStart(t *testing.T) {
 		{"delay with its number", []*Settings{doc(`{"patch_delay_type":"delayed","delay_minutes":0}`)}, ""},
 		{"delay without a number", []*Settings{doc(`{"patch_delay_type":"delayed"}`), doc(`{}`)}, "schedule.delay_minutes"},
 		{"a number from the layer below does not count", []*Settings{doc(`{"patch_delay_type":"delayed"}`), doc(`{"patch_delay_type":"delayed","delay_minutes":30}`)}, "schedule.delay_minutes"},
-		{"own number for the type below", []*Settings{doc(`{"delay_minutes":30}`), doc(`{"patch_delay_type":"delayed"}`)}, ""},
+		{"a number from the layer above does not count", []*Settings{doc(`{"delay_minutes":30}`), doc(`{"patch_delay_type":"delayed"}`)}, "schedule.delay_minutes"},
 		{"type from the layer below", []*Settings{doc(`{}`), doc(`{"patch_delay_type":"delayed"}`)}, "schedule.delay_minutes"},
 		{"own type over a broken layer", []*Settings{doc(`{"patch_delay_type":"immediate"}`), doc(`{"patch_delay_type":"delayed"}`)}, ""},
 		{"fixed time without a time", []*Settings{doc(`{"patch_delay_type":"fixed_time"}`)}, "schedule.fixed_time_utc"},

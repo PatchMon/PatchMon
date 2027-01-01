@@ -140,7 +140,7 @@ describe("cleanSchedule", () => {
 				{ delay_minutes: 30 },
 				{ override: true, inherited: { patch_delay_type: "delayed" } },
 			),
-		).toEqual({ delay_minutes: 30 });
+		).toEqual({});
 		expect(
 			cleanSchedule({ patch_delay_type: "immediate", delay_minutes: 30 }),
 		).toEqual({ patch_delay_type: "immediate" });

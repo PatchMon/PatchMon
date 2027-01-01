@@ -40,9 +40,12 @@ var manualCases = []manualCase{
 	{"unknown", "delay set on the host by hand, number lost", nil, "", nil,
 		[]string{`UPDATE host_policy_overrides SET settings = settings || '{"schedule":{"patch_delay_type":"delayed"}}' WHERE host_id = $1`}, "at once", "refused", "delay_missing"},
 	{"automatic", "policy triggers after a delay, number lost, Default has one", nil, "auto30", nil, nil, "30", "refused", "delay_missing"},
-	{"covered", "policy not repaired because of the next host", []string{"D"}, "", nil, nil, "45", "refused", "delay_missing"},
+	{"covered", "policy lost its number, the next host triggers after a delay", []string{"D"}, "", nil, nil, "45", "45", ""},
 	{"ownauto", "its own trigger is after a delay", []string{"D"}, "", nil,
-		[]string{`UPDATE host_policy_overrides SET settings = settings || '{"schedule":{"trigger":"on_available_delay"}}' WHERE host_id = $1`}, "45", "refused", "delay_missing"},
+		[]string{`UPDATE host_policy_overrides SET settings = settings || '{"schedule":{"trigger":"on_available_delay"}}' WHERE host_id = $1`}, "45", "45", ""},
+	{"both", "its own trigger and its own manual start are both after a delay, no number", []string{"F"}, "", nil,
+		[]string{`UPDATE host_policy_overrides SET settings = settings || '{"schedule":{"trigger":"on_available_delay","patch_delay_type":"delayed"}}' WHERE host_id = $1`}, "50", "refused", "delay_missing"},
+	{"beside", "policy not repaired because of the host before", []string{"F"}, "", nil, nil, "50", "refused", "delay_missing"},
 	{"pinauto", "pinned, number lost, its own trigger is after a delay", []string{"A2", "B"}, "", []string{"a2"},
 		[]string{loseNumber, `UPDATE host_policy_overrides SET settings = jsonb_set(settings, '{schedule,trigger}', '"on_available_delay"') WHERE host_id = $1`}, "1440", "refused", "delay_missing"},
 	{"zone", "its policy has a time zone now", nil, "tokyo", nil, nil, "02:00 Europe/London", "02:00 Asia/Tokyo", "start_changed"},
@@ -64,11 +67,11 @@ func seedManualCases(t *testing.T) (string, *pgx.Conn) {
 		}
 	}
 	migrateTo(t, pmmigrate.Open, dbURL, lastCoreBeforePolicies)
-	for i, p := range []struct{ id, kind, delay, fixed string }{{"a30", "delayed", "30", ""}, {"a2", "delayed", "35", ""}, {"b1440", "delayed", "1440", ""}, {"c60", "delayed", "60", ""}, {"d45", "delayed", "45", ""},
+	for i, p := range []struct{ id, kind, delay, fixed string }{{"a30", "delayed", "30", ""}, {"a2", "delayed", "35", ""}, {"b1440", "delayed", "1440", ""}, {"c60", "delayed", "60", ""}, {"d45", "delayed", "45", ""}, {"f50", "delayed", "50", ""},
 		{"night", "fixed_time", "", "2:00"}, {"tokyo", "fixed_time", "", "02:00"}, {"auto30", "delayed", "30", ""}, {"replaced", "delayed", "30", ""}, {"own30", "delayed", "30", ""}, {"huge", "delayed", "600000", ""}} {
 		exec(`INSERT INTO patch_policies (id, name, patch_delay_type, delay_minutes, fixed_time_utc, created_at, updated_at) VALUES ($1, $1, $2, NULLIF($3, '')::INTEGER, NULLIF($4, ''), timestamp '2026-01-01' + $5::INTEGER * interval '1 hour', NOW())`, p.id, p.kind, p.delay, p.fixed, i)
 	}
-	for g, p := range map[string]string{"A": "a30", "A2": "a2", "B": "b1440", "C": "c60", "D": "d45", "E": ""} {
+	for g, p := range map[string]string{"A": "a30", "A2": "a2", "B": "b1440", "C": "c60", "D": "d45", "F": "f50", "E": ""} {
 		exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ($1, $1, NOW())`, g)
 		if p != "" {
 			exec(`INSERT INTO patch_policy_assignments (id, patch_policy_id, target_type, target_id, updated_at) VALUES ($1, $2, 'host_group', $3, NOW())`, "g"+g, p, g)
@@ -88,7 +91,7 @@ func seedManualCases(t *testing.T) (string, *pgx.Conn) {
 	}
 	migrateTo(t, pmmigrate.Open, dbURL, 134)
 
-	exec(`UPDATE policies SET settings = settings #- '{schedule,delay_minutes}' WHERE id IN ('a30', 'auto30', 'd45')`)
+	exec(`UPDATE policies SET settings = settings #- '{schedule,delay_minutes}' WHERE id IN ('a30', 'auto30', 'd45', 'f50')`)
 	exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,trigger}', '"on_available_delay"') WHERE id IN ('auto30', 'replaced')`)
 	exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,delay_minutes}', '10') WHERE id = 'replaced'`)
 	exec(`UPDATE policies SET settings = jsonb_set(settings, '{schedule,delay_minutes}', '240') WHERE is_default`)
@@ -128,7 +131,6 @@ func TestManualStartsAfterTheUpgrade(t *testing.T) {
 	const org = "Europe/London"
 	ctx := context.Background()
 	dbURL, conn := seedManualCases(t)
-	migrateTo(t, pmmigrate.Open, dbURL, 135)
 	d, err := pgtest.Connect(ctx, dbURL, 2, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -136,6 +138,35 @@ func TestManualStartsAfterTheUpgrade(t *testing.T) {
 	t.Cleanup(d.Close)
 	legacy, resolver := store.NewPatchPoliciesStore(d), policy.NewResolver(store.NewPoliciesStore(d))
 	now := time.Now().UTC()
+	automatic := func() map[string]string {
+		t.Helper()
+		out := map[string]string{}
+		for _, c := range manualCases {
+			e, err := resolver.ForHost(ctx, c.host)
+			if err != nil {
+				t.Fatalf("%s: %v", c.host, err)
+			}
+			out[c.host] = e.Schedule.Trigger
+			if e.Schedule.Trigger == "on_available_delay" {
+				var minutes int32
+				if e.Schedule.DelayMinutes != nil {
+					minutes = *e.Schedule.DelayMinutes
+				}
+				out[c.host] += fmt.Sprint(" ", minutes)
+			}
+		}
+		return out
+	}
+	automaticBefore := automatic()
+	migrateTo(t, pmmigrate.Open, dbURL, 135)
+	for host, was := range automaticBefore {
+		if got := automatic()[host]; got != was {
+			t.Errorf("%s: automatic runs were %q and are %q", host, was, got)
+		}
+	}
+	if automaticBefore["ownauto"] != "on_available_delay 240" {
+		t.Errorf("the host with its own trigger had %q", automaticBefore["ownauto"])
+	}
 
 	resolved := func(host string) (string, time.Time) {
 		t.Helper()

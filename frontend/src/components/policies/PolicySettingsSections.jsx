@@ -121,8 +121,8 @@ export const ScheduleSection = (props) => {
 	});
 	const showWindow = scope.trigger === "recurring";
 	const triggerDelay = scope.trigger === "on_available_delay";
-	const manualDelay = scope.manualStart === "delayed";
-	const manualFixed = scope.manualStart === "fixed_time";
+	const manualDelay = sc.patch_delay_type === "delayed";
+	const manualFixed = sc.patch_delay_type === "fixed_time";
 	const ownNumber = {
 		placeholder: undefined,
 		inheritHint:
@@ -177,7 +177,7 @@ export const ScheduleSection = (props) => {
 						suffix="minutes"
 						disabled={disabled}
 						{...numberBind("delay_minutes")}
-						{...(sc.patch_delay_type === "delayed" ? ownNumber : {})}
+						{...(manualDelay ? ownNumber : {})}
 					/>
 				)}
 				<SegmentedField
@@ -202,7 +202,7 @@ export const ScheduleSection = (props) => {
 						suffix="minutes"
 						disabled={disabled}
 						{...numberBind("delay_minutes")}
-						{...(sc.patch_delay_type === "delayed" ? ownNumber : {})}
+						{...ownNumber}
 					/>
 				)}
 				{manualFixed && (
@@ -210,12 +210,7 @@ export const ScheduleSection = (props) => {
 						label="Manual runs start at"
 						disabled={disabled}
 						{...bind("fixed_time_utc")}
-						{...(sc.patch_delay_type === "fixed_time"
-							? {
-									inheritHint:
-										"Enter a time. It is not inherited when the fixed time is set here.",
-								}
-							: {})}
+						inheritHint="Enter a time. It is not inherited when the fixed time is set here."
 						value={padTime(sc.fixed_time_utc)}
 					/>
 				)}

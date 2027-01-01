@@ -38,35 +38,28 @@ func ManualStart(s ScheduleSettings, now time.Time, org string) (at time.Time, z
 	return now, "", nil
 }
 
-// manualFields returns the first patch_delay_type of the layers, highest first, with the number or time that goes with
-// it: the first one set by that layer or one above it.
+// manualFields returns the first patch_delay_type of the layers, highest first, with the number or time set beside it. A
+// number in another layer never counts: there it is the delay of that layer's trigger.
 func manualFields(layers []*Settings) (kind string, minutes *int32, at *string) {
 	for _, l := range layers {
 		sc := l.schedule()
-		if minutes == nil {
-			minutes = sc.DelayMinutes
+		if sc.PatchDelayType == nil {
+			continue
 		}
-		if at == nil {
-			at = sc.FixedTimeUTC
+		switch *sc.PatchDelayType {
+		case "delayed":
+			return "delayed", sc.DelayMinutes, nil
+		case "fixed_time":
+			return "fixed_time", nil, sc.FixedTimeUTC
 		}
-		if sc.PatchDelayType != nil {
-			kind = *sc.PatchDelayType
-			break
-		}
+		return *sc.PatchDelayType, nil, nil
 	}
-	if kind != "delayed" {
-		minutes = nil
-	}
-	if kind != "fixed_time" {
-		at = nil
-	}
-	return kind, minutes, at
+	return "", nil, nil
 }
 
-// TouchesManualStart says whether s sets anything that decides when a manual run starts.
+// TouchesManualStart says whether s decides when a manual run starts.
 func TouchesManualStart(s *Settings) bool {
-	sc := s.schedule()
-	return sc.PatchDelayType != nil || sc.DelayMinutes != nil || sc.FixedTimeUTC != nil
+	return s.schedule().PatchDelayType != nil
 }
 
 // CheckManualStart refuses a delayed or fixed_time manual start, as the layers combine, without its number or time.

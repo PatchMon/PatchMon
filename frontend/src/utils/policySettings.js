@@ -117,7 +117,6 @@ export const scheduleScope = (
 	const recurrence = own.recurrence ?? inh.recurrence;
 	return {
 		trigger: own.trigger ?? inh.trigger,
-		manualStart: own.patch_delay_type ?? inh.patch_delay_type,
 		recurrence,
 		dayRecurrence: override ? recurrence : own.recurrence,
 	};
@@ -126,10 +125,8 @@ export const scheduleScope = (
 export const cleanSchedule = (schedule, options = {}) => {
 	if (!schedule) return schedule;
 	const sc = { ...schedule };
-	const { trigger, manualStart, recurrence, dayRecurrence } = scheduleScope(
-		sc,
-		options,
-	);
+	const { trigger, recurrence, dayRecurrence } = scheduleScope(sc, options);
+	const manualStart = sc.patch_delay_type;
 	if (dayRecurrence !== "monthly_nth_weekday") {
 		delete sc.nth;
 		delete sc.weekday;

@@ -28,10 +28,10 @@ BEGIN
     FOREACH layer IN ARRAY ARRAY[override, assigned, fallback] LOOP
         CONTINUE WHEN layer IS NULL OR jsonb_typeof(layer) <> 'object';
         zone := COALESCE(zone, layer ->> 'timezone');
-        IF kind IS NULL THEN
-            minutes := COALESCE(minutes, (layer ->> 'delay_minutes')::INTEGER);
-            fixed := COALESCE(fixed, layer ->> 'fixed_time_utc');
+        IF kind IS NULL AND layer ->> 'patch_delay_type' IS NOT NULL THEN
             kind := layer ->> 'patch_delay_type';
+            minutes := (layer ->> 'delay_minutes')::INTEGER;
+            fixed := layer ->> 'fixed_time_utc';
         END IF;
     END LOOP;
     IF kind = 'delayed' THEN
@@ -101,20 +101,33 @@ LEFT JOIN LATERAL (
 ) w ON true;
 
 -- delay_minutes is also the delay of the on_available_delay trigger, so nothing is restored where that trigger would use it.
-UPDATE policies p
-SET settings = jsonb_set(p.settings, '{schedule,delay_minutes}', to_jsonb(LEAST(pp.delay_minutes, 525600))), updated_at = CURRENT_TIMESTAMP
-FROM patch_policies pp
-WHERE pp.id = p.id AND pp.patch_delay_type = 'delayed' AND pp.delay_minutes > 0
+-- A host that triggers that way by its own override gets its present automatic delay as its own number first. That cannot be
+-- done for one whose override also delays manual runs without a number: the same number would then start those.
+DROP TABLE IF EXISTS pg_temp.repaired_policies;
+CREATE TEMP TABLE repaired_policies AS
+SELECT p.id, LEAST(pp.delay_minutes, 525600) AS minutes
+FROM policies p JOIN patch_policies pp ON pp.id = p.id
+WHERE pp.patch_delay_type = 'delayed' AND pp.delay_minutes > 0
   AND p.settings -> 'schedule' ->> 'patch_delay_type' = 'delayed'
   AND p.settings -> 'schedule' ->> 'delay_minutes' IS NULL
   AND COALESCE(p.settings -> 'schedule' ->> 'trigger', (SELECT d.settings -> 'schedule' ->> 'trigger' FROM policies d WHERE d.is_default), 'manual') <> 'on_available_delay'
   AND NOT EXISTS (
-      SELECT 1
-      FROM policy_assignments pa
-      LEFT JOIN host_group_memberships m ON pa.target_type = 'group' AND m.host_group_id = pa.target_id
-      JOIN host_policy_overrides o ON o.host_id = CASE pa.target_type WHEN 'host' THEN pa.target_id ELSE m.host_id END
-      WHERE pa.policy_id = p.id AND o.settings -> 'schedule' ->> 'trigger' = 'on_available_delay'
+      SELECT 1 FROM manual_hosts h JOIN host_policy_overrides o ON o.host_id = h.host_id
+      WHERE h.policy_id = p.id AND o.settings -> 'schedule' ->> 'trigger' = 'on_available_delay'
+        AND o.settings -> 'schedule' ->> 'patch_delay_type' = 'delayed'
         AND o.settings -> 'schedule' ->> 'delay_minutes' IS NULL);
+
+UPDATE host_policy_overrides o
+SET settings = jsonb_set(o.settings, '{schedule,delay_minutes}',
+                         to_jsonb(COALESCE((SELECT (d.settings -> 'schedule' ->> 'delay_minutes')::INTEGER FROM policies d WHERE d.is_default), 0))),
+    updated_at = CURRENT_TIMESTAMP
+FROM manual_hosts h JOIN repaired_policies r ON r.id = h.policy_id
+WHERE h.host_id = o.host_id AND o.settings -> 'schedule' ->> 'trigger' = 'on_available_delay'
+  AND o.settings -> 'schedule' ->> 'delay_minutes' IS NULL;
+
+UPDATE policies p
+SET settings = jsonb_set(p.settings, '{schedule,delay_minutes}', to_jsonb(r.minutes)), updated_at = CURRENT_TIMESTAMP
+FROM repaired_policies r WHERE r.id = p.id;
 
 UPDATE host_policy_overrides o
 SET settings = jsonb_set(o.settings, '{schedule,delay_minutes}', to_jsonb(LEAST((h.old_start ->> 'minutes')::INTEGER, 525600))), updated_at = CURRENT_TIMESTAMP
@@ -144,6 +157,7 @@ FROM (
 WHERE x.ambiguous OR x.new_start <> x.old_start
 ON CONFLICT (host_id, kind) DO NOTHING;
 
+DROP TABLE pg_temp.repaired_policies;
 DROP TABLE pg_temp.manual_hosts;
 DROP FUNCTION pg_temp.manual_start(JSONB, JSONB, JSONB);
 DROP FUNCTION pg_temp.legacy_start(TEXT, INTEGER, TEXT);

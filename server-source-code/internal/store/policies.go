@@ -182,6 +182,21 @@ func (s *PoliciesStore) HostOverrides(ctx context.Context, limit, offset int32) 
 	return rows, n, err
 }
 
+// UpgradeNoteGroups returns a page of the open notes of one kind, one row per change with how many hosts it has.
+func (s *PoliciesStore) UpgradeNoteGroups(ctx context.Context, kind string, limit, offset int) ([]db.ListPolicyUpgradeNoteGroupsRow, error) {
+	return s.db.DB(ctx).Queries.ListPolicyUpgradeNoteGroups(ctx, db.ListPolicyUpgradeNoteGroupsParams{Kind: kind, Lim: int32(limit), Off: int32(offset)})
+}
+
+// UpgradeNoteHosts returns a page of the hosts of one group of open notes; search is an escaped LIKE pattern.
+func (s *PoliciesStore) UpgradeNoteHosts(ctx context.Context, kind, group, search string, limit, offset int) ([]db.ListPolicyUpgradeNoteHostsRow, error) {
+	return s.db.DB(ctx).Queries.ListPolicyUpgradeNoteHosts(ctx, db.ListPolicyUpgradeNoteHostsParams{Kind: kind, GroupKey: group, Search: search, Lim: int32(limit), Off: int32(offset)})
+}
+
+// ExportUpgradeNotes returns up to limit open notes of one kind for hosts after the given host ID.
+func (s *PoliciesStore) ExportUpgradeNotes(ctx context.Context, kind, after string, limit int) ([]db.ExportPolicyUpgradeNotesRow, error) {
+	return s.db.DB(ctx).Queries.ExportPolicyUpgradeNotes(ctx, db.ExportPolicyUpgradeNotesParams{Kind: kind, After: after, Lim: int32(limit)})
+}
+
 // AcknowledgeUpgradeNotesOfKind marks every open note of one kind as seen and returns how many changed.
 func (s *PoliciesStore) AcknowledgeUpgradeNotesOfKind(ctx context.Context, kind string) (int64, error) {
 	return s.db.DB(ctx).Queries.AcknowledgePolicyUpgradeNotesOfKind(ctx, kind)

@@ -67,6 +67,19 @@ export const policiesAPI = {
 			notes: res.data?.notes ?? [],
 			counts: res.data?.counts ?? {},
 		})),
+	upgradeNoteGroups: (params) =>
+		api
+			.get("/policies/upgrade-notes/groups", { params })
+			.then((res) => res.data),
+	upgradeNoteHosts: (params) =>
+		api
+			.get("/policies/upgrade-notes/hosts", { params })
+			.then((res) => res.data),
+	upgradeNotesCSV: (kind) =>
+		api.get("/policies/upgrade-notes.csv", {
+			params: { kind },
+			responseType: "blob",
+		}),
 	acknowledgeUpgradeNotesOfKind: (kind) =>
 		api
 			.post("/policies/upgrade-notes/acknowledge", { kind })

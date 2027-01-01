@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import {
+	NO_START_TIME_OFFER,
+	refusalText,
+} from "../../ee/msp/client/clientActions";
 import { offerImmediate } from "../../utils/offerImmediate";
 
 const unset = {
@@ -19,6 +23,26 @@ describe("offerImmediate", () => {
 		const start = vi.fn().mockRejectedValue(unset);
 		expect(await offerImmediate(async () => false, start)).toBeNull();
 		expect(start).toHaveBeenCalledTimes(1);
+	});
+
+	it("can use its own words, for an MSP's client", async () => {
+		const confirm = vi.fn().mockResolvedValue(false);
+		await offerImmediate(
+			confirm,
+			vi.fn().mockRejectedValue(unset),
+			NO_START_TIME_OFFER,
+		);
+		const { message } = confirm.mock.calls[0][0];
+		expect(message).toContain("Ask your provider".toLowerCase());
+		expect(message).not.toMatch(/policy|No number/i);
+		expect(
+			refusalText(
+				{ response: { status: 409, data: unset.response.data } },
+				"x",
+			),
+		).toBe(
+			"No start time is set for patch runs on this host. Ask your provider to set one.",
+		);
 	});
 
 	it("passes every other refusal on", async () => {

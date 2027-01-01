@@ -35,6 +35,8 @@ export const REFUSALS = {
 		"This would start after the maintenance window of this host has ended. Ask your provider about it.",
 	approval_rule_changed:
 		"The approval rules for this host have just changed. Try again.",
+	manual_start_unset:
+		"No start time is set for patch runs on this host. Ask your provider to set one.",
 	access_changed: ACCESS_CHANGED,
 	no_permission: ACCESS_CHANGED,
 	reboot_permission_required: REBOOT_BLOCKED.no_permission,
@@ -48,6 +50,9 @@ const BY_STATUS = {
 	403: ACCESS_CHANGED,
 	404: "This is no longer there. Load the page again.",
 };
+
+export const NO_START_TIME_OFFER =
+	"No start time is set for patch runs on this host. You can start this run now, or ask your provider to set a time.";
 
 export const refusalText = (error, fallback) => {
 	const { status, data } = error.response ?? {};

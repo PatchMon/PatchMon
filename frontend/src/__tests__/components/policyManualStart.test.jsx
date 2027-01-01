@@ -83,6 +83,16 @@ describe.each(["policy", "override"])(
 	},
 );
 
+it("keeps the trigger's delay apart from an inherited manual start", () => {
+	const saved = setup(
+		{ trigger: "on_available_delay", delay_minutes: 15 },
+		{ mode: "override", inherited: { patch_delay_type: "delayed" } },
+	);
+	expect(screen.getByLabelText("Delay")).toHaveValue(15);
+	expect(screen.queryByText(/One number for both/)).toBeNull();
+	expect(saved()).toEqual({ trigger: "on_available_delay", delay_minutes: 15 });
+});
+
 it("asks for a number when the delay is set here", () => {
 	setup({ patch_delay_type: "delayed" });
 	expect(

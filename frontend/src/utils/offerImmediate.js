@@ -1,6 +1,6 @@
 export const NO_START_TIME = "manual_start_unset";
 
-export const offerImmediate = async (confirm, start) => {
+export const offerImmediate = async (confirm, start, message) => {
 	try {
 		return await start();
 	} catch (err) {
@@ -9,7 +9,7 @@ export const offerImmediate = async (confirm, start) => {
 		const now = await confirm({
 			title: "No start time set",
 			subtitle: "The run has not started",
-			message: `${data.error}.`,
+			message: message ?? `${data.error}.`,
 			confirmLabel: "Run immediately",
 			variant: "primary",
 		});

@@ -303,7 +303,7 @@ func TestADelayWithoutItsNumberStartsNothingUnlessToldTo(t *testing.T) {
 	}
 }
 
-func TestADelayDoesNotTakeItsNumberFromBelow(t *testing.T) {
+func TestADelayTakesItsNumberFromItsOwnLayer(t *testing.T) {
 	alice := uuid.NewString()
 	d := fourEyesDB(t, false, alice)
 	f := newFourEyesFixture(t, d)
@@ -320,8 +320,8 @@ func TestADelayDoesNotTakeItsNumberFromBelow(t *testing.T) {
 			t.Errorf("trigger: %d %v", code, out)
 		}
 	}
-	if _, out := asAlice.call(f.h.PreviewRun, http.MethodGet, "/patching/preview-run?host_id="+ownNumber, nil, ""); fmt.Sprint(out["run_at_iso"]) < time.Now().UTC().Add(89*time.Minute).Format(time.RFC3339) {
-		t.Errorf("the host's own number over its policy's delay: %v", out)
+	if _, out := asAlice.call(f.h.PreviewRun, http.MethodGet, "/patching/preview-run?host_id="+ownNumber, nil, ""); fmt.Sprint(out["run_at_iso"]) > time.Now().UTC().Add(31*time.Minute).Format(time.RFC3339) || out["timing_error"] != nil {
+		t.Errorf("a number in the override alone is for its trigger, the policy's 30 minutes stay: %v", out)
 	}
 }
 

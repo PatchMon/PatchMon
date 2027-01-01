@@ -4,7 +4,9 @@ import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Toggle from "../../../components/ui/Toggle";
 import { useAuth } from "../../../contexts/AuthContext";
+import { useConfirm } from "../../../contexts/ConfirmContext";
 import { useToast } from "../../../contexts/ToastContext";
+import { offerImmediate } from "../../../utils/offerImmediate";
 import { patchingAPI } from "../../../utils/patchingApi";
 import { RESTART_CHOICES } from "../../../utils/patchReview";
 import FleetDialog, { CancelButton, SubmitButton } from "../fleet/FleetDialog";
@@ -12,7 +14,7 @@ import FleetNotice from "../fleet/FleetNotice";
 import ClientChoice from "./ClientChoice";
 import ClientPackagePicker from "./ClientPackagePicker";
 import ClientRefusal from "./ClientRefusal";
-import { useClientAction } from "./clientActions";
+import { NO_START_TIME_OFFER, useClientAction } from "./clientActions";
 import {
 	isWindowsHost,
 	patchSupport,
@@ -31,6 +33,7 @@ const Hint = ({ children }) => (
 const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 	const navigate = useNavigate();
 	const toast = useToast();
+	const confirm = useConfirm();
 	const { canViewPackages } = useAuth();
 	const [what, setWhat] = useState("all");
 	const [chosen, setChosen] = useState(() => new Set());
@@ -64,14 +67,24 @@ const ClientPatchDialog = ({ host, canReboot, onClose }) => {
 
 	const patch = useClientAction({
 		run: () =>
-			patchingAPI.trigger(
-				host.id,
-				all ? "patch_all" : "patch_package",
-				null,
-				all ? null : names,
-				{ dry_run: dryRun, reboot_policy: blocked ? "never" : restart },
+			offerImmediate(
+				confirm,
+				(opts) =>
+					patchingAPI.trigger(
+						host.id,
+						all ? "patch_all" : "patch_package",
+						null,
+						all ? null : names,
+						{
+							dry_run: dryRun,
+							reboot_policy: blocked ? "never" : restart,
+							...opts,
+						},
+					),
+				NO_START_TIME_OFFER,
 			),
 		onDone: (result) => {
+			if (!result) return;
 			toast.success(dryRun ? "Check started" : "Patch requested");
 			onClose();
 			navigate(`/patching/runs/${result.patch_run_id}`);

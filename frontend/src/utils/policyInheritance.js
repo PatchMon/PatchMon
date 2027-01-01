@@ -99,6 +99,18 @@ const valueAt = (doc, path) => {
 	return doc?.[section]?.[key];
 };
 
+const textAt = (doc, path) => {
+	const text = formatValue(path, valueAt(doc, path));
+	if (path !== "schedule.patch_delay_type" || !text) return text;
+	const sc = doc.schedule;
+	const minutes = sc.manual_delay_minutes ?? sc.delay_minutes;
+	const time = sc.manual_fixed_time ?? sc.fixed_time_utc;
+	if (sc.patch_delay_type === "delayed" && minutes != null)
+		return `${text} (${formatMinutes(minutes)})`;
+	if (sc.patch_delay_type === "fixed_time" && time) return `${text} (${time})`;
+	return text;
+};
+
 const isIntegration = (path) => path.startsWith("integrations.");
 
 const ownOverride = (src) => src?.kind === "host" && !src?.policy_id;
@@ -111,7 +123,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 			return built ? `Built-in: ${built}.` : null;
 		}
 		if (mode === "policy") {
-			const v = formatValue(path, valueAt(defaultSettings, path));
+			const v = textAt(defaultSettings, path);
 			if (v) return `Inherits ${v} from the Default policy.`;
 			if (isIntegration(path))
 				return "Inherits nothing, so hosts are left as they are.";
@@ -123,7 +135,7 @@ export const inheritanceFor = ({ mode, defaultSettings, effective }) => {
 		const src = effective?.sources?.[path];
 		if (!effective || ownOverride(src))
 			return "Inherits from the host's policy.";
-		const v = formatValue(path, valueAt(effective, path));
+		const v = textAt(effective, path);
 		if (src?.kind === "host_lock")
 			return `${v ?? "Off"}: blocked by policy.yaml on the host.`;
 		if (!v) {

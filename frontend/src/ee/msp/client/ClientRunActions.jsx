@@ -21,6 +21,7 @@ import ClientRefusal from "./ClientRefusal";
 import {
 	approvalRefusal,
 	isAccessLost,
+	NO_START_TIME_OFFER,
 	REFUSALS,
 	useClientAction,
 } from "./clientActions";
@@ -130,16 +131,24 @@ const ClientRunActions = ({ run }) => {
 
 	const approve = useClientAction({
 		run: () =>
-			offerImmediate(confirm, (opts) =>
-				opts
-					? patchingAPI.approveRun(run.id, opts)
-					: patchingAPI.approveRun(run.id),
+			offerImmediate(
+				confirm,
+				(opts) =>
+					opts
+						? patchingAPI.approveRun(run.id, opts)
+						: patchingAPI.approveRun(run.id),
+				NO_START_TIME_OFFER,
 			),
 		onDone: open("Approved"),
 		onRefused,
 	});
 	const retry = useClientAction({
-		run: () => offerImmediate(confirm, (opts) => retryRun(run.id, opts)),
+		run: () =>
+			offerImmediate(
+				confirm,
+				(opts) => retryRun(run.id, opts),
+				NO_START_TIME_OFFER,
+			),
 		onDone: open("Patch requested"),
 		onRefused,
 	});

@@ -55,8 +55,8 @@ type ScheduleSettings struct {
 	Nth                 *Nth   `json:"nth"`
 	Weekday             *int32 `json:"weekday"`
 	OffsetDays          *int32 `json:"offset_days"`
-	// ManualDelayMinutes and ManualFixedTime are the number or time of PatchDelayType. They never come from a layer
-	// below the one that sets the type, unlike DelayMinutes, which the on_available_delay trigger uses.
+	// ManualDelayMinutes and ManualFixedTime are the number or time of PatchDelayType. They come from the layer
+	// that sets the type, unlike DelayMinutes, which the on_available_delay trigger uses.
 	ManualDelayMinutes *int32  `json:"manual_delay_minutes"`
 	ManualFixedTime    *string `json:"manual_fixed_time"`
 }
