@@ -60,6 +60,7 @@ func TestAcceptedReleaseNotesStayFew(t *testing.T) {
 		if rec := f.send(http.MethodPost, "/accept", user.ID, "user", "", map[string]string{"version": v}); rec.Code != http.StatusOK {
 			t.Errorf("version %q: %d %s", v, rec.Code, rec.Body)
 		}
+		time.Sleep(2 * time.Millisecond) // accepted_at counts in whole milliseconds
 	}
 	got, err := accepted.GetAcceptedVersions(f.ctx, user.ID)
 	if err != nil || len(got) != 50 || strings.Join(got[:3], " ") != "2.1.57+build.3 v2.2.0-beta.1 2.2.0" {

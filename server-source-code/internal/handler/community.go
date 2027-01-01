@@ -94,6 +94,9 @@ func (h *CommunityHandler) GetLinks(w http.ResponseWriter, r *http.Request) {
 		applyInjectedStat(&l)
 		links = append(links, l)
 	}
+	if !inWorkspace(r.Context()) {
+		links = append(links, CommunityLink{ID: "portal", URL: h.cfg.ClientPortalURL(), Label: "Client portal"})
+	}
 	if h.cfg != nil && h.cfg.AdminMode && h.cfg.BillingPortalURL != "" && !billedThroughPortal(r) {
 		links = append(links, CommunityLink{
 			ID:    "billing",

@@ -9,6 +9,7 @@ import {
 	Activity,
 	BookOpen,
 	Bug,
+	CircleUser,
 	CreditCard,
 	Github,
 	Globe,
@@ -37,6 +38,7 @@ export const ICON_MAP = {
 	website: Globe,
 	trust: ShieldCheck,
 	status: Activity,
+	portal: CircleUser,
 	billing: CreditCard,
 };
 
@@ -53,6 +55,7 @@ export const ICON_COLORS = {
 	website: "",
 	trust: "",
 	status: "",
+	portal: "",
 	billing: "",
 };
 
