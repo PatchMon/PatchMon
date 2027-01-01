@@ -444,58 +444,6 @@ func (q *Queries) GetHostPackagesForScopedApi(ctx context.Context, hostID string
 	return items, nil
 }
 
-const getHostPackagesWithPackages = `-- name: GetHostPackagesWithPackages :many
-SELECT hp.id, hp.host_id, hp.package_id, hp.current_version, hp.available_version,
-    hp.needs_update, hp.is_security_update, hp.last_checked,
-    p.name as pkg_name
-FROM host_packages hp
-JOIN packages p ON p.id = hp.package_id
-WHERE hp.host_id = $1
-ORDER BY hp.needs_update DESC
-`
-
-type GetHostPackagesWithPackagesRow struct {
-	ID               string           `json:"id"`
-	HostID           string           `json:"host_id"`
-	PackageID        string           `json:"package_id"`
-	CurrentVersion   string           `json:"current_version"`
-	AvailableVersion *string          `json:"available_version"`
-	NeedsUpdate      bool             `json:"needs_update"`
-	IsSecurityUpdate bool             `json:"is_security_update"`
-	LastChecked      pgtype.Timestamp `json:"last_checked"`
-	PkgName          string           `json:"pkg_name"`
-}
-
-func (q *Queries) GetHostPackagesWithPackages(ctx context.Context, hostID string) ([]GetHostPackagesWithPackagesRow, error) {
-	rows, err := q.db.Query(ctx, getHostPackagesWithPackages, hostID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []GetHostPackagesWithPackagesRow
-	for rows.Next() {
-		var i GetHostPackagesWithPackagesRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.HostID,
-			&i.PackageID,
-			&i.CurrentVersion,
-			&i.AvailableVersion,
-			&i.NeedsUpdate,
-			&i.IsSecurityUpdate,
-			&i.LastChecked,
-			&i.PkgName,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getHostsForPackageTrends = `-- name: GetHostsForPackageTrends :many
 SELECT id, friendly_name, hostname
 FROM hosts
