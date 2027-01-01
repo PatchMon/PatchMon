@@ -40,12 +40,12 @@ func TestAptArgs(t *testing.T) {
 		{
 			name: "upgrade disables retries and forces conffile defaults",
 			got:  aptUpgradeArgs(false, true),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--with-new-pkgs", "upgrade", "-y"},
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=120", "-o", "Acquire::Retries=0", "--with-new-pkgs", "upgrade", "-y"},
 		},
 		{
 			name: "upgrade keeps retries when disabled is off",
 			got:  aptUpgradeArgs(false, false),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--with-new-pkgs", "upgrade", "-y"},
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=120", "--with-new-pkgs", "upgrade", "-y"},
 		},
 		{
 			name: "simulated upgrade stays unchanged",
@@ -55,12 +55,12 @@ func TestAptArgs(t *testing.T) {
 		{
 			name: "package upgrade disables retries and forces conffile defaults",
 			got:  aptOnlyUpgradeArgs(false, true, []string{"curl", "git"}),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "Acquire::Retries=0", "--only-upgrade", "install", "-y", "curl", "git"},
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=120", "-o", "Acquire::Retries=0", "--only-upgrade", "install", "-y", "curl", "git"},
 		},
 		{
 			name: "package upgrade keeps retries when disabled is off",
 			got:  aptOnlyUpgradeArgs(false, false, []string{"curl", "git"}),
-			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "--only-upgrade", "install", "-y", "curl", "git"},
+			want: []string{"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=120", "--only-upgrade", "install", "-y", "curl", "git"},
 		},
 		{
 			name: "simulated package upgrade stays unchanged",

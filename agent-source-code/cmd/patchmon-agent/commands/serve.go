@@ -2579,6 +2579,10 @@ var dpkgConfOptions = []string{
 	"-o", "Dpkg::Options::=--force-confold",
 }
 
+// aptLockWait makes apt-get wait for unattended-upgrades or another apt run to finish.
+// 120 seconds is what apt itself defaults to; apt-get fails at once.
+var aptLockWait = []string{"-o", "DPkg::Lock::Timeout=120"}
+
 var aptRetriesOff = []string{"-o", "Acquire::Retries=0"}
 
 // aptUpgradeArgs builds the apt-get arguments for a full upgrade.
@@ -2586,7 +2590,7 @@ func aptUpgradeArgs(dryRun, disableRetries bool) []string {
 	if dryRun {
 		return []string{"-s", "--with-new-pkgs", "upgrade"}
 	}
-	args := slices.Clone(dpkgConfOptions)
+	args := slices.Concat(dpkgConfOptions, aptLockWait)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
@@ -2615,7 +2619,7 @@ func aptOnlyUpgradeArgs(dryRun, disableRetries bool, packageNames []string) []st
 	if dryRun {
 		return append([]string{"-s", "--only-upgrade", "install"}, packageNames...)
 	}
-	args := slices.Clone(dpkgConfOptions)
+	args := slices.Concat(dpkgConfOptions, aptLockWait)
 	if disableRetries {
 		args = append(args, aptRetriesOff...)
 	}
