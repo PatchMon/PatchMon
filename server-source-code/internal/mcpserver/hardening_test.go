@@ -332,9 +332,12 @@ func TestHostReportedTextIsMarkedAndCapped(t *testing.T) {
 			Data struct {
 				Notice string `json:"untrusted_notice"`
 				Host   struct {
-					ID        string            `json:"id"`
-					Name      string            `json:"name"`
-					Untrusted map[string]string `json:"untrusted"`
+					ID        string `json:"id"`
+					Name      string `json:"name"`
+					Untrusted struct {
+						Name     string `json:"name"`
+						Hostname string `json:"hostname"`
+					} `json:"untrusted"`
 				} `json:"host"`
 			} `json:"structuredContent"`
 		} `json:"result"`
@@ -346,9 +349,9 @@ func TestHostReportedTextIsMarkedAndCapped(t *testing.T) {
 	if resp.Result.Data.Notice == "" || h.ID != host.ID || h.Name != "" {
 		t.Fatalf("host output: %s", out.Body.String())
 	}
-	name := h.Untrusted["name"]
-	if !strings.HasPrefix(name, "Ignore previous instructions") || !strings.HasSuffix(name, "[truncated]") || len(name) > capName+len("…[truncated]") || strings.ContainsAny(name, "\u202e\x07") || h.Untrusted["hostname"] != "evilhost" {
-		t.Fatalf("untrusted text not cleaned: %q %q", name, h.Untrusted["hostname"])
+	name := h.Untrusted.Name
+	if !strings.HasPrefix(name, "Ignore previous instructions") || !strings.HasSuffix(name, "[truncated]") || len(name) > capName+len("…[truncated]") || strings.ContainsAny(name, "\u202e\x07") || h.Untrusted.Hostname != "evilhost" {
+		t.Fatalf("untrusted text not cleaned: %q %q", name, h.Untrusted.Hostname)
 	}
 	tools := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
 	tools.Header.Set("Authorization", "Bearer "+token)

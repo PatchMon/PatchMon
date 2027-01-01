@@ -110,7 +110,7 @@ func scopeLabel(scope string) string {
 	case HostsRead:
 		return "Read host details and reporting status"
 	case PatchingRead:
-		return "Preview selected updates and read patch job status"
+		return "Preview selected updates, and read all patch runs, who requested and approved them, and the rules for patching each host"
 	case PatchingWrite:
 		return "Install selected updates on hosts using your patching permissions (changes hosts)"
 	case RepositoriesRead:

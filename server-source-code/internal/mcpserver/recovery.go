@@ -18,8 +18,6 @@ const (
 	methodFailedText = "The request failed because of an internal error in PatchMon."
 )
 
-type caller struct{ userID, clientID string }
-
 // containPanics must be the last middleware added, so that it runs around all the others. The SDK runs methods on goroutines of its
 // own, where a panic ends the process.
 func (s *Server) containPanics(by caller) mcp.Middleware {
@@ -37,7 +35,7 @@ func (s *Server) containPanics(by caller) mcp.Middleware {
 					return
 				}
 				tool, text := call.Name, toolFailedText
-				if _, known := toolScopes[tool]; !known {
+				if _, known := findTool(tool); !known {
 					tool = "unknown"
 				}
 				if tool == "submit_selected_updates" {

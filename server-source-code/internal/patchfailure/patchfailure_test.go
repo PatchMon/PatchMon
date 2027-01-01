@@ -126,7 +126,7 @@ func BenchmarkClassify(b *testing.B) {
 func TestClassifyEvidenceIsCapped(t *testing.T) {
 	line := "E: Could not get lock " + strings.Repeat("é", 400)
 	_, evidence := Classify("failed", "", line)
-	if n := len([]rune(evidence)); n != maxEvidenceRunes {
-		t.Fatalf("evidence is %d runes, want %d", n, maxEvidenceRunes)
+	if n := len([]rune(evidence)); n != MaxEvidenceRunes {
+		t.Fatalf("evidence is %d runes, want %d", n, MaxEvidenceRunes)
 	}
 }

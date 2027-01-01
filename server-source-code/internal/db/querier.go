@@ -269,6 +269,12 @@ type Querier interface {
 	CountHostsForPackage(ctx context.Context, arg CountHostsForPackageParams) (int32, error)
 	CountImages(ctx context.Context, arg CountImagesParams) (int32, error)
 	CountLicenseSeats(ctx context.Context) (int64, error)
+	CountMCPHostGroups(ctx context.Context) (int32, error)
+	CountMCPHostPackages(ctx context.Context, arg CountMCPHostPackagesParams) (CountMCPHostPackagesRow, error)
+	CountMCPHostRepositories(ctx context.Context, hostID string) (int32, error)
+	CountMCPHosts(ctx context.Context, arg CountMCPHostsParams) (CountMCPHostsRow, error)
+	CountMCPPackageHosts(ctx context.Context, arg CountMCPPackageHostsParams) (CountMCPPackageHostsRow, error)
+	CountMCPPatchRuns(ctx context.Context, arg CountMCPPatchRunsParams) (int32, error)
 	CountMacOrVulnHosts(ctx context.Context, excludeHostID string) (int64, error)
 	// How many rows ListNeedingUpdates reads.
 	CountNeedingUpdates(ctx context.Context) (int64, error)
@@ -484,6 +490,8 @@ type Querier interface {
 	FailWorkspace(ctx context.Context, arg FailWorkspaceParams) error
 	FindFleetCode(ctx context.Context, secretHash string) (MspFleetCode, error)
 	FindFleetMemberByToken(ctx context.Context, tokenHash string) (string, error)
+	FindMCPPackage(ctx context.Context, name string) ([]string, error)
+	FindMCPPackages(ctx context.Context, arg FindMCPPackagesParams) ([]string, error)
 	FindSessionByUserAndDevice(ctx context.Context, arg FindSessionByUserAndDeviceParams) (UserSession, error)
 	FindSessionByUserAndDeviceID(ctx context.Context, arg FindSessionByUserAndDeviceIDParams) (UserSession, error)
 	FindSessionWithTfaBypass(ctx context.Context, arg FindSessionWithTfaBypassParams) (FindSessionWithTfaBypassRow, error)
@@ -997,8 +1005,8 @@ type Querier interface {
 	ListAttentionFailedRuns(ctx context.Context, arg ListAttentionFailedRunsParams) ([]ListAttentionFailedRunsRow, error)
 	ListAttentionOfflineHosts(ctx context.Context, arg ListAttentionOfflineHostsParams) ([]ListAttentionOfflineHostsRow, error)
 	ListAttentionPendingApprovalRuns(ctx context.Context, arg ListAttentionPendingApprovalRunsParams) ([]ListAttentionPendingApprovalRunsRow, error)
-	ListAttentionRebootHosts(ctx context.Context, rowLimit int32) ([]ListAttentionRebootHostsRow, error)
-	ListAttentionSecurityHosts(ctx context.Context, rowLimit int32) ([]ListAttentionSecurityHostsRow, error)
+	ListAttentionRebootHosts(ctx context.Context, arg ListAttentionRebootHostsParams) ([]ListAttentionRebootHostsRow, error)
+	ListAttentionSecurityHosts(ctx context.Context, arg ListAttentionSecurityHostsParams) ([]ListAttentionSecurityHostsRow, error)
 	ListAttentionUnacknowledgedAlerts(ctx context.Context, rowLimit int32) ([]ListAttentionUnacknowledgedAlertsRow, error)
 	ListAutoEnrollmentTokens(ctx context.Context) ([]ListAutoEnrollmentTokensRow, error)
 	ListCalendarChangeScopes(ctx context.Context) ([]ListCalendarChangeScopesRow, error)
@@ -1112,13 +1120,18 @@ type Querier interface {
 	ListLiveSnapshotStorage(ctx context.Context, arg ListLiveSnapshotStorageParams) ([]ListLiveSnapshotStorageRow, error)
 	ListLoopWarnedRules(ctx context.Context) ([]string, error)
 	ListMCPAdminClients(ctx context.Context) ([]ListMCPAdminClientsRow, error)
+	ListMCPGroupsOfHosts(ctx context.Context, arg ListMCPGroupsOfHostsParams) ([]ListMCPGroupsOfHostsRow, error)
 	ListMCPHostGroups(ctx context.Context, arg ListMCPHostGroupsParams) ([]ListMCPHostGroupsRow, error)
 	ListMCPHostPackages(ctx context.Context, arg ListMCPHostPackagesParams) ([]ListMCPHostPackagesRow, error)
 	ListMCPHostRepositories(ctx context.Context, arg ListMCPHostRepositoriesParams) ([]ListMCPHostRepositoriesRow, error)
+	// Keep the filters of ListMCPHosts and CountMCPHosts the same.
 	ListMCPHosts(ctx context.Context, arg ListMCPHostsParams) ([]ListMCPHostsRow, error)
 	ListMCPOAuthActivityNamed(ctx context.Context) ([]ListMCPOAuthActivityNamedRow, error)
 	ListMCPOAuthAudit(ctx context.Context) ([]ListMCPOAuthAuditRow, error)
+	ListMCPPackageHosts(ctx context.Context, arg ListMCPPackageHostsParams) ([]ListMCPPackageHostsRow, error)
 	ListMCPPatchRequestsNamed(ctx context.Context) ([]ListMCPPatchRequestsNamedRow, error)
+	// No MCP query reads patch_runs.shell_output or error_message: both can hold raw output.
+	ListMCPPatchRuns(ctx context.Context, arg ListMCPPatchRunsParams) ([]ListMCPPatchRunsRow, error)
 	ListMCPUserConnections(ctx context.Context, userID string) ([]ListMCPUserConnectionsRow, error)
 	ListMSPClientGroups(ctx context.Context, onlyID *string) ([]ListMSPClientGroupsRow, error)
 	ListMSPClientUsers(ctx context.Context) ([]ListMSPClientUsersRow, error)
@@ -1569,7 +1582,7 @@ type Querier interface {
 	// The packages with security updates that are pending on the most hosts, of all hosts or of host_ids.
 	TopSecurityPackages(ctx context.Context, arg TopSecurityPackagesParams) ([]TopSecurityPackagesRow, error)
 	TouchCalendarFeed(ctx context.Context, arg TouchCalendarFeedParams) error
-	TouchMCPOAuthGrant(ctx context.Context, id string) error
+	TouchMCPOAuthGrant(ctx context.Context, id string) (int64, error)
 	// An empty progress report is the agent's heartbeat while the package manager is silent.
 	TouchPatchRunProgress(ctx context.Context, id string) error
 	TouchSeatLedger(ctx context.Context, arg TouchSeatLedgerParams) error

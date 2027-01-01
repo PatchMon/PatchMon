@@ -10,7 +10,6 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/google/uuid"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type PatchExecutor interface {
@@ -28,7 +27,7 @@ type patchSubmitInput struct {
 	PreviewID string `json:"preview_id" jsonschema:"Preview ID returned by preview_selected_updates; reuse this ID on retries"`
 }
 type patchRunInput struct {
-	RunID string `json:"run_id" jsonschema:"Patch run UUID returned by submit_selected_updates"`
+	RunID string `json:"run_id" jsonschema:"Patch run UUID from submit_selected_updates or list_patch_runs"`
 }
 
 const (
@@ -68,126 +67,126 @@ func previewView(snapshot map[string]interface{}) map[string]any {
 	return out
 }
 
-func (s *Server) addPatchTools(server *mcp.Server, check func(context.Context, string) error, userID, clientID, grantID string, patchingWrite bool) {
-	if s.patching == nil {
-		return
+type submitOutput struct {
+	PreviewID        string         `json:"preview_id"`
+	RunID            string         `json:"run_id"`
+	State            string         `json:"submission_state"`
+	Replayed         bool           `json:"replayed" jsonschema:"True: this preview was submitted before, and no second job was created"`
+	AwaitingApproval bool           `json:"awaiting_approval,omitempty"`
+	Note             string         `json:"note,omitempty"`
+	Untrusted        map[string]any `json:"untrusted,omitempty"`
+	Notice           string         `json:"untrusted_notice"`
+}
+
+type previewOutput struct {
+	PreviewID string         `json:"preview_id" jsonschema:"Give this to submit_selected_updates after the user agrees"`
+	ExpiresAt time.Time      `json:"expires_at"`
+	Preview   map[string]any `json:"preview"`
+	Note      string         `json:"execution_note" jsonschema:"Tell the user before submitting"`
+	Notice    string         `json:"untrusted_notice"`
+}
+
+func patchingAvailable(s *Server, _ ContextSettings) bool { return s.patching != nil }
+
+var patchTools = []tool{
+	define(tool{name: "preview_selected_updates", title: "Preview updates", category: "patching", class: classPrepare, scopes: []string{HostsRead, PackagesRead, PatchingRead}, offered: patchingAvailable,
+		description: "Prepare a ten-minute preview for explicit updates on one host. Does not contact or modify the host. Review host, selected packages and policy with the user before submitting. Recorded versions are informational; the package manager may resolve newer versions and dependencies at execution." + hostDataNote,
+	}, nil, previewUpdates),
+	define(tool{name: "submit_selected_updates", title: "Install previewed updates", category: "patching", class: classDestructive, scopes: []string{HostsRead, PackagesRead, PatchingRead, PatchingWrite},
+		offered:     patchingAvailable,
+		description: "Install the selected updates from a reviewed preview using PatchMon's existing job queue and scheduling policy. Refused outside the host policy's maintenance window. Changes the host. Only call after the user authorises that preview. Reuse the same preview_id on retries; never generate a fresh preview to work around an uncertain submission. Does not reboot." + hostDataNote,
+	}, nil, func(ctx context.Context, c *caller, _ access, in patchSubmitInput) (*submitOutput, error) {
+		return c.s.submitPatch(ctx, in.PreviewID, c.userID, c.clientID, c.grantID)
+	}),
+	define(tool{name: "get_patch_run", title: "Get patch run", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
+		description: "Read one patch run: status, likely cause of a failure with one line of evidence, times, per-item outcomes and what happens next. Submission is not installation success. For a run that was approved, returns the run that approval started, with the original ID as approved_run_id. For a validation that was used for a patch run without an approval, returns that patch run, with the original ID as used_validation_run_id. Names the API credential a run was started with; no shell output or secrets are returned." + hostDataNote,
+	}, nil, getPatchRun),
+	define(tool{name: "list_patch_runs", title: "List patch runs", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: patchingAvailable,
+		description: "Find patch runs, newest first, by host, group, status and time, with the likely cause of each failure. Use it to answer what ran last night and why it failed. Validation runs (dry_run) install nothing. No shell output is returned." + hostDataNote,
+	}, map[string][]string{"status": runStatuses}, listPatchRuns),
+	define(tool{name: "explain_host_patching", title: "Explain a host's patching", category: "patching", class: classRead, scopes: []string{HostsRead, PatchingRead}, offered: func(s *Server, _ ContextSettings) bool { return s.sources.explainer != nil },
+		description: "Explain when and how one host is patched: the host policy that applies, what PatchMon does next by itself, the maintenance window now and next, approval and reboot rules, and everything that would refuse an update right now. Changes nothing and does not contact the host." + hostDataNote,
+	}, nil, explainHostPatching),
+}
+
+func previewUpdates(ctx context.Context, c *caller, _ access, in patchPreviewInput) (previewOutput, error) {
+	var out previewOutput
+	if _, err := uuid.Parse(in.HostID); err != nil || len(in.PackageNames) < 1 || len(in.PackageNames) > 100 {
+		return out, errors.New("provide a host UUID and 1 to 100 explicit package names")
 	}
-	read := &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: boolPtr(false), IdempotentHint: true, OpenWorldHint: boolPtr(false)}
-	mcp.AddTool(server, &mcp.Tool{Name: "preview_selected_updates", Description: "Prepare a ten-minute preview for explicit updates on one host. Does not contact or modify the host. Review host, selected packages and policy with the user before submitting. Recorded versions are informational; the package manager may resolve newer versions and dependencies at execution." + hostDataNote, Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchPreviewInput) (*mcp.CallToolResult, any, error) {
-		if err := check(ctx, "preview_selected_updates"); err != nil {
-			return nil, nil, err
+	seen := map[string]bool{}
+	for _, n := range in.PackageNames {
+		if n == "" || len(n) > 2048 || seen[n] {
+			return out, errors.New("package names must be nonempty and unique")
 		}
-		if _, err := uuid.Parse(in.HostID); err != nil || len(in.PackageNames) < 1 || len(in.PackageNames) > 100 {
-			return nil, nil, errors.New("provide a host UUID and 1 to 100 explicit package names")
-		}
-		seen := map[string]bool{}
-		for _, n := range in.PackageNames {
-			if n == "" || len(n) > 2048 || seen[n] {
-				return nil, nil, errors.New("package names must be nonempty and unique")
-			}
-			seen[n] = true
-		}
-		snapshot, err := s.patching.PreviewSelectedPatch(context.WithValue(ctx, middleware.UserIDKey, userID), in.HostID, in.PackageNames)
-		if err != nil {
-			return nil, nil, err
-		}
-		raw, err := json.Marshal(snapshot)
-		if err != nil {
-			return nil, nil, errors.New("unable to encode preview")
-		}
-		names, _ := json.Marshal(in.PackageNames)
-		id := uuid.NewString()
-		runID := uuid.NewString()
-		expires, err := store.NewMCPPatchRequestsStore(s.db).Create(ctx, store.MCPPatchRequest{ID: id, Owner: store.MCPPatchRequestOwner{UserID: userID, ClientID: clientID, GrantID: grantID}, HostID: in.HostID, PackageNames: names, Snapshot: raw, RunID: runID})
-		if err != nil {
-			return nil, nil, errors.New("unable to save preview")
-		}
-		note := "Uses the effective scheduling policy. No reboot is requested. Package managers may install dependencies; preview versions are not pinned."
-		if required, _ := snapshot["approval_required"].(bool); required {
-			note += " " + awaitingApprovalNote
-		}
-		if mayLackSnapshot(snapshot) {
-			note += " " + noSnapshotNote + " Tell the user before submitting."
-		}
-		if w, _ := snapshot["maintenance_window"].(map[string]interface{}); w["restricted"] == true {
-			if w["open"] == true {
-				note += " The host's policy maintenance window is open now (see maintenance_window); a run that has not started by the end of the window is not started."
-			} else {
-				note += " The host's policy only allows patching in its maintenance window, which is closed now (see maintenance_window). Submitting before it opens is refused and creates no run."
-			}
-		}
-		return nil, withNotice(map[string]any{"preview_id": id, "expires_at": expires, "preview": previewView(snapshot), "execution_note": note}), nil
-	})
-	if patchingWrite {
-		mcp.AddTool(server, &mcp.Tool{Name: "submit_selected_updates", Description: "Install the selected updates from a reviewed preview using PatchMon's existing job queue and scheduling policy. Refused outside the host policy's maintenance window. Changes the host. Only call after the user authorises that preview. Reuse the same preview_id on retries; never generate a fresh preview to work around an uncertain submission. Does not reboot." + hostDataNote, Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), IdempotentHint: true, OpenWorldHint: boolPtr(true)}}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchSubmitInput) (*mcp.CallToolResult, any, error) {
-			if err := check(ctx, "submit_selected_updates"); err != nil {
-				return nil, nil, err
-			}
-			out, err := s.submitPatch(ctx, in.PreviewID, userID, clientID, grantID)
-			if err != nil {
-				return nil, nil, err
-			}
-			return nil, out, nil
-		})
+		seen[n] = true
 	}
-	mcp.AddTool(server, &mcp.Tool{Name: "get_patch_run", Description: "Read a patch job's current status and per-item outcomes. Submission is not installation success. For a run that was approved, returns the run that approval started, with the original ID as approved_run_id. No shell output or credentials are returned." + hostDataNote, Annotations: read}, func(ctx context.Context, _ *mcp.CallToolRequest, in patchRunInput) (*mcp.CallToolResult, any, error) {
-		if err := check(ctx, "get_patch_run"); err != nil {
-			return nil, nil, err
+	snapshot, err := c.s.patching.PreviewSelectedPatch(context.WithValue(ctx, middleware.UserIDKey, c.userID), in.HostID, in.PackageNames)
+	if err != nil {
+		return out, untrustedError("no preview was created", refusalFields(err))
+	}
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		return out, errors.New("unable to encode preview")
+	}
+	names, _ := json.Marshal(in.PackageNames)
+	id := uuid.NewString()
+	expires, err := store.NewMCPPatchRequestsStore(c.s.db).Create(ctx, store.MCPPatchRequest{ID: id, Owner: store.MCPPatchRequestOwner{UserID: c.userID, ClientID: c.clientID, GrantID: c.grantID}, HostID: in.HostID, PackageNames: names, Snapshot: raw, RunID: uuid.NewString()})
+	if err != nil {
+		return out, errors.New("unable to save preview")
+	}
+	note := "Uses the effective scheduling policy. No reboot is requested. Package managers may install dependencies; preview versions are not pinned."
+	if required, _ := snapshot["approval_required"].(bool); required {
+		note += " " + awaitingApprovalNote
+	}
+	if mayLackSnapshot(snapshot) {
+		note += " " + noSnapshotNote + " Tell the user before submitting."
+	}
+	if w, _ := snapshot["maintenance_window"].(map[string]interface{}); w["restricted"] == true {
+		if w["open"] == true {
+			note += " The host's policy maintenance window is open now (see maintenance_window); a run that has not started by the end of the window is not started."
+		} else {
+			note += " The host's policy only allows patching in its maintenance window, which is closed now (see maintenance_window). Submitting before it opens is refused and creates no run."
 		}
-		if _, err := uuid.Parse(in.RunID); err != nil {
-			return nil, nil, errors.New("invalid run UUID")
+	}
+	return previewOutput{PreviewID: id, ExpiresAt: expires, Preview: previewView(snapshot), Note: note, Notice: untrustedNotice}, nil
+}
+
+const maxRefusedItems = 20
+
+func refusalFields(err error) map[string]any {
+	out := map[string]any{"error": err.Error()}
+	var refusal interface{ RefusalDetails() map[string]interface{} }
+	if !errors.As(err, &refusal) || len(refusal.RefusalDetails()) == 0 {
+		return out
+	}
+	details, _ := cleanValue(refusal.RefusalDetails()).(map[string]any)
+	for k, v := range details {
+		if list, ok := v.([]any); ok && len(list) > maxRefusedItems {
+			details[k], details[k+"_total"] = list[:maxRefusedItems], len(list)
 		}
-		runs := store.NewPatchRunsStore(s.db)
-		run, err := runs.GetByID(ctx, in.RunID)
-		if err != nil || run == nil {
-			return nil, nil, errors.New("patch run not found")
-		}
-		out := map[string]any{}
-		if run.Status == "approved" {
-			execID, err := runs.ExecutionRunID(ctx, run.ID)
-			if err != nil {
-				return nil, nil, errors.New("unable to read patch run")
-			}
-			if execID != "" {
-				exec, err := runs.GetByID(ctx, execID)
-				if err != nil || exec == nil {
-					return nil, nil, errors.New("unable to read patch run")
-				}
-				out["approved_run_id"] = run.ID
-				run = exec
-			}
-		}
-		items, err := runs.ListFirstItems(ctx, run.ID, 101)
-		if err != nil {
-			return nil, nil, errors.New("unable to read patch items")
-		}
-		outcomes := []map[string]any{}
-		for i, it := range items {
-			if i >= 100 {
-				break
-			}
-			outcomes = append(outcomes, map[string]any{"result_code": it.ResultCode, "exit_code": it.ExitCode, "reboot_required": it.RebootRequired, "untrusted": map[string]any{"kind": clean(it.Kind, capOS), "status": clean(it.Status, capOS), "hresult": cleanPtr(it.Hresult, capOS), "title": clean(it.Title, capTitle)}})
-		}
-		for k, v := range map[string]any{"run_id": run.ID, "host_id": run.HostID, "status": run.Status, "scheduled_at": run.ScheduledAt, "started_at": run.StartedAt, "completed_at": run.CompletedAt, "reboot_required": run.RebootRequired, "items": outcomes, "items_truncated": len(items) > 100} {
-			out[k] = v
-		}
-		return nil, withNotice(out), nil
-	})
+	}
+	if len(details) > 0 {
+		out["details"] = details
+	}
+	return out
+}
+
+func untrustedError(summary string, fields map[string]any) error {
+	detail, _ := json.Marshal(map[string]any{"untrusted": cleanValue(fields)})
+	return errors.New(summary + ". Detail (" + untrustedNotice + "): " + string(detail))
 }
 
 func failedSubmission(result []byte) error {
-	var out struct {
-		Error string `json:"error"`
+	fields := map[string]any{}
+	_ = json.Unmarshal(result, &fields)
+	if message, _ := fields["error"].(string); message == "" {
+		fields["error"] = "the submission did not complete"
 	}
-	_ = json.Unmarshal(result, &out)
-	if out.Error == "" {
-		out.Error = "the submission did not complete"
-	}
-	detail, _ := json.Marshal(map[string]any{"untrusted": map[string]string{"error": clean(out.Error, capTitle)}})
-	return errors.New("patch submission failed and no job was created. Review the host and create a new preview if you still want to install these updates. Detail (" + untrustedNotice + "): " + string(detail))
+	return untrustedError("patch submission failed and no job was created. Review the host and create a new preview if you still want to install these updates", fields)
 }
 
-func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchRequestsStore, id string, owner store.MCPPatchRequestOwner, prior store.MCPPatchRequestState) (any, error) {
+func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchRequestsStore, id string, owner store.MCPPatchRequestOwner, prior store.MCPPatchRequestState) (*submitOutput, error) {
 	if prior.State == "submitting" {
 		run, err := store.NewPatchRunsStore(s.db).GetByID(ctx, prior.RunID)
 		if err == nil && run != nil {
@@ -222,7 +221,7 @@ func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchR
 			}
 			return nil, failedSubmission(raw)
 		default:
-			return withNotice(map[string]any{"preview_id": id, "run_id": prior.RunID, "submission_state": "submitting", "replayed": true, "note": "The submission is still being dispatched. Retry this same preview ID shortly or inspect the run ID with get_patch_run; do not submit a new preview."}), nil
+			return &submitOutput{PreviewID: id, RunID: prior.RunID, State: "submitting", Replayed: true, Notice: untrustedNotice, Note: "The submission is still being dispatched. Retry this same preview ID shortly or inspect the run ID with get_patch_run; do not submit a new preview."}, nil
 		}
 	}
 	if prior.State == "failed" {
@@ -232,18 +231,19 @@ func (s *Server) replaySubmission(ctx context.Context, requests *store.MCPPatchR
 	if len(prior.Result) > 0 {
 		_ = json.Unmarshal(prior.Result, &result)
 	}
-	out := map[string]any{"preview_id": id, "run_id": prior.RunID, "submission_state": prior.State, "untrusted": map[string]any{"result": cleanValue(result)}, "replayed": true, "note": "No additional job submitted. Inspect this run ID with get_patch_run; do not submit a new preview."}
+	out := &submitOutput{PreviewID: id, RunID: prior.RunID, State: prior.State, Untrusted: map[string]any{"result": cleanValue(result)}, Replayed: true, Notice: untrustedNotice,
+		Note: "No additional job submitted. Inspect this run ID with get_patch_run; do not submit a new preview."}
 	if awaitingApproval(result) {
-		out["awaiting_approval"] = true
-		out["note"] = out["note"].(string) + " " + awaitingApprovalNote
+		out.AwaitingApproval = true
+		out.Note += " " + awaitingApprovalNote
 	}
 	if mayLackSnapshot(result) {
-		out["note"] = out["note"].(string) + " " + noSnapshotNote
+		out.Note += " " + noSnapshotNote
 	}
-	return withNotice(out), nil
+	return out, nil
 }
 
-func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID string) (any, error) {
+func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID string) (*submitOutput, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return nil, errors.New("invalid preview UUID")
 	}
@@ -282,7 +282,7 @@ func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID 
 	state := "submitted"
 	if submitErr != nil {
 		state = "failed"
-		result = map[string]interface{}{"error": submitErr.Error()}
+		result = refusalFields(submitErr)
 	}
 	raw, err := json.Marshal(result)
 	if err != nil {
@@ -294,17 +294,15 @@ func (s *Server) submitPatch(ctx context.Context, id, userID, clientID, grantID 
 	if submitErr != nil {
 		return nil, failedSubmission(raw)
 	}
-	out := map[string]any{"preview_id": id, "run_id": runID, "submission_state": state, "untrusted": map[string]any{"result": cleanValue(result)}, "replayed": false}
+	out := &submitOutput{PreviewID: id, RunID: runID, State: state, Untrusted: map[string]any{"result": cleanValue(result)}, Notice: untrustedNotice}
 	var notes []string
 	if awaitingApproval(result) {
-		out["awaiting_approval"] = true
+		out.AwaitingApproval = true
 		notes = append(notes, awaitingApprovalNote)
 	}
 	if mayLackSnapshot(result) {
 		notes = append(notes, noSnapshotNote)
 	}
-	if len(notes) > 0 {
-		out["note"] = strings.Join(notes, " ")
-	}
-	return withNotice(out), nil
+	out.Note = strings.Join(notes, " ")
+	return out, nil
 }

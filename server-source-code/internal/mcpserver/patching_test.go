@@ -619,6 +619,7 @@ func TestMCPPatchRetryCarriesTheSubmitsSnapshotWarning(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newPatchFixture(t)
 			f.patching.WithReadiness(handler.NewGuestReadiness(f.db, agentregistry.New()))
+			f.s.slots.limits = func(int) (int, int) { return 2, 2 }
 			if tc.beforePreview != "" {
 				f.exec(tc.beforePreview, f.host)
 			}

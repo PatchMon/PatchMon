@@ -166,31 +166,24 @@ func TestPanickingToolIsLoggedAndAudited(t *testing.T) {
 }
 
 func TestEveryToolAnswersAfterAPanicAlsoWithoutItsAuditRow(t *testing.T) {
-	f := newPatchFixture(t)
+	f := newToolsFixture(t)
 	f.noFailedTools()
 	logs := f.captureLog()
 	f.s.db = toolPanicDB{f.db}
 	q := f.authorizeQuery()
 	q.Set("scope", strings.Join(scopes, " "))
 	token := f.fixture.token(q)
-	args := map[string]map[string]any{
-		"get_host": {"host_id": f.host}, "list_host_packages": {"host_id": f.host}, "list_host_updates": {"host_id": f.host}, "list_host_repositories": {"host_id": f.host},
-		"preview_selected_updates": {"host_id": f.host, "package_names": []string{f.names}}, "submit_selected_updates": {"preview_id": uuid.NewString()}, "get_patch_run": {"run_id": uuid.NewString()},
-	}
-	for tool := range toolScopes {
-		in := args[tool]
-		if in == nil {
-			in = map[string]any{}
-		}
+	for _, tl := range registry {
+		tool := tl.name
 		want := toolFailedText
 		if tool == "submit_selected_updates" {
 			want = submitFailedText
 		}
-		if text := failedText(t, f.callWithArgs(token, tool, in)); text != want {
+		if text := failedText(t, f.callWithArgs(token, tool, f.args(tool))); text != want {
 			t.Errorf("%s: %s", tool, text)
 		}
 	}
-	if n, audits := len(logs.lines(t, "MCP tool panicked")), len(logs.lines(t, "MCP audit write panicked")); n != len(toolScopes) || audits != len(toolScopes) {
+	if n, audits := len(logs.lines(t, "MCP tool panicked")), len(logs.lines(t, "MCP audit write panicked")); n != len(registry) || audits != len(registry) {
 		t.Errorf("%d tools and %d audit writes in the log", n, audits)
 	}
 }
