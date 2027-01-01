@@ -7,6 +7,7 @@ import ActivateStep, {
 import { licenseAPI } from "../../utils/api";
 import { SIGNUP_STATE_KEY } from "../../utils/licenceSignup";
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
 vi.mock("../../contexts/SettingsContext", () => ({
 	useSettings: () => ({
 		settings: { client_portal_url: "https://portal.example.invalid" },
@@ -138,8 +139,9 @@ describe("ActivateStep", () => {
 				fireEvent.click(
 					(await screen.findAllByRole("button", { name: button }))[0],
 				);
-				expect(onFinish).toHaveBeenCalledWith({ leaving: true });
+				await waitFor(() => expect(assign).toHaveBeenCalled());
 				const url = new URL(assign.mock.calls[0][0]);
+				expect(onFinish).toHaveBeenCalledWith({ leaving: true });
 				expect(url.origin + url.pathname).toBe(
 					"https://portal.example.invalid/customer-signup",
 				);

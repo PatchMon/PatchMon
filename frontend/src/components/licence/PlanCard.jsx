@@ -1,9 +1,5 @@
+import { usePortalSignup } from "../../hooks/usePortalSignup";
 import { countText } from "../../utils/licenceDisplay";
-import {
-	installUsage,
-	portalBaseURL,
-	startSignup,
-} from "../../utils/licenceSignup";
 import Headline from "./Headline";
 import Panel from "./Panel";
 import PortalButton from "./PortalButton";
@@ -54,23 +50,19 @@ const HostsUsed = ({ seats }) => {
 };
 
 const PlanAction = ({ action, account, onOpen }) => {
-	const { settings, status, linkTo } = account;
+	const { status, linkTo } = account;
+	const portal = usePortalSignup();
 	if (action === "pro") {
 		const installId = status?.install?.install_id;
 		return (
 			installId && (
 				<button
 					type="button"
-					onClick={() =>
-						startSignup(
-							portalBaseURL(settings),
-							installId,
-							installUsage(status),
-						)
-					}
-					className="btn-primary min-h-[44px] w-fit"
+					onClick={() => portal.signup(status, "Buy PRO")}
+					disabled={portal.busy}
+					className="btn-primary min-h-[44px] w-fit disabled:cursor-not-allowed disabled:opacity-50"
 				>
-					Buy PRO
+					{portal.text("Buy PRO")}
 				</button>
 			)
 		);

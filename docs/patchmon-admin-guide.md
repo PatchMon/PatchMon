@@ -513,8 +513,8 @@ On a self-hosted install the page has these parts.
 **Status bar** (top). The licence status (**Community**, **Active**, **Trial** with days left, **Grace period**, **Read-only** or **Not valid**), the name of your licence (for example **Community Registered** or **Pro**), how many hosts were active in the last 30 days, and the server's **Install ID** with a copy button. A licence is bound to this ID; the install fingerprint sent to the licence service also includes the Postgres cluster identifier, so restoring the database into a new Postgres cluster changes the fingerprint but not the install ID. On the right:
 
 - **Apply licence** opens a dialog with three tabs:
-  - **Licence key**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service.
-  - **Offline file**: **Download licence request**, send it to us, then **Upload licence file**. Offline licence files are not available yet: this version ships no offline signing key, so every offline licence file is refused; use an online licence key.
+  - **Licence key**: enter your licence key (`PMK1-...`) and click **Activate**. The server then renews the licence in the background. This needs outbound HTTPS from the server to the PatchMon licence service (by default `license.verify.patchmon.cloud`, port 443). If the server can't reach it, the dialog says why and what to change.
+  - **Offline file**: offline licence files are not available yet. This version ships no offline signing key, so it can't verify an offline licence file, and this tab says so instead of offering the steps. Use an online licence.
   - **Claim code**: paste or type a claim code from the PatchMon portal and click **Install**. PatchMon shows what the code installs and asks you to confirm, as described below.
 - **Buy PRO** takes you to the PatchMon client portal (see *Getting a licence from the portal* below). Once a licence is installed, this becomes **Manage in portal**, which opens the client portal in a new tab. During a trial, both show.
 
@@ -553,6 +553,28 @@ Under the status bar: the customer, the term end (not on a Community plan licenc
 Users with **Manage licence** also see **Unlock security on 25 hosts for free**, with a **Register free** button, as a banner on the dashboard of an unlicensed self-hosted install; **Dismiss** hides it for that user in that browser for 30 days.
 
 **Getting a licence from the portal.** **Buy PRO**, **Register free**, **See prices** and, on the Billing page, **Register to connect** take you to the PatchMon client portal, where you sign in or create an account. The link carries this server's install ID, the address you opened PatchMon at, so the portal can send you back, and the number of hosts active in the last 30 days and of enrolled macOS agents, so the portal can size the licence. Trials of PRO start in the portal. When you choose **Connect my server** in the portal, it returns you to **Settings > Licence** and the licence installs automatically. If you started from another browser tab or window, or reconnect a server from the portal, PatchMon first asks you to confirm. The dialog names the plan and the licensee, for example **Install the Pro licence for Example Ltd?**. When the server already holds a licence, it also says **This replaces your current licence** with that licence's plan and licensee. Only click **Install** if you started this from the PatchMon portal just now; otherwise click **Cancel** and nothing changes. If the link cannot be used, PatchMon shows why and offers no **Install** button. If your session has expired, sign in again and PatchMon returns you to **Settings > Licence** to finish. A link works once and expires: if it has expired or was already used, go back to the portal and choose **Connect my server** again. If PatchMon is on an http address, the portal shows a code to paste into **Apply licence**, **Claim code** instead of sending you back.
+
+**If this server can't reach the licence service.** When you click one of these buttons, PatchMon first checks whether the server can reach the licence service. The check takes 5 seconds at most and runs only when it is needed, never in the background. If the server can't reach it, PatchMon says so before you leave, with the reason, what to change and the address that CVE scanning needs as well. **Continue to the portal** goes there all the same, and **Stay here** closes the message.
+
+The server needs two outgoing connections, both https on port 443. PatchMon names the addresses your server is set up to use; these are the defaults:
+
+| Address | What it is for |
+|---|---|
+| `license.verify.patchmon.cloud` | The licence: installing and renewing it |
+| `api.cve.ms` | CVE scanning |
+
+If the server can't reach the licence service, PatchMon says one of these:
+
+| What PatchMon says | What to do for the licence |
+|---|---|
+| Contact with the licence service is turned off on this server | Allow outbound HTTPS to `license.verify.patchmon.cloud`, port 443, then remove `PATCHMON_LICENSE_ONLINE` from the server's environment and apply the change (`docker compose up -d server`; a plain restart keeps the old values) |
+| `PATCHMON_LICENSE_SERVER_URL` is set to an address this server can't use | Allow outbound HTTPS to `license.verify.patchmon.cloud`, port 443, then remove `PATCHMON_LICENSE_SERVER_URL` from the server's environment and apply the change (`docker compose up -d server`; a plain restart keeps the old values) |
+| This server got no answer | Allow outbound HTTPS to `license.verify.patchmon.cloud`, port 443. If a proxy is the only way out of your network, set `HTTPS_PROXY` in the server's environment (for example `HTTPS_PROXY=http://proxy.example.com:3128`) and apply the change; if it is set already, check that the proxy works. It applies to the server's other https connections too, so list internal addresses it should reach directly in `NO_PROXY` |
+| This server doesn't trust the certificate it gets | Exclude the address from HTTPS inspection for this server |
+| The certificate isn't valid at this server's date and time | Check the server's clock |
+| The licence service isn't working right now | Wait a few minutes |
+
+If you come back from the portal and the licence can't be installed, the Licence page says **Your licence is registered, but it couldn't be installed on this server**, with the same advice. Your browser tab keeps the portal's code, also when you reload the page. When the connection works, click **Try again**. If the licence on this server has changed in the meantime, PatchMon drops the code and replaces nothing. Signing out forgets the code too. The code lasts only a short time, normally 10 minutes: if it has expired, go back to the portal and choose **Connect my server** again. **Dismiss** forgets the code. Offline licence files are not available yet, so letting the server reach the licence service is the only way to install a licence. Even when they are, an offline file will cover the licence only: CVE scanning still needs the CVE service and an API key.
 
 On a self-hosted install, the first-time setup wizard offers the same plan table in its last step, **Activate**; see the Operator Guide, *First-Time Admin Setup*.
 

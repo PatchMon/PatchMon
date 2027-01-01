@@ -451,6 +451,7 @@ export const licenseAPI = {
 	getEntitlements: () => api.get("/license/entitlements"),
 	getStatus: () => api.get("/license/status"),
 	getSupport: () => api.get("/license/support"),
+	getReach: () => api.get("/license/reach", { timeout: 10000 }),
 	activate: (licenceKey) =>
 		api.post(
 			"/license/activate",
