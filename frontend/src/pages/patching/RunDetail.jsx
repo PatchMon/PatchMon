@@ -895,7 +895,7 @@ const RunDetail = () => {
 					{leftOutLines(run.patch_all_left_out).length > 0 && (
 						<div className="card p-4">
 							<h3 className="text-sm font-medium text-secondary-900 dark:text-white mb-1">
-								Still waiting on this host
+								Not part of Patch all, waiting on this host now
 							</h3>
 							<PatchAllLeftOut
 								leftOut={run.patch_all_left_out}

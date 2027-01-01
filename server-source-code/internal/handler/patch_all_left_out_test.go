@@ -35,6 +35,15 @@ func TestPatchAllLeftOutIsShownForWindowsHosts(t *testing.T) {
 			t.Errorf("%s: the finished run says %v is left", os, left)
 		}
 
+		if windows {
+			for status, dryRun := range map[string]bool{"cancelled": false, "declined": false, "approved": false, "validated": true, "failed": true} {
+				clarityExec(t, f.d, `UPDATE patch_runs SET status = $2, dry_run = $3 WHERE id = $1`, run, status, dryRun)
+				if got, shown := admin.getRun(f.h, run)["patch_all_left_out"]; shown {
+					t.Errorf("a %s run (dry run %v) says %v is left", status, dryRun, got)
+				}
+			}
+		}
+
 		_, preview := admin.call(f.h.PreviewRun, http.MethodGet, "/patching/preview-run?host_id="+host, nil, "")
 		plan, _ := preview["patch_all"].(map[string]any)
 		if (plan["updates"] == float64(1)) != windows {

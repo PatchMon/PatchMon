@@ -225,7 +225,9 @@ describe("RunDetail live to completed", () => {
 		});
 		renderPage();
 		expect(
-			await screen.findByText("Still waiting on this host"),
+			await screen.findByText(
+				"Not part of Patch all, waiting on this host now",
+			),
 		).toBeInTheDocument();
 		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
 			"1 driver update isn't included. Choose it with Patch selected.",

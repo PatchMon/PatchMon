@@ -57,5 +57,16 @@ export const onlyLeftOut = (plan) => {
 	};
 };
 
+// Said where Patch all has nothing to install but updates are waiting; null otherwise.
+export const patchAllHint = (plan, security = 0) => {
+	if (!onlyLeftOut(plan)) return null;
+	if (!security) return "This host is up to date with Patch all.";
+	const one = security === 1;
+	const choose = entries(plan.left_out).some(([r]) => r !== "not_patchable")
+		? ` Choose ${one ? "it" : "them"} with Patch selected.`
+		: "";
+	return `Patch all installs none of the waiting updates; ${security} ${one ? "is a security update" : "are security updates"}.${choose}`;
+};
+
 export const chooseLeftOutPath = (hostId, reason) =>
 	`/packages?${new URLSearchParams({ host: hostId, filter: "outdated", select: reason })}`;

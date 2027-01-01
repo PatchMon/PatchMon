@@ -130,7 +130,7 @@ import {
 	loadState,
 	nullWhenMissing,
 } from "../utils/loadErrors";
-import { onlyLeftOut } from "../utils/patchAllLeftOut";
+import { patchAllHint } from "../utils/patchAllLeftOut";
 import { patchingAPI, patchRunsToast } from "../utils/patchingApi";
 import {
 	APPLY_DELIVERY,
@@ -152,7 +152,6 @@ import DeleteConfirmationModal from "./hostdetail/DeleteConfirmationModal";
 import GuestsTab from "./hostdetail/GuestsTab";
 import HostPatchActions, {
 	hostSecurityPackagesKey,
-	UP_TO_DATE_WITH_PATCH_ALL,
 } from "./hostdetail/HostPatchActions";
 import PatchingRunOutput from "./hostdetail/PatchingRunOutput";
 
@@ -543,22 +542,24 @@ const HostDetail = () => {
 	});
 	const isFreeBSDHost = hostIsFreeBSD(host);
 	const showSELinux = showsSELinuxStatus(host);
-	const upToDateWithPatchAll = Boolean(onlyLeftOut(host?.patch_all));
-	const nothingToPatch =
-		host?.stats?.outdated_packages === 0 || upToDateWithPatchAll;
+	const nothingToPatch = host?.stats?.outdated_packages === 0;
+	const patchAllNote = patchAllHint(
+		host?.patch_all,
+		host?.stats?.security_updates,
+	);
 	const patchAllTitle = nothingToPatch
-		? upToDateWithPatchAll
-			? UP_TO_DATE_WITH_PATCH_ALL
-			: "Nothing to patch"
+		? "Nothing to patch"
 		: !wsStatus?.connected
 			? "Agent must be connected to patch"
-			: isWindowsHost
-				? "Install pending Windows updates and winget app upgrades on this host"
-				: isFreeBSDHost
-					? "Run pkg updates on this host"
-					: isMacOSHost(host)
-						? MACOS_PATCH_ALL_TITLE
-						: "Run system package updates on this host";
+			: patchAllNote
+				? patchAllNote
+				: isWindowsHost
+					? "Install pending Windows updates and winget app upgrades on this host"
+					: isFreeBSDHost
+						? "Run pkg updates on this host"
+						: isMacOSHost(host)
+							? MACOS_PATCH_ALL_TITLE
+							: "Run system package updates on this host";
 
 	const deleteHostMutation = useMutation({
 		mutationFn: (hostId) => adminHostsAPI.delete(hostId),
@@ -1993,7 +1994,7 @@ const HostDetail = () => {
 					<>
 						{canManagePatching() && (
 							<EmphasisFrame
-								active={host.stats?.outdated_packages > 0 && !nothingToPatch}
+								active={host.stats?.outdated_packages > 0 && !patchAllNote}
 							>
 								<Tooltip content={patchAllTitle} side="bottom" variant="label">
 									<button

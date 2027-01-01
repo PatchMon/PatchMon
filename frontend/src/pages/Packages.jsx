@@ -33,6 +33,7 @@ import CollapsibleSearch from "../components/layout/CollapsibleSearch";
 import PageHeader, { HeaderIconButton } from "../components/layout/PageHeader";
 import PageStats from "../components/layout/PageStats";
 import PatchWizard from "../components/PatchWizard";
+import PatchAllLeftOut from "../components/patching/PatchAllLeftOut";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import ModalPortal from "../components/ui/ModalPortal";
 import StatPill from "../components/ui/StatPill";
@@ -66,6 +67,7 @@ import { fetchHostPackages } from "../utils/hostPackages";
 import { isMacOSHost } from "../utils/hostPlatform";
 import { failedToLoad } from "../utils/loadErrors";
 import { packageCategoryLabel } from "../utils/packageCategory";
+import { patchAllHint } from "../utils/patchAllLeftOut";
 import { patchRunsToast } from "../utils/patchingApi";
 import {
 	isPacmanHost,
@@ -565,6 +567,10 @@ const Packages = () => {
 	});
 
 	const { data: scopedHost } = scopedHostQuery;
+	const patchAllNote =
+		canManagePatching() && scopedHost?.ws_status?.connected
+			? patchAllHint(scopedHost.patch_all, scopedHost.stats?.security_updates)
+			: null;
 	const noHostFigure = failedToLoad(scopedHostQuery) ? "-" : 0;
 	const noFleetFigure = dashboardClosed || statsFailed ? "-" : 0;
 
@@ -1258,6 +1264,7 @@ const Packages = () => {
 								type="button"
 								onClick={() => setShowPatchConfirmModal(true)}
 								aria-label="Patch all packages on this host"
+								aria-describedby={patchAllNote ? "patch-all-hint" : undefined}
 								className="btn-primary flex items-center gap-2 min-h-[44px] md:min-h-0"
 								title={
 									isWindowsHostFilter
@@ -1281,6 +1288,23 @@ const Packages = () => {
 					</>
 				}
 			/>
+
+			{isHostScoped && patchAllNote && (
+				<div className="mb-4">
+					<p
+						id="patch-all-hint"
+						className="text-sm text-secondary-600 dark:text-secondary-300"
+					>
+						{patchAllNote}
+					</p>
+					<PatchAllLeftOut
+						leftOut={scopedHost.patch_all.left_out}
+						hostId={hostFilter}
+						canChoose
+						className="mt-1"
+					/>
+				</div>
+			)}
 
 			{isHostScoped && (
 				<div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-4 text-sm text-secondary-700 dark:text-secondary-200">

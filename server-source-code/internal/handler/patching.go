@@ -936,6 +936,14 @@ func (h *PatchingHandler) PreviewRun(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func patchRunWasTried(status string) bool {
+	switch status {
+	case "completed", "failed", "timed_out", "agent_disconnected":
+		return true
+	}
+	return false
+}
+
 // patchAllPlan is nil for a host that is not Windows, and when it could not be read.
 func (h *PatchingHandler) patchAllPlan(ctx context.Context, host *models.Host) *store.PatchAllPlan {
 	plan, err := h.hosts.PatchAllPlan(ctx, host.ID, host.OSType)
@@ -1107,7 +1115,7 @@ func (h *PatchingHandler) GetRun(w http.ResponseWriter, r *http.Request) {
 				hosts["last_update"] = host.LastUpdate.UTC().Format(time.RFC3339)
 			}
 		}
-		if run.PatchType == "patch_all" && isTerminalPatchStatus(run.Status) {
+		if run.PatchType == "patch_all" && !run.DryRun && patchRunWasTried(run.Status) {
 			if plan := h.patchAllPlan(r.Context(), host); plan != nil {
 				resp["patch_all_left_out"] = plan.LeftOut
 			}

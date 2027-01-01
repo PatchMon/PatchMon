@@ -6,7 +6,7 @@ import PatchAllLeftOut from "../../components/patching/PatchAllLeftOut";
 import { APP_STORE_PATCH_NOTE, macRowSource } from "../../ee/macos/macosAgent";
 import { fetchHostPackages } from "../../utils/hostPackages";
 import { hostIsWindows } from "../../utils/hostPlatform";
-import { onlyLeftOut, patchAllCount } from "../../utils/patchAllLeftOut";
+import { patchAllCount, patchAllHint } from "../../utils/patchAllLeftOut";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
@@ -64,13 +64,9 @@ export const securityDisabledReason = ({
 	return null;
 };
 
-export const UP_TO_DATE_WITH_PATCH_ALL =
-	"This host is up to date with Patch all.";
-
-export const patchAllDisabledReason = ({ connected, outdated, plan }) => {
+export const patchAllDisabledReason = ({ connected, outdated }) => {
 	if (!connected) return OFFLINE_REASON;
 	if (outdated === 0) return "No updates are pending on this host.";
-	if (onlyLeftOut(plan)) return UP_TO_DATE_WITH_PATCH_ALL;
 	return null;
 };
 
@@ -112,8 +108,9 @@ const HostPatchActions = ({
 		failed,
 	});
 	const securityDisabled = loading || (!!securityReason && !failed);
-	const patchAllReason = patchAllDisabledReason({ connected, outdated, plan });
-	const reasons = [...new Set([securityReason, patchAllReason])].filter(
+	const patchAllReason = patchAllDisabledReason({ connected, outdated });
+	const hint = connected ? patchAllHint(plan, reported) : null;
+	const reasons = [...new Set([securityReason, patchAllReason, hint])].filter(
 		Boolean,
 	);
 
@@ -213,7 +210,7 @@ const HostPatchActions = ({
 						type="button"
 						onClick={onPatchAll}
 						disabled={!!patchAllReason}
-						aria-describedby={patchAllReason ? reasonsId : undefined}
+						aria-describedby={patchAllReason || hint ? reasonsId : undefined}
 						className="btn-outline flex items-center justify-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						<Wrench className="h-4 w-4" />

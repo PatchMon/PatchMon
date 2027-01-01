@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import Packages from "../../pages/Packages";
-import { packagesAPI } from "../../utils/api";
+import { dashboardAPI, packagesAPI } from "../../utils/api";
 
 vi.mock("../../contexts/ThemeContext", () => ({
 	useTheme: () => ({ isGlass: false }),
@@ -135,6 +135,44 @@ describe("a link that selects what Patch all leaves out", () => {
 		expect(packagesAPI.getAll).toHaveBeenCalledWith(
 			expect.objectContaining({ host: "h1", needsUpdate: "true", limit: 500 }),
 		);
+	});
+});
+
+describe("the Patch all hint for one host", () => {
+	const show = (connected, security_updates) => {
+		dashboardAPI.getHostDetail.mockResolvedValueOnce({
+			data: {
+				stats: { outdated_packages: 1, security_updates },
+				patch_all: { updates: 0, apps: 0, left_out: { optional: 1 } },
+				ws_status: { connected },
+			},
+		});
+		renderPage("/packages?host=h1");
+	};
+	const button = () =>
+		screen.findByRole("button", { name: "Patch all packages on this host" });
+
+	it.each([
+		[0, "This host is up to date with Patch all."],
+		[
+			1,
+			"Patch all installs none of the waiting updates; 1 is a security update. Choose it with Patch selected.",
+		],
+	])("stands beside the button, %i security updates", async (n, text) => {
+		show(true, n);
+		expect(await screen.findByText(text)).toBeInTheDocument();
+		expect(await button()).toBeEnabled();
+		expect(await button()).toHaveAccessibleDescription(text);
+		expect(
+			screen.getByRole("link", { name: "Choose it with Patch selected." }),
+		).toBeInTheDocument();
+	});
+
+	it("is not shown while the agent is offline", async () => {
+		show(false, 0);
+		await loaded();
+		await waitFor(() => expect(dashboardAPI.getHostDetail).toHaveBeenCalled());
+		expect(screen.queryByText(/up to date with Patch all/)).toBeNull();
 	});
 });
 

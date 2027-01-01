@@ -260,6 +260,49 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("the Patch all button in the header", () => {
+	const SECURITY_LEFT =
+		"Patch all installs none of the waiting updates; 1 is a security update. Choose it with Patch selected.";
+	const openWithLeftOut = (security_updates) => {
+		dashboardAPI.getHostDetail.mockResolvedValue({
+			data: {
+				...host,
+				os_type: "Windows 11",
+				stats: { ...host.stats, outdated_packages: 1, security_updates },
+				patch_all: { updates: 0, apps: 0, left_out: { optional: 1 } },
+			},
+		});
+		return renderAt();
+	};
+
+	it.each([
+		[0, "This host is up to date with Patch all."],
+		[1, SECURITY_LEFT],
+	])("stays on and says what is left, %i security updates", async (n, text) => {
+		const sentence = await openWithLeftOut(n);
+		const button = await screen.findByRole("button", {
+			name: `Patch all: ${text}`,
+		});
+		expect(button).toBeEnabled();
+		if (n > 0) expect(sentence).toHaveTextContent(SECURITY_LEFT);
+	});
+
+	it("does not call the host up to date while its agent is offline", async () => {
+		fetch.mockResolvedValue({
+			ok: true,
+			json: () => Promise.resolve({ data: { connected: false } }),
+		});
+		const sentence = await openWithLeftOut(0);
+		expect(
+			await screen.findByRole("button", {
+				name: "Patch all: Agent must be connected to patch",
+			}),
+		).toBeDisabled();
+		await waitFor(() => expect(sentence).toHaveTextContent(/offline/));
+		expect(sentence).not.toHaveTextContent(/up to date/);
+	});
+});
+
 describe("Host page tabs", () => {
 	it("lists the tabs in order and opens on Overview", async () => {
 		await renderAt();

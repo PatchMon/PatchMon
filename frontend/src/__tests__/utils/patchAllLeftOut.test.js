@@ -6,6 +6,7 @@ import {
 	onlyLeftOut,
 	patchAllCount,
 	patchAllCountText,
+	patchAllHint,
 } from "../../utils/patchAllLeftOut";
 
 const plan = (over) => ({ updates: 0, apps: 0, left_out: {}, ...over });
@@ -88,10 +89,29 @@ describe("the status sentence of a host with only such updates", () => {
 		);
 	});
 
-	it("keeps the usual words when a security update waits or Patch all has work", () => {
+	it("names a security update that Patch all leaves out", () => {
+		const hint =
+			"Patch all installs none of the waiting updates; 1 is a security update. Choose it with Patch selected.";
 		expect(sentence({ securityUpdatesCount: 1 })).toBe(
-			"win-01 is online; 1 security update is waiting.",
+			`win-01 is online. ${hint}`,
 		);
+		expect(sentence({ securityUpdatesCount: 1, needs_reboot: true })).toBe(
+			`win-01 is online; it needs a reboot. ${hint}`,
+		);
+		expect(patchAllHint(plan({ left_out: { not_patchable: 2 } }), 2)).toBe(
+			"Patch all installs none of the waiting updates; 2 are security updates.",
+		);
+	});
+
+	it("does not call an offline host up to date", () => {
+		for (const securityUpdatesCount of [0, 1]) {
+			expect(
+				sentence({ securityUpdatesCount }, { connected: false }),
+			).not.toMatch(/up to date|Patch all/);
+		}
+	});
+
+	it("keeps the usual words when Patch all has work", () => {
 		expect(
 			sentence({
 				updatesCount: 2,

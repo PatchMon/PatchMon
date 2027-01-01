@@ -311,6 +311,36 @@ describe("patching a host", () => {
 		});
 	});
 
+	it("says what a patch of all updates takes and leaves out on Windows", async () => {
+		const { server } = createServer({
+			host: {
+				...HOST,
+				os_type: "Windows 11",
+				patch_all: {
+					updates: 1,
+					apps: 1,
+					left_out: { driver: 1, not_patchable: 1 },
+				},
+			},
+			permissions: { ...MAY_ACT, can_view_packages: true },
+			answers: { "GET /packages": windowsPackages },
+		});
+		await openDialog(server, "Patch");
+		await dialog().findByText("2 updates are waiting for it on this host now.");
+		await dialog().findByText(
+			"1 driver update isn't included. Choose it with “Only packages I choose”.",
+		);
+		expect(
+			dialog().getByText(
+				"1 update isn't included, because PatchMon cannot install it on this host.",
+			),
+		).toBeInTheDocument();
+		fireEvent.click(
+			dialog().getByRole("radio", { name: /Only packages I choose/ }),
+		);
+		expect(dialog().queryByText(/driver update/)).toBeNull();
+	});
+
 	it("says so when the list of Windows updates does not load", async () => {
 		const { server } = createServer({
 			host: { ...HOST, os_type: "Windows Server 2022" },

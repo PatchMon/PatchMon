@@ -75,20 +75,20 @@ const openWizard = async () => {
 };
 
 describe("Patch all on a Windows host", () => {
-	const windowsHost = (patch_all, outdated_packages) => ({
+	const windowsHost = (patch_all, outdated_packages, security = 0) => ({
 		...linuxHost,
 		os_type: "Windows 11",
-		stats: { security_updates: 0, outdated_packages },
+		stats: { security_updates: security, outdated_packages },
 		patch_all,
 	});
-	const show = (host, canViewPackages = true) =>
+	const show = (host, { canViewPackages = true, connected = true } = {}) =>
 		render(
 			<QueryClientProvider client={new QueryClient()}>
 				<MemoryRouter>
 					<HostPatchActions
 						host={host}
 						hostId="h1"
-						connected
+						connected={connected}
 						onPatchAll={vi.fn()}
 						canViewPackages={canViewPackages}
 					/>
@@ -113,17 +113,36 @@ describe("Patch all on a Windows host", () => {
 		);
 	});
 
-	it("is off, with the reason, when only such updates are left", () => {
+	it("stays on, with a hint, when only such updates are left", () => {
 		show(windowsHost({ updates: 0, apps: 0, ...driver }, 1));
-		expect(patchAllButton()).toBeDisabled();
+		expect(patchAllButton()).toBeEnabled();
 		expect(patchAllButton()).toHaveTextContent("Patch all updates (0)");
-		expect(
-			screen.getByText(/This host is up to date with Patch all\./),
-		).toBeInTheDocument();
+		expect(patchAllButton()).toHaveAccessibleDescription(
+			/This host is up to date with Patch all\./,
+		);
+	});
+
+	it("does not call the host up to date while a security update waits", () => {
+		show(windowsHost({ updates: 0, apps: 0, left_out: { optional: 1 } }, 1, 1));
+		expect(patchAllButton()).toBeEnabled();
+		expect(patchAllButton()).toHaveAccessibleDescription(
+			"Patch all installs none of the waiting updates; 1 is a security update. Choose it with Patch selected.",
+		);
+		expect(screen.queryByText(/up to date/)).toBeNull();
+	});
+
+	it("says nothing about being up to date while the agent is offline", () => {
+		show(windowsHost({ updates: 0, apps: 0, ...driver }, 1), {
+			connected: false,
+		});
+		expect(patchAllButton()).toBeDisabled();
+		expect(screen.queryByText(/up to date/)).toBeNull();
 	});
 
 	it("gives no link to a user who cannot open the packages", () => {
-		show(windowsHost({ updates: 1, apps: 0, ...driver }, 2), false);
+		show(windowsHost({ updates: 1, apps: 0, ...driver }, 2), {
+			canViewPackages: false,
+		});
 		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
 			"1 driver update isn't included.",
 		);
