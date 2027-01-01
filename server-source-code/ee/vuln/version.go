@@ -4,8 +4,10 @@ import "strings"
 
 func compareVersions(family, a, b string) int {
 	switch family {
-	case "rpm":
+	case "rpm", "alpm":
 		return rpmCompare(a, b)
+	case "apk":
+		return apkCompare(a, b)
 	case "golang":
 		return semverCompare(a, b)
 	default:
@@ -140,10 +142,10 @@ func rpmvercmp(a, b string) int {
 	i, j := 0, 0
 	isAlnum := func(c byte) bool { return isDigit(c) || (c|0x20 >= 'a' && c|0x20 <= 'z') }
 	for i < len(a) || j < len(b) {
-		for i < len(a) && !isAlnum(a[i]) && a[i] != '~' {
+		for i < len(a) && !isAlnum(a[i]) && a[i] != '~' && a[i] != '^' {
 			i++
 		}
-		for j < len(b) && !isAlnum(b[j]) && b[j] != '~' {
+		for j < len(b) && !isAlnum(b[j]) && b[j] != '~' && b[j] != '^' {
 			j++
 		}
 		if (i < len(a) && a[i] == '~') || (j < len(b) && b[j] == '~') {
@@ -151,6 +153,19 @@ func rpmvercmp(a, b string) int {
 				return 1
 			}
 			if j >= len(b) || b[j] != '~' {
+				return -1
+			}
+			i++
+			j++
+			continue
+		}
+		if (i < len(a) && a[i] == '^') || (j < len(b) && b[j] == '^') {
+			switch {
+			case i >= len(a):
+				return -1
+			case j >= len(b), a[i] != '^':
+				return 1
+			case b[j] != '^':
 				return -1
 			}
 			i++

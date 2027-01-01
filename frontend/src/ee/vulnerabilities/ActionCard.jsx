@@ -5,6 +5,7 @@ import {
 	FileWarning,
 	Network,
 	Package,
+	RefreshCw,
 	RotateCcw,
 	Shield,
 	ShieldAlert,
@@ -18,6 +19,7 @@ import {
 	actionHosts,
 	actionPackageNames,
 	canPatchAction,
+	FIXING_KINDS,
 	priorityMeta,
 } from "./vulnUtils";
 
@@ -25,6 +27,8 @@ export const ACTION_ICONS = {
 	upgrade_package: Package,
 	update_application: AppWindow,
 	reboot: RotateCcw,
+	update_agent: RefreshCw,
+	mitigate_not_offered: ShieldAlert,
 	mitigate_no_fix: ShieldAlert,
 	close_port: Network,
 	enable_firewall: Shield,
@@ -127,7 +131,7 @@ const ActionCard = ({
 					<div className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
 						<Impact
 							value={impact.cves || 0}
-							label={impact.cves === 1 ? "CVE fixed" : "CVEs fixed"}
+							label={`${impact.cves === 1 ? "CVE" : "CVEs"}${FIXING_KINDS.has(action.kind) ? " fixed" : ""}`}
 						/>
 						<Impact
 							value={impact.critical || 0}

@@ -53,10 +53,19 @@ const VulnStats = ({ summary, goTo }) => {
 			<StatPill
 				icon={Wrench}
 				iconClass="text-success-600"
-				label="Fixable now"
+				label="Fix available"
 				short="Fixable"
 				value={<CountUp value={totals.fixable ?? 0} />}
-				suffix={totals.no_fix ? `${totals.no_fix} no fix` : undefined}
+				suffix={
+					[
+						totals.not_offered &&
+							`${totals.not_offered.toLocaleString("en-GB")} fix not in your repositories`,
+						totals.no_fix &&
+							`${totals.no_fix.toLocaleString("en-GB")} no fix yet`,
+					]
+						.filter(Boolean)
+						.join(", ") || undefined
+				}
 				onClick={() => goTo("cves", { status: "fixable" })}
 			/>
 			<StatPill

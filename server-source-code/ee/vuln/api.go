@@ -362,8 +362,8 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 		handler.Error(w, http.StatusInternalServerError, "Failed to load scans")
 		return
 	}
-	totals := map[string]int{"hosts_not_checked": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
-	fix := map[string]int{"fixable": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
+	totals := map[string]int{"hosts_not_checked": 0, "cves": 0, "critical": 0, "high": 0, "medium": 0, "low": 0, "kev": 0, "fixable": 0, "not_offered": 0, "no_fix": 0, "reboot_pending": 0, "hosts_scanned": 0, "hosts_total": len(states), "exposed": 0, "unconfirmed": 0, "unknown": 0}
+	fix := map[string]int{"fixable": 0, "not_offered": 0, "no_fix": 0, "reboot": 0, "mitigated": 0, "unconfirmed": 0}
 	for _, c := range cves {
 		if c.Status == statusUnconfirmed {
 			totals["unconfirmed"] += c.N
@@ -386,6 +386,9 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 			fix["fixable"] += c.N
 		case statusRebootRequired:
 			fix["reboot"] += c.N
+		case statusNotOffered:
+			totals["not_offered"] += c.N
+			fix["not_offered"] += c.N
 		case statusNoFix:
 			totals["no_fix"] += c.N
 			fix["no_fix"] += c.N
@@ -427,7 +430,8 @@ func (a *api) summary(w http.ResponseWriter, r *http.Request) {
 	}
 	top := []map[string]any{}
 	for _, p := range packages {
-		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion})
+		top = append(top, map[string]any{"name": p.Name, "cves": p.CVEs, "hosts": p.Hosts, "max_severity": p.MaxSeverity, "fix_version": p.FixVersion,
+			"offered_fix_version": p.OfferedFix, "fixable": p.Fixable, "reboot": p.Reboot, "not_offered": p.NotOffered, "no_fix": p.NoFix, "unconfirmed": p.Unconfirmed})
 	}
 	var cveLimit any
 	if limited {
@@ -687,7 +691,7 @@ func hostRow(s db.ListVulnHostStatesRow, limitReason string, limitValue any) map
 		"limit_reason": optionalText(limitReason), "limit_value": value,
 		"host_id": s.HostID, "hostname": s.Hostname, "os": strings.TrimSpace(s.OsType + " " + s.OsVersion), "scanned": s.Scanned,
 		"risk": round1(s.Risk), "cves": s.Cves, "critical": s.Critical, "high": s.High, "medium": s.Medium, "low": s.Low,
-		"kev": s.Kev, "fixable": s.Fixable, "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
+		"kev": s.Kev, "fixable": s.Fixable, "reboot": s.Reboot, "not_offered": notOffered(s), "no_fix": s.NoFix, "reboot_pending": s.RebootRequired || s.Reboot > 0,
 		"exposed": s.Exposed, "firewall": map[string]any{"backend": s.FirewallBackend, "active": s.FirewallActive},
 		"findings": s.Findings, "unconfirmed": s.Unconfirmed, "last_scan_at": tsPtr(s.LastScanAt),
 	}
@@ -767,7 +771,7 @@ func (a *api) getHost(w http.ResponseWriter, r *http.Request) {
 			resp["no_version"] = unversioned(&parsed)
 			resp["os"], resp["kernel"], resp["firewall"] = parsed.OS, parsed.Kernel, parsed.Firewall
 			resp["listening"], resp["users"], resp["websites"] = nonNil(parsed.Listening), nonNil(parsed.Users), nonNil(parsed.Websites)
-			resp["unmanaged"], resp["collector_errors"] = nonNil(parsed.Unmanaged), nonNil(parsed.CollectorErrors)
+			resp["unmanaged"], resp["collector_errors"] = nonNil(readAgentBuilds(ctx).others(parsed.Unmanaged)), nonNil(parsed.CollectorErrors)
 		}
 	}
 	if clientscope.IsClient(ctx) {

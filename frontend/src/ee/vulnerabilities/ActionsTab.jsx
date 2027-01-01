@@ -133,7 +133,7 @@ const ActionsTab = ({
 					severity and reach.{" "}
 					{filtered.length > 0 && (
 						<>
-							Doing all {filtered.length} resolves up to{" "}
+							Doing all {filtered.length} covers up to{" "}
 							<strong className="text-secondary-900 dark:text-white">
 								{impact.cves.toLocaleString("en-GB")} CVEs
 							</strong>

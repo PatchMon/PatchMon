@@ -46,7 +46,7 @@ const CLOSED_TEXT = [
 	/\bnotes\b/i,
 	/terminal/i,
 	/\balerts?\b/i,
-	/(?<!source )repositories/i,
+	/(?<!source |fix not in your )repositories/i,
 	/calendar/i,
 	/\bMCP\b/,
 	/newsletter/i,

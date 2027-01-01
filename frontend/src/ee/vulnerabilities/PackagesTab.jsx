@@ -19,7 +19,7 @@ import {
 import { SortTh, useSortable } from "./sortable";
 import { useNothingChecked, useVulnCoverage } from "./useVulnCoverage";
 import { vulnAPI, vulnKeys } from "./vulnApi";
-import { severityRank } from "./vulnUtils";
+import { packageFixStates, severityRank, statusMeta } from "./vulnUtils";
 
 const ACCESSORS = {
 	name: (p) => p.name,
@@ -34,6 +34,22 @@ const versions = (p) =>
 	(p.binaries || p.installed_versions || p.versions || [])
 		.filter(Boolean)
 		.join(", ");
+
+const PackageFix = ({ pkg }) => (
+	<div className="flex flex-col items-start gap-1">
+		{packageFixStates(pkg).map(({ status, version, fixedIn }) => (
+			<span
+				key={status}
+				className={statusMeta(status).badge}
+				title={
+					fixedIn ? `Fixed in ${fixedIn}` : version && statusMeta(status).label
+				}
+			>
+				{version || statusMeta(status).label}
+			</span>
+		))}
+	</div>
+);
 
 const PatchButton = ({ pkg, onPatch }) => (
 	<button
@@ -166,24 +182,10 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 										</td>
 										<td className={`${TD_CLASS} tabular-nums`}>{p.hosts}</td>
 										<td className={`${TD_CLASS} font-mono text-xs`}>
-											{p.fix_version ? (
-												<span className="badge-success">{p.fix_version}</span>
-											) : (
-												<span
-													className={
-														Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
-															? "badge-secondary"
-															: "badge-danger"
-													}
-												>
-													{Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
-														? "Awaiting distro fix"
-														: "No fix yet"}
-												</span>
-											)}
+											<PackageFix pkg={p} />
 										</td>
 										<td className={`${TD_CLASS} text-right`}>
-											{canManage && p.fix_version && (
+											{canManage && Number(p.fixable) > 0 && (
 												<PatchButton pkg={p} onPatch={onPatch} />
 											)}
 										</td>
@@ -223,24 +225,8 @@ const PackagesTab = ({ canManage, onPatch, onViewCves }) => {
 									</span>
 								</div>
 								<div className="pt-2 border-t border-secondary-200 dark:border-secondary-600 flex items-center justify-between gap-2">
-									{p.fix_version ? (
-										<span className="badge-success font-mono">
-											Fix: {p.fix_version}
-										</span>
-									) : (
-										<span
-											className={
-												Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
-													? "badge-secondary"
-													: "badge-danger"
-											}
-										>
-											{Number(p.no_fix) === 0 && Number(p.unconfirmed) > 0
-												? "Awaiting distro fix"
-												: "No fix yet"}
-										</span>
-									)}
-									{canManage && p.fix_version && (
+									<PackageFix pkg={p} />
+									{canManage && Number(p.fixable) > 0 && (
 										<PatchButton pkg={p} onPatch={onPatch} />
 									)}
 								</div>

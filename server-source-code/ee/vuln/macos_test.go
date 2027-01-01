@@ -67,7 +67,7 @@ func TestClassifyMacOS(t *testing.T) {
 	for _, r := range rows {
 		status[r.CVE] = r
 	}
-	want := map[string]string{"CVE-2026-1": statusFixable, "CVE-2026-4": statusFixable, "CVE-2026-5": statusNoFix, "CVE-2026-6": statusNoFix, "CVE-2026-7": statusFixable, "CVE-2026-9": statusNoFix}
+	want := map[string]string{"CVE-2026-1": statusNotOffered, "CVE-2026-4": statusFixable, "CVE-2026-5": statusNotOffered, "CVE-2026-6": statusNoFix, "CVE-2026-7": statusNotOffered, "CVE-2026-9": statusNoFix}
 	if len(status) != len(want) {
 		t.Fatalf("rows %+v", rows)
 	}
@@ -122,7 +122,7 @@ func TestNotMacOS(t *testing.T) {
 func TestApplicationAction(t *testing.T) {
 	fixed := "132.0.6834.83"
 	rows := []hostVuln{
-		{"h", "mac", vulnGroup{CveID: "CVE-2026-1", PackageName: "Google Chrome", SourcePackage: "Google Chrome", Source: "application", Status: statusFixable, cve: &cveFacts{Severity: "high"}, FixedVersion: &fixed}},
+		{"h", "mac", vulnGroup{CveID: "CVE-2026-1", PackageName: "Google Chrome", SourcePackage: "Google Chrome", Source: "application", Status: statusNotOffered, cve: &cveFacts{Severity: "high"}, FixedVersion: &fixed}},
 	}
 	acts := actionsOf(rows)
 	if len(acts) != 1 || acts[0].Kind != "update_application" || acts[0].CanPatch || acts[0].Title != "Update Google Chrome to "+fixed+" on 1 host" {

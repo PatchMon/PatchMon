@@ -44,10 +44,43 @@ export const severityRank = (severity) => severityMeta(severity).rank;
 export const STATUS_META = {
 	fixable: { label: "Fix available", badge: "badge-success" },
 	reboot_required: { label: "Reboot to apply", badge: "badge-warning" },
+	not_offered: {
+		label: "Fix not in your repositories",
+		badge: "badge-warning",
+	},
 	no_fix: { label: "No fix yet", badge: "badge-danger" },
 	unconfirmed: { label: "Awaiting distro fix", badge: "badge-secondary" },
 	mitigated: { label: "Mitigated", badge: "badge-primary" },
 	resolved: { label: "Resolved", badge: "badge-secondary" },
+};
+
+export const FIXING_KINDS = new Set([
+	"upgrade_package",
+	"update_application",
+	"reboot",
+]);
+
+const PACKAGE_COUNTS = {
+	fixable: "fixable",
+	reboot_required: "reboot",
+	not_offered: "not_offered",
+	no_fix: "no_fix",
+	unconfirmed: "unconfirmed",
+};
+
+export const packageFixStates = (pkg) => {
+	const states = [
+		{
+			status: "fixable",
+			version: pkg?.offered_fix_version || STATUS_META.fixable.label,
+		},
+		{ status: "reboot_required" },
+		{ status: "not_offered", fixedIn: pkg?.fix_version },
+		{ status: "no_fix" },
+		{ status: "unconfirmed" },
+	].filter(({ status }) => Number(pkg?.[PACKAGE_COUNTS[status]]) > 0);
+	const open = states.filter(({ status }) => status !== "unconfirmed");
+	return open.length > 0 ? open : states;
 };
 
 export const statusMeta = (status) =>
@@ -60,6 +93,8 @@ export const ACTION_KINDS = [
 	"upgrade_package",
 	"update_application",
 	"reboot",
+	"update_agent",
+	"mitigate_not_offered",
 	"mitigate_no_fix",
 	"close_port",
 	"enable_firewall",
@@ -72,7 +107,9 @@ export const ACTION_KIND_LABELS = {
 	upgrade_package: "Upgrade packages",
 	update_application: "Update applications",
 	reboot: "Reboot",
-	mitigate_no_fix: "Mitigate (no fix)",
+	update_agent: "Update PatchMon agent",
+	mitigate_not_offered: "Fix not in your repositories",
+	mitigate_no_fix: "No fix yet",
 	close_port: "Close ports",
 	enable_firewall: "Enable firewall",
 	lock_user: "Lock users",

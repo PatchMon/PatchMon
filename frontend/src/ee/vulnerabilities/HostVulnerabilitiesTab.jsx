@@ -244,7 +244,7 @@ const HostVulnerabilitiesTab = ({ hostId, hostName }) => {
 							tone="text-danger-700 dark:text-danger-300"
 						/>
 						<Stat
-							label="Fixable"
+							label="Fix available"
 							value={host.fixable}
 							tone="text-success-600 dark:text-success-400"
 						/>

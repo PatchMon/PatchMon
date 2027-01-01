@@ -60,6 +60,18 @@ func Register(lic *license.Service) {
 			return &policyScanWorker{o: o, lic: lic}
 		},
 	})
+	queue.RegisterModuleTask(queue.ModuleTask{
+		Type:    queue.TypeVulnRestate,
+		Queue:   queue.QueueContextWork,
+		Handler: func(o queue.MuxOpts) asynq.Handler { return &restateWorker{o: o} },
+	})
+	queue.RegisterModuleTask(queue.ModuleTask{
+		Type:    taskRestateSweep,
+		Queue:   queue.QueueContextWork,
+		Cron:    "*/2 * * * *",
+		Unique:  90 * time.Second,
+		Handler: func(o queue.MuxOpts) asynq.Handler { return &restateSweeper{o: o} },
+	})
 	server.RegisterModuleRoutes(server.ModuleRoutes{
 		Agent: func(r chi.Router, d server.ModuleDeps) {
 			a := &api{d: d, cve: client}

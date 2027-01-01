@@ -44,9 +44,13 @@ type packageAgg struct {
 	Hosts       int      `json:"hosts"`
 	MaxSeverity string   `json:"max_severity"`
 	FixVersion  *string  `json:"fix_version"`
-	Fixable     int      `json:"fixable"`
-	NoFix       int      `json:"no_fix"`
-	Unconfirmed int      `json:"unconfirmed"`
+	// OfferedFix is the newest fixed version that the repositories of a host offer.
+	OfferedFix  *string `json:"offered_fix_version"`
+	Fixable     int     `json:"fixable"`
+	Reboot      int     `json:"reboot"`
+	NotOffered  int     `json:"not_offered"`
+	NoFix       int     `json:"no_fix"`
+	Unconfirmed int     `json:"unconfirmed"`
 }
 
 func packageKey(r *vulnGroup) string {
@@ -91,12 +95,12 @@ type actionGroup struct {
 	targets  int
 	target   string
 	exposed  bool
-	fixKnown bool
 	maxFixed string
 }
 
 func rowFamily(r *vulnGroup) string {
-	if r.Source == "unmanaged" {
+	switch r.Source {
+	case "unmanaged", sourceAgent, sourceAgentUpdate:
 		return "golang"
 	}
 	return "deb"
@@ -117,9 +121,6 @@ func (g *actionGroup) add(r *vulnGroup) {
 		target = *r.CandidateVersion
 	} else if r.FixedVersion != nil {
 		target = *r.FixedVersion
-	}
-	if r.FixedVersion != nil && *r.FixedVersion != "" {
-		g.fixKnown = true
 	}
 	if target != "" {
 		if g.targets == 0 || g.targets == 1 && g.target != target {
@@ -242,12 +243,13 @@ func cvePriority(a action, sev int) int {
 
 // actionSum adds up vulnerabilities by what to do about them.
 type actionSum struct {
-	upgrade, noFix, unmanaged, apps, kernels map[string]*actionGroup
-	reboot                                   *actionGroup
+	upgrade, notOffered, noFix, unmanaged, agents, apps, kernels map[string]*actionGroup
+	reboot                                                       *actionGroup
 }
 
 func newActionSum() *actionSum {
-	return &actionSum{upgrade: map[string]*actionGroup{}, noFix: map[string]*actionGroup{}, unmanaged: map[string]*actionGroup{}, apps: map[string]*actionGroup{},
+	return &actionSum{upgrade: map[string]*actionGroup{}, notOffered: map[string]*actionGroup{}, noFix: map[string]*actionGroup{},
+		unmanaged: map[string]*actionGroup{}, agents: map[string]*actionGroup{}, apps: map[string]*actionGroup{},
 		kernels: map[string]*actionGroup{}, reboot: newGroup()}
 }
 
@@ -268,12 +270,18 @@ func (s *actionSum) group(r *vulnGroup) *actionGroup {
 		return of(s.kernels, k)
 	case r.Status == statusRebootRequired:
 		return s.reboot
-	case r.Source == "application" && r.Status == statusFixable:
+	case r.Source == sourceAgent:
+		return nil
+	case r.Source == sourceAgentUpdate:
+		return of(s.agents, r.SourcePackage)
+	case r.Source == "application" && (r.Status == statusFixable || r.Status == statusNotOffered):
 		return of(s.apps, r.PackageName)
 	case r.Source == "unmanaged" || r.Source == "website":
 		return of(s.unmanaged, r.SourcePackage)
 	case r.Status == statusFixable:
 		return of(s.upgrade, packageKey(r))
+	case r.Status == statusNotOffered && severityRank[r.cve.Severity] >= 3:
+		return of(s.notOffered, packageKey(r))
 	case r.Status == statusNoFix && severityRank[r.cve.Severity] >= 3:
 		return of(s.noFix, packageKey(r))
 	}
@@ -294,7 +302,7 @@ func (s *actionSum) addHost(r *vulnGroup, id, name string) {
 }
 
 func (s *actionSum) build(findings []db.ListFindingsRow, states []db.ListVulnHostStatesRow) []action {
-	upgrade, noFix, unmanaged, apps, kernels, reboot := s.upgrade, s.noFix, s.unmanaged, s.apps, s.kernels, s.reboot
+	upgrade, unmanaged, apps, kernels, reboot := s.upgrade, s.unmanaged, s.apps, s.kernels, s.reboot
 	var out []action
 	for name, g := range upgrade {
 		a := g.build("upgrade_package:"+name, "upgrade_package")
@@ -314,18 +322,27 @@ func (s *actionSum) build(findings []db.ListFindingsRow, states []db.ListVulnHos
 		}
 		out = append(out, a)
 	}
-	for name, g := range noFix {
-		a := g.build("mitigate_no_fix:"+name, "mitigate_no_fix")
-		a.Priority = 3
-		if a.Impact.KEV > 0 || g.exposed {
-			a.Priority = 2
+	mitigate := func(groups map[string]*actionGroup, kind, state, advice string) {
+		for name, g := range groups {
+			a := g.build(kind+":"+name, kind)
+			a.Priority = 3
+			if a.Impact.KEV > 0 || g.exposed {
+				a.Priority = 2
+			}
+			a.Title = fmt.Sprintf("Mitigate %s in %s: %s", plural(a.Impact.CVEs, "CVE", "CVEs"), name, state)
+			a.Why = impactWhy(a) + ". " + advice
+			out = append(out, a)
 		}
-		a.Title = fmt.Sprintf("Mitigate %s in %s (no fix available)", plural(a.Impact.CVEs, "CVE", "CVEs"), name)
-		a.Why = impactWhy(a) + " with no fixed version in the configured repositories. Limit network exposure, disable the affected feature or remove the package if it is not needed."
-		if g.fixKnown {
-			a.Title = fmt.Sprintf("Mitigate %s in %s (fix not offered by the host's repositories)", plural(a.Impact.CVEs, "CVE", "CVEs"), name)
-			a.Why = impactWhy(a) + ". A fixed version exists upstream, but the configured repositories do not offer it: refresh the package lists, enable the security or ESM repository, or limit network exposure until it arrives."
-		}
+	}
+	mitigate(s.notOffered, "mitigate_not_offered", "fix not in your repositories",
+		"A fixed version exists, but the repositories of these hosts do not offer it. Refresh the package lists, enable the security or ESM repository, or limit network exposure until it arrives.")
+	mitigate(s.noFix, "mitigate_no_fix", "no fix yet",
+		"Nobody has published a fixed version. Limit network exposure, disable the affected feature or remove the package if it is not needed.")
+	for path, g := range s.agents {
+		a := g.build("update_agent:"+path, "update_agent")
+		a.Priority = max(cvePriority(a, g.maxSeverity()), 2)
+		a.Title = "Update the PatchMon agent on " + plural(a.Impact.Hosts, "host", "hosts")
+		a.Why = fmt.Sprintf("This server has a newer agent. The components of the agent that runs now carry %s.", impactWhy(a))
 		out = append(out, a)
 	}
 	for name, g := range apps {
@@ -347,6 +364,10 @@ func (s *actionSum) build(findings []db.ListFindingsRow, states []db.ListVulnHos
 		}
 		a.Title = fmt.Sprintf("Rebuild or update %s", path)
 		a.Why = fmt.Sprintf("No package manager owns it, so normal patching never reaches it. Its components carry %s.", impactWhy(a))
+		if slices.Contains(agentPaths, path) {
+			a.Title = "Check " + path
+			a.Why = fmt.Sprintf("It runs from the path of the PatchMon agent but is not a PatchMon agent build this server knows. Its components carry %s.", impactWhy(a))
+		}
 		out = append(out, a)
 	}
 
@@ -433,6 +454,9 @@ func (s *actionSum) build(findings []db.ListFindingsRow, states []db.ListVulnHos
 			prio = findingPriority(f.Severity)
 		case "unmanaged":
 			if _, ok := unmanaged[f.Ref]; ok {
+				continue
+			}
+			if g := s.agents[f.Ref]; g != nil && g.hosts[f.HostID] != "" {
 				continue
 			}
 			key, kind = "investigate_unmanaged:"+f.Ref, "investigate_unmanaged"

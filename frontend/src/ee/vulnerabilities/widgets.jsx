@@ -21,7 +21,7 @@ import { useGlassSegmented } from "../../components/glass/useGlassSegmented";
 import { ChartCardHeader } from "../../components/ui/CardLinkIcon";
 import { useTheme } from "../../contexts/ThemeContext";
 import { formatDateOnly } from "../../utils/api";
-import { severityMeta } from "./vulnUtils";
+import { packageFixStates, severityMeta, statusMeta } from "./vulnUtils";
 
 ChartJS.register(
 	ArcElement,
@@ -41,6 +41,12 @@ export const FIXABILITY_SLICES = [
 		label: "Reboot to apply",
 		hex: "#f97316",
 		filter: "reboot_required",
+	},
+	{
+		key: "not_offered",
+		label: "Fix not in your repositories",
+		hex: "#8B5CF6",
+		filter: "not_offered",
 	},
 	{ key: "no_fix", label: "No fix yet", hex: "#EF4444", filter: "no_fix" },
 	{
@@ -351,15 +357,16 @@ export const TopPackages = ({ packages, onPackage, onViewAll, coverage }) => {
 											<span className="hidden sm:inline">
 												· {p.hosts} {p.hosts === 1 ? "host" : "hosts"}
 											</span>
-											{p.fix_version ? (
-												<span className="badge-success hidden md:inline-flex">
-													Fix ready
-												</span>
-											) : (
-												<span className="badge-danger hidden md:inline-flex">
-													No fix
-												</span>
-											)}
+											{packageFixStates(p)
+												.slice(0, 1)
+												.map(({ status }) => (
+													<span
+														key={status}
+														className={`${statusMeta(status).badge} hidden md:inline-flex`}
+													>
+														{statusMeta(status).label}
+													</span>
+												))}
 										</span>
 									</span>
 								</button>

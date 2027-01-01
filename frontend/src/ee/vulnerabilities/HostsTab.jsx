@@ -188,7 +188,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 									<SortTh label="Critical" field="critical" sort={sort} />
 									<SortTh label="High" field="high" sort={sort} />
 									<SortTh label="KEV" field="kev" sort={sort} />
-									<SortTh label="Fixable" field="fixable" sort={sort} />
+									<SortTh label="Fix available" field="fixable" sort={sort} />
 									<th className={TH_CLASS}>Reboot</th>
 									<SortTh label="Exposed" field="exposed" sort={sort} />
 									<th className={TH_CLASS}>Firewall</th>
