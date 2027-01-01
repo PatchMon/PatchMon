@@ -18,8 +18,6 @@ import (
 	"patchmon-agent/internal/system"
 	"patchmon-agent/internal/winsec"
 	"patchmon-agent/pkg/models"
-
-	"github.com/shirou/gopsutil/v4/host"
 )
 
 // The agent reports rebooting before the restart can fire, so the delay is never shorter than this.
@@ -85,15 +83,9 @@ func clampRebootDelay(seconds int) int {
 	return min(max(seconds, minRebootDelaySeconds), privileged.MaxRebootDelaySeconds)
 }
 
+// currentBootTime must be the time that reports send. The machine's own, in a container, would complete a reboot that never happened.
 func currentBootTime() *time.Time {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	secs, err := host.BootTimeWithContext(ctx)
-	if err != nil || secs == 0 {
-		return nil
-	}
-	t := time.Unix(int64(secs), 0).UTC()
-	return &t
+	return system.New(logger).BootTime()
 }
 
 type rebootReporter func(status, message string, bootTime *time.Time) error

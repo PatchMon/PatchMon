@@ -19,10 +19,12 @@ func TestTheStartupPingCarriesOnlyTheBootTime(t *testing.T) {
 	}
 }
 
-func TestTheStartupPingAndTheReportAgreeOnTheBootTime(t *testing.T) {
+func TestEveryMessageAgreesOnTheBootTime(t *testing.T) {
 	d := system.New(logger)
-	alone, report := d.BootTime(), d.GetSystemInfo().BootTime
-	if alone == nil || report == nil || alone.Sub(*report).Abs() > 30*time.Second {
-		t.Errorf("startup %v, report %v", alone, report)
+	report := d.GetSystemInfo().BootTime
+	for name, got := range map[string]*time.Time{"startup": d.BootTime(), "reboot": currentBootTime()} {
+		if got == nil || report == nil || got.Sub(*report).Abs() > 30*time.Second {
+			t.Errorf("%s %v, report %v", name, got, report)
+		}
 	}
 }
