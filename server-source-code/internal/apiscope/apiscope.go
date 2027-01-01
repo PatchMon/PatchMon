@@ -79,7 +79,7 @@ var resources = []Resource{
 	{Key: "patching", Label: "Patching", Description: "Patch runs and dry runs", Actions: []Action{
 		{Key: "get", Label: "Read", Description: "List patch runs, read their output, and see when a run on a host would start and what stands in its way", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
 		{Key: "dry_run", Label: "Dry run", Description: "Start dry runs, which install nothing", Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Writes: true},
-		{Key: "run", Label: "Run", Description: "Start and retry patch runs. Host Policies and approvals apply as for a run started by hand. A run that may reboot its host also needs Reboots: Reboot",
+		{Key: "run", Label: "Run", Description: "Start and retry patch runs. Host Policies and approvals apply as for a run started by hand. A run that starts now skips the start time of the policy, and no run waits for its maintenance window. A run that may reboot its host also needs Reboots: Reboot",
 			Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Writes: true},
 		{Key: "stop", Label: "Stop", Description: "Stop a patch run", Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Writes: true},
 	}},

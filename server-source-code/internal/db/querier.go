@@ -143,13 +143,11 @@ type Querier interface {
 	CancelActiveComplianceScansByHost(ctx context.Context, arg CancelActiveComplianceScansByHostParams) (int64, error)
 	CancelFleetCode(ctx context.Context, arg CancelFleetCodeParams) (int64, error)
 	CancelHostReboot(ctx context.Context, id string) (int64, error)
-	// A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
-	CancelPatchRunOfClosedCredential(ctx context.Context, id string) (CancelPatchRunOfClosedCredentialRow, error)
 	CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQueuedRebootsAskedForByParams) error
-	// A reboot after a patch run follows that run.
-	CancelRebootOfClosedCredential(ctx context.Context, id string) (CancelRebootOfClosedCredentialRow, error)
 	CancelRollout(ctx context.Context, arg CancelRolloutParams) (int64, error)
 	CancelUnapprovedPolicyRun(ctx context.Context, arg CancelUnapprovedPolicyRunParams) (int64, error)
+	CancelWaitingRebootOfCredential(ctx context.Context, arg CancelWaitingRebootOfCredentialParams) (int64, error)
+	CancelWaitingRunOfCredential(ctx context.Context, arg CancelWaitingRunOfCredentialParams) (int64, error)
 	// A snapshot is only made of the guest that passed the proof.
 	ClaimGuestJob(ctx context.Context, arg ClaimGuestJobParams) (ClaimGuestJobRow, error)
 	ClaimMCPPatchRequest(ctx context.Context, arg ClaimMCPPatchRequestParams) (ClaimMCPPatchRequestRow, error)
@@ -547,6 +545,7 @@ type Querier interface {
 	// The 50 most frequent, and 'other' for the rest: the texts come from agents.
 	GetContainersByStatus(ctx context.Context) ([]GetContainersByStatusRow, error)
 	GetCoordinationRule(ctx context.Context, id string) (CoordinationRule, error)
+	GetCredentialStanding(ctx context.Context, arg GetCredentialStandingParams) (GetCredentialStandingRow, error)
 	GetCurrentFleetHome(ctx context.Context) (MspFleetHome, error)
 	GetDashboardLayout(ctx context.Context, userID string) (DashboardLayout, error)
 	GetDashboardStats(ctx context.Context, arg GetDashboardStatsParams) (GetDashboardStatsRow, error)
@@ -846,6 +845,10 @@ type Querier interface {
 	GetVulnInventory(ctx context.Context, hostID string) (VulnInventory, error)
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
 	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
+	// A reboot after a patch run follows that run.
+	GetWaitingRebootOfCredential(ctx context.Context, id string) (GetWaitingRebootOfCredentialRow, error)
+	// A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
+	GetWaitingRunOfCredential(ctx context.Context, id string) (GetWaitingRunOfCredentialRow, error)
 	GetWorkspace(ctx context.Context, id string) (MspWorkspace, error)
 	GiveBackDryRun(ctx context.Context, id string) error
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)

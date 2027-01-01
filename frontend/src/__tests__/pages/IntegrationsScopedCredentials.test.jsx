@@ -182,7 +182,8 @@ describe("scopes from the catalogue", () => {
 		press("Create Token");
 		const body = await sent(api.post);
 		expect(body.scopes).toEqual({ host: ["get"], patching: ["get"] });
-		expect(body.allowed_host_group_ids).toEqual([]);
+		expect(body.all_hosts).toBe(true);
+		expect(body).not.toHaveProperty("allowed_host_group_ids");
 	});
 
 	it("keeps saving off and offers a retry when the catalogue fails", async () => {
@@ -340,7 +341,9 @@ describe("host group limit", () => {
 		);
 		press("Database");
 		press("Create Token");
-		expect((await sent(api.post)).allowed_host_group_ids).toEqual(["g2"]);
+		const body = await sent(api.post);
+		expect(body.allowed_host_group_ids).toEqual(["g2"]);
+		expect(body).not.toHaveProperty("all_hosts");
 	});
 
 	it("warns before a limit is taken off", async () => {
@@ -351,7 +354,9 @@ describe("host group limit", () => {
 			screen.getByText("You are removing the host group limit."),
 		).toBeVisible();
 		press("Update Credential");
-		expect((await sent(api.patch)).allowed_host_group_ids).toEqual([]);
+		const body = await sent(api.patch);
+		expect(body.all_hosts).toBe(true);
+		expect(body).not.toHaveProperty("allowed_host_group_ids");
 	});
 
 	const REFUSED = "Your role does not cover all permissions of this one.";

@@ -34,20 +34,26 @@ SELECT d.id, COALESCE(d.policy_snapshot ? 'used_without_approval', FALSE)::boole
 FROM patch_runs d
 WHERE d.id = ANY(sqlc.arg('ids')::text[]) AND d.dry_run AND d.status = 'approved';
 
--- name: CancelPatchRunOfClosedCredential :one
+-- name: GetWaitingRunOfCredential :one
 -- A run that somebody approved is that person's. One with phase 'pre' has not been sent to the host yet.
-WITH closed AS (
-    SELECT r.id, CASE WHEN t.id IS NULL THEN 'deleted' ELSE 'disabled' END AS what
-    FROM patch_runs r LEFT JOIN auto_enrollment_tokens t ON t.id = r.api_credential_id
-    WHERE r.id = sqlc.arg('id') AND r.api_credential_id IS NOT NULL AND r.approved_by_user_id IS NULL AND t.is_active IS NOT TRUE
-      AND (r.status IN ('queued', 'scheduled', 'pending_validation') OR (r.status = 'running' AND r.phase = 'pre'))
-    FOR UPDATE OF r
-)
-UPDATE patch_runs r SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
-    error_message = 'The API key "' || COALESCE(r.api_credential_name, '') || '" was ' || closed.what || ' before this run started, so the run did not start'
-FROM closed
-WHERE r.id = closed.id
-RETURNING r.host_id, r.api_credential_id, r.api_credential_name, r.error_message;
+SELECT host_id, api_credential_id, api_credential_name, dry_run, reboot_policy FROM patch_runs
+WHERE id = $1 AND api_credential_id IS NOT NULL AND approved_by_user_id IS NULL
+  AND (status IN ('queued', 'scheduled', 'pending_validation') OR (status = 'running' AND phase = 'pre'));
+
+-- name: CancelWaitingRunOfCredential :execrows
+UPDATE patch_runs SET status = 'cancelled', error_message = sqlc.arg('reason')::text, completed_at = NOW(), updated_at = NOW()
+WHERE id = sqlc.arg('id') AND approved_by_user_id IS NULL
+  AND (status IN ('queued', 'scheduled', 'pending_validation') OR (status = 'running' AND phase = 'pre'));
+
+-- name: GetCredentialStanding :one
+SELECT t.is_active, t.expires_at, t.scopes,
+    u.id AS owner_id, u.is_active AS owner_active, u.role AS owner_role, to_jsonb(p) AS owner_permissions,
+    (t.allowed_host_group_ids IS NULL OR EXISTS (SELECT 1 FROM host_group_memberships m
+        WHERE m.host_id = sqlc.arg('host_id') AND m.host_group_id = ANY(t.allowed_host_group_ids)))::boolean AS reaches_host
+FROM auto_enrollment_tokens t
+LEFT JOIN users u ON u.id = t.created_by_user_id
+LEFT JOIN role_permissions p ON p.role = u.role
+WHERE t.id = sqlc.arg('id');
 
 -- name: SetPatchRunPolicySnapshot :exec
 UPDATE patch_runs SET policy_id = $2, policy_name = $3, policy_snapshot = $4, updated_at = NOW() WHERE id = $1;

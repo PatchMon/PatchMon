@@ -309,7 +309,7 @@ func TestOnlyARoleWithTheScopesMakesACredentialWider(t *testing.T) {
 		`{"allowed_ip_ranges":[]}`:                              true,
 		`{"allowed_ip_ranges":["10.0.0.0/8"]}`:                  true,
 		`{"allowed_ip_ranges":["10.9.1.1","192.0.2.1"]}`:        true,
-		`{"allowed_host_group_ids":[]}`:                         true,
+		`{"all_hosts":true}`:                                    true,
 		`{"allowed_ip_ranges":["0.0.0.0/00"]}`:                  true,
 		`{"allowed_ip_ranges":["0.0.0.0/0"]}`:                   true,
 		`{"allowed_ip_ranges":["::ffff:0:0/96"]}`:               true,
@@ -337,11 +337,11 @@ func TestOnlyARoleWithTheScopesMakesACredentialWider(t *testing.T) {
 		if rec := w.do(boss, http.MethodPatch, "/api/v1/auto-enrollment/tokens/"+c.id, `{"allowed_ip_ranges":`+list+`}`); rec.Code != http.StatusBadRequest || state() != kept {
 			t.Errorf("edit to %s: %d %s", list, rec.Code, rec.Body)
 		}
-		if rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"x","metadata":{"integration_type":"api"},"allowed_ip_ranges":`+list+`}`); rec.Code != http.StatusBadRequest {
+		if rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"x","all_hosts":true,"metadata":{"integration_type":"api"},"allowed_ip_ranges":`+list+`}`); rec.Code != http.StatusBadRequest {
 			t.Errorf("create with %s: %d %s", list, rec.Code, rec.Body)
 		}
 	}
-	rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"made","metadata":{"integration_type":"api"},"scopes":{"host":["get"]}}`)
+	rec := w.do(boss, http.MethodPost, "/api/v1/auto-enrollment/tokens", `{"token_name":"made","all_hosts":true,"metadata":{"integration_type":"api"},"scopes":{"host":["get"]}}`)
 	var made struct {
 		Token struct {
 			ID     string `json:"id"`

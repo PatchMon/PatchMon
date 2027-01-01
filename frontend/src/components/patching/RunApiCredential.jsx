@@ -1,3 +1,5 @@
+import { startedByCredential } from "../../utils/runOutcome";
+
 const RunApiCredential = ({
 	run,
 	className = "",
@@ -7,7 +9,7 @@ const RunApiCredential = ({
 		<span
 			className={`block text-xs whitespace-normal [overflow-wrap:anywhere] ${colour} ${className}`}
 		>
-			Started by API credential {run.api_credential_name}
+			{startedByCredential(run)}
 		</span>
 	) : null;
 

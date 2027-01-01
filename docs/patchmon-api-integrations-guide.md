@@ -2986,6 +2986,8 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 | `expires_at` | string | No | `null` | When the token expires, in RFC 3339, for example `2027-12-31T23:59:59Z`. `2027-12-31T23:59`, without a time zone, is read as UTC. Any other format is refused with `400` |
 | `metadata` | object | No | `{}` | Custom metadata (e.g. `integration_type`, `environment`). `integration_type` defaults to `proxmox-lxc`. Tokens of type `api` and `gethomepage` authenticate those integrations only and cannot enrol hosts |
 | `scopes` | object | No | `null` | Permission scopes (only for API integration type tokens) |
+| `allowed_host_group_ids` | string[] | For type `api`, unless `all_hosts` is `true` | None | The IDs of the host groups that an API credential reaches, 1 to 500. An empty list is refused with `400` |
+| `all_hosts` | boolean | For type `api`, unless `allowed_host_group_ids` is sent | `false` | `true` lets an API credential reach every host, also hosts you add later. Send one of the two fields, not both. Tokens of other types ignore it |
 
 **Example Request:**
 ```json
@@ -3033,7 +3035,7 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 > **Important:** The `token_secret` is only returned in this response. It is hashed before storage and cannot be retrieved again.
 
 **Errors:**
-- `400 Bad Request`: Missing token name, host group not found, a wrong `expires_at`, or an unknown scope or action
+- `400 Bad Request`: Missing token name, host group not found, a wrong `expires_at`, an unknown scope or action, or an API credential without a choice of hosts
 - `403 Forbidden`: Your role does not cover a requested scope, or the policy of the default host group
 
 #### List Auto-Enrolment Tokens
@@ -3099,6 +3101,8 @@ All fields are optional. Only include fields you want to change.
 | `default_host_group_id` | string | Updated host group (set to empty string to clear) |
 | `expires_at` | string | Updated expiry, in the same formats as when you create a token (set to empty string for no expiry) |
 | `scopes` | object | Updated scopes (API integration type tokens only) |
+| `allowed_host_group_ids` | string[] | The new host groups of an API credential, at least one. Left out or `null`, the hosts it reaches stay as they are. An empty list is refused with `400` |
+| `all_hosts` | boolean | `true` takes the host group limit off an API credential. Not together with `allowed_host_group_ids`. `false` or left out changes nothing |
 
 **Example Request:**
 ```json
@@ -3128,7 +3132,7 @@ All fields are optional. Only include fields you want to change.
 
 **Errors:**
 - `404 Not Found`: Token does not exist
-- `400 Bad Request`: Host group not found, a wrong `expires_at`, an unknown scope or action, or scopes update attempted on a non-API token
+- `400 Bad Request`: Host group not found, an empty `allowed_host_group_ids`, a wrong `expires_at`, an unknown scope or action, or scopes update attempted on a non-API token
 - `403 Forbidden`: Your role does not cover an added scope, or the policy of the default host group
 
 #### Delete Token
@@ -4277,7 +4281,7 @@ The last column is what the owner's role needs, with the name on the **Roles** p
 | `repository:get` | Repositories: Read | List repositories and the hosts that use them | View Hosts (`can_view_hosts`) |
 | `patching:get` | Patching: Read | List patch runs, read their output, and see when a run on a host would start and what stands in its way | View Hosts (`can_view_hosts`) |
 | `patching:dry_run` | Patching: Dry run | Start dry runs, which install nothing | Manage Patching (`can_manage_patching`) |
-| `patching:run` | Patching: Run | Start and retry patch runs. Host Policies and approvals apply as for a run started by hand. A run that may reboot its host also needs `reboot:run` | Manage Patching (`can_manage_patching`) |
+| `patching:run` | Patching: Run | Start and retry patch runs. Host Policies and approvals apply as for a run started by hand. A run that starts now skips the start time of the policy, and no run waits for its maintenance window. A run that may reboot its host also needs `reboot:run` | Manage Patching (`can_manage_patching`) |
 | `patching:stop` | Patching: Stop | Stop a patch run | Manage Patching (`can_manage_patching`) |
 | `reboot:get` | Reboots: Read | Read the reboot history | View Hosts (`can_view_hosts`) |
 | `reboot:run` | Reboots: Reboot | Reboot hosts, now or later, and cancel a waiting reboot | Reboot Hosts (`can_reboot_hosts`) |
@@ -4354,7 +4358,7 @@ The owner of a credential is the user who created it. On every request PatchMon 
 }
 ```
 
-A change to the user or the role therefore reaches the credential with its next request. What a credential does is done in the owner's name: an alert it resolves shows the owner as the person who resolved it, and a patch run it starts is a request of the owner. Runs and reboots that are already waiting are not affected by such a change, see [Rules for runs and reboots](#integration-api-job-rules).
+A change to the user or the role therefore reaches the credential with its next request. What a credential does is done in the owner's name: an alert it resolves shows the owner as the person who resolved it, and a patch run it starts is a request of the owner. Runs and reboots that are already waiting are checked again when their time comes, see [Rules for runs and reboots](#integration-api-job-rules).
 
 `host:get` and `host:delete` are the exception. They existed before this check and go on working when the owner is gone. When someone leaves, disable or delete their credentials as well.
 
@@ -4442,9 +4446,9 @@ Every request that changes something or starts a job is written to the `audit_lo
 
 - Reads are not written to it. Neither are requests that fail to sign in, for example with a wrong secret.
 - Of the write requests above the rate limit, only the first in each minute is written.
-- Creating, changing and deleting a credential is written as `api_credential_created`, `api_credential_changed` and `api_credential_deleted`, with the old and new values of what changed. The secret is never written. A waiting run or reboot that does not start because its credential was disabled or deleted is written as `api_credential_job_cancelled`. The same events cover GetHomepage keys and auto-enrolment tokens, see `credential_type`.
+- Creating, changing and deleting a credential is written as `api_credential_created`, `api_credential_changed` and `api_credential_deleted`, with the old and new values of what changed. The secret is never written. A waiting run or reboot that does not start because its credential may not start it any more is written as `api_credential_job_cancelled`, with the reason. The same events cover GetHomepage keys and auto-enrolment tokens, see `credential_type`.
 
-A patch run, a reboot or a compliance scan that a credential starts carries `api_credential_id` and `api_credential_name` in the API. In PatchMon, the patching pages, the compliance pages and the host's page show **Started by API credential** with its name. The name stays when you delete the credential.
+A patch run, a reboot or a compliance scan that a credential starts carries `api_credential_id` and `api_credential_name` in the API. In PatchMon, the patching pages, the compliance pages and the host's page show **Started by API credential** with its name. For patch runs they add the owner, also where a person approves the run: **Started by API credential** *name* **of** *owner*. The name stays when you delete the credential.
 
 #### Lists and Pages {#integration-api-pages}
 
@@ -4660,7 +4664,7 @@ GET /api/v1/api/hosts
 
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
-| `hostgroup` | string | No | Filter by host group name(s) or UUID(s). Comma-separated for multiple groups (OR logic). |
+| `hostgroup` | string | No | Filter by host group name(s) or UUID(s). Comma-separated for multiple groups (OR logic), 100 at most. More are answered with `400` and `hostgroup takes at most 100 names or IDs of host groups`. |
 | `include` | string | No | Comma-separated list of additional data to include. Supported values: `stats`, and `compliance`, which also needs the scope `compliance:get`. |
 
 **Filtering by Host Groups:**
@@ -5614,7 +5618,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 
 - **All runs** are listed newest first. **Active** runs are those that are scheduled, queued, running or waiting for validation or approval, oldest first.
 - `started_by_this_credential=true` shows only what this credential started. `batch_id` shows the runs that were started together.
-- **One run** also has `output`, `packages_affected` and `items`, the result for each update.
+- **One run** also has `output`, `packages_affected` and `items`. `items` holds the result for each update on Windows and macOS. On other systems it is empty: use `status`, `packages_affected` and `output`.
 - **`preview`** says when a run would start: `run_at_iso`, `policy_name`, `patch_delay_type` and `agent_connected`.
 - **`preflight`** says more: `pending_updates`, `security_updates`, `schedule`, `reboot`, `approval`, `active_run`, and in `can_patch` and `blocked` whether something stands in the way. `can_patch` looks at the host and at the owner's role, not at the scopes of the credential.
 
@@ -5653,7 +5657,7 @@ curl -X POST -u "patchmon_ae_abc123:your_secret_here" \
 |-------|------|---------|-------------|
 | `dry_run_id` | UUID | None | A dry run of this host that has passed. The run installs its updates. Send it instead of `updates` and `package_names`. Each dry run can be used once. Not for several hosts |
 | `reboot_policy` | string | `never` | `never`, `if_required` or `always`. The last two also need the scope `reboot:run`, and an owner who may reboot hosts |
-| `start` | string | `policy` | `policy` starts the run when the host's policy says under **Manual patch runs start**. `now` starts it at once |
+| `start` | string | `policy` | `policy` starts the run when the host's policy says under **Manual patch runs start**. `now` skips that time and starts the run at once. Neither waits for the maintenance window of an automatic schedule |
 | `wait_for_approval` | boolean | `false` | `true` creates the run, but it starts only when somebody approves it in PatchMon |
 
 **More fields for several hosts:**
@@ -5863,24 +5867,27 @@ One request reboots one host. Follow the reboot with `GET /api/v1/api/reboots?ho
 
 #### Rules for Runs and Reboots {#integration-api-job-rules}
 
-**The same checks as by hand.** A run started with a credential gets the checks of a run that the credential's owner starts in PatchMon: the host's policy, its snapshot rule, the licence and approvals. As for every run started by hand, the maintenance window of an automatic schedule does not hold it back. Only `start` decides when it begins.
+**The same checks as by hand.** A run started with a credential gets the checks of a run that the credential's owner starts in PatchMon: the host's policy, its snapshot rule, the licence and approvals. As for every run started by hand, the maintenance window of an automatic schedule does not hold it back. Only `start` decides when it begins, and `"start": "now"` also skips the start time that the policy sets.
 
-**The run belongs to the owner.** The owner of the credential is its requester. The run, and the lists of runs, also show **Started by API credential** with the credential's name, in the API as `api_credential_id` and `api_credential_name`.
+**The run belongs to the owner.** The owner of the credential is its requester. The run, the lists of runs and the page where a person approves it also show **Started by API credential** *name* **of** *owner*, in the API as `api_credential_id` and `api_credential_name`.
 
 **A credential never approves.** There is no endpoint to approve or decline. A run that waits for approval always waits for a person, even if the owner is the only one who could approve it.
 
 **A second approver.** If the host's policy asks for a second person, every run of the credential waits for approval, also with `"start": "now"`. The owner cannot approve it, because it is their own request. Dry runs do not need approval.
 
-> **Do not share such a credential with people who approve runs.** PatchMon knows only the owner of the credential, not who used it. Somebody who has the secret and may approve runs could start a run with the credential and then approve it with their own account. That would be one person, not two.
+> **Do not share a credential that starts runs.** Every run counts as started by the owner, whoever used the credential. A credential that several people use therefore weakens the second approval. PatchMon knows only the owner of the credential, not who used it. Somebody who has the secret and may approve runs could start a run with the credential and then approve it with their own account. That would be one person, not two.
 
 **Ending waiting jobs.** What happens to runs and reboots that the credential started and that have not begun:
 
 | Change | Waiting runs and reboots |
 |--------|--------------------------|
-| You disable or delete the credential | They do not start. When their time comes they become `cancelled`, and `error_message` names the credential. The audit log has `api_credential_job_cancelled` |
-| A person has approved the run | It starts, also if the credential is disabled or deleted |
-| The credential expires | They start |
-| The owner is disabled or deleted, or their role changes | They start, as for runs started by hand. Only new requests are refused |
+| You disable or delete the credential, or it expires | They do not start |
+| You take away the scope they need: `patching:run`, `patching:dry_run` or `reboot:run`. A run that may reboot its host needs `reboot:run` as well | They do not start |
+| The owner is disabled or deleted, becomes a client user, or their role loses the permission behind the scope | They do not start |
+| The host is in none of the credential's host groups any more | They do not start |
+| A person has approved the run | It starts, whatever has changed |
+
+PatchMon looks at this when a job is due, and again after a snapshot, before the patch is sent. A job that may not start becomes `cancelled`, and `error_message` names the credential and the reason. The audit log has `api_credential_job_cancelled` with the same text. If you undo the change before the job is due, it starts.
 
 A run that is already installing goes on, and so does a reboot that follows such a run. A request that still waits for approval stays in the list until a person approves or declines it.
 
@@ -6943,7 +6950,7 @@ The alias is the host's friendly name in PatchMon. The agent column is `cmk-agen
 - Set expiration dates (recommended: 90 days)
 - Grant only the minimum permissions needed (principle of least privilege)
 - Limit a credential to host groups if it does not need every host, above all when it can write
-- Do not share a credential that starts patch runs with people who approve runs, see [Rules for runs and reboots](#integration-api-job-rules)
+- Do not share a credential that starts patch runs between several people, and never with people who approve runs, see [Rules for runs and reboots](#integration-api-job-rules)
 - Create credentials for scripts with an account made for that purpose, whose role has only the permissions the script needs
 - Rotate credentials regularly and delete old ones after migration
 

@@ -368,7 +368,7 @@
 					{
 						"name": "hostgroup",
 						"in": "query",
-						"description": "Filter by host group name(s) or UUID(s). Comma-separated.",
+						"description": "Filter by host group name(s) or UUID(s). Comma-separated, 100 at most. More are answered with 400.",
 						"schema": { "type": "string" }
 					},
 					{
@@ -379,6 +379,7 @@
 					}
 				],
 				"responses": {
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
 					"429": { "$ref": "#/components/responses/ScopedTooMany" },
 					"503": { "$ref": "#/components/responses/ScopedUnavailable" },
 					"200": {
@@ -2030,7 +2031,7 @@
 									},
 									"start": {
 										"type": "string",
-										"description": "policy, unless sent, follows the host's policy for runs that are started by hand. now starts at once",
+										"description": "policy, unless sent, follows the start time that the host's policy sets for runs that are started by hand. now skips it and starts at once. The maintenance window of an automatic schedule holds back neither",
 										"enum": ["policy", "now"]
 									},
 									"wait_for_approval": {
@@ -2933,7 +2934,7 @@
 									},
 									"start": {
 										"type": "string",
-										"description": "policy, unless sent, follows the host's policy for runs that are started by hand. now starts at once",
+										"description": "policy, unless sent, follows the start time that the host's policy sets for runs that are started by hand. now skips it and starts at once. The maintenance window of an automatic schedule holds back neither",
 										"enum": ["policy", "now"]
 									},
 									"wait_for_approval": {
@@ -3037,7 +3038,7 @@
 								"properties": {
 									"start": {
 										"type": "string",
-										"description": "policy, unless sent, follows the host's policy for runs that are started by hand. now starts at once",
+										"description": "policy, unless sent, follows the start time that the host's policy sets for runs that are started by hand. now skips it and starts at once. The maintenance window of an automatic schedule holds back neither",
 										"enum": ["policy", "now"]
 									}
 								}

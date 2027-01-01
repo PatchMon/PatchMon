@@ -391,7 +391,7 @@ Neither of these works with the enrolment scripts; create an auto-enrolment toke
 
 Most permissions of a scoped credential work only while the user who created it is active and their role still has the matching permission. Before you disable a user or change a role, check which scripts use credentials that this user created.
 
-When you disable or delete a credential, the patch runs and reboots it started that are still waiting do not start. Runs that a person approved go on.
+When you disable or delete a credential, the patch runs and reboots it started that are still waiting do not start. The same applies when it expires or loses the scope, when its owner is disabled, deleted or loses the permission, and when the host leaves its host groups. Runs that a person approved go on.
 
 ##### macOS configuration profiles {#macos-configuration-profile}
 

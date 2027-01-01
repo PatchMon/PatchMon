@@ -464,3 +464,28 @@ describe("retry and summary", () => {
 		);
 	});
 });
+
+describe("approval of a run that a credential started", () => {
+	const run = {
+		status: "pending_approval",
+		patch_type: "patch_all",
+		hosts: { friendly_name: "web-1" },
+		triggered_by_username: "alice",
+		api_credential_name: "Nightly job",
+	};
+
+	it("names the credential and its owner", () => {
+		expect(approvalReview(run, "bob")).toContain(
+			"Started by API credential Nightly job of alice.",
+		);
+		expect(approvalReview({ ...run, triggered_by_username: null })).toContain(
+			"Started by API credential Nightly job.",
+		);
+	});
+
+	it("says nothing of a credential for a run without one", () => {
+		expect(
+			approvalReview({ ...run, api_credential_name: null }).join(" "),
+		).not.toContain("API credential");
+	});
+});

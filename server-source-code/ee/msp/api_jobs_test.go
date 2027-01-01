@@ -565,6 +565,9 @@ func TestEveryJobHasAnAuditEntryWithItsRuns(t *testing.T) {
 	want("refused", body{"host_id": w.host, "status": 409, "success": false})
 	c.post("/patching/runs/"+run+"/stop", nil, 200)
 	want("stop", body{"run_id": run, "scope": "patching:stop", "success": true})
+	if got := w.text(`SELECT error_message FROM patch_runs WHERE id = $1`, run); got != `Stopped by API credential "audited"` {
+		t.Errorf("the stopped run says %q", got)
+	}
 	again := text(c.post("/patching/runs/"+run+"/retry", nil, 202)["run_id"])
 	want("retry", body{"run_id": run, "run_ids": []string{again}})
 	c.post("/patching/runs", body{"updates": "all", "host_ids": []string{w.host, w.foreign}}, 404)
@@ -915,13 +918,34 @@ func TestWaitingJobsOfADisabledCredentialDoNotStart(t *testing.T) {
 		return w.text(`SELECT concat_ws(' ', status, error_message) FROM `+table[kind]+` WHERE id = $1`, id)
 	}
 	disable := `UPDATE auto_enrollment_tokens SET is_active = false WHERE id = $1`
+	ownerID := w.user("owner", "jobowner", "")
+	w.insert("role_permissions", body{"id": uuid.NewString(), "role": "jobowner", "updated_at": time.Now().UTC()})
+	w.insert("role_permissions", body{"id": uuid.NewString(), "role": "patchonly", "updated_at": time.Now().UTC(), "can_manage_patching": true})
+	w.insert("role_permissions", body{"id": uuid.NewString(), "role": "rebootonly", "updated_at": time.Now().UTC(), "can_reboot_hosts": true})
+	client := uuid.NewString()
+	w.insert("msp_clients", body{"id": client, "name": "client"})
+	w.exec(`ALTER TABLE msp_client_users DISABLE TRIGGER USER`)
+	ofOwner := func(sql string) string {
+		return `WITH c AS (SELECT created_by_user_id AS id FROM auto_enrollment_tokens WHERE id = $1) ` + sql
+	}
 	for _, tc := range []struct{ name, change, run, reason string }{
-		{"disabled", disable, "", "was disabled before"},
-		{"deleted", `DELETE FROM auto_enrollment_tokens WHERE id = $1`, "", "was deleted before"},
-		{"scheduled", disable, `UPDATE patch_runs SET status = 'scheduled', scheduled_at = NOW() WHERE id = $1`, "was disabled before"},
-		{"making a snapshot", disable, `UPDATE patch_runs SET status = 'running', phase = 'pre' WHERE id = $1`, "was disabled before"},
+		{"disabled", disable, "", "was disabled, so"},
+		{"deleted", `DELETE FROM auto_enrollment_tokens WHERE id = $1`, "", "was deleted, so"},
+		{"scheduled", disable, `UPDATE patch_runs SET status = 'scheduled', scheduled_at = NOW() WHERE id = $1`, "was disabled, so"},
+		{"making a snapshot", disable, `UPDATE patch_runs SET status = 'running', phase = 'pre' WHERE id = $1`, "was disabled, so"},
 		{"unchanged", "", "", ""},
-		{"expired", `UPDATE auto_enrollment_tokens SET expires_at = NOW() - INTERVAL '1 day' WHERE id = $1`, "", ""},
+		{"expired", `UPDATE auto_enrollment_tokens SET expires_at = (NOW() AT TIME ZONE 'UTC') - INTERVAL '1 minute' WHERE id = $1`, "", "has expired, so"},
+		{"not expired yet", `UPDATE auto_enrollment_tokens SET expires_at = (NOW() AT TIME ZONE 'UTC') + INTERVAL '5 minutes' WHERE id = $1`, "", ""},
+		{"owner disabled", ofOwner(`UPDATE users SET is_active = false FROM c WHERE users.id = c.id`), "", "has an owner whose account is disabled"},
+		{"no owner", `UPDATE auto_enrollment_tokens SET created_by_user_id = NULL WHERE id = $1`, "", "has no owner any more"},
+		{"owner demoted", ofOwner(`UPDATE users SET role = 'jobowner' FROM c WHERE users.id = c.id`), "", "has an owner whose role no longer has the permission "},
+		{"owner is a client user", ofOwner(`INSERT INTO msp_client_users (user_id, client_id, role) SELECT c.id, '` + client + `', 'readonly' FROM c`), "", "has an owner who is a client user"},
+		{"no scope", `UPDATE auto_enrollment_tokens SET scopes = '{"patching": ["get", "stop", "dry_run"], "reboot": ["get"]}' WHERE id = $1`, "", "no longer has the scope "},
+		{"other groups", `UPDATE auto_enrollment_tokens SET allowed_host_group_ids = '{` + w.beta.groupID + `}' WHERE id = $1`, "", "is limited to host groups that this host is not in"},
+		{"its groups", `UPDATE auto_enrollment_tokens SET allowed_host_group_ids = '{` + w.alpha.groupID + `}' WHERE id = $1`, "", ""},
+		{"no reboot scope", `UPDATE auto_enrollment_tokens SET scopes = '{"patching": ["run"]}' WHERE id = $1`, `UPDATE patch_runs SET reboot_policy = 'always' WHERE id = $1`, "no longer has the scope reboot:run"},
+		{"no reboot permission", ofOwner(`UPDATE users SET role = 'patchonly' FROM c WHERE users.id = c.id`), `UPDATE patch_runs SET reboot_policy = 'if_required' WHERE id = $1`, "has an owner whose role no longer has the permission Reboot Hosts"},
+		{"a dry run without its scope", "", `UPDATE patch_runs SET dry_run = true, status = 'pending_validation' WHERE id = $1`, "no longer has the scope patching:dry_run"},
 		{"approved", disable, `UPDATE patch_runs SET approved_by_user_id = '` + w.staffID + `' WHERE id = $1`, ""},
 		{"by hand", disable, `UPDATE patch_runs SET api_credential_id = NULL WHERE id = $1`, ""},
 	} {
@@ -931,7 +955,10 @@ func TestWaitingJobsOfADisabledCredentialDoNotStart(t *testing.T) {
 			}
 			w.endRuns()
 			w.exec(`DELETE FROM host_reboots`)
-			c := w.credential("closing", w.staffID, map[string][]string{"patching": {"run"}, "reboot": {"run"}})
+			w.exec(`DELETE FROM msp_client_users WHERE user_id = $1`, ownerID)
+			w.exec(`UPDATE users SET role = 'superadmin', is_active = true WHERE id = $1`, ownerID)
+			w.redis.FlushAll()
+			c := w.credential("closing", ownerID, map[string][]string{"patching": {"run"}, "reboot": {"run"}})
 			var id string
 			if kind == "run" {
 				id = text(c.post("/hosts/"+w.host+"/patching/run", body{"updates": "all"}, 202)["run_id"])
@@ -953,7 +980,7 @@ func TestWaitingJobsOfADisabledCredentialDoNotStart(t *testing.T) {
 				t.Errorf("%s %s: %s, %s audit entries, %v", tc.name, kind, got, audited, err)
 			}
 			if tc.name == "disabled" && kind == "run" {
-				if raw := w.do(w.staff, http.MethodGet, "/api/v1/patching/runs/"+id, "").Body.String(); !strings.Contains(raw, "was disabled before this run started") {
+				if raw := w.do(w.staff, http.MethodGet, "/api/v1/patching/runs/"+id, "").Body.String(); !strings.Contains(raw, "was disabled, so this run did not start") {
 					t.Errorf("the run's page: %s", raw)
 				}
 			}
