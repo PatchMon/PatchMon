@@ -1,6 +1,6 @@
 import { Play } from "lucide-react";
-import { formatDate } from "../../utils/api";
 import { loadState } from "../../utils/loadErrors";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import LoadError from "../LoadError";
 import RunApiCredential from "../patching/RunApiCredential";
 import CutText, { ONE_LINE } from "../ui/CutText";
@@ -67,7 +67,7 @@ const HostComplianceCard = ({
 							: "-"}
 				</Field>
 				<Field label="Last scan">
-					{latest?.completed_at ? formatDate(latest.completed_at) : "-"}
+					{latest?.completed_at ? formatPlannedTime(latest.completed_at) : "-"}
 					{latest && <RunApiCredential run={latest} />}
 				</Field>
 				{profileName && (

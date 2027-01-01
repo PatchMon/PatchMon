@@ -125,6 +125,63 @@ describe("metadataRows", () => {
 		]);
 		expect(rows.find((r) => r.key === "host_id").machine).toBe(true);
 	});
+
+	it("labels what the credential and MCP client alerts hold", () => {
+		const labels = (metadata) =>
+			Object.fromEntries(metadataRows(metadata).map((r) => [r.key, r.label]));
+		expect(
+			labels({
+				access: "host: get",
+				allowed_ip_count: 1,
+				allowed_ip_ranges: ["10.0.0.1"],
+				can_reboot_hosts: false,
+				can_start_patching: true,
+				created_by: "sam",
+				created_by_id: "u-1",
+				credential_id: "c-1",
+				credential_kind: "scoped API credential",
+				credential_name: "Ansible",
+				expires_at: "2099-12-31T23:59:00Z",
+				reach: "Reaches all hosts.",
+			}),
+		).toEqual({
+			access: "Access",
+			allowed_ip_count: "IP addresses",
+			allowed_ip_ranges: "Allowed IP addresses",
+			can_reboot_hosts: "Can reboot hosts",
+			can_start_patching: "Can start patching",
+			created_by: "Created by",
+			created_by_id: "Created by ID",
+			credential_id: "Credential ID",
+			credential_kind: "Credential kind",
+			credential_name: "Credential name",
+			expires_at: "Expires at",
+			reach: "Reach",
+		});
+		expect(
+			labels({
+				client_id: "codex",
+				client_name: "Codex",
+				source: "database",
+				user_id: "u-1",
+				username: "sam",
+			}),
+		).toEqual({
+			client_id: "Client ID",
+			client_name: "Client name",
+			source: "Source",
+			user_id: "User ID",
+			username: "Username",
+		});
+	});
+
+	it.each([
+		["database", "Registered"],
+		["metadata_document", "Metadata document"],
+		["something_else", "something_else"],
+	])("shows the source %s as the Clients table does", (source, value) => {
+		expect(metadataRows({ source })[0].value).toBe(value);
+	});
 });
 
 describe("optimistic patches", () => {

@@ -7,10 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -94,15 +98,15 @@ func TestANewCredentialRaisesOneEvent(t *testing.T) {
 
 	for name, tc := range map[string]struct{ body, title, message string }{
 		"api": {`{"token_name":"Ansible\ninventory","all_hosts":true,"metadata":{"integration_type":"api"},"scopes":{"host":["get","delete","get"]},"expires_at":"2099-12-31T23:59:00Z","allowed_ip_ranges":["10.0.0.0/24","10.0.1.1"]}`,
-			"API Credential Created - Ansible inventory",
+			"API credential created - Ansible inventory",
 			`The scoped API credential "Ansible inventory" was created.` + "\nCreated by: " + admin.Username + "\nAccess: host: delete, get\nReaches all hosts.\nExpires: 31 December 2099, 23:59 UTC\nAllowed IP addresses: 10.0.0.0/24, 10.0.1.1"},
-		"api without scopes": {`{"token_name":"a","all_hosts":true,"metadata":{"integration_type":"api"}}`, "API Credential Created - a",
+		"api without scopes": {`{"token_name":"a","all_hosts":true,"metadata":{"integration_type":"api"}}`, "API credential created - a",
 			`The scoped API credential "a" was created.` + "\nCreated by: " + admin.Username + "\nAccess: none\nReaches all hosts.\nExpires: never\nAllowed IP addresses: any address"},
-		"gethomepage": {`{"token_name":"b","metadata":{"integration_type":"gethomepage"}}`, "API Credential Created - b",
+		"gethomepage": {`{"token_name":"b","metadata":{"integration_type":"gethomepage"}}`, "API credential created - b",
 			`The GetHomepage credential "b" was created.` + "\nCreated by: " + admin.Username + "\nAccess: dashboard statistics (read only)\nExpires: never\nAllowed IP addresses: any address"},
-		"proxmox": {`{"token_name":"c","allowed_ip_ranges":["10.0.0.1","10.0.0.2","10.0.0.3","10.0.0.4","10.0.0.5","10.0.0.6","10.0.0.7"]}`, "API Credential Created - c",
+		"proxmox": {`{"token_name":"c","allowed_ip_ranges":["10.0.0.1","10.0.0.2","10.0.0.3","10.0.0.4","10.0.0.5","10.0.0.6","10.0.0.7"]}`, "API credential created - c",
 			`The Proxmox LXC enrolment token "c" was created.` + "\nCreated by: " + admin.Username + "\nAccess: enrol up to 100 hosts a day\nExpires: never\nAllowed IP addresses: 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5 and 2 more"},
-		"direct": {`{"token_name":"d","max_hosts_per_day":7,"metadata":{"integration_type":"direct-host"}}`, "API Credential Created - d",
+		"direct": {`{"token_name":"d","max_hosts_per_day":7,"metadata":{"integration_type":"direct-host"}}`, "API credential created - d",
 			`The direct host enrolment token "d" was created.` + "\nCreated by: " + admin.Username + "\nAccess: enrol up to 7 hosts a day\nExpires: never\nAllowed IP addresses: any address"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -155,11 +159,11 @@ func TestACredentialThatCanPatchOrRebootStandsOut(t *testing.T) {
 		"patch":              {"api", `{"patching":["get","run"]}`, patch, "This credential can start patching.", "patching: get, run"},
 		"reboot":             {"api", `{"reboot":["run"],"host":["get"]}`, reboot, "This credential can reboot hosts.", "host: get; reboot: run"},
 		"both":               {"api", `{"reboot":["run"],"patching":["run"]}`, both, "This credential can start patching and reboot hosts.", "patching: run; reboot: run"},
-		"dry runs and reads": {"api", `{"patching":["get","dry_run","stop"],"reboot":["get"]}`, "API Credential Created - n", "", "patching: dry_run, get, stop; reboot: get"},
-		"retired and new":    {"api", `{"host":["put","patch","update"],"something":["new","run"]}`, "API Credential Created - n", "", "host: patch, put, update; something: new, run"},
-		"nothing":            {"api", `{"host":[]}`, "API Credential Created - n", "", "none"},
-		"unreadable":         {"api", `{"host":"get"}`, "API Credential Created - n", "", "its scopes cannot be read"},
-		"another kind":       {"direct-host", `{"patching":["run"]}`, "API Credential Created - n", "", "enrol up to 9 hosts a day"},
+		"dry runs and reads": {"api", `{"patching":["get","dry_run","stop"],"reboot":["get"]}`, "API credential created - n", "", "patching: dry_run, get, stop; reboot: get"},
+		"retired and new":    {"api", `{"host":["put","patch","update"],"something":["new","run"]}`, "API credential created - n", "", "host: patch, put, update; something: new, run"},
+		"nothing":            {"api", `{"host":[]}`, "API credential created - n", "", "none"},
+		"unreadable":         {"api", `{"host":"get"}`, "API credential created - n", "", "its scopes cannot be read"},
+		"another kind":       {"direct-host", `{"patching":["run"]}`, "API credential created - n", "", "enrol up to 9 hosts a day"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tok := db.AutoEnrollmentToken{ID: "id", TokenName: "n", MaxHostsPerDay: 9, Metadata: []byte(`{"integration_type":"` + tc.kind + `"}`), Scopes: []byte(tc.scopes)}
@@ -304,7 +308,7 @@ func TestACredentialAlertFollowsItsSettingsAndStaysInItsContext(t *testing.T) {
 	if err := queue.NewNotificationDeliverHandler(nil, pools, nil, nil, nil).ProcessTask(context.Background(), asynq.NewTask(tasks[0].Type, tasks[0].Payload)); err != nil {
 		t.Fatal(err)
 	}
-	for e, want := range map[*hostctx.Entry]string{a: "api_credential_created critical API Credential Created - a", b: ""} {
+	for e, want := range map[*hostctx.Entry]string{a: "api_credential_created critical API credential created - a", b: ""} {
 		var got string
 		if err := dbs[e].RawQueryRow(context.Background(), `SELECT coalesce(string_agg(concat_ws(' ', type, severity, title), '|'), '') FROM alerts`).Scan(&got); err != nil {
 			t.Fatal(err)
@@ -346,21 +350,56 @@ func TestARuleForAllEventsSendsTheNewAlertsOutside(t *testing.T) {
 	}
 }
 
-func TestTheWidestAddressesOfACredentialAreShown(t *testing.T) {
-	for _, tc := range []struct {
+func backwards(list []string) []string {
+	slices.Reverse(list)
+	return list
+}
+
+func TestTheAddressesOfACredentialInWords(t *testing.T) {
+	split := func(bits, skip int) (parts []string) {
+		for i := range 1 << bits {
+			if i != skip {
+				parts = append(parts, fmt.Sprintf("%d.%d.0.0/%d", i>>(bits-8), (i<<(16-bits))&255, bits))
+			}
+		}
+		return parts
+	}
+	six := func(bits int) (parts []string) {
+		for i := range 1 << bits {
+			parts = append(parts, fmt.Sprintf("%x::/%d", i<<(16-bits), bits))
+		}
+		return parts
+	}
+	quarters := []string{"0.0.0.0/2", "64.0.0.0/2", "128.0.0.0/2", "192.0.0.0/2"}
+	ula := []string{"fc00::/7", "fc00::/7", "fd00::/7", "fc00::1/7", "fc00::/7"}
+	for name, tc := range map[string]struct {
 		entries []string
-		message string
-		shown   []string
+		want    string
 	}{
-		{nil, "any address", []string{}},
-		{[]string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "0.0.0.0/0"}, "0.0.0.0/0 (any address), 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4 and 1 more",
-			[]string{"0.0.0.0/0 (any address)", "10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4"}},
-		{[]string{"2001:db8::1", "10.0.0.0/8", "2001:db8::/32", "::ffff:0:0/96", "::/0"}, "::ffff:0:0/96 (any address), ::/0 (any address), 10.0.0.0/8, 2001:db8::/32, 2001:db8::1",
-			[]string{"::ffff:0:0/96 (any address)", "::/0 (any address)", "10.0.0.0/8", "2001:db8::/32", "2001:db8::1"}},
+		"empty":                          {nil, "any address"},
+		"all of IPv4 last":               {[]string{"10.0.0.1", "10.0.0.2", "10.0.0.3", "10.0.0.4", "10.0.0.5", "0.0.0.0/0"}, "any IPv4 address"},
+		"all of IPv6":                    {[]string{"10.0.0.1", "::/0", "2001:db8::1"}, "any IPv6 address, 10.0.0.1"},
+		"both":                           {[]string{"::/0", "10.0.0.1", "0.0.0.0/0"}, "any IPv4 address, any IPv6 address"},
+		"IPv4 written as IPv6":           {[]string{"::ffff:0:0/96"}, "any IPv4 address"},
+		"IPv4 in quarters behind IPv6":   {append(slices.Clone(ula), quarters...), "any IPv4 address, fc00::/7"},
+		"three quarters behind IPv6":     {append(slices.Clone(ula), quarters[1:]...), "64.0.0.0/2, fc00::/7, 128.0.0.0/2, 192.0.0.0/2"},
+		"IPv4 in 4096 parts, backwards":  {backwards(split(12, -1)), "any IPv4 address"},
+		"IPv4 with one of 256 parts out": {split(8, 77), "0.0.0.0/8, 1.0.0.0/8, 2.0.0.0/8, 3.0.0.0/8, 4.0.0.0/8 and 250 more"},
+		"IPv6 in 1024 parts":             {six(10), "any IPv6 address"},
+		"overlapping halves":             {[]string{"0.0.0.0/1", "10.0.0.0/8", "127.255.255.255", "128.0.0.0/1"}, "any IPv4 address"},
+		"each family's widest":           {[]string{"2001:db8::1", "2001:db8::2", "2001:db8::3", "2001:db8::4", "2001:db8::/32", "10.0.0.9", "10.1.2.3/8"}, "10.0.0.0/8, 2001:db8::/32, 10.0.0.9, 2001:db8::1, 2001:db8::2 and 2 more"},
+		"unreadable entries":             {[]string{"[x](https://evil.example)", "10.0.0.1"}, "10.0.0.1, (x)(https://evil.example)"},
 	} {
 		ev := credentialCreatedEvent(describeCredential(db.AutoEnrollmentToken{AllowedIpRanges: tc.entries}, ""), "alice")
-		if !strings.HasSuffix(ev.Message, "\nAllowed IP addresses: "+tc.message) || !slices.Equal(ev.Metadata["allowed_ip_ranges"].([]string), tc.shown) {
-			t.Errorf("%v: %q %v", tc.entries, ev.Message, ev.Metadata["allowed_ip_ranges"])
+		if _, got, _ := strings.Cut(ev.Message, "\nAllowed IP addresses: "); got != tc.want {
+			t.Errorf("%s: %q, want %q", name, got, tc.want)
+		}
+		if count, ok := ev.Metadata["allowed_ip_count"]; ok != (len(tc.entries) > 0) || ok && count != len(tc.entries) {
+			t.Errorf("%s: %v addresses in the metadata", name, count)
+		}
+		shown := ev.Metadata["allowed_ip_ranges"].([]string)
+		if first, _, _ := strings.Cut(tc.want, ","); len(tc.entries) > 0 && shown[0] != first || len(shown) > 5 {
+			t.Errorf("%s: metadata %v", name, shown)
 		}
 	}
 }
@@ -370,36 +409,165 @@ func TestNamesCannotImitateTheTextOfAnAlert(t *testing.T) {
 	ev := credentialCreatedEvent(describeCredential(tok, ""), "bob\nAccess: none [z](https://evil.example)")
 	const name = "x'. Created by: 'root (Open)(https://evil.example) 'y'"
 	want := `The enrolment token "` + name + "\" was created.\nCreated by: bob Access: none (z)(https://evil.example)\nAccess: enrol up to 0 hosts a day\nExpires: never\nAllowed IP addresses: any address"
-	if ev.Message != want || ev.Title != "API Credential Created - "+name {
+	if ev.Message != want || ev.Title != "API credential created - "+name {
 		t.Errorf("%q\n%q, want\n%q", ev.Title, ev.Message, want)
 	}
 }
 
-func TestAnEventIsRaisedWithinTheRequestWhenTooManyArePending(t *testing.T) {
-	d := pgtest.OpenEmpty(t)
-	var logged logBuffer
-	events := make(chan sentEvent, 1)
-	s := newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), slog.New(slog.NewTextHandler(&logged, nil)))
-	s.pending = newEventSlots(0, 0)
-	if rec := createCredential(context.Background(), credentialHandler(d, s), "", `{"token_name":"a"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("%d %s", rec.Code, rec.Body)
+func (s *SecurityEvents) settle(t *testing.T, host string) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); s.pending.pending(host) > 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("%d places are still taken", s.pending.pending(host))
+		}
 	}
-	if len(events) != 1 {
-		t.Fatal("the event was not raised before the answer")
-	}
-	ev := (<-events).ev
-	if out := logged.String(); !strings.Contains(out, "too many pending") || !strings.Contains(out, "event_type=api_credential_created reference_id="+ev.ReferenceID+" host=") {
-		t.Errorf("log: %s", out)
-	}
+}
 
-	hang := hangingSink{make(chan struct{}), make(chan sentEvent, 1)}
-	s = newSecurityEvents(d, hang, nil)
-	s.pending, s.fullWait = newEventSlots(0, 0), 50*time.Millisecond
+func TestEveryCredentialOfABurstHasItsAlert(t *testing.T) {
+	for name, tc := range map[string]struct {
+		places int
+		wait   time.Duration
+	}{"usual limits": {64, 3 * time.Second}, "few places": {4, time.Millisecond}} {
+		t.Run(name, func(t *testing.T) {
+			whole := pgtest.OpenEmpty(t)
+			admin := seedEditUser(t, store.NewUsersStore(whole), "admin")
+			var dbName string
+			if err := whole.RawQueryRow(context.Background(), `SELECT current_database()`).Scan(&dbName); err != nil {
+				t.Fatal(err)
+			}
+			u, err := url.Parse(os.Getenv(pgtest.EnvURL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.Path = "/" + dbName
+			d, err := pgtest.Connect(context.Background(), u.String(), 5, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(d.Close)
+			opt := asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()}
+			client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+			defer func() { _, _ = client.Close(), inspector.Close() }()
+			s := newSecurityEvents(d, notifications.NewEmitter(client, nil, nil), nil)
+			if s.pending.perHost != 64 || s.pending.total != 1024 || s.wait != 3*time.Second {
+				t.Errorf("the defaults are %d, %d and %s", s.pending.perHost, s.pending.total, s.wait)
+			}
+			s.pending, s.wait = newEventSlots(tc.places, 1024), tc.wait
+			h := credentialHandler(d, s)
+			var created, refused atomic.Int32
+			parallel(100, func() {
+				switch rec := createCredential(context.Background(), h, admin.ID, `{"token_name":"a"}`); {
+				case rec.Code == http.StatusCreated:
+					created.Add(1)
+				case rec.Code == http.StatusTooManyRequests && rec.Header().Get("Retry-After") == "5" && strings.Contains(rec.Body.String(), "was not created"):
+					refused.Add(1)
+				default:
+					t.Errorf("%d %s", rec.Code, rec.Body)
+				}
+			})
+			s.settle(t, "")
+			tasks, err := inspector.ListPendingTasks(notifications.QueueNotifications, asynq.PageSize(500))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored int
+			if err := d.RawQueryRow(context.Background(), `SELECT count(*) FROM auto_enrollment_tokens`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("created %d, stored %d, alerts queued %d, answered 429 %d", created.Load(), stored, len(tasks), refused.Load())
+			if stored != int(created.Load()) || len(tasks) != stored || stored == 0 || created.Load()+refused.Load() != 100 {
+				t.Errorf("created %d, stored %d, alerts queued %d, answered 429 %d", created.Load(), stored, len(tasks), refused.Load())
+			}
+			if tc.places == 4 && refused.Load() == 0 {
+				t.Error("nothing was refused")
+			}
+		})
+	}
+}
+
+type leaveKey struct{}
+
+// leavingProvider ends the request of ctx shortly after it asks for the database.
+type leavingProvider struct{ d *database.DB }
+
+func (p leavingProvider) DB(ctx context.Context) *database.DB {
+	if leave, ok := ctx.Value(leaveKey{}).(context.CancelFunc); ok {
+		time.AfterFunc(rand.N(15*time.Millisecond), leave)
+	}
+	return p.d
+}
+
+func TestACallerWhoLeavesDuringTheSaveStillGetsAnAlertRaised(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	var raised, left atomic.Int32
+	s := newSecurityEvents(d, sinkFunc(func(sentEvent) { raised.Add(1) }), nil)
+	h := credentialHandler(d, s).WithAudit(store.NewAuditLogsStore(d))
+	h.tokens = store.NewAutoEnrollmentStore(leavingProvider{d})
+	parallel(8, func() {
+		for range 12 {
+			ctx, leave := context.WithCancel(context.Background())
+			createCredential(context.WithValue(ctx, leaveKey{}, leave), h, "", `{"token_name":"a"}`)
+			if ctx.Err() != nil {
+				left.Add(1)
+			}
+			leave()
+		}
+	})
+	s.settle(t, "")
+	var stored, audited int
+	if err := d.RawQueryRow(context.Background(), `SELECT (SELECT count(*) FROM auto_enrollment_tokens), (SELECT count(*) FROM audit_logs WHERE event = $1)`, auditEventCredentialCreated).Scan(&stored, &audited); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("96 requests, %d callers left: stored %d, alerts %d, audit entries %d", left.Load(), stored, raised.Load(), audited)
+	if stored != 96 || int(raised.Load()) != stored || audited != stored || left.Load() == 0 {
+		t.Errorf("%d callers left: stored %d, alerts %d, audit entries %d", left.Load(), stored, raised.Load(), audited)
+	}
+}
+
+func TestThePlaceOfAnAlertIsGivenBackWhenNothingIsSaved(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	events := make(chan sentEvent, 1)
+	s := newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), nil)
+	s.pending, s.wait = newEventSlots(1, 1), 0
+	if rec := createCredential(context.Background(), credentialHandler(d, s), "no-such-user", `{"token_name":"a"}`); rec.Code != http.StatusInternalServerError || s.pending.pending("") != 0 {
+		t.Errorf("a failed save: %d, %d places taken", rec.Code, s.pending.pending(""))
+	}
+	func() {
+		defer func() {
+			if recover() == nil || s.pending.pending("") != 0 {
+				t.Errorf("a panic: %d places taken", s.pending.pending(""))
+			}
+		}()
+		createCredential(context.Background(), credentialHandler(nil, s), "", `{"token_name":"a"}`)
+	}()
 	if rec := createCredential(context.Background(), credentialHandler(d, s), "", `{"token_name":"a"}`); rec.Code != http.StatusCreated {
-		t.Errorf("while the notification hangs: %d %s", rec.Code, rec.Body)
+		t.Errorf("afterwards: %d %s", rec.Code, rec.Body)
+	}
+	nextEvent(t, events)
+	s.settle(t, "")
+}
+
+func TestTheAlertsOfOneContextDoNotHoldUpAnother(t *testing.T) {
+	a, b := &hostctx.Entry{ID: "a", Host: "a.example"}, &hostctx.Entry{ID: "b", Host: "b.example"}
+	d := pgtest.OpenEmpty(t)
+	hang := hangingSink{make(chan struct{}), make(chan sentEvent, 2)}
+	resolver := &hostctx.DBResolver{}
+	s := newSecurityEvents(resolver, hang, nil)
+	s.pending, s.wait = newEventSlots(1, 10), 30*time.Millisecond
+	h := credentialHandler(resolver, s)
+	create := func(e *hostctx.Entry) int {
+		return createCredential(hostctx.WithDB(hostctx.WithEntry(context.Background(), e), d), h, "", `{"token_name":"`+e.ID+`"}`).Code
+	}
+	if first, second, other := create(a), create(a), create(b); first != http.StatusCreated || second != http.StatusTooManyRequests || other != http.StatusCreated {
+		t.Errorf("%d, then %d in the full context and %d in the other", first, second, other)
+	}
+	var stored string
+	if err := d.RawQueryRow(context.Background(), `SELECT string_agg(token_name, ' ' ORDER BY token_name) FROM auto_enrollment_tokens`).Scan(&stored); err != nil || stored != "a b" {
+		t.Errorf("stored %q, %v", stored, err)
 	}
 	close(hang.release)
-	nextEvent(t, hang.events)
+	s.settle(t, "a.example")
+	s.settle(t, "b.example")
 }
 
 func TestABurstOfCredentialsIsCompleteOnTheAlertsPage(t *testing.T) {
@@ -419,11 +587,12 @@ func TestABurstOfCredentialsIsCompleteOnTheAlertsPage(t *testing.T) {
 			minute := time.Now().Unix() / 60
 			var logged logBuffer
 			s := newSecurityEvents(d, notifications.NewEmitter(client, rdb, nil), slog.New(slog.NewTextHandler(&logged, nil)))
-			s.pending = newEventSlots(0, 0)
 			for i := range 61 {
-				s.Raise(context.Background(), "", func(context.Context, string) notifications.Event {
+				raise, _, _ := s.Reserve(context.Background())
+				raise(context.Background(), "", func(context.Context, string) notifications.Event {
 					return notifications.Event{Type: eventType, Severity: "warning", Title: "x", ReferenceID: fmt.Sprintf("ref-%d", i)}
 				})
+				s.settle(t, "")
 			}
 			if time.Now().Unix()/60 != minute {
 				continue

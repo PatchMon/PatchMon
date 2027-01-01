@@ -322,7 +322,16 @@ func (s *Server) CreateClient(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "A client with this ID already exists")
 		return
 	}
-	created, err := s.admin().CreateClient(r.Context(), store.MCPAdminClient{ID: req.ID, Name: req.Name, RedirectURIs: req.RedirectURIs}, actorID(r), requestIP(r))
+	added, release, ok := s.reserveClientEvent(r.Context())
+	defer release()
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		fail(w, http.StatusTooManyRequests, "Too many clients are being added at once. This one was not added. Try again in a few seconds")
+		return
+	}
+	saving, saved := savingContext(r.Context())
+	defer saved()
+	created, err := s.admin().CreateClient(saving, store.MCPAdminClient{ID: req.ID, Name: req.Name, RedirectURIs: req.RedirectURIs}, actorID(r), requestIP(r))
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "Failed to register client")
 		return
@@ -331,7 +340,7 @@ func (s *Server) CreateClient(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusConflict, "A client with this ID already exists")
 		return
 	}
-	s.clientAdded(r.Context(), Client{ID: req.ID, Name: req.Name}, SourceDatabase, actorID(r))
+	added(Client{ID: req.ID, Name: req.Name}, SourceDatabase)
 	c, err := s.admin().Client(r.Context(), req.ID)
 	if err != nil {
 		fail(w, http.StatusInternalServerError, "Failed to register client")

@@ -21,6 +21,7 @@ import {
 } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 import { patchingAPI } from "../../utils/patchingApi";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import { DESKTOP_WIDTH, MOBILE_WIDTH, setViewport } from "../viewport";
 
 vi.setConfig({ testTimeout: 15000 });
@@ -521,10 +522,14 @@ describe("Host page Overview", () => {
 			await renderAt();
 			const inTokyo = formatDate("2026-12-30T10:00:00Z", "Asia/Tokyo");
 			expect(inTokyo).toMatch(/0?7:00:00|19:00:00/);
-			for (const name of ["Recent patch runs", "Compliance"])
-				expect(
-					await within(await card(name)).findByText(inTokyo),
-				).toBeInTheDocument();
+			expect(
+				await within(await card("Recent patch runs")).findByText(inTokyo),
+			).toBeInTheDocument();
+			expect(
+				await within(await card("Compliance")).findByText(
+					formatPlannedTime("2026-12-30T10:00:00Z"),
+				),
+			).toBeInTheDocument();
 		} finally {
 			setGlobalTimezone(null);
 		}

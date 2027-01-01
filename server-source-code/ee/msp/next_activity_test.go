@@ -26,6 +26,11 @@ func TestAClientSeesTheNextWindowAsItSeesWindowsElsewhere(t *testing.T) {
 		strings.Contains(body, "policy_name") || strings.Contains(body, "timezone") {
 		t.Errorf("client that keeps to the window: %d %s", code, body)
 	}
+	x.r.exec(`INSERT INTO host_reboots (id, host_id, status, source, scheduled_at, created_at, updated_at) VALUES ('next-reboot', $1, 'queued', 'manual', (NOW() AT TIME ZONE 'UTC') + INTERVAL '1 second', NOW(), NOW())`, x.host)
+	if _, got, body := get(x.me, x.host); got["kind"] != "window" {
+		t.Errorf("a client is not told about the provider's reboot: %s", body)
+	}
+	x.r.exec(`DELETE FROM host_reboots WHERE id = 'next-reboot'`)
 	x.outside(true)
 	if code, got, body := get(x.me, x.host); code != http.StatusOK || got["kind"] != "unknown" || got["starts_at"] != nil || strings.Contains(body, "policy_name") {
 		t.Errorf("client that is not told about windows: %d %s", code, body)

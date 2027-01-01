@@ -1244,10 +1244,19 @@ func (h *NotificationDeliverHandler) sendInternal(ctx context.Context, d *databa
 	return nil
 }
 
+// duplicateChecked has every type that hasActiveMatchingAlert compares. Other types raise an alert each time.
+var duplicateChecked = map[string]bool{
+	"host_down": true, "agent_update": true, "server_update": true, "host_security_updates_exceeded": true, "host_pending_updates_exceeded": true,
+	"vuln_cve_escalated": true, "vuln_fix_available": true, alertSnapshotStuck: true, "container_stopped": true, "container_started": true,
+}
+
 // hasActiveMatchingAlert returns true if an active alert already exists that
 // matches this event's type and key metadata, preventing duplicate records
 // from periodic checks.
 func (h *NotificationDeliverHandler) hasActiveMatchingAlert(ctx context.Context, d *database.DB, p notifications.NotificationDeliverPayload) bool {
+	if !duplicateChecked[p.EventType] {
+		return false
+	}
 	active, err := d.Queries.ListActiveAlertsByType(ctx, p.EventType)
 	if err != nil || len(active) == 0 {
 		return false
