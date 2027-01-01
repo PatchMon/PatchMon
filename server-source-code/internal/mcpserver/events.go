@@ -3,25 +3,32 @@ package mcpserver
 import (
 	"context"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 )
 
 const eventClientAdded = "mcp_client_added"
 
-// EventRaiser sends an event in the background, for the context of ctx. build runs there too, with the name of the user with actorID.
+// EventRaiser takes the place of an event before the write that it reports. ok is false when there is none: then nothing may be
+// written. raise sends the event in the background, with the name of the user with actorID. release gives an unused place back.
 type EventRaiser interface {
-	Raise(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event)
+	Reserve(ctx context.Context) (raise func(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event), release func(), ok bool)
 }
 
 func (s *Server) SetEvents(events EventRaiser) { s.events = events }
 
-func (s *Server) clientAdded(ctx context.Context, c Client, source, actorID string) {
+// reserveClientEvent takes the place of a new client's event. The caller must defer release, also when ok is false.
+func (s *Server) reserveClientEvent(ctx context.Context) (added func(c Client, source string), release func(), ok bool) {
 	if s.events == nil {
-		return
+		return func(Client, string) {}, func() {}, true
 	}
-	s.events.Raise(ctx, actorID, func(_ context.Context, actor string) notifications.Event {
-		return clientAddedEvent(c, source, actorID, actor)
-	})
+	raise, release, ok := s.events.Reserve(ctx)
+	return func(c Client, source string) {
+		user, _ := ctx.Value(middleware.UserIDKey).(string)
+		raise(ctx, user, func(_ context.Context, actor string) notifications.Event {
+			return clientAddedEvent(c, source, user, actor)
+		})
+	}, release, ok
 }
 
 func clientAddedEvent(c Client, source, actorID, actor string) notifications.Event {
@@ -34,7 +41,7 @@ func clientAddedEvent(c Client, source, actorID, actor string) notifications.Eve
 	return notifications.Event{
 		Type:          eventClientAdded,
 		Severity:      "warning",
-		Title:         "MCP Client Added - " + name,
+		Title:         "MCP client added - " + name,
 		Message:       msg + "\nClient ID: " + notifications.SafeName(id),
 		ReferenceType: "mcp_client",
 		ReferenceID:   id,

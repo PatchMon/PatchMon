@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"net/http"
 	"net/netip"
 	"slices"
 	"strings"
@@ -23,13 +24,30 @@ const (
 	maxEventGroupLength    = 100
 )
 
-func (h *AutoEnrollmentHandler) raiseCredentialCreated(ctx context.Context, p db.CreateAutoEnrollmentTokenParams) {
+// placeForAlert takes the place of a new credential's alert before the credential is saved, or refuses the request and returns nil.
+func (h *AutoEnrollmentHandler) placeForAlert(w http.ResponseWriter, r *http.Request) *credentialAlert {
+	raise, release, ok := h.events.Reserve(r.Context())
+	if !ok {
+		w.Header().Set("Retry-After", "5")
+		Error(w, http.StatusTooManyRequests, "Too many credentials are being created at once. This one was not created. Try again in a few seconds")
+		return nil
+	}
+	return &credentialAlert{h: h, raise: raise, release: release}
+}
+
+type credentialAlert struct {
+	h       *AutoEnrollmentHandler
+	raise   func(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event)
+	release func()
+}
+
+func (a *credentialAlert) created(ctx context.Context, p db.CreateAutoEnrollmentTokenParams) {
 	t := db.AutoEnrollmentToken{
 		ID: p.ID, TokenName: p.TokenName, CreatedByUserID: p.CreatedByUserID, AllowedIpRanges: p.AllowedIpRanges, MaxHostsPerDay: p.MaxHostsPerDay,
 		ExpiresAt: p.ExpiresAt, Metadata: p.Metadata, Scopes: p.Scopes, AllowedHostGroupIds: p.AllowedHostGroupIds,
 	}
-	h.events.Raise(ctx, stringPtrValue(t.CreatedByUserID), func(ctx context.Context, actor string) notifications.Event {
-		return credentialCreatedEvent(describeCredential(t, h.credentialReach(ctx, t)), actor)
+	a.raise(ctx, stringPtrValue(t.CreatedByUserID), func(ctx context.Context, actor string) notifications.Event {
+		return credentialCreatedEvent(describeCredential(t, a.h.credentialReach(ctx, t)), actor)
 	})
 }
 
@@ -109,7 +127,6 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 		"can_start_patching": f.canPatch,
 		"can_reboot_hosts":   f.canReboot,
 		"allowed_ip_ranges":  append([]string{}, addresses[:min(len(addresses), maxEventListItems)]...),
-		"allowed_ip_count":   len(t.AllowedIpRanges),
 	}
 	f.lines = append(f.lines, "Access: "+access)
 	if reach != "" {
@@ -127,13 +144,14 @@ func describeCredential(t db.AutoEnrollmentToken, reach string) credentialFacts 
 		f.lines = append(f.lines, "Allowed IP addresses: any address")
 	} else {
 		f.lines = append(f.lines, "Allowed IP addresses: "+shortList(addresses))
+		f.meta["allowed_ip_count"] = len(t.AllowedIpRanges)
 	}
 	f.meta["created_by_id"] = stringPtrValue(t.CreatedByUserID)
 	return f
 }
 
 func credentialCreatedEvent(f credentialFacts, actor string) notifications.Event {
-	title, warning := "API Credential Created", ""
+	title, warning := "API credential created", ""
 	switch {
 	case f.canPatch && f.canReboot:
 		title, warning = "API credential that can start patching and reboot hosts created", "This credential can start patching and reboot hosts.\n"

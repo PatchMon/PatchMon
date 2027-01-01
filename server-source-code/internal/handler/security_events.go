@@ -21,10 +21,8 @@ type SecurityEvents struct {
 	sink    eventSink
 	log     *slog.Logger
 	pending *eventSlots
-	// waiting holds the events that a request waits for because pending is full.
-	waiting *eventSlots
-	// fullWait is how long a request at most waits for its event when too many are pending.
-	fullWait time.Duration
+	// wait is how long Reserve waits for a place.
+	wait time.Duration
 }
 
 func NewSecurityEvents(db database.DBProvider, notify *notifications.Emitter, log *slog.Logger) *SecurityEvents {
@@ -32,58 +30,79 @@ func NewSecurityEvents(db database.DBProvider, notify *notifications.Emitter, lo
 }
 
 func newSecurityEvents(db database.DBProvider, sink eventSink, log *slog.Logger) *SecurityEvents {
-	return &SecurityEvents{db: db, sink: sink, log: log, pending: newEventSlots(64, 1024), waiting: newEventSlots(16, 256), fullWait: 5 * time.Second}
+	return &SecurityEvents{db: db, sink: sink, log: log, pending: newEventSlots(64, 1024), wait: 3 * time.Second}
 }
 
-// Raise sends the event in the background, after the caller's write has committed. build runs there too, with the name of the
-// user with actorID, and the event's severity is replaced by the one set in Alert Lifecycle. When too many events are pending,
-// the caller waits for this one for a short time. It is dropped only when too many callers wait already.
-func (s *SecurityEvents) Raise(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event) {
+// Reserve takes the place of an event before the write that it reports, so that nothing is saved without its event. It may wait, so
+// the caller must not hold a database connection. ok is false when no place came free: then the caller must not write.
+//
+// raise sends the event in the background, after the write has committed. build runs there too, with the name of the user with
+// actorID, and the event's severity is replaced by the one set in Alert Lifecycle. release gives an unused place back, and does
+// nothing after raise. The caller defers it, and calls both from one goroutine.
+func (s *SecurityEvents) Reserve(ctx context.Context) (raise func(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event), release func(), ok bool) {
+	raise, release = func(context.Context, string, func(context.Context, string) notifications.Event) {}, func() {}
 	if s == nil || s.db == nil || s.sink == nil {
-		return
-	}
-	d := s.db.DB(ctx)
-	if d == nil {
-		return
+		return raise, release, true
 	}
 	host := hostctx.TenantHostKey(ctx)
-	ctx = context.WithoutCancel(ctx)
-	full := !s.pending.acquire(host)
-	send := func(limit time.Duration) {
-		ctx, cancel := context.WithTimeout(ctx, limit)
-		defer cancel()
-		ev := build(ctx, actorName(ctx, d, actorID))
-		if full {
-			s.warn("security event: too many pending, so the request waits for this one", ev, host)
+	if !s.pending.acquireWithin(ctx, host, s.wait) {
+		if s.log != nil {
+			s.log.Warn("request refused: too many security events are pending", "host", host)
 		}
-		ev.Severity = alerts.ResolveSeverity(ctx, d, ev.Type, ev.Severity)
-		if !s.sink.EmitEventChecked(ctx, d, host, ev) {
-			s.warn("security event was not sent to every destination", ev, host)
+		return raise, release, false
+	}
+	held := true
+	release = func() {
+		if held {
+			held = false
+			s.pending.release(host)
 		}
 	}
-	if !full {
+	raise = func(ctx context.Context, actorID string, build func(ctx context.Context, actor string) notifications.Event) {
+		d := s.db.DB(ctx)
+		if !held || d == nil {
+			return
+		}
+		held = false
+		ctx = context.WithoutCancel(ctx)
 		go func() {
 			defer s.pending.release(host)
-			send(30 * time.Second)
+			s.send(ctx, d, host, actorID, build)
 		}()
-		return
 	}
-	if !s.waiting.acquire(host) {
-		// With a cancelled context build looks nothing up, and its event still has the type and reference.
-		gone, cancel := context.WithCancel(ctx)
-		cancel()
-		s.warn("security event dropped: too many pending", build(gone, ""), host)
-		return
+	return raise, release, true
+}
+
+func (s *SecurityEvents) send(ctx context.Context, d *database.DB, host, actorID string, build func(ctx context.Context, actor string) notifications.Event) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	ev := build(ctx, actorName(ctx, d, actorID))
+	ev.Severity = alerts.ResolveSeverity(ctx, d, ev.Type, ev.Severity)
+	if !s.sink.EmitEventChecked(ctx, d, host, ev) {
+		s.warn("security event was not sent to every destination", ev, host)
 	}
-	done := make(chan struct{})
-	go func() {
-		defer s.waiting.release(host)
-		defer close(done)
-		send(s.fullWait)
-	}()
-	select {
-	case <-done:
-	case <-time.After(s.fullWait):
+}
+
+// acquireWithin is acquire, trying again until limit has passed or ctx ends.
+func (s *eventSlots) acquireWithin(ctx context.Context, host string, limit time.Duration) bool {
+	if s.acquire(host) {
+		return true
+	}
+	end := time.NewTimer(limit)
+	defer end.Stop()
+	again := time.NewTicker(20 * time.Millisecond)
+	defer again.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-end.C:
+			return s.acquire(host)
+		case <-again.C:
+			if s.acquire(host) {
+				return true
+			}
+		}
 	}
 }
 

@@ -1,5 +1,6 @@
 import { formatDate } from "./api";
 import { humaniseIdentifier } from "./humanise";
+import { describeClientSource } from "./mcpApi";
 
 export const HANDLING_GROUPS = {
 	urgent: "Urgent: critical or error, not acknowledged",
@@ -231,6 +232,11 @@ const METADATA_LABELS = {
 	patch_run_id: "Patch run ID",
 	user_id: "User ID",
 	cve_id: "CVE ID",
+	credential_id: "Credential ID",
+	created_by_id: "Created by ID",
+	allowed_ip_ranges: "Allowed IP addresses",
+	allowed_ip_count: "IP addresses",
+	client_id: "Client ID",
 };
 
 export const metadataRows = (metadata) => {
@@ -246,7 +252,10 @@ export const metadataRows = (metadata) => {
 		.map((key) => ({
 			key,
 			label: METADATA_LABELS[key] || humaniseIdentifier(key),
-			value: displayValue(metadata[key]),
+			value:
+				key === "source"
+					? describeClientSource(displayValue(metadata[key]))
+					: displayValue(metadata[key]),
 			machine: key.endsWith("_id") || key === "ip_address",
 		}))
 		.filter((row) => row.value !== "");

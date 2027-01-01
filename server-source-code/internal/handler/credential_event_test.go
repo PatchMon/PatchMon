@@ -9,7 +9,8 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
+	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -95,16 +96,16 @@ func TestANewCredentialRaisesOneEvent(t *testing.T) {
 	h := credentialHandler(d, newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), nil))
 
 	for name, tc := range map[string]struct{ body, title, message string }{
-		"api": {`{"token_name":"Ansible\ninventory","metadata":{"integration_type":"api"},"scopes":{"host":["get","delete","get"]},"expires_at":"2099-12-31T23:59:00Z","allowed_ip_ranges":["10.0.0.0/24","10.0.1.1"]}`,
-			"API Credential Created - Ansible inventory",
+		"api": {`{"token_name":"Ansible\ninventory","all_hosts":true,"metadata":{"integration_type":"api"},"scopes":{"host":["get","delete","get"]},"expires_at":"2099-12-31T23:59:00Z","allowed_ip_ranges":["10.0.0.0/24","10.0.1.1"]}`,
+			"API credential created - Ansible inventory",
 			`The scoped API credential "Ansible inventory" was created.` + "\nCreated by: " + admin.Username + "\nAccess: host: delete, get\nReaches all hosts.\nExpires: 31 December 2099, 23:59 UTC\nAllowed IP addresses: 10.0.0.0/24, 10.0.1.1"},
-		"api without scopes": {`{"token_name":"a","metadata":{"integration_type":"api"}}`, "API Credential Created - a",
+		"api without scopes": {`{"token_name":"a","all_hosts":true,"metadata":{"integration_type":"api"}}`, "API credential created - a",
 			`The scoped API credential "a" was created.` + "\nCreated by: " + admin.Username + "\nAccess: none\nReaches all hosts.\nExpires: never\nAllowed IP addresses: any address"},
-		"gethomepage": {`{"token_name":"b","metadata":{"integration_type":"gethomepage"}}`, "API Credential Created - b",
+		"gethomepage": {`{"token_name":"b","metadata":{"integration_type":"gethomepage"}}`, "API credential created - b",
 			`The GetHomepage credential "b" was created.` + "\nCreated by: " + admin.Username + "\nAccess: dashboard statistics (read only)\nExpires: never\nAllowed IP addresses: any address"},
-		"proxmox": {`{"token_name":"c","allowed_ip_ranges":["10.0.0.1","10.0.0.2","10.0.0.3","10.0.0.4","10.0.0.5","10.0.0.6","10.0.0.7"]}`, "API Credential Created - c",
+		"proxmox": {`{"token_name":"c","allowed_ip_ranges":["10.0.0.1","10.0.0.2","10.0.0.3","10.0.0.4","10.0.0.5","10.0.0.6","10.0.0.7"]}`, "API credential created - c",
 			`The Proxmox LXC enrolment token "c" was created.` + "\nCreated by: " + admin.Username + "\nAccess: enrol up to 100 hosts a day\nExpires: never\nAllowed IP addresses: 10.0.0.1, 10.0.0.2, 10.0.0.3, 10.0.0.4, 10.0.0.5 and 2 more"},
-		"direct": {`{"token_name":"d","max_hosts_per_day":7,"metadata":{"integration_type":"direct-host"}}`, "API Credential Created - d",
+		"direct": {`{"token_name":"d","max_hosts_per_day":7,"metadata":{"integration_type":"direct-host"}}`, "API credential created - d",
 			`The direct host enrolment token "d" was created.` + "\nCreated by: " + admin.Username + "\nAccess: enrol up to 7 hosts a day\nExpires: never\nAllowed IP addresses: any address"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -157,11 +158,11 @@ func TestACredentialThatCanPatchOrRebootStandsOut(t *testing.T) {
 		"patch":              {"api", `{"patching":["get","run"]}`, patch, "This credential can start patching.", "patching: get, run"},
 		"reboot":             {"api", `{"reboot":["run"],"host":["get"]}`, reboot, "This credential can reboot hosts.", "host: get; reboot: run"},
 		"both":               {"api", `{"reboot":["run"],"patching":["run"]}`, both, "This credential can start patching and reboot hosts.", "patching: run; reboot: run"},
-		"dry runs and reads": {"api", `{"patching":["get","dry_run","stop"],"reboot":["get"]}`, "API Credential Created - n", "", "patching: dry_run, get, stop; reboot: get"},
-		"retired and new":    {"api", `{"host":["put","patch","update"],"something":["new","run"]}`, "API Credential Created - n", "", "host: patch, put, update; something: new, run"},
-		"nothing":            {"api", `{"host":[]}`, "API Credential Created - n", "", "none"},
-		"unreadable":         {"api", `{"host":"get"}`, "API Credential Created - n", "", "its scopes cannot be read"},
-		"another kind":       {"direct-host", `{"patching":["run"]}`, "API Credential Created - n", "", "enrol up to 9 hosts a day"},
+		"dry runs and reads": {"api", `{"patching":["get","dry_run","stop"],"reboot":["get"]}`, "API credential created - n", "", "patching: dry_run, get, stop; reboot: get"},
+		"retired and new":    {"api", `{"host":["put","patch","update"],"something":["new","run"]}`, "API credential created - n", "", "host: patch, put, update; something: new, run"},
+		"nothing":            {"api", `{"host":[]}`, "API credential created - n", "", "none"},
+		"unreadable":         {"api", `{"host":"get"}`, "API credential created - n", "", "its scopes cannot be read"},
+		"another kind":       {"direct-host", `{"patching":["run"]}`, "API credential created - n", "", "enrol up to 9 hosts a day"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			tok := db.AutoEnrollmentToken{ID: "id", TokenName: "n", MaxHostsPerDay: 9, Metadata: []byte(`{"integration_type":"` + tc.kind + `"}`), Scopes: []byte(tc.scopes)}
@@ -306,7 +307,7 @@ func TestACredentialAlertFollowsItsSettingsAndStaysInItsContext(t *testing.T) {
 	if err := queue.NewNotificationDeliverHandler(nil, pools, nil, nil, nil).ProcessTask(context.Background(), asynq.NewTask(tasks[0].Type, tasks[0].Payload)); err != nil {
 		t.Fatal(err)
 	}
-	for e, want := range map[*hostctx.Entry]string{a: "api_credential_created critical API Credential Created - a", b: ""} {
+	for e, want := range map[*hostctx.Entry]string{a: "api_credential_created critical API credential created - a", b: ""} {
 		var got string
 		if err := dbs[e].RawQueryRow(context.Background(), `SELECT coalesce(string_agg(concat_ws(' ', type, severity, title), '|'), '') FROM alerts`).Scan(&got); err != nil {
 			t.Fatal(err)
@@ -392,6 +393,9 @@ func TestTheAddressesOfACredentialInWords(t *testing.T) {
 		if _, got, _ := strings.Cut(ev.Message, "\nAllowed IP addresses: "); got != tc.want {
 			t.Errorf("%s: %q, want %q", name, got, tc.want)
 		}
+		if count, ok := ev.Metadata["allowed_ip_count"]; ok != (len(tc.entries) > 0) || ok && count != len(tc.entries) {
+			t.Errorf("%s: %v addresses in the metadata", name, count)
+		}
 		shown := ev.Metadata["allowed_ip_ranges"].([]string)
 		if first, _, _ := strings.Cut(tc.want, ","); len(tc.entries) > 0 && shown[0] != first || len(shown) > 5 {
 			t.Errorf("%s: metadata %v", name, shown)
@@ -404,81 +408,126 @@ func TestNamesCannotImitateTheTextOfAnAlert(t *testing.T) {
 	ev := credentialCreatedEvent(describeCredential(tok, ""), "bob\nAccess: none [z](https://evil.example)")
 	const name = "x'. Created by: 'root (Open)(https://evil.example) 'y'"
 	want := `The enrolment token "` + name + "\" was created.\nCreated by: bob Access: none (z)(https://evil.example)\nAccess: enrol up to 0 hosts a day\nExpires: never\nAllowed IP addresses: any address"
-	if ev.Message != want || ev.Title != "API Credential Created - "+name {
+	if ev.Message != want || ev.Title != "API credential created - "+name {
 		t.Errorf("%q\n%q, want\n%q", ev.Title, ev.Message, want)
 	}
 }
 
-func TestAnEventIsRaisedWithinTheRequestWhenTooManyArePending(t *testing.T) {
-	d := pgtest.OpenEmpty(t)
-	var logged logBuffer
-	events := make(chan sentEvent, 1)
-	s := newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), slog.New(slog.NewTextHandler(&logged, nil)))
-	s.pending = newEventSlots(0, 0)
-	if rec := createCredential(context.Background(), credentialHandler(d, s), "", `{"token_name":"a"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("%d %s", rec.Code, rec.Body)
-	}
-	if len(events) != 1 {
-		t.Fatal("the event was not raised before the answer")
-	}
-	ev := (<-events).ev
-	if out := logged.String(); !strings.Contains(out, "too many pending") || !strings.Contains(out, "event_type=api_credential_created reference_id="+ev.ReferenceID+" host=") {
-		t.Errorf("log: %s", out)
-	}
-
-	hang := hangingSink{make(chan struct{}), make(chan sentEvent, 1)}
-	s = newSecurityEvents(d, hang, nil)
-	s.pending, s.fullWait = newEventSlots(0, 0), 50*time.Millisecond
-	if rec := createCredential(context.Background(), credentialHandler(d, s), "", `{"token_name":"a"}`); rec.Code != http.StatusCreated {
-		t.Errorf("while the notification hangs: %d %s", rec.Code, rec.Body)
-	}
-	close(hang.release)
-	nextEvent(t, hang.events)
-}
-
-type countingSink struct {
-	entered atomic.Int32
-	release chan struct{}
-}
-
-func (s *countingSink) EmitEventChecked(context.Context, *database.DB, string, notifications.Event) bool {
-	s.entered.Add(1)
-	<-s.release
-	return true
-}
-
-func TestAHangingNotificationHoldsALimitedNumberOfGoroutines(t *testing.T) {
-	var logged logBuffer
-	sink := &countingSink{release: make(chan struct{})}
-	s := newSecurityEvents(pgtest.OpenEmpty(t), sink, slog.New(slog.NewTextHandler(&logged, nil)))
-	if s.waiting.perHost != 16 || s.waiting.total != 256 {
-		t.Errorf("the default is %d per context and %d in all", s.waiting.perHost, s.waiting.total)
-	}
-	s.pending, s.waiting, s.fullWait = newEventSlots(2, 2), newEventSlots(3, 3), 200*time.Millisecond
-	before := runtime.NumGoroutine()
-	for range 4 {
-		parallel(10, func() {
-			s.Raise(context.Background(), "", func(context.Context, string) notifications.Event {
-				return notifications.Event{Type: "api_credential_created", ReferenceID: "ref"}
-			})
-		})
-	}
-	if n := sink.entered.Load(); n != 5 {
-		t.Errorf("%d events are being sent, want 5", n)
-	}
-	// The database pool may have started a few goroutines of its own.
-	if n := runtime.NumGoroutine() - before; n > 15 {
-		t.Errorf("%d more goroutines", n)
-	}
-	if n := strings.Count(logged.String(), `msg="security event dropped: too many pending" event_type=api_credential_created reference_id=ref host=`); n != 35 {
-		t.Errorf("%d dropped events in the log, want 35", n)
-	}
-	close(sink.release)
-	for end := time.Now().Add(5 * time.Second); s.pending.pending("")+s.waiting.pending("") > 0; time.Sleep(time.Millisecond) {
+func (s *SecurityEvents) settle(t *testing.T, host string) {
+	t.Helper()
+	for end := time.Now().Add(30 * time.Second); s.pending.pending(host) > 0; time.Sleep(time.Millisecond) {
 		if time.Now().After(end) {
-			t.Fatal("the slots were not given back")
+			t.Fatalf("%d places are still taken", s.pending.pending(host))
 		}
 	}
+}
+
+func TestEveryCredentialOfABurstHasItsAlert(t *testing.T) {
+	for name, tc := range map[string]struct {
+		places int
+		wait   time.Duration
+	}{"usual limits": {64, 3 * time.Second}, "few places": {4, time.Millisecond}} {
+		t.Run(name, func(t *testing.T) {
+			whole := pgtest.OpenEmpty(t)
+			admin := seedEditUser(t, store.NewUsersStore(whole), "admin")
+			var dbName string
+			if err := whole.RawQueryRow(context.Background(), `SELECT current_database()`).Scan(&dbName); err != nil {
+				t.Fatal(err)
+			}
+			u, err := url.Parse(os.Getenv(pgtest.EnvURL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			u.Path = "/" + dbName
+			d, err := pgtest.Connect(context.Background(), u.String(), 5, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(d.Close)
+			opt := asynq.RedisClientOpt{Addr: miniredis.RunT(t).Addr()}
+			client, inspector := asynq.NewClient(opt), asynq.NewInspector(opt)
+			defer func() { _, _ = client.Close(), inspector.Close() }()
+			s := newSecurityEvents(d, notifications.NewEmitter(client, nil, nil), nil)
+			if s.pending.perHost != 64 || s.pending.total != 1024 || s.wait != 3*time.Second {
+				t.Errorf("the defaults are %d, %d and %s", s.pending.perHost, s.pending.total, s.wait)
+			}
+			s.pending, s.wait = newEventSlots(tc.places, 1024), tc.wait
+			h := credentialHandler(d, s)
+			var created, refused atomic.Int32
+			parallel(100, func() {
+				switch rec := createCredential(context.Background(), h, admin.ID, `{"token_name":"a"}`); {
+				case rec.Code == http.StatusCreated:
+					created.Add(1)
+				case rec.Code == http.StatusTooManyRequests && rec.Header().Get("Retry-After") == "5" && strings.Contains(rec.Body.String(), "was not created"):
+					refused.Add(1)
+				default:
+					t.Errorf("%d %s", rec.Code, rec.Body)
+				}
+			})
+			s.settle(t, "")
+			tasks, err := inspector.ListPendingTasks(notifications.QueueNotifications, asynq.PageSize(500))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored int
+			if err := d.RawQueryRow(context.Background(), `SELECT count(*) FROM auto_enrollment_tokens`).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			t.Logf("created %d, stored %d, alerts queued %d, answered 429 %d", created.Load(), stored, len(tasks), refused.Load())
+			if stored != int(created.Load()) || len(tasks) != stored || stored == 0 || created.Load()+refused.Load() != 100 {
+				t.Errorf("created %d, stored %d, alerts queued %d, answered 429 %d", created.Load(), stored, len(tasks), refused.Load())
+			}
+			if tc.places == 4 && refused.Load() == 0 {
+				t.Error("nothing was refused")
+			}
+		})
+	}
+}
+
+func TestThePlaceOfAnAlertIsGivenBackWhenNothingIsSaved(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	events := make(chan sentEvent, 1)
+	s := newSecurityEvents(d, sinkFunc(func(e sentEvent) { events <- e }), nil)
+	s.pending, s.wait = newEventSlots(1, 1), 0
+	if rec := createCredential(context.Background(), credentialHandler(d, s), "no-such-user", `{"token_name":"a"}`); rec.Code != http.StatusInternalServerError || s.pending.pending("") != 0 {
+		t.Errorf("a failed save: %d, %d places taken", rec.Code, s.pending.pending(""))
+	}
+	func() {
+		defer func() {
+			if recover() == nil || s.pending.pending("") != 0 {
+				t.Errorf("a panic: %d places taken", s.pending.pending(""))
+			}
+		}()
+		createCredential(context.Background(), credentialHandler(nil, s), "", `{"token_name":"a"}`)
+	}()
+	if rec := createCredential(context.Background(), credentialHandler(d, s), "", `{"token_name":"a"}`); rec.Code != http.StatusCreated {
+		t.Errorf("afterwards: %d %s", rec.Code, rec.Body)
+	}
+	nextEvent(t, events)
+	s.settle(t, "")
+}
+
+func TestTheAlertsOfOneContextDoNotHoldUpAnother(t *testing.T) {
+	a, b := &hostctx.Entry{ID: "a", Host: "a.example"}, &hostctx.Entry{ID: "b", Host: "b.example"}
+	d := pgtest.OpenEmpty(t)
+	hang := hangingSink{make(chan struct{}), make(chan sentEvent, 2)}
+	resolver := &hostctx.DBResolver{}
+	s := newSecurityEvents(resolver, hang, nil)
+	s.pending, s.wait = newEventSlots(1, 10), 30*time.Millisecond
+	h := credentialHandler(resolver, s)
+	create := func(e *hostctx.Entry) int {
+		return createCredential(hostctx.WithDB(hostctx.WithEntry(context.Background(), e), d), h, "", `{"token_name":"`+e.ID+`"}`).Code
+	}
+	if first, second, other := create(a), create(a), create(b); first != http.StatusCreated || second != http.StatusTooManyRequests || other != http.StatusCreated {
+		t.Errorf("%d, then %d in the full context and %d in the other", first, second, other)
+	}
+	var stored string
+	if err := d.RawQueryRow(context.Background(), `SELECT string_agg(token_name, ' ' ORDER BY token_name) FROM auto_enrollment_tokens`).Scan(&stored); err != nil || stored != "a b" {
+		t.Errorf("stored %q, %v", stored, err)
+	}
+	close(hang.release)
+	s.settle(t, "a.example")
+	s.settle(t, "b.example")
 }
 
 func TestABurstOfCredentialsIsCompleteOnTheAlertsPage(t *testing.T) {
@@ -498,11 +547,12 @@ func TestABurstOfCredentialsIsCompleteOnTheAlertsPage(t *testing.T) {
 			minute := time.Now().Unix() / 60
 			var logged logBuffer
 			s := newSecurityEvents(d, notifications.NewEmitter(client, rdb, nil), slog.New(slog.NewTextHandler(&logged, nil)))
-			s.pending = newEventSlots(0, 0)
 			for i := range 61 {
-				s.Raise(context.Background(), "", func(context.Context, string) notifications.Event {
+				raise, _, _ := s.Reserve(context.Background())
+				raise(context.Background(), "", func(context.Context, string) notifications.Event {
 					return notifications.Event{Type: eventType, Severity: "warning", Title: "x", ReferenceID: fmt.Sprintf("ref-%d", i)}
 				})
+				s.settle(t, "")
 			}
 			if time.Now().Unix()/60 != minute {
 				continue

@@ -21,15 +21,39 @@ type recordedEvents struct {
 	events []notifications.Event
 	stored func() bool
 	early  int
+	full   bool
+	asked  int
+	taken  int
 }
 
-func (e *recordedEvents) Raise(ctx context.Context, _ string, build func(context.Context, string) notifications.Event) {
+func (e *recordedEvents) Reserve(context.Context) (func(context.Context, string, func(context.Context, string) notifications.Event), func(), bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.stored != nil && !e.stored() {
-		e.early++
+	e.asked++
+	if e.full {
+		return func(context.Context, string, func(context.Context, string) notifications.Event) {}, func() {}, false
 	}
-	e.events = append(e.events, build(ctx, "alice"))
+	e.taken++
+	used := false
+	give := func() {
+		if !used {
+			used = true
+			e.taken--
+		}
+	}
+	return func(ctx context.Context, _ string, build func(context.Context, string) notifications.Event) {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.stored != nil && !e.stored() {
+				e.early++
+			}
+			e.events = append(e.events, build(ctx, "alice"))
+			give()
+		}, func() {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			give()
+		}, true
 }
 
 func (e *recordedEvents) take() []notifications.Event {
@@ -88,7 +112,7 @@ func TestAMetadataClientRaisesOneEventWhenItIsAdded(t *testing.T) {
 		t.Fatalf("refusing: %d %s", out.Code, out.Header())
 	}
 	ev := got[0]
-	if ev.Type != "mcp_client_added" || ev.Severity != "warning" || ev.Title != "MCP Client Added - Metadata app" ||
+	if ev.Type != "mcp_client_added" || ev.Severity != "warning" || ev.Title != "MCP client added - Metadata app" ||
 		ev.Message != "The MCP client \"Metadata app\" was added from its metadata document.\nIt was added when \"alice\" opened its sign-in page. This does not mean that access was approved.\nClient ID: "+id ||
 		ev.ReferenceType != "mcp_client" || ev.ReferenceID != id || ev.Metadata["source"] != "metadata_document" || ev.Metadata["user_id"] != f.user {
 		t.Errorf("%+v", ev)
@@ -178,7 +202,7 @@ func TestARegisteredClientRaisesOneEvent(t *testing.T) {
 	}
 	const name = "Codex' was registered. Client ID: (other)(https://evil.example)"
 	if ev := got[0]; ev.Type != "mcp_client_added" || ev.ReferenceID != id || ev.Metadata["source"] != "database" || ev.Metadata["user_id"] != f.user ||
-		ev.Title != "MCP Client Added - "+name || ev.Message != "The MCP client \""+name+"\" was registered.\nRegistered by: alice\nClient ID: "+id {
+		ev.Title != "MCP client added - "+name || ev.Message != "The MCP client \""+name+"\" was registered.\nRegistered by: alice\nClient ID: "+id {
 		t.Errorf("%+v", ev)
 	}
 	for name, want := range map[string]struct {
@@ -196,5 +220,67 @@ func TestARegisteredClientRaisesOneEvent(t *testing.T) {
 	f.s.SetEvents(nil)
 	if code := register("app-"+uuid.NewString(), "x"); code != http.StatusCreated {
 		t.Errorf("without events: %d", code)
+	}
+}
+
+func TestAKnownMCPClientConnectsWhileNoPlaceIsFree(t *testing.T) {
+	f := newFixture(t)
+	h, id, q := f.newMetadataClient()
+	events := &recordedEvents{}
+	f.s.SetEvents(events)
+	connect := func(q url.Values) *httptest.ResponseRecorder {
+		return f.browser("GET", "/oauth/authorize?"+q.Encode(), nil)
+	}
+	if out := connect(q); out.Code != 200 || events.taken != 0 {
+		t.Fatalf("%d, %d places taken", out.Code, events.taken)
+	}
+	events.full, events.asked = true, 0
+	f.expireMetadata(id)
+	hits := h.hits.Load()
+	if out := connect(q); out.Code != 200 || h.hits.Load() == hits {
+		t.Errorf("a known client: %d", out.Code)
+	}
+	f.code(f.authorizeQuery())
+	if events.asked != 0 {
+		t.Errorf("known clients asked for %d places", events.asked)
+	}
+
+	path := "/" + uuid.NewString() + "/client"
+	other := h.set(path, "", nil, 0)
+	h.set(path, metadataDoc(other), nil, 0)
+	q = f.metadataQuery(other, "http://127.0.0.1:43123/callback")
+	if out := connect(q); out.Code != 400 || !strings.Contains(out.Body.String(), "checking too many clients") || f.clientStored(other) {
+		t.Errorf("a new client: %d, stored %v", out.Code, f.clientStored(other))
+	}
+	registered := "app-" + uuid.NewString()
+	register := func() *httptest.ResponseRecorder {
+		return apiCall(f.s, f.user, "POST", "/api/v1/mcp/clients", `{"id":"`+registered+`","name":"x","redirect_uris":["http://localhost/callback"]}`)
+	}
+	if out := register(); out.Code != http.StatusTooManyRequests || out.Header().Get("Retry-After") != "5" || !strings.Contains(out.Body.String(), "was not added") || f.clientStored(registered) {
+		t.Errorf("registering: %d %s, stored %v", out.Code, out.Body, f.clientStored(registered))
+	}
+
+	events.full = false
+	events.take()
+	if first, second, again := connect(q).Code, register().Code, register().Code; first != 200 || second != http.StatusCreated || again != http.StatusConflict {
+		t.Errorf("with places free: %d, %d and %d", first, second, again)
+	}
+	if got := events.take(); len(got) != 2 || events.taken != 0 {
+		t.Errorf("%d events, %d places taken", len(got), events.taken)
+	}
+}
+
+func TestAClientStoredMeanwhileNeedsNoPlace(t *testing.T) {
+	f := newFixture(t)
+	_, id, _ := f.newMetadataClient()
+	st := f.s.fetchingStorage(httptest.NewRequest("GET", "/", nil))
+	st.reserve = func(ctx context.Context) (func(Client, string), func(), bool) {
+		if _, _, err := st.q(ctx).UpsertMetadataClient(ctx, id, "App", []string{"http://localhost/callback"}, time.Now().Add(time.Hour)); err != nil {
+			t.Error(err)
+		}
+		return func(Client, string) { t.Error("a second event") }, func() {}, false
+	}
+	if c, err := st.registration(context.Background(), id); err != nil || c.ID != id {
+		t.Errorf("%+v %v", c, err)
 	}
 }

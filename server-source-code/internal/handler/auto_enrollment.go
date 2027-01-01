@@ -252,6 +252,11 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 		AllowedHostGroupIds: limit,
 	}
+	alert := h.placeForAlert(w, r)
+	if alert == nil {
+		return
+	}
+	defer alert.release()
 	err = h.tokens.Create(r.Context(), created, func(q *db.Queries) error { return guard.Moves(r.Context(), q, "", strDeref(hostGroupID)) })
 	if writePolicyPermissionError(w, err) {
 		return
@@ -281,7 +286,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	h.auditCredential(r, auditEventCredentialCreated, db.AutoEnrollmentToken{}, db.AutoEnrollmentToken{ID: id, TokenName: req.TokenName, IsActive: true, AllowedIpRanges: allowedIPRanges,
 		MaxHostsPerDay: maxHostsPerDay, DefaultHostGroupID: hostGroupID, ExpiresAt: expiresAt, Metadata: metadataBytes, Scopes: scopesBytes, AllowedHostGroupIds: limit})
-	h.raiseCredentialCreated(r.Context(), created)
+	alert.created(r.Context(), created)
 
 	// Fetch back with joins so we have host_groups and users in response
 	row, err := h.tokens.GetByID(r.Context(), id)
