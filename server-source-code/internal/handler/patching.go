@@ -1251,7 +1251,7 @@ func (h *PatchingHandler) ApproveRun(w http.ResponseWriter, r *http.Request) {
 		}
 		runAt = timing.runAt
 		delayMs = time.Until(runAt).Milliseconds()
-		policyID, policyNamePtr, policySnap = timing.idPtr(), timing.namePtr(), timing.snapshot()
+		policyID, policyNamePtr, policySnap = timing.idPtr(), timing.namePtr(), timing.snapshot(body.ScheduleOverride == "immediate")
 	}
 	policySnap = store.KeepRunClient(valRun.PolicySnapshot, policySnap)
 	if delayMs < 0 {
@@ -2120,7 +2120,7 @@ func (h *PatchingHandler) createRun(ctx context.Context, host *models.Host, body
 			return nil, e
 		}
 		runAt = timing.runAt
-		policyID, policyNamePtr, policySnapshot = timing.idPtr(), timing.namePtr(), timing.snapshot()
+		policyID, policyNamePtr, policySnapshot = timing.idPtr(), timing.namePtr(), timing.snapshot(body.ScheduleOverride == "immediate" && !body.DryRun && !body.PendingApproval)
 	}
 	policyRunAt := runAt
 	delay := time.Until(runAt)

@@ -461,6 +461,9 @@ const RunDetail = () => {
 	const policyDetail = (() => {
 		const snap = run.policy_snapshot;
 		if (!snap) return null;
+		if (run.dry_run) return "A dry run starts immediately";
+		if (snap.started_at_once)
+			return "Started immediately, without the policy's start time";
 		const type = snap.patch_delay_type;
 		if (type === "immediate") return "Runs immediately on trigger";
 		if (type === "delayed" && snap.delay_minutes != null)
