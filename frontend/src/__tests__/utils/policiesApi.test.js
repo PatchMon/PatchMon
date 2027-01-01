@@ -124,7 +124,7 @@ describe("error helpers", () => {
 				}),
 			),
 		).toBe(
-			'Starting patch runs automatically needs the "Manage Patching" permission. Hosts that join the group "Web" later would be affected.',
+			'Starting or changing automatic patch runs needs the "Manage Patching" permission. Hosts that join the group "Web" later would be affected.',
 		);
 		expect(
 			refusalMessage(err(503, { code: "coordination_check_busy" })),

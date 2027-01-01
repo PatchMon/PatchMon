@@ -47,6 +47,7 @@ vi.mock("../../contexts/ToastContext", () => ({
 
 vi.mock("../../utils/api", () => ({
 	formatDate: (value) => String(value),
+	getGlobalTimezone: () => null,
 	packagesAPI: { getHosts: vi.fn() },
 }));
 
