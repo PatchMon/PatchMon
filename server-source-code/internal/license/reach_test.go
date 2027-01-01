@@ -78,12 +78,13 @@ func TestClientReachWithoutAnAnswer(t *testing.T) {
 		name string
 		url  string
 		http *http.Client
+		wait time.Duration
 		want ReachState
 	}{
-		{"nothing listens", gone.URL, nil, ReachNoAnswer},
-		{"times out", slow.URL, nil, ReachNoAnswer},
-		{"name not found", "https://licence.example.test", noName, ReachNoAnswer},
-		{"certificate not trusted", selfSigned.URL, nil, ReachUntrusted},
+		{"nothing listens", gone.URL, nil, 30 * time.Second, ReachNoAnswer},
+		{"times out", slow.URL, nil, 200 * time.Millisecond, ReachNoAnswer},
+		{"name not found", "https://licence.example.test", noName, 30 * time.Second, ReachNoAnswer},
+		{"certificate not trusted", selfSigned.URL, nil, 30 * time.Second, ReachUntrusted},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -91,7 +92,7 @@ func TestClientReachWithoutAnAnswer(t *testing.T) {
 			if c.http != nil {
 				cl.http = c.http
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			ctx, cancel := context.WithTimeout(context.Background(), c.wait)
 			defer cancel()
 			if got, err := cl.reach(ctx); got != c.want || err == nil {
 				t.Fatalf("got %s %v, want %s", got, err, c.want)

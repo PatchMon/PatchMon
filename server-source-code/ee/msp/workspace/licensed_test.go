@@ -135,6 +135,8 @@ func TestMainAnswersTheSameWhenTheLicenceTurnsWorkspacesOn(t *testing.T) {
 	r.cfg.MSPWorkspacesEnabled = false
 	r.exec(`INSERT INTO hosts (id, machine_id, friendly_name, os_type, os_version, last_update, status, api_id, api_key, created_at, updated_at)
 		VALUES ('h1', 'm1', 'till', 'linux', '1', NOW(), 'active', 'api-1', 'key-1', NOW(), NOW())`)
+	// Roles belong to the whole PostgreSQL server: another test package may create this one halfway through the comparison.
+	r.exec(`DO $$ BEGIN CREATE ROLE patchmon_client NOLOGIN NOINHERIT; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$`)
 	names := []string{mainHost, "192.0.2.10", "192.0.2.10:3000", "localhost", "localhost:3000", "second-proxy.example.test", "patchmon", "[2001:db8::1]:3000"}
 	ask := func(direct bool, host, token, method, path, body string, header map[string]string) string {
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
