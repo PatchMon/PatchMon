@@ -108,22 +108,11 @@ func networkFailure(err error) string {
 	return "connection failed"
 }
 
-const metadataDetailSeparator = " | "
-
-func metadataFailureDetail(err error) string {
-	public := "connection failed"
+func publicFailure(err error) string {
 	if e := (*cimdError)(nil); errors.As(err, &e) {
-		public = e.public
+		return e.public
 	}
-	if raw := err.Error(); raw != public {
-		return public + metadataDetailSeparator + clean(raw, capValue)
-	}
-	return public
-}
-
-func publicMetadataDetail(detail string) string {
-	public, _, _ := strings.Cut(detail, metadataDetailSeparator)
-	return public
+	return networkFailure(err)
 }
 
 type cimdDialer struct {

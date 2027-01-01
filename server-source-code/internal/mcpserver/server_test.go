@@ -51,6 +51,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	setSettings(t, d, true, true)
+	if _, err := d.Exec(context.Background(), `DELETE FROM mcp_oauth_audit WHERE event LIKE 'client_metadata_%'`); err != nil {
+		t.Fatal(err)
+	}
 	return &fixture{t: t, s: s, db: d, user: u.ID, session: newSession(t, d, u.ID)}
 }
 func newSession(t *testing.T, d *database.DB, userID string) string {

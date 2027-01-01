@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"net/netip"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -98,7 +101,11 @@ func TestClientRefusalsAreTold(t *testing.T) {
 	f.wantProblem("disabled metadata client", 400, "invalid_client", "This application is disabled", "This client is disabled in PatchMon.", "GET", authorizePath(meta), nil)
 
 	meta.Set("client_id", "https://untrusted.example/client")
+	const hint = "Register client, with a new client ID and the application&#39;s redirect URI. Then enter the same client ID in the application."
 	body := f.wantProblem("untrusted", 400, "invalid_client", "PatchMon does not trust this application", "PatchMon does not trust the address of this client's metadata document.", "GET", authorizePath(meta), nil)
+	if !strings.Contains(body, hint) {
+		t.Errorf("untrusted page: %s", body)
+	}
 	if !strings.Contains(body, "a document on untrusted.example.") || strings.Contains(body, "https://untrusted.example") {
 		t.Errorf("untrusted page must name the host only: %s", body)
 	}
@@ -107,7 +114,10 @@ func TestClientRefusalsAreTold(t *testing.T) {
 	id = h.set(path, "", nil, 0)
 	h.set(path, metadataDoc(id, "claude://callback"), nil, 0)
 	meta.Set("client_id", id)
-	f.wantProblem("rejected", 400, "invalid_client", "PatchMon cannot accept this application", "PatchMon does not accept this client's metadata document.", "GET", authorizePath(meta), nil)
+	body = f.wantProblem("rejected", 400, "invalid_client", "PatchMon cannot accept this application", "PatchMon does not accept this client's metadata document.", "GET", authorizePath(meta), nil)
+	if !strings.Contains(body, hint) {
+		t.Errorf("rejected page: %s", body)
+	}
 	if n := auditCount(t, f.db, store.MCPEventClientMetadataRejected, id); n != 1 {
 		t.Errorf("rejected audit rows: %d", n)
 	}
@@ -217,7 +227,7 @@ func TestUnreachableMetadataIsToldWithoutTheCause(t *testing.T) {
 	if err := f.db.RawQueryRow(context.Background(), `SELECT detail, actor_id FROM mcp_oauth_audit WHERE event=$1 AND client_id=$2`, store.MCPEventClientMetadataUnreachable, claudeCodeMetadataID).Scan(&detail, &actor); err != nil {
 		t.Fatal(err)
 	}
-	if actor != f.user || !strings.HasPrefix(detail, "DNS lookup failed | ") || !strings.Contains(detail, leakMarker) || !strings.Contains(detail, leakAddress) {
+	if actor != f.user || detail != "DNS lookup failed" {
 		t.Errorf("audit entry: actor %q detail %q", actor, detail)
 	}
 	if !strings.Contains(logged.String(), leakMarker) || !strings.Contains(logged.String(), leakAddress) {
@@ -400,21 +410,52 @@ func TestClientErrorKeepsTheStorageContract(t *testing.T) {
 }
 
 func TestNetworkFailuresAreNamedWithoutDetails(t *testing.T) {
-	for want, cause := range map[string]error{
-		"DNS lookup failed":    &url.Error{Op: "Get", URL: "https://" + leakMarker, Err: &net.OpError{Op: "dial", Err: &net.DNSError{Err: "x", Server: leakAddress, IsTimeout: true}}},
-		"connection timed out": &url.Error{Op: "Get", URL: "https://" + leakMarker, Err: context.DeadlineExceeded},
-		"connection failed":    errors.New("dial tcp " + leakAddress + ":443: connect: connection refused | " + leakMarker),
+	for want, err := range map[string]error{
+		"DNS lookup failed":                 transient(&url.Error{Op: "Get", URL: "https://" + leakMarker, Err: &net.OpError{Op: "dial", Err: &net.DNSError{Err: "x", Server: leakAddress, IsTimeout: true}}}),
+		"connection timed out":              transient(&url.Error{Op: "Get", URL: "https://" + leakMarker, Err: context.DeadlineExceeded}),
+		"TLS certificate not accepted":      transient(&url.Error{Op: "Get", URL: "https://" + leakMarker, Err: &tls.CertificateVerificationError{Err: errors.New(leakMarker)}}),
+		"connection failed":                 transient(errors.New("dial tcp " + leakAddress + ":443: connect: connection refused")),
+		"client metadata returned HTTP 503": transientf("client metadata returned HTTP %d", 503),
 	} {
-		detail := metadataFailureDetail(transient(cause))
-		if publicMetadataDetail(detail) != want || !strings.Contains(detail, leakMarker) && !strings.Contains(detail, leakAddress) {
-			t.Errorf("want %q, detail %q", want, detail)
+		if got := publicFailure(err); got != want {
+			t.Errorf("want %q, got %q", want, got)
 		}
 	}
-	if got := metadataFailureDetail(transientf("client metadata returned HTTP %d", 503)); got != "client metadata returned HTTP 503" {
+	if got := publicFailure(errors.New(leakMarker)); got != "connection failed" {
 		t.Error(got)
 	}
-	if detail := metadataFailureDetail(transient(errors.New("a\x00b" + strings.Repeat("x", 9000)))); strings.Contains(detail, "\x00") || len(detail) > capValue+100 {
-		t.Errorf("unbounded detail of %d bytes", len(detail))
+}
+
+func TestDailyCapOnClientMetadataAudits(t *testing.T) {
+	const daily = 20
+	d := contextDatabase(t)
+	admin := store.NewMCPAdminStore(d)
+	ctx := context.Background()
+	for _, event := range []string{store.MCPEventClientMetadataUnreachable, store.MCPEventClientMetadataRejected} {
+		if _, err := d.Exec(ctx, `INSERT INTO mcp_oauth_audit (event, client_id, created_at) SELECT $1, 'old-' || n, now() - interval '25 hours' FROM generate_series(1, 30) n`, event); err != nil {
+			t.Fatal(err)
+		}
+		var written atomic.Int64
+		var wg sync.WaitGroup
+		for i := range 2 * daily {
+			wg.Go(func() {
+				ok, err := admin.AuditClientOncePerDay(ctx, store.MCPAuditEntry{Event: event, ClientID: fmt.Sprintf("https://example.com/%d", i)})
+				if err != nil {
+					t.Error(err)
+				}
+				if ok {
+					written.Add(1)
+				}
+			})
+		}
+		wg.Wait()
+		var rows int
+		if err := d.RawQueryRow(ctx, `SELECT count(*) FROM mcp_oauth_audit WHERE event=$1 AND created_at > now() - interval '1 day'`, event).Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != daily || written.Load() != daily {
+			t.Errorf("%s: %d rows, %d reported as written", event, rows, written.Load())
+		}
 	}
 }
 

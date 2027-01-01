@@ -441,9 +441,6 @@ func (s *Server) GetActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	au := make([]auditEvent, 0, len(audit))
 	for _, a := range audit {
-		if a.Event == store.MCPEventClientMetadataUnreachable {
-			a.Detail = publicMetadataDetail(a.Detail)
-		}
 		au = append(au, auditEvent{a.At, a.UserID, a.Username, a.ClientID, a.Event, a.Detail})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"events": ev, "patch_requests": pr, "audit": au})

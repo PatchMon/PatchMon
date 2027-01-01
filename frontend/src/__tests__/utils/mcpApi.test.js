@@ -67,4 +67,17 @@ describe("recentUnreachableClient", () => {
 			recentUnreachableClient([row("grant_created", at, "other"), failed], now),
 		).toBe(failed);
 	});
+
+	it("ends once a client was registered by hand afterwards", () => {
+		const registered = row(
+			"client_created",
+			"2026-12-31T11:00:00Z",
+			"claude-code",
+		);
+		const later = row("client_metadata_unreachable", "2026-12-31T11:30:00Z");
+		expect(recentUnreachableClient([registered, failed], now)).toBeNull();
+		expect(recentUnreachableClient([later, registered, failed], now)).toBe(
+			later,
+		);
+	});
 });

@@ -11,6 +11,28 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const countRecentMCPOAuthAudit = `-- name: CountRecentMCPOAuthAudit :one
+SELECT count(*) AS total, count(*) FILTER (WHERE client_id = $1::text) AS for_client
+FROM mcp_oauth_audit WHERE event = $2 AND created_at > now() - interval '1 day'
+`
+
+type CountRecentMCPOAuthAuditParams struct {
+	ClientID string `json:"client_id"`
+	Event    string `json:"event"`
+}
+
+type CountRecentMCPOAuthAuditRow struct {
+	Total     int64 `json:"total"`
+	ForClient int64 `json:"for_client"`
+}
+
+func (q *Queries) CountRecentMCPOAuthAudit(ctx context.Context, arg CountRecentMCPOAuthAuditParams) (CountRecentMCPOAuthAuditRow, error) {
+	row := q.db.QueryRow(ctx, countRecentMCPOAuthAudit, arg.ClientID, arg.Event)
+	var i CountRecentMCPOAuthAuditRow
+	err := row.Scan(&i.Total, &i.ForClient)
+	return i, err
+}
+
 const getMCPAdminClient = `-- name: GetMCPAdminClient :one
 SELECT id, name, redirect_uris, enabled, source, created_at FROM mcp_oauth_clients WHERE id = $1
 `
@@ -324,22 +346,6 @@ SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))
 func (q *Queries) LockMCPOAuthAuditKey(ctx context.Context, key string) error {
 	_, err := q.db.Exec(ctx, lockMCPOAuthAuditKey, key)
 	return err
-}
-
-const recentMCPOAuthAuditExists = `-- name: RecentMCPOAuthAuditExists :one
-SELECT EXISTS (SELECT 1 FROM mcp_oauth_audit WHERE event = $1 AND client_id = $2 AND created_at > now() - interval '1 day')
-`
-
-type RecentMCPOAuthAuditExistsParams struct {
-	Event    string  `json:"event"`
-	ClientID *string `json:"client_id"`
-}
-
-func (q *Queries) RecentMCPOAuthAuditExists(ctx context.Context, arg RecentMCPOAuthAuditExistsParams) (bool, error) {
-	row := q.db.QueryRow(ctx, recentMCPOAuthAuditExists, arg.Event, arg.ClientID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
 }
 
 const revokeMCPOAuthClientGrants = `-- name: RevokeMCPOAuthClientGrants :execrows

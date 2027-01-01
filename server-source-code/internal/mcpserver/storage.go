@@ -118,7 +118,7 @@ func (s *storage) metadataClient(ctx context.Context, id string) (Client, error)
 		s.log.Warn("MCP client metadata fetch failed", "client_id", id, "transient", isTransient(err), "error", err.Error())
 		refusal := metadataRefusal(err)
 		if refusal == clientUnreachable {
-			s.auditMetadata(ctx, store.MCPEventClientMetadataUnreachable, id, metadataFailureDetail(err))
+			s.auditMetadata(ctx, store.MCPEventClientMetadataUnreachable, id, publicFailure(err))
 		}
 		if cached && isTransient(err) && (rec.MetadataExpiresAt == nil || time.Now().Before(rec.MetadataExpiresAt.Add(cimdMaxStale))) {
 			return Client{ID: rec.ID, Name: rec.Name, RedirectURIs: rec.RedirectURIs}, nil
