@@ -130,7 +130,7 @@ func boundedLists(t *testing.T) []listFixture {
 			return map[string]any{"destination_id": "d", "host_ids": []string{strings.Repeat("h", n)}}
 		}, http.MethodPut},
 		{f, "scheduled reports", "/reports", "scheduled_reports", func(n int) map[string]any {
-			return map[string]any{"name": "r", "cron_expr": "0 9 * * *", "enabled": false, "destination_ids": []string{"d"}, "definition": map[string]any{"version": 1, "sections": []string{"open_alerts"}, "note": strings.Repeat("n", n)}}
+			return map[string]any{"name": "r", "cron_expr": "0 9 * * *", "enabled": false, "destination_ids": []string{"d"}, "definition": map[string]any{"version": 1, "sections": []string{"open_alerts"}, "host_group_ids": []string{strings.Repeat("n", n)}}}
 		}, http.MethodPut},
 		{f, "tokens", "/tokens", "auto_enrollment_tokens", func(n int) map[string]any {
 			return map[string]any{"token_name": "t", "allowed_ip_ranges": addresses(n)}

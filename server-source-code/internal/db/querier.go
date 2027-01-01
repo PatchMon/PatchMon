@@ -1272,6 +1272,7 @@ type Querier interface {
 	LockPolicyTriggerClaim(ctx context.Context, arg LockPolicyTriggerClaimParams) (string, error)
 	LockPolicyWrites(ctx context.Context) error
 	LockRolloutHostClaim(ctx context.Context, arg LockRolloutHostClaimParams) (string, error)
+	LockScheduledReportDefinition(ctx context.Context, id string) ([]byte, error)
 	LockUnsentRunJobs(ctx context.Context, patchRunID *string) ([]GuestJob, error)
 	LockUserForRevocation(ctx context.Context, userID string) error
 	LockVulnHost(ctx context.Context, hostID string) error
@@ -1485,6 +1486,8 @@ type Querier interface {
 	// A ring started by an administrator gets its start time from the next sweep's clock.
 	SetRolloutRingStarted(ctx context.Context, arg SetRolloutRingStartedParams) (int64, error)
 	SetRolloutRingWindow(ctx context.Context, arg SetRolloutRingWindowParams) (int64, error)
+	// Only while the definition is still the one the client was worked out from.
+	SetScheduledReportClient(ctx context.Context, arg SetScheduledReportClientParams) (int64, error)
 	SetSkippedStepReason(ctx context.Context, arg SetSkippedStepReasonParams) (int64, error)
 	SetSnapshotDeleteAfter(ctx context.Context, arg SetSnapshotDeleteAfterParams) (int64, error)
 	// A snapshot that is due already, because a person deleted it, stays due.

@@ -4,7 +4,8 @@ import { useToast } from "../../../contexts/ToastContext";
 import { copyText } from "../../../utils/clipboard";
 
 const FALLBACK = {
-	not_set_up: "Client logins are set up when the first client user is added.",
+	not_set_up:
+		"Client logins are set up when the first client user is added, or when the first scheduled report for a client runs.",
 	needs_admin:
 		"PatchMon's database user may not create the role that client logins need. Ask a database administrator to run this once, then check again.",
 };
