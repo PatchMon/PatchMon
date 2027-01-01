@@ -21,25 +21,6 @@ Patch management is open source and free to self-host, with no host limit. Enter
 
 ![A tour of PatchMon: Overview, Host Policies, calendar, a patch run, compliance and vulnerabilities](docs/images/readme/tour.gif)
 
-## What's new in 2.2
-
-**[Host Policies](https://patchmon.net/docs/patchmon-admin-guide#host-policies) let your hosts patch and reboot themselves.** Set a maintenance window, ask for approval first (from a second person, if you like), and roll updates out in rings: test hosts first, the rest once they pass.
-
-**[The Linux agent runs without root](https://patchmon.net/docs/patchmon-operator-guide#agent-privilege-separation) on hosts that use systemd or OpenRC.** It has its own user, and a small helper does the jobs that need root, within limits you set on the host. Agents install a new agent version only if it carries a valid PatchMon signature.
-
-Also in this release:
-
-- a new Overview and host page
-- a calendar
-- Proxmox snapshots before patching
-- compliance checks for Windows Server
-- CVE scanning
-- API credentials that can start patch runs
-- access for AI assistants
-
-> [!IMPORTANT]
-> **Upgrading from 2.1.8?** Read [Before you upgrade](https://patchmon.net/docs/patchmon-operator-guide#before-you-upgrade-to-2-2-0) in the Operator Guide first, and back up your database.
-
 ## Quick start
 
 You need Docker Engine 24 or later with Compose v2.
@@ -54,7 +35,7 @@ The script downloads the compose file, generates your secrets and asks for the a
 
 Plan for 2 vCPU, 2 GB of RAM and 15 GB of disk. Beyond a local test, put PatchMon behind a reverse proxy with TLS and WebSocket support.
 
-The [Docker install guide](https://patchmon.net/docs/patchmon-operator-guide#installing-patchmon-server-on-docker) covers manual setup and updates.
+The [Docker install guide](https://patchmon.net/docs/patchmon-operator-guide#installing-patchmon-server-on-docker) covers manual setup and updates. Before you upgrade, read the [release notes](https://github.com/PatchMon/PatchMon/releases) and back up your database.
 
 ### Add your first host
 
@@ -83,7 +64,7 @@ Everything here is in the free Community edition, except CVE scanning and the ma
 
 ### Patch on your terms
 
-Put a policy on a group of hosts and PatchMon patches them in their window. You can install everything or only security updates, and choose whether hosts reboot afterwards.
+Put a [Host Policy](https://patchmon.net/docs/patchmon-admin-guide#host-policies) on a group of hosts and they patch themselves in their maintenance window. You can install everything or only security updates, ask for approval first, and choose whether hosts reboot afterwards. Rollout rings update your test hosts first, and the rest once they pass.
 
 ![A Host Policy that installs security updates in a window two days after Patch Tuesday](docs/images/readme/host-policies.png)
 
@@ -144,6 +125,8 @@ flowchart LR
 ```
 
 Agents always connect out to the server, never the other way round. Reports go over HTTPS, and a WebSocket carries live events such as patch output.
+
+On Linux hosts that use systemd or OpenRC, the agent [runs without root](https://patchmon.net/docs/patchmon-operator-guide#agent-privilege-separation). It has its own user, and a small helper does the jobs that need root, within limits you set on the host. Agents install a new agent version only if it carries a valid PatchMon signature.
 
 ## Documentation
 
