@@ -49,7 +49,7 @@ func TestANewCredentialReachesTheAlertsPageThroughTheRouter(t *testing.T) {
 		{map[string]any{"patching": []string{"get", "run"}}, "API credential that can start patching created - api", "This credential can start patching.\n", "patching: get, run"},
 		{map[string]any{"reboot": []string{"run"}}, "API credential that can reboot hosts created - api", "This credential can reboot hosts.\n", "reboot: run"},
 		{map[string]any{"patching": []string{"run"}, "reboot": []string{"run"}}, "API credential that can start patching and reboot hosts created - api", "This credential can start patching and reboot hosts.\n", "patching: run; reboot: run"},
-		{map[string]any{"patching": []string{"get", "dry_run", "stop"}}, "API Credential Created - api", "", "patching: dry_run, get, stop"},
+		{map[string]any{"patching": []string{"get", "dry_run", "stop"}}, "API credential created - api", "", "patching: dry_run, get, stop"},
 	} {
 		if _, code, body := settings.issueToken("api", map[string]any{"scopes": c.scopes}); code != http.StatusForbidden {
 			t.Errorf("%v by a role that may not patch or reboot: %d %s", c.scopes, code, body)
@@ -75,7 +75,7 @@ func TestARegisteredMCPClientReachesTheAlertsPageThroughTheRouter(t *testing.T) 
 	if rec := admin.do(http.MethodPost, "/api/v1/mcp/clients", map[string]any{"id": "codex", "name": "Codex", "redirect_uris": []string{"http://localhost/callback"}}); rec.Code != http.StatusCreated {
 		t.Fatalf("%d %s", rec.Code, rec.Body)
 	}
-	if kind, title, message := r.deliverAlert(); kind != "mcp_client_added" || title != "MCP Client Added - Codex" || message != "The MCP client \"Codex\" was registered.\nRegistered by: adam\nClient ID: codex" {
+	if kind, title, message := r.deliverAlert(); kind != "mcp_client_added" || title != "MCP client added - Codex" || message != "The MCP client \"Codex\" was registered.\nRegistered by: adam\nClient ID: codex" {
 		t.Errorf("%s %q %q", kind, title, message)
 	}
 }

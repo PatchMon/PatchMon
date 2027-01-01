@@ -5534,7 +5534,7 @@ For each outgoing event, the server:
 3. Drops routes whose `min_severity` is above the event's severity.
 4. For each remaining route, applies the host-group and host-ID filters.
 5. Deduplicates: events that repeat within a 2-minute window for the same destination are collapsed into one delivery. The fingerprint key is `event_type + reference_id + destination_id + 2-minute bucket`.
-6. Rate-limits: each destination is capped at **60 deliveries per minute**. Deliveries over the cap are dropped with a warning in the server log.
+6. Rate-limits: each destination is capped at **60 deliveries per minute**. Deliveries over the cap are dropped with a warning in the server log. The cap does not apply to **API credential created** and **MCP client added** on Internal Alerts, so each of them reaches the Alerts page; on other destinations it does.
 7. Enqueues an asynq task to the `notifications` queue with `MaxRetry=5`.
 
 The queue worker then dispatches the delivery according to the destination's channel type (SMTP send, HTTP POST, ntfy publish, or internal alert write).

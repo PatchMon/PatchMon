@@ -3062,6 +3062,7 @@ Creating a token raises the **API credential created** alert. See [Alerts Overvi
 **Errors:**
 - `400 Bad Request`: Missing token name, host group not found, a wrong `expires_at`, an unknown scope or action, or an API credential without a choice of hosts
 - `403 Forbidden`: Your role does not cover a requested scope, or the policy of the default host group
+- `429 Too Many Requests`: Too many credentials are being created at once. Nothing was created. Wait for the seconds in `Retry-After` and send the request again
 
 #### List Auto-Enrolment Tokens
 
