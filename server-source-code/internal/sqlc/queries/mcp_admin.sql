@@ -57,5 +57,6 @@ INSERT INTO mcp_oauth_clients (id, name, redirect_uris) VALUES ($1, $2, $3) ON C
 -- name: LockMCPOAuthAuditKey :exec
 SELECT pg_advisory_xact_lock(hashtextextended(@key::text, 0));
 
--- name: RecentMCPOAuthAuditExists :one
-SELECT EXISTS (SELECT 1 FROM mcp_oauth_audit WHERE event = $1 AND client_id = $2 AND created_at > now() - interval '1 day');
+-- name: CountRecentMCPOAuthAudit :one
+SELECT count(*) AS total, count(*) FILTER (WHERE client_id = @client_id::text) AS for_client
+FROM mcp_oauth_audit WHERE event = @event AND created_at > now() - interval '1 day';

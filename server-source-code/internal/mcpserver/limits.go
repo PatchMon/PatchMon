@@ -101,9 +101,10 @@ func BoundOAuthInput(next http.Handler) http.Handler {
 
 func refuseInput(w http.ResponseWriter, r *http.Request, status int) {
 	if r.URL.Path == "/oauth/authorize" {
-		securityHeaders(w)
+		writeProblem(w, r, problemRequest.withStatus(status))
+		return
 	}
-	fail(w, status, "invalid_request")
+	failOAuth(w, status, "invalid_request", "The request is too large or not valid.")
 }
 
 // Parses a copy so the handler and fosite still parse the request exactly as before.

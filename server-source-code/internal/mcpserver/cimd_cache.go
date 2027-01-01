@@ -16,8 +16,9 @@ const (
 	cimdContextBudget = 10
 	cimdBudgetWindow  = time.Minute
 	cimdFailurePrune  = 256
-	errBudgetExceeded = "client metadata fetch budget exhausted"
 )
+
+var errFetchBudget = errors.New("client metadata fetch budget exhausted")
 
 type cimdDocument struct {
 	client Client
@@ -143,7 +144,7 @@ func (s *Server) cachedClientMetadata(ctx context.Context, id string) (Client, t
 			return nil, err
 		}
 		if !s.cimdCache.spend(hostctx.TenantHostKey(ctx), time.Now()) {
-			return nil, transient(errors.New(errBudgetExceeded))
+			return nil, transient(errFetchBudget)
 		}
 		c, ttl, err := s.fetchClientMetadata(context.WithoutCancel(ctx), id)
 		if err != nil {

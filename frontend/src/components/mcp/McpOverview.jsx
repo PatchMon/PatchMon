@@ -1,11 +1,20 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Check, Copy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../../contexts/AuthContext";
+import { useSettings } from "../../contexts/SettingsContext";
 import { useToast } from "../../contexts/ToastContext";
+import { useInWorkspace } from "../../ee/msp/workspaces/useInWorkspace";
+import { mcpActivityQuery } from "../../queries/pageQueries";
+import { formatDate } from "../../utils/api";
 import { copyText } from "../../utils/clipboard";
-import { apiErrorMessage, mcpAPI, mcpKeys } from "../../utils/mcpApi";
+import {
+	apiErrorMessage,
+	mcpAPI,
+	mcpKeys,
+	recentUnreachableClient,
+} from "../../utils/mcpApi";
 import Toggle from "../ui/Toggle";
 
 const CopyField = ({ value, label }) => {
@@ -52,6 +61,34 @@ const StatusBadge = ({ status, settings }) => {
 		return <span className="badge-warning">Not licensed</span>;
 	if (settings.enabled) return <span className="badge-success">On</span>;
 	return <span className="badge-secondary">Off</span>;
+};
+
+const UnreachableNotice = () => {
+	const { data } = useQuery({ ...mcpActivityQuery, staleTime: 0 });
+	const { settings } = useSettings();
+	const inWorkspace = useInWorkspace();
+	const failure = recentUnreachableClient(data?.audit);
+	if (!failure) return null;
+	return (
+		<div className="flex gap-3 p-4 rounded-lg border border-warning-200 dark:border-warning-700 bg-warning-50 dark:bg-warning-900/30">
+			<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
+			<div className="min-w-0 text-sm text-warning-800 dark:text-warning-200">
+				<p className="font-medium">
+					PatchMon could not check an application that tried to connect
+				</p>
+				<p className="mt-1 [overflow-wrap:anywhere]">
+					On {formatDate(failure.at)} the server could not fetch{" "}
+					{failure.client_id} ({failure.detail}). Register the application by
+					hand in the Clients tab, or{" "}
+					{inWorkspace
+						? "ask your provider to let the server reach that address."
+						: settings?.admin_mode
+							? "contact support about access to that address."
+							: "let the server reach that address over HTTPS."}
+				</p>
+			</div>
+		</div>
+	);
 };
 
 const McpOverview = ({ status, settings }) => {
@@ -115,6 +152,8 @@ const McpOverview = ({ status, settings }) => {
 					</div>
 				</div>
 			)}
+
+			{settings.enabled && <UnreachableNotice />}
 
 			<section className="flex flex-col gap-4">
 				<div className="flex items-center gap-3">

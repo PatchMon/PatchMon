@@ -5497,9 +5497,9 @@ claude mcp add --transport http patchmon https://patchmon.example.com/mcp
 
 Then start Claude Code, run `/mcp`, choose **patchmon** and authenticate. Claude Code opens PatchMon in your browser; sign in and click **Allow access**. `claude mcp login patchmon` does the same from the shell.
 
-The first time Claude Code connects, the PatchMon server fetches Claude's client metadata document from `claude.ai` over HTTPS. It connects directly and does not use an outbound proxy. If your server cannot reach `claude.ai` that way, for example because it has no internet access, sign-in fails with `invalid_client`, and you need to register Claude Code manually.
+The first time Claude Code connects, the PatchMon server fetches Claude's client metadata document from `claude.ai` over HTTPS. It connects directly and does not use an outbound proxy. If your server cannot reach `claude.ai` that way, for example because it has no internet access, the browser shows **PatchMon could not check this application** (error code `invalid_client`).
 
-If the connection fails with `invalid_client`, PatchMon could not fetch that document, or Claude Code is not using a client identity PatchMon accepts. Register it manually (see [Registering a client manually](#mcp-registering-a-client-manually)) with the redirect URI `http://localhost:8080/callback`. Then remove the entry you added above and add the server again with that client ID and port:
+Either let the server reach `claude.ai` directly over HTTPS (port 443), or register Claude Code manually. A failed fetch is remembered for 5 minutes, so wait that long before you try again. For a server without internet access, manual registration is the way to connect Claude Code: nothing is fetched for a registered client. Register it (see [Registering a client manually](#mcp-registering-a-client-manually)) with the redirect URI `http://localhost:8080/callback`. Then remove the entry you added above and add the server again with that client ID and port:
 
 ```bash
 claude mcp remove patchmon
@@ -5654,13 +5654,21 @@ Host names, OS names, package names and versions, update titles and other text i
 
 ### Troubleshooting {#mcp-troubleshooting}
 
+When a sign-in fails, the browser page says what went wrong and what to do next, with the error code at the bottom. If the server could not fetch the client's metadata document and you have `can_manage_settings`, the page links to the **Clients** tab, where you can register the client. Programs that call the sign-in endpoints get JSON with the same `error` code and a short `error_description`.
+
 | Symptom | Cause | Fix |
 |---|---|---|
 | `/mcp` returns the PatchMon web page or a 404 | MCP not enabled on the server (web page), or **Allow AI assistants** is off (JSON 404) | See [Before You Start](#mcp-before-you-start) |
-| Browser shows `invalid_client` | The client ID is not registered or is disabled; or it is a metadata document URL that is not trusted (`MCP_CIMD_TRUSTED_PREFIXES`), was rejected (see **Client metadata rejected** in the audit log), or whose cached copy is more than 7 days stale | Register the client, enable it, ask the operator to trust the document's URL, or fix the document |
+| Browser shows **PatchMon could not check this application** (`invalid_client`) | The server could not fetch the client's metadata document: no internet access, a blocked address, an outbound proxy it would have to use, or a site that does not answer correctly. For a client that connected before, this appears once its cached copy has expired and the address answers 404 or 410, or once the copy is more than 7 days past its expiry for any other failure. The audit log shows **Client metadata could not be fetched** with the kind of failure, and the server log has the full error | Let the server reach the client's site directly over HTTPS (port 443) and try again after 5 minutes, or [register the client manually](#mcp-registering-a-client-manually) and give it that client ID. For Claude Code, see [Connecting Claude Code](#mcp-connecting-claude-code) |
+| Browser shows **PatchMon does not know this application** (`invalid_client`) | The client ID is not registered | Register the client, or correct the client ID in the application |
+| Browser shows **This application is disabled** (`invalid_client`) | An administrator disabled the client | Enable it in **Settings → AI assistants (MCP) → Clients** |
+| Browser shows **PatchMon does not trust this application** (`invalid_client`) | The client ID is a metadata document URL that `MCP_CIMD_TRUSTED_PREFIXES` does not cover | [Register the client manually](#mcp-registering-a-client-manually) with a new client ID and enter that client ID in the application, or ask the operator to trust the document's URL |
+| Browser shows **PatchMon cannot accept this application** (`invalid_client`) | The metadata document breaks one of PatchMon's rules. The audit log shows **Client metadata rejected** or **Client metadata became invalid** with the reason | The client's publisher has to correct the document. Until then, [register the client manually](#mcp-registering-a-client-manually) with a new client ID and enter that client ID in the application |
+| Browser shows **PatchMon is busy checking other applications** (`invalid_client`) | The limit on metadata fetches per minute is reached | Wait a minute and try again |
 | HTTP 429 from `/oauth/authorize`, `/oauth/token` or `/oauth/revoke` | Too many sign-in or token requests from one IP address. The three endpoints share one allowance per address, so many users behind one NAT or proxy share it | Wait for the `Retry-After` period, or ask the operator to raise `MCP_OAUTH_RATE_LIMIT_MAX` |
-| Browser shows `invalid_redirect_uri` | The callback address does not match the registered redirect URI | Register the exact redirect URI the client uses |
-| Browser shows `invalid_origin` after **Allow access** | The address in the browser does not match `MCP_ISSUER_URL` | Set `MCP_ISSUER_URL` to the exact public address |
+| Browser shows **The return address does not match** (`invalid_redirect_uri`) | The callback address does not match the registered redirect URI | Register the exact redirect URI the client uses |
+| Browser shows **This approval has expired** (`invalid_consent`) | The approval page was open for more than 10 minutes, was already used, or belongs to another sign-in | Start the connection again from the application |
+| Browser shows **This page was opened at a different address** (`invalid_origin`) after **Allow access** | The address in the browser does not match `MCP_ISSUER_URL` | Set `MCP_ISSUER_URL` to the exact public address |
 | Client reports `access_denied` with "Your PatchMon role does not allow any of the requested access" | The user's role has none of the permissions the client asked for | Give the role at least `can_view_hosts` |
 | Assistant cannot install updates | **Allow patching from AI assistants** is off, the user's role lacks `can_manage_patching`, or the connection was approved without `patching:write` | Fix the setting or role, then approve the assistant again |
 | Connection disappears soon after renewing | The client used one refresh token twice | Check the **Audit log** for **Connection revoked after token reuse**; the client must refresh one request at a time |

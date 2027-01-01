@@ -51,6 +51,9 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	setSettings(t, d, true, true)
+	if _, err := d.Exec(context.Background(), `DELETE FROM mcp_oauth_audit WHERE event LIKE 'client_metadata_%'`); err != nil {
+		t.Fatal(err)
+	}
 	return &fixture{t: t, s: s, db: d, user: u.ID, session: newSession(t, d, u.ID)}
 }
 func newSession(t *testing.T, d *database.DB, userID string) string {
@@ -399,9 +402,8 @@ func TestTokenResourceBinding(t *testing.T) {
 	}
 }
 
-func TestContextDatabaseIsolation(t *testing.T) {
-	f := newFixture(t)
-	token := f.token(f.authorizeQuery())
+func contextDatabase(t *testing.T) *database.DB {
+	t.Helper()
 	ctx := context.Background()
 	admin, err := pgtest.Conn(ctx, os.Getenv(pgtest.EnvURL))
 	if err != nil {
@@ -429,6 +431,14 @@ func TestContextDatabaseIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(other.Close)
+	return other
+}
+
+func TestContextDatabaseIsolation(t *testing.T) {
+	f := newFixture(t)
+	token := f.token(f.authorizeQuery())
+	ctx := context.Background()
+	other := contextDatabase(t)
 	// Same issuer and secret: another context's database must still not resolve this grant.
 	f.s.db = &hostctx.DBResolver{Default: f.db}
 	req := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`))
