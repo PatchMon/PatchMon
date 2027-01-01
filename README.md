@@ -60,7 +60,7 @@ Agents are available for:
 
 ## What you can do
 
-Everything here is in the free Community edition, except CVE scanning and the macOS agent. See [Editions](#editions).
+Everything here is in the free Community edition, except CVE scanning, the macOS agent and MSP Mode. See [Editions](#editions).
 
 ### Patch on your terms
 
@@ -102,9 +102,13 @@ CVE scanning for Linux and macOS hosts shows which vulnerabilities affect you an
 - [Single sign-on](https://patchmon.net/features/rbac-security), custom roles and two-factor authentication
 - Your own logo, and light and dark themes
 
+### Look after your clients
+
+If you are an IT provider, [MSP Mode](https://patchmon.net/msp) is made for you. Give each client logins that show only their own hosts, and use the Fleet page to keep an eye on clients who run their own PatchMon server. It runs on your own PatchMon server and has its own licence: [contact us](https://patchmon.net/contact) to get started.
+
 ## Editions
 
-- **Community:** patching, Host Policies, compliance and everything else above, on as many hosts as you like.
+- **Community:** patching, Host Policies, compliance and everything else that is not listed below, on as many hosts as you like.
 - **Community Registered:** also free. Register your server to unlock CVE scanning and the macOS agent on up to 25 hosts.
 - **PRO:** a licence for CVE scanning and the macOS agent on more hosts.
 - **[MSP Mode](https://patchmon.net/msp):** client logins and a fleet view for IT providers, with its own licence.
