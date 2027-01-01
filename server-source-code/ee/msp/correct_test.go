@@ -232,6 +232,7 @@ var allowedOnOnePage = []string{
 	"dashboard/hosts/facets .distinct",
 	"vulnerabilities/hosts .items[].findings",
 	"vulnerabilities/hosts/{id} .host.findings",
+	"vulnerabilities/hosts/{id} .host.scan_block",
 	"vulnerabilities/hosts/{id} .findings",
 	"vulnerabilities/hosts/{id} .users",
 	"vulnerabilities/hosts/{id} .unmanaged",

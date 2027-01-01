@@ -361,18 +361,77 @@ export const cveLimitText = (limit, { resultsFrom } = {}) =>
 		.filter(Boolean)
 		.join(" ");
 
-export const scanErrorText = (scan) =>
+export const systemName = (os) =>
+	String(os || "")
+		.replace(/\s*GNU\/Linux/i, "")
+		.replace(/\s*\([^)]*\)/g, "")
+		.trim() || "this system";
+
+const packagesOf = (n, total) => {
+	const all = Number(total) || 0;
+	const count = (Number(n) || 0).toLocaleString("en-GB");
+	return all > 0
+		? `${count} of ${all.toLocaleString("en-GB")} packages`
+		: `${count} packages`;
+};
+
+const PROBLEM_TEXT = {
+	unreachable: () =>
+		"PatchMon could not reach the CVE service. Scan again in a few minutes. If it keeps happening, whoever runs this PatchMon server should check that it can reach the CVE service.",
+	no_data: (scan, system, provider) =>
+		`The CVE service has no data for ${system}, so ${packagesOf(scan.items_no_data, scan.items_total)} on this host could not be checked. Scan again later, or ask ${provider ? "your provider" : "PatchMon support"} whether ${system} will be covered.`,
+	unrecognised: (scan) =>
+		`The CVE service did not recognise ${packagesOf(scan.items_unrecognised, scan.items_total)} on this host, so their CVEs are not listed here. Scanning again does not change that: check these packages with their vendor.`,
+	unanswered: (scan) =>
+		`The CVE service gave no answer for ${packagesOf(scan.items_unanswered, scan.items_total)} on this host, so CVEs can be missing here. Scan again.`,
+	licence: (_scan, _system, provider) =>
+		`The CVE service did not accept the licence of this PatchMon server. ${provider ? "Ask your provider to check it" : "Check it under Settings, Licence"}, then scan again.`,
+	no_access: (_scan, _system, provider) =>
+		`This PatchMon server has no access to the CVE service. It needs an online licence with CVE scanning, or an API key for the CVE service. ${provider ? "Ask your provider about it." : "Set that up, then scan again."}`,
+	interrupted: () => "The scan was interrupted. Scan again.",
+	error: () =>
+		"PatchMon could not finish the scan. Scan again. If it keeps happening, the server log names the cause.",
+};
+
+export const scanProblemText = (scan, { os, provider = false } = {}) =>
+	PROBLEM_TEXT[scan?.reason]?.(scan, systemName(os), provider) ?? null;
+
+export const foundNothingKnown = (scan) =>
+	!Number(scan?.cves_found) &&
+	(scan?.status === "failed" ||
+		["no_data", "unanswered"].includes(scan?.reason) ||
+		2 * (Number(scan?.items_unanswered) || 0) >
+			(Number(scan?.items_total) || 0));
+
+export const scanErrorText = (scan, options) =>
 	[
 		scan?.reason === "cve_limit"
 			? cveLimitText({
 					resets_at: scan.resets_at,
 					incomplete: scan.status === "partial",
 				})
-			: null,
+			: scanProblemText(scan, { os: scan?.os, ...options }),
 		scan?.error,
 	]
 		.filter(Boolean)
 		.join(" ");
+
+export const lastScanText = (scan, options) => {
+	if (scan?.status === "failed") {
+		if (scan.reason === "cve_limit") return null;
+		return ["The last scan did not finish.", scanProblemText(scan, options)]
+			.filter(Boolean)
+			.join(" ");
+	}
+	if (scan?.status !== "partial") return null;
+	const problem = scanProblemText(scan, options);
+	const rest = scan.error
+		? `The last scan is incomplete: ${scan.error}.`
+		: null;
+	if (problem) return [problem, rest].filter(Boolean).join(" ");
+	if (scan.reason === "cve_limit") return rest;
+	return rest ?? "The last scan is incomplete.";
+};
 
 export const noVersionText = (unversioned) => {
 	const count = Number(unversioned?.count) || 0;

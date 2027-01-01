@@ -131,15 +131,19 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		p.Slow++
 		return m.deferScan(ctx, d, p)
 	}
+	if err != nil && retryable(err) && willRetry(ctx) {
+		touchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = d.Queries.TouchVulnScan(touchCtx, p.ScanID)
+		m.log.Warn("vuln scan will be tried again", "host_id", p.HostID, "scan_id", p.ScanID, "error", err)
+		return err
+	}
 	errMsg := (*string)(nil)
 	status := "completed"
 	switch {
 	case err != nil:
 		status = "failed"
-		s := err.Error()
-		if refusal := lookupsRefusal(err); refusal != nil {
-			s = limitNote(refusal)
-		}
+		s := failureNote(err)
 		errMsg = &s
 	case stats.superseded:
 		status = "superseded"
@@ -159,7 +163,7 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 		m.log.Warn("vuln: finish scan", "scan_id", p.ScanID, "error", ferr)
 	}
 	m.log.Info("vuln scan matched", "host_id", p.HostID, "scan_id", p.ScanID, "status", status,
-		"items_total", stats.total, "items_sent", stats.sent, "cache_hits", stats.cacheHits, "cves", stats.cves)
+		"items_total", stats.total, "items_sent", stats.sent, "cache_hits", stats.cacheHits, "cves", stats.cves, "unanswered", stats.unanswered, "error", err)
 	if err != nil && retryable(err) {
 		return err
 	}
@@ -169,7 +173,7 @@ func (m *matcher) ProcessTask(ctx context.Context, t *asynq.Task) error {
 // deferScan re-queues the scan with a delay instead of waiting inside a worker; the scan stays "matching".
 func (m *matcher) deferScan(ctx context.Context, d *database.DB, p matchPayload) error {
 	if p.Deferrals >= maxDeferrals {
-		msg := "The CVE matcher stayed busy for too long; the next inventory from this host starts a new scan"
+		msg := failedMark + " " + problemInterrupted
 		_ = d.Queries.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: p.ScanID, Status: "failed", Error: &msg})
 		return nil
 	}
@@ -206,13 +210,14 @@ func retryable(err error) bool {
 	if errors.As(err, &ae) {
 		return ae.Status >= 500 || ae.Status == http.StatusTooManyRequests
 	}
-	return errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "cveapi match:")
+	return errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), matchFailed)
 }
 
 const (
 	limitMark   = "cve_limit_reached"
 	limitReason = "cve_limit"
 	maxResetIn  = 62 * 24 * time.Hour
+	matchFailed = "cveapi match:"
 )
 
 func limitNote(refusal *apiError) string {
@@ -245,6 +250,39 @@ type matchStats struct {
 	superseded                                          bool
 	limit                                               string
 	cut                                                 []string
+	// refused holds the items the CVE service answered without looking them up, and whether it has no data for them.
+	refused              map[string]bool
+	noData, unrecognised int
+}
+
+func (st *matchStats) refuse(key string, noData bool) {
+	if st.refused == nil {
+		st.refused = map[string]bool{}
+	}
+	st.refused[key] = noData
+}
+
+// ofSystem reports whether an item belongs to the operating system itself, which the CVE service either covers or not.
+func (it *plannedItem) ofSystem() bool {
+	return it.role != roleUnmanaged && it.role != roleWebsite && (it.kind == "purl" || it.macOS)
+}
+
+func (st *matchStats) countRefused(items []plannedItem, answers map[string]itemAnswer) {
+	covered := false
+	for i := range items {
+		noData, refused := st.refused[items[i].key]
+		if _, ok := answers[items[i].key]; ok {
+			covered = covered || items[i].ofSystem()
+		} else if refused && noData && items[i].ofSystem() {
+			st.noData++
+		} else if refused {
+			st.unrecognised++
+		}
+	}
+	if covered {
+		st.unrecognised += st.noData
+		st.noData = 0
+	}
 }
 
 // incomplete says what a finished scan leaves out, or "".
@@ -253,8 +291,14 @@ func (st *matchStats) incomplete() string {
 	if st.limit != "" {
 		notes = append(notes, st.limit)
 	}
-	if st.unanswered > 0 {
-		notes = append(notes, fmt.Sprintf("%d items not answered by the CVE service", st.unanswered))
+	if st.noData > 0 {
+		notes = append(notes, fmt.Sprintf("%s %d", noDataMark, st.noData))
+	}
+	if st.unrecognised > 0 {
+		notes = append(notes, fmt.Sprintf("%s %d", unrecognisedMark, st.unrecognised))
+	}
+	if left := st.unanswered - st.noData - st.unrecognised; left > 0 {
+		notes = append(notes, fmt.Sprintf("%d items not answered by the CVE service", left))
 	}
 	if st.truncated > 0 {
 		notes = append(notes, fmt.Sprintf("%d items had more than %d CVEs and list only the newest %d", st.truncated, maxVulnsPerItem, maxVulnsPerItem))
@@ -269,7 +313,7 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 	_ = q.RestartVulnScan(ctx, p.ScanID)
 	_ = q.FailStaleVulnScans(ctx, db.FailStaleVulnScansParams{Before: ts(now.Add(-staleScanAfter)), Stopped: scanStopped})
 	if m.lic != nil && m.lic.ForHost(ctx, p.Host).Module(Module) != license.ModuleActive {
-		return st, errors.New("the pmvas module is not active for this context")
+		return st, errModuleInactive
 	}
 	if latest, err := q.GetLatestVulnScanID(ctx, p.HostID); err == nil && latest != p.ScanID {
 		st.superseded = true
@@ -342,6 +386,7 @@ func (m *matcher) run(ctx context.Context, d *database.DB, p matchPayload) (matc
 			ks.running, ks.candidate, ks.runningCVEs = it.installed, it.candidate, a.hits
 		}
 	}
+	st.countRefused(items, answers)
 	known := map[string]bool{}
 	if ids := changelogIDs(items); len(ids) > 0 {
 		got, err := q.ListKnownVulnCveIDs(ctx, ids)
@@ -728,9 +773,9 @@ func (m *matcher) fetchMissing(ctx context.Context, q *db.Queries, miss []planne
 			st.sent += len(chunk)
 			results, err := m.matchSplit(ctx, cred, batch.path, chunk)
 			if err != nil {
-				return fmt.Errorf("cveapi match: %w", err)
+				return fmt.Errorf(matchFailed+" %w", err)
 			}
-			if err := m.storeResults(ctx, q, batch.path, chunk, results, answers); err != nil {
+			if err := m.storeResults(ctx, q, batch.path, chunk, results, answers, st); err != nil {
 				return err
 			}
 		}
@@ -767,7 +812,7 @@ func (m *matcher) licenceDoc(ctx context.Context, host string) string {
 	return m.lic.OnlineDocument(ctx, host, Module)
 }
 
-func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, asked []matchItem, results []matchResult, answers map[string]itemAnswer) error {
+func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, asked []matchItem, results []matchResult, answers map[string]itemAnswer, st *matchStats) error {
 	var keys, kinds, statuses []string
 	var counts []int32
 	var truncs []bool
@@ -783,7 +828,13 @@ func (m *matcher) storeResults(ctx context.Context, q *db.Queries, path string, 
 		waiting[it.Ref] = true
 	}
 	for _, r := range results {
-		if r.Status != "ok" || !waiting[r.Ref] {
+		if !waiting[r.Ref] {
+			continue
+		}
+		if r.Status != "ok" || (kind == "cpe" && len(r.Vulnerabilities) == 0 && len(r.CoverageGap) > 0) {
+			if r.Status != "" {
+				st.refuse(r.Ref, r.Status == "ok" || r.Status == "unsupported_ecosystem")
+			}
 			continue
 		}
 		delete(waiting, r.Ref)

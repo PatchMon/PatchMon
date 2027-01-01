@@ -153,6 +153,8 @@ export const SCAN_SKIP_REASONS = {
 	offline: "agent offline",
 	host_limit: "licence host limit reached",
 	daily_limit: "daily scan limit reached",
+	retry_wait: "scanned a moment ago, try again in a few minutes",
+	scan_running: "a scan is already running",
 	unsupported_os: "only Linux and macOS hosts are scanned",
 	agent_update_required: "Please update agent first",
 	policy_off: "CVE scanning is turned off in the host's policy",
@@ -167,7 +169,25 @@ export const isLimitReason = (reason) =>
 
 const plural = (n, one, many) => (n === 1 ? one : many);
 
-export const limitReasonText = (reason, limit, workspacesOn = false) => {
+const whenText = (at) => {
+	const d = new Date(at ?? Number.NaN);
+	if (Number.isNaN(d.getTime())) return null;
+	const time = d.toLocaleTimeString("en-GB", {
+		hour: "2-digit",
+		minute: "2-digit",
+	});
+	const day = d.toLocaleDateString("en-GB", { day: "numeric", month: "long" });
+	return d.toDateString() === new Date().toDateString()
+		? `at ${time}`
+		: `on ${day} at ${time}`;
+};
+
+export const limitReasonText = (
+	reason,
+	limit,
+	workspacesOn = false,
+	nextScanAt = null,
+) => {
 	const n = Number.isInteger(limit) ? limit : null;
 	if (reason === "host_limit") {
 		return n === null
@@ -177,11 +197,56 @@ export const limitReasonText = (reason, limit, workspacesOn = false) => {
 			: `Your licence covers ${n} ${plural(n, "host", "hosts")} including Macs. Add a pack to cover more.`;
 	}
 	if (reason === "daily_limit") {
+		const when = whenText(nextScanAt);
+		const next = when
+			? `The next scan is possible ${when}.`
+			: "The next scan runs tomorrow.";
 		return n === null
-			? "Your licence's daily CVE scan limit is reached. The next scan runs tomorrow."
-			: `Your licence allows ${n} CVE ${plural(n, "scan", "scans")} per host a day. The next scan runs tomorrow.`;
+			? `Your licence's daily CVE scan limit is reached. ${next}`
+			: `Your licence allows ${n} CVE ${plural(n, "scan", "scans")} per host a day. ${next}`;
 	}
 	return skipReasonText(reason);
+};
+
+const BLOCK_TEXT = {
+	scan_running: "A scan of this host is running.",
+	offline:
+		"The agent is offline. You can scan this host as soon as it reconnects.",
+	agent_update_required: "Update the agent on this host, then scan it.",
+	policy_off:
+		"CVE scanning is turned off in this host's policy. Turn it on there to scan.",
+	policy_error: "PatchMon could not check this host's policy. Try again.",
+	unsupported_os: "Only Linux and macOS hosts are scanned.",
+};
+
+export const scanBlockText = (block, workspacesOn = false) => {
+	if (!block?.reason) return null;
+	if (isLimitReason(block.reason)) {
+		return limitReasonText(
+			block.reason,
+			block.limit,
+			workspacesOn,
+			block.next_scan_at,
+		);
+	}
+	if (block.reason === "retry_wait") {
+		const when = whenText(block.next_scan_at) ?? "in a few minutes";
+		return `The last scan does not count towards today's limit. You can scan again ${when}.`;
+	}
+	return BLOCK_TEXT[block.reason] ?? `${skipReasonText(block.reason)}.`;
+};
+
+export const hostRefetchMs = (view, now = Date.now()) => {
+	const block = view?.host?.scan_block;
+	if (!block) return false;
+	if (block.next_scan_at) {
+		const wait = new Date(block.next_scan_at).getTime() - now;
+		return Number.isNaN(wait) ? false : Math.max(wait + 1000, 5000);
+	}
+	if (block.reason === "scan_running") return 5000;
+	return ["offline", "agent_update_required"].includes(block.reason)
+		? 30000
+		: false;
 };
 
 export const VULN_KEY = "vulnerabilities";
@@ -214,7 +279,7 @@ export const scanResultMessage = (res, body) => {
 		if (limited) {
 			return {
 				level: "warning",
-				text: `No scans started. ${limitReasonText(limited.reason, limited.limit)}`,
+				text: `No scans started. ${limitReasonText(limited.reason, limited.limit, false, limited.next_scan_at)}`,
 				licenceLink: true,
 			};
 		}
@@ -233,7 +298,7 @@ export const scanResultMessage = (res, body) => {
 	if (limited) {
 		return {
 			level: "warning",
-			text: `${base} ${skipped.length} skipped. ${limitReasonText(limited.reason, limited.limit)}`,
+			text: `${base} ${skipped.length} skipped. ${limitReasonText(limited.reason, limited.limit, false, limited.next_scan_at)}`,
 			licenceLink: true,
 		};
 	}

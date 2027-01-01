@@ -203,6 +203,10 @@ const lookupsNote = (pool) => {
 	const notes = [{ text: `${text}${reset}`, over: overBy > 0 }];
 	if (overBy > 0)
 		notes.push({ text: `Over by ${countText(overBy)}`, over: true });
+	notes.push({
+		text: "Counts full CVE records you open, not scans",
+		over: false,
+	});
 	return notes;
 };
 

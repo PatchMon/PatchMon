@@ -483,24 +483,25 @@ func (a *api) lastScan(ctx context.Context, q *db.Queries, hostID string) map[st
 	if err != nil {
 		return nil
 	}
+	o := readOutcome(s.Status, s.Error, s.ItemsTotal, s.ItemsUnanswered)
 	if client {
-		s.Error = nil
+		o.rest, o.resets = nil, nil
+		switch o.problem {
+		case limitReason, problemLicence, problemNoAccess:
+			o.problem = ""
+		}
 	}
-	reached, resets, rest := readLimitNote(s.Error)
-	return map[string]any{"status": s.Status, "error": rest, "reason": scanReason(reached), "resets_at": resets, "finished_at": tsPtr(s.FinishedAt)}
-}
-
-func scanReason(limitReached bool) any {
-	if limitReached {
-		return limitReason
-	}
-	return nil
+	out := o.fields()
+	out["status"], out["finished_at"], out["items_total"], out["items_unanswered"] = s.Status, tsPtr(s.FinishedAt), s.ItemsTotal, s.ItemsUnanswered
+	return out
 }
 
 type hostAtLimit struct {
 	resets     *time.Time
 	incomplete bool
 	hidden     bool
+	// reached is the monthly limit; unanswered is a last result without answers for most of the host.
+	reached, unanswered bool
 }
 
 func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (map[string]hostAtLimit, error) {
@@ -515,7 +516,16 @@ func (a *api) hostsAtLimit(ctx context.Context, q *db.Queries, hostID *string) (
 	out := make(map[string]hostAtLimit, len(rows))
 	for _, r := range rows {
 		_, resets, _ := readLimitNote(r.Error)
-		out[r.HostID] = hostAtLimit{resets: resets, incomplete: r.Status == "partial", hidden: client}
+		out[r.HostID] = hostAtLimit{resets: resets, incomplete: r.Status == "partial", hidden: client, reached: true}
+	}
+	unanswered, err := q.ListVulnHostsUnanswered(ctx, db.ListVulnHostsUnansweredParams{HostID: hostID, NoData: noDataMark})
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range unanswered {
+		l := out[id]
+		l.unanswered = true
+		out[id] = l
 	}
 	return out, nil
 }
@@ -527,7 +537,7 @@ func notChecked(s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) bool
 
 func addLimit(row map[string]any, s db.ListVulnHostStatesRow, atLimit map[string]hostAtLimit) map[string]any {
 	row["not_checked"], row["cve_limit"] = notChecked(s, atLimit), nil
-	if l, at := atLimit[s.HostID]; at && !l.hidden {
+	if l, at := atLimit[s.HostID]; at && l.reached && !l.hidden {
 		row["cve_limit"] = map[string]any{"resets_at": l.resets, "incomplete": l.incomplete}
 	}
 	return row

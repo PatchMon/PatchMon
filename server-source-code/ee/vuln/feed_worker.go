@@ -254,7 +254,7 @@ func (f feedFX) rescan(ctx context.Context, hostIDs []string) {
 			_, err = f.queue.EnqueueContext(ctx, t)
 		}
 		if err != nil {
-			msg := "Failed to queue matching"
+			msg := failedMark + " " + problemError
 			_ = f.d.Queries.FinishVulnScan(ctx, db.FinishVulnScanParams{ID: scanID, Status: "failed", Error: &msg})
 		}
 	}

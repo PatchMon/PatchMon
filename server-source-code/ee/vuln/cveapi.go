@@ -102,6 +102,8 @@ type matchResult struct {
 	Vulnerabilities []matchHit `json:"vulnerabilities"`
 	Total           int        `json:"total_vulnerabilities"`
 	Truncated       bool       `json:"truncated"`
+	// CoverageGap names the sources that the CVE service lacks for the item.
+	CoverageGap []string `json:"coverage_gap"`
 }
 
 type matchResponse struct {

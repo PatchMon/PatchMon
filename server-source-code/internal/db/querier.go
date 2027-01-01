@@ -818,7 +818,8 @@ type Querier interface {
 	GetVulnHostPageSize(ctx context.Context, hostID string) (GetVulnHostPageSizeRow, error)
 	GetVulnInventory(ctx context.Context, hostID string) (VulnInventory, error)
 	GetVulnMatchCache(ctx context.Context, arg GetVulnMatchCacheParams) ([]GetVulnMatchCacheRow, error)
-	GetVulnScanRequestCount(ctx context.Context, hostID string) (int32, error)
+	// The scans of a host today, and how many of them brought no result through no fault of the user. Those of the change feed use no allowance.
+	GetVulnScanDay(ctx context.Context, arg GetVulnScanDayParams) (GetVulnScanDayRow, error)
 	GetWorkspace(ctx context.Context, id string) (MspWorkspace, error)
 	GlobalSearch(ctx context.Context, arg GlobalSearchParams) ([]GlobalSearchRow, error)
 	GlobalSearchCounts(ctx context.Context, arg GlobalSearchCountsParams) (GlobalSearchCountsRow, error)
@@ -1173,6 +1174,8 @@ type Querier interface {
 	ListVulnHostStates(ctx context.Context, hostID *string) ([]ListVulnHostStatesRow, error)
 	ListVulnHostsAtCveLimit(ctx context.Context, arg ListVulnHostsAtCveLimitParams) ([]ListVulnHostsAtCveLimitRow, error)
 	ListVulnHostsForCves(ctx context.Context, ids []string) ([]string, error)
+	// Hosts whose results come from a scan that the CVE service left mostly unanswered, or for whose system it has no data.
+	ListVulnHostsUnanswered(ctx context.Context, arg ListVulnHostsUnansweredParams) ([]string, error)
 	ListVulnRescanHosts(ctx context.Context, hostIds []string) ([]string, error)
 	ListVulnRiskTrend(ctx context.Context, since pgtype.Date) ([]ListVulnRiskTrendRow, error)
 	ListVulnScans(ctx context.Context, arg ListVulnScansParams) ([]ListVulnScansRow, error)
@@ -1223,6 +1226,7 @@ type Querier interface {
 	LockVulnHost(ctx context.Context, hostID string) error
 	LockVulnHostSlots(ctx context.Context) error
 	LockVulnLookups(ctx context.Context) error
+	LockVulnScanDay(ctx context.Context, hostID string) error
 	MCPHostExists(ctx context.Context, id string) (bool, error)
 	MarkFleetHomeJoined(ctx context.Context, arg MarkFleetHomeJoinedParams) (int64, error)
 	MarkGuestProved(ctx context.Context, arg MarkGuestProvedParams) error

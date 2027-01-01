@@ -13,7 +13,7 @@ FROM vuln_inventories WHERE host_id = @host_id;
 
 -- name: InsertVulnScan :exec
 INSERT INTO vuln_scans (id, host_id, trigger, status, started_at)
-VALUES (@id, @host_id, @trigger, @status, NOW());
+VALUES (@id, @host_id, @trigger, @status, clock_timestamp());
 
 -- name: FinishVulnScan :exec
 UPDATE vuln_scans SET
@@ -45,7 +45,7 @@ SELECT (EXISTS (SELECT 1 FROM vuln_scans s WHERE s.id = @id AND s.running_since 
         WHERE s.host_id = @host_id AND s.id <> @id AND s.error = @message::text AND s.started_at >= i.received_at))::bool;
 
 -- name: GetLastVulnScanResult :one
-SELECT status, error, finished_at FROM vuln_scans WHERE host_id = @host_id AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1;
+SELECT status, error, finished_at, items_total, items_unanswered FROM vuln_scans WHERE host_id = @host_id AND status IN ('completed', 'partial', 'failed') ORDER BY started_at DESC, id DESC LIMIT 1;
 
 -- name: ListVulnHostsAtCveLimit :many
 SELECT l.host_id, l.status, l.error
@@ -68,8 +68,21 @@ CROSS JOIN LATERAL (
 ) l
 WHERE sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text;
 
+-- name: ListVulnHostsUnanswered :many
+-- Hosts whose results come from a scan that the CVE service left mostly unanswered, or for whose system it has no data.
+SELECT h.id FROM hosts h
+CROSS JOIN LATERAL (
+    SELECT s.status, s.error, s.items_total, s.items_unanswered FROM vuln_scans s
+    WHERE s.host_id = h.id AND s.status IN ('completed', 'partial')
+    ORDER BY s.started_at DESC, s.id DESC
+    LIMIT 1
+) l
+WHERE (sqlc.narg('host_id')::text IS NULL OR h.id = sqlc.narg('host_id')::text)
+  AND l.status = 'partial'
+  AND (l.items_unanswered * 2 > l.items_total OR strpos(COALESCE(l.error, ''), @no_data::text) > 0);
+
 -- name: ListVulnScans :many
-SELECT s.id, s.host_id, h.friendly_name AS hostname, s.trigger, s.status, s.started_at, s.finished_at,
+SELECT s.id, s.host_id, h.friendly_name AS hostname, h.os_type, h.os_version, s.trigger, s.status, s.started_at, s.finished_at,
        s.items_total, s.items_sent, s.cache_hits, s.cves_found, s.items_unanswered, s.error
 FROM vuln_scans s
 JOIN hosts h ON h.id = s.host_id
@@ -80,6 +93,11 @@ LIMIT @lim OFFSET @off;
 -- name: CountVulnScans :one
 SELECT COUNT(*) FROM vuln_scans
 WHERE (sqlc.narg(host_id)::text IS NULL OR host_id = sqlc.narg(host_id)::text);
+
+-- name: LockVulnScanDay :exec
+INSERT INTO vuln_scan_requests (host_id, day, count)
+VALUES (@host_id, CURRENT_DATE, 0)
+ON CONFLICT (host_id, day) DO UPDATE SET count = vuln_scan_requests.count;
 
 -- name: IncrementVulnScanRequest :one
 INSERT INTO vuln_scan_requests (host_id, day, count)
@@ -361,8 +379,26 @@ DELETE FROM vuln_risk_history WHERE day < CURRENT_DATE - 365;
 -- name: ListVulnCveInfo :many
 SELECT id, severity, epss, kev FROM vuln_cves WHERE id = ANY(@ids::text[]);
 
--- name: GetVulnScanRequestCount :one
-SELECT COALESCE((SELECT count FROM vuln_scan_requests WHERE host_id = @host_id AND day = CURRENT_DATE), 0)::int;
+-- name: GetVulnScanDay :one
+-- The scans of a host today, and how many of them brought no result through no fault of the user. Those of the change feed use no allowance.
+SELECT COALESCE((SELECT r.count FROM vuln_scan_requests r WHERE r.host_id = @host_id AND r.day = CURRENT_DATE), 0)::int AS used,
+       COUNT(*) FILTER (WHERE t.lost)::int AS returned,
+       COALESCE(MAX(t.ended) FILTER (WHERE t.lost), '-infinity')::timestamptz AS returned_at,
+       COALESCE(BOOL_OR(t.status = 'matching' AND NOT t.lost), FALSE)::bool AS running,
+       NOW()::timestamptz AS checked_at,
+       (CURRENT_DATE + 1)::timestamptz AS next_day
+FROM (
+    SELECT s.status, COALESCE(s.finished_at, s.touched_at, s.started_at) AS ended,
+           (CASE s.status
+               WHEN 'failed' THEN NOT starts_with(COALESCE(s.error, ''), @limit_mark::text)
+               WHEN 'partial' THEN NOT starts_with(COALESCE(s.error, ''), @limit_mark::text)
+                   AND (s.items_unanswered * 2 > s.items_total OR strpos(COALESCE(s.error, ''), @no_data::text) > 0)
+               WHEN 'matching' THEN COALESCE(s.touched_at, s.started_at) < @stale_before::timestamptz
+               ELSE FALSE
+           END) AS lost
+    FROM vuln_scans s
+    WHERE s.host_id = @host_id AND s.started_at >= CURRENT_DATE AND s.trigger <> 'feed'
+) t;
 
 -- name: TouchVulnCveStubs :exec
 INSERT INTO vuln_cves (id, doc, fetched_at)

@@ -623,7 +623,7 @@ describe("Vulnerabilities coverage on all-clear states", () => {
 
 	it.each([
 		["partial", /The last scan is incomplete: the host has more than 60,000/],
-		["failed", /The last scan did not finish, so this list can be out of date/],
+		["failed", /The last scan did not finish\./],
 	])("says on the host page that the last scan is %s", async (status, text) => {
 		vulnAPI.getHost.mockResolvedValueOnce({
 			host: { host_id: "h1", hostname: "web1", scanned: true },
@@ -930,6 +930,95 @@ describe("the monthly CVE limit", () => {
 			await screen.findByRole("heading", { name: "Not checked yet" }),
 		).toBeInTheDocument();
 		expect(screen.queryByText("No CVEs found so far")).toBeNull();
+	});
+
+	const noData = {
+		status: "partial",
+		error: null,
+		reason: "no_data",
+		items_total: 310,
+		items_no_data: 266,
+		items_unanswered: 266,
+	};
+	const noDataText =
+		"The CVE service has no data for Debian 13, so 266 of 310 packages on this host could not be checked. Scan again later, or ask PatchMon support whether Debian 13 will be covered.";
+
+	it("names the system without data and never shows the host as clean", async () => {
+		showHost(
+			{
+				cve_limit: null,
+				not_checked: true,
+				os: "Debian GNU/Linux 13 (trixie)",
+				scan_block: null,
+			},
+			{ last_scan: noData },
+		);
+		expect(await screen.findByText(noDataText)).toBeInTheDocument();
+		expect(
+			screen.getByRole("heading", { name: "Not checked yet" }),
+		).toBeInTheDocument();
+		expect(screen.queryByText(/No known vulnerabilities/)).toBeNull();
+		expect(screen.queryByText("Vulnerabilities (0)")).toBeNull();
+		expect(screen.getByRole("button", { name: "Scan again" })).toBeEnabled();
+	});
+
+	it.each([
+		[
+			{ reason: "daily_limit", limit: 1 },
+			/Your licence allows 1 CVE scan per host a day\. The next scan is possible on 2 January at 00:00\./,
+		],
+		[
+			{ reason: "retry_wait", limit: null },
+			/The last scan does not count towards today's limit\. You can scan again on 2 January at 00:00\./,
+		],
+		[
+			{ reason: "scan_running", next: null },
+			/A scan of this host is running\./,
+		],
+		[
+			{ reason: "offline", next: null },
+			/The agent is offline\. You can scan this host as soon as it reconnects\./,
+		],
+	])(
+		"says why and when a scan can start: %j",
+		async ({ next, ...block }, text) => {
+			const next_scan_at =
+				next === null ? null : new Date(year, 0, 2, 0, 0).toISOString();
+			showHost(
+				{ cve_limit: null, scan_block: { ...block, next_scan_at } },
+				{ last_scan: { status: "completed" } },
+			);
+			expect(await screen.findByText(text)).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Scan now" })).toBeDisabled();
+		},
+	);
+
+	it("explains a first scan that could not reach the CVE service", async () => {
+		showHost(
+			{ cve_limit: null, scanned: false, last_scan_at: null },
+			{ last_scan: { status: "failed", error: null, reason: "unreachable" } },
+		);
+		expect(
+			await screen.findByText(/PatchMon could not reach the CVE service\./),
+		).toBeInTheDocument();
+		expect(screen.getByText("Not checked yet")).toBeInTheDocument();
+		expect(screen.getByRole("button", { name: "Scan again" })).toBeEnabled();
+	});
+
+	it("shows no count of CVEs for a scan without answers in the history", async () => {
+		vulnAPI.getScans.mockResolvedValue([
+			{
+				...noData,
+				id: "s1",
+				host_id: "h1",
+				hostname: "web1",
+				os: "Debian GNU/Linux 13 (trixie)",
+				cves_found: 0,
+			},
+		]);
+		renderPage("/vulnerabilities?tab=scans");
+		expect((await screen.findAllByText(noDataText)).length).toBe(2);
+		expect(screen.getByText("- CVEs")).toBeInTheDocument();
 	});
 
 	it("marks the host in the list and the scan in the history", async () => {

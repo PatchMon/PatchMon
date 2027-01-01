@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { sortThreatRows } from "../vulnerabilities/ThreatMap";
 import {
 	asItems,
+	hostRefetchMs,
 	limitReasonText,
 	normaliseCveDetail,
 	normaliseCveRow,
@@ -20,10 +21,12 @@ import {
 	formatCvss,
 	formatEpss,
 	heatIntensity,
+	lastScanText,
 	planImpact,
 	riskTone,
 	sortActions,
 	sortListening,
+	systemName,
 	userFlags,
 } from "../vulnerabilities/vulnUtils";
 import { actionsFixture, summaryFixture } from "./fixtures/vulnerabilities";
@@ -37,6 +40,68 @@ describe("licence limit messages", () => {
 			"Your licence allows 1 CVE scan per host a day. The next scan runs tomorrow.",
 		);
 		expect(limitReasonText("offline")).toBe("agent offline");
+	});
+});
+
+describe("why a scan has no complete result", () => {
+	const scan = (reason, rest) => ({
+		status: "partial",
+		reason,
+		items_total: 310,
+		...rest,
+	});
+	it.each([
+		["Debian GNU/Linux 13 (trixie)", "Debian 13"],
+		["Ubuntu 24.04", "Ubuntu 24.04"],
+		["", "this system"],
+	])("names %s", (os, name) => expect(systemName(os)).toBe(name));
+
+	it.each([
+		[
+			scan("unrecognised", { items_unrecognised: 12 }),
+			/did not recognise 12 of 310 packages/,
+		],
+		[
+			scan("unanswered", { items_unanswered: 200 }),
+			/no answer for 200 of 310 packages/,
+		],
+		[
+			{ status: "failed", reason: "licence" },
+			/did not finish\. The CVE service did not accept the licence.*Settings, Licence/,
+		],
+		[
+			{ status: "failed", reason: "no_access" },
+			/needs an online licence with CVE scanning, or an API key/,
+		],
+		[
+			{ status: "failed", reason: "interrupted" },
+			/The scan was interrupted\. Scan again\./,
+		],
+		[{ status: "failed", reason: "error" }, /the server log names the cause/],
+	])("explains %j", (s, text) => expect(lastScanText(s)).toMatch(text));
+
+	it("sends clients to their provider", () => {
+		for (const reason of ["no_data", "licence", "no_access"]) {
+			const text = lastScanText(scan(reason), { provider: true });
+			expect(text).toMatch(/your provider/);
+			expect(text).not.toMatch(/Settings|PatchMon support/);
+		}
+	});
+
+	it("says nothing about a complete scan or the monthly limit", () => {
+		expect(lastScanText({ status: "completed" })).toBeNull();
+		expect(lastScanText({ status: "failed", reason: "cve_limit" })).toBeNull();
+	});
+
+	it("loads the host again when a scan becomes possible", () => {
+		const now = Date.parse("2026-12-31T12:00:00Z");
+		const at = (block) => hostRefetchMs({ host: { scan_block: block } }, now);
+		expect(
+			at({ reason: "retry_wait", next_scan_at: "2026-12-31T12:10:00Z" }),
+		).toBe(601000);
+		expect(at({ reason: "scan_running" })).toBe(5000);
+		expect(at({ reason: "policy_off" })).toBe(false);
+		expect(at(null)).toBe(false);
 	});
 });
 

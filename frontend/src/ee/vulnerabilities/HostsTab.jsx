@@ -46,6 +46,9 @@ const ACCESSORS = {
 	last_scan: (h) => (h.last_scan_at ? new Date(h.last_scan_at).getTime() : 0),
 };
 
+const known = (h, value) =>
+	h.not_checked || h.scanned === false ? null : value;
+
 const unscannedLabel = (h) => {
 	if (h.not_checked) return "Not checked yet";
 	return h.limit_reason === "host_limit"
@@ -88,7 +91,7 @@ const Count = ({ value, tone }) => (
 	<span
 		className={`tabular-nums ${Number(value) > 0 ? `font-semibold ${tone}` : "text-secondary-400 dark:text-white/40"}`}
 	>
-		{Number(value) || 0}
+		{value === null ? "-" : Number(value) || 0}
 	</span>
 );
 
@@ -245,7 +248,9 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 																			h.limit_value,
 																			workspacesOn,
 																		)
-																	: undefined
+																	: h.not_checked
+																		? "The CVE service could not check this host. Open the host to see why."
+																		: undefined
 														}
 													>
 														{unscannedLabel(h)}
@@ -262,7 +267,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 													aria-label={`View critical CVEs on ${h.hostname}`}
 												>
 													<Count
-														value={h.critical}
+														value={known(h, h.critical)}
 														tone="text-danger-600 dark:text-danger-400"
 													/>
 												</button>
@@ -275,7 +280,7 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 													aria-label={`View high CVEs on ${h.hostname}`}
 												>
 													<Count
-														value={h.high}
+														value={known(h, h.high)}
 														tone="text-orange-600 dark:text-orange-400"
 													/>
 												</button>
@@ -288,14 +293,14 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 													aria-label={`View known exploited CVEs on ${h.hostname}`}
 												>
 													<Count
-														value={h.kev}
+														value={known(h, h.kev)}
 														tone="text-danger-700 dark:text-danger-300"
 													/>
 												</button>
 											</td>
 											<td className={TD_CLASS}>
 												<Count
-													value={h.fixable}
+													value={known(h, h.fixable)}
 													tone="text-success-600 dark:text-success-400"
 												/>
 											</td>
@@ -388,21 +393,21 @@ const HostsTab = ({ canManage, onScan, scanning, onViewHostCves }) => {
 									<div className="grid grid-cols-4 gap-2 text-center text-xs text-secondary-500 dark:text-white/70">
 										<div>
 											<Count
-												value={h.critical}
+												value={known(h, h.critical)}
 												tone="text-danger-600 dark:text-danger-400"
 											/>
 											<p>Critical</p>
 										</div>
 										<div>
 											<Count
-												value={h.high}
+												value={known(h, h.high)}
 												tone="text-orange-600 dark:text-orange-400"
 											/>
 											<p>High</p>
 										</div>
 										<div>
 											<Count
-												value={h.kev}
+												value={known(h, h.kev)}
 												tone="text-danger-700 dark:text-danger-300"
 											/>
 											<p>KEV</p>
