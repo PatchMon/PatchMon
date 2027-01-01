@@ -318,6 +318,19 @@ docker compose up -d
 
 Check the [GitHub releases page](https://github.com/PatchMon/PatchMon/releases) for version-specific changes and migration notes before upgrading.
 
+#### Before you go back to an older version {#before-you-go-back-to-an-older-version}
+
+Going back needs the backup you made before the upgrade. For versions before 2.2.0, follow [Going Back to Your Old Version](#going-back-from-2-2-0).
+
+**API credentials with a host group limit.** Versions before 2.2.2 do not know this limit. Such a credential would reach **every host** there: its script could read all hosts and, with **Delete** under **Hosts**, delete any of them. Switch these credentials off first:
+
+1. Open **Settings → API integrations → Scoped credentials** and write down every credential that shows **Only host groups**.
+2. Click **Disable** on each of them, and stop the scripts that use them.
+3. Go back to the older version.
+4. Look at the list again before you start any script. A restored backup brings each credential back as it was when you made the backup. One that existed then can be active again, without its limit. Disable it again.
+
+Switch them on again only after you have upgraded to 2.2.2 or later and have checked their host groups.
+
 #### Before you upgrade to 2.2.0 {#before-you-upgrade-to-2-2-0}
 
 PatchMon 2.2.0 changes the database the first time it starts, and an earlier version will not start against the upgraded database. Do steps 1 to 9 while your current version is still running. Agents with auto-update on follow by themselves within about 10 minutes of the server, so prepare the hosts first too. Steps that do not apply to you take a minute to rule out:
@@ -357,6 +370,8 @@ This must print `complete`. If it prints nothing, the file is empty or cut off, 
 **Do not run the backup command above again.** You need the backup you made before the upgrade. One made with 2.2.0 does not work with an older version.
 
 Switching back to the old image alone is not a way back: the old server refuses to start against the upgraded database and Docker restarts it in a loop. Going back means pinning the image tag to the version you were running (for example `ghcr.io/patchmon/patchmon-server:2.1.8`; `latest` now pulls 2.2.0), putting back your old compose file if you changed it, restoring this backup into an empty database, and starting the stack.
+
+**If you limited API credentials to host groups,** switch them off first and check them again afterwards: see [Before you go back to an older version](#before-you-go-back-to-an-older-version).
 
 **If you have a PatchMon PRO licence, remove it before you go back,** while 2.2.0 is still running: **Remove licence** under **Settings → Licence** (see [Licence](https://patchmon.net/docs/patchmon-admin-guide#licence) in the admin guide). This releases the licence, and works only while the licence service can be reached. After you upgrade again, enter your licence key. If you don't have it, if PatchMon says the licence is in use on another server, or if 2.2.0 no longer starts, contact us at support@patchmon.net.
 
@@ -728,6 +743,21 @@ The upgrade also copies each host's current Docker, compliance mode, OpenSCAP an
 Patch policies are copied into Host Policies, which have no exclusions. Where the policy a host was excluded from now applies to it through a group, the upgrade to 2.2.0 sets the host's trigger to **Manual** in its own override, so no policy patches it on its own. This also happens on an install that already has Host Policies. Three kinds of excluded host are not changed: a host that a rollout ring of the policy names, a host whose override already has a schedule of its own, and a host to which that policy does not apply now, because another policy comes first or the host is not in its group. Such a host is patched if a policy with an automatic trigger applies to it, now or later. The same banner lists every excluded host with what the upgrade did, so check it before you give a policy an automatic trigger.
 
 Names longer than 255 characters are shortened to 255. This applies to the names of hosts, notification destinations and scheduled reports, and to the first and last names of users.
+
+#### Upgrading to 2.2.2: when manual patch runs start {#upgrading-to-2-2-2-manual-runs}
+
+Until 2.2.1 the old, read-only patch policies still set when a run that a person or an AI assistant starts begins, even after you changed the copy in Host Policies. From 2.2.2 the host policy decides: **Manual patch runs start** in the **Schedule** section of the policy or host override. Automatic runs do not change.
+
+Most hosts start as before. During the upgrade PatchMon compares the old and the new start of every host. Where they differ, the **Host Policies** page lists the host in a banner with both starts. Hosts with the same change are grouped; open a group to page through its hosts or search them, or click **Download CSV** for the whole list. Check this list before you start the next patch runs:
+
+- **Manual patch runs start at another time.** The usual reasons:
+  - The host policy has its own time zone. A fixed time is now in that zone, before it was in the organisation time zone.
+  - The trigger of the policy is **When updates are available, after a delay**. Its number of minutes is now also the delay of manual runs.
+  - The host was moved to a host policy that sets no manual timing. Its runs now start immediately.
+  - The host is in several groups whose old patch policies differed. Which one applied was not defined.
+- **Manual patch runs are refused until a start time is set.** The policy editor in 2.1.55 to 2.2.1 dropped the number of minutes of a delay when a policy was saved. The upgrade puts the number back from the old patch policy, except where it is not certain or where it would also delay automatic runs. Where it is missing, a run starts only with **Run immediately** until you enter the number. If one host of the policy has the trigger **When updates are available, after a delay** in its own override, the upgrade writes the delay its automatic runs have now into that override, so that they stay the same. That host then keeps its own delay: a later change to the Default policy no longer reaches it.
+
+To change a start time, open the policy or the host override, set **Manual patch runs start** and save. Then click **Acknowledge** in the banner. The button names how many hosts it covers and clears the list for all of them.
 
 #### Upgrading to 2.2.0: in-browser RDP removed {#upgrading-to-2-2-0-rdp-removed}
 
@@ -2754,6 +2784,8 @@ Rate limits protect the API from abuse. Limits are applied per IP address, split
 | `PASSWORD_RATE_LIMIT_WINDOW_MS` | `900000` | No | Time window for changing a password, linking Discord, turning off two-factor authentication and generating new backup codes (default: 15 minutes). |
 | `PASSWORD_RATE_LIMIT_MAX` | `5` | No | Maximum attempts at these per window and client IP address, all counted together. Kept deliberately low to limit brute-force attacks on password reset flows. |
 
+Credentials of the Integration API have fixed limits for each credential, which these variables do not change: 3,000 `GET` requests a minute, of which 60 large ones, and 60 other requests a minute. Failed sign-ins are limited to 60 in 5 minutes for one key from one address, and to 300 from one address. Without Redis, requests of these credentials that change something are answered with `503`, and reads go on. See [Rate Limits](https://patchmon.net/docs/patchmon-api-integrations-guide#integration-api-rate-limits) in the API & Integrations Guide.
+
 The AI assistant sign-in endpoints have their own limit, `MCP_OAUTH_RATE_LIMIT_WINDOW_MS` and `MCP_OAUTH_RATE_LIMIT_MAX`, listed under [AI Assistant Access (MCP)](#19-ai-assistant-access-mcp).
 
 **Quick reference: window conversions**
@@ -2965,7 +2997,7 @@ Settings for SCAP Security Guide content used by the compliance scanning feature
 
 | Variable | Default | Required | Description |
 |----------|---------|----------|-------------|
-| `SSG_CONTENT_DIR` | `./ssg-content` | No | Path to the directory holding SCAP Security Guide datastream files (`ssg-*-ds.xml`), which agents download from. The official image already contains this content at `/app/ssg-content` and sets this variable for you, so leave it alone unless you are deliberately supplying your own content. If you do supply your own, put the `ssg-*-ds.xml` datastreams in the directory and the server works out which SCAP Security Guide release they belong to by reading them, so no separate version file is needed. This relies on the datastreams declaring a release in the form `0.1.81`, which official ComplianceAsCode releases do. If you build your own content, or use a vendor build whose release is labelled some other way, add a `.ssg-version` file to the directory containing just that version string. Compliance Settings tells you if the release could not be determined, and until it is resolved, hosts cannot update their content. Hosts fetch content by release: the server sends content only to hosts that report an older release than its own, and a host skips the download when it already has that release, so replacing a datastream in this directory without changing the release does not reach hosts that already synced that release. **Do not mount an empty volume at this path.** Doing so hides the bundled content and leaves every host in your fleet unable to update its compliance content. |
+| `SSG_CONTENT_DIR` | `./ssg-content` | No | Path to the directory holding SCAP Security Guide datastream files (`ssg-*-ds.xml`), which agents download from. The official image already contains this content at `/app/ssg-content` and sets this variable for you, so leave it alone unless you are deliberately supplying your own content. If you do supply your own, put the `ssg-*-ds.xml` datastreams in the directory and the server works out which SCAP Security Guide release they belong to by reading them, so no separate version file is needed. This relies on the datastreams declaring a release in the form `0.1.81`, which official ComplianceAsCode releases do. If you build your own content, or use a vendor build whose release is labelled some other way, add a `.ssg-version` file to the directory containing just that version string. The **OpenSCAP content** line on the Compliance page tells you if the release could not be determined, and until it is resolved, hosts cannot update their content. Hosts fetch content by release: the server sends content only to hosts that report an older release than its own, and a host skips the download when it already has that release, so replacing a datastream in this directory without changing the release does not reach hosts that already synced that release. **Do not mount an empty volume at this path.** Doing so hides the bundled content and leaves every host in your fleet unable to update its compliance content. |
 
 ---
 
@@ -3326,7 +3358,7 @@ None of these are WebSockets. Pass the `Authorization` and `Origin` headers thro
 
 When a document cannot be fetched, the server log has `MCP client metadata fetch failed` with the full error, and the audit log records **Client metadata could not be fetched** with the kind of failure (for example `DNS lookup failed`). Each of these audit entries, this one, **Client metadata rejected** and, when there was no connection to revoke, **Client metadata became invalid**, is written at most once a day per client and 20 times a day in total for one instance; the server log has every failure. The browser page, the web UI and the audit log never hold the full error.
 
-A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs direct outbound HTTPS (port 443) to the hosts in your prefixes; it does not use an outbound proxy for this. Without it, for example on a server with no internet access, register each client in the web UI or in `MCP_CLIENTS` instead: PatchMon fetches nothing for a registered client. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
+A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs direct outbound HTTPS (port 443) to the hosts in your prefixes; it does not use an outbound proxy for this. Without it, for example on a server with no internet access, register each client in the web UI or in `MCP_CLIENTS` instead: PatchMon fetches nothing for a registered client. The web UI form fills in the values for common applications and then shows the command or settings users need. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
 
 ---
 
@@ -6515,7 +6547,7 @@ sudo patchmon-agent report
 
 #### Agent's WS Pill is Red in PatchMon
 
-The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold (default 30 seconds). Note: this pill alone does **not** mean the host is offline . Check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
+The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold: the one in the host's policy or, where no policy sets it, the global one (default 30 seconds). Note: this pill alone does **not** mean the host is offline . Check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
 
 ```bash
 # Check if the service is running
@@ -8742,7 +8774,7 @@ sudo patchmon-agent report      # force an immediate report
 
 ### Host WS Pill is Red
 
-The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (default 30 seconds, configurable in **Reporting → Alert Lifecycle**). The host may still be alive. Check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
+The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (set in the **Reporting** section of the host's policy or, where no policy sets it, in **Reporting → Alert Lifecycle**; default 30 seconds). The host may still be alive. Check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
 
 **Quick checks:**
 
@@ -9305,7 +9337,7 @@ You need both to see the whole picture, because neither one is complete on its o
 
 The npm tree does not appear in the image scan. The web interface is bundled by Vite and then compiled directly into the Go binary, so by the time it reaches the image there is no npm metadata left for a scanner to find. Scanning the source tree is the only way to enumerate those dependencies.
 
-One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. A release image carries the ComplianceAsCode release pinned for that PatchMon release; development builds fetch whichever is the latest at build time. To see the version a running image has, open **Security Compliance → Settings → OpenSCAP Content**, which shows it as **SSG *x.y.z***.
+One component is in neither file: the SCAP security policy content used for compliance scanning is downloaded from the ComplianceAsCode project during the image build. It is data rather than a package, so it carries no metadata for a scanner to catalogue. A release image carries the ComplianceAsCode release pinned for that PatchMon release; development builds fetch whichever is the latest at build time. To see the version a running image has, open **Compliance** and look at **OpenSCAP content** on the **Hosts** tab, which shows it as **SSG *x.y.z***.
 
 ### Verifying an image you have already pulled
 

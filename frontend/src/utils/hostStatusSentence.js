@@ -4,6 +4,7 @@ import {
 	hasRejectedReport,
 	isReadOnlyHost,
 } from "./hostStatus";
+import { onlyLeftOut, patchAllHint } from "./patchAllLeftOut";
 import { latestRebootNotice } from "./rebootApi";
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -19,6 +20,9 @@ const joinFacts = (facts) => {
 	if (facts.length <= 1) return facts.join("");
 	return `${facts.slice(0, -1).join(", ")} and ${facts[facts.length - 1]}`;
 };
+
+export const hostDownSeconds = (host, globalSeconds) =>
+	host?.host_down_threshold_seconds ?? globalSeconds;
 
 export const connectionState = (wsStatus, thresholdSeconds = 30) => {
 	if (!wsStatus) return "unknown";
@@ -77,7 +81,10 @@ export const hostStatusSentence = ({
 		return `${name} is waiting for its first report; the agent has not sent any data yet.`;
 	}
 
-	const connection = connectionState(wsStatus, hostDownThresholdSeconds);
+	const connection = connectionState(
+		wsStatus,
+		hostDownSeconds(host, hostDownThresholdSeconds),
+	);
 	const reporting = deriveReportingState(
 		host,
 		connection !== "offline",
@@ -137,9 +144,18 @@ export const hostStatusSentence = ({
 
 	const security = host.securityUpdatesCount || 0;
 	const total = Math.max(host.updatesCount || 0, security);
-	const updates = showUpdates
-		? updatesPhrase(security, total, past, when)
-		: null;
+	const left = past || security > 0 ? null : onlyLeftOut(host.patch_all);
+	if (left && plainLead) lead += " and up to date with Patch all";
+	const securityHint =
+		showUpdates && !past && security > 0
+			? patchAllHint(host.patch_all, security)
+			: null;
+	const updates =
+		!showUpdates || securityHint
+			? null
+			: left
+				? `${left.text} ${left.count === 1 ? "is" : "are"} left${plainLead ? "" : ", which Patch all does not install"}`
+				: updatesPhrase(security, total, past, when);
 
 	const facts = [];
 	if (updates) facts.push(updates);
@@ -154,6 +170,11 @@ export const hostStatusSentence = ({
 		);
 	}
 
+	if (securityHint) {
+		const status =
+			facts.length === 0 ? `${lead}.` : `${lead}; ${joinFacts(facts)}.`;
+		return `${status} ${securityHint}`;
+	}
 	if (plainLead && !updates) {
 		return facts.length === 0
 			? `${lead} and up to date.`

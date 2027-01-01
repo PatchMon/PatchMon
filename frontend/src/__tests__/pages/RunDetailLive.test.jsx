@@ -55,6 +55,8 @@ vi.mock("../../utils/api", async (importOriginal) => ({
 	packagesAPI: { getAll: (...args) => getAllPackages(...args) },
 }));
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
+
 vi.mock("../../contexts/ToastContext", () => ({
 	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
 }));
@@ -213,6 +215,25 @@ describe("RunDetail live to completed", () => {
 		expect(await screen.findByText(/The whole output/)).toBeVisible();
 		expect(screen.queryByText("Live")).toBeNull();
 		expect(FakeSocket.instances).toHaveLength(1);
+	});
+
+	it("says what a finished Patch all left on the host", async () => {
+		getRunById.mockResolvedValue({
+			...baseRun,
+			patch_type: "patch_all",
+			status: "completed",
+			shell_output: "The whole output",
+			patch_all_left_out: { driver: 1 },
+		});
+		renderPage();
+		expect(
+			await screen.findByText(
+				"Not part of Patch all, waiting on this host now",
+			),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
+			"1 driver update isn't included. Choose it with Patch selected.",
+		);
 	});
 
 	it("opens no live view for a run that was stopped and has ended", async () => {

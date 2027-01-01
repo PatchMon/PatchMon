@@ -12,6 +12,8 @@ type Limit string
 const (
 	// LimitHost checks the host that the path names, directly or through one of its runs, scans or alerts.
 	LimitHost Limit = "host"
+	// LimitBody checks every host that host_ids in the body names.
+	LimitBody Limit = "body"
 	// LimitFilter returns, counts and changes only what belongs to the credential's hosts.
 	LimitFilter Limit = "filter"
 	// LimitRefuse refuses a credential that is limited to host groups.
@@ -20,8 +22,6 @@ const (
 
 // ModuleVulnerability is the licence module behind the vulnerability scopes.
 const ModuleVulnerability = "pmvas"
-
-const notInThisVersion = "Not available in this version yet"
 
 // Action is one thing a credential can be allowed to do with a resource.
 type Action struct {
@@ -58,7 +58,7 @@ var resources = []Resource{
 			Permissions: []string{"can_view_hosts", "can_view_packages"}, AsBefore: true, Limit: LimitFilter},
 		{Key: "create", Label: "Create", Description: "Add a host, with its groups, and receive its enrolment credentials once",
 			Permissions: []string{"can_manage_hosts"}, Limit: LimitFilter, Writes: true},
-		{Key: "edit", Label: "Edit", Description: "Change a host's friendly name, notes and groups",
+		{Key: "edit", Label: "Edit", Description: "Change a host's friendly name, notes and groups. Its groups also decide which Host Policy applies to it",
 			Permissions: []string{"can_manage_hosts"}, Limit: LimitHost, Writes: true},
 		{Key: "report", Label: "Request a report", Description: "Ask a host for a fresh report, and update its agent",
 			Permissions: []string{"can_manage_hosts"}, Limit: LimitHost, Writes: true},
@@ -78,14 +78,14 @@ var resources = []Resource{
 	}},
 	{Key: "patching", Label: "Patching", Description: "Patch runs and dry runs", Actions: []Action{
 		{Key: "get", Label: "Read", Description: "List patch runs, read their output, and see when a run on a host would start and what stands in its way", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
-		{Key: "dry_run", Label: "Dry run", Description: "Start dry runs, which change nothing", Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Unavailable: notInThisVersion, Writes: true},
-		{Key: "run", Label: "Run", Description: "Start and retry patch runs. Host Policies, maintenance windows and approvals apply",
-			Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Unavailable: notInThisVersion, Writes: true},
-		{Key: "stop", Label: "Stop", Description: "Stop a patch run", Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Unavailable: notInThisVersion, Writes: true},
+		{Key: "dry_run", Label: "Dry run", Description: "Start dry runs, which install nothing", Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Writes: true},
+		{Key: "run", Label: "Run", Description: "Start and retry patch runs. Host Policies and approvals apply as for a run started by hand. A run that may reboot its host also needs Reboots: Reboot",
+			Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Writes: true},
+		{Key: "stop", Label: "Stop", Description: "Stop a patch run", Permissions: []string{"can_manage_patching"}, Limit: LimitHost, Writes: true},
 	}},
 	{Key: "reboot", Label: "Reboots", Description: "Host reboots", Actions: []Action{
 		{Key: "get", Label: "Read", Description: "Read the reboot history", Permissions: []string{"can_view_hosts"}, Limit: LimitFilter},
-		{Key: "run", Label: "Reboot", Description: "Reboot hosts, now or later, and cancel a waiting reboot", Permissions: []string{"can_reboot_hosts"}, Limit: LimitHost, Unavailable: notInThisVersion, Writes: true},
+		{Key: "run", Label: "Reboot", Description: "Reboot hosts, now or later, and cancel a waiting reboot", Permissions: []string{"can_reboot_hosts"}, Limit: LimitHost, Writes: true},
 	}},
 	{Key: "compliance", Label: "Compliance", Description: "Compliance scans and their results", Actions: []Action{
 		{Key: "get", Label: "Read", Description: "Read the summary, scans, results, rules and trends", Permissions: []string{"can_view_reports"}, Limit: LimitFilter},

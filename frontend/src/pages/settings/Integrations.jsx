@@ -22,6 +22,10 @@ import PageHeader, {
 	HeaderTabs,
 } from "../../components/layout/PageHeader";
 import NoLicenceBadge from "../../components/licence/NoLicenceBadge";
+import ScopedCredentialFields, {
+	scopedCredentialProblem,
+} from "../../components/settings/ScopedCredentialFields";
+import ScopedCredentialSummary from "../../components/settings/ScopedCredentialSummary";
 import ModalPortal from "../../components/ui/ModalPortal";
 import Toggle from "../../components/ui/Toggle";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
@@ -30,7 +34,14 @@ import { useToast } from "../../contexts/ToastContext";
 import { MacOSProfileDownload } from "../../ee/macos/lazy";
 import MacLicenceNotice from "../../ee/macos/MacLicenceNotice";
 import { useMacLicenceGate } from "../../ee/macos/useMacLicenceGate";
+import { hostGroupsQuery } from "../../queries/pageQueries";
 import api, { dashboardAPI, formatDate, settingsAPI } from "../../utils/api";
+import {
+	canCreateHosts,
+	canPatchOrReboot,
+	readCatalogue,
+	widensLimit,
+} from "../../utils/apiScopes";
 import {
 	GETHOMEPAGE_MAPPINGS,
 	gethomepageConfig,
@@ -179,6 +190,32 @@ const NEW_CREDENTIAL_LABELS = {
 	gethomepage: "New API Key",
 };
 
+const EMPTY_FORM = {
+	token_name: "",
+	max_hosts_per_day: 100,
+	default_host_group_id: "",
+	allowed_ip_ranges: "",
+	expires_at: "",
+	scopes: {},
+	limit_to_groups: false,
+	allowed_host_group_ids: [],
+	limit_error: "",
+};
+
+const WAITING_JOBS_WARNING =
+	"Runs and reboots this credential started and that are still waiting will be cancelled. Runs a second person approved go on.";
+
+const SaveProblem = ({ id, problem }) =>
+	problem ? (
+		<p
+			id={id}
+			role="status"
+			className="text-sm text-secondary-600 dark:text-secondary-300"
+		>
+			{problem}
+		</p>
+	) : null;
+
 const Integrations = () => {
 	const confirm = useConfirm();
 	const toast = useToast();
@@ -189,6 +226,7 @@ const Integrations = () => {
 	const token_secret_id = useId();
 	const token_base64_id = useId();
 	const gethomepage_config_id = useId();
+	const save_problem_id = useId();
 
 	const [searchParams, setSearchParams] = useSearchParams();
 	const [activeTab, setActiveTab] = useState(() => {
@@ -209,16 +247,7 @@ const Integrations = () => {
 	const _queryClient = useQueryClient();
 
 	// Form state
-	const [form_data, setFormData] = useState({
-		token_name: "",
-		max_hosts_per_day: 100,
-		default_host_group_id: "",
-		allowed_ip_ranges: "",
-		expires_at: "",
-		scopes: {
-			host: [],
-		},
-	});
+	const [form_data, setFormData] = useState(EMPTY_FORM);
 
 	const [copy_success, setCopySuccess] = useState({});
 	const [checkmk_additional_fields, setCheckmkAdditionalFields] =
@@ -241,25 +270,6 @@ const Integrations = () => {
 			},
 			{ replace: true },
 		);
-	};
-
-	const toggle_scope_action = (resource, action) => {
-		setFormData((prev) => {
-			const current_scopes = prev.scopes || { [resource]: [] };
-			const resource_scopes = current_scopes[resource] || [];
-
-			const updated_scopes = resource_scopes.includes(action)
-				? resource_scopes.filter((a) => a !== action)
-				: [...resource_scopes, action];
-
-			return {
-				...prev,
-				scopes: {
-					...current_scopes,
-					[resource]: updated_scopes,
-				},
-			};
-		});
 	};
 
 	const { data: settings } = useQuery({
@@ -290,13 +300,58 @@ const Integrations = () => {
 	const loading = tokensQuery.isLoading;
 	const load_tokens = () => tokensQuery.refetch();
 	const groupsQuery = useQuery({
-		queryKey: ["host-groups"],
+		queryKey: hostGroupsQuery.queryKey,
 		queryFn: () => api.get("/host-groups").then((res) => res.data ?? []),
+		refetchOnMount: "always",
 	});
 	const host_groups = groupsQuery.data ?? [];
+	const catalogueQuery = useQuery({
+		queryKey: ["api-credential-scopes"],
+		queryFn: () =>
+			api.get("/auto-enrollment/scopes").then((res) => readCatalogue(res.data)),
+		enabled: activeTab === "scoped-credentials",
+		refetchOnMount: "always",
+	});
+	const save_problem =
+		activeTab === "scoped-credentials"
+			? scopedCredentialProblem({
+					catalogueQuery,
+					scopes: form_data.scopes,
+					limited: form_data.limit_to_groups,
+					groupIds: form_data.allowed_host_group_ids,
+					requireScope: show_create_modal,
+				})
+			: null;
+	const scoped_fields = (stored) => (
+		<ScopedCredentialFields
+			catalogueQuery={catalogueQuery}
+			groupsQuery={groupsQuery}
+			scopes={form_data.scopes}
+			storedScopes={stored?.scopes}
+			storedGroupIds={stored?.allowed_host_group_ids}
+			limited={form_data.limit_to_groups}
+			groupIds={form_data.allowed_host_group_ids}
+			maxHostsPerDay={form_data.max_hosts_per_day}
+			limitError={form_data.limit_error}
+			onChange={(change) =>
+				setFormData((prev) => ({ ...prev, ...change, limit_error: "" }))
+			}
+			required={show_create_modal}
+		/>
+	);
+	const scoped_payload = (stored) => ({
+		max_hosts_per_day: canCreateHosts(form_data.scopes)
+			? Number.parseInt(form_data.max_hosts_per_day, 10)
+			: stored?.max_hosts_per_day || EMPTY_FORM.max_hosts_per_day,
+		scopes: form_data.scopes,
+		allowed_host_group_ids: form_data.limit_to_groups
+			? form_data.allowed_host_group_ids
+			: [],
+	});
 
 	const create_token = async (e) => {
 		e.preventDefault();
+		if (save_problem) return;
 
 		try {
 			// Determine integration type based on active tab
@@ -330,31 +385,20 @@ const Integrations = () => {
 				data.expires_at = new Date(form_data.expires_at).toISOString();
 			}
 
-			// Add scopes for API credentials
-			if (integration_type === "api" && form_data.scopes) {
-				data.scopes = form_data.scopes;
-			}
+			if (integration_type === "api") Object.assign(data, scoped_payload());
 
 			const response = await api.post("/auto-enrollment/tokens", data);
 			setNewToken({
 				...response.data.token,
 				allowed_ip_ranges: data.allowed_ip_ranges,
+				allowed_host_group_ids: data.allowed_host_group_ids,
 			});
 			setShowCreateModal(false);
 			load_tokens();
 			// Keep usage_type so the success modal can use it
 
 			// Reset form
-			setFormData({
-				token_name: "",
-				max_hosts_per_day: 100,
-				default_host_group_id: "",
-				allowed_ip_ranges: "",
-				expires_at: "",
-				scopes: {
-					host: [],
-				},
-			});
+			setFormData(EMPTY_FORM);
 		} catch (error) {
 			console.error("Failed to create token:", error);
 			console.error("Server response:", error.response?.data);
@@ -365,10 +409,19 @@ const Integrations = () => {
 		}
 	};
 
+	const waiting_jobs_warning = (id) => {
+		const token = tokens.find((t) => t.id === id);
+		return token?.metadata?.integration_type === "api" &&
+			canPatchOrReboot(token.scopes)
+			? WAITING_JOBS_WARNING
+			: undefined;
+	};
+
 	const delete_token = async (id, name) => {
 		const confirmed = await confirm({
 			title: "Delete token",
 			message: `Are you sure you want to delete the token "${name}"?`,
+			warning: waiting_jobs_warning(id),
 			confirmLabel: "Delete token",
 		});
 		if (!confirmed) return;
@@ -392,6 +445,19 @@ const Integrations = () => {
 	);
 
 	const toggle_token_active = async (id, current_status) => {
+		const warning = current_status ? waiting_jobs_warning(id) : undefined;
+		if (warning) {
+			const name = tokens.find((t) => t.id === id).token_name;
+			const confirmed = await confirm({
+				title: "Disable credential",
+				subtitle: null,
+				message: `Are you sure you want to disable the credential "${name}"?`,
+				warning,
+				confirmLabel: "Disable credential",
+			});
+			if (!confirmed) return;
+		}
+
 		try {
 			await api.patch(`/auto-enrollment/tokens/${id}`, {
 				is_active: !current_status,
@@ -414,13 +480,16 @@ const Integrations = () => {
 			default_host_group_id: token.default_host_group_id || "",
 			allowed_ip_ranges: token.allowed_ip_ranges?.join(", ") || "",
 			expires_at: expiry_input(token),
-			scopes: token.scopes || { host: [] },
+			scopes: token.scopes || {},
+			limit_to_groups: token.allowed_host_group_ids?.length > 0,
+			allowed_host_group_ids: token.allowed_host_group_ids || [],
 		});
 		setShowEditModal(true);
 	};
 
 	const update_token = async (e) => {
 		e.preventDefault();
+		if (save_problem) return;
 
 		try {
 			const data = {
@@ -438,13 +507,8 @@ const Integrations = () => {
 					: "";
 			}
 
-			// Add scopes for API credentials
-			if (
-				edit_token?.metadata?.integration_type === "api" &&
-				form_data.scopes
-			) {
-				data.scopes = form_data.scopes;
-			}
+			if (edit_token?.metadata?.integration_type === "api")
+				Object.assign(data, scoped_payload(edit_token));
 
 			await api.patch(`/auto-enrollment/tokens/${edit_token.id}`, data);
 			setShowEditModal(false);
@@ -452,21 +516,23 @@ const Integrations = () => {
 			load_tokens();
 
 			// Reset form
-			setFormData({
-				token_name: "",
-				max_hosts_per_day: 100,
-				default_host_group_id: "",
-				allowed_ip_ranges: "",
-				expires_at: "",
-				scopes: {
-					host: [],
-				},
-			});
+			setFormData(EMPTY_FORM);
 		} catch (error) {
 			console.error("Failed to update token:", error);
 			const error_message = error.response?.data?.errors
 				? error.response.data.errors.map((e) => e.msg).join(", ")
 				: error.response?.data?.error || "Failed to update token";
+			if (
+				error.response?.status === 403 &&
+				edit_token?.metadata?.integration_type === "api" &&
+				widensLimit(
+					edit_token.allowed_host_group_ids,
+					scoped_payload(edit_token).allowed_host_group_ids,
+				)
+			) {
+				setFormData((prev) => ({ ...prev, limit_error: error_message }));
+				return;
+			}
 			toast.error(error_message);
 		}
 	};
@@ -529,6 +595,7 @@ const Integrations = () => {
 	const closeEditModal = () => {
 		setShowEditModal(false);
 		setEditToken(null);
+		setFormData(EMPTY_FORM);
 	};
 	const createPanelRef = useRef(null);
 	const newTokenPanelRef = useRef(null);
@@ -1078,8 +1145,8 @@ const Integrations = () => {
 												key={token.id}
 												className="border border-secondary-200 dark:border-secondary-600 rounded-lg p-4 hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
 											>
-												<div className="flex justify-between items-start">
-													<div className="flex-1">
+												<div className="flex flex-col sm:flex-row justify-between items-start gap-3">
+													<div className="flex-1 min-w-0 w-full">
 														<div className="flex items-center gap-2 flex-wrap">
 															<h4 className="font-medium text-secondary-900 dark:text-white">
 																{token.token_name}
@@ -1099,7 +1166,7 @@ const Integrations = () => {
 														</div>
 														<div className="mt-2 space-y-1 text-sm text-secondary-600 dark:text-white">
 															<div className="flex items-center gap-2">
-																<span className="font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
+																<span className="min-w-0 break-all font-mono text-xs bg-secondary-100 dark:bg-secondary-700 px-2 py-1 rounded">
 																	{token.token_key}
 																</span>
 																<button
@@ -1110,7 +1177,8 @@ const Integrations = () => {
 																			`key-${token.id}`,
 																		)
 																	}
-																	className="text-primary-600 hover:text-primary-700 dark:text-primary-400"
+																	aria-label={`Copy the key of ${token.token_name}`}
+																	className="flex flex-shrink-0 items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-primary-600 hover:text-primary-700 dark:text-primary-400"
 																>
 																	{copy_success[`key-${token.id}`] ? (
 																		<CheckCircle className="h-4 w-4" />
@@ -1119,18 +1187,12 @@ const Integrations = () => {
 																	)}
 																</button>
 															</div>
-															{token.metadata?.integration_type === "api" &&
-																token.scopes && (
-																	<p>
-																		Scopes:{" "}
-																		{Object.entries(token.scopes)
-																			.map(
-																				([resource, actions]) =>
-																					`${resource}: ${Array.isArray(actions) ? actions.join(", ") : actions}`,
-																			)
-																			.join(" | ")}
-																	</p>
-																)}
+															<ScopedCredentialSummary
+																scopes={token.scopes}
+																groupIds={token.allowed_host_group_ids}
+																catalogue={catalogueQuery.data}
+																groupsQuery={groupsQuery}
+															/>
 															{token.allowed_ip_ranges?.length > 0 && (
 																<p>
 																	Allowed IPs:{" "}
@@ -1159,7 +1221,7 @@ const Integrations = () => {
 														<button
 															type="button"
 															onClick={() => open_edit_modal(token)}
-															className="px-3 py-1 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
+															className="px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900 dark:text-blue-300 dark:hover:bg-blue-800"
 														>
 															Edit
 														</button>
@@ -1168,7 +1230,7 @@ const Integrations = () => {
 															onClick={() =>
 																toggle_token_active(token.id, token.is_active)
 															}
-															className={`px-3 py-1 text-xs md:text-sm rounded ${
+															className={`px-3 py-1 min-h-[44px] md:min-h-0 text-xs md:text-sm rounded ${
 																token.is_active
 																	? "bg-secondary-100 text-secondary-700 hover:bg-secondary-200 dark:bg-secondary-700 dark:text-white"
 																	: "bg-green-100 text-green-700 hover:bg-green-200 dark:bg-green-900 dark:text-green-300"
@@ -1181,7 +1243,8 @@ const Integrations = () => {
 															onClick={() =>
 																delete_token(token.id, token.token_name)
 															}
-															className="text-red-600 hover:text-red-800 dark:text-red-400 p-2"
+															aria-label={`Delete ${token.token_name}`}
+															className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-danger-600 hover:text-danger-800 dark:text-danger-400 p-2"
 														>
 															<Trash2 className="h-4 w-4" />
 														</button>
@@ -1675,7 +1738,7 @@ const Integrations = () => {
 										type="button"
 										onClick={closeCreateModal}
 										aria-label="Close"
-										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200"
+										className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200"
 									>
 										<X className="h-5 w-5 md:h-6 md:w-6" />
 									</button>
@@ -1770,57 +1833,7 @@ const Integrations = () => {
 										</>
 									)}
 
-									{activeTab === "scoped-credentials" && (
-										<div className="block">
-											<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-2">
-												Scopes *
-											</span>
-											<div className="border border-secondary-300 dark:border-secondary-600 rounded-md p-4 bg-secondary-50 dark:bg-secondary-900">
-												<div className="mb-3">
-													<p className="text-xs font-semibold text-secondary-700 dark:text-white mb-2">
-														Host Permissions
-													</p>
-													<div className="space-y-2">
-														{["get", "put", "patch", "update", "delete"].map(
-															(action) => (
-																<label
-																	key={action}
-																	className="flex items-center gap-2"
-																>
-																	<input
-																		type="checkbox"
-																		checked={
-																			form_data.scopes?.host?.includes(
-																				action,
-																			) || false
-																		}
-																		onChange={() =>
-																			toggle_scope_action("host", action)
-																		}
-																		className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400"
-																	/>
-																	<span className="text-sm text-secondary-700 dark:text-white uppercase">
-																		{action}
-																	</span>
-																	<span className="text-xs text-secondary-500 dark:text-white">
-																		{action === "get" && "- Read host data"}
-																		{action === "put" && "- Replace host data"}
-																		{action === "patch" && "- Update host data"}
-																		{action === "update" &&
-																			"- Modify host data"}
-																		{action === "delete" && "- Delete hosts"}
-																	</span>
-																</label>
-															),
-														)}
-													</div>
-												</div>
-											</div>
-											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-												Select the permissions this API credential should have
-											</p>
-										</div>
-									)}
+									{activeTab === "scoped-credentials" && scoped_fields()}
 
 									<label className="block">
 										<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
@@ -1864,10 +1877,15 @@ const Integrations = () => {
 										</p>
 									</label>
 
+									<SaveProblem id={save_problem_id} problem={save_problem} />
 									<div className="flex flex-col sm:flex-row gap-3 pt-4">
 										<button
 											type="submit"
-											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto"
+											disabled={Boolean(save_problem)}
+											aria-describedby={
+												save_problem ? save_problem_id : undefined
+											}
+											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Create Token
 										</button>
@@ -1876,7 +1894,7 @@ const Integrations = () => {
 											onClick={() => {
 												setShowCreateModal(false);
 											}}
-											className="flex-1 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
+											className="flex-1 min-h-[44px] md:min-h-0 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
 										>
 											Cancel
 										</button>
@@ -2042,24 +2060,13 @@ const Integrations = () => {
 										activeTab === "scoped-credentials") &&
 										new_token.scopes && (
 											<div className="mt-4">
-												<div className="block text-xs font-medium text-secondary-700 dark:text-white mb-2">
-													Granted Scopes
-												</div>
 												<div className="bg-secondary-50 dark:bg-secondary-900 border border-secondary-300 dark:border-secondary-600 rounded-md p-3">
-													{Object.entries(new_token.scopes).map(
-														([resource, actions]) => (
-															<div key={resource} className="text-sm">
-																<span className="font-semibold text-secondary-800 dark:text-secondary-200 capitalize">
-																	{resource}:
-																</span>{" "}
-																<span className="text-secondary-600 dark:text-white">
-																	{Array.isArray(actions)
-																		? actions.join(", ").toUpperCase()
-																		: actions}
-																</span>
-															</div>
-														),
-													)}
+													<ScopedCredentialSummary
+														scopes={new_token.scopes}
+														groupIds={new_token.allowed_host_group_ids}
+														catalogue={catalogueQuery.data}
+														groupsQuery={groupsQuery}
+													/>
 												</div>
 											</div>
 										)}
@@ -2412,7 +2419,7 @@ const Integrations = () => {
 										type="button"
 										onClick={closeEditModal}
 										aria-label="Close"
-										className="text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
+										className="flex items-center justify-center min-h-[44px] min-w-[44px] md:min-h-0 md:min-w-0 text-secondary-400 hover:text-secondary-600 dark:hover:text-secondary-200 flex-shrink-0"
 									>
 										<X className="h-5 w-5 md:h-6 md:w-6" />
 									</button>
@@ -2441,29 +2448,31 @@ const Integrations = () => {
 										</p>
 									</label>
 
-									<label className="block">
-										<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
-											Max Hosts Per Day
-										</span>
-										<input
-											type="number"
-											min="1"
-											max="1000"
-											value={form_data.max_hosts_per_day}
-											onChange={(e) =>
-												setFormData({
-													...form_data,
-													max_hosts_per_day:
-														parseInt(e.target.value, 10) || 100,
-												})
-											}
-											className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
-										/>
-										<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-											Maximum number of hosts that can be enrolled per day with
-											this token
-										</p>
-									</label>
+									{edit_token?.metadata?.integration_type !== "api" && (
+										<label className="block">
+											<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
+												Max Hosts Per Day
+											</span>
+											<input
+												type="number"
+												min="1"
+												max="1000"
+												value={form_data.max_hosts_per_day}
+												onChange={(e) =>
+													setFormData({
+														...form_data,
+														max_hosts_per_day:
+															parseInt(e.target.value, 10) || 100,
+													})
+												}
+												className="w-full px-3 py-2 border border-secondary-300 dark:border-secondary-600 rounded-md bg-white dark:bg-secondary-700 text-secondary-900 dark:text-white"
+											/>
+											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
+												Maximum number of hosts that can be enrolled per day
+												with this token
+											</p>
+										</label>
+									)}
 
 									{(edit_token?.metadata?.integration_type === "proxmox-lxc" ||
 										edit_token?.metadata?.integration_type ===
@@ -2505,57 +2514,8 @@ const Integrations = () => {
 										</label>
 									)}
 
-									{edit_token?.metadata?.integration_type === "api" && (
-										<div className="block">
-											<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-2">
-												Scopes
-											</span>
-											<div className="border border-secondary-300 dark:border-secondary-600 rounded-md p-4 bg-secondary-50 dark:bg-secondary-900">
-												<div className="mb-3">
-													<p className="text-xs font-semibold text-secondary-700 dark:text-white mb-2">
-														Host Permissions
-													</p>
-													<div className="space-y-2">
-														{["get", "put", "patch", "update", "delete"].map(
-															(action) => (
-																<label
-																	key={action}
-																	className="flex items-center gap-2"
-																>
-																	<input
-																		type="checkbox"
-																		checked={
-																			form_data.scopes?.host?.includes(
-																				action,
-																			) || false
-																		}
-																		onChange={() =>
-																			toggle_scope_action("host", action)
-																		}
-																		className="rounded border-secondary-300 dark:border-secondary-600 text-primary-600 focus:ring-primary-500 dark:focus:ring-primary-400"
-																	/>
-																	<span className="text-sm text-secondary-700 dark:text-white uppercase">
-																		{action}
-																	</span>
-																	<span className="text-xs text-secondary-500 dark:text-white">
-																		{action === "get" && "- Read host data"}
-																		{action === "put" && "- Replace host data"}
-																		{action === "patch" && "- Update host data"}
-																		{action === "update" &&
-																			"- Modify host data"}
-																		{action === "delete" && "- Delete hosts"}
-																	</span>
-																</label>
-															),
-														)}
-													</div>
-												</div>
-											</div>
-											<p className="mt-1 text-xs text-secondary-500 dark:text-white">
-												Update the permissions for this API credential
-											</p>
-										</div>
-									)}
+									{edit_token?.metadata?.integration_type === "api" &&
+										scoped_fields(edit_token)}
 
 									<label className="block">
 										<span className="block text-sm font-medium text-secondary-700 dark:text-white mb-1">
@@ -2599,20 +2559,22 @@ const Integrations = () => {
 										</p>
 									</label>
 
+									<SaveProblem id={save_problem_id} problem={save_problem} />
 									<div className="flex flex-col sm:flex-row gap-3 pt-4">
 										<button
 											type="submit"
-											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto"
+											disabled={Boolean(save_problem)}
+											aria-describedby={
+												save_problem ? save_problem_id : undefined
+											}
+											className="flex-1 btn-primary py-2 px-4 rounded-md w-full sm:w-auto min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 										>
 											Update Credential
 										</button>
 										<button
 											type="button"
-											onClick={() => {
-												setShowEditModal(false);
-												setEditToken(null);
-											}}
-											className="flex-1 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
+											onClick={closeEditModal}
+											className="flex-1 min-h-[44px] md:min-h-0 bg-secondary-100 dark:bg-secondary-700 text-secondary-700 dark:text-white py-2 px-4 rounded-md hover:bg-secondary-200 dark:hover:bg-secondary-600 w-full sm:w-auto"
 										>
 											Cancel
 										</button>

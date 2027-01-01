@@ -50,6 +50,7 @@ import {
 } from "../utils/hostPolicy";
 import { snapshotSkipText, snapshotWarningText } from "../utils/hypervisorText";
 import { failedToLoad } from "../utils/loadErrors";
+import { patchAllCountText } from "../utils/patchAllLeftOut";
 import {
 	awaitsSecondApprover,
 	FOUR_EYES_WAITING_LABEL,
@@ -70,6 +71,7 @@ import {
 	proxmoxRebootWarning,
 } from "../utils/proxmox";
 import { REBOOT_POLICY_OPTIONS } from "../utils/rebootApi";
+import { startSetBy, startText, TIMING_REFRESH_MS } from "../utils/startTiming";
 import {
 	DEFAULT_WINDOWS_SCOPE,
 	dryRunPackageLimit,
@@ -89,6 +91,7 @@ import FailedDryRunNotice, {
 	PatchAnywayRow,
 } from "./patching/FailedDryRunNotice";
 import OfflineHostsNotice from "./patching/OfflineHostsNotice";
+import PatchAllLeftOut from "./patching/PatchAllLeftOut";
 import RemovedPackagesNotice from "./patching/RemovedPackagesNotice";
 import SingleHostPatchReview from "./patching/SingleHostPatchReview";
 import ValidationOutput from "./patching/ValidationOutput";
@@ -167,6 +170,7 @@ const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
 	if (!hostPolicy) return null;
 	const trigger = effective?.schedule?.trigger;
 	const automatic = Boolean(trigger) && trigger !== "manual";
+	const setBy = startSetBy(preview);
 	return (
 		<div className="mt-1 space-y-1 text-[11px] text-secondary-500 dark:text-secondary-400">
 			{automatic && !immediate && (
@@ -177,9 +181,7 @@ const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
 					unless a coordination rule holds it.
 				</p>
 			)}
-			{preview?.policy_id && !immediate && (
-				<p>Start time set by patch policy {preview.policy_name}.</p>
-			)}
+			{setBy && !immediate && <p>Start time set {setBy}.</p>}
 			<p>
 				To use a different policy, assign one in{" "}
 				<a
@@ -197,6 +199,22 @@ const HostPolicyNote = ({ hostPolicy, effective, preview, immediate }) => {
 		</div>
 	);
 };
+
+const NoStartTime = ({ problem, onRunNow }) => (
+	<div
+		role="alert"
+		className="mt-3 flex flex-col gap-2 rounded-md border border-warning-200 bg-warning-50 p-3 text-xs text-warning-800 dark:border-warning-700 dark:bg-warning-900/30 dark:text-warning-200 sm:flex-row sm:items-center sm:justify-between"
+	>
+		<p>{problem}.</p>
+		<button
+			type="button"
+			onClick={onRunNow}
+			className="btn-outline shrink-0 px-3 text-xs min-h-[44px] sm:min-h-[32px]"
+		>
+			Run immediately
+		</button>
+	</div>
+);
 
 const sessionKeyFor = ({
 	mode = "trigger",
@@ -862,33 +880,52 @@ function PatchWizardSteps({
 		});
 	}, [steps, isStepInteractive]);
 
-	// The preview is a property of the host, and two approve targets can share
-	// one, so query distinct hosts and fan the result back out per target.
+	// A run a policy queued keeps its own delay, so an approve target is previewed by its run, not only its host.
+	const previewTargets = useMemo(
+		() =>
+			Array.from(
+				new Map(
+					selectedTargets.map((t) => [
+						`${t.hostId}|${t.runId || ""}`,
+						{ hostId: t.hostId, runId: t.runId },
+					]),
+				).entries(),
+			),
+		[selectedTargets],
+	);
 	const previewHostIds = useMemo(
 		() => Array.from(new Set(selectedTargets.map((t) => t.hostId))),
 		[selectedTargets],
 	);
 	const previewQueries = useQueries({
-		queries: previewHostIds.map((hostId) => ({
-			queryKey: ["patching-preview-run", hostId],
-			queryFn: () => patchingAPI.getPreviewRun(hostId),
-			staleTime: 30 * 1000,
-			enabled: needsPolicyData,
+		queries: previewTargets.map(([, { hostId, runId }]) => ({
+			queryKey: ["patching-preview-run", hostId, runId || null],
+			queryFn: () => patchingAPI.getPreviewRun(hostId, runId),
+			staleTime: TIMING_REFRESH_MS,
+			refetchInterval: TIMING_REFRESH_MS,
+			enabled:
+				needsPolicyData ||
+				(isOpen && windowsPatchAll && previewTargets.length === 1),
 		})),
 	});
 	const previewByTarget = useMemo(() => {
-		const byHost = {};
-		previewHostIds.forEach((hostId, i) => {
-			if (previewQueries[i]?.data) {
-				byHost[hostId] = previewQueries[i].data;
-			}
+		const byKey = {};
+		previewTargets.forEach(([key], i) => {
+			if (previewQueries[i]?.data) byKey[key] = previewQueries[i].data;
 		});
 		const map = {};
 		for (const t of selectedTargets) {
-			if (byHost[t.hostId]) map[t.id] = byHost[t.hostId];
+			const preview = byKey[`${t.hostId}|${t.runId || ""}`];
+			if (preview) map[t.id] = preview;
 		}
 		return map;
-	}, [previewQueries, previewHostIds, selectedTargets]);
+	}, [previewQueries, previewTargets, selectedTargets]);
+	const runNow = (target) =>
+		setPolicyOverrides((prev) => ({ ...prev, [target.id]: "immediate" }));
+	const waitsForApprover = (target) =>
+		!isApprove &&
+		(approvalDecision === "submit" ||
+			effectiveByHost[target.hostId]?.approval?.approver_must_differ === true);
 
 	const effectiveQueries = useQueries({
 		queries: previewHostIds.map((hostId) => ({
@@ -1786,6 +1823,16 @@ function PatchWizardSteps({
 			</div>
 		) : null;
 
+	const patchAllNote = (preview, scope) =>
+		preview?.patch_all ? (
+			<div className="mt-2 space-y-1">
+				<p className="text-sm text-secondary-700 dark:text-secondary-200">
+					{patchAllCountText(preview.patch_all, scope)}
+				</p>
+				<PatchAllLeftOut leftOut={preview.patch_all.left_out} />
+			</div>
+		) : null;
+
 	const windowsScopePicker = (
 		<div className="mb-4 space-y-2">
 			<p className="text-sm font-medium text-secondary-700 dark:text-white">
@@ -1823,6 +1870,8 @@ function PatchWizardSteps({
 				{windowsPatchAllSummary(windowsScope)}
 				{scopeValid ? ` ${restartNote(rebootPolicy)}` : ""}
 			</p>
+			{selectedTargets.length === 1 &&
+				patchAllNote(previewByTarget[selectedTargets[0].id], windowsScope)}
 		</div>
 	);
 
@@ -2696,14 +2745,12 @@ function PatchWizardSteps({
 								const effective = effectiveByHost[target.hostId];
 								const hostPolicy = winningPolicyText(effective?.winning_policy);
 								const override = policyOverrides[target.id] || "default";
-								const scheduledAt =
-									override === "immediate"
-										? "Now"
-										: preview?.run_at_iso
-											? formatDate(preview.run_at_iso)
-											: preview
-												? "Immediately"
-												: "-";
+								const scheduledAt = startText(preview, {
+									immediate: override === "immediate",
+									formatTime: formatDate,
+								});
+								const problem =
+									override !== "immediate" ? preview?.timing_error : null;
 								const hostLabel =
 									target.friendly_name || target.hostname || target.hostId;
 								return (
@@ -2722,7 +2769,7 @@ function PatchWizardSteps({
 												<div className="flex-1 min-w-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
 														<Shield className="h-3 w-3" />
-														Patch policy
+														Host policy
 													</p>
 													{/* The server honours only default and immediate; any other policy ID would silently no-op. */}
 													<select
@@ -2733,7 +2780,7 @@ function PatchWizardSteps({
 																[target.id]: e.target.value,
 															}))
 														}
-														aria-label={`Patch policy for ${hostLabel}`}
+														aria-label={`Host policy for ${hostLabel}`}
 														className="w-full text-sm rounded border border-secondary-300 dark:border-secondary-600 bg-white dark:bg-secondary-800 text-secondary-900 dark:text-white py-1 px-2 min-h-[44px] sm:min-h-0"
 													>
 														<option value="default">
@@ -2769,6 +2816,12 @@ function PatchWizardSteps({
 													</div>
 												</div>
 											</div>
+											{problem && (
+												<NoStartTime
+													problem={problem}
+													onRunNow={() => runNow(target)}
+												/>
+											)}
 										</div>
 									</div>
 								);
@@ -3072,6 +3125,14 @@ function PatchWizardSteps({
 							)}
 
 							{/* One table per selected target */}
+							{!isApprove &&
+								staggerSeconds > 0 &&
+								selectedTargets.length > 1 && (
+									<p className="text-xs text-secondary-600 dark:text-secondary-400">
+										Hosts start {staggerSeconds} seconds apart: each one starts
+										that much after the one before it, on top of the time shown.
+									</p>
+								)}
 							{selectedTargets.map((target) => {
 								const v = validationByTarget[target.id];
 								const submitResult = submitResultByTarget[target.id];
@@ -3122,14 +3183,16 @@ function PatchWizardSteps({
 								const submitHostPolicy = winningPolicyText(
 									effectiveByHost[target.hostId]?.winning_policy,
 								);
-								const scheduledAt =
-									override === "immediate"
-										? "Now"
-										: preview?.run_at_iso
-											? formatDate(preview.run_at_iso)
-											: preview
-												? "Immediately"
-												: "-";
+								const needsApproval = waitsForApprover(target);
+								const scheduledAt = startText(preview, {
+									immediate: override === "immediate",
+									needsApproval,
+									formatTime: formatDate,
+								});
+								const problem =
+									override !== "immediate" && !needsApproval
+										? preview?.timing_error
+										: null;
 
 								const hostLabel =
 									target.friendly_name || target.hostname || target.hostId;
@@ -3231,6 +3294,8 @@ function PatchWizardSteps({
 													: runMacosScope
 														? macosPatchAllSummary(runMacosScope)
 														: "All pending system package updates on this host will be installed."}
+												{runWindowsScope &&
+													patchAllNote(preview, runWindowsScope)}
 											</div>
 										) : (
 											<TableShell unbounded>
@@ -3350,7 +3415,7 @@ function PatchWizardSteps({
 												<div className="flex-1 min-w-0">
 													<p className="text-xs font-medium text-secondary-500 dark:text-secondary-400 mb-1 flex items-center gap-1">
 														<Shield className="h-3 w-3" />
-														Patch policy
+														Host policy
 													</p>
 													<p className="text-sm text-secondary-800 dark:text-secondary-200">
 														{override === "immediate"
@@ -3367,7 +3432,7 @@ function PatchWizardSteps({
 													</p>
 													<div className="flex items-center gap-1 text-sm text-secondary-700 dark:text-secondary-300">
 														<Clock className="h-3.5 w-3.5 text-secondary-400" />
-														{override === "immediate" ? (
+														{override === "immediate" && !needsApproval ? (
 															<span className="text-green-600 dark:text-green-400 font-medium">
 																Immediately
 															</span>
@@ -3377,6 +3442,12 @@ function PatchWizardSteps({
 													</div>
 												</div>
 											</div>
+											{problem && (
+												<NoStartTime
+													problem={problem}
+													onRunNow={() => runNow(target)}
+												/>
+											)}
 										</div>
 										{submitResult?.status === "failed" && (
 											<div className="border-t border-danger-200 dark:border-danger-700 bg-danger-50 dark:bg-danger-900/30 px-4 py-2">

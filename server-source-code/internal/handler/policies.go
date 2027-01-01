@@ -8,6 +8,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"log/slog"
 	"net/http"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -23,6 +24,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/jackc/pgx/v5"
 )
 
 const (
@@ -58,6 +60,14 @@ type VulnScanFlips struct {
 	queue    VulnScanEnqueuer
 	awaiting func(ctx context.Context, apiID string) (string, string, bool, error)
 	agents   func(apiID string) agentregistry.ConnectionInfo
+	scans    *ScanIntervals
+}
+
+// UseScanIntervals makes After also send agents the compliance scan interval a change gave them.
+func (v *VulnScanFlips) UseScanIntervals(s *ScanIntervals) {
+	if v != nil {
+		v.scans = s
+	}
 }
 
 // UseStore lets Reconnected read whether a host has scanned since its scanning was turned on.
@@ -156,6 +166,9 @@ func (v *VulnScanFlips) Before(ctx context.Context, hostIDs []string) map[string
 // After queues the hosts that had CVE scanning off before the change, on a context detached from the
 // request so a client that disconnects after the commit does not lose them.
 func (v *VulnScanFlips) After(r *http.Request, before map[string]bool) {
+	if v != nil {
+		v.scans.Changed(r.Context())
+	}
 	if !v.active() || before == nil {
 		return
 	}
@@ -239,6 +252,13 @@ func (h *PoliciesHandler) checkPolicy(r *http.Request, p *db.Policy) store.Polic
 	return h.check(r, hostsOfPolicies(p.ID))
 }
 
+func reportingOf(s *policy.Settings) policy.ReportingDoc {
+	if s == nil || s.Reporting == nil {
+		return policy.ReportingDoc{}
+	}
+	return *s.Reporting
+}
+
 func integrationsJSON(s *policy.Settings) string {
 	if s == nil || s.Integrations == nil {
 		return "{}"
@@ -250,43 +270,97 @@ func integrationsJSON(s *policy.Settings) string {
 	return string(b)
 }
 
-// settingsRefusal requires can_reboot_hosts to set a reboot_policy other than never, and can_manage_hosts to
-// change the integrations section, as the patching and per-host integration routes do. before is nil on create.
-func (h *PoliciesHandler) settingsRefusal(w http.ResponseWriter, r *http.Request, before *policy.Settings, after []byte) bool {
-	next, err := policy.Parse(after)
-	if err != nil {
-		Error(w, http.StatusBadRequest, "Invalid policy settings")
-		return true
+// settingsCheck reads the stored document under the write lock, for the audit row, and refuses a changed section
+// the caller may not change. next is nil for a delete.
+type settingsCheck struct {
+	inner                         store.PolicyWriteCheck
+	read                          func(ctx context.Context, q *db.Queries) ([]byte, error)
+	next                          []byte
+	canReboot, canPatch, canHosts bool
+	before                        []byte
+}
+
+func (h *PoliciesHandler) settingsCheck(r *http.Request, inner store.PolicyWriteCheck, next []byte, read func(ctx context.Context, q *db.Queries) ([]byte, error)) *settingsCheck {
+	return &settingsCheck{inner: inner, read: read, next: next, canReboot: h.hasPermission(r, "can_reboot_hosts"),
+		canPatch: h.hasPermission(r, "can_manage_patching"), canHosts: h.hasPermission(r, "can_manage_hosts")}
+}
+
+func storedPolicy(id string) func(ctx context.Context, q *db.Queries) ([]byte, error) {
+	return func(ctx context.Context, q *db.Queries) ([]byte, error) {
+		p, err := q.GetPolicy(ctx, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, store.ErrPolicyNotFound
+		}
+		return p.Settings, err
 	}
-	var was *string
-	if before != nil && before.Reboot != nil {
+}
+
+func storedOverride(hostID string) func(ctx context.Context, q *db.Queries) ([]byte, error) {
+	return func(ctx context.Context, q *db.Queries) ([]byte, error) {
+		o, err := q.GetHostPolicyOverride(ctx, hostID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, nil
+		}
+		return o.Settings, err
+	}
+}
+
+func noStored(context.Context, *db.Queries) ([]byte, error) { return nil, nil }
+
+func (c *settingsCheck) Before(ctx context.Context, q *db.Queries) error {
+	var err error
+	if c.before, err = c.read(ctx, q); err != nil {
+		return err
+	}
+	if c.next != nil {
+		if err := c.refusal(); err != nil {
+			return err
+		}
+	}
+	if c.inner != nil {
+		return c.inner.Before(ctx, q)
+	}
+	return nil
+}
+
+func (c *settingsCheck) After(ctx context.Context, q *db.Queries) error {
+	if c.inner != nil {
+		return c.inner.After(ctx, q)
+	}
+	return nil
+}
+
+// refusal requires can_reboot_hosts to set a reboot_policy other than never, can_manage_patching for an automatic
+// trigger, and can_manage_hosts to change the integrations or reporting section, as the per-host routes do.
+func (c *settingsCheck) refusal() error {
+	before, err := policy.Parse(c.before)
+	if err != nil {
+		return fmt.Errorf("stored settings: %w", err)
+	}
+	next, err := policy.Parse(c.next)
+	if err != nil {
+		return err
+	}
+	var was, wasTrigger *string
+	if before.Reboot != nil {
 		was = before.Reboot.RebootPolicy
 	}
-	if next.Reboot != nil && next.Reboot.RebootPolicy != nil && *next.Reboot.RebootPolicy != store.RebootPolicyNever &&
-		(was == nil || *was != *next.Reboot.RebootPolicy) && !h.hasPermission(r, "can_reboot_hosts") {
-		JSON(w, http.StatusForbidden, map[string]any{
-			"error": "Rebooting after patching needs the can_reboot_hosts permission",
-			"code":  "reboot_permission_required",
-		})
-		return true
-	}
-	var wasTrigger *string
-	if before != nil && before.Schedule != nil {
+	if before.Schedule != nil {
 		wasTrigger = before.Schedule.Trigger
 	}
-	if next.Schedule != nil && next.Schedule.Trigger != nil && *next.Schedule.Trigger != "manual" &&
-		(wasTrigger == nil || *wasTrigger != *next.Schedule.Trigger) && !h.hasPermission(r, "can_manage_patching") {
-		writePolicyPermissionError(w, errAutoPatchPermission)
-		return true
+	switch {
+	case !c.canReboot && next.Reboot != nil && next.Reboot.RebootPolicy != nil && *next.Reboot.RebootPolicy != store.RebootPolicyNever &&
+		(was == nil || *was != *next.Reboot.RebootPolicy):
+		return errRebootSettingPermission
+	case !c.canPatch && next.Schedule != nil && next.Schedule.Trigger != nil && *next.Schedule.Trigger != "manual" &&
+		(wasTrigger == nil || *wasTrigger != *next.Schedule.Trigger):
+		return errAutoPatchPermission
+	case !c.canHosts && integrationsJSON(&before) != integrationsJSON(&next):
+		return errIntegrationsPermission
+	case !c.canHosts && !reflect.DeepEqual(reportingOf(&before), reportingOf(&next)):
+		return errReportingPermission
 	}
-	if integrationsJSON(before) != integrationsJSON(&next) && !h.hasPermission(r, "can_manage_hosts") {
-		JSON(w, http.StatusForbidden, map[string]any{
-			"error": "Changing integration settings needs the can_manage_hosts permission",
-			"code":  "integrations_permission_required",
-		})
-		return true
-	}
-	return false
+	return nil
 }
 
 // NewPoliciesHandler creates a policies handler.
@@ -590,7 +664,7 @@ func (h *PoliciesHandler) Overrides(w http.ResponseWriter, r *http.Request) {
 		sections := []string{}
 		if s, err := policy.Parse(row.Settings); err == nil {
 			for name, set := range map[string]bool{"schedule": s.Schedule != nil, "reboot": s.Reboot != nil, "run_options": s.RunOptions != nil,
-				"integrations": s.Integrations != nil, "approval": s.Approval != nil, "actions": s.Actions != nil} {
+				"integrations": s.Integrations != nil, "approval": s.Approval != nil, "actions": s.Actions != nil, "reporting": s.Reporting != nil} {
 				if set {
 					sections = append(sections, name)
 				}
@@ -614,18 +688,16 @@ func (h *PoliciesHandler) Create(w http.ResponseWriter, r *http.Request) {
 		writeValidation(w, errs)
 		return
 	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, false) {
+	if h.refuseIncompleteSchedule(w, r, in.Settings, false) {
 		return
 	}
-	if h.settingsRefusal(w, r, nil, in.Settings) {
-		return
-	}
-	p, err := h.store.CreatePolicy(r.Context(), in, &windowCheck{ownAll: true, where: whereOnPolicy})
+	p, err := h.store.CreatePolicy(r.Context(), in, &windowCheck{inner: h.settingsCheck(r, nil, in.Settings, noStored), ownAll: true, where: whereOnPolicy})
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
-	h.record(r, auditEventPolicyCreated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority})
+	h.record(r, auditEventPolicyCreated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority,
+		"settings": settingsJSON(p.Settings)})
 	JSON(w, http.StatusCreated, policyJSON(p))
 }
 
@@ -658,16 +730,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 		JSON(w, http.StatusBadRequest, map[string]string{"error": "The Default policy's name and description cannot be changed; its settings can", "code": "default_policy_fixed_fields"})
 		return
 	}
-	stored, err := policy.Parse(cur.Settings)
-	if err != nil {
-		slog.Error("policies: stored settings do not parse", "policy_id", id, "error", err)
-		Error(w, http.StatusInternalServerError, "Policy change failed")
-		return
-	}
-	if h.refuseIncompleteWindow(w, r, in.Settings, cur.IsDefault) {
-		return
-	}
-	if h.settingsRefusal(w, r, &stored, in.Settings) {
+	if h.refuseIncompleteSchedule(w, r, in.Settings, cur.IsDefault) {
 		return
 	}
 	place := h.placeForReadiness(w, r)
@@ -679,7 +742,8 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	if vulnSetting(cur.Settings) != vulnSetting(in.Settings) {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	ready := h.readyCheck(r, &windowCheck{inner: h.checkPolicy(r, cur), own: "policy:" + id, where: whereOnPolicy,
+	settings := h.settingsCheck(r, h.checkPolicy(r, cur), in.Settings, storedPolicy(id))
+	ready := h.readyCheck(r, &windowCheck{inner: settings, own: "policy:" + id, where: whereOnPolicy,
 		showHosts: h.hasPermission(r, "can_view_hosts")}, b.acknowledgement, hostsUnderPolicy(cur), actionsFrom(id))
 	p, err := h.store.UpdatePolicy(r.Context(), id, in, ready)
 	if err != nil {
@@ -688,7 +752,7 @@ func (h *PoliciesHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 	h.flips.After(r, before)
 	h.record(r, auditEventPolicyUpdated, map[string]any{"policy_id": p.ID, "name": p.Name, "priority": p.Priority,
-		"settings_before": json.RawMessage(settingsJSON(cur.Settings)), "settings_after": json.RawMessage(settingsJSON(p.Settings))})
+		"settings_before": settingsJSON(settings.before), "settings_after": json.RawMessage(settingsJSON(p.Settings))})
 	h.recordReady(r, ready, map[string]any{"policy_id": p.ID, "name": p.Name})
 	JSON(w, http.StatusOK, policyJSON(p))
 }
@@ -709,12 +773,13 @@ func (h *PoliciesHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	if !cur.IsDefault {
 		before = h.flips.Before(r.Context(), h.hostsForPolicy(r.Context(), cur))
 	}
-	if err := h.store.DeletePolicy(r.Context(), id, h.checkPolicy(r, cur)); err != nil {
+	settings := h.settingsCheck(r, h.checkPolicy(r, cur), nil, storedPolicy(id))
+	if err := h.store.DeletePolicy(r.Context(), id, settings); err != nil {
 		h.writeStoreError(w, err)
 		return
 	}
 	h.flips.After(r, before)
-	h.record(r, auditEventPolicyDeleted, map[string]any{"policy_id": cur.ID, "name": cur.Name})
+	h.record(r, auditEventPolicyDeleted, map[string]any{"policy_id": cur.ID, "name": cur.Name, "settings_before": settingsJSON(settings.before)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -931,6 +996,12 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 			writeValidation(w, errs)
 			return
 		}
+		if policy.TouchesManualStart(&s) {
+			if errs := policy.CheckManualStart(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
+				writeValidation(w, prefixSettings(errs))
+				return
+			}
+		}
 		if policy.TouchesWindow(&s) {
 			if errs := policy.CheckWindow(append([]*policy.Settings{&s}, inherited...)...); len(errs) > 0 {
 				writeWindowIncomplete(w, errs, whereOnHost)
@@ -963,24 +1034,16 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 		h.writeStoreError(w, err)
 		return
 	}
-	prev := policy.Settings{Version: policy.SettingsVersion}
 	oldRaw := []byte(`{}`)
 	if old != nil {
 		oldRaw = old.Settings
-		if prev, err = policy.Parse(old.Settings); err != nil {
-			slog.Error("policies: stored override does not parse", "host_id", hostID, "error", err)
-			Error(w, http.StatusInternalServerError, "Policy change failed")
-			return
-		}
-	}
-	if h.settingsRefusal(w, r, &prev, raw) {
-		return
 	}
 	var before map[string]bool
 	if vulnSetting(oldRaw) != vulnSetting(raw) {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	check := h.readyCheck(r, &windowCheck{inner: h.check(r, hostsOf(hostID)), own: "host:" + hostID, where: whereOnHost}, b.acknowledgement,
+	settings := h.settingsCheck(r, h.check(r, hostsOf(hostID)), raw, storedOverride(hostID))
+	check := h.readyCheck(r, &windowCheck{inner: settings, own: "host:" + hostID, where: whereOnHost}, b.acknowledgement,
 		func(context.Context, *db.Queries) ([]string, error) { return []string{hostID}, nil }, nil)
 	if err := h.store.SetHostOverride(r.Context(), hostID, raw, check); err != nil {
 		h.writeStoreError(w, err)
@@ -988,7 +1051,7 @@ func (h *PoliciesHandler) PutOverride(w http.ResponseWriter, r *http.Request) {
 	}
 	h.flips.After(r, before)
 	h.record(r, auditEventHostOverrideSet, map[string]any{"host_id": hostID,
-		"settings_before": json.RawMessage(settingsJSON(oldRaw)), "settings_after": json.RawMessage(raw)})
+		"settings_before": settingsJSON(settings.before), "settings_after": json.RawMessage(raw)})
 	h.recordReady(r, check, map[string]any{"host_id": hostID})
 	JSON(w, http.StatusOK, map[string]any{"host_id": hostID, "settings": json.RawMessage(raw)})
 }
@@ -1000,7 +1063,8 @@ func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request)
 	if ov, err := h.store.HostOverride(r.Context(), hostID); err == nil && ov != nil && vulnSetting(ov.Settings) != "" {
 		before = h.flips.Before(r.Context(), []string{hostID})
 	}
-	removed, err := h.store.DeleteHostOverride(r.Context(), hostID, h.check(r, hostsOf(hostID)))
+	settings := h.settingsCheck(r, h.check(r, hostsOf(hostID)), nil, storedOverride(hostID))
+	removed, err := h.store.DeleteHostOverride(r.Context(), hostID, settings)
 	if err != nil {
 		h.writeStoreError(w, err)
 		return
@@ -1010,7 +1074,7 @@ func (h *PoliciesHandler) DeleteOverride(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	h.flips.After(r, before)
-	h.record(r, auditEventHostOverrideCleared, map[string]any{"host_id": hostID})
+	h.record(r, auditEventHostOverrideCleared, map[string]any{"host_id": hostID, "settings_before": settingsJSON(settings.before)})
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1026,7 +1090,52 @@ func (h *PoliciesHandler) EffectivePolicy(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusInternalServerError, "Could not resolve the host's policy")
 		return
 	}
-	JSON(w, http.StatusOK, shownPolicy(e, apiscope.Groups(r.Context())))
+	JSON(w, http.StatusOK, struct {
+		*policy.Effective
+		ScanInterval *scanIntervalState `json:"compliance_scan_interval_state,omitempty"`
+	}{shownPolicy(e, apiscope.Groups(r.Context())), h.scanIntervalState(r.Context(), chi.URLParam(r, "hostId"), e)})
+}
+
+// scanIntervalState says that the host's agent is yet to be told a new interval. It is left out otherwise.
+type scanIntervalState struct {
+	State string `json:"state"`
+	// AgentMinutes is what the agent was last told, when it was.
+	AgentMinutes *int32 `json:"agent_minutes"`
+}
+
+func (h *PoliciesHandler) scanIntervalState(ctx context.Context, hostID string, e *policy.Effective) *scanIntervalState {
+	row, err := h.store.HostScanInterval(ctx, hostID)
+	if err != nil {
+		slog.Warn("policies: the agent's scan interval was not read", "host_id", hostID, "error", err)
+		return nil
+	}
+	want := int32(policy.DefaultScanIntervalMinutes)
+	if m := e.Integrations.ComplianceScanIntervalMinutes; m != nil {
+		want = *m
+	}
+	if !row.Scheduled || (row.Minutes != nil && *row.Minutes == want) {
+		return nil
+	}
+	s := &scanIntervalState{State: "waiting"}
+	if row.Told {
+		s.AgentMinutes = row.Minutes
+	}
+	return s
+}
+
+// NewHost handles GET /policies/new-host?group_ids=a,b: the compliance mode a host added to these groups starts with.
+func (h *PoliciesHandler) NewHost(w http.ResponseWriter, r *http.Request) {
+	ids := strings.FieldsFunc(r.URL.Query().Get("group_ids"), func(c rune) bool { return c == ',' })
+	if len(ids) > 1000 {
+		writeValidation(w, []policy.FieldError{{Field: "group_ids", Message: "must list at most 1000 groups"}})
+		return
+	}
+	mode, fromGroup, err := policy.NewHostMode(r.Context(), h.store.Queries(r.Context()), ids)
+	if err != nil {
+		h.writeStoreError(w, err)
+		return
+	}
+	JSON(w, http.StatusOK, map[string]any{"compliance_mode": mode, "from_group_policy": fromGroup})
 }
 
 // shownPolicy leaves out which group a setting comes from when a limited credential does not reach that group.
@@ -1037,15 +1146,19 @@ func shownPolicy(e *policy.Effective, allowed []string) *policy.Effective {
 	shown := *e
 	shown.Sources = make(map[string]policy.Source, len(e.Sources))
 	for field, src := range e.Sources {
-		if !slices.Contains(allowed, src.GroupID) {
-			src.GroupID, src.GroupName = "", ""
-		}
-		shown.Sources[field] = src
+		shown.Sources[field] = shownSource(src, allowed)
 	}
 	if !slices.Contains(allowed, shown.WinningPolicy.GroupID) {
 		shown.WinningPolicy.GroupID, shown.WinningPolicy.GroupName = "", ""
 	}
 	return &shown
+}
+
+func shownSource(src policy.Source, allowed []string) policy.Source {
+	if allowed != nil && !slices.Contains(allowed, src.GroupID) {
+		src.GroupID, src.GroupName = "", ""
+	}
+	return src
 }
 
 const upgradeNotesPerKind = 50
@@ -1065,9 +1178,17 @@ func (h *PoliciesHandler) ListUpgradeNotes(w http.ResponseWriter, r *http.Reques
 	out := make([]map[string]any, 0, len(notes))
 	for _, n := range notes {
 		out = append(out, map[string]any{"id": n.ID, "host_id": n.HostID, "friendly_name": n.HostFriendlyName, "policy_id": n.PolicyID, "policy_name": n.PolicyName,
-			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "outcome": n.Outcome, "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
+			"legacy_timing_kept": n.LegacyTimingKept, "kind": n.Kind, "outcome": n.Outcome,
+			"old_start": rawOrNil(n.OldStart), "new_start": rawOrNil(n.NewStart), "created_at": tsPtr(n.CreatedAt.Time, n.CreatedAt.Valid)})
 	}
 	JSON(w, http.StatusOK, map[string]any{"notes": out, "counts": counts, "per_kind_limit": upgradeNotesPerKind})
+}
+
+func rawOrNil(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return json.RawMessage(b)
 }
 
 // AcknowledgeUpgradeNotes handles POST /policies/upgrade-notes/acknowledge with {"ids": [...]} or {"kind": "..."}.
@@ -1086,8 +1207,7 @@ func (h *PoliciesHandler) AcknowledgeUpgradeNotes(w http.ResponseWriter, r *http
 		writeValidation(w, []policy.FieldError{{Field: "kind", Message: "send either ids or kind, not both"}})
 		return
 	case b.Kind != "":
-		if b.Kind != "multi_group" && b.Kind != "legacy_integrations" && b.Kind != "patch_exclusion" {
-			writeValidation(w, []policy.FieldError{{Field: "kind", Message: "must be multi_group, legacy_integrations or patch_exclusion"}})
+		if refusedNoteKind(w, b.Kind) {
 			return
 		}
 		n, err = h.store.AcknowledgeUpgradeNotesOfKind(r.Context(), b.Kind)

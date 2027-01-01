@@ -329,6 +329,18 @@ export const alertStatsQuery = {
 	staleTime: 0,
 };
 
+export const alertStatsQueryFor = (hostId) =>
+	hostId
+		? {
+				...alertStatsQuery,
+				queryKey: [...alertStatsQuery.queryKey, "host", hostId],
+				queryFn: async () => {
+					const response = await alertsAPI.getAlertStats({ host_id: hostId });
+					return response.data.data || {};
+				},
+			}
+		: alertStatsQuery;
+
 export const alertAssigneesQuery = {
 	queryKey: ["users", "for-assignment"],
 	queryFn: async () => {

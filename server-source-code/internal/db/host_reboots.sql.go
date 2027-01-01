@@ -41,6 +41,40 @@ func (q *Queries) CancelQueuedRebootsAskedForBy(ctx context.Context, arg CancelQ
 	return err
 }
 
+const cancelRebootOfClosedCredential = `-- name: CancelRebootOfClosedCredential :one
+WITH closed AS (
+    SELECT r.id, CASE WHEN t.id IS NULL THEN 'deleted' ELSE 'disabled' END AS what
+    FROM host_reboots r LEFT JOIN auto_enrollment_tokens t ON t.id = r.api_credential_id
+    WHERE r.id = $1 AND r.api_credential_id IS NOT NULL AND r.source = 'manual' AND r.status = 'queued' AND t.is_active IS NOT TRUE
+    FOR UPDATE OF r
+)
+UPDATE host_reboots r SET status = 'cancelled', completed_at = NOW(), updated_at = NOW(),
+    error_message = 'The API key "' || COALESCE(r.api_credential_name, '') || '" was ' || closed.what || ' before this reboot, so the host was not rebooted'
+FROM closed
+WHERE r.id = closed.id
+RETURNING r.host_id, r.api_credential_id, r.api_credential_name, r.error_message
+`
+
+type CancelRebootOfClosedCredentialRow struct {
+	HostID            string  `json:"host_id"`
+	ApiCredentialID   *string `json:"api_credential_id"`
+	ApiCredentialName *string `json:"api_credential_name"`
+	ErrorMessage      *string `json:"error_message"`
+}
+
+// A reboot after a patch run follows that run.
+func (q *Queries) CancelRebootOfClosedCredential(ctx context.Context, id string) (CancelRebootOfClosedCredentialRow, error) {
+	row := q.db.QueryRow(ctx, cancelRebootOfClosedCredential, id)
+	var i CancelRebootOfClosedCredentialRow
+	err := row.Scan(
+		&i.HostID,
+		&i.ApiCredentialID,
+		&i.ApiCredentialName,
+		&i.ErrorMessage,
+	)
+	return i, err
+}
+
 const completeHostRebootsAfterBoot = `-- name: CompleteHostRebootsAfterBoot :many
 WITH target AS (
     SELECT r.id FROM host_reboots r
@@ -100,11 +134,13 @@ func (q *Queries) CompleteHostRebootsAfterBoot(ctx context.Context, arg Complete
 }
 
 const createHostReboot = `-- name: CreateHostReboot :one
-INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, boot_time_before, error_message, reason, completed_at, created_at, updated_at)
+INSERT INTO host_reboots (id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, boot_time_before, error_message, reason, completed_at, api_credential_id, api_credential_name, created_at, updated_at)
 VALUES (
     $1, $2, $3, $4, $5,
     $6, $7, $8, $9,
     $10, $11, CASE WHEN $3::text IN ('queued', 'sent', 'rebooting') THEN NULL ELSE NOW() END,
+    COALESCE($12::text, (SELECT p.api_credential_id FROM patch_runs p WHERE p.id = $5)),
+    COALESCE($13::text, (SELECT p.api_credential_name FROM patch_runs p WHERE p.id = $5)),
     NOW(), NOW()
 )
 RETURNING id, host_id, status, source, patch_run_id, requested_by_user_id, delay_seconds, scheduled_at, sent_at, rebooting_at, completed_at, boot_time_before, boot_time_after, error_message, created_at, updated_at, reason, cancel_requested_at, api_credential_id, api_credential_name
@@ -122,6 +158,8 @@ type CreateHostRebootParams struct {
 	BootTimeBefore    pgtype.Timestamptz `json:"boot_time_before"`
 	ErrorMessage      *string            `json:"error_message"`
 	Reason            *string            `json:"reason"`
+	ApiCredentialID   *string            `json:"api_credential_id"`
+	ApiCredentialName *string            `json:"api_credential_name"`
 }
 
 func (q *Queries) CreateHostReboot(ctx context.Context, arg CreateHostRebootParams) (HostReboot, error) {
@@ -137,6 +175,8 @@ func (q *Queries) CreateHostReboot(ctx context.Context, arg CreateHostRebootPara
 		arg.BootTimeBefore,
 		arg.ErrorMessage,
 		arg.Reason,
+		arg.ApiCredentialID,
+		arg.ApiCredentialName,
 	)
 	var i HostReboot
 	err := row.Scan(

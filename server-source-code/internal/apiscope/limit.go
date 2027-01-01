@@ -50,3 +50,9 @@ func Note(ctx context.Context, key string, value any) {
 		notes[key] = value
 	}
 }
+
+// Notes returns what the request's audit entry says so far, or nil for a read.
+func Notes(ctx context.Context) map[string]any {
+	notes, _ := ctx.Value(noteKey{}).(map[string]any)
+	return notes
+}

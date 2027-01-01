@@ -31,6 +31,7 @@ vi.mock("../../utils/complianceApi", () => ({
 		getDashboard: vi.fn(),
 		getActiveScans: vi.fn(),
 		triggerScan: vi.fn(),
+		getSSGInfo: vi.fn(),
 	},
 }));
 
@@ -39,6 +40,8 @@ vi.mock("../../utils/api", () => ({
 	adminHostsAPI: {
 		list: vi.fn(),
 	},
+	dashboardAPI: { getHostFilterOptions: vi.fn() },
+	settingsAPI: { get: vi.fn(), getPublic: vi.fn() },
 }));
 
 // Mock AuthContext so ThemeProvider can render (ThemeProvider uses useAuth)
@@ -59,7 +62,7 @@ vi.mock("react-chartjs-2", () => ({
 	Pie: () => null,
 }));
 
-import { adminHostsAPI } from "../../utils/api";
+import { adminHostsAPI, dashboardAPI, settingsAPI } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 
 describe("Compliance Dashboard", () => {
@@ -134,6 +137,7 @@ describe("Compliance Dashboard", () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		window.history.replaceState(null, "", "/");
 		queryClient = new QueryClient({
 			defaultOptions: {
 				queries: { retry: false },
@@ -143,6 +147,15 @@ describe("Compliance Dashboard", () => {
 		// Set default mock implementations
 		complianceAPI.getActiveScans.mockResolvedValue({ data: [] });
 		adminHostsAPI.list.mockResolvedValue({ data: [] });
+		settingsAPI.getPublic.mockResolvedValue({ data: {} });
+		settingsAPI.get.mockResolvedValue({
+			data: {
+				default_compliance_mode: "on-demand",
+				compliance_scan_interval: 1440,
+			},
+		});
+		complianceAPI.getSSGInfo.mockResolvedValue({ files: [] });
+		dashboardAPI.getHostFilterOptions.mockResolvedValue({ data: {} });
 	});
 
 	const renderComponent = () => {
@@ -183,6 +196,24 @@ describe("Compliance Dashboard", () => {
 				expect(
 					screen.getByRole("navigation", { name: "Compliance sections" }),
 				).toBeInTheDocument();
+			});
+		});
+
+		it("refreshes the figures, the running scans and the hosts", async () => {
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+			renderComponent();
+			await screen.findByTestId("coverage-note");
+			const calls = [
+				complianceAPI.getDashboard,
+				complianceAPI.getActiveScans,
+				adminHostsAPI.list,
+			];
+			for (const call of calls) expect(call).toHaveBeenCalledTimes(1);
+			fireEvent.click(
+				screen.getByRole("button", { name: "Refresh compliance data" }),
+			);
+			await waitFor(() => {
+				for (const call of calls) expect(call).toHaveBeenCalledTimes(2);
 			});
 		});
 
@@ -672,6 +703,29 @@ describe("Compliance Dashboard", () => {
 					</ThemeProvider>
 				</QueryClientProvider>,
 			);
+
+		it("names the API credential of a running scan, and only of that one", async () => {
+			const running = (id, api_credential_name) => ({
+				id,
+				hostId: id,
+				hostName: `host ${id}`,
+				profileType: "openscap",
+				startedAt: new Date().toISOString(),
+				status: "running",
+				connected: true,
+				api_credential_name,
+			});
+			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });
+			complianceAPI.getActiveScans.mockResolvedValue({
+				data: { activeScans: [running("a", "Nightly job"), running("b")] },
+			});
+			renderOverview();
+			const named = await screen.findByText(
+				"Started by API credential Nightly job",
+			);
+			expect(named.closest("a")).toHaveTextContent("host a");
+			expect(screen.getAllByText(/Started by API credential/)).toHaveLength(1);
+		});
 
 		it("renders the overview stats and widgets", async () => {
 			complianceAPI.getDashboard.mockResolvedValue({ data: mockDashboardData });

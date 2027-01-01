@@ -80,7 +80,7 @@ build-linux:
 
 TEST_FLAGS ?= $(if $(CI),-count=1)
 # Go does not track files outside this module, so the tests that read one always run here. Add any new one.
-UNCACHED_TESTS := -run '^Test(Windows|Intune|Entrypoint|NoCodeTestsForAPlatform)' ./cmd/server ./internal/agents ./internal/hypervisor
+UNCACHED_TESTS := -run '^Test(Windows|Intune|Entrypoint|NoCodeTestsForAPlatform|PatchAllPlanFollowsTheAgent)' ./cmd/server ./internal/agents ./internal/hypervisor ./internal/store
 
 test:
 	@echo "Running tests..."

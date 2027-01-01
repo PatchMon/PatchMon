@@ -188,6 +188,28 @@ describe("FavouriteHosts", () => {
 		expect(within(row).queryByText("Up to date")).toBeNull();
 	});
 
+	it("judges a disconnected host by the threshold of its own policy", async () => {
+		saved = ["a", "b"];
+		fleet = [host("a", { host_down_threshold_seconds: 300 }), host("b")];
+		const dropped = {
+			connected: false,
+			secure: true,
+			disconnected_seconds_ago: 60,
+		};
+		fetch.mockResolvedValue({
+			ok: true,
+			json: async () => ({ data: { "api-a": dropped, "api-b": dropped } }),
+		});
+		show();
+		await waitFor(() =>
+			expect(
+				screen
+					.getAllByRole("link", { name: /^host-/ })
+					.map((link) => link.textContent),
+			).toEqual(["host-b", "host-a"]),
+		);
+	});
+
 	it("offers to add more hosts next to the ones already chosen", async () => {
 		saved = ["a"];
 		show();

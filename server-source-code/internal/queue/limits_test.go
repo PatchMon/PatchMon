@@ -17,6 +17,7 @@ import (
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/context/hostctxtest"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/pgtest"
 	"github.com/hibiken/asynq"
 )
@@ -179,4 +180,26 @@ func TestATimeLimitDuringTheSendReturnsTheRun(t *testing.T) {
 func sendsToAnAgent() bool {
 	stacks := make([]byte, 1<<20)
 	return bytes.Contains(stacks[:runtime.Stack(stacks, true)], []byte("agentregistry.(*agentConn).writeWithin("))
+}
+
+func TestAFailedHostDownCheckIsLoggedAndTheOthersCarryOn(t *testing.T) {
+	reg := hostctxtest.Registry(t,
+		&hostctx.Entry{ID: "ca", Host: "a.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/a"},
+		&hostctx.Entry{ID: "cb", Host: "b.example.test", DatabaseURL: "postgresql://u:p@127.0.0.1:1/b"})
+	main, a, b := pgtest.OpenEmpty(t), pgtest.OpenEmpty(t), pgtest.OpenEmpty(t)
+	a.Close()
+	if _, err := b.Exec(t.Context(), `INSERT INTO hosts (id, friendly_name, os_type, os_version, status, last_update, updated_at, api_id, api_key)
+		VALUES ('h', 'h', 'linux', '1', 'active', NOW() - interval '2 days', NOW(), 'h', 'h')`); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	pc := hostctxtest.PoolCache(reg, map[string]*database.DB{"a.example.test": a, "b.example.test": b})
+	h := NewHostStatusMonitorHandler(main, pc, nil, notifications.NewEmitter(nil, nil, nil), slog.New(slog.NewTextHandler(&logs, nil)))
+	if err := h.ProcessTask(t.Context(), asynq.NewTask(TypeHostStatusMonitor, nil)); err != nil {
+		t.Fatal(err)
+	}
+	s := logs.String()
+	if strings.Count(s, "level=WARN") != 1 || !strings.Contains(s, "context=a.example.test error=") || !strings.Contains(s, "alerts_created=1 hosts_processed=3") {
+		t.Errorf("log: %s", s)
+	}
 }

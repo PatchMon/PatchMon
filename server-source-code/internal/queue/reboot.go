@@ -119,6 +119,8 @@ type RebootHostHandler struct {
 	emit      *notifications.Emitter
 	log       *slog.Logger
 	enabled   func(context.Context) (bool, error)
+	// credentialClosed cancels a reboot whose API credential was disabled or deleted, and reports whether it did.
+	credentialClosed func(ctx context.Context, rebootID string) (bool, error)
 }
 
 // WithClosedWindow holds the reboots of client users to the host's maintenance window.
@@ -139,6 +141,7 @@ func NewRebootHostHandler(registry *agentregistry.Registry, defaultDB *database.
 		emit:      emit,
 		log:       log,
 	}
+	h.credentialClosed = store.NewHostRebootsStore(resolver).CancelOfClosedCredential
 	if registry != nil {
 		h.registry = registry
 	}
@@ -190,6 +193,16 @@ func (h *RebootHostHandler) dispatch(ctx context.Context, d *database.DB, p Rebo
 		}
 		if reason != "" {
 			return h.fail(ctx, d, p, r, host, reason)
+		}
+	}
+	if h.credentialClosed != nil {
+		cancelled, err := h.credentialClosed(ctx, r.ID)
+		if err != nil {
+			return fmt.Errorf("check the reboot's API credential: %w", err)
+		}
+		if cancelled {
+			h.log.Info("reboot_host: the reboot's API credential was disabled or deleted", "reboot_id", r.ID, "host_id", host.ID)
+			return nil
 		}
 	}
 	if h.enabled != nil {

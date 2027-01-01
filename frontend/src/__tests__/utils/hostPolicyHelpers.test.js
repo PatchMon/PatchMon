@@ -77,6 +77,23 @@ describe("effectiveRows", () => {
 		expect(row("approval.approver_must_differ").value).toBe("Yes");
 	});
 
+	it("says when manual patch runs start", () => {
+		const text = (schedule) =>
+			effectiveRows({ ...effective, schedule }, "ubuntu")
+				.flatMap((s) => s.rows)
+				.find((r) => r.key === "schedule.patch_delay_type").value;
+		expect(text({ patch_delay_type: "immediate" })).toBe("Immediately");
+		expect(
+			text({ patch_delay_type: "delayed", manual_delay_minutes: 45 }),
+		).toBe("45 min after someone starts them");
+		expect(text({ patch_delay_type: "delayed", delay_minutes: 30 })).toBe(
+			"After a delay, but no number of minutes is set",
+		);
+		expect(
+			text({ patch_delay_type: "fixed_time", manual_fixed_time: "02:00" }),
+		).toBe("At 02:00 (organisation time zone)");
+	});
+
 	it("marks values the host's policy.yaml forces with the fix", () => {
 		expect(row("reboot.reboot_policy").lock).toBe("allow_reboot");
 		expect(row("reboot.reboot_policy").fix).toMatch(/PATCHMON_ALLOW_REBOOT=1/);

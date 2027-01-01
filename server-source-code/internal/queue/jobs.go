@@ -949,6 +949,18 @@ func (h *RunPatchHandler) clientRefused(ctx context.Context, runID string) (bool
 	return true, nil
 }
 
+// credentialClosed cancels a run whose API credential was disabled or deleted, and reports whether it did.
+func (h *RunPatchHandler) credentialClosed(ctx context.Context, runID string) (bool, error) {
+	cancelled, err := h.patchRuns.CancelOfClosedCredential(ctx, runID)
+	if err != nil {
+		return false, fmt.Errorf("check the run's API credential: %w", err)
+	}
+	if cancelled {
+		h.log.Info("run_patch: the run's API credential was disabled or deleted", "patch_run_id", runID)
+	}
+	return cancelled, nil
+}
+
 // WithGuard checks every run against the licence before it is activated or sent.
 func (h *RunPatchHandler) WithGuard(g PatchGuardFunc) *RunPatchHandler {
 	h.guard = g
@@ -1021,6 +1033,10 @@ func (h *RunPatchHandler) ProcessTask(ctx context.Context, t *asynq.Task) error 
 	}
 
 	if refused, err := h.clientRefused(ctx, p.PatchRunID); err != nil || refused {
+		return err
+	}
+
+	if cancelled, err := h.credentialClosed(ctx, p.PatchRunID); err != nil || cancelled {
 		return err
 	}
 

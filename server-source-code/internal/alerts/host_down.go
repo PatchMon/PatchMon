@@ -3,6 +3,7 @@ package alerts
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -10,8 +11,11 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/agentregistry"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/logref"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/notifications"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/policy"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
+	"github.com/jackc/pgx/v5"
 )
 
 // defaultHostDownThresholdSeconds is the fallback used when the host_down
@@ -41,15 +45,12 @@ const reportCadenceStaleMultiplier = 3
 // reg may be nil (test fixtures, or a deployment with no registry wired); in
 // that case every host falls back to the report-cadence rule below.
 func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost string, reg *agentregistry.Registry, emit *notifications.Emitter, log *slog.Logger) (int, error) {
-	enabled, err := IsAlertsEnabled(ctx, d)
-	if err != nil || !enabled {
-		log.Debug("host_down: alerts disabled")
-		return 0, nil
+	cfg, err := hostDownConfig(ctx, d)
+	if err != nil {
+		return 0, err
 	}
-
-	cfg, err := GetConfigForType(ctx, d, "host_down")
-	if err != nil || cfg == nil || !cfg.IsEnabled {
-		log.Debug("host_down: host_down alerts disabled")
+	if cfg == nil {
+		log.Debug("host_down: alerts or the host_down type disabled")
 		return 0, nil
 	}
 
@@ -60,7 +61,6 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 	if thresholdSeconds <= 0 {
 		thresholdSeconds = defaultHostDownThresholdSeconds
 	}
-	wsThreshold := time.Duration(thresholdSeconds) * time.Second
 
 	// Fallback threshold for hosts the registry has never seen a WebSocket for
 	// (agent too old to hold a WS, or one that has never connected since this
@@ -74,6 +74,11 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 	reportCadenceThreshold := time.Now().Add(-time.Duration(updateIntervalMin*reportCadenceStaleMultiplier) * time.Minute)
 
 	hostRows, err := d.Queries.ListHosts(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+
+	reporting, err := policy.ReportingFor(ctx, d.Queries, nil)
 	if err != nil {
 		return 0, err
 	}
@@ -104,18 +109,11 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 		if !lastUpdate.Valid || host.ReadOnlyAt.Valid {
 			continue
 		}
+		own := reporting.For(host.ID)
+		wsThreshold := time.Duration(hostDownThreshold(own, thresholdSeconds)) * time.Second
 		decision := hostDownState(reg, host.ApiID, now, wsThreshold, lastUpdate.Time, reportCadenceThreshold, updateIntervalMin)
 		isStale := decision.down
-		hostDownEnabled := host.HostDownAlertsEnabled
-
-		shouldCreate := false
-		if hostDownEnabled != nil {
-			if *hostDownEnabled {
-				shouldCreate = true
-			}
-		} else {
-			shouldCreate = cfg.IsEnabled
-		}
+		shouldCreate := own.HostDownAlerts == nil || *own.HostDownAlerts
 
 		if isStale && host.Status == "active" && shouldCreate {
 			alertID, exists := alertsByHostID[host.ID]
@@ -206,12 +204,12 @@ func ProcessHostStatusMonitor(ctx context.Context, d *database.DB, tenantHost st
 // OnDisconnect creates a host_down alert when an agent's WebSocket disconnects.
 // Called by the agent WebSocket disconnect handler.
 func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost string, disconnectedAt time.Time, emit *notifications.Emitter, log *slog.Logger) {
-	enabled, err := IsAlertsEnabled(ctx, d)
-	if err != nil || !enabled {
+	cfg, err := hostDownConfig(ctx, d)
+	if err != nil {
+		log.Warn("host_down: alert settings not read, leaving the host to the periodic check", logref.AgentKey, logref.Agent(apiID), "error", err)
 		return
 	}
-	cfg, err := GetConfigForType(ctx, d, "host_down")
-	if err != nil || cfg == nil || !cfg.IsEnabled {
+	if cfg == nil {
 		return
 	}
 
@@ -220,11 +218,13 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 	if err != nil || host.ReadOnlyAt.Valid {
 		return
 	}
-	shouldCreate := cfg.IsEnabled
-	if host.HostDownAlertsEnabled != nil {
-		shouldCreate = *host.HostDownAlertsEnabled
+	reporting, err := policy.ReportingFor(ctx, d.Queries, []string{host.ID})
+	if err != nil {
+		log.Warn("host_down: policy read failed, leaving the host to the periodic check", "host_id", host.ID, "error", err)
+		return
 	}
-	if !shouldCreate {
+	own := reporting.For(host.ID)
+	if own.HostDownAlerts != nil && !*own.HostDownAlerts {
 		return
 	}
 
@@ -258,6 +258,7 @@ func OnDisconnect(ctx context.Context, d *database.DB, apiID string, tenantHost 
 	if thresholdSeconds <= 0 {
 		thresholdSeconds = defaultHostDownThresholdSeconds
 	}
+	thresholdSeconds = hostDownThreshold(own, thresholdSeconds)
 	meta := map[string]interface{}{
 		"host_id":           host.ID,
 		"host_name":         hostName,
@@ -363,6 +364,38 @@ func OnConnect(ctx context.Context, d *database.DB, apiID string, tenantHost str
 			}
 		}
 	}
+}
+
+// hostDownConfig returns the host_down alert settings, or nil when alerts or that type are off. A missing row counts as off.
+func hostDownConfig(ctx context.Context, d *database.DB) (*store.AlertConfigWithUser, error) {
+	enabled, err := IsAlertsEnabled(ctx, d)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the alerts switch: %w", err)
+	}
+	if !enabled {
+		return nil, nil
+	}
+	cfg, err := GetConfigForType(ctx, d, "host_down")
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the host_down alert settings: %w", err)
+	}
+	if !cfg.IsEnabled {
+		return nil, nil
+	}
+	return cfg, nil
+}
+
+func hostDownThreshold(own policy.ReportingSettings, global int) int {
+	if own.HostDownThresholdSeconds != nil && *own.HostDownThresholdSeconds > 0 {
+		return int(*own.HostDownThresholdSeconds)
+	}
+	return global
 }
 
 // Detection rules recorded on host_down alert metadata so operators (and

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -78,6 +79,65 @@ func TestFleetQueriesAndScope(t *testing.T) {
 		out = f.callWithArgs(token, tool, map[string]any{"host_id": h.ID, "limit": 101})
 		if !strings.Contains(out.Body.String(), `"isError":true`) {
 			t.Fatal("page limit not enforced")
+		}
+	}
+}
+
+func toolError(t *testing.T, r *httptest.ResponseRecorder) string {
+	t.Helper()
+	var out struct {
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(r.Body.Bytes(), &out); err != nil || r.Code != 200 || !out.Result.IsError || len(out.Result.Content) != 1 {
+		t.Fatalf("want a tool error: %d %s", r.Code, r.Body.String())
+	}
+	return out.Result.Content[0].Text
+}
+
+func TestGroupFilterNeedsAKnownGroup(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	group, name := uuid.NewString(), "empty-"+uuid.NewString()
+	if _, err := f.db.Exec(ctx, `INSERT INTO host_groups(id,name,updated_at) VALUES($1,$2,now())`, group, name); err != nil {
+		t.Fatal(err)
+	}
+	token := f.token(f.authorizeQuery())
+	const unknown = "no host group has this ID; call list_host_groups to get host group IDs"
+	for _, tool := range []string{"summarize_updates", "list_hosts"} {
+		for what, id := range map[string]string{"unknown ID": uuid.NewString(), "group name": name} {
+			t.Run(tool+" "+what, func(t *testing.T) {
+				out := f.callWithArgs(token, tool, map[string]any{"group_id": id})
+				if got := toolError(t, out); got != unknown {
+					t.Errorf("error = %q", got)
+				}
+				if strings.Contains(out.Body.String(), id) {
+					t.Errorf("the supplied value is echoed: %s", out.Body.String())
+				}
+			})
+		}
+	}
+	if d := patchData(t, f.callWithArgs(token, "summarize_updates", map[string]any{"group_id": group})); d["pending_updates"] != 0.0 || d["hosts_with_updates"] != 0.0 || d["security_updates"] != 0.0 {
+		t.Errorf("empty group: %v", d)
+	}
+	if d := patchData(t, f.callWithArgs(token, "list_hosts", map[string]any{"group_id": group})); len(d["hosts"].([]any)) != 0 {
+		t.Errorf("empty group: %v", d)
+	}
+
+	rename := func(from, to string) {
+		if _, err := f.db.Exec(ctx, "ALTER TABLE "+from+" RENAME TO "+to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rename("host_groups", "host_groups_away")
+	defer rename("host_groups_away", "host_groups")
+	for tool, want := range map[string]string{"summarize_updates": "unable to retrieve update summary", "list_hosts": "unable to retrieve hosts"} {
+		if got := toolError(t, f.callWithArgs(token, tool, map[string]any{"group_id": group})); got != want {
+			t.Errorf("%s with a failing database: %q", tool, got)
 		}
 	}
 }

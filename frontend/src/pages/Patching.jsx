@@ -1,27 +1,26 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
+	Check,
 	CheckCircle,
 	CheckSquare,
 	ChevronDown,
 	ChevronLeft,
 	ChevronRight,
-	Clock,
 	History,
 	PlayCircle,
 	RefreshCw,
 	Search,
 	Server,
-	Shield,
 	Square,
 	Trash2,
 	User,
-	Users,
 	X,
 } from "lucide-react";
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
 	Link,
+	Navigate,
 	useLocation,
 	useNavigate,
 	useSearchParams,
@@ -29,20 +28,24 @@ import {
 import BulkActionBar from "../components/BulkActionBar";
 import { useGlassSegmented } from "../components/glass/useGlassSegmented";
 import LoadError from "../components/LoadError";
-import PageHeader, { HeaderTabs } from "../components/layout/PageHeader";
+import PageHeader, {
+	HeaderIconButton,
+	HeaderSection,
+} from "../components/layout/PageHeader";
 import { CompactPackageSummary } from "../components/PackageListDisplay";
 import { PatchRunStatusBadge } from "../components/PatchRunStatusBadge";
 import PatchWizard from "../components/PatchWizard";
 import PatchingStats from "../components/patching/PatchingStats";
+import RunApiCredential from "../components/patching/RunApiCredential";
 import RunsHostFilter from "../components/patching/RunsHostFilter";
 import RunsNeedYou from "../components/patching/RunsNeedYou";
 import MobileSelectAll from "../components/ui/MobileSelectAll";
 import TableShell from "../components/ui/TableShell";
-import { useSettings } from "../contexts/SettingsContext";
 import { useClientMode } from "../ee/msp/useClientMode";
+import { usePageRefresh } from "../hooks/usePageRefresh";
 import { searchWithoutTab, useTabParam } from "../hooks/useTabParam";
-import { patchingDashboardQuery } from "../queries/pageQueries";
-import { adminHostsAPI, formatDate, hostGroupsAPI } from "../utils/api";
+import { hostNamesQuery, patchingDashboardQuery } from "../queries/pageQueries";
+import { formatDate } from "../utils/api";
 import { failedToLoad } from "../utils/loadErrors";
 import { patchingAPI } from "../utils/patchingApi";
 import { hasExtraDependencies } from "../utils/patchRun";
@@ -55,9 +58,10 @@ import {
 	runListSentence,
 } from "../utils/runOutcome";
 
-const PATCHING_TABS = [
-	{ id: "runs", label: "Runs & History", icon: History },
-	{ id: "policies", label: "Legacy patch policies", icon: Shield },
+const REFRESH_KEYS = [
+	patchingDashboardQuery.queryKey,
+	["patching-runs"],
+	hostNamesQuery.queryKey,
 ];
 
 const ValidatedBadge = () => (
@@ -67,25 +71,16 @@ const ValidatedBadge = () => (
 	</span>
 );
 
-const Patching = () => {
+const PatchingRuns = () => {
 	const [searchParams] = useSearchParams();
 	const location = useLocation();
 	const navigate = useNavigate();
 	const clientMode = useClientMode();
-	const urlTab = clientMode ? "runs" : searchParams.get("tab");
-	const initialTab = urlTab === "policies" ? "policies" : "runs";
 	const initialStatus = searchParams.get("status") || "";
 	const initialType = searchParams.get("type") || "";
 	const initialHost = clientMode ? "" : searchParams.get("host") || "";
-	const [activeTab, setActiveTab] = useState(initialTab);
 
-	useTabParam(activeTab);
-
-	useEffect(() => {
-		if (urlTab && ["runs", "policies"].includes(urlTab)) {
-			setActiveTab(urlTab);
-		}
-	}, [urlTab]);
+	useTabParam("runs");
 
 	const filterSearch = searchWithoutTab(location.search);
 	useEffect(() => {
@@ -112,6 +107,7 @@ const Patching = () => {
 		window.localStorage.setItem("patching-runs-limit", String(runsLimit));
 	}, [runsLimit]);
 
+	const { refresh, isRefreshing } = usePageRefresh(REFRESH_KEYS);
 	const dashboardQuery = useQuery(patchingDashboardQuery);
 	const { data: dashboard, isLoading } = dashboardQuery;
 
@@ -135,7 +131,6 @@ const Patching = () => {
 				offset: (runsPage - 1) * runsLimit,
 			}),
 		staleTime: 15 * 1000,
-		enabled: activeTab === "runs",
 	});
 
 	const runsData = runsQuery.data;
@@ -330,15 +325,17 @@ const Patching = () => {
 
 	const header = (
 		<PageHeader
-			tabs={
-				!clientMode && (
-					<HeaderTabs
-						tabs={PATCHING_TABS}
-						active={activeTab}
-						onChange={setActiveTab}
-						label="Patching sections"
-					/>
-				)
+			toolbar={
+				!clientMode && <HeaderSection icon={History} label="Runs & History" />
+			}
+			actions={
+				<HeaderIconButton
+					icon={RefreshCw}
+					label="Refresh patching data"
+					onClick={refresh}
+					disabled={isRefreshing}
+					spinning={isRefreshing}
+				/>
 			}
 		/>
 	);
@@ -368,49 +365,46 @@ const Patching = () => {
 				showPolicies={!clientMode}
 			/>
 
-			{activeTab === "runs" && (
-				<RunsTab
-					groupCounts={runsFilterHost ? undefined : dashboard?.run_groups}
-					runsQuery={runsQuery}
-					runs={runs}
-					runsPage={runsPage}
-					setRunsPage={setRunsPage}
-					runsLimit={runsLimit}
-					setRunsLimit={setRunsLimit}
-					runsPagination={runsPagination}
-					runsFilterStatus={runsFilterStatus}
-					setRunsFilterStatus={setRunsFilterStatus}
-					runsFilterType={runsFilterType}
-					setRunsFilterType={setRunsFilterType}
-					runsFilterHost={runsFilterHost}
-					setRunsFilterHost={setRunsFilterHost}
-					selectedRunIds={selectedRunIds}
-					setSelectedRunIds={setSelectedRunIds}
-					selectedApproveIds={selectedApproveIds}
-					setSelectedApproveIds={setSelectedApproveIds}
-					deletableStatuses={deletableStatuses}
-					deletableRuns={deletableRuns}
-					allDeletableSelected={allDeletableSelected}
-					approvableStatuses={approvableStatuses}
-					approvableRuns={approvableRuns}
-					allApprovableSelected={allApprovableSelected}
-					handleToggleSelect={handleToggleSelect}
-					handleToggleSelectAll={handleToggleSelectAll}
-					handleToggleApproveSelect={handleToggleApproveSelect}
-					handleToggleApproveSelectAll={handleToggleApproveSelectAll}
-					handleDeleteSelected={handleDeleteSelected}
-					handleApproveSelected={handleApproveSelected}
-					handleApprove={handleApprove}
-					handleRetryValidation={handleRetryValidation}
-					retryingId={retryingId}
-					approvingId={approvingId}
-					deletingIds={deletingIds}
-					bulkApproving={bulkApproving}
-					bulkApproveResult={bulkApproveResult}
-					setBulkApproveResult={setBulkApproveResult}
-				/>
-			)}
-			{activeTab === "policies" && <PoliciesTab />}
+			<RunsTab
+				groupCounts={runsFilterHost ? undefined : dashboard?.run_groups}
+				runsQuery={runsQuery}
+				runs={runs}
+				runsPage={runsPage}
+				setRunsPage={setRunsPage}
+				runsLimit={runsLimit}
+				setRunsLimit={setRunsLimit}
+				runsPagination={runsPagination}
+				runsFilterStatus={runsFilterStatus}
+				setRunsFilterStatus={setRunsFilterStatus}
+				runsFilterType={runsFilterType}
+				setRunsFilterType={setRunsFilterType}
+				runsFilterHost={runsFilterHost}
+				setRunsFilterHost={setRunsFilterHost}
+				selectedRunIds={selectedRunIds}
+				setSelectedRunIds={setSelectedRunIds}
+				selectedApproveIds={selectedApproveIds}
+				setSelectedApproveIds={setSelectedApproveIds}
+				deletableStatuses={deletableStatuses}
+				deletableRuns={deletableRuns}
+				allDeletableSelected={allDeletableSelected}
+				approvableStatuses={approvableStatuses}
+				approvableRuns={approvableRuns}
+				allApprovableSelected={allApprovableSelected}
+				handleToggleSelect={handleToggleSelect}
+				handleToggleSelectAll={handleToggleSelectAll}
+				handleToggleApproveSelect={handleToggleApproveSelect}
+				handleToggleApproveSelectAll={handleToggleApproveSelectAll}
+				handleDeleteSelected={handleDeleteSelected}
+				handleApproveSelected={handleApproveSelected}
+				handleApprove={handleApprove}
+				handleRetryValidation={handleRetryValidation}
+				retryingId={retryingId}
+				approvingId={approvingId}
+				deletingIds={deletingIds}
+				bulkApproving={bulkApproving}
+				bulkApproveResult={bulkApproveResult}
+				setBulkApproveResult={setBulkApproveResult}
+			/>
 
 			{/* Flow 7: Approve wizard - single-row Approve/Skip & Patch and
 			    bulk Approve selected both route through here. Step 3 only
@@ -449,8 +443,6 @@ const Patching = () => {
 		</div>
 	);
 };
-
-/* ───────────────────── Runs & History Tab ───────────────────── */
 
 const STATUS_OPTIONS = [
 	{ value: "", label: "All statuses" },
@@ -981,6 +973,7 @@ function RunsTab({
 														<span>-</span>
 													)}
 												</div>
+												<RunApiCredential run={run} />
 											</div>
 											<div className="min-w-0">
 												<div className="uppercase tracking-wider text-[10px] mb-0.5">
@@ -1040,6 +1033,7 @@ function RunsTab({
 													) : (
 														<Square className="h-4 w-4" />
 													)}
+													<Trash2 className="h-3.5 w-3.5 ml-1" />
 												</button>
 											) : null}
 										</th>
@@ -1061,6 +1055,7 @@ function RunsTab({
 													) : (
 														<Square className="h-4 w-4" />
 													)}
+													<Check className="h-3.5 w-3.5 ml-1" />
 												</button>
 											) : null}
 										</th>
@@ -1206,6 +1201,10 @@ function RunsTab({
 													) : (
 														"-"
 													)}
+													<RunApiCredential
+														run={run}
+														className="max-w-[16rem]"
+													/>
 												</td>
 												<td className="px-3 sm:px-4 py-2 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
 													{formatDate(run.created_at)}
@@ -1345,250 +1344,12 @@ function RunsTab({
 	);
 }
 
-/* ───────────────────── Policies Tab ───────────────────── */
-
-const delay_type_labels = {
-	immediate: "Immediate",
-	delayed: "Delayed",
-	fixed_time: "Fixed time",
+const Patching = () => {
+	const [searchParams] = useSearchParams();
+	const clientMode = useClientMode();
+	if (!clientMode && searchParams.get("tab") === "policies")
+		return <Navigate to="/policies?tab=policies" replace />;
+	return <PatchingRuns />;
 };
-
-function PoliciesTab() {
-	const { settings } = useSettings();
-	const orgTimezone = settings?.timezone || "UTC";
-	const [expandedPolicyId, setExpandedPolicyId] = useState(null);
-
-	const policiesQuery = useQuery({
-		queryKey: ["patching-policies"],
-		queryFn: () => patchingAPI.getPolicies(),
-	});
-
-	const { data: policies = [], isLoading } = policiesQuery;
-
-	const { data: hostGroups = [] } = useQuery({
-		queryKey: ["hostGroups"],
-		queryFn: () => hostGroupsAPI.list().then((res) => res.data),
-	});
-
-	const { data: hostsData } = useQuery({
-		// Distinct key: other pages cache the default first-page response under
-		// "hosts-list", and the exclusion picker intersects this with group
-		// membership, so a truncated page renders as "nothing left to exclude".
-		queryKey: ["hosts-list", "all"],
-		queryFn: () => adminHostsAPI.list({ all: true }).then((res) => res.data),
-	});
-	const hosts = hostsData?.data || [];
-
-	const formatSchedule = (policy) => {
-		const label =
-			delay_type_labels[policy.patch_delay_type] || policy.patch_delay_type;
-		if (policy.patch_delay_type === "delayed" && policy.delay_minutes != null) {
-			return `${label} (${policy.delay_minutes} min)`;
-		}
-		if (policy.patch_delay_type === "fixed_time" && policy.fixed_time_utc) {
-			return `${label} at ${policy.fixed_time_utc} (${orgTimezone})`;
-		}
-		return label;
-	};
-
-	return (
-		<div className="mt-4 space-y-4">
-			<div className="card p-4 border-l-4 border-l-primary-500">
-				<p className="text-sm text-secondary-700 dark:text-secondary-200">
-					These are the patch policies from before Host Policies. They were
-					copied into Host Policies on upgrade and are kept read-only for one
-					release so past runs keep their policy names. Manage patch schedules
-					in{" "}
-					<Link
-						to="/policies"
-						className="font-medium text-primary-600 hover:underline dark:text-primary-400"
-					>
-						Host Policies
-					</Link>
-					.
-				</p>
-			</div>
-			<div className="flex items-center justify-between">
-				<p className="text-sm text-secondary-600 dark:text-secondary-400">
-					What each legacy policy did and where it applied.
-				</p>
-			</div>
-
-			<div className="card p-4 md:p-6">
-				{isLoading ? (
-					<div className="p-8 text-center text-secondary-500">Loading...</div>
-				) : failedToLoad(policiesQuery) ? (
-					<LoadError query={policiesQuery} what="the legacy policies" />
-				) : policies.length === 0 ? (
-					<div className="p-8 text-center text-secondary-500">
-						No legacy patch policies.
-					</div>
-				) : (
-					<TableShell>
-						<table className="min-w-full divide-y divide-secondary-200 dark:divide-secondary-600">
-							<thead className="bg-secondary-50 dark:bg-secondary-700">
-								<tr>
-									<th
-										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
-									>
-										Name
-									</th>
-									<th
-										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
-									>
-										Description
-									</th>
-									<th
-										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
-									>
-										Schedule
-									</th>
-									<th
-										scope="col"
-										className="px-4 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white"
-									>
-										Assignments
-									</th>
-								</tr>
-							</thead>
-							<tbody className="bg-white dark:bg-secondary-800 divide-y divide-secondary-200 dark:divide-secondary-600">
-								{policies.map((policy) => (
-									<Fragment key={policy.id}>
-										<tr className="hover:bg-secondary-50 dark:hover:bg-secondary-700 transition-colors">
-											<td className="px-4 py-3 whitespace-nowrap text-sm font-medium text-secondary-900 dark:text-white">
-												{policy.name}
-											</td>
-											<td className="px-4 py-3 text-sm text-secondary-600 dark:text-secondary-400 max-w-xs truncate">
-												{policy.description || "-"}
-											</td>
-											<td className="px-4 py-3 whitespace-nowrap text-sm text-secondary-600 dark:text-secondary-400">
-												<span className="inline-flex items-center gap-1">
-													<Clock className="h-3.5 w-3.5" />
-													{formatSchedule(policy)}
-												</span>
-											</td>
-											<td className="px-4 py-3 whitespace-nowrap text-sm">
-												<button
-													type="button"
-													onClick={() =>
-														setExpandedPolicyId(
-															expandedPolicyId === policy.id ? null : policy.id,
-														)
-													}
-													className="text-primary-600 dark:text-primary-400 hover:underline"
-												>
-													{expandedPolicyId === policy.id
-														? "Hide"
-														: `${policy._count?.assignments ?? 0} assignment(s)`}
-												</button>
-											</td>
-										</tr>
-										{expandedPolicyId === policy.id && (
-											<tr key={`${policy.id}-assignments`}>
-												<td colSpan={4} className="p-0">
-													<PolicyAssignments
-														policy={policy}
-														hosts={hosts}
-														hostGroups={hostGroups}
-													/>
-												</td>
-											</tr>
-										)}
-									</Fragment>
-								))}
-							</tbody>
-						</table>
-					</TableShell>
-				)}
-			</div>
-		</div>
-	);
-}
-
-/* ───────────────── Policy Assignments (inline) ───────────────── */
-
-function PolicyAssignments({ policy, hosts, hostGroups }) {
-	const {
-		data: fullPolicy,
-		isPending: policyPending,
-		isError: policyError,
-	} = useQuery({
-		queryKey: ["patching-policy", policy.id],
-		queryFn: () => patchingAPI.getPolicyById(policy.id),
-		enabled: !!policy.id,
-	});
-
-	const assignments = fullPolicy?.assignments || [];
-	const exclusions = fullPolicy?.exclusions || [];
-
-	const getTargetLabel = (a) => {
-		if (a.target_type === "host") {
-			const h = hosts.find((x) => x.id === a.target_id);
-			return h?.friendly_name || h?.hostname || a.target_id;
-		}
-		const g = hostGroups.find((x) => x.id === a.target_id);
-		return g?.name || a.target_id;
-	};
-
-	return (
-		<div className="px-4 pb-4 pt-3 bg-secondary-50 dark:bg-secondary-900/50 border-t border-secondary-200 dark:border-secondary-600">
-			<div className="space-y-3">
-				<div className="flex items-center gap-2 text-sm font-medium text-secondary-700 dark:text-secondary-300">
-					<Users className="h-4 w-4" />
-					Applied to
-				</div>
-				{policyPending ? (
-					<p className="text-sm text-secondary-500 dark:text-secondary-400">
-						Loading assignments...
-					</p>
-				) : policyError && !fullPolicy ? (
-					<p className="text-sm text-danger-600 dark:text-danger-400">
-						Could not load this policy's assignments.
-					</p>
-				) : assignments.length === 0 ? (
-					<p className="text-sm text-secondary-500">No assignments.</p>
-				) : (
-					<ul className="flex flex-wrap gap-2">
-						{assignments.map((a) => (
-							<li
-								key={a.id}
-								className="inline-flex items-center gap-1 px-2 py-1 rounded bg-secondary-200 dark:bg-secondary-700 text-sm"
-							>
-								{a.target_type === "host" ? (
-									<Server className="h-3 w-3" />
-								) : (
-									<Users className="h-3 w-3" />
-								)}
-								{getTargetLabel(a)}
-							</li>
-						))}
-					</ul>
-				)}
-
-				<div className="flex items-center gap-2 text-sm font-medium text-secondary-700 dark:text-secondary-300 pt-2 border-t border-secondary-200 dark:border-secondary-600">
-					<Clock className="h-4 w-4" />
-					Exclusions (hosts excluded from this policy when applied via group)
-				</div>
-				{exclusions.length === 0 ? (
-					<p className="text-sm text-secondary-500">No exclusions.</p>
-				) : (
-					<ul className="flex flex-wrap gap-2">
-						{exclusions.map((exc) => (
-							<li
-								key={exc.id}
-								className="inline-flex items-center gap-1 px-2 py-1 rounded bg-amber-100 dark:bg-amber-900/30 text-sm"
-							>
-								{exc.hosts?.friendly_name || exc.hosts?.hostname || exc.host_id}
-							</li>
-						))}
-					</ul>
-				)}
-			</div>
-		</div>
-	);
-}
 
 export default Patching;

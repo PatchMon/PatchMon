@@ -297,3 +297,23 @@ WHERE patch_run_id = @patch_run_id AND kind = 'softwareupdate' AND status = 'con
 UPDATE rollout_ring_hosts rh SET waiting_reason = NULLIF(v.reason, '')
 FROM (SELECT unnest(@ids::TEXT[]) AS id, unnest(@reasons::TEXT[]) AS reason) v
 WHERE rh.id = v.id AND rh.waiting_reason IS DISTINCT FROM NULLIF(v.reason, '');
+
+-- name: GetHostRollout :one
+-- The policy's active rollout and the host's place in it, if any. The host waits while it still gets a run, which
+-- includes a run that was never made or ran out of its window: the next sweep queues those again.
+SELECT r.status, r.current_ring, r.ring_started_at, r.ring_window_at, r.soak_until,
+       COALESCE(rh.ring_ordinal, 0)::INTEGER AS host_ring,
+       COALESCE(rh.status = 'pending' OR (rh.status = 'running' AND (pr.id IS NULL OR (pr.status = 'timed_out' AND pr.error_message = @window_closed::TEXT))), FALSE)::BOOLEAN AS host_waits
+FROM rollouts r LEFT JOIN rollout_ring_hosts rh ON rh.rollout_id = r.id AND rh.host_id = @host_id
+LEFT JOIN patch_runs pv ON pv.id = rh.patch_run_id
+LEFT JOIN LATERAL (SELECT a.id FROM patch_runs a WHERE pv.status = 'approved' AND a.validation_run_id = pv.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) ap ON true
+LEFT JOIN patch_runs pr ON pr.id = COALESCE(ap.id, rh.patch_run_id)
+WHERE r.policy_id = @policy_id AND r.status IN ('running', 'soaking', 'halted');
+
+-- name: GetHostRing :one
+-- How many rings the policy has, and the first one that contains the host, or 0.
+SELECT COUNT(*)::INTEGER AS rings, COALESCE(MIN(r.ordinal) FILTER (WHERE EXISTS (
+    SELECT 1 FROM jsonb_array_elements(r.targets) t
+    WHERE (t.value ->> 'type' = 'host' AND t.value ->> 'id' = @host_id::TEXT)
+       OR (t.value ->> 'type' = 'group' AND EXISTS (SELECT 1 FROM host_group_memberships m WHERE m.host_id = @host_id::TEXT AND m.host_group_id = t.value ->> 'id')))), 0)::INTEGER AS host_ring
+FROM rollout_rings r WHERE r.policy_id = @policy_id;

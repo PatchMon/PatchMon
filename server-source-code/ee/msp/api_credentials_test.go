@@ -133,10 +133,10 @@ func (r *rig) apiSide(o *owner, staffID string) apiSide {
 	host, m := o.hosts[0], o.mark
 	id := func() string { return uuid.NewString() }
 	s := apiSide{o, map[string]string{"id": host, "hostId": host, "groupId": o.groupID, "packageId": o.pkgID, "repositoryId": o.repoID, "runId": o.runs[0],
-		"scanId": id(), "ruleId": id(), "alertId": id(), "containerId": id(), "imageId": id(), "policyId": id(), "cveId": strings.ToUpper(o.cve)}}
+		"scanId": id(), "ruleId": id(), "alertId": id(), "containerId": id(), "imageId": id(), "policyId": id(), "cveId": strings.ToUpper(o.cve), "rebootId": id()}}
 	profile := id()
 	r.exec(`UPDATE hosts SET docker_enabled = true, compliance_enabled = true WHERE id = $1`, host)
-	r.insert("host_reboots", map[string]any{"id": id(), "host_id": host, "status": "completed", "source": "manual", "reason": m, "requested_by_user_id": staffID})
+	r.insert("host_reboots", map[string]any{"id": s.params["rebootId"], "host_id": host, "status": "completed", "source": "manual", "reason": m, "requested_by_user_id": staffID})
 	r.insert("compliance_profiles", map[string]any{"id": profile, "name": m + "-profile", "type": "openscap", "updated_at": now})
 	r.insert("compliance_rules", map[string]any{"id": s.params["ruleId"], "profile_id": profile, "rule_ref": m + "-rule", "title": m + "-title", "severity": "high"})
 	r.insert("compliance_scans", map[string]any{"id": s.params["scanId"], "host_id": host, "profile_id": profile, "started_at": now, "completed_at": now, "status": "completed", "total_rules": 1, "failed": 1,
@@ -186,7 +186,7 @@ func TestEveryScopedRouteHasOneScopeAndALimit(t *testing.T) {
 	for _, route := range w.scopedRoutes() {
 		name := route.method + " " + route.pattern
 		scope, ok := apiscope.Find(route.Resource, route.Action)
-		if !ok || scope.Unavailable != "" || !slices.Contains([]apiscope.Limit{apiscope.LimitHost, apiscope.LimitFilter, apiscope.LimitRefuse}, route.Limit) {
+		if !ok || scope.Unavailable != "" || !slices.Contains([]apiscope.Limit{apiscope.LimitHost, apiscope.LimitBody, apiscope.LimitFilter, apiscope.LimitRefuse}, route.Limit) {
 			t.Errorf("%s: scope %s:%s, limit %q", name, route.Resource, route.Action, route.Limit)
 		}
 		used[route.Resource+":"+route.Action] = true
@@ -313,7 +313,7 @@ func TestALimitedCredentialChangesOnlyItsHosts(t *testing.T) {
 		if route.Limit == apiscope.LimitRefuse || route.Limit == apiscope.LimitFilter {
 			want = http.StatusForbidden
 		}
-		body := map[string]any{"friendly_name": "changed", "name": "changed", "host_group_ids": []string{w.beta.groupID}, "action": "resolved"}
+		body := map[string]any{"friendly_name": "changed", "name": "changed", "host_group_ids": []string{w.beta.groupID}, "host_ids": []string{w.alpha.hosts[0], w.beta.hosts[0]}, "action": "resolved"}
 		rec := limited.do(route.method, w.beta.path(route.pattern), body)
 		if rec.Code != want || strings.Contains(rec.Body.String(), "betamark") {
 			t.Errorf("%s %s: %d %s", route.method, route.pattern, rec.Code, rec.Body)
@@ -578,6 +578,7 @@ func TestTheOpenAPIDocumentHasEveryScopedRouteAndField(t *testing.T) {
 	if err := json.Unmarshal(w.do("", http.MethodGet, "/api/v1/openapi.json", "").Body.Bytes(), &spec); err != nil {
 		t.Fatal(err)
 	}
+	w.exec(`UPDATE hosts SET compliance_enabled = true, compliance_on_demand_only = false WHERE id = $1`, w.alpha.hosts[0])
 	paths := spec["paths"].(map[string]any)
 	for _, route := range w.scopedRoutes() {
 		ops, _ := paths["/api"+route.pattern].(map[string]any)

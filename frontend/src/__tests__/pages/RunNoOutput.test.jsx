@@ -7,6 +7,8 @@ import RunDetail from "../../pages/patching/RunDetail";
 
 const getRunById = vi.fn();
 
+vi.mock("../../contexts/ConfirmContext", () => ({ useConfirm: () => vi.fn() }));
+
 vi.mock("../../utils/patchingApi", () => ({
 	patchingAPI: { getRunById: (...args) => getRunById(...args) },
 	buildRunStreamURL: () => "ws://test/stream",

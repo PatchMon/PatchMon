@@ -29,14 +29,15 @@ type APIWritesHandler struct {
 	alerts     *AlertsHandler
 	docker     *DockerHandler
 	patching   *PatchingHandler
+	reboots    *HostRebootsHandler
 	users      *store.UsersStore
 	may        func(r *http.Request, resource, action string) bool
 }
 
 // NewAPIWritesHandler creates the handler for the writes of the scoped API. may says whether the credential also has a scope, because
 // a write shows what is stored only to a credential that may read it.
-func NewAPIWritesHandler(reads *APIReadsHandler, hosts *HostsHandler, groups *HostGroupsHandler, compliance *ComplianceHandler, alerts *AlertsHandler, docker *DockerHandler, patching *PatchingHandler, users *store.UsersStore, may func(r *http.Request, resource, action string) bool) *APIWritesHandler {
-	return &APIWritesHandler{reads: reads, hosts: hosts, groups: groups, compliance: compliance, alerts: alerts, docker: docker, patching: patching, users: users, may: may}
+func NewAPIWritesHandler(reads *APIReadsHandler, hosts *HostsHandler, groups *HostGroupsHandler, compliance *ComplianceHandler, alerts *AlertsHandler, docker *DockerHandler, patching *PatchingHandler, reboots *HostRebootsHandler, users *store.UsersStore, may func(r *http.Request, resource, action string) bool) *APIWritesHandler {
+	return &APIWritesHandler{reads: reads, hosts: hosts, groups: groups, compliance: compliance, alerts: alerts, docker: docker, patching: patching, reboots: reboots, users: users, may: may}
 }
 
 type webAnswer struct {

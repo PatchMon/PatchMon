@@ -570,6 +570,9 @@ describe("client pages", () => {
 		await settle();
 		expect(screen.queryByText("Full advisory")).toBeNull();
 		expectOnlyOpenThings(server);
+		expect(
+			screen.getByText(/^Next: patching, not before Sunday 4 January 2099/),
+		).not.toHaveTextContent("policy");
 	});
 
 	it.each(["notes", "terminal", "activity", "policy", "compliance"])(
@@ -638,9 +641,7 @@ describe("client pages", () => {
 		).toBeGreaterThan(0);
 		await settle();
 		expectOnlyOpenThings(server);
-		expect(
-			screen.queryByRole("navigation", { name: "Patching sections" }),
-		).toBeNull();
+		expect(address()).toMatch(/^\/patching/);
 		expect(screen.queryByText("Needs your approval.")).toBeNull();
 		expect(screen.queryAllByRole("button", { name: /select/i })).toEqual([]);
 	});

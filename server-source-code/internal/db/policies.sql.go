@@ -142,6 +142,24 @@ func (q *Queries) ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicy
 	return holder, err
 }
 
+const confirmScanIntervals = `-- name: ConfirmScanIntervals :exec
+UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW(), compliance_interval_sending_at = NULL,
+    compliance_interval_resent = CASE WHEN h.compliance_interval_resent = t.minutes THEN t.minutes END
+FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::INTEGER[]) AS minutes) t
+WHERE h.id = t.id AND h.compliance_interval_sending_at IS NOT NULL
+`
+
+type ConfirmScanIntervalsParams struct {
+	HostIds []string `json:"host_ids"`
+	Minutes []int32  `json:"minutes"`
+}
+
+// A host whose agent started or whose connection ended since it was taken is left as not told.
+func (q *Queries) ConfirmScanIntervals(ctx context.Context, arg ConfirmScanIntervalsParams) error {
+	_, err := q.db.Exec(ctx, confirmScanIntervals, arg.HostIds, arg.Minutes)
+	return err
+}
+
 const countDefaultPolicyGovernedHosts = `-- name: CountDefaultPolicyGovernedHosts :one
 WITH governed AS (
     SELECT h.id, h.friendly_name FROM hosts h
@@ -302,6 +320,10 @@ func (q *Queries) DeleteExpiredLeases(ctx context.Context, prefix string) error 
 }
 
 const deleteHostPolicyOverride = `-- name: DeleteHostPolicyOverride :execrows
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = NULL, updated_at = NOW()
+    WHERE h.id = $1 AND h.host_down_alerts_enabled IS NOT NULL
+)
 DELETE FROM host_policy_overrides WHERE host_id = $1
 `
 
@@ -369,6 +391,88 @@ type EnsurePolicyPatchBatchParams struct {
 
 func (q *Queries) EnsurePolicyPatchBatch(ctx context.Context, arg EnsurePolicyPatchBatchParams) error {
 	_, err := q.db.Exec(ctx, ensurePolicyPatchBatch, arg.ID, arg.MaxConcurrent, arg.StaggerSeconds)
+	return err
+}
+
+const exportPolicyUpgradeNotes = `-- name: ExportPolicyUpgradeNotes :many
+SELECT n.host_id, h.friendly_name, n.policy_name, n.legacy_timing_kept, n.outcome, n.old_start, n.new_start
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL AND n.kind = $1::TEXT AND n.host_id > $2::TEXT
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY n.host_id
+LIMIT $3::INTEGER
+`
+
+type ExportPolicyUpgradeNotesParams struct {
+	Kind  string `json:"kind"`
+	After string `json:"after"`
+	Lim   int32  `json:"lim"`
+}
+
+type ExportPolicyUpgradeNotesRow struct {
+	HostID           string  `json:"host_id"`
+	FriendlyName     string  `json:"friendly_name"`
+	PolicyName       string  `json:"policy_name"`
+	LegacyTimingKept bool    `json:"legacy_timing_kept"`
+	Outcome          *string `json:"outcome"`
+	OldStart         []byte  `json:"old_start"`
+	NewStart         []byte  `json:"new_start"`
+}
+
+func (q *Queries) ExportPolicyUpgradeNotes(ctx context.Context, arg ExportPolicyUpgradeNotesParams) ([]ExportPolicyUpgradeNotesRow, error) {
+	rows, err := q.db.Query(ctx, exportPolicyUpgradeNotes, arg.Kind, arg.After, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExportPolicyUpgradeNotesRow
+	for rows.Next() {
+		var i ExportPolicyUpgradeNotesRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.FriendlyName,
+			&i.PolicyName,
+			&i.LegacyTimingKept,
+			&i.Outcome,
+			&i.OldStart,
+			&i.NewStart,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const forgetUnreadScanInterval = `-- name: ForgetUnreadScanInterval :exec
+UPDATE hosts SET compliance_interval_resent = compliance_interval_sent, compliance_interval_sent = NULL, compliance_interval_sent_at = NULL
+WHERE api_id = $1 AND compliance_interval_sent_at > NOW() - make_interval(secs => $2::FLOAT8)
+  AND compliance_interval_resent IS DISTINCT FROM compliance_interval_sent
+`
+
+type ForgetUnreadScanIntervalParams struct {
+	ApiID   string  `json:"api_id"`
+	Seconds float64 `json:"seconds"`
+}
+
+// A message sent shortly before a connection ended may never have been read. The same interval is sent a second time
+// only once, or an agent that keeps reconnecting would restart its scan timer each time and never scan.
+func (q *Queries) ForgetUnreadScanInterval(ctx context.Context, arg ForgetUnreadScanIntervalParams) error {
+	_, err := q.db.Exec(ctx, forgetUnreadScanInterval, arg.ApiID, arg.Seconds)
+	return err
+}
+
+const forgetUntoldScanInterval = `-- name: ForgetUntoldScanInterval :exec
+UPDATE hosts SET compliance_interval_sent = NULL WHERE id = $1 AND compliance_interval_sent_at IS NULL
+`
+
+// Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
+func (q *Queries) ForgetUntoldScanInterval(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, forgetUntoldScanInterval, hostID)
 	return err
 }
 
@@ -465,6 +569,29 @@ func (q *Queries) GetGroupWinningPolicySettings(ctx context.Context, hostGroupID
 	return i, err
 }
 
+const getGroupsWinningPolicySettings = `-- name: GetGroupsWinningPolicySettings :one
+SELECT p.id, p.name, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND pa.target_id = ANY($1::TEXT[]) AND NOT p.is_default
+ORDER BY p.priority, p.created_at, p.id
+LIMIT 1
+`
+
+type GetGroupsWinningPolicySettingsRow struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Settings []byte `json:"settings"`
+}
+
+// The policy a host in only these groups would get; keep the ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) GetGroupsWinningPolicySettings(ctx context.Context, hostGroupIds []string) (GetGroupsWinningPolicySettingsRow, error) {
+	row := q.db.QueryRow(ctx, getGroupsWinningPolicySettings, hostGroupIds)
+	var i GetGroupsWinningPolicySettingsRow
+	err := row.Scan(&i.ID, &i.Name, &i.Settings)
+	return i, err
+}
+
 const getHostAgentPermissions = `-- name: GetHostAgentPermissions :one
 SELECT agent_permissions FROM hosts WHERE id = $1
 `
@@ -489,6 +616,25 @@ func (q *Queries) GetHostPolicyOverride(ctx context.Context, hostID string) (Hos
 		&i.LegacyCopy,
 		&i.UpdatedAt,
 	)
+	return i, err
+}
+
+const getHostScanInterval = `-- name: GetHostScanInterval :one
+SELECT (compliance_enabled AND NOT compliance_on_demand_only)::BOOLEAN AS scheduled, compliance_interval_sent AS minutes,
+       (compliance_interval_sent_at IS NOT NULL)::BOOLEAN AS told
+FROM hosts WHERE id = $1
+`
+
+type GetHostScanIntervalRow struct {
+	Scheduled bool   `json:"scheduled"`
+	Minutes   *int32 `json:"minutes"`
+	Told      bool   `json:"told"`
+}
+
+func (q *Queries) GetHostScanInterval(ctx context.Context, hostID string) (GetHostScanIntervalRow, error) {
+	row := q.db.QueryRow(ctx, getHostScanInterval, hostID)
+	var i GetHostScanIntervalRow
+	err := row.Scan(&i.Scheduled, &i.Minutes, &i.Told)
 	return i, err
 }
 
@@ -683,6 +829,47 @@ func (q *Queries) ListAllHostIDs(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssignedSections = `-- name: ListAssignedSections :many
+SELECT pa.target_type, pa.target_id, p.id AS policy_id,
+       jsonb_strip_nulls(jsonb_build_object('integrations', p.settings -> 'integrations', 'reporting', p.settings -> 'reporting'))::jsonb AS sections
+FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+WHERE NOT p.is_default
+ORDER BY pa.target_type, pa.target_id, p.priority, p.created_at, p.id
+`
+
+type ListAssignedSectionsRow struct {
+	TargetType string `json:"target_type"`
+	TargetID   string `json:"target_id"`
+	PolicyID   string `json:"policy_id"`
+	Sections   []byte `json:"sections"`
+}
+
+// Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListAssignedSections(ctx context.Context) ([]ListAssignedSectionsRow, error) {
+	rows, err := q.db.Query(ctx, listAssignedSections)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAssignedSectionsRow
+	for rows.Next() {
+		var i ListAssignedSectionsRow
+		if err := rows.Scan(
+			&i.TargetType,
+			&i.TargetID,
+			&i.PolicyID,
+			&i.Sections,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1327,6 +1514,68 @@ func (q *Queries) ListPolicyIDsWithRings(ctx context.Context) ([]string, error) 
 	return items, nil
 }
 
+const listPolicyReportingLayers = `-- name: ListPolicyReportingLayers :many
+WITH reporting_policies AS (
+    SELECT pa.target_type, pa.target_id FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default AND p.settings ? 'reporting'
+), cand AS (
+    SELECT host_id FROM host_policy_overrides WHERE settings ? 'reporting'
+    UNION
+    SELECT target_id FROM reporting_policies WHERE target_type = 'host'
+    UNION
+    SELECT m.host_id FROM reporting_policies r JOIN host_group_memberships m ON m.host_group_id = r.target_id WHERE r.target_type = 'group'
+)
+SELECT c.host_id::TEXT AS host_id, (COALESCE(o.settings -> 'reporting', '{}'))::jsonb AS override_reporting,
+       COALESCE(w.id, '')::TEXT AS policy_id, (COALESCE(w.settings -> 'reporting', '{}'))::jsonb AS policy_reporting
+FROM cand c
+LEFT JOIN host_policy_overrides o ON o.host_id = c.host_id
+LEFT JOIN LATERAL (
+    SELECT p.id, p.settings
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = c.host_id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = c.host_id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE $1::TEXT[] IS NULL OR c.host_id = ANY($1::TEXT[])
+`
+
+type ListPolicyReportingLayersRow struct {
+	HostID            string `json:"host_id"`
+	OverrideReporting []byte `json:"override_reporting"`
+	PolicyID          string `json:"policy_id"`
+	PolicyReporting   []byte `json:"policy_reporting"`
+}
+
+// Only hosts whose override or an assigned policy has a reporting section. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListPolicyReportingLayers(ctx context.Context, hostIds []string) ([]ListPolicyReportingLayersRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyReportingLayers, hostIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyReportingLayersRow
+	for rows.Next() {
+		var i ListPolicyReportingLayersRow
+		if err := rows.Scan(
+			&i.HostID,
+			&i.OverrideReporting,
+			&i.PolicyID,
+			&i.PolicyReporting,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPolicyScheduleLayers = `-- name: ListPolicyScheduleLayers :many
 SELECT h.id AS host_id, h.agent_permissions, h.status AS host_status, h.os_type AS host_os_type, h.package_manager AS host_package_manager,
        COALESCE(o.settings, '{}'::jsonb) AS override_settings,
@@ -1410,10 +1659,190 @@ func (q *Queries) ListPolicyScheduleLayers(ctx context.Context, hostIds []string
 	return items, nil
 }
 
-const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.created_at, x.host_friendly_name
+const listPolicyUpgradeNoteGroups = `-- name: ListPolicyUpgradeNoteGroups :many
+SELECT md5(jsonb_build_array(n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept)::TEXT)::TEXT AS group_key, n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept,
+       count(*)::INTEGER AS hosts, (count(*) OVER ())::INTEGER AS total
+FROM policy_upgrade_notes n
+WHERE n.acknowledged_at IS NULL AND n.kind = $1::TEXT
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+GROUP BY n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept
+ORDER BY hosts DESC, n.policy_name, group_key
+LIMIT $3::INTEGER OFFSET $2::INTEGER
+`
+
+type ListPolicyUpgradeNoteGroupsParams struct {
+	Kind string `json:"kind"`
+	Off  int32  `json:"off"`
+	Lim  int32  `json:"lim"`
+}
+
+type ListPolicyUpgradeNoteGroupsRow struct {
+	GroupKey         string  `json:"group_key"`
+	Outcome          *string `json:"outcome"`
+	OldStart         []byte  `json:"old_start"`
+	NewStart         []byte  `json:"new_start"`
+	PolicyID         *string `json:"policy_id"`
+	PolicyName       string  `json:"policy_name"`
+	LegacyTimingKept bool    `json:"legacy_timing_kept"`
+	Hosts            int32   `json:"hosts"`
+	Total            int32   `json:"total"`
+}
+
+func (q *Queries) ListPolicyUpgradeNoteGroups(ctx context.Context, arg ListPolicyUpgradeNoteGroupsParams) ([]ListPolicyUpgradeNoteGroupsRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyUpgradeNoteGroups, arg.Kind, arg.Off, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyUpgradeNoteGroupsRow
+	for rows.Next() {
+		var i ListPolicyUpgradeNoteGroupsRow
+		if err := rows.Scan(
+			&i.GroupKey,
+			&i.Outcome,
+			&i.OldStart,
+			&i.NewStart,
+			&i.PolicyID,
+			&i.PolicyName,
+			&i.LegacyTimingKept,
+			&i.Hosts,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPolicyUpgradeNoteHosts = `-- name: ListPolicyUpgradeNoteHosts :many
+SELECT n.id, n.host_id, h.friendly_name, (count(*) OVER ())::INTEGER AS total
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL AND n.kind = $1::TEXT
+  AND md5(jsonb_build_array(n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept)::TEXT) = $2::TEXT
+  AND ($3::TEXT = '' OR h.friendly_name ILIKE '%' || $3 || '%' OR h.hostname ILIKE '%' || $3 || '%')
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY lower(h.friendly_name), n.host_id
+LIMIT $5::INTEGER OFFSET $4::INTEGER
+`
+
+type ListPolicyUpgradeNoteHostsParams struct {
+	Kind     string `json:"kind"`
+	GroupKey string `json:"group_key"`
+	Search   string `json:"search"`
+	Off      int32  `json:"off"`
+	Lim      int32  `json:"lim"`
+}
+
+type ListPolicyUpgradeNoteHostsRow struct {
+	ID           string `json:"id"`
+	HostID       string `json:"host_id"`
+	FriendlyName string `json:"friendly_name"`
+	Total        int32  `json:"total"`
+}
+
+func (q *Queries) ListPolicyUpgradeNoteHosts(ctx context.Context, arg ListPolicyUpgradeNoteHostsParams) ([]ListPolicyUpgradeNoteHostsRow, error) {
+	rows, err := q.db.Query(ctx, listPolicyUpgradeNoteHosts,
+		arg.Kind,
+		arg.GroupKey,
+		arg.Search,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListPolicyUpgradeNoteHostsRow
+	for rows.Next() {
+		var i ListPolicyUpgradeNoteHostsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.HostID,
+			&i.FriendlyName,
+			&i.Total,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listScanIntervalsToSend = `-- name: ListScanIntervalsToSend :many
+WITH d AS (SELECT (settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER AS minutes FROM policies WHERE is_default)
+SELECT x.id, x.api_id, x.minutes::INTEGER AS minutes
 FROM (
-    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.created_at, h.friendly_name AS host_friendly_name,
+    SELECT h.id, h.api_id, h.compliance_interval_sent,
+           COALESCE((o.settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER,
+                    (w.settings -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER,
+                    (SELECT minutes FROM d), $1::INTEGER) AS minutes
+    FROM hosts h
+    LEFT JOIN host_policy_overrides o ON o.host_id = h.id
+    LEFT JOIN LATERAL (
+        SELECT p.settings
+        FROM policy_assignments pa
+        JOIN policies p ON p.id = pa.policy_id
+        WHERE NOT p.is_default
+          AND ((pa.target_type = 'host' AND pa.target_id = h.id)
+               OR (pa.target_type = 'group' AND EXISTS (
+                    SELECT 1 FROM host_group_memberships m WHERE m.host_id = h.id AND m.host_group_id = pa.target_id)))
+        ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+        LIMIT 1
+    ) w ON EXISTS (SELECT 1 FROM policies s WHERE NOT s.is_default AND s.settings -> 'integrations' ? 'compliance_scan_interval_minutes')
+    WHERE h.compliance_enabled AND NOT h.compliance_on_demand_only
+      AND (h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour')
+      AND ($2::TEXT IS NULL OR h.api_id = $2::TEXT)
+) x
+WHERE x.compliance_interval_sent IS DISTINCT FROM x.minutes
+ORDER BY x.id
+`
+
+type ListScanIntervalsToSendParams struct {
+	Fallback int32   `json:"fallback"`
+	ApiID    *string `json:"api_id"`
+}
+
+type ListScanIntervalsToSendRow struct {
+	ID      string `json:"id"`
+	ApiID   string `json:"api_id"`
+	Minutes int32  `json:"minutes"`
+}
+
+// Hosts that scan on a schedule and were last told another interval than their policies give them now. Keep the ORDER BY
+// in step with GetAssignedPolicyForHost. Assignments are looked up only when a policy other than the default sets an interval.
+func (q *Queries) ListScanIntervalsToSend(ctx context.Context, arg ListScanIntervalsToSendParams) ([]ListScanIntervalsToSendRow, error) {
+	rows, err := q.db.Query(ctx, listScanIntervalsToSend, arg.Fallback, arg.ApiID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListScanIntervalsToSendRow
+	for rows.Next() {
+		var i ListScanIntervalsToSendRow
+		if err := rows.Scan(&i.ID, &i.ApiID, &i.Minutes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listUnacknowledgedPolicyUpgradeNotes = `-- name: ListUnacknowledgedPolicyUpgradeNotes :many
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.old_start, x.new_start, x.created_at, x.host_friendly_name
+FROM (
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.old_start, n.new_start, n.created_at, h.friendly_name AS host_friendly_name,
            row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
     FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
     WHERE n.acknowledged_at IS NULL
@@ -1432,6 +1861,8 @@ type ListUnacknowledgedPolicyUpgradeNotesRow struct {
 	LegacyTimingKept bool             `json:"legacy_timing_kept"`
 	Kind             string           `json:"kind"`
 	Outcome          *string          `json:"outcome"`
+	OldStart         []byte           `json:"old_start"`
+	NewStart         []byte           `json:"new_start"`
 	CreatedAt        pgtype.Timestamp `json:"created_at"`
 	HostFriendlyName string           `json:"host_friendly_name"`
 }
@@ -1453,6 +1884,8 @@ func (q *Queries) ListUnacknowledgedPolicyUpgradeNotes(ctx context.Context, perK
 			&i.LegacyTimingKept,
 			&i.Kind,
 			&i.Outcome,
+			&i.OldStart,
+			&i.NewStart,
 			&i.CreatedAt,
 			&i.HostFriendlyName,
 		); err != nil {
@@ -1568,6 +2001,47 @@ func (q *Queries) PolicyFireHasOtherRun(ctx context.Context, arg PolicyFireHasOt
 	return column_1, err
 }
 
+const policyWindowState = `-- name: PolicyWindowState :one
+SELECT EXISTS (SELECT 1 FROM policy_fires f WHERE f.policy_id = $1 AND f.fire_at = $2)::BOOLEAN AS fired,
+       EXISTS (SELECT 1 FROM policy_fire_hosts c WHERE c.policy_id = $1 AND c.fire_at = $2 AND c.host_id = $3
+               AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => $4::FLOAT8)
+                    OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id)))::BOOLEAN AS covered
+`
+
+type PolicyWindowStateParams struct {
+	PolicyID     string           `json:"policy_id"`
+	FireAt       pgtype.Timestamp `json:"fire_at"`
+	HostID       string           `json:"host_id"`
+	StaleSeconds float64          `json:"stale_seconds"`
+}
+
+type PolicyWindowStateRow struct {
+	Fired   bool `json:"fired"`
+	Covered bool `json:"covered"`
+}
+
+// Whether the window of fire_at has fired, and whether the host has had its turn in it. Keep covered in step with ListPolicyFireCoveredHosts.
+func (q *Queries) PolicyWindowState(ctx context.Context, arg PolicyWindowStateParams) (PolicyWindowStateRow, error) {
+	row := q.db.QueryRow(ctx, policyWindowState,
+		arg.PolicyID,
+		arg.FireAt,
+		arg.HostID,
+		arg.StaleSeconds,
+	)
+	var i PolicyWindowStateRow
+	err := row.Scan(&i.Fired, &i.Covered)
+	return i, err
+}
+
+const recheckScanInterval = `-- name: RecheckScanInterval :exec
+UPDATE hosts SET compliance_interval_recheck_at = NOW() WHERE id = $1
+`
+
+func (q *Queries) RecheckScanInterval(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, recheckScanInterval, hostID)
+	return err
+}
+
 const refusePolicyFireHost = `-- name: RefusePolicyFireHost :exec
 UPDATE policy_fire_hosts SET refusal = $1, patch_run_id = NULL
 WHERE policy_id = $2 AND fire_at = $3 AND host_id = $4 AND patch_run_id = $5
@@ -1664,6 +2138,15 @@ func (q *Queries) ReleasePolicySchedulerLease(ctx context.Context, arg ReleasePo
 	return err
 }
 
+const releaseScanIntervals = `-- name: ReleaseScanIntervals :exec
+UPDATE hosts SET compliance_interval_sending_at = NULL WHERE id = ANY($1::TEXT[])
+`
+
+func (q *Queries) ReleaseScanIntervals(ctx context.Context, hostIds []string) error {
+	_, err := q.db.Exec(ctx, releaseScanIntervals, hostIds)
+	return err
+}
+
 const restorePolicyHostTrigger = `-- name: RestorePolicyHostTrigger :exec
 UPDATE policy_host_triggers
 SET policy_id = $1, fingerprint = $2, attempts = $3, attempted_at = $4, patch_run_id = NULL, refusal = NULL
@@ -1691,6 +2174,17 @@ func (q *Queries) RestorePolicyHostTrigger(ctx context.Context, arg RestorePolic
 	return err
 }
 
+const scanIntervalAgentStarted = `-- name: ScanIntervalAgentStarted :exec
+UPDATE hosts SET compliance_interval_sent = NULL, compliance_interval_sent_at = NULL, compliance_interval_recheck_at = NULL,
+    compliance_interval_sending_at = NULL, compliance_interval_resent = NULL
+WHERE id = $1 AND compliance_interval_recheck_at IS NOT NULL
+`
+
+func (q *Queries) ScanIntervalAgentStarted(ctx context.Context, hostID string) error {
+	_, err := q.db.Exec(ctx, scanIntervalAgentStarted, hostID)
+	return err
+}
+
 const setPolicyPriority = `-- name: SetPolicyPriority :execrows
 UPDATE policies SET priority = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND NOT is_default
 `
@@ -1708,10 +2202,60 @@ func (q *Queries) SetPolicyPriority(ctx context.Context, arg SetPolicyPriorityPa
 	return result.RowsAffected(), nil
 }
 
+const stopScanIntervalSend = `-- name: StopScanIntervalSend :exec
+UPDATE hosts SET compliance_interval_sending_at = NULL WHERE api_id = $1 AND compliance_interval_sending_at IS NOT NULL
+`
+
+func (q *Queries) StopScanIntervalSend(ctx context.Context, apiID string) error {
+	_, err := q.db.Exec(ctx, stopScanIntervalSend, apiID)
+	return err
+}
+
+const takeScanIntervals = `-- name: TakeScanIntervals :many
+UPDATE hosts h SET compliance_interval_sending_at = NOW()
+FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::INTEGER[]) AS minutes) t
+WHERE h.id = t.id AND h.compliance_interval_sent IS DISTINCT FROM t.minutes
+  AND (h.compliance_interval_sending_at IS NULL OR h.compliance_interval_sending_at < NOW() - INTERVAL '1 minute')
+RETURNING h.id
+`
+
+type TakeScanIntervalsParams struct {
+	HostIds []string `json:"host_ids"`
+	Minutes []int32  `json:"minutes"`
+}
+
+// Taken before the messages go out, so that two senders never both tell an agent. A server that stops while it sends
+// leaves the mark, and after a minute the agent is told again. Returns the hosts this sender took.
+func (q *Queries) TakeScanIntervals(ctx context.Context, arg TakeScanIntervalsParams) ([]string, error) {
+	rows, err := q.db.Query(ctx, takeScanIntervals, arg.HostIds, arg.Minutes)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updatePolicy = `-- name: UpdatePolicy :exec
+WITH follows AS (
+    UPDATE settings SET
+        default_compliance_mode = CASE $4::jsonb -> 'integrations' ->> 'compliance_mode' WHEN 'off' THEN 'disabled' WHEN 'scheduled' THEN 'enabled' ELSE 'on-demand' END,
+        compliance_scan_interval = COALESCE(($4::jsonb -> 'integrations' ->> 'compliance_scan_interval_minutes')::INTEGER, 1440)
+    WHERE EXISTS (SELECT 1 FROM policies d WHERE d.id = $5 AND d.is_default)
+)
 UPDATE policies SET name = $1, description = $2, priority = $3, settings = $4,
        updated_at = CURRENT_TIMESTAMP
-WHERE id = $5
+WHERE policies.id = $5
 `
 
 type UpdatePolicyParams struct {
@@ -1722,6 +2266,7 @@ type UpdatePolicyParams struct {
 	ID          string  `json:"id"`
 }
 
+// The old settings columns follow the default policy, for older API clients and an older server on the same database.
 func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) error {
 	_, err := q.db.Exec(ctx, updatePolicy,
 		arg.Name,
@@ -1734,6 +2279,12 @@ func (q *Queries) UpdatePolicy(ctx context.Context, arg UpdatePolicyParams) erro
 }
 
 const upsertHostPolicyOverride = `-- name: UpsertHostPolicyOverride :exec
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = v.enabled, updated_at = NOW()
+    FROM (SELECT CASE jsonb_typeof($2::jsonb -> 'reporting' -> 'host_down_alerts') WHEN 'boolean'
+                 THEN ($2::jsonb -> 'reporting' -> 'host_down_alerts')::BOOLEAN END AS enabled) v
+    WHERE h.id = $1 AND h.host_down_alerts_enabled IS DISTINCT FROM v.enabled
+)
 INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
 VALUES ($1, $2, false, CURRENT_TIMESTAMP)
 ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP
@@ -1744,6 +2295,7 @@ type UpsertHostPolicyOverrideParams struct {
 	Settings []byte `json:"settings"`
 }
 
+// hosts.host_down_alerts_enabled follows the override, for older API clients and an older server on the same database.
 func (q *Queries) UpsertHostPolicyOverride(ctx context.Context, arg UpsertHostPolicyOverrideParams) error {
 	_, err := q.db.Exec(ctx, upsertHostPolicyOverride, arg.HostID, arg.Settings)
 	return err

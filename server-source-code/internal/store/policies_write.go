@@ -347,7 +347,7 @@ func (s *PoliciesStore) HostIDsInGroup(ctx context.Context, groupID string) ([]s
 }
 
 // EditHostOverride rewrites the host's override in one policy write: edit gets the current settings (nil
-// when there is none) and returns the new ones, so two edits at once never lose either.
+// when there is none) and returns the new ones, so two edits at once never lose either. Returning nil removes the override.
 func (s *PoliciesStore) EditHostOverride(ctx context.Context, hostID string, edit func([]byte) ([]byte, error), check PolicyWriteCheck) error {
 	err := policyWrite(ctx, s.db.DB(ctx), check, func(tx pgx.Tx, q *db.Queries) error {
 		if _, err := tx.Exec(ctx, "SELECT 1 FROM hosts WHERE id = $1 FOR UPDATE", hostID); err != nil {
@@ -365,7 +365,12 @@ func (s *PoliciesStore) EditHostOverride(ctx context.Context, hostID string, edi
 		if err != nil {
 			return err
 		}
-		if err := q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: next}); err != nil {
+		if next == nil {
+			_, err = q.DeleteHostPolicyOverride(ctx, hostID)
+		} else {
+			err = q.UpsertHostPolicyOverride(ctx, db.UpsertHostPolicyOverrideParams{HostID: hostID, Settings: next})
+		}
+		if err != nil {
 			return err
 		}
 		return q.AcknowledgeClearedLegacyIntegrationsNote(ctx, hostID)
@@ -391,4 +396,32 @@ func (s *PoliciesStore) WinningPolicies(ctx context.Context, hostIDs []string) (
 		out[r.HostID] = r.PolicyID
 	}
 	return out, nil
+}
+
+// EditDefaultPolicy rewrites the default policy's settings in one policy write; edit gets the current document. A nil
+// result changes nothing.
+func (s *PoliciesStore) EditDefaultPolicy(ctx context.Context, edit func([]byte) ([]byte, error), check PolicyWriteCheck) error {
+	return policyWrite(ctx, s.db.DB(ctx), check, func(tx pgx.Tx, q *db.Queries) error {
+		if err := Policies.lock(ctx, tx); err != nil {
+			return err
+		}
+		def, err := q.GetDefaultPolicy(ctx)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrPolicyNotFound
+		}
+		if err != nil {
+			return err
+		}
+		cur, err := q.GetPolicyForUpdate(ctx, def.ID)
+		if err != nil {
+			return err
+		}
+		next, err := edit(cur.Settings)
+		if err != nil || next == nil {
+			return err
+		}
+		return Policies.guarded(ctx, tx, cur.ID, func() error {
+			return q.UpdatePolicy(ctx, db.UpdatePolicyParams{ID: cur.ID, Name: cur.Name, Description: cur.Description, Priority: cur.Priority, Settings: next})
+		})
+	})
 }

@@ -9,6 +9,8 @@ export const HOSTS_SORT_FIELDS = {
 	hostname: "hostname",
 	integrations: "integrations",
 	ip: "ip",
+	last_patch_status: "last_patch_status",
+	last_patched: "last_patched",
 	last_update: "last_update",
 	needs_reboot: "needs_reboot",
 	notes: "notes",

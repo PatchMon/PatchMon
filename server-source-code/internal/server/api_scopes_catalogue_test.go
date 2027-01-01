@@ -69,8 +69,8 @@ func TestTheScopeCatalogueShowsWhatTheCallerCanGive(t *testing.T) {
 		"host_group:get": "",
 		"alert:manage":   "Your role needs the permission Manage Alerts",
 		"patching:get":   "",
-		"patching:run":   "Not available in this version yet",
-		"reboot:run":     "Not available in this version yet",
+		"patching:run":   "Your role needs the permission Manage Patching",
+		"reboot:run":     "Your role needs the permission Reboot Hosts",
 	} {
 		if r, ok := got[scope]; !ok || r != reason {
 			t.Errorf("%s: %q, want %q", scope, r, reason)

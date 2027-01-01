@@ -431,3 +431,42 @@ func TestATimedSendLeavesNoDeadlineBehind(t *testing.T) {
 		}
 	}
 }
+
+func TestAConfirmedSendNeedsTheOtherServerToHaveWrittenIt(t *testing.T) {
+	t.Parallel()
+	sender, published := newForwardingRegistry(t, "pod-a")
+	sender.mu.Lock()
+	sender.meta["api-1"] = ConnectionInfo{Connected: true, Scope: "a.example.test"}
+	sender.podMap["api-1"] = "pod-b"
+	sender.mu.Unlock()
+	peer := New()
+	peer.podID, peer.distCtx, peer.rdb = "pod-b", context.Background(), sender.rdb
+	conn, got := newAgentSocket(t)
+	peer.Register("api-1", true, "a.example.test")
+	peer.SetConnection("api-1", conn)
+
+	sends := func(handle func(envelope string)) error {
+		go func() {
+			if envelope, ok := received(published, 5*time.Second); ok {
+				handle(envelope)
+			}
+		}()
+		return sender.SendJSONConfirmed(t.Context(), "api-1", "a.example.test", "x", time.Second)
+	}
+	if err := sends(func(e string) { peer.handlePubSubMessage("agent:pod:pod-b", []byte(e)) }); err != nil {
+		t.Errorf("the other server wrote it: %v", err)
+	}
+	if m, ok := received(got, 2*time.Second); !ok || m != `"x"` {
+		t.Errorf("the agent got %q, %v", m, ok)
+	}
+	if err := sends(func(string) {}); !errors.Is(err, ErrNotConfirmed) {
+		t.Errorf("published, but nobody wrote it: %v", err)
+	}
+	_ = conn.Close()
+	if err := sends(func(e string) { peer.handlePubSubMessage("agent:pod:pod-b", []byte(e)) }); !errors.Is(err, ErrNotConfirmed) {
+		t.Errorf("the other server's connection is dead: %v", err)
+	}
+	if err := sender.SendJSONConfirmed(t.Context(), "api-1", "b.example.test", "x", time.Second); !errors.Is(err, ErrNotConnected) {
+		t.Errorf("another scope: %v", err)
+	}
+}

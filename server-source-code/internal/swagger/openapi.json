@@ -60,6 +60,34 @@
 					}
 				}
 			},
+			"ScopedRebootNotPossible": {
+				"description": "The host cannot be rebooted: reboots are turned off, the host's policy.yaml forbids them or its agent is too old",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": {
+								"error": { "type": "string" },
+								"code": {
+									"type": "string",
+									"description": "reboots_disabled, reboot_not_permitted or agent_update_required"
+								}
+							}
+						}
+					}
+				}
+			},
+			"ScopedServerError": {
+				"description": "PatchMon could not do this. Nothing is kept for an Idempotency-Key, unless the work ran out of time",
+				"content": {
+					"application/json": {
+						"schema": {
+							"type": "object",
+							"properties": { "error": { "type": "string" } }
+						}
+					}
+				}
+			},
 			"ScopedConflict": {
 				"description": "Not possible now. error says why",
 				"content": {
@@ -68,6 +96,11 @@
 							"type": "object",
 							"properties": {
 								"error": { "type": "string" },
+								"code": { "type": "string" },
+								"run_id": {
+									"type": "string",
+									"description": "For a run that was retried already"
+								},
 								"reason": { "type": "string" }
 							}
 						}
@@ -1032,7 +1065,7 @@
 			"patch": {
 				"tags": ["Scoped API - Hosts"],
 				"summary": "Change the friendly name, notes or host groups of a host",
-				"description": "Change the friendly name, notes or host groups of a host. What is not sent stays as it is. Without the scope host:get the answer has only the ID and what was sent. Either every change is made or none. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope host:edit.",
+				"description": "Change the friendly name, notes or host groups of a host. The groups also decide which Host Policy applies to it: a change that would start or alter automatic patch runs also needs the scope patching:run, one whose runs reboot also reboot:run, and one that would drop the need for a second approver is refused. What is not sent stays as it is. Without the scope host:get the answer has only the ID and what was sent. Either every change is made or none. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope host:edit.",
 				"security": [{ "basicAuth": [] }],
 				"parameters": [
 					{
@@ -1952,6 +1985,161 @@
 			}
 		},
 		"/api/patching/runs": {
+			"post": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "Start patch runs on many hosts",
+				"description": "Start one patch run for each host, as one batch. When one of the hosts does not exist or is outside the credential's host groups, the answer is 404 and nothing is started. A host that cannot be patched now is listed in skipped. The answer is 202 also when every host was skipped, so look at runs. A field that is not listed is refused. Needs the scope patching:run.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "1 to 200 characters. For 24 hours the same request with the same key gets the first good answer, with the header Idempotent-Replayed: true, and nothing is started again. A refusal is not kept, so the same key can be sent again after it. 409 with the code idempotency_key_reused: the key was used for another request. idempotency_key_in_use: the first request is still at work, try again after Retry-After seconds. idempotency_outcome_unknown: the first request has had no answer for 6 minutes, so it has ended and what it did is not known. Look at GET /api/patching/runs?started_by_this_credential=true, or at GET /api/reboots, and use a new key if the work is still needed",
+						"schema": { "type": "string", "maxLength": 200 }
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"host_ids": {
+										"type": "array",
+										"items": { "type": "string" },
+										"minItems": 1,
+										"maxItems": 500
+									},
+									"updates": {
+										"type": "string",
+										"description": "all installs every pending update. On Windows that is Windows Updates and applications (winget), on macOS Homebrew formulae and casks, App Store apps and system updates: what the web page ticks by default. security installs the pending security updates, 100 at most in one run",
+										"enum": ["all", "security", "packages"]
+									},
+									"package_names": {
+										"type": "array",
+										"items": { "type": "string" },
+										"maxItems": 100,
+										"description": "Only with updates: packages"
+									},
+									"reboot_policy": {
+										"type": "string",
+										"description": "never unless sent. The others also need the scope reboot:run, and an owner who may reboot hosts",
+										"enum": ["never", "if_required", "always"]
+									},
+									"start": {
+										"type": "string",
+										"description": "policy, unless sent, follows the host's policy for runs that are started by hand. now starts at once",
+										"enum": ["policy", "now"]
+									},
+									"wait_for_approval": {
+										"type": "boolean",
+										"description": "Create the run, but wait until somebody approves it in PatchMon"
+									},
+									"max_concurrent": {
+										"type": "integer",
+										"minimum": 1,
+										"maximum": 50,
+										"description": "Runs at the same time: 5 unless sent"
+									},
+									"stagger_seconds": {
+										"type": "integer",
+										"minimum": 0,
+										"maximum": 3600,
+										"description": "Time between the starts of two hosts"
+									}
+								},
+								"required": ["host_ids", "updates"]
+							}
+						}
+					}
+				},
+				"responses": {
+					"202": {
+						"headers": {
+							"Idempotent-Replayed": {
+								"description": "true when this is the kept answer of an earlier request with the same Idempotency-Key",
+								"schema": { "type": "string" }
+							}
+						},
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"batch_id": { "type": "string" },
+										"max_concurrent": { "type": "integer" },
+										"stagger_seconds": { "type": "integer" },
+										"runs": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"run_id": { "type": "string" },
+													"host_id": { "type": "string" },
+													"status": {
+														"type": "string",
+														"description": "queued, scheduled, pending_approval or pending_validation"
+													},
+													"run_at": {
+														"type": "string",
+														"description": "When it starts. null while it waits for approval",
+														"format": "date-time",
+														"nullable": true
+													},
+													"pending_approval": {
+														"type": "boolean",
+														"description": "true when the run waits until it is approved in PatchMon. When the host's policy asks for a second person, that cannot be the credential's owner, and message says so"
+													},
+													"warnings": {
+														"type": "array",
+														"items": {
+															"type": "object",
+															"properties": {
+																"code": {
+																	"type": "string",
+																	"description": "snapshot_not_ready or more_security_updates"
+																},
+																"message": { "type": "string" }
+															}
+														},
+														"description": "What to know about the run, such as that no snapshot will be taken. Empty when there is nothing"
+													},
+													"message": { "type": "string" }
+												}
+											}
+										},
+										"skipped": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"host_id": { "type": "string" },
+													"error": { "type": "string" },
+													"code": {
+														"type": "string",
+														"description": "There for refusals that a program can act on, such as active_run, manual_start_unset or snapshot_not_ready. server_error: PatchMon could not do it, try again"
+													}
+												}
+											}
+										}
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"500": { "$ref": "#/components/responses/ScopedServerError" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			},
 			"get": {
 				"tags": ["Scoped API - Patching"],
 				"summary": "List patch runs, the newest first",
@@ -1980,6 +2168,18 @@
 						"name": "dry_run",
 						"in": "query",
 						"description": "Is a dry run: true or false",
+						"schema": { "type": "boolean" }
+					},
+					{
+						"name": "batch_id",
+						"in": "query",
+						"description": "Only the runs of this batch",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "started_by_this_credential",
+						"in": "query",
+						"description": "true: only runs that were started with this credential. false: only the others",
 						"schema": { "type": "boolean" }
 					},
 					{
@@ -2079,6 +2279,15 @@
 													"updated_at": {
 														"type": "string",
 														"format": "date-time"
+													},
+													"used_by_run_id": {
+														"type": "string",
+														"nullable": true,
+														"description": "For a dry run with the status approved: the patch run that came of it."
+													},
+													"used_without_approval": {
+														"type": "boolean",
+														"description": "true for a dry run that a run used directly, without an approval"
 													},
 													"validation_run_id": {
 														"type": "string",
@@ -2211,6 +2420,15 @@
 														"type": "string",
 														"format": "date-time"
 													},
+													"used_by_run_id": {
+														"type": "string",
+														"nullable": true,
+														"description": "For a dry run with the status approved: the patch run that came of it."
+													},
+													"used_without_approval": {
+														"type": "boolean",
+														"description": "true for a dry run that a run used directly, without an approval"
+													},
 													"validation_run_id": {
 														"type": "string",
 														"nullable": true
@@ -2336,6 +2554,15 @@
 										},
 										"status": { "type": "string" },
 										"updated_at": { "type": "string", "format": "date-time" },
+										"used_by_run_id": {
+											"type": "string",
+											"nullable": true,
+											"description": "For a dry run with the status approved: the patch run that came of it."
+										},
+										"used_without_approval": {
+											"type": "boolean",
+											"description": "true for a dry run that a run used directly, without an approval"
+										},
 										"validation_run_id": { "type": "string", "nullable": true }
 									}
 								}
@@ -2376,9 +2603,41 @@
 										"agent_connected": { "type": "boolean" },
 										"host_id": { "type": "string" },
 										"host_name": { "type": "string", "nullable": true },
+										"patch_all": {
+											"type": "object",
+											"nullable": true,
+											"description": "How many updates a run that installs everything would install, and how many it leaves out, by reason: driver, optional, feature_upgrade, store_app, not_patchable. null for hosts that are not Windows, or when it could not be counted.",
+											"properties": {
+												"updates": { "type": "integer" },
+												"apps": { "type": "integer" },
+												"left_out": {
+													"type": "object",
+													"additionalProperties": { "type": "integer" }
+												}
+											}
+										},
 										"patch_delay_type": { "type": "string", "nullable": true },
 										"policy_id": { "type": "string", "nullable": true },
 										"policy_name": { "type": "string", "nullable": true },
+										"timing_source": {
+											"type": "object",
+											"description": "Where the timing for runs that are started by hand comes from",
+											"properties": {
+												"kind": { "type": "string" },
+												"policy_id": { "type": "string" },
+												"policy_name": { "type": "string" },
+												"group_id": {
+													"type": "string",
+													"description": "Only for a group that the credential reaches"
+												},
+												"group_name": { "type": "string" }
+											}
+										},
+										"timing_error": {
+											"type": "string",
+											"nullable": true,
+											"description": "Why the policy gives no start time. A run can then only be started with start: now"
+										},
 										"run_at_iso": {
 											"type": "string",
 											"format": "date-time",
@@ -2469,6 +2728,26 @@
 										"schedule": {
 											"type": "object",
 											"properties": {
+												"timing_source": {
+													"type": "object",
+													"description": "Where the timing for runs that are started by hand comes from",
+													"properties": {
+														"kind": { "type": "string" },
+														"policy_id": { "type": "string" },
+														"policy_name": { "type": "string" },
+														"group_id": {
+															"type": "string",
+															"description": "Only for a group that the credential reaches"
+														},
+														"group_name": { "type": "string" }
+													}
+												},
+												"timing_error": {
+													"type": "string",
+													"nullable": true,
+													"description": "Why the policy gives no start time. A run can then only be started with start: now"
+												},
+												"policy_id": { "type": "string", "nullable": true },
 												"delayed": { "type": "boolean" },
 												"patch_delay_type": {
 													"type": "string",
@@ -2493,6 +2772,392 @@
 					"403": { "$ref": "#/components/responses/ScopedForbidden" },
 					"404": { "$ref": "#/components/responses/ScopedNotFound" },
 					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/patching/dry_run": {
+			"post": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "Start a dry run on a host",
+				"description": "Start a dry run, which installs nothing. Updates of all packages can be tried only on Windows and macOS. A field that is not listed is refused. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope patching:dry_run.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "1 to 200 characters. For 24 hours the same request with the same key gets the first good answer, with the header Idempotent-Replayed: true, and nothing is started again. A refusal is not kept, so the same key can be sent again after it. 409 with the code idempotency_key_reused: the key was used for another request. idempotency_key_in_use: the first request is still at work, try again after Retry-After seconds. idempotency_outcome_unknown: the first request has had no answer for 6 minutes, so it has ended and what it did is not known. Look at GET /api/patching/runs?started_by_this_credential=true, or at GET /api/reboots, and use a new key if the work is still needed",
+						"schema": { "type": "string", "maxLength": 200 }
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"updates": {
+										"type": "string",
+										"description": "all installs every pending update. On Windows that is Windows Updates and applications (winget), on macOS Homebrew formulae and casks, App Store apps and system updates: what the web page ticks by default. security installs the pending security updates, 100 at most in one run",
+										"enum": ["all", "security", "packages"]
+									},
+									"package_names": {
+										"type": "array",
+										"items": { "type": "string" },
+										"maxItems": 100,
+										"description": "Only with updates: packages"
+									}
+								},
+								"required": ["updates"]
+							}
+						}
+					}
+				},
+				"responses": {
+					"202": {
+						"headers": {
+							"Idempotent-Replayed": {
+								"description": "true when this is the kept answer of an earlier request with the same Idempotency-Key",
+								"schema": { "type": "string" }
+							}
+						},
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"run_id": { "type": "string" },
+										"host_id": { "type": "string" },
+										"status": {
+											"type": "string",
+											"description": "queued, scheduled, pending_approval or pending_validation"
+										},
+										"run_at": {
+											"type": "string",
+											"description": "When it starts. null while it waits for approval",
+											"format": "date-time",
+											"nullable": true
+										},
+										"pending_approval": {
+											"type": "boolean",
+											"description": "true when the run waits until it is approved in PatchMon. When the host's policy asks for a second person, that cannot be the credential's owner, and message says so"
+										},
+										"warnings": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"code": {
+														"type": "string",
+														"description": "snapshot_not_ready or more_security_updates"
+													},
+													"message": { "type": "string" }
+												}
+											},
+											"description": "What to know about the run, such as that no snapshot will be taken. Empty when there is nothing"
+										},
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"500": { "$ref": "#/components/responses/ScopedServerError" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/patching/run": {
+			"post": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "Start a patch run on a host",
+				"description": "Start a patch run, as the credential's owner would by hand: the host's policy, its snapshot rule, the licence and approvals apply. When the policy needs a second person to approve, the run waits and the owner cannot approve it. A field that is not listed is refused. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope patching:run.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "1 to 200 characters. For 24 hours the same request with the same key gets the first good answer, with the header Idempotent-Replayed: true, and nothing is started again. A refusal is not kept, so the same key can be sent again after it. 409 with the code idempotency_key_reused: the key was used for another request. idempotency_key_in_use: the first request is still at work, try again after Retry-After seconds. idempotency_outcome_unknown: the first request has had no answer for 6 minutes, so it has ended and what it did is not known. Look at GET /api/patching/runs?started_by_this_credential=true, or at GET /api/reboots, and use a new key if the work is still needed",
+						"schema": { "type": "string", "maxLength": 200 }
+					}
+				],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"updates": {
+										"type": "string",
+										"description": "all installs every pending update. On Windows that is Windows Updates and applications (winget), on macOS Homebrew formulae and casks, App Store apps and system updates: what the web page ticks by default. security installs the pending security updates, 100 at most in one run",
+										"enum": ["all", "security", "packages"]
+									},
+									"package_names": {
+										"type": "array",
+										"items": { "type": "string" },
+										"maxItems": 100,
+										"description": "Only with updates: packages"
+									},
+									"dry_run_id": {
+										"type": "string",
+										"description": "A passed dry run of this host. Its updates are installed, and it cannot be used again. Send it instead of updates and package_names"
+									},
+									"reboot_policy": {
+										"type": "string",
+										"description": "never unless sent. The others also need the scope reboot:run, and an owner who may reboot hosts",
+										"enum": ["never", "if_required", "always"]
+									},
+									"start": {
+										"type": "string",
+										"description": "policy, unless sent, follows the host's policy for runs that are started by hand. now starts at once",
+										"enum": ["policy", "now"]
+									},
+									"wait_for_approval": {
+										"type": "boolean",
+										"description": "Create the run, but wait until somebody approves it in PatchMon"
+									}
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"202": {
+						"headers": {
+							"Idempotent-Replayed": {
+								"description": "true when this is the kept answer of an earlier request with the same Idempotency-Key",
+								"schema": { "type": "string" }
+							}
+						},
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"run_id": { "type": "string" },
+										"host_id": { "type": "string" },
+										"status": {
+											"type": "string",
+											"description": "queued, scheduled, pending_approval or pending_validation"
+										},
+										"run_at": {
+											"type": "string",
+											"description": "When it starts. null while it waits for approval",
+											"format": "date-time",
+											"nullable": true
+										},
+										"pending_approval": {
+											"type": "boolean",
+											"description": "true when the run waits until it is approved in PatchMon. When the host's policy asks for a second person, that cannot be the credential's owner, and message says so"
+										},
+										"warnings": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"code": {
+														"type": "string",
+														"description": "snapshot_not_ready or more_security_updates"
+													},
+													"message": { "type": "string" }
+												}
+											},
+											"description": "What to know about the run, such as that no snapshot will be taken. Empty when there is nothing"
+										},
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"500": { "$ref": "#/components/responses/ScopedServerError" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/patching/runs/{runId}/retry": {
+			"post": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "Retry a patch run",
+				"description": "Start a new run like one that failed, timed out, lost its agent or was stopped. The credential's owner asks for the new run, whoever asked for the old one, so an approval that the host's policy needs is needed again. A run that may reboot its host also needs the scope reboot:run. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope patching:run.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "runId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "1 to 200 characters. For 24 hours the same request with the same key gets the first good answer, with the header Idempotent-Replayed: true, and nothing is started again. A refusal is not kept, so the same key can be sent again after it. 409 with the code idempotency_key_reused: the key was used for another request. idempotency_key_in_use: the first request is still at work, try again after Retry-After seconds. idempotency_outcome_unknown: the first request has had no answer for 6 minutes, so it has ended and what it did is not known. Look at GET /api/patching/runs?started_by_this_credential=true, or at GET /api/reboots, and use a new key if the work is still needed",
+						"schema": { "type": "string", "maxLength": 200 }
+					}
+				],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"start": {
+										"type": "string",
+										"description": "policy, unless sent, follows the host's policy for runs that are started by hand. now starts at once",
+										"enum": ["policy", "now"]
+									}
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"202": {
+						"headers": {
+							"Idempotent-Replayed": {
+								"description": "true when this is the kept answer of an earlier request with the same Idempotency-Key",
+								"schema": { "type": "string" }
+							}
+						},
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"run_id": { "type": "string" },
+										"host_id": { "type": "string" },
+										"status": {
+											"type": "string",
+											"description": "queued, scheduled, pending_approval or pending_validation"
+										},
+										"run_at": {
+											"type": "string",
+											"description": "When it starts. null while it waits for approval",
+											"format": "date-time",
+											"nullable": true
+										},
+										"pending_approval": {
+											"type": "boolean",
+											"description": "true when the run waits until it is approved in PatchMon. When the host's policy asks for a second person, that cannot be the credential's owner, and message says so"
+										},
+										"warnings": {
+											"type": "array",
+											"items": {
+												"type": "object",
+												"properties": {
+													"code": {
+														"type": "string",
+														"description": "snapshot_not_ready or more_security_updates"
+													},
+													"message": { "type": "string" }
+												}
+											},
+											"description": "What to know about the run, such as that no snapshot will be taken. Empty when there is nothing"
+										},
+										"message": { "type": "string" },
+										"retry_of": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"500": { "$ref": "#/components/responses/ScopedServerError" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/patching/runs/{runId}/stop": {
+			"post": {
+				"tags": ["Scoped API - Patching"],
+				"summary": "Stop a patch run",
+				"description": "Stop a patch run that has not ended. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope patching:stop.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "runId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "1 to 200 characters. For 24 hours the same request with the same key gets the first good answer, with the header Idempotent-Replayed: true, and nothing is started again. A refusal is not kept, so the same key can be sent again after it. 409 with the code idempotency_key_reused: the key was used for another request. idempotency_key_in_use: the first request is still at work, try again after Retry-After seconds. idempotency_outcome_unknown: the first request has had no answer for 6 minutes, so it has ended and what it did is not known. Look at GET /api/patching/runs?started_by_this_credential=true, or at GET /api/reboots, and use a new key if the work is still needed",
+						"schema": { "type": "string", "maxLength": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"headers": {
+							"Idempotent-Replayed": {
+								"description": "true when this is the kept answer of an earlier request with the same Idempotency-Key",
+								"schema": { "type": "string" }
+							}
+						},
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"run_id": { "type": "string" },
+										"status": { "type": "string" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"500": { "$ref": "#/components/responses/ScopedServerError" },
 					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
 				}
 			}
@@ -2623,6 +3288,152 @@
 					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
 					"403": { "$ref": "#/components/responses/ScopedForbidden" },
 					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/hosts/{hostId}/reboot": {
+			"post": {
+				"tags": ["Scoped API - Reboots"],
+				"summary": "Reboot a host",
+				"description": "Reboot a host now, after a delay or at a time. It is refused when policy.yaml on the host forbids reboots. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope reboot:run.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "hostId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "1 to 200 characters. For 24 hours the same request with the same key gets the first good answer, with the header Idempotent-Replayed: true, and nothing is started again. A refusal is not kept, so the same key can be sent again after it. 409 with the code idempotency_key_reused: the key was used for another request. idempotency_key_in_use: the first request is still at work, try again after Retry-After seconds. idempotency_outcome_unknown: the first request has had no answer for 6 minutes, so it has ended and what it did is not known. Look at GET /api/patching/runs?started_by_this_credential=true, or at GET /api/reboots, and use a new key if the work is still needed",
+						"schema": { "type": "string", "maxLength": 200 }
+					}
+				],
+				"requestBody": {
+					"required": false,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"properties": {
+									"delay_seconds": {
+										"type": "integer",
+										"minimum": 0,
+										"maximum": 3600
+									},
+									"scheduled_at": {
+										"type": "string",
+										"description": "In the next 30 days",
+										"format": "date-time",
+										"nullable": true
+									},
+									"reason": {
+										"type": "string",
+										"maxLength": 500,
+										"nullable": true
+									}
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"202": {
+						"headers": {
+							"Idempotent-Replayed": {
+								"description": "true when this is the kept answer of an earlier request with the same Idempotency-Key",
+								"schema": { "type": "string" }
+							}
+						},
+						"description": "Accepted",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"reboot_id": { "type": "string" },
+										"host_id": { "type": "string" },
+										"status": { "type": "string" },
+										"delay_seconds": { "type": "integer" },
+										"scheduled_at": {
+											"type": "string",
+											"format": "date-time",
+											"nullable": true
+										},
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"402": { "$ref": "#/components/responses/ScopedNotLicensed" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"422": { "$ref": "#/components/responses/ScopedRebootNotPossible" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"500": { "$ref": "#/components/responses/ScopedServerError" },
+					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
+				}
+			}
+		},
+		"/api/reboots/{rebootId}/cancel": {
+			"post": {
+				"tags": ["Scoped API - Reboots"],
+				"summary": "Cancel a reboot",
+				"description": "Cancel a reboot that has not happened. When the host has the order already, its agent is asked to stop it and cancel_requested is true. A credential that is limited to host groups gets 404 for a host outside them. Needs the scope reboot:run.",
+				"security": [{ "basicAuth": [] }],
+				"parameters": [
+					{
+						"name": "rebootId",
+						"in": "path",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "Idempotency-Key",
+						"in": "header",
+						"required": false,
+						"description": "1 to 200 characters. For 24 hours the same request with the same key gets the first good answer, with the header Idempotent-Replayed: true, and nothing is started again. A refusal is not kept, so the same key can be sent again after it. 409 with the code idempotency_key_reused: the key was used for another request. idempotency_key_in_use: the first request is still at work, try again after Retry-After seconds. idempotency_outcome_unknown: the first request has had no answer for 6 minutes, so it has ended and what it did is not known. Look at GET /api/patching/runs?started_by_this_credential=true, or at GET /api/reboots, and use a new key if the work is still needed",
+						"schema": { "type": "string", "maxLength": 200 }
+					}
+				],
+				"responses": {
+					"200": {
+						"headers": {
+							"Idempotent-Replayed": {
+								"description": "true when this is the kept answer of an earlier request with the same Idempotency-Key",
+								"schema": { "type": "string" }
+							}
+						},
+						"description": "OK",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"reboot_id": { "type": "string" },
+										"status": { "type": "string" },
+										"cancel_requested": { "type": "boolean" },
+										"message": { "type": "string" }
+									}
+								}
+							}
+						}
+					},
+					"400": { "$ref": "#/components/responses/ScopedBadRequest" },
+					"401": { "$ref": "#/components/responses/ScopedUnauthorized" },
+					"403": { "$ref": "#/components/responses/ScopedForbidden" },
+					"404": { "$ref": "#/components/responses/ScopedNotFound" },
+					"409": { "$ref": "#/components/responses/ScopedConflict" },
+					"429": { "$ref": "#/components/responses/ScopedTooMany" },
+					"500": { "$ref": "#/components/responses/ScopedServerError" },
 					"503": { "$ref": "#/components/responses/ScopedUnavailable" }
 				}
 			}
@@ -4510,10 +5321,23 @@
 												"approver_must_differ": { "type": "boolean" }
 											}
 										},
+										"compliance_scan_interval_state": {
+											"type": "object",
+											"description": "Only while the host's agent is yet to be told a new scan interval",
+											"properties": {
+												"state": { "type": "string" },
+												"agent_minutes": { "type": "integer", "nullable": true }
+											}
+										},
 										"host_locks": { "type": "object" },
 										"integrations": {
 											"type": "object",
 											"properties": {
+												"compliance_scan_interval_minutes": {
+													"type": "integer",
+													"nullable": true,
+													"description": "Minutes between scheduled scans"
+												},
 												"compliance_mode": {
 													"type": "string",
 													"nullable": true
@@ -4540,6 +5364,20 @@
 												"wait_minutes": { "type": "integer" }
 											}
 										},
+										"reporting": {
+											"type": "object",
+											"description": "Host agent down alerts of this host. null means: as in the server's alert settings.",
+											"properties": {
+												"host_down_alerts": {
+													"type": "boolean",
+													"nullable": true
+												},
+												"host_down_threshold_seconds": {
+													"type": "integer",
+													"nullable": true
+												}
+											}
+										},
 										"run_options": {
 											"type": "object",
 											"properties": {
@@ -4559,6 +5397,14 @@
 												"approval": { "type": "string", "nullable": true },
 												"delay_minutes": {
 													"type": "integer",
+													"nullable": true
+												},
+												"manual_delay_minutes": {
+													"type": "integer",
+													"nullable": true
+												},
+												"manual_fixed_time": {
+													"type": "string",
 													"nullable": true
 												},
 												"fixed_time_utc": {

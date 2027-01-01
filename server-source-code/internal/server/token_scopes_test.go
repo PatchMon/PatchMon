@@ -116,16 +116,17 @@ func TestATokenOnlyGetsScopesPatchMonKnows(t *testing.T) {
 		}
 	}
 	for says, scopes := range map[string]any{
-		`Unknown scope \"*\"`:          map[string]any{"*": []string{"*"}},
-		`patching:run cannot be added`: map[string]any{"host": []string{"get"}, "patching": []string{"run"}},
-		`host:put does nothing`:        map[string]any{"host": []string{"put"}},
-		`Unknown scope \"users\"`:      map[string]any{"users": []string{"get"}},
-		`Unknown scope \"Host\"`:       map[string]any{"Host": []string{"get"}},
-		`Unknown action \"*\" for`:     map[string]any{"host": []string{"*"}},
-		`Unknown action \"GET\" for`:   map[string]any{"host": []string{"GET"}},
-		`Unknown action \"\" for`:      map[string]any{"host": []string{" "}},
-		"must be an array of actions":  map[string]any{"host": "get"},
-		"must be strings":              map[string]any{"host": []any{1}},
+		`Unknown scope \"*\"`:               map[string]any{"*": []string{"*"}},
+		`vulnerability:get cannot be added`: map[string]any{"host": []string{"get"}, "vulnerability": []string{"get"}},
+		`Unknown action \"approve\" for`:    map[string]any{"patching": []string{"run", "approve"}},
+		`host:put does nothing`:             map[string]any{"host": []string{"put"}},
+		`Unknown scope \"users\"`:           map[string]any{"users": []string{"get"}},
+		`Unknown scope \"Host\"`:            map[string]any{"Host": []string{"get"}},
+		`Unknown action \"*\" for`:          map[string]any{"host": []string{"*"}},
+		`Unknown action \"GET\" for`:        map[string]any{"host": []string{"GET"}},
+		`Unknown action \"\" for`:           map[string]any{"host": []string{" "}},
+		"must be an array of actions":       map[string]any{"host": "get"},
+		"must be strings":                   map[string]any{"host": []any{1}},
 	} {
 		if _, code, body := boss.issueToken("api", map[string]any{"scopes": scopes}); code != http.StatusBadRequest || !strings.Contains(body, says) {
 			t.Errorf("create with %v: %d %s, want %s", scopes, code, body, says)
@@ -143,7 +144,7 @@ func TestATokenOnlyGetsScopesPatchMonKnows(t *testing.T) {
 	if code, body := edit(manages, old.id, map[string]any{"host": []string{" get"}, "patching": []string{"run"}}); code != http.StatusOK || stored(old.id) != `{"host": ["get"], "patching": ["run"]}` {
 		t.Errorf("sending back what a token has: %d %s, stored %s", code, body, stored(old.id))
 	}
-	if code, body := edit(boss, old.id, map[string]any{"host": []string{"get"}, "patching": []string{"run", "stop"}}); code != http.StatusBadRequest {
+	if code, body := edit(boss, old.id, map[string]any{"host": []string{"get"}, "patching": []string{"run", "approve"}}); code != http.StatusBadRequest {
 		t.Errorf("one more unknown action: %d %s", code, body)
 	}
 	if code, body := r.useToken("api", old, ""); code != http.StatusOK {

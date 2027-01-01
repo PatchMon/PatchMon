@@ -67,6 +67,26 @@ func TestAlertsListByHost(t *testing.T) {
 	}
 }
 
+func TestAlertStatsByHost(t *testing.T) {
+	d := pgtest.OpenEmpty(t)
+	if _, err := d.Exec(t.Context(), `INSERT INTO alerts (id, type, severity, title, message, metadata, is_active, resolved_at, created_at, updated_at) VALUES
+		('a', 'host_down', 'error', 't', 'm', '{"host_id":"h1"}', true, NULL, NOW(), NOW()), ('b', 'host_down', 'warning', 't', 'm', '{"host_id":"h1"}', true, NULL, NOW(), NOW()),
+		('resolved', 'host_down', 'error', 't', 'm', '{"host_id":"h1"}', false, NOW(), NOW(), NOW()), ('other', 'host_down', 'error', 't', 'm', '{"host_id":"h2"}', true, NULL, NOW(), NOW()),
+		('release', 'server_update', 'informational', 't', 'm', '{}', true, NULL, NOW(), NOW()), ('none', 'host_down', 'critical', 't', 'm', NULL, true, NULL, NOW(), NOW())`); err != nil {
+		t.Fatal(err)
+	}
+	for host, want := range map[string]map[string]int{
+		"h1":      {"informational": 0, "warning": 1, "error": 1, "critical": 0, "total": 2},
+		"missing": {"informational": 0, "warning": 0, "error": 0, "critical": 0, "total": 0},
+		"":        {"informational": 1, "warning": 1, "error": 2, "critical": 1, "total": 5},
+	} {
+		got, err := NewAlertsStore(d).GetStats(t.Context(), host)
+		if err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("host %q: %v, %v; want %v", host, got, err, want)
+		}
+	}
+}
+
 func TestAlertHandlingStatesFromHistory(t *testing.T) {
 	d := pgtest.Open(t)
 	ctx := context.Background()

@@ -9,6 +9,7 @@ import {
 } from "../../../utils/complianceProfiles";
 import { failedUnknown } from "../../../utils/loadErrors";
 import LoadError from "../../LoadError";
+import RunApiCredential from "../../patching/RunApiCredential";
 import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 const DISPLAY_LIMIT = 5;
@@ -109,6 +110,7 @@ const ActiveBenchmarkScans = () => {
 													addSuffix: true,
 												})
 											: " -"}
+										<RunApiCredential run={scan} className="max-w-[16rem]" />
 									</td>
 								</tr>
 							))}

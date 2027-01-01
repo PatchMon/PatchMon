@@ -637,6 +637,25 @@ describe("PatchWizard on Windows hosts", () => {
 		).toBeDisabled();
 	});
 
+	it("counts what Patch all takes in the chosen scope and names the rest", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			patch_all: { updates: 4, apps: 2, left_out: { driver: 1 } },
+		});
+		renderWizard(WIN, { initialStep: 0 });
+		expect(
+			await screen.findByText("6 updates are waiting for it on this host now."),
+		).toBeInTheDocument();
+		expect(screen.getByTestId("patch-all-left-out")).toHaveTextContent(
+			"1 driver update isn't included. Choose it with Patch selected.",
+		);
+		await clickAndSettle(
+			screen.getByRole("button", { name: "Applications (winget)" }),
+		);
+		expect(
+			screen.getByText("4 updates are waiting for it on this host now."),
+		).toBeInTheDocument();
+	});
+
 	it("sends the chosen scope with the Patch all trigger", async () => {
 		patchingAPI.trigger.mockResolvedValue({ patch_run_id: "r1" });
 		renderWizard(WIN, { initialStep: 0 });
@@ -1965,7 +1984,7 @@ describe("PatchWizard host policy on the Timing step", () => {
 	it("names the host policy that applies and links to Host Policies", async () => {
 		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
 		const select = await screen.findByRole("combobox", {
-			name: "Patch policy for alpha",
+			name: "Host policy for alpha",
 		});
 		await waitFor(() =>
 			expect(select).toHaveDisplayValue("Use host policy (Weekly window)"),
@@ -1981,10 +2000,16 @@ describe("PatchWizard host policy on the Timing step", () => {
 		expect(screen.queryByText(/Default \(immediate\)/)).toBeNull();
 	});
 
-	it("says when a patch policy still sets the start time", async () => {
+	it("says which host policy sets the start time", async () => {
 		patchingAPI.getPreviewRun.mockResolvedValue({
 			policy_name: "Nightly 03:00",
-			policy_id: "legacy-1",
+			policy_id: "p2",
+			patch_delay_type: "fixed_time",
+			timing_source: {
+				kind: "host",
+				policy_id: "p2",
+				policy_name: "Nightly 03:00",
+			},
 			run_at_iso: "2026-12-04T03:00:00Z",
 			agent_connected: true,
 		});
@@ -1994,17 +2019,77 @@ describe("PatchWizard host policy on the Timing step", () => {
 		});
 		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
 		expect(
-			await screen.findByText("Start time set by patch policy Nightly 03:00."),
+			await screen.findByText("Start time set by host policy Nightly 03:00."),
 		).toBeInTheDocument();
 		expect(screen.queryByText(/also patches on its own/)).toBeNull();
 		fireEvent.change(
-			screen.getByRole("combobox", { name: "Patch policy for alpha" }),
+			screen.getByRole("combobox", { name: "Host policy for alpha" }),
 			{
 				target: { value: "immediate" },
 			},
 		);
-		expect(screen.queryByText(/Start time set by patch policy/)).toBeNull();
+		expect(screen.queryByText(/Start time set/)).toBeNull();
 	});
+
+	it("says when the host itself sets the start time", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Weekly window",
+			policy_id: "p1",
+			patch_delay_type: "delayed",
+			timing_source: { kind: "host" },
+			run_at_iso: "2026-12-04T03:00:00Z",
+		});
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(
+			await screen.findByText("Start time set on this host."),
+		).toBeInTheDocument();
+	});
+
+	it("shows no start time note for a policy that starts runs at once", async () => {
+		patchingAPI.getPreviewRun.mockResolvedValue({
+			policy_name: "Weekly window",
+			policy_id: "p1",
+			patch_delay_type: "immediate",
+			timing_source: {
+				kind: "default",
+				policy_id: "d",
+				policy_name: "Default",
+			},
+			run_at_iso: "2026-12-04T03:00:00Z",
+		});
+		renderWizard(HOSTS.slice(0, 1), { initialStep: 0 });
+		expect(await screen.findByText("Immediately")).toBeInTheDocument();
+		expect(screen.queryByText(/Start time set/)).toBeNull();
+	});
+
+	it.each([
+		["Timing", 0],
+		["Submit", undefined],
+	])(
+		"does not say Immediately on the %s step when no start time is set",
+		async (_, initialStep) => {
+			patchingAPI.getPreviewRun.mockResolvedValue({
+				policy_name: "Lost",
+				policy_id: "p1",
+				patch_delay_type: "delayed",
+				run_at_iso: null,
+				timing_error:
+					"The host policy Lost sets a delay for manual patch runs, but no number of minutes. Set it in Host Policies, or choose to run immediately",
+			});
+			renderWizard(
+				HOSTS.slice(0, 1),
+				initialStep === undefined ? {} : { initialStep },
+			);
+			expect(await screen.findByText("No start time set")).toBeInTheDocument();
+			expect(screen.getByRole("alert")).toHaveTextContent(
+				"no number of minutes",
+			);
+			expect(screen.queryByText("Immediately")).toBeNull();
+			fireEvent.click(screen.getByRole("button", { name: "Run immediately" }));
+			expect(await screen.findByText("Immediately")).toBeInTheDocument();
+			expect(screen.queryByText("No start time set")).toBeNull();
+		},
+	);
 
 	it("shows the host policy on the Submit step", async () => {
 		renderWizard(HOSTS.slice(0, 1));

@@ -2,17 +2,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { RefreshCw, Shield, Wrench } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import PatchWizard from "../../components/PatchWizard";
+import PatchAllLeftOut from "../../components/patching/PatchAllLeftOut";
 import { APP_STORE_PATCH_NOTE, macRowSource } from "../../ee/macos/macosAgent";
-import { packagesAPI } from "../../utils/api";
+import { fetchHostPackages } from "../../utils/hostPackages";
 import { hostIsWindows } from "../../utils/hostPlatform";
+import { patchAllCount, patchAllHint } from "../../utils/patchAllLeftOut";
 import {
 	isPacmanHost,
 	PACMAN_SELECTED_PATCH_UNSUPPORTED,
 } from "../../utils/patchSupport";
 import { windowsPatchInfo } from "../../utils/windowsPatching";
-
-const PAGE_SIZE = 500;
-const MAX_PAGES = 10;
 
 export const OFFLINE_REASON = "Agent must be connected to patch";
 
@@ -21,23 +20,8 @@ export const hostSecurityPackagesKey = (hostId) => [
 	hostId,
 ];
 
-export const fetchHostSecurityPackages = async (hostId) => {
-	const rows = [];
-	for (let page = 1; page <= MAX_PAGES; page++) {
-		const res = await packagesAPI.getAll({
-			host: hostId,
-			isSecurityUpdate: "true",
-			limit: PAGE_SIZE,
-			page,
-			sort: "name",
-			order: "asc",
-		});
-		const data = res.data || {};
-		rows.push(...(data.packages || []));
-		if (page >= (data.pagination?.pages || 1)) break;
-	}
-	return rows;
-};
+export const fetchHostSecurityPackages = (hostId) =>
+	fetchHostPackages(hostId, { isSecurityUpdate: "true" });
 
 export const securityPatchSelection = (packages, hostId, { windows }) => {
 	const names = [];
@@ -93,6 +77,7 @@ const HostPatchActions = ({
 	onPatchAll,
 	onPatchSuccess,
 	compact = false,
+	canViewPackages = false,
 }) => {
 	const queryClient = useQueryClient();
 	const [selection, setSelection] = useState(null);
@@ -104,6 +89,7 @@ const HostPatchActions = ({
 	const pacman = isPacmanHost(host);
 	const reported = host?.stats?.security_updates || 0;
 	const outdated = host?.stats?.outdated_packages || 0;
+	const plan = host?.patch_all;
 	const selectable = selection ? selection.names.length : reported;
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: reset when the host or its reported count changes
@@ -123,7 +109,8 @@ const HostPatchActions = ({
 	});
 	const securityDisabled = loading || (!!securityReason && !failed);
 	const patchAllReason = patchAllDisabledReason({ connected, outdated });
-	const reasons = [...new Set([securityReason, patchAllReason])].filter(
+	const hint = connected ? patchAllHint(plan, reported) : null;
+	const reasons = [...new Set([securityReason, patchAllReason, hint])].filter(
 		Boolean,
 	);
 
@@ -223,11 +210,11 @@ const HostPatchActions = ({
 						type="button"
 						onClick={onPatchAll}
 						disabled={!!patchAllReason}
-						aria-describedby={patchAllReason ? reasonsId : undefined}
+						aria-describedby={patchAllReason || hint ? reasonsId : undefined}
 						className="btn-outline flex items-center justify-center gap-2 min-h-[44px] md:min-h-0 disabled:opacity-50 disabled:cursor-not-allowed"
 					>
 						<Wrench className="h-4 w-4" />
-						{`Patch all updates (${outdated})`}
+						{`Patch all updates (${plan ? patchAllCount(plan) : outdated})`}
 					</button>
 				</div>
 			</div>
@@ -239,6 +226,12 @@ const HostPatchActions = ({
 					{reasons.join(" ")}
 				</p>
 			)}
+			<PatchAllLeftOut
+				leftOut={plan?.left_out}
+				hostId={hostId}
+				canChoose={canViewPackages}
+				className="mt-3"
+			/>
 			{wizard}
 		</div>
 	);

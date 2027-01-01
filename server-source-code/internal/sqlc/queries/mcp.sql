@@ -108,7 +108,12 @@ RETURNING host_id, run_id, package_names, snapshot;
 SELECT state, run_id, result, updated_at FROM mcp_patch_requests WHERE id = $1 AND user_id = $2 AND client_id = $3 AND grant_id = $4;
 
 -- name: FinishMCPPatchRequest :exec
-UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now() WHERE id = $1 AND state = 'submitting';
+UPDATE mcp_patch_requests SET state = $2, result = $3, updated_at = now()
+WHERE id = $1 AND (state = 'submitting'
+    OR (state = 'submitted' AND result->>'resolved_from' IS NOT NULL AND ($3::jsonb)->>'resolved_from' IS NULL));
+
+-- name: RecordMCPPatchRequestBeforeRun :execrows
+UPDATE mcp_patch_requests SET result = $2 WHERE id = $1 AND state = 'submitting';
 
 -- name: ListMCPHosts :many
 SELECT h.id, h.friendly_name, h.hostname, h.os_type, h.os_version, h.last_update, h.status FROM hosts h

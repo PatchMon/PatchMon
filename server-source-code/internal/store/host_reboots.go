@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/PatchMon/PatchMon/server-source-code/internal/apiscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
@@ -66,6 +67,9 @@ type NewHostReboot struct {
 	BootTimeBefore *time.Time
 	ErrorMessage   *string
 	Reason         *string
+	// APICredentialID and APICredentialName are the API credential the reboot was asked for with. A reboot after a patch run
+	// without them takes those of the run.
+	APICredentialID, APICredentialName *string
 }
 
 // MaxRebootReasonRunes bounds host_reboots.reason.
@@ -89,6 +93,8 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 		BootTimeBefore:    pgtime.FromPtrTz(r.BootTimeBefore),
 		ErrorMessage:      r.ErrorMessage,
 		Reason:            r.Reason,
+		ApiCredentialID:   r.APICredentialID,
+		ApiCredentialName: r.APICredentialName,
 	}
 	row, err := s.insert(ctx, params)
 	if err != nil {
@@ -103,7 +109,8 @@ func (s *HostRebootsStore) Create(ctx context.Context, r NewHostReboot) (*db.Hos
 
 func (s *HostRebootsStore) insert(ctx context.Context, params db.CreateHostRebootParams) (db.HostReboot, error) {
 	d := s.db.DB(ctx)
-	if !clientscope.IsClient(ctx) {
+	within := apiscope.Groups(ctx)
+	if within == nil && !clientscope.IsClient(ctx) {
 		return d.Queries.CreateHostReboot(ctx, params)
 	}
 	tx, err := clientscope.Begin(ctx, d.Begin)
@@ -111,7 +118,16 @@ func (s *HostRebootsStore) insert(ctx context.Context, params db.CreateHostReboo
 		return db.HostReboot{}, err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	row, err := d.Queries.WithTx(tx).CreateHostReboot(ctx, params)
+	q := d.Queries.WithTx(tx)
+	if within != nil {
+		if err := lockRunHost(ctx, q, params.HostID); err != nil {
+			return db.HostReboot{}, err
+		}
+		if err := lockWithin(ctx, q, params.HostID, within); err != nil {
+			return db.HostReboot{}, err
+		}
+	}
+	row, err := q.CreateHostReboot(ctx, params)
 	if err != nil {
 		return row, err
 	}

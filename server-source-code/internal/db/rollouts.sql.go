@@ -221,6 +221,76 @@ func (q *Queries) GetActiveRolloutForPolicy(ctx context.Context, policyID *strin
 	return i, err
 }
 
+const getHostRing = `-- name: GetHostRing :one
+SELECT COUNT(*)::INTEGER AS rings, COALESCE(MIN(r.ordinal) FILTER (WHERE EXISTS (
+    SELECT 1 FROM jsonb_array_elements(r.targets) t
+    WHERE (t.value ->> 'type' = 'host' AND t.value ->> 'id' = $1::TEXT)
+       OR (t.value ->> 'type' = 'group' AND EXISTS (SELECT 1 FROM host_group_memberships m WHERE m.host_id = $1::TEXT AND m.host_group_id = t.value ->> 'id')))), 0)::INTEGER AS host_ring
+FROM rollout_rings r WHERE r.policy_id = $2
+`
+
+type GetHostRingParams struct {
+	HostID   string `json:"host_id"`
+	PolicyID string `json:"policy_id"`
+}
+
+type GetHostRingRow struct {
+	Rings    int32 `json:"rings"`
+	HostRing int32 `json:"host_ring"`
+}
+
+// How many rings the policy has, and the first one that contains the host, or 0.
+func (q *Queries) GetHostRing(ctx context.Context, arg GetHostRingParams) (GetHostRingRow, error) {
+	row := q.db.QueryRow(ctx, getHostRing, arg.HostID, arg.PolicyID)
+	var i GetHostRingRow
+	err := row.Scan(&i.Rings, &i.HostRing)
+	return i, err
+}
+
+const getHostRollout = `-- name: GetHostRollout :one
+SELECT r.status, r.current_ring, r.ring_started_at, r.ring_window_at, r.soak_until,
+       COALESCE(rh.ring_ordinal, 0)::INTEGER AS host_ring,
+       COALESCE(rh.status = 'pending' OR (rh.status = 'running' AND (pr.id IS NULL OR (pr.status = 'timed_out' AND pr.error_message = $1::TEXT))), FALSE)::BOOLEAN AS host_waits
+FROM rollouts r LEFT JOIN rollout_ring_hosts rh ON rh.rollout_id = r.id AND rh.host_id = $2
+LEFT JOIN patch_runs pv ON pv.id = rh.patch_run_id
+LEFT JOIN LATERAL (SELECT a.id FROM patch_runs a WHERE pv.status = 'approved' AND a.validation_run_id = pv.id ORDER BY a.created_at DESC, a.id DESC LIMIT 1) ap ON true
+LEFT JOIN patch_runs pr ON pr.id = COALESCE(ap.id, rh.patch_run_id)
+WHERE r.policy_id = $3 AND r.status IN ('running', 'soaking', 'halted')
+`
+
+type GetHostRolloutParams struct {
+	WindowClosed string  `json:"window_closed"`
+	HostID       string  `json:"host_id"`
+	PolicyID     *string `json:"policy_id"`
+}
+
+type GetHostRolloutRow struct {
+	Status        string           `json:"status"`
+	CurrentRing   int32            `json:"current_ring"`
+	RingStartedAt pgtype.Timestamp `json:"ring_started_at"`
+	RingWindowAt  pgtype.Timestamp `json:"ring_window_at"`
+	SoakUntil     pgtype.Timestamp `json:"soak_until"`
+	HostRing      int32            `json:"host_ring"`
+	HostWaits     bool             `json:"host_waits"`
+}
+
+// The policy's active rollout and the host's place in it, if any. The host waits while it still gets a run, which
+// includes a run that was never made or ran out of its window: the next sweep queues those again.
+func (q *Queries) GetHostRollout(ctx context.Context, arg GetHostRolloutParams) (GetHostRolloutRow, error) {
+	row := q.db.QueryRow(ctx, getHostRollout, arg.WindowClosed, arg.HostID, arg.PolicyID)
+	var i GetHostRolloutRow
+	err := row.Scan(
+		&i.Status,
+		&i.CurrentRing,
+		&i.RingStartedAt,
+		&i.RingWindowAt,
+		&i.SoakUntil,
+		&i.HostRing,
+		&i.HostWaits,
+	)
+	return i, err
+}
+
 const getRollout = `-- name: GetRollout :one
 SELECT id, policy_id, policy_name, trigger_ref, status, current_ring, package_set, created_at, updated_at, completed_at, trigger, fire_at, ring_started_at, soak_until, halted_reason, rings, ring_window_at, ring_requested_by FROM rollouts WHERE id = $1
 `

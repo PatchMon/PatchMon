@@ -28,13 +28,16 @@ import { PatchRunStatusBadge } from "../../components/PatchRunStatusBadge";
 import ApprovalReviewCard from "../../components/patching/ApprovalReviewCard";
 import DeclineRunModal from "../../components/patching/DeclineRunModal";
 import FailureCausePanel from "../../components/patching/FailureCausePanel";
+import PatchAllLeftOut from "../../components/patching/PatchAllLeftOut";
 import RemovedPackagesNotice from "../../components/patching/RemovedPackagesNotice";
+import RunApiCredential from "../../components/patching/RunApiCredential";
 import RunItemsCard from "../../components/patching/RunItemsCard";
 import RunOutcomeCard from "../../components/patching/RunOutcomeCard";
 import RunSteps from "../../components/patching/RunSteps";
 import ModalPortal from "../../components/ui/ModalPortal";
 import { useDialogFocus } from "../../components/ui/useDialogFocus";
 import { useAuthOptional } from "../../contexts/AuthContext";
+import { useConfirm } from "../../contexts/ConfirmContext";
 import { useToast } from "../../contexts/ToastContext";
 import { MacSkippedNotice } from "../../ee/macos/lazy";
 import { useRunOutputStream } from "../../hooks/useRunOutputStream";
@@ -45,6 +48,8 @@ import {
 	snapshotWarningText,
 } from "../../utils/hypervisorText";
 import { failedToLoad } from "../../utils/loadErrors";
+import { offerImmediate } from "../../utils/offerImmediate";
+import { leftOutLines } from "../../utils/patchAllLeftOut";
 import { patchingAPI } from "../../utils/patchingApi";
 import {
 	hasExtraDependencies,
@@ -62,11 +67,13 @@ import {
 } from "../../utils/runOutcome";
 import {
 	isPreparing,
+	isUsedDryRun,
 	RUN_REBOOT_LOOKUP_LIMIT,
 	restartNeedsLookup,
 	restartStillMoving,
 	restartVerdictPending,
 	runRebootFor,
+	USED_DRY_RUN,
 } from "../../utils/runPhases";
 import { RESTART_REQUIRED_BANNER } from "../../utils/windowsPatching";
 
@@ -148,13 +155,17 @@ const RunDetail = () => {
 
 	const isStreamOpenRef = useRef(false);
 	const outputRef = useRef(null);
+	const confirm = useConfirm();
 	// Tracks whether the user is currently pinned to the bottom of the
 	// terminal pane. We only auto-scroll when true so we don't fight a user
 	// who has scrolled up to read earlier output.
 	const stickToBottomRef = useRef(true);
 
 	const approveMutation = useMutation({
-		mutationFn: (runId) => patchingAPI.approveRun(runId),
+		mutationFn: ({ runId, opts }) =>
+			opts
+				? patchingAPI.approveRun(runId, opts)
+				: patchingAPI.approveRun(runId),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["patching-run", id] });
 			queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
@@ -177,7 +188,8 @@ const RunDetail = () => {
 		},
 	});
 	const retryRunMutation = useMutation({
-		mutationFn: (runId) => patchingAPI.retryRun(runId),
+		mutationFn: ({ runId, opts }) =>
+			opts ? patchingAPI.retryRun(runId, opts) : patchingAPI.retryRun(runId),
 		onSuccess: () => {
 			queryClient.invalidateQueries({ queryKey: ["patching-runs"] });
 			queryClient.invalidateQueries({ queryKey: ["patching-dashboard"] });
@@ -207,7 +219,10 @@ const RunDetail = () => {
 			// server. If it's going to start immediately, deep-link straight
 			// into its detail page so the user can watch the live terminal
 			// without hunting for the new row in the runs list.
-			const res = await approveMutation.mutateAsync(id);
+			const res = await offerImmediate(confirm, (opts) =>
+				approveMutation.mutateAsync({ runId: id, opts }),
+			);
+			if (!res) return;
 			const warning = snapshotWarningText(res?.snapshot_warnings);
 			if (warning) toast.warning(warning);
 			const newRunId = res?.patch_run_id;
@@ -238,7 +253,10 @@ const RunDetail = () => {
 
 	const handleRetryRun = async () => {
 		try {
-			const res = await retryRunMutation.mutateAsync(id);
+			const res = await offerImmediate(confirm, (opts) =>
+				retryRunMutation.mutateAsync({ runId: id, opts }),
+			);
+			if (!res) return;
 			const warning = snapshotWarningText(res?.snapshot_warnings);
 			if (warning) toast.warning(warning);
 			if (res?.pending_approval) {
@@ -687,6 +705,7 @@ const RunDetail = () => {
 									<span className="break-words">
 										{run.triggered_by_username || "-"}
 									</span>
+									<RunApiCredential run={run} />
 								</SummaryRow>
 								<SummaryRow label="Approved by" icon={User}>
 									<span className="break-words">
@@ -735,6 +754,17 @@ const RunDetail = () => {
 									</SummaryRow>
 								)}
 
+							{isUsedDryRun(run) && run.used_by_run_id && (
+								<SummaryRow label={USED_DRY_RUN} icon={Shield}>
+									<Link
+										to={`/patching/runs/${run.used_by_run_id}`}
+										className="text-primary-600 dark:text-primary-400 hover:underline"
+									>
+										View the patch run
+									</Link>
+								</SummaryRow>
+							)}
+
 							{/* Link to related run (validation ↔ patch) */}
 							{run.validation_run_id && (
 								<SummaryRow label="Validation run" icon={Shield}>
@@ -747,17 +777,17 @@ const RunDetail = () => {
 								</SummaryRow>
 							)}
 
-							{/* Patch policy: keep in the sidebar alongside the other
+							{/* Host policy: keep in the sidebar alongside the other
 							    run metadata so the right column stays focused on the
 							    live output. */}
 							{(hasPolicy || showDefaultPolicy) && (
-								<SummaryRow label="Patch policy" icon={Shield}>
+								<SummaryRow label="Host policy" icon={Shield}>
 									<div className="flex items-start gap-2 p-3 -mx-1 rounded-md bg-secondary-50 dark:bg-secondary-700/40 border border-secondary-200 dark:border-secondary-600">
 										<div className="min-w-0 space-y-0.5">
 											{hasPolicy ? (
 												<>
 													<p className="text-sm font-medium text-secondary-900 dark:text-white break-words">
-														{run.policy_name ?? "Patch policy"}
+														{run.policy_name ?? "Host policy"}
 													</p>
 													{policyDetail && (
 														<p className="text-xs text-secondary-500 dark:text-secondary-400">
@@ -889,6 +919,19 @@ const RunDetail = () => {
 					<RemovedPackagesNotice run={run} />
 
 					<RunItemsCard items={run.items} />
+
+					{leftOutLines(run.patch_all_left_out).length > 0 && (
+						<div className="card p-4">
+							<h3 className="text-sm font-medium text-secondary-900 dark:text-white mb-1">
+								Not part of Patch all, waiting on this host now
+							</h3>
+							<PatchAllLeftOut
+								leftOut={run.patch_all_left_out}
+								hostId={run.host_id}
+								canChoose={canManage && Boolean(auth?.canViewPackages?.())}
+							/>
+						</div>
+					)}
 
 					{/* Shell output (§3.4 content card + terminal chrome) */}
 					<div className="card p-4 sm:p-6 flex flex-col">

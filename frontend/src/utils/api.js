@@ -246,10 +246,6 @@ export const adminHostsAPI = {
 		api.post("/hosts/bulk/groups/add", { hostIds, groupIds }),
 	toggleAutoUpdate: (hostId, autoUpdate) =>
 		api.patch(`/hosts/${hostId}/auto-update`, { auto_update: autoUpdate }),
-	toggleHostDownAlerts: (hostId, enabled) =>
-		api.patch(`/hosts/${hostId}/host-down-alerts`, {
-			host_down_alerts_enabled: enabled,
-		}),
 	forceAgentUpdate: (hostId) => api.post(`/hosts/${hostId}/force-agent-update`),
 	refreshIntegrationStatus: (hostId) =>
 		api.post(`/hosts/${hostId}/refresh-integration-status`),
@@ -973,7 +969,7 @@ export const alertsAPI = {
 		const url = `/alerts${queryString ? `?${queryString}` : ""}`;
 		return api.get(url);
 	},
-	getAlertStats: () => api.get("/alerts/stats"),
+	getAlertStats: (params) => api.get("/alerts/stats", { params }),
 	getAlertOverview: () =>
 		api.get("/alerts/overview", {
 			params: { tz: Intl.DateTimeFormat().resolvedOptions().timeZone },
@@ -989,6 +985,7 @@ export const alertsAPI = {
 	resolveAlert: (id) => api.put(`/alerts/${id}/resolve`),
 	getAlertConfig: () => api.get("/alerts/config"),
 	getAlertConfigByType: (alertType) => api.get(`/alerts/config/${alertType}`),
+	getHostDownEnabled: () => api.get("/alerts/config/host_down/enabled"),
 	updateAlertConfig: (alertType, config) =>
 		api.put(`/alerts/config/${alertType}`, config),
 	bulkUpdateAlertConfig: (configs) =>

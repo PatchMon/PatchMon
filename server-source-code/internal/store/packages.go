@@ -121,6 +121,7 @@ type Patchability struct {
 	WUAUpdateType      string `json:"wuaUpdateType,omitempty"`
 	IsFeatureUpgrade   bool   `json:"isFeatureUpgrade,omitempty"`
 	PendingRestart     bool   `json:"pendingRestart,omitempty"`
+	PatchAllLeftOut    string `json:"patchAllLeftOut,omitempty"`
 }
 
 // PackageStats holds package statistics.

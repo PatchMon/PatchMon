@@ -57,6 +57,13 @@ type HostsHandler struct {
 	loopNotes         *CoordinationLoopNotifier
 	rebootAvail       *RebootAvailability
 	rdb               *redis.Client
+	scans             *ScanIntervals
+}
+
+// WithScanIntervals makes Apply on one host also send its compliance scan interval.
+func (h *HostsHandler) WithScanIntervals(s *ScanIntervals) *HostsHandler {
+	h.scans = s
+	return h
 }
 
 // WithCoordinationLoops records when a group membership change puts hosts in a loop of after rules.
@@ -109,14 +116,27 @@ func (h *HostsHandler) WithPolicies(p *store.PoliciesStore) *HostsHandler {
 // setIntegrationOverride applies edit to the integrations section of the host's policy override in one
 // policy write, whose check queues the pending config.
 func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, edit func(*policy.IntegrationsDoc)) error {
+	_, _, err := h.editOverride(r, hostID, func(s *policy.Settings) {
+		if s.Integrations == nil {
+			s.Integrations = &policy.IntegrationsDoc{}
+		}
+		edit(s.Integrations)
+	})
+	return err
+}
+
+// editOverride applies edit to the host's policy override in one policy write and returns the document before and
+// after, nil when there is none. An override left empty is removed.
+func (h *HostsHandler) editOverride(r *http.Request, hostID string, edit func(*policy.Settings)) (before, after []byte, err error) {
 	if h.policies == nil {
-		return errors.New("policies store not configured")
+		return nil, nil, errors.New("policies store not configured")
 	}
 	guard := h.policyGuard
 	if guard == nil {
 		guard = NewPolicyGuard(nil)
 	}
-	return h.policies.EditHostOverride(r.Context(), hostID, func(cur []byte) ([]byte, error) {
+	err = h.policies.EditHostOverride(r.Context(), hostID, func(cur []byte) ([]byte, error) {
+		before = cur
 		s := policy.Settings{Version: policy.SettingsVersion}
 		if cur != nil {
 			var err error
@@ -124,12 +144,15 @@ func (h *HostsHandler) setIntegrationOverride(r *http.Request, hostID string, ed
 				return nil, err
 			}
 		}
-		if s.Integrations == nil {
-			s.Integrations = &policy.IntegrationsDoc{}
+		edit(&s)
+		if s.Empty() {
+			return nil, nil
 		}
-		edit(s.Integrations)
-		return s.Marshal()
+		var err error
+		after, err = s.Marshal()
+		return after, err
 	}, guard.For(r, hostsOf(hostID)))
+	return before, after, err
 }
 
 // lockedBy is the policy.yaml key that forbids the integration on the host, or empty.
@@ -329,22 +352,16 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	complianceEnabled := false
-	complianceOnDemandOnly := true
-	if req.ComplianceEnabled != nil {
-		complianceEnabled = *req.ComplianceEnabled
-		complianceOnDemandOnly = !complianceEnabled
-	}
-	s, _ := h.settings.GetFirst(r.Context())
-	if s != nil && s.DefaultComplianceMode == "enabled" {
-		complianceOnDemandOnly = false
+	start := policy.NewHostCompliance{Mode: "off", Chosen: req.ComplianceEnabled != nil}
+	if start.Chosen && *req.ComplianceEnabled {
+		start.Mode = "scheduled"
 	}
 
 	machineID := "pending-" + uuid.New().String()
 	host := newPendingHost(req.FriendlyName, machineID, apiID, apiKeyHash)
 	host.DockerEnabled = req.DockerEnabled != nil && *req.DockerEnabled
-	host.ComplianceEnabled = complianceEnabled
-	host.ComplianceOnDemandOnly = complianceOnDemandOnly
+	host.ComplianceEnabled = start.Mode == "scheduled"
+	host.ComplianceOnDemandOnly = !host.ComplianceEnabled
 	host.ExpectedPlatform = req.ExpectedPlatform
 	host.EnrolmentTokenID, _ = apiscope.CredentialOf(r.Context())
 	if host.ID == "" {
@@ -385,8 +402,14 @@ func (h *HostsHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if _, err := policy.SyncHosts(r.Context(), h.db.DB(r.Context()), []string{host.ID}); err != nil {
-		slog.Warn("create host: could not write the policy's integrations as pending config", "host_id", host.ID, "error", err)
+	override, err := policy.SettleNewHost(r.Context(), h.db.DB(r.Context()), host.ID, start)
+	if err == nil && override != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventHostOverrideSet, actor, "", true, map[string]any{"host_id": host.ID,
+			"settings_before": settingsJSON(nil), "settings_after": settingsJSON(override)}))
+	}
+	if err != nil {
+		slog.Warn("create host: could not give the host its policy's integrations", "host_id", host.ID, "error", err)
 	}
 	if len(req.HostGroupIds) > 0 {
 		h.noteLoops(r, req.HostGroupIds)
@@ -434,7 +457,7 @@ func (h *HostsHandler) editHost(r *http.Request, hostID string, e store.HostEdit
 	}
 	before := h.vulnFlips.Before(r.Context(), []string{hostID})
 	groups := h.groupsOf(r, []string{hostID})
-	if err := h.hosts.EditHost(r.Context(), hostID, e, h.policyGuard.For(r, hostsOf(hostID))); err != nil {
+	if err := h.hosts.EditHost(r.Context(), hostID, e, h.policyGuard.ForGroups(r, hostsOf(hostID))); err != nil {
 		return err
 	}
 	h.vulnFlips.After(r, before)
@@ -642,7 +665,7 @@ func (h *HostsHandler) SetPrimaryInterface(w http.ResponseWriter, r *http.Reques
 	})
 }
 
-// UpdateHostDownAlerts handles PATCH /hosts/:hostId/host-down-alerts.
+// UpdateHostDownAlerts handles PATCH /hosts/:hostId/host-down-alerts, which writes the host's policy override.
 func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	var req struct {
@@ -653,9 +676,35 @@ func (h *HostsHandler) UpdateHostDownAlerts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	if err := h.hosts.UpdateHostDownAlerts(r.Context(), hostID, req.HostDownAlertsEnabled); err != nil {
+	before, after, err := h.editOverride(r, hostID, func(s *policy.Settings) {
+		if s.Reporting == nil {
+			s.Reporting = &policy.ReportingDoc{}
+		}
+		s.Reporting.HostDownAlerts = req.HostDownAlertsEnabled
+		if *s.Reporting == (policy.ReportingDoc{}) {
+			s.Reporting = nil
+		}
+	})
+	if errors.Is(err, store.ErrPolicyHostNotFound) {
+		Error(w, http.StatusNotFound, "Host not found")
+		return
+	}
+	if err != nil {
+		if writePolicyPermissionError(w, err) {
+			return
+		}
+		slog.Error("host down alerts: override write failed", "host_id", hostID, "error", err)
 		Error(w, http.StatusInternalServerError, "Failed to update host down alerts")
 		return
+	}
+	if before != nil || after != nil {
+		actor, _ := r.Context().Value(middleware.UserIDKey).(string)
+		event := auditEventHostOverrideSet
+		if after == nil {
+			event = auditEventHostOverrideCleared
+		}
+		h.recordAudit(r.Context(), newAuditEntry(r, event, actor, "", true, map[string]any{"host_id": hostID,
+			"settings_before": settingsJSON(before), "settings_after": settingsJSON(after)}))
 	}
 	host, _ := h.hosts.GetByID(r.Context(), hostID)
 	statusMsg := "inherit from global settings"
@@ -1088,7 +1137,7 @@ func (h *HostsHandler) BulkUpdateGroups(w http.ResponseWriter, r *http.Request) 
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	oldGroups := h.groupsOf(r, req.HostIds)
-	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+	if err := h.hosts.SetHostGroupsChecked(r.Context(), req.HostIds, groupIds, h.policyGuard.ForGroups(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
@@ -1150,7 +1199,7 @@ func (h *HostsHandler) BulkAddGroups(w http.ResponseWriter, r *http.Request) {
 
 	before := h.vulnFlips.Before(r.Context(), req.HostIds)
 	oldGroups := h.groupsOf(r, req.HostIds)
-	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.For(r, hostsOf(req.HostIds...))); err != nil {
+	if err := h.hosts.AddHostGroupsChecked(r.Context(), req.HostIds, req.GroupIds, h.policyGuard.ForGroups(r, hostsOf(req.HostIds...))); err != nil {
 		if writePolicyPermissionError(w, err) {
 			return
 		}
@@ -1847,10 +1896,28 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
+	interval, err := h.scans.Apply(r.Context(), host.ID, host.ApiID)
+	if err != nil {
+		slog.Warn("apply-pending-config: scan interval not sent", "host_id", hostID, "error", err)
+	}
 	outcome, installQueued, busy, err := h.applyPending(r.Context(), host, applyOpts{})
 	actor, _ := r.Context().Value(middleware.UserIDKey).(string)
-	if outcome != applyNothing {
-		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed, map[string]any{"host_id": host.ID, "outcome": outcome}))
+	if outcome != applyNothing || interval != applyNothing {
+		h.recordAudit(r.Context(), newAuditEntry(r, auditEventPendingConfigApplied, actor, "", outcome != applyFailed && interval != applyFailed,
+			map[string]any{"host_id": host.ID, "outcome": outcome, "compliance_scan_interval": interval}))
+	}
+	if outcome == applyNothing && interval == applyFailed {
+		Error(w, http.StatusServiceUnavailable, "The compliance scan interval could not be sent to the agent")
+		return
+	}
+	if outcome == applyNothing && interval != applyNothing {
+		message := "The compliance scan interval was sent to the agent"
+		if interval == applyQueued {
+			message = "The agent is offline; it gets the compliance scan interval when it next connects"
+		}
+		JSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": message, "scannerInstallQueued": false, "delivery": interval,
+			"queued_reason": "", "compliance_scan_interval": interval})
+		return
 	}
 	switch outcome {
 	case applyNothing:

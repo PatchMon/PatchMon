@@ -45,7 +45,11 @@ vi.mock("../../utils/api", async (importOriginal) => {
 				pagination: { total: 1, pages: 1, page: 1, limit: 50 },
 			}),
 			getAlertTypes: ok({ data: ["host_down"] }),
-			getAlertStats: ok({ data: {} }),
+			getAlertStats: vi.fn((params) =>
+				Promise.resolve({
+					data: { data: { warning: params?.host_id === "h1" ? 2 : 40 } },
+				}),
+			),
 			getAvailableActions: ok({
 				data: [
 					{ name: "acknowledged", display_name: "Acknowledge" },
@@ -167,8 +171,8 @@ describe("Alerts page prefetch", () => {
 		prefetchRoute(url);
 		const warmed = spy.mock.calls
 			.map(([options]) => options.queryKey)
-			.filter((key) => key[0] === "alerts");
-		expect(warmed).toHaveLength(1);
+			.filter((key) => key[0] === "alerts" || key[0] === "alert-stats");
+		expect(warmed).toHaveLength(2);
 
 		render(
 			<QueryClientProvider client={client}>
@@ -180,9 +184,13 @@ describe("Alerts page prefetch", () => {
 		await screen.findByRole("table");
 		const used = client
 			.getQueryCache()
-			.findAll({ queryKey: ["alerts", "page"] })
+			.findAll({
+				predicate: (q) =>
+					(q.queryKey[0] === "alerts" && q.queryKey[1] === "page") ||
+					q.queryKey[0] === "alert-stats",
+			})
 			.map((q) => q.queryHash);
-		expect(used).toEqual([hashKey(warmed[0])]);
+		expect(used.sort()).toEqual(warmed.map(hashKey).sort());
 	});
 
 	it("leaves the other Reporting tabs alone", () => {
@@ -204,6 +212,8 @@ describe("Host filter from the address", () => {
 			name: "Remove the host filter: web-01",
 		});
 		expect(lastRequest()).toMatchObject({ host_id: "h1" });
+		const total = screen.getByRole("button", { name: /Total Active/ });
+		await waitFor(() => expect(total).toHaveTextContent("2"));
 		await user.selectOptions(
 			screen.getByDisplayValue("All Severities"),
 			"warning",
@@ -217,9 +227,30 @@ describe("Host filter from the address", () => {
 		await user.click(chip);
 		await waitFor(() => expect(lastRequest()).not.toHaveProperty("host_id"));
 		expect(lastRequest()).toMatchObject({ severity: "warning" });
+		await waitFor(() =>
+			expect(
+				screen.getByRole("button", { name: /Total Active/ }),
+			).toHaveTextContent("40"),
+		);
 		expect(screen.getByTestId("address")).toHaveTextContent(/^\?tab=alerts$/);
 		expect(screen.getByPlaceholderText("Search alerts...")).toHaveFocus();
 		expect(screen.queryByText(/^Host:/)).toBeNull();
+	});
+
+	it("counts all hosts on the other tabs, where the filter is not shown", async () => {
+		const user = userEvent.setup();
+		renderPage("/reporting?tab=alerts&host=h1");
+		const total = await screen.findByRole("button", { name: /Total Active/ });
+		await waitFor(() => expect(total).toHaveTextContent("2"));
+		await user.click(screen.getByRole("button", { name: "Alert Lifecycle" }));
+		await waitFor(() => expect(total).toHaveTextContent("40"));
+		await user.click(total);
+		await waitFor(() =>
+			expect(screen.getByTestId("address")).toHaveTextContent(/^\?tab=alerts$/),
+		);
+		await waitFor(() => expect(lastRequest()).not.toHaveProperty("host_id"));
+		expect(lastRequest()).toMatchObject({ status: "open" });
+		expect(total).toHaveTextContent("40");
 	});
 
 	it("has no host filter without a host in the address", async () => {
