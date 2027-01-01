@@ -89,12 +89,21 @@ RETURNING *;
 
 -- name: UpdateScheduledReport :one
 UPDATE scheduled_reports
-SET name = $2, cron_expr = $3, enabled = $4, definition = $5, destination_ids = $6, timezone = $7, next_run_at = $8, last_run_at = $9, updated_at = NOW()
-WHERE id = $1
+SET name = sqlc.arg('name'), cron_expr = sqlc.arg('cron_expr'), enabled = sqlc.arg('enabled'),
+    definition = COALESCE(sqlc.narg('definition')::jsonb, definition), destination_ids = sqlc.arg('destination_ids'),
+    timezone = sqlc.arg('timezone'), next_run_at = sqlc.arg('next_run_at'), last_run_at = sqlc.arg('last_run_at'), updated_at = NOW()
+WHERE id = sqlc.arg('id')
 RETURNING *;
 
 -- name: UpdateScheduledReportRunTimes :exec
 UPDATE scheduled_reports SET last_run_at = $2, next_run_at = $3, updated_at = NOW() WHERE id = $1;
+
+-- name: LockScheduledReportDefinition :one
+SELECT definition FROM scheduled_reports WHERE id = $1 FOR UPDATE;
+
+-- name: SetScheduledReportClient :execrows
+-- Only while the definition is still the one the client was worked out from.
+UPDATE scheduled_reports SET definition = sqlc.arg('definition'), updated_at = NOW() WHERE id = sqlc.arg('id') AND definition = sqlc.arg('was')::jsonb;
 
 -- name: DeleteScheduledReport :exec
 DELETE FROM scheduled_reports WHERE id = $1;

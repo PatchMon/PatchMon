@@ -398,6 +398,7 @@ func RehydrateScheduledReports(qc *asynq.Client, defaultDB *database.DB, poolCac
 	}
 	ctx := context.Background()
 	rehydrateDB := func(d *database.DB, host string) {
+		keepReportClients(ctx, d, log)
 		now := time.Now()
 		// Use a far-future cutoff to get ALL enabled reports with a next_run_at.
 		rows, err := d.Queries.ListScheduledReportsDue(ctx, pgtime.From(now.Add(365*24*time.Hour)))

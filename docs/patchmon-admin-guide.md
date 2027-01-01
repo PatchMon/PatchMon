@@ -5625,6 +5625,8 @@ A report that was already being sent when the server stopped is not sent again. 
 
 A report that comes to more than 10 MB is not sent. The server log says so on the line `scheduled_report: not sent`. Choose fewer sections, fewer rows per section or a smaller host group.
 
+A report whose host groups cannot be read is not sent either, and the log has the same line. Edit the report and save it again. When a report is saved through the API, a `definition` with an unknown field or a value of the wrong type is refused.
+
 For each channel type the payload adapts:
 
 | Destination | What the recipient sees |

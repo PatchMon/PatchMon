@@ -24,6 +24,8 @@ type AlertListParams struct {
 	// HostIDs, when not nil, keeps the alerts of these hosts. Alerts without a host are dropped except release notices:
 	// user events can name accounts outside the group.
 	HostIDs []string
+	// OnlyHosts drops the release notices too. It has no effect without HostIDs.
+	OnlyHosts bool
 	// HostID, when not empty, keeps only the alerts about this host.
 	HostID string
 }
@@ -96,7 +98,11 @@ func alertsListWhereSQL(p AlertListParams) (where string, args []any, needsHisto
 	if p.HostIDs != nil {
 		b.WriteString(" AND CASE WHEN jsonb_typeof(a.metadata->'host_id') = 'string' AND a.metadata->>'host_id' <> '' THEN a.metadata->>'host_id' = ANY(")
 		b.WriteString(addArg(p.HostIDs))
-		b.WriteString("::text[]) ELSE a.type IN ('server_update', 'agent_update') END")
+		if p.OnlyHosts {
+			b.WriteString("::text[]) ELSE false END")
+		} else {
+			b.WriteString("::text[]) ELSE a.type IN ('server_update', 'agent_update') END")
+		}
 	}
 
 	if p.HostID != "" {

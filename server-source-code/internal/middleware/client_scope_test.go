@@ -18,6 +18,7 @@ import (
 )
 
 type fakeHook struct {
+	clientscope.Hook
 	scope          *clientscope.Scope
 	lookup, dbErr  error
 	access         clientscope.Access

@@ -69,6 +69,10 @@ type Hook interface {
 	RebootRefusal(ctx context.Context, query QueryRow, rebootID string) (string, error)
 	// HeldToWindow returns the host whose maintenance window a client user's waiting run or reboot has to keep to, or "".
 	HeldToWindow(ctx context.Context, query QueryRow, runID, rebootID string) (hostID string, err error)
+	// ReportClient returns the client all of groupIDs belong to, or "" when they are not all of one client. Deleted groups do not count.
+	ReportClient(ctx context.Context, normal *database.DB, groupIDs []string) (clientID string, err error)
+	// OpenReport returns the connection and context that see only clientID. Call done when the report is built.
+	OpenReport(ctx context.Context, normal *database.DB, clientID string) (scoped context.Context, client *database.DB, done func(), err error)
 	// Enter waits for a turn of the client in ctx. Call leave when the request ends.
 	Enter(ctx context.Context, normal *database.DB) (leave func(), err error)
 }

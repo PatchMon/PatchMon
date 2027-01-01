@@ -1357,7 +1357,7 @@ SELECT h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update,
 FROM hosts h
 LEFT JOIN host_packages hp ON hp.host_id = h.id AND hp.needs_update = true
 WHERE $1::text[] IS NULL OR h.id = ANY($1::text[])
-GROUP BY h.id
+GROUP BY h.id, h.friendly_name, h.hostname, h.api_id, h.status, h.last_update
 ORDER BY updates_count DESC, h.friendly_name, h.id
 LIMIT $2::int
 `
