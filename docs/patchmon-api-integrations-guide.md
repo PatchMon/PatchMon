@@ -813,7 +813,7 @@ GetHomepage is not sending the `Authorization` header correctly.
 
 #### Error: "Invalid API key or secret" {#error-invalid-api-key}
 
-The key does not exist in PatchMon, or the secret is wrong. Since 2.2.2 the answer does not say which. Before, it was `Invalid API key` or `Invalid API secret`.
+The key does not exist in PatchMon, or the secret is wrong. The answer does not say which.
 
 - Check **Settings → API integrations → GetHomepage** for the key.
 - Encode the key and the secret again, see [Testing the endpoint directly](#testing-the-endpoint-directly).
@@ -6249,7 +6249,7 @@ curl -u "patchmon_ae_abc123:your_secret_here" \
 - In the summary, `hosts_scanned` counts only hosts that were checked. `hosts_not_checked` and `hosts_incomplete` count the others and those whose last scan was incomplete.
 - `counts_incomplete` in the summary, the hosts and the packages is `true` when the counts are a lower limit, because the CVE service does not list every CVE of a package, or a scan could not check everything.
 - `cut_lists` in the hosts list names those packages: `listed` is how many CVEs PatchMon shows, `total` how many the service knows, or `0` when it did not say. A kernel can have thousands. The list names up to 50 packages, and it can be empty while `counts_incomplete` is `true`, for example after the package was updated. So use `counts_incomplete` to see whether the CVEs of a host are complete.
-- `not_checked_since` in the hosts list is the time of the last scan that brought good results, when the host could not be checked since or its results are more than a week old. Otherwise it is `null`.
+- `not_checked_since` in the hosts list is the time of the last scan that brought good results, when the host could not be checked since or its results are more than a week old. Otherwise it is `null`, also for a host that never had a good scan: see `scanned` and `not_checked`.
 - `fixable` counts CVEs whose update the host can install now. One that only needs a restart is not in it.
 
 **Starting a scan** returns `202` with `host_id` and `message`. It counts towards the scan allowance of the licence, as **Scan now** does. If the scan cannot start, the answer is `409` with `error` and a `reason`:
@@ -7043,7 +7043,7 @@ For dynamic IPs, consider using a VPN with a static exit IP, a cloud NAT gateway
 |---------------|-----------|-------|----------|
 | `Missing or invalid authorization header` | 401 | No `Authorization` header, or it doesn't start with `Basic ` | Use `-u key:secret` with cURL, or set `Authorization: Basic <base64>` header |
 | `Invalid credentials format` | 401 | Base64-decoded value doesn't contain a colon separator | Check format is `key:secret` and ensure no extra characters |
-| `Invalid API key or secret` | 401 | The token key does not exist, or the secret is wrong. Before 2.2.2 these were two messages, `Invalid API key` and `Invalid API secret` | Verify the credential exists in Settings → API integrations → Scoped credentials, and check the secret. If you no longer have it, create a new credential (secrets cannot be retrieved) |
+| `Invalid API key or secret` | 401 | The token key does not exist, or the secret is wrong. | Verify the credential exists in Settings → API integrations → Scoped credentials, and check the secret. If you no longer have it, create a new credential (secrets cannot be retrieved) |
 | `API key is disabled` | 401 | Credential has been manually deactivated | Re-enable in Settings → API integrations → Scoped credentials, or create a new credential |
 | `API key has expired` | 401 | The expiration date has passed | Create a new credential to replace the expired one |
 | `Invalid API key type` | 401 | The credential's `integration_type` is not `"api"` | Create the credential under **Scoped credentials** |
