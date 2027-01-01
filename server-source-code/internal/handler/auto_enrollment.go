@@ -59,6 +59,13 @@ type AutoEnrollmentHandler struct {
 	perms      *store.PermissionsStore
 	modules    ModuleReason
 	audit      *store.AuditLogsStore
+	events     *SecurityEvents
+}
+
+// WithSecurityEvents raises an event for each new credential.
+func (h *AutoEnrollmentHandler) WithSecurityEvents(e *SecurityEvents) *AutoEnrollmentHandler {
+	h.events = e
+	return h
 }
 
 // WithPermissions lets a token carry only the host scopes its creator's role covers.
@@ -228,7 +235,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 	id := uuid.New().String()
 
 	guard := h.guard.ForToken(r)
-	err = h.tokens.Create(r.Context(), db.CreateAutoEnrollmentTokenParams{
+	created := db.CreateAutoEnrollmentTokenParams{
 		ID:                 id,
 		TokenName:          req.TokenName,
 		TokenKey:           tokenKey,
@@ -244,7 +251,8 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:          now,
 
 		AllowedHostGroupIds: limit,
-	}, func(q *db.Queries) error { return guard.Moves(r.Context(), q, "", strDeref(hostGroupID)) })
+	}
+	err = h.tokens.Create(r.Context(), created, func(q *db.Queries) error { return guard.Moves(r.Context(), q, "", strDeref(hostGroupID)) })
 	if writePolicyPermissionError(w, err) {
 		return
 	}
@@ -273,6 +281,7 @@ func (h *AutoEnrollmentHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	h.auditCredential(r, auditEventCredentialCreated, db.AutoEnrollmentToken{}, db.AutoEnrollmentToken{ID: id, TokenName: req.TokenName, IsActive: true, AllowedIpRanges: allowedIPRanges,
 		MaxHostsPerDay: maxHostsPerDay, DefaultHostGroupID: hostGroupID, ExpiresAt: expiresAt, Metadata: metadataBytes, Scopes: scopesBytes, AllowedHostGroupIds: limit})
+	h.raiseCredentialCreated(r.Context(), created)
 
 	// Fetch back with joins so we have host_groups and users in response
 	row, err := h.tokens.GetByID(r.Context(), id)

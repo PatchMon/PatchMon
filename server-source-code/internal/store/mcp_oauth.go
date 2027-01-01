@@ -131,14 +131,15 @@ func (m MCPOAuthQueries) ClientRecord(ctx context.Context, id string) (MCPClient
 	return c, err
 }
 
-// UpsertMetadataClient caches a client from its metadata document and returns whether it is enabled.
+// UpsertMetadataClient caches a client from its metadata document and returns whether it is enabled, and whether this call added it.
 // It returns pgx.ErrNoRows when the ID belongs to a client registered in PatchMon.
-func (m MCPOAuthQueries) UpsertMetadataClient(ctx context.Context, id, name string, redirectURIs []string, expires time.Time) (bool, error) {
+func (m MCPOAuthQueries) UpsertMetadataClient(ctx context.Context, id, name string, redirectURIs []string, expires time.Time) (enabled, added bool, err error) {
 	raw, err := json.Marshal(redirectURIs)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	return m.q.UpsertMCPOAuthMetadataClient(ctx, db.UpsertMCPOAuthMetadataClientParams{ID: id, Name: name, RedirectUris: raw, MetadataExpiresAt: tstz(expires)})
+	r, err := m.q.UpsertMCPOAuthMetadataClient(ctx, db.UpsertMCPOAuthMetadataClientParams{ID: id, Name: name, RedirectUris: raw, MetadataExpiresAt: tstz(expires)})
+	return r.Enabled, r.Added, err
 }
 
 // PutSession stores a fosite request under a token signature.

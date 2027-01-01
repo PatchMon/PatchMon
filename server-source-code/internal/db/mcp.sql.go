@@ -857,7 +857,7 @@ VALUES ($1, $2, $3, 'metadata_document', now(), $4)
 ON CONFLICT (id) DO UPDATE SET name = EXCLUDED.name, redirect_uris = EXCLUDED.redirect_uris,
   metadata_fetched_at = EXCLUDED.metadata_fetched_at, metadata_expires_at = EXCLUDED.metadata_expires_at
 WHERE mcp_oauth_clients.source = 'metadata_document'
-RETURNING enabled
+RETURNING enabled, (xmax = 0)::boolean AS added
 `
 
 type UpsertMCPOAuthMetadataClientParams struct {
@@ -867,14 +867,19 @@ type UpsertMCPOAuthMetadataClientParams struct {
 	MetadataExpiresAt pgtype.Timestamptz `json:"metadata_expires_at"`
 }
 
-func (q *Queries) UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (bool, error) {
+type UpsertMCPOAuthMetadataClientRow struct {
+	Enabled bool `json:"enabled"`
+	Added   bool `json:"added"`
+}
+
+func (q *Queries) UpsertMCPOAuthMetadataClient(ctx context.Context, arg UpsertMCPOAuthMetadataClientParams) (UpsertMCPOAuthMetadataClientRow, error) {
 	row := q.db.QueryRow(ctx, upsertMCPOAuthMetadataClient,
 		arg.ID,
 		arg.Name,
 		arg.RedirectUris,
 		arg.MetadataExpiresAt,
 	)
-	var enabled bool
-	err := row.Scan(&enabled)
-	return enabled, err
+	var i UpsertMCPOAuthMetadataClientRow
+	err := row.Scan(&i.Enabled, &i.Added)
+	return i, err
 }

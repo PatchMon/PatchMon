@@ -3034,6 +3034,8 @@ All admin endpoints require JWT authentication and "Manage Settings" permission.
 
 > **Important:** The `token_secret` is only returned in this response. It is hashed before storage and cannot be retrieved again.
 
+Creating a token raises the **API credential created** alert. See [Alerts Overview](https://patchmon.net/docs/patchmon-admin-guide#alerts-overview) in the Admin Guide.
+
 **Errors:**
 - `400 Bad Request`: Missing token name, host group not found, a wrong `expires_at`, an unknown scope or action, or an API credential without a choice of hosts
 - `403 Forbidden`: Your role does not cover a requested scope, or the policy of the default host group
@@ -4163,6 +4165,8 @@ After creation, a success modal displays:
 - **Usage Examples**: Pre-filled cURL commands ready to copy
 
 Copy both the Token Key and Token Secret and store them securely before closing the modal.
+
+Creating a credential raises the **API credential created** alert, which shows on the Alerts page by default. It names the credential and who created it, and never contains the key or secret. See [Alerts Overview](https://patchmon.net/docs/patchmon-admin-guide#alerts-overview) in the Admin Guide.
 
 #### Credentials From Before 2.2.2 {#integration-api-older-credentials}
 
@@ -7241,6 +7245,8 @@ Register a client when it cannot identify itself with a client metadata document
   ```
 
   An environment client cannot be disabled in the web UI, and it takes precedence over a registered client with the same ID.
+
+Registering a client in the web UI raises the **MCP client added** alert, and so does the first time a user opens the sign-in page of a client that is added from its metadata document. That is before access is approved, so the alert does not mean that it was. A client set in `MCP_CLIENTS` does not raise it. See [Alerts Overview](https://patchmon.net/docs/patchmon-admin-guide#alerts-overview) in the Admin Guide.
 
 Redirect URIs must match exactly, except that for `http://` loopback addresses (`localhost`, `127.0.0.1`, `[::1]`) the port may differ. Use the redirect URI from the client's documentation.
 

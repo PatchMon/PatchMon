@@ -14,6 +14,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/authfail"
 	hostctx "github.com/PatchMon/PatchMon/server-source-code/internal/context"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
+	"github.com/PatchMon/PatchMon/server-source-code/internal/middleware"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/ory/fosite"
 	"github.com/ory/fosite/compose"
@@ -25,6 +26,7 @@ const maxCredentialLength = 512
 
 type Server struct {
 	patching  PatchExecutor
+	events    EventRaiser
 	config    Config
 	db        database.DBProvider
 	log       *slog.Logger
@@ -64,6 +66,10 @@ func (s *Server) storage(r *http.Request) *storage {
 func (s *Server) fetchingStorage(r *http.Request) *storage {
 	st := s.storage(r)
 	st.fetch = s.cachedClientMetadata
+	st.added = func(ctx context.Context, c Client) {
+		actor, _ := ctx.Value(middleware.UserIDKey).(string)
+		s.clientAdded(ctx, c, SourceMetadataDocument, actor)
+	}
 	return st
 }
 func (s *Server) provider(st *storage) fosite.OAuth2Provider {

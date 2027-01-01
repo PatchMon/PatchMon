@@ -26,6 +26,9 @@ import (
 const dedupTTL = 3 * time.Minute
 const ratePerMinute = 60
 
+// Each of these reports another way into PatchMon, so a burst must not keep any of them off the Alerts page.
+var alwaysOnAlertsPage = map[string]bool{"api_credential_created": true, "mcp_client_added": true}
+
 // Sentinel errors for direct enqueue (e.g. test from API).
 var (
 	ErrDestinationNotFound   = errors.New("destination not found")
@@ -222,7 +225,8 @@ func (e *Emitter) emit(ctx context.Context, d *database.DB, tenantHost string, e
 		if e.rdb != nil && !e.tryDedup(tenantHost, fp) {
 			continue
 		}
-		if e.rdb != nil && !e.allowRate(tenantHost, row.DestinationID) {
+		unlimited := alwaysOnAlertsPage[ev.Type] && strings.EqualFold(row.ChannelType, "internal")
+		if e.rdb != nil && !unlimited && !e.allowRate(tenantHost, row.DestinationID) {
 			if e.log != nil {
 				e.log.Warn("notifications: rate limited", "destination_id", row.DestinationID)
 			}
@@ -355,6 +359,10 @@ func (e *Emitter) injectAppLink(ctx context.Context, d *database.DB, ev Event) m
 		link = baseURL + "/vulnerabilities?cve=" + url.QueryEscape(ev.ReferenceID)
 	case "user":
 		link = baseURL + "/settings/users"
+	case "api_credential":
+		link = baseURL + "/settings/integrations"
+	case "mcp_client":
+		link = baseURL + "/settings/mcp"
 	case "test":
 		link = baseURL + "/reporting"
 	default:

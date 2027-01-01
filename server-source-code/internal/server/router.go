@@ -295,8 +295,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	complianceStore := store.NewComplianceStore(dbProvider)
 	complianceHandler := handler.NewComplianceHandler(complianceStore, hostsStore, registry, queueClient, queueInspector, integrationStatusStore, cfg.SSGContentDir, notifyEmit, reportStore).WithJobHistory(store.NewJobHistoryStore(dbProvider))
 	autoEnrollmentStore := store.NewAutoEnrollmentStore(dbProvider)
+	securityEvents := handler.NewSecurityEvents(dbProvider, notifyEmit, log)
 	autoEnrollmentHandler := handler.NewAutoEnrollmentHandler(autoEnrollmentStore, hostGroupsStore, hostsStore, settingsStore, registry, log, cfg).WithPolicyGuard(policyGuard).
-		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore).WithAudit(auditLogsStore).WithModules(apiModuleReason(lic))
+		WithCoordinationLoops(loopNotes).WithPermissions(permissionsStore).WithAudit(auditLogsStore).WithModules(apiModuleReason(lic)).WithSecurityEvents(securityEvents)
 
 	var bootstrapStore *store.BootstrapStore
 	var sshTicketStore *store.SshTicketStore
@@ -433,6 +434,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 	}
 	if mcp != nil {
 		mcp.SetPatchExecutor(patchingHandler)
+		mcp.SetEvents(securityEvents)
 		mcp.SetLicence(func(ctx context.Context) bool { return lic.Has(ctx, mcpserver.ModuleKey) == license.ModuleActive })
 		mcp.SetMultiContext(poolCache != nil)
 		browserAuth := chi.Chain(middleware.AuthWithSessionCheck(cfg, store.NewSessionsStore(dbProvider), cfgResolver, log), middleware.ClientScope(clientscope.Installed(), normalDB)).Handler
