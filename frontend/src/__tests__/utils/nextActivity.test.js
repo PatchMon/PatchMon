@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setGlobalTimezone } from "../../utils/api";
 import { nextActivityText } from "../../utils/nextActivity";
+import { formatPlannedTime } from "../../utils/plannedTime";
 
 const now = Date.parse("2026-12-31T23:00:00Z");
 const text = (next, timezone = "UTC", at = now) =>
@@ -12,6 +14,8 @@ const windowOf = (starts_at, ends_at, more) => ({
 	policy_name: "Production",
 	...more,
 });
+
+afterEach(() => setGlobalTimezone(null));
 
 describe("nextActivityText", () => {
 	it("names the window in the policy's zone", () => {
@@ -73,7 +77,31 @@ describe("nextActivityText", () => {
 				starts_at: "2027-01-03T02:00:00Z",
 				not_before: true,
 			}),
-		).toBe("Next: patch run not before Sunday 3 January, 02:00 (UTC)");
+		).toBe(
+			`Next: patch run not before ${formatPlannedTime("2027-01-03T02:00:00Z")}`,
+		);
+	});
+
+	it("gives runs, approvals and reboots a time as every other planned time", () => {
+		const away = ["Asia/Tokyo", "America/New_York"].find(
+			(zone) => zone !== new Intl.DateTimeFormat().resolvedOptions().timeZone,
+		);
+		setGlobalTimezone(away);
+		const at = "2027-01-03T02:00:00Z";
+		const time = formatPlannedTime(at);
+		expect(time).toMatch(/ time \(.+ your time\)$/);
+		expect(text({ kind: "run", run_id: "r", starts_at: at })).toBe(
+			`Next: patch run ${time}`,
+		);
+		expect(text({ kind: "reboot", starts_at: at })).toBe(
+			`Next: reboot ${time}`,
+		);
+		expect(text({ kind: "reboot", starts_at: at, not_before: true })).toBe(
+			`Next: reboot not before ${time}`,
+		);
+		expect(text({ kind: "approval", run_id: "r", ends_at: at })).toBe(
+			`Next: patch run waiting for approval until ${time}`,
+		);
 	});
 
 	it.each([
@@ -93,6 +121,7 @@ describe("nextActivityText", () => {
 			{ kind: "halted", policy_name: "Fast" },
 			"Next: no patching until the halted rollout is resumed or cancelled (policy Fast)",
 		],
+		[{ kind: "reboot" }, "Next: reboot waiting to start"],
 		[{ kind: "validation", run_id: "r" }, "Next: patch run being validated"],
 		[
 			windowOf("2026-12-31T20:00:00Z", "2026-12-31T22:59:00Z"),

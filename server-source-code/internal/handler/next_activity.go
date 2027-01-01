@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/clientscope"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/database"
@@ -18,7 +19,7 @@ import (
 )
 
 type nextActivity struct {
-	// Kind is approval, validation, run, window, available, halted, none, or unknown for a client user who is not told about the policy.
+	// Kind is approval, validation, run, reboot, window, available, halted, none, or unknown for a client user who is not told about the policy.
 	Kind          string  `json:"kind"`
 	RunID         string  `json:"run_id,omitempty"`
 	StartsAt      *string `json:"starts_at"`
@@ -30,7 +31,7 @@ type nextActivity struct {
 	SecurityOnly  bool    `json:"security_only,omitempty"`
 }
 
-// NextActivityHandler says what happens next to a host's patching.
+// NextActivityHandler says what happens next to a host: its patching, or a reboot that comes first.
 type NextActivityHandler struct {
 	db       database.DBProvider
 	patching *PatchingHandler
@@ -81,12 +82,21 @@ func (h *NextActivityHandler) next(ctx context.Context, hostID string, now time.
 			runs[i].DispatchDeadline.Valid = false
 		}
 	}
+	var reboot *nextActivity
+	if !client {
+		if reboot, err = nextReboot(ctx, d, hostID, now); err != nil {
+			return nil, err
+		}
+	}
 	open, preview := nextRun(runs, now)
 	if open != nil {
+		if reboot.before(open, now) {
+			return reboot, nil
+		}
 		if open.StartsAt != nil {
 			open.NotBefore = client
 			if !client {
-				open.NotBefore, err = policysched.HeldByRules(ctx, d.Queries, hostID)
+				open.NotBefore, err = policysched.HeldByRules(ctx, d.Queries, hostID, false)
 			}
 		}
 		return open, err
@@ -97,10 +107,46 @@ func (h *NextActivityHandler) next(ctx context.Context, hostID string, now time.
 	} else if planned, err = h.policyNext(ctx, d, hostID, now); err != nil {
 		return nil, err
 	}
+	if reboot.before(planned, now) {
+		return reboot, nil
+	}
 	if preview != nil && (planned.Kind == policysched.NextNothing || planned.Kind == "unknown") {
 		return preview, nil
 	}
 	return planned, nil
+}
+
+// nextReboot returns the reboot that is queued for the host, without a time once it is due, or nil.
+func nextReboot(ctx context.Context, d *database.DB, hostID string, now time.Time) (*nextActivity, error) {
+	at, err := d.Queries.GetQueuedRebootTime(ctx, hostID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	a := &nextActivity{Kind: "reboot"}
+	if at.Valid && at.Time.After(now) {
+		a.StartsAt = isoTime(at.Time)
+		a.NotBefore, err = policysched.HeldByRules(ctx, d.Queries, hostID, true)
+	}
+	return a, err
+}
+
+// before reports whether the reboot a comes before next. Patching without a known time does not hide a planned reboot.
+func (a *nextActivity) before(next *nextActivity, now time.Time) bool {
+	if a == nil {
+		return false
+	}
+	switch next.Kind {
+	case policysched.NextNothing, policysched.NextAvailable, policysched.NextHalted:
+		return true
+	}
+	at := a.StartsAt
+	if at == nil {
+		at = isoTime(now)
+	}
+	return next.StartsAt != nil && *at < *next.StartsAt
 }
 
 // nextRun returns the run that keeps the scheduler from starting another one on the host, an approval before the rest,

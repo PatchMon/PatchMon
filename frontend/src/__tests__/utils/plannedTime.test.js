@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { compactScanTime } from "../../components/compliance/scanTime";
 import { formatDate, setGlobalTimezone } from "../../utils/api";
-import { formatPlannedTime, timeInBothZones } from "../../utils/plannedTime";
+import {
+	formatPlannedTime,
+	timeInBothZones,
+	zoneWhereItDiffers,
+} from "../../utils/plannedTime";
 import { trendTick, trendTitle } from "../../utils/trendLabels";
 
 const RealFormat = Intl.DateTimeFormat;
@@ -64,6 +68,14 @@ describe("a planned time", () => {
 			expect(formatPlannedTime(WINTER)).toBe(formatDate(WINTER));
 		},
 	);
+
+	it("names the zone alone only where the clocks differ", () => {
+		setGlobalTimezone("Europe/London");
+		expect(zoneWhereItDiffers(WINTER)).toBe("London time");
+		expect(zoneWhereItDiffers(null)).toBeUndefined();
+		setGlobalTimezone("America/Toronto");
+		expect(zoneWhereItDiffers(WINTER)).toBeUndefined();
+	});
 
 	it("says nothing about a time that cannot be read", () => {
 		setGlobalTimezone("Europe/London");

@@ -65,6 +65,19 @@ describe("Agent Activity reboot rows", () => {
 		expect(screen.getAllByText(/not back yet/).length).toBeGreaterThan(0);
 	});
 
+	it("says that a long reason can be opened, and shows all of it", () => {
+		const reason = `${"The host was removed from its group. ".repeat(4)}END`;
+		renderTable({ ...row({}, "cancelled"), error_message: reason });
+		const [open] = screen.getAllByRole("button", { name: /Show all$/ });
+		expect(open).toHaveAttribute("aria-expanded", "false");
+		expect(screen.queryByText(/END/)).toBeNull();
+		fireEvent.click(open);
+		expect(screen.getAllByText(reason).length).toBeGreaterThan(0);
+		expect(
+			screen.getAllByRole("button", { name: /Show less$/ })[0],
+		).toHaveAttribute("aria-expanded", "true");
+	});
+
 	it("shows no cancel once the reboot can no longer be cancelled", () => {
 		renderTable(row({ cancellable: false }, "completed"));
 		expect(

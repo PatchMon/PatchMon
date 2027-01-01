@@ -26,6 +26,9 @@ const HostNextActivity = ({ hostId, onOpenPolicy }) => {
 			: nextActivityText(data, { now, timezone: getGlobalTimezone() });
 	if (!text) return null;
 	const byPolicy = ["window", "available", "halted"].includes(data?.kind);
+	const to = data?.run_id
+		? `/patching/runs/${data.run_id}`
+		: data?.kind === "reboot" && "?tab=activity&type=reboot&since=all";
 	const label = <span className="min-[1400px]:truncate">{text}</span>;
 	return (
 		<p
@@ -37,8 +40,8 @@ const HostNextActivity = ({ hostId, onOpenPolicy }) => {
 				className="mt-3.5 md:mt-0.5 h-4 w-4 flex-shrink-0"
 				aria-hidden="true"
 			/>
-			{data?.run_id ? (
-				<Link to={`/patching/runs/${data.run_id}`} className={LINK}>
+			{to ? (
+				<Link to={to} className={LINK}>
 					{label}
 				</Link>
 			) : byPolicy && onOpenPolicy ? (

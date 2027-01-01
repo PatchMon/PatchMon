@@ -141,6 +141,7 @@ import {
 	pendingApplyState,
 	pendingConfigAPI,
 } from "../utils/pendingConfig";
+import { formatPlannedTime, zoneWhereItDiffers } from "../utils/plannedTime";
 import { invalidateHostScope } from "../utils/queryScopes";
 import {
 	REBOOT_REASON_SHORT,
@@ -3776,9 +3777,11 @@ const HostDetail = () => {
 											}
 											title={
 												complianceLatest.completed_at
-													? formatDate(complianceLatest.completed_at)
+													? formatPlannedTime(complianceLatest.completed_at)
 													: "Last Scan"
 											}
+											suffix={zoneWhereItDiffers(complianceLatest.completed_at)}
+											keepSuffix
 										/>
 									</div>
 								)}

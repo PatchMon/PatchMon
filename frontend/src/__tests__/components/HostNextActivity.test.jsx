@@ -39,6 +39,15 @@ describe("HostNextActivity", () => {
 		).toHaveAttribute("href", "/patching/runs/r1");
 	});
 
+	it("links a reboot to the host's reboots", async () => {
+		show(() => Promise.resolve({ kind: "reboot" }), vi.fn());
+		expect(
+			await screen.findByRole("link", {
+				name: "Next: reboot waiting to start",
+			}),
+		).toHaveAttribute("href", "/?tab=activity&type=reboot&since=all");
+	});
+
 	it("opens the policy, and is plain text where there is no policy page", async () => {
 		const open = vi.fn();
 		const answer = () => Promise.resolve({ kind: "available" });

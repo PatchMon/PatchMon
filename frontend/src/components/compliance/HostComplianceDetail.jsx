@@ -11,13 +11,13 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { formatDate } from "../../utils/api";
 import { complianceAPI } from "../../utils/complianceApi";
 import {
 	MSCP_WARN_FINDING,
 	profileTypeLabel,
 } from "../../utils/complianceProfiles";
 import { failedToLoad } from "../../utils/loadErrors";
+import { formatPlannedTime } from "../../utils/plannedTime";
 import CountUp from "../glass/CountUp";
 import LoadError from "../LoadError";
 import RunApiCredential from "../patching/RunApiCredential";
@@ -202,7 +202,7 @@ const HostComplianceDetail = ({ hostId }) => {
 					value={
 						completed_at ? relativeScanTime(completed_at)[1] : "No scan yet"
 					}
-					title={completed_at ? formatDate(completed_at) : "Last scan"}
+					title={completed_at ? formatPlannedTime(completed_at) : "Last scan"}
 				/>
 			</div>
 

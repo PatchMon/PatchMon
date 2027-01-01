@@ -778,6 +778,7 @@ type Querier interface {
 	GetPolicyForUpdate(ctx context.Context, id string) (Policy, error)
 	GetPolicySettings(ctx context.Context, id string) (GetPolicySettingsRow, error)
 	GetQueuedHostRebootID(ctx context.Context, hostID string) (string, error)
+	GetQueuedRebootTime(ctx context.Context, hostID string) (pgtype.Timestamp, error)
 	GetRecentComplianceScans(ctx context.Context) ([]GetRecentComplianceScansRow, error)
 	GetRecentHosts(ctx context.Context, limit int32) ([]GetRecentHostsRow, error)
 	GetRecentUsers(ctx context.Context, limit int32) ([]GetRecentUsersRow, error)
