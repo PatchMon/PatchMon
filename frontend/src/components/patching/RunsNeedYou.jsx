@@ -52,8 +52,8 @@ const RunsNeedYou = ({ onShowGroup }) => {
 				>
 					<AlertTriangle className="h-4 w-4 flex-shrink-0" />
 					{counts.failed === 1
-						? "1 run failed in the last 24 hours"
-						: `${counts.failed} runs failed in the last 24 hours`}
+						? "1 run or dry run failed in the last 24 hours"
+						: `${counts.failed} runs or dry runs failed in the last 24 hours`}
 				</button>
 			)}
 		</section>

@@ -221,9 +221,12 @@ func (h *HostStatusMonitorHandler) ProcessTask(ctx context.Context, t *asynq.Tas
 
 	var totalCreated atomic.Int64
 	processed := sweepContexts(ctx, TypeHostStatusMonitor, h.defaultDB, h.poolCache, h.log, func(ctx context.Context, d *database.DB, host string) {
-		if n, err := alerts.ProcessHostStatusMonitor(ctx, d, host, h.registry, h.emit, h.log); err == nil {
-			totalCreated.Add(int64(n))
+		n, err := alerts.ProcessHostStatusMonitor(ctx, d, host, h.registry, h.emit, h.log)
+		if err != nil {
+			h.log.Warn("host status monitor: a context's check failed", "context", host, "error", err)
+			return
 		}
+		totalCreated.Add(int64(n))
 	})
 	h.log.Info("host status monitor completed", "alerts_created", totalCreated.Load(), "hosts_processed", processed)
 	return nil

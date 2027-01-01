@@ -2114,7 +2114,7 @@ func ParseHHMM(s string) (h, m, sec int, err error) {
 	return hh, mm, ss, nil
 }
 
-// nextFixedWallClockUTC returns the next absolute time at which the wall-clock
+// NextFixedWallClockUTC returns the next absolute time at which the wall-clock
 // time hhmm (HH:MM or HH:MM:SS) elapses in loc, on or after now. The result is
 // returned as a UTC instant. Errors on malformed input.
 //
@@ -2127,7 +2127,7 @@ func ParseHHMM(s string) (h, m, sec int, err error) {
 //     wall-clock instants.
 //
 // Both behaviors are documented in the admin guide.
-func nextFixedWallClockUTC(now time.Time, hhmm string, loc *time.Location) (time.Time, error) {
+func NextFixedWallClockUTC(now time.Time, hhmm string, loc *time.Location) (time.Time, error) {
 	h, m, s, err := ParseHHMM(hhmm)
 	if err != nil {
 		return time.Time{}, err
@@ -2166,7 +2166,7 @@ func (s *PatchPoliciesStore) ComputeRunAtWithMeta(policy *db.PatchPolicy, orgTim
 	}
 	if policy.PatchDelayType == "fixed_time" && policy.FixedTimeUtc != nil && *policy.FixedTimeUtc != "" {
 		loc, source, tzName := resolveScheduleLocation(orgTimezone)
-		runAt, err := nextFixedWallClockUTC(now, *policy.FixedTimeUtc, loc)
+		runAt, err := NextFixedWallClockUTC(now, *policy.FixedTimeUtc, loc)
 		if err != nil {
 			return now, ScheduleMeta{Timezone: tzName, Source: source, Err: err}
 		}

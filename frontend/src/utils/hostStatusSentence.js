@@ -20,6 +20,9 @@ const joinFacts = (facts) => {
 	return `${facts.slice(0, -1).join(", ")} and ${facts[facts.length - 1]}`;
 };
 
+export const hostDownSeconds = (host, globalSeconds) =>
+	host?.host_down_threshold_seconds ?? globalSeconds;
+
 export const connectionState = (wsStatus, thresholdSeconds = 30) => {
 	if (!wsStatus) return "unknown";
 	if (wsStatus.connected) return "online";
@@ -77,7 +80,10 @@ export const hostStatusSentence = ({
 		return `${name} is waiting for its first report; the agent has not sent any data yet.`;
 	}
 
-	const connection = connectionState(wsStatus, hostDownThresholdSeconds);
+	const connection = connectionState(
+		wsStatus,
+		hostDownSeconds(host, hostDownThresholdSeconds),
+	);
 	const reporting = deriveReportingState(
 		host,
 		connection !== "offline",

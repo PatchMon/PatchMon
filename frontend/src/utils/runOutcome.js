@@ -91,6 +91,12 @@ export const FAILURE_CAUSES = {
 		nextStep:
 			"Check the repository's signing key or credentials on the host, then retry.",
 	},
+	package_not_found: {
+		title:
+			"A package was not found in the host's repositories, or there is no update for it",
+		nextStep:
+			"Click Fetch report on the host's page to refresh its package list, and check that its repositories are enabled and offer the package. Then try again.",
+	},
 	install_script_failed: {
 		title: "A package's install script failed",
 		nextStep:
@@ -146,6 +152,33 @@ const scriptPackage = (line) => {
 	return null;
 };
 
+const MISSING_PACKAGE_PATTERNS = [
+	/no match for argument: (\S+)/i,
+	/no package (\S+) available/i,
+	/unable to locate package (\S+)/i,
+	/package '([^']+)' has no installation candidate/i,
+	/version '[^']+' for '([^']+)' was not found/i,
+	/no provider of '([^']+)' found/i,
+	/package '([^']+)' not found/i,
+	/(\S+) \(no such package\)/i,
+	/target not found: (\S+)/i,
+	/no packages available to \S+ matching '([^']+)'/i,
+	/PATCHMON: skipped (.+): not found in the current inventory/i,
+	/no available formula with the name "([^"]+)"/i,
+	/cask '([^']+)' is unavailable: no cask with this name exists/i,
+];
+
+const missingPackages = (run, evidence) => {
+	const several = evidence?.match(/unable to find a match: (.+)/i);
+	if (several) return several[1].trim().split(/\s+/);
+	for (const re of MISSING_PACKAGE_PATTERNS) {
+		const m = evidence?.match(re);
+		if (m) return [m[1]];
+	}
+	const requested = requestedNames(run);
+	return requested.length === 1 ? requested : [];
+};
+
 export const failureExplanation = (run) => {
 	const cause = run?.failure?.cause;
 	if (!cause || failedStep(run)) return null;
@@ -157,6 +190,14 @@ export const failureExplanation = (run) => {
 	if (cause === "install_script_failed" && evidence) {
 		const pkg = scriptPackage(evidence);
 		if (pkg) title = `The install script for ${pkg} failed`;
+	}
+	if (cause === "package_not_found") {
+		const names = missingPackages(run, evidence);
+		if (names.length === 1) {
+			title = `Package ${names[0]} was not found in the host's repositories, or there is no update for it`;
+		} else if (names.length > 1) {
+			title = `Packages ${names.join(", ")} were not found in the host's repositories, or there are no updates for them`;
+		}
 	}
 	return { cause, title, nextStep: entry.nextStep, evidence };
 };
@@ -238,6 +279,46 @@ const completedOutcome = (run, host) => {
 	};
 };
 
+const causeSentence = (failure) => {
+	if (!failure) return null;
+	return failure.cause === "unknown"
+		? `${failure.title}.`
+		: `Likely cause: ${lowerFirst(failure.title)}.`;
+};
+
+const NOTHING_INSTALLED = "Nothing was installed.";
+
+const previewOutcome = (run, host, failure) => {
+	switch (run.status) {
+		case "failed":
+			return {
+				tone: "danger",
+				headline: `The preview for ${host} failed. ${NOTHING_INSTALLED}`,
+				detail: causeSentence(failure),
+			};
+		case "timed_out":
+			return {
+				tone: "danger",
+				headline: `The preview for ${host} timed out. ${NOTHING_INSTALLED}`,
+				detail: failure?.cause === "timed_out" ? null : causeSentence(failure),
+			};
+		case "agent_disconnected":
+			return {
+				tone: "danger",
+				headline: `${host} went offline during the preview. ${NOTHING_INSTALLED}`,
+				detail: "Try again once the host is back.",
+			};
+		case "cancelled":
+			return {
+				tone: "neutral",
+				headline: `The preview for ${host} was stopped. ${NOTHING_INSTALLED}`,
+				detail: null,
+			};
+		default:
+			return null;
+	}
+};
+
 const notPatchedDetail = (code) => {
 	if (code === "task_hanging") {
 		return "A snapshot task on its hypervisor does not end, so nothing was installed. Someone has to look at it there.";
@@ -266,6 +347,8 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 				"Once packages are being changed, the package manager runs to its end. PatchMon does not reboot the host before that. The output says what it waits for.",
 		};
 	}
+	const preview = run.dry_run ? previewOutcome(run, host, failure) : null;
+	if (preview) return preview;
 	switch (run.status) {
 		case "completed": {
 			const outcome = completedOutcome(run, host);
@@ -291,7 +374,7 @@ export const runOutcome = (run, viewer, now = Date.now()) => {
 				headline: started
 					? `Patching ${host} failed.`
 					: `The patch on ${host} did not start.`,
-				detail: failure ? `Likely cause: ${lowerFirst(failure.title)}.` : null,
+				detail: causeSentence(failure),
 			};
 		case "timed_out":
 			if (
@@ -514,7 +597,7 @@ export const approvalReview = (run, viewer, now = Date.now()) => {
 	const delay = run.policy_snapshot?.patch_delay_type;
 	lines.push(
 		delay && delay !== "immediate"
-			? "After approval it starts when the host's patch policy allows."
+			? "After approval it starts at the time the host's policy sets for manual patch runs."
 			: "Starts as soon as it is approved.",
 	);
 	lines.push(restartSentence(run.reboot_policy));
@@ -610,7 +693,14 @@ export const runListSentence = (run, now = Date.now()) => {
 		case "failed":
 		case "timed_out":
 		case "agent_disconnected":
-			return failure ? `Likely cause: ${lowerFirst(failure.title)}.` : null;
+			return (
+				[
+					run.dry_run ? `Preview only. ${NOTHING_INSTALLED}` : null,
+					causeSentence(failure),
+				]
+					.filter(Boolean)
+					.join(" ") || null
+			);
 		case "running": {
 			if (isPreparing(run)) return "Taking a snapshot first.";
 			const start = ts(run.started_at);

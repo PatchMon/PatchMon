@@ -763,3 +763,8 @@ WHERE id = sqlc.arg('id') AND retried_as_run_id = sqlc.arg('retried_as_run_id');
 UPDATE patch_runs SET retried_as_run_id = sqlc.arg('retried_as_run_id'), updated_at = NOW()
 WHERE id = sqlc.arg('id') AND retried_as_run_id IS NULL
   AND status IN ('failed', 'timed_out', 'agent_disconnected', 'cancelled');
+
+-- name: ListUpcomingRunsForHost :many
+SELECT id, status, scheduled_at, dispatch_deadline FROM patch_runs
+WHERE host_id = @host_id AND status IN ('pending_approval', 'validated', 'pending_validation', 'queued', 'scheduled')
+ORDER BY scheduled_at NULLS FIRST, created_at, id LIMIT 100;

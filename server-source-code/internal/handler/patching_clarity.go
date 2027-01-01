@@ -433,11 +433,18 @@ func (h *PatchingHandler) RetryRun(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	var opts struct {
+		ScheduleOverride string `json:"schedule_override"`
+	}
+	if r.Body != nil && refusedBody(w, decodeJSON(r, &opts)) {
+		return
+	}
 	body, e := retryTriggerBody(src)
 	if e != nil {
 		writeRunRequestError(w, e)
 		return
 	}
+	body.ScheduleOverride = opts.ScheduleOverride
 	body.retryOf = &src.ID
 	if e := body.validate(); e != nil {
 		writeRunRequestError(w, e)
@@ -578,24 +585,16 @@ func (h *PatchingHandler) Preflight(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, policy.ErrHostNotFound):
 		case err != nil:
 			h.log.Error("patching: preflight policy error", "host_id", hostID, "error", err)
-			JSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load the host's policy"})
+			JSON(w, http.StatusInternalServerError, map[string]string{"error": policyLoadFailed})
 			return
 		default:
 			eff = e
 		}
 	}
 
-	legacy, _ := h.patchPolicies.ResolveEffectivePolicy(ctx, hostID)
-	runAt, schedMeta := h.patchPolicies.ComputeRunAtWithMeta(legacy, h.resolveOrgTimezone(ctx))
-	if schedMeta.Err != nil {
-		h.log.Warn("patching: fixed_time_utc parse failed in preflight - returning immediate",
-			"policy_id", policyIDForLog(legacy), "fixed_time_utc", fixedTimeForLog(legacy), "error", schedMeta.Err)
-	}
-	schedule := map[string]interface{}{"run_at": runAt.UTC().Format(time.RFC3339), "delayed": time.Until(runAt) > 0,
-		"policy_name": "Default (immediate)", "patch_delay_type": "immediate"}
-	if legacy != nil {
-		schedule["policy_name"], schedule["patch_delay_type"] = legacy.Name, legacy.PatchDelayType
-	}
+	timing := h.manualRunTimingFrom(ctx, hostID, eff)
+	schedule := map[string]interface{}{"run_at": timing.startISO(), "delayed": time.Until(timing.runAt) > 0, "timing_error": timing.problemPtr(),
+		"policy_id": timing.policyID, "policy_name": timing.displayName(), "patch_delay_type": timing.schedule.PatchDelayType, "timing_source": timing.source}
 
 	rebootDefault := eff.Reboot.RebootPolicy
 	if rebootDefault == "" {

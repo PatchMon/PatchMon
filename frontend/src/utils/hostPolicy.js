@@ -82,6 +82,23 @@ const windowText = (s) => {
 	return `${s.window_start} for ${mins} min`;
 };
 
+const manualStartText = (s) => {
+	switch (s.patch_delay_type) {
+		case "delayed":
+			return s.manual_delay_minutes != null
+				? `${s.manual_delay_minutes} min after someone starts them`
+				: "After a delay, but no number of minutes is set";
+		case "fixed_time":
+			return s.manual_fixed_time
+				? `At ${s.manual_fixed_time} (${s.timezone || "organisation time zone"})`
+				: "At a fixed time, but no time is set";
+		default:
+			return "Immediately";
+	}
+};
+
+const GLOBAL_ALERT_VALUE = "As in the global alert settings";
+
 export const POLICY_SECTIONS = [
 	{
 		id: "schedule",
@@ -101,6 +118,11 @@ export const POLICY_SECTIONS = [
 						? `${e.schedule.delay_minutes} min`
 						: null,
 				hidden: (e) => e.schedule?.trigger !== "on_available_delay",
+			},
+			{
+				key: "schedule.patch_delay_type",
+				label: "Manual patch runs start",
+				value: (e) => manualStartText(e.schedule || {}),
 			},
 			{
 				key: "schedule.recurrence",
@@ -250,6 +272,28 @@ export const POLICY_SECTIONS = [
 			},
 		],
 	},
+	{
+		id: "reporting",
+		title: "Reporting",
+		rows: [
+			{
+				key: "reporting.host_down_alerts",
+				label: "Host agent down alerts",
+				value: (e) =>
+					onOff(e.reporting?.host_down_alerts) ?? GLOBAL_ALERT_VALUE,
+				hidden: (e) => !e.reporting,
+			},
+			{
+				key: "reporting.host_down_threshold_seconds",
+				label: "Regular check: down after",
+				value: (e) =>
+					e.reporting?.host_down_threshold_seconds != null
+						? `${e.reporting.host_down_threshold_seconds} seconds`
+						: GLOBAL_ALERT_VALUE,
+				hidden: (e) => !e.reporting,
+			},
+		],
+	},
 ];
 
 export const winningPolicyText = (wp) => {
@@ -317,6 +361,8 @@ export const sourceBadge = (source) => {
 			return source.policy_id
 				? { label: "Default policy", className: "badge-secondary" }
 				: { label: "Built-in default", className: "badge-secondary" };
+		case "alert_settings":
+			return { label: "Global alert settings", className: "badge-secondary" };
 		default:
 			return { label: "Unknown", className: "badge-secondary" };
 	}

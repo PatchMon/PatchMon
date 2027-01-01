@@ -14,7 +14,7 @@ import { useTheme } from "../../../contexts/ThemeContext";
 import { decorateLineDatasets } from "../../charts/chartGradients";
 import { chartGridColor } from "../../compliance/widgets/chartOptions";
 import { useGlassSegmented } from "../../glass/useGlassSegmented";
-import CardLinkIcon from "../../ui/CardLinkIcon";
+import { ChartCardHeader } from "../../ui/CardLinkIcon";
 
 ChartJS.register(
 	CategoryScale,
@@ -169,64 +169,57 @@ const AlertVolumeTrend = ({ overview }) => {
 
 	return (
 		<div className="card p-4 sm:p-6 w-full h-full flex flex-col">
-			<div className="flex items-center justify-between mb-4 flex-shrink-0 gap-2 flex-wrap">
-				<h3 className="text-lg font-medium text-secondary-900 dark:text-white">
-					Alert Volume Trend
-				</h3>
-				<div className="flex flex-wrap items-center gap-1">
-					<div
-						ref={viewRef}
-						className="flex gap-1 glass-segmented"
-						data-tone="soft"
+			<ChartCardHeader
+				title="Alert Volume Trend"
+				link={{ to: "/reporting?tab=alerts", label: "View alert history" }}
+			/>
+			<div className="flex flex-wrap items-center gap-1 -mt-2 mb-3 flex-shrink-0">
+				<div
+					ref={viewRef}
+					className="flex gap-1 glass-segmented"
+					data-tone="soft"
+				>
+					{viewIndicator}
+					<button
+						type="button"
+						onClick={() => setView("volume")}
+						data-active={view === "volume"}
+						className={`${pill_base} ${view === "volume" ? pill_active : pill_inactive}`}
 					>
-						{viewIndicator}
-						<button
-							type="button"
-							onClick={() => setView("volume")}
-							data-active={view === "volume"}
-							className={`${pill_base} ${view === "volume" ? pill_active : pill_inactive}`}
-						>
-							Volume
-						</button>
-						<button
-							type="button"
-							onClick={() => setView("severity")}
-							data-active={view === "severity"}
-							className={`${pill_base} ${view === "severity" ? pill_active : pill_inactive}`}
-						>
-							Severity
-						</button>
-					</div>
-					<span className="mx-1 border-l border-secondary-300 dark:border-secondary-600" />
-					<div
-						ref={periodRef}
-						className="flex gap-1 glass-segmented"
-						data-tone="soft"
+						Volume
+					</button>
+					<button
+						type="button"
+						onClick={() => setView("severity")}
+						data-active={view === "severity"}
+						className={`${pill_base} ${view === "severity" ? pill_active : pill_inactive}`}
 					>
-						{periodIndicator}
-						<button
-							type="button"
-							onClick={() => setPeriod("7d")}
-							data-active={period === "7d"}
-							className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
-						>
-							7d
-						</button>
-						<button
-							type="button"
-							onClick={() => setPeriod("30d")}
-							data-active={period === "30d"}
-							className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
-						>
-							30d
-						</button>
-					</div>
-					<span className="ml-2">
-						<CardLinkIcon
-							to="/reporting?tab=alerts"
-							label="View alert history"
-						/>
-					</span>
+						Severity
+					</button>
+				</div>
+				<span className="mx-1 border-l border-secondary-300 dark:border-secondary-600" />
+				<div
+					ref={periodRef}
+					className="flex gap-1 glass-segmented"
+					data-tone="soft"
+				>
+					{periodIndicator}
+					<button
+						type="button"
+						onClick={() => setPeriod("7d")}
+						data-active={period === "7d"}
+						className={`${pill_base} ${period === "7d" ? pill_active : pill_inactive}`}
+					>
+						7d
+					</button>
+					<button
+						type="button"
+						onClick={() => setPeriod("30d")}
+						data-active={period === "30d"}
+						className={`${pill_base} ${period === "30d" ? pill_active : pill_inactive}`}
+					>
+						30d
+					</button>
 				</div>
 			</div>
 			<div className="flex-1 min-h-0">

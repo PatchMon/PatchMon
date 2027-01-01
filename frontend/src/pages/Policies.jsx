@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
 	AlertTriangle,
 	ChevronDown,
+	Download,
 	GitMerge,
 	ListOrdered,
 	Plus,
@@ -11,7 +12,7 @@ import {
 	X,
 } from "lucide-react";
 import { useId, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
@@ -22,6 +23,9 @@ import HostOverrides from "../components/policies/HostOverrides";
 import { controlClass, FieldError } from "../components/policies/PolicyFields";
 import PolicyList from "../components/policies/PolicyList";
 import { useTargetNames } from "../components/policies/targets";
+import UpgradeNoteGroups, {
+	hostsText,
+} from "../components/policies/UpgradeNoteGroups";
 import ModalPortal from "../components/ui/ModalPortal";
 import { useDialogFocus } from "../components/ui/useDialogFocus";
 import { useAuth } from "../contexts/AuthContext";
@@ -33,6 +37,7 @@ import {
 	policiesListQuery,
 	policyUpgradeNotesQuery,
 } from "../queries/pageQueries";
+import { settingsAPI } from "../utils/api";
 import {
 	fieldErrors,
 	policiesAPI,
@@ -41,11 +46,13 @@ import {
 } from "../utils/policiesApi";
 import {
 	emptySettings,
+	formatMinutes,
 	moveItem,
 	reorderIds,
 	sortPolicies,
 	withNewPriorities,
 } from "../utils/policySettings";
+import { blobErrorMessage, saveBlobResponse } from "../utils/saveBlob";
 
 const TABS = [
 	{ id: "policies", label: "Policies", icon: ListOrdered },
@@ -62,7 +69,43 @@ const EXCLUSION_OUTCOMES = {
 		"Not changed, because that policy does not apply to it now. It would be patched if that changes.",
 };
 
+const startWords = (start, zone) => {
+	switch (start?.start) {
+		case "delayed":
+			return `${formatMinutes(start.minutes)} after someone starts them`;
+		case "fixed_time":
+			return `at ${start.time} (${start.timezone || (zone ? `organisation time zone, ${zone}` : "organisation time zone")})`;
+		default:
+			return "immediately";
+	}
+};
+
+const startChange = (note, zone) => {
+	const before =
+		note.outcome === "ambiguous"
+			? "it depended on which of its groups came first"
+			: startWords(note.old_start, zone);
+	const where = note.policy_name || "its host override";
+	const now =
+		note.new_start?.start === "refused"
+			? `refused, because ${where} sets no start time`
+			: `${startWords(note.new_start, zone)}, set in ${where}`;
+	return `Before: ${before}. Now: ${now}.`;
+};
+
 const NOTE_KINDS = {
+	start_changed: {
+		title: (n) =>
+			`Manual patch runs start at another time on ${n} ${n === 1 ? "host" : "hosts"}`,
+		body: "When a run that a person or an AI assistant starts begins is now set in Host Policies, no longer in the old patch policies. On these hosts that gives another start time than before. Check the new time, and change Manual patch runs start in the policy or host override if it is not what you want.",
+		detail: startChange,
+	},
+	delay_missing: {
+		title: (n) =>
+			`Manual patch runs are refused on ${n} ${n === 1 ? "host" : "hosts"} until a start time is set`,
+		body: "The host override or policy delays runs that people start, but does not say how long. PatchMon did not put the number back where it was not certain, or where it would also have delayed automatic runs. Set the delay in the override or policy, or choose Immediately there. Until then a run starts only with Run immediately.",
+		detail: startChange,
+	},
 	patch_exclusion: {
 		title: (n) =>
 			`${n} ${n === 1 ? "host was" : "hosts were"} excluded from a patch policy before the upgrade`,
@@ -85,104 +128,97 @@ const NOTE_KINDS = {
 	},
 };
 
-const UpgradeNoteGroup = ({ kind, notes, total, canWrite }) => {
+const UpgradeNoteKind = ({ kind, total, canWrite }) => {
 	const toast = useToast();
 	const queryClient = useQueryClient();
 	const [open, setOpen] = useState(false);
 	const listId = useId();
+	const titleId = useId();
+	const text = NOTE_KINDS[kind];
+	const { data: settings } = useQuery({
+		queryKey: ["settings", "public"],
+		queryFn: () => settingsAPI.getPublic().then((res) => res.data),
+		staleTime: 5 * 60 * 1000,
+	});
 	const ack = useMutation({
 		mutationFn: () => policiesAPI.acknowledgeUpgradeNotesOfKind(kind),
 		onSuccess: (data) =>
-			toast.success(
-				`${data?.acknowledged ?? 0} ${data?.acknowledged === 1 ? "note" : "notes"} acknowledged`,
-			),
+			toast.success(`Acknowledged for ${hostsText(data?.acknowledged ?? 0)}`),
 		onError: (err) =>
 			toast.error(refusalMessage(err, "Could not acknowledge the notes")),
 		onSettled: () =>
 			queryClient.invalidateQueries({ queryKey: policyKeys.upgradeNotes }),
 	});
-	const titleId = useId();
-	const text = NOTE_KINDS[kind];
-	const n = Math.max(total, notes.length);
+	const download = useMutation({
+		mutationFn: () => policiesAPI.upgradeNotesCSV(kind),
+		onSuccess: (res) => saveBlobResponse(res, `patchmon-${kind}.csv`),
+		onError: async (err) =>
+			toast.error(await blobErrorMessage(err, "Could not download the list")),
+	});
 	return (
 		<section
 			aria-labelledby={titleId}
 			className="card p-4 border-l-4 border-l-warning-500 space-y-3"
 		>
-			<div className="flex flex-col md:flex-row md:items-start md:justify-between gap-3">
-				<div className="flex items-start gap-3">
-					<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
-					<div>
-						<p
-							id={titleId}
-							className="text-sm font-medium text-secondary-900 dark:text-white"
-						>
-							{text.title(n)}
-						</p>
-						<p className="text-sm text-secondary-600 dark:text-secondary-300">
-							{text.body}
-						</p>
-					</div>
-				</div>
-				<div className="flex flex-wrap gap-2 flex-shrink-0">
-					<button
-						type="button"
-						aria-expanded={open}
-						aria-controls={listId}
-						onClick={() => setOpen((v) => !v)}
-						className="btn-outline gap-2 min-h-[44px] md:min-h-0"
+			<div className="flex items-start gap-3">
+				<AlertTriangle className="h-5 w-5 text-warning-600 dark:text-warning-400 flex-shrink-0 mt-0.5" />
+				<div>
+					<p
+						id={titleId}
+						className="text-sm font-medium text-secondary-900 dark:text-white"
 					>
-						<ChevronDown
-							className={`h-4 w-4 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
-						/>
-						{open ? "Hide hosts" : "Show hosts"}
-					</button>
-					{canWrite && (
-						<button
-							type="button"
-							onClick={() => ack.mutate()}
-							disabled={ack.isPending}
-							className="btn-primary gap-2 min-h-[44px] md:min-h-0"
-						>
-							{ack.isPending && <RefreshCw className="h-4 w-4 animate-spin" />}
-							Acknowledge
-						</button>
-					)}
+						{text.title(total)}
+					</p>
+					<p className="text-sm text-secondary-600 dark:text-secondary-300">
+						{text.body}
+					</p>
 				</div>
 			</div>
-			{open && (
-				<ul
-					id={listId}
-					className="divide-y divide-secondary-200 dark:divide-secondary-600 rounded-md border border-secondary-200 dark:border-secondary-600"
+			<div className="flex flex-wrap gap-2 sm:pl-8">
+				<button
+					type="button"
+					aria-expanded={open}
+					aria-controls={listId}
+					onClick={() => setOpen((v) => !v)}
+					className="btn-outline gap-2 min-h-[44px] md:min-h-0"
 				>
-					{notes.map((note) => (
-						<li
-							key={note.id}
-							className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 px-3 py-2 text-sm"
-						>
-							<Link
-								to={`/policies?tab=overrides&host=${encodeURIComponent(note.host_id)}`}
-								className="font-medium text-primary-600 hover:underline dark:text-primary-400"
-							>
-								{note.friendly_name || note.host_id}
-							</Link>
-							<span className="text-secondary-600 dark:text-secondary-300">
-								{text.detail(note)}
-							</span>
-						</li>
-					))}
-					{n > notes.length && (
-						<li className="px-3 py-2 text-sm text-secondary-600 dark:text-secondary-300">
-							And {n - notes.length} more.{" "}
-							<Link
-								to="/policies?tab=overrides"
-								className="text-primary-600 hover:underline dark:text-primary-400"
-							>
-								See all host overrides
-							</Link>
-						</li>
+					<ChevronDown
+						className={`h-4 w-4 transition-transform duration-200 ${open ? "rotate-180" : ""}`}
+					/>
+					{open ? "Hide hosts" : "Show hosts"}
+				</button>
+				<button
+					type="button"
+					onClick={() => download.mutate()}
+					disabled={download.isPending}
+					className="btn-outline gap-2 min-h-[44px] md:min-h-0"
+				>
+					{download.isPending ? (
+						<RefreshCw className="h-4 w-4 animate-spin" />
+					) : (
+						<Download className="h-4 w-4" />
 					)}
-				</ul>
+					Download CSV
+				</button>
+				{canWrite && (
+					<button
+						type="button"
+						onClick={() => ack.mutate()}
+						disabled={ack.isPending}
+						className="btn-primary gap-2 min-h-[44px] md:min-h-0"
+					>
+						{ack.isPending && <RefreshCw className="h-4 w-4 animate-spin" />}
+						{total === 1 ? "Acknowledge" : "Acknowledge for all"}{" "}
+						{hostsText(total)}
+					</button>
+				)}
+			</div>
+			{open && (
+				<UpgradeNoteGroups
+					id={listId}
+					kind={kind}
+					detail={(group) => text.detail(group, settings?.timezone)}
+				/>
 			)}
 		</section>
 	);
@@ -196,27 +232,20 @@ const openNoteCount = (data) =>
 
 export const UpgradeNotes = ({ canWrite }) => {
 	const { data } = useQuery(policyUpgradeNotesQuery);
-	const notes = data?.notes;
-	if (!notes || notes.length === 0) return null;
-	const byKind = new Map();
-	for (const note of notes) {
-		if (!NOTE_KINDS[note.kind]) continue;
-		if (!byKind.has(note.kind)) byKind.set(note.kind, []);
-		byKind.get(note.kind).push(note);
-	}
+	const kinds = Object.keys(NOTE_KINDS).filter(
+		(kind) => data?.counts?.[kind] > 0,
+	);
+	if (kinds.length === 0) return null;
 	return (
 		<div className="flex flex-col gap-4">
-			{Object.keys(NOTE_KINDS)
-				.filter((kind) => byKind.has(kind))
-				.map((kind) => (
-					<UpgradeNoteGroup
-						key={kind}
-						kind={kind}
-						notes={byKind.get(kind)}
-						total={data.counts?.[kind] ?? 0}
-						canWrite={canWrite}
-					/>
-				))}
+			{kinds.map((kind) => (
+				<UpgradeNoteKind
+					key={kind}
+					kind={kind}
+					total={data.counts[kind]}
+					canWrite={canWrite}
+				/>
+			))}
 		</div>
 	);
 };

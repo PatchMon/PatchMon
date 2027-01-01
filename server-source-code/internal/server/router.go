@@ -261,7 +261,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 		dockerStore,
 		agentActivityStore,
 		queueInspector,
-	).WithConnectedAgents(registry)
+	).WithConnectedAgents(registry).WithPolicies(dbProvider)
 	rebootAvail := handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), nil)
 	if registry != nil {
 		rebootAvail = handler.NewRebootAvailability(permissionsStore, handler.RebootsEnabledFunc(settingsStore), registry)
@@ -888,6 +888,9 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Post("/policies/readiness", policiesHandler.Readiness)
 			r.With(managePolicies).Post("/policies/reorder", policiesHandler.Reorder)
 			r.With(viewPolicies).Get("/policies/upgrade-notes", policiesHandler.ListUpgradeNotes)
+			r.With(viewPolicies).Get("/policies/upgrade-notes/groups", policiesHandler.ListUpgradeNoteGroups)
+			r.With(viewPolicies).Get("/policies/upgrade-notes/hosts", policiesHandler.ListUpgradeNoteHosts)
+			r.With(viewPolicies).Get("/policies/upgrade-notes.csv", policiesHandler.ExportUpgradeNotes)
 			r.With(managePolicies).Post("/policies/upgrade-notes/acknowledge", policiesHandler.AcknowledgeUpgradeNotes)
 			r.With(viewPolicies).Get("/policies/{policyId}", policiesHandler.Get)
 			r.With(managePolicies).Put("/policies/{policyId}", policiesHandler.Update)
@@ -909,6 +912,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(managePolicies).Put("/hosts/{hostId}/policy-override", policiesHandler.PutOverride)
 			r.With(managePolicies).Delete("/hosts/{hostId}/policy-override", policiesHandler.DeleteOverride)
 			r.With(viewPolicies).Get("/hosts/{hostId}/effective-policy", policiesHandler.EffectivePolicy)
+			r.With(viewPolicies).Get("/hosts/{hostId}/next-activity", handler.NewNextActivityHandler(dbProvider, patchingHandler).Get)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies", patchingHandler.ListPolicies)
 			r.With(middleware.RequirePermission("can_manage_patching", permissionsStore)).Post("/patching/policies", handler.LegacyPatchPoliciesReadOnly)
 			r.With(middleware.RequirePermission("can_view_hosts", permissionsStore)).Get("/patching/policies/{id}", patchingHandler.GetPolicy)
@@ -939,6 +943,7 @@ func NewRouters(ctx context.Context, cfg *config.Config, db *database.DB, rdb *r
 			r.With(middleware.RequirePermission("can_manage_alerts", permissionsStore)).Post("/alerts/bulk-action", alertsHandler.BulkAction)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/alerts/config", alertConfigHandler.GetAll)
 			r.With(middleware.RequirePermission("can_view_reports", permissionsStore)).Get("/alerts/config/{alertType}", alertConfigHandler.GetByType)
+			r.With(viewPolicies).Get("/alerts/config/host_down/enabled", alertConfigHandler.HostDownEnabled)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Put("/alerts/config/{alertType}", alertConfigHandler.Update)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Post("/alerts/config/bulk-update", alertConfigHandler.BulkUpdate)
 			r.With(middleware.RequirePermission("can_manage_settings", permissionsStore)).Get("/alerts/cleanup/preview", alertConfigHandler.PreviewCleanup)

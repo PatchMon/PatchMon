@@ -32,7 +32,10 @@ func (g *PolicyGuard) WithAudit(a *store.AuditLogsStore) *PolicyGuard {
 	return g
 }
 
-const auditEventApprovalRulesRefused = "approval_rules_change_refused"
+const (
+	auditEventApprovalRulesRefused  = "approval_rules_change_refused"
+	auditEventHostDownAlertsChanged = "host_down_alerts_changed_by_groups"
+)
 
 type policyPermissionError struct {
 	code, msg string
@@ -52,7 +55,12 @@ var (
 		msg: "Patching that reboots hosts on its own needs the can_reboot_hosts permission"}
 	errIntegrationsPermission = &policyPermissionError{code: "integrations_permission_required",
 		msg: "Changing integration settings needs the can_manage_hosts permission"}
+	errReportingPermission = &policyPermissionError{code: "reporting_permission_required",
+		msg: "Changing host-down alert settings needs the can_manage_hosts permission"}
 )
+
+var errRebootSettingPermission = &policyPermissionError{code: "reboot_permission_required",
+	msg: "Rebooting after patching needs the can_reboot_hosts permission"}
 
 const approvalRulesPermissionCode = "approval_rules_permission_required"
 
@@ -108,6 +116,19 @@ func (g *PolicyGuard) For(r *http.Request, hosts hostLister) store.PolicyWriteCh
 		audit:        g.refusalAudit(r)}
 }
 
+// ForGroups is For for a change of the hosts' groups, which also audits what it changes about their host-down alerts.
+func (g *PolicyGuard) ForGroups(r *http.Request, hosts hostLister) store.PolicyWriteCheck {
+	if g == nil {
+		return nil
+	}
+	c := g.For(r, hosts).(*automationCheck)
+	if g.audit != nil {
+		entry := newAuditEntry(r, auditEventHostDownAlertsChanged, c.actor, "", true, map[string]any{"path": r.URL.Path})
+		c.groupAudit = &entry
+	}
+	return c
+}
+
 // GroupRefusal returns the 403 error for pointing new hosts at groupID (an enrolment token's default
 // group) when the caller could not set up what that group's policy does to them, or nil.
 func (g *PolicyGuard) GroupRefusal(r *http.Request, groupID string) error {
@@ -127,6 +148,15 @@ func (g *PolicyGuard) GroupRefusal(r *http.Request, groupID string) error {
 	}
 	if a.Automatic() && a.Reboots() && !roleHasPermission(r, g.perms, "can_reboot_hosts") {
 		return errAutoRebootPermission
+	}
+	if !roleHasPermission(r, g.perms, "can_manage_hosts") {
+		assigned, err := policy.AssignedReportingNow(r.Context(), d.Queries)
+		if err != nil {
+			return err
+		}
+		if assigned.GroupDiffers(groupID) {
+			return errReportingPermission
+		}
 	}
 	if !roleHasPermission(r, g.perms, "can_manage_approval_rules") {
 		loosens, err := policy.GroupMemberLoosensApproval(r.Context(), d.Queries, groupID)
@@ -206,6 +236,9 @@ type automationCheck struct {
 	before         map[string]policy.Automation
 	approvalBefore map[string]bool
 	integBefore    map[string]policy.IntegrationSettings
+	reportBefore   policy.HostReporting
+	assignedBefore policy.AssignedReporting
+	groupAudit     *store.AuditEntry
 }
 
 func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
@@ -225,13 +258,24 @@ func (c *automationCheck) Before(ctx context.Context, q *db.Queries) error {
 	if c.before, c.approvalBefore, err = policy.AutomationAndApprovalFor(ctx, q, c.ids); err != nil {
 		return err
 	}
-	c.integBefore, err = policy.IntegrationsFor(ctx, q, c.ids)
+	if c.integBefore, err = policy.IntegrationsFor(ctx, q, c.ids); err != nil {
+		return err
+	}
+	if !c.canHosts || c.groupAudit != nil {
+		if c.reportBefore, err = policy.ReportingFor(ctx, q, c.ids); err != nil {
+			return err
+		}
+	}
+	if !c.canHosts {
+		c.assignedBefore, err = policy.AssignedReportingNow(ctx, q)
+	}
 	return err
 }
 
 // After refuses when a host goes from manual to automatic runs without can_manage_patching, or ends up
 // with automatic runs that reboot, in a form it did not have before, without can_reboot_hosts, or changes
-// a host's effective integrations without can_manage_hosts. Otherwise it writes pending config for the
+// a host's effective integrations or host-down alerts, or what an assignment says about those alerts even for a
+// group without hosts, without can_manage_hosts. Otherwise it writes pending config for the
 // hosts whose effective integrations changed.
 func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 	after, approval, err := policy.AutomationAndApprovalFor(ctx, q, c.ids)
@@ -276,9 +320,42 @@ func (c *automationCheck) After(ctx context.Context, q *db.Queries) error {
 				return errIntegrationsPermission
 			}
 		}
+		assigned, err := policy.AssignedReportingNow(ctx, q)
+		if err != nil {
+			return err
+		}
+		if !assigned.Same(c.assignedBefore) {
+			return errReportingPermission
+		}
+	}
+	if err := c.checkReporting(ctx, q); err != nil {
+		return err
 	}
 	_, err = policy.SyncPendingConfig(ctx, q, c.integBefore, integ)
 	return err
+}
+
+func (c *automationCheck) checkReporting(ctx context.Context, q *db.Queries) error {
+	if c.canHosts && c.groupAudit == nil {
+		return nil
+	}
+	report, err := policy.ReportingFor(ctx, q, c.ids)
+	if err != nil {
+		return err
+	}
+	if !c.canHosts && !report.Same(c.reportBefore) {
+		return errReportingPermission
+	}
+	changed := report.Changed(c.reportBefore)
+	if c.groupAudit == nil || len(changed) == 0 {
+		return nil
+	}
+	first := make([]map[string]any, 0, min(len(changed), bulkApplyListLimit))
+	for _, id := range changed[:cap(first)] {
+		first = append(first, map[string]any{"host_id": truncateForLog(id, 64), "before": c.reportBefore.For(id), "after": report.For(id)})
+	}
+	c.groupAudit.Metadata["hosts"], c.groupAudit.Metadata["changes"] = len(changed), first
+	return store.RecordAudit(ctx, q, *c.groupAudit)
 }
 
 func capIDs(ids []string) []string {

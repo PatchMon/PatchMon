@@ -102,9 +102,11 @@ func TestPoliciesCopyKeepsLegacyTiming(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolver %s: %v", host, err)
 		}
-		got := &db.PatchPolicy{PatchDelayType: e.Schedule.PatchDelayType, DelayMinutes: e.Schedule.DelayMinutes, FixedTimeUtc: e.Schedule.FixedTimeUTC}
-		oldAt, _ := legacy.ComputeRunAtWithMeta(old, "UTC")
-		newAt, _ := legacy.ComputeRunAtWithMeta(got, "UTC")
+		oldAt, _ := legacy.ComputeRunAtWithMeta(old, "Europe/Berlin")
+		newAt, _, err := policy.ManualStart(e.Schedule, time.Now(), "Europe/Berlin")
+		if err != nil {
+			t.Errorf("%s (%s): %v", host, label, err)
+		}
 		if d := newAt.Sub(oldAt); d < -5*time.Second || d > 5*time.Second {
 			t.Errorf("%s (%s): legacy runs at %v, resolver at %v (%+v)", host, label, oldAt, newAt, e.Schedule)
 		}

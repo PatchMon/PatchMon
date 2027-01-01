@@ -1576,20 +1576,6 @@ func (q *Queries) UpdateHostDockerHash(ctx context.Context, arg UpdateHostDocker
 	return err
 }
 
-const updateHostDownAlerts = `-- name: UpdateHostDownAlerts :exec
-UPDATE hosts SET host_down_alerts_enabled = $1, updated_at = NOW() WHERE id = $2
-`
-
-type UpdateHostDownAlertsParams struct {
-	HostDownAlertsEnabled *bool  `json:"host_down_alerts_enabled"`
-	ID                    string `json:"id"`
-}
-
-func (q *Queries) UpdateHostDownAlerts(ctx context.Context, arg UpdateHostDownAlertsParams) error {
-	_, err := q.db.Exec(ctx, updateHostDownAlerts, arg.HostDownAlertsEnabled, arg.ID)
-	return err
-}
-
 const updateHostFriendlyName = `-- name: UpdateHostFriendlyName :exec
 UPDATE hosts SET friendly_name = $1, updated_at = NOW() WHERE id = $2
 `

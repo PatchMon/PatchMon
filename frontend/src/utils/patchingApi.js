@@ -317,19 +317,28 @@ export const patchingAPI = {
 		api.post(`/patching/runs/${id}/retry-validation`).then((res) => res.data),
 	stopRun: (id) =>
 		api.post(`/patching/runs/${id}/stop`).then((res) => res.data),
-	retryRun: (id) =>
-		api.post(`/patching/runs/${id}/retry`).then((res) => res.data),
+	retryRun: (id, opts) =>
+		(opts?.schedule_override
+			? api.post(`/patching/runs/${id}/retry`, {
+					schedule_override: opts.schedule_override,
+				})
+			: api.post(`/patching/runs/${id}/retry`)
+		).then((res) => res.data),
 	declineRun: (id, reason) =>
 		api
 			.post(`/patching/runs/${id}/decline`, { reason })
 			.then((res) => res.data),
+	getNextActivity: (hostId) =>
+		api.get(`/hosts/${hostId}/next-activity`).then((res) => res.data),
 	getPreflight: (host_id) =>
 		api
 			.get("/patching/preflight", { params: { host_id } })
 			.then((res) => res.data),
 	deleteRun: (id) => api.delete(`/patching/runs/${id}`),
-	getPreviewRun: (host_id) =>
+	getPreviewRun: (host_id, run_id) =>
 		api
-			.get("/patching/preview-run", { params: { host_id } })
+			.get("/patching/preview-run", {
+				params: run_id ? { host_id, run_id } : { host_id },
+			})
 			.then((res) => res.data),
 };

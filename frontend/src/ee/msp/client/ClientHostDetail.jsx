@@ -4,6 +4,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import ErrorPanel from "../../../components/ErrorPanel";
 import CountUp from "../../../components/glass/CountUp";
 import HostStatusPills from "../../../components/HostStatusPills";
+import HostNextActivity from "../../../components/host/HostNextActivity";
 import PageHeader, {
 	HeaderIconButton,
 	HeaderTabs,
@@ -181,6 +182,9 @@ const ClientHostDetail = () => {
 					updateIntervalMinutes={interval > 0 ? interval : undefined}
 					statusText={CLIENT_STATUS_TEXT}
 				/>
+				<div className="basis-full empty:hidden">
+					<HostNextActivity hostId={hostId} />
+				</div>
 			</div>
 
 			<ClientReadOnlyNotice host={host} />

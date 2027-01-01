@@ -729,6 +729,21 @@ Patch policies are copied into Host Policies, which have no exclusions. Where th
 
 Names longer than 255 characters are shortened to 255. This applies to the names of hosts, notification destinations and scheduled reports, and to the first and last names of users.
 
+#### Upgrading to 2.2.2: when manual patch runs start {#upgrading-to-2-2-2-manual-runs}
+
+Until 2.2.1 the old, read-only patch policies still set when a run that a person or an AI assistant starts begins, even after you changed the copy in Host Policies. From 2.2.2 the host policy decides: **Manual patch runs start** in the **Schedule** section of the policy or host override. Automatic runs do not change.
+
+Most hosts start as before. During the upgrade PatchMon compares the old and the new start of every host. Where they differ, the **Host Policies** page lists the host in a banner with both starts. Hosts with the same change are grouped; open a group to page through its hosts or search them, or click **Download CSV** for the whole list. Check this list before you start the next patch runs:
+
+- **Manual patch runs start at another time.** The usual reasons:
+  - The host policy has its own time zone. A fixed time is now in that zone, before it was in the organisation time zone.
+  - The trigger of the policy is **When updates are available, after a delay**. Its number of minutes is now also the delay of manual runs.
+  - The host was moved to a host policy that sets no manual timing. Its runs now start immediately.
+  - The host is in several groups whose old patch policies differed. Which one applied was not defined.
+- **Manual patch runs are refused until a start time is set.** The policy editor in 2.1.55 to 2.2.1 dropped the number of minutes of a delay when a policy was saved. The upgrade puts the number back from the old patch policy, except where it is not certain or where it would also delay automatic runs. If one host of the policy has the trigger **When updates are available, after a delay** in its own override, the upgrade writes the delay its automatic runs have now into that override, so that they stay the same. On those hosts a run starts only with **Run immediately** until you enter the number.
+
+To change a start time, open the policy or the host override, set **Manual patch runs start** and save. Then click **Acknowledge** in the banner. The button names how many hosts it covers and clears the list for all of them.
+
 #### Upgrading to 2.2.0: in-browser RDP removed {#upgrading-to-2-2-0-rdp-removed}
 
 PatchMon 2.2.0 no longer includes in-browser RDP for Windows hosts, and the server no longer uses the `guacd` container. Everything else, including the SSH terminal, works as before.
@@ -3324,7 +3339,9 @@ None of these are WebSockets. Pass the `Authorization` and `Origin` headers thro
 - **The URL answers 404 or 410:** new connections for that client are refused until the document is back. Existing connections are not revoked.
 - **Any other failure** (a 403, a redirect, an HTML page, a JSON response that is not this client's document because its `client_id` is different or missing, a 5xx, a timeout or a network error): PatchMon keeps using the cached copy, for at most 7 days past its expiry. After that, new connections for that client are refused until a fetch succeeds; existing connections are kept.
 
-A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs outbound HTTPS to the hosts in your prefixes. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
+When a document cannot be fetched, the server log has `MCP client metadata fetch failed` with the full error, and the audit log records **Client metadata could not be fetched** with the kind of failure (for example `DNS lookup failed`). Each of these two audit entries, this one and **Client metadata rejected**, is written at most once a day per client and 20 times a day in total for one instance; the server log has every failure. The browser page, the web UI and the audit log never hold the full error.
+
+A document fetched successfully is reused by the server for its cache lifetime. A failed fetch is remembered for 5 minutes before PatchMon tries again. The server makes at most 30 metadata fetches a minute in total, and at most 10 a minute for one instance. The server needs direct outbound HTTPS (port 443) to the hosts in your prefixes; it does not use an outbound proxy for this. Without it, for example on a server with no internet access, register each client in the web UI or in `MCP_CLIENTS` instead: PatchMon fetches nothing for a registered client. The web UI form fills in the values for common applications and then shows the command or settings users need. Prefer exact URLs. Add a prefix only if you trust whoever controls every URL under it to name the applications your users approve.
 
 ---
 
@@ -6513,7 +6530,7 @@ sudo patchmon-agent report
 
 #### Agent's WS Pill is Red in PatchMon
 
-The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold (default 30 seconds). Note: this pill alone does **not** mean the host is offline . Check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
+The agent's WebSocket connection is down and has been disconnected for longer than the `host_down` threshold: the one in the host's policy or, where no policy sets it, the global one (default 30 seconds). Note: this pill alone does **not** mean the host is offline . Check the **Reporting** pill too. If Reporting is green, the host is alive and pushing reports, but the real-time control channel is unavailable.
 
 ```bash
 # Check if the service is running
@@ -8740,7 +8757,7 @@ sudo patchmon-agent report      # force an immediate report
 
 ### Host WS Pill is Red
 
-The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (default 30 seconds, configurable in **Reporting → Alert Lifecycle**). The host may still be alive. Check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
+The host sent at least one report in the past, but its WebSocket has been disconnected for longer than the `host_down` threshold (set in the **Reporting** section of the host's policy or, where no policy sets it, in **Reporting → Alert Lifecycle**; default 30 seconds). The host may still be alive. Check the **Reporting** pill: if it's green, the agent is pushing HTTP reports normally and only the real-time control channel is unavailable.
 
 **Quick checks:**
 

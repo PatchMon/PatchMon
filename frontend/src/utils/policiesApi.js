@@ -67,6 +67,19 @@ export const policiesAPI = {
 			notes: res.data?.notes ?? [],
 			counts: res.data?.counts ?? {},
 		})),
+	upgradeNoteGroups: (params) =>
+		api
+			.get("/policies/upgrade-notes/groups", { params })
+			.then((res) => res.data),
+	upgradeNoteHosts: (params) =>
+		api
+			.get("/policies/upgrade-notes/hosts", { params })
+			.then((res) => res.data),
+	upgradeNotesCSV: (kind) =>
+		api.get("/policies/upgrade-notes.csv", {
+			params: { kind },
+			responseType: "blob",
+		}),
 	acknowledgeUpgradeNotesOfKind: (kind) =>
 		api
 			.post("/policies/upgrade-notes/acknowledge", { kind })
@@ -169,6 +182,8 @@ const REFUSALS = {
 		"Too many loop checks are running at the moment. Try again in a minute.",
 	integrations_permission_required:
 		'Changing integration settings needs the "Manage Hosts" permission.',
+	reporting_permission_required:
+		'Changing host agent down alerts needs the "Manage Hosts" permission.',
 	reboot_permission_required:
 		'Rebooting hosts after patching needs the "Reboot Hosts" permission.',
 	legacy_patch_policies_read_only:

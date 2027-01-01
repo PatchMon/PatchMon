@@ -1527,6 +1527,7 @@ ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_requested_at TIME
 ALTER TABLE host_pending_config ADD COLUMN IF NOT EXISTS apply_snapshot JSONB;
 ALTER TABLE hosts ADD COLUMN IF NOT EXISTS integrations_reapply_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS patch_runs_completed_recent ON patch_runs (completed_at, host_id) WHERE status = 'completed' AND NOT dry_run;
+CREATE INDEX IF NOT EXISTS patch_runs_host_last_completed ON patch_runs (host_id, completed_at DESC) WHERE status = 'completed' AND NOT dry_run;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS approval_required_by_policy BOOLEAN;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_user_id_snapshot TEXT;
 ALTER TABLE patch_runs ADD COLUMN IF NOT EXISTS requested_by_username_snapshot TEXT;
@@ -1594,10 +1595,12 @@ CREATE TABLE IF NOT EXISTS policy_upgrade_notes (
     policy_id TEXT REFERENCES policies(id) ON DELETE SET NULL,
     policy_name TEXT NOT NULL,
     legacy_timing_kept BOOLEAN NOT NULL DEFAULT false,
-    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations', 'patch_exclusion')),
+    kind TEXT NOT NULL CHECK (kind IN ('multi_group', 'legacy_integrations', 'patch_exclusion', 'delay_missing', 'start_changed')),
     created_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
     acknowledged_at TIMESTAMP(3),
     outcome TEXT,
+    old_start JSONB,
+    new_start JSONB,
     UNIQUE (host_id, kind)
 );
 

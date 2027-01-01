@@ -54,9 +54,9 @@ LEFT JOIN LATERAL (
 ) w ON true;
 
 -- name: ListUnacknowledgedPolicyUpgradeNotes :many
-SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.created_at, x.host_friendly_name
+SELECT x.id, x.host_id, x.policy_id, x.policy_name, x.legacy_timing_kept, x.kind, x.outcome, x.old_start, x.new_start, x.created_at, x.host_friendly_name
 FROM (
-    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.created_at, h.friendly_name AS host_friendly_name,
+    SELECT n.id, n.host_id, n.policy_id, n.policy_name, n.legacy_timing_kept, n.kind, n.outcome, n.old_start, n.new_start, n.created_at, h.friendly_name AS host_friendly_name,
            row_number() OVER (PARTITION BY n.kind ORDER BY n.created_at, n.host_id) AS rn
     FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
     WHERE n.acknowledged_at IS NULL
@@ -79,6 +79,37 @@ SELECT count(*) FROM policy_upgrade_notes n
 WHERE n.acknowledged_at IS NULL
   AND (n.kind <> 'legacy_integrations' OR EXISTS (
     SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb));
+
+-- name: ListPolicyUpgradeNoteGroups :many
+SELECT md5(jsonb_build_array(n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept)::TEXT)::TEXT AS group_key, n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept,
+       count(*)::INTEGER AS hosts, (count(*) OVER ())::INTEGER AS total
+FROM policy_upgrade_notes n
+WHERE n.acknowledged_at IS NULL AND n.kind = @kind::TEXT
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+GROUP BY n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept
+ORDER BY hosts DESC, n.policy_name, group_key
+LIMIT @lim::INTEGER OFFSET @off::INTEGER;
+
+-- name: ListPolicyUpgradeNoteHosts :many
+SELECT n.id, n.host_id, h.friendly_name, (count(*) OVER ())::INTEGER AS total
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL AND n.kind = @kind::TEXT
+  AND md5(jsonb_build_array(n.outcome, n.old_start, n.new_start, n.policy_id, n.policy_name, n.legacy_timing_kept)::TEXT) = @group_key::TEXT
+  AND (@search::TEXT = '' OR h.friendly_name ILIKE '%' || @search || '%' OR h.hostname ILIKE '%' || @search || '%')
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY lower(h.friendly_name), n.host_id
+LIMIT @lim::INTEGER OFFSET @off::INTEGER;
+
+-- name: ExportPolicyUpgradeNotes :many
+SELECT n.host_id, h.friendly_name, n.policy_name, n.legacy_timing_kept, n.outcome, n.old_start, n.new_start
+FROM policy_upgrade_notes n JOIN hosts h ON h.id = n.host_id
+WHERE n.acknowledged_at IS NULL AND n.kind = @kind::TEXT AND n.host_id > @after::TEXT
+  AND (n.kind <> 'legacy_integrations' OR EXISTS (
+    SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb))
+ORDER BY n.host_id
+LIMIT @lim::INTEGER;
 
 -- name: AcknowledgePolicyUpgradeNotesOfKind :execrows
 UPDATE policy_upgrade_notes n SET acknowledged_at = CURRENT_TIMESTAMP
@@ -153,7 +184,14 @@ SELECT EXISTS (SELECT 1 FROM hosts WHERE id = @id)::BOOLEAN;
 -- name: HostGroupExists :one
 SELECT EXISTS (SELECT 1 FROM host_groups WHERE id = @id)::BOOLEAN;
 
+-- hosts.host_down_alerts_enabled follows the override, for older API clients and an older server on the same database.
 -- name: UpsertHostPolicyOverride :exec
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = v.enabled, updated_at = NOW()
+    FROM (SELECT CASE jsonb_typeof(@settings::jsonb -> 'reporting' -> 'host_down_alerts') WHEN 'boolean'
+                 THEN (@settings::jsonb -> 'reporting' -> 'host_down_alerts')::BOOLEAN END AS enabled) v
+    WHERE h.id = @host_id AND h.host_down_alerts_enabled IS DISTINCT FROM v.enabled
+)
 INSERT INTO host_policy_overrides (host_id, settings, legacy_copy, updated_at)
 VALUES (@host_id, @settings, false, CURRENT_TIMESTAMP)
 ON CONFLICT (host_id) DO UPDATE SET settings = EXCLUDED.settings, legacy_copy = false, updated_at = CURRENT_TIMESTAMP;
@@ -165,6 +203,10 @@ WHERE n.host_id = @host_id AND n.kind = 'legacy_integrations' AND n.acknowledged
     SELECT 1 FROM host_policy_overrides o WHERE o.host_id = n.host_id AND o.settings -> 'integrations' <> '{}'::jsonb);
 
 -- name: DeleteHostPolicyOverride :execrows
+WITH follows AS (
+    UPDATE hosts h SET host_down_alerts_enabled = NULL, updated_at = NOW()
+    WHERE h.id = @host_id AND h.host_down_alerts_enabled IS NOT NULL
+)
 DELETE FROM host_policy_overrides WHERE host_id = @host_id;
 
 -- name: ListAllHostIDs :many
@@ -255,6 +297,42 @@ LEFT JOIN LATERAL (
 ) w ON true
 WHERE h.id = ANY(@host_ids::TEXT[]);
 
+-- Every assignment of a non-default policy, the one that wins on its target first; keep the ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListAssignedReporting :many
+SELECT pa.target_type, pa.target_id, p.id AS policy_id, (COALESCE(p.settings -> 'reporting', '{}'))::jsonb AS reporting
+FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+WHERE NOT p.is_default
+ORDER BY pa.target_type, pa.target_id, p.priority, p.created_at, p.id;
+
+-- Only hosts whose override or an assigned policy has a reporting section. Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListPolicyReportingLayers :many
+WITH reporting_policies AS (
+    SELECT pa.target_type, pa.target_id FROM policy_assignments pa JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default AND p.settings ? 'reporting'
+), cand AS (
+    SELECT host_id FROM host_policy_overrides WHERE settings ? 'reporting'
+    UNION
+    SELECT target_id FROM reporting_policies WHERE target_type = 'host'
+    UNION
+    SELECT m.host_id FROM reporting_policies r JOIN host_group_memberships m ON m.host_group_id = r.target_id WHERE r.target_type = 'group'
+)
+SELECT c.host_id::TEXT AS host_id, (COALESCE(o.settings -> 'reporting', '{}'))::jsonb AS override_reporting,
+       COALESCE(w.id, '')::TEXT AS policy_id, (COALESCE(w.settings -> 'reporting', '{}'))::jsonb AS policy_reporting
+FROM cand c
+LEFT JOIN host_policy_overrides o ON o.host_id = c.host_id
+LEFT JOIN LATERAL (
+    SELECT p.id, p.settings
+    FROM policy_assignments pa
+    JOIN policies p ON p.id = pa.policy_id
+    WHERE NOT p.is_default
+      AND ((pa.target_type = 'host' AND pa.target_id = c.host_id)
+           OR (pa.target_type = 'group' AND EXISTS (
+                SELECT 1 FROM host_group_memberships m WHERE m.host_id = c.host_id AND m.host_group_id = pa.target_id)))
+    ORDER BY (pa.target_type = 'host') DESC, p.priority, p.created_at, p.id
+    LIMIT 1
+) w ON true
+WHERE sqlc.narg(host_ids)::TEXT[] IS NULL OR c.host_id = ANY(sqlc.narg(host_ids)::TEXT[]);
+
 -- Keep the winner's ORDER BY in step with GetAssignedPolicyForHost.
 -- name: ListOverrideScheduleLayers :many
 SELECT o.host_id, h.friendly_name, o.settings AS override_settings,
@@ -320,6 +398,13 @@ SELECT c.host_id FROM policy_fire_hosts c
 WHERE c.policy_id = @policy_id AND c.fire_at = @fire_at
   AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
        OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id));
+
+-- name: PolicyWindowState :one
+-- Whether the window of fire_at has fired, and whether the host has had its turn in it. Keep covered in step with ListPolicyFireCoveredHosts.
+SELECT EXISTS (SELECT 1 FROM policy_fires f WHERE f.policy_id = @policy_id AND f.fire_at = @fire_at)::BOOLEAN AS fired,
+       EXISTS (SELECT 1 FROM policy_fire_hosts c WHERE c.policy_id = @policy_id AND c.fire_at = @fire_at AND c.host_id = @host_id
+               AND (c.refusal IS NOT NULL OR c.claimed_at >= LOCALTIMESTAMP - make_interval(secs => @stale_seconds::FLOAT8)
+                    OR EXISTS (SELECT 1 FROM patch_runs r WHERE r.id = c.patch_run_id)))::BOOLEAN AS covered;
 
 -- name: ClaimPolicyFireHost :execrows
 INSERT INTO policy_fire_hosts AS c (policy_id, fire_at, host_id, patch_run_id, claimed_at)

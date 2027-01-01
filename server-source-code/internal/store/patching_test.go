@@ -538,21 +538,21 @@ func TestNextFixedWallClockUTC(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got, err := nextFixedWallClockUTC(c.now, c.hhmm, c.loc)
+			got, err := NextFixedWallClockUTC(c.now, c.hhmm, c.loc)
 			if c.wantErr {
 				if err == nil {
-					t.Fatalf("nextFixedWallClockUTC: want error, got %v", got)
+					t.Fatalf("NextFixedWallClockUTC: want error, got %v", got)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("nextFixedWallClockUTC: unexpected error: %v", err)
+				t.Fatalf("NextFixedWallClockUTC: unexpected error: %v", err)
 			}
 			if !got.Equal(c.wantUTC) {
-				t.Errorf("nextFixedWallClockUTC: got %s, want %s", got.UTC().Format(time.RFC3339), c.wantUTC.Format(time.RFC3339))
+				t.Errorf("NextFixedWallClockUTC: got %s, want %s", got.UTC().Format(time.RFC3339), c.wantUTC.Format(time.RFC3339))
 			}
 			if !got.After(c.now) && !got.Equal(c.now) {
-				t.Errorf("nextFixedWallClockUTC: got %s should be >= now %s", got.Format(time.RFC3339), c.now.Format(time.RFC3339))
+				t.Errorf("NextFixedWallClockUTC: got %s should be >= now %s", got.Format(time.RFC3339), c.now.Format(time.RFC3339))
 			}
 		})
 	}
