@@ -244,6 +244,17 @@ func (q *Queries) GetAutoEnrollmentTokenRaw(ctx context.Context, id string) (Aut
 	return i, err
 }
 
+const groupHasEnrolmentToken = `-- name: GroupHasEnrolmentToken :one
+SELECT EXISTS (SELECT 1 FROM auto_enrollment_tokens WHERE default_host_group_id = $1::TEXT)
+`
+
+func (q *Queries) GroupHasEnrolmentToken(ctx context.Context, hostGroupID string) (bool, error) {
+	row := q.db.QueryRow(ctx, groupHasEnrolmentToken, hostGroupID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const listActiveTokensCreatedByUser = `-- name: ListActiveTokensCreatedByUser :many
 SELECT id, token_name, metadata, expires_at
 FROM auto_enrollment_tokens

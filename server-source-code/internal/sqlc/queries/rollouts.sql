@@ -18,6 +18,11 @@ JOIN host_group_memberships m ON m.host_group_id = t.value ->> 'id'
 WHERE r.policy_id = ANY(@policy_ids::TEXT[]) AND t.value ->> 'type' = 'group'
 ORDER BY 1, 3;
 
+-- name: ListRingTargetGroups :many
+SELECT DISTINCT r.policy_id, (t.value ->> 'id')::TEXT AS group_id
+FROM rollout_rings r CROSS JOIN LATERAL jsonb_array_elements(r.targets) t
+WHERE t.value ->> 'type' = 'group';
+
 -- name: StartRollout :execrows
 INSERT INTO rollouts (id, policy_id, policy_name, trigger, fire_at, trigger_ref, status, current_ring, ring_started_at, ring_window_at, rings)
 VALUES (@id, @policy_id, @policy_name, @trigger, sqlc.narg(fire_at), @trigger_ref, 'running', 1, @now, sqlc.narg(fire_at), @rings)

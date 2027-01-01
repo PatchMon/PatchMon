@@ -454,6 +454,14 @@ WHERE pa.target_type = 'group' AND pa.target_id = @host_group_id AND NOT p.is_de
 ORDER BY p.priority, p.created_at, p.id
 LIMIT 1;
 
+-- The policy a host in only each group gets; keep the ORDER BY in step with GetAssignedPolicyForHost.
+-- name: ListGroupsWinningPolicies :many
+SELECT DISTINCT ON (pa.target_id) pa.target_id AS group_id, p.id AS policy_id, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND NOT p.is_default
+ORDER BY pa.target_id, p.priority, p.created_at, p.id;
+
 -- name: ListHostSecurityUpdateNames :many
 SELECT p.name FROM host_packages hp JOIN packages p ON p.id = hp.package_id
 WHERE hp.host_id = @host_id AND hp.needs_update AND hp.is_security_update
@@ -590,7 +598,7 @@ FROM (
         LIMIT 1
     ) w ON EXISTS (SELECT 1 FROM policies s WHERE NOT s.is_default AND s.settings -> 'integrations' ? 'compliance_scan_interval_minutes')
     WHERE h.compliance_enabled AND NOT h.compliance_on_demand_only
-      AND (h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour')
+      AND (@held::BOOLEAN OR h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour')
       AND (sqlc.narg(api_id)::TEXT IS NULL OR h.api_id = sqlc.narg(api_id)::TEXT)
 ) x
 WHERE x.compliance_interval_sent IS DISTINCT FROM x.minutes
@@ -605,9 +613,11 @@ WHERE h.id = t.id AND h.compliance_interval_sent IS DISTINCT FROM t.minutes
   AND (h.compliance_interval_sending_at IS NULL OR h.compliance_interval_sending_at < NOW() - INTERVAL '1 minute')
 RETURNING h.id;
 
--- A host whose agent started or whose connection ended since it was taken is left as not told.
+-- A host whose agent started or whose connection ended since it was taken is left as not told, and so is one whose agent
+-- is about to start with a new config.
 -- name: ConfirmScanIntervals :exec
-UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW(), compliance_interval_sending_at = NULL,
+UPDATE hosts h SET compliance_interval_sent = CASE WHEN h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour' THEN t.minutes END,
+    compliance_interval_sent_at = NOW(), compliance_interval_sending_at = NULL,
     compliance_interval_resent = CASE WHEN h.compliance_interval_resent = t.minutes THEN t.minutes END
 FROM (SELECT unnest(@host_ids::TEXT[]) AS id, unnest(@minutes::INTEGER[]) AS minutes) t
 WHERE h.id = t.id AND h.compliance_interval_sending_at IS NOT NULL;
@@ -647,9 +657,11 @@ SELECT (compliance_enabled AND NOT compliance_on_demand_only)::BOOLEAN AS schedu
        (compliance_interval_sent_at IS NOT NULL)::BOOLEAN AS told
 FROM hosts WHERE id = @host_id;
 
--- Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
--- name: ForgetUntoldScanInterval :exec
-UPDATE hosts SET compliance_interval_sent = NULL WHERE id = @host_id AND compliance_interval_sent_at IS NULL;
+-- Makes the next send reach an agent that was never told its interval, or with resend any agent. An agent restarts its scan
+-- timer each time it is told.
+-- name: ForgetScanInterval :exec
+UPDATE hosts SET compliance_interval_sent = NULL, compliance_interval_sent_at = NULL, compliance_interval_resent = NULL
+WHERE id = @host_id AND (@resend::BOOLEAN OR compliance_interval_sent_at IS NULL);
 
 -- Taken after the enrolment token list's lock and before any token row.
 -- name: LockPolicyWrites :exec

@@ -81,3 +81,6 @@ SELECT id, token_name, metadata, expires_at
 FROM auto_enrollment_tokens
 WHERE created_by_user_id = $1 AND is_active AND (expires_at IS NULL OR expires_at > NOW())
 ORDER BY created_at, id;
+
+-- name: GroupHasEnrolmentToken :one
+SELECT EXISTS (SELECT 1 FROM auto_enrollment_tokens WHERE default_host_group_id = @host_group_id::TEXT);

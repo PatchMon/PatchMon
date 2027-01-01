@@ -89,18 +89,18 @@ func (s *ScanIntervals) note(ctx context.Context, hostID string, write func(*db.
 	}
 }
 
-// Apply tells one host's agent now, also when it was only assumed to have the interval. It returns applySent,
-// applyQueued when the agent is told later, applyFailed, or applyNothing.
-func (s *ScanIntervals) Apply(ctx context.Context, hostID, apiID string) (string, error) {
+// Apply tells one host's agent now, unless it was already told this interval; with resend it is told all the same. It returns
+// applySent, applySending when another sender is telling it, applyQueued when it is offline, applyFailed, or applyNothing.
+func (s *ScanIntervals) Apply(ctx context.Context, hostID, apiID string, resend bool) (string, error) {
 	ctx, d, cancel := s.detached(ctx)
 	defer cancel()
 	if d == nil {
 		return applyNothing, nil
 	}
-	if err := d.Queries.ForgetUntoldScanInterval(ctx, hostID); err != nil {
+	if err := d.Queries.ForgetScanInterval(ctx, db.ForgetScanIntervalParams{HostID: hostID, Resend: resend}); err != nil {
 		return applyFailed, err
 	}
-	rows, err := queue.ScanIntervalsToSend(ctx, d, &apiID)
+	rows, err := queue.ScanIntervalOfHost(ctx, d, apiID, resend)
 	if err != nil {
 		return applyFailed, err
 	}
@@ -113,6 +113,9 @@ func (s *ScanIntervals) Apply(ctx context.Context, hostID, apiID string) (string
 		return applyFailed, err
 	case sent.Told > 0:
 		return applySent, nil
+	case sent.Busy > 0:
+		s.enqueue(ctx, time.Now().Add(time.Minute))
+		return applySending, nil
 	}
 	return applyQueued, nil
 }

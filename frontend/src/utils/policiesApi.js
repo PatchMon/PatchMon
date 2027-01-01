@@ -185,7 +185,12 @@ const REFUSALS = {
 
 export const refusalMessage = (error, fallback = "Something went wrong") => {
 	const code = apiErrorCode(error);
-	if (code && REFUSALS[code]) return REFUSALS[code];
+	if (code && REFUSALS[code]) {
+		const group = error.response?.data?.group_name;
+		return group
+			? `${REFUSALS[code]} Hosts that join the group "${group}" later would be affected.`
+			: REFUSALS[code];
+	}
 	if (!error?.response) return "Could not reach the server. Try again.";
 	return error.response.data?.error || fallback;
 };

@@ -143,7 +143,8 @@ func (q *Queries) ClaimPolicySchedulerLease(ctx context.Context, arg ClaimPolicy
 }
 
 const confirmScanIntervals = `-- name: ConfirmScanIntervals :exec
-UPDATE hosts h SET compliance_interval_sent = t.minutes, compliance_interval_sent_at = NOW(), compliance_interval_sending_at = NULL,
+UPDATE hosts h SET compliance_interval_sent = CASE WHEN h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour' THEN t.minutes END,
+    compliance_interval_sent_at = NOW(), compliance_interval_sending_at = NULL,
     compliance_interval_resent = CASE WHEN h.compliance_interval_resent = t.minutes THEN t.minutes END
 FROM (SELECT unnest($1::TEXT[]) AS id, unnest($2::INTEGER[]) AS minutes) t
 WHERE h.id = t.id AND h.compliance_interval_sending_at IS NOT NULL
@@ -154,7 +155,8 @@ type ConfirmScanIntervalsParams struct {
 	Minutes []int32  `json:"minutes"`
 }
 
-// A host whose agent started or whose connection ended since it was taken is left as not told.
+// A host whose agent started or whose connection ended since it was taken is left as not told, and so is one whose agent
+// is about to start with a new config.
 func (q *Queries) ConfirmScanIntervals(ctx context.Context, arg ConfirmScanIntervalsParams) error {
 	_, err := q.db.Exec(ctx, confirmScanIntervals, arg.HostIds, arg.Minutes)
 	return err
@@ -394,6 +396,23 @@ func (q *Queries) EnsurePolicyPatchBatch(ctx context.Context, arg EnsurePolicyPa
 	return err
 }
 
+const forgetScanInterval = `-- name: ForgetScanInterval :exec
+UPDATE hosts SET compliance_interval_sent = NULL, compliance_interval_sent_at = NULL, compliance_interval_resent = NULL
+WHERE id = $1 AND ($2::BOOLEAN OR compliance_interval_sent_at IS NULL)
+`
+
+type ForgetScanIntervalParams struct {
+	HostID string `json:"host_id"`
+	Resend bool   `json:"resend"`
+}
+
+// Makes the next send reach an agent that was never told its interval, or with resend any agent. An agent restarts its scan
+// timer each time it is told.
+func (q *Queries) ForgetScanInterval(ctx context.Context, arg ForgetScanIntervalParams) error {
+	_, err := q.db.Exec(ctx, forgetScanInterval, arg.HostID, arg.Resend)
+	return err
+}
+
 const forgetUnreadScanInterval = `-- name: ForgetUnreadScanInterval :exec
 UPDATE hosts SET compliance_interval_resent = compliance_interval_sent, compliance_interval_sent = NULL, compliance_interval_sent_at = NULL
 WHERE api_id = $1 AND compliance_interval_sent_at > NOW() - make_interval(secs => $2::FLOAT8)
@@ -409,16 +428,6 @@ type ForgetUnreadScanIntervalParams struct {
 // only once, or an agent that keeps reconnecting would restart its scan timer each time and never scan.
 func (q *Queries) ForgetUnreadScanInterval(ctx context.Context, arg ForgetUnreadScanIntervalParams) error {
 	_, err := q.db.Exec(ctx, forgetUnreadScanInterval, arg.ApiID, arg.Seconds)
-	return err
-}
-
-const forgetUntoldScanInterval = `-- name: ForgetUntoldScanInterval :exec
-UPDATE hosts SET compliance_interval_sent = NULL WHERE id = $1 AND compliance_interval_sent_at IS NULL
-`
-
-// Makes the next send reach an agent that was never told its interval. One that was told keeps its scan timer.
-func (q *Queries) ForgetUntoldScanInterval(ctx context.Context, hostID string) error {
-	_, err := q.db.Exec(ctx, forgetUntoldScanInterval, hostID)
 	return err
 }
 
@@ -859,6 +868,41 @@ func (q *Queries) ListDefaultPolicyGovernedHosts(ctx context.Context, arg ListDe
 	for rows.Next() {
 		var i ListDefaultPolicyGovernedHostsRow
 		if err := rows.Scan(&i.ID, &i.FriendlyName); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listGroupsWinningPolicies = `-- name: ListGroupsWinningPolicies :many
+SELECT DISTINCT ON (pa.target_id) pa.target_id AS group_id, p.id AS policy_id, p.settings
+FROM policy_assignments pa
+JOIN policies p ON p.id = pa.policy_id
+WHERE pa.target_type = 'group' AND NOT p.is_default
+ORDER BY pa.target_id, p.priority, p.created_at, p.id
+`
+
+type ListGroupsWinningPoliciesRow struct {
+	GroupID  string `json:"group_id"`
+	PolicyID string `json:"policy_id"`
+	Settings []byte `json:"settings"`
+}
+
+// The policy a host in only each group gets; keep the ORDER BY in step with GetAssignedPolicyForHost.
+func (q *Queries) ListGroupsWinningPolicies(ctx context.Context) ([]ListGroupsWinningPoliciesRow, error) {
+	rows, err := q.db.Query(ctx, listGroupsWinningPolicies)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListGroupsWinningPoliciesRow
+	for rows.Next() {
+		var i ListGroupsWinningPoliciesRow
+		if err := rows.Scan(&i.GroupID, &i.PolicyID, &i.Settings); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1627,8 +1671,8 @@ FROM (
         LIMIT 1
     ) w ON EXISTS (SELECT 1 FROM policies s WHERE NOT s.is_default AND s.settings -> 'integrations' ? 'compliance_scan_interval_minutes')
     WHERE h.compliance_enabled AND NOT h.compliance_on_demand_only
-      AND (h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour')
-      AND ($2::TEXT IS NULL OR h.api_id = $2::TEXT)
+      AND ($2::BOOLEAN OR h.compliance_interval_recheck_at IS NULL OR h.compliance_interval_recheck_at < NOW() - INTERVAL '1 hour')
+      AND ($3::TEXT IS NULL OR h.api_id = $3::TEXT)
 ) x
 WHERE x.compliance_interval_sent IS DISTINCT FROM x.minutes
 ORDER BY x.id
@@ -1636,6 +1680,7 @@ ORDER BY x.id
 
 type ListScanIntervalsToSendParams struct {
 	Fallback int32   `json:"fallback"`
+	Held     bool    `json:"held"`
 	ApiID    *string `json:"api_id"`
 }
 
@@ -1648,7 +1693,7 @@ type ListScanIntervalsToSendRow struct {
 // Hosts that scan on a schedule and were last told another interval than their policies give them now. Keep the ORDER BY
 // in step with GetAssignedPolicyForHost. Assignments are looked up only when a policy other than the default sets an interval.
 func (q *Queries) ListScanIntervalsToSend(ctx context.Context, arg ListScanIntervalsToSendParams) ([]ListScanIntervalsToSendRow, error) {
-	rows, err := q.db.Query(ctx, listScanIntervalsToSend, arg.Fallback, arg.ApiID)
+	rows, err := q.db.Query(ctx, listScanIntervalsToSend, arg.Fallback, arg.Held, arg.ApiID)
 	if err != nil {
 		return nil, err
 	}

@@ -1602,6 +1602,7 @@ func (h *HostsHandler) ToggleIntegration(w http.ResponseWriter, r *http.Request)
 const (
 	applySent          = "sent"
 	applyQueued        = "queued_for_next_check_in"
+	applySending       = "sending"
 	applyNothing       = "nothing_pending"
 	applyFailed        = "failed"
 	queuedOffline      = "offline"
@@ -1864,6 +1865,7 @@ func (h *HostsHandler) deliverRequested(ctx context.Context, apiID, trigger stri
 
 // ApplyPendingConfig handles POST /hosts/:hostId/integrations/apply-pending-config. A connected agent gets
 // the pending config now; for an offline one it is sent when the agent next connects. "delivery" says which.
+// With ?resend_scan_interval=true the agent gets its compliance scan interval also when it was already told it.
 func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request) {
 	hostID := chi.URLParam(r, "hostId")
 	host, err := h.hosts.GetByID(r.Context(), hostID)
@@ -1872,7 +1874,7 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 		Error(w, http.StatusNotFound, "Host not found")
 		return
 	}
-	interval, err := h.scans.Apply(r.Context(), host.ID, host.ApiID)
+	interval, err := h.scans.Apply(r.Context(), host.ID, host.ApiID, r.URL.Query().Get("resend_scan_interval") == "true")
 	if err != nil {
 		slog.Warn("apply-pending-config: scan interval not sent", "host_id", hostID, "error", err)
 	}
@@ -1888,8 +1890,11 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 	}
 	if outcome == applyNothing && interval != applyNothing {
 		message := "The compliance scan interval was sent to the agent"
-		if interval == applyQueued {
+		switch interval {
+		case applyQueued:
 			message = "The agent is offline; it gets the compliance scan interval when it next connects"
+		case applySending:
+			message = "The compliance scan interval is already being sent to the agent"
 		}
 		JSON(w, http.StatusOK, map[string]interface{}{"success": true, "message": message, "scannerInstallQueued": false, "delivery": interval,
 			"queued_reason": "", "compliance_scan_interval": interval})
@@ -1915,12 +1920,19 @@ func (h *HostsHandler) ApplyPendingConfig(w http.ResponseWriter, r *http.Request
 			message, queuedReason = "The agent is offline; the configuration will be applied when it next connects", queuedOffline
 		}
 	}
+	if interval == applyFailed {
+		if outcome == applySent {
+			message = "Configuration applied"
+		}
+		message += ". The scan interval could not be sent; try Apply again."
+	}
 	JSON(w, http.StatusOK, map[string]interface{}{
-		"success":              true,
-		"message":              message,
-		"scannerInstallQueued": installQueued,
-		"delivery":             outcome,
-		"queued_reason":        queuedReason,
+		"success":                  true,
+		"message":                  message,
+		"scannerInstallQueued":     installQueued,
+		"delivery":                 outcome,
+		"queued_reason":            queuedReason,
+		"compliance_scan_interval": interval,
 	})
 }
 

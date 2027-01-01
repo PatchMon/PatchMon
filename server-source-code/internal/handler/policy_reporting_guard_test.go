@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -65,6 +66,9 @@ func TestReportingOnAnEmptyGroupNeedsManageHosts(t *testing.T) {
 	t.Run("assign", func(t *testing.T) {
 		rec := f.assign(quiet.ID, "group", "empty")
 		wantReportingRefusal(t, "assign", rec.Code, rec.Body.String())
+		if !strings.Contains(rec.Body.String(), `"group_name":"empty-name"`) {
+			t.Errorf("the group is not named: %s", rec.Body.String())
+		}
 	})
 	t.Run("assign a policy without the section above it", func(t *testing.T) {
 		rec := f.assign(plain.ID, "group", "quiet")
@@ -400,7 +404,8 @@ func TestATokenCannotLeaveAStricterPolicyBehind(t *testing.T) {
 	f.group("strict")
 	f.group("plain")
 	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('strict', 'strict', 10, '{}')`)
-	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('strict', 'group', 'strict')`)
+	f.exec(`INSERT INTO policy_assignments (id, policy_id, target_type, target_id) VALUES ('strict', 'strict', 'group', 'strict')`)
+	groups := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), hosts).WithPolicyGuard(NewPolicyGuard(store.NewPermissionsStore(f.d)).WithAudit(store.NewAuditLogsStore(f.d)))
 	const (
 		automatic = `{"version":1,"schedule":{"trigger":"on_available"}}`
 		rebooting = `{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}`
@@ -424,6 +429,44 @@ func TestATokenCannotLeaveAStricterPolicyBehind(t *testing.T) {
 		{"manual to none with the permission", automatic, manual, "", "may-patch", ""},
 	} {
 		for _, active := range []bool{true, false} {
+			if tc.to == "" {
+				for way, change := range map[string]func() (int, string){
+					"deleting the group": func() (int, string) {
+						rec := f.do(groups.Delete, http.MethodDelete, "/", "", "id", "strict")
+						return rec.Code, rec.Body.String()
+					},
+					"taking the policy off": func() (int, string) {
+						rec := f.do(f.h.RemoveAssignment, http.MethodDelete, "/", "", "policyId", "strict", "assignmentId", "strict")
+						return rec.Code, rec.Body.String()
+					},
+				} {
+					t.Run(fmt.Sprintf("%s by %s, active %v", tc.name, way, active), func(t *testing.T) {
+						f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE is_default`, tc.def)
+						f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE id = 'strict'`, tc.group)
+						f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('strict', 'strict', NOW()) ON CONFLICT DO NOTHING`)
+						f.exec(`INSERT INTO policy_assignments (id, policy_id, target_type, target_id) VALUES ('strict', 'strict', 'group', 'strict') ON CONFLICT DO NOTHING`)
+						f.exec(`UPDATE auto_enrollment_tokens SET default_host_group_id = 'strict', is_active = $2 WHERE id = $1`, id, active)
+						kept := func() bool { return f.count(`SELECT count(*) FROM policy_assignments WHERE target_id = 'strict'`) == 1 }
+						f.as(tc.role)
+						code, body := change()
+						if tc.refused == "" {
+							if code != http.StatusOK && code != http.StatusNoContent || kept() {
+								t.Errorf("%d %s", code, body)
+							}
+							return
+						}
+						if code != http.StatusForbidden || !strings.Contains(body, tc.refused) || !strings.Contains(body, `"group_name":"strict`) || !kept() {
+							t.Errorf("%d %s, want %s", code, body, tc.refused)
+						}
+						f.as("superadmin")
+						if code, body := change(); code != http.StatusOK && code != http.StatusNoContent || kept() {
+							t.Errorf("with every permission: %d %s", code, body)
+						}
+					})
+				}
+				f.exec(`INSERT INTO host_groups (id, name, updated_at) VALUES ('strict', 'strict', NOW()) ON CONFLICT DO NOTHING`)
+				f.exec(`INSERT INTO policy_assignments (id, policy_id, target_type, target_id) VALUES ('strict', 'strict', 'group', 'strict') ON CONFLICT DO NOTHING`)
+			}
 			t.Run(fmt.Sprintf("%s, active %v", tc.name, active), func(t *testing.T) {
 				f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE is_default`, tc.def)
 				f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE id = 'strict'`, tc.group)
@@ -455,5 +498,116 @@ func TestATokenCannotLeaveAStricterPolicyBehind(t *testing.T) {
 	}
 	if rec := f.do(h.Create, http.MethodPost, "/", `{"token_name":"plain","default_host_group_id":"plain"}`); rec.Code != http.StatusForbidden {
 		t.Errorf("a new token for a group that patches by itself, as before: %d", rec.Code)
+	}
+}
+
+func TestPolicyWritesAreCheckedForEmptyGroups(t *testing.T) {
+	f := newPoliciesFixture(t)
+	f.exec(`INSERT INTO role_permissions (id, role, can_manage_policies, can_manage_hosts, updated_at) VALUES ('r1', 'no-patching', true, true, NOW())`)
+	f.exec(`INSERT INTO role_permissions (id, role, can_manage_policies, can_manage_hosts, can_manage_patching, updated_at) VALUES ('r2', 'no-reboot', true, true, true, NOW())`)
+	const (
+		strict    = `{"version":1,"schedule":{"trigger":"manual"},"reboot":{"reboot_policy":"never"},"approval":{"approver_must_differ":true}}`
+		automatic = `{"version":1,"schedule":{"trigger":"on_available"}}`
+		rebooting = `{"version":1,"schedule":{"trigger":"on_available"},"reboot":{"reboot_policy":"always"}}`
+		patching  = "patching_permission_required"
+		reboot    = "reboot_permission_required"
+	)
+	f.group("empty")
+	f.group("other")
+	f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('first', 'first', 10, '{}'), ('second', 'second', 20, '{}')`)
+	reorder := func() *httptest.ResponseRecorder {
+		return f.do(f.h.Reorder, http.MethodPost, "/", `{"policy_ids":["second","first"]}`)
+	}
+	edit := func(id, settings string) func() *httptest.ResponseRecorder {
+		name := id + `"`
+		if id == "policy-default" {
+			name = `Default","description":"Applies to every host that no other policy covers."`
+		}
+		return func() *httptest.ResponseRecorder {
+			return f.do(f.h.Update, http.MethodPut, "/", `{"name":"`+name+`,"settings":`+settings+`}`, "policyId", id)
+		}
+	}
+	assign := func(id, group string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder { return f.assign(id, "group", group) }
+	}
+	rings := func(group string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return f.do(f.h.PutRings, http.MethodPut, "/", `{"rings":[{"targets":[{"type":"group","id":"`+group+`"}]}]}`, "policyId", "first")
+		}
+	}
+	remove := func() *httptest.ResponseRecorder {
+		return f.do(f.h.Delete, http.MethodDelete, "/", "", "policyId", "first")
+	}
+	for _, tc := range []struct {
+		name, def, first, second string
+		assigned                 []string
+		ringed                   bool
+		write                    func() *httptest.ResponseRecorder
+		role, refused            string
+	}{
+		{"delete a manual policy", automatic, `{"version":1,"schedule":{"trigger":"manual"}}`, "{}", []string{"first"}, false, remove, "no-patching", patching},
+		{"delete a policy that stops reboots", rebooting, `{"version":1,"reboot":{"reboot_policy":"never"}}`, "{}", []string{"first"}, false, remove, "no-reboot", reboot},
+		{"delete a four-eyes policy", "{}", strictSettings, "{}", []string{"first"}, false, remove, "no-reboot", approvalRulesPermissionCode},
+		{"delete a policy that changes nothing", automatic, automatic, "{}", []string{"first"}, false, remove, "no-patching", ""},
+		{"delete an unassigned policy", rebooting, strict, "{}", nil, false, remove, "no-patching", ""},
+		{"edit a four-eyes policy", "{}", strictSettings, "{}", []string{"first"}, false, edit("first", `{"version":1}`), "no-reboot", approvalRulesPermissionCode},
+		{"edit away a manual trigger", automatic, `{"version":1,"schedule":{"trigger":"manual"}}`, "{}", []string{"first"}, false, edit("first", `{"version":1}`), "no-patching", patching},
+		{"make it stricter", "{}", automatic, "{}", []string{"first"}, false, edit("first", strict), "no-patching", ""},
+		{"assign an automatic policy", "{}", automatic, "{}", nil, false, assign("first", "empty"), "no-patching", patching},
+		{"assign a rebooting policy", "{}", rebooting, "{}", nil, false, assign("first", "empty"), "no-reboot", reboot},
+		{"assign a policy without four-eyes", strictSettings, `{"version":1,"approval":{"approver_must_differ":false}}`, "{}", nil, false, assign("first", "empty"), "no-reboot", approvalRulesPermissionCode},
+		{"assign a strict policy", rebooting, strict, "{}", nil, false, assign("first", "empty"), "no-patching", ""},
+		{"reorder puts an automatic policy first", "{}", `{"version":1,"schedule":{"trigger":"manual"}}`, automatic, []string{"first", "second"}, false, reorder, "no-patching", patching},
+		{"reorder where both are the same", "{}", automatic, automatic, []string{"first", "second"}, false, reorder, "no-patching", ""},
+		{"Default loses four-eyes", strictSettings, "{}", "{}", nil, false, edit("policy-default", `{"version":1}`), "no-reboot", approvalRulesPermissionCode},
+		{"a ring takes the group in", "{}", automatic, "{}", []string{"first"}, true, rings("empty"), "no-patching", patching},
+		{"rings that leave the group out", "{}", automatic, "{}", []string{"first"}, false, rings("other"), "no-patching", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.exec(`DELETE FROM rollout_rings`)
+			f.exec(`DELETE FROM policy_assignments`)
+			f.exec(`INSERT INTO policies (id, name, priority, settings) VALUES ('first', 'first', 10, '{}') ON CONFLICT DO NOTHING`)
+			f.exec(`UPDATE policies SET priority = 20 WHERE id = 'second'`)
+			for id, settings := range map[string]string{"policy-default": tc.def, "first": tc.first, "second": tc.second} {
+				f.exec(`UPDATE policies SET settings = $2::text::jsonb WHERE id = $1`, id, settings)
+			}
+			for _, id := range tc.assigned {
+				f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ($1, 'group', 'empty')`, id)
+			}
+			if tc.ringed {
+				f.exec(`INSERT INTO rollout_rings (id, policy_id, ordinal, targets) VALUES ('ring', 'first', 1, '[{"type":"group","id":"other"}]')`)
+			}
+			state := func() string {
+				return f.text(`SELECT (SELECT string_agg(id || priority || settings::text, ',' ORDER BY id) FROM policies) || COALESCE((SELECT string_agg(policy_id || target_id, ',' ORDER BY policy_id, target_id) FROM policy_assignments), '') || COALESCE((SELECT string_agg(targets::text, ',') FROM rollout_rings), '')`)
+			}
+			before := state()
+			f.as(tc.role)
+			rec := tc.write()
+			if tc.refused == "" {
+				if rec.Code >= 300 || state() == before {
+					t.Errorf("%d %s", rec.Code, rec.Body.String())
+				}
+				return
+			}
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), tc.refused) || state() != before {
+				t.Errorf("%d %s, want %s", rec.Code, rec.Body.String(), tc.refused)
+			}
+			if named := strings.Contains(rec.Body.String(), `"group_name":"empty-name"`); named == strings.HasPrefix(tc.name, "Default") {
+				t.Errorf("the group is named: %v: %s", named, rec.Body.String())
+			}
+			f.as("superadmin")
+			if rec := tc.write(); rec.Code >= 300 || state() == before {
+				t.Errorf("with every permission: %d %s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE is_default`, rebooting)
+	f.exec(`UPDATE policies SET settings = $1::text::jsonb WHERE id = 'first'`, strict)
+	f.exec(`INSERT INTO policy_assignments (policy_id, target_type, target_id) VALUES ('first', 'group', 'empty') ON CONFLICT DO NOTHING`)
+	groups := NewHostGroupsHandler(store.NewHostGroupsStore(f.d), store.NewHostsStore(f.d)).WithPolicyGuard(NewPolicyGuard(store.NewPermissionsStore(f.d)))
+	f.as("no-patching")
+	if rec := f.do(groups.Delete, http.MethodDelete, "/", "", "id", "empty"); rec.Code != http.StatusOK {
+		t.Errorf("deleting a group that no host or token is in: %d %s", rec.Code, rec.Body.String())
 	}
 }

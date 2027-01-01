@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
 
 	"github.com/PatchMon/PatchMon/server-source-code/internal/db"
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
@@ -149,6 +152,90 @@ func AutomationAndApprovalFor(ctx context.Context, q *db.Queries, hostIDs []stri
 // and whether its runs need a second approver. An empty groupID is no group, which gives the default policy's.
 func GroupMember(ctx context.Context, q *db.Queries, groupID string) (a Automation, secondApprover bool, err error) {
 	return groupMember(ctx, q, groupID)
+}
+
+// MemberAutomation is what a host gets from its group: its automation, and whether its runs need a second approver.
+type MemberAutomation struct {
+	Automation
+	SecondApprover bool
+}
+
+// GroupAutomations is what a host in only one group gets, for every group, with or without hosts.
+type GroupAutomations struct {
+	groups map[string]MemberAutomation
+	rest   MemberAutomation
+}
+
+// Member returns what a host that joins only groupID gets. An empty groupID is no group.
+func (g GroupAutomations) Member(groupID string) MemberAutomation {
+	if m, ok := g.groups[groupID]; ok {
+		return m
+	}
+	return g.rest
+}
+
+// Changes calls f for no group and for every group that either knows, until f returns an error.
+func (g GroupAutomations) Changes(before GroupAutomations, f func(groupID string, was, now MemberAutomation) error) error {
+	ids := map[string]bool{"": true}
+	for _, m := range []map[string]MemberAutomation{g.groups, before.groups} {
+		for id := range m {
+			ids[id] = true
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(ids)) {
+		if err := f(id, before.Member(id), g.Member(id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// GroupAutomationsNow reads the assignments and rings through q, so a caller inside a transaction sees its own changes. In
+// a policy with rings, a group that is in none of them patches nothing on its own.
+func GroupAutomationsNow(ctx context.Context, q *db.Queries) (GroupAutomations, error) {
+	g := GroupAutomations{groups: map[string]MemberAutomation{}}
+	def, defSrc, err := DefaultLayer(ctx, q)
+	if err != nil {
+		return g, err
+	}
+	rows, err := q.ListGroupsWinningPolicies(ctx)
+	if err != nil {
+		return g, err
+	}
+	ringed, err := q.ListPolicyIDsWithRings(ctx)
+	if err != nil {
+		return g, err
+	}
+	targets, err := q.ListRingTargetGroups(ctx)
+	if err != nil {
+		return g, err
+	}
+	inRing := make(map[db.ListRingTargetGroupsRow]bool, len(targets))
+	for _, t := range targets {
+		inRing[t] = true
+	}
+	member := func(assigned *Settings, policyID, groupID string) MemberAutomation {
+		e := Combine(HostLayers{Assigned: assigned, Default: def})
+		m := MemberAutomation{Automation{Schedule: e.Schedule, Reboot: e.Reboot}, e.Approval.ApproverMustDiffer}
+		if slices.Contains(ringed, policyID) && !inRing[db.ListRingTargetGroupsRow{PolicyID: policyID, GroupID: groupID}] {
+			m.Schedule.Trigger = "manual"
+		}
+		return m
+	}
+	g.rest = member(nil, defSrc.PolicyID, "")
+	for _, t := range targets {
+		if t.PolicyID == defSrc.PolicyID {
+			g.groups[t.GroupID] = member(nil, t.PolicyID, t.GroupID)
+		}
+	}
+	for _, r := range rows {
+		var s Settings
+		if err := json.Unmarshal(r.Settings, &s); err != nil {
+			slog.Warn("policies: a policy's settings cannot be read", "policy_id", r.PolicyID, "error", err)
+		}
+		g.groups[r.GroupID] = member(&s, r.PolicyID, r.GroupID)
+	}
+	return g, nil
 }
 
 // GroupMemberLoosensApproval reports whether a new host that joins only groupID loses the default policy's

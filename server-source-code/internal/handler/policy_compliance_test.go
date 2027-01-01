@@ -360,7 +360,7 @@ func TestIntegrationsOnAnEmptyGroupNeedManageHosts(t *testing.T) {
 	}
 }
 
-func TestApplySendsAnIntervalThatWasOnlyAssumed(t *testing.T) {
+func TestApplySendsAKnownIntervalOnlyWhenAsked(t *testing.T) {
 	f := newPoliciesFixture(t)
 	for _, id := range []string{"known", "assumed", "offline", "ondemand"} {
 		f.host(id)
@@ -370,8 +370,9 @@ func TestApplySendsAnIntervalThatWasOnlyAssumed(t *testing.T) {
 	for _, id := range []string{"known", "assumed", "ondemand"} {
 		agents.connect(id)
 	}
+	background := &passes{t: t, f: f, reg: agents.reg}
 	hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), store.NewSettingsStore(f.d), nil, agents.reg, nil, store.NewPendingConfigStore(f.d), f.d, nil).
-		WithScanIntervals(NewScanIntervals(f.d, agents.reg)).WithAudit(store.NewAuditLogsStore(f.d))
+		WithScanIntervals(NewScanIntervals(f.d, agents.reg).WithQueue(background)).WithAudit(store.NewAuditLogsStore(f.d))
 	state := func(id, want string) {
 		t.Helper()
 		rec := f.do(f.h.EffectivePolicy, http.MethodGet, "/", "", "hostId", id)
@@ -382,11 +383,16 @@ func TestApplySendsAnIntervalThatWasOnlyAssumed(t *testing.T) {
 			t.Errorf("%s: %s %v, want %s", id, out.State, err, want)
 		}
 	}
-	apply := func(id string, code int, says string) {
+	send := func(path, id string, code int, says string) {
 		t.Helper()
-		if rec := f.do(hh.ApplyPendingConfig, http.MethodPost, "/", "", "hostId", id); rec.Code != code || !strings.Contains(rec.Body.String(), says) {
+		if rec := f.do(hh.ApplyPendingConfig, http.MethodPost, path, "", "hostId", id); rec.Code != code || !strings.Contains(rec.Body.String(), says) {
 			t.Errorf("%s: %d %s", id, rec.Code, rec.Body.String())
 		}
+	}
+	apply := func(id string, code int, says string) { t.Helper(); send("/", id, code, says) }
+	resend := func(id string, code int, says string) {
+		t.Helper()
+		send("/?resend_scan_interval=true", id, code, says)
 	}
 	const nothing = ""
 	state("known", nothing)
@@ -394,18 +400,36 @@ func TestApplySendsAnIntervalThatWasOnlyAssumed(t *testing.T) {
 	state("ondemand", nothing)
 
 	apply("known", http.StatusBadRequest, "No pending configuration changes")
-	agents.want("its timer must keep running", "known", "")
+	agents.want("a script that applies often must not stop its scans", "known", "")
+	for range 2 {
+		resend("known", http.StatusOK, "scan interval was sent")
+		agents.want("asked to resend", "known", intervalMessage("1440"))
+	}
+	f.exec(`UPDATE hosts SET compliance_interval_sending_at = NOW() WHERE id = 'known'`)
+	resend("known", http.StatusOK, `"delivery":"sending","message":"The compliance scan interval is already being sent to the agent"`)
+	agents.want("another sender is telling it", "known", "")
+	if background.asked != 1 {
+		t.Errorf("%d passes queued in case the other sender stops", background.asked)
+	}
+	f.exec(`UPDATE hosts SET compliance_interval_sending_at = NOW() - interval '61 seconds' WHERE id = 'known'`)
+	background.run()
+	agents.want("the other sender stopped", "known", intervalMessage("1440"))
+	f.exec(`UPDATE hosts SET compliance_interval_recheck_at = NOW() WHERE id = 'known'`)
+	resend("known", http.StatusOK, "scan interval was sent")
+	agents.want("its agent is about to start", "known", intervalMessage("1440"))
+	state("known", `{"state":"waiting","agent_minutes":null}`)
+	f.exec(`UPDATE hosts SET compliance_interval_recheck_at = NULL, compliance_interval_sent = 1440 WHERE id = 'known'`)
 	apply("assumed", http.StatusOK, "scan interval was sent")
 	agents.want("Apply", "assumed", intervalMessage("1440"))
 	state("assumed", nothing)
 	apply("assumed", http.StatusBadRequest, "No pending")
 	agents.want("a second Apply", "assumed", "")
-	apply("ondemand", http.StatusBadRequest, "No pending")
+	resend("ondemand", http.StatusBadRequest, "No pending")
 	agents.want("not on a schedule", "ondemand", "")
 	apply("offline", http.StatusOK, "when it next connects")
 	state("offline", `{"state":"waiting","agent_minutes":null}`)
-	if n := f.auditCount(auditEventPendingConfigApplied); n != 2 {
-		t.Errorf("%d audit rows for two sends", n)
+	if n := f.auditCount(auditEventPendingConfigApplied); n != 6 {
+		t.Errorf("%d audit rows for six applies", n)
 	}
 	f.exec(`UPDATE policies SET settings = jsonb_set(settings, '{integrations,compliance_scan_interval_minutes}', '360') WHERE is_default`)
 	state("known", `{"state":"waiting","agent_minutes":1440}`)
@@ -659,6 +683,28 @@ func TestApplySaysWhenTheIntervalCouldNotBeSent(t *testing.T) {
 	}
 	if n := f.count(`SELECT count(*) FROM hosts WHERE compliance_interval_sent IS NULL AND compliance_interval_sending_at IS NULL`); n != 1 {
 		t.Error("the host counts as told, or as still being told")
+	}
+	for outcome, says := range map[string]string{
+		applyQueued: `"The agent is offline; the configuration will be applied when it next connects. The scan interval could not be sent; try Apply again."`,
+		applySent:   `"Configuration applied. The scan interval could not be sent; try Apply again."`,
+	} {
+		broken := &agentSockets{t: t, reg: agentregistry.New(), got: map[string]chan string{}}
+		broken.connect("a")
+		_ = broken.server["a"].Close()
+		works := &agentSockets{t: t, reg: agentregistry.New(), got: map[string]chan string{}}
+		if outcome == applySent {
+			works.connect("a")
+		}
+		f.exec(`DELETE FROM host_pending_config`)
+		f.exec(`INSERT INTO host_pending_config (host_id, docker_enabled, created_at, updated_at) VALUES ('a', true, NOW(), NOW())`)
+		hh := NewHostsHandler(store.NewHostsStore(f.d), store.NewHostGroupsStore(f.d), store.NewSettingsStore(f.d), nil, works.reg, nil, store.NewPendingConfigStore(f.d), f.d, nil).
+			WithScanIntervals(NewScanIntervals(f.d, broken.reg))
+		rec := f.do(hh.ApplyPendingConfig, http.MethodPost, "/", "", "hostId", "a")
+		for _, want := range []string{says, `"delivery":"` + outcome + `"`, `"compliance_scan_interval":"failed"`} {
+			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("%d %s, want %s", rec.Code, rec.Body.String(), want)
+			}
+		}
 	}
 }
 
