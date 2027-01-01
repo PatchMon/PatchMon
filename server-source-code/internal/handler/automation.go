@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/PatchMon/PatchMon/server-source-code/internal/store"
 	"github.com/go-chi/chi/v5"
 	"github.com/hibiken/asynq"
+	"github.com/robfig/cron/v3"
 )
 
 // AutomationHandler handles automation routes.
@@ -160,7 +162,7 @@ func (h *AutomationHandler) getQueueLastRunInfo(queueName string) (lastRun strin
 	// 1. Completed tasks - only present when Retention is set
 	if t := h.latestCompletedTask(queueName); t != nil {
 		lastRunTs = t.CompletedAt.UnixMilli()
-		lastRun = t.CompletedAt.Format("1/2/2006, 3:04:05 PM")
+		lastRun = t.CompletedAt.UTC().Format("1/2/2006, 3:04:05 PM UTC")
 		if t.LastErr != "" && !queue.IsRetryLaterError(t.LastErr) {
 			status = "Failed"
 		} else {
@@ -183,7 +185,7 @@ func (h *AutomationHandler) getQueueLastRunInfo(queueName string) (lastRun strin
 		status = "Retrying"
 		if t.LastFailedAt.After(time.Time{}) {
 			lastRunTs = t.LastFailedAt.UnixMilli()
-			lastRun = t.LastFailedAt.Format("1/2/2006, 3:04:05 PM")
+			lastRun = t.LastFailedAt.UTC().Format("1/2/2006, 3:04:05 PM UTC")
 		} else {
 			lastRun = "Last run failed (retrying)"
 		}
@@ -196,7 +198,7 @@ func (h *AutomationHandler) getQueueLastRunInfo(queueName string) (lastRun strin
 		status = "Archived"
 		if t.LastFailedAt.After(time.Time{}) {
 			lastRunTs = t.LastFailedAt.UnixMilli()
-			lastRun = t.LastFailedAt.Format("1/2/2006, 3:04:05 PM")
+			lastRun = t.LastFailedAt.UTC().Format("1/2/2006, 3:04:05 PM UTC")
 		} else {
 			lastRun = "Last run failed"
 		}
@@ -204,6 +206,56 @@ func (h *AutomationHandler) getQueueLastRunInfo(queueName string) (lastRun strin
 	}
 
 	return "Never", 0, "Never run"
+}
+
+// cronSpecs returns the schedule of each queue as the running scheduler registered it.
+func (h *AutomationHandler) cronSpecs() map[string]string {
+	specs := make(map[string]string)
+	if h.inspector == nil {
+		return specs
+	}
+	entries, err := h.inspector.SchedulerEntries()
+	if err != nil {
+		slog.Warn("automation: the schedules could not be read", "error", err)
+	}
+	for _, e := range entries {
+		for _, o := range e.Opts {
+			if q, ok := o.Value().(string); ok && o.Type() == asynq.QueueOpt {
+				specs[q] = e.Spec
+			}
+		}
+	}
+	return specs
+}
+
+// nextRunTs is when the schedule runs next, in Unix milliseconds, or 0 when it is not known. The scheduler runs on UTC.
+func nextRunTs(spec string, now time.Time) int64 {
+	schedule, err := cron.ParseStandard(spec)
+	if err != nil {
+		return 0
+	}
+	return schedule.Next(now.UTC()).UnixMilli()
+}
+
+// scheduleText names an interval that can be set, such as the host status check; the rest keep their text.
+func scheduleText(spec, text string) string {
+	var n int
+	if _, err := fmt.Sscanf(spec, "*/%d * * * *", &n); err == nil {
+		if n == 1 {
+			return "Every minute"
+		}
+		return fmt.Sprintf("Every %d minutes", n)
+	}
+	if _, err := fmt.Sscanf(spec, "0 */%d * * *", &n); err == nil {
+		switch n {
+		case 1:
+			return "Every hour"
+		case 24:
+			return "Daily at midnight UTC"
+		}
+		return fmt.Sprintf("Every %d hours", n)
+	}
+	return text
 }
 
 // Overview handles GET /automation/overview.
@@ -252,21 +304,23 @@ func (h *AutomationHandler) Overview(w http.ResponseWriter, r *http.Request) {
 		description string
 		schedule    string
 	}{
-		{"Version Update Check", queue.QueueVersionUpdateCheck, "Checks for new PatchMon server and agent releases via DNS", "Daily at midnight"},
+		{"Version Update Check", queue.QueueVersionUpdateCheck, "Checks for new PatchMon server and agent releases via DNS", "Daily at midnight UTC"},
 		{"Session Cleanup", queue.QueueSessionCleanup, "Cleans up expired user sessions", "Every hour"},
-		{"Orphaned Repo Cleanup", queue.QueueOrphanedRepoCleanup, "Removes repositories with no associated hosts", "Daily at 2 AM"},
-		{"Orphaned Package Cleanup", queue.QueueOrphanedPkgCleanup, "Removes packages with no associated hosts", "Daily at 3 AM"},
-		{"Docker Inventory Cleanup", queue.QueueDockerInvCleanup, "Removes Docker containers and images for non-existent hosts", "Daily at 4 AM"},
+		{"Orphaned Repo Cleanup", queue.QueueOrphanedRepoCleanup, "Removes repositories with no associated hosts", "Daily at 2 AM UTC"},
+		{"Orphaned Package Cleanup", queue.QueueOrphanedPkgCleanup, "Removes packages with no associated hosts", "Daily at 3 AM UTC"},
+		{"Docker Inventory Cleanup", queue.QueueDockerInvCleanup, "Removes Docker containers and images for non-existent hosts", "Daily at 4 AM UTC"},
 		{"Collect Host Statistics", queue.QueueAgentCommands, "Collects package statistics from connected agents only", fmt.Sprintf("Every %d minutes (Agent-driven)", updateInterval)},
 		{"System Statistics Collection", queue.QueueSystemStatistics, "Collects aggregated system-wide package statistics", "Every 30 minutes"},
-		{"Alert Cleanup", queue.QueueAlertCleanup, "Cleans up old alerts based on retention policies and auto-resolves expired alerts", "Daily at 3 AM"},
+		{"Alert Cleanup", queue.QueueAlertCleanup, "Cleans up old alerts based on retention policies and auto-resolves expired alerts", "Daily at 3 AM UTC"},
 		{"Host Status Monitor", queue.QueueHostStatus, "Monitors host status and creates alerts when hosts go offline", "Every 5 minutes"},
-		{"Compliance Scan Cleanup", queue.QueueComplianceScanCleanup, "Automatically terminates compliance scans running over 3 hours", "Daily at 1 AM"},
+		{"Compliance Scan Cleanup", queue.QueueComplianceScanCleanup, "Automatically terminates compliance scans running over 3 hours", "Every hour"},
 		{"Patch Run Cleanup", queue.QueuePatchRunCleanup, "Marks patch runs stuck in running state for over PATCH_RUN_STALL_TIMEOUT_MIN minutes, or not dispatched within 24 hours of becoming due, as timed_out, and stores the likely cause of earlier failed runs that have none", "Every 10 minutes"},
-		{"Agent Reports Cleanup", queue.QueueAgentReportsCleanup, "Deletes Agent Activity rows older than AGENT_REPORTS_RETENTION_DAYS", "Daily at 2 AM"},
-		{"SSG Content Update Check", queue.QueueSSGUpdateCheck, "Checks for outdated SSG compliance content on hosts and queues upgrades", "Daily at 5 AM"},
+		{"Agent Reports Cleanup", queue.QueueAgentReportsCleanup, "Deletes Agent Activity rows older than AGENT_REPORTS_RETENTION_DAYS", "Daily at 2 AM UTC"},
+		{"SSG Content Update Check", queue.QueueSSGUpdateCheck, "Checks for outdated SSG compliance content on hosts and queues upgrades", "Daily at 5 AM UTC"},
 	}
 
+	specs := h.cronSpecs()
+	now := time.Now()
 	automations := make([]map[string]interface{}, 0, len(automationDefs))
 	for _, def := range automationDefs {
 		lastRun, lastRunTs, status := h.getQueueLastRunInfo(def.queue)
@@ -279,7 +333,8 @@ func (h *AutomationHandler) Overview(w http.ResponseWriter, r *http.Request) {
 			"name":             def.name,
 			"queue":            def.queue,
 			"description":      def.description,
-			"schedule":         def.schedule,
+			"schedule":         scheduleText(specs[def.queue], def.schedule),
+			"nextRunTimestamp": nextRunTs(specs[def.queue], now),
 			"lastRun":          lastRun,
 			"lastRunTimestamp": lastRunTs,
 			"status":           status,
@@ -368,7 +423,8 @@ func (h *AutomationHandler) Jobs(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tasks, err := h.inspector.ListCompletedTasks(queueName, asynq.PageSize(limit))
-	if err != nil {
+	// A queue exists from its first task on.
+	if err != nil && !errors.Is(err, asynq.ErrQueueNotFound) {
 		Error(w, http.StatusInternalServerError, "Failed to fetch jobs")
 		return
 	}

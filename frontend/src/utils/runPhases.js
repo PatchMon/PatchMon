@@ -426,16 +426,7 @@ const executionPhases = (run, viewer, opts) => {
 		if (awaiting) {
 			phases.push(phase("check", "Checking the result", PHASE.CURRENT));
 		} else {
-			const report = ts(run.hosts?.last_update);
-			const done = ts(run.completed_at);
-			phases.push(
-				phase("check", "Result checked", PHASE.DONE, {
-					time:
-						report != null && done != null && report >= done
-							? run.hosts.last_update
-							: null,
-				}),
-			);
+			phases.push(phase("check", "Result checked", PHASE.DONE));
 		}
 	} else {
 		phases.push(

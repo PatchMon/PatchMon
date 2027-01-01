@@ -173,7 +173,7 @@ describe("runPhases", () => {
 		});
 	});
 
-	it("completed with the report in: result checked at the report time", () => {
+	it("completed with the report in: result checked, without the time of a later report", () => {
 		const list = phasesOf(
 			run({
 				status: "completed",
@@ -185,7 +185,7 @@ describe("runPhases", () => {
 		expect(list[3]).toMatchObject({
 			state: PHASE.DONE,
 			title: "Result checked",
-			time: ago(1 * MIN),
+			time: null,
 		});
 		expect(list.every((p) => p.state !== PHASE.CURRENT)).toBe(true);
 	});

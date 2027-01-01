@@ -507,6 +507,33 @@ describe("Host page Overview", () => {
 		},
 	);
 
+	it.each([
+		["activity", () => screen.findByPlaceholderText(/^Search errors/)],
+		["policy", () => screen.findByRole("heading", { name: "Policy" })],
+	])(
+		"opens the %s section first on a phone when a link asks for it",
+		async (tab, section) => {
+			setViewport(390);
+			const scroll = vi.fn();
+			Element.prototype.scrollIntoView = scroll;
+			try {
+				renderAt(`/hosts/h1?tab=${tab}`);
+				const shown = await section();
+				const info = await screen.findByText("Host information");
+				expect(
+					shown.compareDocumentPosition(info) &
+						Node.DOCUMENT_POSITION_FOLLOWING,
+				).toBeTruthy();
+				expect(scroll).toHaveBeenCalled();
+				expect(screen.getAllByRole("heading", { name: "Policy" })).toHaveLength(
+					1,
+				);
+			} finally {
+				delete Element.prototype.scrollIntoView;
+			}
+		},
+	);
+
 	it("shows the last compliance result", async () => {
 		await renderAt();
 		const compliance = await card("Compliance");

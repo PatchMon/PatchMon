@@ -42,6 +42,7 @@ import {
 	macosPatchAllSummary,
 } from "../ee/macos/macosPatching";
 import { packagesAPI } from "../utils/api";
+import { approvalHint } from "../utils/approvalHint";
 import { isMacOSHost } from "../utils/hostPlatform";
 import {
 	effectivePolicyQueryKey,
@@ -923,10 +924,10 @@ function PatchWizardSteps({
 	}, [previewQueries, previewTargets, selectedTargets]);
 	const runNow = (target) =>
 		setPolicyOverrides((prev) => ({ ...prev, [target.id]: "immediate" }));
+	const needsSecondPerson = (target) =>
+		effectiveByHost[target.hostId]?.approval?.approver_must_differ === true;
 	const waitsForApprover = (target) =>
-		!isApprove &&
-		(approvalDecision === "submit" ||
-			effectiveByHost[target.hostId]?.approval?.approver_must_differ === true);
+		!isApprove && (approvalDecision === "submit" || needsSecondPerson(target));
 
 	const effectiveQueries = useQueries({
 		queries: previewHostIds.map((hostId) => ({
@@ -1035,16 +1036,14 @@ function PatchWizardSteps({
 		[validationByTarget, selectionKey],
 	);
 
-	const rebootMismatchCount = selectedTargets.filter(
+	const leavesDryRunWaiting = (target) =>
+		Boolean(reusableRunId(target)) && waitsForApprover(target);
+	const rebootMismatches = selectedTargets.filter(
 		(t) =>
-			reusableRunId(t) &&
+			leavesDryRunWaiting(t) &&
 			(validationByTarget[t.id]?.rebootPolicy || "never") !== rebootPolicy,
-	).length;
-
-	const approvableRunCount = useMemo(
-		() => selectedTargets.filter((t) => reusableRunId(t)).length,
-		[selectedTargets, reusableRunId],
 	);
+	const rebootMismatchCount = rebootMismatches.length;
 
 	const stillValidatingIds = useMemo(
 		() =>
@@ -1087,8 +1086,14 @@ function PatchWizardSteps({
 		...staleValidationIds,
 		...notPassedLeftOutIds,
 	];
-	const freshApprovalCount =
-		selectedTargets.length - approvableRunCount - excludedFromSubmit.length;
+	const releaseHint = approvalHint(
+		approvalDecision,
+		selectedTargets.map((t) => ({
+			leftOut: excludedFromSubmit.includes(t.id),
+			dryRun: Boolean(reusableRunId(t)),
+			held: needsSecondPerson(t),
+		})),
+	);
 
 	// Windows hosts have no dependency resolution; an affected title that was
 	// not requested is never an extra package.
@@ -1394,6 +1399,15 @@ function PatchWizardSteps({
 				return approve(target.runId);
 			}
 			const validationRunId = reusableRunId(target);
+			if (leavesDryRunWaiting(target)) {
+				return {
+					run: async () => ({
+						runId: validationRunId,
+						awaitingApproval: true,
+						immediate: false,
+					}),
+				};
+			}
 			if (validationRunId) return approve(validationRunId);
 			return {
 				trigger: {
@@ -2841,36 +2855,23 @@ function PatchWizardSteps({
 							<p className="text-sm text-secondary-600 dark:text-secondary-400">
 								How should this patch be released?
 							</p>
-							{/* Helpful context for the submit-for-approval choice:
-							    tell the user how many of the selected hosts have
-							    already been validated, since that changes whether
-							    we reuse an existing pending run or create one. */}
-							{!isPatchAll && selectedTargetIds.size > 0 && (
-								<div className="text-xs text-secondary-500 dark:text-secondary-400">
-									{approvableRunCount === selectedTargetIds.size
-										? "All selected hosts have a pending validation run, so submit will reuse them."
-										: excludedFromSubmit.length > 0
-											? `${approvableRunCount} of ${selectedTargetIds.size} selected hosts already validated${freshApprovalCount > 0 ? `; ${freshApprovalCount} will be queued as pending approval` : ""}. ${excludedFromSubmit.length} ${excludedFromSubmit.length === 1 ? "is" : "are"} left out; the Submit step says why.`
-											: approvableRunCount > 0
-												? `${approvableRunCount} of ${selectedTargetIds.size} selected hosts already validated; the remaining ${freshApprovalCount} will be queued as pending approval.`
-												: "No validation was run, so submit will create pending approval runs directly."}
-								</div>
+							{releaseHint && (
+								<p className="text-xs text-secondary-500 dark:text-secondary-400">
+									{releaseHint}
+								</p>
 							)}
-							{approvalDecision === "submit" && rebootMismatchCount > 0 && (
+							{rebootMismatchCount > 0 && (
 								<div className="flex items-start gap-2 p-3 rounded-lg bg-warning-50 dark:bg-warning-900/30 border border-warning-200 dark:border-warning-700 text-sm text-warning-800 dark:text-warning-200">
 									<AlertTriangle className="h-4 w-4 text-warning-600 dark:text-warning-400 mt-0.5 shrink-0" />
 									<p>
 										{rebootMismatchCount === 1
 											? "1 validated host keeps the reboot choice it was validated with."
 											: `${rebootMismatchCount} validated hosts keep the reboot choice they were validated with.`}{" "}
-										Re-run validation to change it, or choose Approve now.
+										Re-run validation to change it
+										{!rebootMismatches.some(needsSecondPerson) &&
+											", or choose Approve now"}
+										.
 									</p>
-								</div>
-							)}
-							{isPatchAll && !dryRunPatchAll && (
-								<div className="text-xs text-secondary-500 dark:text-secondary-400">
-									Patch All doesn't use dry-run validation, so submit will
-									create one run per host that waits for approval.
 								</div>
 							)}
 							<div className="grid sm:grid-cols-2 gap-3">
@@ -3025,6 +3026,8 @@ function PatchWizardSteps({
 											!staleValidationIds.includes(t.id),
 									);
 									if (offline.length === 0) return null;
+									const many = offline.length !== 1;
+									const waiting = offline.filter(leavesDryRunWaiting).length;
 									return (
 										<div className="flex items-start gap-2 p-3 rounded-lg bg-secondary-50 dark:bg-secondary-700/40 border border-secondary-200 dark:border-secondary-600">
 											<AlertTriangle className="h-4 w-4 text-secondary-500 dark:text-secondary-300 mt-0.5 shrink-0" />
@@ -3034,9 +3037,14 @@ function PatchWizardSteps({
 													{offline.length !== 1 ? "s" : ""}
 												</strong>{" "}
 												did not respond to validation and may be offline.{" "}
-												{offline.length !== 1
-													? "They will patch without validation once the hosts are back online."
-													: "It will patch without validation once the host is back online."}
+												{waiting === offline.length
+													? `${many ? "They are" : "It is"} patched without validation once approved and back online.`
+													: many
+														? "They will patch without validation once the hosts are back online."
+														: "It will patch without validation once the host is back online."}
+												{waiting > 0 &&
+													waiting < offline.length &&
+													` ${waiting} of them ${waiting === 1 ? "waits" : "wait"} for approval first.`}
 											</p>
 										</div>
 									);
@@ -3236,7 +3244,9 @@ function PatchWizardSteps({
 											{v?.status === "timeout" &&
 												!staleValidationIds.includes(target.id) && (
 													<span className="text-xs px-2 py-0.5 rounded bg-secondary-100 text-secondary-600 dark:bg-secondary-600 dark:text-secondary-300">
-														Host offline, will patch without validation
+														{leavesDryRunWaiting(target)
+															? "Host offline, waits for approval"
+															: "Host offline, will patch without validation"}
 													</span>
 												)}
 											{NOT_PASSED_STATUSES.includes(v?.status) && (

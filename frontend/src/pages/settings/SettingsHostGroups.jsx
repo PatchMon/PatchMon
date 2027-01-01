@@ -267,7 +267,7 @@ const SettingsHostGroups = ({ groupClients = { shown: false } }) => {
 											</th>
 										)}
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
-											Color
+											Colour
 										</th>
 										<th className="px-6 py-3 text-left text-xs font-medium text-secondary-500 dark:text-white">
 											Hosts
@@ -516,7 +516,7 @@ const CreateHostGroupModal = ({ onClose, onSubmit, isLoading }) => {
 							htmlFor={colorId}
 							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
 						>
-							Color
+							Colour
 						</label>
 						<div className="flex items-center gap-3">
 							<input
@@ -648,7 +648,7 @@ const EditHostGroupModal = ({ group, onClose, onSubmit, isLoading }) => {
 							htmlFor={editColorId}
 							className="block text-sm font-medium text-secondary-700 dark:text-secondary-200 mb-1"
 						>
-							Color
+							Colour
 						</label>
 						<div className="flex items-center gap-3">
 							<input
